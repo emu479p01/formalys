@@ -277,6 +277,45 @@
               <button id="btn-add-field-bottom" class="btn btn-secondary btn-sm" type="button">+ Add field</button>
               <span id="payload-size-meta" class="payload-meta" aria-label="Estimated payload size"></span>
             </div>
+
+            <section id="history-panel" class="history-panel" hidden aria-labelledby="history-heading">
+              <div class="pane-header">
+                <div>
+                  <p class="eyebrow">Revisions</p>
+                  <h2 id="history-heading" class="section-subheading">Form history</h2>
+                </div>
+                <button id="btn-refresh-history" class="btn btn-quiet btn-sm" type="button">Refresh</button>
+              </div>
+              <p id="history-error" class="inline-error inline-error-block" role="alert" hidden></p>
+              <ol id="history-list" class="history-list" aria-label="Saved form revisions"></ol>
+              <p id="history-empty" class="body-copy" hidden>No saved revisions yet.</p>
+              <div id="history-pager" class="data-pager" hidden>
+                <button id="btn-history-prev" class="btn btn-sm btn-secondary" type="button">Previous</button>
+                <span id="history-pager-meta"></span>
+                <button id="btn-history-next" class="btn btn-sm btn-secondary" type="button">Next</button>
+              </div>
+              <div id="history-compare" class="history-compare conflict-compare" hidden>
+                <div class="compare-column">
+                  <div class="compare-heading">
+                    <span class="eyebrow">Current saved</span>
+                    <span id="history-compare-current-rev" class="revision-pill"></span>
+                  </div>
+                  <p id="history-compare-current-title" class="compare-form-title"></p>
+                  <ul id="history-compare-current-fields" class="compare-field-list"></ul>
+                </div>
+                <div class="compare-column compare-column-draft">
+                  <div class="compare-heading">
+                    <span class="eyebrow eyebrow-vermilion">Selected revision</span>
+                    <span id="history-compare-selected-rev" class="revision-pill"></span>
+                  </div>
+                  <p id="history-compare-selected-title" class="compare-form-title"></p>
+                  <ul id="history-compare-selected-fields" class="compare-field-list"></ul>
+                </div>
+              </div>
+              <div id="history-actions" class="history-actions" hidden>
+                <button id="btn-history-restore" class="btn btn-primary btn-sm" type="button">Restore selected revision</button>
+              </div>
+            </section>
           </section>
 
           <section class="studio-pane preview-pane" aria-labelledby="preview-pane-heading">
