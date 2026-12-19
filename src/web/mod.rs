@@ -3,6 +3,7 @@ mod csv_import;
 mod db;
 mod form;
 mod history;
+mod members;
 mod records;
 mod transfer;
 mod validation;
@@ -167,6 +168,7 @@ fn routes(state: Shared) -> Router {
         .route("/api/records", get(api).post(api))
         .route("/api/views", get(api).post(api))
         .route("/api/members", get(api).post(api))
+        .route("/api/members/manage", post(api))
         .route("/api/report", get(api))
         .route("/api/report.csv", get(api))
         .route("/api/report/summary", get(api))
@@ -287,6 +289,7 @@ async fn api(
             }
             "/api/views" if uri.query().is_some() => return Err(Error(422, "invalid query")),
             "/api/views" => Action::Data(Data::Views),
+            "/api/members/manage" => Action::Data(Data::Manage(bytes.to_vec())),
             "/api/members" if method == Method::POST => Action::Data(Data::Grant(bytes.to_vec())),
             "/api/members" => Action::Data(Data::Members),
             "/api/report" => Action::Data(Data::Report(
@@ -703,6 +706,169 @@ mod tests {
             .0,
             422
         );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn members_manage_route_keeps_list_and_grant_and_requires_session_scope() {
+        let c = Context {
+            env: "DEV".into(),
+            origin: "https://demo.test:8443".into(),
+            instance: "demo".into(),
+        };
+        let path = std::env::temp_dir().join(format!("formalys-{}.db", db::random().unwrap()));
+        let mut conn = db::open(&path, &c, true).unwrap();
+        db::issue(&mut conn, &c, "alice", "designer", "inventory").unwrap();
+        let admin_key = db::issue(&mut conn, &c, "boss", "app-admin", "inventory").unwrap();
+        let token = db::login(&mut conn, &admin_key).unwrap();
+        let viewer_key = db::issue(&mut conn, &c, "bob", "viewer", "inventory").unwrap();
+        db::login(&mut conn, &viewer_key).unwrap();
+        let state = Arc::new(Runtime {
+            context: c,
+            db: Mutex::new(conn),
+            attempts: Mutex::new(Vec::new()),
+            slots: tokio::sync::Semaphore::new(1),
+        });
+        let mut headers = HeaderMap::new();
+        headers.insert(header::COOKIE, format!("{COOKIE}={token}").parse().unwrap());
+        let listed = api(
+            State(state.clone()),
+            Method::GET,
+            "/api/members".parse().unwrap(),
+            headers.clone(),
+            Ok(Bytes::new()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(listed.status(), 200);
+        let body = axum::body::to_bytes(listed.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let members: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(members["manageable"], true);
+        assert_eq!(
+            api(
+                State(state.clone()),
+                Method::POST,
+                "/api/members".parse().unwrap(),
+                headers.clone(),
+                Ok(Bytes::from(r#"{"user":"bob","editor":true}"#)),
+            )
+            .await
+            .unwrap()
+            .status(),
+            200
+        );
+        let created = api(
+            State(state.clone()),
+            Method::POST,
+            "/api/members/manage".parse().unwrap(),
+            headers.clone(),
+            Ok(Bytes::from(
+                r#"{"op":"create","user":"jane","editor":false}"#,
+            )),
+        )
+        .await
+        .unwrap();
+        assert_eq!(created.status(), 200);
+        let body = axum::body::to_bytes(created.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let issued: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(issued["ok"], true);
+        assert_eq!(issued["user"], "jane");
+        let jane_key = issued["key"].as_str().unwrap().to_string();
+        assert_eq!(jane_key.len(), 64);
+        {
+            let mut conn = state.db.lock().unwrap();
+            db::login(&mut conn, &jane_key).unwrap();
+        }
+        assert_eq!(
+            api(
+                State(state.clone()),
+                Method::POST,
+                "/api/members/manage".parse().unwrap(),
+                headers.clone(),
+                Ok(Bytes::from("{")),
+            )
+            .await
+            .unwrap_err()
+            .0,
+            422
+        );
+        assert_eq!(
+            api(
+                State(state.clone()),
+                Method::POST,
+                "/api/members/manage".parse().unwrap(),
+                HeaderMap::new(),
+                Ok(Bytes::from(
+                    r#"{"op":"create","user":"erin","editor":false}"#,
+                )),
+            )
+            .await
+            .unwrap_err()
+            .0,
+            401
+        );
+        let mut mismatch = headers.clone();
+        mismatch.insert("x-formalys-scope", "bob/orders".parse().unwrap());
+        assert_eq!(
+            api(
+                State(state.clone()),
+                Method::POST,
+                "/api/members/manage".parse().unwrap(),
+                mismatch,
+                Ok(Bytes::from(r#"{"op":"rotate","user":"jane"}"#,)),
+            )
+            .await
+            .unwrap_err()
+            .0,
+            412
+        );
+        let rotated = api(
+            State(state.clone()),
+            Method::POST,
+            "/api/members/manage".parse().unwrap(),
+            headers.clone(),
+            Ok(Bytes::from(r#"{"op":"rotate","user":"jane"}"#)),
+        )
+        .await
+        .unwrap();
+        let body = axum::body::to_bytes(rotated.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let issued: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let new_key = issued["key"].as_str().unwrap().to_string();
+        {
+            let mut conn = state.db.lock().unwrap();
+            assert_eq!(db::login(&mut conn, &jane_key).unwrap_err().0, 401);
+            db::login(&mut conn, &new_key).unwrap();
+        }
+        assert_eq!(
+            api(
+                State(state.clone()),
+                Method::POST,
+                "/api/members/manage".parse().unwrap(),
+                headers.clone(),
+                Ok(Bytes::from(r#"{"op":"remove","user":"jane"}"#)),
+            )
+            .await
+            .unwrap()
+            .status(),
+            200
+        );
+        {
+            let mut conn = state.db.lock().unwrap();
+            assert_eq!(db::login(&mut conn, &new_key).unwrap_err().0, 401);
+            let audit = db::scoped(&mut conn, &state.context, &token, Action::Audit, None)
+                .unwrap()
+                .to_string();
+            assert!(audit.contains("member.create"));
+            assert!(audit.contains("member.rotate_key"));
+            assert!(audit.contains("member.remove"));
+            assert!(!audit.contains(&jane_key) && !audit.contains(&new_key));
+        }
         std::fs::remove_file(path).unwrap();
     }
 }

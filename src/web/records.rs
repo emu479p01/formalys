@@ -222,6 +222,7 @@ pub enum Request {
     Change(Vec<u8>),
     Members,
     Grant(Vec<u8>),
+    Manage(Vec<u8>),
     Catalog,
     SaveCatalog(Vec<u8>),
     Export,
@@ -355,6 +356,21 @@ impl Access<'_> {
                     }
                     Ok(_) => Err(FORBIDDEN),
                     Err(_) => Err(Error(422, "expected user and editor flag")),
+                }
+            }
+            Request::Manage(bytes) => {
+                action = "member.manage";
+                let parsed = serde_json::from_slice::<super::members::Manage>(&bytes);
+                if let Ok(m) = &parsed {
+                    action = m.action();
+                    if formalys::validate_identifier(m.user()).is_ok() {
+                        target = Some(m.user().to_string());
+                    }
+                }
+                match parsed {
+                    _ if !self.admin || !self.dev => Err(FORBIDDEN),
+                    Ok(_) => self.manage(db, &bytes),
+                    Err(_) => Err(Error(422, "invalid member management request")),
                 }
             }
             Request::Change(bytes) => {

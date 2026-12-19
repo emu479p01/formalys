@@ -440,6 +440,9 @@ mod tests {
                 .into_bytes(),
         ))
     }
+    fn manage(v: Value) -> Action {
+        Action::Data(Data::Manage(v.to_string().into_bytes()))
+    }
     fn session(db: &mut Connection, c: &Context, user: &str, role: &str, app: &str) -> String {
         let key = issue(db, c, user, role, app).unwrap();
         login(db, &key).unwrap()
@@ -3028,6 +3031,529 @@ mod tests {
                     .as_str()
                     .is_some_and(|a| a.starts_with("record.import_csv")))
                 .all(|e| e["target"].is_null() && e["revision"] == 2)
+        );
+    }
+
+    fn events_text(db: &Connection) -> String {
+        let mut stmt = db
+            .prepare("SELECT app,user,action,revision,ok,target FROM events")
+            .unwrap();
+        stmt.query_map([], |r| {
+            Ok(format!(
+                "{} {} {} {} {} {:?}",
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, bool>(4)?,
+                r.get::<_, Option<String>>(5)?
+            ))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap()
+        .join("\n")
+    }
+    fn member_events(db: &Connection, action: &str) -> Vec<(Option<String>, bool, i64)> {
+        let mut stmt = db
+            .prepare("SELECT target,ok,revision FROM events WHERE action=? ORDER BY id")
+            .unwrap();
+        stmt.query_map([action], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn members_list_and_grant_stay_unchanged() {
+        let (mut db, c, t) = setup();
+        let admin = session(&mut db, &c, "boss", "app-admin", "inventory");
+        let viewer = session(&mut db, &c, "bob", "viewer", "inventory");
+        let listed = call(&mut db, &c, &admin, Data::Members).unwrap();
+        assert_eq!(listed["manageable"], true);
+        assert!(
+            listed["members"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["user"] == "bob" && m["role"] == "viewer" && m["editor"] == false)
+        );
+        assert_eq!(call(&mut db, &c, &t, Data::Members).unwrap_err().0, 403);
+        dispatch(&mut db, &c, &admin, grant("bob", true)).unwrap();
+        let form = dispatch(&mut db, &c, &viewer, Action::Read).unwrap();
+        assert_eq!(form["can_write"], true);
+        dispatch(&mut db, &c, &admin, grant("bob", false)).unwrap();
+        assert_eq!(
+            dispatch(&mut db, &c, &viewer, Action::Read).unwrap()["can_write"],
+            false
+        );
+        assert_eq!(
+            db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            6
+        );
+    }
+
+    #[test]
+    fn app_admin_creates_viewers_who_sign_in_with_the_issued_key() {
+        let (mut db, c, t) = setup();
+        let admin = session(&mut db, &c, "boss", "app-admin", "inventory");
+        let mut keys = Vec::new();
+        let read_only = dispatch(
+            &mut db,
+            &c,
+            &admin,
+            manage(json!({"op":"create","user":"jane","editor":false})),
+        )
+        .unwrap();
+        assert_eq!(read_only["ok"], true);
+        assert_eq!(read_only["user"], "jane");
+        let jane_key = read_only["key"].as_str().unwrap().to_string();
+        assert_eq!(jane_key.len(), 64);
+        keys.push(jane_key.clone());
+        let jane = login(&mut db, &jane_key).unwrap();
+        let form = dispatch(&mut db, &c, &jane, Action::Read).unwrap();
+        assert_eq!(form["user"], "jane");
+        assert_eq!(form["can_write"], false);
+        assert_eq!(
+            change(
+                &mut db,
+                &c,
+                &jane,
+                json!({"op":"create","revision":1,"values":["Sample"]})
+            )
+            .unwrap_err()
+            .0,
+            403
+        );
+        let editor = dispatch(
+            &mut db,
+            &c,
+            &admin,
+            manage(json!({"op":"create","user":"erin","editor":true})),
+        )
+        .unwrap();
+        let erin_key = editor["key"].as_str().unwrap().to_string();
+        keys.push(erin_key.clone());
+        let erin = login(&mut db, &erin_key).unwrap();
+        assert_eq!(
+            dispatch(&mut db, &c, &erin, Action::Read).unwrap()["can_write"],
+            true
+        );
+        change(
+            &mut db,
+            &c,
+            &erin,
+            json!({"op":"create","revision":1,"values":["Edited"]}),
+        )
+        .unwrap();
+        let listed = call(&mut db, &c, &admin, Data::Members).unwrap();
+        let members = listed["members"].as_array().unwrap();
+        assert!(
+            members
+                .iter()
+                .any(|m| m["user"] == "jane" && m["role"] == "viewer" && m["editor"] == false)
+        );
+        assert!(
+            members
+                .iter()
+                .any(|m| m["user"] == "erin" && m["role"] == "viewer" && m["editor"] == true)
+        );
+        let taken = dispatch(
+            &mut db,
+            &c,
+            &admin,
+            manage(json!({"op":"create","user":"jane","editor":false})),
+        )
+        .unwrap_err();
+        assert_eq!((taken.0, taken.1), (409, "user name is not available"));
+        session(&mut db, &c, "lead", "designer", "orders");
+        session(&mut db, &c, "other", "viewer", "orders");
+        let cross = dispatch(
+            &mut db,
+            &c,
+            &admin,
+            manage(json!({"op":"create","user":"other","editor":false})),
+        )
+        .unwrap_err();
+        assert_eq!((cross.0, cross.1), (409, "user name is not available"));
+        let designer = dispatch(
+            &mut db,
+            &c,
+            &admin,
+            manage(json!({"op":"create","user":"alice","editor":false})),
+        )
+        .unwrap_err();
+        assert_eq!(
+            (designer.0, designer.1),
+            (409, "user name is not available")
+        );
+        for bad in ["", "Bad", "../x", &"a".repeat(49)] {
+            let err = dispatch(
+                &mut db,
+                &c,
+                &admin,
+                manage(json!({"op":"create","user":bad,"editor":false})),
+            )
+            .unwrap_err();
+            assert_eq!((err.0, err.1), (422, "invalid user identifier"), "{bad}");
+        }
+        for body in [
+            json!({"op":"create","user":"kim"}),
+            json!({"op":"create","user":"kim","editor":false,"extra":1}),
+            json!({"op":"rename","user":"kim"}),
+            json!({"user":"kim","editor":false}),
+        ] {
+            let err = dispatch(&mut db, &c, &admin, manage(body)).unwrap_err();
+            assert_eq!((err.0, err.1), (422, "invalid member management request"));
+        }
+        let err = dispatch(
+            &mut db,
+            &c,
+            &admin,
+            Action::Data(Data::Manage(b"{".to_vec())),
+        )
+        .unwrap_err();
+        assert_eq!((err.0, err.1), (422, "invalid member management request"));
+        let created = member_events(&db, "member.create");
+        assert!(
+            created
+                .iter()
+                .any(|(target, ok, rev)| { target.as_deref() == Some("jane") && *ok && *rev == 1 })
+        );
+        assert!(
+            created
+                .iter()
+                .any(|(target, ok, _)| { target.as_deref() == Some("erin") && *ok })
+        );
+        assert!(
+            created
+                .iter()
+                .any(|(target, ok, _)| target.is_none() && !*ok)
+        );
+        assert!(
+            member_events(&db, "member.manage")
+                .iter()
+                .all(|(_, ok, rev)| !*ok && *rev == 1)
+        );
+        let log = events_text(&db);
+        assert!(!log.contains(&jane_key) && !log.contains(&erin_key));
+        let audit = dispatch(&mut db, &c, &t, Action::Audit)
+            .unwrap()
+            .to_string();
+        for key in keys {
+            assert!(!audit.contains(&key));
+        }
+    }
+
+    #[test]
+    fn create_refuses_when_the_app_already_has_fifty_principals() {
+        let (mut db, c, _) = setup();
+        let admin = session(&mut db, &c, "boss", "app-admin", "inventory");
+        let existing: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM principals WHERE app='inventory'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        for i in existing..50 {
+            let mut digest = vec![0u8; 32];
+            digest[0] = i as u8;
+            digest[1] = 7;
+            db.execute(
+                "INSERT INTO principals(user,role,app,digest,app_admin,editor)
+                VALUES(?,'viewer','inventory',?,0,0)",
+                params![format!("p{i:02}"), digest],
+            )
+            .unwrap();
+        }
+        let full = dispatch(
+            &mut db,
+            &c,
+            &admin,
+            manage(json!({"op":"create","user":"overflow","editor":false})),
+        )
+        .unwrap_err();
+        assert_eq!((full.0, full.1), (409, "too many app members"));
+        db.execute("DELETE FROM principals WHERE user='p49'", [])
+            .unwrap();
+        let created = dispatch(
+            &mut db,
+            &c,
+            &admin,
+            manage(json!({"op":"create","user":"overflow","editor":false})),
+        )
+        .unwrap();
+        assert_eq!(created["user"], "overflow");
+        assert!(!events_text(&db).contains(created["key"].as_str().unwrap()));
+    }
+
+    #[test]
+    fn rotate_and_remove_invalidate_keys_sessions_and_previews() {
+        let (mut db, c, t) = setup();
+        let admin = session(&mut db, &c, "boss", "app-admin", "inventory");
+        let created = dispatch(
+            &mut db,
+            &c,
+            &admin,
+            manage(json!({"op":"create","user":"jane","editor":true})),
+        )
+        .unwrap();
+        let old_key = created["key"].as_str().unwrap().to_string();
+        let jane = login(&mut db, &old_key).unwrap();
+        let package = export(&mut db, &c, &jane).unwrap();
+        import(&mut db, &c, &jane, &json!({"package":package})).unwrap();
+        assert_eq!(
+            db.query_row(
+                "SELECT COUNT(*) FROM import_previews WHERE user='jane'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            1
+        );
+        let rotated = dispatch(
+            &mut db,
+            &c,
+            &admin,
+            manage(json!({"op":"rotate","user":"jane"})),
+        )
+        .unwrap();
+        let new_key = rotated["key"].as_str().unwrap().to_string();
+        assert_ne!(old_key, new_key);
+        assert_eq!(login(&mut db, &old_key).unwrap_err().0, 401);
+        assert_eq!(
+            dispatch(&mut db, &c, &jane, Action::Read).unwrap_err().0,
+            401
+        );
+        let jane = login(&mut db, &new_key).unwrap();
+        assert_eq!(
+            dispatch(&mut db, &c, &jane, Action::Read).unwrap()["user"],
+            "jane"
+        );
+        let package = export(&mut db, &c, &jane).unwrap();
+        import(&mut db, &c, &jane, &json!({"package":package})).unwrap();
+        dispatch(
+            &mut db,
+            &c,
+            &admin,
+            manage(json!({"op":"remove","user":"jane"})),
+        )
+        .unwrap();
+        assert_eq!(
+            dispatch(&mut db, &c, &jane, Action::Read).unwrap_err().0,
+            401
+        );
+        assert_eq!(login(&mut db, &new_key).unwrap_err().0, 401);
+        assert_eq!(
+            db.query_row(
+                "SELECT COUNT(*) FROM import_previews WHERE user='jane'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT COUNT(*) FROM principals WHERE user='jane'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+        assert!(
+            member_events(&db, "member.create")
+                .iter()
+                .any(|(target, ok, _)| target.as_deref() == Some("jane") && *ok)
+        );
+        assert!(
+            member_events(&db, "member.rotate_key")
+                .iter()
+                .any(|(target, ok, rev)| target.as_deref() == Some("jane") && *ok && *rev == 1)
+        );
+        assert!(
+            member_events(&db, "member.remove")
+                .iter()
+                .any(|(target, ok, rev)| target.as_deref() == Some("jane") && *ok && *rev == 1)
+        );
+        let again = dispatch(
+            &mut db,
+            &c,
+            &admin,
+            manage(json!({"op":"create","user":"jane","editor":false})),
+        )
+        .unwrap();
+        let again_key = again["key"].as_str().unwrap().to_string();
+        login(&mut db, &again_key).unwrap();
+        let log = events_text(&db);
+        for key in [&old_key, &new_key, &again_key] {
+            assert!(!log.contains(key));
+        }
+        let audit = dispatch(&mut db, &c, &t, Action::Audit)
+            .unwrap()
+            .to_string();
+        assert!(audit.contains("member.create"));
+        assert!(audit.contains("member.rotate_key"));
+        assert!(audit.contains("member.remove"));
+        for key in [&old_key, &new_key, &again_key] {
+            assert!(!audit.contains(key));
+        }
+        for bad in ["", "Bad", "../x", &"a".repeat(49)] {
+            assert_eq!(
+                dispatch(
+                    &mut db,
+                    &c,
+                    &admin,
+                    manage(json!({"op":"rotate","user":bad}))
+                )
+                .unwrap_err()
+                .0,
+                422,
+                "{bad}"
+            );
+            assert_eq!(
+                dispatch(
+                    &mut db,
+                    &c,
+                    &admin,
+                    manage(json!({"op":"remove","user":bad}))
+                )
+                .unwrap_err()
+                .0,
+                422,
+                "{bad}"
+            );
+        }
+        assert!(
+            member_events(&db, "member.rotate_key")
+                .iter()
+                .any(|(target, ok, _)| target.is_none() && !*ok)
+        );
+    }
+
+    #[test]
+    fn member_manage_is_dev_app_admin_only() {
+        let (mut db, mut c, t) = setup();
+        let admin = session(&mut db, &c, "boss", "app-admin", "inventory");
+        let viewer = session(&mut db, &c, "bob", "viewer", "inventory");
+        dispatch(&mut db, &c, &admin, grant("bob", true)).unwrap();
+        session(&mut db, &c, "peer", "app-admin", "inventory");
+        session(&mut db, &c, "lead", "designer", "orders");
+        session(&mut db, &c, "far", "viewer", "orders");
+        let create = manage(json!({"op":"create","user":"jane","editor":false}));
+        let rotate = manage(json!({"op":"rotate","user":"bob"}));
+        let remove = manage(json!({"op":"remove","user":"bob"}));
+        for token in [&t, &viewer] {
+            for action in [
+                manage(json!({"op":"create","user":"jane","editor":false})),
+                manage(json!({"op":"rotate","user":"bob"})),
+                manage(json!({"op":"remove","user":"bob"})),
+            ] {
+                assert_eq!(dispatch(&mut db, &c, token, action).unwrap_err().0, 403);
+            }
+        }
+        for who in ["boss", "alice", "peer", "far", "missing"] {
+            assert_eq!(
+                dispatch(
+                    &mut db,
+                    &c,
+                    &admin,
+                    manage(json!({"op":"rotate","user":who}))
+                )
+                .unwrap_err()
+                .0,
+                403,
+                "{who}"
+            );
+            assert_eq!(
+                dispatch(
+                    &mut db,
+                    &c,
+                    &admin,
+                    manage(json!({"op":"remove","user":who}))
+                )
+                .unwrap_err()
+                .0,
+                403,
+                "{who}"
+            );
+        }
+        assert_eq!(
+            dispatch(
+                &mut db,
+                &c,
+                &admin,
+                manage(json!({"op":"create","user":"boss","editor":false}))
+            )
+            .unwrap_err()
+            .0,
+            403
+        );
+        for env in ["UAT", "PROD"] {
+            c.env = env.into();
+            assert_eq!(
+                dispatch(
+                    &mut db,
+                    &c,
+                    &admin,
+                    manage(json!({"op":"create","user":"jane","editor":false}))
+                )
+                .unwrap_err()
+                .0,
+                403,
+                "{env}"
+            );
+            assert_eq!(
+                dispatch(
+                    &mut db,
+                    &c,
+                    &admin,
+                    manage(json!({"op":"rotate","user":"bob"}))
+                )
+                .unwrap_err()
+                .0,
+                403,
+                "{env}"
+            );
+            assert_eq!(
+                dispatch(
+                    &mut db,
+                    &c,
+                    &admin,
+                    manage(json!({"op":"remove","user":"bob"}))
+                )
+                .unwrap_err()
+                .0,
+                403,
+                "{env}"
+            );
+        }
+        c.env = "DEV".into();
+        dispatch(&mut db, &c, &admin, create).unwrap();
+        dispatch(&mut db, &c, &admin, rotate).unwrap();
+        dispatch(&mut db, &c, &admin, remove).unwrap();
+        assert_eq!(
+            db.query_row(
+                "SELECT COUNT(*) FROM principals WHERE user='bob'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+        let refused = member_events(&db, "member.create");
+        assert!(
+            refused
+                .iter()
+                .any(|(target, ok, _)| { target.as_deref() == Some("jane") && !*ok })
+        );
+        assert!(
+            member_events(&db, "member.rotate_key")
+                .iter()
+                .any(|(target, ok, _)| target.as_deref() == Some("alice") && !*ok)
         );
     }
 }
