@@ -195,17 +195,12 @@ def scope(user: str, app: str) -> dict[str, str]:
 
 
 def core_body(package: dict) -> dict:
-    if all(key in package for key in ("core", "version", "title", "fields")):
-        return {
-            "core": package["core"],
-            "version": package["version"],
-            "title": package["title"],
-            "fields": package["fields"],
-        }
-    nested = package.get("package")
-    if isinstance(nested, dict):
-        return core_body(nested)
-    raise AssertionError("exported JSON is not a core package")
+    assert set(package) == {"format", "lineage", "core", "versions"}
+    assert package["format"] == "formalys.core.v2"
+    versions = package["versions"]
+    assert versions and all(body["core"] == package["core"] for body in versions)
+    assert [body["version"] for body in versions] == sorted({body["version"] for body in versions})
+    return versions[-1]
 
 
 def walk(value: Any):
@@ -276,8 +271,7 @@ class Instance:
         self.name = name
         self.host = host
         self.db = root / f"{name}.db"
-        self.tls = root / f"{name}-tls"
-        self.tls.mkdir()
+        self.tls = ca.parent
         self.cert, self.key = WEB["write_server_cert"](self.tls, ca, host)
         self.context = context
         self.port = WEB["free_port"]()
@@ -619,14 +613,14 @@ def run(exe: str, root: Path) -> None:
         site.import_file(pkg_v1)
         assert snapshot(site.db)["cores"] == imported_once["cores"], "exact retry changed stored cores"
         tampered = root / "tampered-asset-v1.json"
-        tampered.write_text(json.dumps(ASSET_V1_CLASH), encoding="utf-8")
+        tampered.write_text(json.dumps({**exported_v1, "versions": [ASSET_V1_CLASH]}), encoding="utf-8")
         site.import_file(tampered, success=False)
         assert snapshot(site.db)["cores"] == imported_once["cores"], "tampered retry mutated cores"
         site.import_file(pkg_device)
         site.import_file(pkg_v2)
         site.import_file(pkg_v2)
         tampered_v2 = root / "tampered-asset-v2.json"
-        tampered_v2.write_text(json.dumps(ASSET_V2_CLASH), encoding="utf-8")
+        tampered_v2.write_text(json.dumps({**exported_v2, "versions": [ASSET_V1, ASSET_V2_CLASH]}), encoding="utf-8")
         site.import_file(tampered_v2, success=False)
         listed = site.operator("core-list")
         families = {(item["core"], item["version"]) for item in listed["cores"]}

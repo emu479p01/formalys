@@ -5,9 +5,9 @@ Multiple apps in one instance can use the same versioned ISV core while keeping
 their own LOC, DEV and CUS changes and app data. Before the schema 8 upgrade,
 take a stopped backup using the kit for your current version.
 
-Formalys 0.19 is planned to move ISV cores between instances with an explicit
-change preview and single-use apply token. It is not implemented in 0.18. See
-[portable ISV cores (planned for 0.19)](docs/portable-cores.md).
+Formalys 0.19 moves ISV cores between installations and previews the impact
+before a single-use token applies a change. See
+[portable ISV cores](docs/portable-cores.md).
 
 Formalys 0.17 added [stable field IDs](docs/stable-field-ids.md) for records,
 form history and saved views.

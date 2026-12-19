@@ -2813,7 +2813,7 @@ function fill(el, value) {
     "impact lists added fields",
   );
   assert(
-    $("core-review-operator").textContent.includes("offline operator"),
+    $("core-review-operator").textContent.includes("core-change-apply"),
     "operator workflow guidance",
   );
   coreReviewImpactError = "<unsafe>";

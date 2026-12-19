@@ -80,7 +80,7 @@ Run these on the Home Server from the kit directory:
 | `stop` | Signal the server only after verifying the owned PID, `/proc` start time, executable and exact database path. |
 | `backup` | Copy the stopped database, and any SQLite sidecar files, into a new `backups/formalys-<UTC time>` directory under the state directory. Refuses while the server or its port is live. Unchanged in 0.7.0. |
 | `verify-backup NAME` | Verify a trusted stopped backup whose schema matches the sibling binary at `$FORMALYS_HOME/backups/NAME/formalys.db` using a private scratch copy without modifying the backup or live database. Refuses while the server or port `18443` is live. |
-| `recover NAME` | Run all `verify-backup` checks and publish a cleaned `0600` database only to `$FORMALYS_HOME/recovered/NAME/formalys.db` (no overwrite, no automatic activation). Clears `sessions` and `import_previews` in the copy only. |
+| `recover NAME` | Run all `verify-backup` checks and publish a cleaned `0600` database only to `$FORMALYS_HOME/recovered/NAME/formalys.db` (no overwrite, no automatic activation). Clears sessions, import previews and pending core change previews in the copy only. |
 | `key` | Print the local designer key. This is the only command that prints the key. |
 
 `status` uses:
@@ -155,7 +155,7 @@ if any of the following fail:
 - Publishes **only** a new `$FORMALYS_HOME/recovered/NAME/formalys.db` with
   mode `0600` inside `0700` private directories.
 - **No overwrite**: refuses if `$FORMALYS_HOME/recovered/NAME` already exists.
-- **Cleaned transient state**: clears `sessions` and `import_previews` in the
+- **Cleaned transient state**: clears sessions, import previews and pending core change previews in the
   recovered copy only so old sessions and pending import previews cannot be
   replayed.
 - **Retained application data**: preserves `records`, `events`, `principals`

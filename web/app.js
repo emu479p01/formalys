@@ -52,7 +52,7 @@ let coreReviewScope = "";
 let coreReviewCatalog = null;
 let coreReviewSelectedVersion = null;
 const CORE_REVIEW_OPERATOR_NOTE =
-  "Applying a core upgrade is an offline operator step. An operator imports the core package on this instance, runs core-preview with this app name, the core id, and the target version, then core-apply using the from_version and app_revision from that preview. This Designer panel is read-only and does not change bindings.";
+  "Ask the local operator to run core-change-preview for this app and target version, then run core-change-apply with the preview token.";
 let catalogSaved,
   catalogDraft,
   catalogDirty = false;
@@ -164,7 +164,12 @@ function renderCoreReviewImpact(impact) {
   addPair("To version", impact.to_version ?? "—");
   addPair("App revision", impact.app_revision ?? "—");
   addPair("Records", impact.records ?? "—");
-  if (impact.title != null) addPair("Effective title", impact.title);
+  if (impact.title != null) {
+    const previous = impact.previous_title;
+    addPair("Effective title", previous != null && previous !== impact.title
+      ? previous + " → " + impact.title
+      : impact.title);
+  }
   appendCoreReviewBlock(
     sections,
     "Fields added",
@@ -209,6 +214,13 @@ function renderCoreReviewImpact(impact) {
         : "—";
       return id + ": " + opts;
     }),
+  );
+  appendCoreReviewBlock(
+    sections,
+    "Required fields",
+    (impact.required_changed ?? []).map(({ id, to }) =>
+      String(id) + (to ? ": Now required" : ": Now optional"),
+    ),
   );
   show("core-review-impact", true);
 }

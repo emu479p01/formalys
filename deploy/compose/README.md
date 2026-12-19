@@ -235,7 +235,7 @@ docker compose -p formalys-home run --rm --no-deps formalys recover formalys-202
   - **ไม่แก้ไข**ไฟล์ backup ต้นทางและไม่แก้ไขฐานข้อมูลที่ใช้งานอยู่ และไม่พิมพ์ความลับหรือข้อมูลดิบจากฐานข้อมูลลง log
 - **`recover <NAME>`**: รันการตรวจทั้งหมดเหมือน `verify-backup <NAME>` แล้วสร้างไฟล์ฐานข้อมูลใหม่ที่ทำความสะอาดแล้ว**เฉพาะที่** `/data/home/recovered/<NAME>/formalys.db` (สิทธิ์ `0600` ภายในไดเรกทอรีส่วนตัว `0700`)
   - **ไม่เขียนทับ**: ปฏิเสธหาก `/data/home/recovered/<NAME>` มีอยู่แล้ว
-  - **ล้างข้อมูลชั่วคราวในสำเนาที่กู้คืนเท่านั้น**: ล้างตาราง `sessions` และ `import_previews` เพื่อป้องกันการนำเซสชันเก่าหรือ import preview ที่ค้างอยู่กลับมาใช้
+  - **ล้างข้อมูลชั่วคราวในสำเนาที่กู้คืนเท่านั้น**: ล้างตาราง `sessions`, `import_previews` และ `change_previews` เพื่อป้องกันการนำเซสชันหรือ preview ที่ค้างอยู่กลับมาใช้
   - **คงข้อมูลหลักไว้**: เก็บ `records`, `events`, สิทธิ์/บทบาท (`principals` และ grants), `forms`, `catalogs`, `form_history` และ `saved_views` ตามสภาพ ณ เวลาที่ทำ backup
   - **ไม่แก้ไข** backup ต้นทางและไม่แตะฐานข้อมูลจริง และ**ไม่สลับมาใช้งานอัตโนมัติ (no automatic activation)**
 

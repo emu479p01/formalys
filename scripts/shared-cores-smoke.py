@@ -47,9 +47,9 @@ def read(client, path: str, cookie: str):
 
 
 def seed(server, keys: dict[str, str]) -> None:
-    for app, key in keys.items():
+    for app, designer_key in keys.items():
         user = f"{app}-designer"
-        cookie = login(server.client, key)
+        cookie = login(server.client, designer_key)
         form = read(server.client, "/api/form", cookie)
         scope = {"X-Formalys-Scope": f"{user}/{app}"}
         changed = server.client.request(
@@ -287,8 +287,8 @@ def run(exe: str, legacy: str, root: Path, *, schema: int = 9, upgrade: str | No
         current.start()
         assert version(db) == schema, f"new server did not migrate to schema {schema}"
         assert snapshot(db) == before, "upgrade changed existing app data"
-        for app, key in keys.items():
-            cookie = login(current.client, key)
+        for app, designer_key in keys.items():
+            cookie = login(current.client, designer_key)
             form = read(current.client, "/api/form", cookie)
             assert "layers" not in form, f"{app} was bound implicitly"
             failures = []
