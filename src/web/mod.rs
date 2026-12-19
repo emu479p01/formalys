@@ -1,4 +1,5 @@
 mod catalog;
+mod csv_import;
 mod db;
 mod form;
 mod history;
@@ -156,6 +157,7 @@ fn routes(state: Shared) -> Router {
         .route("/api/catalog", get(api).post(api))
         .route("/api/export", get(api))
         .route("/api/import", post(api))
+        .route("/api/import-csv", post(api))
         .route("/api/login", post(api))
         .route("/api/logout", post(api))
         .route("/api/form", get(api).post(api))
@@ -308,6 +310,7 @@ async fn api(
             "/api/catalog" => Action::Data(Data::Catalog),
             "/api/export" => Action::Data(Data::Export),
             "/api/import" => Action::Data(Data::Import(bytes.to_vec())),
+            "/api/import-csv" => Action::Data(Data::ImportCsv(bytes.to_vec())),
             "/api/form" if method == Method::POST => Action::Save(bytes.to_vec()),
             _ => Action::Read,
         };
@@ -601,6 +604,104 @@ mod tests {
             .unwrap_err()
             .0,
             412
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn csv_import_route_requires_session_and_matching_scope() {
+        let c = Context {
+            env: "DEV".into(),
+            origin: "https://demo.test:8443".into(),
+            instance: "demo".into(),
+        };
+        let path = std::env::temp_dir().join(format!("formalys-{}.db", db::random().unwrap()));
+        let mut conn = db::open(&path, &c, true).unwrap();
+        let key = db::issue(&mut conn, &c, "alice", "designer", "inventory").unwrap();
+        let token = db::login(&mut conn, &key).unwrap();
+        let state = Arc::new(Runtime {
+            context: c,
+            db: Mutex::new(conn),
+            attempts: Mutex::new(Vec::new()),
+            slots: tokio::sync::Semaphore::new(1),
+        });
+        let mut headers = HeaderMap::new();
+        headers.insert(header::COOKIE, format!("{COOKIE}={token}").parse().unwrap());
+        let body = r#"{"csv":"Item\nwidget\n"}"#;
+        let preview = api(
+            State(state.clone()),
+            Method::POST,
+            "/api/import-csv".parse().unwrap(),
+            headers.clone(),
+            Ok(Bytes::from(body)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(preview.status(), 200);
+        let bytes = axum::body::to_bytes(preview.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(v["count"], 1);
+        assert_eq!(v["ignored_id_column"], false);
+        assert!(v["token"].as_str().is_some_and(|t| t.len() == 64));
+        let apply = format!(
+            r#"{{"csv":"Item\nwidget\n","token":"{}"}}"#,
+            v["token"].as_str().unwrap()
+        );
+        assert_eq!(
+            api(
+                State(state.clone()),
+                Method::POST,
+                "/api/import-csv".parse().unwrap(),
+                headers.clone(),
+                Ok(Bytes::from(apply)),
+            )
+            .await
+            .unwrap()
+            .status(),
+            200
+        );
+        assert_eq!(
+            api(
+                State(state.clone()),
+                Method::POST,
+                "/api/import-csv".parse().unwrap(),
+                HeaderMap::new(),
+                Ok(Bytes::from(body)),
+            )
+            .await
+            .unwrap_err()
+            .0,
+            401
+        );
+        let mut mismatch = headers.clone();
+        mismatch.insert("x-formalys-scope", "bob/orders".parse().unwrap());
+        assert_eq!(
+            api(
+                State(state.clone()),
+                Method::POST,
+                "/api/import-csv".parse().unwrap(),
+                mismatch,
+                Ok(Bytes::from(body)),
+            )
+            .await
+            .unwrap_err()
+            .0,
+            412
+        );
+        assert_eq!(
+            api(
+                State(state.clone()),
+                Method::POST,
+                "/api/import-csv".parse().unwrap(),
+                headers,
+                Ok(Bytes::from("{")),
+            )
+            .await
+            .unwrap_err()
+            .0,
+            422
         );
         std::fs::remove_file(path).unwrap();
     }

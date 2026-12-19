@@ -2577,4 +2577,457 @@ mod tests {
         );
         assert_eq!(views_get(&mut db, &c, &t), json!([]));
     }
+
+    fn import_csv(db: &mut Connection, c: &Context, token: &str, v: &Value) -> Result<Value> {
+        call(db, c, token, Data::ImportCsv(v.to_string().into_bytes()))
+    }
+    fn csv_form(db: &mut Connection, c: &Context, token: &str) {
+        let form = json!({"revision":1,"title":"Inventory","fields":[
+            {"label":"Name","kind":"text","required":true},
+            {"label":"Qty","kind":"number","required":false},
+            {"label":"When","kind":"date","required":false},
+            {"label":"Ok","kind":"checkbox","required":false},
+            {"label":"Colour","kind":"choice","required":false,"options":["Red","Blue"]},
+            {"label":"Parent","kind":"reference","required":false}]});
+        dispatch(db, c, token, Action::Save(form.to_string().into_bytes())).unwrap();
+    }
+    fn bodies(db: &Connection, app: &str) -> Vec<String> {
+        db.prepare("SELECT body FROM records WHERE app=? ORDER BY id")
+            .unwrap()
+            .query_map([app], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn csv_import_previews_then_appends_without_touching_existing_rows() {
+        let (mut db, c, t) = setup();
+        csv_form(&mut db, &c, &t);
+        let kept = change(
+            &mut db,
+            &c,
+            &t,
+            json!({"op":"create","revision":2,"values":["kept",1,null,true,"Red",null]}),
+        )
+        .unwrap()["id"]
+            .clone();
+        let csv = "Name,Qty,When,Ok,Colour,Parent\n\
+            \"say \"\"hi\"\", there\",2.5,2026-01-02,Yes,Red,\n\
+            second,,,No,Blue,\n";
+        let preview = import_csv(&mut db, &c, &t, &json!({"csv":csv})).unwrap();
+        assert_eq!(preview["count"], 2);
+        assert_eq!(preview["revision"], 2);
+        assert_eq!(preview["ignored_id_column"], false);
+        assert_eq!(total(&db, "inventory"), 1);
+        let applied = import_csv(
+            &mut db,
+            &c,
+            &t,
+            &json!({"csv":csv,"token":preview["token"]}),
+        )
+        .unwrap();
+        assert_eq!(applied, json!({"ok":true,"imported":2,"revision":2}));
+        assert_eq!(total(&db, "inventory"), 3);
+        let rows = bodies(&db, "inventory");
+        assert_eq!(
+            rows[0],
+            json!(["kept", 1, null, true, "Red", null]).to_string()
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&rows[1]).unwrap()[0],
+            "say \"hi\", there"
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&rows[2]).unwrap(),
+            json!(["second", null, null, false, "Blue", null])
+        );
+        let listed = call(&mut db, &c, &t, Data::List(Default::default())).unwrap();
+        assert_eq!(listed["records"][2]["id"], kept);
+        let log = dispatch(&mut db, &c, &t, Action::Audit)
+            .unwrap()
+            .to_string();
+        assert!(
+            log.contains("record.import_csv.preview") && log.contains("record.import_csv.apply")
+        );
+        assert!(!log.contains("say") && !log.contains("second") && !log.contains("kept"));
+    }
+
+    #[test]
+    fn csv_import_reads_bom_crlf_quotes_and_optional_id() {
+        let (mut db, c, t) = setup();
+        csv_form(&mut db, &c, &t);
+        let csv = "\u{feff}\"Name\",\"Qty\",\"When\",\"Ok\",\"Colour\",\"Parent\"\r\n\
+            \"say \"\"hi\"\", there\",\"1\",\"\",\"true\",\"Red\",\"\"\r\n";
+        let preview = import_csv(&mut db, &c, &t, &json!({"csv":csv})).unwrap();
+        assert_eq!(preview["ignored_id_column"], false);
+        import_csv(
+            &mut db,
+            &c,
+            &t,
+            &json!({"csv":csv,"token":preview["token"]}),
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&bodies(&db, "inventory")[0]).unwrap()[0],
+            "say \"hi\", there"
+        );
+        // Quoted newlines parse, then text validation refuses the control character.
+        let broken = "Name,Qty,When,Ok,Colour,Parent\n\"line\nbreak\",,,,,\n";
+        let err = import_csv(&mut db, &c, &t, &json!({"csv":broken})).unwrap_err();
+        assert_eq!((err.0, err.1), (422, "csv row failed form validation"));
+        assert!(!err.1.contains("line") && !err.1.contains("break"));
+        assert_eq!(total(&db, "inventory"), 1);
+
+        let with_id = "ID,Name,Qty,When,Ok,Colour,Parent\n9,from-id,,,,,\n";
+        let preview = import_csv(&mut db, &c, &t, &json!({"csv":with_id})).unwrap();
+        assert_eq!(preview["ignored_id_column"], true);
+        assert_eq!(preview["count"], 1);
+        import_csv(
+            &mut db,
+            &c,
+            &t,
+            &json!({"csv":with_id,"token":preview["token"]}),
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&bodies(&db, "inventory")[1]).unwrap()[0],
+            "from-id"
+        );
+    }
+
+    #[test]
+    fn csv_import_round_trips_report_csv_export() {
+        let (mut db, c, t) = setup();
+        csv_form(&mut db, &c, &t);
+        let parent = change(
+            &mut db,
+            &c,
+            &t,
+            json!({"op":"create","revision":2,"values":["parent",1,null,true,"Red",null]}),
+        )
+        .unwrap()["id"]
+            .as_i64()
+            .unwrap();
+        change(
+            &mut db,
+            &c,
+            &t,
+            json!({"op":"create","revision":2,"values":["child",2.5,"2026-01-02",false,"Blue",parent]}),
+        )
+        .unwrap();
+        let (_, exported) = csv(&mut db, &c, &t, "").unwrap();
+        assert!(exported.starts_with('\u{feff}'));
+        assert!(exported.contains("#"));
+        let preview = import_csv(&mut db, &c, &t, &json!({"csv":exported})).unwrap();
+        assert_eq!(preview["count"], 2);
+        assert_eq!(preview["ignored_id_column"], true);
+        import_csv(
+            &mut db,
+            &c,
+            &t,
+            &json!({"csv":exported,"token":preview["token"]}),
+        )
+        .unwrap();
+        assert_eq!(total(&db, "inventory"), 4);
+        let rows = bodies(&db, "inventory");
+        let first: Value = serde_json::from_str(&rows[0]).unwrap();
+        let copied: Value = serde_json::from_str(&rows[3]).unwrap();
+        assert_eq!(copied[0], first[0]);
+        assert_eq!(copied[3], first[3]);
+        assert_eq!(copied[4], first[4]);
+        let child: Value = serde_json::from_str(&rows[1]).unwrap();
+        let copied_child: Value = serde_json::from_str(&rows[2]).unwrap();
+        assert_eq!(copied_child[0], child[0]);
+        assert_eq!(copied_child[5], parent);
+    }
+
+    #[test]
+    fn csv_import_accepts_checkbox_spellings_and_hashed_references() {
+        let (mut db, c, t) = setup();
+        csv_form(&mut db, &c, &t);
+        let parent = change(
+            &mut db,
+            &c,
+            &t,
+            json!({"op":"create","revision":2,"values":["parent",null,null,null,null,null]}),
+        )
+        .unwrap()["id"]
+            .as_i64()
+            .unwrap();
+        for (i, flag) in ["Yes", "No", "true", "false", "1", "0", "YES", "FALSE"]
+            .into_iter()
+            .enumerate()
+        {
+            let csv = format!("Name,Qty,When,Ok,Colour,Parent\nrow{i},,,{flag},,\n");
+            let preview = import_csv(&mut db, &c, &t, &json!({"csv":csv})).unwrap();
+            import_csv(
+                &mut db,
+                &c,
+                &t,
+                &json!({"csv":csv,"token":preview["token"]}),
+            )
+            .unwrap();
+        }
+        let flags: Vec<Value> = bodies(&db, "inventory")
+            .into_iter()
+            .skip(1)
+            .map(|body| serde_json::from_str::<Value>(&body).unwrap()[3].clone())
+            .collect();
+        assert_eq!(
+            flags,
+            vec![
+                json!(true),
+                json!(false),
+                json!(true),
+                json!(false),
+                json!(true),
+                json!(false),
+                json!(true),
+                json!(false)
+            ]
+        );
+        for cell in [format!("#{parent}"), parent.to_string()] {
+            let csv = format!("Name,Qty,When,Ok,Colour,Parent\nref,,,,,{cell}\n");
+            let preview = import_csv(&mut db, &c, &t, &json!({"csv":csv})).unwrap();
+            import_csv(
+                &mut db,
+                &c,
+                &t,
+                &json!({"csv":csv,"token":preview["token"]}),
+            )
+            .unwrap();
+        }
+        let refs: Vec<Value> = bodies(&db, "inventory")
+            .into_iter()
+            .rev()
+            .take(2)
+            .map(|body| serde_json::from_str::<Value>(&body).unwrap()[5].clone())
+            .collect();
+        assert_eq!(refs, vec![json!(parent), json!(parent)]);
+        let missing = "Name,Qty,When,Ok,Colour,Parent\nbad,,,,,#999\n";
+        let err = import_csv(&mut db, &c, &t, &json!({"csv":missing})).unwrap_err();
+        assert_eq!(err.0, 422);
+        assert_eq!(err.1, "referenced record does not exist");
+        assert!(!err.1.contains("999") && !err.1.contains("bad"));
+        assert_eq!(total(&db, "inventory"), 11);
+    }
+
+    #[test]
+    fn csv_import_rejects_bad_input_without_writing_rows() {
+        let (mut db, c, t) = setup();
+        csv_form(&mut db, &c, &t);
+        change(
+            &mut db,
+            &c,
+            &t,
+            json!({"op":"create","revision":2,"values":["kept",null,null,null,null,null]}),
+        )
+        .unwrap();
+        let before = bodies(&db, "inventory");
+        let header = "Name,Qty,When,Ok,Colour,Parent\n";
+        let cases = [
+            (
+                format!("{header}ok,nope,,,,\n"),
+                422,
+                "invalid number in csv",
+            ),
+            (
+                format!("{header}ok,,,maybe,,\n"),
+                422,
+                "invalid checkbox in csv",
+            ),
+            (
+                format!("{header},,,,,\n"),
+                422,
+                "csv row failed form validation",
+            ),
+            (
+                format!("{header}ok,,,,Green,\n"),
+                422,
+                "csv row failed form validation",
+            ),
+            (
+                "Wrong,Qty,When,Ok,Colour,Parent\nok,,,,,\n".into(),
+                422,
+                "csv headers do not match form fields",
+            ),
+            (
+                format!("{header}ok,1\n"),
+                422,
+                "csv row column count mismatch",
+            ),
+            (format!("{header}\"unclosed\n"), 422, "invalid csv syntax"),
+            (format!("{header}\"ok\"x,,,,,\n"), 422, "invalid csv syntax"),
+            (header.into(), 422, "csv has no records"),
+            (
+                format!(
+                    "{header}{}",
+                    (0..101).map(|i| format!("r{i},,,,,\n")).collect::<String>()
+                ),
+                422,
+                "csv import is limited to 100 rows",
+            ),
+            (
+                "x".repeat(24_001),
+                413,
+                "csv import is larger than 24000 bytes",
+            ),
+            (
+                format!("{header}ok,,,,,nope\n"),
+                422,
+                "invalid reference in csv",
+            ),
+        ];
+        for (csv, status, message) in cases {
+            let err = import_csv(&mut db, &c, &t, &json!({"csv":csv})).unwrap_err();
+            assert_eq!((err.0, err.1), (status, message), "{message}");
+            assert!(
+                !err.1.contains("nope")
+                    && !err.1.contains("maybe")
+                    && !err.1.contains("Green")
+                    && !err.1.contains("unclosed")
+                    && !err.1.contains("Wrong")
+            );
+        }
+        assert_eq!(
+            import_csv(&mut db, &c, &t, &json!({"csv":header,"extra":1}))
+                .unwrap_err()
+                .0,
+            422
+        );
+        assert_eq!(bodies(&db, "inventory"), before);
+        let log = dispatch(&mut db, &c, &t, Action::Audit)
+            .unwrap()
+            .to_string();
+        assert!(log.contains("record.import_csv.preview"));
+        assert!(!log.contains("nope") && !log.contains("maybe") && !log.contains("Green"));
+    }
+
+    #[test]
+    fn csv_import_tokens_are_single_use_and_not_cross_replayed() {
+        let (mut db, c, t) = setup();
+        csv_form(&mut db, &c, &t);
+        change(
+            &mut db,
+            &c,
+            &t,
+            json!({"op":"create","revision":2,"values":["kept",null,null,null,null,null]}),
+        )
+        .unwrap();
+        let csv = "Name,Qty,When,Ok,Colour,Parent\nfresh,,,,,\n";
+        let preview = import_csv(&mut db, &c, &t, &json!({"csv":csv})).unwrap();
+        let commit = json!({"csv":csv,"token":preview["token"]});
+        let changed =
+            json!({"csv":"Name,Qty,When,Ok,Colour,Parent\nother,,,,,\n","token":preview["token"]});
+        assert_eq!(import_csv(&mut db, &c, &t, &changed).unwrap_err().0, 409);
+        import_csv(&mut db, &c, &t, &commit).unwrap();
+        assert_eq!(import_csv(&mut db, &c, &t, &commit).unwrap_err().0, 409);
+
+        let preview = import_csv(&mut db, &c, &t, &json!({"csv":csv})).unwrap();
+        db.execute("UPDATE import_previews SET expires=unixepoch()", [])
+            .unwrap();
+        assert_eq!(
+            import_csv(
+                &mut db,
+                &c,
+                &t,
+                &json!({"csv":csv,"token":preview["token"]})
+            )
+            .unwrap_err()
+            .0,
+            409
+        );
+
+        let preview = import_csv(&mut db, &c, &t, &json!({"csv":csv})).unwrap();
+        let mut form = dispatch(&mut db, &c, &t, Action::Read).unwrap();
+        for key in ["app", "user", "editable", "is_admin", "can_write"] {
+            form.as_object_mut().unwrap().remove(key);
+        }
+        dispatch(&mut db, &c, &t, Action::Save(form.to_string().into_bytes())).unwrap();
+        assert_eq!(
+            import_csv(
+                &mut db,
+                &c,
+                &t,
+                &json!({"csv":csv,"token":preview["token"]})
+            )
+            .unwrap_err()
+            .0,
+            409
+        );
+
+        let package = export(&mut db, &c, &t).unwrap();
+        let json_preview = import(&mut db, &c, &t, &json!({"package":package})).unwrap();
+        assert_eq!(
+            import_csv(
+                &mut db,
+                &c,
+                &t,
+                &json!({"csv":csv,"token":json_preview["token"]})
+            )
+            .unwrap_err()
+            .0,
+            409
+        );
+        let csv_preview = import_csv(&mut db, &c, &t, &json!({"csv":csv})).unwrap();
+        assert_eq!(
+            import(
+                &mut db,
+                &c,
+                &t,
+                &json!({"package":package,"token":csv_preview["token"]})
+            )
+            .unwrap_err()
+            .0,
+            409
+        );
+        assert_eq!(total(&db, "inventory"), 2);
+    }
+
+    #[test]
+    fn csv_import_permissions_match_json_import() {
+        let (mut db, mut c, t) = setup();
+        csv_form(&mut db, &c, &t);
+        let viewer = session(&mut db, &c, "bob", "viewer", "inventory");
+        let admin = session(&mut db, &c, "boss", "app-admin", "inventory");
+        let csv = "Name,Qty,When,Ok,Colour,Parent\nperm,,,,,\n";
+        let ask = json!({"csv":csv});
+        for token in [&viewer, &admin] {
+            assert_eq!(import_csv(&mut db, &c, token, &ask).unwrap_err().0, 403);
+        }
+        dispatch(&mut db, &c, &admin, grant("bob", true)).unwrap();
+        let preview = import_csv(&mut db, &c, &viewer, &ask).unwrap();
+        assert_eq!(preview["count"], 1);
+        import_csv(
+            &mut db,
+            &c,
+            &viewer,
+            &json!({"csv":csv,"token":preview["token"]}),
+        )
+        .unwrap();
+        dispatch(&mut db, &c, &admin, grant("bob", false)).unwrap();
+        assert_eq!(import_csv(&mut db, &c, &viewer, &ask).unwrap_err().0, 403);
+        for env in ["UAT", "PROD"] {
+            c.env = env.into();
+            assert_eq!(import_csv(&mut db, &c, &t, &ask).unwrap_err().0, 403);
+        }
+        c.env = "DEV".into();
+        assert_eq!(total(&db, "inventory"), 1);
+        let log = dispatch(&mut db, &c, &t, Action::Audit)
+            .unwrap()
+            .to_string();
+        assert!(!log.contains("perm"));
+        let events = dispatch(&mut db, &c, &t, Action::Audit).unwrap();
+        assert!(
+            events["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|e| e["action"]
+                    .as_str()
+                    .is_some_and(|a| a.starts_with("record.import_csv")))
+                .all(|e| e["target"].is_null() && e["revision"] == 2)
+        );
+    }
 }
