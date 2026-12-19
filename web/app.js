@@ -1071,20 +1071,109 @@ let recordDirty = false;
 let recordsAppliedQ = "";
 let appContext = null;
 let reportLoadSeq = 0;
+let reportCsvSeq = 0;
+let reportDisplayedQ = "";
 let reportReturnFocus = null;
+const REPORT_CSV_FILENAME = /^[a-z0-9-]+-records-r[0-9]+\.csv$/;
 function reportScope() {
   return saved ? saved.user + "/" + saved.app : "";
 }
+function clearReportStatus() {
+  const status = $("report-status");
+  if (!status) return;
+  status.hidden = true;
+  status.textContent = "";
+}
+function showReportStatus(message) {
+  const status = $("report-status");
+  if (!status) return;
+  status.textContent = message;
+  status.hidden = !message;
+}
 function resetReportPanel() {
   reportLoadSeq++;
+  reportCsvSeq++;
+  reportDisplayedQ = "";
   document.body.classList.remove("report-open");
   const panel = $("record-report");
   if (!panel) return;
   panel.hidden = true;
   panel.querySelector(".report-meta")?.replaceChildren();
   panel.querySelector(".report-scroll")?.replaceChildren();
+  clearReportStatus();
   const printBtn = $("btn-report-print");
   if (printBtn) printBtn.disabled = true;
+  const csvBtn = $("btn-report-csv");
+  if (csvBtn) csvBtn.disabled = true;
+}
+function reportCsvFilenameFromDisposition(header) {
+  if (!header) return "records.csv";
+  const quoted = header.match(/filename\*?=(?:UTF-8''|")?([^";\n]+)/i);
+  const raw = quoted?.[1]?.replace(/^"|"$/g, "").trim();
+  if (raw && REPORT_CSV_FILENAME.test(raw)) return raw;
+  return "records.csv";
+}
+async function downloadReportCsv() {
+  const csvBtn = $("btn-report-csv");
+  if (csvBtn?.disabled) return;
+  if (!saved || !appContext || $("record-report")?.hidden) return;
+  const seq = ++reportCsvSeq;
+  const scope = reportScope();
+  const q = reportDisplayedQ;
+  clearReportStatus();
+  const headers = { "X-Formalys-Scope": saved.user + "/" + saved.app };
+  try {
+    const response = await fetch(
+      "/api/report.csv?" + new URLSearchParams({ q }),
+      { headers, cache: "no-store", credentials: "same-origin" },
+    );
+    if (
+      seq !== reportCsvSeq ||
+      scope !== reportScope() ||
+      $("record-report")?.hidden
+    )
+      return;
+    const contentType = (response.headers.get("Content-Type") || "").toLowerCase();
+    if (!response.ok || !contentType.startsWith("text/csv")) {
+      const result = await response.json().catch(() => ({}));
+      throw Object.assign(
+        new Error(result.error || "Could not download the CSV. Please retry."),
+        { status: response.status },
+      );
+    }
+    const blob = await response.blob();
+    if (
+      seq !== reportCsvSeq ||
+      scope !== reportScope() ||
+      $("record-report")?.hidden
+    )
+      return;
+    const filename = reportCsvFilenameFromDisposition(
+      response.headers.get("Content-Disposition"),
+    );
+    const url = URL.createObjectURL(blob);
+    const link = el("a");
+    link.href = url;
+    link.download = filename;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  } catch (e) {
+    if (
+      seq !== reportCsvSeq ||
+      scope !== reportScope() ||
+      $("record-report")?.hidden
+    )
+      return;
+    if ([401, 412].includes(e.status)) return failure(e);
+    const message =
+      e.status === 413
+        ? e.message ||
+          "Too many matching records for one report. Narrow your search and try again."
+        : e.message || "Could not download the CSV. Please retry.";
+    showReportStatus(message);
+  }
 }
 function closeReport() {
   const focus = reportReturnFocus;
@@ -1162,6 +1251,7 @@ async function openRecordReport(q) {
   resetReportPanel();
   reportLoadSeq = seq;
   $("btn-report-print").disabled = true;
+  $("btn-report-csv").disabled = true;
   try {
     const data = await request(
       "report?" + new URLSearchParams({ q: q ?? "" }),
@@ -1170,14 +1260,17 @@ async function openRecordReport(q) {
     if (data.app !== saved.app) return;
     document.body.classList.add("report-open");
     $("record-report").hidden = false;
+    reportDisplayedQ = q ?? "";
     const ready = renderReportView(data, q ?? "");
     $("btn-report-print").disabled = !ready;
+    $("btn-report-csv").disabled = !ready;
     $("btn-report-close").focus();
   } catch (e) {
     if (seq !== reportLoadSeq || scope !== reportScope()) return;
     if ([401, 412].includes(e.status)) return failure(e);
     document.body.classList.add("report-open");
     $("record-report").hidden = false;
+    reportDisplayedQ = "";
     const message =
       e.status === 413
         ? e.message ||
@@ -1185,6 +1278,7 @@ async function openRecordReport(q) {
         : e.message || "Could not load the report. Please retry.";
     renderReportFailure(message, "report-empty");
     $("btn-report-print").disabled = true;
+    $("btn-report-csv").disabled = true;
     $("btn-report-close").focus();
   }
 }
@@ -1700,6 +1794,7 @@ on("btn-report-print", () => {
   if ($("btn-report-print").disabled) return;
   window.print();
 });
+on("btn-report-csv", () => downloadReportCsv());
 document.addEventListener("keydown", (e) => {
   if ($("record-report")?.hidden) return;
   if (e.key === "Escape") {

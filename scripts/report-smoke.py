@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
-"""Local synthetic HTTPS acceptance smoke for GET /api/report.
+"""Local synthetic HTTPS acceptance smoke for GET /api/report and /api/report.csv.
 
 Reuses scripts/web-smoke.py via runpy. Python stdlib + openssl.
 Loopback TLS only. Temporary directory. Never logs credentials or keys.
 The 2 MiB byte limit is not exercised here: a text value is capped at
 500 characters and a form at 32 fields, so 250 rows cannot reach 2 MiB
 through the public API. The 250-match limit is exercised end to end.
+Text values cannot contain control characters, so an embedded newline
+cannot be planted through the public records API; CSV quoting is still
+parsed with the csv module after the BOM is stripped.
 """
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import os
 import runpy
@@ -31,6 +36,16 @@ Q_MARK = "rpt-q-marker-7f3a"
 V_MARK = "rpt-value-secret-91bc"
 TITLE = "Report smoke form"
 TOP_KEYS = {"app", "title", "revision", "fields", "rows"}
+CSV_APP = "csvkinds"
+CSV_TITLE = "CSV kinds form"
+CSV_FIELDS = [
+    {"label": "=Name", "kind": "text", "required": True},
+    {"label": "Qty", "kind": "number", "required": False},
+    {"label": "Done", "kind": "checkbox", "required": False},
+    {"label": "Parent", "kind": "reference", "required": False},
+]
+FORMULA_PREFIX = ("=", "+", "-", "@", "\t", "\r")
+BOM = b"\xef\xbb\xbf"
 
 
 def die(msg: str, code: int = 2) -> None:
@@ -71,6 +86,15 @@ def report(client: Any, cookie: str | None, q: str | None = None, raw: str | Non
     return client.request("GET", path, cookie=cookie, origin=kw.pop("origin", None), **kw)
 
 
+def report_csv(client: Any, cookie: str | None, q: str | None = None, raw: str | None = None, **kw: Any) -> Any:
+    path = "/api/report.csv"
+    if raw is not None:
+        path += raw
+    elif q is not None:
+        path += "?" + urlencode({"q": q})
+    return client.request("GET", path, cookie=cookie, origin=kw.pop("origin", None), **kw)
+
+
 def records_ids(client: Any, cookie: str, q: str | None = None) -> list[int]:
     ids: list[int] = []
     page = 1
@@ -86,13 +110,21 @@ def records_ids(client: Any, cookie: str, q: str | None = None) -> list[int]:
         page += 1
 
 
-def create(client: Any, cookie: str, revision: int, vals: list[Any], failures: list[str]) -> None:
+def create(
+    client: Any,
+    cookie: str,
+    revision: int,
+    vals: list[Any],
+    failures: list[str],
+    user: str = "alice",
+    app: str = "inventory",
+) -> None:
     resp = client.request(
         "POST",
         "/api/records",
         body={"op": "create", "revision": revision, "values": vals},
         cookie=cookie,
-        extra_headers=scope("alice", "inventory"),
+        extra_headers=scope(user, app),
     )
     expect(resp.status == 200, "record create failed", failures)
 
@@ -171,7 +203,7 @@ def check_filter(client: Any, alice: str, failures: list[str]) -> None:
 
 def check_roles(client: Any, cookies: dict[str, str], all_ids: list[int], failures: list[str]) -> None:
     for name, cookie in cookies.items():
-        if name == "ledger designer":
+        if name in {"ledger designer", "csv designer", "csv viewer"}:
             continue
         resp = report(client, cookie)
         expect(resp.status == 200, f"{name} report was refused", failures)
@@ -196,6 +228,284 @@ def check_limit(client: Any, alice: str, revision: int, failures: list[str]) -> 
     expect(narrowed.status == 200 and len((json_of(narrowed) or {}).get("rows") or []) == 1, "narrowed report after 413 failed", failures)
     paged = json_of(client.request("GET", "/api/records?page=1", cookie=alice, origin=None)) or {}
     expect(paged.get("total") == 251, "records API changed after report refusal", failures)
+
+
+def json_content_type(resp: Any) -> bool:
+    ctype = (resp.header("content-type") or "").split(";")[0].strip().lower()
+    return ctype == "application/json"
+
+
+def csv_refusal(resp: Any, allowed: set[int]) -> bool:
+    body = resp.body or b""
+    return (
+        denied(resp, allowed)
+        and json_content_type(resp)
+        and not body.startswith(BOM)
+        and b"text/csv" not in body
+        and b'"ID"' not in body
+    )
+
+
+def every_cell_quoted(payload: str) -> bool:
+    i = 0
+    n = len(payload)
+    if n == 0 or not payload.endswith("\r\n"):
+        return False
+    while i < n:
+        first = True
+        while True:
+            if not first:
+                if i >= n or payload[i] != ",":
+                    return False
+                i += 1
+            first = False
+            if i >= n or payload[i] != '"':
+                return False
+            i += 1
+            closed = False
+            while i < n:
+                if payload[i] == '"':
+                    if i + 1 < n and payload[i + 1] == '"':
+                        i += 2
+                        continue
+                    i += 1
+                    closed = True
+                    break
+                i += 1
+            if not closed:
+                return False
+            if i < n and payload[i] == ",":
+                continue
+            break
+        if payload[i : i + 2] != "\r\n":
+            return False
+        i += 2
+    return True
+
+
+def parse_csv(resp: Any, failures: list[str], label: str) -> list[list[str]]:
+    raw = resp.body or b""
+    expect(raw.startswith(BOM), f"{label} CSV missing UTF-8 BOM", failures)
+    payload = raw[len(BOM) :] if raw.startswith(BOM) else raw
+    expect(b"\n" not in payload.replace(b"\r\n", b""), f"{label} CSV had a bare LF", failures)
+    try:
+        text = payload.decode("utf-8")
+    except UnicodeDecodeError:
+        expect(False, f"{label} CSV was not UTF-8", failures)
+        return []
+    expect(every_cell_quoted(text), f"{label} CSV cells were not all double-quoted with CRLF", failures)
+    try:
+        rows = list(csv.reader(io.StringIO(text)))
+    except csv.Error:
+        expect(False, f"{label} CSV did not parse", failures)
+        return []
+    return rows
+
+
+def render_cell(kind: str, value: Any) -> str:
+    if value is None:
+        return ""
+    if kind == "reference":
+        return f"#{value}"
+    if kind == "checkbox":
+        return "Yes" if value is True else "No"
+    if isinstance(value, str):
+        return value
+    return str(value)
+
+
+def guarded(cell: str, numeric: bool) -> str:
+    if not numeric and cell.startswith(FORMULA_PREFIX):
+        return "'" + cell
+    return cell
+
+
+def expected_csv_rows(body: dict[str, Any]) -> list[list[str]]:
+    fields = body.get("fields") if isinstance(body.get("fields"), list) else []
+    header = ["ID"] + [str(f.get("label") or "") for f in fields if isinstance(f, dict)]
+    rows = [[guarded(cell, False) for cell in header]]
+    for row in body.get("rows") or []:
+        if not isinstance(row, dict):
+            continue
+        values = row.get("values") if isinstance(row.get("values"), list) else []
+        cells = [str(row.get("id"))]
+        for i, field in enumerate(fields):
+            if not isinstance(field, dict):
+                continue
+            value = values[i] if i < len(values) else None
+            kind = str(field.get("kind") or "")
+            rendered = render_cell(kind, value)
+            numeric = kind == "number" and isinstance(value, (int, float)) and not isinstance(value, bool)
+            cells.append(guarded(rendered, numeric))
+        rows.append(cells)
+    return rows
+
+
+def csv_success_headers(resp: Any, app: str, revision: int, failures: list[str], label: str) -> None:
+    expect(resp.status == 200, f"{label} CSV GET failed", failures)
+    expect(resp.header("content-type") == "text/csv; charset=utf-8", f"{label} CSV Content-Type mismatch", failures)
+    expect(
+        resp.header("content-disposition") == f'attachment; filename="{app}-records-r{revision}.csv"',
+        f"{label} CSV Content-Disposition mismatch",
+        failures,
+    )
+    expect(resp.header("cache-control") == "no-store", f"{label} CSV missing no-store", failures)
+    expect(resp.header("x-content-type-options") == "nosniff", f"{label} CSV missing nosniff", failures)
+    expect(bool(resp.header("content-security-policy")), f"{label} CSV missing CSP", failures)
+
+
+def check_csv_equal(client: Any, cookie: str, failures: list[str], label: str, q: str | None = None) -> dict[str, Any]:
+    json_resp = report(client, cookie, q=q)
+    csv_resp = report_csv(client, cookie, q=q)
+    body = json_of(json_resp) if json_resp.status == 200 else {}
+    body = body if isinstance(body, dict) else {}
+    app = str(body.get("app") or "")
+    revision = int(body.get("revision") or 0)
+    csv_success_headers(csv_resp, app, revision, failures, label)
+    parsed = parse_csv(csv_resp, failures, label)
+    expect(parsed == expected_csv_rows(body), f"{label} CSV rows differ from JSON report", failures)
+    if parsed:
+        expect(parsed[0][:1] == ["ID"], f"{label} CSV header did not start with ID", failures)
+        labels = [str(f.get("label") or "") for f in (body.get("fields") or []) if isinstance(f, dict)]
+        expect(parsed[0] == [guarded(cell, False) for cell in ["ID", *labels]], f"{label} CSV header labels mismatch", failures)
+        ids = [r.get("id") for r in (body.get("rows") or []) if isinstance(r, dict)]
+        expect([row[0] for row in parsed[1:]] == [str(i) for i in ids], f"{label} CSV ids/order mismatch", failures)
+    return body
+
+
+def check_csv_denials(client: Any, alice: str, failures: list[str]) -> None:
+    expect(csv_refusal(report_csv(client, None), {401}), "CSV without session was not 401 JSON", failures)
+    expect(csv_refusal(report_csv(client, "bogus-session"), {401}), "CSV with bogus session was not 401 JSON", failures)
+    bad_origin = report_csv(client, alice, origin="https://evil.test")
+    expect(
+        bad_origin.status in {400, 401, 403} and csv_refusal(bad_origin, {400, 401, 403}),
+        "CSV foreign Origin was not refused as JSON",
+        failures,
+    )
+    unknown = report_csv(client, alice, raw="?unknown=1")
+    expect(csv_refusal(unknown, {422}), "CSV unknown query key was not 422 JSON", failures)
+    long_q = report_csv(client, alice, q="q" * 101)
+    expect(csv_refusal(long_q, {422}), "CSV q over 100 chars was not 422 JSON", failures)
+    extra = report_csv(client, alice, raw="?q=a&extra=1")
+    expect(csv_refusal(extra, {422}), "CSV q plus unknown key was not 422 JSON", failures)
+
+
+def check_csv_inventory(client: Any, cookies: dict[str, str], revision: int, failures: list[str]) -> None:
+    alice = cookies["designer"]
+    check_csv_denials(client, alice, failures)
+    body = check_csv_equal(client, alice, failures, "inventory")
+    expect(body.get("revision") == revision, "inventory CSV revision mismatch", failures)
+    values = [v for r in (body.get("rows") or []) if isinstance(r, dict) for v in (r.get("values") or [])]
+    expect(None in values, "inventory CSV fixture lacked a null cell", failures)
+    expect(True in values, "inventory CSV fixture lacked a Yes checkbox", failures)
+    viewer = report_csv(client, cookies["viewer"])
+    csv_success_headers(viewer, "inventory", revision, failures, "viewer")
+    expect(parse_csv(viewer, failures, "viewer") == expected_csv_rows(body), "viewer CSV differed from designer report", failures)
+    for q in ("page-1", "100%", "ALPHA", "_", "%", "rpt-value", "zzz-no-match", ""):
+        filtered = check_csv_equal(client, alice, failures, f"inventory q={q!r}", q=q)
+        json_ids = [r.get("id") for r in ((json_of(report(client, alice, q=q)) or {}).get("rows") or [])]
+        csv_ids = [r.get("id") for r in (filtered.get("rows") or [])]
+        expect(csv_ids == json_ids, f"CSV q={q!r} ids differ from JSON report", failures)
+    # Formula, quoting and negative-number fixtures on the inventory text/number fields.
+    create(client, alice, revision, ['=1+1', None, None, True], failures)
+    create(client, alice, revision, ["+plus", None, None, True], failures)
+    create(client, alice, revision, ["-minus", None, None, True], failures)
+    create(client, alice, revision, ["@at", None, None, True], failures)
+    create(client, alice, revision, ['say "hi", there', -3, None, True], failures)
+    parsed = parse_csv(report_csv(client, alice), failures, "inventory fixtures")
+    flat = [cell for row in parsed for cell in row]
+    expect("'=1+1" in flat, "CSV did not guard text starting with =", failures)
+    expect("'+plus" in flat, "CSV did not guard text starting with +", failures)
+    expect("'-minus" in flat, "CSV did not guard text starting with -", failures)
+    expect("'@at" in flat, "CSV did not guard text starting with @", failures)
+    expect('say "hi", there' in flat, "CSV did not unescape doubled inner quotes", failures)
+    expect("-3" in flat and "'-3" not in flat, "CSV prefixed a negative number field", failures)
+    raw = (report_csv(client, alice).body or b"").decode("utf-8", "replace")
+    expect('"say ""hi"", there"' in raw, "CSV inner quotes were not doubled", failures)
+    newline = client.request(
+        "POST",
+        "/api/records",
+        body={"op": "create", "revision": revision, "values": ["line1\nline2", None, None, True]},
+        cookie=alice,
+        extra_headers=scope("alice", "inventory"),
+    )
+    expect(newline.status == 422, "records API accepted a text newline", failures)
+    report_csv(client, alice, q=Q_MARK)
+    report_csv(client, alice, q=V_MARK)
+
+
+def setup_csv_kinds(client: Any, cookies: dict[str, str], failures: list[str]) -> tuple[str, int]:
+    erin = cookies["csv designer"]
+    form = json_of(client.request("GET", "/api/form", cookie=erin, origin=None)) or {}
+    saved = client.request(
+        "POST",
+        "/api/form",
+        body=WEB["form_payload"](int(form.get("revision", 1)), CSV_TITLE, CSV_FIELDS),
+        cookie=erin,
+        extra_headers=scope("erin", CSV_APP),
+    )
+    expect(saved.status == 200, "csv kinds form save failed", failures)
+    revision = int((json_of(saved) or {}).get("revision", 2))
+    create(client, erin, revision, ["parent-row", 1, True, None], failures, user="erin", app=CSV_APP)
+    parent_ids = [r.get("id") for r in ((json_of(report(client, erin)) or {}).get("rows") or [])]
+    expect(len(parent_ids) == 1 and isinstance(parent_ids[0], int), "csv kinds parent id missing", failures)
+    parent = int(parent_ids[0]) if parent_ids else 1
+    create(client, erin, revision, ["=1+1", -3, False, parent], failures, user="erin", app=CSV_APP)
+    create(client, erin, revision, ["-text", None, None, None], failures, user="erin", app=CSV_APP)
+    create(client, erin, revision, ['quote "x"', 0, True, parent], failures, user="erin", app=CSV_APP)
+    return erin, revision
+
+
+def check_csv_kinds(client: Any, cookies: dict[str, str], revision: int, failures: list[str]) -> None:
+    erin = cookies["csv designer"]
+    body = check_csv_equal(client, erin, failures, "csvkinds")
+    expect(body.get("app") == CSV_APP and body.get("revision") == revision, "csvkinds report identity mismatch", failures)
+    parsed = parse_csv(report_csv(client, erin), failures, "csvkinds")
+    expect(parsed and parsed[0][1] == "'=Name", "CSV did not guard a label starting with =", failures)
+    flat_rows = parsed[1:] if parsed else []
+    rendered_refs = [cell for row in flat_rows for cell in row if cell.startswith("#")]
+    expect(bool(rendered_refs), "CSV missing reference #id rendering", failures)
+    expect(any("No" in row for row in flat_rows), "CSV missing boolean No", failures)
+    expect(any("Yes" in row for row in flat_rows), "CSV missing boolean Yes", failures)
+    expect(any(row.count("") >= 1 for row in flat_rows), "CSV missing empty null cell", failures)
+    expect(any("-3" in row and "'-3" not in row for row in flat_rows), "CSV kinds prefixed a negative number", failures)
+    expect(any("'-text" in row for row in flat_rows), "CSV kinds did not guard text starting with -", failures)
+    expect(any("'=1+1" in row for row in flat_rows), "CSV kinds did not guard text starting with =", failures)
+    viewer = report_csv(client, cookies["csv viewer"])
+    csv_success_headers(viewer, CSV_APP, revision, failures, "csvkinds viewer")
+    expect(parse_csv(viewer, failures, "csvkinds viewer") == parsed, "csvkinds viewer CSV mismatch", failures)
+    raw = (report_csv(client, erin).body or b"").decode("utf-8", "replace")
+    expect('"quote ""x"""' in raw, "csvkinds inner quotes were not doubled", failures)
+    # Parent JSON values stay numeric ids; CSV renders them as #id.
+    parents = [r.get("values", [None, None, None, None])[3] for r in (body.get("rows") or []) if isinstance(r, dict)]
+    expect(any(isinstance(v, int) for v in parents), "JSON report reference was not a numeric id", failures)
+    expect(all((v is None) or (f"#{v}" in [cell for row in flat_rows for cell in row]) for v in parents), "CSV reference cells mismatch", failures)
+
+
+def check_csv_limit(client: Any, alice: str, failures: list[str]) -> None:
+    over = report_csv(client, alice)
+    expect(csv_refusal(over, {413}), "CSV 251 matches were not refused with 413 JSON", failures)
+    expect(V_MARK not in over.text() and not (over.body or b"").startswith(BOM), "CSV 413 body carried CSV or a value", failures)
+    narrowed = report_csv(client, alice, q="fill-251")
+    csv_success_headers(narrowed, "inventory", int((json_of(report(client, alice, q="fill-251")) or {}).get("revision") or 0), failures, "narrowed CSV")
+    parsed = parse_csv(narrowed, failures, "narrowed CSV")
+    expect(len(parsed) == 2, "narrowed CSV after 413 did not return one data row", failures)
+    report_csv(client, alice, q=Q_MARK)
+    report_csv(client, alice, q=V_MARK)
+
+
+def check_csv_audit(client: Any, alice: str, failures: list[str]) -> None:
+    payload = audit_payload(client, alice)
+    events = payload.get("events") if isinstance(payload, dict) else None
+    expect(isinstance(events, list), "audit events missing for CSV", failures)
+    events = events if isinstance(events, list) else []
+    exports = [e for e in events if isinstance(e, dict) and e.get("action") == "report.export"]
+    expect(any(e.get("ok") is True for e in exports), "audit missing successful report.export", failures)
+    expect(any(e.get("ok") is False for e in exports), "audit missing refused report.export", failures)
+    blob = json.dumps(payload, ensure_ascii=True)
+    expect(Q_MARK not in blob, "audit leaked the CSV q value", failures)
+    expect(V_MARK not in blob, "audit leaked a CSV row value", failures)
+    expect(TITLE not in blob, "audit leaked the form title after CSV export", failures)
 
 
 def check_audit(client: Any, alice: str, failures: list[str]) -> None:
@@ -231,6 +541,8 @@ def run_suite(exe: str) -> list[str]:
             "viewer": cli.issue(db, "report", "DEV", origin, "bob", "viewer", "inventory"),
             "admin": cli.issue(db, "report", "DEV", origin, "dana", "app-admin", "inventory"),
             "ledger designer": cli.issue(db, "report", "DEV", origin, "carol", "designer", "ledger"),
+            "csv designer": cli.issue(db, "report", "DEV", origin, "erin", "designer", CSV_APP),
+            "csv viewer": cli.issue(db, "report", "DEV", origin, "gina", "viewer", CSV_APP),
         }
         server = WEB["Server"](exe, db, "report", "DEV", origin, cert, key, host, port, context)
         try:
@@ -278,11 +590,17 @@ def run_suite(exe: str) -> list[str]:
             expect(listed.get("page") == 2 and listed.get("total") == len(names), "records API pagination broke", failures)
             expect(client.request("GET", "/api/form", cookie=alice, origin=None).status == 200, "form API broke", failures)
             expect(client.request("GET", "/api/members", cookie=cookies["admin"], origin=None).status == 200, "members API broke", failures)
+            _, csv_revision = setup_csv_kinds(client, cookies, failures)
+            check_csv_inventory(client, cookies, revision, failures)
+            check_csv_kinds(client, cookies, csv_revision, failures)
             check_limit(client, alice, revision, failures)
+            check_csv_limit(client, alice, failures)
             check_audit(client, alice, failures)
+            check_csv_audit(client, alice, failures)
             out = client.request("POST", "/api/logout", body={}, cookie=alice)
             expect(out.status == 200, "logout failed", failures)
             expect(denied(report(client, alice), {401}), "report after logout was not 401", failures)
+            expect(csv_refusal(report_csv(client, alice), {401}), "CSV after logout was not 401 JSON", failures)
         finally:
             server.stop()
     return failures
@@ -311,6 +629,7 @@ def main(argv: list[str]) -> int:
     print("summary: pass")
     print("checks: shape newest-first multi-page filter limit 413 roles")
     print("        guards audit-without-values old-api compatibility")
+    print("        csv headers BOM CRLF quoting formula-guard q 422 413 401 origin viewer audit")
     return 0
 
 

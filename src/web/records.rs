@@ -49,6 +49,8 @@ pub enum Request {
     List(Page),
     /// `None` when the query string did not parse, so the refusal is audited.
     Report(Option<Search>),
+    /// Same rules as `Report`; the reply is `{"filename","csv"}`.
+    ReportCsv(Option<Search>),
     Change(Vec<u8>),
     Members,
     Grant(Vec<u8>),
@@ -87,6 +89,10 @@ impl Access<'_> {
             Request::Report(search) => {
                 action = "report.read";
                 self.report(db, form, search)
+            }
+            Request::ReportCsv(search) => {
+                action = "report.export";
+                self.report_csv(db, form, search)
             }
             Request::Catalog => return self.catalog(db),
             Request::Export => return self.export(db, form),
@@ -291,8 +297,12 @@ impl Access<'_> {
             json!({"records":records,"page":page,"total":total,"revision":form.revision,"can_write":self.write}),
         )
     }
-    /// Every match on one page, newest first. Over a limit it refuses, never truncates.
-    fn report(&self, db: &Connection, form: &Form, search: Option<Search>) -> Result<Value> {
+    /// Newest first; refuses instead of truncating past `REPORT_ROWS`.
+    fn report_rows(
+        &self,
+        db: &Connection,
+        search: Option<Search>,
+    ) -> Result<Vec<(i64, Vec<Value>)>> {
         let q = search
             .ok_or(Error(422, "invalid query"))?
             .q
@@ -307,9 +317,16 @@ impl Access<'_> {
             if matches.len() == REPORT_ROWS {
                 return Err(Error(413, "report exceeds 250 records, narrow the search"));
             }
-            let values = stored(&row.get::<_, String>(1)?)?;
-            matches.push(json!({"id":row.get::<_,i64>(0)?,"values":values}));
+            matches.push((row.get::<_, i64>(0)?, stored(&row.get::<_, String>(1)?)?));
         }
+        Ok(matches)
+    }
+    fn report(&self, db: &Connection, form: &Form, search: Option<Search>) -> Result<Value> {
+        let matches: Vec<Value> = self
+            .report_rows(db, search)?
+            .into_iter()
+            .map(|(id, values)| json!({"id":id,"values":values}))
+            .collect();
         let report = json!({"app":self.app,"title":form.title,"revision":form.revision,
             "fields":form.fields,"rows":matches});
         // The same compact encoding the response body uses.
@@ -318,11 +335,72 @@ impl Access<'_> {
         }
         Ok(report)
     }
+    fn report_csv(&self, db: &Connection, form: &Form, search: Option<Search>) -> Result<Value> {
+        let rows = self.report_rows(db, search)?;
+        let mut csv = String::from("\u{feff}");
+        let header = std::iter::once("ID".to_string())
+            .chain(form.fields.iter().map(|f| f.label.clone()))
+            .map(|cell| (cell, false))
+            .collect::<Vec<_>>();
+        csv_line(&mut csv, &header);
+        for (id, values) in rows {
+            let cells = std::iter::once((id.to_string(), false))
+                .chain(
+                    form.fields
+                        .iter()
+                        .zip(values.iter().map(Some).chain(std::iter::repeat(None)))
+                        .map(|(field, v)| (csv_cell(&field.kind, v), numeric(&field.kind, v))),
+                )
+                .collect::<Vec<_>>();
+            csv_line(&mut csv, &cells);
+        }
+        if csv.len() > REPORT_BYTES {
+            return Err(Error(413, "report exceeds 2 MiB, narrow the search"));
+        }
+        // Stored app names may hold `_`; filenames keep to [a-z0-9-].
+        let app = self.app.replace('_', "-");
+        Ok(json!({"filename":format!("{app}-records-r{}.csv",form.revision),"csv":csv}))
+    }
     fn members(&self, db: &Connection) -> Result<Value> {
         let mut stmt=db.prepare("SELECT user,CASE WHEN app_admin THEN 'app-admin' ELSE role END,editor FROM principals WHERE app=? ORDER BY user")?;
         let members=stmt.query_map([self.app],|r| Ok(json!({"user":r.get::<_,String>(0)?,"role":r.get::<_,String>(1)?,"editor":r.get::<_,bool>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(json!({"members":members,"manageable":self.dev}))
     }
+}
+/// The 0.8 report rendering, with empty for null.
+fn csv_cell(kind: &str, value: Option<&Value>) -> String {
+    match (kind, value) {
+        (_, None | Some(Value::Null)) => String::new(),
+        ("reference", Some(v)) => format!("#{v}"),
+        ("checkbox", Some(v)) => if v.as_bool() == Some(true) {
+            "Yes"
+        } else {
+            "No"
+        }
+        .into(),
+        (_, Some(Value::String(t))) => t.clone(),
+        (_, Some(v)) => v.to_string(),
+    }
+}
+/// Stored JSON numbers of number fields stay unguarded so they remain numeric.
+fn numeric(kind: &str, value: Option<&Value>) -> bool {
+    kind == "number" && value.and_then(Value::as_f64).is_some_and(f64::is_finite)
+}
+/// One RFC 4180 row: every cell quoted, CRLF, spreadsheet formulas defused
+/// unless the cell is flagged as a genuine number.
+fn csv_line(out: &mut String, cells: &[(String, bool)]) {
+    for (i, (cell, number)) in cells.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push('"');
+        if !number && cell.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+            out.push('\'');
+        }
+        out.push_str(&cell.replace('"', "\"\""));
+        out.push('"');
+    }
+    out.push_str("\r\n");
 }
 fn stored(body: &str) -> Result<Vec<Value>> {
     serde_json::from_str(body).map_err(|_| Error(500, "invalid stored record"))

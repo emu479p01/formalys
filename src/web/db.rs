@@ -1260,4 +1260,168 @@ mod tests {
         .unwrap();
         assert_eq!(report(&mut db, &c, &t, "?q=none").unwrap_err().0, 500);
     }
+
+    fn csv(db: &mut Connection, c: &Context, token: &str, query: &str) -> Result<(String, String)> {
+        let uri: axum::http::Uri = format!("/api/report.csv{query}").parse().unwrap();
+        let search = axum::extract::Query::try_from_uri(&uri)
+            .ok()
+            .map(|query| query.0);
+        call(db, c, token, Data::ReportCsv(search)).map(|v| {
+            (
+                v["filename"].as_str().unwrap().to_string(),
+                v["csv"].as_str().unwrap().to_string(),
+            )
+        })
+    }
+    fn kinds_form(db: &mut Connection, c: &Context, token: &str) {
+        let form = json!({"revision":1,"title":"Inventory","fields":[
+            {"label":"=Name","kind":"text","required":false},
+            {"label":"Qty","kind":"number","required":false},
+            {"label":"When","kind":"date","required":false},
+            {"label":"Ok","kind":"checkbox","required":false},
+            {"label":"Colour","kind":"choice","required":false,"options":["Red","Blue"]},
+            {"label":"Parent","kind":"reference","required":false}]});
+        dispatch(db, c, token, Action::Save(form.to_string().into_bytes())).unwrap();
+    }
+
+    #[test]
+    fn csv_export_escapes_guards_and_renders_every_kind() {
+        let (mut db, c, t) = setup();
+        let empty = csv(&mut db, &c, &t, "").unwrap();
+        assert_eq!(
+            empty,
+            (
+                "inventory-records-r1.csv".into(),
+                "\u{feff}\"ID\",\"Item\"\r\n".into()
+            )
+        );
+        kinds_form(&mut db, &c, &t);
+        insert(
+            &db,
+            "inventory",
+            &json!(["say \"hi\",\nbye", 2.5, "2026-01-02", true, "Red", 1]),
+        );
+        insert(
+            &db,
+            "inventory",
+            &json!(["=1+1", -3, "2026-01-03", false, null, null]),
+        );
+        insert(&db, "inventory", &json!(["+x", 0, null, null, "Blue", 2]));
+        insert(&db, "inventory", &json!(["@y", 1, null, null, null, null]));
+        insert(&db, "inventory", &json!(["\tz", 1, null, null, null, null]));
+        insert(&db, "inventory", &json!(["\rw", 1, null, null, null, null]));
+        let (name, body) = csv(&mut db, &c, &t, "").unwrap();
+        assert_eq!(name, "inventory-records-r2.csv");
+        let want = [
+            "\u{feff}\"ID\",\"'=Name\",\"Qty\",\"When\",\"Ok\",\"Colour\",\"Parent\"",
+            "\"6\",\"'\rw\",\"1\",\"\",\"\",\"\",\"\"",
+            "\"5\",\"'\tz\",\"1\",\"\",\"\",\"\",\"\"",
+            "\"4\",\"'@y\",\"1\",\"\",\"\",\"\",\"\"",
+            "\"3\",\"'+x\",\"0\",\"\",\"\",\"Blue\",\"#2\"",
+            "\"2\",\"'=1+1\",\"-3\",\"2026-01-03\",\"No\",\"\",\"\"",
+            "\"1\",\"say \"\"hi\"\",\nbye\",\"2.5\",\"2026-01-02\",\"Yes\",\"Red\",\"#1\"",
+            "",
+        ]
+        .join("\r\n");
+        assert_eq!(body, want);
+        assert_eq!(body.matches("\r\n").count(), 7);
+        // q rules match the JSON report; unknown or repeated keys are refused.
+        let (_, found) = csv(&mut db, &c, &t, "?q=hi").unwrap();
+        assert_eq!(found.matches("\r\n").count(), 2);
+        assert!(found.contains("say"));
+        assert!(!found.contains("@y"));
+        for query in [
+            "?page=1",
+            "?q=a&q=b",
+            "?q=%0A",
+            &format!("?q={}", "q".repeat(101)),
+        ] {
+            assert_eq!(csv(&mut db, &c, &t, query).unwrap_err().0, 422, "{query}");
+        }
+        // Any reader may export, and filenames keep to [a-z0-9-].
+        let viewer = session(&mut db, &c, "bob", "viewer", "inventory");
+        assert_eq!(csv(&mut db, &c, &viewer, "").unwrap().1, body);
+        let other = session(&mut db, &c, "other", "designer", "other");
+        assert_eq!(
+            csv(&mut db, &c, &other, "").unwrap().0,
+            "other-records-r1.csv"
+        );
+        let snake = session(&mut db, &c, "snake", "designer", "my_app");
+        assert_eq!(
+            csv(&mut db, &c, &snake, "").unwrap().0,
+            "my-app-records-r1.csv"
+        );
+    }
+
+    #[test]
+    fn csv_export_row_and_byte_limits() {
+        let (mut db, c, t) = setup();
+        for _ in 0..250 {
+            insert(&db, "inventory", &json!(["x"]));
+        }
+        let (_, body) = csv(&mut db, &c, &t, "").unwrap();
+        assert_eq!(body.matches("\r\n").count(), 251);
+        insert(&db, "inventory", &json!(["keep"]));
+        assert_eq!(csv(&mut db, &c, &t, "").unwrap_err().0, 413);
+        assert!(csv(&mut db, &c, &t, "?q=keep").is_ok());
+
+        // Exactly 2 MiB of CSV including the BOM passes, one byte more does not.
+        db.execute("DELETE FROM records", []).unwrap();
+        insert(&db, "inventory", &json!([""]));
+        let base = csv(&mut db, &c, &t, "").unwrap().1.len();
+        let size = |db: &Connection, n: usize| {
+            db.execute(
+                "UPDATE records SET body=?",
+                [json!(["x".repeat(n)]).to_string()],
+            )
+            .unwrap();
+        };
+        let room = 2 * 1024 * 1024 - base;
+        size(&db, room);
+        assert_eq!(csv(&mut db, &c, &t, "").unwrap().1.len(), 2 * 1024 * 1024);
+        size(&db, room + 1);
+        assert_eq!(csv(&mut db, &c, &t, "").unwrap_err().0, 413);
+    }
+
+    #[test]
+    fn csv_export_is_audited_without_values_or_search() {
+        let (mut db, c, t) = setup();
+        insert(&db, "inventory", &json!(["private"]));
+        csv(&mut db, &c, &t, "?q=priv").unwrap();
+        assert_eq!(csv(&mut db, &c, &t, "?secret=1").unwrap_err().0, 422);
+        for _ in 0..250 {
+            insert(&db, "inventory", &json!(["private"]));
+        }
+        assert_eq!(csv(&mut db, &c, &t, "?q=priv").unwrap_err().0, 413);
+        let log = dispatch(&mut db, &c, &t, Action::Audit).unwrap();
+        let exports: Vec<_> = log["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["action"] == "report.export")
+            .collect();
+        assert_eq!(
+            exports
+                .iter()
+                .rev()
+                .map(|e| e["ok"] == true)
+                .collect::<Vec<_>>(),
+            [true, false, false]
+        );
+        assert!(exports.iter().all(|e| e["target"].is_null()));
+        assert!(
+            log["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|e| e["action"] != "report.read")
+        );
+        let text = log.to_string();
+        assert!(!text.contains("priv") && !text.contains("secret"));
+        db.execute_batch(
+            "CREATE TRIGGER no_log BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT,'fail'); END;",
+        )
+        .unwrap();
+        assert_eq!(csv(&mut db, &c, &t, "?q=none").unwrap_err().0, 500);
+    }
 }

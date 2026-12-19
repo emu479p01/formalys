@@ -224,7 +224,7 @@ administrators do not. Designers can read history in `DEV` and in the read-only
 5. **Styling.** Styles come from the embedded `/style.css`. The page uses no
    inline styles and no external resources.
 
-## Printable record report (0.8)
+## Printable record report (0.8) and CSV download (0.9)
 
 Use **Report** in the Records tab to get a printable view of the saved form's
 records. It uses the search applied in the Records list, not unapplied text in
@@ -247,12 +247,58 @@ the search box. Every authenticated app reader can open it, in `DEV`, `UAT` or
    controls and avoid clipping many columns (up to 32 fields). On paper each
    record is stacked as its own block and every cell, including `ID`, carries
    its column name from `data-label`, in place of a repeated table header.
-4. **Close.** **Close** removes the report. The report is also cleared on
+4. **Download CSV (0.9).** **Download CSV** sits next to **Print** in
+   `.report-actions` as `button#btn-report-csv`. It is enabled only when the
+   report is ready and shown, the same as **Print**, and it is disabled on
+   errors and after **Close**. It downloads the CSV for exactly the search shown
+   in the report, not unapplied text in the search box. The file is saved
+   through your browser's normal download; no popup window opens. The name is
+   `<app>-records-r<revision>.csv` for the app and saved form revision shown,
+   or `records.csv` if the server name does not match that pattern. If the
+   session, app or report changes while the download is in flight, the response
+   is discarded. On a refusal (413, 422 or another error) the message appears in
+   the report panel and the shown report stays in place. The button is hidden
+   when you print.
+5. **Close.** **Close** removes the report. The report is also cleared on
    navigation, page refresh, logout and any session change. Stale responses are
    ignored, and unsaved drafts elsewhere in the page are protected.
-5. **Limits.** At most 250 matching rows and 2 MiB of serialized JSON. Above
+6. **Limits.** At most 250 matching rows and 2 MiB of serialized JSON. Above
    either limit the page shows the limit message and no rows, and it never
-   prints a partial list. Narrow the search and try again.
+   prints a partial list. The CSV download has the same 250-row limit and a
+   2 MiB limit on the whole file, including the BOM, and a refused download
+   saves no partial file. Narrow the search and try again.
+
+### CSV file (0.9)
+
+The CSV has the same permissions and search as the report: every authenticated
+app reader can download it, in `DEV`, `UAT` or `PROD`. The first row is `ID`
+followed by each field label in form order. There is one row per matching
+record, newest ID first. Values are shown as in the report: text and numbers as
+stored, choices as their stored value, references as `#id`, booleans as Yes or
+No, and null as an empty cell.
+
+- The file starts with a UTF-8 byte order mark, so Excel shows Thai and other
+  non-ASCII text correctly. Lines end with CRLF and every cell is quoted.
+- A cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets
+  an apostrophe in front, so a spreadsheet does not run it as a formula.
+  Numbers stored in a number field are left as numbers, so `-3` stays `-3`.
+- A line break inside a text value stays inside its quoted cell.
+
+**CSV privacy.** The CSV can contain personal data from your records. Keep the
+downloaded file in a private folder, share it only through channels approved
+for that data, and delete copies you no longer need. Each successful download
+and each domain refusal is recorded in the app activity as `report.export`,
+without the search text or any field values.
+
+### API: GET /api/report.csv (0.9)
+
+`GET /api/report.csv?q=term` returns the rows of `GET /api/report` as
+`text/csv; charset=utf-8` with `Content-Disposition: attachment`. The `q` rules,
+the session app, the Origin/Host and `X-Formalys-Scope` guards and the limits
+match the JSON report. A success is `200`. Refusals (`413` for limits, `422`
+for query errors, and the other JSON errors) return the normal JSON error and
+never a partial CSV. The exact file shape and headers are in
+[`web-contract.md`](web-contract.md).
 
 **Print privacy.** The report lives only in page memory while it is open. It is
 not written to local storage, cookies, an external service or a popup window.
@@ -279,6 +325,9 @@ schema locking, app-admin viewer permissions and `DEV` write scope.
 catalog menu and settings, choice and reference fields, export/import limits
 and preview safety, and the schema 4 upgrade path. `scripts/history-smoke.py`
 covers form history, restore conflicts and permissions, and the schema 5 seed.
+`scripts/report-smoke.py` covers the record report and its CSV export: shape,
+newest-first order, search, the 250-record limit, roles, guards, CSV headers,
+BOM, CRLF, quoting, the formula guard and audit entries without values.
 They are the executable automated options alongside the manual HTTPS workflow
 above.
 
@@ -310,10 +359,10 @@ above.
   storage. CSS hooks include `.catalog-panel`, `.catalog-form`, `.menu-row`,
   `.transfer-panel`, `.transfer-actions`, `.choice-options`,
   `.reference-picker` and `.catalog-description`.
-- Printable reports (0.8) are for synthetic data only. They are in-page
-  and print through the browser's own dialog. No local storage, external
-  service or popup is used, and printed or PDF copies are the user's to
-  keep private.
+- Printable reports (0.8) and CSV downloads (0.9) are for synthetic data only.
+  They are in-page and print through the browser's own dialog. CSV files are
+  saved by the browser. No local storage, external service or popup is used,
+  and printed, PDF or CSV copies are the user's to keep private.
 - No TLS verification bypasses or insecure client flags. Stop and fix local CA
   or hostname trust instead.
 
