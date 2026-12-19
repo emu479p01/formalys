@@ -287,7 +287,7 @@ async function loadCoreReviewImpact(version, seq) {
     }
     renderCoreReviewImpact(coreReviewImpact);
   } catch (e) {
-    if (seq !== coreReviewLoadSeq) return;
+    if (seq !== coreReviewLoadSeq || scope !== coreReviewScopeKey()) return;
     coreReviewImpact = null;
     if ([401, 412].includes(e.status)) failure(e);
     else {

@@ -25,7 +25,9 @@ studio() {
 
 All four portable core commands require DEV. A `formalys.core.v2` JSON package
 holds the core's lineage identity, name and published ISV definitions through
-the requested version. The limit is 128 definitions and 4 MiB. Version numbers
+the requested version. The limit is 128 definitions and 4 MiB. Each definition
+may be at most 32 KiB in its canonical form. A version that an earlier
+release stored over that size is refused on export with a 413 that names it. Version numbers
 may have gaps. Packages contain form titles and field definitions. Review that
 content before sharing with another site. Records, views, overlays, app
 bindings, keys, grants and audit history stay in their own database.

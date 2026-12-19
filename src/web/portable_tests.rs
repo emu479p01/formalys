@@ -689,3 +689,28 @@ async fn core_review_route_requires_the_matching_scope() {
         assert_eq!(got, expected, "{scope:?}");
     }
 }
+
+#[test]
+fn a_stored_version_over_the_canonical_limit_is_named_on_export() {
+    let mut lab = Lab::new();
+    // Stored as an older release could have stored a compact file.
+    let mut big = asset(1);
+    big["fields"] = (0..32)
+        .map(|f| {
+            let options: Vec<String> = (0..30).map(|o| format!("{f:02}{o:02}{}", "x".repeat(40))).collect();
+            json!({"key":format!("f{f:02}"),"label":format!("Field {f:02}"),"kind":"choice","required":false,"options":options})
+        })
+        .collect();
+    assert!(big.to_string().len() > crate::web::layers::MAX_CORE_BYTES);
+    lab.db
+        .execute(
+            "INSERT INTO cores(name,version,body) VALUES('asset',1,?)",
+            [big.to_string()],
+        )
+        .unwrap();
+    let before = lab.dump();
+    let (code, message) = status(lab.export("asset", 1));
+    assert_eq!(code, 413);
+    assert!(message.contains("canonical"), "{message}");
+    assert_eq!(lab.dump(), before);
+}

@@ -115,6 +115,17 @@ pub fn export(db: &mut Connection, c: &Context, name: &str, version: i64) -> Res
     if versions.last().is_none_or(|v| v.version != version) {
         return Err(Error(404, "unknown core version"));
     }
+    // Before 0.19 a compact file could store a version whose canonical form
+    // is over the per-version limit; name that instead of a generic refusal.
+    if versions
+        .iter()
+        .any(|v| json!(v).to_string().len() > layers::MAX_CORE_BYTES)
+    {
+        return Err(Error(
+            413,
+            "a stored core version exceeds 32 KiB in canonical form and cannot be exported",
+        ));
+    }
     let package = Package {
         format: FORMAT.into(),
         lineage: reserve(&tx, name)?,
