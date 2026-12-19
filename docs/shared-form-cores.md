@@ -167,10 +167,11 @@ that Records, reports and transfer use. It gives the final label, with the layer
 it, and the final options. Each option is marked with its origin layer, which
 is the first step whose result contains that option.
 
-The panel also shows the stable field ID, the owner layer and the kind and
-required flag from the owner. Field IDs and option text come from the form
-definitions. The panel is for reading only, so use the normal Designer controls
-to make changes.
+The panel also shows the stable field ID, the owner layer, the kind and
+required flag from the owner, and—when the field is owned by a layer below the
+selected layer—the inherited label with the lower layer that supplies it
+(`<label> (from <layer>)`). Field IDs and option text come from the form
+definitions. Opening the panel writes nothing to the server.
 
 ### Keyboard and layout
 
@@ -178,5 +179,47 @@ Tab reaches **Layer history**. Enter or Space opens the panel, and focus moves
 to its heading. Escape or **Close** closes the panel and returns focus to the
 button. The panel is readable at 360 pixels wide. Long field IDs wrap.
 
+## Restore an inherited field label
+
+Version 0.23 lets an authorized `DEV` layer editor clear a saved label override
+on a lower-layer field so the layer inherits the label from below again. Web
+schema stays 9 with no database migration, and no new role, permission or grant
+is added.
+
+- **Who sees the action.** Any designer viewing **Layer history** sees the
+  inherited label and source layer when the field comes from a lower layer.
+  The **Use inherited label** button appears only in `DEV` when you can edit
+  the selected layer (`designer` role with that layer in `layers.editable`),
+  the panel is viewing that selected layer, the field is owned by a lower
+  layer, and the selected layer's step has a saved `label_override`. Designers
+  in `UAT` or `PROD` and designers viewing a read-only layer do not see the
+  button.
+- **Draft only until you save.** Choosing **Use inherited label** updates the
+  in-memory Designer draft without sending a request. It sets the field's draft
+  label to the inherited label, marks the field card with **Inheriting label on
+  save**, disables the button as **Inheriting label on save** ("Will revert to
+  inherited label on save."), and marks the draft dirty—even when the saved
+  override text already matched the inherited label. Dirty-draft warnings
+  protect the pending revert before switching layers, reloading or leaving the
+  page.
+- **Cancel in the draft.** Typing in that field's label input cancels the
+  pending label inheritance so your edit behaves as an ordinary label change.
+- **Save, conflicts, and audit.** Choose **Save revision** to send
+  `POST /api/form?layer=L` with `inherit_labels` naming the reverted field IDs.
+  The save runs the existing layer permission check (`403` when read-only),
+  revision check (`409` on a stale revision, where **Keep draft for review**
+  preserves pending `inherit_labels` across rebase), layer composition check
+  (`409` if the inherited label collides with another field at `L` or a higher
+  layer, rolling back), and `layer.save` audit logging (success and domain
+  refusals, without field values).
+- **Preservation and propagation.** Reverting clears only the saving layer's
+  `label` patch (removing the field's patch entry when no appended choice
+  options remain). It preserves appended choice options on that field, other
+  fields' patches, higher layers such as `CUS`, stable field IDs, field and
+  option ordering, existing records, and unrelated edits in the same save. Once
+  the override is cleared, subsequent lower-layer label renames (such as `LOC`)
+  and `ISV` core upgrades propagate through that layer automatically.
+
 The API is described in [web-contract.md](web-contract.md#022-field-layer-history)
-and the web guide in [web.md](web.md#field-layer-history-designer-tab).
+and [web-contract.md](web-contract.md#023-restore-inherited-field-labels), and
+the web guide in [web.md](web.md#field-layer-history-designer-tab).

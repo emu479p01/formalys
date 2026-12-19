@@ -171,6 +171,10 @@ The response is deterministic and describes the saved state only:
     "owner": "ISV",
     "required": true
   },
+  "inherited_label": {
+    "label": "Estado",
+    "layer": "LOC"
+  },
   "ok": true,
   "revision": 7,
   "saved_state": true,
@@ -266,6 +270,10 @@ The response is deterministic and describes the saved state only:
   existing composition and published order. `effective` is the field in the view through
   `through`. Each `effective.options[].layer` is the first step whose result contains
   that option. `label_layer` is the last step that set the label.
+- `inherited_label` (0.23) is `{"label": "...", "layer": "..."}` when `owner < through`
+  (giving the label composed from `owner..through` strictly below `through` and the last
+  layer `< through` that set it), or `null` when `owner == through`. It never inspects
+  layers above `through`.
 - For a non-choice field, `options` is `null` in `defined`, `result` and `effective`,
   and the option lists are empty.
 - `saved_state` is always `true`, and `revision` is the saved revision. Drafts never
@@ -275,3 +283,97 @@ The response is deterministic and describes the saved state only:
 
 The request writes nothing. It makes no audit event, no change to any table, and the
 read transaction commits nothing. Denied calls (`403`, `404`, `409`) also write nothing.
+
+## 0.23 restore inherited field labels
+
+Version 0.23 keeps web schema 9 with no database migration and adds no new role,
+permission or grant.
+
+- **`GET /api/field-provenance?layer=L&field=ID` (`inherited_label`)**: adds top-level
+  `"inherited_label"`. When `owner < through` (the field is defined in a layer strictly
+  below `through`), `"inherited_label"` is `{"label": "<label>", "layer": "<layer>"}`,
+  where `label` is the label composed from layers `owner..through` (strictly below
+  `through`) and `layer` is the last layer `< through` that set it. When
+  `owner == through` (the field is defined at `through`), `"inherited_label"` is `null`.
+  Layers above `through` are never inspected, preserving zero hidden-layer disclosure,
+  and the endpoint remains strictly read-only with all 0.22 guards, status codes and
+  no-write guarantees unchanged.
+- **`POST /api/form?layer=L` (`inherit_labels`)**: the scoped layer-save JSON body
+  (`deny_unknown_fields`) accepts an optional `"inherit_labels": ["<field_id>", ...]`
+  array alongside `revision`, `title` and `fields`:
+
+  ```json
+  {
+    "revision": 7,
+    "title": "Inventory",
+    "fields": [
+      {
+        "id": "isv.asset.status",
+        "label": "Estado",
+        "kind": "choice",
+        "required": true,
+        "options": ["New", "Used", "Refurbished"]
+      }
+    ],
+    "inherit_labels": ["isv.asset.status"]
+  }
+  ```
+
+  When `inherit_labels` is omitted or empty, behavior is identical to 0.22.
+  - **Permissions and route guards**: only an authorized `DEV` layer editor may save
+    (`DEV` environment, `designer` role, and `L` included in `layers::editable`); any
+    other caller (viewers, app-admins, ungranted layers, `UAT` or `PROD`) receives
+    `403 "read-only form"` and records a denied `layer.save` audit event. Unbound or
+    legacy `POST /api/form` (without `?layer=L`) parses the strict `Form` body and
+    rejects `inherit_labels` with `422 "check title, labels and field types"`. Calling
+    `POST /api/form?layer=L` on an unbound app still returns `409 "form is not layered"`.
+    Standard form validation (`422 "check title, labels and field types"`) and revision
+    matching (`409 "form changed, reload before saving"`) run before layer editing.
+  - **`inherit_labels` validation (checked before mutating patches)**:
+    - An empty ID, an ID over 200 bytes, a duplicate ID in `inherit_labels`, an unknown
+      ID, another app's ID, or a field owned by a layer above `L` (looked up only in the
+      view through `L`, never revealing higher-layer fields) all return the identical
+      `422 "unknown or duplicate field id"`.
+    - A field owned by the saving layer itself (`owner == L`) returns
+      `422 "only lower-layer fields can inherit labels"`.
+    - For each lower-layer field (`owner < L`) named in `inherit_labels`, its posted
+      `label` in `fields` must equal the inherited label from below `L`; otherwise the
+      server returns `422 "inherited field label must match the inherited label"`.
+  - **Clearing, preservation, and propagation**: for each named lower-layer field, `L`'s
+    `patch.label` is cleared (even for a redundant override where `patch.label` already
+    equaled the lower-layer label, or where a higher layer such as `CUS` overrides the
+    label to the same text), while `patch.options` is preserved (unless the same save
+    also updates `L`'s options under existing rules). If both `patch.label` and
+    `patch.options` are empty, the field's entry is removed from `overlay.patches`.
+    Other fields' patches, higher layers' overlays, stable field IDs, field and option
+    ordering, existing records (`evolves`), and unrelated edits in the same save (title,
+    other labels, choice options, new optional fields) are preserved. Because
+    `patch.label` is removed, future lower-layer label renames (such as `LOC`) and `ISV`
+    core upgrades propagate through `L`.
+  - **Composition conflicts and audit**: full-stack composition (`ISV`, `LOC`, `DEV`,
+    `CUS`) still enforces case-insensitive label uniqueness and form limits at every
+    layer; if reverting causes a collision at `L` or a higher layer, the save returns
+    `409 "label collision between layers"` (or `409 "composed form exceeds a title,
+    label, option or field limit"`) and rolls back. Both successful saves and domain
+    refusals record a `layer.save` audit event with `target` set to `L` and no field
+    values.
+- **0.23 UI hooks**: in `#field-provenance-panel`, when `inherited_label` is non-null,
+  the panel shows `Inherited label` as `<label> (from <layer>)` for any designer viewing
+  layer history. When the session can edit `designerLayer` (`DEV` designer with
+  `designerLayer` in `layers.editable`), `through === designerLayer`, `inherited_label`
+  is non-null, and the `through` step in `steps` has a non-null `label_override`, the
+  panel renders `button.field-inherit-label-btn[type=button]`
+  (`aria-label="Use inherited label for <field>"`) with text **Use inherited label**.
+  Clicking it updates the in-memory draft only (no network request): it sets the draft
+  field's `label` to `inherited_label.label`, adds the field ID to the pending inherit
+  set, marks the draft dirty (including redundant overrides), shows `.field-inherit-note`
+  (**Inheriting label on save**) on the field card, disables `.field-inherit-label-btn`
+  as **Inheriting label on save**, and shows `"Will revert to inherited label on save."`.
+  Typing in that field's label input cancels the pending inheritance for that field and
+  clears `.field-inherit-note`. **Save revision** (`#btn-save`) sends `inherit_labels`
+  on `POST /api/form?layer=<designerLayer>` only when the form is bound and at least one
+  field is pending inheritance. **Keep draft for review** (`#btn-conflict-rebase`)
+  preserves pending `inherit_labels` for fields still in the draft; adopt/reload, layer
+  switch, form switch, successful save and sign-out clear the pending set, with
+  dirty-draft loss confirmation where applicable. Stale provenance responses from an
+  earlier layer, revision, field or session are ignored.
