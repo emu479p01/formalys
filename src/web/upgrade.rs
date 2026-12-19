@@ -40,9 +40,9 @@ pub fn to_7(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// Walk the snapshots oldest first. An ID carries over a restore (from its source)
-/// and over an edit that position identifies safely; anything else is ambiguous,
-/// so every field of that revision starts a new lineage.
+/// Walk snapshots oldest first. Retain identities from known restores and
+/// compatible positional edits. Changes schema 6 permitted only without
+/// records can retain same-label, same-kind identities.
 fn history(db: &Connection, app: &str) -> Result<HashMap<i64, Form>> {
     let rows = db
         .prepare(
@@ -56,11 +56,11 @@ fn history(db: &Connection, app: &str) -> Result<HashMap<i64, Form>> {
         let source = restored_from
             .and_then(|source| done.get(&source))
             .filter(|source| fields::same_definitions(&source.fields, &form.fields));
-        let previous = done
-            .get(&(revision - 1))
-            .filter(|previous| fields::positional(previous, &form));
-        if let Some(from) = source.or(previous) {
+        let previous = done.get(&(revision - 1));
+        if let Some(from) = source.or(previous.filter(|from| fields::positional(from, &form))) {
             fields::inherit(&from.fields, &mut form.fields);
+        } else if let Some(from) = previous.filter(|from| !fields::legacy_compatible(from, &form)) {
+            fields::inherit_by_label(&from.fields, &mut form.fields);
         }
         fields::fill(&mut form.fields)?;
         db.execute(
@@ -296,7 +296,18 @@ mod tests {
         assert!(r.iter().flatten().all(|id| id.starts_with("isv.")));
         assert_eq!(r[1][0], r[0][0]);
         assert_eq!(r[2][..2], r[1][..]);
-        assert!(r[3].iter().all(|id| !r[2].contains(id)), "removal breaks");
+        assert_eq!(
+            r[3],
+            [r[2][0].clone(), r[2][2].clone()],
+            "removal keeps unaffected IDs"
+        );
+        assert!(
+            fields::compatible(
+                &snapshot(&db, "inventory", 4),
+                &snapshot(&db, "inventory", 3),
+            ),
+            "restoring the optional field keeps the remaining identities"
+        );
         assert_eq!(r[4][..2], r[3][..]);
         assert!(!r[2].contains(&r[4][2]));
         assert_eq!(r[5], r[2], "a restore reuses its source");
@@ -354,10 +365,10 @@ mod tests {
         assert_eq!(views["kept"]["filter"], json!({"field":1,"value":"R"}));
         assert_eq!(views["re-added"]["valid"], false);
         assert_eq!(views["re-added"]["filter"]["field"], -1);
-        for name in ["after break", "no revision"] {
-            assert_eq!(views[name]["valid"], false, "{name}");
-            assert_eq!(views[name]["sort"]["by"], -1, "{name}");
-        }
+        assert_eq!(views["after break"]["valid"], true);
+        assert_eq!(views["after break"]["sort"]["by"], 2);
+        assert_eq!(views["no revision"]["valid"], false);
+        assert_eq!(views["no revision"]["sort"]["by"], -1);
         assert_eq!(views["unreadable"]["valid"], false);
         assert_eq!(listed(&db, "orders")[0]["valid"], false);
 
@@ -375,5 +386,31 @@ mod tests {
         ] {
             assert!(db.execute(sql, []).is_err(), "{sql}");
         }
+    }
+
+    #[test]
+    fn kind_change_keeps_other_fields_and_views() {
+        let db = six();
+        app(
+            &db,
+            "inventory",
+            &[
+                (vec![text("Name"), text("Qty")], None),
+                (vec![text("Name"), number("Qty")], None),
+            ],
+        );
+        view(
+            &db,
+            "inventory",
+            "Name order",
+            1,
+            query(json!(0), Value::Null),
+        );
+        to_7(&db).unwrap();
+        let before = ids(&snapshot(&db, "inventory", 1));
+        let after = ids(&snapshot(&db, "inventory", 2));
+        assert_eq!(before[0], after[0]);
+        assert_ne!(before[1], after[1]);
+        assert_eq!(listed(&db, "inventory")[0]["valid"], true);
     }
 }

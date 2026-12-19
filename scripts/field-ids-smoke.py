@@ -640,6 +640,14 @@ def check_upgrade(
         extra_headers=stale_headers,
     )
     expect(stale_view.status == 409, "creating a view accepted stale field positions", failures)
+    stale_view_body = server.client.request(
+        "POST",
+        "/api/views",
+        body={"op": "create", "name": "Stale sort", "revision": current["revision"], "q": "", "sort": {"by": 0, "dir": "asc"}, "filter": None},
+        cookie=cookie,
+        extra_headers=scope("alice", APP),
+    )
+    expect(stale_view_body.status == 409, "view creation ignored its body revision", failures)
 
     remapped_parent = ["Red", "parent-keep", True, None]
     remapped_child = ["Blue", "child-keep", True, parent["id"]]

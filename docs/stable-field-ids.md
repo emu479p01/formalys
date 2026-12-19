@@ -19,8 +19,8 @@ identities and synthetic records only.
 
 ## Storage binds to IDs
 
-- Persisted record values are bound to field IDs, not to field positions. Each
-  stored row keeps one value per field ID that exists in the form.
+- Persisted record values are bound to field IDs. A row written before an
+  optional field was added can omit that key and reads back as `null`.
 - Saved-view field references (sort, value filter) are stored by field ID.
 - A reorder therefore moves no stored value. It changes only the order in which
   the current form presents the fields.
@@ -38,7 +38,9 @@ before:
 - The `field` index in filters, the `sort` index are zero-based positions in the current form, as in 0.16. CSV columns follow the current form order.
 - Because the order is the current order, a reorder changes what a positional
   client sees. Clients read the current form before they write values.
-- The studio sends `X-Formalys-Form-Revision` with positional requests. The server returns `409` if another session changed the form. API clients can send the same optional header.
+- The studio sends `X-Formalys-Form-Revision` with positional data requests.
+  The server returns `409` if another session changed the form. API clients
+  can send the same optional header or include `revision` in a view-create body.
 - The export package and the JSON and CSV import keep their exact-schema
   checks. They compare against the current form, in current order.
 
@@ -64,10 +66,12 @@ The remaining Designer rules still apply:
 
 - Each saved form and each restore is an immutable revision. The upgrade
   adds IDs to older snapshots and retains their field definitions and revision metadata.
-- The migration carries IDs through compatible edits and known restores.
-  An ambiguous historical edit starts a new field lineage. A saved view
-  tied to an earlier field identity becomes invalid if the current form no
-  longer contains that identity.
+- The migration carries IDs through compatible positional edits and known
+  restores. This preserves the legacy behavior of views following a field
+  renamed in place. After changes that schema 6 permitted only on empty
+  forms, unchanged field labels and kinds retain their IDs. Ambiguous legacy
+  shuffles start new field lineages. A saved view becomes invalid if the
+  current form lacks a field identity that it uses.
 - Restore publishes a new revision with the snapshot's IDs and applies the
   same compatibility rules against the current form.
 
@@ -76,8 +80,8 @@ The remaining Designer rules still apply:
 - A 0.17 `formalys-web` opens an existing schema 6 database in place on first
   start. After verifying the origin, instance and `ENV` as before, the upgrade
   runs in one transaction. It adds the ID bindings, binds the record values and
-  saved-view references, and changes no record, record version, form revision,
-  catalog setting, key, grant or field definition. Earlier schema versions go
+  saved-view references while preserving record values, IDs and versions,
+  form revisions, catalog settings, keys, grants and field definitions. Earlier schema versions go
   through the existing upgrade steps first.
 - The upgrade is not deployed automatically. It runs only when an operator
   starts 0.17 on a stopped database.

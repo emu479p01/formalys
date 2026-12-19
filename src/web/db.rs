@@ -249,7 +249,9 @@ pub fn scoped(
     let dev = c.env == "DEV";
     let write = dev && !admin && (editable || editor);
     let mut form = load(&tx, &app)?;
-    if expected_revision.is_some_and(|revision| revision != form.revision) {
+    if matches!(action, Action::Data(_))
+        && expected_revision.is_some_and(|revision| revision != form.revision)
+    {
         return Err(Error(409, "form changed, reload before using records"));
     }
     let reply = match action {

@@ -194,6 +194,7 @@ impl Query {
 enum Change {
     Create {
         name: String,
+        revision: Option<i64>,
         q: String,
         sort: SortIn,
         filter: Option<FilterIn>,
@@ -282,10 +283,14 @@ impl Access<'_> {
         match change.ok_or(Error(422, "invalid view request"))? {
             Change::Create {
                 name,
+                revision,
                 q,
                 sort,
                 filter,
             } => {
+                if revision.is_some_and(|revision| revision != form.revision) {
+                    return Err(Error(409, "form changed, reload before saving a view"));
+                }
                 if !valid_name(&name) {
                     return Err(Error(422, "invalid view name"));
                 }

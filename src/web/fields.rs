@@ -56,12 +56,7 @@ fn same_label(a: &Field, b: &Field) -> bool {
 /// those of `current`: nothing removed, every position widens its predecessor and
 /// no existing label turns up somewhere else (a shuffle).
 pub fn positional(current: &Form, next: &Form) -> bool {
-    next.fields.len() >= current.fields.len()
-        && current
-            .fields
-            .iter()
-            .zip(&next.fields)
-            .all(|(old, new)| widens(old, new))
+    keeps_positions_compatible(current, next)
         && next.fields.iter().enumerate().all(|(i, new)| {
             current
                 .fields
@@ -69,6 +64,32 @@ pub fn positional(current: &Form, next: &Form) -> bool {
                 .enumerate()
                 .all(|(j, old)| i == j || !same_label(old, new))
         })
+}
+
+fn keeps_positions_compatible(current: &Form, next: &Form) -> bool {
+    next.fields.len() >= current.fields.len()
+        && current
+            .fields
+            .iter()
+            .zip(&next.fields)
+            .all(|(old, new)| widens(old, new))
+}
+
+/// Schema 6 permitted compatible changes by position even if labels swapped.
+pub(super) fn legacy_compatible(current: &Form, next: &Form) -> bool {
+    keeps_positions_compatible(current, next)
+        && next.fields[current.fields.len()..]
+            .iter()
+            .all(|field| !field.required)
+}
+
+pub(super) fn inherit_by_label(from: &[Field], to: &mut [Field]) {
+    for new in to {
+        new.id = from
+            .iter()
+            .find(|old| old.kind == new.kind && same_label(old, new))
+            .and_then(|old| old.id.clone());
+    }
 }
 
 /// Copy IDs from `from` onto the same positions of `to`.
@@ -124,13 +145,7 @@ pub fn identify(
     } else if records {
         return Err(locked);
     } else {
-        for new in &mut next.fields {
-            new.id = current
-                .fields
-                .iter()
-                .find(|old| old.kind == new.kind && same_label(old, new))
-                .and_then(|old| old.id.clone());
-        }
+        inherit_by_label(&current.fields, &mut next.fields);
     }
     fill(&mut next.fields)?;
     Ok(next)
