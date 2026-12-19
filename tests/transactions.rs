@@ -114,3 +114,64 @@ fn only_project_admin_can_grant_and_instances_are_isolated() {
             .is_err()
     );
 }
+
+#[test]
+fn preview_is_scoped_to_database_and_exact_bytes() {
+    let (_env, mut one) = Sandbox::new("one");
+    let (_other, mut two) = Sandbox::new("two");
+    let preview = one
+        .execute(
+            "deployer",
+            "preview",
+            "inventory",
+            &["file".into()],
+            Some(V1),
+        )
+        .unwrap();
+    let args = ["file".into(), preview];
+    assert!(
+        two.execute("deployer", "apply", "inventory", &args, Some(V1))
+            .is_err()
+    );
+    let mut changed = V1.to_vec();
+    changed.push(b' ');
+    assert!(
+        one.execute("deployer", "apply", "inventory", &args, Some(&changed))
+            .is_err()
+    );
+    one.execute("deployer", "apply", "inventory", &args, Some(V1))
+        .unwrap();
+}
+
+#[test]
+fn unsupported_packages_do_not_enter_history_or_audit_payloads() {
+    let (env, mut store) = Sandbox::new("invalid");
+    for body in [
+        r#"{"schema":1,"app":"inventory","version":1,"title":"private","secret":"private"}"#,
+        r#"{"schema":2,"app":"inventory","version":1,"title":"private"}"#,
+        r#"{"schema":1,"app":"inventory","version":1,"version":2,"title":"private"}"#,
+        r#"{"schema":1,"app":"different","version":1,"title":"private"}"#,
+    ] {
+        assert!(
+            store
+                .execute(
+                    "deployer",
+                    "preview",
+                    "inventory",
+                    &["private.json".into()],
+                    Some(body.as_bytes())
+                )
+                .is_err()
+        );
+    }
+    let events = store
+        .execute("auditor", "audit", "inventory", &[], None)
+        .unwrap();
+    assert!(!events.contains("private"));
+    assert_eq!(events.lines().count(), 5);
+    let db = Connection::open(&env.0).unwrap();
+    let count: i64 = db
+        .query_row("SELECT count(*) FROM history", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+}
