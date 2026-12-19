@@ -1,7 +1,8 @@
-//! Offline checks for the 0.2, 0.3 and 0.4 -> 0.5 web database upgrades.
+//! Offline checks for web database upgrades up to schema 7.
 //! Synthetic data only, each test in its own temporary directory. Keys are never printed.
 
 use rusqlite::{Connection, params, types::Value};
+use serde_json::Value as Json;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -97,6 +98,40 @@ fn collect<T>(
         .unwrap()
 }
 
+/// A stored form without field IDs, in one canonical spelling.
+fn unidentified(body: &str) -> String {
+    let mut form: Json = serde_json::from_str(body).unwrap();
+    if let Some(fields) = form["fields"].as_array_mut() {
+        for field in fields {
+            field.as_object_mut().unwrap().remove("id");
+        }
+    }
+    form.to_string()
+}
+
+/// A record body as the positional array it was before schema 7.
+fn positional(db: &Connection, app: &str, body: &str) -> String {
+    let stored: Json = serde_json::from_str(body).unwrap();
+    if stored.is_array() {
+        return body.to_string();
+    }
+    let form: String = db
+        .query_row("SELECT body FROM forms WHERE app=?", [app], |r| r.get(0))
+        .unwrap();
+    let form: Json = serde_json::from_str(&form).unwrap();
+    let fields = form["fields"].as_array().unwrap();
+    assert_eq!(
+        stored.as_object().unwrap().len(),
+        fields.len(),
+        "record keys do not match the form's field IDs"
+    );
+    fields
+        .iter()
+        .map(|f| stored[f["id"].as_str().unwrap()].clone())
+        .collect::<Json>()
+        .to_string()
+}
+
 /// Everything the upgrade must preserve, read straight from SQLite.
 #[derive(Debug, PartialEq, Eq)]
 struct State {
@@ -126,7 +161,7 @@ fn state(path: &Path) -> State {
             })
             .unwrap(),
         forms: collect(&db, "SELECT app,body FROM forms ORDER BY rowid", |r| {
-            Ok((r.get(0)?, r.get(1)?))
+            Ok((r.get(0)?, unidentified(&r.get::<_, String>(1)?)))
         }),
         principals: collect(
             &db,
@@ -228,7 +263,7 @@ fn correct_issue_for_another_account_migrates_and_keeps_data() {
     assert_key_printed(&o);
 
     let after = state(&s.db);
-    assert_eq!(after.user_version, 6, "expected PRAGMA user_version=6");
+    assert_eq!(after.user_version, 7, "expected PRAGMA user_version=7");
     assert!(
         after.tables.iter().any(|t| t == "records"),
         "records table missing after upgrade"
@@ -263,12 +298,12 @@ fn reopening_upgraded_database_is_idempotent() {
     seed_0_2(&s.db);
     assert_key_printed(&issue(&s.db, ENV, "bob", "viewer", "inventory"));
     let first = state(&s.db);
-    assert_eq!(first.user_version, 6);
+    assert_eq!(first.user_version, 7);
 
     assert_key_printed(&issue(&s.db, ENV, "carol", "viewer", "inventory"));
 
     let second = state(&s.db);
-    assert_eq!(second.user_version, 6, "version changed on reopen");
+    assert_eq!(second.user_version, 7, "version changed on reopen");
     assert_eq!(second.tables, first.tables, "schema changed on reopen");
     assert_eq!(second.identity, first.identity);
     assert_eq!(second.forms, first.forms);
@@ -281,7 +316,7 @@ fn reopening_upgraded_database_is_idempotent() {
 
 #[test]
 fn future_schema_version_is_rejected_without_changes() {
-    for future in [7_i64, 1000] {
+    for future in [8_i64, 1000] {
         let s = Sandbox::new("future");
         seed_0_2(&s.db);
         Connection::open(&s.db)
@@ -336,7 +371,7 @@ fn failed_migration_rolls_back_completely_and_retry_succeeds() {
         .execute_batch("DROP TABLE records")
         .unwrap();
     assert_key_printed(&issue(&s.db, ENV, "bob", "viewer", "inventory"));
-    assert_eq!(state(&s.db).user_version, 6);
+    assert_eq!(state(&s.db).user_version, 7);
 }
 
 const MIGRATION_0_3: &str = include_str!("../src/web/migration_003.sql");
@@ -354,10 +389,15 @@ fn seed_0_3(path: &Path) {
 }
 
 fn records(path: &Path) -> Vec<(i64, String, i64, i64, String)> {
+    let db = Connection::open(path).unwrap();
     collect(
-        &Connection::open(path).unwrap(),
+        &db,
         "SELECT id,app,version,form_revision,body FROM records ORDER BY id",
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        |r| {
+            let app: String = r.get(1)?;
+            let body = positional(&db, &app, &r.get::<_, String>(4)?);
+            Ok((r.get(0)?, app, r.get(2)?, r.get(3)?, body))
+        },
     )
 }
 
@@ -372,7 +412,7 @@ fn upgrade_from_0_3_keeps_records_and_adds_tables() {
     assert_key_printed(&issue(&s.db, ENV, "bob", "viewer", "inventory"));
 
     let after = state(&s.db);
-    assert_eq!(after.user_version, 6);
+    assert_eq!(after.user_version, 7);
     for table in ["catalogs", "import_previews"] {
         assert!(after.tables.iter().any(|t| t == table), "{table} missing");
     }
@@ -458,6 +498,27 @@ fn all_rows(db: &Connection, table: &str) -> Vec<Vec<Value>> {
     .unwrap()
 }
 
+/// Rows with form and record bodies in their pre-schema-7 meaning.
+fn comparable_rows(db: &Connection, table: &str) -> Vec<Vec<Value>> {
+    let mut rows = all_rows(db, table);
+    let text = |v: &Value| match v {
+        Value::Text(t) => t.clone(),
+        other => panic!("expected text, got {other:?}"),
+    };
+    for row in &mut rows {
+        match table {
+            "forms" => row[1] = Value::Text(unidentified(&text(&row[1]))),
+            // A sentinel table under the same name has other columns.
+            "form_history" if row.len() > 2 => row[2] = Value::Text(unidentified(&text(&row[2]))),
+            "records" if row.len() == 5 => {
+                row[4] = Value::Text(positional(db, &text(&row[1]), &text(&row[4])))
+            }
+            _ => {}
+        }
+    }
+    rows
+}
+
 /// Every user table with all of its rows, in table-name order.
 fn dump(path: &Path) -> Vec<(String, Vec<Vec<Value>>)> {
     let db = Connection::open(path).unwrap();
@@ -469,7 +530,7 @@ fn dump(path: &Path) -> Vec<(String, Vec<Vec<Value>>)> {
     names
         .into_iter()
         .map(|t| {
-            let rows = all_rows(&db, &t);
+            let rows = comparable_rows(&db, &t);
             (t, rows)
         })
         .collect()
@@ -517,7 +578,7 @@ fn history_table(before: &State, after: &State) -> String {
 /// no restore source, stamped at migration time. Returns the history table's name.
 fn assert_seeded_history(path: &Path, before: &State, started: i64, ended: i64) -> String {
     let after = state(path);
-    assert_eq!(after.user_version, 6, "expected PRAGMA user_version=6");
+    assert_eq!(after.user_version, 7, "expected PRAGMA user_version=7");
     let table = history_table(before, &after);
 
     let db = Connection::open(path).unwrap();
@@ -539,7 +600,7 @@ fn assert_seeded_history(path: &Path, before: &State, started: i64, ended: i64) 
         col("restored_from"),
     );
 
-    let rows = all_rows(&db, &table);
+    let rows = comparable_rows(&db, &table);
     assert_eq!(
         rows.len(),
         before.forms.len(),
@@ -614,7 +675,7 @@ fn upgrade_from_0_4_keeps_every_schema_4_row() {
     assert_key_printed(&issue(&s.db, ENV, "bob", "viewer", "inventory"));
 
     let after = state(&s.db);
-    assert_eq!(after.user_version, 6);
+    assert_eq!(after.user_version, 7);
     assert_eq!(after.identity, before.identity, "identity changed");
     assert_eq!(after.forms, before.forms, "form rows changed");
     assert_eq!(after.sessions, before.sessions, "existing session changed");
@@ -755,7 +816,7 @@ fn upgrade_from_0_5_keeps_every_schema_5_row() {
     assert_key_printed(&issue(&s.db, ENV, "bob", "viewer", "inventory"));
 
     let after = state(&s.db);
-    assert_eq!(after.user_version, 6);
+    assert_eq!(after.user_version, 7);
     assert!(
         after.tables.iter().any(|t| t == "saved_views"),
         "saved_views missing after upgrade"
@@ -815,11 +876,97 @@ fn failed_schema_6_step_from_0_5_rolls_back_and_retry_succeeds() {
         .unwrap();
     let base = dump(&s.db);
     assert_key_printed(&issue(&s.db, ENV, "bob", "viewer", "inventory"));
-    assert_eq!(state(&s.db).user_version, 6);
+    assert_eq!(state(&s.db).user_version, 7);
     assert_rows_kept(&base, &dump(&s.db));
     let views: i64 = Connection::open(&s.db)
         .unwrap()
         .query_row("SELECT count(*) FROM saved_views", [], |r| r.get(0))
         .unwrap();
     assert_eq!(views, 0, "retry invented saved views");
+}
+
+const MIGRATION_0_6: &str = include_str!("../src/web/migration_006.sql");
+
+/// A synthetic real 0.16 database: schema 6 with a padded record and a saved view.
+fn seed_0_16(path: &Path) {
+    seed_0_5(path);
+    let db = Connection::open(path).unwrap();
+    db.execute_batch(MIGRATION_0_6).unwrap();
+    db.execute(
+        "INSERT INTO saved_views(app,name,query,revision,user) VALUES('inventory','mine',?,1,'viewer1')",
+        [r#"{"q":"","sort":{"by":0,"dir":"asc"},"filter":null}"#],
+    )
+    .unwrap();
+}
+
+#[test]
+fn upgrade_from_schema_6_issues_ids_and_keeps_every_row() {
+    let s = Sandbox::new("from6");
+    seed_0_16(&s.db);
+    let kept = dump(&s.db);
+    let before = records(&s.db);
+
+    assert_key_printed(&issue(&s.db, ENV, "bob", "viewer", "inventory"));
+
+    assert_eq!(state(&s.db).user_version, 7);
+    assert_eq!(records(&s.db), before, "record meaning or identity changed");
+    let db = Connection::open(&s.db).unwrap();
+    let text = |sql: &str| db.query_row(sql, [], |r| r.get::<_, String>(0)).unwrap();
+    let form: Json =
+        serde_json::from_str(&text("SELECT body FROM forms WHERE app='inventory'")).unwrap();
+    let id = form["fields"][0]["id"].as_str().unwrap();
+    assert!(id.starts_with("isv."));
+    let history: Json = serde_json::from_str(&text(
+        "SELECT body FROM form_history WHERE app='inventory' AND revision=1",
+    ))
+    .unwrap();
+    assert_eq!(history["fields"][0]["id"], id);
+    let record: Json =
+        serde_json::from_str(&text("SELECT body FROM records WHERE app='inventory'")).unwrap();
+    assert_eq!(record, serde_json::json!({ id: "kept" }));
+    let view: Json = serde_json::from_str(&text("SELECT query FROM saved_views")).unwrap();
+    assert_eq!(view["sort"]["by"], id);
+    for (table, rows) in &kept {
+        if table != "saved_views" {
+            let after = comparable_rows(&db, table);
+            assert!(
+                after.len() >= rows.len() && after.iter().zip(rows).all(|(n, o)| n == o),
+                "rows of {table} changed"
+            );
+        }
+    }
+}
+
+#[test]
+fn failed_schema_7_step_rolls_back_and_retry_succeeds() {
+    let s = Sandbox::new("fail7");
+    seed_0_16(&s.db);
+    let db = Connection::open(&s.db).unwrap();
+    // Wider than its form: converting it would drop a value, so the upgrade stops
+    // after history and the first app are already rewritten.
+    db.execute_batch("UPDATE records SET body='[\"kept-order\",\"extra\"]' WHERE app='orders'")
+        .unwrap();
+    let tables = [
+        "forms",
+        "form_history",
+        "records",
+        "saved_views",
+        "principals",
+    ];
+    let raw = || tables.map(|t| all_rows(&db, t));
+    let before = raw();
+
+    refused(&issue(&s.db, ENV, "bob", "viewer", "inventory"));
+
+    assert_eq!(raw(), before, "failed schema 7 step changed data");
+    assert_eq!(state(&s.db).user_version, 6);
+    assert!(
+        db.execute("UPDATE form_history SET user='x'", []).is_err(),
+        "history lost its protection"
+    );
+
+    db.execute_batch("UPDATE records SET body='[\"kept-order\"]' WHERE app='orders'")
+        .unwrap();
+    assert_key_printed(&issue(&s.db, ENV, "bob", "viewer", "inventory"));
+    assert_eq!(state(&s.db).user_version, 7);
 }

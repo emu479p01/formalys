@@ -1,11 +1,13 @@
 mod catalog;
 mod csv_import;
 mod db;
+mod fields;
 mod form;
 mod history;
 mod members;
 mod records;
 mod transfer;
+mod upgrade;
 mod validation;
 mod views;
 use axum::{
@@ -314,7 +316,17 @@ async fn api(
             "/api/export" => Action::Data(Data::Export),
             "/api/import" => Action::Data(Data::Import(bytes.to_vec())),
             "/api/import-csv" => Action::Data(Data::ImportCsv(bytes.to_vec())),
-            "/api/form" if method == Method::POST => Action::Save(bytes.to_vec()),
+            "/api/form" if method == Method::POST => {
+                let field_ids = header::HeaderName::from_static("x-formalys-field-ids");
+                if h.contains_key(&field_ids) {
+                    if single(&h, field_ids) != Some("1") {
+                        return Err(Error(400, "invalid field identity mode"));
+                    }
+                    Action::SaveWithFieldIds(bytes.to_vec())
+                } else {
+                    Action::Save(bytes.to_vec())
+                }
+            }
             _ => Action::Read,
         };
         let scope = if h.contains_key("x-formalys-scope") {
@@ -325,7 +337,18 @@ async fn api(
         } else {
             None
         };
-        let reply = db::scoped(&mut conn, &s.context, token, action, scope)?;
+        let revision_header = header::HeaderName::from_static("x-formalys-form-revision");
+        let revision = if h.contains_key(&revision_header) {
+            Some(
+                single(&h, revision_header)
+                    .and_then(|value| value.parse::<i64>().ok())
+                    .filter(|revision| *revision > 0)
+                    .ok_or(Error(400, "invalid form revision"))?,
+            )
+        } else {
+            None
+        };
+        let reply = db::scoped(&mut conn, &s.context, token, action, scope, revision)?;
         if uri.path() == "/api/logout" {
             Ok(with_cookie("", 0))
         } else if uri.path() == "/api/report.csv" {
@@ -861,7 +884,7 @@ mod tests {
         {
             let mut conn = state.db.lock().unwrap();
             assert_eq!(db::login(&mut conn, &new_key).unwrap_err().0, 401);
-            let audit = db::scoped(&mut conn, &state.context, &token, Action::Audit, None)
+            let audit = db::scoped(&mut conn, &state.context, &token, Action::Audit, None, None)
                 .unwrap()
                 .to_string();
             assert!(audit.contains("member.create"));

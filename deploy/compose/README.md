@@ -184,7 +184,7 @@ docker compose -p formalys-home stop formalys
 docker compose -p formalys-home run --rm --no-deps formalys backup
 ```
 
-ผลลัพธ์จะพิมพ์บรรทัด `backup: <path>` โดย path อยู่ภายใน volume ใต้ `/data/home/backups/formalys-<เวลา UTC>` ซึ่งเป็นรูปแบบเดียวกับชุด native (พฤติกรรมของคำสั่ง `backup` ไม่เปลี่ยนใน 0.7.0) หากต้องการตรวจสอบหรือเตรียมไฟล์กู้คืนจาก backup นี้ ให้ดูหัวข้อ 8 (หมายเหตุ: `verify-backup` และ `recover` รับเฉพาะ backup แบบไฟล์เดี่ยวที่ไม่มีไฟล์ sidecar เช่น `-wal`, `-shm`, `-journal` และต้องมี schema ตรงกับ `formalys-web` ที่ใช้งานอยู่ ซึ่งคือ schema 6 สำหรับ 0.13 ถึง 0.16)
+ผลลัพธ์จะพิมพ์บรรทัด `backup: <path>` โดย path อยู่ภายใน volume ใต้ `/data/home/backups/formalys-<เวลา UTC>` ซึ่งเป็นรูปแบบเดียวกับชุด native (พฤติกรรมของคำสั่ง `backup` ไม่เปลี่ยนใน 0.7.0) หากต้องการตรวจสอบหรือเตรียมไฟล์กู้คืนจาก backup นี้ ให้ดูหัวข้อ 8 (หมายเหตุ: `verify-backup` และ `recover` รับเฉพาะ backup แบบไฟล์เดี่ยวที่ไม่มีไฟล์ sidecar เช่น `-wal`, `-shm`, `-journal` และต้องมี schema ตรงกับ `formalys-web` ที่ใช้งานอยู่ คือ schema 7 สำหรับ 0.17 และ schema 6 สำหรับ 0.13 ถึง 0.16)
 
 **7.3 เริ่มบริการกลับ**
 
@@ -231,7 +231,7 @@ docker compose -p formalys-home run --rm --no-deps formalys recover formalys-202
 
 ### 8.2 การทำงานของ `verify-backup <NAME>` และ `recover <NAME>`
 
-- **`verify-backup <NAME>`**: ตรวจเฉพาะไฟล์ `/data/home/backups/<NAME>/formalys.db` โดยคัดลอกไปตรวจในไฟล์ชั่วคราวส่วนตัวด้วย Python 3 stdlib (`sqlite3`) และปฏิเสธหากพบ symlink, ไฟล์ไม่ปกติ, ไฟล์แปลกปลอม, ไฟล์ sidecar ของ SQLite (`-wal`, `-shm`, `-journal`), ฐานข้อมูลเสียหาย (`integrity_check` / `foreign_key_check` ไม่ผ่าน), schema ไม่ตรงกับ `formalys-web` ที่ใช้งานอยู่ (ใช้ schema 6 สำหรับ 0.13 ถึง 0.16) หรือตารางไม่ครบ (`web_identity`, `forms`, `principals`, `sessions`, `events`, `records`, `catalogs`, `import_previews`, `form_history` และ `saved_views` ใน schema 6), ฟอร์มปัจจุบันไม่สอดคล้องกับ `form_history`, ตัวตน Home ไม่ตรง (`home`, `DEV`, `https://formalys.test:18443`) หรือ digest ของคีย์ `alice` (`designer`, `inventory`) ไม่ตรงกับ**คีย์ปัจจุบัน** (`/data/home/alice-designer.key`)
+- **`verify-backup <NAME>`**: ตรวจเฉพาะไฟล์ `/data/home/backups/<NAME>/formalys.db` โดยคัดลอกไปตรวจในไฟล์ชั่วคราวส่วนตัวด้วย Python 3 stdlib (`sqlite3`) และปฏิเสธหากพบ symlink, ไฟล์ไม่ปกติ, ไฟล์แปลกปลอม, ไฟล์ sidecar ของ SQLite (`-wal`, `-shm`, `-journal`), ฐานข้อมูลเสียหาย (`integrity_check` / `foreign_key_check` ไม่ผ่าน), schema ไม่ตรงกับ `formalys-web` ที่ใช้งานอยู่ (ใช้ schema 7 สำหรับ 0.17 และ schema 6 สำหรับ 0.13 ถึง 0.16) หรือตารางไม่ครบ (`web_identity`, `forms`, `principals`, `sessions`, `events`, `records`, `catalogs`, `import_previews`, `form_history` และ `saved_views` ใน schema 6), ฟอร์มปัจจุบันไม่สอดคล้องกับ `form_history`, ตัวตน Home ไม่ตรง (`home`, `DEV`, `https://formalys.test:18443`) หรือ digest ของคีย์ `alice` (`designer`, `inventory`) ไม่ตรงกับ**คีย์ปัจจุบัน** (`/data/home/alice-designer.key`)
   - **ไม่แก้ไข**ไฟล์ backup ต้นทางและไม่แก้ไขฐานข้อมูลที่ใช้งานอยู่ และไม่พิมพ์ความลับหรือข้อมูลดิบจากฐานข้อมูลลง log
 - **`recover <NAME>`**: รันการตรวจทั้งหมดเหมือน `verify-backup <NAME>` แล้วสร้างไฟล์ฐานข้อมูลใหม่ที่ทำความสะอาดแล้ว**เฉพาะที่** `/data/home/recovered/<NAME>/formalys.db` (สิทธิ์ `0600` ภายในไดเรกทอรีส่วนตัว `0700`)
   - **ไม่เขียนทับ**: ปฏิเสธหาก `/data/home/recovered/<NAME>` มีอยู่แล้ว
@@ -273,7 +273,7 @@ docker compose -p formalys-home run --rm --no-deps formalys recover formalys-202
 5. ตรวจสุขภาพตามข้อ 2.4 และลงชื่อเข้าใช้ด้วย key เดิม
 6. เก็บ backup ไว้จนกว่าจะยืนยันว่า Home instance ใช้งานได้ปกติ
 
-**การ schema เปลี่ยนแปลงอัตโนมัติเมื่อเปิดไฟล์** เวอร์ชันที่ upgrade schema จะอัปเกรดฐานข้อมูลตอนเปิดครั้งแรก (เช่น 0.5 ย้าย schema 4 → 5 และ seed form history) ฐานข้อมูลที่ถูกอัปเกรดแล้วเปิดด้วยเวอร์ชันเก่าไม่ได้ ดังนั้นต้อง restore backup ก่อนเสมอ
+**การอัปเกรดจาก 0.16 เป็น 0.17** เมื่อเปิดบริการด้วย image 0.17 ครั้งแรก ฐานข้อมูลใน volume เดิมจะอัปเกรดจาก schema 6 เป็น 7 ในธุรกรรมเดียว เก็บ backup ที่สร้างขณะหยุดบริการและชุด Compose 0.16 ไว้สำหรับ rollback ใช้ชุด 0.16 กับ `verify-backup` และ `recover` ของ backup ก่อนอัปเกรด หลังตรวจข้อมูลแล้วให้สร้าง backup ใหม่สำหรับชุด 0.17
 
 **0.16.0 ใช้ web schema 6 เดิม** (ผู้ออกแบบ `DEV` แก้ไขฟอร์มที่มีรายการแล้วได้แบบเข้ากันได้: เปลี่ยนชื่อฟิลด์ ทำฟิลด์ที่บังคับให้เป็นไม่บังคับ เพิ่มตัวเลือกต่อท้ายฟิลด์ choice และเพิ่มฟิลด์ไม่บังคับต่อท้าย รายการเดิมจะได้ค่าว่างในคอลัมน์ใหม่ ส่วนการเปลี่ยนแปลงที่ไม่เข้ากันยังถูกปฏิเสธด้วย `409`) โดยไม่มีการ migrate ฐานข้อมูล และใช้ launcher `formalys-home` ชุดเดิมโดยไม่ต้องแก้ไขคำสั่งใด ๆ
 
@@ -329,7 +329,7 @@ docker compose -p formalys-home run --rm --no-deps formalys recover formalys-202
 - ตั้งแต่ 0.13.0 ในรายการ Records มี **Views** สำหรับเรียกมุมมองที่บันทึกไว้ (ค้นหา เรียง และกรองค่า) ได้ ผู้ออกแบบ `DEV` เท่านั้นที่บันทึกหรือลบมุมมองได้ จำกัด 20 มุมมองต่อแอป และมุมมองไม่รวมอยู่ในไฟล์ export/import
 - ตั้งแต่ 0.12.0 ในรายการ Records กรองข้อมูลตามค่าของฟิลด์แบบ choice หรือ Yes/No ได้ โดยคลิกค่าในส่วนสรุปของหน้า Report แล้วรายการ Report และไฟล์ CSV จะแสดงเฉพาะค่านั้น
 - ตั้งแต่ 0.11.0 คลิกหัวคอลัมน์ในรายการ Records เพื่อเรียงลำดับข้อมูล และหน้า Report กับไฟล์ CSV จะใช้ลำดับและคำค้นเดียวกับรายการที่แสดงอยู่
-- `verify-backup` และ `recover` ใช้ได้เฉพาะกับ backup ที่เชื่อถือได้ซึ่งสร้างขณะหยุด (schema ตรงกับ `formalys-web` ที่ใช้งานอยู่ เช่น schema 6 สำหรับ 0.13 ถึง 0.16 และไม่มี sidecar) ต้องตรงกับคีย์ `alice` ปัจจุบัน ไม่เขียนทับผลลัพธ์เดิมใน `/data/home/recovered/<NAME>` ไม่กู้คืนไฟล์ TLS/คีย์ และไม่สลับใช้งานอัตโนมัติ
+- `verify-backup` และ `recover` ใช้ได้เฉพาะกับ backup ที่เชื่อถือได้ซึ่งสร้างขณะหยุด (schema ตรงกับ `formalys-web` ที่ใช้งานอยู่ เช่น schema 7 สำหรับ 0.17 และ schema 6 สำหรับ 0.13 ถึง 0.16 และไม่มี sidecar) ต้องตรงกับคีย์ `alice` ปัจจุบัน ไม่เขียนทับผลลัพธ์เดิมใน `/data/home/recovered/<NAME>` ไม่กู้คืนไฟล์ TLS/คีย์ และไม่สลับใช้งานอัตโนมัติ
 - การสลับใช้ไฟล์ที่กู้คืนจะย้อนบทบาท สิทธิ์ และคีย์ผู้ใช้กลับไปตามเวลาที่ทำ backup จึงต้องตรวจสอบและเพิกถอนสิทธิ์ที่เปลี่ยนภายหลังด้วยตนเอง
 
 ---

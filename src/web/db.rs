@@ -1,4 +1,4 @@
-use super::{Context, form::Form, history, records::FORBIDDEN};
+use super::{Context, fields, form::Form, history, records::FORBIDDEN, upgrade, views};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -59,26 +59,25 @@ pub fn open(path: &Path, c: &Context, init: bool) -> Result<Connection> {
 }
 fn migrate(db: &mut Connection) -> Result<()> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    match tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? {
-        0 => {
-            tx.execute_batch(include_str!("migration_003.sql"))?;
-            tx.execute_batch(include_str!("migration_004.sql"))?;
-            tx.execute_batch(include_str!("migration_005.sql"))?;
-            tx.execute_batch(include_str!("migration_006.sql"))?;
-        }
-        3 => {
-            tx.execute_batch(include_str!("migration_004.sql"))?;
-            tx.execute_batch(include_str!("migration_005.sql"))?;
-            tx.execute_batch(include_str!("migration_006.sql"))?;
-        }
-        4 => {
-            tx.execute_batch(include_str!("migration_005.sql"))?;
-            tx.execute_batch(include_str!("migration_006.sql"))?;
-        }
-        5 => tx.execute_batch(include_str!("migration_006.sql"))?,
-        6 => {}
+    let steps = [
+        include_str!("migration_003.sql"),
+        include_str!("migration_004.sql"),
+        include_str!("migration_005.sql"),
+        include_str!("migration_006.sql"),
+    ];
+    let applied = match tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? {
+        0 => 0,
+        3 => 1,
+        4 => 2,
+        5 => 3,
+        6 => 4,
+        7 => return Ok(()),
         _ => return Err(Error(400, "unsupported web schema version")),
+    };
+    for step in &steps[applied..] {
+        tx.execute_batch(step)?;
     }
+    upgrade::to_7(&tx)?;
     tx.commit()?;
     Ok(())
 }
@@ -88,6 +87,7 @@ fn seed(db: &Connection, app: &str) -> Result<bool> {
     if app == "inventory" {
         form.title = "Inventory".into();
     }
+    fields::fill(&mut form.fields)?;
     let created = db.execute(
         "INSERT OR IGNORE INTO forms VALUES(?,?)",
         params![app, json!(form).to_string()],
@@ -136,49 +136,22 @@ fn event(db: &Connection, app: &str, user: &str, action: &str, rev: i64, ok: boo
     )?;
     Ok(())
 }
-/// Whether `next` only evolves `current` in ways stored records survive: same kinds,
-/// required never tightened, choice options only appended, new fields appended optional.
-fn compatible(current: &Form, next: &Form) -> bool {
-    next.fields.len() >= current.fields.len()
-        && current.fields.iter().zip(&next.fields).all(|(old, new)| {
-            old.kind == new.kind
-                && (old.required || !new.required)
-                && match (&old.options, &new.options) {
-                    (None, None) => true,
-                    (Some(old), Some(new)) => new.starts_with(old),
-                    _ => false,
-                }
-        })
-        && next.fields[current.fields.len()..]
-            .iter()
-            .all(|field| !field.required)
-}
-/// Apply the compatibility rule while the app holds records and pad every stored
-/// record with null for appended fields. The caller owns the transaction.
-fn evolve(db: &Connection, app: &str, current: &Form, next: &Form) -> Result<bool> {
-    if next.fields == current.fields {
-        return Ok(true);
-    }
-    let records: bool = db.query_row(
+fn has_records(db: &Connection, app: &str) -> Result<bool> {
+    Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM records WHERE app=?)",
         [app],
         |r| r.get(0),
-    )?;
-    if !records {
-        return Ok(true);
-    }
-    if !compatible(current, next) {
-        return Ok(false);
-    }
-    for len in current.fields.len()..next.fields.len() {
-        // Idempotent: only rows still shorter than the new width are touched.
-        db.execute(
-            "UPDATE records SET body=json_insert(body,'$[#]',NULL)
-            WHERE app=? AND json_array_length(body)<=?",
-            params![app, len as i64],
-        )?;
-    }
-    Ok(true)
+    )?)
+}
+/// Whether `next` may replace `current`: anything while the app has no records,
+/// otherwise only a compatible change. Records are keyed by field ID, so none is
+/// rewritten. The caller owns the transaction.
+fn evolves(db: &Connection, app: &str, current: &Form, next: &Form) -> Result<bool> {
+    Ok(
+        next.fields == current.fields
+            || !has_records(db, app)?
+            || fields::compatible(current, next),
+    )
 }
 const LOCKED: Error = Error(409, "fields locked while records exist");
 /// Publish the next revision and keep its snapshot. The caller owns the transaction.
@@ -202,7 +175,10 @@ fn load(db: &Connection, app: &str) -> Result<Form> {
         .query_row("SELECT body FROM forms WHERE app=?", [app], |r| r.get(0))
         .optional()?
         .ok_or(Error(404, "unknown app"))?;
-    serde_json::from_str(&body).map_err(|_| Error(500, "invalid stored form"))
+    serde_json::from_str::<Form>(&body)
+        .ok()
+        .filter(|form| form.fields.iter().all(|f| f.id.is_some()))
+        .ok_or(Error(500, "invalid stored form"))
 }
 const DENIED: Error = Error(401, "sign in required");
 pub fn login(db: &mut Connection, key: &str) -> Result<String> {
@@ -237,6 +213,7 @@ pub enum Action {
     Data(super::records::Request),
     Read,
     Save(Vec<u8>),
+    SaveWithFieldIds(Vec<u8>),
     History(history::Query),
     Restore(Vec<u8>),
     Audit,
@@ -244,7 +221,7 @@ pub enum Action {
 }
 #[cfg(test)]
 fn dispatch(db: &mut Connection, c: &Context, token: &str, action: Action) -> Result<Value> {
-    scoped(db, c, token, action, None)
+    scoped(db, c, token, action, None, None)
 }
 pub fn scoped(
     db: &mut Connection,
@@ -252,6 +229,7 @@ pub fn scoped(
     token: &str,
     action: Action,
     expected: Option<&str>,
+    expected_revision: Option<i64>,
 ) -> Result<Value> {
     // Lock before resolving membership so key rotation and saves are serialized.
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -271,6 +249,11 @@ pub fn scoped(
     let dev = c.env == "DEV";
     let write = dev && !admin && (editable || editor);
     let mut form = load(&tx, &app)?;
+    if matches!(action, Action::Data(_))
+        && expected_revision.is_some_and(|revision| revision != form.revision)
+    {
+        return Err(Error(409, "form changed, reload before using records"));
+    }
     let reply = match action {
         Action::Data(request) => {
             let access = super::records::Access {
@@ -303,7 +286,7 @@ pub fn scoped(
                 _ if !editable => Err(FORBIDDEN),
                 None => Err(Error(422, "expected revision and source")),
                 Some(r) => history::restored(&tx, &app, &form, &r).and_then(|next| {
-                    if !evolve(&tx, &app, &form, &next)? {
+                    if !evolves(&tx, &app, &form, &next)? {
                         return Err(LOCKED);
                     }
                     publish(&tx, &app, &user, next, Some(r.source))
@@ -332,18 +315,27 @@ pub fn scoped(
             let events=stmt.query_map([&app],|r|Ok(json!({"at":r.get::<_,i64>(0)?,"user":r.get::<_,String>(1)?,"action":r.get::<_,String>(2)?,"revision":r.get::<_,i64>(3)?,"ok":r.get::<_,bool>(4)?,"target":r.get::<_,Option<String>>(5)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
             json!({"events":events})
         }
-        Action::Read | Action::Save(_) => {
-            if let Action::Save(bytes) = action {
+        Action::Read | Action::Save(_) | Action::SaveWithFieldIds(_) => {
+            let save = match action {
+                Action::Save(bytes) => Some((bytes, false)),
+                Action::SaveWithFieldIds(bytes) => Some((bytes, true)),
+                _ => None,
+            };
+            if let Some((bytes, explicit_ids)) = save {
                 let proposed = serde_json::from_slice::<Form>(&bytes);
                 let accepted = match proposed {
                     _ if !editable => Err(Error(403, "read-only form")),
-                    Ok(f) if f.valid() && f.revision == form.revision => {
-                        if evolve(&tx, &app, &form, &f)? {
-                            Ok(f)
-                        } else {
-                            Err(LOCKED)
-                        }
-                    }
+                    Ok(f) if f.valid() && f.revision == form.revision => has_records(&tx, &app)
+                        .and_then(|records| {
+                            let viewed = views::referenced(&tx, &app)?;
+                            let next =
+                                fields::identify(&form, f, explicit_ids, records, &viewed, LOCKED)?;
+                            if evolves(&tx, &app, &form, &next)? {
+                                Ok(next)
+                            } else {
+                                Err(LOCKED)
+                            }
+                        }),
                     Ok(f) if f.valid() => Err(Error(409, "form changed, reload before saving")),
                     _ => Err(Error(422, "check title, labels and field types")),
                 };
@@ -352,6 +344,7 @@ pub fn scoped(
                         form = publish(&tx, &app, &user, f, None)?;
                         event(&tx, &app, &user, "save", form.revision, true)?;
                     }
+                    Err(e @ Error(500.., _)) => return Err(e),
                     Err(e) => {
                         event(&tx, &app, &user, "save", form.revision, false)?;
                         tx.commit()?;
@@ -456,12 +449,22 @@ mod tests {
             401
         );
         assert_eq!(
-            scoped(&mut db, &c, &latest, Action::Read, Some("bob/orders"))
+            scoped(&mut db, &c, &latest, Action::Read, Some("bob/orders"), None)
                 .unwrap_err()
                 .0,
             412
         );
-        assert!(scoped(&mut db, &c, &latest, Action::Read, Some("alice/inventory")).is_ok());
+        assert!(
+            scoped(
+                &mut db,
+                &c,
+                &latest,
+                Action::Read,
+                Some("alice/inventory"),
+                None
+            )
+            .is_ok()
+        );
     }
 
     use super::super::records::Request as Data;
@@ -755,17 +758,13 @@ mod tests {
     #[test]
     fn export_limits_rows_and_bytes() {
         let (mut db, c, t) = setup();
-        let insert = |db: &Connection, n: usize, text: &str| {
+        let fill = |db: &Connection, n: usize, text: &str| {
             db.execute("DELETE FROM records", []).unwrap();
             for _ in 0..n {
-                db.execute(
-                    "INSERT INTO records(app,version,form_revision,body) VALUES('inventory',1,1,?)",
-                    [json!([text]).to_string()],
-                )
-                .unwrap();
+                insert(db, "inventory", &json!([text]));
             }
         };
-        insert(&db, 100, "x");
+        fill(&db, 100, "x");
         assert_eq!(
             export(&mut db, &c, &t).unwrap()["rows"]
                 .as_array()
@@ -773,11 +772,11 @@ mod tests {
                 .len(),
             100
         );
-        insert(&db, 101, "x");
+        fill(&db, 101, "x");
         assert_eq!(export(&mut db, &c, &t).unwrap_err().0, 413);
-        insert(&db, 50, &"x".repeat(500));
+        fill(&db, 50, &"x".repeat(500));
         assert_eq!(export(&mut db, &c, &t).unwrap_err().0, 413);
-        insert(&db, 40, &"x".repeat(500));
+        fill(&db, 40, &"x".repeat(500));
         assert!(export(&mut db, &c, &t).unwrap().to_string().len() <= 24_000);
     }
 
@@ -854,6 +853,14 @@ mod tests {
         form["revision"] = json!(revision);
         form
     }
+    /// A form reply without its server-issued field IDs.
+    fn unidentified(mut form: Value) -> Value {
+        for field in form["fields"].as_array_mut().unwrap() {
+            assert!(field["id"].as_str().unwrap().starts_with("isv."));
+            field.as_object_mut().unwrap().remove("id");
+        }
+        form
+    }
     fn history(db: &mut Connection, c: &Context, token: &str, query: &str) -> Result<Value> {
         let uri: axum::http::Uri = format!("/api/history{query}").parse().unwrap();
         let query = axum::extract::Query::try_from_uri(&uri)
@@ -918,7 +925,7 @@ mod tests {
             db.execute_batch("DROP TABLE form_history").unwrap();
             migrate(&mut db).unwrap();
             migrate(&mut db).unwrap();
-            assert_eq!(version(&db), 6);
+            assert_eq!(version(&db), 7);
             let rows: i64 = db
                 .query_row(
                     "SELECT count(*) FROM form_history h JOIN forms f USING(app)
@@ -966,7 +973,7 @@ mod tests {
         assert_eq!(rest["more"], false);
         assert_eq!(rest["items"].as_array().unwrap().len(), 1);
         assert_eq!(
-            history(&mut db, &c, &t, "?revision=2").unwrap(),
+            unidentified(history(&mut db, &c, &t, "?revision=2").unwrap()),
             titled(2, "v2")
         );
         assert_eq!(history(&mut db, &c, &t, "?revision=99").unwrap_err().0, 404);
@@ -1108,7 +1115,8 @@ mod tests {
                 &c,
                 &t,
                 Action::Restore(back(2, 1).into_bytes()),
-                Some("other/other")
+                Some("other/other"),
+                None,
             )
             .unwrap_err()
             .0,
@@ -1154,10 +1162,14 @@ mod tests {
             .map(|query| query.0);
         call(db, c, token, Data::Report(search))
     }
+    /// Store positional values under the app's current field IDs, bypassing checks.
     fn insert(db: &Connection, app: &str, values: &Value) {
         db.execute(
             "INSERT INTO records(app,version,form_revision,body) VALUES(?,1,1,?)",
-            params![app, values.to_string()],
+            params![
+                app,
+                fields::keyed(&load(db, app).unwrap(), values.as_array().unwrap())
+            ],
         )
         .unwrap();
     }
@@ -1217,6 +1229,7 @@ mod tests {
                 &viewer,
                 Action::Data(Data::Report(None)),
                 Some(scope),
+                None,
             )
             .unwrap_err()
             .0
@@ -1246,7 +1259,10 @@ mod tests {
         let size = |db: &Connection, n: usize| {
             db.execute(
                 "UPDATE records SET body=?",
-                [json!(["x".repeat(n)]).to_string()],
+                [fields::keyed(
+                    &load(db, "inventory").unwrap(),
+                    &[json!("x".repeat(n))],
+                )],
             )
             .unwrap();
         };
@@ -1416,7 +1432,10 @@ mod tests {
         let size = |db: &Connection, n: usize| {
             db.execute(
                 "UPDATE records SET body=?",
-                [json!(["x".repeat(n)]).to_string()],
+                [fields::keyed(
+                    &load(db, "inventory").unwrap(),
+                    &[json!("x".repeat(n))],
+                )],
             )
             .unwrap();
         };
@@ -1578,10 +1597,15 @@ mod tests {
     fn summary_scans_up_to_10000_matches_and_refuses_one_more() {
         let (mut db, c, t) = setup();
         summary_form(&mut db, &c, &t);
-        db.execute_batch(
+        let body = fields::keyed(
+            &load(&db, "inventory").unwrap(),
+            json!(["x", "Red", true, "S"]).as_array().unwrap(),
+        );
+        db.execute(
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10000)
             INSERT INTO records(app,version,form_revision,body)
-            SELECT 'inventory',1,1,'[\"x\",\"Red\",true,\"S\"]' FROM n;",
+            SELECT 'inventory',1,1,?1 FROM n",
+            [body],
         )
         .unwrap();
         let got = summary(&mut db, &c, &t, "").unwrap();
@@ -1609,10 +1633,15 @@ mod tests {
                 "{query}"
             );
         }
-        db.execute_batch(
+        let body = fields::keyed(
+            &load(&db, "inventory").unwrap(),
+            json!(["private", null, null, null]).as_array().unwrap(),
+        );
+        db.execute(
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10001)
             INSERT INTO records(app,version,form_revision,body)
-            SELECT 'inventory',1,1,'[\"private\",null,null,null]' FROM n;",
+            SELECT 'inventory',1,1,?1 FROM n",
+            [body],
         )
         .unwrap();
         assert_eq!(summary(&mut db, &c, &t, "?q=priv").unwrap_err().0, 413);
@@ -2126,7 +2155,7 @@ mod tests {
     }
 
     #[test]
-    fn migration_to_schema_6_from_every_supported_version() {
+    fn migration_to_schema_7_from_every_supported_version() {
         let base = include_str!("schema.sql");
         let steps = [
             include_str!("migration_003.sql"),
@@ -2137,7 +2166,7 @@ mod tests {
             db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap()
         };
-        // Fresh (0), 3, 4 and 5 all end at 6 with their data untouched.
+        // Fresh (0), 3, 4 and 5 all end at 7 with their data kept.
         for applied in 0..=3 {
             let mut db = Connection::open_in_memory().unwrap();
             db.execute_batch(base).unwrap();
@@ -2161,7 +2190,7 @@ mod tests {
             db.execute_batch("DROP TABLE saved_views").unwrap();
             migrate(&mut db).unwrap();
             migrate(&mut db).unwrap();
-            assert_eq!(version(&db), 6);
+            assert_eq!(version(&db), 7);
             let forms: i64 = db
                 .query_row("SELECT count(*) FROM forms", [], |r| r.get(0))
                 .unwrap();
@@ -2181,9 +2210,9 @@ mod tests {
             }
         }
         let mut db = Connection::open_in_memory().unwrap();
-        db.execute_batch("PRAGMA user_version=7").unwrap();
+        db.execute_batch("PRAGMA user_version=8").unwrap();
         assert_eq!(migrate(&mut db).unwrap_err().0, 400);
-        assert_eq!(version(&db), 7);
+        assert_eq!(version(&db), 8);
     }
 
     #[test]
@@ -2552,6 +2581,12 @@ mod tests {
         assert_eq!(listed.as_array().unwrap().len(), 1);
         assert_eq!(listed[0]["name"], "blue");
         assert_eq!(listed[0]["valid"], false);
+        // The dropped field is not replaced by whatever now sits at its position.
+        assert_eq!(listed[0]["filter"], json!({"field":-1,"value":"Blue"}));
+        // Restoring brings the same field ID back, and the view with it.
+        restore(&mut db, &c, &t, &back(3, 2)).unwrap();
+        let listed = views_get(&mut db, &c, &t);
+        assert_eq!(listed[0]["valid"], true);
         assert_eq!(listed[0]["filter"], json!({"field":1,"value":"Blue"}));
     }
 
@@ -2628,13 +2663,15 @@ mod tests {
             {"label":"Parent","kind":"reference","required":false}]});
         dispatch(db, c, token, Action::Save(form.to_string().into_bytes())).unwrap();
     }
+    /// Every record of the app as its positional values, in ID order.
     fn bodies(db: &Connection, app: &str) -> Vec<String> {
+        let form = load(db, app).unwrap();
         db.prepare("SELECT body FROM records WHERE app=? ORDER BY id")
             .unwrap()
-            .query_map([app], |r| r.get(0))
+            .query_map([app], |r| r.get::<_, String>(0))
             .unwrap()
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .unwrap()
+            .map(|body| json!(fields::project(&form, &body.unwrap()).unwrap()).to_string())
+            .collect()
     }
 
     #[test]
@@ -3124,7 +3161,7 @@ mod tests {
         assert_eq!(
             db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            6
+            7
         );
     }
 
@@ -3631,7 +3668,7 @@ mod tests {
     }
 
     #[test]
-    fn compatible_changes_are_accepted_and_pad_stored_rows() {
+    fn compatible_changes_are_accepted_and_old_rows_read_blank() {
         let (mut db, c, t) = evolving();
         let other = bodies(&db, "other");
         // Label rename, required to optional, appended options.
@@ -3841,7 +3878,7 @@ mod tests {
     }
 
     #[test]
-    fn restore_of_a_compatible_longer_revision_pads_rows() {
+    fn restore_of_a_compatible_longer_revision_reads_blank() {
         let (mut db, c, t) = evolving();
         let wide = with(base_fields(), |f| {
             f.push(json!({"label":"Note","kind":"text","required":false}))
@@ -3857,5 +3894,348 @@ mod tests {
             5
         );
         assert_eq!(bodies(&db, "inventory"), [r#"["solo",null,null,null]"#]);
+    }
+}
+
+#[cfg(test)]
+mod field_id_tests {
+    use super::*;
+
+    struct App {
+        db: Connection,
+        c: Context,
+        t: String,
+    }
+    impl App {
+        fn new(fields: Value) -> Self {
+            let c = Context {
+                env: "DEV".into(),
+                origin: "https://demo.test:8443".into(),
+                instance: "demo".into(),
+            };
+            let mut db = Connection::open_in_memory().unwrap();
+            db.execute_batch(include_str!("schema.sql")).unwrap();
+            migrate(&mut db).unwrap();
+            let key = issue(&mut db, &c, "alice", "designer", "inventory").unwrap();
+            let t = login(&mut db, &key).unwrap();
+            let mut app = Self { db, c, t };
+            app.save(fields).unwrap();
+            app
+        }
+        fn run(&mut self, action: Action) -> Result<Value> {
+            scoped(&mut self.db, &self.c, &self.t, action, None, None)
+        }
+        fn data(&mut self, request: super::super::records::Request) -> Result<Value> {
+            self.run(Action::Data(request))
+        }
+        fn form(&self) -> Form {
+            load(&self.db, "inventory").unwrap()
+        }
+        fn fields(&self) -> Vec<Value> {
+            json!(self.form().fields).as_array().unwrap().clone()
+        }
+        fn ids(&self) -> Vec<String> {
+            self.form()
+                .fields
+                .iter()
+                .map(|f| f.id.clone().unwrap())
+                .collect()
+        }
+        fn save(&mut self, fields: Value) -> Result<Value> {
+            let revision = self.form().revision;
+            let body = json!({"revision":revision,"title":"Inventory","fields":fields});
+            self.run(Action::Save(body.to_string().into_bytes()))
+        }
+        fn add(&mut self, values: Value) {
+            let body = json!({"op":"create","revision":self.form().revision,"values":values});
+            self.data(super::super::records::Request::Change(
+                body.to_string().into_bytes(),
+            ))
+            .unwrap();
+        }
+        fn rows(&mut self) -> Value {
+            let list = self
+                .data(super::super::records::Request::List(Default::default()))
+                .unwrap();
+            list["records"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .rev()
+                .map(|r| r["values"].clone())
+                .collect()
+        }
+        fn view(&mut self, by: i64, filter: Value) {
+            let body = json!({"op":"create","name":"v","q":"",
+                "sort":{"by":by,"dir":"asc"},"filter":filter});
+            self.data(super::super::records::Request::ChangeView(
+                body.to_string().into_bytes(),
+            ))
+            .unwrap();
+        }
+        fn listed(&mut self) -> Value {
+            self.data(super::super::records::Request::Views).unwrap()["views"][0].clone()
+        }
+        fn stored_bodies(&self) -> Vec<String> {
+            self.db
+                .prepare("SELECT body FROM records ORDER BY id")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        }
+        fn restore(&mut self, source: i64) -> Result<Value> {
+            let body = json!({"revision":self.form().revision,"source":source});
+            self.run(Action::Restore(body.to_string().into_bytes()))
+        }
+    }
+    fn text(label: &str) -> Value {
+        json!({"label":label,"kind":"text","required":false})
+    }
+    fn colour() -> Value {
+        json!({"label":"Colour","kind":"choice","required":false,"options":["Red","Blue"]})
+    }
+    fn refused(result: Result<Value>) -> (u16, &'static str) {
+        let e = result.unwrap_err();
+        (e.0, e.1)
+    }
+
+    #[test]
+    fn replacing_every_field_in_identity_mode_never_inherits_ids() {
+        let mut app = App::new(json!([text("Name")]));
+        let ids = app.ids();
+        let replacement =
+            json!({"revision":app.form().revision,"title":"Inventory","fields":[text("Name")]});
+        app.run(Action::SaveWithFieldIds(
+            replacement.to_string().into_bytes(),
+        ))
+        .unwrap();
+        assert_ne!(app.ids(), ids);
+
+        app.add(json!(["a"]));
+        let replacement =
+            json!({"revision":app.form().revision,"title":"Inventory","fields":[text("Name")]});
+        assert_eq!(
+            refused(app.run(Action::SaveWithFieldIds(
+                replacement.to_string().into_bytes()
+            ))),
+            (409, "fields locked while records exist")
+        );
+        assert_eq!(app.rows(), json!([["a"]]));
+    }
+
+    #[test]
+    fn ids_are_issued_and_an_id_aware_reorder_keeps_values_and_views() {
+        let mut app = App::new(json!([text("Name"), colour()]));
+        let ids = app.ids();
+        assert!(
+            ids.iter()
+                .all(|id| id.starts_with("isv.f") && id.len() == 21)
+        );
+        assert_ne!(ids[0], ids[1]);
+        app.add(json!(["a", "Red"]));
+        app.view(0, json!({"field":1,"value":"Red"}));
+        let stored = app.stored_bodies();
+        assert_eq!(
+            serde_json::from_str::<Value>(&stored[0]).unwrap(),
+            json!({ids[0].as_str():"a",ids[1].as_str():"Red"})
+        );
+
+        let f = app.fields();
+        let reply = app.save(json!([text("Note"), f[1], f[0]])).unwrap();
+        assert_eq!(app.ids()[1..], [ids[1].clone(), ids[0].clone()]);
+        assert_eq!(reply["fields"][1]["id"], ids[1]);
+        assert_eq!(app.rows(), json!([[null, "Red", "a"]]));
+        assert_eq!(app.stored_bodies(), stored, "no record was rewritten");
+        let view = app.listed();
+        assert_eq!(view["sort"]["by"], 2);
+        assert_eq!(view["filter"], json!({"field":1,"value":"Red"}));
+        assert_eq!(view["valid"], true);
+    }
+
+    #[test]
+    fn unknown_duplicate_and_incompatible_ids_change_nothing() {
+        let mut app = App::new(json!([text("Name"), colour()]));
+        app.add(json!(["a", "Red"]));
+        let f = app.fields();
+        let mut unknown = text("Other");
+        unknown["id"] = json!("isv.f0000000000000000");
+        let mut twice = text("Copy");
+        twice["id"] = f[0]["id"].clone();
+        let mut blank = text("Blank id");
+        blank["id"] = json!("");
+        for fields in [
+            json!([f[0], f[1], unknown]),
+            json!([f[0], f[1], twice]),
+            json!([f[0], f[1], blank]),
+        ] {
+            assert_eq!(
+                refused(app.save(fields)),
+                (422, "unknown or duplicate field id")
+            );
+        }
+        let mut kind = f[0].clone();
+        kind["kind"] = json!("number");
+        let mut must = text("Must");
+        must["required"] = json!(true);
+        for fields in [
+            json!([f[0]]),
+            json!([kind, f[1]]),
+            json!([f[0], f[1], must]),
+            // Dropping the ID of one field drops that field.
+            json!([f[0], colour()]),
+        ] {
+            assert_eq!(
+                refused(app.save(fields)),
+                (409, "fields locked while records exist")
+            );
+        }
+        assert_eq!(app.form().revision, 2);
+        assert_eq!(app.rows(), json!([["a", "Red"]]));
+    }
+
+    #[test]
+    fn id_free_saves_are_positional_but_refuse_detectable_shuffles() {
+        let mut app = App::new(json!([text("Name"), text("Code"), colour()]));
+        app.add(json!(["a", "c", "Red"]));
+        let ids = app.ids();
+        for fields in [
+            json!([text("Code"), text("Name"), colour()]),
+            // A rename that reuses a neighbour's old label is just as ambiguous.
+            json!([text("Code"), text("Other"), colour()]),
+            json!([text("New"), text("Name"), colour()]),
+            json!([text("Name"), colour()]),
+        ] {
+            assert_eq!(
+                refused(app.save(fields)),
+                (409, "fields locked while records exist")
+            );
+        }
+        app.save(json!([text("Title"), text("Code"), colour(), text("Note")]))
+            .unwrap();
+        assert_eq!(app.ids()[..3], ids[..]);
+        assert_eq!(app.rows(), json!([["a", "c", "Red", null]]));
+    }
+
+    #[test]
+    fn a_removed_field_is_never_replaced_under_a_saved_view() {
+        let fields = json!([text("Name"), text("Code"), colour()]);
+        for id_aware in [true, false] {
+            let mut app = App::new(fields.clone());
+            let ids = app.ids();
+            app.view(1, Value::Null);
+            let f = app.fields();
+            let next = if id_aware {
+                json!([f[0], f[2]])
+            } else {
+                json!([text("Name"), colour()])
+            };
+            app.save(next).unwrap();
+            assert_eq!(app.ids(), [ids[0].clone(), ids[2].clone()]);
+            assert_eq!(app.listed()["sort"]["by"], -1);
+            assert_eq!(app.listed()["valid"], false);
+            // A new field with the old label is still a different field.
+            app.save(fields.clone()).unwrap();
+            assert!(!app.ids().contains(&ids[1]));
+            assert_eq!(app.listed()["valid"], false);
+            // Restoring brings the same field back.
+            app.restore(2).unwrap();
+            assert_eq!(app.ids(), ids);
+            assert_eq!(app.listed()["sort"]["by"], 1);
+            assert_eq!(app.listed()["valid"], true);
+        }
+    }
+
+    #[test]
+    fn an_id_free_rename_without_records_never_moves_a_saved_view() {
+        let mut app = App::new(json!([text("Name"), text("Code")]));
+        let ids = app.ids();
+        app.view(1, Value::Null);
+        // Unreferenced fields are renamed in place.
+        app.save(json!([text("Title"), text("Code")])).unwrap();
+        assert_eq!(app.ids(), ids);
+        // "Code" removed and "Price" added by an older client looks like a rename.
+        app.save(json!([text("Title"), text("Price")])).unwrap();
+        assert_eq!(app.ids()[0], ids[0]);
+        assert!(!ids.contains(&app.ids()[1]));
+        assert_eq!(app.listed()["valid"], false);
+        assert_eq!(app.listed()["sort"]["by"], -1);
+        // With records the values anchor a rename, and the view follows them.
+        app.restore(3).unwrap();
+        app.add(json!(["a", "c"]));
+        app.save(json!([text("Title"), text("Sku")])).unwrap();
+        assert_eq!(app.ids(), ids);
+        assert_eq!(app.listed()["valid"], true);
+    }
+
+    #[test]
+    fn restore_matches_by_id_while_records_exist() {
+        let mut app = App::new(json!([text("Name"), colour()]));
+        app.add(json!(["a", "Red"]));
+        let f = app.fields();
+        let ids = app.ids();
+        app.save(json!([f[1], f[0]])).unwrap();
+        // Revision 2 has the same fields in the other order.
+        app.restore(2).unwrap();
+        assert_eq!(app.ids(), ids);
+        assert_eq!(app.rows(), json!([["a", "Red"]]));
+        app.restore(3).unwrap();
+        assert_eq!(app.rows(), json!([["Red", "a"]]));
+        // Revision 1 (the starter) lacks a field that now holds data.
+        assert_eq!(
+            refused(app.restore(1)),
+            (409, "fields locked while records exist")
+        );
+    }
+
+    #[test]
+    fn packages_and_csv_stay_id_free_and_positional() {
+        use super::super::records::Request as Data;
+        let mut app = App::new(json!([text("Name"), text("Code")]));
+        app.add(json!(["a", "c"]));
+        let package = app.data(Data::Export).unwrap();
+        assert_eq!(package["fields"], json!([text("Name"), text("Code")]));
+        assert_eq!(package["rows"][0]["values"], json!(["a", "c"]));
+        let report = app.data(Data::Report(Some(Default::default()))).unwrap();
+        assert_eq!(report["fields"], package["fields"]);
+        let import = |app: &mut App, package: &Value, token: Option<&Value>| {
+            let body = json!({"package":package,"token":token});
+            app.data(Data::Import(body.to_string().into_bytes()))
+        };
+        // Another install's IDs differ; only the ordered definitions have to agree.
+        let token = import(&mut app, &package, None).unwrap()["token"].clone();
+        let mut foreign = package.clone();
+        foreign["fields"][0]["id"] = json!("isv.f0000000000000000");
+        import(&mut app, &foreign, None).unwrap();
+        let mut swapped = package.clone();
+        swapped["fields"] = json!([text("Code"), text("Name")]);
+        assert_eq!(refused(import(&mut app, &swapped, None)).0, 422);
+
+        let token_after = import(&mut app, &package, None).unwrap()["token"].clone();
+        assert_ne!(token, token_after);
+        let f = app.fields();
+        app.save(json!([f[1], f[0]])).unwrap();
+        // The reorder outdates the preview, and the old column order no longer matches.
+        assert_eq!(
+            refused(import(&mut app, &package, Some(&token_after))).0,
+            409
+        );
+        assert_eq!(refused(import(&mut app, &package, None)).0, 422);
+        let csv = |app: &mut App, text: &str, token: Option<&Value>| {
+            let body = json!({"csv":text,"token":token});
+            app.data(Data::ImportCsv(body.to_string().into_bytes()))
+        };
+        assert_eq!(refused(csv(&mut app, "Name,Code\nx,y\n", None)).0, 422);
+        let preview = csv(&mut app, "Code,Name\ny,x\n", None).unwrap();
+        csv(&mut app, "Code,Name\ny,x\n", Some(&preview["token"])).unwrap();
+        assert_eq!(app.rows(), json!([["c", "a"], ["y", "x"]]));
+        let exported = app.data(Data::ReportCsv(Some(Default::default()))).unwrap();
+        assert!(
+            exported["csv"]
+                .as_str()
+                .unwrap()
+                .contains("\"ID\",\"Code\",\"Name\"")
+        );
     }
 }

@@ -40,3 +40,7 @@ Public page must let users sign in/out, see ENV and origin, read and restore for
 The 0.11 sort controls are `button.sort-button` inside each `th` of the Records and report tables, and `th` carries `aria-sort` set to `ascending`, `descending` or `none`. The 0.12 summary filter controls are `button.summary-filter` inside each `li.summary-item` (not on **Other**), with `aria-pressed` set to `true` on the active value; the Records toolbar shows `div.records-filter` with its clear button while a filter is active.
 
 The studio sends an additional X-Formalys-Scope header containing the previously displayed user/app pair. A mismatch returns 412 to protect a draft when another tab switches accounts. This optional precondition cannot grant access. The authenticated cookie always determines the actual user and app. The ninth concurrent login for one user revokes their oldest session. Field labels are compared case-insensitively for duplicates.
+
+## 0.17 field identities
+
+In 0.17 on schema 7, every form field carries a server-generated durable `id` in the `isv.*` namespace, which clients echo when saving an existing field. Record values and saved-view field references are stored by ID, and the API keeps positional `values` in current field order. Reorder and optional insertion are allowed while records exist. See [stable-field-ids.md](stable-field-ids.md).

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.17.0 — 2026-12-19
+
+- Formalys Web upgrades to schema 7 and gives each form field a stable ID. Record values and saved views follow those IDs as the field order changes.
+- In Designer, you can reorder existing fields and insert optional fields anywhere, even when the form has records. Existing values stay with their fields, and the new fields are blank in existing records.
+- Before starting 0.17 on an existing database, stop every older server and make a private offline backup. Keep that backup until you have verified the upgrade. The database upgrades in one transaction on first start. To roll back to 0.16, restore the pre-upgrade backup before starting the older server.
+- Some legacy saved views may need to be recreated if earlier changes in field order or labels make their original field references ambiguous.
+
 ## 0.16.0 — 2026-12-19
 
 ### Added
