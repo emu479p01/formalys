@@ -128,3 +128,15 @@ It is the executable automated option alongside the manual HTTPS workflow above.
   page, and no keys or sessions in JavaScript storage.
 - No TLS verification bypasses or insecure client flags. Stop and fix local CA
   or hostname trust instead.
+
+## Draft recovery
+
+If the session expires or a different account signs into another tab, the studio holds an unsaved draft in memory. Sign back in as the same designer on the same app in that tab. A newer server revision triggers the comparison view. Reloading the page, closing the tab or signing into another account discards the draft. Preview entries are temporary and never saved.
+
+For an optional DOM test with mock API responses, install jsdom in a disposable directory using Node.js 26 and npm. This test runs separately from the real TLS checks.
+
+```bash
+deps=$(mktemp -d)
+npm install --prefix "$deps" --ignore-scripts jsdom@31.3.0
+NODE_PATH="$deps/node_modules" node scripts/designer-test.cjs
+```

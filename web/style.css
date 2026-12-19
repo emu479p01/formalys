@@ -1744,3 +1744,16 @@ select:focus-visible {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Long localized labels and zoomed layouts must stay inside each pane. */
+.field-card-top, .field-row-actions, .pane-header, .audit-header, .toolbar-actions {
+  flex-wrap: wrap;
+}
+.preview-label, .compare-field-item, .preview-form-title, .app-slug, .identity-chip {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 680px) {
+  .login-sheet { grid-row: 1; }
+  .btn-row-tool { min-height: 42px; }
+  .editorial-headline { font-size: 2rem; }
+}

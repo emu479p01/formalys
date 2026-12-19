@@ -113,7 +113,7 @@
             <div id="login-notice" class="banner banner-warning" role="status" hidden></div>
             <div id="login-error" class="banner banner-error" role="alert" hidden></div>
 
-            <form id="login-form" class="login-form" novalidate>
+            <form method="post" action="/api/login" id="login-form" class="login-form" novalidate>
               <div class="form-group">
                 <div class="label-row">
                   <label for="key-input" class="field-label">Access key</label>
@@ -122,7 +122,6 @@
                 <input
                   id="key-input"
                   class="text-input mono-input"
-                  name="key"
                   type="password"
                   autocomplete="off"
                   autocapitalize="off"
