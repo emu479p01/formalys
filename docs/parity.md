@@ -269,9 +269,15 @@ app where actor has no membership; `operator`/`deployer`/`auditor` using forbidd
 commands. Confirm each rejection is in `auditor audit orders`.
 
 **Coverage and gaps.** Covered: fixed simulated roles, app-local admin, no
-self-grant, own effective role/revision access, reserved identities. Gaps: no
-password/session auth, no role/duty/privilege metadata, no row-level scope, no
-separate designer/customize or executable-admin grant, no user CRUD.
+self-grant, own effective role/revision access, reserved identities. From 0.15,
+the web sandbox covers DEV app-admin viewer lifecycle for synthetic apps through
+`POST /api/members/manage`: create a viewer with a one-time issued key, rotate a
+viewer key with immediate session invalidation, and remove a viewer (plus the
+existing grant/revoke editor flow on `POST /api/members`), with key-free audit.
+Gaps: no password/session auth on the CLI, no role/duty/privilege metadata, no
+row-level scope, no separate designer/customize or executable-admin grant, no
+designer or app-admin web CRUD beyond the fixed viewer lifecycle, and no EMU-style
+user administration API.
 
 ### 6. Encryption
 
