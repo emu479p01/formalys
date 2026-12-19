@@ -213,6 +213,15 @@ copy_backup() {
   printf '%s\n' "$dest"
 }
 
+ref_db="$work/reference.db"
+"$pkg/formalys-web" init "$ref_db" home DEV "https://formalys.test:18443" >/dev/null \
+  || die "could not create a reference database from the supplied binary"
+chmod 600 "$ref_db"
+schema_version=$(sqlite_query "$ref_db" "PRAGMA user_version")
+[[ $schema_version =~ ^[1-9][0-9]*$ ]] || die "reference database has no schema version"
+has_saved_views=$(sqlite_query "$ref_db" "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='saved_views'")
+pass "reference schema version $schema_version from supplied binary"
+
 # ---- uninitialised Home is rejected ----------------------------------------
 
 run_fail "verify-backup before init" verify-backup formalys-20200101T000000Z
@@ -270,6 +279,33 @@ finally:
 PY
 pass "synthetic records, grants, sessions and previews"
 
+if [[ $has_saved_views == 1 ]]; then
+  python3 -I - "$FORMALYS_HOME/formalys.db" <<'PY'
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+try:
+    db.execute("PRAGMA foreign_keys=ON")
+    db.execute(
+        "INSERT INTO saved_views(id,app,name,query,revision,user,at) VALUES(?,?,?,?,?,?,?)",
+        (
+            1,
+            "inventory",
+            "kept-view",
+            '{"q":"kept-view-query","sort":{"by":"id","dir":"asc"},"filter":null}',
+            1,
+            "alice",
+            1700000000,
+        ),
+    )
+    db.commit()
+finally:
+    db.close()
+PY
+  pass "synthetic saved view"
+else
+  echo "skip synthetic saved view (binary schema has no saved_views table)"
+fi
+
 run_ok "backup" backup
 backup_line=$(tr -d '\r' < "$work/out.txt" | awk '/^backup: / {print substr($0, 9)}')
 [[ -n $backup_line && -d $backup_line && ! -L $backup_line ]] || die "backup did not create a directory"
@@ -291,6 +327,11 @@ src_records=$(sqlite_query "$src_db" "SELECT id,app,version,form_revision,body F
 src_events=$(sqlite_query "$src_db" "SELECT id,app,user,action,revision,ok,ifnull(target,'') FROM events ORDER BY id")
 src_grants=$(sqlite_query "$src_db" "SELECT user,role,app,hex(digest),app_admin,editor FROM principals ORDER BY user")
 src_history=$(sqlite_query "$src_db" "SELECT app,revision,body,ifnull(user,''),ifnull(restored_from,'') FROM form_history ORDER BY app,revision")
+src_saved_views=""
+if [[ $has_saved_views == 1 ]]; then
+  src_saved_views=$(sqlite_query "$src_db" "SELECT id,app,name,query,revision,ifnull(user,''),at FROM saved_views ORDER BY id")
+  [[ -n $src_saved_views ]] || die "backup is missing the synthetic saved view"
+fi
 [[ $src_sessions -ge 1 && $src_previews -ge 1 ]] || die "backup is missing session or preview rows"
 [[ $live_sessions -ge 1 && $live_previews -ge 1 ]] || die "live database is missing session or preview rows"
 
@@ -341,9 +382,18 @@ pass "sessions and previews removed from recovered copy only"
   || die "recovered database did not retain grants"
 [[ $(sqlite_query "$recovered_db" "SELECT app,revision,body,ifnull(user,''),ifnull(restored_from,'') FROM form_history ORDER BY app,revision") == "$src_history" ]] \
   || die "recovered database did not retain form history"
-[[ $(sqlite_query "$recovered_db" "PRAGMA user_version") == 5 ]] || die "recovered database is not schema 5"
+[[ $(sqlite_query "$recovered_db" "PRAGMA user_version") == "$schema_version" ]] \
+  || die "recovered database is not schema $schema_version"
 [[ $(sqlite_query "$recovered_db" "PRAGMA integrity_check") == ok ]] || die "recovered database failed integrity_check"
 pass "records, events, grants and history retained"
+
+if [[ $has_saved_views == 1 ]]; then
+  [[ $(sqlite_query "$recovered_db" "SELECT id,app,name,query,revision,ifnull(user,''),at FROM saved_views ORDER BY id") == "$src_saved_views" ]] \
+    || die "recovered database did not retain the saved view"
+  pass "saved view retained"
+else
+  echo "skip saved view recover check (binary schema has no saved_views table)"
+fi
 
 [[ -f $FORMALYS_HOME/formalys.db ]] || die "live database was swapped away"
 [[ $(sha_file "$recovered_db") != "$live_hash" ]] || die "recovered database was not cleaned"
@@ -445,8 +495,9 @@ run_fail "reject missing tables recover" recover "$missing_name"
 
 schema_name="formalys-20200112T000000Z"
 copy_backup "$backup_line" "$schema_name" >/dev/null
-sqlite_exec "$FORMALYS_HOME/backups/$schema_name/formalys.db" "PRAGMA user_version=4;"
-run_fail "reject schema other than 5" recover "$schema_name"
+wrong_version=$((schema_version - 1))
+sqlite_exec "$FORMALYS_HOME/backups/$schema_name/formalys.db" "PRAGMA user_version=${wrong_version};"
+run_fail "reject schema other than $schema_version" recover "$schema_name"
 
 history_name="formalys-20200113T000000Z"
 copy_backup "$backup_line" "$history_name" >/dev/null
