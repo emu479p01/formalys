@@ -228,7 +228,7 @@ Use this to move the Home kit from a 0.12 `formalys-web` to a 0.13 or 0.14 binar
 
 **Rollback.** If step 4 or 5 fails, run `./formalys-home stop`. Copy the backed-up `formalys.db` (and any sidecar files that were in the backup) back into `$FORMALYS_HOME` with mode `0600`, put the 0.12 binary back in the kit, then run `./formalys-home start`. Never start the 0.12 binary on a database that 0.13 or 0.14 has opened unless the backup has been restored first. Rolling back discards anything saved after the backup.
 
-### Schema 5 backups and the 0.13 kit
+### Schema 5 backups and the 0.13 or 0.14 kit
 
 A schema 5 backup, such as one taken with the 0.12 kit, is not accepted by the 0.13 or 0.14 `verify-backup` or `recover`. They fail with `database is not schema version 6`, and nothing is written. Choose one of these ways to bring it forward:
 

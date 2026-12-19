@@ -1950,6 +1950,9 @@ function transferPanel(canImport) {
         if (!picked) throw new Error("Choose an import file first.");
         const text = await picked.text();
         const pkg = JSON.parse(text);
+        csvImportPreview = null;
+        renderCsvImportPreview(panel, null);
+        setCsvImportError(panel, "");
         importPreview = {
           package: pkg,
           ...(await request("import", { package: pkg })),
@@ -1963,6 +1966,11 @@ function transferPanel(canImport) {
     csvFile.type = "file";
     csvFile.accept = ".csv,text/csv";
     csvFile.setAttribute("aria-label", "Import records CSV");
+    csvFile.onchange = () => {
+      csvImportPreview = null;
+      renderCsvImportPreview(panel, null);
+      setCsvImportError(panel, "");
+    };
     const csvError = el("p", "csv-import-error");
     csvError.setAttribute("role", "alert");
     csvError.hidden = true;
@@ -1972,6 +1980,8 @@ function transferPanel(canImport) {
       csvFile,
       button("Preview CSV import", () =>
         work(async () => {
+          csvImportPreview = null;
+          renderCsvImportPreview(panel, null);
           setCsvImportError(panel, "");
           const picked = csvFile.files?.[0];
           if (!picked) {
@@ -1988,6 +1998,8 @@ function transferPanel(canImport) {
           const csv = await picked.text();
           try {
             const res = await request("import-csv", { csv, token: null });
+            importPreview = null;
+            renderImportPreview(panel, null);
             csvImportPreview = {
               token: res.token,
               csv,
@@ -2038,6 +2050,7 @@ function renderCsvImportPreview(panel, preview) {
         work(async () => {
           const active = csvImportPreview;
           if (!active) return;
+          setCsvImportError(panel, "");
           try {
             const res = await request("import-csv", {
               csv: active.csv,
@@ -2058,7 +2071,7 @@ function renderCsvImportPreview(panel, preview) {
           } catch (e) {
             if ([409, 413, 422].includes(e.status)) {
               setCsvImportError(panel, e.message);
-              if (e.status === 409) {
+              if (e.status === 409 || e.status === 422) {
                 csvImportPreview = null;
                 renderCsvImportPreview(panel, null);
               }

@@ -139,9 +139,9 @@ fn convert(kind: &str, cell: &str) -> Result<Value> {
         },
         "reference" => {
             let digits = cell.strip_prefix('#').unwrap_or(cell);
-            let id = digits
-                .parse::<i64>()
-                .ok()
+            let id = (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| digits.parse::<i64>().ok())
+                .flatten()
                 .filter(|id| *id > 0)
                 .ok_or(Error(422, "invalid reference in csv"))?;
             Ok(json!(id))
