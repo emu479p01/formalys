@@ -33,3 +33,11 @@ The frontend and API share an HTTPS origin. The listener binds only IPv4 loopbac
 Each app has one current form. A revision protects against lost updates but does not preserve earlier definitions for rollback. Only a DEV designer may save. The server derives the app and role from the session, never from the form. The 0.1 deployment history applies only to the CLI sandbox.
 
 Use synthetic data only. Before real deployment, validate resource limits and recovery under load, integrate identity lifecycle and operator audit, plan retention and backups, and implement controlled artifact promotion. There is no automatic database migration between these binaries.
+
+## 0.3.0 records and membership
+
+A verified 0.2 web database starts at SQLite user_version 0. An immediate transaction adds record storage, permission flags and event targets, then sets version 3. Reopening version 3 is idempotent. Other versions are rejected. Keep a private offline backup before upgrading. A downgrade requires restoring the backup.
+
+Record values follow the ordered fields of the saved form. As long as a row exists, the backend forbids changing field definitions. A title edit advances the form revision, so an old record editor must reload before writing. Each row also carries an independent version. IDs are never reused. Record deletion is permanent. There is no bulk schema transformation or automatic mapping from EMU.
+
+Search scans values within one app and folds ASCII case using SQLite. Boolean values match true or false. Paging limits response size, but large searches can still delay other requests on the single database connection. The synthetic checks do not establish a production capacity limit.

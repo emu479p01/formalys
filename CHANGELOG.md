@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0 — 2026-12-19
+
+- Create, edit, search and delete records from saved forms in the local web studio. Each page shows up to 20 records.
+- Validate four field types, reject stale writes and lock field definitions while records exist. Title edits remain available.
+- Let DEV app administrators grant and revoke editing for existing viewers within their app. Permission changes apply to active sessions. UAT and PROD simulations stay read-only.
+- Upgrade the 0.2 web database transactionally after checking its identity. Stop older servers and make a private offline backup before opening it. No production deployment or EMU migration is included.
+
 ## 0.2.0 — 2026-12-19
 
 - Design and preview one form per app in a local HTTPS studio. Reorder fields, mark them required and review activity.
