@@ -16,6 +16,9 @@ pub struct Field {
     pub label: String,
     pub kind: String,
     pub required: bool,
+    /// Allowed values, present on "choice" fields only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<Vec<String>>,
 }
 
 impl Form {
@@ -40,8 +43,23 @@ impl Form {
                 && !has_controls(label)
                 && char_count(label) <= 80
                 && labels.insert(label.to_lowercase())
-                && matches!(field.kind.as_str(), "text" | "number" | "date" | "checkbox")
+                && match field.kind.as_str() {
+                    "choice" => field.options.as_deref().is_some_and(valid_options),
+                    "text" | "number" | "date" | "checkbox" | "reference" => {
+                        field.options.is_none()
+                    }
+                    _ => false,
+                }
         })
+    }
+
+    /// Positions of the fields whose values are record IDs.
+    pub fn references(&self) -> impl Iterator<Item = usize> + '_ {
+        self.fields
+            .iter()
+            .enumerate()
+            .filter(|(_, field)| field.kind == "reference")
+            .map(|(i, _)| i)
     }
 
     pub fn starter(app: &str) -> Self {
@@ -52,9 +70,21 @@ impl Form {
                 label: "Item".to_owned(),
                 kind: "text".to_owned(),
                 required: true,
+                options: None,
             }],
         }
     }
+}
+
+fn valid_options(options: &[String]) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    (2..=30).contains(&options.len())
+        && options.iter().all(|option| {
+            option.trim() == option
+                && !has_controls(option)
+                && (1..=80).contains(&char_count(option))
+                && seen.insert(option)
+        })
 }
 
 fn has_controls(value: &str) -> bool {
@@ -87,6 +117,42 @@ mod tests {
         assert!(!form.valid());
         form.fields[1].kind = "number".to_owned();
         assert!(form.valid());
+    }
+
+    #[test]
+    fn choice_options_are_bounded_and_exclusive_to_choice() {
+        let mut form = Form::starter("inventory");
+        let check = |form: &mut Form, kind: &str, options: Option<Vec<String>>| {
+            form.fields[0].kind = kind.to_owned();
+            form.fields[0].options = options;
+            form.valid()
+        };
+        let list = |n: usize| Some((0..n).map(|i| format!("o{i}")).collect::<Vec<_>>());
+        let pair = |a: &str, b: &str| Some(vec![a.to_owned(), b.to_owned()]);
+        assert!(check(&mut form, "choice", list(2)));
+        assert!(check(&mut form, "choice", list(30)));
+        assert!(check(&mut form, "choice", pair("a", &"x".repeat(80))));
+        for options in [
+            None,
+            list(1),
+            list(31),
+            pair("a", "a"),
+            pair("a", ""),
+            pair("a", " b"),
+            pair("a", "b\nc"),
+            pair("a", &"x".repeat(81)),
+        ] {
+            assert!(!check(&mut form, "choice", options));
+        }
+        assert!(check(&mut form, "reference", None));
+        assert!(!check(&mut form, "reference", list(2)));
+        assert!(!check(&mut form, "text", Some(Vec::new())));
+    }
+
+    #[test]
+    fn old_field_shape_is_preserved() {
+        let body = serde_json::to_string(&Form::starter("inventory")).unwrap();
+        assert!(!body.contains("options"));
     }
 
     #[test]
