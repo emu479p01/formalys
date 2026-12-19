@@ -65,10 +65,76 @@ Resolve the reported dependency and preview again. A successful change
 publishes a new form revision and audits the action. Earlier history and
 stored data remain available. Other apps keep their bindings.
 
-A signed-in DEV Designer can compare installed versions of the app's current
-core in **Installed versions** on the DEV layer. The local operator issues
-and applies the token. For an unbound app use the operator preview to review
-its first binding.
+## Designer impact assessment
+
+A signed-in DEV Designer can check a core change before the operator runs a
+preview. Open **Installed versions** on the DEV layer. The list shows every
+installed version of the app's current core except the current one. Newer
+versions are upgrades and older versions are rollbacks. Choose any installed
+version, so a rollback can be assessed too. The current version is disabled
+and marked "(current)".
+
+The assessment is read only. It applies nothing and writes no audit events,
+previews, bindings, forms, records or saved views. The Designer has no apply
+button. The local operator still issues and applies the token with
+`core-change-preview` and `core-change-apply`. For an unbound app, use the
+operator preview to review its first binding.
+
+The assessment uses the same check as `core-change-preview`. The outcome is
+one of these:
+
+- **Safe.** The operator can apply the version to this app. The impact
+  sections show the same added or removed fields, options, labels, required
+  flags and record count as the operator preview. For example, the banner
+  reads "Safe: the operator can apply version 2 to this app."
+- **Blocked.** One or more issues must be resolved before the operator can
+  apply the version. The banner reads "Blocked: 1 issue(s) must be resolved
+  before the operator can apply version 3." The panel lists every blocker, not
+  only the first one. The operator preview refuses with the first listed
+  message.
+- **Unchanged.** The version is the current one. No banner appears.
+
+Each blocker has a plain-language explanation and a step to take. The panel
+shows counts, field IDs, labels and option names from the form definitions.
+It never shows record values or saved-view names.
+
+- **Layer conflict** (`layer_conflict`). The version does not fit with a local
+  layer (LOC, DEV or CUS) of this app. The panel names the layer and the field
+  or label that collides. Adjust that layer, for example by renaming a label or
+  removing a field that the core now defines, then assess again.
+- **Removed field with values** (`removed_field_has_values`). The version
+  removes a field that N records store values in. Clear or migrate those values,
+  or keep the current version.
+- **Removed field in a saved view** (`removed_field_in_view`). A saved view of
+  this app sorts or filters by a field the version removes. Update or delete the
+  N saved views that use it, or keep the current version.
+- **Type changed** (`type_changed`). The version changes the type of a field.
+  A core change cannot do that. Keep the current version, or ask the core owner
+  to publish the new type under a new field key.
+- **Removed option with values** (`removed_option_stored`). N records store a
+  choice option that the version removes. Change or clear those values, or keep
+  the current version.
+- **Removed option in a saved view** (`removed_option_in_view`). N saved views
+  filter on a choice option that the version removes. Update or delete those
+  views, or keep the current version.
+- **Required field without values** (`required_missing`). The version makes a
+  field required, and N records have no value for it. Fill the field in those
+  records, or keep the current version.
+
+The local layers block lists each LOC, DEV and CUS layer that the app has.
+
+- **Kept.** A core change always keeps local overlays. Their fields stay as
+  they are.
+- **Fields and patches.** The number of fields the layer adds, and the number of
+  core fields it changes.
+- **Touched.** The field IDs, such as `isv.asset.state`, that the change removes,
+  relabels, changes options or the required flag of, or that a blocker names.
+- **Conflict.** Set when a layer conflict blocker names this layer.
+
+An assessment shows the form and core version at the time it was requested.
+After you save the form, another designer publishes, or the bound version
+changes, the panel marks the assessment out of date. The outcome stays hidden
+until you refresh it.
 
 ## Installation upgrade and recovery
 

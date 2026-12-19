@@ -60,3 +60,56 @@ layer). The request carries the existing form shape and current revision.
 The server checks the session's app, role, environment, layer permission,
 and revision. Bound apps use this scoped save instead of the legacy save
 and restore paths. See [Shared form cores and app layers](shared-form-cores.md).
+
+## 0.20 core change review
+
+`POST /api/core-review` is read only. Only an editable DEV designer of the bound
+app may call it. The app comes from the session. The request must include
+`X-Formalys-Scope`; without it the server returns `400 "scope required"`.
+
+- Body `{}` lists the installed versions. It returns
+  `{core,current_version,versions}`.
+- Body `{"version":N}` assesses one installed version. A safe move and a blocked
+  move both return HTTP 200 with `{core,current_version,versions,impact?,assessment}`.
+
+`assessment` is `{version,from_version,app_revision,direction,outcome,blockers,layers}`:
+
+- `direction` is `upgrade`, `rollback` or `unchanged`.
+- `outcome` is `safe`, `blocked` or `unchanged`. A blocked outcome has at least
+  one blocker.
+- `blockers` lists every finding in the same order the operator check walks the
+  fields. The first finding is the one `core-change-preview` refuses with.
+- `layers` has one entry for each overlay LOC, DEV or CUS:
+  `{layer,fields,patches,touched,conflict}`. `fields` counts the fields the
+  layer adds, `patches` counts the core fields it changes, `touched` lists field
+  IDs, and `conflict` is true when a `layer_conflict` blocker names the layer.
+  A core change always keeps overlays.
+
+Each finding is `{code,message,field?,label?,option?,layer?,records?,views?}`.
+Absent keys are omitted, not sent as `null`. `message` is the exact text of the
+409 that the operator command refuses with. Codes:
+
+- `layer_conflict`: `message` is the layer clash reason. `layer` names the layer.
+  `field` or `label` is set when the clash names one.
+- `removed_field_has_values`: `field`, `label`, `records` (count).
+- `removed_field_in_view`: `field`, `label`, `views` (count).
+- `type_changed`: `field`, `label`.
+- `removed_option_stored`: `field`, `label`, `option`, `records` (count).
+- `removed_option_in_view`: `field`, `label`, `option`, `views` (count).
+- `required_missing`: `field`, `label`, `records` (count).
+
+`records` and `views` count only this app's rows. `impact` is present whenever the
+stack composes, including a move blocked by stranding. It is absent on a layer
+conflict. When `outcome` is `safe`, `impact` equals the `core-change-preview`
+impact for the same state.
+
+Field IDs, labels and option strings come from form definitions. The response never
+includes record values, saved-view names, queries or owners, other apps' data,
+member names, tokens or change preview data. The request writes nothing: no audit
+events, change previews, bindings, forms, records or views. The review runs in
+the existing read transaction.
+
+Errors are unchanged: `401` without a session, `403` for a non-editable or
+non-DEV designer or a denied scope, `404` for an unknown version, `412` for a
+scope mismatch, `422` for an invalid body, the existing not-bound error for an
+app with no core binding, and an error for a storage failure (5xx).
