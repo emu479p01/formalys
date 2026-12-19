@@ -57,7 +57,10 @@ pub fn open(path: &Path, c: &Context, init: bool) -> Result<Connection> {
     Ok(db)
 }
 fn seed(db: &Connection, app: &str) -> Result<()> {
-    let form = Form::starter(app);
+    let mut form = Form::starter(app);
+    if app == "inventory" {
+        form.title = "Inventory".into();
+    }
     db.execute(
         "INSERT OR IGNORE INTO forms VALUES(?,?)",
         params![app, json!(form).to_string()],
@@ -75,7 +78,7 @@ pub fn issue(
         || app == "system"
         || [user, app]
             .iter()
-            .any(|name| formalys::validate_context(name, "https://local.test").is_err())
+            .any(|name| formalys::validate_identifier(name).is_err())
     {
         return Err(Error(400, "invalid role, user or app"));
     }
@@ -189,4 +192,74 @@ pub fn dispatch(db: &mut Connection, c: &Context, token: &str, action: Action) -
     };
     tx.commit()?;
     Ok(reply)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn setup() -> (Connection, Context, String) {
+        let c = Context {
+            env: "DEV".into(),
+            origin: "https://demo.test:8443".into(),
+            instance: "demo".into(),
+        };
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("schema.sql")).unwrap();
+        let key = issue(&mut db, &c, "alice", "designer", "inventory").unwrap();
+        let token = login(&mut db, &key).unwrap();
+        (db, c, token)
+    }
+    #[test]
+    fn expiry_and_rotation_revoke_access() {
+        let (mut db, c, t) = setup();
+        db.execute("UPDATE sessions SET expires=unixepoch()", [])
+            .unwrap();
+        assert_eq!(dispatch(&mut db, &c, &t, Action::Read).unwrap_err().0, 401);
+        let key = issue(&mut db, &c, "alice", "viewer", "inventory").unwrap();
+        let s = login(&mut db, &key).unwrap();
+        issue(&mut db, &c, "alice", "designer", "inventory").unwrap();
+        assert_eq!(login(&mut db, &key).unwrap_err().0, 401);
+        assert_eq!(dispatch(&mut db, &c, &s, Action::Read).unwrap_err().0, 401);
+    }
+    #[test]
+    fn failed_audit_aborts_save() {
+        let (mut db, c, t) = setup();
+        db.execute_batch(
+            "CREATE TRIGGER no_log BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT,'fail'); END;",
+        )
+        .unwrap();
+        let bytes = serde_json::to_vec(&Form::starter("changed")).unwrap();
+        assert_eq!(
+            dispatch(&mut db, &c, &t, Action::Save(bytes))
+                .unwrap_err()
+                .0,
+            500
+        );
+        assert_eq!(load(&db, "inventory").unwrap().revision, 1);
+    }
+    #[test]
+    fn role_and_app_come_only_from_session() {
+        let (mut db, c, t) = setup();
+        let key = issue(&mut db, &c, "bob", "designer", "orders").unwrap();
+        let other = login(&mut db, &key).unwrap();
+        let mut payload = json!(Form::starter("changed"));
+        payload["app"] = json!("orders");
+        assert_eq!(
+            dispatch(
+                &mut db,
+                &c,
+                &t,
+                Action::Save(payload.to_string().into_bytes())
+            )
+            .unwrap_err()
+            .0,
+            422
+        );
+        let events = dispatch(&mut db, &c, &other, Action::Audit).unwrap();
+        assert!(!events.to_string().contains("alice"));
+        assert_eq!(
+            dispatch(&mut db, &c, &other, Action::Read).unwrap()["app"],
+            "orders"
+        );
+    }
 }

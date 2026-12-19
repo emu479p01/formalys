@@ -137,7 +137,7 @@ fn routes(state: Shared) -> Router {
         .layer(middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state)
 }
-fn single<'a>(h: &'a HeaderMap, name: header::HeaderName) -> Option<&'a str> {
+fn single(h: &HeaderMap, name: header::HeaderName) -> Option<&str> {
     let mut values = h.get_all(name).iter();
     let first = values.next()?.to_str().ok()?;
     values.next().is_none().then_some(first)
