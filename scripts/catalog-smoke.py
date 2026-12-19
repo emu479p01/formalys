@@ -198,7 +198,7 @@ def save_form(client: Any, cookie: str, fields: list[dict[str, Any]], title: str
     )
     expect(saved.status == 200, "designer form save failed", failures)
     payload = json_of(saved) or {}
-    expect(payload.get("fields") == fields, "saved form fields mismatch", failures)
+    expect(WEB["fields_match"](payload.get("fields"), fields), "saved form fields mismatch", failures)
     return payload or form
 
 
@@ -577,7 +577,7 @@ def check_export(
         return {}
     expect(package.get("format") == "formalys.records.v1", "export format mismatch", failures)
     expect(package.get("app") == "inventory", "export app mismatch", failures)
-    expect(package.get("fields") == FORM_FIELDS, "export fields mismatch", failures)
+    expect(WEB["fields_match"](package.get("fields"), FORM_FIELDS), "export fields mismatch", failures)
     rows = package.get("rows")
     expect(isinstance(rows, list), "export rows missing", failures)
     if isinstance(rows, list):

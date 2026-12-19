@@ -5,6 +5,7 @@ Reuses scripts/web-smoke.py via runpy. Python stdlib + openssl.
 Loopback TLS only. Temporary directory. Never logs credentials.
 Upgrade prefers a schema-5 database made by the v0.12.0 binary.
 If that binary cannot be built, schema 5 is produced from SQL.
+The current binary then migrates that file through schema 7.
 """
 
 from __future__ import annotations
@@ -115,7 +116,7 @@ def save_form(
     )
     expect(saved.status == 200, f"{label} form save failed", failures)
     payload = json_of(saved) or {}
-    expect(payload.get("fields") == fields, f"{label} saved fields mismatch", failures)
+    expect(WEB["fields_match"](payload.get("fields"), fields), f"{label} saved fields mismatch", failures)
     return payload if isinstance(payload, dict) else form
 
 
@@ -741,7 +742,17 @@ def check_valid_flag(
     )
     expect(restored.status == 200, "restoring fitting options failed", failures)
     again = view_by_name(listed_views(client, cookie), "Blue only")
-    expect(again.get("valid") is True, "valid flag stayed false after the form fitted again", failures)
+    expect(again.get("valid") is False, "re-adding a field rebound the view to a new identity", failures)
+    original = client.request(
+        "POST",
+        "/api/restore",
+        body={"revision": (json_of(restored) or {}).get("revision"), "source": revision},
+        cookie=cookie,
+        extra_headers=scope(user, app),
+    )
+    expect(original.status == 200, "restoring the original field identity failed", failures)
+    again = view_by_name(listed_views(client, cookie), "Blue only")
+    expect(again.get("valid") is True, "restoring the original field identity did not revive its view", failures)
 
 
 def check_audit(client: Any, cookie: str, user: str, app: str, failures: list[str]) -> None:
@@ -839,13 +850,13 @@ def check_upgrade(
         expect(version == [(5,)], f"v0.12 database user_version was {version}", failures)
         tables = {row[0] for row in sqlite_query(db, "SELECT name FROM sqlite_master WHERE type='table'")}
         expect("saved_views" not in tables, "v0.12 database already had saved_views", failures)
-        records_before = sqlite_query(db, "SELECT id,app,body FROM records ORDER BY id")
+        records_before = sqlite_query(db, "SELECT id,app,version,form_revision FROM records ORDER BY id")
     else:
         UPGRADE_NOTE = "upgrade: schema 5 from SQL fallback; v0.12.0 binary was not built"
         designer_key, before = seed_upgrade_db(
             exe, db, "upgrade", origin, cert, key, host, port, context, failures, "sql-fallback"
         )
-        records_before = sqlite_query(db, "SELECT id,app,body FROM records ORDER BY id")
+        records_before = sqlite_query(db, "SELECT id,app,version,form_revision FROM records ORDER BY id")
         sqlite_exec(db, "DROP TABLE IF EXISTS saved_views; PRAGMA user_version=5;")
         version = sqlite_query(db, "PRAGMA user_version")
         expect(version == [(5,)], f"SQL fallback user_version was {version}", failures)
@@ -867,11 +878,11 @@ def check_upgrade(
     expect(made.status == 200, "create view after upgrade failed", failures)
     server.stop()
     version = sqlite_query(db, "PRAGMA user_version")
-    expect(version == [(6,)], f"upgraded user_version was {version}", failures)
+    expect(version == [(7,)], f"upgraded user_version was {version}", failures)
     tables = {row[0] for row in sqlite_query(db, "SELECT name FROM sqlite_master WHERE type='table'")}
     expect("saved_views" in tables, "upgraded database missing saved_views", failures)
-    records_after = sqlite_query(db, "SELECT id,app,body FROM records ORDER BY id")
-    expect(records_after == records_before, "upgrade changed stored record rows", failures)
+    records_after = sqlite_query(db, "SELECT id,app,version,form_revision FROM records ORDER BY id")
+    expect(records_after == records_before, "upgrade changed record identities or revisions", failures)
     views = sqlite_query(db, "SELECT name FROM saved_views ORDER BY id")
     expect(views == [("After upgrade",)], "upgraded saved_views row mismatch", failures)
 
@@ -978,7 +989,7 @@ def main(argv: list[str]) -> int:
         return 1
     print("summary: pass")
     print("checks: create list apply order permissions 409 422 404 limit,")
-    print("        valid flag audit-without-values schema-5 upgrade")
+    print("        valid flag audit-without-values schema-5 upgrade to 7")
     return 0
 
 

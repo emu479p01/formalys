@@ -13,6 +13,10 @@ pub struct Form {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Field {
+    /// Immutable server-issued identity. Absent only in requests from older
+    /// clients and in the portable record package.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub label: String,
     pub kind: String,
     pub required: bool,
@@ -67,6 +71,7 @@ impl Form {
             revision: 1,
             title: app.to_owned(),
             fields: vec![Field {
+                id: None,
                 label: "Item".to_owned(),
                 kind: "text".to_owned(),
                 required: true,

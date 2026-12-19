@@ -15,7 +15,7 @@ The launcher uses a sibling `formalys-web` binary and the host tools
 record reports) and the 0.9.0 change (CSV export of record reports) and the 0.10.0 change (record summary charts) and the 0.11.0 change (record sorting) and the 0.12.0 change (value filter from the report summary) are in the web studio only; those launcher commands are unchanged. The 0.13.0 change (saved views) and the 0.14.0 change (CSV record import, which stays on web schema 6 and reuses `import_previews` without a database migration) are in the web studio; the 0.15.0 change (DEV app-admin viewer create, rotate key and remove via `POST /api/members/manage`, still on web schema 6 with no migration) is also web-studio-only. The 0.16.0 change (compatible Designer field changes while records exist, still on web schema 6 with no migration) is also web-studio-only. The same launcher works without changes through 0.16.0, and `start`, `stop` and `backup` keep the same names and arguments. The 0.7.0 `verify-backup`
 and `recover` commands run inside the launcher via embedded Python 3 stdlib and
 accept clean offline backups whose schema matches the sibling `formalys-web`
-binary: **schema 6** for 0.13 through 0.16, and **schema 5** for 0.12. The launcher does not use
+binary: **schema 7** for 0.17, **schema 6** for 0.13 through 0.16, and **schema 5** for 0.12. The launcher does not use
 Docker, does not talk to EMU, and does not require `sudo` or any system file
 edits.
 
@@ -79,7 +79,7 @@ Run these on the Home Server from the kit directory:
 | `status` | If the owned process is running, fetch `GET /api/context` with verified HTTPS. |
 | `stop` | Signal the server only after verifying the owned PID, `/proc` start time, executable and exact database path. |
 | `backup` | Copy the stopped database, and any SQLite sidecar files, into a new `backups/formalys-<UTC time>` directory under the state directory. Refuses while the server or its port is live. Unchanged in 0.7.0. |
-| `verify-backup NAME` | Verify a trusted stopped backup whose schema matches the sibling binary (6 for 0.13 and 0.14) at `$FORMALYS_HOME/backups/NAME/formalys.db` using a private scratch copy without modifying the backup or live database. Refuses while the server or port `18443` is live. |
+| `verify-backup NAME` | Verify a trusted stopped backup whose schema matches the sibling binary at `$FORMALYS_HOME/backups/NAME/formalys.db` using a private scratch copy without modifying the backup or live database. Refuses while the server or port `18443` is live. |
 | `recover NAME` | Run all `verify-backup` checks and publish a cleaned `0600` database only to `$FORMALYS_HOME/recovered/NAME/formalys.db` (no overwrite, no automatic activation). Clears `sessions` and `import_previews` in the copy only. |
 | `key` | Print the local designer key. This is the only command that prints the key. |
 
@@ -205,6 +205,19 @@ If you decide to activate a recovered copy:
   backups containing SQLite sidecars (`-wal`, `-shm`, `-journal`) are rejected.
 - **Database only**: `verify-backup` and `recover` do not check or recover TLS
   certificates, `server.key` or `alice-designer.key`.
+
+## Manual upgrade from 0.16 to 0.17 with the same state
+
+Formalys 0.17.0 moves the instance to **web schema 7** (stable field IDs). The upgrade happens on first open with the 0.17 binary, in place, and no automatic deploy is involved. Run these from the kit directory:
+
+1. Stop the server with `./formalys-home stop`, then confirm with `./formalys-home status`.
+2. Back up while stopped with `./formalys-home backup`. Note the `backup: <dir>` path it prints. This backup is the rollback point; keep it until the upgraded instance has been checked.
+3. Move the 0.16 `formalys-web` binary to a private backup location outside git, copy the 0.17 `formalys-web` binary into the kit directory and make it executable. Leave `formalys-home` and the state directory untouched.
+4. Start with `./formalys-home start`. The 0.17 binary upgrades schema 6 to schema 7 in one transaction. Records, catalog, keys and the certificate are unchanged. Then verify with `./formalys-home status`.
+
+**Rollback.** If step 4 or the check fails, run `./formalys-home stop`, copy the backed-up `formalys.db` (and any sidecar files in the backup) back into `$FORMALYS_HOME` with mode `0600`, put the 0.16 binary back in the kit and run `./formalys-home start`. Never start 0.16 on a schema 7 database. Rolling back discards anything saved after the backup.
+
+Use the 0.16 kit to verify or recover a pre-upgrade schema 6 backup. To recover one with 0.17, first recover it with the 0.16 kit, activate the recovered copy, and then start 0.17 so that it upgrades.
 
 ## Manual upgrade from 0.15 to 0.16 with the same state
 

@@ -1,5 +1,6 @@
 use super::{
     db::{Error, Result, digest, random},
+    fields,
     form::{Field, Form},
     records::{Access, FORBIDDEN},
     validation,
@@ -15,7 +16,8 @@ const MAX_ROWS: usize = 100;
 const MAX_BYTES: usize = 24_000;
 const PREVIEW_SECONDS: i64 = 600;
 
-/// Record data only: no accounts, keys or grants.
+/// Record data only: no accounts, keys or grants. Field IDs are local to one
+/// database, so the portable package describes fields without them.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Package {
@@ -43,11 +45,12 @@ fn serialized(package: &Package) -> Result<String> {
     serde_json::to_string(package).map_err(|_| Error(500, "could not encode package"))
 }
 
-/// Check the whole batch before anything is written.
+/// Check the whole batch before anything is written. Rows are positional, so the
+/// ordered definitions must be equal; IDs from another database do not count.
 fn valid(package: &Package, app: &str, form: &Form) -> bool {
     if package.format != FORMAT
         || package.app != app
-        || package.fields != form.fields
+        || !fields::same_definitions(&package.fields, &form.fields)
         || package.rows.len() > MAX_ROWS
     {
         return false;
@@ -72,8 +75,7 @@ impl Access<'_> {
         let mut found = stmt.query(params![self.app, MAX_ROWS as i64 + 1])?;
         let mut rows = Vec::new();
         while let Some(row) = found.next()? {
-            let values = serde_json::from_str(&row.get::<_, String>(1)?)
-                .map_err(|_| Error(500, "invalid stored record"))?;
+            let values = fields::project(form, &row.get::<_, String>(1)?)?;
             rows.push(Row {
                 id: row.get(0)?,
                 values,
@@ -85,7 +87,7 @@ impl Access<'_> {
         let package = Package {
             format: FORMAT.to_owned(),
             app: self.app.to_owned(),
-            fields: form.fields.clone(),
+            fields: fields::public(&form.fields),
             rows,
         };
         if serialized(&package)?.len() > MAX_BYTES {
@@ -146,7 +148,7 @@ impl Access<'_> {
         for row in &rows {
             db.execute(
                 "INSERT INTO records(app,version,form_revision,body) VALUES(?,1,?,?)",
-                params![self.app, form.revision, json!(row.values).to_string()],
+                params![self.app, form.revision, fields::keyed(form, &row.values)],
             )?;
             ids.insert(row.id, db.last_insert_rowid());
         }
@@ -159,7 +161,7 @@ impl Access<'_> {
             }
             db.execute(
                 "UPDATE records SET body=? WHERE app=? AND id=?",
-                params![json!(row.values).to_string(), self.app, new_id],
+                params![fields::keyed(form, &row.values), self.app, new_id],
             )?;
         }
         Ok(())

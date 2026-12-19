@@ -1,5 +1,6 @@
 use super::{
     db::{Error, Result, digest, random},
+    fields,
     form::Form,
     records::{Access, FORBIDDEN},
     validation,
@@ -271,7 +272,7 @@ impl Access<'_> {
         for values in converted {
             db.execute(
                 "INSERT INTO records(app,version,form_revision,body) VALUES(?,1,?,?)",
-                params![self.app, form.revision, json!(values).to_string()],
+                params![self.app, form.revision, fields::keyed(form, &values)],
             )?;
         }
         Ok(json!({"ok":true,"imported":count,"revision":form.revision}))
@@ -288,6 +289,7 @@ mod tests {
             revision: 1,
             title: "T".into(),
             fields: vec![Field {
+                id: None,
                 label: "Item".into(),
                 kind: "text".into(),
                 required: true,
