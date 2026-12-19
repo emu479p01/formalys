@@ -244,9 +244,9 @@ the search box. Every authenticated app reader can open it, in `DEV`, `UAT` or
 3. **Print.** **Print** calls `window.print()` only when the report is ready
    and matches the current response. The browser's own "Save as PDF" is
    optional. Print styles show only the report while it is open, hide the
-   controls, repeat table headers and avoid clipping many columns (up to 32
-   fields). For wide forms the print layout stacks each record, with a
-   `data-label` on every cell, including `ID`.
+   controls and avoid clipping many columns (up to 32 fields). On paper each
+   record is stacked as its own block and every cell, including `ID`, carries
+   its column name from `data-label`, in place of a repeated table header.
 4. **Close.** **Close** removes the report. The report is also cleared on
    navigation, page refresh, logout and any session change. Stale responses are
    ignored, and unsaved drafts elsewhere in the page are protected.

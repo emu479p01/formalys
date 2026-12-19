@@ -9,6 +9,14 @@ const dom = new JSDOM(fs.readFileSync("web/index.html", "utf8"), {
 const w = dom.window,
   d = w.document,
   $ = (id) => d.getElementById(id);
+// JSDOM does not fetch linked stylesheets; apply the served CSS so
+// computed-style assertions see the real rules (the page itself has none inline).
+assert(!fs.readFileSync("web/index.html", "utf8").includes("<style"));
+for (const sheet of ["web/style.css", "web/records.css"]) {
+  const tag = d.createElement("style");
+  tag.textContent = fs.readFileSync(sheet, "utf8");
+  d.head.append(tag);
+}
 w.structuredClone = structuredClone;
 w.confirm = () => true;
 w.URL.createObjectURL = () => "blob:test";

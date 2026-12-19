@@ -1183,10 +1183,7 @@ async function openRecordReport(q) {
         ? e.message ||
           "Too many matching records for one report. Narrow your search and try again."
         : e.message || "Could not load the report. Please retry.";
-    renderReportFailure(
-      message,
-      e.status === 413 ? "report-empty" : "report-empty",
-    );
+    renderReportFailure(message, "report-empty");
     $("btn-report-print").disabled = true;
     $("btn-report-close").focus();
   }
@@ -1401,8 +1398,8 @@ async function members() {
   }
 }
 async function listRecords(page = 1, q = "") {
-  recordsAppliedQ = q;
   const result = await request("records?" + new URLSearchParams({ page, q }));
+  recordsAppliedQ = q;
   if (page > 1 && !result.records.length)
     return listRecords(Math.max(1, Math.ceil(result.total / 20)), q);
   if (result.revision !== saved.revision) {
