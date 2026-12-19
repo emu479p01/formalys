@@ -53,8 +53,10 @@ let catalogSaved,
 let appRecordsTotal = 0,
   appRecordsScope = "",
   appRecordsLoadSeq = 0;
-const DESIGNER_LOCK_NOTE =
+const DESIGNER_LOCK_NOTE_LEGACY =
   "This app has records. You can rename fields, make required fields optional, add choice options at the end and add optional fields at the end.";
+const DESIGNER_LOCK_NOTE_ID_AWARE =
+  "This app has records. You can rename and reorder fields, make required fields optional, add choice options at the end, and add optional fields anywhere.";
 let importPreview = null;
 let csvImportPreview = null;
 let issuedMemberKey = null;
@@ -75,8 +77,22 @@ function fieldShape(f) {
     kind: f.kind,
     required: f.required,
   };
+  if (f.id) out.id = f.id;
   if (f.kind === "choice") out.options = [...(f.options || [])];
   return out;
+}
+function savedFormUsesFieldIds(data = saved) {
+  return !!(
+    data?.fields?.length && data.fields.every((f) => typeof f.id === "string" && f.id)
+  );
+}
+function baselineFieldForDraft(field, index) {
+  if (!saved) return null;
+  if (savedFormUsesFieldIds() && field.id)
+    return saved.fields.find((f) => f.id === field.id) ?? null;
+  if (!savedFormUsesFieldIds() && index < saved.fields.length)
+    return saved.fields[index];
+  return null;
 }
 function validLabel(s, max = 80) {
   return (
@@ -468,23 +484,38 @@ function renderHistoryCompare() {
   text("history-compare-selected-title", selected.title);
   const changed = new Set();
   if (current.title !== selected.title) changed.add("title");
-  const curFields = current.fields.map(historyFieldKey);
-  const selFields = selected.fields.map(historyFieldKey);
-  const max = Math.max(curFields.length, selFields.length);
-  for (let i = 0; i < max; i++) {
-    if (curFields[i] !== selFields[i]) changed.add("field:" + i);
+  const idAware =
+    current.fields.every((f) => f.id) && selected.fields.every((f) => f.id);
+  if (idAware) {
+    const curById = new Map(current.fields.map((f) => [f.id, f]));
+    const selById = new Map(selected.fields.map((f) => [f.id, f]));
+    for (const id of new Set([...curById.keys(), ...selById.keys()])) {
+      const cKey = curById.has(id) ? historyFieldKey(curById.get(id)) : null;
+      const sKey = selById.has(id) ? historyFieldKey(selById.get(id)) : null;
+      if (cKey !== sKey) changed.add("field:" + id);
+    }
+  } else {
+    const curFields = current.fields.map(historyFieldKey);
+    const selFields = selected.fields.map(historyFieldKey);
+    const max = Math.max(curFields.length, selFields.length);
+    for (let i = 0; i < max; i++) {
+      if (curFields[i] !== selFields[i]) changed.add("field:" + i);
+    }
   }
-  function fieldLines(fields, prefix) {
+  function fieldLines(fields) {
     return fields.map((f, i) => {
       let extra = "";
       if (f.kind === "choice" && f.options)
         extra = " · " + f.options.join(", ");
+      const changeKey = idAware ? "field:" + f.id : "field:" + i;
       const item = el(
         "li",
-        "compare-field-item" + (changed.has("field:" + i) ? " history-changed" : ""),
+        "compare-field-item" +
+          (changed.has(changeKey) ? " history-changed" : ""),
         f.label + " · " + f.kind + extra + (f.required ? " *" : ""),
       );
       item.dataset.historyFieldIndex = String(i);
+      if (f.id) item.dataset.historyFieldId = f.id;
       return item;
     });
   }
@@ -805,14 +836,14 @@ async function refreshAppRecordsTotal() {
 function ensureDesignerLockNote() {
   let note = $("designer-lock-note");
   if (!note) {
-    note = el("p", "designer-lock-note", DESIGNER_LOCK_NOTE);
+    note = el("p", "designer-lock-note", DESIGNER_LOCK_NOTE_LEGACY);
     note.id = "designer-lock-note";
     note.setAttribute("role", "note");
     $("field-list").before(note);
   }
   return note;
 }
-function designerFieldLocks(i) {
+function designerFieldLocks(field, index) {
   const locks = {
     kind: false,
     remove: false,
@@ -822,18 +853,19 @@ function designerFieldLocks(i) {
     choiceBaselines: null,
   };
   if (!appHasRecords() || !saved) return locks;
-  const baselineLen = saved.fields.length;
-  if (i >= baselineLen) {
+  const idAware = savedFormUsesFieldIds();
+  const baseline = baselineFieldForDraft(field, index);
+  if (!baseline) {
     locks.required = true;
-    // Moving the first new field up would swap it with a saved field.
-    locks.moveUp = i === baselineLen;
+    if (!idAware && index === saved.fields.length) locks.moveUp = true;
     return locks;
   }
-  const baseline = saved.fields[i];
   locks.kind = true;
   locks.remove = true;
-  locks.moveUp = true;
-  locks.moveDown = true;
+  if (!idAware) {
+    locks.moveUp = true;
+    locks.moveDown = true;
+  }
   if (!baseline.required) locks.required = true;
   if (baseline.kind === "choice")
     locks.choiceBaselines = [...(baseline.options || [])];
@@ -851,10 +883,15 @@ function mergeLockedChoiceInput(raw, baseline) {
 function renderFields(focus) {
   const lockNote = ensureDesignerLockNote();
   lockNote.hidden = !appRecordsKnownPresent();
+  if (!lockNote.hidden) {
+    lockNote.textContent = savedFormUsesFieldIds()
+      ? DESIGNER_LOCK_NOTE_ID_AWARE
+      : DESIGNER_LOCK_NOTE_LEGACY;
+  }
   const list = $("field-list");
   list.replaceChildren();
   draft.fields.forEach((f, i) => {
-    const locks = designerFieldLocks(i);
+    const locks = designerFieldLocks(f, i);
     const li = el("li", "field-card");
     const top = el("div", "field-card-top");
     top.append(el("span", "field-index", "Field " + (i + 1)));

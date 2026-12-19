@@ -327,7 +327,9 @@ const summaryPayload = (q, filter = null) => {
     },
   };
 };
-const fieldsEvolveCompatible = (current, next) => {
+const savedFieldsHaveIds = (fields) =>
+  fields.length > 0 && fields.every((f) => typeof f.id === "string" && f.id);
+const fieldsEvolveCompatibleLegacy = (current, next) => {
   if (next.fields.length < current.fields.length) return false;
   for (let i = 0; i < current.fields.length; i++) {
     const c = current.fields[i];
@@ -345,11 +347,57 @@ const fieldsEvolveCompatible = (current, next) => {
     if (next.fields[i].required) return false;
   return true;
 };
-const padRowsForAppendedFields = (beforeLen, afterLen) => {
-  if (afterLen <= beforeLen) return;
-  const pad = afterLen - beforeLen;
-  for (const row of rows)
-    for (let i = 0; i < pad; i++) row.values.push(null);
+const fieldsEvolveCompatibleById = (current, next) => {
+  const curById = new Map(
+    current.fields.filter((f) => f.id).map((f) => [f.id, f]),
+  );
+  for (const [id, c] of curById) {
+    const n = next.fields.find((f) => f.id === id);
+    if (!n || n.kind !== c.kind) return false;
+    if (n.required && !c.required) return false;
+    if (c.kind === "choice") {
+      const co = c.options || [];
+      const no = n.options || [];
+      if (no.length < co.length) return false;
+      for (let j = 0; j < co.length; j++) if (no[j] !== co[j]) return false;
+    }
+  }
+  for (const n of next.fields) {
+    if (n.id) continue;
+    if (n.required) return false;
+  }
+  return true;
+};
+const fieldsEvolveCompatible = (current, next) => {
+  if (!rows.length) return true;
+  if (savedFieldsHaveIds(current.fields))
+    return fieldsEvolveCompatibleById(current, next);
+  return fieldsEvolveCompatibleLegacy(current, next);
+};
+const projectRowValues = (prevFields, nextFields, values) => {
+  if (savedFieldsHaveIds(prevFields)) {
+    const byId = new Map();
+    prevFields.forEach((f, i) => byId.set(f.id, values[i]));
+    return nextFields.map((f) =>
+      f.id && byId.has(f.id) ? byId.get(f.id) : null,
+    );
+  }
+  const pad = nextFields.length - prevFields.length;
+  if (pad > 0) return [...values, ...Array(pad).fill(null)];
+  return values.slice(0, nextFields.length);
+};
+let nextIssuedFieldId = 1;
+const issueFieldIds = (fields) => {
+  const used = new Set(fields.filter((f) => f.id).map((f) => f.id));
+  for (const field of fields) {
+    if (field.id) continue;
+    let id;
+    do {
+      id = "isv.field-" + nextIssuedFieldId++;
+    } while (used.has(id));
+    field.id = id;
+    used.add(id);
+  }
 };
 let formSaveForceLocked = false;
 let contextEnv = "DEV";
@@ -801,11 +849,19 @@ w.fetch = async (path, opts) => {
     if (data.fields) {
       if (formSaveForceLocked)
         return send({ error: "fields locked while records exist" }, 409);
-      const beforeLen = form.fields.length;
+      const beforeFields = structuredClone(form.fields);
       if (rows.length && !fieldsEvolveCompatible(form, data))
         return send({ error: "fields locked while records exist" }, 409);
       form = { ...form, ...data, revision: form.revision + 1 };
-      if (rows.length) padRowsForAppendedFields(beforeLen, form.fields.length);
+      if (rows.length) {
+        issueFieldIds(form.fields);
+        for (const row of rows)
+          row.values = projectRowValues(
+            beforeFields,
+            form.fields,
+            row.values,
+          );
+      } else issueFieldIds(form.fields);
     } else form = { ...form, ...data, revision: form.revision + 1 };
   }
   return send({ ...form, editable });
@@ -830,11 +886,12 @@ function fill(el, value) {
 }
 (async () => {
   w.eval(fs.readFileSync("web/app.js", "utf8"));
-  await tick();
+  await flush(24);
   assert(!$("view-login").hidden);
   assert($("catalog-panel"));
   assert(d.querySelector('link[href="/catalog.css"]'));
   await login();
+  await flush(48);
   assert(d.querySelector(".history-panel"));
   assert(!$("history-panel").hidden);
   assert.equal($("history-list").children.length, 20);
@@ -1288,7 +1345,9 @@ function fill(el, value) {
   });
   setInputFiles(fileInput, [pick]);
   await dataButton("Preview import");
-  assert(d.querySelector(".transfer-import-preview").textContent.includes("1"));
+  await flush(12);
+  const importPreview = d.querySelector(".transfer-import-preview");
+  assert(importPreview && importPreview.textContent.includes("1"));
   await dataButton("Confirm import");
   assert(importCommitted);
   const csvFileInput = d.querySelector(
@@ -2411,8 +2470,77 @@ function fill(el, value) {
   await click("tab-designer");
   await flush(12);
   assert(d.querySelector(".designer-lock-note")?.hidden !== false);
+  form.revision = 5;
+  form.fields = [
+    {
+      id: "isv.sku",
+      label: "SKU",
+      kind: "text",
+      required: true,
+    },
+    {
+      id: "isv.color",
+      label: "Color",
+      kind: "choice",
+      required: false,
+      options: ["Red", "Blue"],
+    },
+  ];
+  rows = [{ id: 1, version: 1, values: ["W-1", "Red"] }];
+  await click("btn-reload");
+  await click("btn-confirm-yes");
+  await flush(12);
+  await click("tab-designer");
+  await flush(12);
+  const idLockNote = d.querySelector(".designer-lock-note");
+  assert(idLockNote && !idLockNote.hidden);
+  assert(
+    idLockNote.textContent.includes("reorder"),
+    "id-aware lock note",
+  );
+  const skuCard = firstCard();
+  const reorderDown = [...firstCardTools(skuCard)].find(
+    (b) => b.textContent === "Move down",
+  );
+  assert(!reorderDown.disabled, "saved fields can reorder when ids are present");
+  reorderDown.click();
+  await flush();
+  await click("btn-save");
+  assert.equal(form.fields[0].label, "Color");
+  assert.equal(form.fields[1].label, "SKU");
+  assert.deepEqual(rows[0].values, ["Red", "W-1"]);
+  await click("btn-add-field-bottom");
+  const insertCard = $("field-list").lastElementChild;
+  fill(insertCard.querySelector("input.text-input"), "Notes");
+  const insertUp = [...insertCard.querySelectorAll(".field-row-actions button")].find(
+    (b) => b.textContent === "Move up",
+  );
+  assert(!insertUp.disabled, "new fields can move among saved fields with ids");
+  insertUp.click();
+  await flush();
+  await click("btn-save");
+  assert.equal(form.fields[1].label, "Notes");
+  assert.equal(form.fields[0].label, "Color");
+  assert.ok(form.fields[2].id?.startsWith("isv."));
+  assert.deepEqual(rows[0].values, ["Red", null, "W-1"]);
+  await click("tab-records");
+  await flush(12);
+  const bodyRow = d.querySelector(".data-table tbody tr");
+  assert(bodyRow, "records row after reorder");
+  assert.equal(bodyRow.cells[1].textContent, "Red");
+  assert.equal(bodyRow.cells[2].textContent, "—");
+  assert.equal(bodyRow.cells[3].textContent, "W-1");
+  form.revision++;
+  await click("btn-reload");
+  await click("btn-confirm-yes");
+  await flush(12);
+  await click("tab-records");
+  await flush(12);
+  const afterReload = d.querySelector(".data-table tbody tr");
+  assert.equal(afterReload.cells[1].textContent, "Red");
+  assert.equal(afterReload.cells[3].textContent, "W-1");
   console.log(
-    "DOM pass: Designer, form history, catalog settings, choice/reference, compatible field evolution with records, Records transfer, CSV import, App Admin, App Admin viewer lifecycle, record sort, record reports, record summary, summary field filter, saved record views",
+    "DOM pass: Designer, form history, catalog settings, choice/reference, compatible field evolution with records, stable field IDs with reorder, Records transfer, CSV import, App Admin, App Admin viewer lifecycle, record sort, record reports, record summary, summary field filter, saved record views",
   );
 })().catch((e) => {
   console.error(e);
