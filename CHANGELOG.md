@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.0 — 2026-12-19
+
+- Open a printable report from Records using the current search. It lists every matching record, newest first, with the app, environment, form title, revision and filter. Print it or save it as PDF from the browser.
+- Any signed-in reader of the app can open a report, including viewers and read-only UAT and PROD. The database schema stays the same.
+- A report holds up to 250 records and 2 MiB. Larger results are refused rather than cut short; narrow the search and try again.
+- Opening a report is recorded in the audit log without the search text or record values.
+
 ## 0.7.0 — 2026-12-19
 
 - Verify trusted offline Home database backups before recovery on Native and Compose.
