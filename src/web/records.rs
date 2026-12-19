@@ -1,6 +1,7 @@
 use super::{
     csv_import::Import as CsvImport,
     db::{Error, Result},
+    fields,
     form::Form,
     transfer::Import,
     validation,
@@ -42,6 +43,8 @@ pub struct Summary {
 /// A validated filter on one choice or checkbox field.
 pub(super) struct Filter {
     pub(super) field: usize,
+    /// The field's JSON path inside a record body.
+    path: String,
     pub(super) by: Match,
 }
 pub(super) enum Match {
@@ -97,12 +100,13 @@ impl Filter {
             },
             _ => return Err(bad),
         };
-        Ok(Some(Self { field, by }))
+        let path = fields::path(f);
+        Ok(Some(Self { field, path, by }))
     }
     fn json(filter: Option<&Self>) -> Value {
         match filter {
             None => Value::Null,
-            Some(Self { field, by }) => match by {
+            Some(Self { field, by, .. }) => match by {
                 Match::Text(v) => json!({"field":field,"value":v}),
                 Match::Bool(b) => json!({"field":field,"value":b}),
                 Match::Blank => json!({"field":field,"blank":true}),
@@ -122,7 +126,7 @@ impl Filter {
         }
     }
     fn args(&self) -> Vec<rusqlite::types::Value> {
-        let mut args = vec![rusqlite::types::Value::from(format!("$[{}]", self.field))];
+        let mut args = vec![rusqlite::types::Value::from(self.path.clone())];
         if let Match::Text(v) = &self.by {
             args.push(v.clone().into());
         }
@@ -181,8 +185,8 @@ impl Sort {
         };
         format!("({v} IS NULL),{key},id {dir}")
     }
-    fn path(self) -> Option<String> {
-        self.by.map(|i| format!("$[{i}]"))
+    fn path(self, form: &Form) -> Option<String> {
+        self.by.map(|i| fields::path(&form.fields[i]))
     }
 }
 #[derive(Deserialize)]
@@ -464,7 +468,7 @@ impl Access<'_> {
                     return Err(Error(422, "referenced record not found"));
                 }
             }
-            let body = json!(values).to_string();
+            let body = fields::keyed(form, &values);
             if let Some((id, version)) = existing {
                 db.execute("UPDATE records SET body=?,version=version+1,form_revision=? WHERE app=? AND id=?",params![body,revision,self.app,id])?;
                 (id, version + 1)
@@ -482,7 +486,7 @@ impl Access<'_> {
                 if db.query_row(
                     "SELECT EXISTS(SELECT 1 FROM records
                     WHERE app=?1 AND id<>?2 AND json_extract(body,?3)=?2)",
-                    params![self.app, id, format!("$[{i}]")],
+                    params![self.app, id, fields::path(&form.fields[i])],
                     |r| r.get::<_, bool>(0),
                 )? {
                     return Err(Error(409, "record is referenced by another record"));
@@ -533,12 +537,12 @@ impl Access<'_> {
             q.into(),
             (i64::from(page - 1) * 20).into(),
         ];
-        args.extend(sort.path().map(rusqlite::types::Value::from));
+        args.extend(sort.path(form).map(rusqlite::types::Value::from));
         args.extend(fargs);
         let mut rows = stmt.query(rusqlite::params_from_iter(args))?;
         let mut records = Vec::new();
         while let Some(row) = rows.next()? {
-            let values = stored(&row.get::<_, String>(2)?)?;
+            let values = fields::project(form, &row.get::<_, String>(2)?)?;
             records.push(
                 json!({"id":row.get::<_,i64>(0)?,"version":row.get::<_,i64>(1)?,"values":values}),
             );
@@ -557,7 +561,7 @@ impl Access<'_> {
             sort.order(form, 3)
         ))?;
         let mut args = vec![rusqlite::types::Value::from(self.app.to_string()), q.into()];
-        args.extend(sort.path().map(rusqlite::types::Value::from));
+        args.extend(sort.path(form).map(rusqlite::types::Value::from));
         args.extend(filter.as_ref().map(Filter::args).unwrap_or_default());
         let mut rows = stmt.query(rusqlite::params_from_iter(args))?;
         let mut matches = Vec::new();
@@ -565,7 +569,8 @@ impl Access<'_> {
             if matches.len() == REPORT_ROWS {
                 return Err(Error(413, "report exceeds 250 records, narrow the search"));
             }
-            matches.push((row.get::<_, i64>(0)?, stored(&row.get::<_, String>(1)?)?));
+            let values = fields::project(form, &row.get::<_, String>(1)?)?;
+            matches.push((row.get::<_, i64>(0)?, values));
         }
         Ok((sort, filter, matches))
     }
@@ -616,7 +621,7 @@ impl Access<'_> {
                 ));
             }
             total += 1;
-            let values = stored(&row.get::<_, String>(0)?)?;
+            let values = fields::project(form, &row.get::<_, String>(0)?)?;
             for ((i, options), counts) in fields.iter().zip(tally.iter_mut()) {
                 let n = counts.len();
                 let slot = match (values.get(*i), options) {
@@ -668,7 +673,7 @@ impl Access<'_> {
             .map(|(id, values)| json!({"id":id,"values":values}))
             .collect();
         let report = json!({"app":self.app,"title":form.title,"revision":form.revision,
-            "fields":form.fields,"sort":sort.json(),"filter":Filter::json(filter.as_ref()),"rows":matches});
+            "fields":fields::public(&form.fields),"sort":sort.json(),"filter":Filter::json(filter.as_ref()),"rows":matches});
         // The same compact encoding the response body uses.
         if report.to_string().len() > REPORT_BYTES {
             return Err(Error(413, "report exceeds 2 MiB, narrow the search"));
@@ -741,7 +746,4 @@ fn csv_line(out: &mut String, cells: &[(String, bool)]) {
         out.push('"');
     }
     out.push_str("\r\n");
-}
-fn stored(body: &str) -> Result<Vec<Value>> {
-    serde_json::from_str(body).map_err(|_| Error(500, "invalid stored record"))
 }

@@ -1,5 +1,7 @@
 //! Saved views: a named search, sort and value filter stored per app.
-//! Stored queries are checked with the same `Sort` and `Filter` rules as the record list.
+//! The wire names fields by position; storage names them by durable field ID, so a
+//! view can never drift to another field. Queries are checked with the same `Sort`
+//! and `Filter` rules as the record list.
 use super::{
     db::{Error, Result},
     form::Form,
@@ -8,6 +10,7 @@ use super::{
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 
 const MAX_VIEWS: i64 = 20;
 
@@ -38,7 +41,7 @@ struct FilterIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     blank: Option<bool>,
 }
-/// What is stored in `saved_views.query`.
+/// A query as requests and responses carry it.
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Query {
@@ -46,6 +49,112 @@ struct Query {
     sort: SortIn,
     filter: Option<FilterIn>,
 }
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct StoredSort {
+    /// `"id"` for the record id, otherwise a field ID.
+    by: String,
+    dir: String,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct StoredFilter {
+    field: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    value: Option<Operand>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    blank: Option<bool>,
+}
+/// What is stored in `saved_views.query`.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Stored {
+    q: String,
+    sort: StoredSort,
+    filter: Option<StoredFilter>,
+}
+/// No field has this ID.
+const LOST: &str = "";
+/// The position sent for a field the form no longer has. No request accepts it.
+const GONE: i64 = -1;
+
+impl Query {
+    /// Replace positions in `form` with field IDs.
+    fn stored(self, form: Option<&Form>) -> Stored {
+        let id = |index: i64| {
+            usize::try_from(index)
+                .ok()
+                .and_then(|i| form?.fields.get(i)?.id.clone())
+                .unwrap_or_else(|| LOST.to_string())
+        };
+        Stored {
+            q: self.q,
+            sort: StoredSort {
+                by: match self.sort.by {
+                    By::Id(t) if t == "id" => t,
+                    By::Id(_) => LOST.to_string(),
+                    By::Index(i) => id(i),
+                },
+                dir: self.sort.dir,
+            },
+            filter: self.filter.map(|f| StoredFilter {
+                field: id(f.field),
+                value: f.value,
+                blank: f.blank,
+            }),
+        }
+    }
+}
+
+impl Stored {
+    /// Replace field IDs with their positions in `form`.
+    fn wire(self, form: &Form) -> Query {
+        let index = |id: &str| {
+            form.fields
+                .iter()
+                .position(|f| f.id.as_deref() == Some(id))
+                .and_then(|i| i64::try_from(i).ok())
+                .unwrap_or(GONE)
+        };
+        Query {
+            q: self.q,
+            sort: SortIn {
+                by: match self.sort.by.as_str() {
+                    "id" => By::Id(self.sort.by),
+                    other => By::Index(index(other)),
+                },
+                dir: self.sort.dir,
+            },
+            filter: self.filter.map(|f| FilterIn {
+                field: index(&f.field),
+                value: f.value,
+                blank: f.blank,
+            }),
+        }
+    }
+}
+
+/// The field IDs any saved view of the app sorts or filters by.
+pub(super) fn referenced(db: &Connection, app: &str) -> Result<HashSet<String>> {
+    let queries = db
+        .prepare("SELECT query FROM saved_views WHERE app=?")?
+        .query_map([app], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    Ok(queries
+        .iter()
+        .filter_map(|query| serde_json::from_str::<Stored>(query).ok())
+        .flat_map(|query| [Some(query.sort.by), query.filter.map(|f| f.field)])
+        .flatten()
+        .collect())
+}
+
+/// Rewrite a schema 6 positional query against the form it was saved under.
+/// `None` leaves an unreadable query as it is: it already lists as invalid.
+pub(super) fn upgrade(query: &str, saved_against: Option<&Form>) -> Option<String> {
+    let query = serde_json::from_str::<Query>(query).ok()?;
+    Some(json!(query.stored(saved_against)).to_string())
+}
+
 impl Query {
     /// The 0.11 sort and 0.12 filter rules, against the given form.
     fn check(&self, form: &Form) -> Result<()> {
@@ -116,8 +225,9 @@ impl Access<'_> {
         let views = rows
             .into_iter()
             .map(|(id, name, query, revision)| {
-                let (q, sort, filter, valid) = match serde_json::from_str::<Query>(&query) {
-                    Ok(query) => {
+                let (q, sort, filter, valid) = match serde_json::from_str::<Stored>(&query) {
+                    Ok(stored) => {
+                        let query = stored.wire(form);
                         let valid = query.check(form).is_ok();
                         (
                             json!(query.q),
@@ -197,7 +307,7 @@ impl Access<'_> {
                     params![
                         self.app,
                         name,
-                        json!(query).to_string(),
+                        json!(query.stored(Some(form))).to_string(),
                         form.revision,
                         self.user
                     ],
