@@ -1,0 +1,22 @@
+# Formalys Home for Docker Compose: synthetic DEV only, Linux amd64.
+# The build context is the packaged kit folder. It holds no keys, certificates
+# or databases; all private state is created at run time in the /data volume.
+FROM debian:trixie-slim
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends curl openssl python3 util-linux \
+    && rm -rf /var/lib/apt/lists/*
+
+# A new named volume copies this directory's owner and mode on first mount, so
+# the non-root user can write to it.
+RUN install -d -o 10001 -g 10001 -m 0700 /data
+
+# Program files stay root-owned, so the runtime user cannot change them.
+WORKDIR /opt/formalys
+COPY --chmod=0755 entrypoint.sh formalys-home formalys-web ./
+
+ENV FORMALYS_HOME=/data/home
+
+USER 10001:10001
+ENTRYPOINT ["/opt/formalys/entrypoint.sh"]
+CMD ["serve"]
