@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import runpy
 import sqlite3
 import tempfile
@@ -81,6 +82,145 @@ def seed(server, keys: dict[str, str]) -> None:
         assert view.status == 200, f"{app} fixture saved view failed"
 
 
+def check_shared_core(server, cli, identity: tuple, keys: dict, root: Path, before: dict) -> None:
+    client = server.client
+    cookies = {app: login(client, key) for app, key in keys.items()}
+    db = identity[0]
+
+    def operator(command: str, *args, success: bool = True):
+        result = cli.run([command, *map(str, identity), *map(str, args)])
+        if success:
+            assert result.returncode == 0, f"{command}: {WEB['redact'](result.stderr.strip())}"
+            return json.loads(result.stdout)
+        assert result.returncode != 0, f"{command} accepted a stale preview"
+
+    def publish(version: int, fields: list[dict]) -> None:
+        package = root / f"core-{version}.json"
+        package.write_text(json.dumps({
+            "core": "asset", "version": version, "title": "Asset", "fields": fields
+        }), encoding="utf-8")
+        assert operator("core-publish", package)["version"] == version
+
+    def apply(preview: dict, *, success: bool = True):
+        return operator(
+            "core-apply", preview["app"], preview["core"], preview["to_version"],
+            preview["from_version"], preview["app_revision"], success=success,
+        )
+
+    def form(app: str, layer: str = "") -> dict:
+        query = f"?layer={layer}" if layer else ""
+        return read(client, "/api/form" + query, cookies[app])
+
+    def edit(app: str, layer: str, draft: dict, status: int = 200) -> None:
+        query = f"?layer={layer}" if layer else ""
+        result = client.request(
+            "POST", "/api/form" + query, cookie=cookies[app],
+            body=WEB["form_payload"](draft["revision"], draft["title"], draft["fields"]),
+            extra_headers={"X-Formalys-Scope": f"{app}-designer/{app}"},
+        )
+        assert result.status == status, f"{app} {layer or 'unscoped'} returned {result.status}"
+
+    choice = {
+        "key": "state", "label": "State", "kind": "choice",
+        "required": False, "options": ["New", "Used"],
+    }
+    publish(1, [choice])
+    for app in keys:
+        old_form = form(app)
+        preview = operator("core-preview", app, "asset", 1)
+        assert preview["from_version"] == 0 and preview["records"] == 1
+        assert form(app) == old_form, "bind preview changed the effective form"
+        assert apply(preview)["ok"]
+        assert form(app)["layers"]["owners"]["isv.asset.state"] == "ISV"
+
+    edit("alpha", "", form("alpha"), status=409)
+    edit("alpha", "LOC", form("alpha", "LOC"), status=403)
+    operator("layer-grant", "alpha-designer", "alpha", "LOC")
+    operator("layer-grant", "alpha-designer", "alpha", "CUS")
+
+    loc = form("alpha", "LOC")
+    loc["fields"].append({"label": "Local note", "kind": "text", "required": False})
+    edit("alpha", "LOC", loc)
+    dev = form("alpha", "DEV")
+    dev["fields"].append({"label": "Designer note", "kind": "text", "required": False})
+    edit("alpha", "DEV", dev)
+    cus = form("alpha", "CUS")
+    field = next(field for field in cus["fields"] if field["id"] == "isv.asset.state")
+    field["label"] = "Customer state"
+    field["options"].append("Reserved")
+    edit("alpha", "CUS", cus)
+
+    beta = form("beta", "DEV")
+    beta["fields"].append({"label": "Other app note", "kind": "text", "required": False})
+    edit("beta", "DEV", beta)
+    assert "Local note" not in {field["label"] for field in form("beta")["fields"]}
+    edit("beta", "CUS", form("beta", "CUS"), status=403)
+
+    date = {"key": "checked", "label": "Checked on", "kind": "date", "required": False}
+    publish(2, [{**choice, "options": [*choice["options"], "Retired"]}, date])
+    alpha_before = form("alpha")
+    beta_before = form("beta")
+    stale = operator("core-preview", "alpha", "asset", 2)
+    assert form("alpha") == alpha_before, "upgrade preview changed the effective form"
+    changed = form("alpha", "DEV")
+    changed["title"] = "Alpha display"
+    edit("alpha", "DEV", changed)
+    changed = form("alpha")
+    apply(stale, success=False)
+    assert form("alpha") == changed, "stale apply changed the effective form"
+
+    assert apply(operator("core-preview", "alpha", "asset", 2))["ok"]
+    assert form("beta") == beta_before, "app upgrade changed another binding"
+    alpha = form("alpha")
+    alpha_fields = {field["label"]: field for field in alpha["fields"]}
+    assert alpha["layers"]["version"] == 2
+    assert alpha_fields["Customer state"]["id"] == "isv.asset.state"
+    assert set(alpha_fields["Customer state"]["options"]) == {"New", "Used", "Retired", "Reserved"}
+    assert alpha["layers"]["owners"][alpha_fields["Local note"]["id"]] == "LOC"
+    assert alpha["layers"]["owners"][alpha_fields["Designer note"]["id"]] == "DEV"
+    assert alpha_fields["Checked on"]["id"] == "isv.asset.checked"
+
+    assert apply(operator("core-preview", "beta", "asset", 2))["ok"]
+    beta = form("beta")
+    beta_fields = {field["label"]: field for field in beta["fields"]}
+    assert beta["layers"]["version"] == 2
+    assert beta_fields["Checked on"]["id"] == alpha_fields["Checked on"]["id"]
+    assert beta_fields["State"]["options"] == ["New", "Used", "Retired"]
+
+    operator("layer-revoke", "alpha-designer", "alpha", "CUS")
+    edit("alpha", "CUS", form("alpha", "CUS"), status=403)
+    wrong_scope = client.request(
+        "POST", "/api/form?layer=DEV", cookie=cookies["alpha"],
+        body=WEB["form_payload"](beta["revision"], beta["title"], beta["fields"]),
+        extra_headers={"X-Formalys-Scope": "beta-designer/beta"},
+    )
+    assert wrong_scope.status == 412
+    restore = client.request(
+        "POST", "/api/restore", cookie=cookies["alpha"],
+        body={"revision": form("alpha")["revision"], "source": 1},
+        extra_headers={"X-Formalys-Scope": "alpha-designer/alpha"},
+    )
+    assert restore.status == 409
+
+    after = snapshot(db)
+    for name in ("records", "views", "principals"):
+        assert after[name] == before[name], f"shared core changed {name}"
+    assert set(before["history"]) <= set(after["history"]), "historical snapshots changed"
+    for app, cookie in cookies.items():
+        effective = form(app)
+        old = json.loads(next(body for name, body in before["forms"] if name == app))
+        values = [f"{app} row" if field["id"] == old["fields"][0]["id"] else None
+                  for field in effective["fields"]]
+        rows = IDS["all_records"](client, cookie)
+        assert [record["values"] for record in rows] == [values], f"{app} record values changed"
+        assert all(view["valid"] for view in read(client, "/api/views", cookie)["views"])
+        failures = []
+        IDS["check_positional_readers"](
+            client, cookie, IDS["strip_ids"](effective["fields"]), rows, failures, app
+        )
+        assert not failures, failures
+
+
 def run(exe: str, legacy: str, root: Path) -> None:
     db = root / "web.db"
     tls = root / "tls"
@@ -123,6 +263,7 @@ def run(exe: str, legacy: str, root: Path) -> None:
                 current.client, cookie, IDS["strip_ids"](form["fields"]), rows, failures, app
             )
             assert not failures, failures
+        check_shared_core(current, WEB["Cli"](exe), identity, keys, root, before)
     finally:
         current.stop()
 
@@ -134,7 +275,7 @@ def main() -> None:
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="formalys-shared-cores-") as work:
         run(args.executable, args.v017_executable, Path(work))
-    print("PASS schema 7 upgrade, app isolation, reports and record transfer")
+    print("PASS schema 7 upgrade, two shared core bindings, overlays, denials, reports and transfer")
 
 
 if __name__ == "__main__":

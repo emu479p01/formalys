@@ -38,3 +38,71 @@ for the backup and rollback sequence.
 Core package transport between instances and core-version rollback are
 planned separately. Record JSON and CSV transfer continue to transfer
 records.
+
+## Publish, bind, and upgrade a core
+
+The operator runs `formalys-web` locally with access to the private web
+database. Use the database's instance, environment, and origin when
+running these commands. For example, in the Native Home kit:
+
+```bash
+db="$FORMALYS_HOME/formalys.db"
+origin=https://formalys.test:18443
+studio() { ./formalys-web "$1" "$db" home DEV "$origin" "${@:2}"; }
+```
+
+The first version of a core is a JSON file of at most 32 KiB. Use stable
+field keys. Formalys derives the shared ISV field ID from the core name
+and field key, so `state` in the `asset` core has ID `isv.asset.state`.
+
+```json
+{
+  "core": "asset",
+  "version": 1,
+  "title": "Asset",
+  "fields": [
+    {
+      "key": "state",
+      "label": "State",
+      "kind": "choice",
+      "required": false,
+      "options": ["New", "Used"]
+    }
+  ]
+}
+```
+
+```bash
+studio core-publish asset-v1.json
+studio core-list
+studio core-preview inventory asset 1
+```
+
+Review the preview's target app, current revision, added fields, label
+changes, choice additions and record count. Apply it using the
+`from_version` and `app_revision` from that specific preview. For an
+unbound app at form revision 3, the example is:
+
+```bash
+studio core-apply inventory asset 1 0 3
+```
+
+Preview and apply separately for each app. Each app stays on its chosen
+version until apply succeeds for that app. If the selected app is edited
+after a preview, run the preview again and review the updated changes.
+The apply checks compatibility again and publishes the binding and the
+effective form together. Core revisions can append choice options and add
+optional fields. Keep prior field keys and kinds when publishing a higher
+version. Existing app fields retain their own IDs when bound. Use distinct
+field labels where layers are composed.
+
+A DEV designer can edit the DEV layer of their own bound app. The operator
+can grant or revoke LOC and CUS access for an individual designer in
+that app:
+
+```bash
+studio layer-grant alice inventory LOC
+studio layer-revoke alice inventory LOC
+```
+
+Core publication, apply, and layer grants are available in DEV.
