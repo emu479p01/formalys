@@ -9,6 +9,7 @@ If that binary cannot be built, schema 5 is produced from SQL.
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import runpy
@@ -17,6 +18,7 @@ import sqlite3
 import ssl
 import subprocess
 import sys
+import tarfile
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -49,9 +51,6 @@ NAME_MARK = "Secret View Quux"
 Q_MARK = "view-q-secret-91bc"
 FILTER_MARK = "Green"
 VIEW_KEYS = {"id", "name", "q", "sort", "filter", "revision", "valid"}
-V012_TREE = Path("/tmp/formalys-v012")
-V012_TARGET = Path("/tmp/formalys-v012-target")
-V012_BIN = V012_TARGET / "debug" / "formalys-web"
 UPGRADE_NOTE = ""
 
 
@@ -396,56 +395,46 @@ def cargo_bin() -> str | None:
     return str(home) if home.is_file() else None
 
 
-def obtain_v012() -> str | None:
+def obtain_v012(root: Path) -> str | None:
     env_bin = os.environ.get("FORMALYS_V012", "").strip()
     if env_bin and os.path.isfile(env_bin) and os.access(env_bin, os.X_OK):
         return os.path.abspath(env_bin)
-    if V012_BIN.is_file() and os.access(V012_BIN, os.X_OK):
-        return str(V012_BIN)
     cargo = cargo_bin()
     repo = Path(__file__).resolve().parent.parent
     if cargo is None or not git_out(["rev-parse", "--verify", "v0.12.0"], repo):
         return None
-    created = False
+    src = root / "v012-src"
+    target = root / "v012-target"
+    binary = target / "debug" / "formalys-web"
     try:
-        if not V012_TREE.exists():
-            added = subprocess.run(
-                ["git", "worktree", "add", "--detach", str(V012_TREE), "v0.12.0"],
-                cwd=str(repo),
-                capture_output=True,
-                text=True,
-                timeout=30,
-                check=False,
-            )
-            if added.returncode != 0:
-                return None
-            created = True
+        archived = subprocess.run(
+            ["git", "archive", "--format=tar", "v0.12.0"],
+            cwd=str(repo),
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+        if archived.returncode != 0 or not archived.stdout:
+            return None
+        src.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(fileobj=io.BytesIO(archived.stdout), mode="r:") as tf:
+            tf.extractall(src, filter="data")
         env = os.environ.copy()
-        env["CARGO_TARGET_DIR"] = str(V012_TARGET)
+        env["CARGO_TARGET_DIR"] = str(target)
         built = subprocess.run(
             [cargo, "build", "--bin", "formalys-web"],
-            cwd=str(V012_TREE),
+            cwd=str(src),
             capture_output=True,
             text=True,
             timeout=300,
             check=False,
             env=env,
         )
-        if built.returncode != 0 or not V012_BIN.is_file():
+        if built.returncode != 0 or not binary.is_file():
             return None
-        return str(V012_BIN)
-    except (OSError, subprocess.TimeoutExpired):
+        return str(binary)
+    except (OSError, subprocess.TimeoutExpired, tarfile.TarError):
         return None
-    finally:
-        if created and V012_TREE.exists():
-            subprocess.run(
-                ["git", "worktree", "remove", "--force", str(V012_TREE)],
-                cwd=str(repo),
-                capture_output=True,
-                text=True,
-                timeout=30,
-                check=False,
-            )
 
 
 def check_unauthenticated(client: Any, failures: list[str]) -> None:
@@ -840,7 +829,7 @@ def check_upgrade(
     origin = WEB["origin_for"](host, port)
     cert, key = WEB["write_server_cert"](tls, tls / "ca.pem", host)
     db = root / "upgrade.db"
-    v012 = obtain_v012()
+    v012 = obtain_v012(root)
     if v012:
         UPGRADE_NOTE = "upgrade: schema 5 from v0.12.0 binary"
         designer_key, before = seed_upgrade_db(

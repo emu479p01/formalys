@@ -109,7 +109,7 @@ let lastSummaryRequestFilter = null;
 let lastRecordsRequest = null;
 let recordsGetHits = 0;
 let recordsDelay = null;
-let viewsDelay = null;
+let recordsCanWrite = null;
 const recordSearchMatch = (values, fields, q) => {
   if (!q) return true;
   const needle = q.toLowerCase();
@@ -514,7 +514,7 @@ w.fetch = async (path, opts) => {
       page,
       total,
       records: slice,
-      can_write: editable,
+      can_write: recordsCanWrite ?? editable,
       revision: form.revision,
       sort: { by: sort.by, dir: sort.dir },
       filter: filterResponseBody(flt.filter),
@@ -594,7 +594,6 @@ w.fetch = async (path, opts) => {
       return send({ error: "unknown op" }, 422);
     }
     viewsListHits++;
-    if (viewsDelay) await viewsDelay();
     return send({
       views: savedViews.map((v) => ({
         id: v.id,
@@ -1664,16 +1663,20 @@ function fill(el, value) {
   await flush(8);
   assert.equal($("records-view").value, "");
   await dataButton("New record");
+  await flush(8);
   const holdDraft = d.querySelector(".data-form .select-input");
   assert(holdDraft, "record edit for view UI");
   holdDraft.value = "Hold";
   holdDraft.dispatchEvent(new w.Event("input", { bubbles: true }));
-  const saveViewBtn = [...d.querySelectorAll(".records-views .btn")].find(
-    (b) => b.textContent === "Save view",
-  );
+  const findSaveViewBtn = () =>
+    [...d.querySelectorAll(".records-views .btn")].find(
+      (b) => b.textContent === "Save view",
+    );
+  const saveViewBtn = findSaveViewBtn();
   assert(saveViewBtn, "save view for DEV designer");
   const recordsGetsWithEdit = recordsGetHits;
   saveViewBtn.click();
+  assert.equal(d.activeElement, $("view-name"), "view-name receives focus");
   await flush(8);
   assert.equal(
     recordsGetHits,
@@ -1693,8 +1696,9 @@ function fill(el, value) {
     "Cancel view save does not reload records",
   );
   assert(d.querySelector(".data-form"), "record edit kept after Cancel");
-  saveViewBtn.click();
+  findSaveViewBtn().click();
   await flush(8);
+  assert.equal(d.activeElement, $("view-name"), "view-name receives focus on reopen");
   fill($("view-name"), "Hold draft view");
   const viewsPostBeforeDraft = viewsPostHits;
   d.querySelector(".view-save-form").requestSubmit();
@@ -1742,8 +1746,22 @@ function fill(el, value) {
     { type: "application/json" },
   );
   Object.defineProperty(previewFileInput, "files", { value: [previewPick] });
+  await dataButton("New record");
+  await flush(8);
+  assert(d.querySelector(".data-form"), "unmodified record form opens");
   await dataButton("Preview import");
   assert(d.querySelector(".transfer-import-preview").textContent.includes("1"));
+  d.querySelector(".data-form .data-actions button.btn-secondary").click();
+  await flush();
+  assert(
+    $("confirm-bar").hidden,
+    "Cancel on unmodified record form does not prompt for import preview",
+  );
+  assert(!d.querySelector(".data-form"), "unmodified record form closed");
+  assert(
+    d.querySelector(".transfer-import-preview").textContent.includes("1"),
+    "import preview still open after unmodified record form Cancel",
+  );
   $("records-view").value = "";
   $("records-view").dispatchEvent(new w.Event("change", { bubbles: true }));
   await flush();
@@ -1768,7 +1786,45 @@ function fill(el, value) {
     .find((b) => b.textContent === "Cancel import")
     .click();
   await flush();
-  saveViewBtn.click();
+  $("records-view").value = "3";
+  $("records-view").dispatchEvent(new w.Event("change", { bubbles: true }));
+  await flush(16);
+  assert.equal($("records-view").value, "3");
+  assert(d.querySelector(".records-filter"), "filter chip active from view 3");
+  findSaveViewBtn().click();
+  await flush(8);
+  const toolbarKids = [...d.querySelector(".data-toolbar").children];
+  assert(
+    toolbarKids.indexOf(d.querySelector(".records-views")) <
+      toolbarKids.indexOf(d.querySelector(".records-filter")),
+    "records-views stays before records-filter after Save view",
+  );
+  d.querySelector(".view-save-form button.btn-secondary").click();
+  await flush(8);
+  const searchInputFiltered = d.querySelector('#data-pane input[type="search"]');
+  fill(searchInputFiltered, "Red");
+  searchInputFiltered.closest("form").requestSubmit();
+  await flush(16);
+  assert.equal(
+    lastRecordsRequest.searchParams.get("field"),
+    "0",
+    "search preserves active field filter",
+  );
+  assert.equal(
+    lastRecordsRequest.searchParams.get("value"),
+    "Red",
+    "search preserves active filter value",
+  );
+  assert(
+    d.querySelector(".records-filter"),
+    "filter chip stays visible after search",
+  );
+  assert.equal(
+    $("records-view").value,
+    "",
+    "search resets applied view select to All records",
+  );
+  findSaveViewBtn().click();
   await flush(8);
   const viewNameInput = $("view-name");
   assert(viewNameInput);
@@ -1783,7 +1839,7 @@ function fill(el, value) {
     status: 409,
     body: { error: "view name already exists" },
   };
-  saveViewBtn.click();
+  findSaveViewBtn().click();
   await flush(8);
   fill($("view-name"), "Chip filter");
   d.querySelector(".view-save-form").requestSubmit();
@@ -1870,6 +1926,27 @@ function fill(el, value) {
     ),
     "designer in PROD has no save/delete view",
   );
+  await click("btn-logout");
+  contextEnv = "DEV";
+  editable = false;
+  recordsCanWrite = true;
+  await login();
+  await click("tab-records");
+  await flush(8);
+  assert($("records-view"));
+  assert(
+    [...d.querySelectorAll("#data-pane .btn")].some(
+      (b) => b.textContent === "New record",
+    ),
+    "DEV editor viewer sees New record",
+  );
+  assert(
+    ![...d.querySelectorAll(".records-views .btn")].some(
+      (b) => b.textContent === "Save view" || b.textContent === "Delete view",
+    ),
+    "DEV editor viewer (can_write=true, editable=false) has no save/delete view",
+  );
+  recordsCanWrite = null;
   await click("btn-logout");
   contextEnv = "DEV";
   editable = false;
