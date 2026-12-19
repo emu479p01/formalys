@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.14.0 — 2026-12-19
+
+- Import records from a CSV file in Records with a two-step preview and atomic append-only apply (`POST /api/import-csv`). Existing records are untouched, and every row is validated before anything is written.
+- Supports RFC 4180 CSV with optional UTF-8 BOM, CRLF or LF line endings, quoted commas and `""` escapes, up to 100 rows and 24,000 bytes. Headers match the current form's field labels, with an optional leading `ID` column ignored so 0.9 CSV exports can be re-imported directly.
+- Handles text, choice, date, number, checkbox (`Yes`/`No`/`true`/`false`/`1`/`0`) and reference (`#id` or `id`, verified against existing records in the same app). Only DEV writers (designers and granted editors) can import; viewers, app-admins without editor, UAT and PROD are refused with 403.
+- Reuses `import_previews` on web schema 6 (no schema migration needed) with a `"csv:"` digest prefix so JSON and CSV preview tokens cannot be cross-replayed. Every preview and apply is audited as `record.import_csv.preview` / `record.import_csv.apply` without CSV text or cell values.
+
 ## 0.13.0 — 2026-12-19
 
 - Save the current search, sort and field filter under a name in Records so anyone using the app can reopen it from the Views menu. Up to 20 saved views are stored per app, and the report lists the active view under "View".
