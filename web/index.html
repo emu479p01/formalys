@@ -332,6 +332,21 @@
               <span id="payload-size-meta" class="payload-meta" aria-label="Estimated payload size"></span>
             </div>
 
+            <section id="field-provenance-panel" class="field-provenance-panel" hidden aria-labelledby="field-provenance-heading">
+              <div class="pane-header field-provenance-header">
+                <div class="field-provenance-title-wrap">
+                  <p class="eyebrow">Field</p>
+                  <h2 id="field-provenance-heading" class="section-subheading" tabindex="-1">Layer history</h2>
+                </div>
+                <button id="btn-field-provenance-close" class="btn btn-quiet btn-sm" type="button">Close</button>
+              </div>
+              <p id="field-provenance-status" class="field-provenance-status body-copy" role="status" aria-live="polite"></p>
+              <p id="field-provenance-error" class="inline-error inline-error-block" role="alert" hidden></p>
+              <p id="field-provenance-banner" class="field-provenance-banner banner"></p>
+              <p id="field-provenance-dirty-note" class="field-provenance-dirty-note body-copy" hidden></p>
+              <div id="field-provenance-content" class="field-provenance-content"></div>
+            </section>
+
             <section id="history-panel" class="history-panel" hidden aria-labelledby="history-heading">
               <div class="pane-header">
                 <div>

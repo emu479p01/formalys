@@ -49,6 +49,9 @@ let historyPage = 1,
   restoreConfirmContext = null;
 let coreReviewLoadSeq = 0;
 let coreReviewScope = "";
+let fieldProvenanceLoadSeq = 0;
+let fieldProvenanceScope = "";
+let fieldProvenanceReturnFocus = null;
 let coreReviewCatalog = null;
 let coreReviewSelectedVersion = null;
 let coreReviewImpact = null;
@@ -650,6 +653,228 @@ function fieldLayerOwner(field) {
   if (!formIsBound() || !field?.id) return designerLayer || "DEV";
   return saved.layers.owners[field.id] || "DEV";
 }
+function fieldInLayerSavedView(field) {
+  if (!field?.id || !layerBaseline) return false;
+  return layerBaseline.fields.some((f) => f.id === field.id);
+}
+function fieldProvenanceScopeKey(fieldId) {
+  if (!saved?.layers || !designerLayer || !fieldId) return "";
+  return [
+    saved.user,
+    saved.app,
+    saved.revision,
+    designerLayer,
+    fieldId,
+  ].join("/");
+}
+function resetFieldProvenance() {
+  fieldProvenanceLoadSeq++;
+  fieldProvenanceScope = "";
+  fieldProvenanceReturnFocus = null;
+  show("field-provenance-panel", false);
+  $("field-provenance-content").replaceChildren();
+  alertBox("field-provenance-error", "");
+  text("field-provenance-status", "");
+  text("field-provenance-banner", "");
+  text("field-provenance-dirty-note", "");
+}
+function closeFieldProvenance() {
+  const focus = fieldProvenanceReturnFocus;
+  resetFieldProvenance();
+  if (focus && focus.isConnected && typeof focus.focus === "function")
+    focus.focus();
+}
+function fieldProvenanceContributionLabel(contribution) {
+  switch (contribution) {
+    case "defined":
+      return "Defined";
+    case "patched":
+      return "Changed";
+    case "none":
+      return "Inherited";
+    default:
+      return contribution ? String(contribution) : "—";
+  }
+}
+function fieldProvenanceKindRequired(field) {
+  if (!field) return "—";
+  const kind = field.kind ? String(field.kind) : "—";
+  const req = field.required ? " · required" : " · optional";
+  return kind + req;
+}
+function renderFieldProvenance(data) {
+  const content = $("field-provenance-content");
+  content.replaceChildren();
+  const meta = el("dl", "field-provenance-meta");
+  const addRow = (term, value) => {
+    meta.append(el("dt", "", term), el("dd", "field-provenance-mono", value));
+  };
+  addRow("Field ID", data.field?.id ?? "—");
+  addRow("Owner layer", data.field?.owner ?? "—");
+  addRow("Kind", fieldProvenanceKindRequired(data.field));
+  content.append(meta);
+  const stepsHeading = el("h3", "field-provenance-subheading", "Layer steps");
+  content.append(stepsHeading);
+  const steps = el("ol", "field-provenance-steps");
+  for (const step of data.steps || []) {
+    const item = el("li", "field-provenance-step");
+    const head = el(
+      "p",
+      "field-provenance-step-head",
+      step.layer + " · " + fieldProvenanceContributionLabel(step.contribution),
+    );
+    item.append(head);
+    const details = el("dl", "field-provenance-step-details");
+    const addDetail = (term, value) => {
+      details.append(el("dt", "", term), el("dd", "", value));
+    };
+    if (step.contribution === "defined" && step.defined) {
+      addDetail(
+        "Defined as",
+        step.defined.label +
+          (step.defined.options
+            ? " · " + step.defined.options.join(", ")
+            : ""),
+      );
+    }
+    if (step.label_override)
+      addDetail("Label override", String(step.label_override));
+    const appended = step.options_appended || [];
+    if (appended.length)
+      addDetail("Options added", appended.join(", "));
+    const present = step.options_already_present || [];
+    if (present.length)
+      addDetail("Options already present", present.join(", "));
+    if (step.result) {
+      const resultOpts = step.result.options
+        ? step.result.options.join(", ")
+        : null;
+      addDetail(
+        "Result",
+        step.result.label + (resultOpts ? " · " + resultOpts : ""),
+      );
+    }
+    item.append(details);
+    steps.append(item);
+  }
+  content.append(steps);
+  const effectiveHeading = el(
+    "h3",
+    "field-provenance-subheading",
+    "Effective through " + (data.through || designerLayer || "—"),
+  );
+  content.append(effectiveHeading);
+  const effective = el("div", "field-provenance-effective");
+  const eff = data.effective;
+  if (eff) {
+    const labelLine = el(
+      "p",
+      "field-provenance-effective-label",
+      "Label: " +
+        eff.label +
+        (eff.label_layer ? " (from " + eff.label_layer + ")" : ""),
+    );
+    effective.append(labelLine);
+    const kindLine = el(
+      "p",
+      "",
+      fieldProvenanceKindRequired({
+        kind: eff.kind,
+        required: eff.required,
+      }),
+    );
+    effective.append(kindLine);
+    if (Array.isArray(eff.options) && eff.options.length) {
+      const list = el("ul", "field-provenance-option-origins");
+      for (const opt of eff.options) {
+        const row = el(
+          "li",
+          "",
+          String(opt.value) + " · " + String(opt.layer),
+        );
+        list.append(row);
+      }
+      effective.append(list);
+    }
+  }
+  content.append(effective);
+  const through = data.through || designerLayer || "—";
+  text(
+    "field-provenance-banner",
+    "Saved state, revision " + data.revision + ", viewed through " + through,
+  );
+  if (dirty) {
+    text(
+      "field-provenance-dirty-note",
+      "Your unsaved changes are not included.",
+    );
+    show("field-provenance-dirty-note", true);
+  } else {
+    text("field-provenance-dirty-note", "");
+    show("field-provenance-dirty-note", false);
+  }
+}
+async function openFieldProvenance(field, button) {
+  if (!field?.id || !fieldInLayerSavedView(field) || !designerLayer) return;
+  const scope = fieldProvenanceScopeKey(field.id);
+  const seq = ++fieldProvenanceLoadSeq;
+  fieldProvenanceScope = scope;
+  fieldProvenanceReturnFocus = button;
+  alertBox("field-provenance-error", "");
+  text("field-provenance-status", "Loading layer history…");
+  $("field-provenance-content").replaceChildren();
+  text("field-provenance-banner", "");
+  text("field-provenance-dirty-note", "");
+  text(
+    "field-provenance-heading",
+    "Layer history for " + (field.label || field.id),
+  );
+  show("field-provenance-panel", true);
+  const heading = $("field-provenance-heading");
+  heading.tabIndex = -1;
+  heading.focus();
+  try {
+    const result = await request(
+      "field-provenance?" +
+        new URLSearchParams({ layer: designerLayer, field: field.id }),
+    );
+    if (
+      seq !== fieldProvenanceLoadSeq ||
+      fieldProvenanceScope !== scope
+    )
+      return;
+    renderFieldProvenance(result);
+    text("field-provenance-status", "");
+  } catch (e) {
+    if (
+      seq !== fieldProvenanceLoadSeq ||
+      fieldProvenanceScope !== scope
+    )
+      return;
+    $("field-provenance-content").replaceChildren();
+    text("field-provenance-banner", "");
+    text("field-provenance-dirty-note", "");
+    if ([401, 412].includes(e.status)) return failure(e);
+    if (e.status === 409) {
+      text(
+        "field-provenance-status",
+        "The saved form changed. Reload the form to see current layer history.",
+      );
+      return;
+    }
+    if (e.status === 404) {
+      text(
+        "field-provenance-status",
+        "This field is not available through " + designerLayer + ".",
+      );
+      return;
+    }
+    text(
+      "field-provenance-status",
+      e.message || "Could not load layer history.",
+    );
+  }
+}
 function savedFormUsesFieldIds(data = saved) {
   return !!(
     data?.fields?.length && data.fields.every((f) => typeof f.id === "string" && f.id)
@@ -686,7 +911,7 @@ async function request(path, data) {
   const headers = {};
   if (saved && path !== "login") {
     headers["X-Formalys-Scope"] = saved.user + "/" + saved.app;
-    if (/^(records\?|views$|report(?:\/summary)?\?)/.test(path))
+    if (/^(records\?|views$|report(?:\/summary)?\?|field-provenance\?)/.test(path))
       headers["X-Formalys-Form-Revision"] = String(saved.revision);
   }
   const opts = { headers, cache: "no-store" };
@@ -748,6 +973,7 @@ function signOut(message = "") {
     $(id).replaceChildren();
   designerLayer = layerBaseline = null;
   resetCoreReview();
+  resetFieldProvenance();
   historyLoadSeq++;
   historyScope = "";
   historyPage = 1;
@@ -899,6 +1125,7 @@ function applyDesignerAccess() {
   $("form-title-input").readOnly = !writable;
 }
 async function switchDesignerLayer(layer) {
+  resetFieldProvenance();
   const view = await request(formApiPath(layer));
   designerLayer = layer;
   if (view.layers) saved.layers = view.layers;
@@ -1068,6 +1295,7 @@ function clearHistorySelectionUi() {
   show("history-actions", false);
 }
 function openForm(data, catalog, options = {}) {
+  resetFieldProvenance();
   historyLoadSeq++;
   const scope = data.user + "/" + data.app;
   if (historyScope && historyScope !== scope) {
@@ -1606,13 +1834,39 @@ function renderFields(focus) {
     const indexLabel = el("span", "field-index", "Field " + (i + 1));
     top.append(indexLabel);
     if (formIsBound()) {
-      indexLabel.append(
+      const ownerWrap = el("span", "field-owner-wrap");
+      ownerWrap.append(
         el(
           "span",
           "field-owner-badge",
           f.id ? fieldLayerOwner(f) : designerLayer || "DEV",
         ),
       );
+      const historyBtn = el(
+        "button",
+        "btn btn-quiet btn-sm field-provenance-btn",
+        "Layer history",
+      );
+      historyBtn.type = "button";
+      const historyLabel = f.label?.trim() || "field " + (i + 1);
+      historyBtn.setAttribute(
+        "aria-label",
+        "Layer history for " + historyLabel,
+      );
+      if (!f.id || !fieldInLayerSavedView(f)) {
+        historyBtn.disabled = true;
+        historyBtn.title = "Save first to see layer history";
+      } else {
+        historyBtn.onclick = () => void openFieldProvenance(f, historyBtn);
+        historyBtn.onkeydown = (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            void openFieldProvenance(f, historyBtn);
+          }
+        };
+      }
+      ownerWrap.append(historyBtn);
+      indexLabel.append(ownerWrap);
     }
     const tools = el("div", "field-row-actions");
     if (canEditDesignerLayer()) {
@@ -3638,11 +3892,16 @@ $("core-review-version").addEventListener("change", () => {
   coreReviewSelectedVersion = Number(raw);
   void loadCoreReviewImpact(coreReviewSelectedVersion, ++coreReviewLoadSeq);
 });
+on("btn-field-provenance-close", () => closeFieldProvenance());
 document.addEventListener("keydown", (e) => {
-  if ($("record-report")?.hidden) return;
-  if (e.key === "Escape") {
+  if (e.key !== "Escape") return;
+  if (!$("field-provenance-panel")?.hidden) {
     e.preventDefault();
-    closeReport();
+    closeFieldProvenance();
+    return;
   }
+  if ($("record-report")?.hidden) return;
+  e.preventDefault();
+  closeReport();
 });
 start();
