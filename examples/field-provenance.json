@@ -1,32 +1,51 @@
 {
-  "ok": true,
   "app": "inventory",
-  "revision": 7,
   "core": "asset",
-  "version": 2,
-  "through": "CUS",
-  "field": {
-    "id": "isv.asset.status",
-    "owner": "ISV",
+  "effective": {
     "kind": "choice",
+    "label": "Condition",
+    "label_layer": "CUS",
+    "options": [
+      {
+        "layer": "ISV",
+        "value": "New"
+      },
+      {
+        "layer": "ISV",
+        "value": "Used"
+      },
+      {
+        "layer": "LOC",
+        "value": "Refurbished"
+      }
+    ],
     "required": true
   },
+  "field": {
+    "id": "isv.asset.status",
+    "kind": "choice",
+    "owner": "ISV",
+    "required": true
+  },
+  "ok": true,
+  "revision": 7,
+  "saved_state": true,
   "steps": [
     {
-      "layer": "ISV",
       "contribution": "defined",
       "defined": {
-        "label": "Status",
         "kind": "choice",
-        "required": true,
+        "label": "Status",
         "options": [
           "New",
           "Used"
-        ]
+        ],
+        "required": true
       },
       "label_override": null,
-      "options_appended": [],
+      "layer": "ISV",
       "options_already_present": [],
+      "options_appended": [],
       "result": {
         "label": "Status",
         "options": [
@@ -36,13 +55,13 @@
       }
     },
     {
-      "layer": "LOC",
       "contribution": "patched",
       "label_override": "Estado",
+      "layer": "LOC",
+      "options_already_present": [],
       "options_appended": [
         "Refurbished"
       ],
-      "options_already_present": [],
       "result": {
         "label": "Estado",
         "options": [
@@ -53,11 +72,11 @@
       }
     },
     {
-      "layer": "DEV",
       "contribution": "none",
       "label_override": null,
-      "options_appended": [],
+      "layer": "DEV",
       "options_already_present": [],
+      "options_appended": [],
       "result": {
         "label": "Estado",
         "options": [
@@ -68,13 +87,13 @@
       }
     },
     {
-      "layer": "CUS",
       "contribution": "patched",
       "label_override": "Condition",
-      "options_appended": [],
+      "layer": "CUS",
       "options_already_present": [
         "Used"
       ],
+      "options_appended": [],
       "result": {
         "label": "Condition",
         "options": [
@@ -85,25 +104,6 @@
       }
     }
   ],
-  "effective": {
-    "label": "Condition",
-    "label_layer": "CUS",
-    "kind": "choice",
-    "required": true,
-    "options": [
-      {
-        "value": "New",
-        "layer": "ISV"
-      },
-      {
-        "value": "Used",
-        "layer": "ISV"
-      },
-      {
-        "value": "Refurbished",
-        "layer": "LOC"
-      }
-    ]
-  },
-  "saved_state": true
+  "through": "CUS",
+  "version": 2
 }

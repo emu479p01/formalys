@@ -139,23 +139,115 @@ it the server returns `400 "scope required"`. A mismatch returns `412`.
 The response is deterministic and describes the saved state only:
 
 ```json
-{"ok":true,"app":"inventory","revision":7,"core":"asset","version":2,"through":"CUS",
- "field":{"id":"isv.asset.status","owner":"ISV","kind":"choice","required":true},
- "steps":[
-  {"layer":"ISV","contribution":"defined",
-   "defined":{"label":"Status","kind":"choice","required":true,"options":["New","Used"]},
-   "label_override":null,"options_appended":[],"options_already_present":[],
-   "result":{"label":"Status","options":["New","Used"]}},
-  {"layer":"LOC","contribution":"patched",
-   "label_override":"Estado","options_appended":["Refurbished"],"options_already_present":[],
-   "result":{"label":"Estado","options":["New","Used","Refurbished"]}},
-  {"layer":"DEV","contribution":"none","label_override":null,"options_appended":[],
-   "options_already_present":[],"result":{"label":"Estado","options":["New","Used","Refurbished"]}},
-  {"layer":"CUS","contribution":"patched","label_override":"Condition","options_appended":[],
-   "options_already_present":["Used"],"result":{"label":"Condition","options":["New","Used","Refurbished"]}}],
- "effective":{"label":"Condition","label_layer":"CUS","kind":"choice","required":true,
-   "options":[{"value":"New","layer":"ISV"},{"value":"Used","layer":"ISV"},{"value":"Refurbished","layer":"LOC"}]},
- "saved_state":true}
+{
+  "app": "inventory",
+  "core": "asset",
+  "effective": {
+    "kind": "choice",
+    "label": "Condition",
+    "label_layer": "CUS",
+    "options": [
+      {
+        "layer": "ISV",
+        "value": "New"
+      },
+      {
+        "layer": "ISV",
+        "value": "Used"
+      },
+      {
+        "layer": "LOC",
+        "value": "Refurbished"
+      }
+    ],
+    "required": true
+  },
+  "field": {
+    "id": "isv.asset.status",
+    "kind": "choice",
+    "owner": "ISV",
+    "required": true
+  },
+  "ok": true,
+  "revision": 7,
+  "saved_state": true,
+  "steps": [
+    {
+      "contribution": "defined",
+      "defined": {
+        "kind": "choice",
+        "label": "Status",
+        "options": [
+          "New",
+          "Used"
+        ],
+        "required": true
+      },
+      "label_override": null,
+      "layer": "ISV",
+      "options_already_present": [],
+      "options_appended": [],
+      "result": {
+        "label": "Status",
+        "options": [
+          "New",
+          "Used"
+        ]
+      }
+    },
+    {
+      "contribution": "patched",
+      "label_override": "Estado",
+      "layer": "LOC",
+      "options_already_present": [],
+      "options_appended": [
+        "Refurbished"
+      ],
+      "result": {
+        "label": "Estado",
+        "options": [
+          "New",
+          "Used",
+          "Refurbished"
+        ]
+      }
+    },
+    {
+      "contribution": "none",
+      "label_override": null,
+      "layer": "DEV",
+      "options_already_present": [],
+      "options_appended": [],
+      "result": {
+        "label": "Estado",
+        "options": [
+          "New",
+          "Used",
+          "Refurbished"
+        ]
+      }
+    },
+    {
+      "contribution": "patched",
+      "label_override": "Condition",
+      "layer": "CUS",
+      "options_already_present": [
+        "Used"
+      ],
+      "options_appended": [],
+      "result": {
+        "label": "Condition",
+        "options": [
+          "New",
+          "Used",
+          "Refurbished"
+        ]
+      }
+    }
+  ],
+  "through": "CUS",
+  "version": 2
+}
 ```
 
 - `steps` has one entry per layer from the field's owner up to and including `through`.
