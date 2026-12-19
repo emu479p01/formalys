@@ -316,7 +316,7 @@ fn reopening_upgraded_database_is_idempotent() {
 
 #[test]
 fn future_schema_version_is_rejected_without_changes() {
-    for future in [8_i64, 1000] {
+    for future in [9_i64, 1000] {
         let s = Sandbox::new("future");
         seed_0_2(&s.db);
         Connection::open(&s.db)
@@ -553,25 +553,12 @@ fn assert_rows_kept(before: &[(String, Vec<Vec<Value>>)], after: &[(String, Vec<
     }
 }
 
-/// The one table schema 5 adds, found by diffing sqlite_master. Its name is never assumed.
+/// Schema 5 introduced this table. Later migrations may add other tables.
 fn history_table(before: &State, after: &State) -> String {
-    let added: Vec<&String> = after
-        .tables
-        .iter()
-        .filter(|t| {
-            !before.tables.contains(t)
-                && !matches!(
-                    t.as_str(),
-                    "records" | "sqlite_sequence" | "catalogs" | "import_previews" | "saved_views"
-                )
-        })
-        .collect();
-    assert_eq!(
-        added.len(),
-        1,
-        "schema 5 must add exactly one history table, found {added:?}"
-    );
-    added[0].clone()
+    let table = "form_history".to_owned();
+    assert!(!before.tables.contains(&table));
+    assert!(after.tables.contains(&table));
+    table
 }
 
 /// The upgrade seeds one snapshot per existing app: its current form, revision 1, no actor,
@@ -726,18 +713,9 @@ fn reopening_upgraded_database_keeps_history_unchanged() {
     );
 }
 
-/// The history table's name, learned by running the shipped upgrade once on a scratch copy.
-fn discover_history_table() -> String {
-    let s = Sandbox::new("discover");
-    seed_0_4(&s.db);
-    let before = state(&s.db);
-    assert_key_printed(&issue(&s.db, ENV, "bob", "viewer", "inventory"));
-    history_table(&before, &state(&s.db))
-}
-
 #[test]
 fn failed_schema_5_step_from_0_4_rolls_back_and_retry_succeeds() {
-    let table = discover_history_table();
+    let table = "form_history";
 
     let s = Sandbox::new("fail5");
     seed_0_4(&s.db);
