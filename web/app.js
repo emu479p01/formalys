@@ -481,22 +481,25 @@ async function load() {
   }
   applyDesignerAccess();
   pendingDraft = null;
-  if (sameAccount && current.editable) {
-    const recoverForm = restore.draft && restore.layer === designerLayer;
+  if (sameAccount) {
+    const recoverForm = current.editable && restore.draft && restore.layer === designerLayer;
+    const recoverCatalog = current.editable && restore.catalogDraft;
     if (recoverForm) {
       draft = restore.draft;
       $("form-title-input").value = draft.title;
       renderFields();
     }
-    if (restore.catalogDraft) {
-      catalogDraft = restore.catalogDraft;
+    if (recoverCatalog) {
+      catalogDraft = recoverCatalog;
       renderCatalog();
     }
-    if (recoverForm || restore.catalogDraft) {
+    if (restore.draft && !recoverForm) {
       alertBox(
         "workspace-notice",
-        "Draft recovered. Review your changes before saving.",
+        "The form draft could not be recovered because its layer changed or is no longer editable.",
       );
+    } else if (recoverForm || recoverCatalog) {
+      alertBox("workspace-notice", "Draft recovered. Review your changes before saving.");
     }
     if (recoverForm && draft.revision !== layerBaseline.revision)
       await conflict(formIsBound() ? undefined : current);
@@ -1112,6 +1115,7 @@ function renderFields(focus) {
     const toggle = el("label", "required-toggle", "Required");
     const box = el("input");
     box.type = "checkbox";
+    if (locks.required && !baselineFieldForDraft(f, i)) f.required = false;
     box.checked = f.required;
     box.disabled = !canEditDesignerLayer() || locks.required;
     box.onchange = () => {
@@ -1367,6 +1371,8 @@ on("btn-conflict-rebase", () => {
   const localCatalog = catalogDirty ? catalogDraft : null;
   if (formIsBound()) {
     show("conflict-panel", false);
+    layerBaseline = structuredClone(formData(latest));
+    if (latest.layers) saved.layers = latest.layers;
     draft = local;
     draft.revision = latest.revision;
     if (localCatalog) {

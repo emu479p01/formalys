@@ -11,7 +11,8 @@ use super::{
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
 
-const OPERATOR: &str = "operator";
+// The @ prefix distinguishes offline operations from any web principal.
+const OPERATOR: &str = "@operator";
 const DEV_ONLY: Error = Error(403, "layer changes are allowed in DEV only");
 
 fn dev(c: &Context) -> Result<()> {

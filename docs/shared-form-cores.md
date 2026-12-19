@@ -96,7 +96,10 @@ after a preview, run the preview again and review the updated changes.
 The apply checks compatibility again and publishes the binding and the
 effective form together. Core revisions can append choice options and add
 optional fields. Keep prior field keys and kinds when publishing a higher
-version. Existing app fields retain their IDs and become DEV-owned. A different
+version. If the core adopts a choice already supplied by an overlay, the
+effective form keeps one copy in its established position. Existing app
+fields retain their IDs and become DEV-owned, including fields with older
+`isv.f…` IDs. A different
 existing app title becomes a DEV title override. If an app has records,
 the core fields it adds must be optional. Binding rejects a label collision,
 such as both the app and the core defining an `Item` field. Rename the app
@@ -112,4 +115,5 @@ studio layer-grant alice inventory LOC
 studio layer-revoke alice inventory LOC
 ```
 
-Core publication, apply, and layer grants are available in DEV.
+Core publication, apply, and layer grants are available in DEV. The audit
+attributes these offline actions to `@operator`.

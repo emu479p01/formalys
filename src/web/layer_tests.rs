@@ -766,9 +766,17 @@ fn incompatible_cores_and_collisions_are_refused_without_changes() {
             .collect::<Vec<_>>(),
     );
 
-    // A bound app takes only its own core, and refuses a colliding upgrade.
+    // A bound app takes only its own core.
     lab.apply("inventory", "asset", 1).unwrap();
     assert_eq!(lab.preview("inventory", "strict", 1).unwrap_err().0, 409);
+}
+
+#[test]
+fn core_upgrade_coalesces_an_option_already_in_an_overlay() {
+    let mut lab = Lab::new();
+    let alice = lab.session("alice", "designer", "inventory");
+    lab.publish(&asset()).unwrap();
+    lab.apply("inventory", "asset", 1).unwrap();
     let mut dev = lab.through(&alice, Layer::Dev);
     let state = at(&dev, "State");
     dev["fields"][state]["options"]
@@ -777,10 +785,21 @@ fn incompatible_cores_and_collisions_are_refused_without_changes() {
         .push(json!("Retired"));
     lab.save(&alice, Layer::Dev, &dev).unwrap();
     lab.publish(&asset_2()).unwrap();
+    lab.record(&alice, json!(["widget", null, "Retired"]))
+        .unwrap();
     let before = lab.dump();
-    let refused = lab.preview("inventory", "asset", 2).unwrap_err();
-    assert_eq!(refused.1, "choice option collision between layers");
+    let preview = lab.preview("inventory", "asset", 2).unwrap();
+    assert_eq!(preview["options_added"], json!([]));
     assert_eq!(lab.dump(), before);
+    lab.apply("inventory", "asset", 2).unwrap();
+    assert_eq!(
+        field(&lab.get(&alice), "State")["options"],
+        json!(["New", "Used", "Retired"])
+    );
+    assert_eq!(
+        lab.rows(&alice)[0]["values"],
+        json!(["widget", null, "Retired", null])
+    );
 }
 
 #[test]

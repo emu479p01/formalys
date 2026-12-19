@@ -157,7 +157,7 @@ def check_shared_core(server, cli, identity: tuple, keys: dict, root: Path, befo
     edit("beta", "CUS", form("beta", "CUS"), status=403)
 
     date = {"key": "checked", "label": "Checked on", "kind": "date", "required": False}
-    publish(2, [{**choice, "options": [*choice["options"], "Retired"]}, date])
+    publish(2, [{**choice, "options": [*choice["options"], "Retired", "Reserved"]}, date])
     alpha_before = form("alpha")
     beta_before = form("beta")
     stale = operator("core-preview", "alpha", "asset", 2)
@@ -175,7 +175,7 @@ def check_shared_core(server, cli, identity: tuple, keys: dict, root: Path, befo
     alpha_fields = {field["label"]: field for field in alpha["fields"]}
     assert alpha["layers"]["version"] == 2
     assert alpha_fields["Customer state"]["id"] == "isv.asset.state"
-    assert set(alpha_fields["Customer state"]["options"]) == {"New", "Used", "Retired", "Reserved"}
+    assert alpha_fields["Customer state"]["options"] == ["New", "Used", "Reserved", "Retired"]
     assert alpha["layers"]["owners"][alpha_fields["Local note"]["id"]] == "LOC"
     assert alpha["layers"]["owners"][alpha_fields["Designer note"]["id"]] == "DEV"
     assert alpha_fields["Checked on"]["id"] == "isv.asset.checked"
@@ -185,7 +185,7 @@ def check_shared_core(server, cli, identity: tuple, keys: dict, root: Path, befo
     beta_fields = {field["label"]: field for field in beta["fields"]}
     assert beta["layers"]["version"] == 2
     assert beta_fields["Checked on"]["id"] == alpha_fields["Checked on"]["id"]
-    assert beta_fields["State"]["options"] == ["New", "Used", "Retired"]
+    assert beta_fields["State"]["options"] == ["New", "Used", "Retired", "Reserved"]
 
     operator("layer-revoke", "alpha-designer", "alpha", "CUS")
     edit("alpha", "CUS", form("alpha", "CUS"), status=403)

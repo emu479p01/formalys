@@ -379,10 +379,11 @@ impl Stack {
                     let list = field.options.as_mut().ok_or_else(|| {
                         Clash::new("options appended to a field that is not a choice", id)
                     })?;
-                    if list.contains(option) {
-                        return Err(Clash::new("choice option collision between layers", option));
+                    // A lower layer can start supplying a choice already used above.
+                    // Keep the patch so the higher layer retains its own contribution.
+                    if !list.contains(option) {
+                        list.push(option.clone());
                     }
-                    list.push(option.clone());
                 }
             }
             for field in &overlay.fields {
