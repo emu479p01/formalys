@@ -107,7 +107,9 @@ let lastReportRequestFilter = null;
 let lastReportCsvFilter = null;
 let lastSummaryRequestFilter = null;
 let lastRecordsRequest = null;
+let recordsGetHits = 0;
 let recordsDelay = null;
+let viewsDelay = null;
 const recordSearchMatch = (values, fields, q) => {
   if (!q) return true;
   const needle = q.toLowerCase();
@@ -496,6 +498,7 @@ w.fetch = async (path, opts) => {
   if (path.startsWith("/api/records?")) {
     const url = new URL(path, "https://demo.test");
     lastRecordsRequest = url;
+    recordsGetHits++;
     if (recordsDelay) await recordsDelay();
     const page = Number(url.searchParams.get("page") || 1);
     const q = url.searchParams.get("q") ?? "";
@@ -591,6 +594,7 @@ w.fetch = async (path, opts) => {
       return send({ error: "unknown op" }, 422);
     }
     viewsListHits++;
+    if (viewsDelay) await viewsDelay();
     return send({
       views: savedViews.map((v) => ({
         id: v.id,
@@ -1659,10 +1663,111 @@ function fill(el, value) {
   sortHeader("ID").click();
   await flush(8);
   assert.equal($("records-view").value, "");
+  await dataButton("New record");
+  const holdDraft = d.querySelector(".data-form .select-input");
+  assert(holdDraft, "record edit for view UI");
+  holdDraft.value = "Hold";
+  holdDraft.dispatchEvent(new w.Event("input", { bubbles: true }));
   const saveViewBtn = [...d.querySelectorAll(".records-views .btn")].find(
     (b) => b.textContent === "Save view",
   );
   assert(saveViewBtn, "save view for DEV designer");
+  const recordsGetsWithEdit = recordsGetHits;
+  saveViewBtn.click();
+  await flush(8);
+  assert.equal(
+    recordsGetHits,
+    recordsGetsWithEdit,
+    "Save view open does not reload records",
+  );
+  assert(d.querySelector(".data-form"), "record edit kept on Save view");
+  let saveForm = d.querySelector(".view-save-form");
+  assert(saveForm);
+  assert.equal(saveForm.closest("form"), saveForm, "view-save-form not nested");
+  assert.equal($("view-name").autocomplete, "off");
+  d.querySelector(".view-save-form button.btn-secondary").click();
+  await flush(8);
+  assert.equal(
+    recordsGetHits,
+    recordsGetsWithEdit,
+    "Cancel view save does not reload records",
+  );
+  assert(d.querySelector(".data-form"), "record edit kept after Cancel");
+  saveViewBtn.click();
+  await flush(8);
+  fill($("view-name"), "Hold draft view");
+  const viewsPostBeforeDraft = viewsPostHits;
+  d.querySelector(".view-save-form").requestSubmit();
+  await flush(8);
+  assert.equal(viewsPostHits, viewsPostBeforeDraft + 1);
+  assert.equal(
+    recordsGetHits,
+    recordsGetsWithEdit,
+    "view create does not reload records",
+  );
+  assert(d.querySelector(".data-form"), "record edit kept after view create");
+  const holdViewId = String(savedViewsNextId - 1);
+  assert.equal($("records-view").value, holdViewId);
+  const delHoldBtn = [...d.querySelectorAll(".records-views .btn")].find(
+    (b) => b.textContent === "Delete view",
+  );
+  delHoldBtn.click();
+  await flush();
+  await click("btn-confirm-yes");
+  await flush(8);
+  assert.equal(
+    recordsGetHits,
+    recordsGetsWithEdit,
+    "view delete does not reload records",
+  );
+  assert(d.querySelector(".data-form"), "record edit kept after view delete");
+  d.querySelector(".data-form .data-actions button.btn-secondary").click();
+  await flush(8);
+  if (!$("confirm-bar").hidden) await click("btn-confirm-yes");
+  await flush(8);
+  const importPkgPreview = {
+    format: "formalys.records.v1",
+    app: form.app,
+    fields: form.fields,
+    rows: [{ id: 99, values: ["preview-only", null, null, null, null] }],
+  };
+  $("records-view").value = "1";
+  $("records-view").dispatchEvent(new w.Event("change", { bubbles: true }));
+  await flush(16);
+  assert.equal($("records-view").value, "1");
+  const previewFileInput = d.querySelector('.transfer-panel input[type="file"]');
+  const previewPick = new w.File(
+    [JSON.stringify(importPkgPreview)],
+    "pkg-preview.json",
+    { type: "application/json" },
+  );
+  Object.defineProperty(previewFileInput, "files", { value: [previewPick] });
+  await dataButton("Preview import");
+  assert(d.querySelector(".transfer-import-preview").textContent.includes("1"));
+  $("records-view").value = "";
+  $("records-view").dispatchEvent(new w.Event("change", { bubbles: true }));
+  await flush();
+  assert(!$("confirm-bar").hidden, "import preview guarded on All records");
+  await click("btn-confirm-no");
+  await flush();
+  assert(
+    d.querySelector(".transfer-import-preview").textContent.includes("1"),
+    "import preview kept after All records cancel",
+  );
+  $("records-view").value = "3";
+  $("records-view").dispatchEvent(new w.Event("change", { bubbles: true }));
+  await flush();
+  assert(!$("confirm-bar").hidden, "import preview guarded on view change");
+  await click("btn-confirm-no");
+  await flush();
+  assert(
+    d.querySelector(".transfer-import-preview").textContent.includes("1"),
+    "import preview kept on cancel",
+  );
+  [...d.querySelectorAll(".transfer-import-preview button")]
+    .find((b) => b.textContent === "Cancel import")
+    .click();
+  await flush();
   saveViewBtn.click();
   await flush(8);
   const viewNameInput = $("view-name");
@@ -1754,8 +1859,20 @@ function fill(el, value) {
   form.user = "alice";
   form.app = "inventory";
   await click("btn-logout");
-  editable = false;
+  contextEnv = "PROD";
+  editable = true;
+  await login();
+  await click("tab-records");
+  await flush(8);
+  assert(
+    ![...d.querySelectorAll(".records-views .btn")].some(
+      (b) => b.textContent === "Save view" || b.textContent === "Delete view",
+    ),
+    "designer in PROD has no save/delete view",
+  );
+  await click("btn-logout");
   contextEnv = "DEV";
+  editable = false;
   await login();
   await click("tab-records");
   await flush(8);
