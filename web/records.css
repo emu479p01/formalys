@@ -183,6 +183,17 @@ body.report-open > :not(#record-report) {
   overflow-wrap: anywhere;
   word-break: break-word;
 }
+.report-status {
+  margin: 0;
+  padding: 0.65rem 0.85rem;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius-sm);
+  background: var(--paper-tint);
+  color: var(--ink-primary);
+  font: 500 0.88rem/1.45 var(--font-sans);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
 
 .report-actions {
   display: flex;
