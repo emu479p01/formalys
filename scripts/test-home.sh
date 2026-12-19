@@ -1,0 +1,282 @@
+#!/usr/bin/env bash
+# Synthetic end-to-end check of an extracted Home Server package.
+#
+# Extracts ARCHIVE into a fresh temporary directory, uses an isolated HOME and
+# FORMALYS_HOME inside it, and exercises the launcher: init, start, status, key,
+# HTTPS API checks with the package's own CA, stop, backup, start, status,
+# restart persistence checks and stop. The key is captured to a private file
+# and never printed. Certificate verification is never disabled.
+#
+# Only 127.0.0.1:18443 is used. If that port is already occupied, the script
+# refuses to run and does not touch the listener.
+#
+# Usage: scripts/test-home.sh ARCHIVE
+set -euo pipefail
+export LC_ALL=C
+
+usage() {
+  echo "usage: $0 ARCHIVE" >&2
+  exit 2
+}
+
+die() {
+  echo "test-home: $*" >&2
+  exit 1
+}
+
+pass() {
+  echo "PASS $*"
+}
+
+[[ $# -eq 1 ]] || usage
+archive_arg=$1
+[[ -f $archive_arg ]] || die "ARCHIVE not found"
+archive_dir=$(cd -- "$(dirname -- "$archive_arg")" && pwd)
+base=$(basename -- "$archive_arg")
+[[ $base =~ ^(formalys-home-[0-9]+\.[0-9]+\.[0-9]+-linux-x86_64)\.tar\.gz$ ]] \
+  || die "ARCHIVE must be named formalys-home-X.Y.Z-linux-x86_64.tar.gz"
+name=${BASH_REMATCH[1]}
+[[ -f "$archive_dir/$base.sha256" ]] || die "missing adjacent $base.sha256"
+(cd -- "$archive_dir" && sha256sum -c --quiet -- "$base.sha256") \
+  || die "checksum does not match the archive"
+pass "archive checksum"
+
+ORIGIN_HOST=formalys.test
+PORT=18443
+ORIGIN="https://${ORIGIN_HOST}:${PORT}"
+RESOLVE="${ORIGIN_HOST}:${PORT}:127.0.0.1"
+
+umask 077
+work=$(mktemp -d)
+[[ -n $work && -d $work ]] || die "could not create a temporary directory"
+chmod 700 "$work"
+
+started=0
+pkg=""
+cleanup() {
+  local rc=$?
+  if (( started )) && [[ -n $pkg ]]; then
+    (cd -- "$pkg" && ./formalys-home stop) >/dev/null 2>&1 || true
+  fi
+  if [[ -n ${work:-} && -d $work ]]; then
+    rm -rf -- "$work"
+  fi
+  exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+export HOME="$work/home"
+export FORMALYS_HOME="$work/formalys-home-data"
+mkdir -p -- "$HOME"
+: > "$work/cookies.txt"
+
+port_busy() {
+  (exec 3<>"/dev/tcp/127.0.0.1/$PORT") >/dev/null 2>&1
+}
+
+if port_busy; then
+  die "127.0.0.1:$PORT is already in use; not touching it"
+fi
+
+mkdir -- "$work/extract"
+tar -xzf "$archive_dir/$base" -C "$work/extract"
+pkg="$work/extract/$name"
+[[ -x $pkg/formalys-home && -x $pkg/formalys-web && -f $pkg/README.md ]] \
+  || die "extracted package is missing an expected file"
+pass "extracted package layout"
+
+lr() {
+  (cd -- "$pkg" && ./formalys-home "$@")
+}
+
+# api METHOD PATH OUTFILE [curl args...]  -> prints HTTP status code only.
+# Uses the cookie jar, exact Origin on writes, and normal TLS verification.
+api() {
+  local method=$1 path=$2 out=$3
+  shift 3
+  curl --noproxy '*' --resolve "$RESOLVE" --cacert "$FORMALYS_HOME/ca.crt" \
+    --proto '=https' --tlsv1.2 --silent --show-error --max-time 15 \
+    -b "$work/cookies.txt" -c "$work/cookies.txt" \
+    -X "$method" -o "$out" -w '%{http_code}' \
+    -H 'Accept: application/json' \
+    "$@" "$ORIGIN$path"
+}
+
+# json_ok FILE PYTHON_EXPR -> exit 0 when the expression over d is true.
+json_ok() {
+  python3 -I -c 'import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+sys.exit(0 if eval(sys.argv[2]) else 1)' "$1" "$2" 2>/dev/null
+}
+
+# json_get FILE PYTHON_EXPR -> prints the value of expression over d.
+json_get() {
+  python3 -I -c 'import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+print(eval(sys.argv[2]))' "$1" "$2"
+}
+
+wait_ready() {
+  local i code
+  for ((i = 0; i < 60; i++)); do
+    code=$(curl --noproxy '*' --resolve "$RESOLVE" --cacert "$FORMALYS_HOME/ca.crt" \
+      --silent --max-time 2 -o /dev/null -w '%{http_code}' "$ORIGIN/api/context" 2>/dev/null) || code=000
+    [[ $code == 200 ]] && return 0
+    sleep 0.5
+  done
+  return 1
+}
+
+stopped_ok() {
+  local code
+  code=$(curl --noproxy '*' --resolve "$RESOLVE" --cacert "$FORMALYS_HOME/ca.crt" \
+    --silent --max-time 2 -o /dev/null -w '%{http_code}' "$ORIGIN/api/context" 2>/dev/null) || code=000
+  [[ $code != 200 ]]
+}
+
+start_server() {
+  started=1
+  lr start >/dev/null 2>&1 || die "start failed"
+  wait_ready || die "server did not answer on $ORIGIN"
+  started=1
+}
+
+stop_server() {
+  lr stop >/dev/null 2>&1 || die "stop failed"
+  started=0
+  stopped_ok || die "server still answers after stop"
+}
+
+# ---- init and first start -------------------------------------------------
+
+lr init >/dev/null 2>&1 || die "init failed"
+pass "init"
+
+start_server
+pass "start"
+
+lr status >/dev/null 2>&1 || die "status failed after start"
+pass "status after start"
+
+# Capture the key privately; never print it.
+lr key > "$work/key.txt" 2>/dev/null || die "key command failed"
+key=$(tr -d '\r\n' < "$work/key.txt")
+rm -f -- "$work/key.txt"
+[[ $key =~ ^[0-9a-f]{64}$ ]] || die "key command did not return a 64-character key"
+pass "key captured"
+
+# ---- public and login checks ----------------------------------------------
+
+code=$(api GET /api/context "$work/resp.json") || die "GET /api/context request failed"
+[[ $code == 200 ]] || die "GET /api/context returned $code"
+json_ok "$work/resp.json" "d.get('origin') == '$ORIGIN' and d.get('env') == 'DEV'" \
+  || die "context does not match origin or DEV"
+pass "public context over trusted HTTPS"
+
+code=$(curl --noproxy '*' --resolve "$RESOLVE" --cacert "$FORMALYS_HOME/ca.crt" \
+  --proto '=https' --tlsv1.2 --silent --max-time 15 -o "$work/resp.json" -w '%{http_code}' \
+  "$ORIGIN/api/form") || die "unauthenticated request failed"
+[[ $code == 401 ]] || die "GET /api/form without a session returned $code"
+pass "unauthenticated form is rejected"
+
+code=$(printf '%s' '{"key":"0000000000000000000000000000000000000000000000000000000000000000"}' \
+  | api POST /api/login "$work/resp.json" -H 'Content-Type: application/json' \
+      -H "Origin: $ORIGIN" --data-binary @-) || die "bad-key login request failed"
+[[ $code == 401 ]] || die "wrong key was not rejected (status $code)"
+pass "wrong key is rejected"
+
+: > "$work/cookies.txt"
+code=$(printf '%s' "{\"key\":\"$key\"}" \
+  | api POST /api/login "$work/resp.json" -H 'Content-Type: application/json' \
+      -H "Origin: $ORIGIN" --data-binary @-) || die "login request failed"
+[[ $code == 200 ]] || die "login returned $code"
+json_ok "$work/resp.json" "d.get('ok') is True" || die "login reply was not ok"
+pass "login with stdin key"
+
+# ---- inventory form -------------------------------------------------------
+
+FORM_CHECK="d.get('app') == 'inventory' and d.get('title') == 'Inventory' and d.get('editable') is True and d.get('can_write') is True and d.get('fields') == [{'label': 'Item', 'kind': 'text', 'required': True}]"
+
+code=$(api GET /api/form "$work/form.json") || die "GET /api/form request failed"
+[[ $code == 200 ]] || die "GET /api/form returned $code"
+json_ok "$work/form.json" "$FORM_CHECK" || die "inventory form does not match the starter form"
+rev=$(json_get "$work/form.json" "d['revision']")
+pass "inventory form (revision $rev)"
+
+# ---- record CRUD before restart --------------------------------------------
+
+code=$(printf '%s' "{\"op\":\"create\",\"revision\":$rev,\"values\":[\"smoke-item-one\"]}" \
+  | api POST /api/records "$work/resp.json" -H 'Content-Type: application/json' \
+      -H "Origin: $ORIGIN" --data-binary @-) || die "create record request failed"
+[[ $code == 200 ]] || die "create record returned $code"
+json_ok "$work/resp.json" "d.get('ok') is True and d.get('version') == 1" || die "create record reply unexpected"
+rec_id=$(json_get "$work/resp.json" "d['id']")
+pass "record create"
+
+code=$(api GET "/api/records?page=1&q=smoke-item" "$work/resp.json") || die "list records request failed"
+[[ $code == 200 ]] || die "list records returned $code"
+json_ok "$work/resp.json" "d.get('total') == 1 and d['records'][0]['id'] == $rec_id and d['records'][0]['values'] == ['smoke-item-one']" \
+  || die "record list does not show the created record"
+pass "record read"
+
+code=$(printf '%s' "{\"op\":\"update\",\"id\":$rec_id,\"version\":1,\"revision\":$rev,\"values\":[\"smoke-item-two\"]}" \
+  | api POST /api/records "$work/resp.json" -H 'Content-Type: application/json' \
+      -H "Origin: $ORIGIN" --data-binary @-) || die "update record request failed"
+[[ $code == 200 ]] || die "update record returned $code"
+json_ok "$work/resp.json" "d.get('ok') is True and d.get('version') == 2" || die "update record reply unexpected"
+pass "record update"
+
+# ---- stop, backup, restart ------------------------------------------------
+
+stop_server
+pass "stop"
+
+lr backup >/dev/null 2>&1 || die "backup failed"
+pass "backup"
+
+start_server
+pass "start after backup"
+
+lr status >/dev/null 2>&1 || die "status failed after restart"
+pass "status after restart"
+
+# ---- persistence across restart -------------------------------------------
+
+: > "$work/cookies.txt"
+code=$(printf '%s' "{\"key\":\"$key\"}" \
+  | api POST /api/login "$work/resp.json" -H 'Content-Type: application/json' \
+      -H "Origin: $ORIGIN" --data-binary @-) || die "re-login request failed"
+[[ $code == 200 ]] || die "re-login returned $code"
+pass "re-login after restart"
+
+code=$(api GET /api/form "$work/form.json") || die "GET /api/form request failed after restart"
+[[ $code == 200 ]] || die "GET /api/form returned $code after restart"
+json_ok "$work/form.json" "$FORM_CHECK and d['revision'] == $rev" \
+  || die "inventory form changed across restart"
+pass "inventory form survives restart"
+
+code=$(api GET "/api/records?page=1&q=smoke-item" "$work/resp.json") || die "list records request failed after restart"
+[[ $code == 200 ]] || die "list records returned $code after restart"
+json_ok "$work/resp.json" "d.get('total') == 1 and d['records'][0]['id'] == $rec_id and d['records'][0]['version'] == 2 and d['records'][0]['values'] == ['smoke-item-two']" \
+  || die "updated record did not persist across restart"
+pass "record persists across restart"
+
+code=$(printf '%s' "{\"op\":\"delete\",\"id\":$rec_id,\"version\":2,\"revision\":$rev}" \
+  | api POST /api/records "$work/resp.json" -H 'Content-Type: application/json' \
+      -H "Origin: $ORIGIN" --data-binary @-) || die "delete record request failed"
+[[ $code == 200 ]] || die "delete record returned $code"
+pass "record delete"
+
+code=$(api GET "/api/records?page=1&q=smoke-item" "$work/resp.json") || die "list records request failed after delete"
+[[ $code == 200 ]] || die "list records returned $code after delete"
+json_ok "$work/resp.json" "d.get('total') == 0" || die "record still listed after delete"
+pass "record gone after delete"
+
+# ---- final stop ------------------------------------------------------------
+
+stop_server
+pass "final stop"
+
+echo "PASS home package test: $name"
