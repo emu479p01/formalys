@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.0 — 2026-12-19
+
+- The report panel now shows a summary: for each choice and Yes/No field, a bar chart with the count and share of each value across all matching records, including values with no records, blanks and values from older options.
+- The summary counts up to 10,000 matching records, so it still works when the report itself is over the 250-record limit. Larger searches are refused rather than counted in part.
+- Charts are drawn without any external library and print above the report table in black and white.
+- Each summary is recorded in the audit log as `report.summary` without the search text, values or labels.
+
 ## 0.9.0 — 2026-12-19
 
 - Download the record report as a CSV file from the report panel. It uses the same search, permissions and 250-record / 2 MiB limits as the printable report, and larger results are refused rather than cut short.
