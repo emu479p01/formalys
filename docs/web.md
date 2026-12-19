@@ -248,10 +248,10 @@ the search box. Every authenticated app reader can open it, in `DEV`, `UAT` or
    options come in option order, zero counts included, then **Blank** for empty
    values. **Other** counts values left from an older revision that the current
    options no longer list, and appears only when it is not zero. A checkbox field
-   shows **Yes** and **No**, then **Blank** when there are blanks. Each bar shows
-   its value, its count and its share of the matching records. The total line
-   reads `N matching records`, and a legend repeats the numbers as text. The
-   chart has an accessible label.
+   shows **Yes** and **No**, then **Blank** when there are blanks. Below the bars,
+   a legend lists each value in the same order with its count and its share of
+   the matching records. The total line reads `N matching records`. The chart
+   has an accessible label.
 
    The summary uses the same search as the report and is requested with it, so
    it counts every matching record, not only the first 250 rows. It still shows

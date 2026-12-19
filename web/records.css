@@ -688,6 +688,7 @@ dl.report-meta:has(> dt) {
   display: block;
   width: 100%;
   height: auto;
+  max-height: 16rem;
   overflow: visible;
 }
 
