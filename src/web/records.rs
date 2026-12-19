@@ -39,18 +39,18 @@ pub struct Summary {
     blank: Option<String>,
 }
 /// A validated filter on one choice or checkbox field.
-struct Filter {
-    field: usize,
-    by: Match,
+pub(super) struct Filter {
+    pub(super) field: usize,
+    pub(super) by: Match,
 }
-enum Match {
+pub(super) enum Match {
     Text(String),
     Bool(bool),
     Blank,
 }
 impl Filter {
     /// `field`, then exactly one of `value` or `blank=true`; none of them is optional.
-    fn parse(
+    pub(super) fn parse(
         form: &Form,
         field: Option<&str>,
         value: Option<&str>,
@@ -133,12 +133,12 @@ fn where_clause(filter: Option<&Filter>, n: usize) -> String {
 }
 /// A validated ordering: record id (`None`) or a field index, ascending or descending.
 #[derive(Clone, Copy)]
-struct Sort {
+pub(super) struct Sort {
     by: Option<usize>,
     desc: bool,
 }
 impl Sort {
-    fn parse(form: &Form, sort: Option<&str>, dir: Option<&str>) -> Result<Self> {
+    pub(super) fn parse(form: &Form, sort: Option<&str>, dir: Option<&str>) -> Result<Self> {
         let bad = Error(422, "invalid sort");
         let desc = match dir {
             None | Some("desc") => true,
@@ -225,6 +225,8 @@ pub enum Request {
     SaveCatalog(Vec<u8>),
     Export,
     Import(Vec<u8>),
+    Views,
+    ChangeView(Vec<u8>),
 }
 pub struct Access<'a> {
     pub app: &'a str,
@@ -260,7 +262,7 @@ fn search_text(search: Option<Search>, form: &Form) -> Result<(String, Sort, Opt
     )?;
     Ok((q, sort, filter))
 }
-fn searchable(q: &str) -> bool {
+pub(super) fn searchable(q: &str) -> bool {
     q.chars().count() <= 100 && !q.chars().any(char::is_control)
 }
 
@@ -281,6 +283,11 @@ impl Access<'_> {
             Request::ReportSummary(search) => {
                 action = "report.summary";
                 self.report_summary(db, form, search)
+            }
+            Request::Views => return self.views(db, form),
+            Request::ChangeView(bytes) => {
+                action = "view.change";
+                self.change_view(db, form, &bytes, &mut action, &mut target)
             }
             Request::Catalog => return self.catalog(db),
             Request::Export => return self.export(db, form),

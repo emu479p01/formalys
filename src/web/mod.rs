@@ -5,6 +5,7 @@ mod history;
 mod records;
 mod transfer;
 mod validation;
+mod views;
 use axum::{
     Json, Router,
     body::Bytes,
@@ -162,6 +163,7 @@ fn routes(state: Shared) -> Router {
         .route("/api/history", get(api))
         .route("/api/restore", post(api))
         .route("/api/records", get(api).post(api))
+        .route("/api/views", get(api).post(api))
         .route("/api/members", get(api).post(api))
         .route("/api/report", get(api))
         .route("/api/report.csv", get(api))
@@ -278,6 +280,11 @@ async fn api(
                     .map_err(|_| Error(422, "invalid query"))?
                     .0,
             )),
+            "/api/views" if method == Method::POST => {
+                Action::Data(Data::ChangeView(bytes.to_vec()))
+            }
+            "/api/views" if uri.query().is_some() => return Err(Error(422, "invalid query")),
+            "/api/views" => Action::Data(Data::Views),
             "/api/members" if method == Method::POST => Action::Data(Data::Grant(bytes.to_vec())),
             "/api/members" => Action::Data(Data::Members),
             "/api/report" => Action::Data(Data::Report(
@@ -505,6 +512,50 @@ mod tests {
         )
         .await;
         assert_eq!(no_session.unwrap_err().0, 401);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn views_route_takes_no_query_and_posts_json_bytes() {
+        let c = Context {
+            env: "DEV".into(),
+            origin: "https://demo.test:8443".into(),
+            instance: "demo".into(),
+        };
+        let path = std::env::temp_dir().join(format!("formalys-{}.db", db::random().unwrap()));
+        let mut conn = db::open(&path, &c, true).unwrap();
+        let key = db::issue(&mut conn, &c, "alice", "designer", "inventory").unwrap();
+        let token = db::login(&mut conn, &key).unwrap();
+        let state = Arc::new(Runtime {
+            context: c,
+            db: Mutex::new(conn),
+            attempts: Mutex::new(Vec::new()),
+            slots: tokio::sync::Semaphore::new(1),
+        });
+        let mut headers = HeaderMap::new();
+        headers.insert(header::COOKIE, format!("{COOKIE}={token}").parse().unwrap());
+        let call = |method: Method, query: &'static str, body: &'static str| {
+            api(
+                State(state.clone()),
+                method,
+                format!("/api/views{query}").parse().unwrap(),
+                headers.clone(),
+                Ok(Bytes::from(body)),
+            )
+        };
+        for query in ["?q=a", "?", "?page=1"] {
+            assert_eq!(
+                call(Method::GET, query, "").await.unwrap_err().0,
+                422,
+                "{query}"
+            );
+        }
+        assert_eq!(call(Method::GET, "", "").await.unwrap().status(), 200);
+        let body =
+            r#"{"op":"create","name":"A","q":"","sort":{"by":"id","dir":"desc"},"filter":null}"#;
+        assert_eq!(call(Method::POST, "", body).await.unwrap().status(), 200);
+        assert_eq!(call(Method::POST, "", body).await.unwrap_err().0, 409);
+        assert_eq!(call(Method::POST, "", "{").await.unwrap_err().0, 422);
         std::fs::remove_file(path).unwrap();
     }
 }

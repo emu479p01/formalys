@@ -64,13 +64,19 @@ fn migrate(db: &mut Connection) -> Result<()> {
             tx.execute_batch(include_str!("migration_003.sql"))?;
             tx.execute_batch(include_str!("migration_004.sql"))?;
             tx.execute_batch(include_str!("migration_005.sql"))?;
+            tx.execute_batch(include_str!("migration_006.sql"))?;
         }
         3 => {
             tx.execute_batch(include_str!("migration_004.sql"))?;
             tx.execute_batch(include_str!("migration_005.sql"))?;
+            tx.execute_batch(include_str!("migration_006.sql"))?;
         }
-        4 => tx.execute_batch(include_str!("migration_005.sql"))?,
-        5 => {}
+        4 => {
+            tx.execute_batch(include_str!("migration_005.sql"))?;
+            tx.execute_batch(include_str!("migration_006.sql"))?;
+        }
+        5 => tx.execute_batch(include_str!("migration_006.sql"))?,
+        6 => {}
         _ => return Err(Error(400, "unsupported web schema version")),
     }
     tx.commit()?;
@@ -874,7 +880,7 @@ mod tests {
             db.execute_batch("DROP TABLE form_history").unwrap();
             migrate(&mut db).unwrap();
             migrate(&mut db).unwrap();
-            assert_eq!(version(&db), 5);
+            assert_eq!(version(&db), 6);
             let rows: i64 = db
                 .query_row(
                     "SELECT count(*) FROM form_history h JOIN forms f USING(app)
@@ -2059,5 +2065,432 @@ mod tests {
         assert!(events.iter().all(|e| e["target"].is_null()
             || e["action"].as_str().unwrap().starts_with("form")
             || e["action"].as_str().unwrap().starts_with("record")));
+    }
+
+    fn views_post(db: &mut Connection, c: &Context, token: &str, v: Value) -> Result<Value> {
+        call(db, c, token, Data::ChangeView(v.to_string().into_bytes()))
+    }
+    fn views_get(db: &mut Connection, c: &Context, token: &str) -> Value {
+        call(db, c, token, Data::Views).unwrap()["views"].clone()
+    }
+    fn new_view(name: &str) -> Value {
+        json!({"op":"create","name":name,"q":"","sort":{"by":"id","dir":"desc"},"filter":null})
+    }
+    fn view_events(db: &Connection) -> Vec<(String, bool, Option<String>, i64)> {
+        let mut stmt = db
+            .prepare(
+                "SELECT action,ok,target,revision FROM events WHERE action LIKE 'view.%' ORDER BY id",
+            )
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn migration_to_schema_6_from_every_supported_version() {
+        let base = include_str!("schema.sql");
+        let steps = [
+            include_str!("migration_003.sql"),
+            include_str!("migration_004.sql"),
+            include_str!("migration_005.sql"),
+        ];
+        let version = |db: &Connection| {
+            db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                .unwrap()
+        };
+        // Fresh (0), 3, 4 and 5 all end at 6 with their data untouched.
+        for applied in 0..=3 {
+            let mut db = Connection::open_in_memory().unwrap();
+            db.execute_batch(base).unwrap();
+            for step in &steps[..applied] {
+                db.execute_batch(step).unwrap();
+            }
+            db.execute(
+                "INSERT INTO forms VALUES('inventory',?)",
+                [titled(1, "Inventory").to_string()],
+            )
+            .unwrap();
+            if applied == 0 {
+                assert_eq!(version(&db), 0);
+            }
+            // A conflicting object rolls the whole upgrade back.
+            db.execute_batch("CREATE TABLE saved_views(sentinel TEXT)")
+                .unwrap();
+            let before = version(&db);
+            assert_eq!(migrate(&mut db).unwrap_err().0, 500);
+            assert_eq!(version(&db), before);
+            db.execute_batch("DROP TABLE saved_views").unwrap();
+            migrate(&mut db).unwrap();
+            migrate(&mut db).unwrap();
+            assert_eq!(version(&db), 6);
+            let forms: i64 = db
+                .query_row("SELECT count(*) FROM forms", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(forms, 1);
+            db.execute(
+                "INSERT INTO saved_views(app,name,query,revision) VALUES('inventory','a','{}',1)",
+                [],
+            )
+            .unwrap();
+            for sql in [
+                "INSERT INTO saved_views(app,name,query,revision) VALUES('inventory','a','{}',1)",
+                "INSERT INTO saved_views(app,name,query,revision) VALUES('inventory','b','nope',1)",
+                "INSERT INTO saved_views(app,name,query,revision) VALUES('inventory','b','{}',0)",
+                "INSERT INTO saved_views(app,name,query,revision) VALUES('missing','b','{}',1)",
+            ] {
+                assert!(db.execute(sql, []).is_err(), "{sql}");
+            }
+        }
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch("PRAGMA user_version=7").unwrap();
+        assert_eq!(migrate(&mut db).unwrap_err().0, 400);
+        assert_eq!(version(&db), 7);
+    }
+
+    #[test]
+    fn views_create_list_delete_and_isolation() {
+        let (mut db, c, t) = setup();
+        linked_form(&mut db, &c, &t);
+        let other = session(&mut db, &c, "other", "designer", "other");
+        assert_eq!(views_get(&mut db, &c, &t), json!([]));
+        let mut make = |name: &str, q: &str, filter: Value| {
+            views_post(
+                &mut db,
+                &c,
+                &t,
+                json!({"op":"create","name":name,"q":q,
+                    "sort":{"by":0,"dir":"asc"},"filter":filter}),
+            )
+            .unwrap()["id"]
+                .as_i64()
+                .unwrap()
+        };
+        let red = make("beta red", "x", json!({"field":2,"value":"Red"}));
+        let blank = make("Alpha", "", json!({"field":2,"blank":true}));
+        let list = views_get(&mut db, &c, &t);
+        assert_eq!(list[0]["name"], "Alpha");
+        assert_eq!(list[1]["name"], "beta red");
+        assert_eq!(
+            list[1],
+            json!({"id":red,"name":"beta red","q":"x","sort":{"by":0,"dir":"asc"},
+                "filter":{"field":2,"value":"Red"},"revision":2,"valid":true})
+        );
+        assert_eq!(list[0]["filter"], json!({"field":2,"blank":true}));
+        assert_eq!(list[0]["id"], blank);
+        // Every app sees only its own views and cannot delete another app's.
+        assert_eq!(views_get(&mut db, &c, &other), json!([]));
+        assert_eq!(
+            views_post(&mut db, &c, &other, json!({"op":"delete","id":red}))
+                .unwrap_err()
+                .0,
+            404
+        );
+        views_post(&mut db, &c, &other, new_view("Alpha")).unwrap();
+        assert_eq!(views_get(&mut db, &c, &t).as_array().unwrap().len(), 2);
+        assert_eq!(
+            views_post(&mut db, &c, &t, json!({"op":"delete","id":red})).unwrap(),
+            json!({"ok":true})
+        );
+        assert_eq!(views_get(&mut db, &c, &t).as_array().unwrap().len(), 1);
+        assert_eq!(
+            views_post(&mut db, &c, &t, json!({"op":"delete","id":red}))
+                .unwrap_err()
+                .0,
+            404
+        );
+        let id = views_post(&mut db, &c, &t, new_view("Same name as a deleted one")).unwrap();
+        assert!(id["id"].as_i64().unwrap() > 0);
+    }
+
+    #[test]
+    fn views_are_designer_in_dev_only() {
+        let (mut db, c, t) = setup();
+        let viewer = session(&mut db, &c, "bob", "viewer", "inventory");
+        let admin = session(&mut db, &c, "boss", "app-admin", "inventory");
+        let id = views_post(&mut db, &c, &t, new_view("Mine")).unwrap()["id"].clone();
+        for token in [&viewer, &admin] {
+            assert_eq!(views_get(&mut db, &c, token)[0]["name"], "Mine");
+            assert_eq!(
+                views_post(&mut db, &c, token, new_view("Theirs"))
+                    .unwrap_err()
+                    .0,
+                403
+            );
+            assert_eq!(
+                views_post(&mut db, &c, token, json!({"op":"delete","id":id}))
+                    .unwrap_err()
+                    .0,
+                403
+            );
+            // Authorization comes before parsing.
+            assert_eq!(
+                views_post(&mut db, &c, token, json!({"op":"nope"}))
+                    .unwrap_err()
+                    .0,
+                403
+            );
+        }
+        assert_eq!(views_get(&mut db, &c, &t).as_array().unwrap().len(), 1);
+        // The same rows are readable in UAT and PROD but never writable there.
+        for env in ["UAT", "PROD"] {
+            let ec = Context {
+                env: env.into(),
+                origin: c.origin.clone(),
+                instance: c.instance.clone(),
+            };
+            let designer = session(&mut db, &ec, "carol", "designer", "inventory");
+            assert_eq!(views_get(&mut db, &ec, &designer)[0]["name"], "Mine");
+            assert_eq!(
+                views_post(&mut db, &ec, &designer, new_view("Other"))
+                    .unwrap_err()
+                    .0,
+                403,
+                "{env}"
+            );
+            assert_eq!(
+                views_post(&mut db, &ec, &designer, json!({"op":"delete","id":id}))
+                    .unwrap_err()
+                    .0,
+                403
+            );
+        }
+        assert_eq!(views_get(&mut db, &c, &t).as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn views_validate_name_limit_uniqueness_and_shape() {
+        let (mut db, c, t) = setup();
+        linked_form(&mut db, &c, &t);
+        views_post(&mut db, &c, &t, new_view("Ärger")).unwrap();
+        for name in ["ärger", "ÄRGER"] {
+            let e = views_post(&mut db, &c, &t, new_view(name)).unwrap_err();
+            assert_eq!((e.0, e.1), (409, "view name already exists"));
+        }
+        for name in [
+            "".to_string(),
+            " x".into(),
+            "x ".into(),
+            "a\nb".into(),
+            "\u{7f}".into(),
+            "x".repeat(61),
+        ] {
+            assert_eq!(
+                views_post(&mut db, &c, &t, new_view(&name)).unwrap_err().0,
+                422,
+                "{name:?}"
+            );
+        }
+        views_post(&mut db, &c, &t, new_view(&"y".repeat(60))).unwrap();
+        views_post(&mut db, &c, &t, new_view(&"ก".repeat(60))).unwrap();
+        let ok = |q: Value| {
+            let mut v = new_view("probe");
+            for (k, x) in q.as_object().unwrap() {
+                v[k] = x.clone();
+            }
+            v
+        };
+        for bad in [
+            json!({"q":"x".repeat(101)}),
+            json!({"q":"a\nb"}),
+            json!({"q":null}),
+            json!({"sort":{"by":"1","dir":"asc"}}),
+            json!({"sort":{"by":"name","dir":"asc"}}),
+            json!({"sort":{"by":3,"dir":"asc"}}),
+            json!({"sort":{"by":-1,"dir":"asc"}}),
+            json!({"sort":{"by":0,"dir":"up"}}),
+            json!({"sort":{"by":0}}),
+            json!({"sort":{"by":0,"dir":"asc","x":1}}),
+            json!({"sort":"id"}),
+            json!({"filter":{"field":0,"value":"a"}}),
+            json!({"filter":{"field":2,"value":"Green"}}),
+            json!({"filter":{"field":2,"value":true}}),
+            json!({"filter":{"field":2,"value":"Red","blank":true}}),
+            json!({"filter":{"field":2,"blank":false}}),
+            json!({"filter":{"field":2}}),
+            json!({"filter":{"field":9,"blank":true}}),
+            json!({"filter":{"field":-1,"blank":true}}),
+            json!({"filter":{"field":"2","blank":true}}),
+            json!({"filter":{"field":2,"blank":true,"x":1}}),
+            json!({"filter":[]}),
+            json!({"extra":1}),
+        ] {
+            assert_eq!(
+                views_post(&mut db, &c, &t, ok(bad.clone())).unwrap_err().0,
+                422,
+                "{bad}"
+            );
+        }
+        for bad in [
+            json!({"op":"create"}),
+            json!({"op":"delete"}),
+            json!({"op":"delete","id":"1"}),
+            json!({"op":"delete","id":1,"x":1}),
+            json!({"op":"update","id":1}),
+        ] {
+            assert_eq!(views_post(&mut db, &c, &t, bad).unwrap_err().0, 422);
+        }
+        for raw in [&b"[]"[..], b"", b"nope", b"[\"create\"]"] {
+            assert_eq!(
+                call(&mut db, &c, &t, Data::ChangeView(raw.to_vec()))
+                    .unwrap_err()
+                    .0,
+                422
+            );
+        }
+        // No filter key at all is the same as null.
+        let mut bare = new_view("bare");
+        bare.as_object_mut().unwrap().remove("filter");
+        views_post(&mut db, &c, &t, bare).unwrap();
+        assert_eq!(views_get(&mut db, &c, &t).as_array().unwrap().len(), 4);
+        // The cap is 20 per app, and another app has its own.
+        for n in 4..20 {
+            views_post(&mut db, &c, &t, new_view(&format!("v{n}"))).unwrap();
+        }
+        let e = views_post(&mut db, &c, &t, new_view("one more")).unwrap_err();
+        assert_eq!((e.0, e.1), (409, "too many views"));
+        let other = session(&mut db, &c, "other", "designer", "other");
+        views_post(&mut db, &c, &other, new_view("fresh")).unwrap();
+        let id = views_get(&mut db, &c, &t)[0]["id"].clone();
+        views_post(&mut db, &c, &t, json!({"op":"delete","id":id})).unwrap();
+        views_post(&mut db, &c, &t, new_view("one more")).unwrap();
+    }
+
+    #[test]
+    fn views_reuse_list_rules_and_flag_stale_queries() {
+        let (mut db, c, t) = setup();
+        let form = json!({"revision":1,"title":"Stock","fields":[
+            {"label":"Name","kind":"text","required":true},
+            {"label":"Colour","kind":"choice","required":false,"options":["Red","Blue"]},
+            {"label":"Done","kind":"checkbox","required":false}]});
+        dispatch(&mut db, &c, &t, Action::Save(form.to_string().into_bytes())).unwrap();
+        let make = |db: &mut Connection, name: &str, sort: Value, filter: Value| {
+            views_post(
+                db,
+                &c,
+                &t,
+                json!({"op":"create","name":name,"q":"","sort":sort,"filter":filter}),
+            )
+        };
+        let asc = |by: i64| json!({"by":by,"dir":"asc"});
+        // Same outcome as the list endpoint for the same parameters.
+        for (value, kind_ok) in [
+            (json!({"field":1,"value":"Blue"}), true),
+            (json!({"field":2,"value":true}), true),
+            (json!({"field":2,"value":"true"}), false),
+            (json!({"field":1,"value":false}), false),
+            (json!({"field":2,"blank":true}), true),
+        ] {
+            let name = value.to_string();
+            let got = make(&mut db, &name, asc(0), value);
+            assert_eq!(got.is_ok(), kind_ok, "{name}");
+        }
+        make(&mut db, "sorted", asc(2), Value::Null).unwrap();
+        let blue = make(&mut db, "blue", asc(0), json!({"field":1,"value":"Blue"})).unwrap();
+        assert!(
+            views_get(&mut db, &c, &t)
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|v| v["valid"] == true)
+        );
+        // Changing options and dropping a field (no records yet) make views stale, not gone.
+        let next = json!({"revision":2,"title":"Stock","fields":[
+            {"label":"Name","kind":"text","required":true},
+            {"label":"Colour","kind":"choice","required":false,"options":["Red","Green"]}]});
+        dispatch(&mut db, &c, &t, Action::Save(next.to_string().into_bytes())).unwrap();
+        fn by_name(db: &mut Connection, c: &Context, t: &str, name: &str) -> Value {
+            views_get(db, c, t)
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|v| v["name"] == name)
+                .unwrap()
+                .clone()
+        }
+        assert_eq!(by_name(&mut db, &c, &t, "blue")["valid"], false);
+        assert_eq!(by_name(&mut db, &c, &t, "blue")["revision"], 2);
+        assert_eq!(by_name(&mut db, &c, &t, "blue")["id"], blue["id"]);
+        assert_eq!(by_name(&mut db, &c, &t, "sorted")["valid"], false);
+        assert_eq!(
+            by_name(&mut db, &c, &t, r#"{"blank":true,"field":2}"#)["valid"],
+            false
+        );
+        assert_eq!(
+            by_name(&mut db, &c, &t, r#"{"field":1,"value":"Blue"}"#)["valid"],
+            false
+        );
+        // A saved view keeps working once the form fits again.
+        let back = json!({"revision":3,"title":"Stock","fields":form["fields"]});
+        dispatch(&mut db, &c, &t, Action::Save(back.to_string().into_bytes())).unwrap();
+        assert_eq!(by_name(&mut db, &c, &t, "blue")["valid"], true);
+        // Corrupt rows degrade to invalid instead of failing the list.
+        db.execute(
+            "UPDATE saved_views SET query='{\"x\":1}' WHERE id=?",
+            [blue["id"].as_i64()],
+        )
+        .unwrap();
+        assert_eq!(by_name(&mut db, &c, &t, "blue")["valid"], false);
+    }
+
+    #[test]
+    fn views_audit_names_nothing_and_commits_refusals() {
+        let (mut db, c, t) = setup();
+        linked_form(&mut db, &c, &t);
+        let viewer = session(&mut db, &c, "bob", "viewer", "inventory");
+        let secret = "Secret name Quux";
+        let made = views_post(
+            &mut db,
+            &c,
+            &t,
+            json!({"op":"create","name":secret,"q":"needle-q","sort":{"by":0,"dir":"asc"},
+                "filter":{"field":2,"value":"Red"}}),
+        )
+        .unwrap();
+        let id = made["id"].as_i64().unwrap();
+        views_post(&mut db, &c, &t, new_view(&secret.to_lowercase())).unwrap_err();
+        views_post(&mut db, &c, &t, json!({"op":"create","name":"x"})).unwrap_err();
+        views_post(&mut db, &c, &t, json!({"op":"delete","id":9999})).unwrap_err();
+        views_post(&mut db, &c, &viewer, new_view("nope")).unwrap_err();
+        views_post(&mut db, &c, &viewer, json!({"op":"delete","id":id})).unwrap_err();
+        views_post(&mut db, &c, &t, json!({"op":"delete","id":id})).unwrap();
+        assert_eq!(
+            view_events(&db),
+            vec![
+                ("view.create".into(), true, Some(id.to_string()), 2),
+                ("view.create".into(), false, None, 2),
+                ("view.create".into(), false, None, 2),
+                ("view.delete".into(), false, Some("9999".into()), 2),
+                ("view.create".into(), false, None, 2),
+                ("view.delete".into(), false, Some(id.to_string()), 2),
+                ("view.delete".into(), true, Some(id.to_string()), 2),
+            ]
+        );
+        let all: String = db
+            .prepare("SELECT app||user||action||ifnull(target,'') FROM events")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+            .join("\n");
+        let log = dispatch(&mut db, &c, &t, Action::Audit)
+            .unwrap()
+            .to_string();
+        for text in [&all, &log] {
+            let text = text.to_lowercase();
+            assert!(!text.contains("quux") && !text.contains("needle") && !text.contains("red"));
+        }
+        // A failed audit write rolls the change back.
+        db.execute_batch(
+            "CREATE TRIGGER no_log BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT,'fail'); END;",
+        )
+        .unwrap();
+        assert_eq!(
+            views_post(&mut db, &c, &t, new_view("late")).unwrap_err().0,
+            500
+        );
+        assert_eq!(views_get(&mut db, &c, &t), json!([]));
     }
 }
