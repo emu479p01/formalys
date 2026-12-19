@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0 — 2026-12-19
+
+- Designers can browse saved form revisions and compare titles, fields and options. History starts from the current form when upgrading.
+- DEV designers can restore a previous form as a new revision. Stale requests and incompatible field changes are blocked. Records and catalog settings are preserved.
+- Stop the server and make a private backup before upgrading the web database to schema 5. Returning to 0.4 requires the pre-upgrade backup.
+
 ## 0.4.0 — 2026-12-19
 
 - Customize the app catalog and menus, and design choice and record reference fields.
