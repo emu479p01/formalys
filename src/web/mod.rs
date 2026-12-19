@@ -1,6 +1,8 @@
+mod catalog;
 mod db;
 mod form;
 mod records;
+mod transfer;
 mod validation;
 use axum::{
     Json, Router,
@@ -140,6 +142,18 @@ fn routes(state: Shared) -> Router {
                 )
             }),
         )
+        .route(
+            "/catalog.css",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+                    include_str!("../../web/catalog.css"),
+                )
+            }),
+        )
+        .route("/api/catalog", get(api).post(api))
+        .route("/api/export", get(api))
+        .route("/api/import", post(api))
         .route("/api/login", post(api))
         .route("/api/logout", post(api))
         .route("/api/form", get(api).post(api))
@@ -254,6 +268,12 @@ async fn api(
             )),
             "/api/members" if method == Method::POST => Action::Data(Data::Grant(bytes.to_vec())),
             "/api/members" => Action::Data(Data::Members),
+            "/api/catalog" if method == Method::POST => {
+                Action::Data(Data::SaveCatalog(bytes.to_vec()))
+            }
+            "/api/catalog" => Action::Data(Data::Catalog),
+            "/api/export" => Action::Data(Data::Export),
+            "/api/import" => Action::Data(Data::Import(bytes.to_vec())),
             "/api/form" if method == Method::POST => Action::Save(bytes.to_vec()),
             _ => Action::Read,
         };

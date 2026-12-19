@@ -11,12 +11,12 @@ impl From<rusqlite::Error> for Error {
         Self(500, "storage unavailable")
     }
 }
-fn random() -> Result<String> {
+pub(super) fn random() -> Result<String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|_| Error(500, "entropy unavailable"))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
-fn digest(token: &str) -> Vec<u8> {
+pub(super) fn digest(token: &str) -> Vec<u8> {
     Sha256::digest(token.as_bytes()).to_vec()
 }
 pub fn open(path: &Path, c: &Context, init: bool) -> Result<Connection> {
@@ -60,8 +60,12 @@ pub fn open(path: &Path, c: &Context, init: bool) -> Result<Connection> {
 fn migrate(db: &mut Connection) -> Result<()> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     match tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? {
-        0 => tx.execute_batch(include_str!("migration_003.sql"))?,
-        3 => {}
+        0 => {
+            tx.execute_batch(include_str!("migration_003.sql"))?;
+            tx.execute_batch(include_str!("migration_004.sql"))?;
+        }
+        3 => tx.execute_batch(include_str!("migration_004.sql"))?,
+        4 => {}
         _ => return Err(Error(400, "unsupported web schema version")),
     }
     tx.commit()?;
@@ -100,6 +104,7 @@ pub fn issue(
     let revision = load(&tx, app)?.revision;
     let key = random()?;
     tx.execute("DELETE FROM sessions WHERE user=?", [user])?;
+    tx.execute("DELETE FROM import_previews WHERE user=?", [user])?;
     let admin = role == "app-admin";
     let base = if admin { "viewer" } else { role };
     tx.execute(
@@ -196,6 +201,7 @@ pub fn scoped(
             let access = super::records::Access {
                 app: &app,
                 user: &user,
+                design: editable,
                 dev,
                 admin,
                 write,
@@ -440,5 +446,301 @@ mod tests {
         .unwrap();
         assert_eq!(data["total"], 0);
         assert_eq!(data["can_write"], false);
+    }
+
+    fn call(db: &mut Connection, c: &Context, token: &str, request: Data) -> Result<Value> {
+        dispatch(db, c, token, Action::Data(request))
+    }
+    fn change(db: &mut Connection, c: &Context, token: &str, v: Value) -> Result<Value> {
+        dispatch(db, c, token, mutation(v))
+    }
+    fn import(db: &mut Connection, c: &Context, token: &str, v: &Value) -> Result<Value> {
+        call(db, c, token, Data::Import(v.to_string().into_bytes()))
+    }
+    fn export(db: &mut Connection, c: &Context, token: &str) -> Result<Value> {
+        call(db, c, token, Data::Export)
+    }
+    fn total(db: &Connection, app: &str) -> i64 {
+        db.query_row("SELECT count(*) FROM records WHERE app=?", [app], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    }
+    /// Replace the starter form with name, optional parent reference and optional choice.
+    fn linked_form(db: &mut Connection, c: &Context, token: &str) {
+        let form = json!({"revision":1,"title":"Inventory","fields":[
+            {"label":"Name","kind":"text","required":true},
+            {"label":"Parent","kind":"reference","required":false},
+            {"label":"Colour","kind":"choice","required":false,"options":["Red","Blue"]}]});
+        let saved = dispatch(db, c, token, Action::Save(form.to_string().into_bytes())).unwrap();
+        assert_eq!(saved["revision"], 2);
+        assert_eq!(saved["fields"][2]["options"], json!(["Red", "Blue"]));
+        assert!(saved["fields"][0].get("options").is_none());
+    }
+    fn row(name: &str, parent: Value) -> Value {
+        json!({"op":"create","revision":2,"values":[name,parent,"Red"]})
+    }
+
+    #[test]
+    fn references_stay_inside_the_app_and_block_deletes() {
+        let (mut db, c, t) = setup();
+        let other = session(&mut db, &c, "other", "designer", "other");
+        let foreign = change(
+            &mut db,
+            &c,
+            &other,
+            json!({"op":"create","revision":1,"values":["x"]}),
+        )
+        .unwrap()["id"]
+            .clone();
+        linked_form(&mut db, &c, &t);
+        for bad in [foreign, json!(999), json!(0), json!("1")] {
+            assert_eq!(change(&mut db, &c, &t, row("bad", bad)).unwrap_err().0, 422);
+        }
+        let parent = change(&mut db, &c, &t, row("parent", json!(null))).unwrap()["id"].clone();
+        let child = change(&mut db, &c, &t, row("child", parent.clone())).unwrap()["id"].clone();
+        let update = |parent: Value| json!({"op":"update","revision":2,"id":child,"version":1,"values":["child",parent,null]});
+        assert_eq!(
+            change(&mut db, &c, &t, update(json!(999))).unwrap_err().0,
+            422
+        );
+        let delete = |id: &Value, version: i64| json!({"op":"delete","revision":2,"id":id,"version":version});
+        assert_eq!(
+            change(&mut db, &c, &t, delete(&parent, 1)).unwrap_err().0,
+            409
+        );
+        // A self reference does not keep a record alive.
+        change(&mut db, &c, &t, update(child.clone())).unwrap();
+        change(&mut db, &c, &t, delete(&child, 2)).unwrap();
+        change(&mut db, &c, &t, delete(&parent, 1)).unwrap();
+        assert_eq!(total(&db, "inventory"), 0);
+    }
+
+    #[test]
+    fn import_appends_with_remapped_references_exactly_once() {
+        let (mut db, c, t) = setup();
+        linked_form(&mut db, &c, &t);
+        let first = change(&mut db, &c, &t, row("a", json!(null))).unwrap()["id"].clone();
+        let second = change(&mut db, &c, &t, row("b", first.clone())).unwrap()["id"].clone();
+        // A forward reference: the first row points at the second.
+        change(
+            &mut db,
+            &c,
+            &t,
+            json!({"op":"update","revision":2,"id":first,"version":1,"values":["a",second,null]}),
+        )
+        .unwrap();
+        let package = export(&mut db, &c, &t).unwrap();
+        assert_eq!(package["format"], "formalys.records.v1");
+        assert_eq!(package["app"], "inventory");
+        assert_eq!(package["rows"][0]["id"], first);
+        assert_eq!(package.as_object().unwrap().len(), 4);
+
+        let preview = import(&mut db, &c, &t, &json!({"package":package})).unwrap();
+        assert_eq!(preview["count"], 2);
+        assert_eq!(total(&db, "inventory"), 2);
+        let commit = json!({"package":package,"token":preview["token"]});
+        assert_eq!(import(&mut db, &c, &t, &commit).unwrap()["count"], 2);
+        assert_eq!(import(&mut db, &c, &t, &commit).unwrap_err().0, 409);
+
+        let rows = export(&mut db, &c, &t).unwrap()["rows"].clone();
+        assert_eq!(rows.as_array().unwrap().len(), 4);
+        assert_eq!(rows[2]["values"][1], rows[3]["id"]);
+        assert_eq!(rows[3]["values"][1], rows[2]["id"]);
+        assert_eq!(rows[0]["values"][1], second);
+        let log = dispatch(&mut db, &c, &t, Action::Audit)
+            .unwrap()
+            .to_string();
+        assert!(log.contains("import.preview") && log.contains("record.import"));
+        assert!(!log.contains("Red"));
+    }
+
+    #[test]
+    fn import_preview_is_bound_to_actor_app_package_and_revision() {
+        let (mut db, c, t) = setup();
+        let other = session(&mut db, &c, "other", "designer", "other");
+        let peer = session(&mut db, &c, "peer", "designer", "inventory");
+        linked_form(&mut db, &c, &t);
+        change(&mut db, &c, &t, row("a", json!(null))).unwrap();
+        let package = export(&mut db, &c, &t).unwrap();
+        let ask = json!({"package":package});
+        let token = import(&mut db, &c, &t, &ask).unwrap()["token"].clone();
+        let commit = json!({"package":package,"token":token});
+
+        assert_eq!(import(&mut db, &c, &peer, &commit).unwrap_err().0, 409);
+        assert_eq!(import(&mut db, &c, &other, &commit).unwrap_err().0, 409);
+        assert_eq!(import(&mut db, &c, &other, &ask).unwrap_err().0, 422);
+        let mut changed = commit.clone();
+        changed["package"]["rows"][0]["values"][0] = json!("z");
+        assert_eq!(import(&mut db, &c, &t, &changed).unwrap_err().0, 409);
+
+        // Saving the form, even without field changes, makes the preview stale.
+        let mut form = dispatch(&mut db, &c, &t, Action::Read).unwrap();
+        for key in ["app", "user", "editable", "is_admin", "can_write"] {
+            form.as_object_mut().unwrap().remove(key);
+        }
+        dispatch(&mut db, &c, &t, Action::Save(form.to_string().into_bytes())).unwrap();
+        assert_eq!(import(&mut db, &c, &t, &commit).unwrap_err().0, 409);
+
+        let token = import(&mut db, &c, &t, &ask).unwrap()["token"].clone();
+        db.execute("UPDATE import_previews SET expires=unixepoch()", [])
+            .unwrap();
+        let expired = json!({"package":package,"token":token});
+        assert_eq!(import(&mut db, &c, &t, &expired).unwrap_err().0, 409);
+        assert_eq!(total(&db, "inventory"), 1);
+    }
+
+    #[test]
+    fn invalid_batches_and_non_writers_change_nothing() {
+        let (mut db, mut c, t) = setup();
+        let viewer = session(&mut db, &c, "bob", "viewer", "inventory");
+        let admin = session(&mut db, &c, "boss", "app-admin", "inventory");
+        linked_form(&mut db, &c, &t);
+        change(&mut db, &c, &t, row("a", json!(null))).unwrap();
+        let package = export(&mut db, &c, &viewer).unwrap();
+        assert_eq!(export(&mut db, &c, &admin).unwrap(), package);
+        let good = package["rows"][0].clone();
+        let broken = |edit: &dyn Fn(&mut Value)| {
+            let mut p = package.clone();
+            edit(&mut p);
+            json!({"package":p})
+        };
+        let with_row = |id: i64, values: Value| {
+            broken(&|p| p["rows"] = json!([good, {"id":id,"values":values}]))
+        };
+        let own = good["id"].as_i64().unwrap();
+        for bad in [
+            with_row(own, json!(["b", null, null])),
+            with_row(0, json!(["b", null, null])),
+            with_row(own + 1, json!(["b", 999, null])),
+            with_row(own + 1, json!(["b", null, "Green"])),
+            with_row(own + 1, json!(["b", null])),
+            broken(&|p| p["format"] = json!("other")),
+            broken(&|p| p["app"] = json!("other")),
+            broken(&|p| p["fields"][0]["label"] = json!("Renamed")),
+            broken(&|p| p["keys"] = json!([])),
+            broken(&|p| {
+                p["rows"] = (1..=101)
+                    .map(|id| json!({"id":id,"values":["b",null,null]}))
+                    .collect()
+            }),
+            json!({"package":package,"app":"other"}),
+        ] {
+            assert_eq!(import(&mut db, &c, &t, &bad).unwrap_err().0, 422, "{bad}");
+        }
+        let ask = json!({"package":package});
+        for token in [&viewer, &admin] {
+            assert_eq!(import(&mut db, &c, token, &ask).unwrap_err().0, 403);
+        }
+        let preview = import(&mut db, &c, &t, &ask).unwrap()["token"].clone();
+        c.env = "PROD".into();
+        let commit = json!({"package":package,"token":preview});
+        assert_eq!(import(&mut db, &c, &t, &commit).unwrap_err().0, 403);
+        assert_eq!(total(&db, "inventory"), 1);
+
+        // A storage failure part way through keeps neither rows nor the used preview.
+        c.env = "DEV".into();
+        db.execute_batch(
+            "CREATE TRIGGER no_remap BEFORE UPDATE ON records BEGIN SELECT RAISE(ABORT,'fail'); END;",
+        )
+        .unwrap();
+        assert_eq!(import(&mut db, &c, &t, &commit).unwrap_err().0, 500);
+        assert_eq!(total(&db, "inventory"), 1);
+        db.execute_batch("DROP TRIGGER no_remap").unwrap();
+        assert_eq!(import(&mut db, &c, &t, &commit).unwrap()["count"], 1);
+    }
+
+    #[test]
+    fn export_limits_rows_and_bytes() {
+        let (mut db, c, t) = setup();
+        let insert = |db: &Connection, n: usize, text: &str| {
+            db.execute("DELETE FROM records", []).unwrap();
+            for _ in 0..n {
+                db.execute(
+                    "INSERT INTO records(app,version,form_revision,body) VALUES('inventory',1,1,?)",
+                    [json!([text]).to_string()],
+                )
+                .unwrap();
+            }
+        };
+        insert(&db, 100, "x");
+        assert_eq!(
+            export(&mut db, &c, &t).unwrap()["rows"]
+                .as_array()
+                .unwrap()
+                .len(),
+            100
+        );
+        insert(&db, 101, "x");
+        assert_eq!(export(&mut db, &c, &t).unwrap_err().0, 413);
+        insert(&db, 50, &"x".repeat(500));
+        assert_eq!(export(&mut db, &c, &t).unwrap_err().0, 413);
+        insert(&db, 40, &"x".repeat(500));
+        assert!(export(&mut db, &c, &t).unwrap().to_string().len() <= 24_000);
+    }
+
+    #[test]
+    fn catalog_is_scoped_checked_and_audited() {
+        let (mut db, mut c, t) = setup();
+        let other = session(&mut db, &c, "other", "designer", "other");
+        let viewer = session(&mut db, &c, "bob", "viewer", "inventory");
+        let admin = session(&mut db, &c, "boss", "app-admin", "inventory");
+        let start = call(&mut db, &c, &viewer, Data::Catalog).unwrap();
+        assert_eq!(
+            start,
+            json!({"revision":1,"name":"inventory","description":"","menu":[
+                {"id":"designer","label":"Designer"},
+                {"id":"records","label":"Records"},
+                {"id":"members","label":"App Admin"}]})
+        );
+        let save = |v: &Value| Data::SaveCatalog(v.to_string().into_bytes());
+        let mut next = start.clone();
+        next["name"] = json!("Stock");
+        next["description"] = json!("Line one\nLine two");
+        next["menu"].as_array_mut().unwrap().reverse();
+        for token in [&viewer, &admin] {
+            assert_eq!(call(&mut db, &c, token, save(&next)).unwrap_err().0, 403);
+        }
+        c.env = "UAT".into();
+        assert_eq!(call(&mut db, &c, &t, save(&next)).unwrap_err().0, 403);
+        c.env = "DEV".into();
+
+        let broken = |edit: &dyn Fn(&mut Value)| {
+            let mut v = next.clone();
+            edit(&mut v);
+            v
+        };
+        for bad in [
+            broken(&|v| v["app"] = json!("other")),
+            broken(&|v| v["name"] = json!("")),
+            broken(&|v| v["name"] = json!("x".repeat(81))),
+            broken(&|v| v["description"] = json!("x".repeat(301))),
+            broken(&|v| v["menu"][0]["label"] = json!("x".repeat(41))),
+            broken(&|v| v["menu"][0]["label"] = json!("records")),
+            broken(&|v| v["menu"][0]["id"] = json!("records")),
+            broken(&|v| v["menu"][0]["id"] = json!("extra")),
+            broken(&|v| {
+                v["menu"].as_array_mut().unwrap().pop();
+            }),
+        ] {
+            assert_eq!(
+                call(&mut db, &c, &t, save(&bad)).unwrap_err().0,
+                422,
+                "{bad}"
+            );
+        }
+        let saved = call(&mut db, &c, &t, save(&next)).unwrap();
+        assert_eq!(saved["revision"], 2);
+        assert_eq!(saved["menu"][0]["id"], "members");
+        assert_eq!(call(&mut db, &c, &t, save(&next)).unwrap_err().0, 409);
+        assert_eq!(call(&mut db, &c, &viewer, Data::Catalog).unwrap(), saved);
+        assert_eq!(
+            call(&mut db, &c, &other, Data::Catalog).unwrap()["name"],
+            "other"
+        );
+        let log = dispatch(&mut db, &c, &t, Action::Audit)
+            .unwrap()
+            .to_string();
+        assert!(log.contains("catalog.save") && !log.contains("Stock"));
     }
 }
