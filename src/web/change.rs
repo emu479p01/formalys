@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{cmp::Ordering, collections::HashSet};
 
-const UNKNOWN_VERSION: Error = Error(404, "unknown core version");
+pub(super) const UNKNOWN_VERSION: Error = Error(404, "unknown core version");
 
 /// What applying one core version to an app would publish.
 pub struct Change {
@@ -411,7 +411,7 @@ fn local_layers(
 
 /// Whether the bound app can move to `version`, with the impact when its layers
 /// compose. Its verdict is the one of [`assess`], with every blocker.
-fn assessment(
+pub(super) fn assessment(
     db: &Connection,
     app: &str,
     name: &str,

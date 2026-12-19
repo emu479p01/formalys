@@ -34,7 +34,7 @@ fn bound(version: i64) -> (Lab, String) {
 }
 
 /// A version the publisher would refuse, stored directly: version 2, edited.
-fn crafted(lab: &mut Lab, version: i64, edit: impl Fn(&mut Value)) {
+pub(super) fn crafted(lab: &mut Lab, version: i64, edit: impl Fn(&mut Value)) {
     let mut core = asset(2);
     core["version"] = json!(version);
     edit(&mut core);
@@ -46,14 +46,14 @@ fn crafted(lab: &mut Lab, version: i64, edit: impl Fn(&mut Value)) {
         .unwrap();
 }
 
-fn view(lab: &mut Lab, token: &str, name: &str, sort: Value, filter: Value) -> Value {
+pub(super) fn view(lab: &mut Lab, token: &str, name: &str, sort: Value, filter: Value) -> Value {
     let view = json!({"op":"create","name":name,"q":"","sort":{"by":sort,"dir":"asc"},
         "filter":filter});
     lab.data(token, Data::ChangeView(view.to_string().into_bytes()))["id"].clone()
 }
 
 /// Save one layer of alice's app after `edit` changes its posted fields.
-fn save_layer(lab: &mut Lab, token: &str, layer: Layer, edit: impl Fn(&mut Vec<Value>)) {
+pub(super) fn save_layer(lab: &mut Lab, token: &str, layer: Layer, edit: impl Fn(&mut Vec<Value>)) {
     let seen = lab.run(token, Action::ReadLayer(layer)).unwrap();
     let mut fields = seen["fields"].as_array().unwrap().clone();
     edit(&mut fields);
@@ -65,21 +65,21 @@ fn save_layer(lab: &mut Lab, token: &str, layer: Layer, edit: impl Fn(&mut Vec<V
     .unwrap();
 }
 
-fn relabel(lab: &mut Lab, token: &str, layer: Layer, id: &str, label: &str) {
+pub(super) fn relabel(lab: &mut Lab, token: &str, layer: Layer, id: &str, label: &str) {
     save_layer(lab, token, layer, |fields| {
         let field = fields.iter_mut().find(|f| f["id"] == id).unwrap();
         field["label"] = json!(label);
     });
 }
 
-fn add_field(lab: &mut Lab, token: &str, layer: Layer, label: &str) {
+pub(super) fn add_field(lab: &mut Lab, token: &str, layer: Layer, label: &str) {
     save_layer(lab, token, layer, |fields| {
         fields.push(json!({"label":label,"kind":"text","required":false}));
     });
 }
 
 /// Every table a read must leave alone.
-fn everything(lab: &Lab) -> Vec<String> {
+pub(super) fn everything(lab: &Lab) -> Vec<String> {
     let mut rows = lab.dump();
     for sql in [
         "SELECT app||core||version||from_version||app_revision||impact||expires||hex(digest)
