@@ -115,8 +115,11 @@ function validChoiceOptions(options) {
 }
 async function request(path, data) {
   const headers = {};
-  if (saved && path !== "login")
+  if (saved && path !== "login") {
     headers["X-Formalys-Scope"] = saved.user + "/" + saved.app;
+    if (/^(records\?|views$|report(?:\/summary)?\?)/.test(path))
+      headers["X-Formalys-Form-Revision"] = String(saved.revision);
+  }
   const opts = { headers, cache: "no-store" };
   if (data) {
     headers["Content-Type"] = "application/json";
@@ -487,12 +490,15 @@ function renderHistoryCompare() {
   const idAware =
     current.fields.every((f) => f.id) && selected.fields.every((f) => f.id);
   if (idAware) {
-    const curById = new Map(current.fields.map((f) => [f.id, f]));
-    const selById = new Map(selected.fields.map((f) => [f.id, f]));
+    const describe = (fields) =>
+      new Map(fields.map((f, index) => [f.id, [historyFieldKey(f), index]]));
+    const curById = describe(current.fields);
+    const selById = describe(selected.fields);
     for (const id of new Set([...curById.keys(), ...selById.keys()])) {
-      const cKey = curById.has(id) ? historyFieldKey(curById.get(id)) : null;
-      const sKey = selById.has(id) ? historyFieldKey(selById.get(id)) : null;
-      if (cKey !== sKey) changed.add("field:" + id);
+      const [currentField, currentIndex] = curById.get(id) ?? [];
+      const [selectedField, selectedIndex] = selById.get(id) ?? [];
+      if (currentField !== selectedField || currentIndex !== selectedIndex)
+        changed.add("field:" + id);
     }
   } else {
     const curFields = current.fields.map(historyFieldKey);
@@ -1724,7 +1730,10 @@ async function downloadReportCsv() {
   const scope = reportScope();
   const q = reportDisplayedQ;
   clearReportStatus();
-  const headers = { "X-Formalys-Scope": saved.user + "/" + saved.app };
+  const headers = {
+    "X-Formalys-Scope": saved.user + "/" + saved.app,
+    "X-Formalys-Form-Revision": String(saved.revision),
+  };
   try {
     const response = await fetch(
       "/api/report.csv?" +

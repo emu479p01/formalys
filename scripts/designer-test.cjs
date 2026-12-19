@@ -463,6 +463,9 @@ w.fetch = async (path, opts) => {
     return send({ ok: true });
   }
   if (!auth) return send({ error: "no" }, 401);
+  const expectedRevision = opts?.headers["X-Formalys-Form-Revision"];
+  if (expectedRevision && Number(expectedRevision) !== form.revision)
+    return send({ error: "form changed, reload before using records" }, 409);
   if (path === "/api/logout") {
     auth = false;
     return send({ ok: true });
@@ -2530,7 +2533,15 @@ function fill(el, value) {
   assert.equal(bodyRow.cells[1].textContent, "Red");
   assert.equal(bodyRow.cells[2].textContent, "—");
   assert.equal(bodyRow.cells[3].textContent, "W-1");
+  const report = [...$("data-pane").querySelectorAll("button")].find(
+    (button) => button.textContent === "Report",
+  );
   form.revision++;
+  report.click();
+  await flush(12);
+  assert($("record-report").textContent.includes("form changed"));
+  assert($("btn-report-csv").disabled);
+  await click("btn-report-close");
   await click("btn-reload");
   await click("btn-confirm-yes");
   await flush(12);
