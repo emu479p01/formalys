@@ -1,11 +1,13 @@
 mod catalog;
 mod csv_import;
 mod db;
+mod fields;
 mod form;
 mod history;
 mod members;
 mod records;
 mod transfer;
+mod upgrade;
 mod validation;
 mod views;
 use axum::{

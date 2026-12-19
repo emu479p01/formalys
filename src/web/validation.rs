@@ -74,6 +74,7 @@ mod tests {
             revision: 1,
             title: "Dates".into(),
             fields: vec![super::super::form::Field {
+                id: None,
                 label: "Date".into(),
                 kind: "date".into(),
                 required: true,
