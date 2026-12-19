@@ -1,6 +1,7 @@
 use super::{
     db::{Error, Result},
     form::Form,
+    transfer::Import,
     validation,
 };
 use rusqlite::{Connection, OptionalExtension, params};
@@ -44,15 +45,20 @@ pub enum Request {
     Change(Vec<u8>),
     Members,
     Grant(Vec<u8>),
+    Catalog,
+    SaveCatalog(Vec<u8>),
+    Export,
+    Import(Vec<u8>),
 }
 pub struct Access<'a> {
     pub app: &'a str,
     pub user: &'a str,
     pub admin: bool,
+    pub design: bool,
     pub dev: bool,
     pub write: bool,
 }
-const FORBIDDEN: Error = Error(403, "permission denied");
+pub(super) const FORBIDDEN: Error = Error(403, "permission denied");
 const STALE: Error = Error(409, "record or form changed, refresh before retrying");
 
 impl Access<'_> {
@@ -61,6 +67,24 @@ impl Access<'_> {
         let mut target = None;
         let result = match request {
             Request::List(page) => return self.list(db, form, page),
+            Request::Catalog => return self.catalog(db),
+            Request::Export => return self.export(db, form),
+            Request::SaveCatalog(bytes) => {
+                action = "catalog.save";
+                self.save_catalog(db, &bytes)
+            }
+            Request::Import(bytes) => {
+                let import = serde_json::from_slice::<Import>(&bytes);
+                action = match &import {
+                    Ok(i) if i.token.is_none() => "import.preview",
+                    _ => "record.import",
+                };
+                match import {
+                    _ if !self.write => Err(FORBIDDEN),
+                    Ok(import) => self.import(db, form, import),
+                    Err(_) => Err(Error(422, "invalid import request")),
+                }
+            }
             Request::Members if self.admin => return self.members(db),
             Request::Members => {
                 action = "members.read";
@@ -177,6 +201,17 @@ impl Access<'_> {
             if !validation::valid(form, &values) {
                 return Err(Error(422, "check field types, lengths and required values"));
             }
+            for i in form.references() {
+                if let Some(target) = values[i].as_i64()
+                    && !db.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM records WHERE app=? AND id=?)",
+                        params![self.app, target],
+                        |r| r.get::<_, bool>(0),
+                    )?
+                {
+                    return Err(Error(422, "referenced record not found"));
+                }
+            }
             let body = json!(values).to_string();
             if let Some((id, version)) = existing {
                 db.execute("UPDATE records SET body=?,version=version+1,form_revision=? WHERE app=? AND id=?",params![body,revision,self.app,id])?;
@@ -190,6 +225,17 @@ impl Access<'_> {
             }
         } else {
             let (id, version) = existing.ok_or(Error(422, "missing record"))?;
+            // A record may go while it only references itself.
+            for i in form.references() {
+                if db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM records
+                    WHERE app=?1 AND id<>?2 AND json_extract(body,?3)=?2)",
+                    params![self.app, id, format!("$[{i}]")],
+                    |r| r.get::<_, bool>(0),
+                )? {
+                    return Err(Error(409, "record is referenced by another record"));
+                }
+            }
             db.execute(
                 "DELETE FROM records WHERE app=? AND id=?",
                 params![self.app, id],
