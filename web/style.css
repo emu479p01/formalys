@@ -1860,3 +1860,55 @@ tr.history-changed > :first-child { border-left: 3px solid var(--vermilion); }
   position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
   overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
 }
+
+/* Designer compatible changes (0.16) */
+.designer-lock-note {
+  margin: 0 0 0.85rem;
+  padding: 0.65rem 0.85rem;
+  border: 1px solid var(--amber-border);
+  border-left: 3px solid var(--amber-text);
+  border-radius: var(--radius-sm);
+  background-color: var(--amber-bg);
+  color: var(--amber-text);
+  font-size: 0.875rem;
+  line-height: 1.5;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.field-card input:not([type="checkbox"]):disabled,
+.field-card select:disabled,
+.field-card textarea:disabled {
+  background-color: var(--readonly-bg);
+  border-color: var(--readonly-border);
+  color: var(--readonly-text);
+  opacity: 0.72;
+  cursor: not-allowed;
+}
+
+.required-toggle:has(input[type="checkbox"]:disabled) {
+  background-color: var(--readonly-bg);
+  border-color: var(--readonly-border);
+  color: var(--readonly-text);
+  opacity: 0.68;
+  cursor: not-allowed;
+}
+
+.field-card input[type="checkbox"]:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+:where(.field-card button:not(.btn):not(.btn-row-tool):disabled) {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+@media (max-width: 680px) {
+  .designer-lock-note {
+    padding: 0.6rem 0.75rem;
+    font-size: 0.84rem;
+  }
+}
