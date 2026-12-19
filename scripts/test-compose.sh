@@ -31,6 +31,11 @@ pass() {
   echo "PASS $*"
 }
 
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+repo=$(cd -- "$script_dir/.." && pwd)
+repo_license="$repo/LICENSE"
+[[ -f $repo_license ]] || die "missing repository LICENSE"
+
 [[ $# -eq 1 ]] || usage
 archive_arg=$1
 [[ -f $archive_arg && ! -L $archive_arg ]] || die "ARCHIVE not found"
@@ -144,6 +149,7 @@ allowed = {
     f"{name}/entrypoint.sh",
     f"{name}/formalys-home",
     f"{name}/formalys-web",
+    f"{name}/LICENSE",
     f"{name}/README.md",
 }
 required = {
@@ -153,6 +159,7 @@ required = {
     f"{name}/entrypoint.sh",
     f"{name}/formalys-home",
     f"{name}/formalys-web",
+    f"{name}/LICENSE",
     f"{name}/README.md",
 }
 seen = set()
@@ -186,13 +193,15 @@ mkdir -- "$work/extract"
 tar --no-same-owner -xzf "$archive_dir/$base" -C "$work/extract"
 pkg="$work/extract/$name"
 [[ -d $pkg && ! -L $pkg ]] || die "extracted package directory is missing"
-for f in compose.yaml Dockerfile .dockerignore entrypoint.sh formalys-home formalys-web README.md; do
+for f in compose.yaml Dockerfile .dockerignore entrypoint.sh formalys-home formalys-web LICENSE README.md; do
   [[ -f $pkg/$f && ! -L $pkg/$f ]] || die "extracted package is missing an expected file"
 done
 extra=$(find "$pkg" -mindepth 1 -maxdepth 1 ! -name compose.yaml ! -name Dockerfile \
   ! -name .dockerignore ! -name entrypoint.sh ! -name formalys-home \
-  ! -name formalys-web ! -name README.md | wc -l)
+  ! -name formalys-web ! -name LICENSE ! -name README.md | wc -l)
 [[ $extra -eq 0 ]] || die "extracted package contains an unexpected file"
+cmp --silent "$pkg/LICENSE" "$repo_license" \
+  || die "package LICENSE does not match repository LICENSE"
 [[ -x $pkg/entrypoint.sh && -x $pkg/formalys-home && -x $pkg/formalys-web ]] \
   || die "extracted package is missing an executable file"
 grep -Eq '^[[:space:]]*network_mode:[[:space:]]*host[[:space:]]*$' "$pkg/compose.yaml" \
