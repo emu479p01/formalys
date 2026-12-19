@@ -429,7 +429,7 @@ dl.report-meta:has(> dt) {
 
   .report-actions,
   .report-status,
-  .report-panel :is(button:not(.sort-button), input, select, textarea) {
+  .report-panel :is(button:not(.sort-button):not(.summary-filter), input, select, textarea) {
     display: none !important;
   }
 
@@ -1035,5 +1035,267 @@ th[aria-sort="none"] .sort-button:not(:disabled):is(:hover, :focus)::after {
     width: auto;
     color: inherit;
     opacity: 1;
+  }
+}
+
+/* Value filter (0.12) */
+
+.summary-item:has(> .summary-filter) {
+  padding: 0;
+  gap: 0;
+}
+
+.summary-item:has(> .summary-filter)::before {
+  content: none;
+}
+
+.summary-item:not(:has(> .summary-filter)) {
+  padding-left: calc(3px + 0.3rem);
+  padding-right: 0.35rem;
+}
+
+.summary-filter {
+  appearance: none;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.35rem 0.65rem;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 0.28rem 0.35rem 0.28rem 0.3rem;
+  border: 0;
+  border-left: 3px solid transparent;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.summary-filter::before {
+  content: "";
+  width: 0.5rem;
+  height: 0.5rem;
+  margin-top: 0.34em;
+  border-radius: 1px;
+  background: var(--ink-secondary);
+  flex-shrink: 0;
+  align-self: flex-start;
+  transition: background-color 140ms ease;
+}
+
+.summary-item--muted .summary-filter::before {
+  background: var(--ink-subtle);
+}
+
+.summary-filter:hover:not(:disabled) {
+  background: var(--paper-tint);
+}
+
+.summary-filter:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.summary-filter:focus-visible,
+.report-panel .summary-filter:focus-visible {
+  outline: 2px solid var(--vermilion);
+  outline-offset: 1px;
+}
+
+.summary-filter[aria-pressed="true"] {
+  background: var(--vermilion-tint);
+  border-left-color: var(--vermilion);
+  color: var(--ink-primary);
+}
+
+.summary-filter[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--vermilion-tint);
+  border-left-color: var(--vermilion-hover);
+}
+
+.summary-item .summary-filter[aria-pressed="true"]::before {
+  background: var(--vermilion);
+}
+
+.summary-filter[aria-pressed="true"]::after {
+  content: "\2713";
+  flex-shrink: 0;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--vermilion);
+}
+
+.summary-filter[aria-pressed="true"] .summary-value {
+  font-weight: 700;
+  font-style: normal;
+  color: var(--ink-primary);
+}
+
+.summary-filter[aria-pressed="true"] + .summary-count {
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.records-filter {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.65rem;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0.32rem 0.45rem 0.32rem 0.7rem;
+  background: var(--paper-subtle);
+  border: 1px solid var(--rule-strong);
+  border-left: 3px solid var(--vermilion);
+  border-radius: var(--radius-sm);
+  color: var(--ink-primary);
+  font-size: 0.84rem;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.data-pane > .records-filter {
+  margin-bottom: 1rem;
+}
+
+.records-filter > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+:where(.records-filter) :where(button) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  min-height: 30px;
+  padding: 0.25rem 0.65rem;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius-sm);
+  background: var(--paper-elevated);
+  color: var(--ink-primary);
+  font: 600 0.8125rem/1.25 var(--font-sans);
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+:where(.records-filter) :where(button:hover:not(:disabled)) {
+  background: var(--paper-tint);
+  border-color: var(--ink-secondary);
+}
+
+:where(.records-filter) :where(button:disabled) {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.records-filter button {
+  flex-shrink: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.records-filter button:focus-visible {
+  outline: 2px solid var(--vermilion);
+  outline-offset: 2px;
+}
+
+@media screen and (max-width: 680px) {
+  .records-filter {
+    flex: 1 1 100%;
+    justify-content: space-between;
+    padding: 0.45rem 0.55rem 0.45rem 0.7rem;
+  }
+
+  .records-filter button {
+    min-height: 40px;
+  }
+}
+
+@media screen and (max-width: 640px) {
+  .summary-item:not(:has(> .summary-filter)) {
+    padding-left: calc(3px + 0.35rem);
+    padding-right: 0.4rem;
+  }
+
+  .summary-filter {
+    padding: 0.42rem 0.4rem 0.42rem 0.35rem;
+  }
+}
+
+@media print {
+  .records-filter {
+    display: none !important;
+  }
+
+  .summary-item:not(:has(> .summary-filter)) {
+    padding-left: 0;
+    padding-right: 0;
+  }
+
+  .summary-filter,
+  .summary-filter[aria-pressed="true"] {
+    padding: 0.22rem 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent !important;
+    color: inherit;
+    font: inherit;
+    cursor: default;
+    box-shadow: none;
+    outline: none;
+  }
+
+  .summary-item:last-child > .summary-filter {
+    padding-bottom: 0;
+  }
+
+  .summary-filter::before,
+  .summary-item .summary-filter[aria-pressed="true"]::before {
+    background: var(--ink-primary);
+    border: 1px solid var(--ink-primary);
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .summary-item--muted .summary-filter::before,
+  .summary-item--muted .summary-filter[aria-pressed="true"]::before {
+    background: var(--ink-subtle);
+    border: 1px solid var(--ink-primary);
+  }
+
+  .summary-filter[aria-pressed="true"]::after {
+    content: none;
+  }
+
+  .summary-filter[aria-pressed="true"] .summary-value {
+    font-weight: 500;
+    color: var(--ink-primary);
+  }
+
+  .summary-filter[aria-pressed="true"] + .summary-count {
+    font-weight: 400;
+    color: var(--ink-secondary);
+  }
+
+  .summary-item--muted .summary-filter[aria-pressed="true"] .summary-value {
+    font-weight: 400;
+    font-style: italic;
+    color: var(--ink-secondary);
+  }
+
+  .summary-item--muted .summary-filter[aria-pressed="true"] + .summary-count {
+    font-weight: 400;
+    color: var(--ink-secondary);
   }
 }

@@ -103,6 +103,9 @@ let reportCsvDisposition = null;
 let reportCsvForceError = null;
 let lastReportRequestQ = null;
 let lastReportRequestSort = null;
+let lastReportRequestFilter = null;
+let lastReportCsvFilter = null;
+let lastSummaryRequestFilter = null;
 let lastRecordsRequest = null;
 let recordsDelay = null;
 const recordSearchMatch = (values, fields, q) => {
@@ -153,14 +156,70 @@ const parseListSort = (url) => {
   if (index >= form.fields.length) return { invalid: true };
   return { by: index, dir: dirKey, params: true };
 };
-const matchingReportRows = (q, sort = { by: "id", dir: "desc" }) => {
-  const matched = rows.filter((row) =>
-    recordSearchMatch(row.values, form.fields, q),
+const LIST_FILTER_KEYS = new Set(["field", "value", "blank"]);
+const parseListFilter = (url) => {
+  const present = [...url.searchParams.keys()].filter((k) =>
+    LIST_FILTER_KEYS.has(k),
+  );
+  if (!present.length) return { filter: null, params: false };
+  const fieldRaw = url.searchParams.get("field");
+  const hasValue = url.searchParams.has("value");
+  const hasBlank = url.searchParams.has("blank");
+  if (
+    fieldRaw === null ||
+    (hasValue && hasBlank) ||
+    (!hasValue && !hasBlank) ||
+    (hasBlank && url.searchParams.get("blank") !== "true") ||
+    (hasValue && url.searchParams.get("value") === "")
+  )
+    return { invalid: true };
+  if (!/^(0|[1-9][0-9]*)$/.test(fieldRaw)) return { invalid: true };
+  const field = Number(fieldRaw);
+  const kind = form.fields[field]?.kind;
+  if (field >= form.fields.length || !["choice", "checkbox"].includes(kind))
+    return { invalid: true };
+  if (hasBlank) return { filter: { field, blank: true }, params: true };
+  const valueRaw = url.searchParams.get("value");
+  if (kind === "checkbox") {
+    if (valueRaw !== "true" && valueRaw !== "false") return { invalid: true };
+    return {
+      filter: { field, value: valueRaw === "true" },
+      params: true,
+    };
+  }
+  const options = form.fields[field].options ?? [];
+  if (!options.includes(valueRaw)) return { invalid: true };
+  return { filter: { field, value: valueRaw }, params: true };
+};
+const filterResponseBody = (filter) => {
+  if (!filter) return null;
+  if (filter.blank) return { field: filter.field, blank: true };
+  return { field: filter.field, value: filter.value };
+};
+const rowMatchesFieldFilter = (row, filter) => {
+  if (!filter) return true;
+  const value = row.values[filter.field];
+  if (filter.blank) return value === null || value === undefined;
+  return value === filter.value;
+};
+const matchingReportRows = (
+  q,
+  sort = { by: "id", dir: "desc" },
+  filter = null,
+) => {
+  const matched = rows.filter(
+    (row) =>
+      recordSearchMatch(row.values, form.fields, q) &&
+      rowMatchesFieldFilter(row, filter),
   );
   return sortMatchingRows(matched, sort.by, sort.dir);
 };
-const reportPayload = (q, sort = { by: "id", dir: "desc" }) => {
-  const matched = matchingReportRows(q, sort);
+const reportPayload = (
+  q,
+  sort = { by: "id", dir: "desc" },
+  filter = null,
+) => {
+  const matched = matchingReportRows(q, sort, filter);
   if (matched.length > reportLimit)
     return {
       ok: false,
@@ -183,11 +242,12 @@ const reportPayload = (q, sort = { by: "id", dir: "desc" }) => {
         id: row.id,
         values: structuredClone(row.values),
       })),
+      filter: filterResponseBody(filter),
     },
   };
 };
-const summaryPayload = (q) => {
-  const matched = matchingReportRows(q);
+const summaryPayload = (q, filter = null) => {
+  const matched = matchingReportRows(q, { by: "id", dir: "desc" }, filter);
   if (matched.length > summaryScanCap)
     return {
       ok: false,
@@ -250,6 +310,7 @@ const summaryPayload = (q) => {
       revision: form.revision,
       total: matched.length,
       fields,
+      filter: filterResponseBody(filter),
     },
   };
 };
@@ -342,37 +403,45 @@ w.fetch = async (path, opts) => {
     reportHits++;
     const url = new URL(path, "https://demo.test");
     const unknown = [...url.searchParams.keys()].filter(
-      (k) => k !== "q" && k !== "sort" && k !== "dir",
+      (k) => !["q", "sort", "dir", ...LIST_FILTER_KEYS].includes(k),
     );
     if (unknown.length)
       return send({ error: "unknown query parameter" }, 422);
     const q = url.searchParams.get("q") ?? "";
     const sort = parseListSort(url);
     if (sort.invalid) return send({ error: "invalid sort" }, 422);
+    const flt = parseListFilter(url);
+    if (flt.invalid) return send({ error: "invalid filter" }, 422);
     lastReportRequestQ = q;
     lastReportRequestSort = sort;
+    lastReportRequestFilter = flt.filter;
     if (q.length > 100 || /[\x00-\x1f\x7f-\x9f]/u.test(q))
       return send({ error: "invalid search" }, 422);
     if (reportDelay) await reportDelay();
-    const payload = reportPayload(q, sort);
+    const payload = reportPayload(q, sort, flt.filter);
     if (!payload.ok) return send(payload.body, payload.status);
     return send(payload.body);
   }
   if (path.startsWith("/api/report/summary?")) {
     summaryHits++;
     const url = new URL(path, "https://demo.test");
-    const unknown = [...url.searchParams.keys()].filter((k) => k !== "q");
+    const unknown = [...url.searchParams.keys()].filter(
+      (k) => k !== "q" && !LIST_FILTER_KEYS.has(k),
+    );
     if (unknown.length)
       return send({ error: "unknown query parameter" }, 422);
     const q = url.searchParams.get("q") ?? "";
+    const flt = parseListFilter(url);
+    if (flt.invalid) return send({ error: "invalid filter" }, 422);
     lastSummaryRequestQ = q;
     lastSummaryRequest = url;
+    lastSummaryRequestFilter = flt.filter;
     if (q.length > 100 || /[\x00-\x1f\x7f-\x9f]/u.test(q))
       return send({ error: "invalid search" }, 422);
     if (summaryDelay) await summaryDelay();
     if (summaryForceError)
       return send(summaryForceError.body, summaryForceError.status);
-    const payload = summaryPayload(q);
+    const payload = summaryPayload(q, flt.filter);
     if (!payload.ok) return send(payload.body, payload.status);
     return send(payload.body);
   }
@@ -380,17 +449,20 @@ w.fetch = async (path, opts) => {
     reportCsvHits++;
     const url = new URL(path, "https://demo.test");
     const unknown = [...url.searchParams.keys()].filter(
-      (k) => k !== "q" && k !== "sort" && k !== "dir",
+      (k) => !["q", "sort", "dir", ...LIST_FILTER_KEYS].includes(k),
     );
     if (unknown.length)
       return sendCsv({ error: "unknown query parameter" }, 422);
     const q = url.searchParams.get("q") ?? "";
     const sort = parseListSort(url);
     if (sort.invalid) return sendCsv({ error: "invalid sort" }, 422);
+    const flt = parseListFilter(url);
+    if (flt.invalid) return sendCsv({ error: "invalid filter" }, 422);
     if (q.length > 100 || /[\x00-\x1f\x7f-\x9f]/u.test(q))
       return sendCsv({ error: "invalid search" }, 422);
     lastReportCsvQ = q;
     lastReportRequestSort = sort;
+    lastReportCsvFilter = flt.filter;
     assert.equal(
       opts.headers["X-Formalys-Scope"],
       form.user + "/" + form.app,
@@ -398,7 +470,7 @@ w.fetch = async (path, opts) => {
     if (reportCsvDelay) await reportCsvDelay();
     if (reportCsvForceError)
       return sendCsv(reportCsvForceError.body, reportCsvForceError.status);
-    const payload = reportPayload(q, sort);
+    const payload = reportPayload(q, sort, flt.filter);
     if (!payload.ok) return sendCsv(payload.body, payload.status);
     const filename =
       reportCsvDisposition ??
@@ -418,13 +490,12 @@ w.fetch = async (path, opts) => {
     const q = url.searchParams.get("q") ?? "";
     const sort = parseListSort(url);
     if (sort.invalid) return send({ error: "invalid sort" }, 422);
-    const matched = rows.filter((row) =>
-      recordSearchMatch(row.values, form.fields, q),
-    );
-    const sorted = sortMatchingRows(matched, sort.by, sort.dir);
-    const total = sorted.length;
+    const flt = parseListFilter(url);
+    if (flt.invalid) return send({ error: "invalid filter" }, 422);
+    const matched = matchingReportRows(q, sort, flt.filter);
+    const total = matched.length;
     const pageSize = 20;
-    const slice = sorted.slice((page - 1) * pageSize, page * pageSize);
+    const slice = matched.slice((page - 1) * pageSize, page * pageSize);
     return send({
       page,
       total,
@@ -432,6 +503,7 @@ w.fetch = async (path, opts) => {
       can_write: editable,
       revision: form.revision,
       sort: { by: sort.by, dir: sort.dir },
+      filter: filterResponseBody(flt.filter),
     });
   }
   if (path === "/api/records") {
@@ -968,34 +1040,129 @@ function fill(el, value) {
   );
   assert(firstSummary.querySelector(".summary-bars[aria-label]"));
   assert.equal(firstSummary.querySelectorAll("[style]").length, 0);
+  rows.push({
+    id: 27,
+    version: 1,
+    values: ["Purple", 1, "2020-01-01", false, null],
+  });
+  rows.push({
+    id: 28,
+    version: 1,
+    values: [null, 1, "2020-01-01", false, null],
+  });
+  $("btn-report-close").click();
+  await flush();
+  const openReportForFilter = reportButton();
+  openReportForFilter.focus();
+  openReportForFilter.click();
+  await flush(8);
+  const summaryForFilter = d.querySelector(".report-summary");
+  const otherItem = [...summaryForFilter.querySelectorAll(".summary-item")].find(
+    (li) =>
+      li.querySelector(".summary-value")?.textContent === "Other" ||
+      (!li.querySelector(".summary-filter") &&
+        li.textContent.includes("Other")),
+  );
+  assert(otherItem, "Other legend row");
+  assert(!otherItem.querySelector(".summary-filter"), "Other is not clickable");
+  const blankFilter = [
+    ...summaryForFilter.querySelectorAll(".summary-filter"),
+  ].find((b) => b.textContent === "Blank");
+  assert(blankFilter, "blank filter control");
+  blankFilter.click();
+  await flush(16);
+  assert.equal(lastRecordsRequest.searchParams.get("page"), "1");
+  assert.equal(lastRecordsRequest.searchParams.get("sort"), "id");
+  assert.equal(lastRecordsRequest.searchParams.get("dir"), "asc");
+  assert.equal(lastRecordsRequest.searchParams.get("blank"), "true");
+  assert.equal(lastRecordsRequest.searchParams.get("field"), "0");
+  assert.deepEqual(lastReportRequestFilter, { field: 0, blank: true });
+  assert.deepEqual(lastSummaryRequestFilter, { field: 0, blank: true });
+  assert(!lastSummaryRequest.searchParams.has("sort"));
+  assert(!lastSummaryRequest.searchParams.has("dir"));
+  assert.equal(
+    reportMetaValue("Field filter").textContent,
+    form.fields[0].label + ": Blank",
+  );
+  const yesFilter = [
+    ...d.querySelector(".report-summary").querySelectorAll(".summary-filter"),
+  ].find((b) => b.textContent === "Yes");
+  assert(yesFilter, "checkbox yes filter");
+  yesFilter.click();
+  await flush(16);
+  assert.equal(lastRecordsRequest.searchParams.get("field"), "3");
+  assert.equal(lastRecordsRequest.searchParams.get("value"), "true");
+  assert.equal(
+    reportMetaValue("Field filter").textContent,
+    form.fields[3].label + ": Yes",
+  );
+  const csvHitsBeforeFilter = reportCsvHits;
+  $("btn-report-csv").click();
+  await flush(8);
+  assert.equal(reportCsvHits, csvHitsBeforeFilter + 1);
+  assert.deepEqual(lastReportCsvFilter, { field: 3, value: true });
+  const redFilter = [
+    ...d.querySelector(".report-summary").querySelectorAll(".summary-filter"),
+  ].find((b) => b.textContent === "Red");
+  assert(redFilter, "choice filter control");
+  const reportHitsBeforeFilter = reportHits;
+  redFilter.click();
+  await flush(16);
+  assert.equal(lastRecordsRequest.searchParams.get("field"), "0");
+  assert.equal(lastRecordsRequest.searchParams.get("value"), "Red");
+  assert.equal(reportHits, reportHitsBeforeFilter + 1);
+  const redPressed = [
+    ...d.querySelector(".report-summary").querySelectorAll(".summary-filter"),
+  ].find((b) => b.textContent === "Red");
+  assert.equal(redPressed.getAttribute("aria-pressed"), "true");
+  assert.equal(
+    reportMetaValue("Field filter").textContent,
+    form.fields[0].label + ": Red",
+  );
+  const filterChip = d.querySelector(".records-filter");
+  assert(filterChip);
+  assert.equal(
+    filterChip.querySelector("span").textContent,
+    form.fields[0].label + ": Red",
+  );
+  d.querySelector(".records-filter button").click();
+  await flush(16);
+  assert.equal(lastRecordsRequest.searchParams.get("field"), null);
+  assert.equal(
+    reportMetaValue("Field filter").textContent,
+    "None",
+  );
+  assert(!d.querySelector(".records-filter"));
   d.dispatchEvent(
     new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
   );
   await flush();
   assert($("record-report").hidden);
   assert(!d.body.classList.contains("report-open"));
-  assert.equal(d.activeElement, reportBtn);
+  assert.equal(d.activeElement, reportButton(), "focus returns to Report");
   const search = d.querySelector('#data-pane input[type="search"]');
   fill(search, "nomatch-filter-xyz");
   search.form.requestSubmit();
   await flush(8);
-  reportBtn.click();
+  const reportHitsBeforeNomatch = reportHits;
+  reportButton().click();
   await flush(8);
-  assert.equal(reportHits, 2);
+  assert.equal(reportHits, reportHitsBeforeNomatch + 1);
   assert(d.querySelector(".report-empty"));
   fill(search, "");
   search.form.requestSubmit();
   await flush(8);
-  reportBtn.click();
+  reportButton().click();
   await flush(8);
-  assert.equal(reportHits, 3);
+  assert.equal(reportHits, reportHitsBeforeNomatch + 2);
   $("btn-report-close").click();
   await flush();
+  const draftReportBtn = reportButton();
   await click("tab-designer");
   fill($("form-title-input"), "Studio draft");
   await click("tab-records");
   await flush(8);
-  reportBtn.click();
+  draftReportBtn.click();
   await flush(8);
   assert.equal($("form-title-input").value, "Studio draft");
   $("btn-report-close").click();
@@ -1073,6 +1240,14 @@ function fill(el, value) {
   await flush(12);
   assert.equal(lastRecordsRequest.href, recordsBefore, "no list reload");
   assert.match($("report-status").textContent, /Save or discard/);
+  const noFilterBtn = [...d.querySelectorAll(".summary-filter")].find(
+    (b) => b.textContent === "No",
+  );
+  assert(noFilterBtn, "checkbox filter while draft open");
+  noFilterBtn.click();
+  await flush(12);
+  assert.equal(lastRecordsRequest.href, recordsBefore, "no list reload for filter");
+  assert.match($("report-status").textContent, /Save or discard/);
   assert.equal(
     reportSortHeader(firstLabel).closest("th").getAttribute("aria-sort"),
     "ascending",
@@ -1098,11 +1273,13 @@ function fill(el, value) {
   reportButton().click();
   await flush(8);
   assert.equal(reportMetaValue("Sort").textContent, "Newest first");
+  assert.equal(reportMetaValue("Field filter").textContent, "None");
+  assert.equal(lastRecordsRequest.searchParams.get("field"), null);
   $("btn-report-close").click();
   await flush();
   reportDelay = () => new Promise((r) => setTimeout(r, 80));
   const hitsBeforeStale = reportHits;
-  reportBtn.click();
+  reportButton().click();
   await flush(2);
   await click("btn-logout");
   form.user = "other";
@@ -1114,7 +1291,7 @@ function fill(el, value) {
   await click("tab-records");
   await flush(8);
   reportLimit = 2;
-  reportBtn.click();
+  reportButton().click();
   await flush(8);
   assert(!$("record-report").hidden);
   assert($("btn-report-print").disabled);
@@ -1250,7 +1427,10 @@ function fill(el, value) {
         ? 0
         : Math.round((entry.count * 100) / expectedSummary.total);
     const item = [...summaryBlock.querySelectorAll(".summary-item")].find(
-      (li) => li.querySelector(".summary-value").textContent === label,
+      (li) => {
+        const valueNode = li.querySelector(".summary-value, .summary-filter");
+        return valueNode && valueNode.textContent === label;
+      },
     );
     assert(item, "summary row for " + label);
     assert.equal(
@@ -1273,7 +1453,12 @@ function fill(el, value) {
   $("btn-report-close").click();
   await flush();
   form.fields = [
-    { label: "choice", kind: "choice", options: ["Red", "Blue"], required: true },
+    {
+      label: "choice",
+      kind: "choice",
+      options: ["Red", "Blue", "<script>x</script>"],
+      required: true,
+    },
     ...textOnlyFields.slice(1),
   ];
   rows = Array.from({ length: 3 }, (_, i) => ({
@@ -1293,6 +1478,15 @@ function fill(el, value) {
     "Summary unavailable.",
   );
   summaryForceError = null;
+  $("btn-report-close").click();
+  await flush();
+  reportButton().click();
+  await flush(8);
+  const xssOptionBtn = [...d.querySelectorAll(".summary-filter")].find(
+    (b) => b.textContent === "<script>x</script>",
+  );
+  assert(xssOptionBtn, "option label rendered as text in filter control");
+  assert(!d.querySelector(".report-summary script"));
   $("btn-report-close").click();
   await flush();
   summaryDelay = () => new Promise((r) => setTimeout(r, 80));
@@ -1320,7 +1514,7 @@ function fill(el, value) {
   await flush();
   assert($("btn-report-csv").disabled);
   console.log(
-    "DOM pass: Designer, form history, catalog settings, choice/reference, Records transfer, App Admin, record sort, record reports, record summary",
+    "DOM pass: Designer, form history, catalog settings, choice/reference, Records transfer, App Admin, record sort, record reports, record summary, summary field filter",
   );
 })().catch((e) => {
   console.error(e);

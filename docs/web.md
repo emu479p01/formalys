@@ -167,6 +167,13 @@ matching environment and hostname.
    report meta line shows `Sorted by <label> (ascending|descending)`, or
    `Newest first` for the default. The sort returns to newest first when the app
    changes, when the form reloads or its revision changes, and on sign-out.
+   From 0.12, a filter narrows the list to one value of a choice or Yes/No
+   field. Click an option, **Yes**, **No** or **Blank** in the report summary to
+   apply it (see below). The active filter shows as a `div.records-filter` chip
+   in the toolbar, with its own **Clear filter** button that reloads page 1
+   without the filter. The filter combines with the search and the sort, and the
+   report meta line shows `Field filter` as `<label>: <value>` or `None`. It
+   resets on the same events as the sort.
 7. **Transfer records.** The Records tab has a transfer panel for export and
    import using the local `formalys.records.v1` package, with no keys or grants
    and no EMU compatibility claims. Export is available to app readers and
@@ -270,6 +277,13 @@ the search box. Every authenticated app reader can open it, in `DEV`, `UAT` or
    summary prints above the table. Print styles try to keep each field's chart
    on one page, and the bars use outlines or patterns so they stay visible in
    black and white.
+   From 0.12, each legend item for an option, **Yes**, **No** or **Blank** is a
+   `button.summary-filter` around its text. **Other** stays plain text and cannot
+   be clicked. Clicking applies that value as the Records filter, on page 1 with
+   the current search and sort, and then refreshes the open report, its summary
+   and the CSV readiness. Like a re-sort, the click is refused with a report
+   status message while record edits are unsaved or an import preview is open.
+   The active value has `aria-pressed="true"`.
 4. **Print.** **Print** calls `window.print()` only when the report is ready
    and matches the current response. The browser's own "Save as PDF" is
    optional. Print styles show only the report while it is open, hide the
@@ -345,6 +359,21 @@ out-of-range field or a duplicate key returns `422`. `GET /api/report/summary`
 does not accept either key. The exact shape is in
 [`web-contract.md`](web-contract.md).
 
+### API: value filter on records and reports (0.12)
+
+`GET /api/records`, `GET /api/report`, `GET /api/report.csv` and
+`GET /api/report/summary` accept an optional filter. `field` is the zero-based
+index of a choice or checkbox (Yes/No) field. It must come with exactly one of
+`value` or `blank=true`. A choice `value` must match one of the field's current
+options exactly, a checkbox `value` is `true` or `false`, and `blank=true`
+matches empty and missing values. The filter combines with `q`, and with `sort`
+and `dir` on the list, report and CSV. The summary still rejects `sort` and
+`dir`. Any other field kind, an unknown option, an empty value, `value` or
+`blank` without `field`, both together, or a duplicate key returns `422`. Each
+response carries `"filter"`, which is `null` when no filter is set. The filter
+is not written to the audit log. The exact shape is in
+[`web-contract.md`](web-contract.md).
+
 ### API: GET /api/report/summary (0.10)
 
 `GET /api/report/summary?q=term` returns the counts behind the Summary section,
@@ -379,7 +408,11 @@ BOM, CRLF, quoting, the formula guard and audit entries without values. It also
 covers the 0.11 sorting: the default order, each field kind in both directions
 with blanks last, the ID tie-break, pages that concatenate to the full sorted
 list, report and CSV following the same order, invalid values, the summary
-rejecting `sort`, and viewer access. It also covers the 0.10 summary: its
+rejecting `sort`, and viewer access. It also covers the 0.12 value filter:
+choice options, Yes and No, blank and missing values, pages and totals under a
+filter, the combination with `q` and `sort`, summary counts within the filter,
+every `422` case, viewer access and the absence of the filter from the audit
+log. It also covers the 0.10 summary: its
 shape, counts equal to a tally of the report rows for the same search, zero
 counts, blanks, checkbox fields, a total above 250 while the report is refused
 with 413, refusals, viewer access and the `report.summary` audit entries without
