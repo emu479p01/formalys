@@ -1,0 +1,35 @@
+# Formalys Home: synthetic DEV only, for rootful Docker on Linux amd64.
+# The fixed name keeps the same state volume when the kit folder changes.
+name: formalys-compose
+
+services:
+  formalys:
+    build: .
+    platform: linux/amd64
+    # Host networking and no published ports: the server listens on the
+    # host's 127.0.0.1:18443 only.
+    network_mode: host
+    # formalys-web has no signal handler, so it must not run as PID 1.
+    init: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - state:/data
+    healthcheck:
+      # Verified HTTPS against this instance's own CA, never through a proxy.
+      test:
+        - CMD-SHELL
+        - >-
+          curl --silent --fail --output /dev/null --proto '=https'
+          --resolve formalys.test:18443:127.0.0.1 --noproxy '*'
+          --cacert "$$FORMALYS_HOME/tls/ca.crt" --max-time 5
+          https://formalys.test:18443/api/context
+      interval: 5s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+
+volumes:
+  state:
