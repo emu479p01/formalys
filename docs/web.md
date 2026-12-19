@@ -324,6 +324,9 @@ schema locking, app-admin viewer permissions and `DEV` write scope.
 catalog menu and settings, choice and reference fields, export/import limits
 and preview safety, and the schema 4 upgrade path. `scripts/history-smoke.py`
 covers form history, restore conflicts and permissions, and the schema 5 seed.
+`scripts/report-smoke.py` covers the record report and its CSV export: shape,
+newest-first order, search, the 250-record limit, roles, guards, CSV headers,
+BOM, CRLF, quoting, the formula guard and audit entries without values.
 They are the executable automated options alongside the manual HTTPS workflow
 above.
 
