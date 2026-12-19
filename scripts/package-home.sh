@@ -2,10 +2,10 @@
 # Package a supplied formalys-web binary with the Home Server launcher into a
 # versioned Linux archive and an adjacent SHA-256 file.
 #
-# The archive holds exactly three files, all taken from the supplied binary and
-# the repository: formalys-web, formalys-home (deploy/home) and README.md
-# (deploy/home). It never includes state, databases, keys, certificates or
-# other private files.
+# The archive holds exactly four files, all taken from the supplied binary and
+# the repository: formalys-web, formalys-home (deploy/home), README.md
+# (deploy/home) and LICENSE (repository root). It never includes state,
+# databases, keys, certificates or other private files.
 #
 # Usage: scripts/package-home.sh BINARY VERSION OUTPUT_DIR
 #   BINARY      path to the built formalys-web executable
@@ -36,8 +36,10 @@ script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd -- "$script_dir/.." && pwd)
 launcher="$repo/deploy/home/formalys-home"
 readme="$repo/deploy/home/README.md"
+license="$repo/LICENSE"
 [[ -f $launcher ]] || die "missing deploy/home/formalys-home"
 [[ -f $readme ]] || die "missing deploy/home/README.md"
+[[ -f $license ]] || die "missing LICENSE"
 
 name="formalys-home-${version}-linux-x86_64"
 archive="$name.tar.gz"
@@ -53,8 +55,9 @@ mkdir -- "$pkg"
 cp -L -- "$binary" "$pkg/formalys-web"
 cp -L -- "$launcher" "$pkg/formalys-home"
 cp -L -- "$readme" "$pkg/README.md"
+cp -L -- "$license" "$pkg/LICENSE"
 chmod 0755 "$pkg/formalys-web" "$pkg/formalys-home"
-chmod 0644 "$pkg/README.md"
+chmod 0644 "$pkg/README.md" "$pkg/LICENSE"
 
 # Deterministic archive: sorted names, root ownership, fixed mtime, no gzip name.
 tar --sort=name --owner=0 --group=0 --numeric-owner \
@@ -62,9 +65,9 @@ tar --sort=name --owner=0 --group=0 --numeric-owner \
   | gzip -n -9 > "$stage/$archive"
 
 # Check the archive holds exactly the expected entries before publishing it.
-expected=$(printf '%s\n' "$name/" "$name/README.md" "$name/formalys-home" "$name/formalys-web" | sort)
+expected=$(printf '%s\n' "$name/" "$name/LICENSE" "$name/README.md" "$name/formalys-home" "$name/formalys-web" | sort)
 listed=$(tar -tzf "$stage/$archive" | sort)
-[[ $listed == "$expected" ]] || die "archive contents are not the expected three files"
+[[ $listed == "$expected" ]] || die "archive contents are not the expected four files"
 
 (cd -- "$stage" && sha256sum -- "$archive") > "$stage/$archive.sha256"
 
