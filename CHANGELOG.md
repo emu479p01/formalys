@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.0 — 2026-12-19
+
+- Verify trusted offline Home database backups before recovery on Native and Compose.
+- Recover a schema 5 database to a new private directory. Existing files are left in place. The recovered copy clears sessions and import previews.
+- Review restored accounts and grants before activation. Recovery needs the matching Home designer key and does not replace TLS or key backups.
+- License Formalys under MIT and include the copyright and permission notice in both Home kits and the Compose image build.
+
 ## 0.6.0 — 2026-12-19
 
 - Add an optional Linux x86-64 Docker Compose kit for the synthetic Home sandbox. The native kit remains available.
