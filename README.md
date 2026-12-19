@@ -1,10 +1,24 @@
 # Formalys
 
-Formalys 0.1.0 is a local Rust sandbox for trying app membership, package changes and recovery with synthetic data. Each invocation opens one SQLite file. No service, browser, tunnel or running EMU installation is required.
+Formalys 0.2.0 includes an authenticated HTTPS form designer and a separate command-line deployment simulator. Both are local sandboxes for synthetic data. Use private directories and trusted local files. Neither runtime connects to EMU.
 
-**DEV only.** Anyone running the CLI can select any actor. Use a private directory with trusted local files and fictitious names. The database is unencrypted and its owner can edit the history. The HTTPS name identifies the sandbox and is never contacted. There is no authentication, HTTPS listener, production deployment or EMU import support.
+## Web designer
 
-## Run an isolated example
+Start with the [local web guide](docs/web.md) to create a fresh web database, issue an app-scoped key and serve the designer on a trusted loopback HTTPS origin. The server embeds the frontend. No Node service is required.
+
+| Capability | DEV designer | DEV viewer | UAT / PROD simulation |
+|---|---|---|---|
+| Read assigned form and recent app history | Yes | Yes | Yes |
+| Change title, field types, order and required status | Yes | No | No |
+| Save against the current revision | Yes | No | No |
+
+Each web identity belongs to one app. The server rejects stale saves. The preview shows a form definition only. It does not collect records or deploy a package. See the [API contract](docs/web-contract.md) and [architecture decisions](docs/architecture.md).
+
+## Legacy CLI sandbox
+
+The original DEV tool still accepts simulated actors. Anyone running it can select any role. Its HTTPS name is an identifier, and it has no network listener. The CLI cannot open a web database. Neither database format provides at-rest encryption or protection against a local owner modifying files.
+
+### Run an isolated CLI example
 
 From the repository root, use a stable Rust toolchain supporting edition 2024 and a C compiler for bundled SQLite. Run these commands in Bash. They create a new directory and leave the database there for inspection.
 
@@ -37,6 +51,7 @@ cargo fmt --check
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 cargo build --locked --release
+python3 scripts/web-smoke.py "${CARGO_TARGET_DIR:-target}/release/formalys-web"
 python3 scripts/bench.py "${CARGO_TARGET_DIR:-target}/release/formalys"
 ```
 
