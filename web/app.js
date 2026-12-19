@@ -118,6 +118,7 @@ function resetRecordsQueryState() {
   recordsLoadSeq++;
   recordsAppliedQ = "";
   recordsAppliedSort = { ...RECORDS_SORT_DEFAULT };
+  recordsAppliedFilter = null;
 }
 function signOut(message = "") {
   reportReturnFocus = null;
@@ -1078,6 +1079,7 @@ let recordDirty = false;
 let recordsAppliedQ = "";
 const RECORDS_SORT_DEFAULT = { by: "id", dir: "desc" };
 let recordsAppliedSort = { by: "id", dir: "desc" };
+let recordsAppliedFilter = null;
 let recordsLoadSeq = 0;
 let appContext = null;
 let reportLoadSeq = 0;
@@ -1104,11 +1106,64 @@ function recordsSortQuery(sort) {
   }
   return out;
 }
-function recordsListQuery(page, q, sort) {
-  return { page: String(page), q, ...recordsSortQuery(sort) };
+function normalizeRecordsFilter(filter) {
+  if (filter === null || filter === undefined) return null;
+  if (typeof filter !== "object") return null;
+  const field = filter.field;
+  if (typeof field !== "number" || !Number.isInteger(field) || field < 0)
+    return null;
+  if (filter.blank === true) return { field, blank: true };
+  if (!("value" in filter)) return null;
+  const value = filter.value;
+  if (value === true || value === false) return { field, value };
+  if (typeof value === "string") return { field, value };
+  return null;
 }
-function reportListQuery(q, sort) {
-  return { q, ...recordsSortQuery(sort) };
+function recordsFilterQuery(filter) {
+  const normalized = normalizeRecordsFilter(filter);
+  if (!normalized) return {};
+  const out = { field: String(normalized.field) };
+  if (normalized.blank) out.blank = "true";
+  else if (normalized.value === true) out.value = "true";
+  else if (normalized.value === false) out.value = "false";
+  else out.value = normalized.value;
+  return out;
+}
+function recordsFilterMeta(filter, fields) {
+  const normalized = normalizeRecordsFilter(filter);
+  if (!normalized) return "None";
+  const field = fields?.[normalized.field];
+  const label = field?.label ?? String(normalized.field);
+  if (normalized.blank) return label + ": Blank";
+  if (field?.kind === "checkbox")
+    return label + ": " + (normalized.value ? "Yes" : "No");
+  return label + ": " + String(normalized.value);
+}
+function summaryEntryFilter(fieldIndex, entry, kind) {
+  if (entry.value === "(other)") return null;
+  if (entry.value === null) return { field: fieldIndex, blank: true };
+  if (kind === "checkbox") return { field: fieldIndex, value: !!entry.value };
+  return { field: fieldIndex, value: String(entry.value) };
+}
+function summaryFilterActive(filter, fieldIndex, entry, kind) {
+  const normalized = normalizeRecordsFilter(filter);
+  if (!normalized || normalized.field !== fieldIndex) return false;
+  if (entry.value === "(other)") return false;
+  if (entry.value === null) return !!normalized.blank;
+  if (kind === "checkbox") return normalized.value === !!entry.value;
+  if (normalized.blank) return false;
+  return normalized.value === entry.value;
+}
+function recordsListQuery(page, q, sort, filter = recordsAppliedFilter) {
+  return {
+    page: String(page),
+    q,
+    ...recordsSortQuery(sort),
+    ...recordsFilterQuery(filter),
+  };
+}
+function reportListQuery(q, sort, filter = recordsAppliedFilter) {
+  return { q, ...recordsSortQuery(sort), ...recordsFilterQuery(filter) };
 }
 function sortColumnLabel(by, fields = saved?.fields) {
   if (by === "id") return "ID";
@@ -1225,14 +1280,35 @@ function renderReportSummary(data) {
         "summary-item" +
           (summaryValueMuted(entry.value) ? " summary-item--muted" : ""),
       );
-      item.append(
-        el("span", "summary-value", summaryValueLabel(entry.value, field.kind)),
-        el(
-          "span",
-          "summary-count",
-          entry.count + " · " + summaryPercent(entry.count, data.total) + "%",
-        ),
-      );
+      const valueLabel = summaryValueLabel(entry.value, field.kind);
+      const countLabel =
+        entry.count + " · " + summaryPercent(entry.count, data.total) + "%";
+      const nextFilter = summaryEntryFilter(field.index, entry, field.kind);
+      if (nextFilter) {
+        const btn = el("button", "summary-filter", valueLabel);
+        btn.type = "button";
+        btn.setAttribute(
+          "aria-pressed",
+          summaryFilterActive(
+            recordsAppliedFilter,
+            field.index,
+            entry,
+            field.kind,
+          )
+            ? "true"
+            : "false",
+        );
+        btn.onclick = () => work(() => applyOpenReportFilter(nextFilter));
+        item.append(
+          btn,
+          el("span", "summary-count", countLabel),
+        );
+      } else {
+        item.append(
+          el("span", "summary-value", valueLabel),
+          el("span", "summary-count", countLabel),
+        );
+      }
       legend.append(item);
     }
     fieldBox.append(svg, legend);
@@ -1251,10 +1327,11 @@ function renderReportSummaryError(message) {
   section.append(heading, el("p", "summary-error", message));
   panel.querySelector(".report-scroll").before(section);
 }
-async function fetchReportSummary(q, seq, scope) {
+async function fetchReportSummary(q, seq, scope, filter = recordsAppliedFilter) {
   try {
     const data = await request(
-      "report/summary?" + new URLSearchParams({ q }),
+      "report/summary?" +
+        new URLSearchParams({ q, ...recordsFilterQuery(filter) }),
     );
     if (seq !== reportLoadSeq || scope !== reportScope() || data.app !== saved.app)
       return;
@@ -1401,6 +1478,10 @@ function renderReportView(data, q) {
     ...reportMeta("Form title", data.title),
     ...reportMeta("Revision", "REV " + data.revision),
     ...reportMeta("Filter", q ? q : "(all)"),
+    ...reportMeta(
+      "Field filter",
+      recordsFilterMeta(recordsAppliedFilter, saved.fields),
+    ),
     ...reportMeta("Sort", recordsSortMeta(recordsAppliedSort, data.fields)),
     ...reportMeta("Count", String(data.rows.length)),
   );
@@ -1424,6 +1505,51 @@ function renderReportFailure(message, className = "report-empty") {
   const scroll = $("record-report").querySelector(".report-scroll");
   scroll.replaceChildren(el("p", className, message));
 }
+async function reloadOpenReportAfterList(filterQ, seq, scope) {
+  void fetchReportSummary(filterQ, seq, scope);
+  const data = await request(
+    "report?" +
+      new URLSearchParams(reportListQuery(filterQ, recordsAppliedSort)),
+  );
+  if (seq !== reportLoadSeq || scope !== reportScope()) return;
+  if (data.app !== saved.app) return;
+  recordsAppliedSort = normalizeRecordsSort(data.sort) ?? recordsAppliedSort;
+  reportDisplayedQ = filterQ;
+  const ready = renderReportView(data, filterQ);
+  $("btn-report-print").disabled = !ready;
+  $("btn-report-csv").disabled = !ready;
+}
+async function applyOpenReportFilter(nextFilter) {
+  if (!saved || !appContext || $("record-report")?.hidden) return;
+  const seq = reportLoadSeq;
+  const scope = reportScope();
+  const filterQ = reportDisplayedQ;
+  if (recordDirty || importPreview) {
+    showReportStatus(
+      "Save or discard your open record or import before changing the filter.",
+    );
+    return;
+  }
+  clearReportStatus();
+  try {
+    const listSeq = recordsLoadSeq + 1;
+    await listRecords(1, filterQ, recordsAppliedSort, nextFilter);
+    if (recordsLoadSeq !== listSeq) return;
+    if (seq !== reportLoadSeq || scope !== reportScope()) return;
+    await reloadOpenReportAfterList(filterQ, seq, scope);
+  } catch (e) {
+    if (seq !== reportLoadSeq || scope !== reportScope()) return;
+    if ([401, 412].includes(e.status)) return failure(e);
+    const message =
+      e.status === 413
+        ? e.message ||
+          "Too many matching records for one report. Narrow your search and try again."
+        : e.message || "Could not load the report. Please retry.";
+    renderReportFailure(message, "report-empty");
+    $("btn-report-print").disabled = true;
+    $("btn-report-csv").disabled = true;
+  }
+}
 async function resortOpenReport(columnBy) {
   if (!saved || !appContext || $("record-report")?.hidden) return;
   const next = nextRecordsSort(recordsAppliedSort, columnBy);
@@ -1446,17 +1572,7 @@ async function resortOpenReport(columnBy) {
     await listRecords(1, filterQ, next);
     if (recordsLoadSeq !== listSeq) return;
     if (seq !== reportLoadSeq || scope !== reportScope()) return;
-    const data = await request(
-      "report?" +
-        new URLSearchParams(reportListQuery(filterQ, recordsAppliedSort)),
-    );
-    if (seq !== reportLoadSeq || scope !== reportScope()) return;
-    if (data.app !== saved.app) return;
-    recordsAppliedSort = normalizeRecordsSort(data.sort) ?? next;
-    reportDisplayedQ = filterQ;
-    const ready = renderReportView(data, filterQ);
-    $("btn-report-print").disabled = !ready;
-    $("btn-report-csv").disabled = !ready;
+    await reloadOpenReportAfterList(filterQ, seq, scope);
   } catch (e) {
     if (seq !== reportLoadSeq || scope !== reportScope()) return;
     if ([401, 412].includes(e.status)) return failure(e);
@@ -1481,10 +1597,12 @@ async function openRecordReport(q) {
   $("btn-report-csv").disabled = true;
   const filterQ = q ?? recordsAppliedQ;
   const filterSort = recordsAppliedSort;
-  void fetchReportSummary(filterQ, seq, scope);
+  const filterSnap = recordsAppliedFilter;
+  void fetchReportSummary(filterQ, seq, scope, filterSnap);
   try {
     const data = await request(
-      "report?" + new URLSearchParams(reportListQuery(filterQ, filterSort)),
+      "report?" +
+        new URLSearchParams(reportListQuery(filterQ, filterSort, filterSnap)),
     );
     if (seq !== reportLoadSeq || scope !== reportScope()) return;
     if (data.app !== saved.app) return;
@@ -1722,20 +1840,27 @@ async function members() {
     }
   }
 }
-async function listRecords(page = 1, q = recordsAppliedQ, sort = recordsAppliedSort) {
+async function listRecords(
+  page = 1,
+  q = recordsAppliedQ,
+  sort = recordsAppliedSort,
+  filter = recordsAppliedFilter,
+) {
   const seq = ++recordsLoadSeq;
   const scope = reportScope();
   const result = await request(
-    "records?" + new URLSearchParams(recordsListQuery(page, q, sort)),
+    "records?" + new URLSearchParams(recordsListQuery(page, q, sort, filter)),
   );
   if (seq !== recordsLoadSeq || scope !== reportScope()) return;
   recordsAppliedQ = q;
   recordsAppliedSort = normalizeRecordsSort(result.sort) ?? sort;
+  recordsAppliedFilter = normalizeRecordsFilter(result.filter);
   if (page > 1 && !result.records.length)
     return listRecords(
       Math.max(1, Math.ceil(result.total / 20)),
       q,
       recordsAppliedSort,
+      recordsAppliedFilter,
     );
   if (result.revision !== saved.revision) {
     resetData();
@@ -1767,6 +1892,27 @@ async function listRecords(page = 1, q = recordsAppliedQ, sort = recordsAppliedS
   const go = el("button", "btn btn-sm btn-secondary", "Search");
   go.type = "submit";
   toolbar.append(el("h2", "", recordsLabel), search, go);
+  const listSort = recordsAppliedSort;
+  if (recordsAppliedFilter) {
+    const chip = el("div", "records-filter");
+    chip.append(el("span", "", recordsFilterMeta(recordsAppliedFilter, saved.fields)));
+    const clearFilter = el("button", "", "Clear filter");
+    clearFilter.type = "button";
+    clearFilter.onclick = () =>
+      confirmLoss(async () => {
+        await listRecords(1, q, listSort, null);
+        if ($("record-report")?.hidden) return;
+        const seq = reportLoadSeq;
+        const scope = reportScope();
+        try {
+          await reloadOpenReportAfterList(q, seq, scope);
+        } catch (e) {
+          if ([401, 412].includes(e.status)) failure(e);
+        }
+      });
+    chip.append(clearFilter);
+    toolbar.append(chip);
+  }
   const recordsBar = el("div", "data-toolbar");
   recordsBar.append(
     button("Report", () => work(() => openRecordReport(recordsAppliedQ))),
@@ -1775,7 +1921,6 @@ async function listRecords(page = 1, q = recordsAppliedQ, sort = recordsAppliedS
     ),
   );
   const editor = el("div");
-  const listSort = recordsAppliedSort;
   const applySort = (columnBy) =>
     confirmLoss(() =>
       listRecords(1, recordsAppliedQ, nextRecordsSort(listSort, columnBy)),
