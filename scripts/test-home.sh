@@ -96,7 +96,7 @@ lr() {
 api() {
   local method=$1 path=$2 out=$3
   shift 3
-  curl --noproxy '*' --resolve "$RESOLVE" --cacert "$FORMALYS_HOME/ca.crt" \
+  curl --noproxy '*' --resolve "$RESOLVE" --cacert "$FORMALYS_HOME/tls/ca.crt" \
     --proto '=https' --tlsv1.2 --silent --show-error --max-time 15 \
     -b "$work/cookies.txt" -c "$work/cookies.txt" \
     -X "$method" -o "$out" -w '%{http_code}' \
@@ -121,7 +121,7 @@ print(eval(sys.argv[2]))' "$1" "$2"
 wait_ready() {
   local i code
   for ((i = 0; i < 60; i++)); do
-    code=$(curl --noproxy '*' --resolve "$RESOLVE" --cacert "$FORMALYS_HOME/ca.crt" \
+    code=$(curl --noproxy '*' --resolve "$RESOLVE" --cacert "$FORMALYS_HOME/tls/ca.crt" \
       --silent --max-time 2 -o /dev/null -w '%{http_code}' "$ORIGIN/api/context" 2>/dev/null) || code=000
     [[ $code == 200 ]] && return 0
     sleep 0.5
@@ -131,7 +131,7 @@ wait_ready() {
 
 stopped_ok() {
   local code
-  code=$(curl --noproxy '*' --resolve "$RESOLVE" --cacert "$FORMALYS_HOME/ca.crt" \
+  code=$(curl --noproxy '*' --resolve "$RESOLVE" --cacert "$FORMALYS_HOME/tls/ca.crt" \
     --silent --max-time 2 -o /dev/null -w '%{http_code}' "$ORIGIN/api/context" 2>/dev/null) || code=000
   [[ $code != 200 ]]
 }
@@ -175,7 +175,7 @@ json_ok "$work/resp.json" "d.get('origin') == '$ORIGIN' and d.get('env') == 'DEV
   || die "context does not match origin or DEV"
 pass "public context over trusted HTTPS"
 
-code=$(curl --noproxy '*' --resolve "$RESOLVE" --cacert "$FORMALYS_HOME/ca.crt" \
+code=$(curl --noproxy '*' --resolve "$RESOLVE" --cacert "$FORMALYS_HOME/tls/ca.crt" \
   --proto '=https' --tlsv1.2 --silent --max-time 15 -o "$work/resp.json" -w '%{http_code}' \
   "$ORIGIN/api/form") || die "unauthenticated request failed"
 [[ $code == 401 ]] || die "GET /api/form without a session returned $code"
