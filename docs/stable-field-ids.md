@@ -12,8 +12,9 @@ identities and synthetic records only.
 - An ID is never reused, never derived from the label or the position, and never
   chosen by the client.
 - Clients echo the ID the server returned for each existing field when they save
-  the form. In a request that includes IDs, a field without an ID is new. An unknown ID, a foreign app's ID, or
-  the same ID used twice in one form returns `422`.
+  the form. Send `X-Formalys-Field-Ids: 1` when using field identities, including
+  when replacing every field. Omitted IDs then always describe new fields.
+  An unknown ID, a foreign app's ID, or the same ID used twice returns `422`.
 - Renaming a field with its ID keeps that identity. Older clients may omit all IDs for compatible edits in place. Moving an existing label to a different position while records exist requires IDs.
 
 ## Storage binds to IDs

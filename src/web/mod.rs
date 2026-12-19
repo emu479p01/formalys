@@ -316,7 +316,17 @@ async fn api(
             "/api/export" => Action::Data(Data::Export),
             "/api/import" => Action::Data(Data::Import(bytes.to_vec())),
             "/api/import-csv" => Action::Data(Data::ImportCsv(bytes.to_vec())),
-            "/api/form" if method == Method::POST => Action::Save(bytes.to_vec()),
+            "/api/form" if method == Method::POST => {
+                let field_ids = header::HeaderName::from_static("x-formalys-field-ids");
+                if h.contains_key(&field_ids) {
+                    if single(&h, field_ids) != Some("1") {
+                        return Err(Error(400, "invalid field identity mode"));
+                    }
+                    Action::SaveWithFieldIds(bytes.to_vec())
+                } else {
+                    Action::Save(bytes.to_vec())
+                }
+            }
             _ => Action::Read,
         };
         let scope = if h.contains_key("x-formalys-scope") {

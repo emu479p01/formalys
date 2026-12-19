@@ -123,6 +123,8 @@ async function request(path, data) {
   const opts = { headers, cache: "no-store" };
   if (data) {
     headers["Content-Type"] = "application/json";
+    if (path === "form" && savedFormUsesFieldIds())
+      headers["X-Formalys-Field-Ids"] = "1";
     opts.method = "POST";
     opts.body = JSON.stringify(data);
   }

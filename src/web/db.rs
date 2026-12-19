@@ -213,6 +213,7 @@ pub enum Action {
     Data(super::records::Request),
     Read,
     Save(Vec<u8>),
+    SaveWithFieldIds(Vec<u8>),
     History(history::Query),
     Restore(Vec<u8>),
     Audit,
@@ -312,15 +313,21 @@ pub fn scoped(
             let events=stmt.query_map([&app],|r|Ok(json!({"at":r.get::<_,i64>(0)?,"user":r.get::<_,String>(1)?,"action":r.get::<_,String>(2)?,"revision":r.get::<_,i64>(3)?,"ok":r.get::<_,bool>(4)?,"target":r.get::<_,Option<String>>(5)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
             json!({"events":events})
         }
-        Action::Read | Action::Save(_) => {
-            if let Action::Save(bytes) = action {
+        Action::Read | Action::Save(_) | Action::SaveWithFieldIds(_) => {
+            let save = match action {
+                Action::Save(bytes) => Some((bytes, false)),
+                Action::SaveWithFieldIds(bytes) => Some((bytes, true)),
+                _ => None,
+            };
+            if let Some((bytes, explicit_ids)) = save {
                 let proposed = serde_json::from_slice::<Form>(&bytes);
                 let accepted = match proposed {
                     _ if !editable => Err(Error(403, "read-only form")),
                     Ok(f) if f.valid() && f.revision == form.revision => has_records(&tx, &app)
                         .and_then(|records| {
                             let viewed = views::referenced(&tx, &app)?;
-                            let next = fields::identify(&form, f, records, &viewed, LOCKED)?;
+                            let next =
+                                fields::identify(&form, f, explicit_ids, records, &viewed, LOCKED)?;
                             if evolves(&tx, &app, &form, &next)? {
                                 Ok(next)
                             } else {
@@ -3990,6 +3997,30 @@ mod field_id_tests {
     fn refused(result: Result<Value>) -> (u16, &'static str) {
         let e = result.unwrap_err();
         (e.0, e.1)
+    }
+
+    #[test]
+    fn replacing_every_field_in_identity_mode_never_inherits_ids() {
+        let mut app = App::new(json!([text("Name")]));
+        let ids = app.ids();
+        let replacement =
+            json!({"revision":app.form().revision,"title":"Inventory","fields":[text("Name")]});
+        app.run(Action::SaveWithFieldIds(
+            replacement.to_string().into_bytes(),
+        ))
+        .unwrap();
+        assert_ne!(app.ids(), ids);
+
+        app.add(json!(["a"]));
+        let replacement =
+            json!({"revision":app.form().revision,"title":"Inventory","fields":[text("Name")]});
+        assert_eq!(
+            refused(app.run(Action::SaveWithFieldIds(
+                replacement.to_string().into_bytes()
+            ))),
+            (409, "fields locked while records exist")
+        );
+        assert_eq!(app.rows(), json!([["a"]]));
     }
 
     #[test]

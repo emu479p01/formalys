@@ -93,11 +93,12 @@ pub fn inherit(from: &[Field], to: &mut [Field]) {
 pub fn identify(
     current: &Form,
     mut next: Form,
+    explicit_ids: bool,
     records: bool,
     viewed: &HashSet<String>,
     locked: Error,
 ) -> Result<Form> {
-    if next.fields.iter().any(|f| f.id.is_some()) {
+    if explicit_ids || next.fields.iter().any(|f| f.id.is_some()) {
         let mut known: HashSet<&str> = current
             .fields
             .iter()
