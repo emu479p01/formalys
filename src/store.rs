@@ -136,6 +136,9 @@ fn perform(
 ) -> Reply {
     match (actor, command, args) {
         ("operator", "create", [admin]) => {
+            if app == "system" {
+                return Err("reserved app name".into());
+            }
             principal(admin)?;
             if db
                 .execute("INSERT OR IGNORE INTO apps VALUES(?)", [app])

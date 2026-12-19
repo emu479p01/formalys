@@ -175,3 +175,73 @@ fn unsupported_packages_do_not_enter_history_or_audit_payloads() {
         .unwrap();
     assert_eq!(count, 0);
 }
+
+#[test]
+fn reserved_name_cannot_mix_bootstrap_and_app_history() {
+    let (_env, mut store) = Sandbox::new("reserved");
+    assert!(
+        store
+            .execute("operator", "create", "system", &["alice".into()], None)
+            .is_err()
+    );
+    assert!(
+        store
+            .execute("alice", "access", "system", &[], None)
+            .is_err()
+    );
+}
+
+#[test]
+fn rollback_requires_predecessor_and_invalidates_previews() {
+    let (env, mut store) = Sandbox::new("rollback");
+    let rollback = |s: &mut Store, rev: &str| {
+        s.execute("deployer", "rollback", "inventory", &[rev.into()], None)
+    };
+    let preview = |s: &mut Store, body: &[u8]| {
+        s.execute(
+            "deployer",
+            "preview",
+            "inventory",
+            &["file".into()],
+            Some(body),
+        )
+        .unwrap()
+    };
+    let apply = |s: &mut Store, body: &[u8], token: String| {
+        s.execute(
+            "deployer",
+            "apply",
+            "inventory",
+            &["file".into(), token],
+            Some(body),
+        )
+    };
+    let first = preview(&mut store, V1);
+    apply(&mut store, V1, first).unwrap();
+    assert!(rollback(&mut store, "1").is_err());
+    let v2 = br#"{"schema":1,"app":"inventory","version":2,"title":"Second"}"#;
+    let second = preview(&mut store, v2);
+    apply(&mut store, v2, second).unwrap();
+    let v3 = br#"{"schema":1,"app":"inventory","version":3,"title":"Third"}"#;
+    let stale = preview(&mut store, v3);
+    assert!(rollback(&mut store, "1").is_err());
+    rollback(&mut store, "2").unwrap();
+    assert!(apply(&mut store, v3, stale).is_err());
+    rollback(&mut store, "3").unwrap();
+    assert_eq!(
+        store
+            .execute("alice", "access", "inventory", &[], None)
+            .unwrap(),
+        "role=admin revision=4 version=2"
+    );
+    let db = Connection::open(&env.0).unwrap();
+    db.execute("DELETE FROM history WHERE app='inventory' AND rev=3", [])
+        .unwrap();
+    assert!(rollback(&mut store, "4").is_err());
+    assert_eq!(
+        store
+            .execute("alice", "access", "inventory", &[], None)
+            .unwrap(),
+        "role=admin revision=4 version=2"
+    );
+}
