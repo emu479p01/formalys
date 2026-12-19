@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.11.0 — 2026-12-19
+
+- Click any column header in Records to sort by it; click again to reverse. Blank values always come last, and the sort stays while you page and search.
+- The printable report and the CSV download use the same sort and search as the Records list. Sorting from inside the report re-sorts the list too, and an open, unsaved record edit is kept rather than discarded.
+- Numbers and references sort numerically, Yes/No puts No first, and text sorts without regard to case. The default remains newest first.
+- The records and report APIs accept optional `sort` and `dir`; the summary does not. The database schema is unchanged.
+
 ## 0.10.0 — 2026-12-19
 
 - The report panel now shows a summary: for each choice and Yes/No field, a bar chart with the count and share of each value across all matching records, including values with no records, blanks and values from older options.
