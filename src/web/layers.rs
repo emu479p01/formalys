@@ -119,9 +119,12 @@ pub struct Core {
 
 impl Core {
     pub fn parse(bytes: &[u8]) -> Result<Self> {
+        // The limit applies to the canonical form that export carries, so a
+        // compact spelling such as arrays cannot publish a version that a
+        // portable package would refuse.
         serde_json::from_slice::<Self>(bytes)
             .ok()
-            .filter(Self::valid)
+            .filter(|c| c.valid() && serde_json::json!(c).to_string().len() <= MAX_CORE_BYTES)
             .ok_or(Error(422, "invalid core file"))
     }
 

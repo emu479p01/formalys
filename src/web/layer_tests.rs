@@ -2,7 +2,7 @@
 use super::{
     Context, db,
     db::{Action, Result},
-    layers::Layer,
+    layers::{Layer, MAX_CORE_BYTES},
     operator,
     records::Request as Data,
 };
@@ -923,4 +923,41 @@ async fn form_route_takes_only_one_exact_layer_name() {
         .await
         .unwrap_err();
     assert_eq!(refused.0, 403);
+}
+
+#[test]
+fn a_compact_core_over_the_canonical_limit_is_not_published() {
+    // Arrays omit the field names, so a file can fit 32 KiB while the
+    // canonical form that a portable package carries does not.
+    let spelled = |width: usize| {
+        let fields: Vec<(Value, Value)> = (0..32)
+            .map(|f| {
+                let options: Vec<String> = (0..30).map(|o| format!("{f:02}{o:02}{}", "x".repeat(width))).collect();
+                let key = format!("f{f:02}");
+                let label = format!("Field {f:02}");
+                (
+                    json!({"key":key,"label":label,"kind":"choice","required":false,"options":options}),
+                    json!([key, label, "choice", false, options]),
+                )
+            })
+            .collect();
+        let (canonical, compact): (Vec<_>, Vec<_>) = fields.into_iter().unzip();
+        (
+            json!({"core":"asset","version":1,"title":"Asset","fields":canonical}),
+            json!(["asset", 1, "Asset", compact]),
+        )
+    };
+    let (canonical, compact) = (0..76)
+        .map(spelled)
+        .find(|(canonical, _)| canonical.to_string().len() > MAX_CORE_BYTES)
+        .unwrap();
+    assert!(compact.to_string().len() <= MAX_CORE_BYTES);
+    let mut lab = Lab::new();
+    let before = lab.dump();
+    for file in [&compact, &canonical] {
+        let err = operator::publish(&mut lab.db, &lab.c, file.to_string().as_bytes()).unwrap_err();
+        assert_eq!(err.0, 422);
+    }
+    assert_eq!(lab.dump(), before);
+    lab.publish(&asset()).unwrap();
 }
