@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.21.0 — 2026-12-20
+
+- New operator command `core-change-impact CORE VERSION` for one DEV instance. Before moving apps to another version of a shared core, the operator sees in one report every app bound to that core and whether moving it to the target version is Safe, Blocked or Unchanged, for an upgrade or a rollback.
+- The report gives the number of apps in each outcome and groups blockers into data, views, layers and unsupported, each with the number of apps and blockers and a step to take. Each app lists its current version, app revision, direction and every blocker with the field, label, option and layer involved and counts of affected records or saved views. The verdict per app is the same as in Designer's Installed versions panel and `core-change-preview`.
+- The command is read only and operator only. It writes nothing: no previews, tokens, bindings, forms, records, views or audit events. It runs in DEV only (UAT and PROD are refused), an unknown core version is refused, and apps bound to other cores or to no core are never read or listed. There is no web page, no new permission and no change to who can do what.
+- The report is a snapshot. It applies nothing and there is no bulk apply: move one app at a time with `core-change-preview APP CORE VERSION` and `core-change-apply TOKEN`, which check the app's version and revision again. Run the report again after a change to see the current state.
+- Limits: at most 1000 apps bound to one core. With more, the command stops before assessing any app. The report shows field IDs, labels, option names and counts from the form definitions only, never record values, saved-view names or tokens.
+- Upgrade: the web schema stays 9 and 0.21 adds no migration, so a 0.19 or 0.20 database opens as is. Take a stopped backup with the 0.21 kit after upgrading. An installation still on 0.18 or older is upgraded to schema 9 on first open: stop Formalys and take an offline backup with the matching old kit first, and keep that kit. Verify or recover a schema 8 backup only with the 0.18 kit.
+- Checked with Rust tests, DOM tests, 14 HTTPS smoke suites (including a new impact-summary suite with Designer and command-line parity, read-only and redaction checks), the Native kit, recovery, the staged Compose configuration and the Compose entrypoint on synthetic data. Docker Engine and real-browser QA were not run.
+
 ## 0.20.0 — 2026-12-19
 
 - Before the operator changes an app's core version, a signed-in DEV designer of that app can assess any installed version in Designer under **Installed versions**: an upgrade to a newer version or a rollback to an older one. The current version is marked and cannot be selected.

@@ -6,6 +6,8 @@ mod fields;
 mod form;
 mod history;
 #[cfg(test)]
+mod impact_summary_tests;
+#[cfg(test)]
 mod impact_tests;
 #[cfg(test)]
 mod layer_tests;
@@ -68,6 +70,7 @@ const USAGE: &str = "formalys-web COMMAND DB INSTANCE DEV|UAT|PROD https://HOST.
   core-import FILE
   core-change-preview APP CORE VERSION
   core-change-apply TOKEN
+  core-change-impact CORE VERSION
   layer-grant USER APP LOC|CUS
   layer-revoke USER APP LOC|CUS";
 /// A small regular file holding one core version or a core package.
@@ -183,6 +186,11 @@ pub async fn run(args: &[String]) -> Result<()> {
         ("core-change-apply", [token]) => {
             let mut conn = db::open(path, &c, false)?;
             println!("{}", operator::change_apply(&mut conn, &c, token)?);
+        }
+        ("core-change-impact", [core, version]) => {
+            let version = number(version)?;
+            let mut conn = db::open(path, &c, false)?;
+            println!("{}", operator::change_impact(&mut conn, &c, core, version)?);
         }
         (command @ ("layer-grant" | "layer-revoke"), [user, app, layer]) => {
             let mut conn = db::open(path, &c, false)?;
