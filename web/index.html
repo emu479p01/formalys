@@ -7,6 +7,13 @@
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/records.css">
   <link rel="stylesheet" href="/catalog.css">
+  <style>
+    body.report-open > :not(#record-report) { display: none !important; }
+    .sr-only {
+      position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+      overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+    }
+  </style>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -381,5 +388,15 @@
       </section>
     </main>
   </div>
+
+  <section id="record-report" class="report-panel" hidden aria-labelledby="record-report-heading">
+    <div class="report-actions">
+      <h1 id="record-report-heading" class="sr-only">Record report</h1>
+      <button id="btn-report-close" class="btn btn-secondary btn-sm" type="button">Close</button>
+      <button id="btn-report-print" class="btn btn-primary btn-sm" type="button" disabled>Print</button>
+    </div>
+    <dl class="report-meta" aria-label="Report summary"></dl>
+    <div class="report-scroll" tabindex="-1" role="region" aria-label="Report table"></div>
+  </section>
 </body>
 </html>
