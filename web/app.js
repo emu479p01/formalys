@@ -1223,12 +1223,12 @@ function applyDesignerAccess() {
 }
 async function switchDesignerLayer(layer) {
   resetFieldProvenance();
-  draftInheritLabels.clear();
   const view = await request(formApiPath(layer));
   designerLayer = layer;
   if (view.layers) saved.layers = view.layers;
   layerBaseline = structuredClone(formData(view));
   draft = structuredClone(layerBaseline);
+  draftInheritLabels.clear();
   $("form-title-input").value = draft.title;
   dirty = false;
   latest = null;
