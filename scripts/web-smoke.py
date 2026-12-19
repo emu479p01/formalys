@@ -436,6 +436,22 @@ def form_payload(revision: int, title: str, fields: list[dict[str, Any]]) -> dic
     return {"revision": revision, "title": title, "fields": fields}
 
 
+def field_core(field: Any) -> Any:
+    """Compare form fields by the 0.16 positional contract, ignoring server-issued ids."""
+    if not isinstance(field, dict):
+        return field
+    core = {key: field.get(key) for key in ("label", "kind", "required")}
+    if "options" in field:
+        core["options"] = field.get("options")
+    return core
+
+
+def fields_match(got: Any, expected: Any) -> bool:
+    if not isinstance(got, list) or not isinstance(expected, list) or len(got) != len(expected):
+        return False
+    return all(field_core(left) == field_core(right) for left, right in zip(got, expected))
+
+
 def check_public(client: OriginClient, env: str, instance: str, origin: str, failures: list[str]) -> None:
     home = client.request("GET", "/", origin=None)
     js = client.request("GET", "/app.js", origin=None)

@@ -240,7 +240,7 @@ def check_starter(client: Any, cookie: str, failures: list[str]) -> dict[str, An
     if isinstance(body, dict):
         expect(body.get("revision") == 1, "history revision 1 mismatch", failures)
         expect(body.get("title") == STARTER_TITLE, "history revision 1 title mismatch", failures)
-        expect(body.get("fields") == STARTER_FIELDS, "history revision 1 fields mismatch", failures)
+        expect(WEB["fields_match"](body.get("fields"), STARTER_FIELDS), "history revision 1 fields mismatch", failures)
     form = get_form(client, cookie)
     expect(form.get("revision") == 1 and form.get("title") == STARTER_TITLE, "starter form mismatch", failures)
     return form
@@ -334,7 +334,7 @@ def check_save_snapshots(client: Any, cookie: str, failures: list[str]) -> dict[
     expect(second.status == 200, "structural save before lock failed", failures)
     latest = json_of(second) or {}
     expect(latest.get("revision") == 3, "structural save did not advance revision", failures)
-    expect(latest.get("fields") == LOCKED_FIELDS, "structural save fields mismatch", failures)
+    expect(WEB["fields_match"](latest.get("fields"), LOCKED_FIELDS), "structural save fields mismatch", failures)
 
     listed = json_of(history_list(client, cookie)) or {}
     expect(list_shape_ok(listed), "history list after saves shape mismatch", failures)
@@ -352,9 +352,9 @@ def check_save_snapshots(client: Any, cookie: str, failures: list[str]) -> dict[
         expect(mid.get("user") == "alice", "revision 2 snapshot user mismatch", failures)
 
     rev2 = json_of(history_revision(client, cookie, 2)) or {}
-    expect(rev2.get("title") == AUDIT_MARK and rev2.get("fields") == STARTER_FIELDS, "revision 2 form mismatch", failures)
+    expect(rev2.get("title") == AUDIT_MARK and WEB["fields_match"](rev2.get("fields"), STARTER_FIELDS), "revision 2 form mismatch", failures)
     rev3 = json_of(history_revision(client, cookie, 3)) or {}
-    expect(rev3.get("title") == "Inventory history" and rev3.get("fields") == LOCKED_FIELDS, "revision 3 form mismatch", failures)
+    expect(rev3.get("title") == "Inventory history" and WEB["fields_match"](rev3.get("fields"), LOCKED_FIELDS), "revision 3 form mismatch", failures)
     expect(AUDIT_MARK not in audit_blob(client, cookie), "audit leaked saved form title", failures)
     return latest if isinstance(latest, dict) else get_form(client, cookie)
 
@@ -526,7 +526,7 @@ def check_isolation(
 def check_field_lock_and_title_restore(client: Any, cookie: str, failures: list[str]) -> dict[str, Any]:
     form = get_form(client, cookie)
     revision = int(form.get("revision", 1))
-    if form.get("fields") != LOCKED_FIELDS:
+    if not WEB["fields_match"](form.get("fields"), LOCKED_FIELDS):
         saved = save_form(client, cookie, "alice", "inventory", revision, "Inventory locked fields", LOCKED_FIELDS)
         expect(saved.status == 200, "pre-lock structural save failed", failures)
         form = json_of(saved) or get_form(client, cookie)
@@ -548,13 +548,13 @@ def check_field_lock_and_title_restore(client: Any, cookie: str, failures: list[
     expect(denied(locked, {409}), "restore that changes locked fields was not 409", failures)
     after_lock = get_form(client, cookie)
     expect(after_lock.get("revision") == revision, "field-lock restore changed revision", failures)
-    expect(after_lock.get("fields") == LOCKED_FIELDS, "field-lock restore changed fields", failures)
+    expect(WEB["fields_match"](after_lock.get("fields"), LOCKED_FIELDS), "field-lock restore changed fields", failures)
 
     titled = save_form(client, cookie, "alice", "inventory", revision, "Inventory title lock", LOCKED_FIELDS)
     expect(titled.status == 200, "title edit with rows failed", failures)
     titled_form = json_of(titled) or {}
     title_rev = int(titled_form.get("revision", revision + 1))
-    expect(titled_form.get("fields") == LOCKED_FIELDS, "title edit changed locked fields", failures)
+    expect(WEB["fields_match"](titled_form.get("fields"), LOCKED_FIELDS), "title edit changed locked fields", failures)
     source_title_rev = revision
     restored = restore(client, cookie, "alice", "inventory", {"revision": title_rev, "source": source_title_rev})
     expect(restored.status == 200, "title-only restore with rows failed", failures)
@@ -563,7 +563,7 @@ def check_field_lock_and_title_restore(client: Any, cookie: str, failures: list[
     latest = get_form(client, cookie)
     source_form = json_of(history_revision(client, cookie, source_title_rev)) or {}
     expect(latest.get("title") == source_form.get("title"), "title restore did not apply source title", failures)
-    expect(latest.get("fields") == LOCKED_FIELDS, "title restore changed locked fields", failures)
+    expect(WEB["fields_match"](latest.get("fields"), LOCKED_FIELDS), "title restore changed locked fields", failures)
     expect(get_catalog(client, cookie) == catalog_before, "title restore mutated catalog", failures)
     records_after = json_of(list_records(client, cookie)) or {}
     expect(records_after.get("total") == records_before.get("total"), "title restore mutated record count", failures)

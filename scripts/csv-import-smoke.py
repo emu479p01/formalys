@@ -108,7 +108,7 @@ def save_form(
     )
     expect(saved.status == 200, f"{label} form save failed", failures)
     payload = json_of(saved) or {}
-    expect(payload.get("fields") == FIELDS, f"{label} saved fields mismatch", failures)
+    expect(WEB["fields_match"](payload.get("fields"), FIELDS), f"{label} saved fields mismatch", failures)
     return payload if isinstance(payload, dict) else form
 
 
