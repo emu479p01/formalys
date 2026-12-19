@@ -20,13 +20,68 @@ function view(name) {
     show("view-" + id, id === name);
   show("masthead-session", name === "workspace");
 }
+const FIELD_KINDS = [
+  "text",
+  "number",
+  "date",
+  "checkbox",
+  "choice",
+  "reference",
+];
+const TAB_FOR_MENU = {
+  designer: "tab-designer",
+  records: "tab-records",
+  members: "tab-members",
+};
 let pendingDraft;
 let saved,
   draft,
   latest,
   dirty = false,
   busy = false;
-const formData = ({ revision, title, fields }) => ({ revision, title, fields });
+let catalogSaved,
+  catalogDraft,
+  catalogDirty = false;
+let importPreview = null;
+const formData = ({ revision, title, fields }) => ({
+  revision,
+  title,
+  fields: fields.map(fieldShape),
+});
+const catalogData = ({ revision, name, description, menu }) => ({
+  revision,
+  name,
+  description,
+  menu: menu.map((m) => ({ id: m.id, label: m.label })),
+});
+function fieldShape(f) {
+  const out = {
+    label: f.label,
+    kind: f.kind,
+    required: f.required,
+  };
+  if (f.kind === "choice") out.options = [...(f.options || [])];
+  return out;
+}
+function validLabel(s, max = 80) {
+  return (
+    s.trim() &&
+    [...s].length <= max &&
+    s.trim() === s &&
+    !/[\x00-\x1f\x7f-\x9f]/u.test(s)
+  );
+}
+function validChoiceOptions(options) {
+  if (!Array.isArray(options) || options.length < 2 || options.length > 30)
+    return false;
+  const seen = new Set();
+  for (const raw of options) {
+    const s = String(raw).trim();
+    if (!s || [...s].length > 80 || seen.has(s.toLowerCase())) return false;
+    seen.add(s.toLowerCase());
+  }
+  return true;
+}
 async function request(path, data) {
   const headers = {};
   if (saved && path !== "login")
@@ -53,14 +108,16 @@ function alertBox(id, message) {
 }
 function signOut(message = "") {
   resetData();
-  saved = draft = latest = null;
-  dirty = false;
+  saved = draft = latest = catalogSaved = catalogDraft = null;
+  dirty = catalogDirty = false;
+  importPreview = null;
   $("login-form").reset();
   mask(true);
   for (const id of [
     "audit-tbody",
     "preview-fields",
     "field-list",
+    "catalog-form",
     "compare-draft-fields",
     "compare-server-fields",
   ])
@@ -89,8 +146,13 @@ function signOut(message = "") {
 }
 function failure(e) {
   if (e.status === 401 || e.status === 412) {
-    if (dirty && saved)
-      pendingDraft = { user: saved.user, app: saved.app, draft };
+    if (saved && (dirty || catalogDirty))
+      pendingDraft = {
+        user: saved.user,
+        app: saved.app,
+        draft: dirty ? draft : null,
+        catalogDraft: catalogDirty ? catalogDraft : null,
+      };
     return signOut(
       pendingDraft
         ? "Draft held in this tab. Sign in as the same designer to recover it. A different account or reload discards it."
@@ -117,8 +179,11 @@ async function work(fn) {
     $("btn-logout").disabled = false;
   }
 }
+function hasDraftChanges() {
+  return dirty || catalogDirty || recordDirty;
+}
 function confirmLoss(fn) {
-  if (!dirty && !recordDirty) return work(fn);
+  if (!hasDraftChanges()) return work(fn);
   text("confirm-bar-message", "Discard your unsaved changes?");
   show("confirm-bar", true);
   on("btn-confirm-yes", () => work(fn));
@@ -134,9 +199,11 @@ on("btn-logout", () =>
   }),
 );
 on("btn-reload", () => confirmLoss(load));
-on("btn-discard", () => confirmLoss(() => openForm(saved)));
+on("btn-discard", () =>
+  confirmLoss(() => openForm(saved, catalogSaved)),
+);
 window.addEventListener("beforeunload", (e) => {
-  if (dirty || pendingDraft || recordDirty) {
+  if (dirty || catalogDirty || pendingDraft || recordDirty) {
     e.preventDefault();
     e.returnValue = true;
   }
@@ -197,8 +264,11 @@ async function start() {
 }
 on("btn-retry-context", start);
 async function load() {
-  const current = await request("form");
-  openForm(current);
+  const [current, catalog] = await Promise.all([
+    request("form"),
+    request("catalog"),
+  ]);
+  openForm(current, catalog);
   const restore = pendingDraft;
   pendingDraft = null;
   if (
@@ -207,22 +277,48 @@ async function load() {
     current.user === restore.user &&
     current.app === restore.app
   ) {
-    draft = restore.draft;
-    $("form-title-input").value = draft.title;
-    renderFields();
+    if (restore.draft) {
+      draft = restore.draft;
+      $("form-title-input").value = draft.title;
+      renderFields();
+    }
+    if (restore.catalogDraft) {
+      catalogDraft = restore.catalogDraft;
+      renderCatalog();
+    }
     alertBox(
       "workspace-notice",
       "Draft recovered. Review your changes before saving.",
     );
-    if (draft.revision !== current.revision) await conflict(current);
+    if (restore.draft && draft.revision !== current.revision)
+      await conflict(current);
+    touchCatalog();
+    update();
   }
   await audit();
 }
-function openForm(data) {
+function applyMenuTabs() {
+  if (!catalogSaved) return;
+  const nav = document.querySelector(".data-tabs");
+  for (const item of catalogDraft.menu) {
+    const id = TAB_FOR_MENU[item.id];
+    if (!id) continue;
+    const btn = $(id);
+    btn.textContent = item.label;
+    btn.hidden = item.id === "members" && saved.is_admin !== true;
+    nav.append(btn);
+  }
+}
+function openForm(data, catalog) {
   resetData();
   saved = data;
+  catalogSaved = catalog ?? catalogSaved;
+  if (catalogSaved) {
+    catalogDraft = structuredClone(catalogData(catalogSaved));
+    catalogDirty = false;
+  }
+  importPreview = null;
   switchPane("designer");
-  show("tab-members", saved.is_admin === true);
   draft = structuredClone(formData(saved));
   latest = null;
   view("workspace");
@@ -245,14 +341,126 @@ function openForm(data) {
   text("readonly-detail", "You can try the form and review activity.");
   for (const id of ["btn-add-field-top", "btn-add-field-bottom", "btn-save"])
     show(id, saved.editable);
+  show("btn-save-catalog", saved.editable);
   $("form-title-input").readOnly = !saved.editable;
   $("form-title-input").value = draft.title;
+  renderCatalog();
+  applyMenuTabs();
   renderFields();
 }
+function renderCatalog() {
+  const host = $("catalog-form");
+  host.replaceChildren();
+  if (!catalogDraft) return;
+  const name = el("input", "text-input");
+  name.value = catalogDraft.name;
+  name.readOnly = !saved.editable;
+  name.maxLength = 80;
+  name.oninput = () => {
+    catalogDraft.name = name.value;
+    touchCatalog();
+  };
+  const description = el("textarea", "text-input catalog-description");
+  description.value = catalogDraft.description;
+  description.readOnly = !saved.editable;
+  description.maxLength = 300;
+  description.rows = 3;
+  description.oninput = () => {
+    catalogDraft.description = description.value;
+    touchCatalog();
+  };
+  host.append(
+    control("App name", name),
+    control("Description", description),
+    el("p", "field-hint", "Menu labels and order appear in the workspace tabs."),
+  );
+  const menuList = el("div", "catalog-menu-list");
+  catalogDraft.menu.forEach((item, i) => {
+    const row = el("div", "menu-row");
+    row.append(el("span", "menu-row-id", item.id));
+    const label = el("input", "text-input");
+    label.value = item.label;
+    label.readOnly = !saved.editable;
+    label.maxLength = 40;
+    label.oninput = () => {
+      item.label = label.value;
+      touchCatalog();
+    };
+    const moves = el("div", "menu-row-actions");
+    if (saved.editable) {
+      for (const [title, delta, disabled] of [
+        ["Move up", -1, i === 0],
+        ["Move down", 1, i === catalogDraft.menu.length - 1],
+      ]) {
+        const btn = el("button", "btn-row-tool", title);
+        btn.type = "button";
+        btn.disabled = disabled;
+        btn.onclick = () => {
+          catalogDraft.menu.splice(i, 1);
+          catalogDraft.menu.splice(i + delta, 0, item);
+          renderCatalog();
+          touchCatalog();
+        };
+        moves.append(btn);
+      }
+    }
+    row.append(control("Tab label", label), moves);
+    menuList.append(row);
+  });
+  host.append(menuList);
+  const err = el("p", "inline-error", "");
+  err.id = "catalog-error";
+  err.hidden = true;
+  host.append(err);
+  touchCatalog();
+}
+function touchCatalog() {
+  if (!catalogSaved || !catalogDraft) return;
+  catalogDirty =
+    JSON.stringify(catalogData(catalogDraft)) !==
+    JSON.stringify(catalogData(catalogSaved));
+  const labels = catalogDraft.menu.map((m) => m.label.toLowerCase());
+  const menuOk =
+    catalogDraft.menu.every((m) => validLabel(m.label, 40)) &&
+    new Set(labels).size === labels.length;
+  const nameOk = validLabel(catalogDraft.name, 80);
+  const descOk = [...catalogDraft.description].length <= 300;
+  const err = $("catalog-error");
+  if (err) {
+    const message =
+      nameOk && menuOk && descOk
+        ? ""
+        : "Use a unique app name (1–80), description up to 300 characters, and unique tab labels (1–40).";
+    err.textContent = message;
+    err.hidden = !message;
+  }
+  $("btn-save-catalog").disabled =
+    !catalogDirty || !nameOk || !menuOk || !descOk || !saved.editable;
+  show("btn-discard", dirty || catalogDirty);
+}
+on("btn-save-catalog", () =>
+  work(async () => {
+    const updated = await request("catalog", catalogDraft);
+    catalogSaved = updated;
+    catalogDraft = structuredClone(catalogData(updated));
+    catalogDirty = false;
+    applyMenuTabs();
+    renderCatalog();
+    alertBox("workspace-notice", "Studio settings saved.");
+    await audit();
+  }),
+);
 function control(name, input) {
   const label = el("label", "field-control");
   label.append(el("span", "field-control-label", name), input);
   return label;
+}
+function onKindChange(field, kind) {
+  field.kind = kind;
+  if (kind === "choice" && !field.options)
+    field.options = ["Option A", "Option B"];
+  if (kind !== "choice") delete field.options;
+  renderFields();
 }
 function renderFields(focus) {
   const list = $("field-list");
@@ -295,14 +503,13 @@ function renderFields(focus) {
       update();
     };
     const kind = el("select", "select-input");
-    for (const k of ["text", "number", "date", "checkbox"])
-      kind.add(new Option(k[0].toUpperCase() + k.slice(1), k));
+    for (const k of FIELD_KINDS)
+      kind.add(
+        new Option(k[0].toUpperCase() + k.slice(1), k),
+      );
     kind.value = f.kind;
     kind.disabled = !saved.editable;
-    kind.onchange = () => {
-      f.kind = kind.value;
-      update();
-    };
+    kind.onchange = () => onKindChange(f, kind.value);
     const toggle = el("label", "required-toggle", "Required");
     const box = el("input");
     box.type = "checkbox";
@@ -314,6 +521,30 @@ function renderFields(focus) {
     };
     toggle.prepend(box);
     grid.append(control("Label", input), control("Type", kind), toggle);
+    if (f.kind === "choice") {
+      const options = el("textarea", "text-input choice-options");
+      options.rows = 4;
+      options.readOnly = !saved.editable;
+      options.value = (f.options || []).join("\n");
+      options.placeholder = "One option per line (2–30 unique values)";
+      options.oninput = () => {
+        f.options = options.value
+          .split("\n")
+          .map((line) => line.trim())
+          .filter(Boolean);
+        update();
+      };
+      grid.append(control("Choices", options));
+    }
+    if (f.kind === "reference") {
+      grid.append(
+        el(
+          "p",
+          "field-hint",
+          "Values store a positive record ID from this app. Use the live preview or Records to pick a row.",
+        ),
+      );
+    }
     li.append(grid);
     list.append(li);
     if (i === focus) input.focus();
@@ -330,63 +561,141 @@ $("form-title-input").oninput = (e) => {
   draft.title = e.target.value;
   update();
 };
-function update() {
-  dirty = JSON.stringify(draft) !== JSON.stringify(formData(saved));
-  const fields = draft.fields;
-  const valid = (s) =>
-    s.trim() &&
-    [...s].length <= 80 &&
-    s.trim() === s &&
-    !/[\x00-\x1f\x7f-\x9f]/u.test(s);
+function fieldsValid(fields) {
   const labels = fields.map((f) => f.label.toLowerCase());
-  const invalid =
-    fields.some((f) => !valid(f.label)) ||
-    new Set(labels).size !== labels.length;
+  if (
+    fields.some((f) => !validLabel(f.label)) ||
+    new Set(labels).size !== labels.length
+  )
+    return false;
+  return fields.every(
+    (f) => f.kind !== "choice" || validChoiceOptions(f.options),
+  );
+}
+function displayValue(field, value) {
+  if (value === null) return "—";
+  if (field.kind === "reference") return "#" + value;
+  if (field.kind === "checkbox") return value ? "Yes" : "No";
+  return String(value);
+}
+const REF_SUGGEST_SIZE = 20;
+function referenceInputValidity(input, required) {
+  if (input.value === "") {
+    input.setCustomValidity(required ? "Enter a record ID." : "");
+    return;
+  }
+  const id = input.valueAsNumber;
+  input.setCustomValidity(
+    Number.isInteger(id) && id > 0
+      ? ""
+      : "Enter a positive whole record ID.",
+  );
+}
+function tuneReferenceInput(input, required) {
+  input.oninput = () => referenceInputValidity(input, required);
+}
+function fillRefDatalist(datalist, records, keepId) {
+  datalist.replaceChildren();
+  const seen = new Set();
+  for (const rec of records) {
+    seen.add(rec.id);
+    const opt = el("option");
+    opt.value = String(rec.id);
+    opt.label = "#" + rec.id;
+    datalist.append(opt);
+  }
+  if (
+    keepId != null &&
+    Number.isInteger(keepId) &&
+    keepId > 0 &&
+    !seen.has(keepId)
+  ) {
+    const opt = el("option");
+    opt.value = String(keepId);
+    opt.label = "#" + keepId;
+    datalist.append(opt);
+  }
+}
+function update() {
+  dirty =
+    JSON.stringify(draft) !==
+    JSON.stringify(formData(saved));
+  const fields = draft.fields;
+  const invalid = !fieldsValid(fields);
   alertBox(
     "form-title-error",
-    valid(draft.title)
+    validLabel(draft.title)
       ? ""
       : "Enter a title of 1–80 characters without outer spaces.",
   );
   alertBox(
     "fields-list-error",
-    invalid ? "Use unique labels of 1–80 characters without outer spaces." : "",
+    invalid
+      ? "Use unique labels. Choice fields need 2–30 unique trimmed options (1–80 characters each)."
+      : "",
   );
   text("ws-revision-pill", "REV " + draft.revision);
-  text("ws-dirty-pill", dirty ? "Unsaved" : "Saved");
+  text("ws-dirty-pill", dirty || catalogDirty ? "Unsaved" : "Saved");
   $("ws-dirty-pill").className =
-    "status-pill status-" + (dirty ? "dirty" : "saved");
+    "status-pill status-" + (dirty || catalogDirty ? "dirty" : "saved");
   text("preview-state-badge", dirty ? "Draft" : "Saved");
   text("field-count-badge", fields.length + " / 32 fields");
   text("title-char-count", [...draft.title].length + " / 80");
   text("payload-size-meta", new Blob([JSON.stringify(draft)]).size + " bytes");
   for (const id of ["btn-add-field-top", "btn-add-field-bottom"])
     $(id).disabled = fields.length >= 32;
-  show("btn-discard", dirty);
+  show("btn-discard", dirty || catalogDirty);
   $("btn-save").disabled =
-    !dirty || invalid || !valid(draft.title) || !$("conflict-panel").hidden;
+    !dirty ||
+    invalid ||
+    !validLabel(draft.title) ||
+    !$("conflict-panel").hidden;
   text("preview-pane-heading", draft.title || "Untitled form");
   text("preview-subtitle", "* Required fields");
   show("preview-check-result", false);
   const preview = $("preview-fields");
   preview.replaceChildren();
   for (const f of fields) {
-    const label = el(
-      "label",
-      f.kind === "checkbox" ? "preview-checkbox-row" : "preview-field",
-    );
-    const input = el("input", f.kind === "checkbox" ? "" : "text-input");
-    input.type = f.kind;
-    input.required = f.required;
     const title = el(
       "span",
       "preview-label",
       (f.label || "Untitled field") + (f.required ? " *" : ""),
     );
+  let input;
+    if (f.kind === "choice") {
+      const label = el("label", "preview-field");
+      input = el("select", "select-input");
+      input.required = f.required;
+      for (const opt of f.options || [])
+        input.add(new Option(opt, opt));
+      label.append(title, input);
+      preview.append(label);
+      continue;
+    }
+    if (f.kind === "reference") {
+      const label = el("label", "preview-field reference-picker");
+      input = el("input", "text-input");
+      input.type = "number";
+      input.min = "1";
+      input.step = "1";
+      input.required = f.required;
+      input.placeholder = "Record ID";
+      label.append(title, input);
+      preview.append(label);
+      continue;
+    }
+    const label = el(
+      "label",
+      f.kind === "checkbox" ? "preview-checkbox-row" : "preview-field",
+    );
+    input = el("input", f.kind === "checkbox" ? "" : "text-input");
+    input.type = f.kind;
+    input.required = f.required;
     if (f.kind === "checkbox") label.append(input, title);
     else label.append(title, input);
     preview.append(label);
   }
+  touchCatalog();
   if (latest) compare("draft", draft);
 }
 $("preview-form").onsubmit = (e) => {
@@ -409,13 +718,16 @@ function compare(which, data) {
   text(prefix + "rev", "REV " + data.revision);
   text(prefix + "title", data.title);
   $(prefix + "fields").replaceChildren(
-    ...data.fields.map((f) =>
-      el(
+    ...data.fields.map((f) => {
+      let extra = "";
+      if (f.kind === "choice" && f.options)
+        extra = " · " + f.options.join(", ");
+      return el(
         "li",
         "compare-field-item",
-        f.label + " · " + f.kind + (f.required ? " *" : ""),
-      ),
-    ),
+        f.label + " · " + f.kind + extra + (f.required ? " *" : ""),
+      );
+    }),
   );
 }
 async function conflict(current) {
@@ -440,7 +752,13 @@ on("btn-conflict-adopt", () => confirmLoss(load));
 on("btn-conflict-rebase", () => {
   if (!latest) return;
   const local = draft;
-  openForm(latest);
+  const localCatalog = catalogDirty ? catalogDraft : null;
+  openForm(latest, catalogSaved);
+  if (localCatalog) {
+    catalogDraft = localCatalog;
+    renderCatalog();
+    touchCatalog();
+  }
   draft = local;
   draft.revision = saved.revision;
   $("form-title-input").value = draft.title;
@@ -449,7 +767,7 @@ on("btn-conflict-rebase", () => {
 on("btn-save", () =>
   work(async () => {
     try {
-      openForm(await request("form", draft));
+      openForm(await request("form", draft), catalogSaved);
       alertBox("workspace-notice", "Revision " + saved.revision + " saved.");
     } catch (e) {
       if (e.status !== 409 || e.message.includes("fields locked")) throw e;
@@ -485,10 +803,10 @@ async function audit() {
 }
 on("btn-refresh-audit", () => work(audit));
 
-// Record input is always based on the persisted form, never the designer preview.
 let recordDirty = false;
 function resetData() {
   recordDirty = false;
+  importPreview = null;
   $("data-pane").replaceChildren();
 }
 function switchPane(name) {
@@ -508,8 +826,11 @@ on("tab-designer", () => {
 for (const name of ["records", "members"])
   on("tab-" + name, () =>
     confirmLoss(async () => {
-      const current = await request("form");
-      openForm(current);
+      const [current, catalog] = await Promise.all([
+        request("form"),
+        request("catalog"),
+      ]);
+      openForm(current, catalog);
       switchPane(name);
       if (name === "records") await listRecords();
       else await members();
@@ -543,12 +864,111 @@ function row(body, values) {
     tr.insertCell().textContent = value === null ? "—" : String(value);
   return tr;
 }
+function downloadJson(filename, data) {
+  const a = el("a");
+  a.href = URL.createObjectURL(
+    new Blob([JSON.stringify(data, null, 2)], {
+      type: "application/json",
+    }),
+  );
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+function transferPanel(canImport) {
+  const panel = el("section", "transfer-panel");
+  panel.append(
+    el("h2", "section-subheading", "Transfer"),
+    el(
+      "p",
+      "body-copy",
+      "Export this app’s records as JSON, or import a matching package after preview.",
+    ),
+  );
+  const actions = el("div", "transfer-actions");
+  actions.append(
+    button("Download export", () =>
+      work(async () => {
+        const pkg = await request("export");
+        downloadJson(saved.app + "-export.json", pkg);
+        alertBox("workspace-notice", "Export downloaded.");
+      }),
+    ),
+  );
+  if (canImport) {
+    const file = el("input", "text-input");
+    file.type = "file";
+    file.accept = "application/json,.json";
+    file.setAttribute("aria-label", "Import package file");
+    const previewBtn = button("Preview import", () =>
+      work(async () => {
+        const picked = file.files?.[0];
+        if (!picked) throw new Error("Choose an import file first.");
+        const text = await picked.text();
+        const pkg = JSON.parse(text);
+        importPreview = {
+          package: pkg,
+          ...(await request("import", { package: pkg })),
+        };
+        renderImportPreview(panel, importPreview);
+      }),
+    );
+    actions.append(control("Import file", file), previewBtn);
+  }
+  panel.append(actions);
+  const previewHost = el("div", "transfer-import-preview");
+  panel.append(previewHost);
+  return panel;
+}
+function renderImportPreview(panel, preview) {
+  const host = panel.querySelector(".transfer-import-preview");
+  host.replaceChildren();
+  if (!preview) return;
+  host.append(
+    el(
+      "p",
+      "body-copy",
+      "Preview: " +
+        preview.count +
+        " row(s) ready to append. Confirm to apply this package.",
+    ),
+  );
+  const actions = el("div", "transfer-actions");
+  actions.append(
+    button(
+      "Confirm import",
+      () =>
+        work(async () => {
+          await request("import", {
+            package: preview.package,
+            token: preview.token,
+          });
+          importPreview = null;
+          host.replaceChildren();
+          alertBox(
+            "workspace-notice",
+            "Imported " + preview.count + " record(s).",
+          );
+          await listRecords();
+          await audit();
+        }),
+      "primary",
+    ),
+    button("Cancel import", () => {
+      importPreview = null;
+      host.replaceChildren();
+    }),
+  );
+  host.append(actions);
+}
 async function members() {
   const result = await request("members");
   resetData();
   const toolbar = el("div", "data-toolbar");
+  const heading =
+    catalogSaved?.menu.find((m) => m.id === "members")?.label || "App Admin";
   toolbar.append(
-    el("h2", "", "App Admin"),
+    el("h2", "", heading),
     button("Refresh", () => work(members)),
   );
   $("data-pane").append(
@@ -608,6 +1028,9 @@ async function listRecords(page = 1, q = "") {
   }
   resetData();
   const pane = $("data-pane");
+  const recordsLabel =
+    catalogSaved?.menu.find((m) => m.id === "records")?.label || saved.title;
+  pane.append(transferPanel(result.can_write));
   const toolbar = el("form", "data-toolbar");
   const search = el("input", "text-input");
   search.type = "search";
@@ -622,7 +1045,7 @@ async function listRecords(page = 1, q = "") {
   const go = el("button", "btn btn-sm btn-secondary", "Search");
   go.type = "submit";
   toolbar.append(
-    el("h2", "", saved.title),
+    el("h2", "", recordsLabel),
     search,
     go,
     button("Refresh", () => confirmLoss(() => listRecords(page, q))),
@@ -645,7 +1068,10 @@ async function listRecords(page = 1, q = "") {
       ...(result.can_write ? ["Actions"] : []),
     ]);
     for (const record of result.records) {
-      const tr = row(body, [record.id, ...record.values]);
+      const values = saved.fields.map((field, i) =>
+        displayValue(field, record.values[i]),
+      );
+      const tr = row(body, [record.id, ...values]);
       if (!result.can_write) continue;
       tr.insertCell().append(
         button("Edit", () => edit(record)),
@@ -695,44 +1121,125 @@ async function listRecords(page = 1, q = "") {
   );
   pane.append(pager);
 }
-function editRecord(container, record, page, q) {
+async function editRecord(container, record, page, q) {
   const form = el("form", "data-form");
   form.append(
     el("h3", "", record ? "Edit record #" + record.id : "New record"),
   );
+  const refPickers = [];
+  let refSuggest = { page: 1, total: 0, records: [] };
+  let refPrev;
+  let refNext;
+  let refPagerInfo;
+  const hasReference = saved.fields.some((f) => f.kind === "reference");
+  if (hasReference) {
+    const refPager = el("div", "data-pager reference-suggest-pager");
+    refPrev = button("Previous IDs", () =>
+      loadRefSuggest(refSuggest.page - 1),
+    );
+    refPagerInfo = el("span", "");
+    refNext = button("Next IDs", () => loadRefSuggest(refSuggest.page + 1));
+    refPager.append(
+      el("span", "", "Suggested record IDs · "),
+      refPrev,
+      refPagerInfo,
+      refNext,
+    );
+    form.append(refPager);
+  }
+  async function loadRefSuggest(page) {
+    const list = await request(
+      "records?" + new URLSearchParams({ page: Math.max(1, page) }),
+    );
+    refSuggest = {
+      page: list.page,
+      total: list.total,
+      records: list.records,
+    };
+    if (refPagerInfo) {
+      const pages = Math.max(1, Math.ceil(refSuggest.total / REF_SUGGEST_SIZE));
+      refPagerInfo.textContent =
+        refSuggest.total +
+        " records · Page " +
+        refSuggest.page +
+        " of " +
+        pages;
+      refPrev.disabled = refSuggest.page <= 1;
+      refNext.disabled = refSuggest.page * REF_SUGGEST_SIZE >= refSuggest.total;
+    }
+    for (const { datalist, keepId } of refPickers) {
+      fillRefDatalist(datalist, refSuggest.records, keepId());
+    }
+  }
   const inputs = saved.fields.map((field, i) => {
-    const input = el("input", field.kind === "checkbox" ? "" : "text-input");
-    input.type = field.kind;
-    input.required = field.required;
-    input.autocomplete = "off";
-    if (field.kind === "text") {
-      input.oninput = () => {
-        const value = input.value;
-        const invalid =
-          value &&
-          (!value.trim() ||
-            [...value].length > 500 ||
-            /[\u0000-\u001f\u007f-\u009f]/u.test(value));
-        input.setCustomValidity(
-          invalid
-            ? "Enter up to 500 characters. Spaces alone and control characters are not allowed."
-            : "",
-        );
-      };
-    }
-    if (field.kind === "number") input.step = "any";
-    if (field.kind === "date") {
-      input.min = "0001-01-01";
-      input.max = "9999-12-31";
-    }
-    const value = record?.values[i];
-    if (field.kind === "checkbox") input.checked = value === true;
-    else input.value = value ?? "";
     const label = el("label", "", field.label + (field.required ? " *" : ""));
+    let input;
+    const value = record?.values[i];
+    if (field.kind === "choice") {
+      input = el("select", "select-input");
+      input.required = field.required;
+      if (!field.required) input.append(new Option("(none)", ""));
+      for (const opt of field.options || [])
+        input.add(new Option(opt, opt));
+      if (value !== null && value !== undefined) input.value = value;
+    } else if (field.kind === "reference") {
+      const wrap = el("div", "reference-picker");
+      input = el("input", "text-input");
+      input.type = "number";
+      input.min = "1";
+      input.step = "1";
+      input.required = field.required;
+      input.placeholder = "Record ID";
+      input.autocomplete = "off";
+      const datalist = el("datalist");
+      datalist.id = "ref-suggest-" + i;
+      input.setAttribute("list", datalist.id);
+      tuneReferenceInput(input, field.required);
+      if (value !== null && value !== undefined) input.value = String(value);
+      const keepId = () => {
+        if (input.value === "") return null;
+        const id = input.valueAsNumber;
+        return Number.isInteger(id) && id > 0 ? id : null;
+      };
+      refPickers.push({ datalist, keepId });
+      wrap.append(input, datalist);
+      label.className = "reference-picker";
+      label.append(wrap);
+      form.append(label);
+      return { input, field };
+    } else {
+      input = el("input", field.kind === "checkbox" ? "" : "text-input");
+      input.type = field.kind;
+      input.required = field.required;
+      input.autocomplete = "off";
+      if (field.kind === "text") {
+        input.oninput = () => {
+          const v = input.value;
+          const invalid =
+            v &&
+            (!v.trim() ||
+              [...v].length > 500 ||
+              /[\u0000-\u001f\u007f-\u009f]/u.test(v));
+          input.setCustomValidity(
+            invalid
+              ? "Enter up to 500 characters. Spaces alone and control characters are not allowed."
+              : "",
+          );
+        };
+      }
+      if (field.kind === "number") input.step = "any";
+      if (field.kind === "date") {
+        input.min = "0001-01-01";
+        input.max = "9999-12-31";
+      }
+      if (field.kind === "checkbox") input.checked = value === true;
+      else input.value = value ?? "";
+    }
     label.append(input);
     form.append(label);
-    return input;
+    return { input, field };
   });
+  if (hasReference) await loadRefSuggest(1);
   recordDirty = false;
   form.oninput = () => {
     recordDirty = true;
@@ -752,7 +1259,21 @@ function editRecord(container, record, page, q) {
   form.append(actions);
   form.onsubmit = (e) => {
     e.preventDefault();
-    const values = inputs.map((input, i) => {
+    for (const { input, field } of inputs) {
+      if (field.kind === "reference")
+        referenceInputValidity(input, field.required);
+    }
+    if (!form.checkValidity()) {
+      form.reportValidity();
+      return;
+    }
+    const values = inputs.map(({ input, field }, i) => {
+      if (field.kind === "choice" || field.kind === "reference") {
+        if (input.value === "") return null;
+        return field.kind === "reference"
+          ? input.valueAsNumber
+          : input.value;
+      }
       if (input.type === "checkbox")
         return record?.values[i] === null && !input.checked
           ? null
@@ -771,8 +1292,13 @@ function editRecord(container, record, page, q) {
           throw new Error(
             "The record or form changed. Copy any edits you need, then reopen Records to load the latest data.",
           );
+        if (e.status === 422)
+          throw new Error(
+            "Check field types and required values. Each reference must be a positive record ID that exists.",
+          );
         throw e;
       }
+      recordDirty = false;
       resetData();
       await listRecords(record ? page : 1, record ? q : "");
       await audit();
@@ -780,6 +1306,6 @@ function editRecord(container, record, page, q) {
     });
   };
   container.replaceChildren(form);
-  requestAnimationFrame(() => inputs[0]?.focus());
+  requestAnimationFrame(() => inputs[0]?.input.focus());
 }
 start();
