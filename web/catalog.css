@@ -11,8 +11,6 @@
   margin: 0.35rem 0 0; max-width: 68ch; font-size: 0.875rem; line-height: 1.5;
   color: var(--ink-muted); overflow-wrap: anywhere; word-break: break-word;
 }
-.catalog-description:empty { display: none; }
-.catalog-description + :is(.studio-grid, .data-pane, .catalog-panel) { margin-top: 1rem; }
 
 .transfer-panel {
   min-width: 0; margin-top: 1.25rem; padding: 1.15rem 1.25rem; background: var(--paper-subtle);

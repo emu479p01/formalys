@@ -177,10 +177,17 @@ function fill(el, value) {
   assert.equal($("tab-records").textContent, "Rows");
   assert.equal($("tab-designer").textContent, "Studio");
   const catalogName = d.querySelector("#catalog-form input");
+  const styles = d.createElement("style");
+  styles.textContent = fs.readFileSync("web/catalog.css", "utf8");
+  d.head.append(styles);
+  const description = d.querySelector("#catalog-form textarea");
+  assert.notEqual(w.getComputedStyle(description).display, "none");
+  fill(description, "Inventory demo");
   fill(catalogName, "Shelf tracker");
   await click("btn-save-catalog");
   assert.equal(catalog.revision, 2);
   assert.equal(catalog.name, "Shelf tracker");
+  assert.equal(catalog.description, "Inventory demo");
   await click("btn-add-field-top");
   assert.equal($("field-list").children.length, 2);
   fill($("field-list").lastChild.querySelector("input"), "ภาษาไทย <img>");
