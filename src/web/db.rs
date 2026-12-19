@@ -1,5 +1,5 @@
 use super::{
-    Context, fields,
+    Context, change, fields,
     form::Form,
     history,
     layers::{self, Layer},
@@ -66,32 +66,33 @@ pub fn open(path: &Path, c: &Context, init: bool) -> Result<Connection> {
 }
 fn migrate(db: &mut Connection) -> Result<()> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let layered = include_str!("migration_008.sql");
     let steps = [
         include_str!("migration_003.sql"),
         include_str!("migration_004.sql"),
         include_str!("migration_005.sql"),
         include_str!("migration_006.sql"),
     ];
-    let applied = match tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? {
+    let version = tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?;
+    // How many of the steps up to schema 6 are already in place.
+    let applied = match version {
         0 => 0,
         3 => 1,
         4 => 2,
         5 => 3,
-        6 => 4,
-        7 => {
-            tx.execute_batch(layered)?;
-            tx.commit()?;
-            return Ok(());
-        }
-        8 => return Ok(()),
+        6..=8 => 4,
+        9 => return Ok(()),
         _ => return Err(Error(400, "unsupported web schema version")),
     };
-    for step in &steps[applied..] {
-        tx.execute_batch(step)?;
+    if version < 7 {
+        for step in &steps[applied..] {
+            tx.execute_batch(step)?;
+        }
+        upgrade::to_7(&tx)?;
     }
-    upgrade::to_7(&tx)?;
-    tx.execute_batch(layered)?;
+    if version < 8 {
+        tx.execute_batch(include_str!("migration_008.sql"))?;
+    }
+    tx.execute_batch(include_str!("migration_009.sql"))?;
     tx.commit()?;
     Ok(())
 }
@@ -235,6 +236,8 @@ pub enum Action {
     /// The form as seen up to one layer of a layered app.
     ReadLayer(Layer),
     SaveLayer(Layer, Vec<u8>),
+    /// A designer's read-only look at versions of the app's own core.
+    CoreReview(Vec<u8>),
     History(history::Query),
     Restore(Vec<u8>),
     Audit,
@@ -310,6 +313,12 @@ pub fn scoped(
                 tx.commit()?;
             }
             return result;
+        }
+        Action::CoreReview(bytes) => {
+            if !editable {
+                return Err(FORBIDDEN);
+            }
+            change::review(&tx, &app, &bytes)?
         }
         Action::History(query) => {
             // Reading history stays available to designers where the form is read-only.
@@ -1002,7 +1011,7 @@ mod tests {
             db.execute_batch("DROP TABLE form_history").unwrap();
             migrate(&mut db).unwrap();
             migrate(&mut db).unwrap();
-            assert_eq!(version(&db), 8);
+            assert_eq!(version(&db), 9);
             let rows: i64 = db
                 .query_row(
                     "SELECT count(*) FROM form_history h JOIN forms f USING(app)
@@ -2267,7 +2276,7 @@ mod tests {
             db.execute_batch("DROP TABLE saved_views").unwrap();
             migrate(&mut db).unwrap();
             migrate(&mut db).unwrap();
-            assert_eq!(version(&db), 8);
+            assert_eq!(version(&db), 9);
             let forms: i64 = db
                 .query_row("SELECT count(*) FROM forms", [], |r| r.get(0))
                 .unwrap();
@@ -2287,9 +2296,9 @@ mod tests {
             }
         }
         let mut db = Connection::open_in_memory().unwrap();
-        db.execute_batch("PRAGMA user_version=9").unwrap();
+        db.execute_batch("PRAGMA user_version=10").unwrap();
         assert_eq!(migrate(&mut db).unwrap_err().0, 400);
-        assert_eq!(version(&db), 9);
+        assert_eq!(version(&db), 10);
     }
 
     #[test]
@@ -3238,7 +3247,7 @@ mod tests {
         assert_eq!(
             db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            8
+            9
         );
     }
 

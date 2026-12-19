@@ -148,6 +148,22 @@ pub(super) fn referenced(db: &Connection, app: &str) -> Result<HashSet<String>> 
         .collect())
 }
 
+/// The (field ID, option) pairs any saved view of the app filters by.
+pub(super) fn filtered(db: &Connection, app: &str) -> Result<HashSet<(String, String)>> {
+    let queries = db
+        .prepare("SELECT query FROM saved_views WHERE app=?")?
+        .query_map([app], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    Ok(queries
+        .iter()
+        .filter_map(|query| serde_json::from_str::<Stored>(query).ok()?.filter)
+        .filter_map(|filter| match filter.value {
+            Some(Operand::Text(option)) => Some((filter.field, option)),
+            _ => None,
+        })
+        .collect())
+}
+
 /// Rewrite a schema 6 positional query against the form it was saved under.
 /// `None` leaves an unreadable query as it is: it already lists as invalid.
 pub(super) fn upgrade(query: &str, saved_against: Option<&Form>) -> Option<String> {

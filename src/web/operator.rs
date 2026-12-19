@@ -1,12 +1,16 @@
 //! Trusted offline operator commands, run against the configured database:
 //! publish immutable ISV core versions, preview and apply them to one app, and
 //! grant designers the LOC or CUS layer. None of this is reachable from the web.
+//! `core-change-*` moves an app to any version of its core with a single-use
+//! token; `core-preview` and `core-apply` only move forward.
 use super::{
-    Context, db,
+    Context,
+    change::{self, Change},
+    db,
     db::{Error, Result},
     fields,
-    form::Form,
-    layers::{self, Clash, Core, Layer, Stack},
+    layers::{self, Core, Layer},
+    portable,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
@@ -14,8 +18,11 @@ use serde_json::{Value, json};
 // The @ prefix distinguishes offline operations from any web principal.
 const OPERATOR: &str = "@operator";
 const DEV_ONLY: Error = Error(403, "layer changes are allowed in DEV only");
+const PREVIEW_SECONDS: i64 = 600;
+const SPENT: Error = Error(409, "change preview expired or already used, preview again");
+const STALE: Error = Error(409, "app changed since the preview, preview again");
 
-fn dev(c: &Context) -> Result<()> {
+pub(super) fn dev(c: &Context) -> Result<()> {
     if c.env == "DEV" {
         Ok(())
     } else {
@@ -24,7 +31,13 @@ fn dev(c: &Context) -> Result<()> {
 }
 
 /// One successful operator action in the app's audit log.
-fn audit(db: &Connection, app: &str, action: &str, revision: i64, target: &str) -> Result<()> {
+pub(super) fn audit(
+    db: &Connection,
+    app: &str,
+    action: &str,
+    revision: i64,
+    target: &str,
+) -> Result<()> {
     db.execute(
         "INSERT INTO events(app,user,action,revision,ok,target) VALUES(?,?,?,?,1,?)",
         params![app, OPERATOR, action, revision, target],
@@ -61,6 +74,7 @@ pub fn publish(db: &mut Connection, c: &Context, bytes: &[u8]) -> Result<Value> 
         params![core.core, core.version, json!(core).to_string()],
     )?;
     let target = format!("{}@{}", core.core, core.version);
+    portable::reserve(&tx, &core.core)?;
     audit(&tx, "system", "core.publish", 0, &target)?;
     tx.commit()?;
     Ok(json!({"ok":true,"core":core.core,"version":core.version}))
@@ -84,90 +98,25 @@ pub fn list(db: &mut Connection) -> Result<Value> {
     Ok(json!({"cores":cores}))
 }
 
-/// What applying a core version to an app would publish.
-struct Plan {
-    current: Form,
-    next: Form,
-    from: i64,
-    records: i64,
-    stack: Stack,
-}
-
-/// Shared by preview and apply, inside the caller's transaction.
-fn plan(db: &Connection, app: &str, name: &str, version: i64) -> Result<Plan> {
-    let current = db::load(db, app)?;
+/// The forward-only checks of `core-preview` and `core-apply`, inside the
+/// caller's transaction.
+fn plan(db: &Connection, app: &str, name: &str, version: i64) -> Result<Change> {
     let bound = layers::load(db, app)?;
     let from = match &bound {
-        Some(stack) if stack.core.core != name => {
-            return Err(Error(409, "app is bound to a different core"));
-        }
-        Some(stack) => stack.core.version,
-        None => 0,
+        Some(stack) if stack.core.core == name => stack.core.version,
+        _ => 0,
     };
     if version <= from {
         return Err(Error(409, "app is already at this core version or newer"));
     }
-    let core = layers::core(db, name, version)?.ok_or(Error(404, "unknown core version"))?;
-    let stack = match bound {
-        Some(mut stack) => {
-            stack.core = core;
-            stack
-        }
-        None => {
-            let mut stack = Stack::new(core);
-            stack.adopt(&current);
-            stack
-        }
-    };
-    let next = stack.effective(&current).map_err(|clash: Clash| {
-        eprintln!("{}: {}", clash.reason, clash.detail);
-        Error::from(clash)
-    })?;
-    let records: i64 = db.query_row("SELECT count(*) FROM records WHERE app=?", [app], |r| {
-        r.get(0)
-    })?;
-    if records > 0 && !fields::compatible(&current, &next) {
+    let plan = change::compose(db, app, name, version)?;
+    if plan.records > 0 && !fields::compatible(&plan.current, &plan.next) {
         return Err(Error(
             409,
             "not compatible with stored records, new fields must be optional",
         ));
     }
-    Ok(Plan {
-        current,
-        next,
-        from,
-        records,
-        stack,
-    })
-}
-
-impl Plan {
-    fn report(&self, app: &str) -> Value {
-        let (mut added, mut relabelled, mut options) = (Vec::new(), Vec::new(), Vec::new());
-        for field in &self.next.fields {
-            let Some(old) = self.current.fields.iter().find(|f| f.id == field.id) else {
-                added.push(json!(field));
-                continue;
-            };
-            if old.label != field.label {
-                relabelled.push(json!({"id":field.id,"from":old.label,"to":field.label}));
-            }
-            let before = old.options.as_deref().unwrap_or_default();
-            let new: Vec<&String> = field
-                .options
-                .iter()
-                .flatten()
-                .filter(|o| !before.contains(o))
-                .collect();
-            if !new.is_empty() {
-                options.push(json!({"id":field.id,"options":new}));
-            }
-        }
-        json!({"app":app,"core":self.stack.core.core,"from_version":self.from,
-            "to_version":self.stack.core.version,"app_revision":self.current.revision,
-            "records":self.records,"title":self.next.title,"added":added,
-            "relabelled":relabelled,"options_added":options})
-    }
+    Ok(plan)
 }
 
 /// Dry run: the same checks as `apply`, and the transaction is always dropped.
@@ -207,6 +156,106 @@ pub fn apply(
     audit(&tx, app, action, published.revision, &target)?;
     tx.commit()?;
     Ok(json!({"ok":true,"revision":published.revision,"applied":report}))
+}
+
+/// Check a bind, upgrade or rollback and issue the token that applies exactly
+/// it. One preview per app is live; a new one replaces it.
+pub fn change_preview(
+    db: &mut Connection,
+    c: &Context,
+    app: &str,
+    name: &str,
+    version: i64,
+) -> Result<Value> {
+    dev(c)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let change = change::assess(&tx, app, name, version)?;
+    if change.from == version {
+        return Err(Error(409, "app is already at this core version"));
+    }
+    let impact = change.report(app);
+    let token = db::random()?;
+    tx.execute(
+        "DELETE FROM change_previews WHERE app=? OR expires<=unixepoch()",
+        [app],
+    )?;
+    tx.execute(
+        "INSERT INTO change_previews VALUES(?,?,?,?,?,?,?,unixepoch()+?)",
+        params![
+            db::digest(&token),
+            app,
+            name,
+            version,
+            change.from,
+            change.current.revision,
+            impact.to_string(),
+            PREVIEW_SECONDS
+        ],
+    )?;
+    tx.commit()?;
+    Ok(json!({"ok":true,"token":token,"expires_in":PREVIEW_SECONDS,"impact":impact}))
+}
+
+struct Previewed {
+    app: String,
+    core: String,
+    version: i64,
+    from: i64,
+    revision: i64,
+    impact: String,
+}
+
+/// Recheck a previewed change against the app as it is now, then publish it.
+/// Every refusal comes before the first write.
+fn commit_change(db: &Connection, seen: &Previewed) -> Result<Value> {
+    let change = change::assess(db, &seen.app, &seen.core, seen.version)?;
+    let impact = change.report(&seen.app);
+    let same = serde_json::from_str::<Value>(&seen.impact).is_ok_and(|old| old == impact);
+    if change.from != seen.from || change.current.revision != seen.revision || !same {
+        return Err(STALE);
+    }
+    change.stack.store(db, &seen.app)?;
+    let published = db::publish(db, &seen.app, OPERATOR, change.next, None)?;
+    let action = match seen.from {
+        0 => "core.bind",
+        from if from < seen.version => "core.upgrade",
+        _ => "core.rollback",
+    };
+    let target = format!("{}@{}", seen.core, seen.version);
+    audit(db, &seen.app, action, published.revision, &target)?;
+    Ok(json!({"ok":true,"revision":published.revision,"applied":impact}))
+}
+
+/// Apply a previewed change. The token is spent by the attempt, applied or
+/// refused; only a storage failure leaves it (and the app) untouched.
+pub fn change_apply(db: &mut Connection, c: &Context, token: &str) -> Result<Value> {
+    dev(c)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let digest = db::digest(token);
+    let seen = tx
+        .query_row(
+            "SELECT app,core,version,from_version,app_revision,impact FROM change_previews
+            WHERE digest=? AND expires>unixepoch()",
+            [&digest],
+            |r| {
+                Ok(Previewed {
+                    app: r.get(0)?,
+                    core: r.get(1)?,
+                    version: r.get(2)?,
+                    from: r.get(3)?,
+                    revision: r.get(4)?,
+                    impact: r.get(5)?,
+                })
+            },
+        )
+        .optional()?
+        .ok_or(SPENT)?;
+    tx.execute("DELETE FROM change_previews WHERE digest=?", [&digest])?;
+    let result = commit_change(&tx, &seen);
+    if !matches!(&result, Err(Error(500.., _))) {
+        tx.commit()?;
+    }
+    result
 }
 
 /// Grant or revoke LOC or CUS for a designer of one app.
