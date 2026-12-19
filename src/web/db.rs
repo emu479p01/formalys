@@ -1424,4 +1424,175 @@ mod tests {
         .unwrap();
         assert_eq!(csv(&mut db, &c, &t, "?q=none").unwrap_err().0, 500);
     }
+
+    fn summary(db: &mut Connection, c: &Context, token: &str, query: &str) -> Result<Value> {
+        let uri: axum::http::Uri = format!("/api/report/summary{query}").parse().unwrap();
+        let search = axum::extract::Query::try_from_uri(&uri)
+            .ok()
+            .map(|query| query.0);
+        call(db, c, token, Data::ReportSummary(search))
+    }
+    fn summary_form(db: &mut Connection, c: &Context, token: &str) {
+        let form = json!({"revision":1,"title":"Inventory","fields":[
+            {"label":"Name","kind":"text","required":false},
+            {"label":"Colour","kind":"choice","required":false,"options":["Red","Green","Blue"]},
+            {"label":"Ok","kind":"checkbox","required":false},
+            {"label":"Size","kind":"choice","required":false,"options":["S","L"]}]});
+        dispatch(db, c, token, Action::Save(form.to_string().into_bytes())).unwrap();
+    }
+
+    #[test]
+    fn summary_counts_options_in_order_with_zero_blank_and_other() {
+        let (mut db, c, t) = setup();
+        summary_form(&mut db, &c, &t);
+        let empty = summary(&mut db, &c, &t, "").unwrap();
+        assert_eq!(empty["total"], 0);
+        assert_eq!(
+            empty["fields"][0],
+            json!({"index":1,"label":"Colour","kind":"choice","counts":[
+                {"value":"Red","count":0},{"value":"Green","count":0},{"value":"Blue","count":0}]})
+        );
+        assert_eq!(
+            empty["fields"][1]["counts"],
+            json!([{"value":true,"count":0},{"value":false,"count":0}])
+        );
+        session(&mut db, &c, "other", "designer", "other");
+        insert(&db, "inventory", &json!(["a", "Blue", true, "S"]));
+        insert(&db, "inventory", &json!(["b", "Blue", false, null]));
+        insert(&db, "inventory", &json!(["c", "Red", null, "L"]));
+        insert(&db, "inventory", &json!(["d", null, true, "L"]));
+        insert(&db, "inventory", &json!(["e", "Purple", true]));
+        insert(&db, "inventory", &json!(["f"]));
+        insert(&db, "other", &json!(["g", "Red", true, "S"]));
+        let got = summary(&mut db, &c, &t, "").unwrap();
+        assert_eq!(
+            got,
+            json!({"app":"inventory","title":"Inventory","revision":2,"total":6,"fields":[
+                {"index":1,"label":"Colour","kind":"choice","counts":[
+                    {"value":"Red","count":1},{"value":"Green","count":0},
+                    {"value":"Blue","count":2},{"value":"(other)","count":1},
+                    {"value":null,"count":2}]},
+                {"index":2,"label":"Ok","kind":"checkbox","counts":[
+                    {"value":true,"count":3},{"value":false,"count":1},
+                    {"value":null,"count":2}]},
+                {"index":3,"label":"Size","kind":"choice","counts":[
+                    {"value":"S","count":1},{"value":"L","count":2},
+                    {"value":null,"count":3}]}]})
+        );
+    }
+
+    #[test]
+    fn summary_without_choice_or_checkbox_fields_has_total_only() {
+        let (mut db, c, t) = setup();
+        insert(&db, "inventory", &json!(["a"]));
+        insert(&db, "inventory", &json!(["b"]));
+        let got = summary(&mut db, &c, &t, "").unwrap();
+        assert_eq!(got["total"], 2);
+        assert_eq!(got["fields"], json!([]));
+    }
+
+    #[test]
+    fn summary_q_matches_records_search_and_readers_may_read() {
+        let (mut db, mut c, t) = setup();
+        summary_form(&mut db, &c, &t);
+        insert(&db, "inventory", &json!(["Apple", "Red", true, "S"]));
+        insert(&db, "inventory", &json!(["apple pie", "Blue", false, "L"]));
+        insert(&db, "inventory", &json!(["Pear", "Blue", true, "L"]));
+        insert(&db, "inventory", &json!(["Plum", "Green", true, "L"]));
+        let key = issue(&mut db, &c, "vera", "viewer", "inventory").unwrap();
+        let viewer = login(&mut db, &key).unwrap();
+        for query in [
+            "", "?q=APPLE", "?q=true", "?q=blue", "?q=%25", "?q=zzz", "?q=l",
+        ] {
+            let list = report(&mut db, &c, &t, query).unwrap();
+            let sum = summary(&mut db, &c, &viewer, query).unwrap();
+            assert_eq!(
+                sum["total"].as_u64().unwrap(),
+                list["rows"].as_array().unwrap().len() as u64,
+                "{query}"
+            );
+            let blue = sum["fields"][0]["counts"][2]["count"].as_u64().unwrap();
+            let tally = list["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|r| r["values"][1] == "Blue")
+                .count() as u64;
+            assert_eq!(blue, tally, "{query}");
+        }
+        assert_eq!(summary(&mut db, &c, &t, "?q=apple").unwrap()["total"], 2);
+        assert_eq!(summary(&mut db, &c, &t, "?q=true").unwrap()["total"], 3);
+        // Other apps never leak in.
+        let other = session(&mut db, &c, "other", "designer", "other");
+        assert_eq!(summary(&mut db, &c, &other, "").unwrap()["total"], 0);
+        c.env = "PROD".into();
+        assert_eq!(summary(&mut db, &c, &viewer, "").unwrap()["total"], 4);
+        assert_eq!(summary(&mut db, &c, "bad", "").unwrap_err().0, 401);
+    }
+
+    #[test]
+    fn summary_scans_up_to_10000_matches_and_refuses_one_more() {
+        let (mut db, c, t) = setup();
+        summary_form(&mut db, &c, &t);
+        db.execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10000)
+            INSERT INTO records(app,version,form_revision,body)
+            SELECT 'inventory',1,1,'[\"x\",\"Red\",true,\"S\"]' FROM n;",
+        )
+        .unwrap();
+        let got = summary(&mut db, &c, &t, "").unwrap();
+        assert_eq!(got["total"], 10000);
+        assert_eq!(got["fields"][0]["counts"][0]["count"], 10000);
+        insert(&db, "inventory", &json!(["keep", "Blue", false, "L"]));
+        let refused = summary(&mut db, &c, &t, "").unwrap_err();
+        assert_eq!(refused.0, 413);
+        assert_eq!(summary(&mut db, &c, &t, "?q=keep").unwrap()["total"], 1);
+        // The 250-row report cap does not apply to the summary.
+        assert_eq!(report(&mut db, &c, &t, "").unwrap_err().0, 413);
+    }
+
+    #[test]
+    fn summary_reads_and_refusals_are_audited_without_values_or_search() {
+        let (mut db, c, t) = setup();
+        summary_form(&mut db, &c, &t);
+        insert(&db, "inventory", &json!(["private", "Red", true, "S"]));
+        summary(&mut db, &c, &t, "?q=priv").unwrap();
+        let long = format!("?q={}", "q".repeat(101));
+        for query in [long.as_str(), "?q=%00", "?secret=1", "?q=a&q=b"] {
+            assert_eq!(
+                summary(&mut db, &c, &t, query).unwrap_err().0,
+                422,
+                "{query}"
+            );
+        }
+        db.execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10001)
+            INSERT INTO records(app,version,form_revision,body)
+            SELECT 'inventory',1,1,'[\"private\",null,null,null]' FROM n;",
+        )
+        .unwrap();
+        assert_eq!(summary(&mut db, &c, &t, "?q=priv").unwrap_err().0, 413);
+        let log = dispatch(&mut db, &c, &t, Action::Audit).unwrap();
+        let events = log["events"].as_array().unwrap();
+        let mine: Vec<_> = events
+            .iter()
+            .filter(|e| e["action"] == "report.summary")
+            .collect();
+        assert_eq!(
+            mine.iter()
+                .rev()
+                .map(|e| e["ok"] == true)
+                .collect::<Vec<_>>(),
+            [true, false, false, false, false, false]
+        );
+        assert!(mine.iter().all(|e| e["target"].is_null()));
+        assert!(events.iter().all(|e| e["action"] != "report.read"));
+        let text = log.to_string();
+        assert!(!text.contains("priv") && !text.contains("secret") && !text.contains("Colour"));
+        db.execute_batch(
+            "CREATE TRIGGER no_log BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT,'fail'); END;",
+        )
+        .unwrap();
+        assert_eq!(summary(&mut db, &c, &t, "?q=none").unwrap_err().0, 500);
+    }
 }

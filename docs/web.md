@@ -224,7 +224,7 @@ administrators do not. Designers can read history in `DEV` and in the read-only
 5. **Styling.** Styles come from the embedded `/style.css`. The page uses no
    inline styles and no external resources.
 
-## Printable record report (0.8) and CSV download (0.9)
+## Printable record report (0.8), CSV download (0.9) and summary charts (0.10)
 
 Use **Report** in the Records tab to get a printable view of the saved form's
 records. It uses the search applied in the Records list, not unapplied text in
@@ -241,13 +241,32 @@ the search box. Every authenticated app reader can open it, in `DEV`, `UAT` or
    empty result.
 2. **Values.** Text and choice values are shown as safe text, references as
    `#id`, booleans as Yes/No and null as a dash. Long text wraps.
-3. **Print.** **Print** calls `window.print()` only when the report is ready
+3. **Summary (0.10).** Above the table, the report has a **Summary** section for
+   every choice and checkbox field in the saved form, in form order. Other field
+   kinds are left out, and with no choice or checkbox field the section is not
+   shown. Each field has a horizontal bar chart with one bar per value. Choice
+   options come in option order, zero counts included, then **Blank** for empty
+   values. **Other** counts values left from an older revision that the current
+   options no longer list, and appears only when it is not zero. A checkbox field
+   shows **Yes** and **No**, then **Blank** when there are blanks. Below the bars,
+   a legend lists each value in the same order with its count and its share of
+   the matching records. The total line reads `N matching records`. The chart
+   has an accessible label.
+
+   The summary uses the same search as the report and is requested with it, so
+   it counts every matching record, not only the first 250 rows. It still shows
+   when the report itself is refused. It is capped at 10000 matching records;
+   above that it shows an error message and no partial chart. On paper the
+   summary prints above the table. Print styles try to keep each field's chart
+   on one page, and the bars use outlines or patterns so they stay visible in
+   black and white.
+4. **Print.** **Print** calls `window.print()` only when the report is ready
    and matches the current response. The browser's own "Save as PDF" is
    optional. Print styles show only the report while it is open, hide the
    controls and avoid clipping many columns (up to 32 fields). On paper each
    record is stacked as its own block and every cell, including `ID`, carries
    its column name from `data-label`, in place of a repeated table header.
-4. **Download CSV (0.9).** **Download CSV** sits next to **Print** in
+5. **Download CSV (0.9).** **Download CSV** sits next to **Print** in
    `.report-actions` as `button#btn-report-csv`. It is enabled only when the
    report is ready and shown, the same as **Print**, and it is disabled on
    errors and after **Close**. It downloads the CSV for exactly the search shown
@@ -259,10 +278,10 @@ the search box. Every authenticated app reader can open it, in `DEV`, `UAT` or
    is discarded. On a refusal (413, 422 or another error) the message appears in
    the report panel and the shown report stays in place. The button is hidden
    when you print.
-5. **Close.** **Close** removes the report. The report is also cleared on
+6. **Close.** **Close** removes the report. The report is also cleared on
    navigation, page refresh, logout and any session change. Stale responses are
    ignored, and unsaved drafts elsewhere in the page are protected.
-6. **Limits.** At most 250 matching rows and 2 MiB of serialized JSON. Above
+7. **Limits.** At most 250 matching rows and 2 MiB of serialized JSON. Above
    either limit the page shows the limit message and no rows, and it never
    prints a partial list. The CSV download has the same 250-row limit and a
    2 MiB limit on the whole file, including the BOM, and a refused download
@@ -306,6 +325,15 @@ Whatever you print or save as PDF leaves the page through your browser's own
 dialog, so use synthetic data only and keep printed or PDF copies out of shared
 folders.
 
+### API: GET /api/report/summary (0.10)
+
+`GET /api/report/summary?q=term` returns the counts behind the Summary section,
+as JSON with `app`, `title`, `revision`, `total` and `fields`. The `q` rules,
+permissions, guards and session app match `GET /api/report`. Only choice and
+checkbox fields are listed, and `total` is not capped at 250. A success is
+`200`. More than 10000 matching records return `413` with no counts. The exact
+shape is in [`web-contract.md`](web-contract.md).
+
 ## Automated option
 
 For automated synthetic checks that exercise the same contract without manual
@@ -327,7 +355,11 @@ and preview safety, and the schema 4 upgrade path. `scripts/history-smoke.py`
 covers form history, restore conflicts and permissions, and the schema 5 seed.
 `scripts/report-smoke.py` covers the record report and its CSV export: shape,
 newest-first order, search, the 250-record limit, roles, guards, CSV headers,
-BOM, CRLF, quoting, the formula guard and audit entries without values.
+BOM, CRLF, quoting, the formula guard and audit entries without values. It also
+covers the 0.10 summary: its shape, counts equal to a tally of the report rows
+for the same search, zero counts, blanks, checkbox fields, a total above 250
+while the report is refused with 413, refusals, viewer access and the
+`report.summary` audit entries without the test markers.
 They are the executable automated options alongside the manual HTTPS workflow
 above.
 
@@ -359,10 +391,10 @@ above.
   storage. CSS hooks include `.catalog-panel`, `.catalog-form`, `.menu-row`,
   `.transfer-panel`, `.transfer-actions`, `.choice-options`,
   `.reference-picker` and `.catalog-description`.
-- Printable reports (0.8) and CSV downloads (0.9) are for synthetic data only.
-  They are in-page and print through the browser's own dialog. CSV files are
-  saved by the browser. No local storage, external service or popup is used,
-  and printed, PDF or CSV copies are the user's to keep private.
+- Printable reports (0.8), CSV downloads (0.9) and summary charts (0.10) are
+  for synthetic data only. They are in-page and print through the browser's own
+  dialog. CSV files are saved by the browser. No local storage, external service
+  or popup is used, and printed, PDF or CSV copies are the user's to keep private.
 - No TLS verification bypasses or insecure client flags. Stop and fix local CA
   or hostname trust instead.
 
