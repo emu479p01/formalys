@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.0 — 2026-12-19
+
+- Download the record report as a CSV file from the report panel. It uses the same search, permissions and 250-record / 2 MiB limits as the printable report, and larger results are refused rather than cut short.
+- The file is UTF-8 with a byte order mark, so Excel shows Thai text correctly. Every cell is quoted and lines end with CRLF.
+- Cells that start with `=`, `+`, `-` or `@` get an apostrophe so spreadsheets do not run them as formulas. Numbers in number fields stay numeric.
+- Each export is recorded in the audit log as `report.export` without the search text or record values. The file may contain personal data, so store and share it carefully.
+
 ## 0.8.0 — 2026-12-19
 
 - Open a printable report from Records using the current search. It lists every matching record, newest first, with the app, environment, form title, revision and filter. Print it or save it as PDF from the browser.
