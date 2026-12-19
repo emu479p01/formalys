@@ -121,15 +121,19 @@ It never shows record values or saved-view names.
   field required, and N records have no value for it. Fill the field in those
   records, or keep the current version.
 
-The local layers block lists each LOC, DEV and CUS layer that the app has.
+The local layers block always lists LOC, DEV and CUS.
 
 - **Kept.** A core change always keeps local overlays. Their fields stay as
   they are.
 - **Fields and patches.** The number of fields the layer adds, and the number of
-  core fields it changes.
+  lower-layer fields it changes. For an app that was bound from an existing
+  form, the DEV count includes the app's original fields.
 - **Touched.** The field IDs, such as `isv.asset.state`, that the change removes,
   relabels, changes options or the required flag of, or that a blocker names.
 - **Conflict.** Set when a layer conflict blocker names this layer.
+
+The assessment covers the published form, not an unsaved draft. Save first to
+include draft changes.
 
 An assessment shows the form and core version at the time it was requested.
 After you save the form, another designer publishes, or the bound version

@@ -2943,6 +2943,66 @@ function fill(el, value) {
   coreReviewSelect.dispatchEvent(new w.Event("change", { bubbles: true }));
   await flush(20);
   assert(!$("core-review-outcome").hidden, "fresh assessment after re-select");
+  coreReviewFixture = {
+    assessment: {
+      version: 3,
+      from_version: 2,
+      app_revision: form.revision,
+      direction: "upgrade",
+      outcome: "blocked",
+      blockers: [
+        {
+          code: "layer_conflict",
+          message: "label collision between layers",
+          label: "Shelf",
+          layer: "DEV",
+        },
+      ],
+      layers: [
+        { layer: "LOC", fields: 0, patches: 0, touched: [], conflict: false },
+        { layer: "DEV", fields: 1, patches: 0, touched: [], conflict: true },
+        { layer: "CUS", fields: 0, patches: 0, touched: [], conflict: false },
+      ],
+    },
+    impact: null,
+  };
+  coreReviewSelect.value = "1";
+  coreReviewSelect.dispatchEvent(new w.Event("change", { bubbles: true }));
+  coreReviewSelect.value = "3";
+  coreReviewSelect.dispatchEvent(new w.Event("change", { bubbles: true }));
+  await flush(20);
+  const conflictText = $("core-review-blockers").textContent;
+  assert(
+    conflictText.includes("DEV layer") && conflictText.includes("Shelf"),
+    "layer conflict names the layer and the colliding label",
+  );
+  assert(
+    $("core-review-layers").textContent.includes("conflict"),
+    "layers block flags the conflicting layer",
+  );
+  assert($("core-review-impact").hidden, "no impact sections on a layer conflict");
+  assert(
+    !$("core-review-results").querySelector("button"),
+    "assessment offers no apply action",
+  );
+  coreReviewFixture = {
+    assessment: {
+      version: 3,
+      from_version: 2,
+      app_revision: form.revision,
+      direction: "upgrade",
+      outcome: "safe",
+      blockers: [],
+      layers: defaultCoreReviewLayers(),
+    },
+    impact: buildCoreReviewImpact(3, 2, "inventory"),
+  };
+  coreReviewSelect.value = "1";
+  coreReviewSelect.dispatchEvent(new w.Event("change", { bubbles: true }));
+  coreReviewSelect.value = "3";
+  coreReviewSelect.dispatchEvent(new w.Event("change", { bubbles: true }));
+  await flush(20);
+  assert(!$("core-review-outcome").hidden, "safe assessment after conflict");
   form.revision = 99;
   coreReviewFixture = null;
   await click("btn-reload");

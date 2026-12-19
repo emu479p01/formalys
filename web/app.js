@@ -210,7 +210,8 @@ function coreReviewBlockerExplanation(finding) {
     case "layer_conflict":
       return (
         (layer ? layer + " layer: " : "Layer conflict: ") +
-        (finding?.message ? String(finding.message) : "composition failed")
+        (finding?.message ? String(finding.message) : "composition failed") +
+        (finding?.field || finding?.label ? " (" + ref + ")" : "")
       );
     default:
       return finding?.message ? String(finding.message) : "Blocked";
@@ -263,6 +264,7 @@ function coreReviewBlockerRemedy(finding) {
         "Adjust the " +
         layer +
         " layer" +
+        (finding?.field || finding?.label ? " for " + ref : "") +
         (finding?.message ? ": " + String(finding.message) : "")
       );
     default:

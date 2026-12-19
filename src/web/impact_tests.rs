@@ -321,7 +321,7 @@ fn a_layer_conflict_is_attributed_to_the_first_layer_that_fails() {
         conflict(
             &reply,
             name,
-            json!({"message":"a layer overrides a missing field","field":BOUGHT}),
+            json!({"message":"a layer overrides a missing field","field":BOUGHT,"label":"Purchased"}),
         );
         assert_eq!(layer(&reply, name)["patches"], 1);
         assert_eq!(layer(&reply, name)["touched"], json!([BOUGHT]));
@@ -371,7 +371,7 @@ fn label_limit_and_crafted_layer_conflicts_match_the_cli() {
     conflict(
         &reply,
         "DEV",
-        json!({"message":"options appended to a field that is not a choice","field":STATE}),
+        json!({"message":"options appended to a field that is not a choice","field":STATE,"label":"State"}),
     );
 
     // A stored overlay field under the ID the next version introduces.

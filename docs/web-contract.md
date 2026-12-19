@@ -81,7 +81,7 @@ app may call it. The app comes from the session. The request must include
   fields. The first finding is the one `core-change-preview` refuses with.
 - `layers` has one entry for each overlay LOC, DEV or CUS:
   `{layer,fields,patches,touched,conflict}`. `fields` counts the fields the
-  layer adds, `patches` counts the core fields it changes, `touched` lists field
+  layer adds, `patches` counts the lower-layer fields it changes, `touched` lists field
   IDs, and `conflict` is true when a `layer_conflict` blocker names the layer.
   A core change always keeps overlays.
 
@@ -90,7 +90,8 @@ Absent keys are omitted, not sent as `null`. `message` is the exact text of the
 409 that the operator command refuses with. Codes:
 
 - `layer_conflict`: `message` is the layer clash reason. `layer` names the layer.
-  `field` or `label` is set when the clash names one.
+  `field` or `label` is set when the clash names one. A clash on a field the
+  app already publishes also carries that field's `label`.
 - `removed_field_has_values`: `field`, `label`, `records` (count).
 - `removed_field_in_view`: `field`, `label`, `views` (count).
 - `type_changed`: `field`, `label`.
