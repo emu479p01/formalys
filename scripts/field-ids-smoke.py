@@ -734,7 +734,7 @@ def check_upgrade(
 
     server.stop()
     version = sqlite_query(db, "PRAGMA user_version")
-    expect(version == [(7,)], f"upgraded user_version was {version}", failures)
+    expect(version == [(8,)], f"upgraded user_version was {version}", failures)
     records_after = sqlite_query(db, "SELECT id,app,version,body FROM records ORDER BY id")
     expect(
         [(row[0], row[1], row[2]) for row in records_after] == [(row[0], row[1], row[2]) for row in records_before],
