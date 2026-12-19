@@ -91,6 +91,11 @@ let historyDetailDelay = null;
 let reportHits = 0;
 let reportDelay = null;
 let reportLimit = 250;
+let summaryHits = 0;
+let summaryDelay = null;
+let summaryForceError = null;
+let lastSummaryRequestQ = null;
+const summaryScanCap = 10000;
 let reportCsvHits = 0;
 let reportCsvDelay = null;
 let reportCsvDisposition = null;
@@ -108,11 +113,12 @@ const recordSearchMatch = (values, fields, q) => {
     return text.toLowerCase().includes(needle);
   });
 };
-const reportPayload = (q) => {
+const matchingReportRows = (q) => {
   const sorted = [...rows].sort((a, b) => b.id - a.id);
-  const matched = sorted.filter((row) =>
-    recordSearchMatch(row.values, form.fields, q),
-  );
+  return sorted.filter((row) => recordSearchMatch(row.values, form.fields, q));
+};
+const reportPayload = (q) => {
+  const matched = matchingReportRows(q);
   if (matched.length > reportLimit)
     return {
       ok: false,
@@ -134,6 +140,73 @@ const reportPayload = (q) => {
         id: row.id,
         values: structuredClone(row.values),
       })),
+    },
+  };
+};
+const summaryPayload = (q) => {
+  const matched = matchingReportRows(q);
+  if (matched.length > summaryScanCap)
+    return {
+      ok: false,
+      status: 413,
+      body: { error: "Too many matching records to summarise." },
+    };
+  const fields = [];
+  form.fields.forEach((field, index) => {
+    if (field.kind !== "choice" && field.kind !== "checkbox") return;
+    const counts = [];
+    if (field.kind === "choice") {
+      const options = field.options ?? [];
+      for (const option of options)
+        counts.push({
+          value: option,
+          count: matched.filter((row) => row.values[index] === option).length,
+        });
+      const other = matched.filter((row) => {
+        const value = row.values[index];
+        return (
+          value !== null &&
+          value !== undefined &&
+          !options.includes(value)
+        );
+      }).length;
+      if (other) counts.push({ value: "(other)", count: other });
+      const blank = matched.filter(
+        (row) =>
+          row.values[index] === null || row.values[index] === undefined,
+      ).length;
+      if (blank) counts.push({ value: null, count: blank });
+    } else {
+      counts.push({
+        value: true,
+        count: matched.filter((row) => row.values[index] === true).length,
+      });
+      counts.push({
+        value: false,
+        count: matched.filter((row) => row.values[index] === false).length,
+      });
+      const blank = matched.filter(
+        (row) =>
+          row.values[index] === null || row.values[index] === undefined,
+      ).length;
+      if (blank) counts.push({ value: null, count: blank });
+    }
+    fields.push({
+      index,
+      label: field.label,
+      kind: field.kind,
+      counts,
+    });
+  });
+  return {
+    ok: true,
+    status: 200,
+    body: {
+      app: form.app,
+      title: form.title,
+      revision: form.revision,
+      total: matched.length,
+      fields,
     },
   };
 };
@@ -234,6 +307,23 @@ w.fetch = async (path, opts) => {
       return send({ error: "invalid search" }, 422);
     if (reportDelay) await reportDelay();
     const payload = reportPayload(q);
+    if (!payload.ok) return send(payload.body, payload.status);
+    return send(payload.body);
+  }
+  if (path.startsWith("/api/report/summary?")) {
+    summaryHits++;
+    const url = new URL(path, "https://demo.test");
+    const unknown = [...url.searchParams.keys()].filter((k) => k !== "q");
+    if (unknown.length)
+      return send({ error: "unknown query parameter" }, 422);
+    const q = url.searchParams.get("q") ?? "";
+    lastSummaryRequestQ = q;
+    if (q.length > 100 || /[\x00-\x1f\x7f-\x9f]/u.test(q))
+      return send({ error: "invalid search" }, 422);
+    if (summaryDelay) await summaryDelay();
+    if (summaryForceError)
+      return send(summaryForceError.body, summaryForceError.status);
+    const payload = summaryPayload(q);
     if (!payload.ok) return send(payload.body, payload.status);
     return send(payload.body);
   }
@@ -730,6 +820,15 @@ function fill(el, value) {
   assert(xssCell, "report row rendered");
   assert(!d.querySelector("#record-report img"));
   assert.equal(xssCell.dataset.label, "text");
+  assert.equal(summaryHits, 1);
+  const firstSummary = d.querySelector(".report-summary");
+  assert(firstSummary, "summary with choice/checkbox fields");
+  assert.equal(
+    firstSummary.querySelector(".summary-total").textContent,
+    matchingReportRows("").length + " matching records",
+  );
+  assert(firstSummary.querySelector(".summary-bars[aria-label]"));
+  assert.equal(firstSummary.querySelectorAll("[style]").length, 0);
   d.dispatchEvent(
     new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
   );
@@ -784,6 +883,13 @@ function fill(el, value) {
   const limitMsg = d.querySelector("#record-report .report-empty");
   assert(limitMsg, "expected 413 limit message in report");
   assert(limitMsg.textContent.includes("Too many"));
+  const summaryOn413 = d.querySelector(".report-summary");
+  assert(summaryOn413, "summary visible when report is 413");
+  assert.equal(
+    summaryOn413.querySelector(".summary-total").textContent,
+    matchingReportRows("").length + " matching records",
+    "summary total not capped at report limit",
+  );
   reportLimit = 250;
   $("btn-report-close").click();
   await flush();
@@ -871,6 +977,95 @@ function fill(el, value) {
   form.user = "alice";
   await click("tab-records");
   await flush(8);
+  $("btn-report-close").click();
+  await flush();
+  form.fields[0].label = "<img onerror=x>";
+  rows[0].values[0] = null;
+  rows[1].values[0] = "Green";
+  const expectedSummary = summaryPayload("").body;
+  summaryHits = 0;
+  reportButton().click();
+  await flush(8);
+  assert.equal(summaryHits, 1);
+  assert.equal(lastSummaryRequestQ, "");
+  const summaryBlock = d.querySelector(".report-summary");
+  assert(summaryBlock);
+  assert.equal(
+    summaryBlock.querySelector(".summary-label").textContent,
+    "<img onerror=x>",
+  );
+  assert(!summaryBlock.querySelector("img"));
+  assert.equal(summaryBlock.querySelectorAll("[style]").length, 0);
+  const choiceField = expectedSummary.fields.find((f) => f.kind === "choice");
+  for (const entry of choiceField.counts) {
+    const label =
+      entry.value === null
+        ? "Blank"
+        : entry.value === "(other)"
+          ? "Other"
+          : String(entry.value);
+    const pct =
+      expectedSummary.total === 0
+        ? 0
+        : Math.round((entry.count * 100) / expectedSummary.total);
+    const item = [...summaryBlock.querySelectorAll(".summary-item")].find(
+      (li) => li.querySelector(".summary-value").textContent === label,
+    );
+    assert(item, "summary row for " + label);
+    assert.equal(
+      item.querySelector(".summary-count").textContent,
+      entry.count + " · " + pct + "%",
+    );
+    if (entry.value === null || entry.value === "(other)")
+      assert(item.classList.contains("summary-item--muted"));
+  }
+  assert(summaryBlock.querySelector(".summary-fill--muted"));
+  $("btn-report-close").click();
+  await flush();
+  const textOnlyFields = form.fields.filter((f) => f.kind === "text");
+  form.fields = structuredClone(textOnlyFields);
+  rows = [{ id: 1, version: 1, values: ["only text"] }];
+  summaryHits = 0;
+  reportButton().click();
+  await flush(8);
+  assert(!d.querySelector(".report-summary"), "no summary without choice/checkbox");
+  $("btn-report-close").click();
+  await flush();
+  form.fields = [
+    { label: "choice", kind: "choice", options: ["Red", "Blue"], required: true },
+    ...textOnlyFields.slice(1),
+  ];
+  rows = Array.from({ length: 3 }, (_, i) => ({
+    id: i + 1,
+    version: 1,
+    values: ["Red", 1, "2020-01-01", true, null],
+  }));
+  summaryForceError = {
+    status: 500,
+    body: { error: "Summary unavailable." },
+  };
+  reportButton().click();
+  await flush(8);
+  assert(d.querySelector(".report-table"), "report kept on summary error");
+  assert.equal(
+    d.querySelector(".summary-error").textContent,
+    "Summary unavailable.",
+  );
+  summaryForceError = null;
+  $("btn-report-close").click();
+  await flush();
+  summaryDelay = () => new Promise((r) => setTimeout(r, 80));
+  const summaryHitsBeforeStale = summaryHits;
+  reportButton().click();
+  await flush(2);
+  $("btn-report-close").click();
+  await flush();
+  await new Promise((r) => setTimeout(r, 120));
+  assert(!d.querySelector(".report-summary"), "stale summary discarded after close");
+  assert.equal(summaryHits, summaryHitsBeforeStale + 1);
+  summaryDelay = null;
+  await click("tab-records");
+  await flush(8);
   w.printCalls = 0;
   w.print = () => {
     w.printCalls++;
@@ -884,7 +1079,7 @@ function fill(el, value) {
   await flush();
   assert($("btn-report-csv").disabled);
   console.log(
-    "DOM pass: Designer, form history, catalog settings, choice/reference, Records transfer, App Admin, record reports",
+    "DOM pass: Designer, form history, catalog settings, choice/reference, Records transfer, App Admin, record reports, record summary",
   );
 })().catch((e) => {
   console.error(e);
