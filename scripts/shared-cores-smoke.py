@@ -256,7 +256,7 @@ def check_readonly(exe: str, db: Path, tls: Path, ca: Path, context, designer_ke
         assert snapshot(copy) == before, f"{env} changed a bound app"
 
 
-def run(exe: str, legacy: str, root: Path) -> None:
+def run(exe: str, legacy: str, root: Path, *, schema: int = 9, upgrade: str | None = None) -> None:
     db = root / "web.db"
     tls = root / "tls"
     tls.mkdir()
@@ -285,7 +285,7 @@ def run(exe: str, legacy: str, root: Path) -> None:
     current = WEB["Server"](exe, *identity, cert, key, HOST, port, context)
     try:
         current.start()
-        assert version(db) == 8, "new server did not migrate to schema 8"
+        assert version(db) == schema, f"new server did not migrate to schema {schema}"
         assert snapshot(db) == before, "upgrade changed existing app data"
         for app, key in keys.items():
             cookie = login(current.client, key)
@@ -303,15 +303,48 @@ def run(exe: str, legacy: str, root: Path) -> None:
         current.stop()
     check_readonly(exe, db, tls, ca, context, keys["alpha"])
 
+    if upgrade:
+        check_bound_migration(upgrade, identity, cert, key, port, context, keys)
+
+
+def check_bound_migration(exe: str, identity: tuple, cert, key, port, context, keys: dict) -> None:
+    db = identity[0]
+    before = snapshot(db)
+    tables = ("cores", "bindings", "overlays", "layer_grants")
+
+    def layer_state():
+        with sqlite3.connect(db) as conn:
+            return {table: set(conn.execute(f"SELECT * FROM {table}")) for table in tables}
+
+    before_layers = layer_state()
+    assert version(db) == 8 and all(before_layers[table] for table in tables)
+    current = WEB["Server"](exe, *identity, cert, key, HOST, port, context)
+    try:
+        current.start()
+        assert version(db) == 9, "new server did not migrate a schema 8 database"
+        assert snapshot(db) == before, "migration changed app data"
+        assert layer_state() == before_layers, "migration changed shared core or layer data"
+        for app, designer_key in keys.items():
+            form = read(current.client, "/api/form", login(current.client, designer_key))
+            assert form["layers"]["version"] == 2
+            assert any(field["id"] == "isv.asset.checked" for field in form["fields"])
+    finally:
+        current.stop()
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=lambda path: str(Path(path).resolve()))
     parser.add_argument("v017_executable", type=lambda path: str(Path(path).resolve()))
+    parser.add_argument("--v018-executable", type=lambda path: str(Path(path).resolve()))
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="formalys-shared-cores-") as work:
         run(args.executable, args.v017_executable, Path(work))
     print("PASS schema 7 upgrade, two shared core bindings, overlays, denials, reports and transfer")
+    if args.v018_executable:
+        with tempfile.TemporaryDirectory(prefix="formalys-bound-schema8-") as work:
+            run(args.v018_executable, args.v017_executable, Path(work), schema=8, upgrade=args.executable)
+        print("PASS schema 8 upgrade with existing bound apps, core versions, layers and grants")
 
 
 if __name__ == "__main__":
