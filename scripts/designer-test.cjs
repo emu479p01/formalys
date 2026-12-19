@@ -47,6 +47,13 @@ let rows = [],
   grant = false,
   exportHits = 0,
   importCommitted = false;
+let csvImportCommitted = false;
+let csvImportPreviewHits = 0;
+let csvImportNextError = null;
+let auditHits = 0;
+const setInputFiles = (input, files) => {
+  Object.defineProperty(input, "files", { configurable: true, value: files });
+};
 const dataButton = async (label) => {
   const button = [...d.querySelectorAll("#data-pane button")].find(
     (b) => b.textContent === label,
@@ -412,6 +419,41 @@ w.fetch = async (path, opts) => {
     }
     return send({ token: "tok-import", count: data.package.rows.length });
   }
+  if (path === "/api/import-csv") {
+    const data = JSON.parse(opts.body);
+    if (csvImportNextError) {
+      const err = csvImportNextError;
+      csvImportNextError = null;
+      return send({ error: err.message }, err.status);
+    }
+    if (data.token) {
+      assert.equal(data.token, "tok-csv");
+      assert(data.csv);
+      csvImportCommitted = true;
+      const nextId = rows.reduce((max, row) => Math.max(max, row.id), 0) + 1;
+      rows.push({
+        id: nextId,
+        version: 1,
+        values: ["csv-row-one", null, null, null, null],
+      });
+      rows.push({
+        id: nextId + 1,
+        version: 1,
+        values: ["csv-row-two", null, null, null, null],
+      });
+      return send({ ok: true, imported: 2, revision: form.revision });
+    }
+    csvImportPreviewHits++;
+    assert(data.csv);
+    if (data.csv === "BAD")
+      return send({ error: "csv has no records" }, 422);
+    return send({
+      token: "tok-csv",
+      count: 2,
+      revision: form.revision,
+      ignored_id_column: true,
+    });
+  }
   if (path.startsWith("/api/report?")) {
     reportHits++;
     const url = new URL(path, "https://demo.test");
@@ -548,7 +590,10 @@ w.fetch = async (path, opts) => {
       members: [{ user: "bob", role: "viewer", editor: grant }],
     });
   }
-  if (path === "/api/audit") return send({ events: [] });
+  if (path === "/api/audit") {
+    auditHits++;
+    return send({ events: [] });
+  }
   if (path === "/api/views") {
     if (opts?.body) {
       viewsPostHits++;
@@ -1062,11 +1107,98 @@ function fill(el, value) {
   const pick = new w.File([JSON.stringify(importPkg)], "pkg.json", {
     type: "application/json",
   });
-  Object.defineProperty(fileInput, "files", { value: [pick] });
+  setInputFiles(fileInput, [pick]);
   await dataButton("Preview import");
   assert(d.querySelector(".transfer-import-preview").textContent.includes("1"));
   await dataButton("Confirm import");
   assert(importCommitted);
+  const csvFileInput = d.querySelector(
+    '.csv-import-controls input[aria-label="Import records CSV"]',
+  );
+  assert(csvFileInput, "CSV import file input");
+  await dataButton("Preview CSV import");
+  const csvErrNoFile = d.querySelector(".csv-import-error");
+  assert.equal(csvErrNoFile.textContent, "Choose a CSV file first.");
+  assert(!csvErrNoFile.hidden);
+  const csvPick = new w.File(["ID,Item\r\n1,Alpha\r\n2,Beta"], "rows.csv", {
+    type: "text/csv",
+  });
+  setInputFiles(csvFileInput, [csvPick]);
+  const auditBeforeCsvApply = auditHits;
+  const recordsGetsBeforeCsvApply = recordsGetHits;
+  const csvPreviewHitsBefore = csvImportPreviewHits;
+  await dataButton("Preview CSV import");
+  assert.equal(csvImportPreviewHits, csvPreviewHitsBefore + 1);
+  const csvPreview = d.querySelector(".csv-import-preview");
+  assert(
+    csvPreview.textContent.includes("2 records to add"),
+    "CSV preview count",
+  );
+  assert(
+    csvPreview.textContent.includes("ID column ignored"),
+    "CSV preview ignored ID column",
+  );
+  csvImportNextError = {
+    status: 422,
+    message: "csv row failed form validation",
+  };
+  await dataButton("Preview CSV import");
+  assert.equal(
+    d.querySelector(".csv-import-error").textContent,
+    "csv row failed form validation",
+  );
+  csvImportNextError = null;
+  setInputFiles(csvFileInput, [csvPick]);
+  await dataButton("Preview CSV import");
+  csvImportNextError = {
+    status: 409,
+    message: "preview expired or changed, preview again",
+  };
+  await dataButton("Apply CSV import");
+  assert.equal(
+    d.querySelector(".csv-import-error").textContent,
+    "preview expired or changed, preview again",
+  );
+  assert(
+    !d.querySelector(".csv-import-preview").textContent.includes("CSV ready"),
+    "409 apply clears CSV preview",
+  );
+  setInputFiles(csvFileInput, [csvPick]);
+  await dataButton("Preview CSV import");
+  csvImportNextError = null;
+  assert(
+    d.querySelector(".csv-import-preview").textContent.includes("2 records"),
+  );
+  await click("tab-designer");
+  await flush();
+  assert(!$("confirm-bar").hidden, "csv import preview guarded on tab change");
+  await click("btn-confirm-no");
+  await flush();
+  assert(
+    d.querySelector(".csv-import-preview").textContent.includes("2 records"),
+    "csv import preview kept after tab change cancel",
+  );
+  [...d.querySelectorAll(".csv-import-preview button")]
+    .find((b) => b.textContent === "Cancel CSV import")
+    .click();
+  await flush();
+  assert(
+    !d.querySelector(".csv-import-preview").textContent.includes("CSV ready"),
+  );
+  setInputFiles(csvFileInput, [csvPick]);
+  await dataButton("Preview CSV import");
+  await dataButton("Apply CSV import");
+  assert(csvImportCommitted);
+  assert.equal(recordsGetHits, recordsGetsBeforeCsvApply + 1);
+  assert.equal(auditHits, auditBeforeCsvApply + 1);
+  assert(
+    rows.some((r) => r.values[0] === "csv-row-one"),
+    "CSV import appended rows",
+  );
+  assert(
+    !d.querySelector(".csv-import-preview").textContent.includes("CSV ready"),
+    "CSV preview cleared after apply",
+  );
   assert($("record-report"));
   assert.equal($("record-report").parentElement, d.body);
   rows.push({
@@ -1745,7 +1877,7 @@ function fill(el, value) {
     "pkg-preview.json",
     { type: "application/json" },
   );
-  Object.defineProperty(previewFileInput, "files", { value: [previewPick] });
+  setInputFiles(previewFileInput, [previewPick]);
   await dataButton("New record");
   await flush(8);
   assert(d.querySelector(".data-form"), "unmodified record form opens");
@@ -1960,6 +2092,10 @@ function fill(el, value) {
     ),
     "viewer has no save/delete view",
   );
+  assert(
+    !d.querySelector(".csv-import-controls"),
+    "read-only user has no CSV import controls",
+  );
   await click("btn-logout");
   editable = true;
   form.user = "alice";
@@ -1979,7 +2115,7 @@ function fill(el, value) {
   await flush();
   assert($("btn-report-csv").disabled);
   console.log(
-    "DOM pass: Designer, form history, catalog settings, choice/reference, Records transfer, App Admin, record sort, record reports, record summary, summary field filter, saved record views",
+    "DOM pass: Designer, form history, catalog settings, choice/reference, Records transfer, CSV import, App Admin, record sort, record reports, record summary, summary field filter, saved record views",
   );
 })().catch((e) => {
   console.error(e);
