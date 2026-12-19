@@ -420,10 +420,13 @@ are covered for choice and checkbox fields of synthetic records.
 From 0.12, the drill-down value filter (`field` with `value` or `blank` on the
 record endpoints, and the summary filter in the report) is covered for choice
 and checkbox fields of synthetic records.
-Gaps: no reports/PDF/layout/parameters, no row caps on those, no views, no
-saved views or saved filters, no charts other than the 0.10 summary bars for
-choice and checkbox fields, no CSV export of other data, no validation report,
-no report designer.
+From 0.13, saved views (`GET /api/views` and `POST /api/views`) are covered for
+synthetic records: a stored search, sort and value filter per app, DEV-designer
+writes, and the valid flag that marks a view as needing update.
+Gaps: no reports/PDF/layout/parameters, no row caps on those, no view designer
+or saved column layouts, no charts other than the 0.10 summary bars for choice
+and checkbox fields, no CSV export of other data, no validation report, no
+report designer.
 
 ### 10. Licensing
 
