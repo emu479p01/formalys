@@ -52,6 +52,8 @@ let coreReviewScope = "";
 let fieldProvenanceLoadSeq = 0;
 let fieldProvenanceScope = "";
 let fieldProvenanceReturnFocus = null;
+let fieldProvenanceLastData = null;
+let draftInheritLabels = new Set();
 let coreReviewCatalog = null;
 let coreReviewSelectedVersion = null;
 let coreReviewImpact = null;
@@ -668,6 +670,14 @@ function refreshFieldProvenanceDirtyNote() {
   text(note.id, dirty ? "Your unsaved changes are not included." : "");
   show(note.id, dirty);
 }
+function refreshFieldProvenancePanel() {
+  if (
+    !$("field-provenance-panel").hidden &&
+    fieldProvenanceLastData &&
+    fieldProvenanceScope
+  )
+    renderFieldProvenance(fieldProvenanceLastData);
+}
 function fieldProvenanceScopeKey(fieldId) {
   if (!saved?.layers || !designerLayer || !fieldId) return "";
   return [
@@ -682,6 +692,7 @@ function resetFieldProvenance() {
   fieldProvenanceLoadSeq++;
   fieldProvenanceScope = "";
   fieldProvenanceReturnFocus = null;
+  fieldProvenanceLastData = null;
   show("field-provenance-panel", false);
   $("field-provenance-content").replaceChildren();
   alertBox("field-provenance-error", "");
@@ -719,6 +730,7 @@ function fieldProvenanceKindRequired(field) {
   return kind + req;
 }
 function renderFieldProvenance(data) {
+  fieldProvenanceLastData = data;
   const content = $("field-provenance-content");
   content.replaceChildren();
   const meta = el("dl", "field-provenance-meta");
@@ -728,6 +740,13 @@ function renderFieldProvenance(data) {
   addRow("Field ID", data.field?.id ?? "—");
   addRow("Owner layer", data.field?.owner ?? "—");
   addRow("Kind", fieldProvenanceKindRequired(data.field));
+  if (data.inherited_label) {
+    const inherited = data.inherited_label;
+    addRow(
+      "Inherited label",
+      inherited.label + " (from " + inherited.layer + ")",
+    );
+  }
   content.append(meta);
   const stepsHeading = el("h3", "field-provenance-subheading", "Layer steps");
   content.append(stepsHeading);
@@ -814,7 +833,61 @@ function renderFieldProvenance(data) {
     }
   }
   content.append(effective);
-  const through = data.through || designerLayer || "—";
+  const throughLayer = data.through || designerLayer;
+  const throughStep = (data.steps || []).find((s) => s.layer === throughLayer);
+  const scope = fieldProvenanceScope;
+  const showInheritAction =
+    canEditDesignerLayer() &&
+    throughLayer === designerLayer &&
+    data.inherited_label &&
+    throughStep?.label_override != null &&
+    String(throughStep.label_override) !== "";
+  if (showInheritAction && data.field?.id) {
+    const actions = el("div", "field-provenance-inherit-actions");
+    const fieldId = data.field.id;
+    const fieldLabel =
+      savedFieldLabel(data.field)?.trim() ||
+      data.field.label?.trim() ||
+      fieldId;
+    const pending = draftInheritLabels.has(fieldId);
+    const btn = el(
+      "button",
+      "btn btn-secondary btn-sm field-inherit-label-btn",
+      pending ? "Inheriting label on save" : "Use inherited label",
+    );
+    btn.type = "button";
+    btn.disabled = pending;
+    btn.setAttribute("aria-label", "Use inherited label for " + fieldLabel);
+    if (!pending) {
+      btn.onclick = () => {
+        if (
+          fieldProvenanceScope !== scope ||
+          !canEditDesignerLayer() ||
+          !data.inherited_label
+        )
+          return;
+        const draftField = draft.fields.find((f) => f.id === fieldId);
+        if (!draftField) return;
+        draftField.label = data.inherited_label.label;
+        draftInheritLabels.add(fieldId);
+        renderFields();
+        update();
+        refreshFieldProvenancePanel();
+      };
+    }
+    actions.append(btn);
+    if (pending) {
+      actions.append(
+        el(
+          "p",
+          "field-provenance-inherit-status",
+          "Will revert to inherited label on save.",
+        ),
+      );
+    }
+    content.append(actions);
+  }
+  const through = throughLayer || "—";
   text(
     "field-provenance-banner",
     "Saved state, revision " + data.revision + ", viewed through " + through,
@@ -978,6 +1051,7 @@ function signOut(message = "") {
   resetData();
   saved = draft = latest = catalogSaved = catalogDraft = null;
   dirty = catalogDirty = false;
+  draftInheritLabels.clear();
   importPreview = null;
   csvImportPreview = null;
   $("login-form").reset();
@@ -1149,6 +1223,7 @@ function applyDesignerAccess() {
 }
 async function switchDesignerLayer(layer) {
   resetFieldProvenance();
+  draftInheritLabels.clear();
   const view = await request(formApiPath(layer));
   designerLayer = layer;
   if (view.layers) saved.layers = view.layers;
@@ -1319,6 +1394,7 @@ function clearHistorySelectionUi() {
 }
 function openForm(data, catalog, options = {}) {
   resetFieldProvenance();
+  draftInheritLabels.clear();
   historyLoadSeq++;
   const scope = data.user + "/" + data.app;
   if (historyScope && historyScope !== scope) {
@@ -1918,6 +1994,10 @@ function renderFields(focus) {
     input.readOnly = !canEditDesignerLayer();
     input.oninput = () => {
       f.label = input.value;
+      if (draftInheritLabels.delete(f.id)) {
+        li.querySelector(".field-inherit-note")?.remove();
+        refreshFieldProvenancePanel();
+      }
       update();
     };
     const kind = el("select", "select-input");
@@ -1977,6 +2057,9 @@ function renderFields(focus) {
       );
     }
     li.append(grid);
+    if (f.id && draftInheritLabels.has(f.id)) {
+      li.append(el("p", "field-inherit-note", "Inheriting label on save"));
+    }
     list.append(li);
     if (i === focus) input.focus();
   });
@@ -2050,7 +2133,8 @@ function fillRefDatalist(datalist, records, keepId) {
 function update() {
   dirty =
     JSON.stringify(draft) !==
-    JSON.stringify(layerBaseline ?? formData(saved));
+      JSON.stringify(layerBaseline ?? formData(saved)) ||
+    draftInheritLabels.size > 0;
   refreshFieldProvenanceDirtyNote();
   const fields = draft.fields;
   const invalid = !fieldsValid(fields);
@@ -2191,6 +2275,7 @@ on("btn-conflict-rebase", () => {
   if (!latest) return;
   const local = draft;
   const localCatalog = catalogDirty ? catalogDraft : null;
+  const localInheritLabels = new Set(draftInheritLabels);
   if (formIsBound()) {
     show("conflict-panel", false);
     resetFieldProvenance();
@@ -2198,6 +2283,11 @@ on("btn-conflict-rebase", () => {
     if (latest.layers) saved.layers = latest.layers;
     draft = local;
     draft.revision = latest.revision;
+    draftInheritLabels = new Set(
+      [...localInheritLabels].filter((id) =>
+        draft.fields.some((f) => f.id === id),
+      ),
+    );
     if (localCatalog) {
       catalogDraft = localCatalog;
       renderCatalog();
@@ -2216,13 +2306,22 @@ on("btn-conflict-rebase", () => {
   }
   draft = local;
   draft.revision = saved.revision;
+  draftInheritLabels = new Set(
+    [...localInheritLabels].filter((id) =>
+      draft.fields.some((f) => f.id === id),
+    ),
+  );
   $("form-title-input").value = draft.title;
   renderFields();
 });
 on("btn-save", () =>
   work(async () => {
     try {
-      const updated = await request(designerFormRequestPath(), draft);
+      const payload =
+        formIsBound() && draftInheritLabels.size > 0
+          ? { ...draft, inherit_labels: [...draftInheritLabels] }
+          : draft;
+      const updated = await request(designerFormRequestPath(), payload);
       if (formIsBound(updated)) {
         saved = updated;
         if (!designerLayer) designerLayer = defaultDesignerLayer(saved.layers);
