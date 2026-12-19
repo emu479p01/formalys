@@ -209,7 +209,7 @@ function signOut(message = "") {
     "history-compare-selected-fields",
   ])
     $(id).replaceChildren();
-  designerLayer = null;
+  designerLayer = layerBaseline = null;
   historyLoadSeq++;
   historyScope = "";
   historyPage = 1;
@@ -1401,7 +1401,11 @@ on("btn-save", () =>
       } else openForm(updated, catalogSaved);
       alertBox("workspace-notice", "Revision " + saved.revision + " saved.");
     } catch (e) {
-      if (e.status !== 409 || e.message.includes("fields locked")) throw e;
+      if (
+        e.status !== 409 ||
+        e.message.includes("fields locked") ||
+        (formIsBound() && e.message !== "form changed, reload before saving")
+      ) throw e;
       await conflict();
     }
     await audit();

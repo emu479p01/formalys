@@ -414,6 +414,7 @@ let formLayerTitles = { ISV: null, LOC: null, DEV: null, CUS: null };
 let lastFormGetLayer = null;
 let formLayerGetLog = [];
 let lastFormPostLayer = null;
+let formLayerSaveError = null;
 let auth = false,
   editable = true,
   form = {
@@ -859,12 +860,13 @@ w.fetch = async (path, opts) => {
       lastFormPostLayer = layer;
       const data = JSON.parse(opts.body);
       if (data.revision !== form.revision)
-        return send({ error: "conflict" }, 409);
+        return send({ error: layer ? "form changed, reload before saving" : "conflict" }, 409);
       if (layer) {
         if (!formBoundLayers || !DESIGNER_LAYERS.includes(layer))
           return send({ error: "invalid layer" }, 422);
         if (!formBoundLayers.editable.includes(layer))
           return send({ error: "permission denied" }, 403);
+        if (formLayerSaveError) return send({ error: formLayerSaveError }, 409);
         if (data.fields) {
           if (formSaveForceLocked)
             return send({ error: "fields locked while records exist" }, 409);
@@ -900,7 +902,7 @@ w.fetch = async (path, opts) => {
           if (layer === "CUS") form.title = data.title;
         }
         form.revision++;
-        return send(layerView(layer));
+        return send(effectivePayload());
       }
       if (data.fields) {
         if (formSaveForceLocked)
@@ -2717,6 +2719,12 @@ function fill(el, value) {
   assert.equal($("form-title-input").value, "Catalog (DEV)", "cancel preserves the layer draft");
   const isvItemLabel = $("field-list").children[0].querySelector("input.text-input");
   fill(isvItemLabel, "Item label at DEV");
+  formLayerSaveError = "label collision between layers";
+  await click("btn-save");
+  assert($("conflict-panel").hidden, "validation denial does not offer a stale-draft rebase");
+  assert($("workspace-error").textContent.includes(formLayerSaveError));
+  assert.equal(isvItemLabel.value, "Item label at DEV");
+  formLayerSaveError = null;
   await click("btn-save");
   await flush(12);
   assert.equal(lastFormPostLayer, "DEV");
