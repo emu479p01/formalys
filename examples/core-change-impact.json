@@ -1,0 +1,74 @@
+{
+  "ok": true,
+  "core": "asset",
+  "version": 2,
+  "read_only": true,
+  "apps_total": 3,
+  "counts": {
+    "safe": 1,
+    "blocked": 1,
+    "unchanged": 1
+  },
+  "blocker_categories": [
+    {
+      "category": "data",
+      "apps": 1,
+      "blockers": 1,
+      "action": "Clear, migrate or fill the named field values in the app's records, or keep the current version."
+    },
+    {
+      "category": "views",
+      "apps": 1,
+      "blockers": 1,
+      "action": "Update or delete the saved views that use the named field or option."
+    }
+  ],
+  "apps": [
+    {
+      "app": "archive",
+      "from_version": 2,
+      "app_revision": 5,
+      "direction": "unchanged",
+      "outcome": "unchanged",
+      "blockers": [],
+      "categories": []
+    },
+    {
+      "app": "inventory",
+      "from_version": 1,
+      "app_revision": 4,
+      "direction": "upgrade",
+      "outcome": "safe",
+      "blockers": [],
+      "categories": []
+    },
+    {
+      "app": "repairs",
+      "from_version": 1,
+      "app_revision": 7,
+      "direction": "upgrade",
+      "outcome": "blocked",
+      "blockers": [
+        {
+          "code": "removed_field_has_values",
+          "message": "records store values in a removed field",
+          "field": "isv.asset.serial",
+          "label": "Serial",
+          "records": 3
+        },
+        {
+          "code": "removed_field_in_view",
+          "message": "a saved view sorts or filters by a removed field",
+          "field": "isv.asset.serial",
+          "label": "Serial",
+          "views": 1
+        }
+      ],
+      "categories": [
+        "data",
+        "views"
+      ]
+    }
+  ],
+  "next_step": "Read only. Move one app at a time with core-change-preview APP CORE VERSION, then core-change-apply TOKEN."
+}
