@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.15.0 — 2026-12-19
+
+### Added
+- App Admin viewer lifecycle in DEV: `POST /api/members/manage` with `create`, `rotate` and `remove`, for DEV app-admins only. Web schema stays 6.
+- The access key is returned once and shown in a one-time key box. It is never stored in plain text, logged or audited, and it is hidden when printing.
+- Rotate and remove sign the viewer out immediately (sessions are deleted in the same transaction). Remove also drops that viewer's open import previews.
+- Limits: at most 50 members per app; a generic 409 for names already taken; designers, app-admins, yourself and other apps' users are never touched.
+- Audit: `member.create`, `member.rotate_key`, `member.remove` and `member.manage`, without keys.
+- `scripts/members-smoke.py` HTTPS smoke.
+
+### Fixed
+- Review follow-ups: plain-viewer 403 test, remove rolls back on an unexpected row count, copy-key failure is reported, and the shown key is cleared when its viewer is removed.
+
 ## 0.14.0 — 2026-12-19
 
 - Import records from a CSV file in Records with a two-step preview and atomic append-only apply (`POST /api/import-csv`). Existing records are untouched, and every row is validated before anything is written.
