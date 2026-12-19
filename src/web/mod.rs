@@ -17,6 +17,9 @@ mod operator;
 mod portable;
 #[cfg(test)]
 mod portable_tests;
+mod provenance;
+#[cfg(test)]
+mod provenance_tests;
 mod records;
 mod transfer;
 mod upgrade;
@@ -278,6 +281,7 @@ fn routes(state: Shared) -> Router {
         .route("/api/history", get(api))
         .route("/api/restore", post(api))
         .route("/api/core-review", post(api))
+        .route("/api/field-provenance", get(api))
         .route("/api/records", get(api).post(api))
         .route("/api/views", get(api).post(api))
         .route("/api/members", get(api).post(api))
@@ -399,6 +403,7 @@ async fn api(
             ),
             "/api/restore" => Action::Restore(bytes.to_vec()),
             "/api/core-review" => Action::CoreReview(bytes.to_vec()),
+            "/api/field-provenance" => Action::FieldProvenance(provenance::Query::parse(&uri)?),
             "/api/records" if method == Method::POST => Action::Data(Data::Change(bytes.to_vec())),
             "/api/records" => Action::Data(Data::List(
                 axum::extract::Query::try_from_uri(&uri)
@@ -460,7 +465,7 @@ async fn api(
         } else {
             None
         };
-        if scope.is_none() && uri.path() == "/api/core-review" {
+        if scope.is_none() && matches!(uri.path(), "/api/core-review" | "/api/field-provenance") {
             return Err(Error(400, "scope required"));
         }
         let revision_header = header::HeaderName::from_static("x-formalys-form-revision");
