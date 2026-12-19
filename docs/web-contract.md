@@ -1,22 +1,23 @@
-# Formalys 0.3 web contract
+# Formalys 0.4 web contract
 
-See [Records and app permissions](records.md) for the data and membership endpoints.
+See [Records and app permissions](records.md) for record fields, transfer endpoints and permissions. Synthetic loopback only. Run `formalys-web COMMAND DB INSTANCE ENV ORIGIN [ARGS...]`. ENV is DEV, UAT or PROD. ORIGIN is exactly https://demo.test:8443 or equivalent lowercase .test hostname and explicit nondefault unprivileged port. Distinct host per environment. Commands
 
-Synthetic loopback only. Run `formalys-web COMMAND DB INSTANCE ENV ORIGIN [ARGS...]`. ENV is DEV, UAT or PROD. ORIGIN is exactly https://demo.test:8443 or equivalent lowercase .test hostname and explicit nondefault unprivileged port. Distinct host per environment. Commands
-
-- init creates an exclusive web database with inventory form.
-- issue USER ROLE APP prints one 64 lowercase hex key to stdout. ROLE is designer, viewer or app-admin. One app per user. Reissue replaces key and invalidates sessions. In DEV, issuing a designer key for a new app also provisions its starter form.
+- init creates an exclusive web database with inventory form and catalog.
+- issue USER ROLE APP prints one 64 lowercase hex key to stdout. ROLE is designer, viewer or app-admin. One app per user. Reissue replaces key and invalidates sessions. In DEV, issuing a designer key for a new app also provisions its starter form and catalog. Existing offline app provisioning is retained.
 - serve CERT_PEM KEY_PEM binds IPv4 127.0.0.1 on the ORIGIN port. Existing database only.
 
-GET /, /app.js, /style.css, /records.css are public. No third-party resources, inline styles or scripts. Every API reply is JSON, errors have an error string. POST requires exact Origin, application/json and cookie except login. No client supplied actor or app.
+GET /, /app.js, /style.css, /records.css and /catalog.css are public. /catalog.css is served from web/catalog.css. No third-party resources, inline styles or scripts, or external dependencies. Every API reply is JSON, errors have an error string. POST requires exact Origin, application/json and cookie except login. No client supplied actor or app except package identity. All routes inherit the authenticated app scope, 32 KiB request limit and optional X-Formalys-Scope precondition; the studio sends that header. Existing GET /api/form and login behavior remain unchanged.
 
 - GET /api/context public returns {"env":"DEV","instance":"demo","origin":"https://demo.test:8443"}
 - POST /api/login {"key":"..."} sets secure session cookie, returns {"ok":true}.
 - POST /api/logout {} clears session.
-- GET /api/form authenticated returns {"user":"alice","app":"inventory","editable":true,"can_write":true,"is_admin":false,"revision":1,"title":"Inventory","fields":[{"label":"Item","kind":"text","required":true}]}
-- POST /api/form sends exactly {"revision":1,"title":"Inventory","fields":[{"label":"Item","kind":"text","required":true}]} and returns updated GET shape. Only DEV designer. 409 stale revision or field changes while records exist, 403 read-only or bad origin, 401 no session, 422 invalid. Trimmed nonempty title and unique labels up to 80 Unicode characters, no controls, 1–32 fields. Kinds text, number, date, checkbox. Total body limit 32 KiB.
-- GET /api/audit authenticated returns latest 50 app events {"events":[{"at":UNIX_SECONDS,"user":"alice","action":"save","target":null,"revision":2,"ok":true}]} newest first.
+- GET /api/form authenticated returns {"user":"alice","app":"inventory","editable":true,"can_write":true,"is_admin":false,"revision":1,"title":"Inventory","fields":[{"label":"Item","kind":"text","required":true}]}. Field kinds are text, number, date, checkbox, choice and reference; see [records.md](records.md).
+- POST /api/form sends exactly {"revision":1,"title":"Inventory","fields":[{"label":"Item","kind":"text","required":true}]} and returns updated GET shape. Only DEV designer. 409 stale revision or field changes while records exist, 403 read-only or bad origin, 401 no session, 422 invalid. Trimmed nonempty title and unique labels up to 80 Unicode characters, no controls, 1–32 fields. Choice fields require options; no options are allowed on other kinds. Total body limit 32 KiB.
+- GET /api/catalog authenticated returns {"revision":1,"name":"inventory","description":"","menu":[{"id":"designer","label":"Designer"},{"id":"records","label":"Records"},{"id":"members","label":"App Admin"}]}. The menu always has these three stable IDs in any order; the UI filters members by is_admin.
+- POST /api/catalog sends the complete catalog shape including revision and returns the updated GET shape with the next revision. Only a DEV designer may edit the current app's catalog metadata. The server scopes to the session app; clients never supply app. Name is 1–80 characters, description 0–300 characters, and menu labels are unique and 1–40 characters. 409 stale revision, 403 read-only or bad origin, 401 no session, 422 invalid. Total body limit 32 KiB.
+- GET /api/export and POST /api/import implement the local transfer package documented in [records.md](records.md). Export returns {"format":"formalys.records.v1","app":APP,"fields":[...],"rows":[{"id":ID,"values":[...]}]}; it includes no keys or grants. Import previews and applies with single-use tokens, appends fresh rows and never gives EMU compatibility.
+- GET /api/audit authenticated returns latest 50 app events {"events":[{"at":UNIX_SECONDS,"user":"alice","action":"save","target":null,"revision":2,"ok":true}]} newest first. Mutations and denials are audited without submitted field values.
 
-Public page must let users sign in/out, see ENV and origin, add, edit, remove and reorder fields, preview and save, recover from stale revision without silent overwrite and display read-only forms. Do not store keys or sessions in JS storage.
+Public page must let users sign in/out, see ENV and origin, edit catalog settings in Designer, add, edit, remove and reorder fields including choice options and reference pickers, preview and save, recover from stale revisions without silent overwrite, display read-only forms, and use Records for export/import transfer with preview and confirmation. Designer uses CSS hooks .catalog-panel .catalog-form .menu-row .catalog-description; record controls use .choice-options .reference-picker; transfer uses .transfer-panel .transfer-actions. Do not store keys or sessions in JS storage.
 
 The studio sends an additional X-Formalys-Scope header containing the previously displayed user/app pair. A mismatch returns 412 to protect a draft when another tab switches accounts. This optional precondition cannot grant access. The authenticated cookie always determines the actual user and app. The ninth concurrent login for one user revokes their oldest session. Field labels are compared case-insensitively for duplicates.
