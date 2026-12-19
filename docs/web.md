@@ -2,7 +2,7 @@
 
 This guide covers the local browser UI and HTTPS API in
 [`docs/web-contract.md`](web-contract.md), plus saved-form records, app catalog
-settings, choice and reference fields, and JSON record transfer in
+settings, choice and reference fields, and JSON and CSV record transfer in
 [`docs/records.md`](records.md). Use it only with synthetic data and trusted
 local files. `DEV`, `UAT` and `PROD` are local simulation labels, not
 production deployment targets. There is no public infrastructure, hosted
@@ -66,12 +66,13 @@ database stays separate and is not upgraded by the web binary.
 ## Upgrade to schema 6 from a stopped web database
 
 Stop every older server and make an offline private backup first, as described
-for schema 5 above. Then start the 0.13 server against the existing database.
+for schema 5 above. Then start the 0.13 or 0.14 server against the existing
+database (0.14 stays on schema 6 without a migration from 0.13).
 After verifying the origin, instance and `ENV`, it upgrades a schema 5 database
 to schema 6 transactionally by adding an empty `saved_views` table. A schema 0,
 3 or 4 database goes through schema 5 to schema 6 in the same way. Records,
 catalog settings, form history, keys and fields are unchanged. Never run 0.12 or
-any older version on a file that 0.13 has opened; to go back, stop the server,
+any older version on a file that 0.13 or 0.14 has opened; to go back, stop the server,
 restore the backup and start the older binary on it. The simulated CLI database
 is still not upgraded by the web binary.
 
@@ -203,16 +204,30 @@ matching environment and hostname.
    and when the app or form changes, and is cleared on sign-out. See
    [Saved views (0.13)](#saved-views-013) below.
 7. **Transfer records.** The Records tab has a transfer panel for export and
-   import using the local `formalys.records.v1` package, with no keys or grants
-   and no EMU compatibility claims. Export is available to app readers and
-   returns all rows in ascending ID order within limits of 100 rows and 24000
-   serialized bytes. Import is limited to `DEV` data writers: the app must match
-   and fields must match the exact current schema. Preview returns a token and
-   count; confirm applies with `{ok:true,count}`, appends fresh rows and remaps
-   reference IDs within the package only. The whole batch is validated,
-   previews are single-use and bound to actor, app, package and current form
-   revision, stale or replayed tokens return `409`, invalid packages return
-   `422`, and no partial writes occur.
+   import using the local `formalys.records.v1` package, plus CSV record import
+   from 0.14, with no keys or grants and no EMU compatibility claims. Export is
+   available to app readers and returns all rows in ascending ID order within
+   limits of 100 rows and 24000 serialized bytes. JSON package import is limited
+   to `DEV` data writers: the app must match and fields must match the exact
+   current schema. Preview returns a token and count; confirm applies with
+   `{ok:true,count}`, appends fresh rows and remaps reference IDs within the
+   package only. The whole batch is validated, previews are single-use and bound
+   to actor, app, package and current form revision, stale or replayed tokens
+   return `409`, invalid packages return `422`, and no partial writes occur.
+   From 0.14, `DEV` data writers also see `.csv-import-controls` inside
+   `.transfer-panel` (right after the JSON import controls) with a CSV file
+   picker (`accept=".csv,text/csv"`, `aria-label="Import records CSV"`), a
+   **Preview CSV import** button, an inline error alert (`.csv-import-error`,
+   `role="alert"`), and an inline preview box (`.csv-import-preview`). Preview
+   checks the CSV without writing rows and shows `CSV ready: N records to add`
+   (plus ` (ID column ignored)` when a leading `ID` column was stripped),
+   **Apply CSV import** and **Cancel CSV import**. Applying appends the `N`
+   records atomically without touching existing records, reloads page 1 of
+   Records with the default sort and empty search/filter, shows
+   `Imported N records from CSV.`, and refreshes the activity log. While a CSV
+   import preview is open, switching tabs, views, search, sort or report filters,
+   or leaving the page, warns before discarding it. See
+   [CSV record import (0.14)](#csv-record-import-014) below.
 8. **Schema lock.** Field definitions are locked while the app has records,
    but title edits remain allowed. Conflicting structural changes return
    `409`.
@@ -454,6 +469,61 @@ full app returns `409` with "too many views". Non-designers get `403`, and a
 delete for a view in another app returns `404`. The exact shapes and errors are
 in [`web-contract.md`](web-contract.md).
 
+## CSV record import (0.14)
+
+`DEV` data writers (a `DEV` designer or a `DEV` viewer granted editor access)
+can import new records from a CSV file in the Records transfer panel. Web schema
+stays 6: CSV previews reuse `import_previews` with domain-separated digests and
+no database migration. Viewers without editor access, app administrators without
+editor access, and `UAT` or `PROD` callers cannot see the controls and receive
+`403` from the API.
+
+- **CSV syntax and UTF-8 BOM.** Expects RFC 4180 CSV with an optional leading
+  UTF-8 BOM (`\u{FEFF}`), `CRLF` (`\r\n`) or `LF` (`\n`) line endings, an
+  optional trailing newline, and quoted cells supporting `""` escapes and
+  embedded commas or line breaks. Malformed quoting returns `422`
+  (`invalid csv syntax`), and any row whose column count differs from the header
+  row returns `422` (`csv row column count mismatch`).
+- **Headers and optional leading `ID` column.** The first row must match the
+  saved form's `fields` labels in exact order, case-sensitively: either
+  `[label0, label1, ...]` or `["ID", label0, label1, ...]`. When a leading `ID`
+  column is present and the remaining headers match `form.fields`, the `ID`
+  column is ignored (`ignored_id_column: true`) so CSV files downloaded from 0.9
+  `GET /api/report.csv` re-import cleanly as new appended records. Any other
+  header row returns `422` (`csv headers do not match form fields`).
+- **Size and row limits.** The raw `csv` string is capped at 24,000 UTF-8 bytes
+  (`413`, `csv import is larger than 24000 bytes`; checked client-side before
+  upload as well) and 1–100 data rows (`422`, `csv has no records` for 0 data
+  rows or `csv import is limited to 100 rows` above 100).
+- **Cell conversion and validation.** An empty cell (`""`) becomes `null`.
+  Non-empty `text`, `date` and `choice` cells keep their string values; `number`
+  trims whitespace and parses a finite number (`422` `invalid number in csv`
+  otherwise); `checkbox` trims whitespace and accepts case-insensitive
+  `yes` / `true` / `1` (`true`) or `no` / `false` / `0` (`false`) (`422`
+  `invalid checkbox in csv` otherwise); `reference` strips an optional leading
+  `#` (so `#42` from 0.9 CSV exports round-trips) and parses a positive integer
+  record ID (`422` `invalid reference in csv` otherwise) that must already exist
+  in the same app (`422` `referenced record does not exist`). Every converted
+  row must pass the saved form's validation rules (`422`
+  `csv row failed form validation` otherwise) before any row is written. Error
+  messages never echo cell values or CSV text.
+- **Two-step preview and append-only apply (`POST /api/import-csv`).**
+  - **Preview** sends `{"csv":"..."}` (or `"token":null`), validates every row
+    and reference target, stores a 600-second preview digest prefixed with
+    `"csv:"` (preventing cross-replay with JSON `POST /api/import` tokens), and
+    returns `{"token":"...","count":N,"revision":R,"ignored_id_column":true|false}`.
+  - **Apply** sends `{"csv":"...","token":"..."}`, consumes the single-use
+    preview matching the user, app, CSV rows and current form revision (`409`
+    `preview expired or changed, preview again` if expired, replayed,
+    cross-replayed, or if the CSV or form revision changed), re-validates all
+    rows and references inside the write transaction, appends all `N` new
+    records at version 1 atomically without modifying existing records, and
+    returns `{"ok":true,"imported":N,"revision":R}`.
+- **Audit.** Preview and apply are recorded as `record.import_csv.preview` and
+  `record.import_csv.apply` on both success and domain refusals, with
+  `target: null` and the current form revision, and never log CSV contents,
+  filenames, headers or cell values.
+
 ## Automated option
 
 For automated synthetic checks that exercise the same contract without manual
@@ -466,7 +536,16 @@ python3 scripts/catalog-smoke.py "${CARGO_TARGET_DIR:-target}/debug/formalys-web
 ./scripts/history-smoke.py "${CARGO_TARGET_DIR:-target}/debug/formalys-web"
 python3 scripts/report-smoke.py "${CARGO_TARGET_DIR:-target}/debug/formalys-web"
 python3 scripts/views-smoke.py "${CARGO_TARGET_DIR:-target}/debug/formalys-web"
+python3 scripts/csv-import-smoke.py "${CARGO_TARGET_DIR:-target}/debug/formalys-web"
 ```
+
+`scripts/csv-import-smoke.py` covers 0.14 CSV record import over loopback HTTPS:
+round-trip export from `GET /api/report.csv` into `POST /api/import-csv`
+preview and apply, append-only preservation of existing records, `403`
+permission refusals for viewers, app-admins, `UAT` and `PROD`, `409` refusals
+for replayed, modified or JSON/CSV cross-replayed preview tokens, `413` over
+24,000 bytes, `422` validation, bad-reference and over-100-row refusals, and
+audit entries without CSV cell values.
 
 `scripts/views-smoke.py` covers 0.13 saved views over loopback HTTPS: create,
 list and apply with the stored search, sort and filter, the permission rules,
@@ -514,19 +593,22 @@ above.
   editing for existing viewers in `DEV`. `UAT` and `PROD` forms, catalog and
   records are read-only simulations. Field definitions stay locked while
   records exist, except for title edits.
-- Export contains no keys or grants. Transfer packages are limited to 100 rows
-  and 24000 serialized bytes, append fresh rows, and remap references only
-  within the package. The local package format makes no EMU compatibility
-  claim.
+- Export contains no keys or grants. JSON transfer packages and 0.14 CSV imports
+  are each limited to 100 rows and 24000 bytes and append fresh rows without
+  overwriting existing records (JSON packages remap references within the
+  package; CSV imports check references against existing records in the app).
+  Neither local format makes any EMU compatibility claim.
 - Never run older versions against an upgraded database; stop servers and keep
   a private offline backup first. Opening a schema 0, 3 or 4 database with
-  0.5 upgrades it transactionally to schema 5, and with 0.13 to schema 6.
+  0.5 upgrades it transactionally to schema 5, and with 0.13 or 0.14 to
+  schema 6 (0.14 stays on schema 6).
 - Saved views are per app and hold only a search, sort and value filter. They
-  are not part of the records export or import in 0.13.
+  are not part of the records JSON or CSV export or import in 0.13 or 0.14.
 - No third-party web resources, external dependencies, inline scripts or
   inline styles in the public page, and no keys or sessions in JavaScript
   storage. CSS hooks include `.catalog-panel`, `.catalog-form`, `.menu-row`,
-  `.transfer-panel`, `.transfer-actions`, `.choice-options`,
+  `.transfer-panel`, `.transfer-actions`, `.csv-import-controls`,
+  `.csv-import-preview`, `.csv-import-error`, `.choice-options`,
   `.reference-picker` and `.catalog-description`.
 - Printable reports (0.8), CSV downloads (0.9) and summary charts (0.10) are
   for synthetic data only. They are in-page and print through the browser's own

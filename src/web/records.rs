@@ -1,4 +1,5 @@
 use super::{
+    csv_import::Import as CsvImport,
     db::{Error, Result},
     form::Form,
     transfer::Import,
@@ -225,6 +226,7 @@ pub enum Request {
     SaveCatalog(Vec<u8>),
     Export,
     Import(Vec<u8>),
+    ImportCsv(Vec<u8>),
     Views,
     ChangeView(Vec<u8>),
 }
@@ -305,6 +307,18 @@ impl Access<'_> {
                     _ if !self.write => Err(FORBIDDEN),
                     Ok(import) => self.import(db, form, import),
                     Err(_) => Err(Error(422, "invalid import request")),
+                }
+            }
+            Request::ImportCsv(bytes) => {
+                let import = serde_json::from_slice::<CsvImport>(&bytes);
+                action = match &import {
+                    Ok(i) if i.token.is_none() => "record.import_csv.preview",
+                    _ => "record.import_csv.apply",
+                };
+                match import {
+                    _ if !self.write => Err(FORBIDDEN),
+                    Ok(import) => self.import_csv(db, form, import),
+                    Err(_) => Err(Error(422, "invalid csv import request")),
                 }
             }
             Request::Members if self.admin => return self.members(db),

@@ -51,6 +51,7 @@ let catalogSaved,
   catalogDraft,
   catalogDirty = false;
 let importPreview = null;
+let csvImportPreview = null;
 const formData = ({ revision, title, fields }) => ({
   revision,
   title,
@@ -133,6 +134,7 @@ function signOut(message = "") {
   saved = draft = latest = catalogSaved = catalogDraft = null;
   dirty = catalogDirty = false;
   importPreview = null;
+  csvImportPreview = null;
   $("login-form").reset();
   mask(true);
   for (const id of [
@@ -218,7 +220,13 @@ async function work(fn) {
   }
 }
 function hasDraftChanges() {
-  return dirty || catalogDirty || recordDirty || !!importPreview;
+  return (
+    dirty ||
+    catalogDirty ||
+    recordDirty ||
+    !!importPreview ||
+    !!csvImportPreview
+  );
 }
 function confirmLoss(fn) {
   if (!hasDraftChanges()) return work(fn);
@@ -241,7 +249,14 @@ on("btn-discard", () =>
   confirmLoss(() => openForm(saved, catalogSaved)),
 );
 window.addEventListener("beforeunload", (e) => {
-  if (dirty || catalogDirty || pendingDraft || recordDirty || importPreview) {
+  if (
+    dirty ||
+    catalogDirty ||
+    pendingDraft ||
+    recordDirty ||
+    importPreview ||
+    csvImportPreview
+  ) {
     e.preventDefault();
     e.returnValue = true;
   }
@@ -1717,7 +1732,7 @@ async function applyOpenReportFilter(nextFilter) {
   const seq = reportLoadSeq;
   const scope = reportScope();
   const filterQ = reportDisplayedQ;
-  if (recordDirty || importPreview) {
+  if (recordDirty || importPreview || csvImportPreview) {
     showReportStatus(
       "Save or discard your open record or import before changing the filter.",
     );
@@ -1751,7 +1766,7 @@ async function resortOpenReport(columnBy) {
   const filterQ = reportDisplayedQ;
   // Re-sorting reloads the Records list, which would drop an open record
   // edit or import preview; the confirm bar is hidden behind the report.
-  if (recordDirty || importPreview) {
+  if (recordDirty || importPreview || csvImportPreview) {
     showReportStatus(
       "Save or discard your open record or import before changing the sort.",
     );
@@ -1827,6 +1842,7 @@ async function openRecordReport(q) {
 function resetData() {
   recordDirty = false;
   importPreview = null;
+  csvImportPreview = null;
   $("data-pane").replaceChildren();
 }
 function switchPane(name) {
@@ -1897,6 +1913,12 @@ function downloadJson(filename, data) {
   a.click();
   URL.revokeObjectURL(a.href);
 }
+function setCsvImportError(panel, message) {
+  const box = panel.querySelector(".csv-import-error");
+  if (!box) return;
+  box.textContent = message || "";
+  box.hidden = !message;
+}
 function transferPanel(canImport) {
   const panel = el("section", "transfer-panel");
   panel.append(
@@ -1928,6 +1950,9 @@ function transferPanel(canImport) {
         if (!picked) throw new Error("Choose an import file first.");
         const text = await picked.text();
         const pkg = JSON.parse(text);
+        csvImportPreview = null;
+        renderCsvImportPreview(panel, null);
+        setCsvImportError(panel, "");
         importPreview = {
           package: pkg,
           ...(await request("import", { package: pkg })),
@@ -1936,11 +1961,134 @@ function transferPanel(canImport) {
       }),
     );
     actions.append(control("Import file", file), previewBtn);
-  }
-  panel.append(actions);
+    const csvControls = el("div", "csv-import-controls");
+    const csvFile = el("input", "text-input");
+    csvFile.type = "file";
+    csvFile.accept = ".csv,text/csv";
+    csvFile.setAttribute("aria-label", "Import records CSV");
+    csvFile.onchange = () => {
+      csvImportPreview = null;
+      renderCsvImportPreview(panel, null);
+      setCsvImportError(panel, "");
+    };
+    const csvError = el("p", "csv-import-error");
+    csvError.setAttribute("role", "alert");
+    csvError.hidden = true;
+    csvError.textContent = "";
+    const csvPreviewHost = el("div", "csv-import-preview");
+    csvControls.append(
+      csvFile,
+      button("Preview CSV import", () =>
+        work(async () => {
+          csvImportPreview = null;
+          renderCsvImportPreview(panel, null);
+          setCsvImportError(panel, "");
+          const picked = csvFile.files?.[0];
+          if (!picked) {
+            setCsvImportError(panel, "Choose a CSV file first.");
+            return;
+          }
+          if (picked.size > 24000) {
+            setCsvImportError(
+              panel,
+              "CSV file is larger than 24000 bytes.",
+            );
+            return;
+          }
+          const csv = await picked.text();
+          try {
+            const res = await request("import-csv", { csv, token: null });
+            importPreview = null;
+            renderImportPreview(panel, null);
+            csvImportPreview = {
+              token: res.token,
+              csv,
+              count: res.count,
+              ignoredIdColumn: !!res.ignored_id_column,
+            };
+            renderCsvImportPreview(panel, csvImportPreview);
+          } catch (e) {
+            if ([409, 413, 422].includes(e.status)) {
+              setCsvImportError(panel, e.message);
+              return;
+            }
+            throw e;
+          }
+        }),
+      ),
+      csvError,
+      csvPreviewHost,
+    );
+    panel.append(actions, csvControls);
+  } else panel.append(actions);
   const previewHost = el("div", "transfer-import-preview");
   panel.append(previewHost);
   return panel;
+}
+function renderCsvImportPreview(panel, preview) {
+  const host = panel.querySelector(".csv-import-preview");
+  if (!host) return;
+  host.replaceChildren();
+  if (!preview) return;
+  const count = preview.count;
+  host.append(
+    el(
+      "p",
+      "body-copy",
+      "CSV ready: " +
+        count +
+        (count === 1 ? " record" : " records") +
+        " to add" +
+        (preview.ignoredIdColumn ? " (ID column ignored)" : ""),
+    ),
+  );
+  const actions = el("div", "transfer-actions");
+  actions.append(
+    button(
+      "Apply CSV import",
+      () =>
+        work(async () => {
+          const active = csvImportPreview;
+          if (!active) return;
+          setCsvImportError(panel, "");
+          try {
+            const res = await request("import-csv", {
+              csv: active.csv,
+              token: active.token,
+            });
+            csvImportPreview = null;
+            renderCsvImportPreview(panel, null);
+            setCsvImportError(panel, "");
+            await listRecords(1, "", { ...RECORDS_SORT_DEFAULT }, null, null);
+            alertBox(
+              "workspace-notice",
+              "Imported " +
+                res.imported +
+                (res.imported === 1 ? " record" : " records") +
+                " from CSV.",
+            );
+            await audit();
+          } catch (e) {
+            if ([409, 413, 422].includes(e.status)) {
+              setCsvImportError(panel, e.message);
+              if (e.status === 409 || e.status === 422) {
+                csvImportPreview = null;
+                renderCsvImportPreview(panel, null);
+              }
+              return;
+            }
+            throw e;
+          }
+        }),
+      "primary",
+    ),
+    button("Cancel CSV import", () => {
+      csvImportPreview = null;
+      renderCsvImportPreview(panel, null);
+      setCsvImportError(panel, "");
+    }),
+  );
+  host.append(actions);
 }
 function renderImportPreview(panel, preview) {
   const host = panel.querySelector(".transfer-import-preview");
