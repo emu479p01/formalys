@@ -15,7 +15,6 @@ use super::{
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
 
 // The @ prefix distinguishes offline operations from any web principal.
 const OPERATOR: &str = "@operator";
@@ -169,7 +168,7 @@ pub(super) fn impact_within(
             _ => blocked += 1,
         }
         let blockers = seen["blockers"].take();
-        let mut categories = BTreeSet::new();
+        let mut categories = Vec::new();
         for ((category, codes, _), total) in CATEGORIES.iter().zip(&mut totals) {
             let found = blockers
                 .as_array()
@@ -180,7 +179,7 @@ pub(super) fn impact_within(
             if found > 0 {
                 total.0 += 1;
                 total.1 += found;
-                categories.insert(*category);
+                categories.push(*category);
             }
         }
         apps.push(json!({"app":app,"from_version":seen["from_version"],

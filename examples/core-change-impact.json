@@ -58,7 +58,7 @@
         },
         {
           "code": "removed_field_in_view",
-          "message": "a saved view sorts or filters by a removed field",
+          "message": "a saved view uses a removed field",
           "field": "isv.asset.serial",
           "label": "Serial",
           "views": 1

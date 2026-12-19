@@ -76,7 +76,8 @@ not replace `core-change-preview`, which still issues the token for one app.
 studio core-change-impact asset 2
 ```
 
-The command prints one JSON object on stdout. Errors go to stderr and exit 1.
+The command prints one JSON object on stdout. On a refusal it prints only the
+message on stderr and exits 1; the status codes below name the kind of refusal.
 The top level has these keys, in this order:
 
 - `ok` is `true`, `core` is the core name and `version` is the target version.
@@ -96,8 +97,9 @@ Each app entry is `{"app","from_version","app_revision","direction","outcome","b
 `upgrade`, `rollback` or `unchanged`, and `safe`, `blocked` or `unchanged`.
 `blockers` holds the same finding objects that the Designer and
 `core-change-preview` use, with counts only: `code`, `message`, and where set,
-`field`, `label`, `option`, `layer`, `records` and `views`. `categories` is the
-sorted list of unique category names of that app's blockers.
+`field`, `label`, `option`, `layer`, `records` and `views`. `categories` lists the
+category names of that app's blockers once each, in the same fixed order as
+`blocker_categories`.
 
 Blocker categories and their fixed actions:
 
@@ -119,19 +121,20 @@ one already at version 2.
 
 ### Scope and limits
 
-- **DEV only.** The command runs only on a DEV instance. UAT and PROD return
-  `403` with `layer changes are allowed in DEV only`.
+- **DEV only.** The command runs only on a DEV instance. UAT and PROD refuse
+  (`403`) with `layer changes are allowed in DEV only`.
 - **Unknown version.** If the core or version is not installed, the command
-  returns `404` with `unknown core version` before it reads any app.
+  refuses (`404`) with `unknown core version` before it reads any app.
 - **Bounded.** An app is listed when a binding to this core exists. At most
-  1000 apps can be listed. If more are bound, the command returns `413` with
+  1000 apps can be listed. If more are bound, the command refuses (`413`) with
   `too many apps bound to this core, at most 1000` before it assesses any app.
 - **Unrelated apps are never listed.** Apps bound to another core and apps with
   no binding are not read, listed or counted.
 - **Read only.** The command runs in one deferred read transaction that is never
   committed with changes. It writes no audit events, change previews, bindings,
-  forms, records or saved views, and it issues no token. The database file is the
-  same before and after the command.
+  forms, records or saved views, and it issues no token. On a current (schema 9)
+  database every table is the same before and after the command. Like every
+  operator command, it first upgrades an older database schema when it opens it.
 - **No bulk apply.** The summary never applies a change, and it has no token.
   Move one app at a time: run `studio core-change-preview APP asset 2`, review
   it, then run `studio core-change-apply TOKEN`.
