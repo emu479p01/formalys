@@ -1,4 +1,4 @@
-use super::{Context, form::Form};
+use super::{Context, form::Form, history, records::FORBIDDEN};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -63,24 +63,30 @@ fn migrate(db: &mut Connection) -> Result<()> {
         0 => {
             tx.execute_batch(include_str!("migration_003.sql"))?;
             tx.execute_batch(include_str!("migration_004.sql"))?;
+            tx.execute_batch(include_str!("migration_005.sql"))?;
         }
-        3 => tx.execute_batch(include_str!("migration_004.sql"))?,
-        4 => {}
+        3 => {
+            tx.execute_batch(include_str!("migration_004.sql"))?;
+            tx.execute_batch(include_str!("migration_005.sql"))?;
+        }
+        4 => tx.execute_batch(include_str!("migration_005.sql"))?,
+        5 => {}
         _ => return Err(Error(400, "unsupported web schema version")),
     }
     tx.commit()?;
     Ok(())
 }
-fn seed(db: &Connection, app: &str) -> Result<()> {
+/// Returns whether this call created the app's starter form.
+fn seed(db: &Connection, app: &str) -> Result<bool> {
     let mut form = Form::starter(app);
     if app == "inventory" {
         form.title = "Inventory".into();
     }
-    db.execute(
+    let created = db.execute(
         "INSERT OR IGNORE INTO forms VALUES(?,?)",
         params![app, json!(form).to_string()],
     )?;
-    Ok(())
+    Ok(created == 1)
 }
 pub fn issue(
     db: &mut Connection,
@@ -98,8 +104,8 @@ pub fn issue(
         return Err(Error(400, "invalid role, user or app"));
     }
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if c.env == "DEV" && role == "designer" {
-        seed(&tx, app)?;
+    if c.env == "DEV" && role == "designer" && seed(&tx, app)? {
+        history::snapshot(&tx, app, &load(&tx, app)?, Some(user), None)?;
     }
     let revision = load(&tx, app)?.revision;
     let key = random()?;
@@ -123,6 +129,32 @@ fn event(db: &Connection, app: &str, user: &str, action: &str, rev: i64, ok: boo
         params![app, user, action, rev, ok],
     )?;
     Ok(())
+}
+/// Fields are locked while the app holds any record.
+fn locked(db: &Connection, app: &str, current: &Form, next: &Form) -> Result<bool> {
+    Ok(next.fields != current.fields
+        && db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM records WHERE app=?)",
+            [app],
+            |r| r.get::<_, bool>(0),
+        )?)
+}
+const LOCKED: Error = Error(409, "fields locked while records exist");
+/// Publish the next revision and keep its snapshot. The caller owns the transaction.
+fn publish(
+    db: &Connection,
+    app: &str,
+    user: &str,
+    mut form: Form,
+    restored_from: Option<i64>,
+) -> Result<Form> {
+    form.revision += 1;
+    db.execute(
+        "UPDATE forms SET body=? WHERE app=?",
+        params![json!(form).to_string(), app],
+    )?;
+    history::snapshot(db, app, &form, Some(user), restored_from)?;
+    Ok(form)
 }
 fn load(db: &Connection, app: &str) -> Result<Form> {
     let body: String = db
@@ -164,6 +196,8 @@ pub enum Action {
     Data(super::records::Request),
     Read,
     Save(Vec<u8>),
+    History(history::Query),
+    Restore(Vec<u8>),
     Audit,
     Logout,
 }
@@ -212,6 +246,41 @@ pub fn scoped(
             }
             return result;
         }
+        Action::History(query) => {
+            // Reading history stays available to designers where the form is read-only.
+            if role != "designer" {
+                event(&tx, &app, &user, "form.history", form.revision, false)?;
+                tx.commit()?;
+                return Err(FORBIDDEN);
+            }
+            history::read(&tx, &app, query)?
+        }
+        Action::Restore(bytes) => {
+            let request = history::Restore::parse(&bytes);
+            let source = request.as_ref().map(|r| r.source.to_string());
+            let result = match request {
+                _ if !editable => Err(FORBIDDEN),
+                None => Err(Error(422, "expected revision and source")),
+                Some(r) => history::restored(&tx, &app, &form, &r).and_then(|next| {
+                    if locked(&tx, &app, &form, &next)? {
+                        return Err(LOCKED);
+                    }
+                    publish(&tx, &app, &user, next, Some(r.source))
+                }),
+            };
+            // Commit domain denials, but roll back storage and audit failures.
+            if matches!(&result, Err(Error(500.., _))) {
+                return result.map(|_| Value::Null);
+            }
+            let revision = result.as_ref().map_or(form.revision, |f| f.revision);
+            tx.execute(
+                "INSERT INTO events(app,user,action,revision,ok,target)
+                VALUES(?,?,'form.restore',?,?,?)",
+                params![app, user, revision, result.is_ok(), source],
+            )?;
+            tx.commit()?;
+            return result.map(|f| json!({"ok":true,"revision":f.revision}));
+        }
         Action::Logout => {
             tx.execute("DELETE FROM sessions WHERE digest=?", [digest(token)])?;
             event(&tx, &app, &user, "logout", form.revision, true)?;
@@ -228,14 +297,8 @@ pub fn scoped(
                 let accepted = match proposed {
                     _ if !editable => Err(Error(403, "read-only form")),
                     Ok(f) if f.valid() && f.revision == form.revision => {
-                        if f.fields != form.fields
-                            && tx.query_row(
-                                "SELECT EXISTS(SELECT 1 FROM records WHERE app=?)",
-                                [&app],
-                                |r| r.get::<_, bool>(0),
-                            )?
-                        {
-                            Err(Error(409, "fields locked while records exist"))
+                        if locked(&tx, &app, &form, &f)? {
+                            Err(LOCKED)
                         } else {
                             Ok(f)
                         }
@@ -244,13 +307,8 @@ pub fn scoped(
                     _ => Err(Error(422, "check title, labels and field types")),
                 };
                 match accepted {
-                    Ok(mut f) => {
-                        f.revision += 1;
-                        tx.execute(
-                            "UPDATE forms SET body=? WHERE app=?",
-                            params![json!(f).to_string(), app],
-                        )?;
-                        form = f;
+                    Ok(f) => {
+                        form = publish(&tx, &app, &user, f, None)?;
                         event(&tx, &app, &user, "save", form.revision, true)?;
                     }
                     Err(e) => {
@@ -742,5 +800,307 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(log.contains("catalog.save") && !log.contains("Stock"));
+    }
+
+    fn save(db: &mut Connection, c: &Context, token: &str, v: &Value) -> Result<Value> {
+        dispatch(db, c, token, Action::Save(v.to_string().into_bytes()))
+    }
+    fn titled(revision: i64, title: &str) -> Value {
+        let mut form = json!(Form::starter(title));
+        form["revision"] = json!(revision);
+        form
+    }
+    fn history(db: &mut Connection, c: &Context, token: &str, query: &str) -> Result<Value> {
+        let uri: axum::http::Uri = format!("/api/history{query}").parse().unwrap();
+        let query = axum::extract::Query::try_from_uri(&uri)
+            .map_err(|_| Error(422, "invalid query"))?
+            .0;
+        dispatch(db, c, token, Action::History(query))
+    }
+    fn restore(db: &mut Connection, c: &Context, token: &str, body: &str) -> Result<Value> {
+        dispatch(db, c, token, Action::Restore(body.as_bytes().to_vec()))
+    }
+    fn back(revision: i64, source: i64) -> String {
+        json!({"revision":revision,"source":source}).to_string()
+    }
+    /// Form, history, records, catalog and audit rows, to prove nothing moved.
+    fn dump(db: &Connection) -> Vec<String> {
+        [
+            "SELECT app||body FROM forms ORDER BY app",
+            "SELECT app||revision||body||ifnull(user,'-')||ifnull(restored_from,'-')
+                FROM form_history ORDER BY app,revision",
+            "SELECT app||id||version||form_revision||body FROM records ORDER BY id",
+            "SELECT app||body FROM catalogs ORDER BY app",
+            "SELECT id||action FROM events ORDER BY id",
+        ]
+        .iter()
+        .flat_map(|sql| {
+            let mut stmt = db.prepare(sql).unwrap();
+            stmt.query_map([], |r| r.get::<_, String>(0))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+        })
+        .collect()
+    }
+
+    #[test]
+    fn migration_snapshots_only_the_current_form_of_each_app() {
+        let base = include_str!("schema.sql");
+        let three = include_str!("migration_003.sql");
+        let four = include_str!("migration_004.sql");
+        for steps in [vec![base], vec![base, three], vec![base, three, four]] {
+            let mut db = Connection::open_in_memory().unwrap();
+            for step in &steps {
+                db.execute_batch(step).unwrap();
+            }
+            for (app, revision) in [("inventory", 7), ("orders", 1)] {
+                db.execute(
+                    "INSERT INTO forms VALUES(?,?)",
+                    params![app, titled(revision, app).to_string()],
+                )
+                .unwrap();
+            }
+            // A conflicting object rolls the whole upgrade back.
+            db.execute_batch("CREATE TABLE form_history(sentinel TEXT)")
+                .unwrap();
+            let version = |db: &Connection| {
+                db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                    .unwrap()
+            };
+            let before = version(&db);
+            assert_eq!(migrate(&mut db).unwrap_err().0, 500);
+            assert_eq!(version(&db), before);
+            db.execute_batch("DROP TABLE form_history").unwrap();
+            migrate(&mut db).unwrap();
+            migrate(&mut db).unwrap();
+            assert_eq!(version(&db), 5);
+            let rows: i64 = db
+                .query_row(
+                    "SELECT count(*) FROM form_history h JOIN forms f USING(app)
+                    WHERE h.body=f.body AND h.user IS NULL AND h.restored_from IS NULL
+                    AND h.at>0 AND h.revision=json_extract(f.body,'$.revision')",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(rows, 2);
+            for sql in [
+                "UPDATE form_history SET user='x'",
+                "DELETE FROM form_history",
+            ] {
+                assert!(db.execute(sql, []).is_err(), "{sql}");
+            }
+        }
+    }
+
+    #[test]
+    fn history_lists_starter_and_saves_newest_first() {
+        let (mut db, c, t) = setup();
+        let first = history(&mut db, &c, &t, "").unwrap();
+        assert_eq!(first["page"], 1);
+        assert_eq!(first["more"], false);
+        assert_eq!(first["items"][0]["revision"], 1);
+        assert_eq!(first["items"][0]["user"], "alice");
+        assert_eq!(first["items"][0]["restored_from"], Value::Null);
+        for revision in 1..=20 {
+            save(
+                &mut db,
+                &c,
+                &t,
+                &titled(revision, &format!("v{}", revision + 1)),
+            )
+            .unwrap();
+        }
+        let page = history(&mut db, &c, &t, "?page=1").unwrap();
+        assert_eq!(page["more"], true);
+        assert_eq!(page["items"].as_array().unwrap().len(), 20);
+        assert_eq!(page["items"][0]["revision"], 21);
+        assert_eq!(page["items"][0]["title"], "v21");
+        assert!(page["items"][0]["at"].as_i64().unwrap() > 0);
+        let rest = history(&mut db, &c, &t, "?page=2").unwrap();
+        assert_eq!(rest["more"], false);
+        assert_eq!(rest["items"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            history(&mut db, &c, &t, "?revision=2").unwrap(),
+            titled(2, "v2")
+        );
+        assert_eq!(history(&mut db, &c, &t, "?revision=99").unwrap_err().0, 404);
+        for query in [
+            "?page=0",
+            "?page=-1",
+            "?page=x",
+            "?revision=0",
+            "?revision=",
+            "?page=1&revision=1",
+            "?app=other",
+        ] {
+            assert_eq!(
+                history(&mut db, &c, &t, query).unwrap_err().0,
+                422,
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn restore_appends_a_revision_and_respects_the_field_lock() {
+        let (mut db, c, t) = setup();
+        save(&mut db, &c, &t, &titled(1, "Second")).unwrap();
+        let mut wider = titled(2, "Wider");
+        wider["fields"].as_array_mut().unwrap().push(
+            json!({"label":"Colour","kind":"choice","required":false,"options":["Red","Blue"]}),
+        );
+        save(&mut db, &c, &t, &wider).unwrap();
+        // Without records a restore may change fields.
+        assert_eq!(
+            restore(&mut db, &c, &t, &back(3, 2)).unwrap(),
+            json!({"ok":true,"revision":4})
+        );
+        assert_eq!(load(&db, "inventory").unwrap().title, "Second");
+        assert_eq!(load(&db, "inventory").unwrap().fields.len(), 1);
+        let newest = history(&mut db, &c, &t, "").unwrap()["items"][0].clone();
+        assert_eq!(newest["revision"], 4);
+        assert_eq!(newest["restored_from"], 2);
+        assert_eq!(newest["user"], "alice");
+
+        change(
+            &mut db,
+            &c,
+            &t,
+            json!({"op":"create","revision":4,"values":["kept"]}),
+        )
+        .unwrap();
+        let catalog = call(&mut db, &c, &t, Data::Catalog).unwrap();
+        let export_before = export(&mut db, &c, &t).unwrap();
+        let preview = import(&mut db, &c, &t, &json!({"package":export_before})).unwrap();
+        let before = dump(&db);
+        for (body, status) in [
+            (back(4, 3), 409),
+            (back(3, 1), 409),
+            (back(4, 4), 409),
+            (back(4, 9), 404),
+            (back(4, 0), 422),
+            (back(0, 1), 422),
+            ("[4,1]".into(), 422),
+            (r#"{"revision":4}"#.into(), 422),
+            (r#"{"revision":4,"source":1,"app":"other"}"#.into(), 422),
+            (r#"{"revision":4,"revision":4,"source":1}"#.into(), 422),
+            (r#"{"revision":4,"source":"1"}"#.into(), 422),
+        ] {
+            assert_eq!(
+                restore(&mut db, &c, &t, &body).unwrap_err().0,
+                status,
+                "{body}"
+            );
+        }
+        // Denials add audit rows and nothing else.
+        let after = dump(&db);
+        assert!(after.starts_with(&before));
+        assert!(
+            after[before.len()..]
+                .iter()
+                .all(|row| row.ends_with("form.restore"))
+        );
+        // The same fields may come back under another title while records exist.
+        assert_eq!(
+            restore(&mut db, &c, &t, &back(4, 1)).unwrap()["revision"],
+            5
+        );
+        assert_eq!(load(&db, "inventory").unwrap().title, "Inventory");
+        assert_eq!(export(&mut db, &c, &t).unwrap(), export_before);
+        assert_eq!(call(&mut db, &c, &t, Data::Catalog).unwrap(), catalog);
+        let commit = json!({"package":export_before,"token":preview["token"]});
+        assert_eq!(import(&mut db, &c, &t, &commit).unwrap_err().0, 409);
+        let log = dispatch(&mut db, &c, &t, Action::Audit).unwrap();
+        let done = log["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["action"] == "form.restore" && e["ok"] == true)
+            .unwrap();
+        assert_eq!(done["target"], "1");
+        assert_eq!(done["revision"], 5);
+        assert!(!log.to_string().contains("Second"));
+    }
+
+    #[test]
+    fn history_and_restore_are_scoped_by_role_app_and_env() {
+        let (mut db, mut c, t) = setup();
+        let other = session(&mut db, &c, "other", "designer", "other");
+        let viewer = session(&mut db, &c, "bob", "viewer", "inventory");
+        let admin = session(&mut db, &c, "boss", "app-admin", "inventory");
+        save(&mut db, &c, &t, &titled(1, "Second")).unwrap();
+        // Another app's revision 2 does not exist for this designer.
+        assert_eq!(
+            history(&mut db, &c, &other, "?revision=2").unwrap_err().0,
+            404
+        );
+        assert_eq!(
+            restore(&mut db, &c, &other, &back(1, 2)).unwrap_err().0,
+            404
+        );
+        assert!(
+            !history(&mut db, &c, &other, "")
+                .unwrap()
+                .to_string()
+                .contains("Second")
+        );
+        for token in [&viewer, &admin] {
+            for query in ["", "?revision=1"] {
+                assert_eq!(history(&mut db, &c, token, query).unwrap_err().0, 403);
+            }
+            assert_eq!(restore(&mut db, &c, token, &back(2, 1)).unwrap_err().0, 403);
+        }
+        for env in ["UAT", "PROD"] {
+            c.env = env.into();
+            assert!(history(&mut db, &c, &t, "").is_ok());
+            assert!(history(&mut db, &c, &t, "?revision=1").is_ok());
+            assert_eq!(restore(&mut db, &c, &t, &back(2, 1)).unwrap_err().0, 403);
+        }
+        c.env = "DEV".into();
+        assert_eq!(
+            scoped(
+                &mut db,
+                &c,
+                &t,
+                Action::Restore(back(2, 1).into_bytes()),
+                Some("other/other")
+            )
+            .unwrap_err()
+            .0,
+            412
+        );
+        issue(&mut db, &c, "alice", "designer", "inventory").unwrap();
+        assert_eq!(history(&mut db, &c, &t, "").unwrap_err().0, 401);
+        assert_eq!(restore(&mut db, &c, &t, &back(2, 1)).unwrap_err().0, 401);
+        assert_eq!(load(&db, "inventory").unwrap().revision, 2);
+        // Reissuing a designer for an existing app adds no snapshot.
+        let rows: i64 = db
+            .query_row("SELECT count(*) FROM form_history", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 3);
+    }
+
+    #[test]
+    fn snapshot_or_audit_failure_leaves_form_and_history_untouched() {
+        for table in ["form_history", "events"] {
+            let (mut db, c, t) = setup();
+            save(&mut db, &c, &t, &titled(1, "Second")).unwrap();
+            db.execute_batch(&format!(
+                "CREATE TRIGGER broken BEFORE INSERT ON {table}
+                BEGIN SELECT RAISE(ABORT,'fail'); END;"
+            ))
+            .unwrap();
+            let before = dump(&db);
+            assert_eq!(
+                save(&mut db, &c, &t, &titled(2, "Third")).unwrap_err().0,
+                500
+            );
+            assert_eq!(restore(&mut db, &c, &t, &back(2, 1)).unwrap_err().0, 500);
+            let key = issue(&mut db, &c, "carol", "designer", "fresh");
+            assert_eq!(key.unwrap_err().0, 500);
+            assert_eq!(dump(&db), before, "{table}");
+        }
     }
 }
