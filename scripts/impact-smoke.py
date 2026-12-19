@@ -428,7 +428,9 @@ def run(exe: str, root: Path) -> None:
         # Leave that token unused; a later preview replaces it.
 
         # 3. Layer conflict: DEV label collides with the field v2 adds.
+        before_clash = db_counts(site.db)
         clash = review_ok(site, cookies["clash-designer"], "clash-designer", "clash", {"version": 2})
+        assert db_counts(site.db) == before_clash, "layer-conflict review mutated the database"
         clash_assessment = clash["assessment"]
         assert clash_assessment["outcome"] == "blocked"
         assert clash_assessment["direction"] == "upgrade"
@@ -466,6 +468,10 @@ def run(exe: str, root: Path) -> None:
         assert after_upgrade["current_version"] == 2
         assert after_upgrade["assessment"]["direction"] == "unchanged"
         assert after_upgrade["assessment"]["outcome"] == "unchanged"
+        assert app_binding(site.db, "beta") == beta_before, "alpha apply changed beta's binding"
+        assert (
+            form_of(site, cookies["beta-designer"])["revision"] == beta_form_before["revision"]
+        ), "alpha apply changed beta's form"
         rollback_safe = review_ok(
             site, cookies["alpha-designer"], "alpha-designer", "alpha", {"version": 1}
         )
@@ -541,9 +547,11 @@ def run(exe: str, root: Path) -> None:
         )
         beta_mid = app_binding(site.db, "beta")
 
+        before_blocked = db_counts(site.db)
         blocked = review_ok(
             site, cookies["alpha-designer"], "alpha-designer", "alpha", {"version": 1}
         )
+        assert db_counts(site.db) == before_blocked, "blocked review mutated the database"
         blocked_assessment = blocked["assessment"]
         assert blocked_assessment["direction"] == "rollback"
         assert blocked_assessment["outcome"] == "blocked"
@@ -580,9 +588,6 @@ def run(exe: str, root: Path) -> None:
         assert app_binding(site.db, "beta")[0:2] == beta_mid[0:2]
         assert form_of(site, cookies["beta-designer"])["revision"] == beta_mid[2]
         assert form_of(site, cookies["alpha-designer"])["layers"]["version"] == 2
-        # Beta binding after its own upgrade is independent of alpha's earlier bind.
-        assert beta_before[1] == 1
-        assert beta_form_before["layers"]["version"] == 1
 
         # 6. Redaction across every collected core-review body.
         joined = "\n".join(REVIEW_BODIES)
@@ -598,6 +603,8 @@ def run(exe: str, root: Path) -> None:
 
 
 def main() -> None:
+    if not __debug__:
+        raise SystemExit("impact-smoke: run without -O; its checks are assert statements")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "executable",

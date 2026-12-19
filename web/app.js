@@ -211,7 +211,7 @@ function coreReviewBlockerExplanation(finding) {
       return (
         (layer ? layer + " layer: " : "Layer conflict: ") +
         (finding?.message ? String(finding.message) : "composition failed") +
-        (finding?.field || finding?.label ? " (" + ref + ")" : "")
+        (finding?.field || finding?.label ? " — " + ref : "")
       );
     default:
       return finding?.message ? String(finding.message) : "Blocked";
