@@ -41,12 +41,14 @@ Use certificate verification normally. Do not use insecure verification flags
 or workarounds such as `curl -k`/`--insecure`, browser certificate-ignore
 switches, or `NODE_TLS_REJECT_UNAUTHORIZED=0`.
 
-## Upgrade to schema 4 from a stopped web database
+## Upgrade to schema 5 from a stopped web database
 
-Before opening an existing 0.3 web database (schema version 3) with the 0.4.0
+Before opening an existing web database of schema 0, 3 or 4 with the 0.5
 server, stop all older servers and make an offline backup in a private local
 directory with restrictive permissions. Back up the database file and its
-SQLite journal, if present; keep the backup private and out of source control.
+SQLite journal, WAL or shared-memory sidecars, if present; keep the backup
+private and out of source control. On the Home Server, `./formalys-home backup`
+does this for you; see [the Home guide](../deploy/home/README.md).
 
 ```bash
 cp "$db" "$sandbox/backup-demo-web.db"
@@ -54,9 +56,12 @@ chmod 600 "$sandbox/backup-demo-web.db"
 ```
 
 After verifying the origin, instance and `ENV`, opening the database upgrades
-it transactionally to schema 4, adding catalog and transfer support without
-changing existing records. Never run older versions on upgraded files. The
-simulated CLI database stays separate and is not upgraded by the web binary.
+it transactionally to schema 5. Schema 5 adds form history: it seeds one
+snapshot of each existing app's current form, with no earlier history invented
+and no actor recorded, and changes no records, catalog settings, keys or
+fields. Never run older versions on upgraded files. To go back, restore the
+backup with the older binary as described in the Home guide. The simulated CLI
+database stays separate and is not upgraded by the web binary.
 
 ## Initialize, issue scoped keys offline, and serve
 
@@ -192,6 +197,32 @@ page uses only local CSS and JavaScript resources. Existing static `/app.js`,
 `/style.css` and `/records.css` routes remain, and the backend adds
 `/catalog.css` from `web/catalog.css`; there are no external dependencies.
 
+## Form history (Designer tab)
+
+Designers of the app see **Form history** in the Designer tab. Viewers and app
+administrators do not. Designers can read history in `DEV` and in the read-only
+`UAT` and `PROD` simulations. Only a `DEV` designer can restore.
+
+1. **List.** The `.history-panel` shows saved revisions in `.history-list`, 20
+   per page, newest first, as `.history-row` entries with revision, title,
+   user (blank for the migration seed), time and `restored_from` when present.
+   Use the pager for older pages; the server reports whether more exist.
+2. **Compare.** Selecting a revision opens `.history-compare`. It sets the saved
+   title and every field, choice option and reference beside the current saved
+   form, and marks differences with `.history-changed`. Historical text is shown
+   as plain text, never as markup.
+3. **Restore.** A `DEV` designer chooses the restore action in `.history-actions`
+   and then confirms explicitly. The request names the current revision and the
+   chosen source. On success the page refreshes the form and history and shows
+   the new revision.
+4. **Protection.** Unsaved form and catalog drafts stay in place, so a restore
+   cannot overwrite them. A restore against a stale revision returns `409`:
+   reload, review and try again. A field change that conflicts with existing
+   records is refused with `409`; a title-only restore is allowed while records
+   exist.
+5. **Styling.** Styles come from the embedded `/style.css`. The page uses no
+   inline styles and no external resources.
+
 ## Automated option
 
 For automated synthetic checks that exercise the same contract without manual
@@ -201,14 +232,17 @@ browser steps, run the smoke scripts from the repository root:
 python3 scripts/web-smoke.py "${CARGO_TARGET_DIR:-target}/debug/formalys-web"
 ./scripts/records-smoke.py "${CARGO_TARGET_DIR:-target}/debug/formalys-web"
 python3 scripts/catalog-smoke.py "${CARGO_TARGET_DIR:-target}/debug/formalys-web"
+./scripts/history-smoke.py "${CARGO_TARGET_DIR:-target}/debug/formalys-web"
 ```
 
 `scripts/records-smoke.py` is executable and covers saved-form record CRUD,
 schema locking, app-admin viewer permissions and `DEV` write scope.
 `scripts/catalog-smoke.py` runs the executable catalog and transfer check for
 catalog menu and settings, choice and reference fields, export/import limits
-and preview safety, and the schema 4 upgrade path. They are the executable
-automated options alongside the manual HTTPS workflow above.
+and preview safety, and the schema 4 upgrade path. `scripts/history-smoke.py`
+covers form history, restore conflicts and permissions, and the schema 5 seed.
+They are the executable automated options alongside the manual HTTPS workflow
+above.
 
 ## Exclusions
 
@@ -220,8 +254,8 @@ automated options alongside the manual HTTPS workflow above.
   not represent `DEV`/`UAT`/`PROD` as actual environments.
 - No production identity provider, multi-tenant authorization, key recovery
   service or remote administration API.
-- Browser writes are limited to a `DEV` designer for forms and catalog
-  settings, plus record writes and imports by a `DEV` designer or a `DEV`
+- Browser writes are limited to a `DEV` designer for forms, form restores and
+  catalog settings, plus record writes and imports by a `DEV` designer or a `DEV`
   viewer granted editor access; an app administrator may only manage data
   editing for existing viewers in `DEV`. `UAT` and `PROD` forms, catalog and
   records are read-only simulations. Field definitions stay locked while
@@ -231,8 +265,8 @@ automated options alongside the manual HTTPS workflow above.
   within the package. The local package format makes no EMU compatibility
   claim.
 - Never run older versions against an upgraded database; stop servers and keep
-  a private offline backup first. Opening a 0.3 database with 0.4.0 upgrades
-  it transactionally to schema 4.
+  a private offline backup first. Opening a schema 0, 3 or 4 database with
+  0.5 upgrades it transactionally to schema 5.
 - No third-party web resources, external dependencies, inline scripts or
   inline styles in the public page, and no keys or sessions in JavaScript
   storage. CSS hooks include `.catalog-panel`, `.catalog-form`, `.menu-row`,
@@ -243,7 +277,7 @@ automated options alongside the manual HTTPS workflow above.
 
 ## Draft recovery
 
-If the session expires or a different account signs into another tab, the studio holds an unsaved draft in memory. Sign back in as the same designer on the same app in that tab. A newer server revision triggers the comparison view. Reloading the page, closing the tab or signing into another account discards the draft. Preview entries are temporary and never saved.
+If the session expires or a different account signs into another tab, the studio holds an unsaved draft in memory. Sign back in as the same designer on the same app in that tab. A newer server revision triggers the comparison view. Reloading the page, closing the tab or signing into another account discards the draft. Preview entries are temporary and never saved. A restore is a confirmed server action: it never replaces an unsaved draft, and a stale restore returns `409` until the page is reloaded.
 
 For an optional DOM test with mock API responses, install jsdom in a disposable directory using Node.js 26 and npm. This test runs separately from the real TLS checks.
 
