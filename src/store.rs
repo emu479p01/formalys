@@ -1,4 +1,4 @@
-use crate::package::{hash, ident, parse, validate_url};
+use crate::package::{hash, ident, parse};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use std::{fs::OpenOptions, path::Path};
 
@@ -13,8 +13,7 @@ fn storage(_: rusqlite::Error) -> String {
 
 impl Store {
     pub fn open(path: &Path, instance: &str, url: &str, init: bool) -> Result<Self, String> {
-        ident(instance)?;
-        validate_url(url)?;
+        crate::validate_context(instance, url)?;
         if init {
             let mut opts = OpenOptions::new();
             opts.write(true).create_new(true);
