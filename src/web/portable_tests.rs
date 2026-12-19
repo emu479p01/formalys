@@ -3,7 +3,7 @@
 use super::{
     COOKIE, Context, Runtime, api, db,
     db::{Action, Result},
-    layers::Layer,
+    layers::{self, Layer},
     operator, portable,
     records::Request as Data,
 };
@@ -284,6 +284,12 @@ fn a_package_must_be_strict_compatible_and_bounded() {
     assert_eq!(import(&mut target, twice.as_bytes()).unwrap_err().0, 422);
     let huge = vec![b' '; portable::MAX_BYTES + 1];
     assert_eq!(import(&mut target, &huge).unwrap_err().0, 413);
+    // At the limit itself a bad package is judged by its content, not its size.
+    let mut full = edited(&|p| p["records"] = json!([]))
+        .to_string()
+        .into_bytes();
+    full.resize(portable::MAX_BYTES, b' ');
+    assert_eq!(import(&mut target, &full).unwrap_err().0, 422);
     let many = edited(&|p| {
         p["versions"] = (1..=129)
             .map(|n| {
@@ -302,6 +308,68 @@ fn a_package_must_be_strict_compatible_and_bounded() {
         assert_eq!(source.export("asset", 1).unwrap_err().0, 403);
     }
     assert_eq!(target.dump(), empty);
+}
+
+/// A valid single-version core whose compact JSON is exactly `bytes` long.
+fn sized(bytes: usize) -> Value {
+    let option = |n: usize| format!("{n:02}{}", "x".repeat(78));
+    let fields: Vec<Value> = (0..13)
+        .map(|n| {
+            json!({"key":format!("f{n}"),"label":format!("Field {n}"),"kind":"choice",
+                "required":false,"options":(0..30).map(option).collect::<Vec<_>>()})
+        })
+        .collect();
+    let mut core = json!({"core":"asset","version":1,"title":"Asset","fields":fields});
+    let mut excess = core.to_string().len().checked_sub(bytes).unwrap();
+    for field in core["fields"].as_array_mut().unwrap() {
+        for value in field["options"].as_array_mut().unwrap() {
+            // The two digits stay, so shortened options remain distinct.
+            let text = value.as_str().unwrap();
+            let cut = excess.min(text.len() - 2);
+            *value = json!(text[..text.len() - cut]);
+            excess -= cut;
+        }
+    }
+    assert_eq!(core.to_string().len(), bytes);
+    core
+}
+
+#[test]
+fn a_version_over_32_kib_is_refused_whole() {
+    let mut target = Lab::new();
+    let empty = target.dump();
+    let package = |core: Value| {
+        json!({"format":"formalys.core.v2","lineage":"a".repeat(64),"core":"asset",
+            "versions":[core]})
+    };
+    let over = package(sized(layers::MAX_CORE_BYTES + 1));
+    assert_eq!(status(target.import(&over)), (422, "invalid core package"));
+    assert_eq!(target.dump(), empty);
+    // One byte less is accepted, so only the size was wrong.
+    let at = package(sized(layers::MAX_CORE_BYTES));
+    assert_eq!(target.import(&at).unwrap()["added"], json!([1]));
+}
+
+#[test]
+fn a_package_of_128_versions_installs_once() {
+    // Version numbers need only increase, so leave gaps.
+    let numbers: Vec<i64> = (1..=128).map(|n| n * 3).collect();
+    let versions: Vec<Value> = numbers
+        .iter()
+        .map(|&n| {
+            let mut core = asset(1);
+            core["version"] = json!(n);
+            core
+        })
+        .collect();
+    let package = json!({"format":"formalys.core.v2","lineage":"a".repeat(64),"core":"asset",
+        "versions":versions});
+    let mut target = Lab::new();
+    assert_eq!(target.import(&package).unwrap()["added"], json!(numbers));
+    let installed = target.dump();
+    assert_eq!(target.import(&package).unwrap()["added"], json!([]));
+    assert_eq!(target.dump(), installed);
+    assert_eq!(target.export("asset", 384).unwrap(), package);
 }
 
 #[test]
