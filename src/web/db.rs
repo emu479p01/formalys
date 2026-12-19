@@ -238,6 +238,8 @@ pub enum Action {
     SaveLayer(Layer, Vec<u8>),
     /// A designer's read-only look at versions of the app's own core.
     CoreReview(Vec<u8>),
+    /// A designer's read-only look at one field's layer history.
+    FieldProvenance(super::provenance::Query),
     History(history::Query),
     Restore(Vec<u8>),
     Audit,
@@ -319,6 +321,17 @@ pub fn scoped(
                 return Err(FORBIDDEN);
             }
             change::review(&tx, &app, &bytes)?
+        }
+        Action::FieldProvenance(query) => {
+            // Like history, open to designers where the form is read-only. It
+            // writes nothing, not even an audit event for a refusal.
+            if role != "designer" {
+                return Err(FORBIDDEN);
+            }
+            if expected_revision.is_some_and(|revision| revision != form.revision) {
+                return Err(super::provenance::STALE);
+            }
+            super::provenance::read(&tx, &app, &form, &query)?
         }
         Action::History(query) => {
             // Reading history stays available to designers where the form is read-only.
@@ -438,6 +451,8 @@ pub fn scoped(
                     let view = stack.view(through.unwrap_or(Layer::Cus), &form)?;
                     let allowed = layers::editable(&tx, &app, &user, editable)?;
                     v["layers"] = stack.describe(&view, &allowed);
+                    // Only designers may read a field's layer history.
+                    v["layers"]["history"] = json!(role == "designer");
                     v["title"] = json!(view.title);
                     v["fields"] = json!(view.fields);
                 }

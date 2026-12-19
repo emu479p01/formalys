@@ -730,3 +730,30 @@ deps=$(mktemp -d)
 npm install --prefix "$deps" --ignore-scripts jsdom@31.3.0
 NODE_PATH="$deps/node_modules" node scripts/designer-test.cjs
 ```
+
+## Field layer history (Designer tab)
+
+Designers of a bound app see **Layer history** beside the owner badge of each saved
+field. The button is hidden in unbound apps. A field that is not saved yet has the button
+disabled with the note "Save first to see layer history".
+
+1. **Open.** Select **Layer history**, or press Enter or Space on it. The panel
+   opens with a heading that receives focus. It calls
+   `GET /api/field-provenance` for the selected layer and the saved revision. It
+   does not change the selected layer, the draft or the field list.
+2. **Read.** The panel shows the field ID, owner layer, kind and required flag, then
+   one step for each layer from the owner through the selected layer. Each step is
+   **Defined**, **Changed** or **Inherited**, with its label override and the options
+   it added or found already present. The last section gives the effective label and
+   options, with the origin layer of each option.
+3. **Saved state.** A banner reads "Saved state, revision N, viewed through <layer>".
+   If the draft is dirty, it also reads "Your unsaved changes are not included."
+4. **Stale responses.** If the saved form changed, the panel shows "The saved form
+   changed. Reload the form to see current layer history." Reload to see the current
+   state. The draft is kept. A field that is hidden through the selected layer shows
+   "This field is not available through <layer>."
+5. **Close.** Escape or **Close** closes the panel and returns focus to the button
+   that opened it.
+
+The request and its response are in [web-contract.md](web-contract.md#022-field-layer-history).
+The rules for which fields are shown are in [Shared form cores](shared-form-cores.md#field-layer-history).
