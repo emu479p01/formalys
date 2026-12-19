@@ -341,15 +341,16 @@ impl Access<'_> {
         let mut csv = String::from("\u{feff}");
         let header = std::iter::once("ID".to_string())
             .chain(form.fields.iter().map(|f| f.label.clone()))
+            .map(|cell| (cell, false))
             .collect::<Vec<_>>();
         csv_line(&mut csv, &header);
         for (id, values) in rows {
-            let cells = std::iter::once(id.to_string())
+            let cells = std::iter::once((id.to_string(), false))
                 .chain(
                     form.fields
                         .iter()
                         .zip(values.iter().map(Some).chain(std::iter::repeat(None)))
-                        .map(|(field, v)| csv_cell(&field.kind, v)),
+                        .map(|(field, v)| (csv_cell(&field.kind, v), numeric(&field.kind, v))),
                 )
                 .collect::<Vec<_>>();
             csv_line(&mut csv, &cells);
@@ -382,14 +383,19 @@ fn csv_cell(kind: &str, value: Option<&Value>) -> String {
         (_, Some(v)) => v.to_string(),
     }
 }
-/// One RFC 4180 row: every cell quoted, CRLF, spreadsheet formulas defused.
-fn csv_line(out: &mut String, cells: &[String]) {
-    for (i, cell) in cells.iter().enumerate() {
+/// Stored JSON numbers of number fields stay unguarded so they remain numeric.
+fn numeric(kind: &str, value: Option<&Value>) -> bool {
+    kind == "number" && value.and_then(Value::as_f64).is_some_and(f64::is_finite)
+}
+/// One RFC 4180 row: every cell quoted, CRLF, spreadsheet formulas defused
+/// unless the cell is flagged as a genuine number.
+fn csv_line(out: &mut String, cells: &[(String, bool)]) {
+    for (i, (cell, number)) in cells.iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
         out.push('"');
-        if cell.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        if !number && cell.starts_with(['=', '+', '-', '@', '\t', '\r']) {
             out.push('\'');
         }
         out.push_str(&cell.replace('"', "\"\""));
