@@ -10,9 +10,9 @@ synthetic **DEV** Formalys instance:
 
 The launcher uses a sibling `formalys-web` binary and the host tools
 `python3`, OpenSSL, `curl` and `flock`. It works with Formalys **0.3**, **0.4**,
-**0.5**, **0.6**, **0.7**, **0.8** and **0.9** `formalys-web` binaries that keep the `init` /
+**0.5**, **0.6**, **0.7**, **0.8**, **0.9** and **0.10** `formalys-web` binaries that keep the `init` /
 `issue` / `serve` CLI and public `GET /api/context`. The 0.8.0 change (printable
-record reports) and the 0.9.0 change (CSV export of record reports) are in the web studio only; launcher commands are unchanged. The 0.7.0 `verify-backup`
+record reports) and the 0.9.0 change (CSV export of record reports) and the 0.10.0 change (record summary charts) are in the web studio only; launcher commands are unchanged. The 0.7.0 `verify-backup`
 and `recover` commands run inside the launcher via embedded Python 3 stdlib and
 accept clean offline **schema 5** backups only. The launcher does not use
 Docker, does not talk to EMU, and does not require `sudo` or any system file
@@ -205,7 +205,7 @@ Use this to move the Home kit from a 0.4 `formalys-web` to a 0.5, 0.6 or 0.7 bin
 
 1. Stop the server with `./formalys-home stop`, then run `./formalys-home status` and confirm it reports no running server.
 2. Back up while stopped with `./formalys-home backup`. Note the `backup: <dir>` path it prints, under `$FORMALYS_HOME/backups/`.
-3. Keep the 0.4 binary: move the current `formalys-web` out of the kit into a private location outside git. Copy the 0.9.0 (or 0.5+) release `formalys-web` (and updated `formalys-home`) into the same kit directory and make them executable. Do not copy, edit or delete anything in the state directory.
+3. Keep the 0.4 binary: move the current `formalys-web` out of the kit into a private location outside git. Copy the 0.10.0 (or 0.5+) release `formalys-web` (and updated `formalys-home`) into the same kit directory and make them executable. Do not copy, edit or delete anything in the state directory.
 4. Start with `./formalys-home start`. On first open, the 0.5+ binary upgrades schema 4 to schema 5 in one transaction and seeds form history. Records, catalog, keys and the certificate are unchanged.
 5. Check with `./formalys-home status`, which must return `{"env":"DEV","instance":"home","origin":"https://formalys.test:18443"}` over verified HTTPS. Then sign in with `./formalys-home key` in the separate test profile, open **Designer** for `inventory`, and confirm **Form history** lists the current revision once, with no user.
 6. Keep the backup until the Home instance has been checked.

@@ -414,8 +414,11 @@ formalys "$DB" "$INSTANCE" "$URL" report orders 2> "$FIXTURE"/unknown.err
 From 0.9, CSV export of the record report (`GET /api/report.csv`) is covered
 for synthetic records: same search and limits as the JSON report, refusals
 without partial files, and the formula guard.
-Gaps: no reports/PDF/layout/parameters, no row caps on those, no views/charts,
-no CSV export of other data, no validation report, no report designer.
+From 0.10, the summary charts of the record report (`GET /api/report/summary`)
+are covered for choice and checkbox fields of synthetic records.
+Gaps: no reports/PDF/layout/parameters, no row caps on those, no views, no
+charts other than the 0.10 summary bars for choice and checkbox fields, no CSV
+export of other data, no validation report, no report designer.
 
 ### 10. Licensing
 

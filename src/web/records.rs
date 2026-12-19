@@ -51,6 +51,8 @@ pub enum Request {
     Report(Option<Search>),
     /// Same rules as `Report`; the reply is `{"filename","csv"}`.
     ReportCsv(Option<Search>),
+    /// Same rules as `Report`; counts of choice and checkbox values.
+    ReportSummary(Option<Search>),
     Change(Vec<u8>),
     Members,
     Grant(Vec<u8>),
@@ -70,12 +72,23 @@ pub struct Access<'a> {
 pub(super) const FORBIDDEN: Error = Error(403, "permission denied");
 const STALE: Error = Error(409, "record or form changed, refresh before retrying");
 const REPORT_ROWS: usize = 250;
+const SUMMARY_ROWS: usize = 10_000;
 const REPORT_BYTES: usize = 2 * 1024 * 1024;
 /// Records of app ?1 holding the literal text ?2 in any value.
 const MATCHING: &str = "FROM records WHERE app=?1 AND (?2='' OR EXISTS(
     SELECT 1 FROM json_each(records.body)
     WHERE instr(lower(CASE type WHEN 'true' THEN 'true' WHEN 'false' THEN 'false'
         ELSE CAST(value AS TEXT) END),lower(?2))>0))";
+fn search_text(search: Option<Search>) -> Result<String> {
+    let q = search
+        .ok_or(Error(422, "invalid query"))?
+        .q
+        .unwrap_or_default();
+    if !searchable(&q) {
+        return Err(Error(422, "invalid search"));
+    }
+    Ok(q)
+}
 fn searchable(q: &str) -> bool {
     q.chars().count() <= 100 && !q.chars().any(char::is_control)
 }
@@ -93,6 +106,10 @@ impl Access<'_> {
             Request::ReportCsv(search) => {
                 action = "report.export";
                 self.report_csv(db, form, search)
+            }
+            Request::ReportSummary(search) => {
+                action = "report.summary";
+                self.report_summary(db, form, search)
             }
             Request::Catalog => return self.catalog(db),
             Request::Export => return self.export(db, form),
@@ -303,13 +320,7 @@ impl Access<'_> {
         db: &Connection,
         search: Option<Search>,
     ) -> Result<Vec<(i64, Vec<Value>)>> {
-        let q = search
-            .ok_or(Error(422, "invalid query"))?
-            .q
-            .unwrap_or_default();
-        if !searchable(&q) {
-            return Err(Error(422, "invalid search"));
-        }
+        let q = search_text(search)?;
         let mut stmt = db.prepare(&format!("SELECT id,body {MATCHING} ORDER BY id DESC"))?;
         let mut rows = stmt.query(params![self.app, q])?;
         let mut matches = Vec::new();
@@ -320,6 +331,86 @@ impl Access<'_> {
             matches.push((row.get::<_, i64>(0)?, stored(&row.get::<_, String>(1)?)?));
         }
         Ok(matches)
+    }
+    /// Counts per choice and checkbox field over all matches, refusing past `SUMMARY_ROWS`.
+    fn report_summary(
+        &self,
+        db: &Connection,
+        form: &Form,
+        search: Option<Search>,
+    ) -> Result<Value> {
+        let q = search_text(search)?;
+        // (field index, option labels for choice or None for checkbox)
+        let fields: Vec<(usize, Option<&[String]>)> = form
+            .fields
+            .iter()
+            .enumerate()
+            .filter_map(|(i, f)| match f.kind.as_str() {
+                "choice" => Some((i, Some(f.options.as_deref().unwrap_or_default()))),
+                "checkbox" => Some((i, None)),
+                _ => None,
+            })
+            .collect();
+        // Per field: one slot per option (or true,false), then other, then blank.
+        let mut tally: Vec<Vec<u64>> = fields
+            .iter()
+            .map(|(_, o)| vec![0; o.map_or(2, <[String]>::len) + 2])
+            .collect();
+        let mut stmt = db.prepare(&format!("SELECT body {MATCHING}"))?;
+        let mut rows = stmt.query(params![self.app, q])?;
+        let mut total = 0usize;
+        while let Some(row) = rows.next()? {
+            if total == SUMMARY_ROWS {
+                return Err(Error(
+                    413,
+                    "summary exceeds 10000 records, narrow the search",
+                ));
+            }
+            total += 1;
+            let values = stored(&row.get::<_, String>(0)?)?;
+            for ((i, options), counts) in fields.iter().zip(tally.iter_mut()) {
+                let n = counts.len();
+                let slot = match (values.get(*i), options) {
+                    (None | Some(Value::Null), _) => n - 1,
+                    (Some(Value::String(t)), Some(o)) => {
+                        o.iter().position(|x| x == t).unwrap_or(n - 2)
+                    }
+                    (Some(Value::Bool(b)), None) => usize::from(!*b),
+                    _ => n - 2,
+                };
+                counts[slot] += 1;
+            }
+        }
+        let fields: Vec<Value> = fields
+            .iter()
+            .zip(tally)
+            .map(|((i, options), counts)| {
+                let n = counts.len();
+                let mut list: Vec<Value> = match options {
+                    Some(o) => o
+                        .iter()
+                        .zip(&counts)
+                        .map(|(t, c)| json!({"value":t,"count":c}))
+                        .collect(),
+                    None => vec![
+                        json!({"value":true,"count":counts[0]}),
+                        json!({"value":false,"count":counts[1]}),
+                    ],
+                };
+                if counts[n - 2] > 0 {
+                    list.push(json!({"value":"(other)","count":counts[n - 2]}));
+                }
+                if counts[n - 1] > 0 {
+                    list.push(json!({"value":null,"count":counts[n - 1]}));
+                }
+                let f = &form.fields[*i];
+                json!({"index":i,"label":f.label,"kind":f.kind,"counts":list})
+            })
+            .collect();
+        Ok(
+            json!({"app":self.app,"title":form.title,"revision":form.revision,
+            "total":total,"fields":fields}),
+        )
     }
     fn report(&self, db: &Connection, form: &Form, search: Option<Search>) -> Result<Value> {
         let matches: Vec<Value> = self

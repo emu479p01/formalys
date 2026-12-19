@@ -1090,6 +1090,122 @@ function showReportStatus(message) {
   status.textContent = message;
   status.hidden = !message;
 }
+const SVG_NS = "http://www.w3.org/2000/svg";
+function summaryPercent(count, total) {
+  return total === 0 ? 0 : Math.round((count * 100) / total);
+}
+function summaryValueLabel(value, kind) {
+  if (value === null) return "Blank";
+  if (value === "(other)") return "Other";
+  if (kind === "checkbox") return value ? "Yes" : "No";
+  return String(value);
+}
+function summaryValueMuted(value) {
+  return value === null || value === "(other)";
+}
+function clearReportSummary() {
+  $("record-report")?.querySelector(".report-summary")?.remove();
+}
+function renderReportSummary(data) {
+  const panel = $("record-report");
+  if (!panel) return;
+  clearReportSummary();
+  if (!data.fields?.length) return;
+  const section = el("section", "report-summary");
+  const heading = el("h2", "summary-heading", "Summary");
+  heading.id = "report-summary-heading";
+  section.setAttribute("aria-labelledby", "report-summary-heading");
+  section.append(
+    heading,
+    el("p", "summary-total", data.total + " matching records"),
+  );
+  const barRow = 8;
+  for (const field of data.fields) {
+    const fieldBox = el("div", "summary-field");
+    fieldBox.append(el("h3", "summary-label", field.label));
+    const n = field.counts.length;
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("class", "summary-bars");
+    svg.setAttribute("viewBox", "0 0 100 " + n * barRow);
+    svg.setAttribute("role", "img");
+    const ariaParts = [];
+    for (let i = 0; i < field.counts.length; i++) {
+      const entry = field.counts[i];
+      const label = summaryValueLabel(entry.value, field.kind);
+      const pct = summaryPercent(entry.count, data.total);
+      ariaParts.push(label + ": " + entry.count + ", " + pct + "%");
+      const g = document.createElementNS(SVG_NS, "g");
+      g.setAttribute("class", "summary-bar");
+      const y = String(i * barRow);
+      const track = document.createElementNS(SVG_NS, "rect");
+      track.setAttribute("class", "summary-track");
+      track.setAttribute("x", "0");
+      track.setAttribute("y", y);
+      track.setAttribute("width", "100");
+      track.setAttribute("height", "6");
+      const fill = document.createElementNS(SVG_NS, "rect");
+      fill.setAttribute(
+        "class",
+        "summary-fill" +
+          (summaryValueMuted(entry.value) ? " summary-fill--muted" : ""),
+      );
+      fill.setAttribute("x", "0");
+      fill.setAttribute("y", y);
+      fill.setAttribute("width", String(pct));
+      fill.setAttribute("height", "6");
+      g.append(track, fill);
+      svg.append(g);
+    }
+    svg.setAttribute("aria-label", field.label + ": " + ariaParts.join("; "));
+    const legend = el("ul", "summary-legend");
+    for (const entry of field.counts) {
+      const item = el(
+        "li",
+        "summary-item" +
+          (summaryValueMuted(entry.value) ? " summary-item--muted" : ""),
+      );
+      item.append(
+        el("span", "summary-value", summaryValueLabel(entry.value, field.kind)),
+        el(
+          "span",
+          "summary-count",
+          entry.count + " · " + summaryPercent(entry.count, data.total) + "%",
+        ),
+      );
+      legend.append(item);
+    }
+    fieldBox.append(svg, legend);
+    section.append(fieldBox);
+  }
+  panel.querySelector(".report-scroll").before(section);
+}
+function renderReportSummaryError(message) {
+  const panel = $("record-report");
+  if (!panel) return;
+  clearReportSummary();
+  const section = el("section", "report-summary");
+  const heading = el("h2", "summary-heading", "Summary");
+  heading.id = "report-summary-heading";
+  section.setAttribute("aria-labelledby", "report-summary-heading");
+  section.append(heading, el("p", "summary-error", message));
+  panel.querySelector(".report-scroll").before(section);
+}
+async function fetchReportSummary(q, seq, scope) {
+  try {
+    const data = await request(
+      "report/summary?" + new URLSearchParams({ q }),
+    );
+    if (seq !== reportLoadSeq || scope !== reportScope() || data.app !== saved.app)
+      return;
+    renderReportSummary(data);
+  } catch (e) {
+    if (seq !== reportLoadSeq || scope !== reportScope()) return;
+    if ([401, 412].includes(e.status)) return;
+    renderReportSummaryError(
+      e.message || "Could not load the summary. Please retry.",
+    );
+  }
+}
 function resetReportPanel() {
   reportLoadSeq++;
   reportCsvSeq++;
@@ -1099,6 +1215,7 @@ function resetReportPanel() {
   if (!panel) return;
   panel.hidden = true;
   panel.querySelector(".report-meta")?.replaceChildren();
+  clearReportSummary();
   panel.querySelector(".report-scroll")?.replaceChildren();
   clearReportStatus();
   const printBtn = $("btn-report-print");
@@ -1252,16 +1369,18 @@ async function openRecordReport(q) {
   reportLoadSeq = seq;
   $("btn-report-print").disabled = true;
   $("btn-report-csv").disabled = true;
+  const filterQ = q ?? "";
+  void fetchReportSummary(filterQ, seq, scope);
   try {
     const data = await request(
-      "report?" + new URLSearchParams({ q: q ?? "" }),
+      "report?" + new URLSearchParams({ q: filterQ }),
     );
     if (seq !== reportLoadSeq || scope !== reportScope()) return;
     if (data.app !== saved.app) return;
     document.body.classList.add("report-open");
     $("record-report").hidden = false;
-    reportDisplayedQ = q ?? "";
-    const ready = renderReportView(data, q ?? "");
+    reportDisplayedQ = filterQ;
+    const ready = renderReportView(data, filterQ);
     $("btn-report-print").disabled = !ready;
     $("btn-report-csv").disabled = !ready;
     $("btn-report-close").focus();
