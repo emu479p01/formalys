@@ -206,21 +206,6 @@ If you decide to activate a recovered copy:
 - **Database only**: `verify-backup` and `recover` do not check or recover TLS
   certificates, `server.key` or `alice-designer.key`.
 
-## Manual upgrade from 0.16 to 0.17 with the same state
-
-1. Stop 0.16 with `./formalys-home stop`. Create a stopped backup with
-   `./formalys-home backup` and verify it with the 0.16 kit. Keep both the
-   backup and the 0.16 kit for rollback.
-2. Start 0.17 with the same `FORMALYS_HOME` directory. On first open, the
-   server upgrades the database from schema 6 to schema 7 in one transaction.
-3. Check the forms, records, and saved views. Take a new stopped backup for
-   `verify-backup` and `recover` with the 0.17 kit.
-
-Use the 0.16 kit to verify or recover the pre-upgrade schema 6 backup. To
-roll back, stop the service, restore the pre-upgrade database with the
-procedure above, and start the 0.16 kit. This returns the data to the time
-of the backup.
-
 ## Manual upgrade from 0.15 to 0.16 with the same state
 
 Formalys 0.16.0 stays on **web schema 6** (compatible Designer form changes while records exist, with no database migration) and uses the same `formalys-home` launcher without changes:
