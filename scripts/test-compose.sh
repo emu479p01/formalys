@@ -1,0 +1,418 @@
+#!/usr/bin/env bash
+# Isolated Docker Compose acceptance check of an extracted Compose Home kit.
+#
+# Verifies the adjacent SHA-256 file, extracts ARCHIVE into a fresh temporary
+# directory, and runs a uniquely named Compose project against a local rootful
+# engine. The service stays on 127.0.0.1:18443. Health, TLS, login, record
+# persistence, restart and stopped backup are checked with the kit CA.
+# The designer key is captured to a private file and never printed.
+# Certificate verification is never disabled.
+#
+# If 127.0.0.1:18443 is occupied, or the Docker engine is remote or rootless,
+# the script refuses to run and does not touch the listener or foreign
+# resources. Cleanup removes only this project's containers, network, volume
+# and locally built image.
+#
+# Usage: scripts/test-compose.sh ARCHIVE
+set -euo pipefail
+export LC_ALL=C
+
+usage() {
+  echo "usage: $0 ARCHIVE" >&2
+  exit 2
+}
+
+die() {
+  echo "test-compose: $*" >&2
+  exit 1
+}
+
+pass() {
+  echo "PASS $*"
+}
+
+[[ $# -eq 1 ]] || usage
+archive_arg=$1
+[[ -f $archive_arg && ! -L $archive_arg ]] || die "ARCHIVE not found"
+archive_dir=$(cd -- "$(dirname -- "$archive_arg")" && pwd)
+base=$(basename -- "$archive_arg")
+[[ $base =~ ^(formalys-compose-[0-9]+\.[0-9]+\.[0-9]+-linux-x86_64)\.tar\.gz$ ]] \
+  || die "ARCHIVE must be named formalys-compose-X.Y.Z-linux-x86_64.tar.gz"
+name=${BASH_REMATCH[1]}
+[[ -f "$archive_dir/$base.sha256" && ! -L "$archive_dir/$base.sha256" ]] \
+  || die "missing adjacent $base.sha256"
+(cd -- "$archive_dir" && sha256sum -c --quiet -- "$base.sha256") \
+  || die "checksum does not match the archive"
+pass "archive checksum"
+
+ORIGIN_HOST=formalys.test
+PORT=18443
+ORIGIN="https://${ORIGIN_HOST}:${PORT}"
+RESOLVE="${ORIGIN_HOST}:${PORT}:127.0.0.1"
+
+umask 077
+work=$(mktemp -d)
+[[ -n $work && -d $work ]] || die "could not create a temporary directory"
+chmod 700 "$work"
+
+project="fctest$(python3 -I -c 'import secrets; print(secrets.token_hex(8))')"
+[[ $project =~ ^[a-z0-9][a-z0-9_-]*$ ]] || die "could not allocate a project name"
+
+started=0
+pkg=""
+ca_file=""
+cleanup() {
+  local rc=$?
+  if (( started )) && [[ -n $pkg && -f $pkg/compose.yaml ]]; then
+    compose down -v --remove-orphans --rmi local >/dev/null 2>&1 || true
+  fi
+  if [[ -n ${work:-} && -d $work ]]; then
+    rm -rf -- "$work"
+  fi
+  exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+: > "$work/cookies.txt"
+chmod 600 "$work/cookies.txt"
+
+need_cmd() {
+  command -v "$1" >/dev/null 2>&1 || die "missing required command: $1"
+}
+
+port_busy() {
+  (exec 3<>"/dev/tcp/127.0.0.1/$PORT") >/dev/null 2>&1
+}
+
+compose() {
+  docker compose -p "$project" --project-directory "$pkg" -f "$pkg/compose.yaml" "$@"
+}
+
+# ---- host, engine and port guards -----------------------------------------
+
+[[ $(uname -s) == Linux ]] || die "this check supports Linux only"
+[[ $(uname -m) == x86_64 ]] || die "this check supports Linux x86-64 only"
+need_cmd docker
+need_cmd curl
+need_cmd python3
+need_cmd tar
+need_cmd sha256sum
+need_cmd gzip
+docker compose version >/dev/null 2>&1 || die "Docker Compose v2 is required"
+
+if [[ -n ${DOCKER_HOST:-} && ${DOCKER_HOST} != unix://* ]]; then
+  die "refusing remote Docker engine"
+fi
+if [[ -n ${DOCKER_CONTEXT:-} ]]; then
+  ctx_host=$(docker context inspect "$DOCKER_CONTEXT" --format '{{.Endpoints.docker.Host}}' 2>/dev/null) \
+    || die "could not inspect Docker context"
+  [[ $ctx_host == unix://* ]] || die "refusing remote Docker engine"
+fi
+engine_host=$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null) \
+  || die "could not inspect the local Docker engine"
+[[ $engine_host == unix://* ]] || die "refusing remote Docker engine"
+docker info >/dev/null 2>&1 || die "local Docker engine is unavailable"
+sec_opts=$(docker info --format '{{json .SecurityOptions}}' 2>/dev/null) || die "docker info failed"
+[[ $sec_opts != *rootless* ]] || die "refusing rootless Docker engine"
+ostype=$(docker info --format '{{.OSType}}' 2>/dev/null) || die "docker info failed"
+[[ $ostype == linux ]] || die "refusing non-Linux Docker engine"
+arch=$(docker info --format '{{.Architecture}}' 2>/dev/null) || true
+if [[ -n $arch && $arch != x86_64 && $arch != amd64 ]]; then
+  die "refusing non-amd64 Docker engine"
+fi
+pass "local rootful Docker engine"
+
+if port_busy; then
+  die "127.0.0.1:$PORT is already in use; not touching it"
+fi
+pass "loopback port is free"
+
+# ---- safe extraction ------------------------------------------------------
+
+python3 -I - "$archive_dir/$base" "$name" <<'PY' || die "archive members are not a safe Compose kit"
+import sys, tarfile
+
+archive, name = sys.argv[1], sys.argv[2]
+allowed = {
+    name,
+    f"{name}/",
+    f"{name}/compose.yaml",
+    f"{name}/Dockerfile",
+    f"{name}/.dockerignore",
+    f"{name}/entrypoint.sh",
+    f"{name}/formalys-home",
+    f"{name}/formalys-web",
+    f"{name}/README.md",
+}
+required = {
+    f"{name}/compose.yaml",
+    f"{name}/Dockerfile",
+    f"{name}/.dockerignore",
+    f"{name}/entrypoint.sh",
+    f"{name}/formalys-home",
+    f"{name}/formalys-web",
+    f"{name}/README.md",
+}
+seen = set()
+with tarfile.open(archive, "r:gz") as tf:
+    members = tf.getmembers()
+    if not members:
+        sys.exit(1)
+    for m in members:
+        path = m.name
+        if path.startswith("/") or path.startswith("\\"):
+            sys.exit(1)
+        parts = path.split("/")
+        if any(p in ("", ".", "..") for p in parts[:-1]) or (parts and parts[-1] in (".", "..")):
+            sys.exit(1)
+        if path not in allowed and path.rstrip("/") not in allowed:
+            sys.exit(1)
+        if m.issym() or m.islnk() or m.isfifo() or m.ischr() or m.isblk() or m.isdev():
+            sys.exit(1)
+        if m.isdir():
+            if path.rstrip("/") != name:
+                sys.exit(1)
+            continue
+        if not m.isreg():
+            sys.exit(1)
+        seen.add(path)
+if seen != required:
+    sys.exit(1)
+PY
+
+mkdir -- "$work/extract"
+tar --no-same-owner -xzf "$archive_dir/$base" -C "$work/extract"
+pkg="$work/extract/$name"
+[[ -d $pkg && ! -L $pkg ]] || die "extracted package directory is missing"
+for f in compose.yaml Dockerfile .dockerignore entrypoint.sh formalys-home formalys-web README.md; do
+  [[ -f $pkg/$f && ! -L $pkg/$f ]] || die "extracted package is missing an expected file"
+done
+extra=$(find "$pkg" -mindepth 1 -maxdepth 1 ! -name compose.yaml ! -name Dockerfile \
+  ! -name .dockerignore ! -name entrypoint.sh ! -name formalys-home \
+  ! -name formalys-web ! -name README.md | wc -l)
+[[ $extra -eq 0 ]] || die "extracted package contains an unexpected file"
+[[ -x $pkg/entrypoint.sh && -x $pkg/formalys-home && -x $pkg/formalys-web ]] \
+  || die "extracted package is missing an executable file"
+grep -Eq '^[[:space:]]*network_mode:[[:space:]]*host[[:space:]]*$' "$pkg/compose.yaml" \
+  || die "compose.yaml does not use host networking"
+grep -Eq '127\.0\.0\.1:18443|formalys\.test:18443' "$pkg/compose.yaml" "$pkg/entrypoint.sh" \
+  >/dev/null || die "kit does not keep the loopback origin"
+pass "extracted package layout"
+
+# Keep Compose from inheriting a caller project or file override.
+unset COMPOSE_FILE COMPOSE_PATH_SEPARATOR COMPOSE_PROFILES || true
+export COMPOSE_PROJECT_NAME=$project
+export DOCKER_DEFAULT_PLATFORM=linux/amd64
+
+# api METHOD PATH OUTFILE [curl args...]  -> prints HTTP status code only.
+# Uses the cookie jar, exact Origin on writes, and normal TLS verification.
+api() {
+  local method=$1 path=$2 out=$3
+  shift 3
+  curl --noproxy '*' --resolve "$RESOLVE" --cacert "$ca_file" \
+    --proto '=https' --tlsv1.2 --silent --show-error --max-time 15 \
+    -b "$work/cookies.txt" -c "$work/cookies.txt" \
+    -X "$method" -o "$out" -w '%{http_code}' \
+    -H 'Accept: application/json' \
+    "$@" "$ORIGIN$path"
+}
+
+json_ok() {
+  python3 -I -c 'import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+sys.exit(0 if eval(sys.argv[2]) else 1)' "$1" "$2" 2>/dev/null
+}
+
+json_get() {
+  python3 -I -c 'import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+print(eval(sys.argv[2]))' "$1" "$2"
+}
+
+fetch_ca() {
+  ca_file="$work/ca.crt"
+  compose exec -T formalys cat /data/home/tls/ca.crt > "$ca_file" \
+    || die "could not read the kit CA certificate"
+  chmod 644 "$ca_file"
+  [[ -s $ca_file ]] || die "kit CA certificate is empty"
+  grep -q 'BEGIN CERTIFICATE' "$ca_file" || die "kit CA certificate is not PEM"
+}
+
+wait_ready() {
+  local i code
+  for ((i = 0; i < 90; i++)); do
+    if [[ -n $ca_file && -f $ca_file ]]; then
+      code=$(curl --noproxy '*' --resolve "$RESOLVE" --cacert "$ca_file" \
+        --proto '=https' --tlsv1.2 --silent --max-time 2 \
+        -o /dev/null -w '%{http_code}' "$ORIGIN/api/context" 2>/dev/null) || code=000
+      [[ $code == 200 ]] && return 0
+    fi
+    sleep 0.5
+  done
+  return 1
+}
+
+stopped_ok() {
+  local code
+  if [[ -z $ca_file || ! -f $ca_file ]]; then
+    port_busy && return 1
+    return 0
+  fi
+  code=$(curl --noproxy '*' --resolve "$RESOLVE" --cacert "$ca_file" \
+    --silent --max-time 2 -o /dev/null -w '%{http_code}' "$ORIGIN/api/context" 2>/dev/null) || code=000
+  [[ $code != 200 ]]
+}
+
+wait_port_free() {
+  local i
+  for ((i = 0; i < 40; i++)); do
+    port_busy || return 0
+    sleep 0.25
+  done
+  return 1
+}
+
+# ---- bring up isolated project --------------------------------------------
+
+started=1
+compose up -d --build --wait >/dev/null || die "compose up failed"
+pass "compose up"
+
+fetch_ca
+wait_ready || die "server did not answer on $ORIGIN"
+pass "health over trusted HTTPS"
+
+code=$(api GET /api/context "$work/resp.json") || die "GET /api/context request failed"
+[[ $code == 200 ]] || die "GET /api/context returned $code"
+json_ok "$work/resp.json" "d.get('origin') == '$ORIGIN' and d.get('env') == 'DEV' and d.get('instance') == 'home'" \
+  || die "context does not match origin, instance or DEV"
+pass "public context over trusted HTTPS"
+
+# Capture the key privately; never print it.
+compose exec -T formalys ./formalys-home key > "$work/key.txt" 2>/dev/null \
+  || die "key command failed"
+chmod 600 "$work/key.txt"
+key=$(tr -d '\r\n' < "$work/key.txt")
+rm -f -- "$work/key.txt"
+[[ $key =~ ^[0-9a-f]{64}$ ]] || die "key command did not return a 64-character key"
+pass "key captured"
+
+# ---- login checks ---------------------------------------------------------
+
+code=$(curl --noproxy '*' --resolve "$RESOLVE" --cacert "$ca_file" \
+  --proto '=https' --tlsv1.2 --silent --max-time 15 -o "$work/resp.json" -w '%{http_code}' \
+  "$ORIGIN/api/form") || die "unauthenticated request failed"
+[[ $code == 401 ]] || die "GET /api/form without a session returned $code"
+pass "unauthenticated form is rejected"
+
+code=$(printf '%s' '{"key":"0000000000000000000000000000000000000000000000000000000000000000"}' \
+  | api POST /api/login "$work/resp.json" -H 'Content-Type: application/json' \
+      -H "Origin: $ORIGIN" --data-binary @-) || die "bad-key login request failed"
+[[ $code == 401 ]] || die "wrong key was not rejected (status $code)"
+pass "wrong key is rejected"
+
+: > "$work/cookies.txt"
+code=$(printf '%s' "{\"key\":\"$key\"}" \
+  | api POST /api/login "$work/resp.json" -H 'Content-Type: application/json' \
+      -H "Origin: $ORIGIN" --data-binary @-) || die "login request failed"
+[[ $code == 200 ]] || die "login returned $code"
+json_ok "$work/resp.json" "d.get('ok') is True" || die "login reply was not ok"
+pass "login with stdin key"
+
+FORM_CHECK="d.get('app') == 'inventory' and d.get('title') == 'Inventory' and d.get('editable') is True and d.get('can_write') is True and d.get('fields') == [{'label': 'Item', 'kind': 'text', 'required': True}]"
+
+code=$(api GET /api/form "$work/form.json") || die "GET /api/form request failed"
+[[ $code == 200 ]] || die "GET /api/form returned $code"
+json_ok "$work/form.json" "$FORM_CHECK" || die "inventory form does not match the starter form"
+rev=$(json_get "$work/form.json" "d['revision']")
+pass "inventory form (revision $rev)"
+
+code=$(printf '%s' "{\"op\":\"create\",\"revision\":$rev,\"values\":[\"smoke-item-one\"]}" \
+  | api POST /api/records "$work/resp.json" -H 'Content-Type: application/json' \
+      -H "Origin: $ORIGIN" --data-binary @-) || die "create record request failed"
+[[ $code == 200 ]] || die "create record returned $code"
+json_ok "$work/resp.json" "d.get('ok') is True and d.get('version') == 1" || die "create record reply unexpected"
+rec_id=$(json_get "$work/resp.json" "d['id']")
+pass "record create"
+
+code=$(api GET "/api/records?page=1&q=smoke-item" "$work/resp.json") || die "list records request failed"
+[[ $code == 200 ]] || die "list records returned $code"
+json_ok "$work/resp.json" "d.get('total') == 1 and d['records'][0]['id'] == $rec_id and d['records'][0]['values'] == ['smoke-item-one']" \
+  || die "record list does not show the created record"
+pass "record read"
+
+code=$(printf '%s' "{\"op\":\"update\",\"id\":$rec_id,\"version\":1,\"revision\":$rev,\"values\":[\"smoke-item-two\"]}" \
+  | api POST /api/records "$work/resp.json" -H 'Content-Type: application/json' \
+      -H "Origin: $ORIGIN" --data-binary @-) || die "update record request failed"
+[[ $code == 200 ]] || die "update record returned $code"
+json_ok "$work/resp.json" "d.get('ok') is True and d.get('version') == 2" || die "update record reply unexpected"
+pass "record update"
+
+# ---- restart persistence --------------------------------------------------
+
+compose restart >/dev/null || die "compose restart failed"
+fetch_ca
+wait_ready || die "server did not answer after restart"
+pass "restart"
+
+: > "$work/cookies.txt"
+code=$(printf '%s' "{\"key\":\"$key\"}" \
+  | api POST /api/login "$work/resp.json" -H 'Content-Type: application/json' \
+      -H "Origin: $ORIGIN" --data-binary @-) || die "re-login request failed"
+[[ $code == 200 ]] || die "re-login returned $code"
+pass "re-login after restart"
+
+code=$(api GET /api/form "$work/form.json") || die "GET /api/form request failed after restart"
+[[ $code == 200 ]] || die "GET /api/form returned $code after restart"
+json_ok "$work/form.json" "$FORM_CHECK and d['revision'] == $rev" \
+  || die "inventory form changed across restart"
+pass "inventory form survives restart"
+
+code=$(api GET "/api/records?page=1&q=smoke-item" "$work/resp.json") || die "list records request failed after restart"
+[[ $code == 200 ]] || die "list records returned $code after restart"
+json_ok "$work/resp.json" "d.get('total') == 1 and d['records'][0]['id'] == $rec_id and d['records'][0]['version'] == 2 and d['records'][0]['values'] == ['smoke-item-two']" \
+  || die "updated record did not persist across restart"
+pass "record persists across restart"
+
+# ---- stop, backup, start --------------------------------------------------
+
+compose stop >/dev/null || die "compose stop failed"
+wait_port_free || die "loopback port still busy after stop"
+stopped_ok || die "server still answers after stop"
+pass "stop"
+
+compose run --rm --no-deps formalys backup >/dev/null || die "backup failed"
+pass "backup"
+
+compose start --wait >/dev/null 2>&1 || compose start >/dev/null || die "compose start failed"
+fetch_ca
+wait_ready || die "server did not answer after backup"
+pass "start after backup"
+
+: > "$work/cookies.txt"
+code=$(printf '%s' "{\"key\":\"$key\"}" \
+  | api POST /api/login "$work/resp.json" -H 'Content-Type: application/json' \
+      -H "Origin: $ORIGIN" --data-binary @-) || die "re-login after backup failed"
+[[ $code == 200 ]] || die "re-login after backup returned $code"
+pass "re-login after backup"
+
+code=$(api GET "/api/records?page=1&q=smoke-item" "$work/resp.json") || die "list records request failed after backup"
+[[ $code == 200 ]] || die "list records returned $code after backup"
+json_ok "$work/resp.json" "d.get('total') == 1 and d['records'][0]['id'] == $rec_id and d['records'][0]['version'] == 2 and d['records'][0]['values'] == ['smoke-item-two']" \
+  || die "updated record did not persist across backup"
+pass "record persists across backup"
+
+code=$(printf '%s' "{\"op\":\"delete\",\"id\":$rec_id,\"version\":2,\"revision\":$rev}" \
+  | api POST /api/records "$work/resp.json" -H 'Content-Type: application/json' \
+      -H "Origin: $ORIGIN" --data-binary @-) || die "delete record request failed"
+[[ $code == 200 ]] || die "delete record returned $code"
+pass "record delete"
+
+compose stop >/dev/null || die "final stop failed"
+wait_port_free || die "loopback port still busy after final stop"
+pass "final stop"
+
+unset key
+echo "PASS compose package test: $name"

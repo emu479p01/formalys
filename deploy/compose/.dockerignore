@@ -1,0 +1,5 @@
+# Allowlist: only the three program files enter the build context.
+*
+!entrypoint.sh
+!formalys-home
+!formalys-web

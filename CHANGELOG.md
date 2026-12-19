@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0 — 2026-12-19
+
+- Add an optional Linux x86-64 Docker Compose kit for the synthetic Home sandbox. The native kit remains available.
+- Keep HTTPS on loopback and persist the database and credentials in a separate Docker volume. Native data is not migrated automatically.
+- Include a Thai operator guide and a Docker acceptance script for local verification.
+
 ## 0.5.0 — 2026-12-19
 
 - Designers can browse saved form revisions and compare titles, fields and options. History starts from the current form when upgrading.
