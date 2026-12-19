@@ -422,6 +422,10 @@ let coreReviewImpactDelay = null;
 let coreReviewListError = null;
 let coreReviewImpactError = null;
 let coreReviewFixture = null;
+let fieldProvenanceRequests = [];
+let fieldProvenanceFixture = null;
+let fieldProvenanceDelay = null;
+let fieldProvenanceNextError = null;
 const defaultCoreReviewLayers = () => [
   { layer: "LOC", fields: 0, patches: 0, touched: [], conflict: false },
   {
@@ -890,6 +894,79 @@ w.fetch = async (path, opts) => {
           restored_from,
         }),
       ),
+    });
+  }
+  if (path.startsWith("/api/field-provenance?")) {
+    const url = new URL(path, "https://demo.test");
+    const layer = url.searchParams.get("layer");
+    const fieldId = url.searchParams.get("field");
+    fieldProvenanceRequests.push({
+      layer,
+      field: fieldId,
+      revision: opts.headers["X-Formalys-Form-Revision"],
+      scope: opts.headers["X-Formalys-Scope"],
+    });
+    assert.equal(opts.headers["X-Formalys-Scope"], form.user + "/" + form.app);
+    if (fieldProvenanceDelay) await fieldProvenanceDelay();
+    if (fieldProvenanceNextError) {
+      const err = fieldProvenanceNextError;
+      fieldProvenanceNextError = null;
+      return send(err.body, err.status);
+    }
+    if (!formBoundLayers)
+      return send({ error: "form is not layered" }, 409);
+    if (fieldProvenanceFixture) return send(fieldProvenanceFixture);
+    const owner = formBoundLayers.owners[fieldId] || "ISV";
+    const row = form.fields.find((f) => f.id === fieldId);
+    return send({
+      ok: true,
+      app: form.app,
+      revision: form.revision,
+      core: formBoundLayers.core,
+      version: formBoundLayers.version,
+      through: layer,
+      field: {
+        id: fieldId,
+        owner,
+        kind: row?.kind || "text",
+        required: !!row?.required,
+      },
+      steps: [
+        {
+          layer: owner,
+          contribution: "defined",
+          defined: row
+            ? {
+                label: row.label,
+                kind: row.kind,
+                required: row.required,
+                options:
+                  row.kind === "choice" ? [...(row.options || [])] : null,
+              }
+            : null,
+          label_override: null,
+          options_appended: [],
+          options_already_present: [],
+          result: row
+            ? {
+                label: row.label,
+                options:
+                  row.kind === "choice" ? [...(row.options || [])] : null,
+              }
+            : { label: "—", options: null },
+        },
+      ],
+      effective: {
+        label: row?.label || "—",
+        label_layer: owner,
+        kind: row?.kind || "text",
+        required: !!row?.required,
+        options:
+          row?.kind === "choice"
+            ? (row.options || []).map((value) => ({ value, layer: owner }))
+            : [],
+      },
+      saved_state: true,
     });
   }
   if (path === "/api/core-review") {
@@ -2751,6 +2828,11 @@ function fill(el, value) {
   const afterReload = d.querySelector(".data-table tbody tr");
   assert.equal(afterReload.cells[1].textContent, "Red");
   assert.equal(afterReload.cells[3].textContent, "W-1");
+  assert.equal(
+    d.querySelectorAll(".field-provenance-btn").length,
+    0,
+    "unbound apps omit layer history",
+  );
   formBoundLayers = {
     core: "inventory",
     version: 2,
@@ -2811,6 +2893,171 @@ function fill(el, value) {
     if (!$("confirm-bar").hidden) await click("btn-confirm-yes");
     await flush(20);
   };
+  const provenanceButtons = () => [...d.querySelectorAll(".field-provenance-btn")];
+  assert.equal(provenanceButtons().length, 3, "layer history on saved bound fields");
+  assert(
+    provenanceButtons().every((b) => !b.disabled),
+    "saved fields enable layer history",
+  );
+  await click("btn-add-field-bottom");
+  const unsavedCard = $("field-list").lastElementChild;
+  const unsavedHistory = unsavedCard.querySelector(".field-provenance-btn");
+  assert(unsavedHistory, "unsaved row still shows control slot");
+  assert(unsavedHistory.disabled, "unsaved field disables layer history");
+  assert.equal(
+    unsavedHistory.title,
+    "Save first to see layer history",
+  );
+  const removeUnsaved = [...unsavedCard.querySelectorAll(".field-row-actions button")].find(
+    (b) => b.textContent === "Remove",
+  );
+  removeUnsaved.click();
+  await flush(8);
+  const fieldProvenanceMock = {
+    ok: true,
+    app: form.app,
+    revision: form.revision,
+    core: formBoundLayers.core,
+    version: formBoundLayers.version,
+    through: "CUS",
+    field: {
+      id: "isv.color",
+      owner: "ISV",
+      kind: "choice",
+      required: false,
+    },
+    steps: [
+      {
+        layer: "ISV",
+        contribution: "defined",
+        defined: {
+          label: "Color",
+          kind: "choice",
+          required: false,
+          options: ["Red", "Blue"],
+        },
+        label_override: null,
+        options_appended: [],
+        options_already_present: [],
+        result: { label: "Color", options: ["Red", "Blue"] },
+      },
+      {
+        layer: "CUS",
+        contribution: "none",
+        label_override: null,
+        options_appended: [],
+        options_already_present: [],
+        result: { label: "Color", options: ["Red", "Blue"] },
+      },
+    ],
+    effective: {
+      label: "Color",
+      label_layer: "ISV",
+      kind: "choice",
+      required: false,
+      options: [
+        { value: "Red", layer: "ISV" },
+        { value: "Blue", layer: "ISV" },
+      ],
+    },
+    saved_state: true,
+  };
+  fieldProvenanceFixture = fieldProvenanceMock;
+  fieldProvenanceRequests = [];
+  const colorHistoryBtn = provenanceButtons().find(
+    (b) => b.getAttribute("aria-label") === "Layer history for Color",
+  );
+  assert(colorHistoryBtn, "color field layer history button");
+  const draftTitle = "Catalog (layer history draft)";
+  fill($("form-title-input"), draftTitle);
+  colorHistoryBtn.focus();
+  colorHistoryBtn.click();
+  await flush(16);
+  assert(!$("field-provenance-panel").hidden, "panel opens");
+  assert.equal(
+    fieldProvenanceRequests.at(-1)?.revision,
+    String(form.revision),
+    "sends saved revision header",
+  );
+  assert.equal(
+    fieldProvenanceRequests.at(-1)?.layer,
+    "CUS",
+    "requests through current designer layer",
+  );
+  assert(
+    $("field-provenance-content").textContent.includes("isv.color"),
+    "panel shows field id",
+  );
+  assert(
+    $("field-provenance-content").textContent.includes("ISV · Defined"),
+    "panel shows step contributions",
+  );
+  assert(
+    $("field-provenance-content").textContent.includes("Red · ISV"),
+    "panel shows option origin layers",
+  );
+  assert.equal($("form-title-input").value, draftTitle, "draft preserved");
+  assert(
+    !$("field-provenance-dirty-note").hidden,
+    "dirty note when draft differs from saved view",
+  );
+  let releaseProvenance;
+  fieldProvenanceDelay = () => new Promise((r) => (releaseProvenance = r));
+  fieldProvenanceFixture = {
+    ...fieldProvenanceMock,
+    through: "STALE",
+    field: { ...fieldProvenanceMock.field, id: "stale.should-not-show" },
+  };
+  $("btn-field-provenance-close").click();
+  await flush(8);
+  const productHistoryBtn = provenanceButtons().find(
+    (b) => b.getAttribute("aria-label") === "Layer history for Product",
+  );
+  productHistoryBtn.click();
+  await flush(4);
+  assert($("field-provenance-status").textContent.includes("Loading"));
+  await switchLayer("DEV");
+  releaseProvenance();
+  fieldProvenanceDelay = null;
+  await flush(16);
+  assert($("field-provenance-panel").hidden, "layer switch closes provenance");
+  assert(
+    !$("field-provenance-content").textContent.includes("stale.should-not-show"),
+    "stale provenance response ignored",
+  );
+  await switchLayer("CUS");
+  fieldProvenanceFixture = fieldProvenanceMock;
+  fieldProvenanceNextError = {
+    body: { error: "form changed, reload to see provenance" },
+    status: 409,
+  };
+  colorHistoryBtn.click();
+  await flush(16);
+  assert(
+    $("field-provenance-status").textContent.includes(
+      "Reload the form to see current layer history",
+    ),
+    "409 provenance message",
+  );
+  fieldProvenanceNextError = null;
+  fieldProvenanceFixture = fieldProvenanceMock;
+  const colorBtnForFocus = provenanceButtons().find(
+    (b) => b.getAttribute("aria-label") === "Layer history for Color",
+  );
+  colorBtnForFocus.focus();
+  colorBtnForFocus.click();
+  await flush(16);
+  assert.equal(
+    d.activeElement.id,
+    "field-provenance-heading",
+    "focus moves to panel heading",
+  );
+  w.document.dispatchEvent(
+    new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+  );
+  await flush(4);
+  assert($("field-provenance-panel").hidden, "Escape closes panel");
+  assert.equal(d.activeElement, colorBtnForFocus, "Escape returns focus");
   await switchLayer("ISV");
   assert(formLayerGetLog.includes("ISV"), "ISV layer fetch");
   assert(!$("readonly-banner").hidden, "ISV layer is read-only");
@@ -3106,7 +3353,7 @@ function fill(el, value) {
   formBoundLayers = null;
   formLayerTitles = { ISV: null, LOC: null, DEV: null, CUS: null };
   console.log(
-    "DOM pass: Designer, form history, catalog settings, choice/reference, compatible field evolution with records, stable field IDs with reorder, bound form layers, core version review, Records transfer, CSV import, App Admin, App Admin viewer lifecycle, record sort, record reports, record summary, summary field filter, saved record views",
+    "DOM pass: Designer, form history, catalog settings, choice/reference, compatible field evolution with records, stable field IDs with reorder, bound form layers, field layer history, core version review, Records transfer, CSV import, App Admin, App Admin viewer lifecycle, record sort, record reports, record summary, summary field filter, saved record views",
   );
 })().catch((e) => {
   console.error(e);
