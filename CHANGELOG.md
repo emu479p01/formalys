@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.19.0 — 2026-12-19
+
+- Move a published ISV core between Formalys installations. `core-export` writes a `formalys.core.v2` JSON package with the core's lineage identity, name and published ISV definitions through the requested version. `core-import` installs it on the receiving instance and `core-list` shows the installed versions. The operator runs `core-export`, `core-import`, `core-change-preview` and `core-change-apply` locally against the installation's private database, in DEV.
+- Packages carry form titles and field definitions only. Records, saved views, LOC/DEV/CUS overlays, app bindings, keys, grants and audit history stay in their own database. Review a package before sharing it with another site.
+- An import is accepted only when one history is an exact prefix of the other under the same lineage identity. A reused name with a different lineage, a changed definition at an existing version, or divergent histories is refused. Field IDs such as `isv.asset.state` stay stable across installations.
+- Limits: 128 definitions and 4 MiB per package, and at most 32 KiB per definition in its canonical (normalized) form. Publishing now applies the 32 KiB limit to the canonical form. A core version that an earlier release stored over that size cannot be exported. The export fails with a 413 that names the version.
+- Bind, upgrade or roll back one app with `core-change-preview` and `core-change-apply TOKEN`. The preview shows the app revision, record count and the added, removed or changed fields, options, labels and required flags. The token is private and single-use. It expires after 10 minutes, a newer preview for the same app replaces it, and an apply attempt consumes it even when the change is then refused.
+- Rollback to an earlier installed core version is impact-checked. It is blocked when an overlay depends on a field that would disappear, a stored record or saved view uses a removed field or choice, or the target requires values that existing records lack. A successful change publishes a new form revision and is audited. Earlier history and stored data stay, and other apps keep their bindings. Rollback works on one app's binding only. It does not undo other changes in the installation, so returning the whole instance to an earlier state still means restoring a backup.
+- In Designer, a signed-in DEV user can compare installed versions of the app's current core under **Installed versions**. The operator issues and applies the token.
+- Upgrade: the first open with 0.19 upgrades web schema 8 to 9 in one transaction, including when an operator command opens the database before the server starts. Before that, stop Formalys and take an offline backup with the 0.18 kit, and keep the 0.18 kit. After upgrading, check a bound app and take a fresh stopped backup with the 0.19 kit.
+- Use the kit that matches the backup schema to verify or recover it: the 0.18 kit for schema 8 backups, the 0.19 kit for schema 9. Going back to 0.18 means recovering the pre-upgrade backup with the 0.18 kit, and everything changed after that backup is lost. Recovery now also clears pending core change previews in the recovered copy, as well as sessions and import previews.
+- Checked with Rust tests, DOM tests, 12 HTTPS smoke suites (including a two-instance portable core run and upgrades from 0.16, 0.17 and 0.18 databases), the Native kit, recovery and the staged Compose entrypoint. Docker Engine and real-browser QA were not run.
+
 ## 0.18.0 — 2026-12-19
 
 - Share a versioned ISV form core across apps in the same Formalys instance. Each app explicitly binds to a core version and keeps its own LOC, DEV, and CUS overlays, records, saved views, permissions, and history.
