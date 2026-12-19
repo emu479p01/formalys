@@ -15,6 +15,9 @@ pub struct Page {
     q: Option<String>,
     sort: Option<String>,
     dir: Option<String>,
+    field: Option<String>,
+    value: Option<String>,
+    blank: Option<String>,
 }
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -22,12 +25,111 @@ pub struct Search {
     q: Option<String>,
     sort: Option<String>,
     dir: Option<String>,
+    field: Option<String>,
+    value: Option<String>,
+    blank: Option<String>,
 }
 /// The summary takes the search only, never a sort.
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Summary {
     q: Option<String>,
+    field: Option<String>,
+    value: Option<String>,
+    blank: Option<String>,
+}
+/// A validated filter on one choice or checkbox field.
+struct Filter {
+    field: usize,
+    by: Match,
+}
+enum Match {
+    Text(String),
+    Bool(bool),
+    Blank,
+}
+impl Filter {
+    /// `field`, then exactly one of `value` or `blank=true`; none of them is optional.
+    fn parse(
+        form: &Form,
+        field: Option<&str>,
+        value: Option<&str>,
+        blank: Option<&str>,
+    ) -> Result<Option<Self>> {
+        let bad = Error(422, "invalid filter");
+        let Some(t) = field else {
+            return if value.is_none() && blank.is_none() {
+                Ok(None)
+            } else {
+                Err(bad)
+            };
+        };
+        let field = match t.parse::<usize>() {
+            Ok(i)
+                if !t.is_empty()
+                    && t.len() <= 2
+                    && t.bytes().all(|b| b.is_ascii_digit())
+                    && (t == "0" || !t.starts_with('0'))
+                    && i < form.fields.len() =>
+            {
+                i
+            }
+            _ => return Err(bad),
+        };
+        let f = &form.fields[field];
+        let by = match (value, blank) {
+            (None, Some("true")) if matches!(f.kind.as_str(), "choice" | "checkbox") => {
+                Match::Blank
+            }
+            (Some(v), None) => match f.kind.as_str() {
+                "choice"
+                    if f.options
+                        .as_deref()
+                        .unwrap_or_default()
+                        .iter()
+                        .any(|o| o == v) =>
+                {
+                    Match::Text(v.to_string())
+                }
+                "checkbox" if v == "true" || v == "false" => Match::Bool(v == "true"),
+                _ => return Err(bad),
+            },
+            _ => return Err(bad),
+        };
+        Ok(Some(Self { field, by }))
+    }
+    fn json(filter: Option<&Self>) -> Value {
+        match filter {
+            None => Value::Null,
+            Some(Self { field, by }) => match by {
+                Match::Text(v) => json!({"field":field,"value":v}),
+                Match::Bool(b) => json!({"field":field,"value":b}),
+                Match::Blank => json!({"field":field,"blank":true}),
+            },
+        }
+    }
+    /// The extra WHERE condition; the JSON path is parameter `?{n}`, a choice
+    /// value `?{n+1}`. Only fixed text is formatted into the SQL.
+    fn sql(&self, n: usize) -> String {
+        match &self.by {
+            Match::Text(_) => format!(
+                " AND json_type(body,?{n})='text' AND json_extract(body,?{n})=?{}",
+                n + 1
+            ),
+            Match::Bool(b) => format!(" AND json_type(body,?{n})='{b}'"),
+            Match::Blank => format!(" AND json_extract(body,?{n}) IS NULL"),
+        }
+    }
+    fn args(&self) -> Vec<rusqlite::types::Value> {
+        let mut args = vec![rusqlite::types::Value::from(format!("$[{}]", self.field))];
+        if let Match::Text(v) = &self.by {
+            args.push(v.clone().into());
+        }
+        args
+    }
+}
+fn where_clause(filter: Option<&Filter>, n: usize) -> String {
+    format!("{MATCHING}{}", filter.map_or(String::new(), |f| f.sql(n)))
 }
 /// A validated ordering: record id (`None`) or a field index, ascending or descending.
 #[derive(Clone, Copy)]
@@ -134,7 +236,7 @@ pub struct Access<'a> {
 }
 pub(super) const FORBIDDEN: Error = Error(403, "permission denied");
 const STALE: Error = Error(409, "record or form changed, refresh before retrying");
-type Rows = (Sort, Vec<(i64, Vec<Value>)>);
+type Rows = (Sort, Option<Filter>, Vec<(i64, Vec<Value>)>);
 const REPORT_ROWS: usize = 250;
 const SUMMARY_ROWS: usize = 10_000;
 const REPORT_BYTES: usize = 2 * 1024 * 1024;
@@ -143,14 +245,20 @@ const MATCHING: &str = "FROM records WHERE app=?1 AND (?2='' OR EXISTS(
     SELECT 1 FROM json_each(records.body)
     WHERE instr(lower(CASE type WHEN 'true' THEN 'true' WHEN 'false' THEN 'false'
         ELSE CAST(value AS TEXT) END),lower(?2))>0))";
-fn search_text(search: Option<Search>, form: &Form) -> Result<(String, Sort)> {
+fn search_text(search: Option<Search>, form: &Form) -> Result<(String, Sort, Option<Filter>)> {
     let search = search.ok_or(Error(422, "invalid query"))?;
     let q = search.q.unwrap_or_default();
     if !searchable(&q) {
         return Err(Error(422, "invalid search"));
     }
     let sort = Sort::parse(form, search.sort.as_deref(), search.dir.as_deref())?;
-    Ok((q, sort))
+    let filter = Filter::parse(
+        form,
+        search.field.as_deref(),
+        search.value.as_deref(),
+        search.blank.as_deref(),
+    )?;
+    Ok((q, sort, filter))
 }
 fn searchable(q: &str) -> bool {
     q.chars().count() <= 100 && !q.chars().any(char::is_control)
@@ -358,13 +466,29 @@ impl Access<'_> {
             return Err(Error(422, "invalid page or search"));
         }
         let sort = Sort::parse(form, p.sort.as_deref(), p.dir.as_deref())?;
+        let filter = Filter::parse(
+            form,
+            p.field.as_deref(),
+            p.value.as_deref(),
+            p.blank.as_deref(),
+        )?;
+        let fargs = filter.as_ref().map(Filter::args).unwrap_or_default();
         let total: i64 = db.query_row(
-            &format!("SELECT count(*) {MATCHING}"),
-            params![self.app, q],
+            &format!("SELECT count(*) {}", where_clause(filter.as_ref(), 3)),
+            rusqlite::params_from_iter(
+                [
+                    rusqlite::types::Value::from(self.app.to_string()),
+                    q.clone().into(),
+                ]
+                .into_iter()
+                .chain(fargs.iter().cloned()),
+            ),
             |r| r.get(0),
         )?;
+        let next = 4 + usize::from(sort.by.is_some());
         let mut stmt = db.prepare(&format!(
-            "SELECT id,version,body {MATCHING} ORDER BY {} LIMIT 20 OFFSET ?3",
+            "SELECT id,version,body {} ORDER BY {} LIMIT 20 OFFSET ?3",
+            where_clause(filter.as_ref(), next),
             sort.order(form, 4)
         ))?;
         let mut args = vec![
@@ -373,6 +497,7 @@ impl Access<'_> {
             (i64::from(page - 1) * 20).into(),
         ];
         args.extend(sort.path().map(rusqlite::types::Value::from));
+        args.extend(fargs);
         let mut rows = stmt.query(rusqlite::params_from_iter(args))?;
         let mut records = Vec::new();
         while let Some(row) = rows.next()? {
@@ -382,18 +507,21 @@ impl Access<'_> {
             );
         }
         Ok(
-            json!({"records":records,"page":page,"total":total,"revision":form.revision,"sort":sort.json(),"can_write":self.write}),
+            json!({"records":records,"page":page,"total":total,"revision":form.revision,"sort":sort.json(),"filter":Filter::json(filter.as_ref()),"can_write":self.write}),
         )
     }
     /// Newest first unless sorted; refuses instead of truncating past `REPORT_ROWS`.
     fn report_rows(&self, db: &Connection, form: &Form, search: Option<Search>) -> Result<Rows> {
-        let (q, sort) = search_text(search, form)?;
+        let (q, sort, filter) = search_text(search, form)?;
+        let next = 3 + usize::from(sort.by.is_some());
         let mut stmt = db.prepare(&format!(
-            "SELECT id,body {MATCHING} ORDER BY {}",
+            "SELECT id,body {} ORDER BY {}",
+            where_clause(filter.as_ref(), next),
             sort.order(form, 3)
         ))?;
         let mut args = vec![rusqlite::types::Value::from(self.app.to_string()), q.into()];
         args.extend(sort.path().map(rusqlite::types::Value::from));
+        args.extend(filter.as_ref().map(Filter::args).unwrap_or_default());
         let mut rows = stmt.query(rusqlite::params_from_iter(args))?;
         let mut matches = Vec::new();
         while let Some(row) = rows.next()? {
@@ -402,7 +530,7 @@ impl Access<'_> {
             }
             matches.push((row.get::<_, i64>(0)?, stored(&row.get::<_, String>(1)?)?));
         }
-        Ok((sort, matches))
+        Ok((sort, filter, matches))
     }
     /// Counts per choice and checkbox field over all matches, refusing past `SUMMARY_ROWS`.
     fn report_summary(
@@ -411,13 +539,17 @@ impl Access<'_> {
         form: &Form,
         search: Option<Summary>,
     ) -> Result<Value> {
-        let q = search
-            .ok_or(Error(422, "invalid query"))?
-            .q
-            .unwrap_or_default();
+        let search = search.ok_or(Error(422, "invalid query"))?;
+        let q = search.q.unwrap_or_default();
         if !searchable(&q) {
             return Err(Error(422, "invalid search"));
         }
+        let filter = Filter::parse(
+            form,
+            search.field.as_deref(),
+            search.value.as_deref(),
+            search.blank.as_deref(),
+        )?;
         // (field index, option labels for choice or None for checkbox)
         let fields: Vec<(usize, Option<&[String]>)> = form
             .fields
@@ -434,8 +566,10 @@ impl Access<'_> {
             .iter()
             .map(|(_, o)| vec![0; o.map_or(2, <[String]>::len) + 2])
             .collect();
-        let mut stmt = db.prepare(&format!("SELECT body {MATCHING}"))?;
-        let mut rows = stmt.query(params![self.app, q])?;
+        let mut stmt = db.prepare(&format!("SELECT body {}", where_clause(filter.as_ref(), 3)))?;
+        let mut args = vec![rusqlite::types::Value::from(self.app.to_string()), q.into()];
+        args.extend(filter.as_ref().map(Filter::args).unwrap_or_default());
+        let mut rows = stmt.query(rusqlite::params_from_iter(args))?;
         let mut total = 0usize;
         while let Some(row) = rows.next()? {
             if total == SUMMARY_ROWS {
@@ -487,17 +621,17 @@ impl Access<'_> {
             .collect();
         Ok(
             json!({"app":self.app,"title":form.title,"revision":form.revision,
-            "total":total,"fields":fields}),
+            "total":total,"filter":Filter::json(filter.as_ref()),"fields":fields}),
         )
     }
     fn report(&self, db: &Connection, form: &Form, search: Option<Search>) -> Result<Value> {
-        let (sort, rows) = self.report_rows(db, form, search)?;
+        let (sort, filter, rows) = self.report_rows(db, form, search)?;
         let matches: Vec<Value> = rows
             .into_iter()
             .map(|(id, values)| json!({"id":id,"values":values}))
             .collect();
         let report = json!({"app":self.app,"title":form.title,"revision":form.revision,
-            "fields":form.fields,"sort":sort.json(),"rows":matches});
+            "fields":form.fields,"sort":sort.json(),"filter":Filter::json(filter.as_ref()),"rows":matches});
         // The same compact encoding the response body uses.
         if report.to_string().len() > REPORT_BYTES {
             return Err(Error(413, "report exceeds 2 MiB, narrow the search"));
@@ -505,7 +639,7 @@ impl Access<'_> {
         Ok(report)
     }
     fn report_csv(&self, db: &Connection, form: &Form, search: Option<Search>) -> Result<Value> {
-        let (_, rows) = self.report_rows(db, form, search)?;
+        let (_, _, rows) = self.report_rows(db, form, search)?;
         let mut csv = String::from("\u{feff}");
         let header = std::iter::once("ID".to_string())
             .chain(form.fields.iter().map(|f| f.label.clone()))
