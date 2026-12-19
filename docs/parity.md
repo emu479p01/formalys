@@ -222,9 +222,13 @@ Add a case where a package file exceeds 16384 bytes or has invalid JSON and ensu
 failure is rejected without changing deployed revision.
 
 **Coverage and gaps.** Covered: DB persistence, new-DB-only init, deployment/version
-history, audit of rejections, no file import variants. Gaps: no tables/fields,
-record CRUD/drafts/attachments, CSV/XLSX/Data Entity/app-data/archive imports,
-or any data migration from EmuFramework.
+history, audit of rejections, no CLI file import variants. From 0.14, CSV record
+import (`POST /api/import-csv`) with two-step preview and atomic append-only
+apply is covered in the web sandbox for synthetic records (up to 100 rows and
+24,000 bytes, optional leading `ID` column, reference checks against existing
+same-app records, and value-free audit). Gaps: no CLI tables/fields, no record
+drafts or attachments, no upsert/replace CSV mode, no XLSX, Data Entity ZIP,
+app-data replace or archive imports, and no data migration from EmuFramework.
 
 ### 5. Permissions
 
