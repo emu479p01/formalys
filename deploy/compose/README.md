@@ -1,4 +1,4 @@
-# Formalys Home บน Docker Compose (0.15.0)
+# Formalys Home บน Docker Compose (0.16.0)
 
 คู่มือนี้อ่านจบในตัวเองได้ ไม่ต้องเปิดไฟล์อื่นเพื่อเริ่มใช้งาน
 
@@ -32,9 +32,9 @@
 **2.1 เข้าโฟลเดอร์ชุดติดตั้งและเริ่มบริการ**
 
 ```bash
-sha256sum -c formalys-compose-0.14.0-linux-x86_64.tar.gz.sha256
-tar -xzf formalys-compose-0.14.0-linux-x86_64.tar.gz
-cd formalys-compose-0.14.0-linux-x86_64
+sha256sum -c formalys-compose-0.16.0-linux-x86_64.tar.gz.sha256
+tar -xzf formalys-compose-0.16.0-linux-x86_64.tar.gz
+cd formalys-compose-0.16.0-linux-x86_64
 docker compose -p formalys-home up -d --build --wait
 ```
 
@@ -184,7 +184,7 @@ docker compose -p formalys-home stop formalys
 docker compose -p formalys-home run --rm --no-deps formalys backup
 ```
 
-ผลลัพธ์จะพิมพ์บรรทัด `backup: <path>` โดย path อยู่ภายใน volume ใต้ `/data/home/backups/formalys-<เวลา UTC>` ซึ่งเป็นรูปแบบเดียวกับชุด native (พฤติกรรมของคำสั่ง `backup` ไม่เปลี่ยนใน 0.7.0) หากต้องการตรวจสอบหรือเตรียมไฟล์กู้คืนจาก backup นี้ ให้ดูหัวข้อ 8 (หมายเหตุ: `verify-backup` และ `recover` รับเฉพาะ backup แบบไฟล์เดี่ยวที่ไม่มีไฟล์ sidecar เช่น `-wal`, `-shm`, `-journal` และต้องมี schema ตรงกับ `formalys-web` ที่ใช้งานอยู่ ซึ่งคือ schema 6 สำหรับ 0.13 และ 0.14)
+ผลลัพธ์จะพิมพ์บรรทัด `backup: <path>` โดย path อยู่ภายใน volume ใต้ `/data/home/backups/formalys-<เวลา UTC>` ซึ่งเป็นรูปแบบเดียวกับชุด native (พฤติกรรมของคำสั่ง `backup` ไม่เปลี่ยนใน 0.7.0) หากต้องการตรวจสอบหรือเตรียมไฟล์กู้คืนจาก backup นี้ ให้ดูหัวข้อ 8 (หมายเหตุ: `verify-backup` และ `recover` รับเฉพาะ backup แบบไฟล์เดี่ยวที่ไม่มีไฟล์ sidecar เช่น `-wal`, `-shm`, `-journal` และต้องมี schema ตรงกับ `formalys-web` ที่ใช้งานอยู่ ซึ่งคือ schema 6 สำหรับ 0.13 ถึง 0.16)
 
 **7.3 เริ่มบริการกลับ**
 
@@ -231,7 +231,7 @@ docker compose -p formalys-home run --rm --no-deps formalys recover formalys-202
 
 ### 8.2 การทำงานของ `verify-backup <NAME>` และ `recover <NAME>`
 
-- **`verify-backup <NAME>`**: ตรวจเฉพาะไฟล์ `/data/home/backups/<NAME>/formalys.db` โดยคัดลอกไปตรวจในไฟล์ชั่วคราวส่วนตัวด้วย Python 3 stdlib (`sqlite3`) และปฏิเสธหากพบ symlink, ไฟล์ไม่ปกติ, ไฟล์แปลกปลอม, ไฟล์ sidecar ของ SQLite (`-wal`, `-shm`, `-journal`), ฐานข้อมูลเสียหาย (`integrity_check` / `foreign_key_check` ไม่ผ่าน), schema ไม่ตรงกับ `formalys-web` ที่ใช้งานอยู่ (ใช้ schema 6 สำหรับ 0.13 และ 0.14) หรือตารางไม่ครบ (`web_identity`, `forms`, `principals`, `sessions`, `events`, `records`, `catalogs`, `import_previews`, `form_history` และ `saved_views` ใน schema 6), ฟอร์มปัจจุบันไม่สอดคล้องกับ `form_history`, ตัวตน Home ไม่ตรง (`home`, `DEV`, `https://formalys.test:18443`) หรือ digest ของคีย์ `alice` (`designer`, `inventory`) ไม่ตรงกับ**คีย์ปัจจุบัน** (`/data/home/alice-designer.key`)
+- **`verify-backup <NAME>`**: ตรวจเฉพาะไฟล์ `/data/home/backups/<NAME>/formalys.db` โดยคัดลอกไปตรวจในไฟล์ชั่วคราวส่วนตัวด้วย Python 3 stdlib (`sqlite3`) และปฏิเสธหากพบ symlink, ไฟล์ไม่ปกติ, ไฟล์แปลกปลอม, ไฟล์ sidecar ของ SQLite (`-wal`, `-shm`, `-journal`), ฐานข้อมูลเสียหาย (`integrity_check` / `foreign_key_check` ไม่ผ่าน), schema ไม่ตรงกับ `formalys-web` ที่ใช้งานอยู่ (ใช้ schema 6 สำหรับ 0.13 ถึง 0.16) หรือตารางไม่ครบ (`web_identity`, `forms`, `principals`, `sessions`, `events`, `records`, `catalogs`, `import_previews`, `form_history` และ `saved_views` ใน schema 6), ฟอร์มปัจจุบันไม่สอดคล้องกับ `form_history`, ตัวตน Home ไม่ตรง (`home`, `DEV`, `https://formalys.test:18443`) หรือ digest ของคีย์ `alice` (`designer`, `inventory`) ไม่ตรงกับ**คีย์ปัจจุบัน** (`/data/home/alice-designer.key`)
   - **ไม่แก้ไข**ไฟล์ backup ต้นทางและไม่แก้ไขฐานข้อมูลที่ใช้งานอยู่ และไม่พิมพ์ความลับหรือข้อมูลดิบจากฐานข้อมูลลง log
 - **`recover <NAME>`**: รันการตรวจทั้งหมดเหมือน `verify-backup <NAME>` แล้วสร้างไฟล์ฐานข้อมูลใหม่ที่ทำความสะอาดแล้ว**เฉพาะที่** `/data/home/recovered/<NAME>/formalys.db` (สิทธิ์ `0600` ภายในไดเรกทอรีส่วนตัว `0700`)
   - **ไม่เขียนทับ**: ปฏิเสธหาก `/data/home/recovered/<NAME>` มีอยู่แล้ว
@@ -274,6 +274,8 @@ docker compose -p formalys-home run --rm --no-deps formalys recover formalys-202
 6. เก็บ backup ไว้จนกว่าจะยืนยันว่า Home instance ใช้งานได้ปกติ
 
 **การ schema เปลี่ยนแปลงอัตโนมัติเมื่อเปิดไฟล์** เวอร์ชันที่ upgrade schema จะอัปเกรดฐานข้อมูลตอนเปิดครั้งแรก (เช่น 0.5 ย้าย schema 4 → 5 และ seed form history) ฐานข้อมูลที่ถูกอัปเกรดแล้วเปิดด้วยเวอร์ชันเก่าไม่ได้ ดังนั้นต้อง restore backup ก่อนเสมอ
+
+**0.16.0 ใช้ web schema 6 เดิม** (ผู้ออกแบบ `DEV` แก้ไขฟอร์มที่มีรายการแล้วได้แบบเข้ากันได้: เปลี่ยนชื่อฟิลด์ ทำฟิลด์ที่บังคับให้เป็นไม่บังคับ เพิ่มตัวเลือกต่อท้ายฟิลด์ choice และเพิ่มฟิลด์ไม่บังคับต่อท้าย รายการเดิมจะได้ค่าว่างในคอลัมน์ใหม่ ส่วนการเปลี่ยนแปลงที่ไม่เข้ากันยังถูกปฏิเสธด้วย `409`) โดยไม่มีการ migrate ฐานข้อมูล และใช้ launcher `formalys-home` ชุดเดิมโดยไม่ต้องแก้ไขคำสั่งใด ๆ
 
 **0.15.0 ใช้ web schema 6 เดิม** (เพิ่มวงจรชีวิต viewer ในหน้า App Admin สำหรับ app-admin ใน `DEV` ผ่าน `POST /api/members/manage`: สร้าง viewer พร้อมแสดงคีย์ครั้งเดียว หมุนเวียนคีย์ที่ลงชื่อออกจาก session ทันที และลบ viewer โดยใช้ตาราง `principals` / `sessions` / `import_previews` เดิมและไม่มีการ migrate ฐานข้อมูล) และใช้ launcher `formalys-home` กับ entrypoint ชุดเดิมโดยไม่ต้องแก้ไขคำสั่งใด ๆ เมื่ออัปเกรดจาก 0.14.0 ให้ทำตามลำดับข้อ 1–6 ข้างต้นได้ทันที
 
@@ -321,12 +323,13 @@ docker compose -p formalys-home run --rm --no-deps formalys recover formalys-202
 - ไม่มีการเชื่อมต่อ EMU ไม่มี deploy ออกภายนอก และไม่มีการแจ้งเตือนหรือ monitoring
 - ไม่มีการย้ายข้อมูลจากชุด native โดยอัตโนมัติ และไม่มีการต่ออายุใบรับรองโดยอัตโนมัติ
 - หน้า Report ใน Records มีส่วนสรุป (Summary) ตั้งแต่ 0.10.0 ที่แสดงจำนวนค่าของฟิลด์ choice และ checkbox เป็นกราฟแท่ง ใช้กับข้อมูลสังเคราะห์เท่านั้น และไม่บันทึกไว้ในเบราว์เซอร์
+- ตั้งแต่ 0.16.0 ผู้ออกแบบ `DEV` บันทึกการแก้ไขฟอร์มที่เข้ากันได้ได้ขณะมีรายการแล้ว: เปลี่ยนชื่อฟิลด์ ทำฟิลด์ที่บังคับเป็นไม่บังคับ เพิ่มตัวเลือกต่อท้ายฟิลด์ choice และเพิ่มฟิลด์ไม่บังคับต่อท้าย การลบ ย้ายลำดับ เปลี่ยนชนิด ทำให้บังคับ หรือแก้ไขตัวเลือกเดิม ยังถูกปฏิเสธด้วย `409`
 - ตั้งแต่ 0.15.0 app-admin ใน `DEV` จัดการวงจรชีวิต viewer ในแท็บ App Admin ได้ (สร้าง viewer พร้อมคีย์ครั้งเดียว หมุนเวียนคีย์ที่ลงชื่อออกทันที ลบ viewer) ผ่าน `POST /api/members/manage` โดย `UAT`/`PROD` ยังอ่านตารางสมาชิกอย่างเดียว และยังคงใช้ web schema 6 เดิม
 - ตั้งแต่ 0.14.0 ในแผง Transfer ของหน้า Records นำเข้าข้อมูลรายการจากไฟล์ CSV ได้แบบสองขั้นตอน (Preview ก่อน Apply) โดยเพิ่มแถวใหม่ต่อท้ายข้อมูลเดิมเท่านั้น (ไม่ทับข้อมูลเดิม) จำกัดไม่เกิน 100 แถวและ 24,000 ไบต์ ใช้ได้เฉพาะผู้ออกแบบ `DEV` หรือ viewer ใน `DEV` ที่ได้รับสิทธิ์แก้ไขข้อมูล และยังคงใช้ web schema 6 เดิม
 - ตั้งแต่ 0.13.0 ในรายการ Records มี **Views** สำหรับเรียกมุมมองที่บันทึกไว้ (ค้นหา เรียง และกรองค่า) ได้ ผู้ออกแบบ `DEV` เท่านั้นที่บันทึกหรือลบมุมมองได้ จำกัด 20 มุมมองต่อแอป และมุมมองไม่รวมอยู่ในไฟล์ export/import
 - ตั้งแต่ 0.12.0 ในรายการ Records กรองข้อมูลตามค่าของฟิลด์แบบ choice หรือ Yes/No ได้ โดยคลิกค่าในส่วนสรุปของหน้า Report แล้วรายการ Report และไฟล์ CSV จะแสดงเฉพาะค่านั้น
 - ตั้งแต่ 0.11.0 คลิกหัวคอลัมน์ในรายการ Records เพื่อเรียงลำดับข้อมูล และหน้า Report กับไฟล์ CSV จะใช้ลำดับและคำค้นเดียวกับรายการที่แสดงอยู่
-- `verify-backup` และ `recover` ใช้ได้เฉพาะกับ backup ที่เชื่อถือได้ซึ่งสร้างขณะหยุด (schema ตรงกับ `formalys-web` ที่ใช้งานอยู่ เช่น schema 6 สำหรับ 0.13 และ 0.14 และไม่มี sidecar) ต้องตรงกับคีย์ `alice` ปัจจุบัน ไม่เขียนทับผลลัพธ์เดิมใน `/data/home/recovered/<NAME>` ไม่กู้คืนไฟล์ TLS/คีย์ และไม่สลับใช้งานอัตโนมัติ
+- `verify-backup` และ `recover` ใช้ได้เฉพาะกับ backup ที่เชื่อถือได้ซึ่งสร้างขณะหยุด (schema ตรงกับ `formalys-web` ที่ใช้งานอยู่ เช่น schema 6 สำหรับ 0.13 ถึง 0.16 และไม่มี sidecar) ต้องตรงกับคีย์ `alice` ปัจจุบัน ไม่เขียนทับผลลัพธ์เดิมใน `/data/home/recovered/<NAME>` ไม่กู้คืนไฟล์ TLS/คีย์ และไม่สลับใช้งานอัตโนมัติ
 - การสลับใช้ไฟล์ที่กู้คืนจะย้อนบทบาท สิทธิ์ และคีย์ผู้ใช้กลับไปตามเวลาที่ทำ backup จึงต้องตรวจสอบและเพิกถอนสิทธิ์ที่เปลี่ยนภายหลังด้วยตนเอง
 
 ---
@@ -342,6 +345,6 @@ docker compose -p formalys-home run --rm --no-deps formalys recover formalys-202
 สำหรับผู้พัฒนาที่จะ build package เอง (รายละเอียดคำสั่งอยู่ที่ root `README.md`)
 
 - ต้องมี `formalys-web` เป็นไบนารีสถิต (static) สำหรับ Linux x86_64 ที่ build จากซอร์สด้วย `--locked`
-- ใช้สคริปต์ `scripts/package-compose.sh BINARY VERSION OUTPUT_DIR` เพื่อสร้างไฟล์ `formalys-compose-0.14.0-linux-x86_64.tar.gz` และ checksum (โครงสร้างไฟล์ทั้ง 7 ไฟล์ใน archive ไม่เปลี่ยนจาก 0.6.0)
+- ใช้สคริปต์ `scripts/package-compose.sh BINARY VERSION OUTPUT_DIR` เพื่อสร้างไฟล์ `formalys-compose-0.16.0-linux-x86_64.tar.gz` และ checksum (โครงสร้างไฟล์ทั้ง 7 ไฟล์ใน archive ไม่เปลี่ยนจาก 0.6.0)
 - ใช้สคริปต์ `scripts/test-compose.sh ARCHIVE` เพื่อตรวจ package และ `scripts/test-recovery.sh BINARY` เพื่อตรวจคำสั่ง `verify-backup` และ `recover` ก่อนนำไปใช้
 - ห้ามนำไบนารีหรือ state ที่ build ไว้ในเครื่องพัฒนาไปใส่ใน git

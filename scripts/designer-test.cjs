@@ -327,6 +327,31 @@ const summaryPayload = (q, filter = null) => {
     },
   };
 };
+const fieldsEvolveCompatible = (current, next) => {
+  if (next.fields.length < current.fields.length) return false;
+  for (let i = 0; i < current.fields.length; i++) {
+    const c = current.fields[i];
+    const n = next.fields[i];
+    if (!n || n.kind !== c.kind) return false;
+    if (n.required && !c.required) return false;
+    if (c.kind === "choice") {
+      const co = c.options || [];
+      const no = n.options || [];
+      if (no.length < co.length) return false;
+      for (let j = 0; j < co.length; j++) if (no[j] !== co[j]) return false;
+    }
+  }
+  for (let i = current.fields.length; i < next.fields.length; i++)
+    if (next.fields[i].required) return false;
+  return true;
+};
+const padRowsForAppendedFields = (beforeLen, afterLen) => {
+  if (afterLen <= beforeLen) return;
+  const pad = afterLen - beforeLen;
+  for (const row of rows)
+    for (let i = 0; i < pad; i++) row.values.push(null);
+};
+let formSaveForceLocked = false;
 let contextEnv = "DEV";
 let savedViews = [];
 let savedViewsNextId = 1;
@@ -773,7 +798,15 @@ w.fetch = async (path, opts) => {
     const data = JSON.parse(opts.body);
     if (data.revision !== form.revision)
       return send({ error: "conflict" }, 409);
-    form = { ...form, ...data, revision: form.revision + 1 };
+    if (data.fields) {
+      if (formSaveForceLocked)
+        return send({ error: "fields locked while records exist" }, 409);
+      const beforeLen = form.fields.length;
+      if (rows.length && !fieldsEvolveCompatible(form, data))
+        return send({ error: "fields locked while records exist" }, 409);
+      form = { ...form, ...data, revision: form.revision + 1 };
+      if (rows.length) padRowsForAppendedFields(beforeLen, form.fields.length);
+    } else form = { ...form, ...data, revision: form.revision + 1 };
   }
   return send({ ...form, editable });
 };
@@ -2260,8 +2293,126 @@ function fill(el, value) {
   $("btn-report-close").click();
   await flush();
   assert($("btn-report-csv").disabled);
+  form.revision = 1;
+  form.title = "Inventory";
+  form.fields = [
+    { label: "Item", kind: "text", required: true },
+    {
+      label: "Color",
+      kind: "choice",
+      required: false,
+      options: ["Red", "Blue"],
+    },
+  ];
+  rows = [];
+  await click("btn-reload");
+  await click("btn-confirm-yes");
+  await flush(12);
+  await click("tab-designer");
+  assert(
+    d.querySelector(".designer-lock-note")?.hidden !== false,
+    "no lock note without records",
+  );
+  const firstCardTools = (card) =>
+  card.querySelectorAll(".field-row-actions button");
+  const firstCard = () => $("field-list").firstElementChild;
+  assert(
+    !firstCard().querySelector("select.select-input").disabled,
+    "kind enabled without records",
+  );
+  rows.push({ id: 1, version: 1, values: ["Widget", "Red"] });
+  await click("tab-records");
+  await flush(12);
+  await click("tab-designer");
+  await flush(12);
+  const lockNote = d.querySelector(".designer-lock-note");
+  assert(lockNote && !lockNote.hidden);
+  assert(
+    lockNote.textContent.includes("This app has records"),
+    "designer lock note",
+  );
+  assert(firstCard().querySelector("select.select-input").disabled);
+  for (const btn of firstCardTools(firstCard()))
+    assert(btn.disabled, "move/remove disabled for saved field");
+  const colorRequired = $("field-list").children[1].querySelector('input[type="checkbox"]');
+  assert(colorRequired.disabled, "saved optional field cannot become required");
+  {
+    const lockedChoices = $("field-list").children[1].querySelector(".choice-options");
+    fill(lockedChoices, "Blue\nRed");
+    assert.equal(lockedChoices.value, "Red\nBlue", "saved options cannot be reordered");
+    fill(lockedChoices, "Red\nBlue");
+  }
+  assert.equal(form.fields.length, 2);
+  fill(firstCard().querySelector("input.text-input"), "Product");
+  await click("btn-add-field-bottom");
+  const newCard = $("field-list").lastElementChild;
+  assert(!newCard.querySelector("select.select-input").disabled);
+  const newMoveUp = [...newCard.querySelectorAll(".field-row-actions button")].find((b) =>
+    b.textContent === "Move up",
+  );
+  assert(newMoveUp.disabled, "first new field cannot move above saved fields");
+  const newRequired = newCard.querySelector('input[type="checkbox"]');
+  assert(newRequired.disabled);
+  assert(!newRequired.checked);
+  fill(newCard.querySelector("input.text-input"), "Notes");
+  const choiceCard = $("field-list").children[1];
+  fill(choiceCard.querySelector(".choice-options"), "Red\nBlue\nGreen");
+  await click("btn-save");
+  assert.equal(form.revision, 2);
+  assert.equal(form.fields[0].label, "Product");
+  assert.equal(form.fields[2].label, "Notes");
+  assert.deepEqual(form.fields[1].options, ["Red", "Blue", "Green"]);
+  fill(firstCard().querySelector("input.text-input"), "Product v2");
+  formSaveForceLocked = true;
+  await click("btn-save");
+  formSaveForceLocked = false;
+  assert(!$("workspace-error").hidden);
+  assert.equal(
+    $("workspace-error-text").textContent,
+    "fields locked while records exist",
+  );
+  assert.equal(form.revision, 2);
+  assert.equal(firstCard().querySelector("input.text-input").value, "Product v2");
+  await click("btn-dismiss-error");
+  fill(firstCard().querySelector("input.text-input"), "Product");
+  await click("btn-save");
+  await click("tab-records");
+  await flush(12);
+  {
+    const search = d.querySelector('#data-pane input[type="search"]');
+    fill(search, "zz-no-match");
+    search.form.requestSubmit();
+    await flush(12);
+    assert.equal(lastRecordsRequest.searchParams.get("q"), "zz-no-match");
+    // Hold the Designer's own count refresh so the render uses the known count.
+    let releaseCount;
+    recordsDelay = () => new Promise((r) => (releaseCount = r));
+    await click("tab-designer");
+    await flush(12);
+    assert(!d.querySelector(".designer-lock-note").hidden, "an empty filtered list keeps the lock");
+    assert(firstCard().querySelector("select.select-input").disabled);
+    recordsDelay = null;
+    releaseCount();
+    await flush(12);
+    assert(firstCard().querySelector("select.select-input").disabled);
+    await click("tab-records");
+    await flush(12);
+    const again = d.querySelector('#data-pane input[type="search"]');
+    fill(again, "");
+    again.form.requestSubmit();
+    await flush(12);
+    await click("tab-designer");
+    await flush(12);
+  }
+  rows = [];
+  await click("btn-reload");
+  await click("btn-confirm-yes");
+  await flush(12);
+  await click("tab-designer");
+  await flush(12);
+  assert(d.querySelector(".designer-lock-note")?.hidden !== false);
   console.log(
-    "DOM pass: Designer, form history, catalog settings, choice/reference, Records transfer, CSV import, App Admin, App Admin viewer lifecycle, record sort, record reports, record summary, summary field filter, saved record views",
+    "DOM pass: Designer, form history, catalog settings, choice/reference, compatible field evolution with records, Records transfer, CSV import, App Admin, App Admin viewer lifecycle, record sort, record reports, record summary, summary field filter, saved record views",
   );
 })().catch((e) => {
   console.error(e);

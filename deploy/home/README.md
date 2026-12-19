@@ -10,12 +10,12 @@ synthetic **DEV** Formalys instance:
 
 The launcher uses a sibling `formalys-web` binary and the host tools
 `python3`, OpenSSL, `curl` and `flock`. It works with Formalys **0.3**, **0.4**,
-**0.5**, **0.6**, **0.7**, **0.8**, **0.9**, **0.10**, **0.11**, **0.12**, **0.13**, **0.14** and **0.15** `formalys-web` binaries that keep the `init` /
+**0.5**, **0.6**, **0.7**, **0.8**, **0.9**, **0.10**, **0.11**, **0.12**, **0.13**, **0.14**, **0.15** and **0.16** `formalys-web` binaries that keep the `init` /
 `issue` / `serve` CLI and public `GET /api/context`. The 0.8.0 change (printable
-record reports) and the 0.9.0 change (CSV export of record reports) and the 0.10.0 change (record summary charts) and the 0.11.0 change (record sorting) and the 0.12.0 change (value filter from the report summary) are in the web studio only; those launcher commands are unchanged. The 0.13.0 change (saved views) and the 0.14.0 change (CSV record import, which stays on web schema 6 and reuses `import_previews` without a database migration) are in the web studio; the 0.15.0 change (DEV app-admin viewer create, rotate key and remove via `POST /api/members/manage`, still on web schema 6 with no migration) is also web-studio-only. The same launcher works without changes through 0.15.0, and `start`, `stop` and `backup` keep the same names and arguments. The 0.7.0 `verify-backup`
+record reports) and the 0.9.0 change (CSV export of record reports) and the 0.10.0 change (record summary charts) and the 0.11.0 change (record sorting) and the 0.12.0 change (value filter from the report summary) are in the web studio only; those launcher commands are unchanged. The 0.13.0 change (saved views) and the 0.14.0 change (CSV record import, which stays on web schema 6 and reuses `import_previews` without a database migration) are in the web studio; the 0.15.0 change (DEV app-admin viewer create, rotate key and remove via `POST /api/members/manage`, still on web schema 6 with no migration) is also web-studio-only. The 0.16.0 change (compatible Designer field changes while records exist, still on web schema 6 with no migration) is also web-studio-only. The same launcher works without changes through 0.16.0, and `start`, `stop` and `backup` keep the same names and arguments. The 0.7.0 `verify-backup`
 and `recover` commands run inside the launcher via embedded Python 3 stdlib and
 accept clean offline backups whose schema matches the sibling `formalys-web`
-binary: **schema 6** for 0.13, 0.14 and 0.15, and **schema 5** for 0.12. The launcher does not use
+binary: **schema 6** for 0.13 through 0.16, and **schema 5** for 0.12. The launcher does not use
 Docker, does not talk to EMU, and does not require `sudo` or any system file
 edits.
 
@@ -205,6 +205,15 @@ If you decide to activate a recovered copy:
   backups containing SQLite sidecars (`-wal`, `-shm`, `-journal`) are rejected.
 - **Database only**: `verify-backup` and `recover` do not check or recover TLS
   certificates, `server.key` or `alice-designer.key`.
+
+## Manual upgrade from 0.15 to 0.16 with the same state
+
+Formalys 0.16.0 stays on **web schema 6** (compatible Designer form changes while records exist, with no database migration) and uses the same `formalys-home` launcher without changes:
+
+1. Stop the server with `./formalys-home stop`, then confirm with `./formalys-home status`.
+2. Back up while stopped with `./formalys-home backup`.
+3. Move the 0.15 `formalys-web` binary to a private backup location outside git, copy the 0.16 `formalys-web` binary into the kit directory and make it executable. Leave `formalys-home` and the state directory untouched.
+4. Start with `./formalys-home start` and verify with `./formalys-home status`.
 
 ## Manual upgrade from 0.14 to 0.15 with the same state
 
