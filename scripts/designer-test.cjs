@@ -13,6 +13,12 @@ w.structuredClone = structuredClone;
 w.confirm = () => true;
 w.URL.createObjectURL = () => "blob:test";
 w.URL.revokeObjectURL = () => {};
+const nativeCreate = d.createElement.bind(d);
+d.createElement = function (tag, options) {
+  const node = nativeCreate(tag, options);
+  if (String(tag).toLowerCase() === "a") node.click = () => {};
+  return node;
+};
 let rows = [],
   grant = false,
   exportHits = 0,
@@ -90,22 +96,38 @@ w.fetch = async (path, opts) => {
     }
     return send({ token: "tok-import", count: data.package.rows.length });
   }
-  if (path.startsWith("/api/records?"))
+  if (path.startsWith("/api/records?")) {
+    const url = new URL(path, "https://demo.test");
+    const page = Number(url.searchParams.get("page") || 1);
+    const sorted = [...rows].sort((a, b) => b.id - a.id);
+    const total = sorted.length;
+    const pageSize = 20;
+    const slice = sorted.slice((page - 1) * pageSize, page * pageSize);
     return send({
-      page: 1,
-      total: rows.length,
-      records: rows,
+      page,
+      total,
+      records: slice,
       can_write: editable,
       revision: form.revision,
     });
+  }
   if (path === "/api/records") {
     const data = JSON.parse(opts.body);
     assert.equal(data.revision, form.revision);
-    rows =
-      data.op === "delete"
-        ? []
-        : [{ id: 1, version: (data.version || 0) + 1, values: data.values }];
-    return send({ ok: true });
+    if (data.op === "delete") {
+      rows = rows.filter((row) => row.id !== data.id);
+      return send({ ok: true, id: data.id, version: data.version });
+    }
+    if (data.op === "update") {
+      const idx = rows.findIndex((row) => row.id === data.id);
+      assert(idx >= 0, "update missing row");
+      const version = data.version + 1;
+      rows[idx] = { id: data.id, version, values: data.values };
+      return send({ ok: true, id: data.id, version });
+    }
+    const nextId = rows.reduce((max, row) => Math.max(max, row.id), 0) + 1;
+    rows.push({ id: nextId, version: 1, values: data.values });
+    return send({ ok: true, id: nextId, version: 1 });
   }
   if (path === "/api/members") {
     if (opts.body) {
@@ -275,13 +297,55 @@ function fill(el, value) {
   assert.deepEqual(form.fields[0].options, ["Red", "Blue"]);
   assert(d.querySelector("#preview-fields select"));
   await click("tab-records");
-  rows = [{ id: 5, version: 1, values: ["parent"] }];
   form.fields.push({
     label: "Parent",
     kind: "reference",
     required: false,
   });
+  const baseValues = () => {
+    const values = Array(form.fields.length).fill(null);
+    values[0] = "Red";
+    values[1] = 1;
+    values[2] = "2020-01-01";
+    values[3] = true;
+    return values;
+  };
+  rows = Array.from({ length: 25 }, (_, i) => {
+    const id = i + 1;
+    const values = baseValues();
+    if (id === 4) values[4] = 3;
+    return { id, version: 1, values };
+  });
   await click("tab-records");
+  const listPager = d.querySelector("#data-pane > .data-pager");
+  assert(listPager);
+  listPager.querySelectorAll("button")[1].click();
+  await flush();
+  const row4 = [...d.querySelectorAll(".data-table tbody tr")].find(
+    (tr) => tr.cells[0].textContent === "4",
+  );
+  assert(row4, "record #4 on page 2");
+  row4.querySelector("button").click();
+  await flush();
+  const refInput = d.querySelector(".data-form .reference-picker input");
+  assert(refInput);
+  assert.equal(refInput.value, "3");
+  const datalist = d.querySelector(".data-form datalist");
+  assert(
+    [...datalist.options].some((opt) => opt.value === "3"),
+    "saved reference id kept when not on page 1",
+  );
+  const suggestPager = d.querySelector(".reference-suggest-pager");
+  assert(suggestPager);
+  suggestPager.querySelectorAll("button")[1].click();
+  await flush();
+  assert(
+  [...datalist.options].some((opt) => opt.value === "5"),
+    "reference suggestions page forward",
+  );
+  fill(refInput, "25");
+  await dataButton("Save record");
+  assert.equal(rows.find((row) => row.id === 4).values[4], 25);
   await dataButton("Download export");
   assert.equal(exportHits, 1);
   const importPkg = {

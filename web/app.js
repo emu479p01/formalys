@@ -578,6 +578,44 @@ function displayValue(field, value) {
   if (field.kind === "checkbox") return value ? "Yes" : "No";
   return String(value);
 }
+const REF_SUGGEST_SIZE = 20;
+function referenceInputValidity(input, required) {
+  if (input.value === "") {
+    input.setCustomValidity(required ? "Enter a record ID." : "");
+    return;
+  }
+  const id = input.valueAsNumber;
+  input.setCustomValidity(
+    Number.isInteger(id) && id > 0
+      ? ""
+      : "Enter a positive whole record ID.",
+  );
+}
+function tuneReferenceInput(input, required) {
+  input.oninput = () => referenceInputValidity(input, required);
+}
+function fillRefDatalist(datalist, records, keepId) {
+  datalist.replaceChildren();
+  const seen = new Set();
+  for (const rec of records) {
+    seen.add(rec.id);
+    const opt = el("option");
+    opt.value = String(rec.id);
+    opt.label = "#" + rec.id;
+    datalist.append(opt);
+  }
+  if (
+    keepId != null &&
+    Number.isInteger(keepId) &&
+    keepId > 0 &&
+    !seen.has(keepId)
+  ) {
+    const opt = el("option");
+    opt.value = String(keepId);
+    opt.label = "#" + keepId;
+    datalist.append(opt);
+  }
+}
 function update() {
   dirty =
     JSON.stringify(draft) !==
@@ -1088,10 +1126,50 @@ async function editRecord(container, record, page, q) {
   form.append(
     el("h3", "", record ? "Edit record #" + record.id : "New record"),
   );
-  let refOptions = [];
-  if (saved.fields.some((f) => f.kind === "reference")) {
-    const list = await request("records?" + new URLSearchParams({ page: 1 }));
-    refOptions = list.records;
+  const refPickers = [];
+  let refSuggest = { page: 1, total: 0, records: [] };
+  let refPrev;
+  let refNext;
+  let refPagerInfo;
+  const hasReference = saved.fields.some((f) => f.kind === "reference");
+  if (hasReference) {
+    const refPager = el("div", "data-pager reference-suggest-pager");
+    refPrev = button("Previous IDs", () =>
+      loadRefSuggest(refSuggest.page - 1),
+    );
+    refPagerInfo = el("span", "");
+    refNext = button("Next IDs", () => loadRefSuggest(refSuggest.page + 1));
+    refPager.append(
+      el("span", "", "Suggested record IDs · "),
+      refPrev,
+      refPagerInfo,
+      refNext,
+    );
+    form.append(refPager);
+  }
+  async function loadRefSuggest(page) {
+    const list = await request(
+      "records?" + new URLSearchParams({ page: Math.max(1, page) }),
+    );
+    refSuggest = {
+      page: list.page,
+      total: list.total,
+      records: list.records,
+    };
+    if (refPagerInfo) {
+      const pages = Math.max(1, Math.ceil(refSuggest.total / REF_SUGGEST_SIZE));
+      refPagerInfo.textContent =
+        refSuggest.total +
+        " records · Page " +
+        refSuggest.page +
+        " of " +
+        pages;
+      refPrev.disabled = refSuggest.page <= 1;
+      refNext.disabled = refSuggest.page * REF_SUGGEST_SIZE >= refSuggest.total;
+    }
+    for (const { datalist, keepId } of refPickers) {
+      fillRefDatalist(datalist, refSuggest.records, keepId());
+    }
   }
   const inputs = saved.fields.map((field, i) => {
     const label = el("label", "", field.label + (field.required ? " *" : ""));
@@ -1105,13 +1183,30 @@ async function editRecord(container, record, page, q) {
         input.add(new Option(opt, opt));
       if (value !== null && value !== undefined) input.value = value;
     } else if (field.kind === "reference") {
-      input = el("select", "select-input reference-picker");
+      const wrap = el("div", "reference-picker");
+      input = el("input", "text-input");
+      input.type = "number";
+      input.min = "1";
+      input.step = "1";
       input.required = field.required;
-      if (!field.required) input.append(new Option("(none)", ""));
-      for (const rec of refOptions)
-        input.add(new Option("#" + rec.id, String(rec.id)));
-      if (value !== null && value !== undefined)
-        input.value = String(value);
+      input.placeholder = "Record ID";
+      input.autocomplete = "off";
+      const datalist = el("datalist");
+      datalist.id = "ref-suggest-" + i;
+      input.setAttribute("list", datalist.id);
+      tuneReferenceInput(input, field.required);
+      if (value !== null && value !== undefined) input.value = String(value);
+      const keepId = () => {
+        if (input.value === "") return null;
+        const id = input.valueAsNumber;
+        return Number.isInteger(id) && id > 0 ? id : null;
+      };
+      refPickers.push({ datalist, keepId });
+      wrap.append(input, datalist);
+      label.className = "reference-picker";
+      label.append(wrap);
+      form.append(label);
+      return { input, field };
     } else {
       input = el("input", field.kind === "checkbox" ? "" : "text-input");
       input.type = field.kind;
@@ -1144,6 +1239,7 @@ async function editRecord(container, record, page, q) {
     form.append(label);
     return { input, field };
   });
+  if (hasReference) await loadRefSuggest(1);
   recordDirty = false;
   form.oninput = () => {
     recordDirty = true;
@@ -1163,11 +1259,19 @@ async function editRecord(container, record, page, q) {
   form.append(actions);
   form.onsubmit = (e) => {
     e.preventDefault();
+    for (const { input, field } of inputs) {
+      if (field.kind === "reference")
+        referenceInputValidity(input, field.required);
+    }
+    if (!form.checkValidity()) {
+      form.reportValidity();
+      return;
+    }
     const values = inputs.map(({ input, field }, i) => {
       if (field.kind === "choice" || field.kind === "reference") {
         if (input.value === "") return null;
         return field.kind === "reference"
-          ? Number(input.value)
+          ? input.valueAsNumber
           : input.value;
       }
       if (input.type === "checkbox")
@@ -1187,6 +1291,10 @@ async function editRecord(container, record, page, q) {
         if (e.status === 404 || e.status === 409)
           throw new Error(
             "The record or form changed. Copy any edits you need, then reopen Records to load the latest data.",
+          );
+        if (e.status === 422)
+          throw new Error(
+            "Check field types and required values. Each reference must be a positive record ID that exists.",
           );
         throw e;
       }
