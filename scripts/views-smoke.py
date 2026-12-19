@@ -5,7 +5,7 @@ Reuses scripts/web-smoke.py via runpy. Python stdlib + openssl.
 Loopback TLS only. Temporary directory. Never logs credentials.
 Upgrade prefers a schema-5 database made by the v0.12.0 binary.
 If that binary cannot be built, schema 5 is produced from SQL.
-The current binary then migrates that file through schema 7.
+The current binary then migrates that file through schema 8.
 """
 
 from __future__ import annotations
@@ -878,7 +878,7 @@ def check_upgrade(
     expect(made.status == 200, "create view after upgrade failed", failures)
     server.stop()
     version = sqlite_query(db, "PRAGMA user_version")
-    expect(version == [(7,)], f"upgraded user_version was {version}", failures)
+    expect(version == [(8,)], f"upgraded user_version was {version}", failures)
     tables = {row[0] for row in sqlite_query(db, "SELECT name FROM sqlite_master WHERE type='table'")}
     expect("saved_views" in tables, "upgraded database missing saved_views", failures)
     records_after = sqlite_query(db, "SELECT id,app,version,form_revision FROM records ORDER BY id")
@@ -989,7 +989,7 @@ def main(argv: list[str]) -> int:
         return 1
     print("summary: pass")
     print("checks: create list apply order permissions 409 422 404 limit,")
-    print("        valid flag audit-without-values schema-5 upgrade to 7")
+    print("        valid flag audit-without-values schema-5 upgrade to 8")
     return 0
 
 
