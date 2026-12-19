@@ -121,7 +121,7 @@ function savedFormUsesFieldIds(data = saved) {
 function baselineFieldForDraft(field, index) {
   if (!saved) return null;
   if (savedFormUsesFieldIds() && field.id)
-    return saved.fields.find((f) => f.id === field.id) ?? null;
+    return (layerBaseline ?? saved).fields.find((f) => f.id === field.id) ?? null;
   if (!savedFormUsesFieldIds() && index < saved.fields.length)
     return saved.fields[index];
   return null;
@@ -252,6 +252,7 @@ function failure(e) {
         user: saved.user,
         app: saved.app,
         draft: dirty ? draft : null,
+        layer: designerLayer,
         catalogDraft: catalogDirty ? catalogDraft : null,
       };
     return signOut(
@@ -308,8 +309,12 @@ on("btn-logout", () =>
 on("btn-reload", () => confirmLoss(load));
 on("btn-discard", () =>
   confirmLoss(async () => {
-    if (formIsBound()) await switchDesignerLayer(designerLayer, { reload: true });
-    else openForm(saved, catalogSaved);
+    if (!formIsBound()) return openForm(saved, catalogSaved);
+    await switchDesignerLayer(designerLayer);
+    catalogDraft = structuredClone(catalogData(catalogSaved));
+    applyMenuTabs();
+    renderCatalog();
+    touchCatalog();
   }),
 );
 function renderLayerSelector() {
@@ -355,27 +360,13 @@ function applyDesignerAccess() {
   show("btn-save-catalog", saved.editable);
   $("form-title-input").readOnly = !writable;
 }
-async function refreshEffectiveForm() {
-  const data = await request("form");
-  if (!saved || saved.user !== data.user || saved.app !== data.app) return;
-  saved = data;
-  text("ws-revision-pill", "REV " + saved.revision);
-}
-async function switchDesignerLayer(layer, options = {}) {
-  if (
-    !options.force &&
-    !options.reload &&
-    layer === designerLayer &&
-    !options.reload
-  )
-    return;
-  const seq = ++historyLoadSeq;
+async function switchDesignerLayer(layer) {
   const view = await request(formApiPath(layer));
-  if (seq !== historyLoadSeq && !options.force) return;
   designerLayer = layer;
   if (view.layers) saved.layers = view.layers;
   layerBaseline = structuredClone(formData(view));
   draft = structuredClone(layerBaseline);
+  $("form-title-input").value = draft.title;
   dirty = false;
   latest = null;
   show("conflict-panel", false);
@@ -392,7 +383,8 @@ function wireLayerSelector() {
     input.dataset.wired = "1";
     input.addEventListener("change", () => {
       if (!input.checked || layer === designerLayer) return;
-      confirmLoss(async () => switchDesignerLayer(layer, { force: true }));
+      renderLayerSelector();
+      confirmLoss(() => switchDesignerLayer(layer));
     });
   }
 }
@@ -475,24 +467,23 @@ async function load() {
   const scope = current.user + "/" + current.app;
   if (saved && saved.user + "/" + saved.app !== scope) issuedMemberKey = null;
   appContext = ctx;
-  openForm(current, catalog, { skipLayerInit: true });
+  const restore = pendingDraft;
+  const sameAccount = restore?.user === current.user && restore.app === current.app;
+  openForm(current, catalog);
   if (formIsBound(current)) {
-    designerLayer = defaultDesignerLayer(current.layers);
-    await switchDesignerLayer(designerLayer, { force: true });
+    const layer = sameAccount && current.layers.editable.includes(restore.layer)
+      ? restore.layer
+      : designerLayer;
+    await switchDesignerLayer(layer);
   } else {
     designerLayer = null;
     renderLayerSelector();
   }
   applyDesignerAccess();
-  const restore = pendingDraft;
   pendingDraft = null;
-  if (
-    restore &&
-    current.editable &&
-    current.user === restore.user &&
-    current.app === restore.app
-  ) {
-    if (restore.draft) {
+  if (sameAccount && current.editable) {
+    const recoverForm = restore.draft && restore.layer === designerLayer;
+    if (recoverForm) {
       draft = restore.draft;
       $("form-title-input").value = draft.title;
       renderFields();
@@ -501,12 +492,14 @@ async function load() {
       catalogDraft = restore.catalogDraft;
       renderCatalog();
     }
-    alertBox(
-      "workspace-notice",
-      "Draft recovered. Review your changes before saving.",
-    );
-    if (restore.draft && draft.revision !== current.revision)
-      await conflict(current);
+    if (recoverForm || restore.catalogDraft) {
+      alertBox(
+        "workspace-notice",
+        "Draft recovered. Review your changes before saving.",
+      );
+    }
+    if (recoverForm && draft.revision !== layerBaseline.revision)
+      await conflict(formIsBound() ? undefined : current);
     touchCatalog();
     update();
   }
@@ -576,7 +569,7 @@ function openForm(data, catalog, options = {}) {
   );
   $("session-mode-badge").className =
     "mode-badge mode-" + (saved.editable ? "editable" : "readonly");
-  if (formIsBound() && !options.skipLayerInit) {
+  if (formIsBound()) {
     designerLayer = defaultDesignerLayer(saved.layers);
   } else if (!formIsBound()) designerLayer = null;
   applyDesignerAccess();
@@ -990,7 +983,6 @@ function designerFieldLocks(field, index) {
     moveDown: false,
     required: false,
     choiceBaselines: null,
-    labelOnly: false,
   };
   if (!saved) return locks;
   if (formIsBound() && designerLayer) {
@@ -1003,7 +995,6 @@ function designerFieldLocks(field, index) {
       locks.moveUp = true;
       locks.moveDown = true;
       locks.required = true;
-      locks.labelOnly = true;
       if (field.kind === "choice" && field.options)
         locks.choiceBaselines = [...field.options];
       return locks;
@@ -1014,16 +1005,14 @@ function designerFieldLocks(field, index) {
       locks.moveUp = true;
       locks.moveDown = true;
       locks.required = true;
-      locks.labelOnly = true;
       const baseline = baselineFieldForDraft(field, index);
       if (baseline?.kind === "choice")
         locks.choiceBaselines = [...(baseline.options || [])];
-    } else if (!field.id && ownerRank > viewRank) {
-      locks.kind = true;
-      locks.remove = true;
-      locks.moveUp = true;
-      locks.moveDown = true;
-      locks.required = true;
+    }
+    if (!field.id) locks.required = true;
+    for (const [key, offset] of [["moveUp", -1], ["moveDown", 1]]) {
+      const adjacent = draft.fields[index + offset];
+      if (adjacent && fieldLayerOwner(adjacent) !== designerLayer) locks[key] = true;
     }
   }
   if (!appHasRecords()) return locks;
@@ -1123,10 +1112,7 @@ function renderFields(focus) {
     const toggle = el("label", "required-toggle", "Required");
     const box = el("input");
     box.type = "checkbox";
-    if (locks.required) {
-      f.required = false;
-      box.checked = false;
-    } else box.checked = f.required;
+    box.checked = f.required;
     box.disabled = !canEditDesignerLayer() || locks.required;
     box.onchange = () => {
       f.required = box.checked;
@@ -1407,10 +1393,12 @@ on("btn-conflict-rebase", () => {
 on("btn-save", () =>
   work(async () => {
     try {
-      await request(designerFormRequestPath(), draft);
-      await refreshEffectiveForm();
-      if (formIsBound()) await switchDesignerLayer(designerLayer, { force: true });
-      else openForm(saved, catalogSaved);
+      const updated = await request(designerFormRequestPath(), draft);
+      if (formIsBound(updated)) {
+        saved = updated;
+        if (!designerLayer) designerLayer = defaultDesignerLayer(saved.layers);
+        await switchDesignerLayer(designerLayer);
+      } else openForm(updated, catalogSaved);
       alertBox("workspace-notice", "Revision " + saved.revision + " saved.");
     } catch (e) {
       if (e.status !== 409 || e.message.includes("fields locked")) throw e;
