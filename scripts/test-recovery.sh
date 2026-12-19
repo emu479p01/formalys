@@ -221,6 +221,7 @@ schema_version=$(sqlite_query "$ref_db" "PRAGMA user_version")
 [[ $schema_version =~ ^[1-9][0-9]*$ ]] || die "reference database has no schema version"
 has_saved_views=$(sqlite_query "$ref_db" "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='saved_views'")
 has_cores=$(sqlite_query "$ref_db" "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='cores'")
+has_core_previews=$(sqlite_query "$ref_db" "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='change_previews'")
 pass "reference schema version $schema_version from supplied binary"
 
 # ---- uninitialised Home is rejected ----------------------------------------
@@ -327,6 +328,21 @@ JSON
   pass "synthetic shared core, binding, overlays and layer grant"
 fi
 
+if [[ $has_core_previews == 1 ]]; then
+  studio() {
+    "$pkg/formalys-web" "$1" "$FORMALYS_HOME/formalys.db" home DEV \
+      "https://formalys.test:18443" "${@:2}"
+  }
+  python3 - "$work/core.json" "$work/core-v2.json" <<'PY'
+import json, pathlib, sys
+core = json.loads(pathlib.Path(sys.argv[1]).read_text())
+core["version"] = 2
+pathlib.Path(sys.argv[2]).write_text(json.dumps(core))
+PY
+  studio core-publish "$work/core-v2.json" >"$work/core-v2-out.txt"
+  studio core-change-preview inventory assets 2 >"$work/core-preview.txt"
+fi
+
 run_ok "backup" backup
 backup_line=$(tr -d '\r' < "$work/out.txt" | awk '/^backup: / {print substr($0, 9)}')
 [[ -n $backup_line && -d $backup_line && ! -L $backup_line ]] || die "backup did not create a directory"
@@ -394,6 +410,17 @@ pass "original live and backup databases stayed immutable"
 [[ $(sqlite_query "$recovered_db" "SELECT count(*) FROM import_previews") == 0 ]] \
   || die "recovered database still has import previews"
 pass "sessions and previews removed from recovered copy only"
+
+if [[ $has_core_previews == 1 ]]; then
+  [[ $(sqlite_query "$src_db" "SELECT count(*) FROM change_previews") == 1 ]] \
+    || die "backup is missing the pending core change preview"
+  [[ $(sqlite_query "$recovered_db" "SELECT count(*) FROM change_previews") == 0 ]] \
+    || die "recovered database still has a pending core change preview"
+  original=$(sqlite_query "$src_db" "SELECT * FROM core_lineages ORDER BY name")
+  [[ -n $original && $(sqlite_query "$recovered_db" "SELECT * FROM core_lineages ORDER BY name") == "$original" ]] \
+    || die "recovery changed the stored core lineage"
+  pass "core lineage retained and pending core change preview cleared"
+fi
 
 [[ $(sqlite_query "$recovered_db" "SELECT id,app,version,form_revision,body FROM records ORDER BY id") == "$src_records" ]] \
   || die "recovered database did not retain records"

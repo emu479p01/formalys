@@ -1935,6 +1935,104 @@ tr.history-changed > :first-child { border-left: 3px solid var(--vermilion); }
   vertical-align: middle;
 }
 
+/* Bound app core version review (0.19) */
+.core-review-panel {
+  margin: 0 0 1.15rem;
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  background: var(--paper-tint);
+  min-width: 0;
+}
+
+.core-review-header {
+  margin-bottom: 0.55rem;
+}
+
+.core-review-controls {
+  display: grid;
+  gap: 0.35rem;
+  margin: 0.65rem 0 0.75rem;
+  min-width: 0;
+}
+
+.core-review-select {
+  max-width: 100%;
+}
+
+.core-review-impact {
+  margin: 0.5rem 0 0.75rem;
+  padding: 0.75rem 0.85rem;
+  border: 1px solid var(--line-soft);
+  border-left: 3px solid var(--vermilion);
+  border-radius: var(--radius-sm);
+  background: var(--paper);
+  min-width: 0;
+}
+
+.core-review-impact-heading {
+  margin: 0 0 0.55rem;
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.core-review-impact-meta {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.25rem 0.85rem;
+  margin: 0 0 0.65rem;
+  font-size: 0.84rem;
+}
+
+.core-review-impact-meta dt {
+  margin: 0;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.core-review-impact-meta dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.core-review-impact-sections {
+  display: grid;
+  gap: 0.55rem;
+  min-width: 0;
+}
+
+.core-review-impact-block h4 {
+  margin: 0 0 0.3rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--ink-subtle);
+}
+
+.core-review-impact-block ul {
+  margin: 0;
+  padding-left: 1.15rem;
+  font-size: 0.84rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.core-review-operator-note {
+  margin: 0;
+  font-size: 0.84rem;
+  line-height: 1.5;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 680px) {
+  .core-review-panel {
+    padding: 0.75rem 0.8rem;
+  }
+}
+
 /* Designer compatible changes (0.16) */
 .designer-lock-note {
   margin: 0 0 0.85rem;

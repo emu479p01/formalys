@@ -1,4 +1,5 @@
 mod catalog;
+mod change;
 mod csv_import;
 mod db;
 mod fields;
@@ -9,6 +10,9 @@ mod layer_tests;
 mod layers;
 mod members;
 mod operator;
+mod portable;
+#[cfg(test)]
+mod portable_tests;
 mod records;
 mod transfer;
 mod upgrade;
@@ -58,21 +62,24 @@ const USAGE: &str = "formalys-web COMMAND DB INSTANCE DEV|UAT|PROD https://HOST.
   core-list
   core-preview APP CORE VERSION
   core-apply APP CORE VERSION FROM_VERSION APP_REVISION
+  core-export CORE VERSION
+  core-import FILE
+  core-change-preview APP CORE VERSION
+  core-change-apply TOKEN
   layer-grant USER APP LOC|CUS
   layer-revoke USER APP LOC|CUS";
-const MAX_CORE_BYTES: u64 = 32_768;
-/// A small regular file holding one core version.
-fn core_file(path: &Path) -> Result<Vec<u8>> {
-    const BAD: Error = Error(400, "expected a regular core file of at most 32 KiB");
+/// A small regular file holding one core version or a core package.
+fn bounded_file(path: &Path, max: usize, bad: &'static str) -> Result<Vec<u8>> {
+    let bad = || Error(400, bad);
     if !path.metadata().is_ok_and(|m| m.is_file()) {
-        return Err(BAD);
+        return Err(bad());
     }
     let mut bytes = Vec::new();
     std::fs::File::open(path)
-        .and_then(|file| file.take(MAX_CORE_BYTES + 1).read_to_end(&mut bytes))
-        .map_err(|_| BAD)?;
-    if bytes.len() as u64 > MAX_CORE_BYTES {
-        return Err(BAD);
+        .and_then(|file| file.take(max as u64 + 1).read_to_end(&mut bytes))
+        .map_err(|_| bad())?;
+    if bytes.len() > max {
+        return Err(bad());
     }
     Ok(bytes)
 }
@@ -126,7 +133,11 @@ pub async fn run(args: &[String]) -> Result<()> {
             println!("{}", db::issue(&mut conn, &c, user, role, app)?);
         }
         ("core-publish", [file]) => {
-            let bytes = core_file(Path::new(file))?;
+            let bytes = bounded_file(
+                Path::new(file),
+                layers::MAX_CORE_BYTES,
+                "expected a regular core file of at most 32 KiB",
+            )?;
             let mut conn = db::open(path, &c, false)?;
             println!("{}", operator::publish(&mut conn, &c, &bytes)?);
         }
@@ -144,6 +155,32 @@ pub async fn run(args: &[String]) -> Result<()> {
             let mut conn = db::open(path, &c, false)?;
             let applied = operator::apply(&mut conn, &c, app, core, version, from, revision)?;
             println!("{applied}");
+        }
+        ("core-export", [core, version]) => {
+            let version = number(version)?;
+            let mut conn = db::open(path, &c, false)?;
+            println!("{}", portable::export(&mut conn, &c, core, version)?);
+        }
+        ("core-import", [file]) => {
+            let bytes = bounded_file(
+                Path::new(file),
+                portable::MAX_BYTES,
+                "expected a regular core package of at most 4 MiB",
+            )?;
+            let mut conn = db::open(path, &c, false)?;
+            println!("{}", portable::import(&mut conn, &c, &bytes)?);
+        }
+        ("core-change-preview", [app, core, version]) => {
+            let version = number(version)?;
+            let mut conn = db::open(path, &c, false)?;
+            println!(
+                "{}",
+                operator::change_preview(&mut conn, &c, app, core, version)?
+            );
+        }
+        ("core-change-apply", [token]) => {
+            let mut conn = db::open(path, &c, false)?;
+            println!("{}", operator::change_apply(&mut conn, &c, token)?);
         }
         (command @ ("layer-grant" | "layer-revoke"), [user, app, layer]) => {
             let mut conn = db::open(path, &c, false)?;
@@ -230,6 +267,7 @@ fn routes(state: Shared) -> Router {
         .route("/api/audit", get(api))
         .route("/api/history", get(api))
         .route("/api/restore", post(api))
+        .route("/api/core-review", post(api))
         .route("/api/records", get(api).post(api))
         .route("/api/views", get(api).post(api))
         .route("/api/members", get(api).post(api))
@@ -350,6 +388,7 @@ async fn api(
                     .0,
             ),
             "/api/restore" => Action::Restore(bytes.to_vec()),
+            "/api/core-review" => Action::CoreReview(bytes.to_vec()),
             "/api/records" if method == Method::POST => Action::Data(Data::Change(bytes.to_vec())),
             "/api/records" => Action::Data(Data::List(
                 axum::extract::Query::try_from_uri(&uri)
@@ -411,6 +450,9 @@ async fn api(
         } else {
             None
         };
+        if scope.is_none() && uri.path() == "/api/core-review" {
+            return Err(Error(400, "scope required"));
+        }
         let revision_header = header::HeaderName::from_static("x-formalys-form-revision");
         let revision = if h.contains_key(&revision_header) {
             Some(

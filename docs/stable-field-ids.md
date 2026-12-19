@@ -98,4 +98,4 @@ The remaining Designer rules still apply:
 
 See [the Home guide](../deploy/home/README.md) for the launcher steps.
 
-Formalys 0.18 uses these field IDs in [shared form cores and app layers](shared-form-cores.md). Cross-instance core packages are planned for 0.19.
+Formalys 0.18 uses these field IDs in [shared form cores and app layers](shared-form-cores.md). Formalys 0.19 supports cross-instance core packages. See [portable ISV cores](portable-cores.md).

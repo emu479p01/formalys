@@ -104,6 +104,9 @@ struct CoreField {
     options: Option<Vec<String>>,
 }
 
+/// One published core version, as a file and as stored.
+pub const MAX_CORE_BYTES: usize = 32_768;
+
 /// One immutable core version, as the operator publishes it.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -116,21 +119,26 @@ pub struct Core {
 
 impl Core {
     pub fn parse(bytes: &[u8]) -> Result<Self> {
-        let bad = Error(422, "invalid core file");
-        let core: Self = serde_json::from_slice(bytes).map_err(|_| bad)?;
+        // The limit applies to the canonical form that export carries, so a
+        // compact spelling such as arrays cannot publish a version that a
+        // portable package would refuse.
+        serde_json::from_slice::<Self>(bytes)
+            .ok()
+            .filter(|c| c.valid() && serde_json::json!(c).to_string().len() <= MAX_CORE_BYTES)
+            .ok_or(Error(422, "invalid core file"))
+    }
+
+    /// The rules every published version satisfies.
+    pub fn valid(&self) -> bool {
         let mut keys = HashSet::new();
         let named = |name: &str| formalys::validate_identifier(name).is_ok();
-        if !named(&core.core)
-            || !(1..=i64::from(i32::MAX)).contains(&core.version)
-            || !core
+        named(&self.core)
+            && (1..=i64::from(i32::MAX)).contains(&self.version)
+            && self
                 .fields
                 .iter()
                 .all(|f| named(&f.key) && keys.insert(f.key.as_str()))
-            || !core.form().valid()
-        {
-            return Err(Error(422, "invalid core file"));
-        }
-        Ok(core)
+            && self.form().valid()
     }
 
     fn form(&self) -> Form {
