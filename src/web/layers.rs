@@ -68,7 +68,7 @@ const DEPENDS: Error = Error(409, "a higher layer depends on this field");
 const TIGHTEN: Error = Error(409, "a layer cannot make a field required");
 const NEW_REQUIRED: Error = Error(422, "new fields in a layer must be optional");
 const BAD_ID: Error = Error(422, "unknown or duplicate field id");
-const CORRUPT: Error = Error(500, "invalid stored layers");
+pub(super) const CORRUPT: Error = Error(500, "invalid stored layers");
 
 /// The reason whose `detail` is a field label, not a field ID.
 pub const LABEL_CLASH: &str = "label collision between layers";
@@ -203,11 +203,11 @@ pub struct View {
 }
 
 impl View {
-    fn field(&self, id: &str) -> Option<&Field> {
+    pub(super) fn field(&self, id: &str) -> Option<&Field> {
         find(&self.fields, id)
     }
 
-    fn owner(&self, id: &str) -> Option<Layer> {
+    pub(super) fn owner(&self, id: &str) -> Option<Layer> {
         let i = self.fields.iter().position(|f| has_id(f, id))?;
         Some(self.owners[i])
     }
@@ -356,6 +356,13 @@ impl Stack {
             .iter()
             .position(|l| *l == layer)
             .map(|i| &mut self.overlays[i])
+    }
+
+    /// One overlay's own label override and appended options for a lower
+    /// layer's field, if it patches it.
+    pub(super) fn patch(&self, layer: Layer, id: &str) -> Option<(Option<&str>, &[String])> {
+        let patch = self.overlay(layer)?.patches.get(id)?;
+        Some((patch.label.as_deref(), &patch.options))
     }
 
     /// Each overlay's layer, the IDs of the fields it adds and of the lower

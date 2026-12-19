@@ -1,0 +1,109 @@
+{
+  "app": "inventory",
+  "core": "asset",
+  "effective": {
+    "kind": "choice",
+    "label": "Condition",
+    "label_layer": "CUS",
+    "options": [
+      {
+        "layer": "ISV",
+        "value": "New"
+      },
+      {
+        "layer": "ISV",
+        "value": "Used"
+      },
+      {
+        "layer": "LOC",
+        "value": "Refurbished"
+      }
+    ],
+    "required": true
+  },
+  "field": {
+    "id": "isv.asset.status",
+    "kind": "choice",
+    "owner": "ISV",
+    "required": true
+  },
+  "ok": true,
+  "revision": 7,
+  "saved_state": true,
+  "steps": [
+    {
+      "contribution": "defined",
+      "defined": {
+        "kind": "choice",
+        "label": "Status",
+        "options": [
+          "New",
+          "Used"
+        ],
+        "required": true
+      },
+      "label_override": null,
+      "layer": "ISV",
+      "options_already_present": [],
+      "options_appended": [],
+      "result": {
+        "label": "Status",
+        "options": [
+          "New",
+          "Used"
+        ]
+      }
+    },
+    {
+      "contribution": "patched",
+      "label_override": "Estado",
+      "layer": "LOC",
+      "options_already_present": [],
+      "options_appended": [
+        "Refurbished"
+      ],
+      "result": {
+        "label": "Estado",
+        "options": [
+          "New",
+          "Used",
+          "Refurbished"
+        ]
+      }
+    },
+    {
+      "contribution": "none",
+      "label_override": null,
+      "layer": "DEV",
+      "options_already_present": [],
+      "options_appended": [],
+      "result": {
+        "label": "Estado",
+        "options": [
+          "New",
+          "Used",
+          "Refurbished"
+        ]
+      }
+    },
+    {
+      "contribution": "patched",
+      "label_override": "Condition",
+      "layer": "CUS",
+      "options_already_present": [
+        "Used"
+      ],
+      "options_appended": [],
+      "result": {
+        "label": "Condition",
+        "options": [
+          "New",
+          "Used",
+          "Refurbished"
+        ]
+      }
+    }
+  ],
+  "through": "CUS",
+  "version": 2
+}

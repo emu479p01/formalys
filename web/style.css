@@ -1894,7 +1894,7 @@ tr.history-changed > :first-child { border-left: 3px solid var(--vermilion); }
   justify-content: center;
   min-height: 2rem;
   padding: 0.28rem 0.72rem;
-  border: 1px solid var(--line-soft);
+  border: 1px solid var(--rule-hairline);
   border-radius: var(--radius-xs);
   background: var(--paper);
   font-family: var(--font-mono);
@@ -1920,11 +1920,20 @@ tr.history-changed > :first-child { border-left: 3px solid var(--vermilion); }
   color: var(--vermilion-text);
 }
 
+.field-owner-wrap {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.35rem;
+  margin-left: 0.35rem;
+  vertical-align: middle;
+  max-width: 100%;
+}
+
 .field-owner-badge {
   display: inline-flex;
   align-items: center;
   padding: 0.12rem 0.42rem;
-  margin-left: 0.35rem;
   border-radius: var(--radius-xs);
   background: var(--paper-tint);
   font-family: var(--font-mono);
@@ -1935,11 +1944,159 @@ tr.history-changed > :first-child { border-left: 3px solid var(--vermilion); }
   vertical-align: middle;
 }
 
+.field-provenance-btn {
+  flex-shrink: 0;
+  max-width: 100%;
+}
+
+.field-provenance-panel {
+  margin: 0.85rem 0 1.15rem;
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--rule-hairline);
+  border-radius: var(--radius-sm);
+  background: var(--paper-elevated);
+  min-width: 0;
+}
+
+.field-provenance-header {
+  margin-bottom: 0.55rem;
+  gap: 0.5rem;
+}
+
+.field-provenance-title-wrap {
+  min-width: 0;
+}
+
+.field-provenance-status {
+  margin: 0 0 0.5rem;
+  min-height: 1.25em;
+}
+
+.field-provenance-banner {
+  margin: 0 0 0.45rem;
+}
+
+.field-provenance-dirty-note {
+  margin: 0 0 0.65rem;
+  color: var(--ink-secondary);
+}
+
+.field-provenance-content {
+  display: grid;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.field-provenance-meta {
+  display: grid;
+  grid-template-columns: minmax(6rem, auto) 1fr;
+  gap: 0.25rem 0.65rem;
+  margin: 0;
+  min-width: 0;
+}
+
+.field-provenance-meta dt {
+  margin: 0;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  font-size: 0.82rem;
+}
+
+.field-provenance-meta dd {
+  margin: 0;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.field-provenance-mono {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+}
+
+.field-provenance-subheading {
+  margin: 0;
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.field-provenance-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 0.55rem;
+}
+
+.field-provenance-step {
+  padding: 0.55rem 0.65rem;
+  border: 1px solid var(--rule-hairline);
+  border-radius: var(--radius-xs);
+  background: var(--paper-tint);
+  min-width: 0;
+}
+
+.field-provenance-step-head {
+  margin: 0 0 0.35rem;
+  font-weight: 600;
+  font-size: 0.84rem;
+}
+
+.field-provenance-step-details {
+  display: grid;
+  grid-template-columns: minmax(6.5rem, auto) 1fr;
+  gap: 0.15rem 0.55rem;
+  margin: 0;
+  font-size: 0.82rem;
+  min-width: 0;
+}
+
+.field-provenance-step-details dt {
+  margin: 0;
+  color: var(--ink-secondary);
+}
+
+.field-provenance-step-details dd {
+  margin: 0;
+  word-break: break-word;
+}
+
+.field-provenance-effective {
+  padding: 0.55rem 0.65rem;
+  border: 1px dashed var(--rule-hairline);
+  border-radius: var(--radius-xs);
+  min-width: 0;
+}
+
+.field-provenance-effective-label {
+  margin: 0 0 0.25rem;
+  font-weight: 600;
+}
+
+.field-provenance-option-origins {
+  margin: 0.35rem 0 0;
+  padding-left: 1.1rem;
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+}
+
+@media (max-width: 360px) {
+  .field-provenance-meta,
+  .field-provenance-step-details {
+    grid-template-columns: 1fr;
+  }
+
+  .field-provenance-meta dt,
+  .field-provenance-step-details dt {
+    margin-top: 0.2rem;
+  }
+}
+
 /* Bound app core version review (0.19) */
 .core-review-panel {
   margin: 0 0 1.15rem;
   padding: 0.9rem 1rem;
-  border: 1px solid var(--line-soft);
+  border: 1px solid var(--rule-hairline);
   border-radius: var(--radius-sm);
   background: var(--paper-tint);
   min-width: 0;
@@ -2018,7 +2175,7 @@ tr.history-changed > :first-child { border-left: 3px solid var(--vermilion); }
 .core-review-impact {
   margin: 0;
   padding: 0.75rem 0.85rem;
-  border: 1px solid var(--line-soft);
+  border: 1px solid var(--rule-hairline);
   border-left: 3px solid var(--vermilion);
   border-radius: var(--radius-sm);
   background: var(--paper);

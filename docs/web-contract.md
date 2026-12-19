@@ -114,3 +114,164 @@ Errors are unchanged: `401` without a session, `403` for a non-editable or
 non-DEV designer or a denied scope, `404` for an unknown version, `412` for a
 scope mismatch, `422` for an invalid body, the existing not-bound error for an
 app with no core binding, and an error for a storage failure (5xx).
+
+## 0.22 field layer history
+
+`GET /api/field-provenance?layer=L&field=ID` is read only and designer only. It
+returns how one field was defined and changed through the layers up to `L`, and
+the effective result at `L`. The app comes from the session. The field is looked
+up only in that app's form. The request must include `X-Formalys-Scope`; without
+it the server returns `400 "scope required"`. A mismatch returns `412`.
+
+- `layer` is one of `ISV`, `LOC`, `DEV` or `CUS`. `field` is the stable field ID,
+  1 to 200 bytes. Any other query key, a missing key, an unknown layer or an empty
+  or overlong field returns `422 "invalid query"`.
+- Only `GET` (and the matching `HEAD`) is routed; other methods get 405. The optional `X-Formalys-Form-Revision` header
+  is checked when present. A value that differs from the saved revision returns
+  `409 "form changed, reload to see provenance"`.
+- Only a `designer` role may call it, in any environment: `DEV`, `UAT` or `PROD`.
+  For a bound app, `GET /api/form` adds `"history": true` to its `layers` object
+  for a designer session and `false` otherwise; the Designer shows the
+  **Layer history** button only when it is `true`.
+  Other roles return `403`.
+- An app with no core binding returns `409 "form is not layered"`.
+- A field that is not present through `L` returns `404 "unknown field"`. The
+  message is the same whether the ID never existed, belongs to another app, or is
+  added by a layer above `L`.
+
+The response is deterministic and describes the saved state only:
+
+```json
+{
+  "app": "inventory",
+  "core": "asset",
+  "effective": {
+    "kind": "choice",
+    "label": "Condition",
+    "label_layer": "CUS",
+    "options": [
+      {
+        "layer": "ISV",
+        "value": "New"
+      },
+      {
+        "layer": "ISV",
+        "value": "Used"
+      },
+      {
+        "layer": "LOC",
+        "value": "Refurbished"
+      }
+    ],
+    "required": true
+  },
+  "field": {
+    "id": "isv.asset.status",
+    "kind": "choice",
+    "owner": "ISV",
+    "required": true
+  },
+  "ok": true,
+  "revision": 7,
+  "saved_state": true,
+  "steps": [
+    {
+      "contribution": "defined",
+      "defined": {
+        "kind": "choice",
+        "label": "Status",
+        "options": [
+          "New",
+          "Used"
+        ],
+        "required": true
+      },
+      "label_override": null,
+      "layer": "ISV",
+      "options_already_present": [],
+      "options_appended": [],
+      "result": {
+        "label": "Status",
+        "options": [
+          "New",
+          "Used"
+        ]
+      }
+    },
+    {
+      "contribution": "patched",
+      "label_override": "Estado",
+      "layer": "LOC",
+      "options_already_present": [],
+      "options_appended": [
+        "Refurbished"
+      ],
+      "result": {
+        "label": "Estado",
+        "options": [
+          "New",
+          "Used",
+          "Refurbished"
+        ]
+      }
+    },
+    {
+      "contribution": "none",
+      "label_override": null,
+      "layer": "DEV",
+      "options_already_present": [],
+      "options_appended": [],
+      "result": {
+        "label": "Estado",
+        "options": [
+          "New",
+          "Used",
+          "Refurbished"
+        ]
+      }
+    },
+    {
+      "contribution": "patched",
+      "label_override": "Condition",
+      "layer": "CUS",
+      "options_already_present": [
+        "Used"
+      ],
+      "options_appended": [],
+      "result": {
+        "label": "Condition",
+        "options": [
+          "New",
+          "Used",
+          "Refurbished"
+        ]
+      }
+    }
+  ],
+  "through": "CUS",
+  "version": 2
+}
+```
+
+- `steps` has one entry per layer from the field's owner up to and including `through`.
+  Layers below the owner and above `through` are omitted. The owner step is the only
+  one with `contribution:"defined"` and a `defined` object; its `label_override`,
+  `options_appended` and `options_already_present` are `null`, `[]` and `[]`.
+  Higher steps are `patched` when that layer's overlay patches the field, otherwise
+  `none`.
+- `options_appended` lists patch options that the step adds. `options_already_present`
+  lists patch options that a lower step already supplies. Those are kept by composition
+  and not duplicated.
+- `result` for each step is the field in the view through that step's layer, using the
+  existing composition and published order. `effective` is the field in the view through
+  `through`. Each `effective.options[].layer` is the first step whose result contains
+  that option. `label_layer` is the last step that set the label.
+- For a non-choice field, `options` is `null` in `defined`, `result` and `effective`,
+  and the option lists are empty.
+- `saved_state` is always `true`, and `revision` is the saved revision. Drafts never
+  reach the server.
+- The response never contains record values, saved views, member names, overlays of
+  other fields, the app title or tokens.
+
+The request writes nothing. It makes no audit event, no change to any table, and the
+read transaction commits nothing. Denied calls (`403`, `404`, `409`) also write nothing.
