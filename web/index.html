@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Formalys — Form Studio</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="masthead" aria-label="Environment and session">
+      <div class="masthead-inner">
+        <div class="masthead-brand">
+          <svg class="brand-mark" viewBox="0 0 36 36" width="30" height="30" aria-hidden="true" focusable="false">
+            <rect class="mark-frame" x="2" y="2" width="32" height="32" rx="4" />
+            <rect class="mark-ink" x="8" y="8" width="12" height="4" rx="1" />
+            <rect class="mark-vermilion" x="23" y="8" width="5" height="4" rx="1" />
+            <rect class="mark-ink" x="8" y="16" width="20" height="3.5" rx="1" />
+            <rect class="mark-muted" x="8" y="23.5" width="13" height="3.5" rx="1" />
+            <rect class="mark-vermilion" x="24" y="23.5" width="4" height="4" rx="1" />
+          </svg>
+          <div class="brand-wordmark">
+            <span class="brand-name">Formalys</span>
+            <span class="brand-divider" aria-hidden="true">/</span>
+            <span id="ctx-instance" class="brand-instance">…</span>
+          </div>
+        </div>
+
+        <div class="masthead-meta">
+          <span id="ctx-env-badge" class="env-badge env-unknown" aria-label="Environment">ENV</span>
+          <span id="ctx-origin" class="origin-chip" title="Active origin">…</span>
+        </div>
+
+        <div id="masthead-session" class="masthead-session" hidden>
+          <span id="session-identity" class="identity-chip"></span>
+          <span id="session-mode-badge" class="mode-badge"></span>
+          <button id="btn-logout" class="btn btn-quiet btn-sm" type="button">Sign out</button>
+        </div>
+      </div>
+    </header>
+
+    <main id="main-content" class="main-canvas">
+      <section id="view-loading" class="loading-view" aria-live="polite">
+        <div class="loading-card">
+          <span class="loading-dot" aria-hidden="true"></span>
+          <p class="loading-text">Opening studio…</p>
+        </div>
+      </section>
+
+      <section id="view-context-error" class="context-error-view" hidden aria-live="assertive">
+        <div class="sheet-card error-sheet">
+          <p class="eyebrow eyebrow-vermilion">Connection Interrupted</p>
+          <h1 class="display-title">Unable to open studio</h1>
+          <p id="context-error-message" class="body-copy">Could not load environment metadata from this origin.</p>
+          <div class="action-row">
+            <button id="btn-retry-context" class="btn btn-primary" type="button">Retry connection</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="view-login" class="login-view" hidden aria-labelledby="login-heading">
+        <div class="login-spread">
+          <aside class="login-editorial" aria-label="Studio environment details">
+            <div class="editorial-accent-bar" aria-hidden="true"></div>
+            <div class="editorial-mark-row">
+              <svg class="brand-mark brand-mark-lg" viewBox="0 0 36 36" width="44" height="44" aria-hidden="true" focusable="false">
+                <rect class="mark-frame" x="2" y="2" width="32" height="32" rx="4" />
+                <rect class="mark-ink" x="8" y="8" width="12" height="4" rx="1" />
+                <rect class="mark-vermilion" x="23" y="8" width="5" height="4" rx="1" />
+                <rect class="mark-ink" x="8" y="16" width="20" height="3.5" rx="1" />
+                <rect class="mark-muted" x="8" y="23.5" width="13" height="3.5" rx="1" />
+                <rect class="mark-vermilion" x="24" y="23.5" width="4" height="4" rx="1" />
+              </svg>
+              <span class="eyebrow">FORMALYS STUDIO</span>
+            </div>
+
+            <h1 class="editorial-headline">Design your form.</h1>
+            <p class="editorial-lead">
+              Arrange fields, try the form as you go, and save a revision when it’s ready.
+            </p>
+
+            <dl class="dossier-list">
+              <div class="dossier-row">
+                <dt>Environment</dt>
+                <dd>
+                  <span id="login-env-badge" class="env-badge env-unknown">ENV</span>
+                  <span id="login-env-note" class="dossier-note"></span>
+                </dd>
+              </div>
+              <div class="dossier-row">
+                <dt>Instance</dt>
+                <dd id="login-instance" class="mono-value">—</dd>
+              </div>
+              <div class="dossier-row">
+                <dt>Origin</dt>
+                <dd id="login-origin" class="mono-value break-anywhere">—</dd>
+              </div>
+            </dl>
+
+            <p class="dossier-footnote">
+              Sessions use an HttpOnly cookie on this host. Access keys are never persisted in browser storage.
+            </p>
+          </aside>
+
+          <div class="sheet-card login-sheet">
+            <p class="eyebrow eyebrow-vermilion">Studio sign in</p>
+            <h2 id="login-heading" class="sheet-title">Enter your access key</h2>
+            <p class="sheet-subtitle">
+              Paste the 64-character lowercase hex key issued for your application role.
+            </p>
+
+            <div id="login-notice" class="banner banner-warning" role="status" hidden></div>
+            <div id="login-error" class="banner banner-error" role="alert" hidden></div>
+
+            <form method="post" action="/api/login" id="login-form" class="login-form" novalidate>
+              <div class="form-group">
+                <div class="label-row">
+                  <label for="key-input" class="field-label">Access key</label>
+                  <button id="btn-toggle-key" class="btn-link" type="button" aria-pressed="false">Show</button>
+                </div>
+                <input
+                  id="key-input"
+                  class="text-input mono-input"
+                  type="password"
+                  autocomplete="off"
+                  autocapitalize="off"
+                  spellcheck="false"
+                  placeholder="Paste 64-character hex key"
+                  required
+                >
+                <p class="field-hint">Single-app access key issued via formalys-web.</p>
+              </div>
+
+              <button id="btn-login-submit" class="btn btn-primary btn-block" type="submit">
+                Sign in to studio
+              </button>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      <section id="view-workspace" class="workspace-view" hidden aria-label="Form designer workspace">
+        <div class="workspace-toolbar">
+          <div class="toolbar-primary">
+            <div class="toolbar-meta">
+              <span class="eyebrow">Application</span>
+              <span id="ws-app-name" class="app-slug">—</span>
+              <span class="meta-dot" aria-hidden="true">·</span>
+              <span id="ws-revision-pill" class="revision-pill">REV —</span>
+              <span id="ws-dirty-pill" class="status-pill status-saved">Saved</span>
+            </div>
+          </div>
+
+          <div class="toolbar-actions">
+            <button id="btn-reload" class="btn btn-quiet" type="button">Reload</button>
+            <button id="btn-discard" class="btn btn-secondary" type="button" hidden>Discard changes</button>
+            <button id="btn-save" class="btn btn-primary" type="button" hidden>Save revision</button>
+          </div>
+        </div>
+
+        <div id="confirm-bar" class="banner banner-warning confirm-bar" role="region" aria-label="Confirm action" hidden>
+          <p id="confirm-bar-message" class="confirm-bar-text"></p>
+          <div class="confirm-bar-actions">
+            <button id="btn-confirm-yes" class="btn btn-danger btn-sm" type="button">Confirm</button>
+            <button id="btn-confirm-no" class="btn btn-quiet btn-sm" type="button">Cancel</button>
+          </div>
+        </div>
+
+        <div id="readonly-banner" class="banner banner-readonly" role="status" hidden>
+          <strong id="readonly-title">Read-only mode.</strong>
+          <span id="readonly-detail"></span>
+        </div>
+
+        <div id="workspace-notice" class="banner banner-success" role="status" aria-live="polite" hidden>
+          <span id="workspace-notice-text"></span>
+          <button id="btn-dismiss-notice" class="btn-icon-dismiss" type="button" aria-label="Dismiss notice">×</button>
+        </div>
+
+        <div id="workspace-error" class="banner banner-error" role="alert" hidden>
+          <span id="workspace-error-text"></span>
+          <button id="btn-dismiss-error" class="btn-icon-dismiss" type="button" aria-label="Dismiss error">×</button>
+        </div>
+
+        <section id="conflict-panel" class="conflict-panel" role="alert" aria-labelledby="conflict-heading" hidden>
+          <div class="conflict-header">
+            <div>
+              <p class="eyebrow eyebrow-vermilion">Revision conflict</p>
+              <h2 id="conflict-heading" class="conflict-title">A newer revision is available</h2>
+              <p id="conflict-summary" class="conflict-summary"></p>
+            </div>
+          </div>
+
+          <div id="conflict-compare" class="conflict-compare" hidden>
+            <div class="compare-column">
+              <div class="compare-heading">
+                <span class="eyebrow">Latest on server</span>
+                <span id="compare-server-rev" class="revision-pill"></span>
+              </div>
+              <p id="compare-server-title" class="compare-form-title"></p>
+              <ul id="compare-server-fields" class="compare-field-list"></ul>
+            </div>
+            <div class="compare-column compare-column-draft">
+              <div class="compare-heading">
+                <span class="eyebrow eyebrow-vermilion">Your unsaved draft</span>
+                <span id="compare-draft-rev" class="revision-pill"></span>
+              </div>
+              <p id="compare-draft-title" class="compare-form-title"></p>
+              <ul id="compare-draft-fields" class="compare-field-list"></ul>
+            </div>
+          </div>
+
+          <div class="conflict-actions">
+            <button id="btn-conflict-adopt" class="btn btn-secondary" type="button">Reload server revision (discard draft)</button>
+            <button id="btn-conflict-rebase" class="btn btn-primary" type="button">Keep draft for review</button>
+            <button id="btn-conflict-retry-fetch" class="btn btn-secondary" type="button" hidden>Fetch latest revision</button>
+          </div>
+        </section>
+
+        <div class="studio-grid">
+          <section class="studio-pane editor-pane" aria-labelledby="editor-pane-heading">
+            <div class="pane-header">
+              <div>
+                <p class="eyebrow">Specification</p>
+                <h1 id="editor-pane-heading" class="pane-title">Form definition</h1>
+              </div>
+              <span id="field-count-badge" class="count-badge">0 / 32 fields</span>
+            </div>
+
+            <div class="title-block">
+              <div class="label-row">
+                <label for="form-title-input" class="field-label">Form title</label>
+                <span id="title-char-count" class="char-counter">0 / 80</span>
+              </div>
+              <input
+                id="form-title-input"
+                class="title-input"
+                type="text"
+                autocomplete="off"
+                placeholder="Enter form title"
+              >
+              <p id="form-title-readonly" class="readonly-title-display" hidden></p>
+              <p id="form-title-error" class="inline-error" role="alert" hidden></p>
+            </div>
+
+            <div class="fields-section-header">
+              <h2 class="section-subheading">Fields</h2>
+              <button id="btn-add-field-top" class="btn btn-secondary btn-sm" type="button">+ Add field</button>
+            </div>
+
+            <p id="fields-list-error" class="inline-error inline-error-block" role="alert" hidden></p>
+
+            <ol id="field-list" class="field-list" aria-label="Form fields"></ol>
+
+            <div class="editor-footer">
+              <button id="btn-add-field-bottom" class="btn btn-secondary btn-sm" type="button">+ Add field</button>
+              <span id="payload-size-meta" class="payload-meta" aria-label="Estimated payload size"></span>
+            </div>
+          </section>
+
+          <section class="studio-pane preview-pane" aria-labelledby="preview-pane-heading">
+            <div class="preview-sheet">
+              <div class="preview-accent-rule" aria-hidden="true"></div>
+              <div class="preview-header">
+                <div class="preview-eyebrow-row">
+                  <span class="eyebrow">Live Preview</span>
+                  <span id="preview-state-badge" class="preview-badge">Synced</span>
+                </div>
+                <h2 id="preview-pane-heading" class="preview-form-title">Untitled form</h2>
+                <p id="preview-subtitle" class="preview-subtitle"></p>
+              </div>
+
+              <form id="preview-form" class="preview-form" novalidate>
+                <div id="preview-fields" class="preview-fields"></div>
+
+                <div id="preview-check-result" class="preview-check-result" role="status" aria-live="polite" hidden></div>
+
+                <div class="preview-footer">
+                  <div class="preview-footer-actions">
+                    <button id="btn-preview-validate" class="btn btn-ink btn-sm" type="submit">Check entries</button>
+                    <button id="btn-preview-reset" class="btn btn-quiet btn-sm" type="button">Reset inputs</button>
+                  </div>
+                  <p class="preview-disclaimer">Interactive preview only — entries are never sent to the server.</p>
+                </div>
+              </form>
+            </div>
+          </section>
+        </div>
+
+        <section class="audit-section" aria-labelledby="audit-heading">
+          <div class="audit-header">
+            <div>
+              <p class="eyebrow">History</p>
+              <h2 id="audit-heading" class="pane-title">Activity</h2>
+            </div>
+            <div class="audit-header-right">
+              <span id="audit-count-label" class="audit-count">Latest 50 events</span>
+              <button id="btn-refresh-audit" class="btn btn-quiet btn-sm" type="button">Refresh</button>
+            </div>
+          </div>
+
+          <div id="audit-error" class="banner banner-error" role="alert" hidden></div>
+
+          <div class="audit-table-wrap">
+            <table class="audit-table" aria-describedby="audit-count-label">
+              <thead>
+                <tr>
+                  <th scope="col">Time</th>
+                  <th scope="col">User</th>
+                  <th scope="col">Action</th>
+                  <th scope="col">Revision</th>
+                  <th scope="col">Outcome</th>
+                </tr>
+              </thead>
+              <tbody id="audit-tbody"></tbody>
+            </table>
+          </div>
+          <p id="audit-empty" class="audit-empty" hidden>No audit events recorded for this application yet.</p>
+        </section>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

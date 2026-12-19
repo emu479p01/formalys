@@ -21,3 +21,15 @@ This design favors inspectability over throughput. History and audit grow withou
 ## Release process
 
 The workspace package version and Cargo.lock are prepared together on the work branch. The release tool updates VERSION and the changelog. Verify that VERSION matches the workspace package after each release. No remote is required for a local release.
+
+## 0.2.0 web boundary
+
+The web binary uses its own schema and an exclusive new file. It checks the instance, ENV and exact origin at startup. The CLI simulator remains separate. Use one server per web database and distinct hostnames, since cookies are not isolated by port. The host operator controls the database, certificate, private key and offline issuance command.
+
+The operator issues a randomly generated 32-byte bearer key for one principal and one app. SQLite stores only the SHA-256 digest. Reissuing the key replaces that user's assignment and revokes all their sessions in one transaction. The browser exchanges the key for a random session token in a Secure, HttpOnly, SameSite=Strict host cookie. The server checks the digest and absolute 30-minute expiry on each request. Sessions persist across restarts until logout, rotation or expiry. A process accepts 20 failed login attempts per minute across the instance and holds at most eight sessions per user and 256 active sessions.
+
+The frontend and API share an HTTPS origin. The listener binds only IPv4 loopback and requires the configured authority. POSTs also require the exact Origin and JSON. No forwarded identity headers are trusted. Up to 16 requests enter the application at once. A blocking worker handles each SQLite operation through one serialized connection. Login, issue, logout and authenticated form save decisions are audited in the same transaction as their effects. Pre-authentication denials and failures before dispatch are outside the app history. App viewers can see usernames in the latest 50 events.
+
+Each app has one current form. A revision protects against lost updates but does not preserve earlier definitions for rollback. Only a DEV designer may save. The server derives the app and role from the session, never from the form. The 0.1 deployment history applies only to the CLI sandbox.
+
+Use synthetic data only. Before real deployment, validate resource limits and recovery under load, integrate identity lifecycle and operator audit, plan retention and backups, and implement controlled artifact promotion. There is no automatic database migration between these binaries.
