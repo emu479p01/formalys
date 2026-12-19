@@ -401,7 +401,7 @@ pub fn scoped(
                         (Some(stack), Some(layer)) => stack.edit(&form, layer, f)?,
                         _ => {
                             let records = has_records(&tx, &app)?;
-                            let viewed = views::referenced(&tx, &app)?;
+                            let viewed = views::referenced(&tx, &app)?.into_keys().collect();
                             fields::identify(&form, f, explicit_ids, records, &viewed, LOCKED)?
                         }
                     };

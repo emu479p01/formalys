@@ -10,7 +10,7 @@ use super::{
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 const MAX_VIEWS: i64 = 20;
 
@@ -134,8 +134,8 @@ impl Stored {
     }
 }
 
-/// The field IDs any saved view of the app sorts or filters by.
-pub(super) fn referenced(db: &Connection, app: &str) -> Result<HashSet<String>> {
+/// The readable saved queries of the app.
+fn saved(db: &Connection, app: &str) -> Result<Vec<Stored>> {
     let queries = db
         .prepare("SELECT query FROM saved_views WHERE app=?")?
         .query_map([app], |r| r.get(0))?
@@ -143,25 +143,34 @@ pub(super) fn referenced(db: &Connection, app: &str) -> Result<HashSet<String>> 
     Ok(queries
         .iter()
         .filter_map(|query| serde_json::from_str::<Stored>(query).ok())
-        .flat_map(|query| [Some(query.sort.by), query.filter.map(|f| f.field)])
-        .flatten()
         .collect())
 }
 
-/// The (field ID, option) pairs any saved view of the app filters by.
-pub(super) fn filtered(db: &Connection, app: &str) -> Result<HashSet<(String, String)>> {
-    let queries = db
-        .prepare("SELECT query FROM saved_views WHERE app=?")?
-        .query_map([app], |r| r.get(0))?
-        .collect::<rusqlite::Result<Vec<String>>>()?;
-    Ok(queries
-        .iter()
-        .filter_map(|query| serde_json::from_str::<Stored>(query).ok()?.filter)
-        .filter_map(|filter| match filter.value {
-            Some(Operand::Text(option)) => Some((filter.field, option)),
-            _ => None,
-        })
-        .collect())
+/// How many saved views of the app sort or filter by each field ID.
+pub(super) fn referenced(db: &Connection, app: &str) -> Result<HashMap<String, i64>> {
+    let mut views = HashMap::new();
+    for query in saved(db, app)? {
+        // A view that sorts and filters by one field counts once.
+        let fields: HashSet<String> = [Some(query.sort.by), query.filter.map(|f| f.field)]
+            .into_iter()
+            .flatten()
+            .collect();
+        for field in fields {
+            *views.entry(field).or_insert(0) += 1;
+        }
+    }
+    Ok(views)
+}
+
+/// How many saved views of the app filter by each (field ID, option) pair.
+pub(super) fn filtered(db: &Connection, app: &str) -> Result<HashMap<(String, String), i64>> {
+    let mut views = HashMap::new();
+    for filter in saved(db, app)?.into_iter().filter_map(|query| query.filter) {
+        if let Some(Operand::Text(option)) = filter.value {
+            *views.entry((filter.field, option)).or_insert(0) += 1;
+        }
+    }
+    Ok(views)
 }
 
 /// Rewrite a schema 6 positional query against the form it was saved under.

@@ -19,10 +19,10 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-struct Lab {
-    db: Connection,
-    c: Context,
-    path: PathBuf,
+pub(super) struct Lab {
+    pub(super) db: Connection,
+    pub(super) c: Context,
+    pub(super) path: PathBuf,
 }
 
 impl Drop for Lab {
@@ -31,7 +31,7 @@ impl Drop for Lab {
     }
 }
 
-fn context(env: &str) -> Context {
+pub(super) fn context(env: &str) -> Context {
     Context {
         env: env.into(),
         origin: "https://demo.test:8443".into(),
@@ -40,68 +40,68 @@ fn context(env: &str) -> Context {
 }
 
 impl Lab {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let c = context("DEV");
         let path = std::env::temp_dir().join(format!("formalys-{}.db", db::random().unwrap()));
         let db = db::open(&path, &c, true).unwrap();
         Self { db, c, path }
     }
-    fn session(&mut self, user: &str, role: &str, app: &str) -> String {
+    pub(super) fn session(&mut self, user: &str, role: &str, app: &str) -> String {
         let key = db::issue(&mut self.db, &self.c, user, role, app).unwrap();
         db::login(&mut self.db, &key).unwrap()
     }
-    fn run(&mut self, token: &str, action: Action) -> Result<Value> {
+    pub(super) fn run(&mut self, token: &str, action: Action) -> Result<Value> {
         db::scoped(&mut self.db, &self.c, token, action, None, None)
     }
-    fn get(&mut self, token: &str) -> Value {
+    pub(super) fn get(&mut self, token: &str) -> Value {
         self.run(token, Action::Read).unwrap()
     }
-    fn data(&mut self, token: &str, request: Data) -> Value {
+    pub(super) fn data(&mut self, token: &str, request: Data) -> Value {
         self.run(token, Action::Data(request)).unwrap()
     }
-    fn record(&mut self, token: &str, values: Value) -> Value {
+    pub(super) fn record(&mut self, token: &str, values: Value) -> Value {
         let revision = self.get(token)["revision"].clone();
         let change = json!({"op":"create","revision":revision,"values":values});
         self.data(token, Data::Change(change.to_string().into_bytes()))["id"].clone()
     }
-    fn delete(&mut self, token: &str, id: &Value) {
+    pub(super) fn delete(&mut self, token: &str, id: &Value) {
         let revision = self.get(token)["revision"].clone();
         let change = json!({"op":"delete","revision":revision,"id":id,"version":1});
         self.data(token, Data::Change(change.to_string().into_bytes()));
     }
-    fn view(&mut self, token: &str, sort: Value, filter: Value) -> Value {
+    pub(super) fn view(&mut self, token: &str, sort: Value, filter: Value) -> Value {
         let view = json!({"op":"create","name":"v","q":"","sort":{"by":sort,"dir":"asc"},
             "filter":filter});
         self.data(token, Data::ChangeView(view.to_string().into_bytes()))["id"].clone()
     }
-    fn drop_view(&mut self, token: &str, id: &Value) {
+    pub(super) fn drop_view(&mut self, token: &str, id: &Value) {
         let change = json!({"op":"delete","id":id});
         self.data(token, Data::ChangeView(change.to_string().into_bytes()));
     }
-    fn publish(&mut self, core: &Value) -> Result<Value> {
+    pub(super) fn publish(&mut self, core: &Value) -> Result<Value> {
         operator::publish(&mut self.db, &self.c, core.to_string().as_bytes())
     }
-    fn export(&mut self, core: &str, version: i64) -> Result<Value> {
+    pub(super) fn export(&mut self, core: &str, version: i64) -> Result<Value> {
         portable::export(&mut self.db, &self.c, core, version)
             .map(|text| serde_json::from_str(&text).unwrap())
     }
-    fn import(&mut self, package: &Value) -> Result<Value> {
+    pub(super) fn import(&mut self, package: &Value) -> Result<Value> {
         portable::import(&mut self.db, &self.c, package.to_string().as_bytes())
     }
-    fn preview(&mut self, app: &str, version: i64) -> Result<Value> {
+    pub(super) fn preview(&mut self, app: &str, version: i64) -> Result<Value> {
         operator::change_preview(&mut self.db, &self.c, app, "asset", version)
     }
-    fn apply(&mut self, preview: &Value) -> Result<Value> {
+    pub(super) fn apply(&mut self, preview: &Value) -> Result<Value> {
         operator::change_apply(&mut self.db, &self.c, preview["token"].as_str().unwrap())
     }
-    fn change(&mut self, app: &str, version: i64) -> Result<Value> {
+    pub(super) fn change(&mut self, app: &str, version: i64) -> Result<Value> {
         let preview = self.preview(app, version)?;
         self.apply(&preview)
     }
-    fn review(&mut self, token: &str, body: &str) -> Result<Value> {
+    pub(super) fn review(&mut self, token: &str, body: &str) -> Result<Value> {
         self.run(token, Action::CoreReview(body.as_bytes().to_vec()))
     }
-    fn query(&self, sql: &str) -> Vec<String> {
+    pub(super) fn query(&self, sql: &str) -> Vec<String> {
         let mut stmt = self.db.prepare(sql).unwrap();
         stmt.query_map([], |r| r.get::<_, String>(0))
             .unwrap()
@@ -109,7 +109,7 @@ impl Lab {
             .unwrap()
     }
     /// Everything a refusal or a read must leave alone.
-    fn dump(&self) -> Vec<String> {
+    pub(super) fn dump(&self) -> Vec<String> {
         [
             "SELECT app||body FROM forms ORDER BY app",
             "SELECT app||revision||body FROM form_history ORDER BY app,revision",
@@ -127,7 +127,7 @@ impl Lab {
     }
 }
 
-fn asset(version: i64) -> Value {
+pub(super) fn asset(version: i64) -> Value {
     let mut core = json!({"core":"asset","version":version,"title":"Asset","fields":[
         {"key":"serial","label":"Serial","kind":"text","required":false},
         {"key":"state","label":"State","kind":"choice","required":false,"options":["New","Used"]}]});
@@ -141,7 +141,7 @@ fn asset(version: i64) -> Value {
     core
 }
 
-fn status<T: std::fmt::Debug>(result: Result<T>) -> (u16, &'static str) {
+pub(super) fn status<T: std::fmt::Debug>(result: Result<T>) -> (u16, &'static str) {
     let error = result.unwrap_err();
     (error.0, error.1)
 }

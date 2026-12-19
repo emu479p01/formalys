@@ -6,6 +6,8 @@ mod fields;
 mod form;
 mod history;
 #[cfg(test)]
+mod impact_tests;
+#[cfg(test)]
 mod layer_tests;
 mod layers;
 mod members;
