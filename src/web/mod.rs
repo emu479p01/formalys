@@ -164,6 +164,7 @@ fn routes(state: Shared) -> Router {
         .route("/api/records", get(api).post(api))
         .route("/api/members", get(api).post(api))
         .route("/api/report", get(api))
+        .route("/api/report.csv", get(api))
         .fallback(|| async { Error(404, "not found") })
         .layer(DefaultBodyLimit::max(32768))
         .layer(middleware::from_fn_with_state(state.clone(), guard))
@@ -283,6 +284,11 @@ async fn api(
                     .ok()
                     .map(|query| query.0),
             )),
+            "/api/report.csv" => Action::Data(Data::ReportCsv(
+                axum::extract::Query::try_from_uri(&uri)
+                    .ok()
+                    .map(|query| query.0),
+            )),
             "/api/catalog" if method == Method::POST => {
                 Action::Data(Data::SaveCatalog(bytes.to_vec()))
             }
@@ -303,6 +309,19 @@ async fn api(
         let reply = db::scoped(&mut conn, &s.context, token, action, scope)?;
         if uri.path() == "/api/logout" {
             Ok(with_cookie("", 0))
+        } else if uri.path() == "/api/report.csv" {
+            let text = |key: &str| reply[key].as_str().unwrap_or_default().to_string();
+            Ok((
+                [
+                    (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_string()),
+                    (
+                        header::CONTENT_DISPOSITION,
+                        format!("attachment; filename=\"{}\"", text("filename")),
+                    ),
+                ],
+                text("csv"),
+            )
+                .into_response())
         } else {
             Ok(Json(reply).into_response())
         }
@@ -355,6 +374,65 @@ mod tests {
             .map_or_else(|e| e.0, |r| r.status().as_u16());
             assert_eq!(got, status, "{query}");
         }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn csv_route_sets_download_headers_and_refuses_with_json() {
+        let c = Context {
+            env: "DEV".into(),
+            origin: "https://demo.test:8443".into(),
+            instance: "demo".into(),
+        };
+        let path = std::env::temp_dir().join(format!("formalys-{}.db", db::random().unwrap()));
+        let mut conn = db::open(&path, &c, true).unwrap();
+        let key = db::issue(&mut conn, &c, "alice", "designer", "inventory").unwrap();
+        let token = db::login(&mut conn, &key).unwrap();
+        let state = Arc::new(Runtime {
+            context: c,
+            db: Mutex::new(conn),
+            attempts: Mutex::new(Vec::new()),
+            slots: tokio::sync::Semaphore::new(1),
+        });
+        let mut headers = HeaderMap::new();
+        headers.insert(header::COOKIE, format!("{COOKIE}={token}").parse().unwrap());
+        let get = |query: &'static str| {
+            api(
+                State(state.clone()),
+                Method::GET,
+                format!("/api/report.csv{query}").parse().unwrap(),
+                headers.clone(),
+                Ok(Bytes::new()),
+            )
+        };
+        for query in ["", "?q=", "?q=a%20b"] {
+            let res = get(query).await.unwrap();
+            assert_eq!(res.status(), 200);
+            assert_eq!(
+                res.headers()[header::CONTENT_TYPE],
+                "text/csv; charset=utf-8"
+            );
+            assert_eq!(
+                res.headers()[header::CONTENT_DISPOSITION],
+                "attachment; filename=\"inventory-records-r1.csv\""
+            );
+            let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            assert_eq!(&body[..], "\u{feff}\"ID\",\"Item\"\r\n".as_bytes());
+        }
+        for query in ["?page=1", "?q=a&app=other", "?q=a&q=b", "?q=%0A"] {
+            assert_eq!(get(query).await.unwrap_err().0, 422, "{query}");
+        }
+        let no_session = api(
+            State(state.clone()),
+            Method::GET,
+            "/api/report.csv".parse().unwrap(),
+            HeaderMap::new(),
+            Ok(Bytes::new()),
+        )
+        .await;
+        assert_eq!(no_session.unwrap_err().0, 401);
         std::fs::remove_file(path).unwrap();
     }
 }
