@@ -4,6 +4,7 @@ default-run = "formalys"
 version.workspace = true
 edition = "2024"
 publish = false
+license = "MIT"
 
 [dependencies]
 axum = "0.8"
@@ -19,4 +20,4 @@ sha2 = "0.10"
 exclude = [".doxbev/worktrees"]
 
 [workspace.package]
-version = "0.6.0"
+version = "0.7.0"

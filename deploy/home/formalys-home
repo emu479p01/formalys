@@ -239,10 +239,14 @@ port_listener() {
 import socket, sys
 host, port = sys.argv[1], int(sys.argv[2])
 s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-s.settimeout(0.5)
+# A full accept queue can make connect time out on a live server.
+# Probe the bind instead and treat any failure as occupied.
 try:
-    s.connect((host, port))
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind((host, port))
 except OSError:
+    sys.exit(0)
+else:
     sys.exit(1)
 finally:
     s.close()
@@ -631,6 +635,220 @@ cmd_backup() {
   printf 'backup: %s\n' "$dest"
 }
 
+require_backup_name() {
+  local LC_ALL=C
+  [[ $1 =~ ^formalys-[0-9]{8}T[0-9]{6}Z(-[0-9]+)?$ ]] \
+    || die "invalid backup name; expected formalys-YYYYMMDDTHHMMSSZ[-digits]"
+}
+
+require_stopped() {
+  if verified_running_pid >/dev/null; then
+    die "refusing while the server is running; stop it first"
+  fi
+  if load_run_identity && proc_alive "$RUN_PID"; then
+    die "refusing: pid file still points at a live process"
+  fi
+  if port_listener; then
+    die "refusing: 127.0.0.1:${PORT} is still in use"
+  fi
+}
+
+# Checks a private copy of one offline backup; "recover" also publishes a new
+# cleaned copy. The backup and the live database are never opened for writing.
+# Messages stay generic so that no stored value or key material is printed.
+recovery() {
+  python3 -I - "$1" "$2" "$STATE" "$BIN" "$INSTANCE" "$ENV_NAME" "$ORIGIN" \
+    "$DESIGNER_USER" "$DESIGNER_ROLE" "$DESIGNER_APP" <<'PY'
+import hashlib, json, os, re, shutil, signal, sqlite3, stat, subprocess, sys, tempfile
+
+mode, name, state, binary, instance, env, origin, user, role, app = sys.argv[1:]
+DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+
+
+class Refused(Exception):
+    pass
+
+
+def interrupted(signum, frame):
+    raise Refused("interrupted")
+
+
+def open_at(path, flags, parent, what):
+    try:
+        return os.open(path, flags, dir_fd=parent)
+    except OSError:
+        raise Refused(what + " is missing, a symlink or the wrong type") from None
+
+
+def regular(path, parent, what):
+    fd = open_at(path, FILE, parent, what)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        raise Refused(what + " is not a regular file")
+    return os.fdopen(fd, "rb")
+
+
+def connect(path, how):
+    db = sqlite3.connect(f"file:{path}?mode={how}", uri=True, isolation_level=None)
+    db.execute("PRAGMA trusted_schema=OFF")
+    db.execute("PRAGMA temp_store=MEMORY")
+    return db
+
+
+def schema(db):
+    rows = db.execute("SELECT type,name,tbl_name,sql FROM sqlite_master")
+    return sorted((t, n, on, " ".join((sql or "").split())) for t, n, on, sql in rows)
+
+
+def copy_backup(state_fd, target):
+    backups = open_at("backups", DIR, state_fd, "backup directory")
+    source = open_at(name, DIR, backups, "backup")
+    if os.listdir(source) != ["formalys.db"]:
+        raise Refused("backup must hold only formalys.db (clean offline copy)")
+    with regular("formalys.db", source, "backup database") as src:
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as out:
+            shutil.copyfileobj(src, out)
+
+
+def verify(state_fd, copy, reference):
+    with regular("alice-designer.key", state_fd, "designer key file") as fh:
+        key = fh.read(256).strip()
+    if not re.fullmatch(rb"[0-9a-f]{64}", key):
+        raise Refused("designer key file is invalid")
+
+    # The expected schema is whatever the sibling binary creates today.
+    made = subprocess.run(
+        [binary, "init", reference, instance, env, origin],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    if made.returncode != 0:
+        raise Refused("could not build the reference schema")
+    ref = connect(reference, "ro")
+    expected = schema(ref)
+    version = ref.execute("PRAGMA user_version").fetchone()
+    ref.close()
+
+    db = connect(copy, "ro")
+    if version != (5,) or db.execute("PRAGMA user_version").fetchone() != version:
+        raise Refused("database is not schema version 5")
+    if schema(db) != expected:
+        raise Refused("database tables do not match schema version 5")
+    if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+        raise Refused("database failed the integrity check")
+    if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
+        raise Refused("database failed the foreign key check")
+    identity = db.execute("SELECT id,instance,env,origin FROM web_identity").fetchall()
+    if identity != [(1, instance, env, origin)]:
+        raise Refused("database belongs to a different instance")
+    found = db.execute(
+        "SELECT role,app,digest FROM principals WHERE user=?", (user,)
+    ).fetchall()
+    if found != [(role, app, hashlib.sha256(key).digest())]:
+        raise Refused("designer account does not match this home's key")
+    for form_app, body in db.execute("SELECT app,body FROM forms").fetchall():
+        latest = db.execute(
+            "SELECT revision,body FROM form_history WHERE app=?"
+            " ORDER BY revision DESC LIMIT 1",
+            (form_app,),
+        ).fetchone()
+        form = json.loads(body)
+        if latest is None or latest[0] != form["revision"] or json.loads(latest[1]) != form:
+            raise Refused("form history does not match the current forms")
+    db.close()
+
+
+def private_dir(path, parent):
+    try:
+        os.mkdir(path, 0o700, dir_fd=parent)
+        os.fsync(parent)
+    except FileExistsError:
+        pass
+    fd = open_at(path, DIR, parent, "recovery directory")
+    os.fchmod(fd, 0o700)
+    return fd
+
+
+def exists(path, parent):
+    try:
+        os.stat(path, dir_fd=parent, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def publish(state_fd, scratch, copy):
+    db = connect(copy, "rw")
+    db.execute("PRAGMA foreign_keys=ON")
+    db.execute("BEGIN IMMEDIATE")
+    db.execute("DELETE FROM sessions")
+    db.execute("DELETE FROM import_previews")
+    db.execute("COMMIT")
+    # Rebuild the file so deleted session and preview bytes do not remain.
+    db.execute("VACUUM")
+    db.close()
+
+    staged = os.path.join(scratch, "publish")
+    os.mkdir(staged, 0o700)
+    result = os.path.join(staged, "formalys.db")
+    os.rename(copy, result)
+    os.chmod(result, 0o600)
+    for path in (result, staged):
+        fd = os.open(path, os.O_RDONLY)
+        os.fsync(fd)
+        os.close(fd)
+
+    recovered = private_dir("recovered", state_fd)
+    # The launcher lock is held, and the whole directory appears in one rename.
+    if exists(name, recovered):
+        raise Refused("recovered copy already exists; refusing to overwrite")
+    os.rename(staged, name, dst_dir_fd=recovered)
+    os.fsync(recovered)
+
+
+def main():
+    os.umask(0o077)
+    for signum in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+        signal.signal(signum, interrupted)
+    state_fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY)
+    scratch = tempfile.mkdtemp(prefix="recovery-tmp-", dir=state)
+    try:
+        copy = os.path.join(scratch, "formalys.db")
+        copy_backup(state_fd, copy)
+        verify(state_fd, copy, os.path.join(scratch, "reference.db"))
+        if mode == "recover":
+            publish(state_fd, scratch, copy)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+try:
+    main()
+except Refused as why:
+    sys.exit(f"{mode} failed: {why}")
+except Exception:
+    sys.exit(f"{mode} failed: backup is unreadable or corrupt, or storage failed")
+PY
+}
+
+cmd_recovery() {
+  local mode=$1 name=$2
+  require_backup_name "$name"
+  require_linux_x86_64
+  require_tools
+  with_lock
+  require_initialized
+  require_stopped
+
+  recovery "$mode" "$name" || exit 1
+  if [[ $mode == recover ]]; then
+    printf 'recovered: %s\n' "${STATE}/recovered/${name}/formalys.db"
+    printf 'live database unchanged; nothing was swapped\n'
+  else
+    printf 'verified: %s\n' "$name"
+  fi
+}
+
 cmd_key() {
   require_linux_x86_64
   require_tools
@@ -647,6 +865,11 @@ cmd_key() {
 usage() {
   cat <<EOF
 Usage: $(basename "$0") init|start|status|stop|backup|key
+       $(basename "$0") verify-backup NAME
+       $(basename "$0") recover NAME
+
+NAME is a backup directory name: formalys-YYYYMMDDTHHMMSSZ[-digits].
+recover writes a new copy under recovered/NAME and never swaps the live database.
 
 Fixed synthetic DEV instance ${ORIGIN} on IPv4 loopback only.
 State directory: \$FORMALYS_HOME or \$HOME/.local/share/formalys-home
@@ -662,6 +885,10 @@ main() {
     stop) cmd_stop ;;
     backup) cmd_backup ;;
     key) cmd_key ;;
+    verify-backup|recover)
+      [[ $# -eq 2 ]] || { usage >&2; exit 2; }
+      cmd_recovery "$cmd" "$2"
+      ;;
     -h|--help|help) usage ;;
     *) usage >&2; exit 2 ;;
   esac

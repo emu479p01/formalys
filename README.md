@@ -1,10 +1,10 @@
 # Formalys
 
-Formalys 0.5 adds per-app form history with designer-only restore, and keeps the 0.4.0 feature set: an authenticated HTTPS form designer, editable app catalog settings, saved-form records with choice and reference fields, JSON record transfer, scoped app administration, and a separate command-line deployment simulator. Both runtimes are local sandboxes for synthetic data. Use private directories and trusted local files. Neither runtime connects to EMU, and there is no public infrastructure or external deployment target.
+Formalys 0.7.0 adds offline Home backup verification and recovery (`verify-backup` and `recover`), building on the 0.6.0 Docker Compose kit, 0.5 per-app form history with designer-only restore, and the 0.4.0 feature set: an authenticated HTTPS form designer, editable app catalog settings, saved-form records with choice and reference fields, JSON record transfer, scoped app administration, and a separate command-line deployment simulator. Both runtimes are local sandboxes for synthetic data. Use private directories and trusted local files. Neither runtime connects to EMU, and there is no public infrastructure or external deployment target.
 
 ## Home Server with Docker Compose
 
-An optional Docker Compose kit runs the Home instance on Linux x86_64 with rootful Docker. The service uses host networking, listens only on `127.0.0.1:18443`, and keeps its state in the named volume `formalys-home_state`. Read the [Compose quickstart and operations guide](deploy/compose/README.md) (Thai) for setup, SSH access, the CA certificate, backup, restore and upgrades. The native launcher in [deploy/home](deploy/home/README.md) is unchanged and keeps separate state.
+An optional Docker Compose kit runs the Home instance on Linux x86_64 with rootful Docker. The service uses host networking, listens only on `127.0.0.1:18443`, and keeps its state in the named volume `formalys-home_state`. Read the [Compose quickstart and operations guide](deploy/compose/README.md) (Thai) for setup, SSH access, the CA certificate, backup, verification, recovery, restore and upgrades. The native launcher in [deploy/home](deploy/home/README.md) keeps separate state and supports the same offline `verify-backup` and `recover` commands.
 
 ### Build the Compose kit
 
@@ -14,20 +14,39 @@ Requirements: a stable Rust toolchain, a Linux x86_64 host, and the repository s
 # Install musl-tools and binutils on the Linux amd64 build host first.
 rustup target add x86_64-unknown-linux-musl
 CC_x86_64_unknown_linux_musl=musl-gcc cargo build --locked --release --target x86_64-unknown-linux-musl --bin formalys-web
-scripts/package-compose.sh "${CARGO_TARGET_DIR:-target}/x86_64-unknown-linux-musl/release/formalys-web" 0.6.0 dist
+scripts/package-compose.sh "${CARGO_TARGET_DIR:-target}/x86_64-unknown-linux-musl/release/formalys-web" 0.7.0 dist
 # Requires a local rootful Docker Engine with Compose v2 and port 18443 free.
-scripts/test-compose.sh dist/formalys-compose-0.6.0-linux-x86_64.tar.gz
+scripts/test-compose.sh dist/formalys-compose-0.7.0-linux-x86_64.tar.gz
 ```
 
-`package-compose.sh BINARY VERSION OUTPUT_DIR` assembles the flat folder `formalys-compose-0.6.0-linux-x86_64` from `formalys-web` and the Compose sources; `test-compose.sh ARCHIVE` checks the package. Do not commit built binaries or state to git.
+`package-compose.sh BINARY VERSION OUTPUT_DIR` assembles the flat folder `formalys-compose-0.7.0-linux-x86_64` from `formalys-web` and the Compose sources; `test-compose.sh ARCHIVE` checks the package. Do not commit built binaries or state to git.
 
 Then start the service from the packaged folder, always with the same project name:
 
 ```bash
-tar -xzf dist/formalys-compose-0.6.0-linux-x86_64.tar.gz -C dist
-cd dist/formalys-compose-0.6.0-linux-x86_64
+tar -xzf dist/formalys-compose-0.7.0-linux-x86_64.tar.gz -C dist
+cd dist/formalys-compose-0.7.0-linux-x86_64
 docker compose -p formalys-home up -d --build --wait
 ```
+
+### Home offline backup verification and recovery (0.7.0)
+
+Both the native launcher and the Compose entrypoint support offline verification and recovery of trusted stopped backups (`backup` itself is unchanged):
+
+```bash
+# Native launcher (after ./formalys-home stop)
+./formalys-home verify-backup formalys-20261219T060000Z
+./formalys-home recover formalys-20261219T060000Z
+
+# Docker Compose (after docker compose -p formalys-home stop formalys)
+docker compose -p formalys-home run --rm --no-deps formalys verify-backup formalys-20261219T060000Z
+docker compose -p formalys-home run --rm --no-deps formalys recover formalys-20261219T060000Z
+```
+
+- **Trusted stopped backups only**: requires an already initialized, stopped Home instance (launcher lock held, no active server or `127.0.0.1:18443` listener) and synthetic private state. `NAME` must be the backup directory basename only (`formalys-YYYYMMDDTHHMMSSZ` with an optional `-<digits>` suffix). Symlinks, path traversal, non-regular files, unexpected files, SQLite sidecars (`-wal`, `-shm`, `-journal`), non-schema-5 databases, corrupt databases, and form/history mismatches are rejected.
+- **Current key and Home identity check**: `verify-backup` inspects a private scratch copy using embedded Python 3 stdlib (`PRAGMA integrity_check`, `PRAGMA foreign_key_check`, expected schema 5 tables, form history match, Home `DEV` `https://formalys.test:18443` identity, and `alice` designer `inventory` key digest match against the current local key file). Neither the source backup nor the live database is modified, and no secrets or raw database details are logged.
+- **No automatic activation**: `recover` runs the same checks and writes a new `0600` database only to `$FORMALYS_HOME/recovered/NAME/formalys.db` inside private `0700` directories (refusing to overwrite existing output). It clears `sessions` and `import_previews` in the recovered copy only, while retaining `records`, `events`, grants/principals, forms, catalogs and `form_history`. It never swaps the live database automatically; activation is a manual offline step (see [deploy/home/README.md](deploy/home/README.md) and [deploy/compose/README.md](deploy/compose/README.md)).
+- **Restored roles and grants risks**: activating a recovered copy restores principals, key digests and viewer editor/app-admin grants from the backup point in time. Any keys, app-admin privileges or viewer editor grants revoked or downgraded after that backup will work again once activated (sessions are cleared, so users must sign in again). Review and revoke or reissue affected keys immediately after manual activation. TLS certificates and key files are not recovered from database backups.
 
 ## Web studio, records and app administration
 
@@ -60,7 +79,7 @@ Every successful form save and every restore appends an immutable snapshot of th
 
 ### Upgrade to schema 5 from a stopped web database
 
-Stop every older server and make an offline private backup before the first open. On the Home Server, `./formalys-home backup` does this for you. Otherwise copy the database file and any SQLite journal or WAL/shared-memory sidecars into a private directory with restrictive permissions that stays out of source control. Then start the 0.5 server against the existing database. After verifying the origin, instance and `ENV`, opening a web database of schema 0, 3 or 4 upgrades it transactionally to schema 5. The upgrade adds form history and seeds one snapshot of each existing app's current form, with no earlier history invented and no actor recorded. Existing records, catalog settings and issued keys are unchanged. Never run an older version on an upgraded file. To go back, restore the backup with the older binary as described in the [Home guide](deploy/home/README.md). The simulated CLI database stays separate and is not upgraded by the web binary.
+Stop every older server and make an offline private backup before the first open. On the Home Server, `./formalys-home backup` does this for you. Otherwise copy the database file and any SQLite journal or WAL/shared-memory sidecars into a private directory with restrictive permissions that stays out of source control. Then start the 0.5 or newer server (such as 0.7.0) against the existing database. After verifying the origin, instance and `ENV`, opening a web database of schema 0, 3 or 4 upgrades it transactionally to schema 5. The upgrade adds form history and seeds one snapshot of each existing app's current form, with no earlier history invented and no actor recorded. Existing records, catalog settings and issued keys are unchanged. Never run an older version on an upgraded file. To go back, restore the backup with the older binary as described in the [Home guide](deploy/home/README.md). The simulated CLI database stays separate and is not upgraded by the web binary.
 
 ## Legacy CLI sandbox
 
@@ -103,9 +122,14 @@ python3 scripts/web-smoke.py "${CARGO_TARGET_DIR:-target}/release/formalys-web"
 ./scripts/records-smoke.py "${CARGO_TARGET_DIR:-target}/release/formalys-web"
 python3 scripts/catalog-smoke.py "${CARGO_TARGET_DIR:-target}/release/formalys-web"
 ./scripts/history-smoke.py "${CARGO_TARGET_DIR:-target}/release/formalys-web"
+scripts/test-recovery.sh "${CARGO_TARGET_DIR:-target}/release/formalys-web"
 python3 scripts/bench.py "${CARGO_TARGET_DIR:-target}/release/formalys"
 ```
 
-`scripts/records-smoke.py` is executable and covers saved-form record CRUD, schema locking, app-admin viewer permissions and `DEV`-only write scoping. `python3 scripts/catalog-smoke.py "${CARGO_TARGET_DIR:-target}/release/formalys-web"` is the executable catalog and transfer check covering catalog menu and settings, choice and reference fields, export/import limits and preview safety, and the schema 4 upgrade path. `./scripts/history-smoke.py` is the executable form history check for paged history, revision reads, restore success and conflicts, permission denials and the schema 5 seed. It uses only temporary synthetic databases. The Linux benchmark harness uses three temporary databases. Each trial includes one deliberate rejection. Measurements include process startup and local I/O. They describe this CLI workload only.
+`scripts/records-smoke.py` is executable and covers saved-form record CRUD, schema locking, app-admin viewer permissions and `DEV`-only write scoping. `python3 scripts/catalog-smoke.py "${CARGO_TARGET_DIR:-target}/release/formalys-web"` is the executable catalog and transfer check covering catalog menu and settings, choice and reference fields, export/import limits and preview safety, and the schema 4 upgrade path. `./scripts/history-smoke.py` is the executable form history check for paged history, revision reads, restore success and conflicts, permission denials and the schema 5 seed. `scripts/test-recovery.sh BINARY` checks `verify-backup` and `recover` using the repository launcher and the supplied `formalys-web` binary staged in a private temporary directory. It uses only temporary synthetic databases. The Linux benchmark harness uses three temporary databases. Each trial includes one deliberate rejection. Measurements include process startup and local I/O. They describe this CLI workload only.
 
 See the [command contract](CONTRACT.md), [architecture decisions](docs/architecture.md) and [EMU feature comparison](docs/parity.md).
+
+## License
+
+Formalys is licensed under the [MIT License](LICENSE).
