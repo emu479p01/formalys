@@ -2200,8 +2200,9 @@ mod tests {
                 .0,
             404
         );
-        let id = views_post(&mut db, &c, &t, new_view("Same name as a deleted one")).unwrap();
+        let id = views_post(&mut db, &c, &t, new_view("beta red")).unwrap();
         assert!(id["id"].as_i64().unwrap() > 0);
+        assert_eq!(views_get(&mut db, &c, &t).as_array().unwrap().len(), 2);
     }
 
     #[test]
@@ -2232,6 +2233,32 @@ mod tests {
                 403
             );
         }
+        assert_eq!(views_get(&mut db, &c, &t).as_array().unwrap().len(), 1);
+        // A DEV viewer granted editor access can write records, not views.
+        dispatch(&mut db, &c, &admin, grant("bob", true)).unwrap();
+        assert_eq!(
+            db.query_row("SELECT editor FROM principals WHERE user='bob'", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap(),
+            1
+        );
+        let form = dispatch(&mut db, &c, &viewer, Action::Read).unwrap();
+        assert_eq!(form["can_write"], true);
+        assert_eq!(form["editable"], false);
+        assert_eq!(views_get(&mut db, &c, &viewer)[0]["name"], "Mine");
+        assert_eq!(
+            views_post(&mut db, &c, &viewer, new_view("Editor"))
+                .unwrap_err()
+                .0,
+            403
+        );
+        assert_eq!(
+            views_post(&mut db, &c, &viewer, json!({"op":"delete","id":id}))
+                .unwrap_err()
+                .0,
+            403
+        );
         assert_eq!(views_get(&mut db, &c, &t).as_array().unwrap().len(), 1);
         // The same rows are readable in UAT and PROD but never writable there.
         for env in ["UAT", "PROD"] {
@@ -2432,6 +2459,63 @@ mod tests {
         )
         .unwrap();
         assert_eq!(by_name(&mut db, &c, &t, "blue")["valid"], false);
+    }
+
+    #[test]
+    fn restore_leaves_saved_views_and_marks_unfit_views_invalid() {
+        let (mut db, c, t) = setup();
+        let fitted = json!({"revision":1,"title":"Stock","fields":[
+            {"label":"Name","kind":"text","required":true},
+            {"label":"Colour","kind":"choice","required":false,"options":["Red","Blue"]}]});
+        dispatch(
+            &mut db,
+            &c,
+            &t,
+            Action::Save(fitted.to_string().into_bytes()),
+        )
+        .unwrap();
+        views_post(
+            &mut db,
+            &c,
+            &t,
+            json!({"op":"create","name":"blue","q":"","sort":{"by":0,"dir":"asc"},
+                "filter":{"field":1,"value":"Blue"}}),
+        )
+        .unwrap();
+        assert_eq!(views_get(&mut db, &c, &t)[0]["valid"], true);
+        let view_rows = |db: &Connection| {
+            db.prepare(
+                "SELECT id,app,name,query,revision,ifnull(user,''),at FROM saved_views ORDER BY id",
+            )
+            .unwrap()
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, i64>(6)?,
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+        };
+        let kept = view_rows(&db);
+        assert_eq!(kept.len(), 1);
+        // Restore the starter form, which has no Colour field, so the stored filter no longer fits.
+        assert_eq!(
+            restore(&mut db, &c, &t, &back(2, 1)).unwrap(),
+            json!({"ok":true,"revision":3})
+        );
+        assert_eq!(view_rows(&db), kept, "restore changed saved_views");
+        let listed = views_get(&mut db, &c, &t);
+        assert_eq!(listed.as_array().unwrap().len(), 1);
+        assert_eq!(listed[0]["name"], "blue");
+        assert_eq!(listed[0]["valid"], false);
+        assert_eq!(listed[0]["filter"], json!({"field":1,"value":"Blue"}));
     }
 
     #[test]

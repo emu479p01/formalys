@@ -556,6 +556,52 @@ mod tests {
         assert_eq!(call(Method::POST, "", body).await.unwrap().status(), 200);
         assert_eq!(call(Method::POST, "", body).await.unwrap_err().0, 409);
         assert_eq!(call(Method::POST, "", "{").await.unwrap_err().0, 422);
+        let no_session_get = api(
+            State(state.clone()),
+            Method::GET,
+            "/api/views".parse().unwrap(),
+            HeaderMap::new(),
+            Ok(Bytes::new()),
+        )
+        .await;
+        assert_eq!(no_session_get.unwrap_err().0, 401);
+        let no_session_post = api(
+            State(state.clone()),
+            Method::POST,
+            "/api/views".parse().unwrap(),
+            HeaderMap::new(),
+            Ok(Bytes::from(body)),
+        )
+        .await;
+        assert_eq!(no_session_post.unwrap_err().0, 401);
+        let mut mismatch = headers.clone();
+        mismatch.insert("x-formalys-scope", "bob/orders".parse().unwrap());
+        assert_eq!(
+            api(
+                State(state.clone()),
+                Method::GET,
+                "/api/views".parse().unwrap(),
+                mismatch.clone(),
+                Ok(Bytes::new()),
+            )
+            .await
+            .unwrap_err()
+            .0,
+            412
+        );
+        assert_eq!(
+            api(
+                State(state.clone()),
+                Method::POST,
+                "/api/views".parse().unwrap(),
+                mismatch,
+                Ok(Bytes::from(body)),
+            )
+            .await
+            .unwrap_err()
+            .0,
+            412
+        );
         std::fs::remove_file(path).unwrap();
     }
 }
