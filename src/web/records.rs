@@ -297,7 +297,6 @@ impl Access<'_> {
             json!({"records":records,"page":page,"total":total,"revision":form.revision,"can_write":self.write}),
         )
     }
-    /// Every match on one page, newest first. Over a limit it refuses, never truncates.
     /// Newest first; refuses instead of truncating past `REPORT_ROWS`.
     fn report_rows(
         &self,

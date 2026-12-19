@@ -281,6 +281,7 @@ No, and null as an empty cell.
   non-ASCII text correctly. Lines end with CRLF and every cell is quoted.
 - A cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets
   an apostrophe in front, so a spreadsheet does not run it as a formula.
+  Numbers stored in a number field are left as numbers, so `-3` stays `-3`.
 - A line break inside a text value stays inside its quoted cell.
 
 **CSV privacy.** The CSV can contain personal data from your records. Keep the

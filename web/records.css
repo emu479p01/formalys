@@ -428,6 +428,7 @@ dl.report-meta:has(> dt) {
   }
 
   .report-actions,
+  .report-status,
   .report-panel :is(button, input, select, textarea) {
     display: none !important;
   }
