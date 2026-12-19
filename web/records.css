@@ -1137,7 +1137,7 @@ th[aria-sort="none"] .sort-button:not(:disabled):is(:hover, :focus)::after {
   color: var(--ink-primary);
 }
 
-.summary-filter[aria-pressed="true"] .summary-count {
+.summary-filter[aria-pressed="true"] + .summary-count {
   font-weight: 700;
   color: var(--ink-primary);
 }
@@ -1283,7 +1283,7 @@ th[aria-sort="none"] .sort-button:not(:disabled):is(:hover, :focus)::after {
     color: var(--ink-primary);
   }
 
-  .summary-filter[aria-pressed="true"] .summary-count {
+  .summary-filter[aria-pressed="true"] + .summary-count {
     font-weight: 400;
     color: var(--ink-secondary);
   }
@@ -1294,7 +1294,7 @@ th[aria-sort="none"] .sort-button:not(:disabled):is(:hover, :focus)::after {
     color: var(--ink-secondary);
   }
 
-  .summary-item--muted .summary-filter[aria-pressed="true"] .summary-count {
+  .summary-item--muted .summary-filter[aria-pressed="true"] + .summary-count {
     font-weight: 400;
     color: var(--ink-secondary);
   }

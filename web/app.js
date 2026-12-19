@@ -1285,7 +1285,8 @@ function renderReportSummary(data) {
         entry.count + " · " + summaryPercent(entry.count, data.total) + "%";
       const nextFilter = summaryEntryFilter(field.index, entry, field.kind);
       if (nextFilter) {
-        const btn = el("button", "summary-filter", valueLabel);
+        const btn = el("button", "summary-filter");
+        btn.append(el("span", "summary-value", valueLabel));
         btn.type = "button";
         btn.setAttribute(
           "aria-pressed",
@@ -1486,7 +1487,7 @@ function renderReportView(data, q) {
     ...reportMeta("Filter", q ? q : "(all)"),
     ...reportMeta(
       "Field filter",
-      recordsFilterMeta(recordsAppliedFilter, saved.fields),
+      recordsFilterMeta(data.filter ?? recordsAppliedFilter, data.fields),
     ),
     ...reportMeta("Sort", recordsSortMeta(recordsAppliedSort, data.fields)),
     ...reportMeta("Count", String(data.rows.length)),
