@@ -235,7 +235,15 @@ async fn api(
             "/api/form" if method == Method::POST => Action::Save(bytes.to_vec()),
             _ => Action::Read,
         };
-        let reply = db::dispatch(&mut conn, &s.context, token, action)?;
+        let scope = if h.contains_key("x-formalys-scope") {
+            Some(
+                single(&h, header::HeaderName::from_static("x-formalys-scope"))
+                    .ok_or(Error(400, "invalid scope"))?,
+            )
+        } else {
+            None
+        };
+        let reply = db::scoped(&mut conn, &s.context, token, action, scope)?;
         if uri.path() == "/api/logout" {
             Ok(with_cookie("", 0))
         } else {

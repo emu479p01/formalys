@@ -121,6 +121,11 @@ pub fn login(db: &mut Connection, key: &str) -> Result<String> {
         .ok_or(DENIED)?;
     let token = random()?;
     tx.execute("DELETE FROM sessions WHERE expires<=unixepoch()", [])?;
+    tx.execute(
+        "DELETE FROM sessions WHERE rowid IN (
+        SELECT rowid FROM sessions WHERE user=? ORDER BY rowid DESC LIMIT -1 OFFSET 7)",
+        [&user],
+    )?;
     if tx.query_row("SELECT count(*) FROM sessions", [], |r| r.get::<_, i64>(0))? >= 256 {
         return Err(Error(429, "session capacity reached"));
     }
@@ -138,12 +143,25 @@ pub enum Action {
     Audit,
     Logout,
 }
-pub fn dispatch(db: &mut Connection, c: &Context, token: &str, action: Action) -> Result<Value> {
+#[cfg(test)]
+fn dispatch(db: &mut Connection, c: &Context, token: &str, action: Action) -> Result<Value> {
+    scoped(db, c, token, action, None)
+}
+pub fn scoped(
+    db: &mut Connection,
+    c: &Context,
+    token: &str,
+    action: Action,
+    expected: Option<&str>,
+) -> Result<Value> {
     // Lock before resolving membership so key rotation and saves are serialized.
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let (user,role,app):(String,String,String)=tx.query_row(
  "SELECT p.user,p.role,p.app FROM principals p JOIN sessions s ON p.user=s.user WHERE s.digest=? AND s.expires>unixepoch()",
  [digest(token)],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?.ok_or(DENIED)?;
+    if expected.is_some_and(|scope| scope != format!("{user}/{app}")) {
+        return Err(Error(412, "session changed"));
+    }
     let editable = role == "designer" && c.env == "DEV";
     let mut form = load(&tx, &app)?;
     let reply = match action {
@@ -261,5 +279,27 @@ mod tests {
             dispatch(&mut db, &c, &other, Action::Read).unwrap()["app"],
             "orders"
         );
+    }
+
+    #[test]
+    fn session_limit_and_stale_tab_scope() {
+        let (mut db, c, _) = setup();
+        let key = issue(&mut db, &c, "alice", "designer", "inventory").unwrap();
+        let oldest = login(&mut db, &key).unwrap();
+        for _ in 0..7 {
+            login(&mut db, &key).unwrap();
+        }
+        let latest = login(&mut db, &key).unwrap();
+        assert_eq!(
+            dispatch(&mut db, &c, &oldest, Action::Read).unwrap_err().0,
+            401
+        );
+        assert_eq!(
+            scoped(&mut db, &c, &latest, Action::Read, Some("bob/orders"))
+                .unwrap_err()
+                .0,
+            412
+        );
+        assert!(scoped(&mut db, &c, &latest, Action::Read, Some("alice/inventory")).is_ok());
     }
 }

@@ -21,7 +21,12 @@ pub struct Field {
 impl Form {
     pub fn valid(&self) -> bool {
         let title = self.title.trim();
-        if self.revision < 1 || title.is_empty() || has_controls(title) || char_count(title) > 80 {
+        if self.revision < 1
+            || title != self.title
+            || title.is_empty()
+            || has_controls(title)
+            || char_count(title) > 80
+        {
             return false;
         }
         if !(1..=32).contains(&self.fields.len()) {
@@ -30,7 +35,8 @@ impl Form {
         let mut labels = std::collections::HashSet::new();
         self.fields.iter().all(|field| {
             let label = field.label.trim();
-            !label.is_empty()
+            label == field.label
+                && !label.is_empty()
                 && !has_controls(label)
                 && char_count(label) <= 80
                 && labels.insert(label.to_lowercase())

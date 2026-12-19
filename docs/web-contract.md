@@ -16,3 +16,5 @@ GET /, /app.js, /style.css are public. No third-party resources, inline styles o
 - GET /api/audit authenticated returns latest 50 app events {"events":[{"at":UNIX_SECONDS,"user":"alice","action":"save","revision":2,"ok":true}]} newest first.
 
 Public page must let users sign in/out, see ENV and origin, add, edit, remove and reorder fields, preview and save, recover from stale revision without silent overwrite and display read-only forms. Do not store keys or sessions in JS storage.
+
+The studio sends an additional X-Formalys-Scope header containing the previously displayed user/app pair. A mismatch returns 412 to protect a draft when another tab switches accounts. This optional precondition cannot grant access. The authenticated cookie always determines the actual user and app. The ninth concurrent login for one user revokes their oldest session. Field labels are compared case-insensitively for duplicates.

@@ -44,14 +44,14 @@
       <section id="view-loading" class="loading-view" aria-live="polite">
         <div class="loading-card">
           <span class="loading-dot" aria-hidden="true"></span>
-          <p class="loading-text">Connecting to studio context…</p>
+          <p class="loading-text">Opening studio…</p>
         </div>
       </section>
 
       <section id="view-context-error" class="context-error-view" hidden aria-live="assertive">
         <div class="sheet-card error-sheet">
           <p class="eyebrow eyebrow-vermilion">Connection Interrupted</p>
-          <h1 class="display-title">Unable to reach studio context</h1>
+          <h1 class="display-title">Unable to open studio</h1>
           <p id="context-error-message" class="body-copy">Could not load environment metadata from this origin.</p>
           <div class="action-row">
             <button id="btn-retry-context" class="btn btn-primary" type="button">Retry connection</button>
@@ -75,9 +75,9 @@
               <span class="eyebrow">FORMALYS STUDIO</span>
             </div>
 
-            <h1 class="editorial-headline">Structured form specification, versioned with intent.</h1>
+            <h1 class="editorial-headline">Design your form.</h1>
             <p class="editorial-lead">
-              Draft fields, inspect the live layout side by side, and commit explicit revisions within the active loopback boundary.
+              Arrange fields, try the form as you go, and save a revision when it’s ready.
             </p>
 
             <dl class="dossier-list">
@@ -99,12 +99,12 @@
             </dl>
 
             <p class="dossier-footnote">
-              Sessions use an HTTP-only secure cookie scoped to this origin. Access keys are never persisted in browser storage.
+              Sessions use an HttpOnly cookie on this host. Access keys are never persisted in browser storage.
             </p>
           </aside>
 
           <div class="sheet-card login-sheet">
-            <p class="eyebrow eyebrow-vermilion">Operator Sign In</p>
+            <p class="eyebrow eyebrow-vermilion">Studio sign in</p>
             <h2 id="login-heading" class="sheet-title">Enter your access key</h2>
             <p class="sheet-subtitle">
               Paste the 64-character lowercase hex key issued for your application role.
@@ -186,8 +186,8 @@
         <section id="conflict-panel" class="conflict-panel" role="alert" aria-labelledby="conflict-heading" hidden>
           <div class="conflict-header">
             <div>
-              <p class="eyebrow eyebrow-vermilion">Revision Conflict · HTTP 409</p>
-              <h2 id="conflict-heading" class="conflict-title">Stale revision detected</h2>
+              <p class="eyebrow eyebrow-vermilion">Revision conflict</p>
+              <h2 id="conflict-heading" class="conflict-title">A newer revision is available</h2>
               <p id="conflict-summary" class="conflict-summary"></p>
             </div>
           </div>
@@ -213,7 +213,7 @@
 
           <div class="conflict-actions">
             <button id="btn-conflict-adopt" class="btn btn-secondary" type="button">Reload server revision (discard draft)</button>
-            <button id="btn-conflict-rebase" class="btn btn-primary" type="button">Keep my draft &amp; rebase onto latest</button>
+            <button id="btn-conflict-rebase" class="btn btn-primary" type="button">Keep draft for review</button>
             <button id="btn-conflict-retry-fetch" class="btn btn-secondary" type="button" hidden>Fetch latest revision</button>
           </div>
         </section>
@@ -292,11 +292,11 @@
           <div class="audit-header">
             <div>
               <p class="eyebrow">History</p>
-              <h2 id="audit-heading" class="pane-title">Audit ledger</h2>
+              <h2 id="audit-heading" class="pane-title">Activity</h2>
             </div>
             <div class="audit-header-right">
               <span id="audit-count-label" class="audit-count">Latest 50 events</span>
-              <button id="btn-refresh-audit" class="btn btn-quiet btn-sm" type="button">Refresh ledger</button>
+              <button id="btn-refresh-audit" class="btn btn-quiet btn-sm" type="button">Refresh</button>
             </div>
           </div>
 

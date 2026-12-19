@@ -15,8 +15,8 @@ separate host per environment:
 | `ENV` | Example `ORIGIN` |
 |---|---|
 | `DEV` | `https://demo.test:8443` |
-| `UAT` | `https://uat.demo.test:8443` |
-| `PROD` | `https://prod.demo.test:8443` |
+| `UAT` | `https://uat.demo.test:8444` |
+| `PROD` | `https://prod.demo.test:8445` |
 
 Create a certificate for the exact hostname with a local CA such as `mkcert`,
 and make sure the browser trusts that CA:
@@ -84,7 +84,7 @@ matching environment and hostname.
    JavaScript storage. The page displays `ENV` and `ORIGIN`.
 2. **View or edit.** A `viewer`, and any designer on a read-only form, sees the
    form without save controls. Only a `DEV` designer can save changes. Add,
-   edit, remove and reorder fields, then use **Preview** before **Save**.
+   edit, remove and reorder fields, check the live preview, then choose **Save revision**.
 3. **Save.** Saving sends the current revision with the exact form shape. The
    server validates a trimmed nonempty title, 1–32 fields with unique labels up
    to 80 Unicode characters and no control characters, allowed kinds
@@ -108,7 +108,7 @@ For an automated synthetic check that exercises the same contract without
 manual browser steps, run the executable smoke script from the repository root:
 
 ```bash
-./scripts/web-smoke.py
+python3 scripts/web-smoke.py "${CARGO_TARGET_DIR:-target}/debug/formalys-web"
 ```
 
 It is the executable automated option alongside the manual HTTPS workflow above.
