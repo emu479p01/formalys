@@ -1128,7 +1128,8 @@ mod tests {
         assert_eq!(
             report(&mut db, &c, &viewer, "").unwrap(),
             json!({"app":"inventory","title":"Inventory","revision":1,
-                "fields":[{"label":"Item","kind":"text","required":true}],"rows":[]})
+                "fields":[{"label":"Item","kind":"text","required":true}],
+                "sort":{"by":"id","dir":"desc"},"rows":[]})
         );
         linked_form(&mut db, &c, &t);
         for i in 0..25 {
@@ -1138,7 +1139,7 @@ mod tests {
         insert(&db, "other", &json!(["foreign"]));
 
         let all = report(&mut db, &c, &viewer, "").unwrap();
-        assert_eq!(all.as_object().unwrap().len(), 5);
+        assert_eq!(all.as_object().unwrap().len(), 6);
         assert_eq!(all["revision"], 2);
         assert_eq!(all["fields"][2]["options"], json!(["Red", "Blue"]));
         let rows = all["rows"].as_array().unwrap();
@@ -1594,5 +1595,225 @@ mod tests {
         )
         .unwrap();
         assert_eq!(summary(&mut db, &c, &t, "?q=none").unwrap_err().0, 500);
+    }
+
+    fn list(db: &mut Connection, c: &Context, token: &str, query: &str) -> Result<Value> {
+        let uri: axum::http::Uri = format!("/api/records{query}").parse().unwrap();
+        let page = axum::extract::Query::try_from_uri(&uri)
+            .map_err(|_| Error(422, "invalid query"))?
+            .0;
+        call(db, c, token, Data::List(page))
+    }
+    fn ids(v: &Value, key: &str) -> Vec<i64> {
+        v[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_i64().unwrap())
+            .collect()
+    }
+    fn sorted_fixture() -> (Connection, Context, String) {
+        let (mut db, c, t) = setup();
+        kinds_form(&mut db, &c, &t);
+        insert(
+            &db,
+            "inventory",
+            &json!(["b", 10, "2024-03-01", true, "Red", 3]),
+        );
+        insert(
+            &db,
+            "inventory",
+            &json!(["B", 2, "2023-01-01", false, "Blue", 1]),
+        );
+        insert(&db, "inventory", &json!(["a", 10, null, null, null, null]));
+        insert(&db, "inventory", &json!(["C"]));
+        insert(
+            &db,
+            "inventory",
+            &json!(["a", 2.5, "2024-03-01", true, "Blue", 2]),
+        );
+        (db, c, t)
+    }
+
+    #[test]
+    fn sort_orders_every_kind_with_nulls_last_and_id_tie_break() {
+        let (mut db, c, t) = sorted_fixture();
+        let cases: [(&str, [i64; 5], [i64; 5]); 6] = [
+            ("0", [3, 5, 2, 1, 4], [4, 1, 2, 5, 3]),
+            ("1", [2, 5, 1, 3, 4], [3, 1, 5, 2, 4]),
+            ("2", [2, 1, 5, 3, 4], [5, 1, 2, 4, 3]),
+            ("3", [2, 1, 5, 3, 4], [5, 1, 2, 4, 3]),
+            ("4", [2, 5, 1, 3, 4], [1, 5, 2, 4, 3]),
+            ("5", [2, 5, 1, 3, 4], [1, 5, 2, 4, 3]),
+        ];
+        for (by, asc, desc) in cases {
+            for (dir, want) in [("asc", asc), ("desc", desc)] {
+                let q = format!("?sort={by}&dir={dir}");
+                let got = list(&mut db, &c, &t, &q).unwrap();
+                assert_eq!(ids(&got, "records"), want, "{q}");
+                assert_eq!(
+                    got["sort"],
+                    json!({"by":by.parse::<u32>().unwrap(),"dir":dir})
+                );
+                let rep = report(&mut db, &c, &t, &q).unwrap();
+                assert_eq!(ids(&rep, "rows"), want, "report {q}");
+                assert_eq!(rep["sort"], got["sort"]);
+                // CSV follows the same order (first column is the ID).
+                let (_, text) = csv(&mut db, &c, &t, &q).unwrap();
+                let order: Vec<i64> = text
+                    .split("\r\n")
+                    .skip(1)
+                    .filter(|l| !l.is_empty())
+                    .map(|l| {
+                        l.split(',')
+                            .next()
+                            .unwrap()
+                            .trim_matches('"')
+                            .parse()
+                            .unwrap()
+                    })
+                    .collect();
+                assert_eq!(order, want, "csv {q}");
+            }
+        }
+        let id_asc = list(&mut db, &c, &t, "?sort=id&dir=asc").unwrap();
+        assert_eq!(ids(&id_asc, "records"), [1, 2, 3, 4, 5]);
+        assert_eq!(id_asc["sort"], json!({"by":"id","dir":"asc"}));
+    }
+
+    #[test]
+    fn sort_defaults_match_the_old_newest_first_order() {
+        let (mut db, c, t) = sorted_fixture();
+        for query in ["", "?sort=id", "?dir=desc", "?sort=id&dir=desc"] {
+            let got = list(&mut db, &c, &t, query).unwrap();
+            assert_eq!(ids(&got, "records"), [5, 4, 3, 2, 1], "{query}");
+            assert_eq!(got["sort"], json!({"by":"id","dir":"desc"}));
+            let rep = report(&mut db, &c, &t, query).unwrap();
+            assert_eq!(ids(&rep, "rows"), [5, 4, 3, 2, 1], "{query}");
+        }
+        assert_eq!(
+            list(&mut db, &c, &t, "?dir=asc").unwrap()["sort"],
+            json!({"by":"id","dir":"asc"})
+        );
+    }
+
+    #[test]
+    fn sort_refuses_bad_values_and_summary_rejects_sort() {
+        let (mut db, c, t) = sorted_fixture();
+        let bad = [
+            "?sort=6",
+            "?sort=32",
+            "?sort=99",
+            "?sort=-1",
+            "?sort=%2B1",
+            "?sort=01",
+            "?sort=00",
+            "?sort=",
+            "?sort=x",
+            "?sort=ID",
+            "?sort=1.0",
+            "?sort=1e0",
+            "?sort=%201",
+            "?sort=0;DROP",
+            "?sort=1)--",
+            "?sort=999999999999999999999",
+            "?dir=",
+            "?dir=up",
+            "?dir=ASC",
+            "?dir=asc;x",
+            "?sort=1&dir=",
+            "?sort=1&sort=2",
+            "?dir=asc&dir=desc",
+            "?sort=1&dir=asc&dir=asc",
+        ];
+        for query in bad {
+            for r in [
+                list(&mut db, &c, &t, query),
+                report(&mut db, &c, &t, query),
+                csv(&mut db, &c, &t, query).map(|_| json!(null)),
+            ] {
+                assert_eq!(r.unwrap_err().0, 422, "{query}");
+            }
+        }
+        assert_eq!(
+            list(&mut db, &c, &t, "?sort=6").unwrap_err().1,
+            "invalid sort"
+        );
+        for ok in ["?sort=0", "?sort=5", "?sort=id"] {
+            assert!(list(&mut db, &c, &t, ok).is_ok(), "{ok}");
+        }
+        // The table still exists and is unchanged.
+        assert_eq!(list(&mut db, &c, &t, "").unwrap()["total"], 5);
+        for query in ["?sort=1", "?dir=asc", "?sort=id&dir=desc", "?q=a&sort=0"] {
+            assert_eq!(
+                summary(&mut db, &c, &t, query).unwrap_err().0,
+                422,
+                "{query}"
+            );
+        }
+        assert!(summary(&mut db, &c, &t, "?q=a").is_ok());
+    }
+
+    #[test]
+    fn sort_is_not_audited_and_a_viewer_may_sort() {
+        let (mut db, c, t) = sorted_fixture();
+        let viewer = session(&mut db, &c, "bob", "viewer", "inventory");
+        assert_eq!(
+            ids(
+                &list(&mut db, &c, &viewer, "?sort=1&dir=asc").unwrap(),
+                "records"
+            ),
+            [2, 5, 1, 3, 4]
+        );
+        report(&mut db, &c, &t, "?sort=1&dir=asc").unwrap();
+        csv(&mut db, &c, &t, "?sort=2&dir=desc").unwrap();
+        assert_eq!(report(&mut db, &c, &t, "?sort=9").unwrap_err().0, 422);
+        let log = dispatch(&mut db, &c, &t, Action::Audit).unwrap();
+        let events = log["events"].as_array().unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|e| e["action"] == "report.read" && e["ok"] == false)
+        );
+        let text = log.to_string();
+        assert!(!text.contains("sort") && !text.contains("asc"));
+    }
+
+    #[test]
+    fn sorted_pages_concatenate_without_duplicates_or_gaps() {
+        let (mut db, c, t) = setup();
+        kinds_form(&mut db, &c, &t);
+        for i in 0..45 {
+            let n = if i % 7 == 0 {
+                json!(null)
+            } else {
+                json!(i % 4)
+            };
+            insert(&db, "inventory", &json!([format!("n{}", i % 3), n]));
+        }
+        for by in ["0", "1"] {
+            for dir in ["asc", "desc"] {
+                let q = format!("?sort={by}&dir={dir}");
+                let whole = ids(&report(&mut db, &c, &t, &q).unwrap(), "rows");
+                assert_eq!(whole.len(), 45);
+                let mut paged = Vec::new();
+                for page in 1..=3 {
+                    let got = list(&mut db, &c, &t, &format!("{q}&page={page}")).unwrap();
+                    assert_eq!(got["total"], 45);
+                    paged.extend(ids(&got, "records"));
+                }
+                assert_eq!(paged, whole, "{q}");
+                let mut unique = paged.clone();
+                unique.sort();
+                unique.dedup();
+                assert_eq!(unique.len(), 45);
+                // Page 4 is empty.
+                let past = list(&mut db, &c, &t, &format!("{q}&page=4")).unwrap();
+                assert!(past["records"].as_array().unwrap().is_empty());
+            }
+        }
+        // Sorting composes with search.
+        let got = list(&mut db, &c, &t, "?q=n1&sort=1&dir=asc").unwrap();
+        assert_eq!(got["total"], 15);
     }
 }

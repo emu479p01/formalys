@@ -429,7 +429,7 @@ dl.report-meta:has(> dt) {
 
   .report-actions,
   .report-status,
-  .report-panel :is(button, input, select, textarea) {
+  .report-panel :is(button:not(.sort-button), input, select, textarea) {
     display: none !important;
   }
 
@@ -896,5 +896,144 @@ dl.report-meta:has(> dt) {
   .summary-item--muted .summary-value,
   .summary-item--muted .summary-count {
     color: var(--ink-secondary);
+  }
+}
+
+/* Sortable column headers (0.11) */
+
+:is(.data-table, .report-table) th:has(> .sort-button) {
+  padding: 0;
+}
+
+.sort-button {
+  appearance: none;
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-start;
+  gap: 0.35rem;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 0.6rem 0.75rem;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.report-table th .sort-button {
+  padding: 0.65rem 0.8rem;
+}
+
+.sort-button:hover:not(:disabled) {
+  background: var(--paper-tint);
+  color: var(--ink-primary);
+}
+
+.sort-button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.sort-button:focus-visible,
+:is(.data-table, .report-table) th .sort-button:focus-visible {
+  outline: 2px solid var(--vermilion);
+  outline-offset: -2px;
+}
+
+th[aria-sort="ascending"] .sort-button,
+th[aria-sort="descending"] .sort-button {
+  color: var(--ink-primary);
+}
+
+.sort-button::after {
+  content: "";
+  flex-shrink: 0;
+  display: inline-block;
+  width: 1em;
+  text-align: center;
+  line-height: 1;
+  color: var(--ink-subtle);
+  opacity: 0;
+  transition: opacity 140ms ease, color 140ms ease;
+}
+
+th[aria-sort="ascending"] .sort-button::after {
+  content: "\2191";
+  color: var(--vermilion);
+  opacity: 1;
+}
+
+th[aria-sort="descending"] .sort-button::after {
+  content: "\2193";
+  color: var(--vermilion);
+  opacity: 1;
+}
+
+th[aria-sort="none"] .sort-button:not(:disabled):is(:hover, :focus)::after {
+  content: "\2195";
+  color: var(--ink-subtle);
+  opacity: 0.65;
+}
+
+@media screen and (max-width: 680px) {
+  :is(.data-table, .report-table) th .sort-button {
+    padding: 0.55rem 0.6rem;
+  }
+}
+
+@media print {
+  .data-table th:has(> .sort-button) {
+    padding: 0.6rem 0.75rem;
+  }
+
+  .report-table th:has(> .sort-button) {
+    padding: 0.65rem 0.8rem;
+  }
+
+  .sort-button,
+  :is(.data-table, .report-table) th .sort-button {
+    display: inline;
+    width: auto;
+    padding: 0;
+    border: 0;
+    background: transparent !important;
+    color: inherit;
+    font: inherit;
+    letter-spacing: inherit;
+    text-transform: inherit;
+    cursor: default;
+    box-shadow: none;
+    outline: none;
+  }
+
+  .sort-button::after,
+  th[aria-sort="none"] .sort-button::after,
+  th[aria-sort="none"] .sort-button:not(:disabled):is(:hover, :focus)::after {
+    content: none;
+  }
+
+  th[aria-sort="ascending"] .sort-button::after {
+    content: " \2191";
+    display: inline;
+    width: auto;
+    color: inherit;
+    opacity: 1;
+  }
+
+  th[aria-sort="descending"] .sort-button::after {
+    content: " \2193";
+    display: inline;
+    width: auto;
+    color: inherit;
+    opacity: 1;
   }
 }
