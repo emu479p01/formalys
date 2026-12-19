@@ -1,5 +1,7 @@
 mod db;
 mod form;
+mod records;
+mod validation;
 use axum::{
     Json, Router,
     body::Bytes,
@@ -10,6 +12,7 @@ use axum::{
     routing::{get, post},
 };
 use db::{Action, Error, Result};
+use records::Request as Data;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
@@ -128,10 +131,21 @@ fn routes(state: Shared) -> Router {
             "/api/context",
             get(|State(s): State<Shared>| async move { Json(json!(s.context)) }),
         )
+        .route(
+            "/records.css",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+                    include_str!("../../web/records.css"),
+                )
+            }),
+        )
         .route("/api/login", post(api))
         .route("/api/logout", post(api))
         .route("/api/form", get(api).post(api))
         .route("/api/audit", get(api))
+        .route("/api/records", get(api).post(api))
+        .route("/api/members", get(api).post(api))
         .fallback(|| async { Error(404, "not found") })
         .layer(DefaultBodyLimit::max(32768))
         .layer(middleware::from_fn_with_state(state.clone(), guard))
@@ -232,6 +246,14 @@ async fn api(
         let action = match uri.path() {
             "/api/logout" => Action::Logout,
             "/api/audit" => Action::Audit,
+            "/api/records" if method == Method::POST => Action::Data(Data::Change(bytes.to_vec())),
+            "/api/records" => Action::Data(Data::List(
+                axum::extract::Query::try_from_uri(&uri)
+                    .map_err(|_| Error(422, "invalid query"))?
+                    .0,
+            )),
+            "/api/members" if method == Method::POST => Action::Data(Data::Grant(bytes.to_vec())),
+            "/api/members" => Action::Data(Data::Members),
             "/api/form" if method == Method::POST => Action::Save(bytes.to_vec()),
             _ => Action::Read,
         };

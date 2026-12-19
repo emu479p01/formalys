@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Formalys — Form Studio</title>
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/records.css">
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -141,6 +142,11 @@
       </section>
 
       <section id="view-workspace" class="workspace-view" hidden aria-label="Form designer workspace">
+        <nav class="data-tabs" aria-label="App workspace">
+          <button id="tab-designer" aria-pressed="true">Designer</button>
+          <button id="tab-records" aria-pressed="false">Records</button>
+          <button id="tab-members" aria-pressed="false" hidden>App Admin</button>
+        </nav>
         <div class="workspace-toolbar">
           <div class="toolbar-primary">
             <div class="toolbar-meta">
@@ -152,7 +158,7 @@
             </div>
           </div>
 
-          <div class="toolbar-actions">
+          <div class="toolbar-actions" id="design-actions">
             <button id="btn-reload" class="btn btn-quiet" type="button">Reload</button>
             <button id="btn-discard" class="btn btn-secondary" type="button" hidden>Discard changes</button>
             <button id="btn-save" class="btn btn-primary" type="button" hidden>Save revision</button>
@@ -217,7 +223,8 @@
           </div>
         </section>
 
-        <div class="studio-grid">
+        <section id="data-pane" class="data-pane" hidden aria-label="App data"></section>
+        <div class="studio-grid" id="designer-pane">
           <section class="studio-pane editor-pane" aria-labelledby="editor-pane-heading">
             <div class="pane-header">
               <div>
@@ -308,6 +315,7 @@
                   <th scope="col">Time</th>
                   <th scope="col">User</th>
                   <th scope="col">Action</th>
+                  <th scope="col">Target</th>
                   <th scope="col">Revision</th>
                   <th scope="col">Outcome</th>
                 </tr>
