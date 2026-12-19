@@ -140,7 +140,7 @@ apply changed the revision, and rollback with stale `EXPECTED_REV`. Audit must s
 the rejected apply and successful apply.
 
 **Coverage and gaps.** Covered: preview/apply/rollback, optimistic revision check,
-exact-byte binding, admin/access visibility. Gaps: no arbitrary artifact authoring,
+exact-byte binding, admin/access visibility. From 0.16 the Designer covers compatible field evolution while records exist (rename a field, make a required field optional, append choice options and optional fields); incompatible changes are refused with 409. Gaps: no arbitrary artifact authoring, no layers or models,
 no canonical preview diffs, no schema sync/orphan purge, no UI, no change-set
 history beyond Formalys audit requirements, no model reload behavior.
 

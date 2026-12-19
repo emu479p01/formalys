@@ -67,12 +67,12 @@ database stays separate and is not upgraded by the web binary.
 
 Stop every older server and make an offline private backup first, as described
 for schema 5 above. Then start the 0.13 or 0.14 server against the existing
-database (0.14 stays on schema 6 without a migration from 0.13).
+database (0.14 through 0.16 stay on schema 6 without a migration from 0.13).
 After verifying the origin, instance and `ENV`, it upgrades a schema 5 database
 to schema 6 transactionally by adding an empty `saved_views` table. A schema 0,
 3 or 4 database goes through schema 5 to schema 6 in the same way. Records,
 catalog settings, form history, keys and fields are unchanged. Never run 0.12 or
-any older version on a file that 0.13 or 0.14 has opened; to go back, stop the server,
+any older version on a file that 0.13 or a later release has opened; to go back, stop the server,
 restore the backup and start the older binary on it. The simulated CLI database
 is still not upgraded by the web binary.
 
@@ -228,9 +228,10 @@ matching environment and hostname.
    import preview is open, switching tabs, views, search, sort or report filters,
    or leaving the page, warns before discarding it. See
    [CSV record import (0.14)](#csv-record-import-014) below.
-8. **Schema lock.** Field definitions are locked while the app has records,
-   but title edits remain allowed. Conflicting structural changes return
-   `409`.
+8. **Compatible form changes (0.16).** While the app has records, the Designer
+   saves compatible changes: rename fields, make required fields optional,
+   append choice options and append optional fields. Other structural changes
+   return `409`. See [compatible form changes](#compatible-form-changes-016).
 9. **App Admin tab.** In `DEV`, an app administrator can list existing viewers
    of the same app and grant or revoke their data-editing access with
    `POST /api/members` (unchanged from earlier releases). When
@@ -579,6 +580,24 @@ editor access, and `UAT` or `PROD` callers cannot see the controls and receive
   `target: null` and the current form revision, and never log CSV contents,
   filenames, headers or cell values.
 
+## Compatible form changes (0.16)
+
+While records exist, a form save (`POST /api/form`) or restore (`POST /api/restore`)
+is accepted when the new fields are a compatible evolution of the current fields:
+
+- every existing field keeps its position and kind; its label may change;
+- required may change from required to optional, never the reverse;
+- for choice fields, the options start with the current options in the same
+  order and only new options are appended;
+- new fields are appended after the existing ones and must be optional.
+
+Removing, reordering, changing a kind, making a field required, or removing,
+renaming, reordering or inserting choice options is refused with `409` and the
+form and records stay unchanged. With no records, any valid form is accepted.
+When fields are appended, existing records of the same app read back with
+`null` in the new columns; record IDs and revisions do not change. Saved views
+stay valid after a compatible change.
+
 ## Automated option
 
 For automated synthetic checks that exercise the same contract without manual
@@ -602,6 +621,10 @@ with immediate `401` on old sessions and failed login on old keys, `403`
 authorization boundaries, `422` on invalid usernames, and audit entries
 `member.create`, `member.rotate_key` and `member.remove` that never contain
 issued key material.
+
+`python3 scripts/designer-evolve-smoke.py` covers 0.16 compatible form changes
+over loopback HTTPS: accepted and refused changes, records unchanged on
+refusal, null-padded old rows in list, report and CSV, saved views and restore.
 
 `scripts/csv-import-smoke.py` covers 0.14 CSV record import over loopback HTTPS:
 round-trip export from `GET /api/report.csv` into `POST /api/import-csv`
@@ -657,8 +680,8 @@ above.
   for existing viewers in `DEV` and, from 0.15, create viewers (one-time key),
   rotate viewer keys and remove viewers when `manageable` is true. `UAT` and
   `PROD` forms, catalog and
-  records are read-only simulations. Field definitions stay locked while
-  records exist, except for title edits.
+  records are read-only simulations. Field changes while records exist follow
+  the compatible-change rule in [compatible form changes](#compatible-form-changes-016).
 - Export contains no keys or grants. JSON transfer packages and 0.14 CSV imports
   are each limited to 100 rows and 24000 bytes and append fresh rows without
   overwriting existing records (JSON packages remap references within the
@@ -666,8 +689,8 @@ above.
   Neither local format makes any EMU compatibility claim.
 - Never run older versions against an upgraded database; stop servers and keep
   a private offline backup first. Opening a schema 0, 3 or 4 database with
-  0.5 upgrades it transactionally to schema 5, and with 0.13 or 0.14 to
-  schema 6 (0.14 stays on schema 6).
+  0.5 upgrades it transactionally to schema 5, and with 0.13 through 0.16 to
+  schema 6 (0.14 through 0.16 stay on schema 6).
 - Saved views are per app and hold only a search, sort and value filter. They
   are not part of the records JSON or CSV export or import in 0.13 or 0.14.
 - No third-party web resources, external dependencies, inline scripts or

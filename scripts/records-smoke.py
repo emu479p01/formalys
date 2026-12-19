@@ -341,12 +341,13 @@ def check_field_lock(client: Any, cookie: str, failures: list[str]) -> int:
         body=WEB["form_payload"](
             revision,
             str(form.get("title", "Inventory records")),
-            FORM_FIELDS + [{"label": "Note", "kind": "text", "required": False}],
+            # Removing a field stays incompatible in 0.16 while rows exist.
+            FORM_FIELDS[:-1],
         ),
         cookie=cookie,
         extra_headers=scope("alice", "inventory"),
     )
-    expect(denied(locked, {409}), "structural form change with rows was not 409", failures)
+    expect(denied(locked, {409}), "incompatible form change with rows was not 409", failures)
     titled = client.request(
         "POST",
         "/api/form",

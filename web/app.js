@@ -50,6 +50,11 @@ let historyPage = 1,
 let catalogSaved,
   catalogDraft,
   catalogDirty = false;
+let appRecordsTotal = 0,
+  appRecordsScope = "",
+  appRecordsLoadSeq = 0;
+const DESIGNER_LOCK_NOTE =
+  "This app has records. You can rename fields, make required fields optional, add choice options at the end and add optional fields at the end.";
 let importPreview = null;
 let csvImportPreview = null;
 let issuedMemberKey = null;
@@ -429,7 +434,13 @@ function openForm(data, catalog, options = {}) {
   $("form-title-input").value = draft.title;
   renderCatalog();
   applyMenuTabs();
+  appRecordsLoadSeq++;
+  // Unknown (null) counts as having records until the count arrives, so no
+  // control is briefly enabled that the server would refuse.
+  if (appRecordsScope !== scope) appRecordsTotal = null;
+  appRecordsScope = scope;
   renderFields();
+  void refreshAppRecordsTotal();
   if (!options.skipHistory) void loadHistory(1);
 }
 function historyFieldKey(f) {
@@ -760,19 +771,99 @@ function onKindChange(field, kind) {
   if (kind !== "choice") delete field.options;
   renderFields();
 }
+function appHasRecords() {
+  return appRecordsTotal !== 0;
+}
+function appRecordsKnownPresent() {
+  return appRecordsTotal > 0;
+}
+function noteAppRecordsTotal(total) {
+  if (!saved) return;
+  appRecordsTotal = total;
+  appRecordsScope = saved.user + "/" + saved.app;
+  const note = $("designer-lock-note");
+  if (note) note.hidden = !appRecordsKnownPresent();
+  if (!$("designer-pane").hidden) renderFields();
+}
+async function refreshAppRecordsTotal() {
+  if (!saved) return;
+  const scope = saved.user + "/" + saved.app;
+  const seq = ++appRecordsLoadSeq;
+  try {
+    const data = await request("records?" + new URLSearchParams({ page: "1" }));
+    if (
+      seq !== appRecordsLoadSeq ||
+      !saved ||
+      saved.user + "/" + saved.app !== scope
+    )
+      return;
+    noteAppRecordsTotal(data.total ?? 0);
+  } catch (e) {
+    if ([401, 412].includes(e.status)) failure(e);
+  }
+}
+function ensureDesignerLockNote() {
+  let note = $("designer-lock-note");
+  if (!note) {
+    note = el("p", "designer-lock-note", DESIGNER_LOCK_NOTE);
+    note.id = "designer-lock-note";
+    note.setAttribute("role", "note");
+    $("field-list").before(note);
+  }
+  return note;
+}
+function designerFieldLocks(i) {
+  const locks = {
+    kind: false,
+    remove: false,
+    moveUp: false,
+    moveDown: false,
+    required: false,
+    choiceBaselines: null,
+  };
+  if (!appHasRecords() || !saved) return locks;
+  const baselineLen = saved.fields.length;
+  if (i >= baselineLen) {
+    locks.required = true;
+    // Moving the first new field up would swap it with a saved field.
+    locks.moveUp = i === baselineLen;
+    return locks;
+  }
+  const baseline = saved.fields[i];
+  locks.kind = true;
+  locks.remove = true;
+  locks.moveUp = true;
+  locks.moveDown = true;
+  if (!baseline.required) locks.required = true;
+  if (baseline.kind === "choice")
+    locks.choiceBaselines = [...(baseline.options || [])];
+  return locks;
+}
+function mergeLockedChoiceInput(raw, baseline) {
+  const lines = raw.split("\n");
+  if (lines.length < baseline.length) return baseline.join("\n");
+  for (let j = 0; j < baseline.length; j++) {
+    if (lines[j] !== baseline[j])
+      return [...baseline, ...lines.slice(baseline.length)].join("\n");
+  }
+  return raw;
+}
 function renderFields(focus) {
+  const lockNote = ensureDesignerLockNote();
+  lockNote.hidden = !appRecordsKnownPresent();
   const list = $("field-list");
   list.replaceChildren();
   draft.fields.forEach((f, i) => {
+    const locks = designerFieldLocks(i);
     const li = el("li", "field-card");
     const top = el("div", "field-card-top");
     top.append(el("span", "field-index", "Field " + (i + 1)));
     const tools = el("div", "field-row-actions");
     if (saved.editable) {
       for (const [title, delta, disabled] of [
-        ["Move up", -1, i === 0],
-        ["Move down", 1, i === draft.fields.length - 1],
-        ["Remove", 0, draft.fields.length === 1],
+        ["Move up", -1, i === 0 || locks.moveUp],
+        ["Move down", 1, i === draft.fields.length - 1 || locks.moveDown],
+        ["Remove", 0, draft.fields.length === 1 || locks.remove],
       ]) {
         const button = el(
           "button",
@@ -806,13 +897,16 @@ function renderFields(focus) {
         new Option(k[0].toUpperCase() + k.slice(1), k),
       );
     kind.value = f.kind;
-    kind.disabled = !saved.editable;
+    kind.disabled = !saved.editable || locks.kind;
     kind.onchange = () => onKindChange(f, kind.value);
     const toggle = el("label", "required-toggle", "Required");
     const box = el("input");
     box.type = "checkbox";
-    box.checked = f.required;
-    box.disabled = !saved.editable;
+    if (locks.required) {
+      f.required = false;
+      box.checked = false;
+    } else box.checked = f.required;
+    box.disabled = !saved.editable || locks.required;
     box.onchange = () => {
       f.required = box.checked;
       update();
@@ -826,10 +920,22 @@ function renderFields(focus) {
       options.value = (f.options || []).join("\n");
       options.placeholder = "One option per line (2–30 unique values)";
       options.oninput = () => {
-        f.options = options.value
-          .split("\n")
-          .map((line) => line.trim())
-          .filter(Boolean);
+        let raw = options.value;
+        if (locks.choiceBaselines) {
+          raw = mergeLockedChoiceInput(raw, locks.choiceBaselines);
+          if (raw !== options.value) options.value = raw;
+          const extras = raw
+            .split("\n")
+            .slice(locks.choiceBaselines.length)
+            .map((line) => line.trim())
+            .filter(Boolean);
+          f.options = [...locks.choiceBaselines, ...extras];
+        } else {
+          f.options = raw
+            .split("\n")
+            .map((line) => line.trim())
+            .filter(Boolean);
+        }
         update();
       };
       grid.append(control("Choices", options));
@@ -2351,6 +2457,9 @@ async function listRecords(
     "records?" + new URLSearchParams(recordsListQuery(page, q, sort, filter)),
   );
   if (seq !== recordsLoadSeq || scope !== reportScope()) return;
+  // A filtered total only proves records exist; it never proves there are none.
+  if ((!q && !filter) || (result.total ?? 0) > 0)
+    noteAppRecordsTotal(result.total ?? 0);
   recordsAppliedQ = q;
   recordsAppliedSort = normalizeRecordsSort(result.sort) ?? sort;
   recordsAppliedFilter = normalizeRecordsFilter(result.filter);

@@ -136,14 +136,49 @@ fn event(db: &Connection, app: &str, user: &str, action: &str, rev: i64, ok: boo
     )?;
     Ok(())
 }
-/// Fields are locked while the app holds any record.
-fn locked(db: &Connection, app: &str, current: &Form, next: &Form) -> Result<bool> {
-    Ok(next.fields != current.fields
-        && db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM records WHERE app=?)",
-            [app],
-            |r| r.get::<_, bool>(0),
-        )?)
+/// Whether `next` only evolves `current` in ways stored records survive: same kinds,
+/// required never tightened, choice options only appended, new fields appended optional.
+fn compatible(current: &Form, next: &Form) -> bool {
+    next.fields.len() >= current.fields.len()
+        && current.fields.iter().zip(&next.fields).all(|(old, new)| {
+            old.kind == new.kind
+                && (old.required || !new.required)
+                && match (&old.options, &new.options) {
+                    (None, None) => true,
+                    (Some(old), Some(new)) => new.starts_with(old),
+                    _ => false,
+                }
+        })
+        && next.fields[current.fields.len()..]
+            .iter()
+            .all(|field| !field.required)
+}
+/// Apply the compatibility rule while the app holds records and pad every stored
+/// record with null for appended fields. The caller owns the transaction.
+fn evolve(db: &Connection, app: &str, current: &Form, next: &Form) -> Result<bool> {
+    if next.fields == current.fields {
+        return Ok(true);
+    }
+    let records: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM records WHERE app=?)",
+        [app],
+        |r| r.get(0),
+    )?;
+    if !records {
+        return Ok(true);
+    }
+    if !compatible(current, next) {
+        return Ok(false);
+    }
+    for len in current.fields.len()..next.fields.len() {
+        // Idempotent: only rows still shorter than the new width are touched.
+        db.execute(
+            "UPDATE records SET body=json_insert(body,'$[#]',NULL)
+            WHERE app=? AND json_array_length(body)<=?",
+            params![app, len as i64],
+        )?;
+    }
+    Ok(true)
 }
 const LOCKED: Error = Error(409, "fields locked while records exist");
 /// Publish the next revision and keep its snapshot. The caller owns the transaction.
@@ -268,7 +303,7 @@ pub fn scoped(
                 _ if !editable => Err(FORBIDDEN),
                 None => Err(Error(422, "expected revision and source")),
                 Some(r) => history::restored(&tx, &app, &form, &r).and_then(|next| {
-                    if locked(&tx, &app, &form, &next)? {
+                    if !evolve(&tx, &app, &form, &next)? {
                         return Err(LOCKED);
                     }
                     publish(&tx, &app, &user, next, Some(r.source))
@@ -303,10 +338,10 @@ pub fn scoped(
                 let accepted = match proposed {
                     _ if !editable => Err(Error(403, "read-only form")),
                     Ok(f) if f.valid() && f.revision == form.revision => {
-                        if locked(&tx, &app, &form, &f)? {
-                            Err(LOCKED)
-                        } else {
+                        if evolve(&tx, &app, &form, &f)? {
                             Ok(f)
+                        } else {
+                            Err(LOCKED)
                         }
                     }
                     Ok(f) if f.valid() => Err(Error(409, "form changed, reload before saving")),
@@ -985,7 +1020,6 @@ mod tests {
         let preview = import(&mut db, &c, &t, &json!({"package":export_before})).unwrap();
         let before = dump(&db);
         for (body, status) in [
-            (back(4, 3), 409),
             (back(3, 1), 409),
             (back(4, 4), 409),
             (back(4, 9), 404),
@@ -3556,5 +3590,272 @@ mod tests {
                 .iter()
                 .any(|(target, ok, _)| target.as_deref() == Some("alice") && !*ok)
         );
+    }
+
+    /// Save a form with records present; the revision is read from the stored form.
+    fn evolve_save(db: &mut Connection, c: &Context, t: &str, fields: Value) -> Result<Value> {
+        let revision = load(db, "inventory").unwrap().revision;
+        save(
+            db,
+            c,
+            t,
+            &json!({"revision":revision,"title":"Inventory","fields":fields}),
+        )
+    }
+    fn base_fields() -> Value {
+        json!([
+            {"label":"Name","kind":"text","required":true},
+            {"label":"Colour","kind":"choice","required":false,"options":["Red","Blue"]},
+            {"label":"Qty","kind":"number","required":false}])
+    }
+    /// An app with the base form and two records, plus a record in another app.
+    fn evolving() -> (Connection, Context, String) {
+        let (mut db, c, t) = setup();
+        evolve_save(&mut db, &c, &t, base_fields()).unwrap();
+        for v in [json!(["one", "Red", 1]), json!(["two", null, null])] {
+            change(
+                &mut db,
+                &c,
+                &t,
+                json!({"op":"create","revision":2,"values":v}),
+            )
+            .unwrap();
+        }
+        session(&mut db, &c, "other", "designer", "other");
+        insert(&db, "other", &json!(["theirs"]));
+        (db, c, t)
+    }
+    fn with(mut fields: Value, f: impl FnOnce(&mut Vec<Value>)) -> Value {
+        f(fields.as_array_mut().unwrap());
+        fields
+    }
+
+    #[test]
+    fn compatible_changes_are_accepted_and_pad_stored_rows() {
+        let (mut db, c, t) = evolving();
+        let other = bodies(&db, "other");
+        // Label rename, required to optional, appended options.
+        let step = with(base_fields(), |f| {
+            f[0]["label"] = json!("Item");
+            f[0]["required"] = json!(false);
+            f[1]["options"] = json!(["Red", "Blue", "Green"]);
+        });
+        evolve_save(&mut db, &c, &t, step).unwrap();
+        assert_eq!(bodies(&db, "inventory")[0], r#"["one","Red",1]"#);
+        // One appended optional field of each kind, including reference and checkbox.
+        let wide = with(load_fields(&db), |f| {
+            for (label, kind) in [
+                ("Note", "text"),
+                ("Count", "number"),
+                ("Due", "date"),
+                ("Done", "checkbox"),
+                ("Parent", "reference"),
+            ] {
+                f.push(json!({"label":label,"kind":kind,"required":false}));
+            }
+            f.push(json!({"label":"Size","kind":"choice","required":false,"options":["S","L"]}));
+        });
+        let saved = evolve_save(&mut db, &c, &t, wide).unwrap();
+        assert_eq!(saved["revision"], 4);
+        let width = load(&db, "inventory").unwrap().fields.len();
+        assert_eq!(width, 9);
+        assert_eq!(
+            bodies(&db, "inventory"),
+            [
+                r#"["one","Red",1,null,null,null,null,null,null]"#,
+                r#"["two",null,null,null,null,null,null,null,null]"#
+            ]
+        );
+        // Ids, versions and record form revisions stay.
+        let meta: Vec<(i64, i64, i64)> = db
+            .prepare(
+                "SELECT id,version,form_revision FROM records WHERE app='inventory' ORDER BY id",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(meta.iter().all(|m| m.1 == 1 && m.2 == 2));
+        assert_eq!(bodies(&db, "other"), other);
+        // Readers see the new columns blank for old rows.
+        let list = call(&mut db, &c, &t, Data::List(Default::default())).unwrap();
+        for r in list["records"].as_array().unwrap() {
+            assert_eq!(r["values"].as_array().unwrap().len(), width);
+        }
+        let rep = report(&mut db, &c, &t, "").unwrap();
+        assert!(
+            rep["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r["values"].as_array().unwrap().len() == width)
+        );
+        let (_, text) = csv(&mut db, &c, &t, "").unwrap();
+        assert!(text.contains("\"Note\",\"Count\",\"Due\",\"Done\",\"Parent\",\"Size\""));
+        assert!(text.contains(",\"1\",\"\",\"\",\"\",\"\",\"\",\"\"\r\n"));
+        let sum = call(
+            &mut db,
+            &c,
+            &t,
+            Data::ReportSummary(Some(Default::default())),
+        )
+        .unwrap();
+        let done = sum["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["label"] == "Done")
+            .unwrap()
+            .clone();
+        assert_eq!(done["counts"][2], json!({"value":null,"count":2}));
+        let package = export(&mut db, &c, &t).unwrap();
+        assert!(
+            package["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r["values"].as_array().unwrap().len() == width)
+        );
+        // A new record can set the appended field.
+        let mut values = vec![json!("three"), json!("Green"), json!(2)];
+        values.extend([
+            json!("n"),
+            json!(5),
+            json!("2026-01-02"),
+            json!(true),
+            json!(1),
+            json!("L"),
+        ]);
+        change(
+            &mut db,
+            &c,
+            &t,
+            json!({"op":"create","revision":4,"values":values}),
+        )
+        .unwrap();
+        // CSV import with the new header works.
+        let text = "Item,Colour,Qty,Note,Count,Due,Done,Parent,Size\nfour,,,hi,,,,,\n";
+        let preview = import_csv(&mut db, &c, &t, &json!({"csv":text})).unwrap();
+        import_csv(
+            &mut db,
+            &c,
+            &t,
+            &json!({"csv":text,"token":preview["token"]}),
+        )
+        .unwrap();
+        assert_eq!(total(&db, "inventory"), 4);
+    }
+    fn load_fields(db: &Connection) -> Value {
+        json!(load(db, "inventory").unwrap().fields)
+    }
+
+    #[test]
+    fn incompatible_changes_are_refused_and_leave_everything_unchanged() {
+        let (mut db, c, t) = evolving();
+        let before = dump(&db);
+        let cases = [
+            with(base_fields(), |f| {
+                f.pop();
+            }),
+            with(base_fields(), |f| f.swap(1, 2)),
+            with(base_fields(), |f| f[2]["kind"] = json!("text")),
+            with(base_fields(), |f| f[2]["required"] = json!(true)),
+            with(base_fields(), |f| f[1]["options"] = json!(["Red", "Green"])),
+            with(base_fields(), |f| f[1]["options"] = json!(["Blue", "Red"])),
+            with(base_fields(), |f| {
+                f[1]["options"] = json!(["Red", "Mid", "Blue"])
+            }),
+            with(base_fields(), |f| {
+                f.push(json!({"label":"Must","kind":"text","required":true}))
+            }),
+            with(base_fields(), |f| {
+                f.insert(1, json!({"label":"Mid","kind":"text","required":false}))
+            }),
+            with(base_fields(), |f| {
+                f[0]["kind"] = json!("choice");
+                f[0]["options"] = json!(["a", "b"]);
+            }),
+        ];
+        for fields in cases {
+            let err = evolve_save(&mut db, &c, &t, fields.clone()).unwrap_err();
+            assert_eq!(
+                (err.0, err.1),
+                (409, "fields locked while records exist"),
+                "{fields}"
+            );
+        }
+        // Only audit rows were added.
+        let after = dump(&db);
+        let (old, new) = after.split_at(before.len());
+        assert_eq!(old, before);
+        assert!(new.iter().all(|row| row.ends_with("save")));
+        assert_eq!(load(&db, "inventory").unwrap().revision, 2);
+        assert_eq!(
+            bodies(&db, "inventory"),
+            [r#"["one","Red",1]"#, r#"["two",null,null]"#]
+        );
+    }
+
+    #[test]
+    fn saved_views_survive_compatible_changes() {
+        let (mut db, c, t) = evolving();
+        views_post(
+            &mut db,
+            &c,
+            &t,
+            json!({"op":"create","name":"red","q":"","sort":{"by":0,"dir":"asc"},
+                "filter":{"field":1,"value":"Red"}}),
+        )
+        .unwrap();
+        let wide = with(base_fields(), |f| {
+            f[1]["label"] = json!("Shade");
+            f[1]["options"] = json!(["Red", "Blue", "Green"]);
+            f.push(json!({"label":"Note","kind":"text","required":false}));
+        });
+        evolve_save(&mut db, &c, &t, wide).unwrap();
+        assert_eq!(views_get(&mut db, &c, &t)[0]["valid"], true);
+    }
+
+    #[test]
+    fn restore_follows_the_compatibility_rule_against_the_current_form() {
+        let (mut db, c, t) = evolving();
+        // Revision 2 holds the three base fields; widen twice.
+        let wide = with(base_fields(), |f| {
+            f.push(json!({"label":"Note","kind":"text","required":false}))
+        });
+        evolve_save(&mut db, &c, &t, wide).unwrap();
+        let wider = with(load_fields(&db), |f| {
+            f.push(json!({"label":"Done","kind":"checkbox","required":false}))
+        });
+        evolve_save(&mut db, &c, &t, wider).unwrap();
+        // Restoring a shorter revision would drop fields.
+        let before = dump(&db);
+        let err = restore(&mut db, &c, &t, &back(4, 3)).unwrap_err();
+        assert_eq!((err.0, err.1), (409, "fields locked while records exist"));
+        assert_eq!(load(&db, "inventory").unwrap().revision, 4);
+        assert_eq!(dump(&db)[..before.len() - 1], before[..before.len() - 1]);
+        // The current revision and shorter ones are refused.
+        assert_eq!(restore(&mut db, &c, &t, &back(4, 4)).unwrap_err().0, 409);
+        assert_eq!(restore(&mut db, &c, &t, &back(4, 2)).unwrap_err().0, 409);
+    }
+
+    #[test]
+    fn restore_of_a_compatible_longer_revision_pads_rows() {
+        let (mut db, c, t) = evolving();
+        let wide = with(base_fields(), |f| {
+            f.push(json!({"label":"Note","kind":"text","required":false}))
+        });
+        evolve_save(&mut db, &c, &t, wide).unwrap();
+        // Records exist, so build the shorter current form through an unlocked app.
+        db.execute("DELETE FROM records WHERE app='inventory'", [])
+            .unwrap();
+        evolve_save(&mut db, &c, &t, base_fields()).unwrap();
+        insert(&db, "inventory", &json!(["solo", null, null]));
+        assert_eq!(
+            restore(&mut db, &c, &t, &back(4, 3)).unwrap()["revision"],
+            5
+        );
+        assert_eq!(bodies(&db, "inventory"), [r#"["solo",null,null,null]"#]);
     }
 }
