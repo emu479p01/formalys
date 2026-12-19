@@ -1155,7 +1155,11 @@ function mountRecordsViewsUi(toolbar, page, q, listSort) {
     const previous = recordsAppliedViewId ? String(recordsAppliedViewId) : "";
     if (chosen === previous) return;
     if (!chosen) {
-      clearRecordsAppliedView();
+      viewSelect.value = previous;
+      confirmLoss(async () => {
+        clearRecordsAppliedView();
+        await listRecords(1, "", { ...RECORDS_SORT_DEFAULT }, null);
+      });
       return;
     }
     const view = recordsViewsList.find((v) => String(v.id) === chosen);
@@ -1204,7 +1208,7 @@ function mountRecordsViewsUi(toolbar, page, q, listSort) {
       nameInput.id = "view-name";
       nameInput.maxLength = 60;
       nameInput.setAttribute("aria-label", "View name");
-      const err = el("p", "view-save-error", "");
+      const err = el("p", "view-error", "");
       err.hidden = true;
       const saveGo = el("button", "btn btn-sm btn-primary", "Save");
       saveGo.type = "submit";
