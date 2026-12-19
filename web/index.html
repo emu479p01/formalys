@@ -262,6 +262,28 @@
               </div>
             </fieldset>
 
+            <section id="core-review-panel" class="core-review-panel" hidden aria-labelledby="core-review-heading">
+              <div class="pane-header core-review-header">
+                <div>
+                  <p class="eyebrow">Shared core</p>
+                  <h2 id="core-review-heading" class="section-subheading">Installed versions</h2>
+                </div>
+                <button id="btn-core-review-refresh" class="btn btn-quiet btn-sm" type="button">Refresh</button>
+              </div>
+              <p id="core-review-meta" class="body-copy"></p>
+              <p id="core-review-error" class="inline-error inline-error-block" role="alert" hidden></p>
+              <div class="core-review-controls">
+                <label for="core-review-version" class="field-label">Compare version</label>
+                <select id="core-review-version" class="text-input core-review-select"></select>
+              </div>
+              <div id="core-review-impact" class="core-review-impact" hidden aria-live="polite">
+                <h3 class="core-review-impact-heading">Change preview</h3>
+                <dl id="core-review-impact-meta" class="core-review-impact-meta"></dl>
+                <div id="core-review-impact-sections" class="core-review-impact-sections"></div>
+              </div>
+              <p id="core-review-operator" class="core-review-operator-note body-copy"></p>
+            </section>
+
             <div class="title-block">
               <div class="label-row">
                 <label for="form-title-input" class="field-label">Form title</label>

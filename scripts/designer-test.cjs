@@ -415,6 +415,12 @@ let lastFormGetLayer = null;
 let formLayerGetLog = [];
 let lastFormPostLayer = null;
 let formLayerSaveError = null;
+let coreReviewRequests = [];
+let coreReviewVersions = [1, 2, 3];
+let coreReviewListDelay = null;
+let coreReviewImpactDelay = null;
+let coreReviewListError = null;
+let coreReviewImpactError = null;
 let auth = false,
   editable = true,
   form = {
@@ -826,6 +832,77 @@ w.fetch = async (path, opts) => {
           restored_from,
         }),
       ),
+    });
+  }
+  if (path === "/api/core-review") {
+    assert.equal(opts.method, "POST");
+    assert.equal(opts.headers["X-Formalys-Scope"], "alice/inventory");
+    const body = JSON.parse(opts.body || "{}");
+    coreReviewRequests.push(structuredClone(body));
+    if (!formBoundLayers)
+      return send({ error: "app is not bound to a core" }, 409);
+    const core = formBoundLayers.core;
+    const current_version = formBoundLayers.version;
+    const finishList = (payload, status = 200) => {
+      if (coreReviewListDelay)
+        return new Promise((resolve) =>
+          setTimeout(() => resolve(send(payload, status)), coreReviewListDelay),
+        );
+      return send(payload, status);
+    };
+    if (body.version === undefined) {
+      if (coreReviewListError)
+        return finishList({ error: coreReviewListError }, 422);
+      return finishList({
+        core,
+        current_version,
+        versions: [...coreReviewVersions],
+      });
+    }
+    const version = Number(body.version);
+    const finishImpact = (payload, status = 200) => {
+      if (coreReviewImpactDelay)
+        return new Promise((resolve) =>
+          setTimeout(() => resolve(send(payload, status)), coreReviewImpactDelay),
+        );
+      return send(payload, status);
+    };
+    if (coreReviewImpactError)
+      return finishImpact({ error: coreReviewImpactError }, 409);
+    if (!coreReviewVersions.includes(version))
+      return finishImpact({ error: "unknown core version" }, 404);
+    if (version <= current_version)
+      return finishImpact(
+        { error: "app is already at this core version or newer" },
+        409,
+      );
+    return finishImpact({
+      core,
+      current_version,
+      versions: [...coreReviewVersions],
+      impact: {
+        app: form.app,
+        core,
+        from_version: current_version,
+        to_version: version,
+        app_revision: form.revision,
+        records: rows.length,
+        title: form.title,
+        added: [
+          {
+            id: "isv.new",
+            label: "New shelf",
+            kind: "text",
+            required: false,
+          },
+        ],
+        relabelled: [
+          { id: "isv.item", from: "Product", to: "SKU" },
+        ],
+        options_added: [],
+        removed: [],
+        options_removed: [],
+      },
     });
   }
   if (path === "/api/form" || path.startsWith("/api/form?")) {
@@ -2640,7 +2717,7 @@ function fill(el, value) {
   assert.equal(afterReload.cells[1].textContent, "Red");
   assert.equal(afterReload.cells[3].textContent, "W-1");
   formBoundLayers = {
-    core: "core.inventory",
+    core: "inventory",
     version: 2,
     owners: {
       "isv.item": "ISV",
@@ -2687,6 +2764,7 @@ function fill(el, value) {
   await flush(16);
   assert(!$("layer-selector").hidden, "bound form shows layer selector");
   assert($("layer-cus").checked, "defaults to highest editable layer");
+  assert($("core-review-panel").hidden, "core review only on DEV layer");
   const badges = [...d.querySelectorAll(".field-owner-badge")].map(
     (n) => n.textContent,
   );
@@ -2711,6 +2789,64 @@ function fill(el, value) {
   assert($("readonly-banner").hidden);
   assert(!$("btn-save").hidden);
   assert.equal($("field-list").children.length, 3);
+  await flush(16);
+  assert(!$("core-review-panel").hidden, "core review on DEV layer");
+  assert(
+    $("core-review-meta").textContent.includes("version 2"),
+    "core review meta",
+  );
+  assert(
+    coreReviewRequests.some((r) => !Object.prototype.hasOwnProperty.call(r, "version")),
+    "listed installed versions",
+  );
+  const coreReviewSelect = $("core-review-version");
+  assert(
+    [...coreReviewSelect.options].some((o) => o.value === "3" && !o.disabled),
+    "newer installed version selectable",
+  );
+  coreReviewSelect.value = "3";
+  coreReviewSelect.dispatchEvent(new w.Event("change", { bubbles: true }));
+  await flush(20);
+  assert(!$("core-review-impact").hidden, "impact visible");
+  assert(
+    $("core-review-impact-sections").textContent.includes("New shelf"),
+    "impact lists added fields",
+  );
+  assert(
+    $("core-review-operator").textContent.includes("offline operator"),
+    "operator workflow guidance",
+  );
+  coreReviewImpactError = "<unsafe>";
+  coreReviewSelect.value = "3";
+  coreReviewSelect.dispatchEvent(new w.Event("change", { bubbles: true }));
+  await flush(20);
+  assert(
+    $("core-review-error").textContent.includes("<unsafe>"),
+    "server error shown as text",
+  );
+  assert.equal(
+    $("core-review-error").innerHTML.includes("<script"),
+    false,
+    "error is not parsed as HTML",
+  );
+  coreReviewImpactError = null;
+  coreReviewImpactDelay = 50;
+  coreReviewSelect.value = "3";
+  coreReviewSelect.dispatchEvent(new w.Event("change", { bubbles: true }));
+  await flush(10);
+  await switchLayer("CUS");
+  await flush(80);
+  assert(
+    $("core-review-impact").hidden,
+    "in-flight impact preview discarded after leaving DEV layer",
+  );
+  assert(
+    $("core-review-panel").hidden,
+    "core review hides outside DEV layer",
+  );
+  coreReviewImpactDelay = null;
+  await switchLayer("DEV");
+  await flush(24);
   fill($("form-title-input"), "Catalog (DEV)");
   $("layer-isv").click();
   assert(!$("confirm-bar").hidden, "dirty layer switch requires confirmation");
@@ -2766,7 +2902,7 @@ function fill(el, value) {
   formBoundLayers = null;
   formLayerTitles = { ISV: null, LOC: null, DEV: null, CUS: null };
   console.log(
-    "DOM pass: Designer, form history, catalog settings, choice/reference, compatible field evolution with records, stable field IDs with reorder, bound form layers, Records transfer, CSV import, App Admin, App Admin viewer lifecycle, record sort, record reports, record summary, summary field filter, saved record views",
+    "DOM pass: Designer, form history, catalog settings, choice/reference, compatible field evolution with records, stable field IDs with reorder, bound form layers, core version review, Records transfer, CSV import, App Admin, App Admin viewer lifecycle, record sort, record reports, record summary, summary field filter, saved record views",
   );
 })().catch((e) => {
   console.error(e);
