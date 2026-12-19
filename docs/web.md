@@ -741,19 +741,40 @@ disabled with the note "Save first to see layer history".
    opens with a heading that receives focus. It calls
    `GET /api/field-provenance` for the selected layer and the saved revision. It
    does not change the selected layer, the draft or the field list.
-2. **Read.** The panel shows the field ID, owner layer, kind and required flag, then
-   one step for each layer from the owner through the selected layer. Each step is
-   **Defined**, **Changed** or **Inherited**, with its label override and the options
-   it added or found already present. The last section gives the effective label and
-   options, with the origin layer of each option.
-3. **Saved state.** A banner reads "Saved state, revision N, viewed through <layer>".
+2. **Read.** The panel shows the field ID, owner layer, kind and required flag—plus,
+   for a field owned by a layer below the selected layer, the **Inherited label** and
+   its source layer (`<label> (from <layer>)`)—then one step for each layer from the
+   owner through the selected layer. Each step is **Defined**, **Changed** or
+   **Inherited**, with its label override and the options it added or found already
+   present. The last section gives the effective label and options, with the origin
+   layer of each option.
+3. **Restore an inherited label (0.23).** In `DEV`, when you can edit the selected
+   layer and that layer's step has a saved label override on a lower-layer field, the
+   panel offers **Use inherited label** (`.field-inherit-label-btn`). Choosing it
+   updates the in-memory draft only and sends no request: it sets the field's draft
+   label to the inherited label, marks the field card with **Inheriting label on save**
+   (`.field-inherit-note`), disables the button ("Will revert to inherited label on
+   save."), and marks the draft dirty (even when the saved override had the same text
+   as the inherited label). Typing a custom label in that field's label input cancels
+   the pending revert. Choose **Save revision** to send `POST /api/form?layer=L` with
+   `inherit_labels`, clearing the layer's saved label override while keeping its
+   appended choice options, other patches, higher layers, stable field IDs, existing
+   records and unrelated edits in the same save so future lower-layer renames and core
+   upgrades propagate. Revision conflicts (`409`, where **Keep draft for review**
+   preserves pending `inherit_labels`), layer label clashes (`409`), dirty-draft
+   warnings on layer switch or reload, and `layer.save` activity logging apply as usual.
+   Web schema stays 9 and no new permission or grant is added.
+4. **Saved state.** A banner reads "Saved state, revision N, viewed through <layer>".
    If the draft is dirty, it also reads "Your unsaved changes are not included."
-4. **Stale responses.** If the saved form changed, the panel shows "The saved form
+5. **Stale responses.** If the saved form changed, the panel shows "The saved form
    changed. Reload the form to see current layer history." Reload to see the current
    state. The draft is kept. A field that is hidden through the selected layer shows
    "This field is not available through <layer>."
-5. **Close.** Escape or **Close** closes the panel and returns focus to the button
+6. **Close.** Escape or **Close** closes the panel and returns focus to the button
    that opened it.
 
-The request and its response are in [web-contract.md](web-contract.md#022-field-layer-history).
-The rules for which fields are shown are in [Shared form cores](shared-form-cores.md#field-layer-history).
+The requests and responses are in [web-contract.md](web-contract.md#022-field-layer-history)
+and [web-contract.md](web-contract.md#023-restore-inherited-field-labels).
+The rules for which fields and actions are shown are in
+[Shared form cores](shared-form-cores.md#field-layer-history) and
+[Restore an inherited field label](shared-form-cores.md#restore-an-inherited-field-label).
