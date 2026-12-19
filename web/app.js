@@ -39,6 +39,13 @@ let saved,
   latest,
   dirty = false,
   busy = false;
+let historyAllowed = false,
+  historyPage = 1,
+  historyMore = false,
+  historyItems = [],
+  historySelected = null,
+  historySnapshot = null,
+  historyLoadSeq = 0;
 let catalogSaved,
   catalogDraft,
   catalogDirty = false;
@@ -120,8 +127,23 @@ function signOut(message = "") {
     "catalog-form",
     "compare-draft-fields",
     "compare-server-fields",
+    "history-list",
+    "history-compare-current-fields",
+    "history-compare-selected-fields",
   ])
     $(id).replaceChildren();
+  historyAllowed = false;
+  historyPage = 1;
+  historyMore = false;
+  historyItems = [];
+  historySelected = null;
+  historySnapshot = null;
+  show("history-panel", false);
+  show("history-compare", false);
+  show("history-actions", false);
+  show("history-pager", false);
+  show("history-empty", false);
+  alertBox("history-error", "");
   $("form-title-input").value = "";
   for (const id of [
     "session-identity",
@@ -347,7 +369,199 @@ function openForm(data, catalog) {
   renderCatalog();
   applyMenuTabs();
   renderFields();
+  void loadHistory(1);
 }
+function historyFieldKey(f) {
+  return JSON.stringify(fieldShape(f));
+}
+function historyFormSignature(data) {
+  return JSON.stringify({
+    title: data.title,
+    fields: data.fields.map(historyFieldKey),
+  });
+}
+function renderHistoryCompare() {
+  const compare = $("history-compare");
+  const actions = $("history-actions");
+  if (!historySnapshot || !saved) {
+    show("history-compare", false);
+    show("history-actions", false);
+    return;
+  }
+  const current = formData(saved);
+  const selected = formData(historySnapshot);
+  text("history-compare-current-rev", "REV " + current.revision);
+  text("history-compare-selected-rev", "REV " + selected.revision);
+  text("history-compare-current-title", current.title);
+  text("history-compare-selected-title", selected.title);
+  const changed = new Set();
+  if (current.title !== selected.title) changed.add("title");
+  const curFields = current.fields.map(historyFieldKey);
+  const selFields = selected.fields.map(historyFieldKey);
+  const max = Math.max(curFields.length, selFields.length);
+  for (let i = 0; i < max; i++) {
+    if (curFields[i] !== selFields[i]) changed.add("field:" + i);
+  }
+  function fieldLines(fields, prefix) {
+    return fields.map((f, i) => {
+      let extra = "";
+      if (f.kind === "choice" && f.options)
+        extra = " · " + f.options.join(", ");
+      const item = el(
+        "li",
+        "compare-field-item" + (changed.has("field:" + i) ? " history-changed" : ""),
+        f.label + " · " + f.kind + extra + (f.required ? " *" : ""),
+      );
+      item.dataset.historyFieldIndex = String(i);
+      return item;
+    });
+  }
+  const currentTitle = $("history-compare-current-title");
+  currentTitle.className =
+    "compare-form-title" + (changed.has("title") ? " history-changed" : "");
+  const selectedTitle = $("history-compare-selected-title");
+  selectedTitle.className =
+    "compare-form-title" + (changed.has("title") ? " history-changed" : "");
+  $("history-compare-current-fields").replaceChildren(
+    ...fieldLines(current.fields),
+  );
+  $("history-compare-selected-fields").replaceChildren(
+    ...fieldLines(selected.fields),
+  );
+  show("history-compare", true);
+  show("history-actions", true);
+  show("btn-history-restore", saved.editable);
+  $("btn-history-restore").disabled =
+    historyFormSignature(current) === historyFormSignature(selected);
+}
+function renderHistoryList() {
+  const list = $("history-list");
+  list.replaceChildren();
+  show("history-empty", !historyItems.length);
+  show("history-pager", historyItems.length > 0 || historyPage > 1);
+  for (const item of historyItems) {
+    const row = el("li", "history-row");
+    row.setAttribute("role", "button");
+    row.tabIndex = 0;
+    if (item.revision === historySelected) row.setAttribute("aria-pressed", "true");
+    const when = new Date(item.at * 1000).toLocaleString();
+    const who = item.user || "—";
+    const restoreNote =
+      item.restored_from != null
+        ? " · restored from REV " + item.restored_from
+        : "";
+    row.textContent =
+      "REV " +
+      item.revision +
+      " · " +
+      item.title +
+      " · " +
+      who +
+      " · " +
+      when +
+      restoreNote;
+    const pick = () =>
+      confirmLoss(async () => {
+        historySelected = item.revision;
+        renderHistoryList();
+        const detail = await request(
+          "history?" + new URLSearchParams({ revision: item.revision }),
+        );
+        historySnapshot = formData(detail);
+        renderHistoryCompare();
+      });
+    row.onclick = pick;
+    row.onkeydown = (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        pick();
+      }
+    };
+    list.append(row);
+  }
+  text("history-pager-meta", "Page " + historyPage);
+  $("btn-history-prev").disabled = historyPage <= 1;
+  $("btn-history-next").disabled = !historyMore;
+}
+async function loadHistory(page = 1) {
+  const seq = ++historyLoadSeq;
+  alertBox("history-error", "");
+  historySelected = null;
+  historySnapshot = null;
+  show("history-compare", false);
+  show("history-actions", false);
+  if (!saved) return;
+  try {
+    const result = await request(
+      "history?" + new URLSearchParams({ page: Math.max(1, page) }),
+    );
+    if (seq !== historyLoadSeq) return;
+    historyAllowed = true;
+    historyPage = result.page;
+    historyMore = result.more;
+    historyItems = result.items || [];
+    show("history-panel", true);
+    renderHistoryList();
+  } catch (e) {
+    if (e.status === 403) {
+      historyAllowed = false;
+      show("history-panel", false);
+      return;
+    }
+    if ([401, 412].includes(e.status)) failure(e);
+    else alertBox("history-error", e.message || "Could not load form history.");
+  }
+}
+on("btn-refresh-history", () => confirmLoss(() => loadHistory(historyPage)));
+on("btn-history-prev", () =>
+  confirmLoss(() => loadHistory(historyPage - 1)),
+);
+on("btn-history-next", () =>
+  confirmLoss(() => loadHistory(historyPage + 1)),
+);
+on("btn-history-restore", () =>
+  confirmLoss(() => {
+    if (!historySelected || !saved.editable) return;
+    text(
+      "confirm-bar-message",
+      "Restore revision " +
+        historySelected +
+        " as the next saved revision? Your unsaved editor and studio settings changes will be discarded.",
+    );
+    show("confirm-bar", true);
+    on("btn-confirm-yes", () =>
+      work(async () => {
+        try {
+          const result = await request("restore", {
+            revision: saved.revision,
+            source: historySelected,
+          });
+          openForm(await request("form"), catalogSaved);
+          alertBox(
+            "workspace-notice",
+            "Restored revision " +
+              historySelected +
+              " as revision " +
+              result.revision +
+              ".",
+          );
+          await loadHistory(1);
+          await audit();
+        } catch (e) {
+          if (e.status === 409) {
+            alertBox(
+              "workspace-error",
+              "The form changed before restore finished. Reload and try again.",
+            );
+            await load();
+            return;
+          }
+          throw e;
+        }
+      }),
+    );
+  }),
+);
 function renderCatalog() {
   const host = $("catalog-form");
   host.replaceChildren();
