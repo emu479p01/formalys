@@ -1,6 +1,6 @@
 # Formalys
 
-Formalys 0.12.0 adds a value filter to the Records list, the record report and its CSV export: click an option, Yes, No or Blank in the report summary to filter by that value (`field` with `value` or `blank` on `GET /api/records`, `GET /api/report`, `GET /api/report.csv` and `GET /api/report/summary`). Formalys 0.11 adds column sorting to the Records list, the record report and its CSV export (`sort` and `dir` on `GET /api/records`, `GET /api/report` and `GET /api/report.csv`), and keeps the 0.10.0 summary charts for choice and checkbox fields in the record report (`GET /api/report/summary`, shown above the table from the same **Report** button), building on 0.9.0 CSV export of record reports (`GET /api/report.csv`, from the report's **Download CSV** button), 0.8.0 printable record reports in the Records tab (`GET /api/report`, with in-page print and no new storage), 0.7.0 offline Home backup verification and recovery (`verify-backup` and `recover`), the 0.6.0 Docker Compose kit, 0.5 per-app form history with designer-only restore, and the 0.4.0 feature set: an authenticated HTTPS form designer, editable app catalog settings, saved-form records with choice and reference fields, JSON record transfer, scoped app administration, and a separate command-line deployment simulator. Both runtimes are local sandboxes for synthetic data. Use private directories and trusted local files. Neither runtime connects to EMU, and there is no public infrastructure or external deployment target.
+Formalys 0.13.0 adds saved views per app: a named search, sort and value filter that you apply from the **Views** select in Records. A `DEV` designer saves and deletes them (`GET /api/views` and `POST /api/views`), and they are stored on schema 6. Formalys 0.12.0 adds a value filter to the Records list, the record report and its CSV export: click an option, Yes, No or Blank in the report summary to filter by that value (`field` with `value` or `blank` on `GET /api/records`, `GET /api/report`, `GET /api/report.csv` and `GET /api/report/summary`). Formalys 0.11 adds column sorting to the Records list, the record report and its CSV export (`sort` and `dir` on `GET /api/records`, `GET /api/report` and `GET /api/report.csv`), and keeps the 0.10.0 summary charts for choice and checkbox fields in the record report (`GET /api/report/summary`, shown above the table from the same **Report** button), building on 0.9.0 CSV export of record reports (`GET /api/report.csv`, from the report's **Download CSV** button), 0.8.0 printable record reports in the Records tab (`GET /api/report`, with in-page print and no new storage), 0.7.0 offline Home backup verification and recovery (`verify-backup` and `recover`), the 0.6.0 Docker Compose kit, 0.5 per-app form history with designer-only restore, and the 0.4.0 feature set: an authenticated HTTPS form designer, editable app catalog settings, saved-form records with choice and reference fields, JSON record transfer, scoped app administration, and a separate command-line deployment simulator. Both runtimes are local sandboxes for synthetic data. Use private directories and trusted local files. Neither runtime connects to EMU, and there is no public infrastructure or external deployment target.
 
 ## Home Server with Docker Compose
 
@@ -14,18 +14,18 @@ Requirements: a stable Rust toolchain, a Linux x86_64 host, and the repository s
 # Install musl-tools and binutils on the Linux amd64 build host first.
 rustup target add x86_64-unknown-linux-musl
 CC_x86_64_unknown_linux_musl=musl-gcc cargo build --locked --release --target x86_64-unknown-linux-musl --bin formalys-web
-scripts/package-compose.sh "${CARGO_TARGET_DIR:-target}/x86_64-unknown-linux-musl/release/formalys-web" 0.12.0 dist
+scripts/package-compose.sh "${CARGO_TARGET_DIR:-target}/x86_64-unknown-linux-musl/release/formalys-web" 0.13.0 dist
 # Requires a local rootful Docker Engine with Compose v2 and port 18443 free.
-scripts/test-compose.sh dist/formalys-compose-0.12.0-linux-x86_64.tar.gz
+scripts/test-compose.sh dist/formalys-compose-0.13.0-linux-x86_64.tar.gz
 ```
 
-`package-compose.sh BINARY VERSION OUTPUT_DIR` assembles the flat folder `formalys-compose-0.12.0-linux-x86_64` from `formalys-web` and the Compose sources; `test-compose.sh ARCHIVE` checks the package. Do not commit built binaries or state to git.
+`package-compose.sh BINARY VERSION OUTPUT_DIR` assembles the flat folder `formalys-compose-0.13.0-linux-x86_64` from `formalys-web` and the Compose sources; `test-compose.sh ARCHIVE` checks the package. Do not commit built binaries or state to git.
 
 Then start the service from the packaged folder, always with the same project name:
 
 ```bash
-tar -xzf dist/formalys-compose-0.12.0-linux-x86_64.tar.gz -C dist
-cd dist/formalys-compose-0.12.0-linux-x86_64
+tar -xzf dist/formalys-compose-0.13.0-linux-x86_64.tar.gz -C dist
+cd dist/formalys-compose-0.13.0-linux-x86_64
 docker compose -p formalys-home up -d --build --wait
 ```
 
@@ -43,9 +43,9 @@ docker compose -p formalys-home run --rm --no-deps formalys verify-backup formal
 docker compose -p formalys-home run --rm --no-deps formalys recover formalys-20261219T060000Z
 ```
 
-- **Trusted stopped backups only**: requires an already initialized, stopped Home instance (launcher lock held, no active server or `127.0.0.1:18443` listener) and synthetic private state. `NAME` must be the backup directory basename only (`formalys-YYYYMMDDTHHMMSSZ` with an optional `-<digits>` suffix). Symlinks, path traversal, non-regular files, unexpected files, SQLite sidecars (`-wal`, `-shm`, `-journal`), non-schema-5 databases, corrupt databases, and form/history mismatches are rejected.
-- **Current key and Home identity check**: `verify-backup` inspects a private scratch copy using embedded Python 3 stdlib (`PRAGMA integrity_check`, `PRAGMA foreign_key_check`, expected schema 5 tables, form history match, Home `DEV` `https://formalys.test:18443` identity, and `alice` designer `inventory` key digest match against the current local key file). Neither the source backup nor the live database is modified, and no secrets or raw database details are logged.
-- **No automatic activation**: `recover` runs the same checks and writes a new `0600` database only to `$FORMALYS_HOME/recovered/NAME/formalys.db` inside private `0700` directories (refusing to overwrite existing output). It clears `sessions` and `import_previews` in the recovered copy only, while retaining `records`, `events`, grants/principals, forms, catalogs and `form_history`. It never swaps the live database automatically; activation is a manual offline step (see [deploy/home/README.md](deploy/home/README.md) and [deploy/compose/README.md](deploy/compose/README.md)).
+- **Trusted stopped backups only**: requires an already initialized, stopped Home instance (launcher lock held, no active server or `127.0.0.1:18443` listener) and synthetic private state. `NAME` must be the backup directory basename only (`formalys-YYYYMMDDTHHMMSSZ` with an optional `-<digits>` suffix). Symlinks, path traversal, non-regular files, unexpected files, SQLite sidecars (`-wal`, `-shm`, `-journal`), databases whose schema does not match the sibling `formalys-web` binary (6 for 0.13), corrupt databases, and form/history mismatches are rejected.
+- **Current key and Home identity check**: `verify-backup` inspects a private scratch copy using embedded Python 3 stdlib (`PRAGMA integrity_check`, `PRAGMA foreign_key_check`, the schema version and tables of a reference database created by the sibling binary, including `saved_views` from schema 6, form history match, Home `DEV` `https://formalys.test:18443` identity, and `alice` designer `inventory` key digest match against the current local key file). Neither the source backup nor the live database is modified, and no secrets or raw database details are logged.
+- **No automatic activation**: `recover` runs the same checks and writes a new `0600` database only to `$FORMALYS_HOME/recovered/NAME/formalys.db` inside private `0700` directories (refusing to overwrite existing output). It clears `sessions` and `import_previews` in the recovered copy only, while retaining `records`, `events`, grants/principals, forms, catalogs, `form_history` and `saved_views`. It never swaps the live database automatically; activation is a manual offline step (see [deploy/home/README.md](deploy/home/README.md) and [deploy/compose/README.md](deploy/compose/README.md)).
 - **Restored roles and grants risks**: activating a recovered copy restores principals, key digests and viewer editor/app-admin grants from the backup point in time. Any keys, app-admin privileges or viewer editor grants revoked or downgraded after that backup will work again once activated (sessions are cleared, so users must sign in again). Review and revoke or reissue affected keys immediately after manual activation. TLS certificates and key files are not recovered from database backups.
 
 ## Web studio, records and app administration
@@ -71,6 +71,8 @@ The authenticated UI has three stable menu IDs: `designer` (**Designer**), `reco
 | Manage viewer data-editing access in **App Admin** | No | No | Yes, existing viewers only | No |
 | Read form history list and saved revisions | Yes | No | No | Designers only |
 | Restore an earlier saved form as a new revision | Yes | No | No | No |
+| Apply a saved view in Records (0.13) | Yes | Yes | Yes | Yes |
+| Save or delete a saved view in Records (0.13) | Yes | No | No | No |
 
 The catalog always includes the three stable menu IDs `designer`, `records` and `members` in any order, with unique labels. App name is 1–80 characters, description 0–300 characters and each label 1–40 characters. Clients never supply the app except as package identity. Field kinds are `text`, `number`, `date`, `checkbox`, `choice` and `reference`; choices require 2–30 unique trimmed options of 1–80 characters, and references hold a positive record ID in the same app. Optional blanks are `null`, and references preserve referential integrity on create, update, delete and import.
 
@@ -81,6 +83,14 @@ An editor grant applies only to an existing `DEV` viewer of the same app. An app
 ### Form history and restore (schema 5)
 
 Every successful form save and every restore appends an immutable snapshot of the app's form as its next revision, recording the actor, the Unix time in seconds and `restored_from` (the source revision, or null). History is never pruned. Designers of the app read it with `GET /api/history`, 20 revisions per page with the newest first, and open one revision with `GET /api/history?revision=N`. A `DEV` designer restores an earlier revision with `POST /api/restore`. That creates a new revision and leaves records and the catalog untouched. Restore follows the same field lock as saves: it may change the title while records exist, but any field change returns `409`. The Designer tab lists history, compares a selected revision with the current saved form, and asks for explicit confirmation before restoring. Details are in [web contract](docs/web-contract.md) and [web guide](docs/web.md).
+
+### Saved views (0.13, schema 6)
+
+A saved view is a named search, sort and value filter for the Records list of one app. Choose it from the **Views** select in Records, and pick **All records** to clear it. A `DEV` designer saves the current search, sort and filter with **Save view** and deletes a selected view with **Delete view**. Views are stored per app and listed by `GET /api/views`; `POST /api/views` creates and deletes them. Names are 1–60 characters, unique ignoring case, and an app holds at most 20 views. A view whose stored settings no longer fit the saved form is marked as needs update and cannot be applied. Views are not part of the records package export or import in 0.13. Details are in the [web contract](docs/web-contract.md) and the [web guide](docs/web.md).
+
+### Upgrade to schema 6 from a stopped web database
+
+Stop every older server and make an offline private backup before the first open, as for schema 5 below. Then start the 0.13 server against the existing database. A schema 5 database upgrades transactionally to schema 6, which adds an empty `saved_views` table. Schema 0, 3 or 4 databases pass through schema 5 to schema 6 in the same way. Records, catalog settings, form history, keys and fields are unchanged. Never run an older version on an upgraded file. To go back, stop the server, restore the backup and start the older binary, as described in the [Home guide](deploy/home/README.md). The simulated CLI database stays separate and is not upgraded by the web binary.
 
 ### Upgrade to schema 5 from a stopped web database
 
@@ -128,11 +138,12 @@ python3 scripts/web-smoke.py "${CARGO_TARGET_DIR:-target}/release/formalys-web"
 python3 scripts/catalog-smoke.py "${CARGO_TARGET_DIR:-target}/release/formalys-web"
 ./scripts/history-smoke.py "${CARGO_TARGET_DIR:-target}/release/formalys-web"
 python3 scripts/report-smoke.py "${CARGO_TARGET_DIR:-target}/release/formalys-web"
+python3 scripts/views-smoke.py "${CARGO_TARGET_DIR:-target}/release/formalys-web"
 scripts/test-recovery.sh "${CARGO_TARGET_DIR:-target}/release/formalys-web"
 python3 scripts/bench.py "${CARGO_TARGET_DIR:-target}/release/formalys"
 ```
 
-`scripts/records-smoke.py` is executable and covers saved-form record CRUD, schema locking, app-admin viewer permissions and `DEV`-only write scoping. `python3 scripts/catalog-smoke.py "${CARGO_TARGET_DIR:-target}/release/formalys-web"` is the executable catalog and transfer check covering catalog menu and settings, choice and reference fields, export/import limits and preview safety, and the schema 4 upgrade path. `./scripts/history-smoke.py` is the executable form history check for paged history, revision reads, restore success and conflicts, permission denials and the schema 5 seed. `scripts/report-smoke.py` checks the record report and its CSV export over loopback HTTPS, including limits, guards, the CSV formula guard and value-free audit. `scripts/test-recovery.sh BINARY` checks `verify-backup` and `recover` using the repository launcher and the supplied `formalys-web` binary staged in a private temporary directory. It uses only temporary synthetic databases. The Linux benchmark harness uses three temporary databases. Each trial includes one deliberate rejection. Measurements include process startup and local I/O. They describe this CLI workload only.
+`scripts/records-smoke.py` is executable and covers saved-form record CRUD, schema locking, app-admin viewer permissions and `DEV`-only write scoping. `python3 scripts/catalog-smoke.py "${CARGO_TARGET_DIR:-target}/release/formalys-web"` is the executable catalog and transfer check covering catalog menu and settings, choice and reference fields, export/import limits and preview safety, and the schema 4 upgrade path. `./scripts/history-smoke.py` is the executable form history check for paged history, revision reads, restore success and conflicts, permission denials and the schema 5 seed. `scripts/report-smoke.py` checks the record report and its CSV export over loopback HTTPS, including limits, guards, the CSV formula guard and value-free audit. `scripts/views-smoke.py` checks 0.13 saved views over loopback HTTPS: create, list and apply, permissions, `409`, `422` and `404` refusals, the view limit, the valid flag, value-free audit, and the upgrade from a schema 5 database. `scripts/test-recovery.sh BINARY` checks `verify-backup` and `recover` using the repository launcher and the supplied `formalys-web` binary staged in a private temporary directory. It uses only temporary synthetic databases. The Linux benchmark harness uses three temporary databases. Each trial includes one deliberate rejection. Measurements include process startup and local I/O. They describe this CLI workload only.
 
 See the [command contract](CONTRACT.md), [architecture decisions](docs/architecture.md) and [EMU feature comparison](docs/parity.md).
 

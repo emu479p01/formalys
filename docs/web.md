@@ -63,6 +63,18 @@ fields. Never run older versions on upgraded files. To go back, restore the
 backup with the older binary as described in the Home guide. The simulated CLI
 database stays separate and is not upgraded by the web binary.
 
+## Upgrade to schema 6 from a stopped web database
+
+Stop every older server and make an offline private backup first, as described
+for schema 5 above. Then start the 0.13 server against the existing database.
+After verifying the origin, instance and `ENV`, it upgrades a schema 5 database
+to schema 6 transactionally by adding an empty `saved_views` table. A schema 0,
+3 or 4 database goes through schema 5 to schema 6 in the same way. Records,
+catalog settings, form history, keys and fields are unchanged. Never run 0.12 or
+any older version on a file that 0.13 has opened; to go back, stop the server,
+restore the backup and start the older binary on it. The simulated CLI database
+is still not upgraded by the web binary.
+
 ## Initialize, issue scoped keys offline, and serve
 
 Build the workspace, then run the local CLI from the repository root. Key issue
@@ -174,6 +186,22 @@ matching environment and hostname.
    without the filter. The filter combines with the search and the sort, and the
    report meta line shows `Field filter` as `<label>: <value>` or `None`. It
    resets on the same events as the sort.
+   From 0.13, the Records toolbar has a **Views** select (`select#records-view`).
+   Its first option is **All records**, followed by one option per saved view,
+   by name. Choosing a view applies its search, sort and filter on page 1 and
+   puts its search text in the search box. A view whose stored settings no
+   longer fit the saved form is listed as `<name> (needs update)` and is
+   disabled. The view stays selected until you change the search, sort or
+   filter, which returns the select to **All records**. Applying a view reloads
+   the list and is guarded like search, so an unsaved record edit or an open
+   import preview is not lost silently. Every app reader sees the select and can
+   apply views. Only a `DEV` designer sees **Save view** and **Delete view**.
+   **Save view** opens an inline form (`input#view-name`, at most 60
+   characters) with **Save** and **Cancel**, and saves the currently applied
+   search, sort and filter. **Delete view** is enabled while a view is selected
+   and asks for confirmation first. The list of views reloads after each change
+   and when the app or form changes, and is cleared on sign-out. See
+   [Saved views (0.13)](#saved-views-013) below.
 7. **Transfer records.** The Records tab has a transfer panel for export and
    import using the local `formalys.records.v1` package, with no keys or grants
    and no EMU compatibility claims. Export is available to app readers and
@@ -251,7 +279,8 @@ the search box. Every authenticated app reader can open it, in `DEV`, `UAT` or
 1. **Preview.** The report opens in `section#record-report.report-panel`, a
    direct child of the page body outside the workspace, and is hidden while
    closed. It shows the visible app, environment, saved form title, revision,
-   the applied filter, the match count, and every labeled column including
+   the applied filter, the applied saved view (0.13) in a **View** row showing
+   its name or `None`, the match count, and every labeled column including
    `ID`. Empty results and the limit message appear as text. The controls are
    in `.report-actions`, the metadata in `.report-meta`, the scrollable area in
    `.report-scroll`, and the table in `.report-table`; `.report-empty` marks an
@@ -383,6 +412,47 @@ checkbox fields are listed, and `total` is not capped at 250. A success is
 `200`. More than 10000 matching records return `413` with no counts. The exact
 shape is in [`web-contract.md`](web-contract.md).
 
+## Saved views (0.13)
+
+A saved view is a named search, sort and value filter for the Records list of
+one app. Views are stored in the database under schema 6. Every authenticated
+app reader can list and apply them in `DEV`, `UAT` or `PROD`. Only a `DEV`
+designer can create or delete a view. A view cannot be edited in place, so
+delete it and save it again.
+
+- **Names** are 1–60 characters, sent exactly as typed without leading or
+  trailing spaces, and are unique per app ignoring case. An app holds at most
+  20 views.
+- **Stored settings** are the search text, the sort and the value filter, plus
+  the form revision and the user who saved the view.
+- **Valid flag.** Each time the list is read, the server checks the stored
+  settings against the current saved form. A view that no longer fits, for
+  example after a form change, is still listed, with `valid` false and
+  "needs update" in the select. It cannot be applied until it is deleted and
+  saved again.
+- **Transfer and history.** Views are not part of the records export or import
+  in 0.13. Restoring an earlier form revision does not change views.
+- **Audit.** Creating and deleting a view are recorded as `view.create` and
+  `view.delete`, including refusals, with the view id as target and no name,
+  search text or filter values.
+
+### API: /api/views (0.13)
+
+`GET /api/views` returns the views of the session app. `POST /api/views`
+creates or deletes one with a JSON body, using the same Origin, JSON and cookie
+guards as other POST requests:
+
+```json
+{"op":"create","name":"Open items","q":"","sort":{"by":"id","dir":"desc"},"filter":null}
+```
+
+Delete sends `{"op":"delete","id":N}`. Create returns `{"ok":true,"id":N}` and
+delete returns `{"ok":true}`. Invalid names, search text, sort or filter return
+`422`. A duplicate name returns `409` with "view name already exists", and a
+full app returns `409` with "too many views". Non-designers get `403`, and a
+delete for a view in another app returns `404`. The exact shapes and errors are
+in [`web-contract.md`](web-contract.md).
+
 ## Automated option
 
 For automated synthetic checks that exercise the same contract without manual
@@ -394,7 +464,14 @@ python3 scripts/web-smoke.py "${CARGO_TARGET_DIR:-target}/debug/formalys-web"
 python3 scripts/catalog-smoke.py "${CARGO_TARGET_DIR:-target}/debug/formalys-web"
 ./scripts/history-smoke.py "${CARGO_TARGET_DIR:-target}/debug/formalys-web"
 python3 scripts/report-smoke.py "${CARGO_TARGET_DIR:-target}/debug/formalys-web"
+python3 scripts/views-smoke.py "${CARGO_TARGET_DIR:-target}/debug/formalys-web"
 ```
+
+`scripts/views-smoke.py` covers 0.13 saved views over loopback HTTPS: create,
+list and apply with the stored search, sort and filter, the permission rules,
+`409`, `422` and `404` refusals, the 20-view limit, the valid flag, audit
+entries without names or values, and an upgrade from a schema 5 database made
+by the 0.12 binary, which keeps its records and gains the `saved_views` table.
 
 `scripts/records-smoke.py` is executable and covers saved-form record CRUD,
 schema locking, app-admin viewer permissions and `DEV` write scope.
@@ -430,8 +507,8 @@ above.
   not represent `DEV`/`UAT`/`PROD` as actual environments.
 - No production identity provider, multi-tenant authorization, key recovery
   service or remote administration API.
-- Browser writes are limited to a `DEV` designer for forms, form restores and
-  catalog settings, plus record writes and imports by a `DEV` designer or a `DEV`
+- Browser writes are limited to a `DEV` designer for forms, form restores,
+  catalog settings and saved views, plus record writes and imports by a `DEV` designer or a `DEV`
   viewer granted editor access; an app administrator may only manage data
   editing for existing viewers in `DEV`. `UAT` and `PROD` forms, catalog and
   records are read-only simulations. Field definitions stay locked while
@@ -442,7 +519,9 @@ above.
   claim.
 - Never run older versions against an upgraded database; stop servers and keep
   a private offline backup first. Opening a schema 0, 3 or 4 database with
-  0.5 upgrades it transactionally to schema 5.
+  0.5 upgrades it transactionally to schema 5, and with 0.13 to schema 6.
+- Saved views are per app and hold only a search, sort and value filter. They
+  are not part of the records export or import in 0.13.
 - No third-party web resources, external dependencies, inline scripts or
   inline styles in the public page, and no keys or sessions in JavaScript
   storage. CSS hooks include `.catalog-panel`, `.catalog-form`, `.menu-row`,
