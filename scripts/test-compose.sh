@@ -330,7 +330,7 @@ code=$(printf '%s' "{\"key\":\"$key\"}" \
 json_ok "$work/resp.json" "d.get('ok') is True" || die "login reply was not ok"
 pass "login with stdin key"
 
-FORM_CHECK="d.get('app') == 'inventory' and d.get('title') == 'Inventory' and d.get('editable') is True and d.get('can_write') is True and d.get('fields') == [{'label': 'Item', 'kind': 'text', 'required': True}]"
+FORM_CHECK="d.get('app') == 'inventory' and d.get('title') == 'Inventory' and d.get('editable') is True and d.get('can_write') is True and [{key: value for key, value in field.items() if key != 'id'} for field in d.get('fields', [])] == [{'label': 'Item', 'kind': 'text', 'required': True}] and all('id' not in field or field['id'].startswith('isv.') for field in d['fields'])"
 
 code=$(api GET /api/form "$work/form.json") || die "GET /api/form request failed"
 [[ $code == 200 ]] || die "GET /api/form returned $code"
