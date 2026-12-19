@@ -53,6 +53,8 @@ pub(super) fn read(db: &Connection, app: &str, published: &Form, query: &Query) 
     // The field as the layers below the current step leave it.
     let mut below: Option<Field> = None;
     let mut label_layer = owner;
+    // Label from layers strictly below `through`; never reads a higher layer.
+    let mut inherited_label = Value::Null;
     let mut origins: Vec<(String, Layer)> = Vec::new();
     for layer in Layer::ALL
         .into_iter()
@@ -71,6 +73,10 @@ pub(super) fn read(db: &Connection, app: &str, published: &Form, query: &Query) 
             .and_then(|_| stack.patch(layer, id))
             .filter(|(label, options)| label.is_some() || !options.is_empty());
         let (label, options) = patch.unwrap_or((None, &[]));
+        if layer == query.layer && owner < query.layer {
+            let inherited = below.as_ref().ok_or(layers::CORRUPT)?;
+            inherited_label = json!({"label": inherited.label, "layer": label_layer.name()});
+        }
         if label.is_some() {
             label_layer = layer;
         }
@@ -127,5 +133,6 @@ pub(super) fn read(db: &Connection, app: &str, published: &Form, query: &Query) 
             "kind": field.kind, "required": field.required,
             "options": options.transpose()?},
         "saved_state": true,
+        "inherited_label": inherited_label,
     }))
 }
