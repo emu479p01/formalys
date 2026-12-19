@@ -221,6 +221,41 @@ def check_shared_core(server, cli, identity: tuple, keys: dict, root: Path, befo
         assert not failures, failures
 
 
+def check_readonly(exe: str, db: Path, tls: Path, ca: Path, context, designer_key: str) -> None:
+    for env in ("UAT", "PROD"):
+        host = f"{env.lower()}.{HOST}"
+        port = WEB["free_port"]()
+        origin = WEB["origin_for"](host, port)
+        cert, key = WEB["write_server_cert"](tls, ca, host)
+        copy = db.with_name(f"{env.lower()}.db")
+        with sqlite3.connect(db) as source, sqlite3.connect(copy) as target:
+            source.backup(target)
+            # The synthetic copy exercises a bound app in a read-only environment.
+            target.execute("UPDATE web_identity SET env=?,origin=?", (env, origin))
+            target.execute("DELETE FROM sessions")
+
+        identity = (copy, INSTANCE, env, origin)
+        before = snapshot(copy)
+        server = WEB["Server"](exe, *identity, cert, key, host, port, context)
+        try:
+            server.start()
+            cookie = login(server.client, designer_key)
+            layer = read(server.client, "/api/form?layer=DEV", cookie)
+            assert layer["layers"]["version"] == 2 and not layer["layers"]["editable"]
+            denied = server.client.request(
+                "POST", "/api/form?layer=DEV", cookie=cookie,
+                body=WEB["form_payload"](layer["revision"], "Read-only test", layer["fields"]),
+                extra_headers={"X-Formalys-Scope": "alpha-designer/alpha"},
+            )
+            assert denied.status == 403, f"{env} accepted a layer edit"
+            cli = WEB["Cli"](exe)
+            command = ("layer-grant", *map(str, identity), "alpha-designer", "alpha", "CUS")
+            assert cli.run(list(command)).returncode != 0, f"{env} granted a layer"
+        finally:
+            server.stop()
+        assert snapshot(copy) == before, f"{env} changed a bound app"
+
+
 def run(exe: str, legacy: str, root: Path) -> None:
     db = root / "web.db"
     tls = root / "tls"
@@ -266,6 +301,7 @@ def run(exe: str, legacy: str, root: Path) -> None:
         check_shared_core(current, WEB["Cli"](exe), identity, keys, root, before)
     finally:
         current.stop()
+    check_readonly(exe, db, tls, ca, context, keys["alpha"])
 
 
 def main() -> None:
