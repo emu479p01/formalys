@@ -1006,6 +1006,58 @@ function fill(el, value) {
   sortHeader("date").click();
   await flush(8);
   assert.equal(lastRecordsRequest.searchParams.get("sort"), "2");
+  // Re-sorting inside the open report re-sorts the Records list too, so the
+  // list, the report and the CSV keep one applied sort.
+  reportButton().click();
+  await flush(8);
+  assert.deepEqual(
+    [lastReportRequestSort.by, lastReportRequestSort.dir],
+    [2, "asc"],
+  );
+  const reportSortHeader = (label) =>
+    [...d.querySelectorAll(".report-table thead .sort-button")].find(
+      (b) => b.textContent === label,
+    );
+  const firstLabel = form.fields[0].label;
+  reportSortHeader(firstLabel).click();
+  await flush(12);
+  assert.equal(lastRecordsRequest.searchParams.get("sort"), "0");
+  assert.equal(lastRecordsRequest.searchParams.get("dir"), "asc");
+  assert.equal(lastRecordsRequest.searchParams.get("page"), "1");
+  assert.deepEqual(
+    [lastReportRequestSort.by, lastReportRequestSort.dir],
+    [0, "asc"],
+  );
+  assert.equal(
+    reportSortHeader(firstLabel).closest("th").getAttribute("aria-sort"),
+    "ascending",
+  );
+  assert.equal(
+    reportMetaValue("Sort").textContent,
+    "Sorted by " + firstLabel + " (ascending)",
+  );
+  $("btn-report-csv").click();
+  await flush(8);
+  assert.deepEqual(
+    [lastReportRequestSort.by, lastReportRequestSort.dir],
+    [0, "asc"],
+  );
+  $("btn-report-close").click();
+  await flush();
+  assert.equal(
+    sortHeader(firstLabel).closest("th").getAttribute("aria-sort"),
+    "ascending",
+    "list follows a sort chosen in the report",
+  );
+  assert.equal(sortHeader("date").closest("th").getAttribute("aria-sort"), "none");
+  reportButton().click();
+  await flush(8);
+  assert.deepEqual(
+    [lastReportRequestSort.by, lastReportRequestSort.dir],
+    [0, "asc"],
+  );
+  $("btn-report-close").click();
+  await flush();
   await click("btn-logout");
   form.user = "alice";
   await login();

@@ -1110,14 +1110,14 @@ function recordsListQuery(page, q, sort) {
 function reportListQuery(q, sort) {
   return { q, ...recordsSortQuery(sort) };
 }
-function sortColumnLabel(by) {
+function sortColumnLabel(by, fields = saved?.fields) {
   if (by === "id") return "ID";
-  return saved?.fields[by]?.label ?? String(by);
+  return fields?.[by]?.label ?? String(by);
 }
-function recordsSortMeta(sort) {
+function recordsSortMeta(sort, fields) {
   if (sort.by === "id" && sort.dir === "desc") return "Newest first";
   const dirWord = sort.dir === "asc" ? "ascending" : "descending";
-  return "Sorted by " + sortColumnLabel(sort.by) + " (" + dirWord + ")";
+  return "Sorted by " + sortColumnLabel(sort.by, fields) + " (" + dirWord + ")";
 }
 function headerAriaSort(sort, columnBy) {
   const active = sort.by === columnBy;
@@ -1401,7 +1401,7 @@ function renderReportView(data, q) {
     ...reportMeta("Form title", data.title),
     ...reportMeta("Revision", "REV " + data.revision),
     ...reportMeta("Filter", q ? q : "(all)"),
-    ...reportMeta("Sort", recordsSortMeta(recordsAppliedSort)),
+    ...reportMeta("Sort", recordsSortMeta(recordsAppliedSort, data.fields)),
     ...reportMeta("Count", String(data.rows.length)),
   );
   const scroll = $("record-report").querySelector(".report-scroll");
@@ -1432,8 +1432,15 @@ async function resortOpenReport(columnBy) {
   const filterQ = reportDisplayedQ;
   clearReportStatus();
   try {
+    // Re-sort the Records list first so the list, the report and the CSV
+    // always share one applied sort (the contract's single source of truth).
+    const listSeq = recordsLoadSeq + 1;
+    await listRecords(1, filterQ, next);
+    if (recordsLoadSeq !== listSeq) return;
+    if (seq !== reportLoadSeq || scope !== reportScope()) return;
     const data = await request(
-      "report?" + new URLSearchParams(reportListQuery(filterQ, next)),
+      "report?" +
+        new URLSearchParams(reportListQuery(filterQ, recordsAppliedSort)),
     );
     if (seq !== reportLoadSeq || scope !== reportScope()) return;
     if (data.app !== saved.app) return;
