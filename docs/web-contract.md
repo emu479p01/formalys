@@ -272,8 +272,8 @@ The response is deterministic and describes the saved state only:
   that option. `label_layer` is the last step that set the label.
 - `inherited_label` (0.23) is `{"label": "...", "layer": "..."}` when `owner < through`
   (giving the label composed from `owner..through` strictly below `through` and the last
-  layer `< through` that set it), or `null` when `owner == through`. It never inspects
-  layers above `through`.
+  layer `< through` that set it), or `null` when `owner == through`. Its calculation
+  and response are strictly bounded by `through`.
 - For a non-choice field, `options` is `null` in `defined`, `result` and `effective`,
   and the option lists are empty.
 - `saved_state` is always `true`, and `revision` is the saved revision. Drafts never
@@ -319,7 +319,10 @@ permission or grant.
   }
   ```
 
-  When `inherit_labels` is omitted or empty, behavior is identical to 0.22.
+  When `inherit_labels` is omitted or empty, behavior is identical to 0.22. When
+  `inherit_labels` is non-empty, a successful `POST /api/form?layer=L` returns the view
+  through `L` (omitting higher-layer fields, owners and label overrides, preserving
+  zero hidden-layer disclosure).
   - **Permissions and route guards**: only an authorized `DEV` layer editor may save
     (`DEV` environment, `designer` role, and `L` included in `layers::editable`); any
     other caller (viewers, app-admins, ungranted layers, `UAT` or `PROD`) receives

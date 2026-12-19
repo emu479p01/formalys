@@ -528,21 +528,6 @@ impl Stack {
                 _ => return Err(BAD_ID),
             }
         }
-        if !inherit.is_empty() {
-            let mut seen_labels: BTreeMap<String, Vec<&str>> = BTreeMap::new();
-            for field in &posted.fields {
-                seen_labels
-                    .entry(field.label.to_lowercase())
-                    .or_default()
-                    .push(field.id.as_deref().unwrap_or_default());
-            }
-            if seen_labels
-                .values()
-                .any(|ids| ids.len() > 1 && !ids.iter().any(|id| inherit.contains(id)))
-            {
-                return Err(Error(422, "check title, labels and field types"));
-            }
-        }
         let mut overlay = self.overlay(layer).ok_or(LOWER)?.clone();
         let mut seen = HashSet::new();
         let mut order = Vec::new();

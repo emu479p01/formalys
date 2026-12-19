@@ -459,7 +459,27 @@ def check_validation(site, cookies: dict[str, str], ids: dict[str, str]) -> None
         revision=cur_rev,
     )
 
+    ev_before = audit_events(site, cookie)
+    unrelated_dup = form_of(site, cookie, "DEV")
+    field_by_id(unrelated_dup, STATUS)["label"] = "Estado"
+    field_by_id(unrelated_dup, SERIAL)["label"] = "Dup"
+    field_by_id(unrelated_dup, ids["alpha_keeper"])["label"] = "Dup"
+    dup_refused = post_layer(
+        site, cookie, "alpha-designer", "alpha", "DEV", unrelated_dup, [STATUS]
+    )
+    assert dup_refused.status == 422, f"unrelated duplicate returned {dup_refused.status}"
+    assert error_of(dup_refused) == "check title, labels and field types"
+    assert_fresh_denied_audit(
+        ev_before,
+        audit_events(site, cookie),
+        user="alpha-designer",
+        layer="DEV",
+        revision=cur_rev,
+    )
+
     unbound = form_of(site, cookies["gamma-designer"])
+    unbound_rev = int(unbound["revision"])
+    unbound_ev_before = audit_events(site, cookies["gamma-designer"])
     unbound_body = layer_payload(unbound, [STATUS])
     refused = call(
         site,
@@ -471,6 +491,12 @@ def check_validation(site, cookies: dict[str, str], ids: dict[str, str]) -> None
         body=unbound_body,
     )
     assert refused.status == 422, f"unbound inherit_labels returned {refused.status}"
+    assert error_of(refused) == "check title, labels and field types"
+    unbound_ev_after = audit_events(site, cookies["gamma-designer"])
+    assert len(unbound_ev_after) == len(unbound_ev_before) + 1
+    assert unbound_ev_after[0]["ok"] is False
+    assert unbound_ev_after[0]["user"] == "gamma-designer"
+    assert unbound_ev_after[0]["revision"] == unbound_rev
     remember(refused.text())
 
     loc = form_of(site, cookies["alpha-peer"], "LOC")

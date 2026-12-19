@@ -3332,12 +3332,29 @@ function fill(el, value) {
   await flush(12);
   assert(!$("conflict-panel").hidden, "409 conflict on inherit save");
   assert(lastFormPostBody?.inherit_labels?.includes("isv.color"));
+  // Simulate a 503 during rebase provenance refresh: conflict panel must stay
+  // visible with btn-save disabled and retryable via btn-conflict-rebase.
+  fieldProvenanceNextError = {
+    status: 503,
+    body: { error: "temporary provenance failure" },
+  };
+  await click("btn-conflict-rebase");
+  await flush(16);
+  assert(!$("conflict-panel").hidden, "conflict panel stays visible on rebase provenance 503");
+  assert($("btn-save").disabled, "btn-save stays disabled on rebase provenance 503");
+  assert(!$("btn-conflict-rebase").disabled, "btn-conflict-rebase stays retryable after 503");
+  assert(
+    $("conflict-summary").textContent.includes("Could not refresh inherited label"),
+    "conflict summary reports failed provenance refresh",
+  );
+  fieldProvenanceNextError = null;
   fieldProvenanceFixture = devInheritProvenance({
     revision: form.revision,
     inherited_label: { label: "Primary Color", layer: "LOC" },
   });
   await click("btn-conflict-rebase");
   await flush(16);
+  assert($("conflict-panel").hidden, "conflict panel closes after retry succeeds");
   assert(
     colorCard().querySelector(".field-inherit-note"),
     "rebase preserves inherit_labels draft state",
@@ -3361,9 +3378,10 @@ function fill(el, value) {
     "Primary Color",
   );
   assert.equal(form.revision, saveRev + 2);
+  assert($("btn-save").disabled, "successful inherit save clears dirty immediately from POST response");
   assert(
     !colorCard().querySelector(".field-inherit-note"),
-    "successful save clears inherit state after reload",
+    "successful save clears inherit state immediately from POST response",
   );
   // Conflict adopt clears draftInheritLabels.
   devLabelOverrides["isv.color"] = "Shade";

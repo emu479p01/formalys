@@ -416,7 +416,7 @@ pub fn scoped(
                 };
                 let valid = |f: &Form| {
                     if layer.is_some() && !inherit_labels.is_empty() {
-                        f.valid_shape()
+                        f.valid_with_inherit_labels(&inherit_labels)
                     } else {
                         f.valid()
                     }

@@ -1396,4 +1396,26 @@ fn inherit_labels_same_layer_collision_returns_409_and_unrelated_duplicate_stays
         (422, "check title, labels and field types")
     );
     assert_eq!(lab.dump(), before);
+
+    // Stale revision with unrelated duplicate labels still returns 422 before 409.
+    let mut stale_unrelated = unrelated.clone();
+    stale_unrelated["revision"] = json!(1);
+    let refused =
+        save_inherit(&mut lab, &alice, Layer::Dev, &stale_unrelated, &[SERIAL]).unwrap_err();
+    assert_eq!(
+        (refused.0, refused.1),
+        (422, "check title, labels and field types")
+    );
+    assert_eq!(lab.dump(), before);
+
+    // A label group with one inherited field AND two unrelated fields returns 422.
+    let mut triple = lab.through(&alice, Layer::Dev);
+    set_label(&mut triple, SERIAL, "Estado");
+    set_label(&mut triple, &state_id, "Estado");
+    let refused = save_inherit(&mut lab, &alice, Layer::Dev, &triple, &[SERIAL]).unwrap_err();
+    assert_eq!(
+        (refused.0, refused.1),
+        (422, "check title, labels and field types")
+    );
+    assert_eq!(lab.dump(), before);
 }

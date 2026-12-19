@@ -67,6 +67,25 @@ impl Form {
             .all(|field| labels.insert(field.label.to_lowercase()))
     }
 
+    /// Shape and label uniqueness, allowing a duplicate label group only when
+    /// at most one field in the group is outside `inherit_labels` (so a
+    /// validated revert collision can reach layer composition and return 409).
+    pub fn valid_with_inherit_labels(&self, inherit_labels: &[String]) -> bool {
+        if !self.valid_shape() {
+            return false;
+        }
+        if inherit_labels.is_empty() {
+            return self.unique_labels();
+        }
+        let inherit: std::collections::HashSet<&str> =
+            inherit_labels.iter().map(String::as_str).collect();
+        let mut non_inherit_labels = std::collections::HashSet::new();
+        self.fields.iter().all(|field| {
+            let is_inherited = field.id.as_deref().is_some_and(|id| inherit.contains(id));
+            is_inherited || non_inherit_labels.insert(field.label.to_lowercase())
+        })
+    }
+
     /// Positions of the fields whose values are record IDs.
     pub fn references(&self) -> impl Iterator<Item = usize> + '_ {
         self.fields

@@ -2285,6 +2285,47 @@ on("btn-conflict-rebase", () =>
     const localCatalog = catalogDirty ? catalogDraft : null;
     const localInheritLabels = new Set(draftInheritLabels);
     if (formIsBound()) {
+      const keptInherit = [...localInheritLabels].filter((id) =>
+        local.fields.some((f) => f.id === id),
+      );
+      const refreshed = [];
+      if (keptInherit.length > 0 && designerLayer) {
+        const prevRev = saved.revision;
+        const rebaseScope = [
+          saved.user,
+          saved.app,
+          latest.revision,
+          designerLayer,
+        ].join("/");
+        saved.revision = latest.revision;
+        try {
+          for (const id of keptInherit) {
+            const prov = await request(
+              "field-provenance?" +
+                new URLSearchParams({ layer: designerLayer, field: id }),
+            );
+            const currentScope = [
+              saved?.user,
+              saved?.app,
+              saved?.revision,
+              designerLayer,
+            ].join("/");
+            if (currentScope !== rebaseScope) return;
+            refreshed.push([id, prov]);
+          }
+        } catch (e) {
+          saved.revision = prevRev;
+          text(
+            "conflict-summary",
+            "Could not refresh inherited label after conflict (" +
+              (e.message || "request failed") +
+              "). Try keeping your draft again or reload.",
+          );
+          $("btn-save").disabled = true;
+          $("btn-conflict-rebase").disabled = false;
+          return;
+        }
+      }
       show("conflict-panel", false);
       resetFieldProvenance();
       layerBaseline = structuredClone(formData(latest));
@@ -2292,11 +2333,41 @@ on("btn-conflict-rebase", () =>
       if (latest.layers) saved.layers = latest.layers;
       draft = local;
       draft.revision = latest.revision;
-      draftInheritLabels = new Set(
-        [...localInheritLabels].filter((id) =>
-          draft.fields.some((f) => f.id === id),
-        ),
-      );
+      draftInheritLabels = new Set(keptInherit);
+      const notices = [];
+      for (const [id, prov] of refreshed) {
+        const throughStep = (prov.steps || []).find(
+          (s) => s.layer === designerLayer,
+        );
+        const draftField = draft.fields.find((f) => f.id === id);
+        if (
+          !draftField ||
+          !prov.inherited_label ||
+          throughStep?.label_override == null ||
+          String(throughStep.label_override) === ""
+        ) {
+          draftInheritLabels.delete(id);
+          if (draftField && prov.inherited_label) {
+            draftField.label = prov.inherited_label.label;
+          }
+          notices.push(
+            "Field " +
+              id +
+              " no longer has a local label override on " +
+              designerLayer +
+              ". Review your draft before saving.",
+          );
+        } else if (prov.inherited_label.label !== draftField.label) {
+          draftField.label = prov.inherited_label.label;
+          notices.push(
+            'Inherited label changed to "' +
+              prov.inherited_label.label +
+              '" (from ' +
+              prov.inherited_label.layer +
+              "). Review your draft before saving.",
+          );
+        }
+      }
       if (localCatalog) {
         catalogDraft = localCatalog;
         renderCatalog();
@@ -2305,74 +2376,7 @@ on("btn-conflict-rebase", () =>
       $("form-title-input").value = draft.title;
       renderFields();
       update();
-      if (draftInheritLabels.size > 0 && designerLayer) {
-        const rebaseScope = [
-          saved.user,
-          saved.app,
-          saved.revision,
-          designerLayer,
-        ].join("/");
-        const notices = [];
-        let changed = false;
-        for (const id of [...draftInheritLabels]) {
-          let prov;
-          try {
-            prov = await request(
-              "field-provenance?" +
-                new URLSearchParams({ layer: designerLayer, field: id }),
-            );
-          } catch {
-            continue;
-          }
-          const currentScope = [
-            saved?.user,
-            saved?.app,
-            saved?.revision,
-            designerLayer,
-          ].join("/");
-          if (currentScope !== rebaseScope || !draftInheritLabels.has(id))
-            return;
-          const throughStep = (prov.steps || []).find(
-            (s) => s.layer === designerLayer,
-          );
-          const draftField = draft.fields.find((f) => f.id === id);
-          if (
-            !draftField ||
-            !prov.inherited_label ||
-            throughStep?.label_override == null ||
-            String(throughStep.label_override) === ""
-          ) {
-            draftInheritLabels.delete(id);
-            changed = true;
-            if (draftField && prov.inherited_label) {
-              draftField.label = prov.inherited_label.label;
-            }
-            notices.push(
-              "Field " +
-                id +
-                " no longer has a local label override on " +
-                designerLayer +
-                ". Review your draft before saving.",
-            );
-          } else if (prov.inherited_label.label !== draftField.label) {
-            draftField.label = prov.inherited_label.label;
-            changed = true;
-            notices.push(
-              'Inherited label changed to "' +
-                prov.inherited_label.label +
-                '" (from ' +
-                prov.inherited_label.layer +
-                "). Review your draft before saving.",
-            );
-          }
-        }
-        if (changed) {
-          renderFields();
-          update();
-          if (notices.length)
-            alertBox("workspace-notice", notices.join(" "));
-        }
-      }
+      if (notices.length) alertBox("workspace-notice", notices.join(" "));
       return;
     }
     openForm(latest, catalogSaved);
@@ -2395,15 +2399,34 @@ on("btn-conflict-rebase", () =>
 on("btn-save", () =>
   work(async () => {
     try {
-      const payload =
-        formIsBound() && draftInheritLabels.size > 0
-          ? { ...draft, inherit_labels: [...draftInheritLabels] }
-          : draft;
+      const usedInheritLabels = formIsBound() && draftInheritLabels.size > 0;
+      const payload = usedInheritLabels
+        ? { ...draft, inherit_labels: [...draftInheritLabels] }
+        : draft;
       const updated = await request(designerFormRequestPath(), payload);
       if (formIsBound(updated)) {
         saved = updated;
         if (!designerLayer) designerLayer = defaultDesignerLayer(saved.layers);
-        await switchDesignerLayer(designerLayer);
+        if (usedInheritLabels) {
+          resetFieldProvenance();
+          layerBaseline = structuredClone(formData(updated));
+          draft = structuredClone(layerBaseline);
+          draftInheritLabels.clear();
+          $("form-title-input").value = draft.title;
+          dirty = false;
+          latest = null;
+          show("conflict-panel", false);
+          renderLayerSelector();
+          applyDesignerAccess();
+          renderFields();
+          update();
+          renderCoreReviewVisibility();
+          if (canShowCoreReview())
+            void loadCoreReviewCatalog({ reimpact: false });
+          else coreReviewLoadSeq++;
+        } else {
+          await switchDesignerLayer(designerLayer);
+        }
       } else openForm(updated, catalogSaved);
       alertBox("workspace-notice", "Revision " + saved.revision + " saved.");
     } catch (e) {
