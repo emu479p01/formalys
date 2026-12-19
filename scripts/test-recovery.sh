@@ -544,7 +544,7 @@ done
 port_busy && die "loopback port stayed busy after the listener check"
 pass "listener refusal released the port"
 
-flock -x "$FORMALYS_HOME/lock" -c 'sleep 30' &
+flock -x -F "$FORMALYS_HOME/lock" sleep 30 &
 lock_pid=$!
 sleep 0.2
 set +e

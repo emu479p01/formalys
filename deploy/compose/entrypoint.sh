@@ -16,7 +16,7 @@ usage() {
   exit 2
 }
 
-cmd=${1:-serve}
+cmd=${1-serve}
 
 case "$cmd" in
   serve)

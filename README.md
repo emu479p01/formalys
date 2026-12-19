@@ -129,3 +129,7 @@ python3 scripts/bench.py "${CARGO_TARGET_DIR:-target}/release/formalys"
 `scripts/records-smoke.py` is executable and covers saved-form record CRUD, schema locking, app-admin viewer permissions and `DEV`-only write scoping. `python3 scripts/catalog-smoke.py "${CARGO_TARGET_DIR:-target}/release/formalys-web"` is the executable catalog and transfer check covering catalog menu and settings, choice and reference fields, export/import limits and preview safety, and the schema 4 upgrade path. `./scripts/history-smoke.py` is the executable form history check for paged history, revision reads, restore success and conflicts, permission denials and the schema 5 seed. `scripts/test-recovery.sh BINARY` checks `verify-backup` and `recover` using the repository launcher and the supplied `formalys-web` binary staged in a private temporary directory. It uses only temporary synthetic databases. The Linux benchmark harness uses three temporary databases. Each trial includes one deliberate rejection. Measurements include process startup and local I/O. They describe this CLI workload only.
 
 See the [command contract](CONTRACT.md), [architecture decisions](docs/architecture.md) and [EMU feature comparison](docs/parity.md).
+
+## License
+
+Formalys is licensed under the [MIT License](LICENSE).
