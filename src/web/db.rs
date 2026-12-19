@@ -451,6 +451,8 @@ pub fn scoped(
                     let view = stack.view(through.unwrap_or(Layer::Cus), &form)?;
                     let allowed = layers::editable(&tx, &app, &user, editable)?;
                     v["layers"] = stack.describe(&view, &allowed);
+                    // Only designers may read a field's layer history.
+                    v["layers"]["history"] = json!(role == "designer");
                     v["title"] = json!(view.title);
                     v["fields"] = json!(view.fields);
                 }

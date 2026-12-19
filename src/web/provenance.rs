@@ -66,7 +66,10 @@ pub(super) fn read(db: &Connection, app: &str, published: &Form, query: &Query) 
             }
         }
         // An owner defines its field; only higher layers patch it.
-        let patch = below.as_ref().and_then(|_| stack.patch(layer, id));
+        let patch = below
+            .as_ref()
+            .and_then(|_| stack.patch(layer, id))
+            .filter(|(label, options)| label.is_some() || !options.is_empty());
         let (label, options) = patch.unwrap_or((None, &[]));
         if label.is_some() {
             label_layer = layer;

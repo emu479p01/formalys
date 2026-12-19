@@ -657,6 +657,17 @@ function fieldInLayerSavedView(field) {
   if (!field?.id || !layerBaseline) return false;
   return layerBaseline.fields.some((f) => f.id === field.id);
 }
+function savedFieldLabel(field) {
+  if (!field?.id || !layerBaseline) return "";
+  return layerBaseline.fields.find((f) => f.id === field.id)?.label ?? "";
+}
+function refreshFieldProvenanceDirtyNote() {
+  const note = $("field-provenance-dirty-note");
+  if (!note || !fieldProvenanceScope || !$("field-provenance-banner").textContent)
+    return;
+  text(note.id, dirty ? "Your unsaved changes are not included." : "");
+  show(note.id, dirty);
+}
 function fieldProvenanceScopeKey(fieldId) {
   if (!saved?.layers || !designerLayer || !fieldId) return "";
   return [
@@ -679,8 +690,13 @@ function resetFieldProvenance() {
   text("field-provenance-dirty-note", "");
 }
 function closeFieldProvenance() {
-  const focus = fieldProvenanceReturnFocus;
+  let focus = fieldProvenanceReturnFocus;
+  const fieldId = focus?.dataset?.fieldId;
   resetFieldProvenance();
+  if (focus && !focus.isConnected && fieldId)
+    focus = [...document.querySelectorAll(".field-provenance-btn")].find(
+      (b) => b.dataset.fieldId === fieldId,
+    );
   if (focus && focus.isConnected && typeof focus.focus === "function")
     focus.focus();
 }
@@ -827,7 +843,7 @@ async function openFieldProvenance(field, button) {
   text("field-provenance-dirty-note", "");
   text(
     "field-provenance-heading",
-    "Layer history for " + (field.label || field.id),
+    "Layer history for " + (savedFieldLabel(field) || field.label || field.id),
   );
   show("field-provenance-panel", true);
   const heading = $("field-provenance-heading");
@@ -859,6 +875,13 @@ async function openFieldProvenance(field, button) {
       text(
         "field-provenance-status",
         "The saved form changed. Reload the form to see current layer history.",
+      );
+      return;
+    }
+    if (e.status === 403) {
+      text(
+        "field-provenance-status",
+        "Only designers of this app can see layer history.",
       );
       return;
     }
@@ -1848,24 +1871,20 @@ function renderFields(focus) {
         "Layer history",
       );
       historyBtn.type = "button";
-      const historyLabel = f.label?.trim() || "field " + (i + 1);
+      const historyLabel =
+        savedFieldLabel(f)?.trim() || f.label?.trim() || "field " + (i + 1);
       historyBtn.setAttribute(
         "aria-label",
         "Layer history for " + historyLabel,
       );
+      historyBtn.dataset.fieldId = f.id || "";
       if (!f.id || !fieldInLayerSavedView(f)) {
         historyBtn.disabled = true;
         historyBtn.title = "Save first to see layer history";
       } else {
         historyBtn.onclick = () => void openFieldProvenance(f, historyBtn);
-        historyBtn.onkeydown = (e) => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            void openFieldProvenance(f, historyBtn);
-          }
-        };
       }
-      ownerWrap.append(historyBtn);
+      if (saved?.layers?.history) ownerWrap.append(historyBtn);
       indexLabel.append(ownerWrap);
     }
     const tools = el("div", "field-row-actions");
@@ -2032,6 +2051,7 @@ function update() {
   dirty =
     JSON.stringify(draft) !==
     JSON.stringify(layerBaseline ?? formData(saved));
+  refreshFieldProvenanceDirtyNote();
   const fields = draft.fields;
   const invalid = !fieldsValid(fields);
   alertBox(
@@ -2173,6 +2193,7 @@ on("btn-conflict-rebase", () => {
   const localCatalog = catalogDirty ? catalogDraft : null;
   if (formIsBound()) {
     show("conflict-panel", false);
+    resetFieldProvenance();
     layerBaseline = structuredClone(formData(latest));
     if (latest.layers) saved.layers = latest.layers;
     draft = local;

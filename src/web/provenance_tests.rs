@@ -480,3 +480,32 @@ async fn the_route_needs_a_scope_and_one_exact_query() {
     let edge = format!("?layer=CUS&field={}", "x".repeat(200));
     assert_eq!(call(edge, mine, None).await.unwrap_err().0, 404);
 }
+
+#[test]
+fn the_form_tells_the_ui_whether_the_session_is_a_designer() {
+    let (mut lab, alice, _) = example();
+    let viewer = lab.session("bob", "viewer", "inventory");
+    let admin = lab.session("boss", "app-admin", "inventory");
+    for env in ["DEV", "UAT", "PROD"] {
+        lab.c = context(env);
+        assert_eq!(lab.get(&alice)["layers"]["history"], json!(true), "{env}");
+        assert_eq!(lab.get(&viewer)["layers"]["history"], json!(false), "{env}");
+        assert_eq!(lab.get(&admin)["layers"]["history"], json!(false), "{env}");
+    }
+}
+
+#[test]
+fn an_empty_stored_patch_contributes_nothing() {
+    let (mut lab, alice, _) = example();
+    lab.db
+        .execute(
+            "UPDATE overlays SET body=? WHERE app='inventory' AND layer='DEV'",
+            [json!({"patches":{STATUS:{}}}).to_string()],
+        )
+        .unwrap();
+    let reply = ask(&mut lab, &alice, Layer::Cus, STATUS).unwrap();
+    let dev = &reply["steps"][2];
+    assert_eq!(dev["layer"], "DEV");
+    assert_eq!(dev["contribution"], "none");
+    assert_eq!(dev["label_override"], Value::Null);
+}

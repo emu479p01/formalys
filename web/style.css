@@ -1894,7 +1894,7 @@ tr.history-changed > :first-child { border-left: 3px solid var(--vermilion); }
   justify-content: center;
   min-height: 2rem;
   padding: 0.28rem 0.72rem;
-  border: 1px solid var(--line-soft);
+  border: 1px solid var(--rule-hairline);
   border-radius: var(--radius-xs);
   background: var(--paper);
   font-family: var(--font-mono);
@@ -1952,7 +1952,7 @@ tr.history-changed > :first-child { border-left: 3px solid var(--vermilion); }
 .field-provenance-panel {
   margin: 0.85rem 0 1.15rem;
   padding: 0.9rem 1rem;
-  border: 1px solid var(--line-soft);
+  border: 1px solid var(--rule-hairline);
   border-radius: var(--radius-sm);
   background: var(--paper-elevated);
   min-width: 0;
@@ -2030,7 +2030,7 @@ tr.history-changed > :first-child { border-left: 3px solid var(--vermilion); }
 
 .field-provenance-step {
   padding: 0.55rem 0.65rem;
-  border: 1px solid var(--line-soft);
+  border: 1px solid var(--rule-hairline);
   border-radius: var(--radius-xs);
   background: var(--paper-tint);
   min-width: 0;
@@ -2063,7 +2063,7 @@ tr.history-changed > :first-child { border-left: 3px solid var(--vermilion); }
 
 .field-provenance-effective {
   padding: 0.55rem 0.65rem;
-  border: 1px dashed var(--line-soft);
+  border: 1px dashed var(--rule-hairline);
   border-radius: var(--radius-xs);
   min-width: 0;
 }
@@ -2096,7 +2096,7 @@ tr.history-changed > :first-child { border-left: 3px solid var(--vermilion); }
 .core-review-panel {
   margin: 0 0 1.15rem;
   padding: 0.9rem 1rem;
-  border: 1px solid var(--line-soft);
+  border: 1px solid var(--rule-hairline);
   border-radius: var(--radius-sm);
   background: var(--paper-tint);
   min-width: 0;
@@ -2175,7 +2175,7 @@ tr.history-changed > :first-child { border-left: 3px solid var(--vermilion); }
 .core-review-impact {
   margin: 0;
   padding: 0.75rem 0.85rem;
-  border: 1px solid var(--line-soft);
+  border: 1px solid var(--rule-hairline);
   border-left: 3px solid var(--vermilion);
   border-radius: var(--radius-sm);
   background: var(--paper);

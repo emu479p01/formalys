@@ -161,8 +161,9 @@ and option list from the owner to the selected layer.
 
 ### Effective result
 
-The last section shows the effective field that Records, reports and transfer
-use at the selected layer. It gives the final label, with the layer that set
+The last section shows the field as composed through the selected layer (the
+same as the Designer view through that layer). Through `CUS` this is the field
+that Records, reports and transfer use. It gives the final label, with the layer that set
 it, and the final options. Each option is marked with its origin layer, which
 is the first step whose result contains that option.
 

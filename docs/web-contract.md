@@ -126,10 +126,13 @@ it the server returns `400 "scope required"`. A mismatch returns `412`.
 - `layer` is one of `ISV`, `LOC`, `DEV` or `CUS`. `field` is the stable field ID,
   1 to 200 bytes. Any other query key, a missing key, an unknown layer or an empty
   or overlong field returns `422 "invalid query"`.
-- Only the `GET` method is routed. The optional `X-Formalys-Form-Revision` header
+- Only `GET` (and the matching `HEAD`) is routed; other methods get 405. The optional `X-Formalys-Form-Revision` header
   is checked when present. A value that differs from the saved revision returns
   `409 "form changed, reload to see provenance"`.
 - Only a `designer` role may call it, in any environment: `DEV`, `UAT` or `PROD`.
+  For a bound app, `GET /api/form` adds `"history": true` to its `layers` object
+  for a designer session and `false` otherwise; the Designer shows the
+  **Layer history** button only when it is `true`.
   Other roles return `403`.
 - An app with no core binding returns `409 "form is not layered"`.
 - A field that is not present through `L` returns `404 "unknown field"`. The

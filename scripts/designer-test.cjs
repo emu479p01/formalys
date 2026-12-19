@@ -484,6 +484,7 @@ const buildCoreReviewImpact = (version, current_version, core) => {
   };
 };
 let auth = false,
+  formDesigner = true,
   editable = true,
   form = {
     user: "alice",
@@ -1021,7 +1022,9 @@ w.fetch = async (path, opts) => {
     const url = new URL(path, "https://demo.test");
     const layer = url.searchParams.get("layer");
     const layersMeta = () =>
-      formBoundLayers ? structuredClone(formBoundLayers) : undefined;
+      formBoundLayers
+        ? { ...structuredClone(formBoundLayers), history: formDesigner }
+        : undefined;
     const effectivePayload = () => {
       const out = { ...form, editable };
       const meta = layersMeta();
@@ -3058,6 +3061,24 @@ function fill(el, value) {
   await flush(4);
   assert($("field-provenance-panel").hidden, "Escape closes panel");
   assert.equal(d.activeElement, colorBtnForFocus, "Escape returns focus");
+  formDesigner = false;
+  await click("btn-reload");
+  if (!$("confirm-bar").hidden) await click("btn-confirm-yes");
+  await flush(20);
+  assert.equal(
+    d.querySelectorAll(".field-provenance-btn").length,
+    0,
+    "non-designer sessions get no layer history button",
+  );
+  assert.equal(
+    d.querySelectorAll(".field-owner-badge").length,
+    3,
+    "owner badges stay for non-designers",
+  );
+  formDesigner = true;
+  await click("btn-reload");
+  if (!$("confirm-bar").hidden) await click("btn-confirm-yes");
+  await flush(20);
   await switchLayer("ISV");
   assert(formLayerGetLog.includes("ISV"), "ISV layer fetch");
   assert(!$("readonly-banner").hidden, "ISV layer is read-only");
