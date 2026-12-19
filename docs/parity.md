@@ -411,8 +411,11 @@ formalys "$DB" "$INSTANCE" "$URL" report orders 2> "$FIXTURE"/unknown.err
 ```
 
 **Coverage and gaps.** Covered: audit JSON-lines contract and rejection visibility.
-Gaps: no reports/PDF/layout/parameters/row caps, no views/charts/CSV export, no
-validation report, no report designer.
+From 0.9, CSV export of the record report (`GET /api/report.csv`) is covered
+for synthetic records: same search and limits as the JSON report, refusals
+without partial files, and the formula guard.
+Gaps: no reports/PDF/layout/parameters, no row caps on those, no views/charts,
+no CSV export of other data, no validation report, no report designer.
 
 ### 10. Licensing
 

@@ -19,12 +19,28 @@ for (const sheet of ["web/style.css", "web/records.css"]) {
 }
 w.structuredClone = structuredClone;
 w.confirm = () => true;
+let revokeCalls = 0;
+let csvDownloadCount = 0;
+let lastCsvDownload = null;
+let lastReportCsvQ = null;
 w.URL.createObjectURL = () => "blob:test";
-w.URL.revokeObjectURL = () => {};
+w.URL.revokeObjectURL = () => {
+  revokeCalls++;
+};
+w.openCalls = 0;
+w.open = () => {
+  w.openCalls++;
+  return null;
+};
 const nativeCreate = d.createElement.bind(d);
 d.createElement = function (tag, options) {
   const node = nativeCreate(tag, options);
-  if (String(tag).toLowerCase() === "a") node.click = () => {};
+  if (String(tag).toLowerCase() === "a") {
+    node.click = () => {
+      lastCsvDownload = { href: node.href, download: node.download };
+      csvDownloadCount++;
+    };
+  }
   return node;
 };
 let rows = [],
@@ -75,6 +91,11 @@ let historyDetailDelay = null;
 let reportHits = 0;
 let reportDelay = null;
 let reportLimit = 250;
+let reportCsvHits = 0;
+let reportCsvDelay = null;
+let reportCsvDisposition = null;
+let reportCsvForceError = null;
+let lastReportRequestQ = null;
 const recordSearchMatch = (values, fields, q) => {
   if (!q) return true;
   const needle = q.toLowerCase();
@@ -141,6 +162,26 @@ w.fetch = async (path, opts) => {
     status,
     json: async () => structuredClone(obj),
   });
+  const sendCsv = (body, status = 200, hdrs = {}) => ({
+    ok: status >= 200 && status < 300,
+    status,
+    headers: {
+      get: (name) => {
+        const hit = Object.entries(hdrs).find(
+          ([k]) => k.toLowerCase() === name.toLowerCase(),
+        );
+        return hit ? hit[1] : null;
+      },
+    },
+    json: async () =>
+      body && typeof body === "object" && !(body instanceof w.Blob)
+        ? structuredClone(body)
+        : { error: "Unexpected server reply. Please retry." },
+    blob: async () =>
+      body instanceof w.Blob
+        ? body
+        : new w.Blob([String(body)], { type: "text/csv; charset=utf-8" }),
+  });
   if (path === "/api/context")
     return send({ env: "DEV", instance: "demo", origin: w.location.origin });
   if (path === "/api/login") {
@@ -188,12 +229,42 @@ w.fetch = async (path, opts) => {
     if (unknown.length)
       return send({ error: "unknown query parameter" }, 422);
     const q = url.searchParams.get("q") ?? "";
+    lastReportRequestQ = q;
     if (q.length > 100 || /[\x00-\x1f\x7f-\x9f]/u.test(q))
       return send({ error: "invalid search" }, 422);
     if (reportDelay) await reportDelay();
     const payload = reportPayload(q);
     if (!payload.ok) return send(payload.body, payload.status);
     return send(payload.body);
+  }
+  if (path.startsWith("/api/report.csv?")) {
+    reportCsvHits++;
+    const url = new URL(path, "https://demo.test");
+    const unknown = [...url.searchParams.keys()].filter((k) => k !== "q");
+    if (unknown.length)
+      return sendCsv({ error: "unknown query parameter" }, 422);
+    const q = url.searchParams.get("q") ?? "";
+    if (q.length > 100 || /[\x00-\x1f\x7f-\x9f]/u.test(q))
+      return sendCsv({ error: "invalid search" }, 422);
+    lastReportCsvQ = q;
+    assert.equal(
+      opts.headers["X-Formalys-Scope"],
+      form.user + "/" + form.app,
+    );
+    if (reportCsvDelay) await reportCsvDelay();
+    if (reportCsvForceError)
+      return sendCsv(reportCsvForceError.body, reportCsvForceError.status);
+    const payload = reportPayload(q);
+    if (!payload.ok) return sendCsv(payload.body, payload.status);
+    const filename =
+      reportCsvDisposition ??
+      `attachment; filename="${form.app}-records-r${form.revision}.csv"`;
+    return sendCsv("ID,Item\r\n\"1\",\"x\"", 200, {
+      "Content-Type": "text/csv; charset=utf-8",
+      "Content-Disposition": filename.includes("filename=")
+        ? filename
+        : `attachment; filename="${filename}"`,
+    });
   }
   if (path.startsWith("/api/records?")) {
     const url = new URL(path, "https://demo.test");
@@ -650,6 +721,7 @@ function fill(el, value) {
   const shell = d.querySelector(".app-shell");
   assert.equal(w.getComputedStyle(shell).display, "none");
   assert(!$("btn-report-print").disabled);
+  assert(!$("btn-report-csv").disabled);
   assert.equal(d.querySelector(".report-meta dd").textContent, "inventory");
   assert(d.querySelector(".report-table"));
   const xssCell = [...d.querySelectorAll(".report-table td")].find((td) =>
@@ -708,6 +780,7 @@ function fill(el, value) {
   await flush(8);
   assert(!$("record-report").hidden);
   assert($("btn-report-print").disabled);
+  assert($("btn-report-csv").disabled);
   const limitMsg = d.querySelector("#record-report .report-empty");
   assert(limitMsg, "expected 413 limit message in report");
   assert(limitMsg.textContent.includes("Too many"));
@@ -715,16 +788,101 @@ function fill(el, value) {
   $("btn-report-close").click();
   await flush();
   form.user = "alice";
+  await click("btn-logout");
+  await login();
+  await click("tab-records");
+  await flush(8);
+  const searchBox = d.querySelector('#data-pane input[type="search"]');
+  fill(searchBox, "nomatch-filter-xyz");
+  searchBox.form.requestSubmit();
+  await flush(16);
+  const csvRevokeBefore = revokeCalls;
+  reportDelay = () => new Promise((r) => setTimeout(r, 50));
+  reportButton().click();
+  await flush(2);
+  assert($("btn-report-csv").disabled, "CSV disabled until report ready");
+  await new Promise((r) => setTimeout(r, 70));
+  reportDelay = null;
+  assert(!$("btn-report-csv").disabled);
+  const csvHitsBefore = reportCsvHits;
+  $("btn-report-csv").click();
+  await flush(8);
+  assert.equal(reportCsvHits, csvHitsBefore + 1);
+  assert.equal(lastReportRequestQ, "nomatch-filter-xyz");
+  assert.equal(lastReportCsvQ, "nomatch-filter-xyz");
+  assert.equal(
+    lastCsvDownload.download,
+    `${form.app}-records-r${form.revision}.csv`,
+  );
+  assert.equal(revokeCalls, csvRevokeBefore + 1);
+  assert.equal(w.openCalls, 0);
+  reportCsvDisposition = 'attachment; filename="BAD NAME.csv"';
+  $("btn-report-csv").click();
+  await flush(8);
+  assert.equal(lastCsvDownload.download, "records.csv");
+  reportCsvDisposition = null;
+  assert(d.querySelector(".report-empty"));
+  assert(!$("btn-report-csv").disabled);
+  reportCsvForceError = {
+    status: 413,
+    body: {
+      error:
+        "Too many matching records for one report. Narrow your search and try again.",
+    },
+  };
+  $("btn-report-csv").click();
+  await flush(8);
+  assert(d.querySelector(".report-empty"), "JSON report kept on CSV 413");
+  assert($("report-status").textContent.includes("Too many"));
+  assert(!$("btn-report-csv").disabled);
+  reportCsvForceError = null;
+  reportCsvDelay = () => new Promise((r) => setTimeout(r, 80));
+  const staleDlBefore = csvDownloadCount;
+  const staleRevokeBefore = revokeCalls;
+  $("btn-report-csv").click();
+  await flush(2);
+  $("btn-report-close").click();
+  await flush();
+  assert($("btn-report-csv").disabled);
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(csvDownloadCount, staleDlBefore, "stale CSV after close");
+  assert.equal(revokeCalls, staleRevokeBefore, "no revoke for stale CSV");
+  reportCsvDelay = null;
+  const searchAgain = d.querySelector('#data-pane input[type="search"]');
+  fill(searchAgain, "");
+  searchAgain.form.requestSubmit();
+  await flush(16);
+  reportButton().click();
+  await flush(8);
+  reportCsvDelay = () => new Promise((r) => setTimeout(r, 80));
+  const staleSessionDl = csvDownloadCount;
+  $("btn-report-csv").click();
+  await flush(2);
+  await click("btn-logout");
+  form.user = "other";
+  await login();
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(
+    csvDownloadCount,
+    staleSessionDl,
+    "stale CSV after session change",
+  );
+  reportCsvDelay = null;
+  form.user = "alice";
+  await click("tab-records");
+  await flush(8);
   w.printCalls = 0;
   w.print = () => {
     w.printCalls++;
   };
-  reportBtn.click();
+  reportButton().click();
   await flush(8);
   $("btn-report-print").click();
   assert.equal(w.printCalls, 1);
+  assert.equal(w.openCalls, 0);
   $("btn-report-close").click();
   await flush();
+  assert($("btn-report-csv").disabled);
   console.log(
     "DOM pass: Designer, form history, catalog settings, choice/reference, Records transfer, App Admin, record reports",
   );
