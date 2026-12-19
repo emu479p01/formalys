@@ -200,7 +200,7 @@ def check_shape(client: Any, alice: str, revision: int, failures: list[str]) -> 
     expect(body.get("app") == "inventory", "report app mismatch", failures)
     expect(body.get("title") == TITLE, "report title mismatch", failures)
     expect(body.get("revision") == revision, "report revision mismatch", failures)
-    expect(body.get("fields") == FIELDS, "report fields mismatch", failures)
+    expect(WEB["fields_match"](body.get("fields"), FIELDS), "report fields mismatch", failures)
     expect(body.get("sort") == DEFAULT_SORT, "report default sort key mismatch", failures)
     expect(body.get("filter") is None, "unfiltered report filter was not null", failures)
     rows = body.get("rows")
@@ -235,7 +235,7 @@ def check_filter(client: Any, alice: str, failures: list[str]) -> None:
     lit = [r["values"][0] for r in ((json_of(report(client, alice, q="100%")) or {}).get("rows") or [])]
     expect(lit == ["100%"], "report q was not a literal substring", failures)
     none = json_of(report(client, alice, q="zzz-no-match")) or {}
-    expect(none.get("rows") == [] and none.get("fields") == FIELDS, "empty match did not return empty rows with fields", failures)
+    expect(none.get("rows") == [] and WEB["fields_match"](none.get("fields"), FIELDS), "empty match did not return empty rows with fields", failures)
 
 
 def check_roles(client: Any, cookies: dict[str, str], all_ids: list[int], failures: list[str]) -> None:
@@ -1016,7 +1016,7 @@ def check_sorting(client: Any, cookies: dict[str, str], failures: list[str]) -> 
         )
 
     sort_body, sort_rows = report_rows(client, jade, failures, "sortkinds default")
-    expect(sort_body.get("fields") == SORT_FIELDS, "sortkinds fields mismatch", failures)
+    expect(WEB["fields_match"](sort_body.get("fields"), SORT_FIELDS), "sortkinds fields mismatch", failures)
     expect(sort_body.get("sort") == DEFAULT_SORT, "sortkinds default sort key mismatch", failures)
     fields = sort_body.get("fields") if isinstance(sort_body.get("fields"), list) else SORT_FIELDS
     values = [v for r in sort_rows for v in (r.get("values") or [])]
@@ -1598,7 +1598,7 @@ def run_suite(exe: str) -> list[str]:
             revision = int((json_of(saved) or {}).get("revision", 2))
 
             empty = json_of(report(client, alice)) or {}
-            expect(empty.get("rows") == [] and empty.get("fields") == FIELDS and empty.get("title") == TITLE, "empty app report mismatch", failures)
+            expect(empty.get("rows") == [] and WEB["fields_match"](empty.get("fields"), FIELDS) and empty.get("title") == TITLE, "empty app report mismatch", failures)
             expect(empty.get("sort") == DEFAULT_SORT, "empty app report sort key mismatch", failures)
             expect(empty.get("filter") is None, "empty app report filter was not null", failures)
 

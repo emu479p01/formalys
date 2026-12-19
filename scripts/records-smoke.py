@@ -172,7 +172,7 @@ def save_typed_form(client: Any, cookie: str, failures: list[str]) -> dict[str, 
     )
     expect(saved.status == 200, "designer typed form save failed", failures)
     payload = json_of(saved) or {}
-    expect(payload.get("fields") == FORM_FIELDS, "typed form fields mismatch", failures)
+    expect(WEB["fields_match"](payload.get("fields"), FORM_FIELDS), "typed form fields mismatch", failures)
     return payload or form
 
 

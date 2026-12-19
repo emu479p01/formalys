@@ -217,7 +217,7 @@ def accept_save(
     saved = save_form(client, cookie, "alice", APP, title, fields)
     expect(saved.status == 200, f"{label} was not accepted", failures)
     payload = json_of(saved) or {}
-    expect(payload.get("fields") == fields, f"{label} saved fields mismatch", failures)
+    expect(WEB["fields_match"](payload.get("fields"), fields), f"{label} saved fields mismatch", failures)
     expect(payload.get("title") == title, f"{label} saved title mismatch", failures)
     expect(
         int(payload.get("revision") or 0) == int(before.get("revision") or 0) + 1,
@@ -436,6 +436,7 @@ def run_suite(exe: str) -> list[str]:
             before_rows = record_snapshot(all_records(client, alice))
             refused = [
                 (evolved_fields[:-1], "remove field"),
+                # Legacy ID-free clients still send positional fields; a detectable shuffle stays 409.
                 ([evolved_fields[1], evolved_fields[0], *evolved_fields[2:]], "reorder fields"),
                 ([{**evolved_fields[0], "kind": "choice", "options": ["a", "b"]}, *evolved_fields[1:]], "kind change"),
                 (
@@ -501,7 +502,7 @@ def run_suite(exe: str) -> list[str]:
             expect(reply.get("ok") is True, "compatible restore reply ok was not true", failures)
             restored = get_form(client, alice)
             expect(restored.get("title") == TITLE, "compatible restore did not apply the source title", failures)
-            expect(restored.get("fields") == evolved_fields, "compatible restore changed evolved fields", failures)
+            expect(WEB["fields_match"](restored.get("fields"), evolved_fields), "compatible restore changed evolved fields", failures)
             expect(int(restored.get("revision") or 0) == int(titled.get("revision") or 0) + 1, "compatible restore did not advance revision", failures)
             check_old_rows_padded(client, alice, old_ids, width, evolved_fields, failures)
             check_view_valid(client, alice, view_id, failures, "after compatible restore")
