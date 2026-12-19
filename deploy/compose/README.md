@@ -1,4 +1,4 @@
-# Formalys Home บน Docker Compose (0.8.0)
+# Formalys Home บน Docker Compose (0.9.0)
 
 คู่มือนี้อ่านจบในตัวเองได้ ไม่ต้องเปิดไฟล์อื่นเพื่อเริ่มใช้งาน
 
@@ -32,9 +32,9 @@
 **2.1 เข้าโฟลเดอร์ชุดติดตั้งและเริ่มบริการ**
 
 ```bash
-sha256sum -c formalys-compose-0.8.0-linux-x86_64.tar.gz.sha256
-tar -xzf formalys-compose-0.8.0-linux-x86_64.tar.gz
-cd formalys-compose-0.8.0-linux-x86_64
+sha256sum -c formalys-compose-0.9.0-linux-x86_64.tar.gz.sha256
+tar -xzf formalys-compose-0.9.0-linux-x86_64.tar.gz
+cd formalys-compose-0.9.0-linux-x86_64
 docker compose -p formalys-home up -d --build --wait
 ```
 
@@ -329,6 +329,6 @@ docker compose -p formalys-home run --rm --no-deps formalys recover formalys-202
 สำหรับผู้พัฒนาที่จะ build package เอง (รายละเอียดคำสั่งอยู่ที่ root `README.md`)
 
 - ต้องมี `formalys-web` เป็นไบนารีสถิต (static) สำหรับ Linux x86_64 ที่ build จากซอร์สด้วย `--locked`
-- ใช้สคริปต์ `scripts/package-compose.sh BINARY VERSION OUTPUT_DIR` เพื่อสร้างไฟล์ `formalys-compose-0.8.0-linux-x86_64.tar.gz` และ checksum (โครงสร้างไฟล์ทั้ง 7 ไฟล์ใน archive ไม่เปลี่ยนจาก 0.6.0)
+- ใช้สคริปต์ `scripts/package-compose.sh BINARY VERSION OUTPUT_DIR` เพื่อสร้างไฟล์ `formalys-compose-0.9.0-linux-x86_64.tar.gz` และ checksum (โครงสร้างไฟล์ทั้ง 7 ไฟล์ใน archive ไม่เปลี่ยนจาก 0.6.0)
 - ใช้สคริปต์ `scripts/test-compose.sh ARCHIVE` เพื่อตรวจ package และ `scripts/test-recovery.sh BINARY` เพื่อตรวจคำสั่ง `verify-backup` และ `recover` ก่อนนำไปใช้
 - ห้ามนำไบนารีหรือ state ที่ build ไว้ในเครื่องพัฒนาไปใส่ใน git
