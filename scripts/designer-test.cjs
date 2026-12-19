@@ -54,6 +54,9 @@ const historySnapshots = () =>
     };
   });
 let historyStore = historySnapshots();
+let historyDetailFailRevision = null;
+let historyListDelay = null;
+let historyDetailDelay = null;
 let auth = false,
   editable = true,
   form = {
@@ -169,6 +172,9 @@ w.fetch = async (path, opts) => {
     const url = new URL(path, "https://demo.test");
     const revision = url.searchParams.get("revision");
     if (revision) {
+      if (historyDetailDelay) await historyDetailDelay();
+      if (Number(revision) === historyDetailFailRevision)
+        return send({ error: "missing revision" }, 404);
       const snap = historyStore.find(
         (row) => row.revision === Number(revision),
       );
@@ -181,6 +187,7 @@ w.fetch = async (path, opts) => {
     }
     const page = Number(url.searchParams.get("page") || 1);
     historyPagesRequested.push(page);
+    if (historyListDelay) await historyListDelay();
     const sorted = [...historyStore].sort((a, b) => b.revision - a.revision);
     const pageSize = 20;
     const slice = sorted.slice((page - 1) * pageSize, page * pageSize);
@@ -272,28 +279,50 @@ function fill(el, value) {
   assert(d.querySelector(".history-changed"));
   assert(!$("history-actions").hidden);
   assert($("btn-history-restore").hidden === false);
+  assert($("history-list").firstElementChild.getAttribute("aria-current"));
   fill($("form-title-input"), "Draft before restore");
+  $("history-list").lastElementChild.click();
+  await flush();
+  assert($("confirm-bar").hidden, "browsing history must not discard drafts");
+  historyDetailFailRevision = 1;
+  $("history-list").lastElementChild.click();
+  await flush(12);
+  assert($("history-compare").hidden);
+  assert($("history-actions").hidden);
+  assert(!$("history-error").hidden);
+  assert($("history-error").textContent.includes("missing revision"));
+  historyDetailFailRevision = null;
+  $("history-list").firstElementChild.click();
+  await flush();
   $("btn-history-restore").click();
   await flush();
   assert(!$("confirm-bar").hidden);
+  assert(
+    $("confirm-bar-message").textContent.includes(
+      "unsaved editor and studio settings",
+    ),
+  );
   await click("btn-confirm-no");
   assert.equal($("form-title-input").value, "Draft before restore");
   $("btn-history-restore").click();
   await flush();
   await click("btn-confirm-yes");
-  await flush();
-  await click("btn-confirm-yes");
+  await flush(12);
   assert.equal(restoreHits, 1);
   assert.equal(form.revision, 2);
   assert.equal(form.title, "Title 5");
   assert.equal($("form-title-input").value, "Title 5");
+  assert(!$("workspace-notice").hidden);
+  assert(
+    $("workspace-notice-text").textContent.includes(
+      "Restored revision " + 5 + " as revision 2",
+    ),
+  );
   form.revision++;
   historyStore = historySnapshots();
   fill($("form-title-input"), "Stale draft");
   await click("btn-history-prev");
   $("history-list").firstElementChild.click();
-  await flush();
-  await click("btn-confirm-yes");
   await flush(12);
   assert(!$("history-compare").hidden);
   assert(!$("btn-history-restore").disabled);
@@ -301,10 +330,9 @@ function fill(el, value) {
   await flush(12);
   await click("btn-confirm-yes");
   await flush(12);
-  await click("btn-confirm-yes");
-  await flush(12);
   assert.equal(restoreAttempts, 2, "expected a second restore attempt");
   assert.equal(restoreHits, 1, "stale restore must not commit");
+  assert.equal($("form-title-input").value, "Stale draft");
   assert(!$("workspace-error").hidden);
   assert(
     $("workspace-error-text").textContent.includes("changed before restore"),
@@ -316,7 +344,21 @@ function fill(el, value) {
   catalog.revision = 1;
   historyStore = historySnapshots();
   await click("btn-reload");
+  await click("btn-confirm-yes");
+  await flush(12);
   assert.equal($("tab-records").textContent, "Rows");
+  historyListDelay = () => new Promise((r) => setTimeout(r, 80));
+  await click("btn-logout");
+  assert(!auth);
+  await login();
+  await flush(2);
+  await click("btn-logout");
+  assert(!auth);
+  historyListDelay = null;
+  await login();
+  await flush(24);
+  assert($("history-compare").hidden);
+  assert.equal($("history-list").children.length, 20);
   assert.equal($("tab-designer").textContent, "Studio");
   const catalogName = d.querySelector("#catalog-form input");
   const styles = d.createElement("style");

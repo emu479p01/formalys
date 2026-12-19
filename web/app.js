@@ -39,13 +39,14 @@ let saved,
   latest,
   dirty = false,
   busy = false;
-let historyAllowed = false,
-  historyPage = 1,
+let historyPage = 1,
   historyMore = false,
   historyItems = [],
   historySelected = null,
   historySnapshot = null,
-  historyLoadSeq = 0;
+  historyLoadSeq = 0,
+  historyScope = "",
+  restoreConfirmContext = null;
 let catalogSaved,
   catalogDraft,
   catalogDirty = false;
@@ -132,7 +133,8 @@ function signOut(message = "") {
     "history-compare-selected-fields",
   ])
     $(id).replaceChildren();
-  historyAllowed = false;
+  historyLoadSeq++;
+  historyScope = "";
   historyPage = 1;
   historyMore = false;
   historyItems = [];
@@ -331,7 +333,27 @@ function applyMenuTabs() {
     nav.append(btn);
   }
 }
-function openForm(data, catalog) {
+function clearHistorySelectionUi() {
+  historySelected = null;
+  historySnapshot = null;
+  show("history-compare", false);
+  show("history-actions", false);
+}
+function openForm(data, catalog, options = {}) {
+  historyLoadSeq++;
+  const scope = data.user + "/" + data.app;
+  if (historyScope && historyScope !== scope) {
+    historyItems = [];
+    historyPage = 1;
+    historyMore = false;
+    show("history-panel", false);
+    show("history-pager", false);
+    show("history-empty", false);
+    alertBox("history-error", "");
+    $("history-list").replaceChildren();
+  }
+  historyScope = scope;
+  clearHistorySelectionUi();
   resetData();
   saved = data;
   catalogSaved = catalog ?? catalogSaved;
@@ -369,7 +391,7 @@ function openForm(data, catalog) {
   renderCatalog();
   applyMenuTabs();
   renderFields();
-  void loadHistory(1);
+  if (!options.skipHistory) void loadHistory(1);
 }
 function historyFieldKey(f) {
   return JSON.stringify(fieldShape(f));
@@ -443,7 +465,8 @@ function renderHistoryList() {
     const row = el("li", "history-row");
     row.setAttribute("role", "button");
     row.tabIndex = 0;
-    if (item.revision === historySelected) row.setAttribute("aria-pressed", "true");
+    if (item.revision === historySelected)
+      row.setAttribute("aria-current", "true");
     const when = new Date(item.at * 1000).toLocaleString();
     const who = item.user || "—";
     const restoreNote =
@@ -460,16 +483,7 @@ function renderHistoryList() {
       " · " +
       when +
       restoreNote;
-    const pick = () =>
-      confirmLoss(async () => {
-        historySelected = item.revision;
-        renderHistoryList();
-        const detail = await request(
-          "history?" + new URLSearchParams({ revision: item.revision }),
-        );
-        historySnapshot = formData(detail);
-        renderHistoryCompare();
-      });
+    const pick = () => work(() => loadHistoryDetail(item.revision));
     row.onclick = pick;
     row.onkeydown = (e) => {
       if (e.key === "Enter" || e.key === " ") {
@@ -483,28 +497,45 @@ function renderHistoryList() {
   $("btn-history-prev").disabled = historyPage <= 1;
   $("btn-history-next").disabled = !historyMore;
 }
+async function loadHistoryDetail(revision) {
+  const seq = ++historyLoadSeq;
+  clearHistorySelectionUi();
+  historySelected = revision;
+  renderHistoryList();
+  alertBox("history-error", "");
+  try {
+    const detail = await request(
+      "history?" + new URLSearchParams({ revision }),
+    );
+    if (seq !== historyLoadSeq) return;
+    historySnapshot = formData(detail);
+    renderHistoryCompare();
+  } catch (e) {
+    if (seq !== historyLoadSeq) return;
+    clearHistorySelectionUi();
+    renderHistoryList();
+    if ([401, 412].includes(e.status)) failure(e);
+    else alertBox("history-error", e.message || "Could not load that revision.");
+  }
+}
 async function loadHistory(page = 1) {
   const seq = ++historyLoadSeq;
   alertBox("history-error", "");
-  historySelected = null;
-  historySnapshot = null;
-  show("history-compare", false);
-  show("history-actions", false);
+  clearHistorySelectionUi();
   if (!saved) return;
   try {
     const result = await request(
       "history?" + new URLSearchParams({ page: Math.max(1, page) }),
     );
     if (seq !== historyLoadSeq) return;
-    historyAllowed = true;
     historyPage = result.page;
     historyMore = result.more;
     historyItems = result.items || [];
     show("history-panel", true);
     renderHistoryList();
   } catch (e) {
+    if (seq !== historyLoadSeq) return;
     if (e.status === 403) {
-      historyAllowed = false;
       show("history-panel", false);
       return;
     }
@@ -512,56 +543,70 @@ async function loadHistory(page = 1) {
     else alertBox("history-error", e.message || "Could not load form history.");
   }
 }
-on("btn-refresh-history", () => confirmLoss(() => loadHistory(historyPage)));
-on("btn-history-prev", () =>
-  confirmLoss(() => loadHistory(historyPage - 1)),
-);
-on("btn-history-next", () =>
-  confirmLoss(() => loadHistory(historyPage + 1)),
-);
-on("btn-history-restore", () =>
-  confirmLoss(() => {
-    if (!historySelected || !saved.editable) return;
-    text(
-      "confirm-bar-message",
-      "Restore revision " +
-        historySelected +
-        " as the next saved revision? Your unsaved editor and studio settings changes will be discarded.",
-    );
-    show("confirm-bar", true);
-    on("btn-confirm-yes", () =>
-      work(async () => {
-        try {
-          const result = await request("restore", {
-            revision: saved.revision,
-            source: historySelected,
-          });
-          openForm(await request("form"), catalogSaved);
+on("btn-refresh-history", () => work(() => loadHistory(historyPage)));
+on("btn-history-prev", () => work(() => loadHistory(historyPage - 1)));
+on("btn-history-next", () => work(() => loadHistory(historyPage + 1)));
+on("btn-history-restore", () => {
+  if (!historySnapshot || !saved?.editable) return;
+  restoreConfirmContext = {
+    sourceRevision: historySnapshot.revision,
+    baseRevision: saved.revision,
+  };
+  text(
+    "confirm-bar-message",
+    "Restore revision " +
+      restoreConfirmContext.sourceRevision +
+      " as the next saved revision? Your unsaved editor and studio settings changes will be discarded.",
+  );
+  show("confirm-bar", true);
+  on("btn-confirm-yes", () =>
+    work(async () => {
+      show("confirm-bar", false);
+      const ctx = restoreConfirmContext;
+      restoreConfirmContext = null;
+      if (!ctx || !historySnapshot || !saved) return;
+      if (
+        saved.revision !== ctx.baseRevision ||
+        historySnapshot.revision !== ctx.sourceRevision
+      ) {
+        alertBox(
+          "workspace-error",
+          "The selection changed before restore finished. Choose a revision again.",
+        );
+        return;
+      }
+      const source = historySnapshot.revision;
+      try {
+        const result = await request("restore", {
+          revision: saved.revision,
+          source,
+        });
+        openForm(await request("form"), catalogSaved, { skipHistory: true });
+        alertBox(
+          "workspace-notice",
+          "Restored revision " +
+            source +
+            " as revision " +
+            result.revision +
+            ".",
+        );
+        await loadHistory(1);
+        await audit();
+      } catch (e) {
+        if (e.status === 409) {
           alertBox(
-            "workspace-notice",
-            "Restored revision " +
-              historySelected +
-              " as revision " +
-              result.revision +
-              ".",
+            "workspace-error",
+            e.message.includes("fields locked")
+              ? "Form fields are locked. Restore cannot continue until locks clear."
+              : "The form changed before restore finished. Review your draft and try again.",
           );
-          await loadHistory(1);
-          await audit();
-        } catch (e) {
-          if (e.status === 409) {
-            alertBox(
-              "workspace-error",
-              "The form changed before restore finished. Reload and try again.",
-            );
-            await load();
-            return;
-          }
-          throw e;
+          return;
         }
-      }),
-    );
-  }),
-);
+        throw e;
+      }
+    }),
+  );
+});
 function renderCatalog() {
   const host = $("catalog-form");
   host.replaceChildren();
