@@ -1,0 +1,670 @@
+#!/usr/bin/env bash
+# Formalys Home: portable Linux x86-64 launcher for a fixed synthetic DEV
+# instance at https://formalys.test:18443 on IPv4 loopback only.
+set -euo pipefail
+
+umask 077
+
+INSTANCE="home"
+ENV_NAME="DEV"
+HOST="formalys.test"
+PORT="18443"
+ORIGIN="https://formalys.test:18443"
+LOOPBACK="127.0.0.1"
+DESIGNER_USER="alice"
+DESIGNER_ROLE="designer"
+DESIGNER_APP="inventory"
+
+die() {
+  printf '%s\n' "$*" >&2
+  exit 1
+}
+
+need_cmd() {
+  command -v "$1" >/dev/null 2>&1 || die "missing required command: $1"
+}
+
+script_dir() {
+  local src=${BASH_SOURCE[0]}
+  local dir
+  dir=$(cd "$(dirname "$src")" && pwd -P)
+  printf '%s\n' "$dir"
+}
+
+BIN="$(script_dir)/formalys-web"
+
+abs_path() {
+  python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$1"
+}
+
+state_root() {
+  local root
+  if [[ -n ${FORMALYS_HOME+x} ]]; then
+    [[ -n ${FORMALYS_HOME} ]] || die "FORMALYS_HOME is set but empty"
+    root=$FORMALYS_HOME
+  else
+    [[ -n ${HOME:-} ]] || die "HOME is unset"
+    root="${HOME}/.local/share/formalys-home"
+  fi
+  abs_path "$root"
+}
+
+STATE=$(state_root)
+DB="${STATE}/formalys.db"
+TLS_DIR="${STATE}/tls"
+CA_CRT="${TLS_DIR}/ca.crt"
+SERVER_CRT="${TLS_DIR}/server.crt"
+SERVER_KEY="${TLS_DIR}/server.key"
+KEY_FILE="${STATE}/alice-designer.key"
+RUN_DIR="${STATE}/run"
+PID_FILE="${RUN_DIR}/server.pid"
+STARTTIME_FILE="${RUN_DIR}/server.starttime"
+EXE_FILE="${RUN_DIR}/server.exe"
+DB_FILE="${RUN_DIR}/server.db"
+LOG_DIR="${STATE}/log"
+LOG_FILE="${LOG_DIR}/serve.log"
+BACKUP_DIR="${STATE}/backups"
+LOCK_FILE="${STATE}/lock"
+
+require_linux_x86_64() {
+  local sys mach
+  sys=$(uname -s)
+  mach=$(uname -m)
+  [[ $sys == Linux ]] || die "this launcher supports Linux only"
+  [[ $mach == x86_64 ]] || die "this launcher supports Linux x86-64 only"
+}
+
+require_tools() {
+  need_cmd python3
+  need_cmd openssl
+  need_cmd curl
+  need_cmd uname
+  need_cmd flock
+  [[ -x $BIN ]] || die "sibling formalys-web binary not found or not executable: $BIN"
+}
+
+ensure_private_dir() {
+  local dir=$1
+  mkdir -p "$dir"
+  chmod 700 "$dir"
+}
+
+with_lock() {
+  ensure_private_dir "$STATE"
+  exec 9>"$LOCK_FILE"
+  chmod 600 "$LOCK_FILE"
+  flock -x 9 || die "could not lock state directory"
+}
+
+file_mode() {
+  python3 -c 'import os,sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777)[2:])' "$1"
+}
+
+is_complete_init() {
+  [[ -f $DB && -f $CA_CRT && -f $SERVER_CRT && -f $SERVER_KEY && -f $KEY_FILE ]]
+}
+
+any_init_artifact() {
+  [[ -e $DB || -e $CA_CRT || -e $SERVER_CRT || -e $SERVER_KEY || -e $KEY_FILE || -d $TLS_DIR ]]
+}
+
+ca_private_leftovers() {
+  local f
+  shopt -s nullglob
+  for f in "$TLS_DIR"/ca.key "$TLS_DIR"/ca.srl "$TLS_DIR"/*.csr "$STATE"/ca.key; do
+    [[ -e $f ]] && return 0
+  done
+  shopt -u nullglob
+  return 1
+}
+
+read_pidfile() {
+  [[ -f $PID_FILE ]] || return 1
+  local pid
+  pid=$(tr -d '[:space:]' <"$PID_FILE")
+  [[ $pid =~ ^[1-9][0-9]*$ ]] || return 1
+  printf '%s\n' "$pid"
+}
+
+proc_alive() {
+  python3 - "$1" <<'PY'
+import os, sys
+pid = sys.argv[1]
+sys.exit(0 if os.path.exists(f"/proc/{pid}") else 1)
+PY
+}
+
+owned_server_matches() {
+  python3 - "$1" "$(id -u)" "${2:-}" "${3:-}" "${4:-}" <<'PY'
+import os, sys
+pid, expect_uid, expect_start, expect_exe, expect_db = sys.argv[1:]
+base = f"/proc/{pid}"
+try:
+    with open(f"{base}/stat", "r", encoding="utf-8") as fh:
+        data = fh.read()
+    fields = data[data.rfind(")") + 2 :].split()
+    starttime = fields[19]
+    uid = None
+    with open(f"{base}/status", "r", encoding="utf-8") as fh:
+        for line in fh:
+            if line.startswith("Uid:"):
+                uid = line.split()[1]
+                break
+    exe = os.readlink(f"{base}/exe")
+    if exe.endswith(" (deleted)"):
+        exe = exe[: -len(" (deleted)")]
+    exe = os.path.realpath(exe)
+    with open(f"{base}/cmdline", "rb") as fh:
+        args = [a.decode("utf-8", "surrogateescape") for a in fh.read().split(b"\0") if a]
+except (FileNotFoundError, ProcessLookupError, IndexError, PermissionError, OSError):
+    sys.exit(1)
+if uid != expect_uid:
+    sys.exit(1)
+if expect_start and starttime != expect_start:
+    sys.exit(1)
+if expect_exe and exe != expect_exe:
+    sys.exit(1)
+if len(args) < 3 or args[1] != "serve":
+    sys.exit(1)
+if expect_db and args[2] != expect_db:
+    sys.exit(1)
+print(starttime)
+PY
+}
+
+current_exe() {
+  python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$BIN"
+}
+
+current_db() {
+  python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$DB"
+}
+
+load_run_identity() {
+  RUN_PID=""
+  RUN_STARTTIME=""
+  RUN_EXE=""
+  RUN_DB=""
+  RUN_PID=$(read_pidfile) || return 1
+  [[ -f $STARTTIME_FILE && -f $EXE_FILE && -f $DB_FILE ]] || return 1
+  RUN_STARTTIME=$(tr -d '[:space:]' <"$STARTTIME_FILE")
+  RUN_EXE=$(tr -d '\n' <"$EXE_FILE")
+  RUN_DB=$(tr -d '\n' <"$DB_FILE")
+  [[ -n $RUN_STARTTIME && -n $RUN_EXE && -n $RUN_DB ]] || return 1
+}
+
+verified_running_pid() {
+  load_run_identity || return 1
+  owned_server_matches "$RUN_PID" "$RUN_STARTTIME" "$RUN_EXE" "$RUN_DB" >/dev/null || return 1
+  printf '%s\n' "$RUN_PID"
+}
+
+clear_run_files() {
+  rm -f "$PID_FILE" "$STARTTIME_FILE" "$EXE_FILE" "$DB_FILE"
+}
+
+https_context() {
+  curl --silent --show-error --fail \
+    --proto '=https' \
+    --resolve "${HOST}:${PORT}:${LOOPBACK}" \
+    --noproxy '*' \
+    --cacert "$CA_CRT" \
+    --connect-timeout 2 \
+    --max-time 5 \
+    "${ORIGIN}/api/context"
+}
+
+context_matches() {
+  python3 -c '
+import json,sys
+got=json.load(sys.stdin)
+want={"env":"DEV","instance":"home","origin":"https://formalys.test:18443"}
+sys.exit(0 if got==want else 1)
+'
+}
+
+wait_for_https() {
+  local i
+  for i in $(seq 1 40); do
+    if https_context 2>/dev/null | context_matches; then
+      return 0
+    fi
+    sleep 0.25
+  done
+  return 1
+}
+
+port_listener() {
+  python3 - "$LOOPBACK" "$PORT" <<'PY'
+import socket, sys
+host, port = sys.argv[1], int(sys.argv[2])
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s.settimeout(0.5)
+try:
+    s.connect((host, port))
+except OSError:
+    sys.exit(1)
+finally:
+    s.close()
+PY
+}
+
+discard_secret_file() {
+  local path=$1
+  [[ -e $path ]] || return 0
+  python3 - "$path" <<'PY'
+import os, sys
+path = sys.argv[1]
+try:
+    size = os.path.getsize(path)
+    with open(path, "r+b", buffering=0) as fh:
+        fh.write(os.urandom(size if size > 0 else 1))
+        fh.flush()
+        os.fsync(fh.fileno())
+except OSError:
+    pass
+try:
+    os.remove(path)
+except OSError:
+    pass
+PY
+}
+
+generate_tls() {
+  local tmp ca_key csr ext
+  tmp=$(python3 -c 'import tempfile,os,sys; print(tempfile.mkdtemp(prefix="formalys-home-tls-", dir=sys.argv[1]))' "$STATE")
+  chmod 700 "$tmp"
+  ca_key="${tmp}/ca.key"
+  csr="${tmp}/server.csr"
+  ext="${tmp}/server.ext"
+
+  openssl req -x509 -newkey rsa:2048 -sha256 -days 3650 -nodes \
+    -keyout "$ca_key" -out "${tmp}/ca.crt" \
+    -subj "/CN=Formalys Home local CA" \
+    -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
+    -addext "keyUsage=critical,keyCertSign,cRLSign" \
+    >/dev/null 2>&1 || {
+      discard_secret_file "$ca_key"
+      rm -rf "$tmp"
+      die "failed to create local CA"
+    }
+  chmod 600 "$ca_key"
+
+  openssl req -new -newkey rsa:2048 -sha256 -nodes \
+    -keyout "${tmp}/server.key" -out "$csr" \
+    -subj "/CN=${HOST}" \
+    >/dev/null 2>&1 || {
+      discard_secret_file "$ca_key"
+      discard_secret_file "${tmp}/server.key"
+      rm -rf "$tmp"
+      die "failed to create server certificate request"
+    }
+  chmod 600 "${tmp}/server.key"
+
+  cat >"$ext" <<EOF
+basicConstraints=CA:FALSE
+keyUsage=digitalSignature,keyEncipherment
+extendedKeyUsage=serverAuth
+subjectAltName=DNS:${HOST}
+EOF
+
+  openssl x509 -req -in "$csr" -CA "${tmp}/ca.crt" -CAkey "$ca_key" \
+    -CAcreateserial -out "${tmp}/server.crt" -days 825 -sha256 -extfile "$ext" \
+    >/dev/null 2>&1 || {
+      discard_secret_file "$ca_key"
+      discard_secret_file "${tmp}/server.key"
+      rm -rf "$tmp"
+      die "failed to sign server certificate"
+    }
+
+  discard_secret_file "$ca_key"
+  discard_secret_file "${tmp}/ca.srl"
+  rm -f "$csr" "$ext"
+
+  openssl verify -CAfile "${tmp}/ca.crt" "${tmp}/server.crt" >/dev/null 2>&1 \
+    || {
+      discard_secret_file "${tmp}/server.key"
+      rm -rf "$tmp"
+      die "server certificate failed local CA verification"
+    }
+
+  ensure_private_dir "$TLS_DIR"
+  mv "${tmp}/ca.crt" "$CA_CRT"
+  mv "${tmp}/server.crt" "$SERVER_CRT"
+  mv "${tmp}/server.key" "$SERVER_KEY"
+  chmod 644 "$CA_CRT"
+  chmod 644 "$SERVER_CRT"
+  chmod 600 "$SERVER_KEY"
+  rm -rf "$tmp"
+
+  [[ ! -e ${TLS_DIR}/ca.key ]] || die "CA private key was not discarded"
+}
+
+write_key_file() {
+  local key=$1
+  [[ $key =~ ^[0-9a-f]{64}$ ]] || die "designer key issue returned an unexpected value"
+  printf '%s\n' "$key" >"$KEY_FILE"
+  chmod 600 "$KEY_FILE"
+}
+
+cmd_init() {
+  require_linux_x86_64
+  require_tools
+  with_lock
+
+  if is_complete_init; then
+    if ca_private_leftovers; then
+      die "refusing reinit: leftover CA private material is present"
+    fi
+    printf 'already initialized\n'
+    printf 'state: %s\n' "$STATE"
+    printf 'origin: %s\n' "$ORIGIN"
+    printf 'public CA: %s\n' "$CA_CRT"
+    printf 'retrieve the designer key with: %s key\n' "$(basename "$0")"
+    return 0
+  fi
+
+  if any_init_artifact; then
+    die "refusing reinit: incomplete or existing state would be overwritten; inspect $STATE"
+  fi
+
+  ensure_private_dir "$STATE"
+  ensure_private_dir "$TLS_DIR"
+  ensure_private_dir "$RUN_DIR"
+  ensure_private_dir "$LOG_DIR"
+  ensure_private_dir "$BACKUP_DIR"
+
+  generate_tls
+
+  "$BIN" init "$DB" "$INSTANCE" "$ENV_NAME" "$ORIGIN" \
+    || die "formalys-web init failed"
+  chmod 600 "$DB"
+
+  local key
+  key=$("$BIN" issue "$DB" "$INSTANCE" "$ENV_NAME" "$ORIGIN" \
+    "$DESIGNER_USER" "$DESIGNER_ROLE" "$DESIGNER_APP") \
+    || die "formalys-web issue failed"
+  write_key_file "$key"
+  unset key
+
+  printf 'initialized\n'
+  printf 'state: %s\n' "$STATE"
+  printf 'origin: %s\n' "$ORIGIN"
+  printf 'public CA: %s\n' "$CA_CRT"
+  printf 'retrieve the designer key with: %s key\n' "$(basename "$0")"
+}
+
+require_initialized() {
+  is_complete_init || die "not initialized; run init first"
+  [[ -f $CA_CRT ]] || die "public CA certificate is missing"
+  if ca_private_leftovers; then
+    die "leftover CA private material is present"
+  fi
+}
+
+start_detached() {
+  python3 - "$BIN" "$DB" "$INSTANCE" "$ENV_NAME" "$ORIGIN" "$SERVER_CRT" "$SERVER_KEY" "$LOG_FILE" <<'PY'
+import os, sys
+binary, db, instance, env, origin, cert, key, log = sys.argv[1:]
+r, w = os.pipe()
+pid = os.fork()
+if pid > 0:
+    os.close(w)
+    data = os.read(r, 32).decode("ascii").strip()
+    os.close(r)
+    os.waitpid(pid, 0)
+    if not data.isdigit():
+        sys.exit(1)
+    print(data)
+    sys.exit(0)
+os.close(r)
+os.setsid()
+pid2 = os.fork()
+if pid2 > 0:
+    os._exit(0)
+os.write(w, str(os.getpid()).encode("ascii"))
+os.close(w)
+os.chdir("/")
+log_fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+null_fd = os.open("/dev/null", os.O_RDONLY)
+os.dup2(null_fd, 0)
+os.dup2(log_fd, 1)
+os.dup2(log_fd, 2)
+maxfd = os.sysconf("SC_OPEN_MAX")
+for fd in range(3, min(int(maxfd), 1024)):
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+os.execv(binary, [binary, "serve", db, instance, env, origin, cert, key])
+PY
+}
+
+record_run_identity() {
+  local pid=$1
+  local start="" exe db i
+  exe=$(current_exe)
+  db=$(current_db)
+  for i in $(seq 1 40); do
+    if start=$(owned_server_matches "$pid" "" "$exe" "$db"); then
+      break
+    fi
+    start=""
+    sleep 0.05
+  done
+  [[ -n $start ]] || die "started process failed ownership checks"
+  printf '%s\n' "$pid" >"$PID_FILE"
+  printf '%s\n' "$start" >"$STARTTIME_FILE"
+  printf '%s\n' "$exe" >"$EXE_FILE"
+  printf '%s\n' "$db" >"$DB_FILE"
+  chmod 600 "$PID_FILE" "$STARTTIME_FILE" "$EXE_FILE" "$DB_FILE"
+}
+
+cmd_start() {
+  require_linux_x86_64
+  require_tools
+  with_lock
+  require_initialized
+  ensure_private_dir "$RUN_DIR"
+  ensure_private_dir "$LOG_DIR"
+
+  local pid
+  if pid=$(verified_running_pid); then
+    if https_context 2>/dev/null | context_matches; then
+      printf 'already running pid %s\n' "$pid"
+      printf 'origin: %s\n' "$ORIGIN"
+      return 0
+    fi
+    die "recorded process is running but HTTPS context check failed"
+  fi
+
+  if [[ -f $PID_FILE ]]; then
+    if load_run_identity && owned_server_matches "$RUN_PID" "$RUN_STARTTIME" "$RUN_EXE" "$RUN_DB" >/dev/null; then
+      die "recorded process is running but could not be confirmed"
+    fi
+    # Stale pid file after reboot or crash: do not signal anyone.
+    if pid=$(read_pidfile) && proc_alive "$pid"; then
+      die "pid file points at a live process that is not the owned Formalys server"
+    fi
+    clear_run_files
+  fi
+
+  if port_listener; then
+    die "127.0.0.1:${PORT} is already in use"
+  fi
+
+  : >>"$LOG_FILE"
+  chmod 600 "$LOG_FILE"
+  pid=$(start_detached) || die "failed to start formalys-web"
+  record_run_identity "$pid"
+
+  if ! wait_for_https; then
+    if owned_server_matches "$pid" "$(tr -d '[:space:]' <"$STARTTIME_FILE")" "$(current_exe)" "$(current_db)" >/dev/null; then
+      kill -TERM "$pid" 2>/dev/null || true
+    fi
+    die "server started but verified HTTPS /api/context did not become ready"
+  fi
+
+  printf 'running pid %s\n' "$pid"
+  printf 'origin: %s\n' "$ORIGIN"
+}
+
+cmd_status() {
+  require_linux_x86_64
+  require_tools
+  if [[ ! -d $STATE ]]; then
+    printf 'stopped\n'
+    printf 'not initialized\n'
+    return 1
+  fi
+  with_lock
+  if ! is_complete_init; then
+    printf 'stopped\n'
+    printf 'not initialized\n'
+    return 1
+  fi
+
+  local pid body
+  if pid=$(verified_running_pid); then
+    body=$(https_context) || die "running pid ${pid} but verified HTTPS /api/context failed"
+    printf '%s\n' "$body" | context_matches || die "HTTPS /api/context did not match the home instance"
+    printf 'running pid %s\n' "$pid"
+    printf '%s\n' "$body"
+    return 0
+  fi
+
+  printf 'stopped\n'
+  return 1
+}
+
+wait_for_exit() {
+  local pid=$1
+  local i
+  for i in $(seq 1 40); do
+    if ! proc_alive "$pid"; then
+      return 0
+    fi
+    sleep 0.25
+  done
+  return 1
+}
+
+cmd_stop() {
+  require_linux_x86_64
+  require_tools
+  if [[ ! -d $STATE ]]; then
+    printf 'already stopped\n'
+    return 0
+  fi
+  with_lock
+
+  local pid start exe db
+  if ! load_run_identity; then
+    if port_listener && is_complete_init; then
+      die "no owned pid record, but 127.0.0.1:${PORT} is in use"
+    fi
+    clear_run_files
+    printf 'already stopped\n'
+    return 0
+  fi
+
+  pid=$RUN_PID
+  start=$RUN_STARTTIME
+  exe=$RUN_EXE
+  db=$RUN_DB
+
+  if ! proc_alive "$pid"; then
+    clear_run_files
+    printf 'already stopped\n'
+    return 0
+  fi
+
+  owned_server_matches "$pid" "$start" "$exe" "$db" >/dev/null \
+    || die "refusing to signal pid ${pid}: owned PID, start time, executable or database did not match"
+
+  kill -TERM "$pid" || die "failed to signal owned pid ${pid}"
+  if ! wait_for_exit "$pid"; then
+    owned_server_matches "$pid" "$start" "$exe" "$db" >/dev/null \
+      || die "pid ${pid} changed identity before a second signal"
+    kill -KILL "$pid" || die "failed to kill owned pid ${pid}"
+    wait_for_exit "$pid" || die "owned pid ${pid} did not exit"
+  fi
+
+  clear_run_files
+  printf 'stopped\n'
+}
+
+copy_if_present() {
+  local src=$1 dest=$2
+  [[ -e $src ]] || return 0
+  cp -p "$src" "$dest"
+  chmod 600 "$dest"
+}
+
+cmd_backup() {
+  require_linux_x86_64
+  require_tools
+  with_lock
+  require_initialized
+
+  if verified_running_pid >/dev/null; then
+    die "refusing backup while the server is running; stop it first"
+  fi
+  if load_run_identity && proc_alive "$RUN_PID"; then
+    die "refusing backup: pid file still points at a live process"
+  fi
+  if port_listener; then
+    die "refusing backup: 127.0.0.1:${PORT} is still in use"
+  fi
+
+  ensure_private_dir "$BACKUP_DIR"
+  local stamp dest
+  stamp=$(date -u +%Y%m%dT%H%M%SZ)
+  dest="${BACKUP_DIR}/formalys-${stamp}"
+  [[ ! -e $dest ]] || dest="${dest}-$$"
+  mkdir "$dest"
+  chmod 700 "$dest"
+  copy_if_present "$DB" "${dest}/formalys.db"
+  copy_if_present "${DB}-journal" "${dest}/formalys.db-journal"
+  copy_if_present "${DB}-wal" "${dest}/formalys.db-wal"
+  copy_if_present "${DB}-shm" "${dest}/formalys.db-shm"
+  printf 'backup: %s\n' "$dest"
+}
+
+cmd_key() {
+  require_linux_x86_64
+  require_tools
+  with_lock
+  require_initialized
+  [[ -f $KEY_FILE ]] || die "designer key file is missing"
+  [[ $(file_mode "$KEY_FILE") == 600 ]] || die "designer key file permissions are not 0600"
+  local key
+  key=$(tr -d '[:space:]' <"$KEY_FILE")
+  [[ $key =~ ^[0-9a-f]{64}$ ]] || die "designer key file is invalid"
+  printf '%s\n' "$key"
+}
+
+usage() {
+  cat <<EOF
+Usage: $(basename "$0") init|start|status|stop|backup|key
+
+Fixed synthetic DEV instance ${ORIGIN} on IPv4 loopback only.
+State directory: \$FORMALYS_HOME or \$HOME/.local/share/formalys-home
+EOF
+}
+
+main() {
+  local cmd=${1:-}
+  case $cmd in
+    init) cmd_init ;;
+    start) cmd_start ;;
+    status) cmd_status ;;
+    stop) cmd_stop ;;
+    backup) cmd_backup ;;
+    key) cmd_key ;;
+    -h|--help|help) usage ;;
+    *) usage >&2; exit 2 ;;
+  esac
+}
+
+main "$@"

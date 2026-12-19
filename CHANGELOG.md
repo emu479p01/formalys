@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0 — 2026-12-19
+
+- Customize the app catalog and menus, and design choice and record reference fields.
+- Export JSON and preview transactional imports with reference remapping and replay protection.
+- Upgrade the web database to schema 4. Stop the old server and make a private backup first.
+- Package a Linux x86-64 Home sandbox with loopback HTTPS, SSH forwarding instructions and lifecycle tests. Use synthetic data only.
+
 ## 0.3.0 — 2026-12-19
 
 - Create, edit, search and delete records from saved forms in the local web studio. Each page shows up to 20 records.

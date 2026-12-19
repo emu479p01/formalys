@@ -1,11 +1,13 @@
 # Formalys web guide (synthetic local sandbox)
 
 This guide covers the local browser UI and HTTPS API in
-[`docs/web-contract.md`](web-contract.md), plus saved-form records and app
-administration in [`docs/records.md`](records.md). Use it only with synthetic
-data and trusted local files. `DEV`, `UAT` and `PROD` are local simulation
-labels, not production deployment targets. There is no public infrastructure,
-hosted service or external deployment target.
+[`docs/web-contract.md`](web-contract.md), plus saved-form records, app catalog
+settings, choice and reference fields, and JSON record transfer in
+[`docs/records.md`](records.md). Use it only with synthetic data and trusted
+local files. `DEV`, `UAT` and `PROD` are local simulation labels, not
+production deployment targets. There is no public infrastructure, hosted
+service or external deployment target, and there are no EMU compatibility
+claims.
 
 ## Prerequisites and trusted local HTTPS
 
@@ -39,20 +41,21 @@ Use certificate verification normally. Do not use insecure verification flags
 or workarounds such as `curl -k`/`--insecure`, browser certificate-ignore
 switches, or `NODE_TLS_REJECT_UNAUTHORIZED=0`.
 
-## Upgrade from a stopped 0.2.0 web database
+## Upgrade to schema 4 from a stopped web database
 
-Before opening an existing 0.2 web database with the 0.3.0 server, stop all
-older servers and make an offline backup in a private local directory with
-restrictive permissions. Back up the database file and its SQLite journal, if
-present; keep the backup private and out of source control.
+Before opening an existing 0.3 web database (schema version 3) with the 0.4.0
+server, stop all older servers and make an offline backup in a private local
+directory with restrictive permissions. Back up the database file and its
+SQLite journal, if present; keep the backup private and out of source control.
 
 ```bash
 cp "$db" "$sandbox/backup-demo-web.db"
 chmod 600 "$sandbox/backup-demo-web.db"
 ```
 
-After verifying the origin, instance and `ENV`, opening the 0.2 database
-upgrades it transactionally. Never run older versions on upgraded files. The
+After verifying the origin, instance and `ENV`, opening the database upgrades
+it transactionally to schema 4, adding catalog and transfer support without
+changing existing records. Never run older versions on upgraded files. The
 simulated CLI database stays separate and is not upgraded by the web binary.
 
 ## Initialize, issue scoped keys offline, and serve
@@ -82,11 +85,12 @@ chmod 600 "$sandbox/alice-designer.key" "$sandbox/bob-viewer.key" \
 
 `issue` prints exactly one 64-character lowercase hex key to stdout. Give a
 user one app and the `designer`, `viewer` or `app-admin` role. In `DEV`,
-issuing a designer key for a new app also provisions its starter form. Issue
-`app-admin` only for an existing app: in `DEV`, an app administrator may
-manage data editing only for existing viewers of that app, and the role
-conveys no record or design writes. Keep keys in private local files; never
-put them in frontend storage or source control.
+issuing a designer key for a new app also provisions its starter form and
+catalog, retaining the existing offline app provisioning. Issue `app-admin`
+only for an existing app: in `DEV`, an app administrator may manage data
+editing only for existing viewers of that app, and the role conveys no record
+or design writes. Keep keys in private local files; never put them in
+frontend storage or source control.
 
 Rotate a key by running `issue` again for the same user, role and app. The new
 key replaces the old one, invalidates all existing sessions for that user's
@@ -108,53 +112,85 @@ matching environment and hostname.
 1. **Sign in.** Enter the issued key on the public page. Login sets a secure
    session cookie in the browser; the page never stores keys or sessions in
    JavaScript storage. The page displays `ENV` and `ORIGIN`.
-2. **Use the tabs.** The authenticated workspace has three tabs: **Designer**,
-   **Records** and **App Admin**. All roles can read their app's form and
-   records. **App Admin** is for app administrators managing viewer data
-   editing in `DEV`.
+2. **Use the menu and tabs.** The authenticated workspace uses the catalog
+   menu with three stable IDs: `designer` (**Designer**), `records`
+   (**Records**) and `members` (**App Admin**). The UI filters `members` by
+   `is_admin` and shows it only to app administrators. All roles can read their
+   app's form, catalog and records. **App Admin** is for app administrators
+   managing viewer data editing in `DEV`.
 3. **Designer tab.** A `viewer`, an `app-admin` and any designer on a
-   read-only form see the form without save controls. Only a `DEV` designer
-   can save changes. Add, edit, remove and reorder fields, check the live
-   preview, then choose **Save revision**.
+   read-only form see the form and catalog without save controls. Only a `DEV`
+   designer can save changes. Edit app settings (name, description and menu
+   labels) in the catalog panel, and add, edit, remove and reorder fields,
+   check the live preview, then choose **Save revision**. Choice fields accept
+   an options list; reference fields point to a record selected from the
+   paginated **Records** list.
 4. **Save the form.** Saving sends the current revision with the exact form
    shape. The server validates a trimmed nonempty title, 1–32 fields with
    unique labels up to 80 Unicode characters and no control characters,
-   allowed kinds (`text`, `number`, `date`, `checkbox`), and a total body
-   limit of 32 KiB.
-5. **Records tab.** Read saved-form records for the current form, with
+   allowed kinds (`text`, `number`, `date`, `checkbox`, `choice`, `reference`),
+   and a total body limit of 32 KiB. A `choice` field requires `options` with
+   2–30 unique trimmed strings of 1–80 characters, and its value is an exact
+   option string. A `reference` field has no options and holds a positive
+   record ID in the same app. No other kind accepts `options`, and their old
+   shape is preserved.
+5. **Save catalog settings.** The complete catalog shape carries revision,
+   name, description and the three menu entries. Name is 1–80 characters,
+   description 0–300 characters and unique labels are 1–40 characters. Only a
+   `DEV` designer can edit the current app; a stale revision returns `409`,
+   and a successful save increments the catalog revision.
+6. **Records tab.** Read saved-form records for the current form, with
    one-based pages of 20 rows, newest ID first, and optional literal substring
    search up to 100 characters. Only a `DEV` designer or a `DEV` viewer granted
    editor access can create, update or delete records; `UAT` and `PROD` are
    read-only, and an app administrator has no record writes. Values align with
    the saved field order, with typed values and `null` for optional blanks.
-   Deletes are permanent, row versions increase on update, and stale form or
-   row writes return `409`. Activity logs show mutation outcomes without
-   submitted field values. See [`records.md`](records.md) for exact validation
-   and API shapes.
-6. **Schema lock.** Field definitions are locked while the app has records,
+   Choice controls offer the configured options; reference pickers load
+   candidates from paginated `GET /api/records` and show `#id`. Deletes are
+   permanent, row versions increase on update, and stale form or row writes
+   return `409`. Referential integrity is enforced on create, update, delete
+   and import. Activity logs show mutation outcomes without submitted field
+   values. See [`records.md`](records.md) for exact validation and API shapes.
+7. **Transfer records.** The Records tab has a transfer panel for export and
+   import using the local `formalys.records.v1` package, with no keys or grants
+   and no EMU compatibility claims. Export is available to app readers and
+   returns all rows in ascending ID order within limits of 100 rows and 24000
+   serialized bytes. Import is limited to `DEV` data writers: the app must match
+   and fields must match the exact current schema. Preview returns a token and
+   count; confirm applies with `{ok:true,count}`, appends fresh rows and remaps
+   reference IDs within the package only. The whole batch is validated,
+   previews are single-use and bound to actor, app, package and current form
+   revision, stale or replayed tokens return `409`, invalid packages return
+   `422`, and no partial writes occur.
+8. **Schema lock.** Field definitions are locked while the app has records,
    but title edits remain allowed. Conflicting structural changes return
    `409`.
-7. **App Admin tab.** In `DEV`, an app administrator can list existing viewers
+9. **App Admin tab.** In `DEV`, an app administrator can list existing viewers
    of the same app and grant or revoke their data-editing access. The role
    only manages data editing: it cannot grant itself access, target designers,
    administrators or foreign apps, or write records or designs. Authorization
    is rechecked on each operation, including active sessions. Reissuing any
    key resets supplemental privileges and sessions.
-8. **Resolve conflicts explicitly.** If the server returns `409` because the
-   revision is stale, the page keeps the draft and reports the conflict. Reload
-   the latest form, review or re-apply your changes, preview, and save again.
-   It must not silently overwrite newer changes.
-9. **Sign out.** Logout clears the session cookie and returns to the signed-out
-   state. A rotated key also ends existing sessions.
+10. **Resolve conflicts explicitly.** If the server returns `409` because the
+    form revision, catalog revision or import preview is stale, the page keeps
+    the draft and reports the conflict. Reload the latest form or catalog,
+    review or re-apply your changes, preview, and save again. It must not
+    silently overwrite newer changes.
+11. **Sign out.** Logout clears the session cookie and returns to the
+    signed-out state. A rotated key also ends existing sessions.
 
-Successful saves update the form revision. Record endpoints inherit cookie
+Successful form saves update the form revision, and catalog saves increment the
+catalog revision. Record, catalog and transfer endpoints inherit cookie
 authentication, app scope derived from the session, exact POST `Origin`, JSON,
 the 32 KiB request limit and the optional `X-Formalys-Scope` precondition;
 responses include `can_write` and `is_admin` where documented. The
-authenticated audit endpoint returns the latest 50 app events, newest first.
-API replies are JSON; POST requests require an exact `Origin`,
+authenticated audit endpoint returns the latest 50 app events, newest first,
+and mutations and denials are audited without submitted field values. API
+replies are JSON; POST requests require an exact `Origin`,
 `application/json`, and the session cookie (login excepted), and the public
-page uses only local CSS and JavaScript resources.
+page uses only local CSS and JavaScript resources. Existing static `/app.js`,
+`/style.css` and `/records.css` routes remain, and the backend adds
+`/catalog.css` from `web/catalog.css`; there are no external dependencies.
 
 ## Automated option
 
@@ -164,11 +200,15 @@ browser steps, run the smoke scripts from the repository root:
 ```bash
 python3 scripts/web-smoke.py "${CARGO_TARGET_DIR:-target}/debug/formalys-web"
 ./scripts/records-smoke.py "${CARGO_TARGET_DIR:-target}/debug/formalys-web"
+python3 scripts/catalog-smoke.py "${CARGO_TARGET_DIR:-target}/debug/formalys-web"
 ```
 
 `scripts/records-smoke.py` is executable and covers saved-form record CRUD,
-schema locking, app-admin viewer permissions and `DEV` write scope. They are
-the executable automated options alongside the manual HTTPS workflow above.
+schema locking, app-admin viewer permissions and `DEV` write scope.
+`scripts/catalog-smoke.py` runs the executable catalog and transfer check for
+catalog menu and settings, choice and reference fields, export/import limits
+and preview safety, and the schema 4 upgrade path. They are the executable
+automated options alongside the manual HTTPS workflow above.
 
 ## Exclusions
 
@@ -180,15 +220,24 @@ the executable automated options alongside the manual HTTPS workflow above.
   not represent `DEV`/`UAT`/`PROD` as actual environments.
 - No production identity provider, multi-tenant authorization, key recovery
   service or remote administration API.
-- Browser writes are limited to a `DEV` designer, plus record writes by a
-  `DEV` designer or a `DEV` viewer granted editor access; an app administrator
-  may only manage data editing for existing viewers in `DEV`. `UAT` and `PROD`
-  forms and records are read-only simulations. Field definitions stay locked
-  while records exist, except for title edits.
+- Browser writes are limited to a `DEV` designer for forms and catalog
+  settings, plus record writes and imports by a `DEV` designer or a `DEV`
+  viewer granted editor access; an app administrator may only manage data
+  editing for existing viewers in `DEV`. `UAT` and `PROD` forms, catalog and
+  records are read-only simulations. Field definitions stay locked while
+  records exist, except for title edits.
+- Export contains no keys or grants. Transfer packages are limited to 100 rows
+  and 24000 serialized bytes, append fresh rows, and remap references only
+  within the package. The local package format makes no EMU compatibility
+  claim.
 - Never run older versions against an upgraded database; stop servers and keep
-  a private offline backup first.
-- No third-party web resources, inline scripts or inline styles in the public
-  page, and no keys or sessions in JavaScript storage.
+  a private offline backup first. Opening a 0.3 database with 0.4.0 upgrades
+  it transactionally to schema 4.
+- No third-party web resources, external dependencies, inline scripts or
+  inline styles in the public page, and no keys or sessions in JavaScript
+  storage. CSS hooks include `.catalog-panel`, `.catalog-form`, `.menu-row`,
+  `.transfer-panel`, `.transfer-actions`, `.choice-options`,
+  `.reference-picker` and `.catalog-description`.
 - No TLS verification bypasses or insecure client flags. Stop and fix local CA
   or hostname trust instead.
 

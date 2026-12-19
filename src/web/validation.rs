@@ -23,6 +23,14 @@ pub fn valid(form: &Form, values: &[serde_json::Value]) -> bool {
             "checkbox" => value
                 .as_bool()
                 .is_some_and(|checked| !field.required || checked),
+            "choice" => value.as_str().is_some_and(|text| {
+                field
+                    .options
+                    .as_ref()
+                    .is_some_and(|options| options.iter().any(|option| option == text))
+            }),
+            // Existence inside the app is checked against storage by the caller.
+            "reference" => value.as_i64().is_some_and(|id| id > 0),
             _ => false,
         }
     })
@@ -69,8 +77,34 @@ mod tests {
                 label: "Date".into(),
                 kind: "date".into(),
                 required: true,
+                options: None,
             }],
         }
+    }
+
+    #[test]
+    fn choice_and_reference_values_are_typed() {
+        let mut form = date_form();
+        form.fields[0].kind = "choice".into();
+        form.fields[0].options = Some(vec!["Red".into(), "Blue".into()]);
+        assert!(valid(&form, &[json!("Red")]));
+        for value in [
+            json!("red"),
+            json!("Red "),
+            json!(""),
+            json!(1),
+            json!(null),
+        ] {
+            assert!(!valid(&form, &[value]));
+        }
+        form.fields[0].kind = "reference".into();
+        form.fields[0].options = None;
+        assert!(valid(&form, &[json!(1)]));
+        for value in [json!(0), json!(-1), json!(1.0), json!("1"), json!(u64::MAX)] {
+            assert!(!valid(&form, &[value]));
+        }
+        form.fields[0].required = false;
+        assert!(valid(&form, &[json!(null)]));
     }
 
     #[test]

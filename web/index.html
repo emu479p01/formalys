@@ -6,6 +6,7 @@
   <title>Formalys — Form Studio</title>
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/records.css">
+  <link rel="stylesheet" href="/catalog.css">
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -233,6 +234,19 @@
               </div>
               <span id="field-count-badge" class="count-badge">0 / 32 fields</span>
             </div>
+
+            <section id="catalog-panel" class="catalog-panel" aria-labelledby="catalog-heading">
+              <div class="pane-header catalog-panel-header">
+                <div>
+                  <p class="eyebrow">Application</p>
+                  <h2 id="catalog-heading" class="section-subheading">Studio settings</h2>
+                </div>
+                <button id="btn-save-catalog" class="btn btn-secondary btn-sm" type="button" hidden>
+                  Save settings
+                </button>
+              </div>
+              <div id="catalog-form" class="catalog-form"></div>
+            </section>
 
             <div class="title-block">
               <div class="label-row">
