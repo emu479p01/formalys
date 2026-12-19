@@ -1855,3 +1855,8 @@ tr.history-changed > :first-child { border-left: 3px solid var(--vermilion); }
   .history-actions { width: 100%; }
   :is(.history-row, .history-actions) button { min-height: 40px; flex: 1 1 auto; }
 }
+
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+}

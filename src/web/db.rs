@@ -1103,4 +1103,161 @@ mod tests {
             assert_eq!(dump(&db), before, "{table}");
         }
     }
+
+    fn report(db: &mut Connection, c: &Context, token: &str, query: &str) -> Result<Value> {
+        let uri: axum::http::Uri = format!("/api/report{query}").parse().unwrap();
+        let search = axum::extract::Query::try_from_uri(&uri)
+            .ok()
+            .map(|query| query.0);
+        call(db, c, token, Data::Report(search))
+    }
+    fn insert(db: &Connection, app: &str, values: &Value) {
+        db.execute(
+            "INSERT INTO records(app,version,form_revision,body) VALUES(?,1,1,?)",
+            params![app, values.to_string()],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn report_returns_every_match_of_the_session_app_to_any_reader() {
+        let (mut db, mut c, t) = setup();
+        let other = session(&mut db, &c, "other", "designer", "other");
+        let viewer = session(&mut db, &c, "bob", "viewer", "inventory");
+        let admin = session(&mut db, &c, "boss", "app-admin", "inventory");
+        assert_eq!(
+            report(&mut db, &c, &viewer, "").unwrap(),
+            json!({"app":"inventory","title":"Inventory","revision":1,
+                "fields":[{"label":"Item","kind":"text","required":true}],"rows":[]})
+        );
+        linked_form(&mut db, &c, &t);
+        for i in 0..25 {
+            insert(&db, "inventory", &json!([format!("item{i}"), null, "Red"]));
+        }
+        insert(&db, "inventory", &json!(["50%_Off", 1, null]));
+        insert(&db, "other", &json!(["foreign"]));
+
+        let all = report(&mut db, &c, &viewer, "").unwrap();
+        assert_eq!(all.as_object().unwrap().len(), 5);
+        assert_eq!(all["revision"], 2);
+        assert_eq!(all["fields"][2]["options"], json!(["Red", "Blue"]));
+        let rows = all["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 26);
+        assert_eq!(rows[0], json!({"id":26,"values":["50%_Off",1,null]}));
+        assert!(
+            rows.windows(2)
+                .all(|w| w[0]["id"].as_i64() > w[1]["id"].as_i64())
+        );
+        assert!(!all.to_string().contains("foreign"));
+        // Literal and case-insensitive, like the records list.
+        for (query, count) in [
+            ("?q=%25_off", 1),
+            ("?q=ITEM2", 6),
+            ("?q=%25item", 0),
+            ("?q=foreign", 0),
+        ] {
+            let found = report(&mut db, &c, &t, query).unwrap();
+            assert_eq!(found["rows"].as_array().unwrap().len(), count, "{query}");
+        }
+        assert_eq!(report(&mut db, &c, &other, "").unwrap()["app"], "other");
+        for env in ["DEV", "UAT", "PROD"] {
+            c.env = env.into();
+            for token in [&t, &viewer, &admin] {
+                assert_eq!(report(&mut db, &c, token, "").unwrap(), all);
+            }
+        }
+        let scope = |db: &mut Connection, scope| {
+            scoped(
+                db,
+                &c,
+                &viewer,
+                Action::Data(Data::Report(None)),
+                Some(scope),
+            )
+            .unwrap_err()
+            .0
+        };
+        assert_eq!(scope(&mut db, "other/other"), 412);
+        assert_eq!(scope(&mut db, "bob/inventory"), 422);
+        db.execute("DELETE FROM sessions", []).unwrap();
+        assert_eq!(report(&mut db, &c, &viewer, "").unwrap_err().0, 401);
+    }
+
+    #[test]
+    fn report_refuses_over_limit_instead_of_truncating() {
+        let (mut db, c, t) = setup();
+        for _ in 0..250 {
+            insert(&db, "inventory", &json!(["x"]));
+        }
+        let full = report(&mut db, &c, &t, "").unwrap();
+        assert_eq!(full["rows"].as_array().unwrap().len(), 250);
+        insert(&db, "inventory", &json!(["keep"]));
+        assert_eq!(report(&mut db, &c, &t, "").unwrap_err().0, 413);
+        assert!(report(&mut db, &c, &t, "?q=keep").is_ok());
+
+        // Exactly 2 MiB of JSON passes and one byte more does not.
+        db.execute("DELETE FROM records", []).unwrap();
+        insert(&db, "inventory", &json!([""]));
+        let base = report(&mut db, &c, &t, "").unwrap().to_string().len();
+        let size = |db: &Connection, n: usize| {
+            db.execute(
+                "UPDATE records SET body=?",
+                [json!(["x".repeat(n)]).to_string()],
+            )
+            .unwrap();
+        };
+        let room = 2 * 1024 * 1024 - base;
+        size(&db, room);
+        assert_eq!(
+            report(&mut db, &c, &t, "").unwrap().to_string().len(),
+            2 * 1024 * 1024
+        );
+        size(&db, room + 1);
+        assert_eq!(report(&mut db, &c, &t, "").unwrap_err().0, 413);
+    }
+
+    #[test]
+    fn report_reads_and_refusals_are_audited_without_values_or_search() {
+        let (mut db, c, t) = setup();
+        insert(&db, "inventory", &json!(["private"]));
+        report(&mut db, &c, &t, "?q=priv").unwrap();
+        let long = format!("?q={}", "q".repeat(101));
+        assert!(report(&mut db, &c, &t, &format!("?q={}", "q".repeat(100))).is_ok());
+        for query in [long.as_str(), "?q=%00", "?secret=1"] {
+            assert_eq!(
+                report(&mut db, &c, &t, query).unwrap_err().0,
+                422,
+                "{query}"
+            );
+        }
+        for _ in 0..250 {
+            insert(&db, "inventory", &json!(["private"]));
+        }
+        assert_eq!(report(&mut db, &c, &t, "?q=priv").unwrap_err().0, 413);
+        let log = dispatch(&mut db, &c, &t, Action::Audit).unwrap();
+        let reads: Vec<_> = log["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["action"] == "report.read")
+            .collect();
+        assert_eq!(
+            reads
+                .iter()
+                .rev()
+                .map(|e| e["ok"] == true)
+                .collect::<Vec<_>>(),
+            [true, true, false, false, false, false]
+        );
+        assert!(reads.iter().all(|e| e["target"].is_null()));
+        let text = log.to_string();
+        assert!(!text.contains("priv") && !text.contains("qqq") && !text.contains("secret"));
+
+        // No report without its audit row.
+        db.execute_batch(
+            "CREATE TRIGGER no_log BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT,'fail'); END;",
+        )
+        .unwrap();
+        assert_eq!(report(&mut db, &c, &t, "?q=none").unwrap_err().0, 500);
+    }
 }

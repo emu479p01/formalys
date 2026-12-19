@@ -156,6 +156,7 @@ matching environment and hostname.
    return `409`. Referential integrity is enforced on create, update, delete
    and import. Activity logs show mutation outcomes without submitted field
    values. See [`records.md`](records.md) for exact validation and API shapes.
+   From 0.8, the **Report** button opens a printable preview of the current applied search; see below.
 7. **Transfer records.** The Records tab has a transfer panel for export and
    import using the local `formalys.records.v1` package, with no keys or grants
    and no EMU compatibility claims. Export is available to app readers and
@@ -223,6 +224,42 @@ administrators do not. Designers can read history in `DEV` and in the read-only
 5. **Styling.** Styles come from the embedded `/style.css`. The page uses no
    inline styles and no external resources.
 
+## Printable record report (0.8)
+
+Use **Report** in the Records tab to get a printable view of the saved form's
+records. It uses the search applied in the Records list, not unapplied text in
+the search box. Every authenticated app reader can open it, in `DEV`, `UAT` or
+`PROD`.
+
+1. **Preview.** The report opens in `section#record-report.report-panel`, a
+   direct child of the page body outside the workspace, and is hidden while
+   closed. It shows the visible app, environment, saved form title, revision,
+   the applied filter, the match count, and every labeled column including
+   `ID`. Empty results and the limit message appear as text. The controls are
+   in `.report-actions`, the metadata in `.report-meta`, the scrollable area in
+   `.report-scroll`, and the table in `.report-table`; `.report-empty` marks an
+   empty result.
+2. **Values.** Text and choice values are shown as safe text, references as
+   `#id`, booleans as Yes/No and null as a dash. Long text wraps.
+3. **Print.** **Print** calls `window.print()` only when the report is ready
+   and matches the current response. The browser's own "Save as PDF" is
+   optional. Print styles show only the report while it is open, hide the
+   controls and avoid clipping many columns (up to 32 fields). On paper each
+   record is stacked as its own block and every cell, including `ID`, carries
+   its column name from `data-label`, in place of a repeated table header.
+4. **Close.** **Close** removes the report. The report is also cleared on
+   navigation, page refresh, logout and any session change. Stale responses are
+   ignored, and unsaved drafts elsewhere in the page are protected.
+5. **Limits.** At most 250 matching rows and 2 MiB of serialized JSON. Above
+   either limit the page shows the limit message and no rows, and it never
+   prints a partial list. Narrow the search and try again.
+
+**Print privacy.** The report lives only in page memory while it is open. It is
+not written to local storage, cookies, an external service or a popup window.
+Whatever you print or save as PDF leaves the page through your browser's own
+dialog, so use synthetic data only and keep printed or PDF copies out of shared
+folders.
+
 ## Automated option
 
 For automated synthetic checks that exercise the same contract without manual
@@ -233,6 +270,7 @@ python3 scripts/web-smoke.py "${CARGO_TARGET_DIR:-target}/debug/formalys-web"
 ./scripts/records-smoke.py "${CARGO_TARGET_DIR:-target}/debug/formalys-web"
 python3 scripts/catalog-smoke.py "${CARGO_TARGET_DIR:-target}/debug/formalys-web"
 ./scripts/history-smoke.py "${CARGO_TARGET_DIR:-target}/debug/formalys-web"
+python3 scripts/report-smoke.py "${CARGO_TARGET_DIR:-target}/debug/formalys-web"
 ```
 
 `scripts/records-smoke.py` is executable and covers saved-form record CRUD,
@@ -272,6 +310,10 @@ above.
   storage. CSS hooks include `.catalog-panel`, `.catalog-form`, `.menu-row`,
   `.transfer-panel`, `.transfer-actions`, `.choice-options`,
   `.reference-picker` and `.catalog-description`.
+- Printable reports (0.8) are for synthetic data only. They are in-page
+  and print through the browser's own dialog. No local storage, external
+  service or popup is used, and printed or PDF copies are the user's to
+  keep private.
 - No TLS verification bypasses or insecure client flags. Stop and fix local CA
   or hostname trust instead.
 

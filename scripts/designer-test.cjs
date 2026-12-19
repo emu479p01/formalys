@@ -9,6 +9,14 @@ const dom = new JSDOM(fs.readFileSync("web/index.html", "utf8"), {
 const w = dom.window,
   d = w.document,
   $ = (id) => d.getElementById(id);
+// JSDOM does not fetch linked stylesheets; apply the served CSS so
+// computed-style assertions see the real rules (the page itself has none inline).
+assert(!fs.readFileSync("web/index.html", "utf8").includes("<style"));
+for (const sheet of ["web/style.css", "web/records.css"]) {
+  const tag = d.createElement("style");
+  tag.textContent = fs.readFileSync(sheet, "utf8");
+  d.head.append(tag);
+}
 w.structuredClone = structuredClone;
 w.confirm = () => true;
 w.URL.createObjectURL = () => "blob:test";
@@ -30,6 +38,13 @@ const dataButton = async (label) => {
   assert(button, "Missing " + label);
   button.click();
   await tick();
+};
+const reportButton = () => {
+  const button = [...d.querySelectorAll("#data-pane button")].find(
+    (b) => b.textContent === "Report",
+  );
+  assert(button, "Missing Report");
+  return button;
 };
 let sessionRole = "designer",
   restoreHits = 0,
@@ -57,6 +72,50 @@ let historyStore = historySnapshots();
 let historyDetailFailRevision = null;
 let historyListDelay = null;
 let historyDetailDelay = null;
+let reportHits = 0;
+let reportDelay = null;
+let reportLimit = 250;
+const recordSearchMatch = (values, fields, q) => {
+  if (!q) return true;
+  const needle = q.toLowerCase();
+  return values.some((value, i) => {
+    const field = fields[i];
+    let text = "";
+    if (value === null || value === undefined) text = "";
+    else if (field?.kind === "checkbox") text = value ? "true" : "false";
+    else text = String(value);
+    return text.toLowerCase().includes(needle);
+  });
+};
+const reportPayload = (q) => {
+  const sorted = [...rows].sort((a, b) => b.id - a.id);
+  const matched = sorted.filter((row) =>
+    recordSearchMatch(row.values, form.fields, q),
+  );
+  if (matched.length > reportLimit)
+    return {
+      ok: false,
+      status: 413,
+      body: {
+        error:
+          "Too many matching records for one report. Narrow your search and try again.",
+      },
+    };
+  return {
+    ok: true,
+    status: 200,
+    body: {
+      app: form.app,
+      title: form.title,
+      revision: form.revision,
+      fields: structuredClone(form.fields),
+      rows: matched.map((row) => ({
+        id: row.id,
+        values: structuredClone(row.values),
+      })),
+    },
+  };
+};
 let auth = false,
   editable = true,
   form = {
@@ -121,6 +180,20 @@ w.fetch = async (path, opts) => {
       return send({ ok: true, count: 1 });
     }
     return send({ token: "tok-import", count: data.package.rows.length });
+  }
+  if (path.startsWith("/api/report?")) {
+    reportHits++;
+    const url = new URL(path, "https://demo.test");
+    const unknown = [...url.searchParams.keys()].filter((k) => k !== "q");
+    if (unknown.length)
+      return send({ error: "unknown query parameter" }, 422);
+    const q = url.searchParams.get("q") ?? "";
+    if (q.length > 100 || /[\x00-\x1f\x7f-\x9f]/u.test(q))
+      return send({ error: "invalid search" }, 422);
+    if (reportDelay) await reportDelay();
+    const payload = reportPayload(q);
+    if (!payload.ok) return send(payload.body, payload.status);
+    return send(payload.body);
   }
   if (path.startsWith("/api/records?")) {
     const url = new URL(path, "https://demo.test");
@@ -561,8 +634,99 @@ function fill(el, value) {
   assert(d.querySelector(".transfer-import-preview").textContent.includes("1"));
   await dataButton("Confirm import");
   assert(importCommitted);
+  assert($("record-report"));
+  assert.equal($("record-report").parentElement, d.body);
+  const reportBtn = reportButton();
+  rows.push({
+    id: 26,
+    version: 1,
+    values: ["XSS <img onerror=alert(1)>", null, null, null, null],
+  });
+  reportBtn.focus();
+  await reportBtn.click();
+  await flush(8);
+  assert(d.body.classList.contains("report-open"));
+  assert(!$("record-report").hidden);
+  const shell = d.querySelector(".app-shell");
+  assert.equal(w.getComputedStyle(shell).display, "none");
+  assert(!$("btn-report-print").disabled);
+  assert.equal(d.querySelector(".report-meta dd").textContent, "inventory");
+  assert(d.querySelector(".report-table"));
+  const xssCell = [...d.querySelectorAll(".report-table td")].find((td) =>
+    td.textContent.includes("<img"),
+  );
+  assert(xssCell, "report row rendered");
+  assert(!d.querySelector("#record-report img"));
+  assert.equal(xssCell.dataset.label, "text");
+  d.dispatchEvent(
+    new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+  );
+  await flush();
+  assert($("record-report").hidden);
+  assert(!d.body.classList.contains("report-open"));
+  assert.equal(d.activeElement, reportBtn);
+  const search = d.querySelector('#data-pane input[type="search"]');
+  fill(search, "nomatch-filter-xyz");
+  search.form.requestSubmit();
+  await flush(8);
+  reportBtn.click();
+  await flush(8);
+  assert.equal(reportHits, 2);
+  assert(d.querySelector(".report-empty"));
+  fill(search, "");
+  search.form.requestSubmit();
+  await flush(8);
+  reportBtn.click();
+  await flush(8);
+  assert.equal(reportHits, 3);
+  $("btn-report-close").click();
+  await flush();
+  await click("tab-designer");
+  fill($("form-title-input"), "Studio draft");
+  await click("tab-records");
+  await flush(8);
+  reportBtn.click();
+  await flush(8);
+  assert.equal($("form-title-input").value, "Studio draft");
+  $("btn-report-close").click();
+  await flush();
+  reportDelay = () => new Promise((r) => setTimeout(r, 80));
+  const hitsBeforeStale = reportHits;
+  reportBtn.click();
+  await flush(2);
+  await click("btn-logout");
+  form.user = "other";
+  await login();
+  await new Promise((r) => setTimeout(r, 120));
+  assert($("record-report").hidden, "stale report must not open after account change");
+  reportDelay = null;
+  assert.equal(reportHits, hitsBeforeStale + 1);
+  await click("tab-records");
+  await flush(8);
+  reportLimit = 2;
+  reportBtn.click();
+  await flush(8);
+  assert(!$("record-report").hidden);
+  assert($("btn-report-print").disabled);
+  const limitMsg = d.querySelector("#record-report .report-empty");
+  assert(limitMsg, "expected 413 limit message in report");
+  assert(limitMsg.textContent.includes("Too many"));
+  reportLimit = 250;
+  $("btn-report-close").click();
+  await flush();
+  form.user = "alice";
+  w.printCalls = 0;
+  w.print = () => {
+    w.printCalls++;
+  };
+  reportBtn.click();
+  await flush(8);
+  $("btn-report-print").click();
+  assert.equal(w.printCalls, 1);
+  $("btn-report-close").click();
+  await flush();
   console.log(
-    "DOM pass: Designer, form history, catalog settings, choice/reference, Records transfer, App Admin",
+    "DOM pass: Designer, form history, catalog settings, choice/reference, Records transfer, App Admin, record reports",
   );
 })().catch((e) => {
   console.error(e);
