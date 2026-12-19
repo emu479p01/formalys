@@ -314,6 +314,13 @@ const summaryPayload = (q, filter = null) => {
     },
   };
 };
+let contextEnv = "DEV";
+let savedViews = [];
+let savedViewsNextId = 1;
+let viewsListHits = 0;
+let viewsPostHits = 0;
+let lastViewsPost = null;
+let viewsPostError = null;
 let auth = false,
   editable = true,
   form = {
@@ -360,7 +367,11 @@ w.fetch = async (path, opts) => {
         : new w.Blob([String(body)], { type: "text/csv; charset=utf-8" }),
   });
   if (path === "/api/context")
-    return send({ env: "DEV", instance: "demo", origin: w.location.origin });
+    return send({
+      env: contextEnv,
+      instance: "demo",
+      origin: w.location.origin,
+    });
   if (path === "/api/login") {
     auth = true;
     return send({ ok: true });
@@ -535,6 +546,63 @@ w.fetch = async (path, opts) => {
     });
   }
   if (path === "/api/audit") return send({ events: [] });
+  if (path === "/api/views") {
+    if (opts?.body) {
+      viewsPostHits++;
+      const data = JSON.parse(opts.body);
+      lastViewsPost = data;
+      assert.equal(opts.headers["X-Formalys-Scope"], form.user + "/" + form.app);
+      if (!editable || contextEnv !== "DEV")
+        return send({ error: "designers only in DEV" }, 403);
+      if (viewsPostError) return send(viewsPostError.body, viewsPostError.status);
+      if (data.op === "delete") {
+        const idx = savedViews.findIndex((v) => v.id === data.id);
+        if (idx < 0) return send({ error: "not found" }, 404);
+        savedViews.splice(idx, 1);
+        return send({ ok: true });
+      }
+      if (data.op === "create") {
+        const name = String(data.name ?? "").trim();
+        if (!name || name.length > 60 || /[\x00-\x1f\x7f-\x9f]/u.test(name))
+          return send({ error: "invalid view name" }, 422);
+        if (
+          savedViews.some(
+            (v) => v.name.toLowerCase() === name.toLowerCase(),
+          )
+        )
+          return send({ error: "view name already exists" }, 409);
+        const id = savedViewsNextId++;
+        savedViews.push({
+          id,
+          name,
+          q: data.q ?? "",
+          sort: data.sort ?? { by: "id", dir: "desc" },
+          filter: data.filter ?? null,
+          revision: form.revision,
+          valid: true,
+        });
+        savedViews.sort(
+          (a, b) =>
+            a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) ||
+            a.id - b.id,
+        );
+        return send({ ok: true, id });
+      }
+      return send({ error: "unknown op" }, 422);
+    }
+    viewsListHits++;
+    return send({
+      views: savedViews.map((v) => ({
+        id: v.id,
+        name: v.name,
+        q: v.q ?? "",
+        sort: v.sort ?? { by: "id", dir: "desc" },
+        filter: v.filter ?? null,
+        revision: v.revision ?? form.revision,
+        valid: v.valid !== false,
+      })),
+    });
+  }
   if (path.startsWith("/api/history?")) {
     if (sessionRole !== "designer")
       return send({ error: "designers only" }, 403);
@@ -1501,6 +1569,195 @@ function fill(el, value) {
   summaryDelay = null;
   await click("tab-records");
   await flush(8);
+  savedViews = [
+    {
+      id: 1,
+      name: "Find Red",
+      q: "Red",
+      sort: { by: "id", dir: "asc" },
+      filter: null,
+      revision: form.revision,
+      valid: true,
+    },
+    {
+      id: 2,
+      name: "Broken",
+      q: "",
+      sort: { by: "id", dir: "desc" },
+      filter: null,
+      revision: form.revision,
+      valid: false,
+    },
+    {
+      id: 3,
+      name: "<script>x</script>",
+      q: "",
+      sort: { by: 0, dir: "asc" },
+      filter: { field: 0, value: "Red" },
+      revision: form.revision,
+      valid: true,
+    },
+  ];
+  savedViewsNextId = 4;
+  viewsListHits = 0;
+  await click("tab-designer");
+  await click("tab-records");
+  if (!$("confirm-bar").hidden) await click("btn-confirm-yes");
+  await flush(8);
+  const viewSelect = $("records-view");
+  assert(viewSelect, "records view select");
+  assert(d.querySelector(".records-views"));
+  const staleOpt = [...viewSelect.options].find((o) =>
+    o.textContent.endsWith("(needs update)"),
+  );
+  assert(staleOpt, "needs-update option");
+  assert(staleOpt.disabled);
+  $("records-view").value = "1";
+  $("records-view").dispatchEvent(new w.Event("change", { bubbles: true }));
+  await flush(16);
+  assert.equal(lastRecordsRequest.searchParams.get("page"), "1");
+  assert.equal(lastRecordsRequest.searchParams.get("q"), "Red");
+  assert.equal(lastRecordsRequest.searchParams.get("sort"), "id");
+  assert.equal(lastRecordsRequest.searchParams.get("dir"), "asc");
+  const recordsSearchForView = d.querySelector('#data-pane input[type="search"]');
+  assert.equal(recordsSearchForView.value, "Red");
+  assert.equal($("records-view").value, "1");
+  await dataButton("New record");
+  const draftControl = d.querySelector(".data-form .select-input");
+  assert(draftControl, "new record form control");
+  draftControl.value = "Blue";
+  draftControl.dispatchEvent(new w.Event("input", { bubbles: true }));
+  $("records-view").value = "3";
+  $("records-view").dispatchEvent(new w.Event("change", { bubbles: true }));
+  await flush();
+  assert(!$("confirm-bar").hidden);
+  await click("btn-confirm-no");
+  await flush();
+  assert(d.querySelector(".data-form"));
+  await click("btn-confirm-yes");
+  await flush(16);
+  assert(!d.querySelector(".data-form"));
+  assert.equal($("records-view").value, "3");
+  $("records-view").value = "1";
+  $("records-view").dispatchEvent(new w.Event("change", { bubbles: true }));
+  await flush(16);
+  assert.equal($("records-view").value, "1");
+  sortHeader("ID").click();
+  await flush(8);
+  assert.equal($("records-view").value, "");
+  const saveViewBtn = [...d.querySelectorAll(".records-views .btn")].find(
+    (b) => b.textContent === "Save view",
+  );
+  assert(saveViewBtn, "save view for DEV designer");
+  saveViewBtn.click();
+  await flush(8);
+  const viewNameInput = $("view-name");
+  assert(viewNameInput);
+  fill(viewNameInput, "Chip filter");
+  const viewsPostBefore = viewsPostHits;
+  d.querySelector(".view-save-form").requestSubmit();
+  await flush(8);
+  assert.equal(viewsPostHits, viewsPostBefore + 1);
+  assert.equal(lastViewsPost.name, "Chip filter");
+  assert.equal($("records-view").value, String(savedViewsNextId - 1));
+  viewsPostError = {
+    status: 409,
+    body: { error: "view name already exists" },
+  };
+  saveViewBtn.click();
+  await flush(8);
+  fill($("view-name"), "Chip filter");
+  d.querySelector(".view-save-form").requestSubmit();
+  await flush(8);
+  const saveErr = d.querySelector(".view-save-form .view-save-error");
+  assert(saveErr);
+  assert.equal(saveErr.textContent, "view name already exists");
+  assert(!saveErr.hidden);
+  viewsPostError = {
+    status: 422,
+    body: { error: "invalid filter" },
+  };
+  fill($("view-name"), "Other name");
+  d.querySelector(".view-save-form").requestSubmit();
+  await flush(8);
+  assert.equal(saveErr.textContent, "invalid filter");
+  viewsPostError = null;
+  d.querySelector(".view-save-form button.btn-secondary").click();
+  await flush(8);
+  assert(!d.querySelector(".view-save-form"));
+  $("records-view").value = "3";
+  $("records-view").dispatchEvent(new w.Event("change", { bubbles: true }));
+  await flush(16);
+  assert.equal($("records-view").value, "3");
+  const xssOpt = [...$("records-view").options].find(
+    (o) => o.textContent === "<script>x</script>",
+  );
+  assert(xssOpt, "xss view name as text in option");
+  assert(!d.querySelector(".records-views script"));
+  const delViewBtn = [...d.querySelectorAll(".records-views .btn")].find(
+    (b) => b.textContent === "Delete view",
+  );
+  assert(!delViewBtn.disabled);
+  delViewBtn.click();
+  await flush();
+  assert(!$("confirm-bar").hidden);
+  await click("btn-confirm-yes");
+  await flush(8);
+  assert(!savedViews.some((v) => v.id === 3));
+  assert.equal($("records-view").value, "");
+  reportButton().click();
+  await flush(8);
+  assert.equal(reportMetaValue("View").textContent, "None");
+  $("records-view").value = "1";
+  $("records-view").dispatchEvent(new w.Event("change", { bubbles: true }));
+  await flush(16);
+  reportButton().click();
+  await flush(8);
+  assert.equal(reportMetaValue("View").textContent, "Find Red");
+  $("btn-report-close").click();
+  await flush();
+  await click("btn-logout");
+  await flush();
+  assert(!d.querySelector("#records-view"));
+  savedViews = [{ id: 9, name: "Carry", q: "", sort: { by: "id", dir: "desc" }, filter: null, revision: form.revision, valid: true }];
+  savedViewsNextId = 10;
+  await login();
+  await click("tab-records");
+  await flush(8);
+  const viewSelectAfterLogin = $("records-view");
+  assert(
+    [...viewSelectAfterLogin.options].some((o) => o.textContent === "Carry"),
+    "views reloaded after sign-in",
+  );
+  const viewsBeforeApp = viewsListHits;
+  await click("btn-logout");
+  form.user = "other";
+  form.app = "other-app";
+  await login();
+  await click("tab-records");
+  await flush(8);
+  assert.equal(viewsListHits, viewsBeforeApp + 1, "views reload on app change");
+  form.user = "alice";
+  form.app = "inventory";
+  await click("btn-logout");
+  editable = false;
+  contextEnv = "DEV";
+  await login();
+  await click("tab-records");
+  await flush(8);
+  assert($("records-view"));
+  assert(
+    ![...d.querySelectorAll(".records-views .btn")].some(
+      (b) => b.textContent === "Save view" || b.textContent === "Delete view",
+    ),
+    "viewer has no save/delete view",
+  );
+  await click("btn-logout");
+  editable = true;
+  form.user = "alice";
+  await login();
+  await click("tab-records");
+  await flush(8);
   w.printCalls = 0;
   w.print = () => {
     w.printCalls++;
@@ -1514,7 +1771,7 @@ function fill(el, value) {
   await flush();
   assert($("btn-report-csv").disabled);
   console.log(
-    "DOM pass: Designer, form history, catalog settings, choice/reference, Records transfer, App Admin, record sort, record reports, record summary, summary field filter",
+    "DOM pass: Designer, form history, catalog settings, choice/reference, Records transfer, App Admin, record sort, record reports, record summary, summary field filter, saved record views",
   );
 })().catch((e) => {
   console.error(e);

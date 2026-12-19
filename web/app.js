@@ -119,6 +119,10 @@ function resetRecordsQueryState() {
   recordsAppliedQ = "";
   recordsAppliedSort = { ...RECORDS_SORT_DEFAULT };
   recordsAppliedFilter = null;
+  recordsAppliedViewId = null;
+  recordsViewsList = [];
+  recordsViewsScope = "";
+  recordsViewSaveOpen = false;
 }
 function signOut(message = "") {
   reportReturnFocus = null;
@@ -1080,8 +1084,168 @@ let recordsAppliedQ = "";
 const RECORDS_SORT_DEFAULT = { by: "id", dir: "desc" };
 let recordsAppliedSort = { by: "id", dir: "desc" };
 let recordsAppliedFilter = null;
+let recordsAppliedViewId = null;
+let recordsViewsList = [];
+let recordsViewsScope = "";
+let recordsViewSaveOpen = false;
 let recordsLoadSeq = 0;
 let appContext = null;
+function canManageRecordsViews() {
+  return !!(saved?.editable && appContext?.env === "DEV");
+}
+function clearRecordsAppliedView() {
+  recordsAppliedViewId = null;
+}
+function recordsAppliedViewLabel() {
+  if (!recordsAppliedViewId) return "None";
+  const view = recordsViewsList.find((v) => v.id === recordsAppliedViewId);
+  return view?.name ?? "None";
+}
+function recordsViewCreateBody(name) {
+  const sort = recordsAppliedSort;
+  const filter = normalizeRecordsFilter(recordsAppliedFilter);
+  const body = {
+    op: "create",
+    name,
+    q: recordsAppliedQ,
+    sort: { by: sort.by, dir: sort.dir },
+    filter: null,
+  };
+  if (filter) {
+    body.filter = filter.blank
+      ? { field: filter.field, blank: true }
+      : { field: filter.field, value: filter.value };
+  }
+  return body;
+}
+async function ensureRecordsViewsLoaded() {
+  const scope = reportScope();
+  if (!saved || recordsViewsScope === scope) return;
+  const data = await request("views");
+  if (scope !== reportScope()) return;
+  recordsViewsList = Array.isArray(data.views) ? data.views : [];
+  recordsViewsScope = scope;
+  if (
+    recordsAppliedViewId &&
+    !recordsViewsList.some((v) => v.id === recordsAppliedViewId)
+  )
+    recordsAppliedViewId = null;
+}
+function appendRecordsViewOptions(select) {
+  const all = el("option", "", "All records");
+  all.value = "";
+  select.append(all);
+  for (const view of recordsViewsList) {
+    const label = view.valid ? view.name : view.name + " (needs update)";
+    const opt = el("option", "", label);
+    opt.value = String(view.id);
+    if (!view.valid) opt.disabled = true;
+    select.append(opt);
+  }
+  select.value = recordsAppliedViewId ? String(recordsAppliedViewId) : "";
+}
+function mountRecordsViewsUi(toolbar, page, q, listSort) {
+  const viewsWrap = el("div", "records-views");
+  const viewSelect = el("select", "");
+  viewSelect.id = "records-view";
+  viewSelect.setAttribute("aria-label", "Saved views");
+  appendRecordsViewOptions(viewSelect);
+  viewSelect.onchange = () => {
+    const chosen = viewSelect.value;
+    const previous = recordsAppliedViewId ? String(recordsAppliedViewId) : "";
+    if (chosen === previous) return;
+    if (!chosen) {
+      clearRecordsAppliedView();
+      return;
+    }
+    const view = recordsViewsList.find((v) => String(v.id) === chosen);
+    if (!view?.valid) {
+      viewSelect.value = previous;
+      return;
+    }
+    viewSelect.value = previous;
+    const sort =
+      normalizeRecordsSort(view.sort) ?? { ...RECORDS_SORT_DEFAULT };
+    const filter = normalizeRecordsFilter(view.filter);
+    confirmLoss(async () => {
+      recordsAppliedViewId = view.id;
+      await listRecords(1, view.q, sort, filter);
+    });
+  };
+  viewsWrap.append(viewSelect);
+  if (canManageRecordsViews()) {
+    const saveBtn = button("Save view", () => {
+      recordsViewSaveOpen = true;
+      listRecords(page, q, listSort, recordsAppliedFilter);
+    });
+    const delBtn = button("Delete view", () => {
+      if (!recordsAppliedViewId) return;
+      const view = recordsViewsList.find((v) => v.id === recordsAppliedViewId);
+      const label = view?.name ?? "this view";
+      text("confirm-bar-message", 'Delete saved view "' + label + '"?');
+      show("confirm-bar", true);
+      on("btn-confirm-yes", () =>
+        work(async () => {
+          const id = recordsAppliedViewId;
+          await request("views", { op: "delete", id });
+          clearRecordsAppliedView();
+          recordsViewsScope = "";
+          await ensureRecordsViewsLoaded();
+          await listRecords(page, q, listSort, recordsAppliedFilter);
+        }),
+      );
+      $("btn-confirm-no").focus();
+    });
+    delBtn.disabled = !recordsAppliedViewId;
+    viewsWrap.append(saveBtn, delBtn);
+    if (recordsViewSaveOpen) {
+      const form = el("form", "view-save-form");
+      const nameInput = el("input", "text-input");
+      nameInput.id = "view-name";
+      nameInput.maxLength = 60;
+      nameInput.setAttribute("aria-label", "View name");
+      const err = el("p", "view-save-error", "");
+      err.hidden = true;
+      const saveGo = el("button", "btn btn-sm btn-primary", "Save");
+      saveGo.type = "submit";
+      const cancel = el("button", "btn btn-sm btn-secondary", "Cancel");
+      cancel.type = "button";
+      cancel.onclick = () => {
+        recordsViewSaveOpen = false;
+        listRecords(page, q, listSort, recordsAppliedFilter);
+      };
+      form.onsubmit = (e) => {
+        e.preventDefault();
+        err.hidden = true;
+        err.textContent = "";
+        work(async () => {
+          try {
+            const result = await request(
+              "views",
+              recordsViewCreateBody(nameInput.value),
+            );
+            recordsViewSaveOpen = false;
+            recordsViewsScope = "";
+            await ensureRecordsViewsLoaded();
+            recordsAppliedViewId = result.id;
+            await listRecords(page, q, listSort, recordsAppliedFilter);
+          } catch (ex) {
+            if ([409, 422].includes(ex.status)) {
+              err.textContent = ex.message || "Could not save view.";
+              err.hidden = false;
+              return;
+            }
+            throw ex;
+          }
+        });
+      };
+      form.append(nameInput, saveGo, cancel, err);
+      viewsWrap.append(form);
+      nameInput.focus();
+    }
+  }
+  toolbar.append(viewsWrap);
+}
 let reportLoadSeq = 0;
 let reportCsvSeq = 0;
 let reportDisplayedQ = "";
@@ -1490,6 +1654,7 @@ function renderReportView(data, q) {
       recordsFilterMeta(data.filter ?? recordsAppliedFilter, data.fields),
     ),
     ...reportMeta("Sort", recordsSortMeta(recordsAppliedSort, data.fields)),
+    ...reportMeta("View", recordsAppliedViewLabel()),
     ...reportMeta("Count", String(data.rows.length)),
   );
   const scroll = $("record-report").querySelector(".report-scroll");
@@ -1540,6 +1705,7 @@ async function applyOpenReportFilter(nextFilter) {
   clearReportStatus();
   try {
     const listSeq = recordsLoadSeq + 1;
+    clearRecordsAppliedView();
     await listRecords(1, filterQ, recordsAppliedSort, nextFilter);
     if (recordsLoadSeq !== listSeq) return;
     if (seq !== reportLoadSeq || scope !== reportScope()) return;
@@ -1576,6 +1742,7 @@ async function resortOpenReport(columnBy) {
     // Re-sort the Records list first so the list, the report and the CSV
     // always share one applied sort (the contract's single source of truth).
     const listSeq = recordsLoadSeq + 1;
+    clearRecordsAppliedView();
     await listRecords(1, filterQ, next);
     if (recordsLoadSeq !== listSeq) return;
     if (seq !== reportLoadSeq || scope !== reportScope()) return;
@@ -1855,6 +2022,7 @@ async function listRecords(
 ) {
   const seq = ++recordsLoadSeq;
   const scope = reportScope();
+  await ensureRecordsViewsLoaded();
   const result = await request(
     "records?" + new URLSearchParams(recordsListQuery(page, q, sort, filter)),
   );
@@ -1894,12 +2062,16 @@ async function listRecords(
   search.setAttribute("aria-label", "Search records");
   toolbar.onsubmit = (e) => {
     e.preventDefault();
-    confirmLoss(() => listRecords(1, search.value, recordsAppliedSort));
+    confirmLoss(() => {
+      clearRecordsAppliedView();
+      return listRecords(1, search.value, recordsAppliedSort);
+    });
   };
   const go = el("button", "btn btn-sm btn-secondary", "Search");
   go.type = "submit";
   toolbar.append(el("h2", "", recordsLabel), search, go);
   const listSort = recordsAppliedSort;
+  mountRecordsViewsUi(toolbar, page, q, listSort);
   if (recordsAppliedFilter) {
     const chip = el("div", "records-filter");
     chip.append(el("span", "", recordsFilterMeta(recordsAppliedFilter, saved.fields)));
@@ -1907,6 +2079,7 @@ async function listRecords(
     clearFilter.type = "button";
     clearFilter.onclick = () =>
       confirmLoss(async () => {
+        clearRecordsAppliedView();
         await listRecords(1, q, listSort, null);
         if ($("record-report")?.hidden) return;
         const seq = reportLoadSeq;
@@ -1929,9 +2102,10 @@ async function listRecords(
   );
   const editor = el("div");
   const applySort = (columnBy) =>
-    confirmLoss(() =>
-      listRecords(1, recordsAppliedQ, nextRecordsSort(listSort, columnBy)),
-    );
+    confirmLoss(() => {
+      clearRecordsAppliedView();
+      return listRecords(1, recordsAppliedQ, nextRecordsSort(listSort, columnBy));
+    });
   const edit = (record) =>
     confirmLoss(() => editRecord(editor, record, page, q, listSort));
   if (result.can_write)
