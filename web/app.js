@@ -435,7 +435,9 @@ function openForm(data, catalog, options = {}) {
   renderCatalog();
   applyMenuTabs();
   appRecordsLoadSeq++;
-  appRecordsTotal = 0;
+  // Unknown (null) counts as having records until the count arrives, so no
+  // control is briefly enabled that the server would refuse.
+  if (appRecordsScope !== scope) appRecordsTotal = null;
   appRecordsScope = scope;
   renderFields();
   void refreshAppRecordsTotal();
@@ -770,6 +772,9 @@ function onKindChange(field, kind) {
   renderFields();
 }
 function appHasRecords() {
+  return appRecordsTotal !== 0;
+}
+function appRecordsKnownPresent() {
   return appRecordsTotal > 0;
 }
 function noteAppRecordsTotal(total) {
@@ -777,7 +782,7 @@ function noteAppRecordsTotal(total) {
   appRecordsTotal = total;
   appRecordsScope = saved.user + "/" + saved.app;
   const note = $("designer-lock-note");
-  if (note) note.hidden = !appHasRecords();
+  if (note) note.hidden = !appRecordsKnownPresent();
   if (!$("designer-pane").hidden) renderFields();
 }
 async function refreshAppRecordsTotal() {
@@ -820,6 +825,8 @@ function designerFieldLocks(i) {
   const baselineLen = saved.fields.length;
   if (i >= baselineLen) {
     locks.required = true;
+    // Moving the first new field up would swap it with a saved field.
+    locks.moveUp = i === baselineLen;
     return locks;
   }
   const baseline = saved.fields[i];
@@ -843,7 +850,7 @@ function mergeLockedChoiceInput(raw, baseline) {
 }
 function renderFields(focus) {
   const lockNote = ensureDesignerLockNote();
-  lockNote.hidden = !appHasRecords();
+  lockNote.hidden = !appRecordsKnownPresent();
   const list = $("field-list");
   list.replaceChildren();
   draft.fields.forEach((f, i) => {
@@ -2450,7 +2457,9 @@ async function listRecords(
     "records?" + new URLSearchParams(recordsListQuery(page, q, sort, filter)),
   );
   if (seq !== recordsLoadSeq || scope !== reportScope()) return;
-  noteAppRecordsTotal(result.total ?? 0);
+  // A filtered total only proves records exist; it never proves there are none.
+  if ((!q && !filter) || (result.total ?? 0) > 0)
+    noteAppRecordsTotal(result.total ?? 0);
   recordsAppliedQ = q;
   recordsAppliedSort = normalizeRecordsSort(result.sort) ?? sort;
   recordsAppliedFilter = normalizeRecordsFilter(result.filter);

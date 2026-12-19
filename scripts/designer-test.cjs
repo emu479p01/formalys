@@ -2334,11 +2334,23 @@ function fill(el, value) {
   assert(firstCard().querySelector("select.select-input").disabled);
   for (const btn of firstCardTools(firstCard()))
     assert(btn.disabled, "move/remove disabled for saved field");
+  const colorRequired = $("field-list").children[1].querySelector('input[type="checkbox"]');
+  assert(colorRequired.disabled, "saved optional field cannot become required");
+  {
+    const lockedChoices = $("field-list").children[1].querySelector(".choice-options");
+    fill(lockedChoices, "Blue\nRed");
+    assert.equal(lockedChoices.value, "Red\nBlue", "saved options cannot be reordered");
+    fill(lockedChoices, "Red\nBlue");
+  }
   assert.equal(form.fields.length, 2);
   fill(firstCard().querySelector("input.text-input"), "Product");
   await click("btn-add-field-bottom");
   const newCard = $("field-list").lastElementChild;
   assert(!newCard.querySelector("select.select-input").disabled);
+  const newMoveUp = [...newCard.querySelectorAll(".field-row-actions button")].find((b) =>
+    b.textContent === "Move up",
+  );
+  assert(newMoveUp.disabled, "first new field cannot move above saved fields");
   const newRequired = newCard.querySelector('input[type="checkbox"]');
   assert(newRequired.disabled);
   assert(!newRequired.checked);
@@ -2363,6 +2375,35 @@ function fill(el, value) {
   assert.equal(firstCard().querySelector("input.text-input").value, "Product v2");
   await click("btn-dismiss-error");
   fill(firstCard().querySelector("input.text-input"), "Product");
+  await click("btn-save");
+  await click("tab-records");
+  await flush(12);
+  {
+    const search = d.querySelector('#data-pane input[type="search"]');
+    fill(search, "zz-no-match");
+    search.form.requestSubmit();
+    await flush(12);
+    assert.equal(lastRecordsRequest.searchParams.get("q"), "zz-no-match");
+    // Hold the Designer's own count refresh so the render uses the known count.
+    let releaseCount;
+    recordsDelay = () => new Promise((r) => (releaseCount = r));
+    await click("tab-designer");
+    await flush(12);
+    assert(!d.querySelector(".designer-lock-note").hidden, "an empty filtered list keeps the lock");
+    assert(firstCard().querySelector("select.select-input").disabled);
+    recordsDelay = null;
+    releaseCount();
+    await flush(12);
+    assert(firstCard().querySelector("select.select-input").disabled);
+    await click("tab-records");
+    await flush(12);
+    const again = d.querySelector('#data-pane input[type="search"]');
+    fill(again, "");
+    again.form.requestSubmit();
+    await flush(12);
+    await click("tab-designer");
+    await flush(12);
+  }
   rows = [];
   await click("btn-reload");
   await click("btn-confirm-yes");
