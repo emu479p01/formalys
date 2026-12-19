@@ -1,6 +1,6 @@
 # Formalys
 
-Formalys 0.10.0 adds summary charts for choice and checkbox fields to the record report (`GET /api/report/summary`, shown above the table from the same **Report** button), building on 0.9.0 CSV export of record reports (`GET /api/report.csv`, from the report's **Download CSV** button), 0.8.0 printable record reports in the Records tab (`GET /api/report`, with in-page print and no new storage), 0.7.0 offline Home backup verification and recovery (`verify-backup` and `recover`), the 0.6.0 Docker Compose kit, 0.5 per-app form history with designer-only restore, and the 0.4.0 feature set: an authenticated HTTPS form designer, editable app catalog settings, saved-form records with choice and reference fields, JSON record transfer, scoped app administration, and a separate command-line deployment simulator. Both runtimes are local sandboxes for synthetic data. Use private directories and trusted local files. Neither runtime connects to EMU, and there is no public infrastructure or external deployment target.
+Formalys 0.11.0 adds column sorting to the Records list, the record report and its CSV export (`sort` and `dir` on `GET /api/records`, `GET /api/report` and `GET /api/report.csv`), and keeps the 0.10.0 summary charts for choice and checkbox fields in the record report (`GET /api/report/summary`, shown above the table from the same **Report** button), building on 0.9.0 CSV export of record reports (`GET /api/report.csv`, from the report's **Download CSV** button), 0.8.0 printable record reports in the Records tab (`GET /api/report`, with in-page print and no new storage), 0.7.0 offline Home backup verification and recovery (`verify-backup` and `recover`), the 0.6.0 Docker Compose kit, 0.5 per-app form history with designer-only restore, and the 0.4.0 feature set: an authenticated HTTPS form designer, editable app catalog settings, saved-form records with choice and reference fields, JSON record transfer, scoped app administration, and a separate command-line deployment simulator. Both runtimes are local sandboxes for synthetic data. Use private directories and trusted local files. Neither runtime connects to EMU, and there is no public infrastructure or external deployment target.
 
 ## Home Server with Docker Compose
 
@@ -14,18 +14,18 @@ Requirements: a stable Rust toolchain, a Linux x86_64 host, and the repository s
 # Install musl-tools and binutils on the Linux amd64 build host first.
 rustup target add x86_64-unknown-linux-musl
 CC_x86_64_unknown_linux_musl=musl-gcc cargo build --locked --release --target x86_64-unknown-linux-musl --bin formalys-web
-scripts/package-compose.sh "${CARGO_TARGET_DIR:-target}/x86_64-unknown-linux-musl/release/formalys-web" 0.10.0 dist
+scripts/package-compose.sh "${CARGO_TARGET_DIR:-target}/x86_64-unknown-linux-musl/release/formalys-web" 0.11.0 dist
 # Requires a local rootful Docker Engine with Compose v2 and port 18443 free.
-scripts/test-compose.sh dist/formalys-compose-0.10.0-linux-x86_64.tar.gz
+scripts/test-compose.sh dist/formalys-compose-0.11.0-linux-x86_64.tar.gz
 ```
 
-`package-compose.sh BINARY VERSION OUTPUT_DIR` assembles the flat folder `formalys-compose-0.10.0-linux-x86_64` from `formalys-web` and the Compose sources; `test-compose.sh ARCHIVE` checks the package. Do not commit built binaries or state to git.
+`package-compose.sh BINARY VERSION OUTPUT_DIR` assembles the flat folder `formalys-compose-0.11.0-linux-x86_64` from `formalys-web` and the Compose sources; `test-compose.sh ARCHIVE` checks the package. Do not commit built binaries or state to git.
 
 Then start the service from the packaged folder, always with the same project name:
 
 ```bash
-tar -xzf dist/formalys-compose-0.10.0-linux-x86_64.tar.gz -C dist
-cd dist/formalys-compose-0.10.0-linux-x86_64
+tar -xzf dist/formalys-compose-0.11.0-linux-x86_64.tar.gz -C dist
+cd dist/formalys-compose-0.11.0-linux-x86_64
 docker compose -p formalys-home up -d --build --wait
 ```
 
@@ -64,6 +64,7 @@ The authenticated UI has three stable menu IDs: `designer` (**Designer**), `reco
 | Open a printable record report of the applied search (0.8) | Yes | Yes | Yes | Yes |
 | Download the record report as CSV (0.9) | Yes | Yes | Yes | Yes |
 | See the record summary charts in the report (0.10) | Yes | Yes | Yes | Yes |
+| Sort records by column (0.11) | Yes | Yes | Yes | Yes |
 | Export records package | Yes | Yes | Yes | Yes |
 | Import records package | Yes | Editor grant required | No | No |
 | Manage viewer data-editing access in **App Admin** | No | No | Yes, existing viewers only | No |
