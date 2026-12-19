@@ -157,6 +157,16 @@ matching environment and hostname.
    and import. Activity logs show mutation outcomes without submitted field
    values. See [`records.md`](records.md) for exact validation and API shapes.
    From 0.8, the **Report** button opens a printable preview of the current applied search; see below.
+   From 0.11, click a column header (the ID or a field label) to sort the list.
+   Each header is a `button.sort-button` inside its `th`, and `aria-sort` marks
+   the active column. A new column sorts ascending, except ID, which starts
+   descending. Clicking the active column toggles its direction. Blank values
+   always sort last, in both directions. Changing the sort reloads page 1 with
+   the current applied search, and the sort stays while you page and search.
+   **Report** and **Download CSV** use the same sort and search as the list. The
+   report meta line shows `Sorted by <label> (ascending|descending)`, or
+   `Newest first` for the default. The sort returns to newest first when the app
+   changes, when the form reloads or its revision changes, and on sign-out.
 7. **Transfer records.** The Records tab has a transfer panel for export and
    import using the local `formalys.records.v1` package, with no keys or grants
    and no EMU compatibility claims. Export is available to app readers and
@@ -325,6 +335,16 @@ Whatever you print or save as PDF leaves the page through your browser's own
 dialog, so use synthetic data only and keep printed or PDF copies out of shared
 folders.
 
+### API: sort on records and reports (0.11)
+
+`GET /api/records`, `GET /api/report` and `GET /api/report.csv` accept two
+optional keys, `sort` and `dir`. `sort` is `id` or a field's position in the
+saved form, and `dir` is `asc` or `desc`. The default is `sort=id` with
+`dir=desc`, which is the newest-first order used before. A bad value, an
+out-of-range field or a duplicate key returns `422`. `GET /api/report/summary`
+does not accept either key. The exact shape is in
+[`web-contract.md`](web-contract.md).
+
 ### API: GET /api/report/summary (0.10)
 
 `GET /api/report/summary?q=term` returns the counts behind the Summary section,
@@ -356,10 +376,14 @@ covers form history, restore conflicts and permissions, and the schema 5 seed.
 `scripts/report-smoke.py` covers the record report and its CSV export: shape,
 newest-first order, search, the 250-record limit, roles, guards, CSV headers,
 BOM, CRLF, quoting, the formula guard and audit entries without values. It also
-covers the 0.10 summary: its shape, counts equal to a tally of the report rows
-for the same search, zero counts, blanks, checkbox fields, a total above 250
-while the report is refused with 413, refusals, viewer access and the
-`report.summary` audit entries without the test markers.
+covers the 0.11 sorting: the default order, each field kind in both directions
+with blanks last, the ID tie-break, pages that concatenate to the full sorted
+list, report and CSV following the same order, invalid values, the summary
+rejecting `sort`, and viewer access. It also covers the 0.10 summary: its
+shape, counts equal to a tally of the report rows for the same search, zero
+counts, blanks, checkbox fields, a total above 250 while the report is refused
+with 413, refusals, viewer access and the `report.summary` audit entries without
+the test markers.
 They are the executable automated options alongside the manual HTTPS workflow
 above.
 

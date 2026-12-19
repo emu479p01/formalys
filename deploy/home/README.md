@@ -10,9 +10,9 @@ synthetic **DEV** Formalys instance:
 
 The launcher uses a sibling `formalys-web` binary and the host tools
 `python3`, OpenSSL, `curl` and `flock`. It works with Formalys **0.3**, **0.4**,
-**0.5**, **0.6**, **0.7**, **0.8**, **0.9** and **0.10** `formalys-web` binaries that keep the `init` /
+**0.5**, **0.6**, **0.7**, **0.8**, **0.9**, **0.10** and **0.11** `formalys-web` binaries that keep the `init` /
 `issue` / `serve` CLI and public `GET /api/context`. The 0.8.0 change (printable
-record reports) and the 0.9.0 change (CSV export of record reports) and the 0.10.0 change (record summary charts) are in the web studio only; launcher commands are unchanged. The 0.7.0 `verify-backup`
+record reports) and the 0.9.0 change (CSV export of record reports) and the 0.10.0 change (record summary charts) and the 0.11.0 change (record sorting) are in the web studio only; launcher commands are unchanged. The 0.7.0 `verify-backup`
 and `recover` commands run inside the launcher via embedded Python 3 stdlib and
 accept clean offline **schema 5** backups only. The launcher does not use
 Docker, does not talk to EMU, and does not require `sudo` or any system file
