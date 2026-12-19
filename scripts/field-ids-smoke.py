@@ -652,6 +652,24 @@ def check_upgrade(
     filtered_ids = [row.get("id") for row in (filtered.get("records") or []) if isinstance(row, dict)]
     expect(parent["id"] in filtered_ids and child["id"] not in filtered_ids, "reordered positional view query mismatch", failures)
 
+    for source_form, expected_rows in ((renamed_form, before_rows), (moved_form, record_snapshot(remapped_rows))):
+        current = get_form(server.client, cookie)
+        restored = server.client.request(
+            "POST",
+            "/api/restore",
+            body={"revision": current["revision"], "source": source_form["revision"]},
+            cookie=cookie,
+            extra_headers=scope("alice", APP),
+        )
+        expect(restored.status == 200, "compatible restore after reorder failed", failures)
+        restored_form = form_after(restored, server.client, cookie)
+        expect(field_ids(restored_form.get("fields")) == field_ids(source_form.get("fields")), "restore changed field identities", failures)
+        expect(
+            record_snapshot(all_records(server.client, cookie)) == expected_rows,
+            "restore attached record values to the wrong fields",
+            failures,
+        )
+
     # Optional field insertion with records, ID-aware, anywhere.
     current = get_form(server.client, cookie)
     current_fields = [field for field in (current.get("fields") or []) if isinstance(field, dict)]
@@ -680,7 +698,7 @@ def check_upgrade(
         "inserted",
     )
 
-    # Restore of the pre-reorder renamed revision remaps arrays back by ID.
+    # The older revision lacks the optional field, so restoring it is a removal.
     current = get_form(server.client, cookie)
     source = int(legacy_form.get("revision") or 0)
     restored = server.client.request(
@@ -696,14 +714,33 @@ def check_upgrade(
     server.stop()
     version = sqlite_query(db, "PRAGMA user_version")
     expect(version == [(7,)], f"upgraded user_version was {version}", failures)
-    records_after = sqlite_query(db, "SELECT id,app,version FROM records ORDER BY id")
+    records_after = sqlite_query(db, "SELECT id,app,version,body FROM records ORDER BY id")
     expect(
         [(row[0], row[1], row[2]) for row in records_after] == [(row[0], row[1], row[2]) for row in records_before],
         "upgrade changed stored record ids or versions",
         failures,
     )
-    history_after = sqlite_query(db, "SELECT app,revision,body FROM form_history ORDER BY app,revision")
-    expect(set(history_before) <= set(history_after), "upgrade dropped form history rows", failures)
+    expected_values = {parent["id"]: padded_parent, child["id"]: padded_child}
+    ids = field_ids(added_fields)
+    for record_id, _, _, raw in records_after:
+        body = json.loads(raw)
+        expect(
+            isinstance(body, dict)
+            and set(body) <= set(ids)
+            and [body.get(field_id) for field_id in ids] == expected_values[record_id],
+            f"record {record_id} was not stored by field ID",
+            failures,
+        )
+    history_after = {
+        (app, revision): json.loads(body)
+        for app, revision, body in sqlite_query(db, "SELECT app,revision,body FROM form_history ORDER BY app,revision")
+    }
+    for app, revision, raw in history_before:
+        snapshot = history_after.get((app, revision), {})
+        before = json.loads(raw)
+        expect(ids_ok(snapshot.get("fields")), f"historical revision {revision} lacks field IDs", failures)
+        snapshot["fields"] = strip_ids(snapshot.get("fields"))
+        expect(snapshot == before, f"upgrade changed content of historical revision {revision}", failures)
     views_after = sqlite_query(db, "SELECT id,app,name FROM saved_views ORDER BY id")
     expect(
         [(row[0], row[1], row[2]) for row in views_after] == [(row[0], row[1], row[2]) for row in views_before],
