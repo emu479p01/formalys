@@ -65,6 +65,98 @@ Resolve the reported dependency and preview again. A successful change
 publishes a new form revision and audits the action. Earlier history and
 stored data remain available. Other apps keep their bindings.
 
+## Impact summary across apps
+
+Run `studio core-change-impact asset 2` to see, in one read-only report, how
+moving every app bound to core `asset` to version 2 would turn out. It is an
+operator command for one DEV instance, the same way as the preview. It does
+not replace `core-change-preview`, which still issues the token for one app.
+
+```bash
+studio core-change-impact asset 2
+```
+
+The command prints one JSON object on stdout. Errors go to stderr and exit 1.
+The top level has these keys, in this order:
+
+- `ok` is `true`, `core` is the core name and `version` is the target version.
+- `read_only` is always `true`.
+- `apps_total` is the number of apps listed in `apps`.
+- `counts` holds `safe`, `blocked` and `unchanged`, the number of apps with
+  each outcome.
+- `blocker_categories` lists only the categories that have at least one app,
+  in this fixed order: `data`, `views`, `layers`, `unsupported`. Each entry is
+  `{"category","apps","blockers","action"}`, where `apps` is the number of apps
+  with a blocker in that category and `blockers` is the number of blockers.
+- `apps` lists one entry for each app, ordered by app name.
+- `next_step` is the fixed text: `Read only. Move one app at a time with core-change-preview APP CORE VERSION, then core-change-apply TOKEN.`
+
+Each app entry is `{"app","from_version","app_revision","direction","outcome","blockers","categories"}`.
+`direction` and `outcome` have the same values as the Designer assessment:
+`upgrade`, `rollback` or `unchanged`, and `safe`, `blocked` or `unchanged`.
+`blockers` holds the same finding objects that the Designer and
+`core-change-preview` use, with counts only: `code`, `message`, and where set,
+`field`, `label`, `option`, `layer`, `records` and `views`. `categories` is the
+sorted list of unique category names of that app's blockers.
+
+Blocker categories and their fixed actions:
+
+| Category | Codes | Action |
+|---|---|---|
+| `data` | `removed_field_has_values`, `removed_option_stored`, `required_missing` | Clear, migrate or fill the named field values in the app's records, or keep the current version. |
+| `views` | `removed_field_in_view`, `removed_option_in_view` | Update or delete the saved views that use the named field or option. |
+| `layers` | `layer_conflict` | Adjust the named LOC, DEV or CUS layer of the app so it composes with this core version. |
+| `unsupported` | `type_changed` | Not supported by a core change; keep the current version or publish a compatible core. |
+
+A blocked app can appear in more than one category, and its `blockers` keep
+the order of the Designer assessment. The first blocker is the message that
+`core-change-preview` refuses with.
+
+A complete example for core `asset` version 2 is in
+[`examples/core-change-impact.json`](../examples/core-change-impact.json). It is
+synthetic: three apps, one safe, one blocked by a data and a views blocker, and
+one already at version 2.
+
+### Scope and limits
+
+- **DEV only.** The command runs only on a DEV instance. UAT and PROD return
+  `403` with `layer changes are allowed in DEV only`.
+- **Unknown version.** If the core or version is not installed, the command
+  returns `404` with `unknown core version` before it reads any app.
+- **Bounded.** An app is listed when a binding to this core exists. At most
+  1000 apps can be listed. If more are bound, the command returns `413` with
+  `too many apps bound to this core, at most 1000` before it assesses any app.
+- **Unrelated apps are never listed.** Apps bound to another core and apps with
+  no binding are not read, listed or counted.
+- **Read only.** The command runs in one deferred read transaction that is never
+  committed with changes. It writes no audit events, change previews, bindings,
+  forms, records or saved views, and it issues no token. The database file is the
+  same before and after the command.
+- **No bulk apply.** The summary never applies a change, and it has no token.
+  Move one app at a time: run `studio core-change-preview APP asset 2`, review
+  it, then run `studio core-change-apply TOKEN`.
+- **No new web endpoint.** The summary is available only through the operator
+  CLI. It adds no web route, no web permission and no Designer control. The web
+  contract is unchanged.
+
+### Snapshot and stale results
+
+The summary is a snapshot of the state at the time it runs. Each app entry
+carries the `from_version` and `app_revision` that were assessed. The
+`core-change-preview` and `core-change-apply` commands check these again, so a
+stale entry cannot apply a change to a changed app. After you save a form,
+change records or saved views, or move an app, run the summary again. For
+example, an app blocked by a removed field with values can become `safe` after
+those values are cleared, and an app that was `safe` becomes `unchanged` after
+it is moved. Its `app_revision` then differs from the earlier entry.
+
+### Redaction
+
+The output holds counts only. It contains no record values, no saved-view names,
+queries or owners, no member names, no tokens and no change preview data. Field
+IDs, labels and option strings come from form definitions, as in the Designer
+assessment.
+
 ## Designer impact assessment
 
 A signed-in DEV Designer can check a core change before the operator runs a
