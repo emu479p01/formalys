@@ -228,7 +228,7 @@ fn correct_issue_for_another_account_migrates_and_keeps_data() {
     assert_key_printed(&o);
 
     let after = state(&s.db);
-    assert_eq!(after.user_version, 5, "expected PRAGMA user_version=5");
+    assert_eq!(after.user_version, 6, "expected PRAGMA user_version=6");
     assert!(
         after.tables.iter().any(|t| t == "records"),
         "records table missing after upgrade"
@@ -263,12 +263,12 @@ fn reopening_upgraded_database_is_idempotent() {
     seed_0_2(&s.db);
     assert_key_printed(&issue(&s.db, ENV, "bob", "viewer", "inventory"));
     let first = state(&s.db);
-    assert_eq!(first.user_version, 5);
+    assert_eq!(first.user_version, 6);
 
     assert_key_printed(&issue(&s.db, ENV, "carol", "viewer", "inventory"));
 
     let second = state(&s.db);
-    assert_eq!(second.user_version, 5, "version changed on reopen");
+    assert_eq!(second.user_version, 6, "version changed on reopen");
     assert_eq!(second.tables, first.tables, "schema changed on reopen");
     assert_eq!(second.identity, first.identity);
     assert_eq!(second.forms, first.forms);
@@ -332,7 +332,7 @@ fn failed_migration_rolls_back_completely_and_retry_succeeds() {
         .execute_batch("DROP TABLE records")
         .unwrap();
     assert_key_printed(&issue(&s.db, ENV, "bob", "viewer", "inventory"));
-    assert_eq!(state(&s.db).user_version, 5);
+    assert_eq!(state(&s.db).user_version, 6);
 }
 
 const MIGRATION_0_3: &str = include_str!("../src/web/migration_003.sql");
@@ -368,7 +368,7 @@ fn upgrade_from_0_3_keeps_records_and_adds_tables() {
     assert_key_printed(&issue(&s.db, ENV, "bob", "viewer", "inventory"));
 
     let after = state(&s.db);
-    assert_eq!(after.user_version, 5);
+    assert_eq!(after.user_version, 6);
     for table in ["catalogs", "import_previews"] {
         assert!(after.tables.iter().any(|t| t == table), "{table} missing");
     }
@@ -497,7 +497,7 @@ fn history_table(before: &State, after: &State) -> String {
             !before.tables.contains(t)
                 && !matches!(
                     t.as_str(),
-                    "records" | "sqlite_sequence" | "catalogs" | "import_previews"
+                    "records" | "sqlite_sequence" | "catalogs" | "import_previews" | "saved_views"
                 )
         })
         .collect();
@@ -513,7 +513,7 @@ fn history_table(before: &State, after: &State) -> String {
 /// no restore source, stamped at migration time. Returns the history table's name.
 fn assert_seeded_history(path: &Path, before: &State, started: i64, ended: i64) -> String {
     let after = state(path);
-    assert_eq!(after.user_version, 5, "expected PRAGMA user_version=5");
+    assert_eq!(after.user_version, 6, "expected PRAGMA user_version=6");
     let table = history_table(before, &after);
 
     let db = Connection::open(path).unwrap();
@@ -610,7 +610,7 @@ fn upgrade_from_0_4_keeps_every_schema_4_row() {
     assert_key_printed(&issue(&s.db, ENV, "bob", "viewer", "inventory"));
 
     let after = state(&s.db);
-    assert_eq!(after.user_version, 5);
+    assert_eq!(after.user_version, 6);
     assert_eq!(after.identity, before.identity, "identity changed");
     assert_eq!(after.forms, before.forms, "form rows changed");
     assert_eq!(after.sessions, before.sessions, "existing session changed");
