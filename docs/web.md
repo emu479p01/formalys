@@ -1,9 +1,11 @@
 # Formalys web guide (synthetic local sandbox)
 
 This guide covers the local browser UI and HTTPS API in
-[`docs/web-contract.md`](web-contract.md). Use it only with synthetic data and
-trusted local files. `DEV`, `UAT` and `PROD` are local simulation labels, not
-production deployment targets.
+[`docs/web-contract.md`](web-contract.md), plus saved-form records and app
+administration in [`docs/records.md`](records.md). Use it only with synthetic
+data and trusted local files. `DEV`, `UAT` and `PROD` are local simulation
+labels, not production deployment targets. There is no public infrastructure,
+hosted service or external deployment target.
 
 ## Prerequisites and trusted local HTTPS
 
@@ -37,6 +39,22 @@ Use certificate verification normally. Do not use insecure verification flags
 or workarounds such as `curl -k`/`--insecure`, browser certificate-ignore
 switches, or `NODE_TLS_REJECT_UNAUTHORIZED=0`.
 
+## Upgrade from a stopped 0.2.0 web database
+
+Before opening an existing 0.2 web database with the 0.3.0 server, stop all
+older servers and make an offline backup in a private local directory with
+restrictive permissions. Back up the database file and its SQLite journal, if
+present; keep the backup private and out of source control.
+
+```bash
+cp "$db" "$sandbox/backup-demo-web.db"
+chmod 600 "$sandbox/backup-demo-web.db"
+```
+
+After verifying the origin, instance and `ENV`, opening the 0.2 database
+upgrades it transactionally. Never run older versions on upgraded files. The
+simulated CLI database stays separate and is not upgraded by the web binary.
+
 ## Initialize, issue scoped keys offline, and serve
 
 Build the workspace, then run the local CLI from the repository root. Key issue
@@ -54,18 +72,26 @@ origin="https://demo.test:8443"
 formalys_web init "$db" demo DEV "$origin"
 formalys_web issue "$db" demo DEV "$origin" alice designer inventory \
   > "$sandbox/alice-designer.key"
-chmod 600 "$sandbox/alice-designer.key"
+formalys_web issue "$db" demo DEV "$origin" bob viewer inventory \
+  > "$sandbox/bob-viewer.key"
+formalys_web issue "$db" demo DEV "$origin" carol app-admin inventory \
+  > "$sandbox/carol-admin.key"
+chmod 600 "$sandbox/alice-designer.key" "$sandbox/bob-viewer.key" \
+  "$sandbox/carol-admin.key"
 ```
 
 `issue` prints exactly one 64-character lowercase hex key to stdout. Give a
-user one app and either the `designer` or `viewer` role. In `DEV`, issuing a
-designer key for a new app also provisions its starter form. Keep keys in
-private local files; never put them in frontend storage or source control.
+user one app and the `designer`, `viewer` or `app-admin` role. In `DEV`,
+issuing a designer key for a new app also provisions its starter form. Issue
+`app-admin` only for an existing app: in `DEV`, an app administrator may
+manage data editing only for existing viewers of that app, and the role
+conveys no record or design writes. Keep keys in private local files; never
+put them in frontend storage or source control.
 
 Rotate a key by running `issue` again for the same user, role and app. The new
-key replaces the old one and invalidates all existing sessions for that user's
-key. Issue and rotate offline with the operator workflow; there is no web key
-management endpoint.
+key replaces the old one, invalidates all existing sessions for that user's
+key and resets that user's supplemental privileges. Issue and rotate offline
+with the operator workflow; there is no web key management endpoint.
 
 Start the HTTPS listener against an existing database:
 
@@ -82,48 +108,85 @@ matching environment and hostname.
 1. **Sign in.** Enter the issued key on the public page. Login sets a secure
    session cookie in the browser; the page never stores keys or sessions in
    JavaScript storage. The page displays `ENV` and `ORIGIN`.
-2. **View or edit.** A `viewer`, and any designer on a read-only form, sees the
-   form without save controls. Only a `DEV` designer can save changes. Add,
-   edit, remove and reorder fields, check the live preview, then choose **Save revision**.
-3. **Save.** Saving sends the current revision with the exact form shape. The
-   server validates a trimmed nonempty title, 1–32 fields with unique labels up
-   to 80 Unicode characters and no control characters, allowed kinds
-   (`text`, `number`, `date`, `checkbox`), and a total body limit of 32 KiB.
-4. **Resolve conflicts explicitly.** If the server returns `409` because the
+2. **Use the tabs.** The authenticated workspace has three tabs: **Designer**,
+   **Records** and **App Admin**. All roles can read their app's form and
+   records. **App Admin** is for app administrators managing viewer data
+   editing in `DEV`.
+3. **Designer tab.** A `viewer`, an `app-admin` and any designer on a
+   read-only form see the form without save controls. Only a `DEV` designer
+   can save changes. Add, edit, remove and reorder fields, check the live
+   preview, then choose **Save revision**.
+4. **Save the form.** Saving sends the current revision with the exact form
+   shape. The server validates a trimmed nonempty title, 1–32 fields with
+   unique labels up to 80 Unicode characters and no control characters,
+   allowed kinds (`text`, `number`, `date`, `checkbox`), and a total body
+   limit of 32 KiB.
+5. **Records tab.** Read saved-form records for the current form, with
+   one-based pages of 20 rows, newest ID first, and optional literal substring
+   search up to 100 characters. Only a `DEV` designer or a `DEV` viewer granted
+   editor access can create, update or delete records; `UAT` and `PROD` are
+   read-only, and an app administrator has no record writes. Values align with
+   the saved field order, with typed values and `null` for optional blanks.
+   Deletes are permanent, row versions increase on update, and stale form or
+   row writes return `409`. Activity logs show mutation outcomes without
+   submitted field values. See [`records.md`](records.md) for exact validation
+   and API shapes.
+6. **Schema lock.** Field definitions are locked while the app has records,
+   but title edits remain allowed. Conflicting structural changes return
+   `409`.
+7. **App Admin tab.** In `DEV`, an app administrator can list existing viewers
+   of the same app and grant or revoke their data-editing access. The role
+   only manages data editing: it cannot grant itself access, target designers,
+   administrators or foreign apps, or write records or designs. Authorization
+   is rechecked on each operation, including active sessions. Reissuing any
+   key resets supplemental privileges and sessions.
+8. **Resolve conflicts explicitly.** If the server returns `409` because the
    revision is stale, the page keeps the draft and reports the conflict. Reload
    the latest form, review or re-apply your changes, preview, and save again.
    It must not silently overwrite newer changes.
-5. **Sign out.** Logout clears the session cookie and returns to the signed-out
+9. **Sign out.** Logout clears the session cookie and returns to the signed-out
    state. A rotated key also ends existing sessions.
 
-Successful saves update the form revision. The authenticated audit endpoint
-returns the latest 50 app events, newest first. API replies are JSON; POST
-requests require an exact `Origin`, `application/json`, and the session cookie
-(login excepted), and the public page uses only local CSS and JavaScript
-resources.
+Successful saves update the form revision. Record endpoints inherit cookie
+authentication, app scope derived from the session, exact POST `Origin`, JSON,
+the 32 KiB request limit and the optional `X-Formalys-Scope` precondition;
+responses include `can_write` and `is_admin` where documented. The
+authenticated audit endpoint returns the latest 50 app events, newest first.
+API replies are JSON; POST requests require an exact `Origin`,
+`application/json`, and the session cookie (login excepted), and the public
+page uses only local CSS and JavaScript resources.
 
 ## Automated option
 
-For an automated synthetic check that exercises the same contract without
-manual browser steps, run the executable smoke script from the repository root:
+For automated synthetic checks that exercise the same contract without manual
+browser steps, run the smoke scripts from the repository root:
 
 ```bash
 python3 scripts/web-smoke.py "${CARGO_TARGET_DIR:-target}/debug/formalys-web"
+./scripts/records-smoke.py "${CARGO_TARGET_DIR:-target}/debug/formalys-web"
 ```
 
-It is the executable automated option alongside the manual HTTPS workflow above.
+`scripts/records-smoke.py` is executable and covers saved-form record CRUD,
+schema locking, app-admin viewer permissions and `DEV` write scope. They are
+the executable automated options alongside the manual HTTPS workflow above.
 
 ## Exclusions
 
-- Synthetic fixtures and fake identities only; do not use real customer data,
-  real credentials or confidential records.
-- Loopback-only local sandbox: do not expose it through tunnels, public DNS,
-  public interfaces or real certificates, and do not represent `DEV`/`UAT`/
-  `PROD` as actual environments.
+- Synthetic fixtures, fake identities and synthetic records only; do not use
+  real customer data, real credentials, sensitive figures or confidential
+  records. Keep offline database backups private.
+- Loopback-only local sandbox with no public infrastructure: do not expose it
+  through tunnels, public DNS, public interfaces or real certificates, and do
+  not represent `DEV`/`UAT`/`PROD` as actual environments.
 - No production identity provider, multi-tenant authorization, key recovery
   service or remote administration API.
-- Browser writes are limited to a `DEV` designer; `UAT` and `PROD` forms are
-  read-only simulations.
+- Browser writes are limited to a `DEV` designer, plus record writes by a
+  `DEV` designer or a `DEV` viewer granted editor access; an app administrator
+  may only manage data editing for existing viewers in `DEV`. `UAT` and `PROD`
+  forms and records are read-only simulations. Field definitions stay locked
+  while records exist, except for title edits.
+- Never run older versions against an upgraded database; stop servers and keep
+  a private offline backup first.
 - No third-party web resources, inline scripts or inline styles in the public
   page, and no keys or sessions in JavaScript storage.
 - No TLS verification bypasses or insecure client flags. Stop and fix local CA
