@@ -14,6 +14,11 @@ pub struct Page {
     page: Option<u32>,
     q: Option<String>,
 }
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct Search {
+    q: Option<String>,
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, tag = "op", rename_all = "lowercase")]
 enum Change {
@@ -42,6 +47,8 @@ struct Grant {
 
 pub enum Request {
     List(Page),
+    /// `None` when the query string did not parse, so the refusal is audited.
+    Report(Option<Search>),
     Change(Vec<u8>),
     Members,
     Grant(Vec<u8>),
@@ -60,6 +67,16 @@ pub struct Access<'a> {
 }
 pub(super) const FORBIDDEN: Error = Error(403, "permission denied");
 const STALE: Error = Error(409, "record or form changed, refresh before retrying");
+const REPORT_ROWS: usize = 250;
+const REPORT_BYTES: usize = 2 * 1024 * 1024;
+/// Records of app ?1 holding the literal text ?2 in any value.
+const MATCHING: &str = "FROM records WHERE app=?1 AND (?2='' OR EXISTS(
+    SELECT 1 FROM json_each(records.body)
+    WHERE instr(lower(CASE type WHEN 'true' THEN 'true' WHEN 'false' THEN 'false'
+        ELSE CAST(value AS TEXT) END),lower(?2))>0))";
+fn searchable(q: &str) -> bool {
+    q.chars().count() <= 100 && !q.chars().any(char::is_control)
+}
 
 impl Access<'_> {
     pub fn run(&self, db: &Connection, form: &Form, request: Request) -> Result<Value> {
@@ -67,6 +84,10 @@ impl Access<'_> {
         let mut target = None;
         let result = match request {
             Request::List(page) => return self.list(db, form, page),
+            Request::Report(search) => {
+                action = "report.read";
+                self.report(db, form, search)
+            }
             Request::Catalog => return self.catalog(db),
             Request::Export => return self.export(db, form),
             Request::SaveCatalog(bytes) => {
@@ -247,26 +268,21 @@ impl Access<'_> {
     fn list(&self, db: &Connection, form: &Form, p: Page) -> Result<Value> {
         let page = p.page.unwrap_or(1);
         let q = p.q.unwrap_or_default();
-        if page == 0 || q.chars().count() > 100 || q.chars().any(char::is_control) {
+        if page == 0 || !searchable(&q) {
             return Err(Error(422, "invalid page or search"));
         }
-        let filter = "FROM records WHERE app=?1 AND (?2='' OR EXISTS(
-            SELECT 1 FROM json_each(records.body)
-            WHERE instr(lower(CASE type WHEN 'true' THEN 'true' WHEN 'false' THEN 'false'
-                ELSE CAST(value AS TEXT) END),lower(?2))>0))";
         let total: i64 = db.query_row(
-            &format!("SELECT count(*) {filter}"),
+            &format!("SELECT count(*) {MATCHING}"),
             params![self.app, q],
             |r| r.get(0),
         )?;
         let mut stmt = db.prepare(&format!(
-            "SELECT id,version,body {filter} ORDER BY id DESC LIMIT 20 OFFSET ?3"
+            "SELECT id,version,body {MATCHING} ORDER BY id DESC LIMIT 20 OFFSET ?3"
         ))?;
         let mut rows = stmt.query(params![self.app, q, i64::from(page - 1) * 20])?;
         let mut records = Vec::new();
         while let Some(row) = rows.next()? {
-            let values: Vec<Value> = serde_json::from_str(&row.get::<_, String>(2)?)
-                .map_err(|_| Error(500, "invalid stored record"))?;
+            let values = stored(&row.get::<_, String>(2)?)?;
             records.push(
                 json!({"id":row.get::<_,i64>(0)?,"version":row.get::<_,i64>(1)?,"values":values}),
             );
@@ -275,9 +291,39 @@ impl Access<'_> {
             json!({"records":records,"page":page,"total":total,"revision":form.revision,"can_write":self.write}),
         )
     }
+    /// Every match on one page, newest first. Over a limit it refuses, never truncates.
+    fn report(&self, db: &Connection, form: &Form, search: Option<Search>) -> Result<Value> {
+        let q = search
+            .ok_or(Error(422, "invalid query"))?
+            .q
+            .unwrap_or_default();
+        if !searchable(&q) {
+            return Err(Error(422, "invalid search"));
+        }
+        let mut stmt = db.prepare(&format!("SELECT id,body {MATCHING} ORDER BY id DESC"))?;
+        let mut rows = stmt.query(params![self.app, q])?;
+        let mut matches = Vec::new();
+        while let Some(row) = rows.next()? {
+            if matches.len() == REPORT_ROWS {
+                return Err(Error(413, "report exceeds 250 records, narrow the search"));
+            }
+            let values = stored(&row.get::<_, String>(1)?)?;
+            matches.push(json!({"id":row.get::<_,i64>(0)?,"values":values}));
+        }
+        let report = json!({"app":self.app,"title":form.title,"revision":form.revision,
+            "fields":form.fields,"rows":matches});
+        // The same compact encoding the response body uses.
+        if report.to_string().len() > REPORT_BYTES {
+            return Err(Error(413, "report exceeds 2 MiB, narrow the search"));
+        }
+        Ok(report)
+    }
     fn members(&self, db: &Connection) -> Result<Value> {
         let mut stmt=db.prepare("SELECT user,CASE WHEN app_admin THEN 'app-admin' ELSE role END,editor FROM principals WHERE app=? ORDER BY user")?;
         let members=stmt.query_map([self.app],|r| Ok(json!({"user":r.get::<_,String>(0)?,"role":r.get::<_,String>(1)?,"editor":r.get::<_,bool>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(json!({"members":members,"manageable":self.dev}))
     }
+}
+fn stored(body: &str) -> Result<Vec<Value>> {
+    serde_json::from_str(body).map_err(|_| Error(500, "invalid stored record"))
 }

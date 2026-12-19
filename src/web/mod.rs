@@ -163,6 +163,7 @@ fn routes(state: Shared) -> Router {
         .route("/api/restore", post(api))
         .route("/api/records", get(api).post(api))
         .route("/api/members", get(api).post(api))
+        .route("/api/report", get(api))
         .fallback(|| async { Error(404, "not found") })
         .layer(DefaultBodyLimit::max(32768))
         .layer(middleware::from_fn_with_state(state.clone(), guard))
@@ -277,6 +278,11 @@ async fn api(
             )),
             "/api/members" if method == Method::POST => Action::Data(Data::Grant(bytes.to_vec())),
             "/api/members" => Action::Data(Data::Members),
+            "/api/report" => Action::Data(Data::Report(
+                axum::extract::Query::try_from_uri(&uri)
+                    .ok()
+                    .map(|query| query.0),
+            )),
             "/api/catalog" if method == Method::POST => {
                 Action::Data(Data::SaveCatalog(bytes.to_vec()))
             }
@@ -303,4 +309,52 @@ async fn api(
     })
     .await
     .map_err(|_| Error(500, "worker failed"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The handler maps the path and query string; storage rules are tested in `db`.
+    #[tokio::test]
+    async fn report_route_parses_only_the_search_key() {
+        let c = Context {
+            env: "DEV".into(),
+            origin: "https://demo.test:8443".into(),
+            instance: "demo".into(),
+        };
+        let path = std::env::temp_dir().join(format!("formalys-{}.db", db::random().unwrap()));
+        let mut conn = db::open(&path, &c, true).unwrap();
+        let key = db::issue(&mut conn, &c, "alice", "designer", "inventory").unwrap();
+        let token = db::login(&mut conn, &key).unwrap();
+        let state = Arc::new(Runtime {
+            context: c,
+            db: Mutex::new(conn),
+            attempts: Mutex::new(Vec::new()),
+            slots: tokio::sync::Semaphore::new(1),
+        });
+        let mut headers = HeaderMap::new();
+        headers.insert(header::COOKIE, format!("{COOKIE}={token}").parse().unwrap());
+        for (query, status) in [
+            ("", 200),
+            ("?q=", 200),
+            ("?q=a%20b", 200),
+            ("?page=1", 422),
+            ("?q=a&app=other", 422),
+            ("?q=a&q=b", 422),
+            ("?q=%0A", 422),
+        ] {
+            let got = api(
+                State(state.clone()),
+                Method::GET,
+                format!("/api/report{query}").parse().unwrap(),
+                headers.clone(),
+                Ok(Bytes::new()),
+            )
+            .await
+            .map_or_else(|e| e.0, |r| r.status().as_u16());
+            assert_eq!(got, status, "{query}");
+        }
+        std::fs::remove_file(path).unwrap();
+    }
 }
