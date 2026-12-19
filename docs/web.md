@@ -9,6 +9,9 @@ production deployment targets. There is no public infrastructure, hosted
 service or external deployment target, and there are no EMU compatibility
 claims.
 
+For versioned ISV definitions and app-specific Designer permissions, see
+[Shared form cores and app layers](shared-form-cores.md).
+
 ## Prerequisites and trusted local HTTPS
 
 `formalys-web` binds IPv4 `127.0.0.1` on the explicit nondefault unprivileged

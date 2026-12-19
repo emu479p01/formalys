@@ -15,7 +15,7 @@ The launcher uses a sibling `formalys-web` binary and the host tools
 record reports) and the 0.9.0 change (CSV export of record reports) and the 0.10.0 change (record summary charts) and the 0.11.0 change (record sorting) and the 0.12.0 change (value filter from the report summary) are in the web studio only; those launcher commands are unchanged. The 0.13.0 change (saved views) and the 0.14.0 change (CSV record import, which stays on web schema 6 and reuses `import_previews` without a database migration) are in the web studio; the 0.15.0 change (DEV app-admin viewer create, rotate key and remove via `POST /api/members/manage`, still on web schema 6 with no migration) is also web-studio-only. The 0.16.0 change (compatible Designer field changes while records exist, still on web schema 6 with no migration) is also web-studio-only. The same launcher works without changes through 0.16.0, and `start`, `stop` and `backup` keep the same names and arguments. The 0.7.0 `verify-backup`
 and `recover` commands run inside the launcher via embedded Python 3 stdlib and
 accept clean offline backups whose schema matches the sibling `formalys-web`
-binary: **schema 7** for 0.17, **schema 6** for 0.13 through 0.16, and **schema 5** for 0.12. The launcher does not use
+binary: **schema 8** for 0.18, **schema 7** for 0.17, **schema 6** for 0.13 through 0.16, and **schema 5** for 0.12. The launcher does not use
 Docker, does not talk to EMU, and does not require `sudo` or any system file
 edits.
 
@@ -205,6 +205,24 @@ If you decide to activate a recovered copy:
   backups containing SQLite sidecars (`-wal`, `-shm`, `-journal`) are rejected.
 - **Database only**: `verify-backup` and `recover` do not check or recover TLS
   certificates, `server.key` or `alice-designer.key`.
+
+## Manual upgrade from 0.17 to 0.18 with the same state
+
+Formalys 0.18.0 adds shared form cores and app layers in **web schema 8**.
+The first open upgrades schema 7 in one transaction. Existing forms retain
+their field IDs and remain independent until an operator binds them to a
+core. Existing records, form history, saved views and roles are retained.
+
+1. Run `./formalys-home stop` and confirm with `./formalys-home status`.
+2. Run `./formalys-home backup` while stopped and keep the backup and the 0.17 kit.
+3. Install the 0.18 kit and start it against the same state directory. Confirm
+   status and check an existing form, record and saved view before binding apps.
+4. Make a new stopped backup for the 0.18 kit.
+
+Use the matching 0.17 kit for verification or recovery of a pre-upgrade
+schema 7 backup. To roll back, stop 0.18, restore the pre-upgrade backup
+and start with the 0.17 kit. Keep a separate copy of the current state
+before restoring, since changes after the backup will be absent.
 
 ## Manual upgrade from 0.16 to 0.17 with the same state
 

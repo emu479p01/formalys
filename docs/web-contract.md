@@ -44,3 +44,19 @@ The studio sends an additional X-Formalys-Scope header containing the previously
 ## 0.17 field identities
 
 In 0.17 on schema 7, every form field carries a server-generated durable `id` in the `isv.*` namespace, which clients echo when saving an existing field. Record values and saved-view field references are stored by ID, and the API keeps positional `values` in current field order. Reorder and optional insertion are allowed while records exist. See [stable-field-ids.md](stable-field-ids.md).
+
+## 0.18 shared ISV cores and app layers
+
+Schema 8 adds versioned definitions and per-app bindings and overlays.
+`GET /api/form` remains the effective form used by Records, reports and
+transfer. A bound form also returns `layers`, including the core identifier,
+version, a field-ID-to-owner map, and the layers the current designer can
+edit. A Designer request can select the form through one layer using
+`GET /api/form?layer=DEV` or another layer name from
+`ISV`, `LOC`, `DEV`, and `CUS`.
+
+A bound form saves through `POST /api/form?layer=DEV` (or another authorized
+layer). The request carries the existing form shape and current revision.
+The server checks the session's app, role, environment, layer permission,
+and revision. Bound apps use this scoped save instead of the legacy save
+and restore paths. See [Shared form cores and app layers](shared-form-cores.md).

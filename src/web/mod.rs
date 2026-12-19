@@ -4,7 +4,11 @@ mod db;
 mod fields;
 mod form;
 mod history;
+#[cfg(test)]
+mod layer_tests;
+mod layers;
 mod members;
+mod operator;
 mod records;
 mod transfer;
 mod upgrade;
@@ -20,10 +24,12 @@ use axum::{
     routing::{get, post},
 };
 use db::{Action, Error, Result};
+use layers::Layer;
 use records::Request as Data;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
+    io::Read,
     net::SocketAddr,
     path::Path,
     sync::{Arc, Mutex},
@@ -44,7 +50,38 @@ struct Runtime {
 }
 type Shared = Arc<Runtime>;
 const COOKIE: &str = "__Host-formalys";
-const USAGE: &str = "formalys-web init|issue|serve DB INSTANCE DEV|UAT|PROD https://HOST.test:PORT [USER ROLE APP | CERT KEY]";
+const USAGE: &str = "formalys-web COMMAND DB INSTANCE DEV|UAT|PROD https://HOST.test:PORT [ARGS...]
+  init
+  issue USER designer|viewer|app-admin APP
+  serve CERT KEY
+  core-publish FILE
+  core-list
+  core-preview APP CORE VERSION
+  core-apply APP CORE VERSION FROM_VERSION APP_REVISION
+  layer-grant USER APP LOC|CUS
+  layer-revoke USER APP LOC|CUS";
+const MAX_CORE_BYTES: u64 = 32_768;
+/// A small regular file holding one core version.
+fn core_file(path: &Path) -> Result<Vec<u8>> {
+    const BAD: Error = Error(400, "expected a regular core file of at most 32 KiB");
+    if !path.metadata().is_ok_and(|m| m.is_file()) {
+        return Err(BAD);
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(MAX_CORE_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|_| BAD)?;
+    if bytes.len() as u64 > MAX_CORE_BYTES {
+        return Err(BAD);
+    }
+    Ok(bytes)
+}
+fn number(text: &str) -> Result<i64> {
+    text.parse::<i64>()
+        .ok()
+        .filter(|n| *n >= 0)
+        .ok_or(Error(400, "expected a version or revision number"))
+}
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
         (
@@ -87,6 +124,32 @@ pub async fn run(args: &[String]) -> Result<()> {
         ("issue", [user, role, app]) => {
             let mut conn = db::open(path, &c, false)?;
             println!("{}", db::issue(&mut conn, &c, user, role, app)?);
+        }
+        ("core-publish", [file]) => {
+            let bytes = core_file(Path::new(file))?;
+            let mut conn = db::open(path, &c, false)?;
+            println!("{}", operator::publish(&mut conn, &c, &bytes)?);
+        }
+        ("core-list", []) => {
+            let mut conn = db::open(path, &c, false)?;
+            println!("{}", operator::list(&mut conn)?);
+        }
+        ("core-preview", [app, core, version]) => {
+            let version = number(version)?;
+            let mut conn = db::open(path, &c, false)?;
+            println!("{}", operator::preview(&mut conn, app, core, version)?);
+        }
+        ("core-apply", [app, core, version, from, revision]) => {
+            let (version, from, revision) = (number(version)?, number(from)?, number(revision)?);
+            let mut conn = db::open(path, &c, false)?;
+            let applied = operator::apply(&mut conn, &c, app, core, version, from, revision)?;
+            println!("{applied}");
+        }
+        (command @ ("layer-grant" | "layer-revoke"), [user, app, layer]) => {
+            let mut conn = db::open(path, &c, false)?;
+            let allowed = command == "layer-grant";
+            let done = operator::grant(&mut conn, &c, user, app, layer, allowed)?;
+            println!("{done}");
         }
         ("serve", [cert, key]) => {
             let conn = db::open(path, &c, false)?;
@@ -247,6 +310,13 @@ fn with_cookie(value: &str, ttl: u32) -> Response {
         format!("{COOKIE}={value}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={ttl}");
     ([(header::SET_COOKIE, header)], Json(json!({"ok":true}))).into_response()
 }
+/// `/api/form` takes no query other than one exact layer name.
+fn layer(query: Option<&str>) -> Result<Layer> {
+    query
+        .and_then(|q| q.strip_prefix("layer="))
+        .and_then(Layer::parse)
+        .ok_or(Error(422, "invalid query"))
+}
 async fn api(
     State(s): State<Shared>,
     method: Method,
@@ -316,6 +386,10 @@ async fn api(
             "/api/export" => Action::Data(Data::Export),
             "/api/import" => Action::Data(Data::Import(bytes.to_vec())),
             "/api/import-csv" => Action::Data(Data::ImportCsv(bytes.to_vec())),
+            "/api/form" if method == Method::POST && uri.query().is_some() => {
+                Action::SaveLayer(layer(uri.query())?, bytes.to_vec())
+            }
+            "/api/form" if uri.query().is_some() => Action::ReadLayer(layer(uri.query())?),
             "/api/form" if method == Method::POST => {
                 let field_ids = header::HeaderName::from_static("x-formalys-field-ids");
                 if h.contains_key(&field_ids) {

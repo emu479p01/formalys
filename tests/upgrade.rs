@@ -1,4 +1,4 @@
-//! Offline checks for web database upgrades up to schema 7.
+//! Offline checks for web database upgrades up to schema 8.
 //! Synthetic data only, each test in its own temporary directory. Keys are never printed.
 
 use rusqlite::{Connection, params, types::Value};
@@ -263,7 +263,7 @@ fn correct_issue_for_another_account_migrates_and_keeps_data() {
     assert_key_printed(&o);
 
     let after = state(&s.db);
-    assert_eq!(after.user_version, 7, "expected PRAGMA user_version=7");
+    assert_eq!(after.user_version, 8, "expected PRAGMA user_version=8");
     assert!(
         after.tables.iter().any(|t| t == "records"),
         "records table missing after upgrade"
@@ -298,12 +298,12 @@ fn reopening_upgraded_database_is_idempotent() {
     seed_0_2(&s.db);
     assert_key_printed(&issue(&s.db, ENV, "bob", "viewer", "inventory"));
     let first = state(&s.db);
-    assert_eq!(first.user_version, 7);
+    assert_eq!(first.user_version, 8);
 
     assert_key_printed(&issue(&s.db, ENV, "carol", "viewer", "inventory"));
 
     let second = state(&s.db);
-    assert_eq!(second.user_version, 7, "version changed on reopen");
+    assert_eq!(second.user_version, 8, "version changed on reopen");
     assert_eq!(second.tables, first.tables, "schema changed on reopen");
     assert_eq!(second.identity, first.identity);
     assert_eq!(second.forms, first.forms);
@@ -316,7 +316,7 @@ fn reopening_upgraded_database_is_idempotent() {
 
 #[test]
 fn future_schema_version_is_rejected_without_changes() {
-    for future in [8_i64, 1000] {
+    for future in [9_i64, 1000] {
         let s = Sandbox::new("future");
         seed_0_2(&s.db);
         Connection::open(&s.db)
@@ -371,7 +371,7 @@ fn failed_migration_rolls_back_completely_and_retry_succeeds() {
         .execute_batch("DROP TABLE records")
         .unwrap();
     assert_key_printed(&issue(&s.db, ENV, "bob", "viewer", "inventory"));
-    assert_eq!(state(&s.db).user_version, 7);
+    assert_eq!(state(&s.db).user_version, 8);
 }
 
 const MIGRATION_0_3: &str = include_str!("../src/web/migration_003.sql");
@@ -412,7 +412,7 @@ fn upgrade_from_0_3_keeps_records_and_adds_tables() {
     assert_key_printed(&issue(&s.db, ENV, "bob", "viewer", "inventory"));
 
     let after = state(&s.db);
-    assert_eq!(after.user_version, 7);
+    assert_eq!(after.user_version, 8);
     for table in ["catalogs", "import_previews"] {
         assert!(after.tables.iter().any(|t| t == table), "{table} missing");
     }
@@ -553,32 +553,19 @@ fn assert_rows_kept(before: &[(String, Vec<Vec<Value>>)], after: &[(String, Vec<
     }
 }
 
-/// The one table schema 5 adds, found by diffing sqlite_master. Its name is never assumed.
+/// Schema 5 introduced this table. Later migrations may add other tables.
 fn history_table(before: &State, after: &State) -> String {
-    let added: Vec<&String> = after
-        .tables
-        .iter()
-        .filter(|t| {
-            !before.tables.contains(t)
-                && !matches!(
-                    t.as_str(),
-                    "records" | "sqlite_sequence" | "catalogs" | "import_previews" | "saved_views"
-                )
-        })
-        .collect();
-    assert_eq!(
-        added.len(),
-        1,
-        "schema 5 must add exactly one history table, found {added:?}"
-    );
-    added[0].clone()
+    let table = "form_history".to_owned();
+    assert!(!before.tables.contains(&table));
+    assert!(after.tables.contains(&table));
+    table
 }
 
 /// The upgrade seeds one snapshot per existing app: its current form, revision 1, no actor,
 /// no restore source, stamped at migration time. Returns the history table's name.
 fn assert_seeded_history(path: &Path, before: &State, started: i64, ended: i64) -> String {
     let after = state(path);
-    assert_eq!(after.user_version, 7, "expected PRAGMA user_version=7");
+    assert_eq!(after.user_version, 8, "expected PRAGMA user_version=8");
     let table = history_table(before, &after);
 
     let db = Connection::open(path).unwrap();
@@ -675,7 +662,7 @@ fn upgrade_from_0_4_keeps_every_schema_4_row() {
     assert_key_printed(&issue(&s.db, ENV, "bob", "viewer", "inventory"));
 
     let after = state(&s.db);
-    assert_eq!(after.user_version, 7);
+    assert_eq!(after.user_version, 8);
     assert_eq!(after.identity, before.identity, "identity changed");
     assert_eq!(after.forms, before.forms, "form rows changed");
     assert_eq!(after.sessions, before.sessions, "existing session changed");
@@ -726,18 +713,9 @@ fn reopening_upgraded_database_keeps_history_unchanged() {
     );
 }
 
-/// The history table's name, learned by running the shipped upgrade once on a scratch copy.
-fn discover_history_table() -> String {
-    let s = Sandbox::new("discover");
-    seed_0_4(&s.db);
-    let before = state(&s.db);
-    assert_key_printed(&issue(&s.db, ENV, "bob", "viewer", "inventory"));
-    history_table(&before, &state(&s.db))
-}
-
 #[test]
 fn failed_schema_5_step_from_0_4_rolls_back_and_retry_succeeds() {
-    let table = discover_history_table();
+    let table = "form_history";
 
     let s = Sandbox::new("fail5");
     seed_0_4(&s.db);
@@ -816,7 +794,7 @@ fn upgrade_from_0_5_keeps_every_schema_5_row() {
     assert_key_printed(&issue(&s.db, ENV, "bob", "viewer", "inventory"));
 
     let after = state(&s.db);
-    assert_eq!(after.user_version, 7);
+    assert_eq!(after.user_version, 8);
     assert!(
         after.tables.iter().any(|t| t == "saved_views"),
         "saved_views missing after upgrade"
@@ -876,7 +854,7 @@ fn failed_schema_6_step_from_0_5_rolls_back_and_retry_succeeds() {
         .unwrap();
     let base = dump(&s.db);
     assert_key_printed(&issue(&s.db, ENV, "bob", "viewer", "inventory"));
-    assert_eq!(state(&s.db).user_version, 7);
+    assert_eq!(state(&s.db).user_version, 8);
     assert_rows_kept(&base, &dump(&s.db));
     let views: i64 = Connection::open(&s.db)
         .unwrap()
@@ -908,7 +886,7 @@ fn upgrade_from_schema_6_issues_ids_and_keeps_every_row() {
 
     assert_key_printed(&issue(&s.db, ENV, "bob", "viewer", "inventory"));
 
-    assert_eq!(state(&s.db).user_version, 7);
+    assert_eq!(state(&s.db).user_version, 8);
     assert_eq!(records(&s.db), before, "record meaning or identity changed");
     let db = Connection::open(&s.db).unwrap();
     let text = |sql: &str| db.query_row(sql, [], |r| r.get::<_, String>(0)).unwrap();
@@ -968,5 +946,5 @@ fn failed_schema_7_step_rolls_back_and_retry_succeeds() {
     db.execute_batch("UPDATE records SET body='[\"kept-order\"]' WHERE app='orders'")
         .unwrap();
     assert_key_printed(&issue(&s.db, ENV, "bob", "viewer", "inventory"));
-    assert_eq!(state(&s.db).user_version, 7);
+    assert_eq!(state(&s.db).user_version, 8);
 }
