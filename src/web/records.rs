@@ -68,20 +68,26 @@ impl Access<'_> {
             }
             Request::Grant(bytes) => {
                 action = "member.change";
-                match serde_json::from_slice::<Grant>(&bytes) {
+                let grant = serde_json::from_slice::<Grant>(&bytes);
+                if let Ok(g) = &grant
+                    && formalys::validate_identifier(&g.user).is_ok()
+                {
+                    target = Some(g.user.clone());
+                    action = if g.editor {
+                        "member.grant"
+                    } else {
+                        "member.revoke"
+                    };
+                }
+                match grant {
                     _ if !self.admin || !self.dev => Err(FORBIDDEN),
-                    Ok(g)
-                        if formalys::validate_identifier(&g.user).is_ok()
-                            && g.user != self.user =>
-                    {
-                        action = if g.editor {
-                            "member.grant"
-                        } else {
-                            "member.revoke"
-                        };
-                        let count=db.execute("UPDATE principals SET editor=? WHERE user=? AND app=? AND role='viewer' AND app_admin=0",params![g.editor,g.user,self.app])?;
+                    Ok(g) if target.is_some() && g.user != self.user => {
+                        let count = db.execute(
+                            "UPDATE principals SET editor=? WHERE user=? AND app=?
+                            AND role='viewer' AND app_admin=0",
+                            params![g.editor, g.user, self.app],
+                        )?;
                         if count == 1 {
-                            target = Some(g.user);
                             Ok(json!({"ok":true}))
                         } else {
                             Err(FORBIDDEN)
@@ -120,7 +126,7 @@ impl Access<'_> {
             }
         };
         // The caller commits domain denials, but rolls back storage and audit failures.
-        if matches!(&result, Err(Error(500, _))) {
+        if matches!(&result, Err(Error(500.., _))) {
             return result;
         }
         db.execute(

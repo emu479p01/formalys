@@ -52,6 +52,7 @@ function alertBox(id, message) {
   show(id, !!message);
 }
 function signOut(message = "") {
+  resetData();
   saved = draft = latest = null;
   dirty = false;
   $("login-form").reset();
@@ -117,7 +118,7 @@ async function work(fn) {
   }
 }
 function confirmLoss(fn) {
-  if (!dirty) return work(fn);
+  if (!dirty && !recordDirty) return work(fn);
   text("confirm-bar-message", "Discard your unsaved changes?");
   show("confirm-bar", true);
   on("btn-confirm-yes", () => work(fn));
@@ -135,7 +136,7 @@ on("btn-logout", () =>
 on("btn-reload", () => confirmLoss(load));
 on("btn-discard", () => confirmLoss(() => openForm(saved)));
 window.addEventListener("beforeunload", (e) => {
-  if (dirty || pendingDraft) {
+  if (dirty || pendingDraft || recordDirty) {
     e.preventDefault();
     e.returnValue = true;
   }
@@ -218,14 +219,26 @@ async function load() {
   await audit();
 }
 function openForm(data) {
+  resetData();
   saved = data;
+  switchPane("designer");
+  show("tab-members", saved.is_admin === true);
   draft = structuredClone(formData(saved));
   latest = null;
   view("workspace");
   show("conflict-panel", false);
   text("session-identity", saved.user);
   text("ws-app-name", saved.app);
-  text("session-mode-badge", saved.editable ? "Designer" : "Read only");
+  text(
+    "session-mode-badge",
+    saved.is_admin
+      ? "App Admin"
+      : saved.editable
+        ? "Designer"
+        : saved.can_write
+          ? "Data editor"
+          : "Read only",
+  );
   $("session-mode-badge").className =
     "mode-badge mode-" + (saved.editable ? "editable" : "readonly");
   show("readonly-banner", !saved.editable);
@@ -439,7 +452,7 @@ on("btn-save", () =>
       openForm(await request("form", draft));
       alertBox("workspace-notice", "Revision " + saved.revision + " saved.");
     } catch (e) {
-      if (e.status !== 409) throw e;
+      if (e.status !== 409 || e.message.includes("fields locked")) throw e;
       await conflict();
     }
     await audit();
@@ -457,6 +470,7 @@ async function audit() {
         new Date(event.at * 1000).toLocaleString(),
         event.user,
         event.action,
+        event.target ?? "—",
         event.revision,
         event.ok ? "Success" : "Denied",
       ])
@@ -470,4 +484,279 @@ async function audit() {
   }
 }
 on("btn-refresh-audit", () => work(audit));
+
+// Record input is always based on the persisted form, never the designer preview.
+let recordDirty = false;
+function resetData() {
+  recordDirty = false;
+  $("data-pane").replaceChildren();
+}
+function switchPane(name) {
+  for (const tab of ["designer", "records", "members"])
+    $("tab-" + tab).setAttribute("aria-pressed", String(tab === name));
+  const designer = name === "designer";
+  show("designer-pane", designer);
+  show("design-actions", designer);
+  show("data-pane", !designer);
+  show("readonly-banner", designer && !saved.editable);
+  show("conflict-panel", false);
+  show("ws-dirty-pill", designer);
+}
+on("tab-designer", () => {
+  if ($("designer-pane").hidden) confirmLoss(load);
+});
+for (const name of ["records", "members"])
+  on("tab-" + name, () =>
+    confirmLoss(async () => {
+      const current = await request("form");
+      openForm(current);
+      switchPane(name);
+      if (name === "records") await listRecords();
+      else await members();
+    }),
+  );
+function button(label, fn, style = "secondary") {
+  const b = el("button", "btn btn-sm btn-" + style, label);
+  b.type = "button";
+  b.onclick = fn;
+  return b;
+}
+function table(headers) {
+  const box = el("div", "data-scroll");
+  box.tabIndex = 0;
+  box.setAttribute("role", "region");
+  box.setAttribute("aria-label", "Scrollable results");
+  const table = el("table", "data-table");
+  const head = table.createTHead().insertRow();
+  for (const heading of headers) {
+    const th = el("th", "", heading);
+    th.scope = "col";
+    head.append(th);
+  }
+  box.append(table);
+  $("data-pane").append(box);
+  return table.createTBody();
+}
+function row(body, values) {
+  const tr = body.insertRow();
+  for (const value of values)
+    tr.insertCell().textContent = value === null ? "—" : String(value);
+  return tr;
+}
+async function members() {
+  const result = await request("members");
+  resetData();
+  const toolbar = el("div", "data-toolbar");
+  toolbar.append(
+    el("h2", "", "App Admin"),
+    button("Refresh", () => work(members)),
+  );
+  $("data-pane").append(
+    toolbar,
+    el(
+      "p",
+      "body-copy",
+      result.manageable
+        ? "Grant existing viewers permission to create, change and delete records in this app."
+        : "Permissions are read only in this environment.",
+    ),
+  );
+  const body = table(["User", "App role", "Record access", "Actions"]);
+  for (const m of result.members) {
+    const tr = row(body, [
+      m.user,
+      m.role,
+      result.manageable && (m.editor || m.role === "designer")
+        ? "Edit"
+        : "View",
+    ]);
+    const cell = tr.insertCell();
+    if (result.manageable && m.role === "viewer" && m.user !== saved.user) {
+      const label = m.editor ? "Revoke editing" : "Grant editing";
+      cell.append(
+        button(label, () =>
+          work(async () => {
+            if (
+              !window.confirm(
+                label + " for " + m.user + " in " + saved.app + "?",
+              )
+            )
+              return;
+            await request("members", { user: m.user, editor: !m.editor });
+            await members();
+            await audit();
+          }),
+        ),
+      );
+    }
+  }
+}
+async function listRecords(page = 1, q = "") {
+  const result = await request("records?" + new URLSearchParams({ page, q }));
+  if (page > 1 && !result.records.length)
+    return listRecords(Math.max(1, Math.ceil(result.total / 20)), q);
+  if (result.revision !== saved.revision) {
+    resetData();
+    $("data-pane").append(
+      el(
+        "p",
+        "body-copy",
+        "The form has changed. Reopen Records to load its new fields.",
+      ),
+    );
+    return;
+  }
+  resetData();
+  const pane = $("data-pane");
+  const toolbar = el("form", "data-toolbar");
+  const search = el("input", "text-input");
+  search.type = "search";
+  search.placeholder = "Search records";
+  search.value = q;
+  search.maxLength = 100;
+  search.setAttribute("aria-label", "Search records");
+  toolbar.onsubmit = (e) => {
+    e.preventDefault();
+    confirmLoss(() => listRecords(1, search.value));
+  };
+  const go = el("button", "btn btn-sm btn-secondary", "Search");
+  go.type = "submit";
+  toolbar.append(
+    el("h2", "", saved.title),
+    search,
+    go,
+    button("Refresh", () => confirmLoss(() => listRecords(page, q))),
+  );
+  const editor = el("div");
+  const edit = (record) =>
+    confirmLoss(() => editRecord(editor, record, page, q));
+  if (result.can_write)
+    toolbar.append(button("New record", () => edit(null), "primary"));
+  pane.append(toolbar, editor);
+  if (!result.can_write) pane.append(el("p", "body-copy", "Read-only records"));
+  if (result.records.length === 0)
+    pane.append(
+      el("p", "body-copy", q ? "No matching records." : "No records yet."),
+    );
+  else {
+    const body = table([
+      "ID",
+      ...saved.fields.map((f) => f.label),
+      ...(result.can_write ? ["Actions"] : []),
+    ]);
+    for (const record of result.records) {
+      const tr = row(body, [record.id, ...record.values]);
+      if (!result.can_write) continue;
+      tr.insertCell().append(
+        button("Edit", () => edit(record)),
+        button(
+          "Delete",
+          () =>
+            confirmLoss(async () => {
+              if (
+                !window.confirm("Permanently delete record #" + record.id + "?")
+              )
+                return;
+              await request("records", {
+                op: "delete",
+                revision: saved.revision,
+                id: record.id,
+                version: record.version,
+              });
+              await listRecords(page, q);
+              await audit();
+            }),
+          "danger",
+        ),
+      );
+    }
+  }
+  const pager = el("div", "data-pager");
+  const prev = button("Previous", () =>
+    confirmLoss(() => listRecords(page - 1, q)),
+  );
+  const next = button("Next", () =>
+    confirmLoss(() => listRecords(page + 1, q)),
+  );
+  prev.disabled = page <= 1;
+  next.disabled = page * 20 >= result.total;
+  pager.append(
+    prev,
+    el(
+      "span",
+      "",
+      result.total +
+        " records · Page " +
+        page +
+        " of " +
+        Math.max(1, Math.ceil(result.total / 20)),
+    ),
+    next,
+  );
+  pane.append(pager);
+}
+function editRecord(container, record, page, q) {
+  const form = el("form", "data-form");
+  form.append(
+    el("h3", "", record ? "Edit record #" + record.id : "New record"),
+  );
+  const inputs = saved.fields.map((field, i) => {
+    const input = el("input", field.kind === "checkbox" ? "" : "text-input");
+    input.type = field.kind;
+    input.required = field.required;
+    input.autocomplete = "off";
+    if (field.kind === "number") input.step = "any";
+    if (field.kind === "date") {
+      input.min = "0001-01-01";
+      input.max = "9999-12-31";
+    }
+    const value = record?.values[i];
+    if (field.kind === "checkbox") input.checked = value === true;
+    else input.value = value ?? "";
+    const label = el("label", "", field.label + (field.required ? " *" : ""));
+    label.append(input);
+    form.append(label);
+    return input;
+  });
+  recordDirty = false;
+  form.oninput = () => {
+    recordDirty = true;
+  };
+  const actions = el("div", "data-actions");
+  const submit = el("button", "btn btn-primary", "Save record");
+  submit.type = "submit";
+  actions.append(
+    submit,
+    button("Cancel", () =>
+      confirmLoss(() => {
+        recordDirty = false;
+        container.replaceChildren();
+      }),
+    ),
+  );
+  form.append(actions);
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    const values = inputs.map((input, i) => {
+      if (input.type === "checkbox")
+        return record?.values[i] === null && !input.checked
+          ? null
+          : input.checked;
+      if (input.value === "") return null;
+      return input.type === "number" ? input.valueAsNumber : input.value;
+    });
+    const body = record
+      ? { op: "update", id: record.id, version: record.version }
+      : { op: "create" };
+    work(async () => {
+      await request("records", { ...body, revision: saved.revision, values });
+      resetData();
+      await listRecords(record ? page : 1, record ? q : "");
+      await audit();
+      if (saved) alertBox("workspace-notice", "Record saved.");
+    });
+  };
+  container.replaceChildren(form);
+  queueMicrotask(() => inputs[0].focus());
+}
 start();

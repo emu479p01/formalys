@@ -358,4 +358,87 @@ mod tests {
         );
         assert!(scoped(&mut db, &c, &latest, Action::Read, Some("alice/inventory")).is_ok());
     }
+
+    use super::super::records::Request as Data;
+    fn mutation(v: Value) -> Action {
+        Action::Data(Data::Change(v.to_string().into_bytes()))
+    }
+    fn grant(user: &str, editor: bool) -> Action {
+        Action::Data(Data::Grant(
+            json!({"user":user,"editor":editor})
+                .to_string()
+                .into_bytes(),
+        ))
+    }
+    fn session(db: &mut Connection, c: &Context, user: &str, role: &str, app: &str) -> String {
+        let key = issue(db, c, user, role, app).unwrap();
+        login(db, &key).unwrap()
+    }
+    #[test]
+    fn record_scope_conflicts_and_redaction() {
+        let (mut db, c, t) = setup();
+        let other = session(&mut db, &c, "other", "designer", "other");
+        let create = |v: Value| mutation(json!({"op":"create","revision":1,"values":[v]}));
+        for value in [json!(null), json!("  "), json!(3), json!("x".repeat(501))] {
+            assert_eq!(dispatch(&mut db, &c, &t, create(value)).unwrap_err().0, 422);
+        }
+        let id = dispatch(&mut db, &c, &t, create(json!("private"))).unwrap()["id"].clone();
+        let update = || {
+            mutation(json!({"op":"update","revision":1,"id":id,"version":1,"values":["changed"]}))
+        };
+        assert_eq!(dispatch(&mut db, &c, &other, update()).unwrap_err().0, 404);
+        assert_eq!(dispatch(&mut db, &c, &t, update()).unwrap()["version"], 2);
+        assert_eq!(dispatch(&mut db, &c, &t, update()).unwrap_err().0, 409);
+        let log = dispatch(&mut db, &c, &t, Action::Audit)
+            .unwrap()
+            .to_string();
+        assert!(!log.contains("private") && !log.contains("changed"));
+    }
+    #[test]
+    fn grants_recheck_existing_sessions_and_protect_admins() {
+        let (mut db, c, t) = setup();
+        let admin = session(&mut db, &c, "boss", "app-admin", "inventory");
+        let viewer = session(&mut db, &c, "bob", "viewer", "inventory");
+        let create = || mutation(json!({"op":"create","revision":1,"values":["Sample"]}));
+        for (token, who) in [(&t, "bob"), (&admin, "boss"), (&admin, "alice")] {
+            assert_eq!(
+                dispatch(&mut db, &c, token, grant(who, true))
+                    .unwrap_err()
+                    .0,
+                403
+            );
+        }
+        assert_eq!(dispatch(&mut db, &c, &admin, create()).unwrap_err().0, 403);
+        dispatch(&mut db, &c, &admin, grant("bob", true)).unwrap();
+        dispatch(&mut db, &c, &viewer, create()).unwrap();
+        dispatch(&mut db, &c, &admin, grant("bob", false)).unwrap();
+        assert_eq!(dispatch(&mut db, &c, &viewer, create()).unwrap_err().0, 403);
+    }
+    #[test]
+    fn audit_failure_rolls_back_records_and_membership() {
+        let (mut db, c, t) = setup();
+        let admin = session(&mut db, &c, "boss", "app-admin", "inventory");
+        let viewer = session(&mut db, &c, "bob", "viewer", "inventory");
+        db.execute_batch(
+            "CREATE TRIGGER no_log BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT,'fail'); END;",
+        )
+        .unwrap();
+        let create = mutation(json!({"op":"create","revision":1,"values":["Sample"]}));
+        assert_eq!(dispatch(&mut db, &c, &t, create).unwrap_err().0, 500);
+        assert_eq!(
+            dispatch(&mut db, &c, &admin, grant("bob", true))
+                .unwrap_err()
+                .0,
+            500
+        );
+        let data = dispatch(
+            &mut db,
+            &c,
+            &viewer,
+            Action::Data(Data::List(Default::default())),
+        )
+        .unwrap();
+        assert_eq!(data["total"], 0);
+        assert_eq!(data["can_write"], false);
+    }
 }

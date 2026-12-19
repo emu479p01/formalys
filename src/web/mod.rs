@@ -131,6 +131,15 @@ fn routes(state: Shared) -> Router {
             "/api/context",
             get(|State(s): State<Shared>| async move { Json(json!(s.context)) }),
         )
+        .route(
+            "/records.css",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+                    include_str!("../../web/records.css"),
+                )
+            }),
+        )
         .route("/api/login", post(api))
         .route("/api/logout", post(api))
         .route("/api/form", get(api).post(api))
