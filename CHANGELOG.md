@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0 — 2026-12-19
+
+- Design and preview one form per app in a local HTTPS studio. Reorder fields, mark them required and review activity.
+- Sign in with app-scoped access keys. Rotating a key revokes existing sessions. DEV designers can save revisions while viewers and simulated UAT and PROD users have read-only access.
+- Compare conflicting edits before saving. Recover an unsaved draft in the same tab after signing back in as the same designer.
+- Keep CLI simulations separate from web databases. This release uses synthetic data and does not provide production hosting, record submission or EMU migration.
+
 ## 0.1.0 — 2026-12-19
 
 - Try app creation, scoped membership and access checks with simulated actors in a local Rust and SQLite DEV sandbox.
