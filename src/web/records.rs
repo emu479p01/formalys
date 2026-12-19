@@ -204,7 +204,10 @@ impl Access<'_> {
         if page == 0 || q.chars().count() > 100 || q.chars().any(char::is_control) {
             return Err(Error(422, "invalid page or search"));
         }
-        let filter = "FROM records WHERE app=?1 AND (?2='' OR EXISTS(SELECT 1 FROM json_each(records.body) WHERE instr(lower(CAST(value AS TEXT)),lower(?2))>0))";
+        let filter = "FROM records WHERE app=?1 AND (?2='' OR EXISTS(
+            SELECT 1 FROM json_each(records.body)
+            WHERE instr(lower(CASE type WHEN 'true' THEN 'true' WHEN 'false' THEN 'false'
+                ELSE CAST(value AS TEXT) END),lower(?2))>0))";
         let total: i64 = db.query_row(
             &format!("SELECT count(*) {filter}"),
             params![self.app, q],

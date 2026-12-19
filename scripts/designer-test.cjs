@@ -9,6 +9,17 @@ const w = dom.window,
   d = w.document,
   $ = (id) => d.getElementById(id);
 w.structuredClone = structuredClone;
+w.confirm = () => true;
+let rows = [],
+  grant = false;
+const dataButton = async (label) => {
+  const button = [...d.querySelectorAll("#data-pane button")].find(
+    (b) => b.textContent === label,
+  );
+  assert(button, "Missing " + label);
+  button.click();
+  await tick();
+};
 let auth = false,
   editable = true,
   form = {
@@ -34,6 +45,33 @@ w.fetch = async (path, opts) => {
   if (path === "/api/logout") {
     auth = false;
     return send({ ok: true });
+  }
+  if (path.startsWith("/api/records?"))
+    return send({
+      page: 1,
+      total: rows.length,
+      records: rows,
+      can_write: editable,
+      revision: form.revision,
+    });
+  if (path === "/api/records") {
+    const data = JSON.parse(opts.body);
+    assert.equal(data.revision, form.revision);
+    rows =
+      data.op === "delete"
+        ? []
+        : [{ id: 1, version: (data.version || 0) + 1, values: data.values }];
+    return send({ ok: true });
+  }
+  if (path === "/api/members") {
+    if (opts.body) {
+      grant = JSON.parse(opts.body).editor;
+      return send({ ok: true });
+    }
+    return send({
+      manageable: true,
+      members: [{ user: "bob", role: "viewer", editor: grant }],
+    });
   }
   if (path === "/api/audit") return send({ events: [] });
   if (opts.body) {
@@ -107,8 +145,48 @@ function fill(el, value) {
   assert($("btn-save").hidden);
   assert($("form-title-input").readOnly);
   assert($("btn-add-field-top").hidden);
+  await click("tab-records");
+  assert($("data-pane").textContent.includes("Read-only records"));
+  assert($("tab-members").hidden);
+  await click("btn-logout");
+  editable = true;
+  form.user = "alice";
+  form.fields = ["text", "number", "date", "checkbox"].map((kind) => ({
+    label: kind,
+    kind,
+    required: true,
+  }));
+  await login();
+  await click("tab-records");
+  await dataButton("New record");
+  const inputs = d.querySelectorAll(".data-form input");
+  assert.equal(inputs.length, 4);
+  fill(inputs[0], "มะนาว <img>");
+  fill(inputs[1], "12.5");
+  fill(inputs[2], "2028-02-29");
+  inputs[3].click();
+  await dataButton("Save record");
+  assert.deepEqual(rows[0].values, ["มะนาว <img>", 12.5, "2028-02-29", true]);
+  assert(!d.querySelector("img"));
+  await dataButton("Edit");
+  fill(d.querySelector(".data-form input"), "Updated");
+  await dataButton("Save record");
+  assert.equal(rows[0].version, 2);
+  await dataButton("Delete");
+  assert.equal(rows.length, 0);
+  await click("btn-logout");
+  form.user = "carol";
+  editable = false;
+  form.is_admin = true;
+  await login();
+  assert(!$("tab-members").hidden);
+  await click("tab-members");
+  await dataButton("Grant editing");
+  assert(grant);
+  await dataButton("Revoke editing");
+  assert(!grant);
   console.log(
-    "DOM pass: login, edit, reorder, Unicode, escaped labels, save, conflict, recovery, account isolation, logout, read-only",
+    "DOM pass: Designer, Records (4 types, CRUD), App Admin grants and revocation",
   );
 })().catch((e) => {
   console.error(e);
