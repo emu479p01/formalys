@@ -31,7 +31,7 @@ require_static_linux_x86_64_binary() {
   info=$(file -bL -- "$bin") || die "could not inspect BINARY"
   [[ $info == ELF\ 64-bit* ]] || die "BINARY must be a 64-bit ELF executable"
   [[ $info == *x86-64* ]] || die "BINARY must be Linux x86-64"
-  [[ $info == *statically\ linked* ]] || die "BINARY must be statically linked"
+  [[ $info == *statically\ linked* || $info == *static-pie\ linked* ]] || die "BINARY must be statically linked"
 }
 
 [[ $# -eq 3 ]] || usage
