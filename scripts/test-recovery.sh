@@ -248,7 +248,7 @@ preview_token=$(python3 -I -c 'import secrets; print(secrets.token_hex(32))')
 viewer_key=$(python3 -I -c 'import secrets; print(secrets.token_hex(32))')
 
 python3 -I - "$FORMALYS_HOME/formalys.db" "$session_token" "$preview_token" "$viewer_key" <<'PY'
-import hashlib, sqlite3, sys
+import hashlib, json, sqlite3, sys
 path, session, preview, viewer = sys.argv[1:]
 db = sqlite3.connect(path)
 try:
@@ -257,9 +257,12 @@ try:
         "INSERT INTO principals(user,role,app,digest,app_admin,editor) VALUES(?,?,?,?,?,?)",
         ("bob", "viewer", "inventory", hashlib.sha256(viewer.encode()).digest(), 0, 1),
     )
+    form_body = db.execute("SELECT body FROM forms WHERE app='inventory'").fetchone()[0]
+    field = json.loads(form_body)["fields"][0]
+    values = {field["id"]: "kept-item"} if "id" in field else ["kept-item"]
     db.execute(
         "INSERT INTO records(app,version,form_revision,body) VALUES(?,?,?,?)",
-        ("inventory", 1, 1, '["kept-item"]'),
+        ("inventory", 1, 1, json.dumps(values)),
     )
     db.execute(
         "INSERT INTO events(app,user,action,revision,ok,target) VALUES(?,?,?,?,?,?)",
