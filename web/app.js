@@ -52,6 +52,7 @@ let catalogSaved,
   catalogDirty = false;
 let importPreview = null;
 let csvImportPreview = null;
+let issuedMemberKey = null;
 const formData = ({ revision, title, fields }) => ({
   revision,
   title,
@@ -127,6 +128,7 @@ function resetRecordsQueryState() {
   recordsViewSaveOpen = false;
 }
 function signOut(message = "") {
+  issuedMemberKey = null;
   reportReturnFocus = null;
   resetReportPanel();
   resetRecordsQueryState();
@@ -323,6 +325,8 @@ async function load() {
     request("catalog"),
     request("context"),
   ]);
+  const scope = current.user + "/" + current.app;
+  if (saved && saved.user + "/" + saved.app !== scope) issuedMemberKey = null;
   appContext = ctx;
   openForm(current, catalog);
   const restore = pendingDraft;
@@ -1846,6 +1850,7 @@ function resetData() {
   $("data-pane").replaceChildren();
 }
 function switchPane(name) {
+  if (name !== "members") issuedMemberKey = null;
   reportReturnFocus = null;
   resetReportPanel();
   for (const tab of ["designer", "records", "members"])
@@ -2131,9 +2136,44 @@ function renderImportPreview(panel, preview) {
   );
   host.append(actions);
 }
+function appendMemberKeyBox(pane) {
+  if (!issuedMemberKey) return;
+  const box = el("div", "member-key-box");
+  box.setAttribute("role", "status");
+  const kindWord = issuedMemberKey.kind === "created" ? "created" : "rotated";
+  box.append(
+    el(
+      "p",
+      "",
+      'Access key for viewer "' +
+        issuedMemberKey.user +
+        '" (' +
+        kindWord +
+        "). Copy this access key now. It will not be shown again.",
+    ),
+  );
+  const code = el("code", "member-key-value");
+  code.textContent = issuedMemberKey.key;
+  box.append(code);
+  if (navigator.clipboard?.writeText) {
+    box.append(
+      button("Copy key", () =>
+        navigator.clipboard.writeText(issuedMemberKey.key),
+      ),
+    );
+  }
+  box.append(
+    button("Dismiss", () => {
+      issuedMemberKey = null;
+      box.remove();
+    }),
+  );
+  pane.prepend(box);
+}
 async function members() {
   const result = await request("members");
   resetData();
+  const pane = $("data-pane");
   const toolbar = el("div", "data-toolbar");
   const heading =
     catalogSaved?.menu.find((m) => m.id === "members")?.label || "App Admin";
@@ -2141,7 +2181,7 @@ async function members() {
     el("h2", "", heading),
     button("Refresh", () => work(members)),
   );
-  $("data-pane").append(
+  pane.append(
     toolbar,
     el(
       "p",
@@ -2151,6 +2191,58 @@ async function members() {
         : "Permissions are read only in this environment.",
     ),
   );
+  if (result.manageable) {
+    const createForm = el("form", "member-create-form");
+    const userInput = el("input", "text-input");
+    userInput.id = "member-user";
+    userInput.maxLength = 48;
+    userInput.autocomplete = "off";
+    userInput.placeholder = "username (e.g. jane)";
+    userInput.setAttribute("aria-label", "New viewer username");
+    const editorLabel = el("label", "");
+    const editorInput = el("input", "");
+    editorInput.id = "member-editor";
+    editorInput.type = "checkbox";
+    editorLabel.append(editorInput, "Allow record editing");
+    const submit = el("button", "btn btn-primary", "Add viewer");
+    submit.type = "submit";
+    const memberError = el("p", "member-error");
+    memberError.setAttribute("role", "alert");
+    memberError.hidden = true;
+    memberError.textContent = "";
+    const showMemberError = (message) => {
+      memberError.textContent = message;
+      memberError.hidden = !message;
+    };
+    createForm.onsubmit = (e) => {
+      e.preventDefault();
+      showMemberError("");
+      work(async () => {
+        try {
+          const res = await request("members/manage", {
+            op: "create",
+            user: userInput.value.trim(),
+            editor: editorInput.checked,
+          });
+          issuedMemberKey = {
+            user: res.user,
+            key: res.key,
+            kind: "created",
+          };
+          await members();
+          await audit();
+        } catch (ex) {
+          if ([403, 409, 422].includes(ex.status)) {
+            showMemberError(ex.message);
+            return;
+          }
+          throw ex;
+        }
+      });
+    };
+    createForm.append(userInput, editorLabel, submit, memberError);
+    pane.append(createForm);
+  }
   const body = table(["User", "App role", "Record access", "Actions"]);
   for (const m of result.members) {
     const tr = row(body, [
@@ -2162,8 +2254,9 @@ async function members() {
     ]);
     const cell = tr.insertCell();
     if (result.manageable && m.role === "viewer" && m.user !== saved.user) {
+      const actions = el("div", "member-row-actions");
       const label = m.editor ? "Revoke editing" : "Grant editing";
-      cell.append(
+      actions.append(
         button(label, () =>
           work(async () => {
             if (
@@ -2178,8 +2271,63 @@ async function members() {
           }),
         ),
       );
+      const targetUser = m.user;
+      actions.append(
+        button("Rotate key", () => {
+          text(
+            "confirm-bar-message",
+            'Rotate access key for "' +
+              targetUser +
+              '"? Active sessions will be signed out.',
+          );
+          show("confirm-bar", true);
+          on("btn-confirm-yes", () =>
+            work(async () => {
+              const res = await request("members/manage", {
+                op: "rotate",
+                user: targetUser,
+              });
+              issuedMemberKey = {
+                user: res.user,
+                key: res.key,
+                kind: "rotated",
+              };
+              await members();
+              await audit();
+            }),
+          );
+          $("btn-confirm-no").focus();
+        }),
+        button("Remove", () => {
+          text(
+            "confirm-bar-message",
+            'Remove viewer "' +
+              targetUser +
+              '"? Active sessions will be signed out.',
+          );
+          show("confirm-bar", true);
+          on("btn-confirm-yes", () =>
+            work(async () => {
+              await request("members/manage", {
+                op: "remove",
+                user: targetUser,
+              });
+              if (issuedMemberKey?.user === targetUser) issuedMemberKey = null;
+              await members();
+              alertBox(
+                "workspace-notice",
+                'Removed viewer "' + targetUser + '".',
+              );
+              await audit();
+            }),
+          );
+          $("btn-confirm-no").focus();
+        }),
+      );
+      cell.append(actions);
     }
   }
+  appendMemberKeyBox(pane);
 }
 async function listRecords(
   page = 1,
