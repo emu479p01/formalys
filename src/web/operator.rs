@@ -3,6 +3,7 @@
 //! grant designers the LOC or CUS layer. None of this is reachable from the web.
 //! `core-change-*` moves an app to any version of its core with a single-use
 //! token; `core-preview` and `core-apply` only move forward.
+//! `core-change-impact` only reads: it assesses every app bound to a core.
 use super::{
     Context,
     change::{self, Change},
@@ -14,6 +15,7 @@ use super::{
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 // The @ prefix distinguishes offline operations from any web principal.
 const OPERATOR: &str = "@operator";
@@ -21,6 +23,38 @@ const DEV_ONLY: Error = Error(403, "layer changes are allowed in DEV only");
 const PREVIEW_SECONDS: i64 = 600;
 const SPENT: Error = Error(409, "change preview expired or already used, preview again");
 const STALE: Error = Error(409, "app changed since the preview, preview again");
+/// The most apps one impact summary assesses.
+pub(super) const MAX_IMPACT_APPS: usize = 1000;
+const TOO_MANY_APPS: Error = Error(413, "too many apps bound to this core, at most 1000");
+const NEXT_STEP: &str = "Read only. Move one app at a time with core-change-preview APP CORE VERSION, then core-change-apply TOKEN.";
+/// The blocker categories of an impact summary, in report order: name, the
+/// blocker codes it covers and what to do about them.
+const CATEGORIES: [(&str, &[&str], &str); 4] = [
+    (
+        "data",
+        &[
+            "removed_field_has_values",
+            "removed_option_stored",
+            "required_missing",
+        ],
+        "Clear, migrate or fill the named field values in the app's records, or keep the current version.",
+    ),
+    (
+        "views",
+        &["removed_field_in_view", "removed_option_in_view"],
+        "Update or delete the saved views that use the named field or option.",
+    ),
+    (
+        "layers",
+        &["layer_conflict"],
+        "Adjust the named LOC, DEV or CUS layer of the app so it composes with this core version.",
+    ),
+    (
+        "unsupported",
+        &["type_changed"],
+        "Not supported by a core change; keep the current version or publish a compatible core.",
+    ),
+];
 
 pub(super) fn dev(c: &Context) -> Result<()> {
     if c.env == "DEV" {
@@ -96,6 +130,77 @@ pub fn list(db: &mut Connection) -> Result<Value> {
         cores.push(json!({"core":name,"version":version,"apps":apps}));
     }
     Ok(json!({"cores":cores}))
+}
+
+/// What moving each app bound to `name` to `version` would meet: the designer's
+/// assessment per app, with totals. A snapshot that writes nothing.
+pub fn change_impact(db: &mut Connection, c: &Context, name: &str, version: i64) -> Result<Value> {
+    impact_within(db, c, name, version, MAX_IMPACT_APPS)
+}
+
+/// [`change_impact`] over at most `max` apps.
+pub(super) fn impact_within(
+    db: &mut Connection,
+    c: &Context,
+    name: &str,
+    version: i64,
+    max: usize,
+) -> Result<Value> {
+    dev(c)?;
+    // One snapshot, dropped without a commit.
+    let tx = db.transaction_with_behavior(TransactionBehavior::Deferred)?;
+    layers::core(&tx, name, version)?.ok_or(change::UNKNOWN_VERSION)?;
+    let bound = tx
+        .prepare("SELECT app FROM bindings WHERE core=? ORDER BY app LIMIT ?")?
+        .query_map(params![name, max as i64 + 1], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    if bound.len() > max {
+        return Err(TOO_MANY_APPS);
+    }
+    let (mut safe, mut blocked, mut unchanged) = (0, 0, 0);
+    // Apps and blockers per category.
+    let mut totals = [(0, 0); CATEGORIES.len()];
+    let mut apps = Vec::with_capacity(bound.len());
+    for app in bound {
+        let (_, mut seen) = change::assessment(&tx, &app, name, version)?;
+        match seen["outcome"].as_str() {
+            Some("safe") => safe += 1,
+            Some("unchanged") => unchanged += 1,
+            _ => blocked += 1,
+        }
+        let blockers = seen["blockers"].take();
+        let mut categories = BTreeSet::new();
+        for ((category, codes, _), total) in CATEGORIES.iter().zip(&mut totals) {
+            let found = blockers
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|b| b["code"].as_str().is_some_and(|code| codes.contains(&code)))
+                .count();
+            if found > 0 {
+                total.0 += 1;
+                total.1 += found;
+                categories.insert(*category);
+            }
+        }
+        apps.push(json!({"app":app,"from_version":seen["from_version"],
+            "app_revision":seen["app_revision"],"direction":seen["direction"],
+            "outcome":seen["outcome"],"blockers":blockers,"categories":categories}));
+    }
+    let blocker_categories: Vec<Value> = CATEGORIES
+        .iter()
+        .zip(totals)
+        .filter(|(_, (apps, _))| *apps > 0)
+        .map(|((category, _, action), (apps, blockers))| {
+            json!({"category":category,"apps":apps,"blockers":blockers,"action":action})
+        })
+        .collect();
+    Ok(
+        json!({"ok":true,"core":name,"version":version,"read_only":true,
+        "apps_total":apps.len(),
+        "counts":{"safe":safe,"blocked":blocked,"unchanged":unchanged},
+        "blocker_categories":blocker_categories,"apps":apps,"next_step":NEXT_STEP}),
+    )
 }
 
 /// The forward-only checks of `core-preview` and `core-apply`, inside the
