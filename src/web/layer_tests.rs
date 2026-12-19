@@ -1097,13 +1097,20 @@ fn inherit_labels_clears_a_dev_override_and_keeps_the_rest() {
     assert_eq!(overlay(&lab, "LOC"), loc_before);
     assert_eq!(overlay(&lab, "CUS")["patches"][SERIAL]["label"], "Estado");
     assert_eq!(overlay(&lab, "CUS")["fields"], cus_before["fields"]);
-    let after_ids: Vec<String> = saved["fields"]
+    let after_ids: Vec<String> = lab.get(&alice)["fields"]
         .as_array()
         .unwrap()
         .iter()
         .map(|f| f["id"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(after_ids, before_ids);
+    assert!(
+        saved["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| !f["id"].as_str().unwrap().starts_with("cus."))
+    );
     assert_eq!(lab.rows(&alice), rows);
     let audit = last_save(&mut lab, &alice);
     assert_eq!(audit["ok"], true);
@@ -1317,4 +1324,76 @@ fn omitted_inherit_labels_keeps_a_redundant_override() {
     let again = lab.through(&alice, Layer::Dev);
     save_inherit(&mut lab, &alice, Layer::Dev, &again, &[]).unwrap();
     assert_eq!(overlay(&lab, "DEV"), kept);
+}
+
+#[test]
+fn inherit_labels_save_response_hides_higher_layer_fields_and_overrides() {
+    let mut lab = Lab::new();
+    let alice = inherited_setup(&mut lab);
+    let note_id = id(&lab.get(&alice), "Note");
+    let mut dev = lab.through(&alice, Layer::Dev);
+    set_label(&mut dev, SERIAL, "Estado");
+    let reply = save_inherit(&mut lab, &alice, Layer::Dev, &dev, &[SERIAL]).unwrap();
+    let reply_ids: Vec<&str> = reply["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["id"].as_str())
+        .collect();
+    assert!(
+        !reply_ids.contains(&note_id.as_str()),
+        "CUS field must not leak in DEV inherit_labels save response"
+    );
+    assert!(
+        reply["layers"]["owners"].get(&note_id).is_none(),
+        "CUS owner must not leak in DEV inherit_labels save response"
+    );
+    assert_eq!(field_id(&reply, SERIAL)["label"], "Estado");
+    // Stored CUS overlay remains intact when read through CUS.
+    let cus = lab.get(&alice);
+    assert_eq!(field_id(&cus, SERIAL)["label"], "Condition");
+    assert_eq!(field_id(&cus, &note_id)["label"], "Note");
+}
+
+#[test]
+fn inherit_labels_same_layer_collision_returns_409_and_unrelated_duplicate_stays_422() {
+    let mut lab = Lab::new();
+    let alice = layered(&mut lab);
+    let mut loc = lab.through(&alice, Layer::Loc);
+    set_label(&mut loc, SERIAL, "Estado");
+    lab.save(&alice, Layer::Loc, &loc).unwrap();
+    let mut dev = lab.through(&alice, Layer::Dev);
+    set_label(&mut dev, SERIAL, "Asset tag");
+    fields(&mut dev).push(text("Estado"));
+    lab.save(&alice, Layer::Dev, &dev).unwrap();
+    let before = lab.dump();
+    let audit_before = lab.run(&alice, Action::Audit).unwrap()["events"]
+        .as_array()
+        .unwrap()
+        .len();
+
+    // Same-layer collision caused by reverting SERIAL to inherited "Estado" -> 409 LABEL_CLASH.
+    let mut dev = lab.through(&alice, Layer::Dev);
+    set_label(&mut dev, SERIAL, "Estado");
+    let refused = save_inherit(&mut lab, &alice, Layer::Dev, &dev, &[SERIAL]).unwrap_err();
+    assert_eq!((refused.0, refused.1), CLASH);
+    assert_eq!(lab.dump(), before);
+    let events = lab.run(&alice, Action::Audit).unwrap();
+    let list = events["events"].as_array().unwrap();
+    assert_eq!(list.len(), audit_before + 1);
+    assert_eq!(list[0]["ok"], false);
+    assert_eq!(list[0]["target"], "DEV");
+
+    // Unrelated duplicate labels (not involving the reverted field) still return 422.
+    let mut unrelated = lab.through(&alice, Layer::Dev);
+    set_label(&mut unrelated, SERIAL, "Estado");
+    let state_id = id(&unrelated, "State");
+    set_label(&mut unrelated, &state_id, "Dup");
+    fields(&mut unrelated).push(text("Dup"));
+    let refused = save_inherit(&mut lab, &alice, Layer::Dev, &unrelated, &[SERIAL]).unwrap_err();
+    assert_eq!(
+        (refused.0, refused.1),
+        (422, "check title, labels and field types")
+    );
+    assert_eq!(lab.dump(), before);
 }

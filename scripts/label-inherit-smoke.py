@@ -371,24 +371,60 @@ def check_provenance(site, cookies: dict[str, str], ids: dict[str, str]) -> None
     assert error_of(stolen) == "unknown field"
 
 
+def audit_events(site, cookie: str) -> list[dict]:
+    reply = site.client.request("GET", "/api/audit", cookie=cookie, origin=None)
+    assert reply.status == 200, f"GET /api/audit returned {reply.status}"
+    events = reply.json().get("events") or []
+    assert isinstance(events, list)
+    return events
+
+
+def assert_fresh_denied_audit(
+    before: list[dict],
+    after: list[dict],
+    *,
+    user: str,
+    layer: str,
+    revision: int,
+) -> None:
+    assert len(after) == len(before) + 1, (
+        f"expected 1 fresh audit row, got {len(after) - len(before)}"
+    )
+    event = after[0]
+    assert event.get("action") == "layer.save", f"unexpected action {event}"
+    assert event.get("ok") is False, f"expected denied audit row, got {event}"
+    assert event.get("user") == user, f"unexpected user {event}"
+    assert event.get("target") == layer, f"unexpected target {event}"
+    assert event.get("revision") == revision, f"unexpected revision {event}"
+
+
 def check_validation(site, cookies: dict[str, str], ids: dict[str, str]) -> None:
     cookie = cookies["alpha-designer"]
     before = overlay_of(site.db, "alpha", "DEV")
     records = records_of(site, cookie)
     draft = form_of(site, cookie, "DEV")
+    cur_rev = int(draft["revision"])
     field_by_id(draft, STATUS)["label"] = "Estado"
 
     hidden_bodies: list[bytes] = []
     for field in ("no-such-field", ids["beta_keeper"], ids["alpha_note"]):
+        ev_before = audit_events(site, cookie)
         refused = post_layer(
             site, cookie, "alpha-designer", "alpha", "DEV", draft, [field]
         )
         assert refused.status == 422, f"inherit {field} returned {refused.status}"
         assert error_of(refused) == "unknown or duplicate field id"
         hidden_bodies.append(refused.body)
-        assert last_layer_save(site, cookie)["ok"] is False
+        assert_fresh_denied_audit(
+            ev_before,
+            audit_events(site, cookie),
+            user="alpha-designer",
+            layer="DEV",
+            revision=cur_rev,
+        )
     assert len(set(hidden_bodies)) == 1, "hidden-layer inherit refusals were distinguishable"
 
+    ev_before = audit_events(site, cookie)
     own = post_layer(
         site,
         cookie,
@@ -400,13 +436,28 @@ def check_validation(site, cookies: dict[str, str], ids: dict[str, str]) -> None
     )
     assert own.status == 422, f"own-layer inherit returned {own.status}"
     assert error_of(own) == "only lower-layer fields can inherit labels"
+    assert_fresh_denied_audit(
+        ev_before,
+        audit_events(site, cookie),
+        user="alpha-designer",
+        layer="DEV",
+        revision=cur_rev,
+    )
 
+    ev_before = audit_events(site, cookie)
     mismatched = form_of(site, cookie, "DEV")
     mismatch = post_layer(
         site, cookie, "alpha-designer", "alpha", "DEV", mismatched, [STATUS]
     )
     assert mismatch.status == 422, f"mismatched inherit returned {mismatch.status}"
     assert error_of(mismatch) == "inherited field label must match the inherited label"
+    assert_fresh_denied_audit(
+        ev_before,
+        audit_events(site, cookie),
+        user="alpha-designer",
+        layer="DEV",
+        revision=cur_rev,
+    )
 
     unbound = form_of(site, cookies["gamma-designer"])
     unbound_body = layer_payload(unbound, [STATUS])
@@ -424,6 +475,7 @@ def check_validation(site, cookies: dict[str, str], ids: dict[str, str]) -> None
 
     loc = form_of(site, cookies["alpha-peer"], "LOC")
     field_by_id(loc, STATUS)["label"] = "Status"
+    ev_before = audit_events(site, cookie)
     peer = post_layer(
         site,
         cookies["alpha-peer"],
@@ -435,8 +487,15 @@ def check_validation(site, cookies: dict[str, str], ids: dict[str, str]) -> None
     )
     assert peer.status == 403, f"LOC without grant returned {peer.status}"
     assert error_of(peer) == "read-only form"
-    assert last_layer_save(site, cookie)["ok"] is False
+    assert_fresh_denied_audit(
+        ev_before,
+        audit_events(site, cookie),
+        user="alpha-peer",
+        layer="LOC",
+        revision=cur_rev,
+    )
 
+    ev_before = audit_events(site, cookie)
     viewer = post_layer(
         site,
         cookies["alpha-viewer"],
@@ -448,7 +507,13 @@ def check_validation(site, cookies: dict[str, str], ids: dict[str, str]) -> None
     )
     assert viewer.status == 403, f"member inherit save returned {viewer.status}"
     assert error_of(viewer) == "read-only form"
-    assert last_layer_save(site, cookie)["ok"] is False
+    assert_fresh_denied_audit(
+        ev_before,
+        audit_events(site, cookie),
+        user="alpha-viewer",
+        layer="DEV",
+        revision=cur_rev,
+    )
 
     assert overlay_of(site.db, "alpha", "DEV") == before, "a refused inherit mutated DEV"
     assert records_of(site, cookie) == records, "a refused inherit changed records"
@@ -459,7 +524,9 @@ def check_conflicts(site, cookies: dict[str, str], ids: dict[str, str]) -> None:
     cookie = cookies["alpha-designer"]
     records = records_of(site, cookie)
     draft = form_of(site, cookie, "DEV")
+    cur_rev = int(draft["revision"])
     field_by_id(draft, STATUS)["label"] = "Estado"
+    ev_before = audit_events(site, cookie)
     stale = post_layer(
         site,
         cookie,
@@ -468,13 +535,43 @@ def check_conflicts(site, cookies: dict[str, str], ids: dict[str, str]) -> None:
         "DEV",
         draft,
         [STATUS],
-        revision=int(draft["revision"]) - 1,
+        revision=cur_rev - 1,
     )
     assert stale.status == 409, f"stale inherit save returned {stale.status}"
     assert error_of(stale) == "form changed, reload before saving"
-    denied = last_layer_save(site, cookie)
-    assert denied["ok"] is False
-    assert denied["target"] == "DEV"
+    assert_fresh_denied_audit(
+        ev_before,
+        audit_events(site, cookie),
+        user="alpha-designer",
+        layer="DEV",
+        revision=cur_rev,
+    )
+
+    # Same-layer (DEV) label collision on revert -> 409 LABEL_CLASH + rollback + fresh denied audit.
+    relabel(site, cookie, "alpha", "DEV", ids["alpha_keeper"], "Estado")
+    same_before = {
+        layer: overlay_of(site.db, "alpha", layer) for layer in ("LOC", "DEV", "CUS")
+    }
+    same_draft = form_of(site, cookie, "DEV")
+    same_rev = int(same_draft["revision"])
+    field_by_id(same_draft, STATUS)["label"] = "Estado"
+    ev_before = audit_events(site, cookie)
+    same_clash = post_layer(
+        site, cookie, "alpha-designer", "alpha", "DEV", same_draft, [STATUS]
+    )
+    assert same_clash.status == 409, f"same-layer label collision returned {same_clash.status}"
+    assert error_of(same_clash) == "label collision between layers"
+    assert_fresh_denied_audit(
+        ev_before,
+        audit_events(site, cookie),
+        user="alpha-designer",
+        layer="DEV",
+        revision=same_rev,
+    )
+    assert {
+        layer: overlay_of(site.db, "alpha", layer) for layer in ("LOC", "DEV", "CUS")
+    } == same_before, "same-layer label collision did not roll back overlays"
+    relabel(site, cookie, "alpha", "DEV", ids["alpha_keeper"], "Keeper")
 
     relabel(site, cookie, "alpha", "CUS", STATUS, "Asset tag")
     relabel(site, cookie, "alpha", "CUS", ids["alpha_note"], "Estado")
@@ -483,13 +580,21 @@ def check_conflicts(site, cookies: dict[str, str], ids: dict[str, str]) -> None:
     }
     clash_records = records_of(site, cookie)
     clash_draft = form_of(site, cookie, "DEV")
+    clash_rev = int(clash_draft["revision"])
     field_by_id(clash_draft, STATUS)["label"] = "Estado"
+    ev_before = audit_events(site, cookie)
     clash = post_layer(
         site, cookie, "alpha-designer", "alpha", "DEV", clash_draft, [STATUS]
     )
     assert clash.status == 409, f"higher-layer label collision returned {clash.status}"
     assert error_of(clash) == "label collision between layers"
-    assert last_layer_save(site, cookie)["ok"] is False
+    assert_fresh_denied_audit(
+        ev_before,
+        audit_events(site, cookie),
+        user="alpha-designer",
+        layer="DEV",
+        revision=clash_rev,
+    )
     after = {
         layer: overlay_of(site.db, "alpha", layer) for layer in ("LOC", "DEV", "CUS")
     }
@@ -517,11 +622,17 @@ def check_revert(site, cookies: dict[str, str], ids: dict[str, str]) -> None:
     saved = save_inherit(
         site, cookie, "alpha-designer", "alpha", "DEV", draft, [STATUS]
     )
-    # POST returns the published CUS view; DEV's inherited Status is visible
-    # through GET /api/form?layer=DEV.
-    assert field_by_id(saved, STATUS)["label"] == "Condition"
+    # POST with nonempty inherit_labels returns the view through DEV only
+    # (no CUS-only fields or CUS label overrides disclosed).
+    saved_ids = field_ids(saved)
+    assert ids["alpha_note"] not in saved_ids, "CUS field leaked in DEV inherit save response"
+    assert ids["alpha_note"] not in (saved.get("layers") or {}).get("owners", {}), (
+        "CUS owner leaked in DEV inherit save response"
+    )
+    assert field_by_id(saved, STATUS)["label"] == "Estado"
     assert field_by_id(saved, STATUS)["options"] == ["New", "Spare", "Refurbished", "Lost"]
     assert field_by_id(saved, SERIAL)["label"] == "Asset serial"
+    assert field_by_id(saved, ids["alpha_keeper"])["label"] == "Keeper"
 
     dev = form_of(site, cookie, "DEV")
     assert field_by_id(dev, STATUS)["label"] == "Estado"
@@ -634,15 +745,15 @@ def check_propagation(site, cookies: dict[str, str], root: Path) -> None:
     assert root.exists()
 
 
-def check_uat(exe: str, root: Path, ca: Path, context, source_db: Path, key: str) -> None:
-    global UAT_NOTE
-    host = "inherituat.test"
-    instance = "inherituat"
-    env = "UAT"
+def check_readonly_env(
+    exe: str, root: Path, ca: Path, context, source_db: Path, key: str, env: str
+) -> None:
+    host = f"inherit{env.lower()}.test"
+    instance = f"inherit{env.lower()}"
     port = WEB["free_port"]()
     origin = WEB["origin_for"](host, port)
     cert, tls_key = WEB["write_server_cert"](ca.parent, ca, host)
-    db = root / "uat.db"
+    db = root / f"{env.lower()}.db"
     copy_db(source_db, db)
     with sqlite3.connect(db) as conn:
         conn.execute(
@@ -656,7 +767,13 @@ def check_uat(exe: str, root: Path, ca: Path, context, source_db: Path, key: str
     try:
         cookie = login(server.client, key)
         form = PORTABLE["read"](server.client, "/api/form?layer=DEV", cookie)
+        cur_rev = int(form["revision"])
         assert form.get("editable") is False or form["layers"]["editable"] == []
+        before_audit = server.client.request(
+            "GET", "/api/audit", cookie=cookie, origin=None
+        )
+        assert before_audit.status == 200
+        ev_before = before_audit.json().get("events") or []
         extra = scope("alpha-designer", "alpha")
         body = layer_payload(form, [STATUS])
         denied = server.client.request(
@@ -667,23 +784,31 @@ def check_uat(exe: str, root: Path, ca: Path, context, source_db: Path, key: str
             extra_headers=extra,
         )
         remember(denied.text())
-        assert denied.status == 403, f"UAT inherit save returned {denied.status}"
+        assert denied.status == 403, f"{env} inherit save returned {denied.status}"
         assert error_of(denied) == "read-only form"
         audit = server.client.request(
             "GET", "/api/audit", cookie=cookie, origin=None
         )
         remember(audit.text())
         assert audit.status == 200
-        events = audit.json().get("events") or []
-        last = next(
-            (event for event in events if event.get("action") == "layer.save"),
-            None,
+        ev_after = audit.json().get("events") or []
+        assert_fresh_denied_audit(
+            ev_before,
+            ev_after,
+            user="alpha-designer",
+            layer="DEV",
+            revision=cur_rev,
         )
-        assert isinstance(last, dict) and last.get("ok") is False
-        UAT_NOTE = "UAT designer inherit save denied"
     finally:
         server.stop()
         db.unlink(missing_ok=True)
+
+
+def check_uat(exe: str, root: Path, ca: Path, context, source_db: Path, key: str) -> None:
+    global UAT_NOTE
+    check_readonly_env(exe, root, ca, context, source_db, key, "UAT")
+    check_readonly_env(exe, root, ca, context, source_db, key, "PROD")
+    UAT_NOTE = "UAT/PROD designer inherit save denied"
 
 
 def default_executable() -> str | None:

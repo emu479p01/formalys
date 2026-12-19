@@ -295,9 +295,9 @@ permission or grant.
   where `label` is the label composed from layers `owner..through` (strictly below
   `through`) and `layer` is the last layer `< through` that set it. When
   `owner == through` (the field is defined at `through`), `"inherited_label"` is `null`.
-  Layers above `through` are never inspected, preserving zero hidden-layer disclosure,
-  and the endpoint remains strictly read-only with all 0.22 guards, status codes and
-  no-write guarantees unchanged.
+  The inherited-label calculation and response are strictly bounded by `through`,
+  preserving zero hidden-layer disclosure, and the endpoint remains strictly read-only
+  with all 0.22 guards, status codes and no-write guarantees unchanged.
 - **`POST /api/form?layer=L` (`inherit_labels`)**: the scoped layer-save JSON body
   (`deny_unknown_fields`) accepts an optional `"inherit_labels": ["<field_id>", ...]`
   array alongside `revision`, `title` and `fields`:

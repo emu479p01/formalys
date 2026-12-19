@@ -53,6 +53,7 @@ let fieldProvenanceLoadSeq = 0;
 let fieldProvenanceScope = "";
 let fieldProvenanceReturnFocus = null;
 let fieldProvenanceLastData = null;
+let fieldProvenanceLastDataScope = "";
 let draftInheritLabels = new Set();
 let coreReviewCatalog = null;
 let coreReviewSelectedVersion = null;
@@ -670,11 +671,13 @@ function refreshFieldProvenanceDirtyNote() {
   text(note.id, dirty ? "Your unsaved changes are not included." : "");
   show(note.id, dirty);
 }
-function refreshFieldProvenancePanel() {
+function refreshFieldProvenancePanel(fieldId = null) {
   if (
     !$("field-provenance-panel").hidden &&
     fieldProvenanceLastData &&
-    fieldProvenanceScope
+    fieldProvenanceScope &&
+    fieldProvenanceLastDataScope === fieldProvenanceScope &&
+    (!fieldId || fieldProvenanceLastData.field?.id === fieldId)
   )
     renderFieldProvenance(fieldProvenanceLastData);
 }
@@ -693,6 +696,7 @@ function resetFieldProvenance() {
   fieldProvenanceScope = "";
   fieldProvenanceReturnFocus = null;
   fieldProvenanceLastData = null;
+  fieldProvenanceLastDataScope = "";
   show("field-provenance-panel", false);
   $("field-provenance-content").replaceChildren();
   alertBox("field-provenance-error", "");
@@ -731,6 +735,7 @@ function fieldProvenanceKindRequired(field) {
 }
 function renderFieldProvenance(data) {
   fieldProvenanceLastData = data;
+  fieldProvenanceLastDataScope = fieldProvenanceScope;
   const content = $("field-provenance-content");
   content.replaceChildren();
   const meta = el("dl", "field-provenance-meta");
@@ -909,6 +914,8 @@ async function openFieldProvenance(field, button) {
   const seq = ++fieldProvenanceLoadSeq;
   fieldProvenanceScope = scope;
   fieldProvenanceReturnFocus = button;
+  fieldProvenanceLastData = null;
+  fieldProvenanceLastDataScope = "";
   alertBox("field-provenance-error", "");
   text("field-provenance-status", "Loading layer history…");
   $("field-provenance-content").replaceChildren();
@@ -1996,7 +2003,7 @@ function renderFields(focus) {
       f.label = input.value;
       if (draftInheritLabels.delete(f.id)) {
         li.querySelector(".field-inherit-note")?.remove();
-        refreshFieldProvenancePanel();
+        refreshFieldProvenancePanel(f.id);
       }
       update();
     };
@@ -2271,49 +2278,120 @@ async function conflict(current) {
 }
 on("btn-conflict-retry-fetch", () => work(conflict));
 on("btn-conflict-adopt", () => confirmLoss(load));
-on("btn-conflict-rebase", () => {
-  if (!latest) return;
-  const local = draft;
-  const localCatalog = catalogDirty ? catalogDraft : null;
-  const localInheritLabels = new Set(draftInheritLabels);
-  if (formIsBound()) {
-    show("conflict-panel", false);
-    resetFieldProvenance();
-    layerBaseline = structuredClone(formData(latest));
-    if (latest.layers) saved.layers = latest.layers;
-    draft = local;
-    draft.revision = latest.revision;
-    draftInheritLabels = new Set(
-      [...localInheritLabels].filter((id) =>
-        draft.fields.some((f) => f.id === id),
-      ),
-    );
+on("btn-conflict-rebase", () =>
+  work(async () => {
+    if (!latest) return;
+    const local = draft;
+    const localCatalog = catalogDirty ? catalogDraft : null;
+    const localInheritLabels = new Set(draftInheritLabels);
+    if (formIsBound()) {
+      show("conflict-panel", false);
+      resetFieldProvenance();
+      layerBaseline = structuredClone(formData(latest));
+      saved.revision = latest.revision;
+      if (latest.layers) saved.layers = latest.layers;
+      draft = local;
+      draft.revision = latest.revision;
+      draftInheritLabels = new Set(
+        [...localInheritLabels].filter((id) =>
+          draft.fields.some((f) => f.id === id),
+        ),
+      );
+      if (localCatalog) {
+        catalogDraft = localCatalog;
+        renderCatalog();
+        touchCatalog();
+      }
+      $("form-title-input").value = draft.title;
+      renderFields();
+      update();
+      if (draftInheritLabels.size > 0 && designerLayer) {
+        const rebaseScope = [
+          saved.user,
+          saved.app,
+          saved.revision,
+          designerLayer,
+        ].join("/");
+        const notices = [];
+        let changed = false;
+        for (const id of [...draftInheritLabels]) {
+          let prov;
+          try {
+            prov = await request(
+              "field-provenance?" +
+                new URLSearchParams({ layer: designerLayer, field: id }),
+            );
+          } catch {
+            continue;
+          }
+          const currentScope = [
+            saved?.user,
+            saved?.app,
+            saved?.revision,
+            designerLayer,
+          ].join("/");
+          if (currentScope !== rebaseScope || !draftInheritLabels.has(id))
+            return;
+          const throughStep = (prov.steps || []).find(
+            (s) => s.layer === designerLayer,
+          );
+          const draftField = draft.fields.find((f) => f.id === id);
+          if (
+            !draftField ||
+            !prov.inherited_label ||
+            throughStep?.label_override == null ||
+            String(throughStep.label_override) === ""
+          ) {
+            draftInheritLabels.delete(id);
+            changed = true;
+            if (draftField && prov.inherited_label) {
+              draftField.label = prov.inherited_label.label;
+            }
+            notices.push(
+              "Field " +
+                id +
+                " no longer has a local label override on " +
+                designerLayer +
+                ". Review your draft before saving.",
+            );
+          } else if (prov.inherited_label.label !== draftField.label) {
+            draftField.label = prov.inherited_label.label;
+            changed = true;
+            notices.push(
+              'Inherited label changed to "' +
+                prov.inherited_label.label +
+                '" (from ' +
+                prov.inherited_label.layer +
+                "). Review your draft before saving.",
+            );
+          }
+        }
+        if (changed) {
+          renderFields();
+          update();
+          if (notices.length)
+            alertBox("workspace-notice", notices.join(" "));
+        }
+      }
+      return;
+    }
+    openForm(latest, catalogSaved);
     if (localCatalog) {
       catalogDraft = localCatalog;
       renderCatalog();
       touchCatalog();
     }
+    draft = local;
+    draft.revision = saved.revision;
+    draftInheritLabels = new Set(
+      [...localInheritLabels].filter((id) =>
+        draft.fields.some((f) => f.id === id),
+      ),
+    );
     $("form-title-input").value = draft.title;
     renderFields();
-    update();
-    return;
-  }
-  openForm(latest, catalogSaved);
-  if (localCatalog) {
-    catalogDraft = localCatalog;
-    renderCatalog();
-    touchCatalog();
-  }
-  draft = local;
-  draft.revision = saved.revision;
-  draftInheritLabels = new Set(
-    [...localInheritLabels].filter((id) =>
-      draft.fields.some((f) => f.id === id),
-    ),
-  );
-  $("form-title-input").value = draft.title;
-  renderFields();
-});
+  }),
+);
 on("btn-save", () =>
   work(async () => {
     try {

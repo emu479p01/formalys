@@ -3213,20 +3213,64 @@ function fill(el, value) {
       "Will revert to inherited label on save.",
     ),
   );
+  // Blocker 2 regression: cancelling a revert on field A while field B's
+  // provenance request is pending must not render field A's history under B.
+  let releaseFieldB;
+  fieldProvenanceDelay = () => new Promise((r) => (releaseFieldB = r));
+  const otherCard = [...$("field-list").children].find(
+    (c) => c !== colorCard() && c.querySelector(".field-provenance-btn"),
+  );
+  assert(otherCard, "second field card exists for pending-history race check");
+  otherCard.querySelector(".field-provenance-btn").click();
+  await flush(4);
+  const headingB = $("field-provenance-heading").textContent;
   fill(colorLabelInput(), "Shade");
   await flush(8);
-  devLabelOverrides["isv.color"] = "Color";
+  assert.equal(
+    $("field-provenance-heading").textContent,
+    headingB,
+    "pending field B heading unchanged while editing field A",
+  );
+  assert(
+    !$("field-provenance-content").querySelector(".field-inherit-label-btn"),
+    "field A cached history/action did not render under pending field B",
+  );
+  releaseFieldB();
+  fieldProvenanceDelay = null;
+  await flush(12);
+  $("btn-field-provenance-close").click();
+  await flush(4);
+
+  // Clean-draft redundant override test: revert must mark dirty solely via
+  // draftInheritLabels (no pre-existing unsaved title/option edits) and
+  // trigger beforeunload protection.
+  await click("btn-reload");
+  if (!$("confirm-bar").hidden) await click("btn-confirm-yes");
+  await flush(20);
+  await switchLayer("DEV");
+  await flush(12);
+  assert($("btn-save").disabled, "clean draft before redundant-override test");
+  const baseColorLabel = colorLabelInput().value;
+  devLabelOverrides["isv.color"] = baseColorLabel;
   fieldProvenanceFixture = devInheritProvenance({
+    inherited_label: { label: baseColorLabel, layer: "ISV" },
     steps: [
-      devInheritProvenance().steps[0],
+      {
+        ...devInheritProvenance().steps[0],
+        defined: {
+          ...devInheritProvenance().steps[0].defined,
+          label: baseColorLabel,
+        },
+        result: { label: baseColorLabel, options: ["Red", "Blue"] },
+      },
       {
         ...devInheritProvenance().steps[1],
-        label_override: "Color",
-        result: { label: "Color", options: ["Red", "Blue", "Green"] },
+        label_override: baseColorLabel,
+        result: { label: baseColorLabel, options: ["Red", "Blue"] },
       },
     ],
     effective: {
-      label: "Color",
+      label: baseColorLabel,
       label_layer: "DEV",
       kind: "choice",
       required: false,
@@ -3236,17 +3280,16 @@ function fill(el, value) {
       ],
     },
   });
-  fill(colorLabelInput(), "Color");
-  await flush(8);
-  $("btn-field-provenance-close").click();
-  await flush(4);
-  devColorHistoryBtn.click();
+  colorCard().querySelector(".field-provenance-btn").click();
   await flush(12);
   const redundantInherit = d.querySelector(".field-inherit-label-btn");
   assert(redundantInherit, "redundant override still offers inherit");
   redundantInherit.click();
   await flush(12);
-  assert(!$("btn-save").disabled, "redundant override inherit still marks dirty");
+  assert(!$("btn-save").disabled, "redundant override inherit marks clean draft dirty");
+  const unloadEvt = new w.Event("beforeunload", { cancelable: true });
+  w.dispatchEvent(unloadEvt);
+  assert(unloadEvt.defaultPrevented, "beforeunload protects dirty inherit draft");
   fill(colorLabelInput(), "Custom shade");
   await flush(8);
   assert(
@@ -3267,36 +3310,81 @@ function fill(el, value) {
     undefined,
     "save omits inherit_labels after label edit cancels revert",
   );
-  fill(colorLabelInput(), "Color");
-  await flush(4);
-  fieldProvenanceFixture = devInheritProvenance();
-  devColorHistoryBtn.click();
+  // Conflict rebase with a real revision increment AND concurrent lower-layer
+  // rename: rebase updates saved.revision, refreshes the pending inherited
+  // label, surfaces a review notice, and retry save succeeds.
+  devLabelOverrides["isv.color"] = "Custom shade";
+  fieldProvenanceFixture = devInheritProvenance({
+    inherited_label: { label: "Color", layer: "ISV" },
+  });
+  colorCard().querySelector(".field-provenance-btn").click();
   await flush(12);
   d.querySelector(".field-inherit-label-btn").click();
   await flush(12);
+  assert.equal(colorLabelInput().value, "Color");
   const saveRev = form.revision;
+  // Simulate concurrent server revision increment + LOC renaming Color -> Primary Color
+  // BEFORE the user clicks Save (which triggers 409 and conflict() fetching latest at saveRev + 1).
+  form.revision = saveRev + 1;
   formLayerSaveConflictOnce = "form changed, reload before saving";
   lastFormPostBody = null;
   await click("btn-save");
   await flush(12);
   assert(!$("conflict-panel").hidden, "409 conflict on inherit save");
   assert(lastFormPostBody?.inherit_labels?.includes("isv.color"));
+  fieldProvenanceFixture = devInheritProvenance({
+    revision: form.revision,
+    inherited_label: { label: "Primary Color", layer: "LOC" },
+  });
   await click("btn-conflict-rebase");
-  await flush(12);
+  await flush(16);
   assert(
     colorCard().querySelector(".field-inherit-note"),
     "rebase preserves inherit_labels draft state",
+  );
+  assert.equal(
+    colorLabelInput().value,
+    "Primary Color",
+    "rebase refreshes draft label to new inherited label",
+  );
+  assert(
+    $("workspace-notice").textContent.includes("Primary Color"),
+    "rebase surfaces notice when inherited label changed",
   );
   formLayerSaveConflictOnce = null;
   lastFormPostBody = null;
   await click("btn-save");
   await flush(12);
   assert.deepEqual(lastFormPostBody?.inherit_labels, ["isv.color"]);
-  assert.equal(form.revision, saveRev + 1);
+  assert.equal(
+    lastFormPostBody?.fields?.find((f) => f.id === "isv.color")?.label,
+    "Primary Color",
+  );
+  assert.equal(form.revision, saveRev + 2);
   assert(
     !colorCard().querySelector(".field-inherit-note"),
     "successful save clears inherit state after reload",
   );
+  // Conflict adopt clears draftInheritLabels.
+  devLabelOverrides["isv.color"] = "Shade";
+  fieldProvenanceFixture = devInheritProvenance();
+  colorCard().querySelector(".field-provenance-btn").click();
+  await flush(12);
+  d.querySelector(".field-inherit-label-btn").click();
+  await flush(12);
+  formLayerSaveConflictOnce = "form changed, reload before saving";
+  await click("btn-save");
+  await flush(12);
+  assert(!$("conflict-panel").hidden, "409 conflict before adopt");
+  await click("btn-conflict-adopt");
+  if (!$("confirm-bar").hidden) await click("btn-confirm-yes");
+  await flush(20);
+  assert(
+    !colorCard()?.querySelector(".field-inherit-note"),
+    "conflict adopt clears draftInheritLabels",
+  );
+  await switchLayer("DEV");
+  await flush(12);
   fill(colorLabelInput(), "Shade");
   await flush(4);
   fieldProvenanceFixture = devInheritProvenance();
@@ -3368,16 +3456,19 @@ function fill(el, value) {
   await flush(20);
   fieldProvenanceFixture = devInheritProvenance();
   const roColorBtn = colorCard()?.querySelector(".field-provenance-btn");
-  if (roColorBtn) {
-    roColorBtn.click();
-    await flush(12);
-    assert(
-      !$("field-provenance-content").querySelector(".field-inherit-label-btn"),
-      "read-only session hides revert button",
-    );
-    $("btn-field-provenance-close").click();
-    await flush(4);
-  }
+  assert(roColorBtn, "read-only designer still has Layer history button");
+  roColorBtn.click();
+  await flush(12);
+  assert(
+    $("field-provenance-content").textContent.includes("Inherited label"),
+    "read-only session renders provenance with Inherited label",
+  );
+  assert(
+    !$("field-provenance-content").querySelector(".field-inherit-label-btn"),
+    "read-only session hides revert button",
+  );
+  $("btn-field-provenance-close").click();
+  await flush(4);
   editable = true;
   await click("btn-reload");
   if (!$("confirm-bar").hidden) await click("btn-confirm-yes");
