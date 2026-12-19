@@ -1,0 +1,135 @@
+/* App catalog settings, transfer, choice and reference UI — coordinated with web/style.css and web/records.css */
+
+.catalog-panel {
+  min-width: 0; margin: 0 0 1.5rem; padding: 1.4rem 1.5rem; background: var(--paper-sheet);
+  border: 1px solid var(--rule-hairline); border-radius: var(--radius-lg); box-shadow: var(--shadow-sheet);
+}
+.studio-grid + .catalog-panel { margin-top: 1.75rem; }
+.editor-pane .catalog-panel { padding: 1.1rem 1.2rem; background: var(--paper-subtle); border-radius: var(--radius-md); box-shadow: none; }
+
+.catalog-description {
+  margin: 0.35rem 0 0; max-width: 68ch; font-size: 0.875rem; line-height: 1.5;
+  color: var(--ink-muted); overflow-wrap: anywhere; word-break: break-word;
+}
+.catalog-description:empty { display: none; }
+.catalog-description + :is(.studio-grid, .data-pane, .catalog-panel) { margin-top: 1rem; }
+
+.transfer-panel {
+  min-width: 0; margin-top: 1.25rem; padding: 1.15rem 1.25rem; background: var(--paper-subtle);
+  border: 1px solid var(--rule-hairline); border-radius: var(--radius-md); display: flex; flex-direction: column; gap: 0.85rem;
+}
+
+:where(.catalog-panel, .transfer-panel) :is(h2, h3) {
+  margin: 0; font-family: var(--font-serif); font-weight: 700; letter-spacing: -0.02em;
+  line-height: 1.22; color: var(--ink-primary); overflow-wrap: anywhere;
+}
+:where(.catalog-panel, .transfer-panel) h2 { font-size: 1.35rem; }
+:where(.catalog-panel, .transfer-panel) h3 { font-size: 1.05rem; }
+:where(.catalog-panel, .transfer-panel) p { margin: 0; font-size: 0.875rem; line-height: 1.5; color: var(--ink-muted); overflow-wrap: anywhere; }
+
+.catalog-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.9rem 1rem; margin-top: 1rem; min-width: 0; }
+:where(.catalog-form, .transfer-panel) fieldset {
+  margin: 0; padding: 0.85rem 1rem; border: 1px solid var(--rule-hairline); border-radius: var(--radius-md);
+  background: var(--paper-subtle); display: flex; flex-direction: column; gap: 0.6rem; min-width: 0;
+}
+:where(.catalog-form, .transfer-panel) legend {
+  padding: 0 0.35rem; font: 700 0.74rem/1.3 var(--font-mono); letter-spacing: 0.08em;
+  text-transform: uppercase; color: var(--ink-secondary); max-width: 100%; overflow-wrap: anywhere;
+}
+:where(.catalog-form, .transfer-panel, .choice-options, .reference-picker) label {
+  display: flex; flex-direction: column; gap: 0.35rem; min-width: 0;
+  font-size: 0.84rem; font-weight: 600; color: var(--ink-secondary); overflow-wrap: anywhere;
+}
+.catalog-form :where(div, ol, ul):has(> .menu-row) {
+  display: flex; flex-direction: column; gap: 0.55rem; list-style: none; margin: 0; padding: 0; min-width: 0;
+}
+.catalog-form > button[type="submit"] { justify-self: start; }
+.catalog-form > div:has(> button):not(.menu-row) { display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap; min-width: 0; }
+
+.menu-row {
+  display: flex; align-items: flex-end; gap: 0.5rem; flex-wrap: wrap; min-width: 0;
+  padding: 0.65rem 0.75rem; border: 1px solid var(--rule-hairline); border-radius: var(--radius-sm); background: var(--paper-elevated);
+}
+.menu-row > label { flex: 1 1 13rem; min-width: 0; }
+.menu-row > input:not([type="checkbox"]) { flex: 1 1 12rem; min-width: 0; }
+.menu-row > :where(span, code, strong) {
+  align-self: center; padding: 0.16rem 0.48rem; border-radius: var(--radius-xs); background: var(--paper-tint);
+  font-family: var(--font-mono); font-size: 0.76rem; color: var(--ink-secondary); max-width: 100%; overflow-wrap: anywhere;
+}
+.menu-row > div { display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap; min-width: 0; }
+.menu-row button { flex-shrink: 0; }
+
+.transfer-actions { display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap; min-width: 0; }
+.transfer-panel input[type="file"] { max-width: 100%; font-size: 0.84rem; color: var(--ink-secondary); }
+.transfer-panel :where(pre, code) { max-width: 100%; overflow-x: auto; overflow-wrap: anywhere; }
+
+.choice-options {
+  grid-column: 1 / -1; margin-top: 0.7rem; padding: 0.75rem 0.85rem;
+  border: 1px solid var(--rule-hairline); border-radius: var(--radius-sm); background: var(--paper-subtle);
+  display: flex; flex-direction: column; gap: 0.45rem; min-width: 0; overflow-wrap: anywhere;
+}
+.field-card-grid .choice-options { margin-top: 0; }
+.choice-options label { font-size: 0.78rem; color: var(--ink-muted); }
+.choice-options > div { display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; min-width: 0; }
+
+.reference-picker {
+  display: flex; align-items: flex-end; gap: 0.45rem; flex-wrap: wrap;
+  min-width: 0; max-width: 100%; font-variant-numeric: tabular-nums;
+}
+.reference-picker > label { flex: 1 1 12rem; min-width: 0; }
+.reference-picker > label:not(:has(select, input)) { flex: 1 1 100%; }
+.reference-picker select { flex: 1 1 11rem; min-width: 0; max-width: 100%; text-overflow: ellipsis; }
+.reference-picker input:not([type="checkbox"]) { flex: 1 1 9rem; min-width: 0; max-width: 100%; }
+.reference-picker button { flex-shrink: 0; }
+.reference-picker > :where(span, small) {
+  align-self: center; font-family: var(--font-mono); font-size: 0.76rem; color: var(--ink-muted); overflow-wrap: anywhere;
+}
+
+/* Baseline semantic controls (0-specificity so style.css utility classes win) */
+:where(.catalog-panel, .catalog-form, .menu-row, .transfer-panel, .choice-options, .reference-picker, .data-form)
+  :where(input:not([type="checkbox"]):not([type="file"]), select, textarea) {
+  width: 100%; min-width: 0; max-width: 100%; min-height: 40px; padding: 0.5rem 0.75rem;
+  border: 1px solid var(--rule-strong); border-radius: var(--radius-sm); background: var(--paper-elevated);
+  color: var(--ink-primary); font: 400 0.92rem/1.45 var(--font-sans); transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+:where(.catalog-panel, .catalog-form, .menu-row, .transfer-panel, .choice-options, .reference-picker) textarea { min-height: 4.75rem; resize: vertical; }
+.transfer-panel textarea { min-height: 8rem; font-family: var(--font-mono); font-size: 0.82rem; tab-size: 2; }
+:where(.catalog-panel, .catalog-form, .menu-row, .transfer-panel, .choice-options, .reference-picker)
+  :where(input:not([type="checkbox"]):not([type="file"]):hover:not(:disabled):not(:read-only), select:hover:not(:disabled), textarea:hover:not(:disabled):not(:read-only)) { border-color: var(--ink-secondary); }
+:where(.catalog-panel, .catalog-form, .menu-row, .transfer-panel, .choice-options, .reference-picker)
+  :where(input:not([type="checkbox"]):not([type="file"]):focus, select:focus, textarea:focus) {
+  border-color: var(--ink-primary); box-shadow: 0 0 0 3px rgba(19, 30, 49, 0.08); outline: none;
+}
+:where(.catalog-panel, .catalog-form, .menu-row, .transfer-panel, .choice-options, .reference-picker)
+  :where(input:not([type="checkbox"]):read-only, textarea:read-only) { background: var(--paper-subtle); border-color: var(--rule-hairline); color: var(--ink-secondary); }
+:where(.catalog-panel, .catalog-form, .menu-row, .transfer-panel, .choice-options, .reference-picker)
+  :where(input:not([type="checkbox"]):disabled, select:disabled, textarea:disabled) {
+  opacity: 0.58; background: var(--readonly-bg); color: var(--readonly-text); border-color: var(--readonly-border); cursor: not-allowed;
+}
+:where(.catalog-panel, .catalog-form, .menu-row, .transfer-panel, .transfer-actions, .choice-options, .reference-picker)
+  :where(button) {
+  display: inline-flex; align-items: center; justify-content: center; gap: 0.35rem; min-height: 36px; padding: 0.4rem 0.8rem;
+  border: 1px solid var(--rule-strong); border-radius: var(--radius-sm); background: var(--paper-elevated);
+  color: var(--ink-primary); font: 600 0.84rem/1.25 var(--font-sans); cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+:where(.catalog-panel, .catalog-form, .menu-row, .transfer-panel, .transfer-actions, .choice-options, .reference-picker)
+  :where(button:hover:not(:disabled)) { background: var(--paper-tint); border-color: var(--ink-secondary); }
+:where(.catalog-panel, .catalog-form, .menu-row, .transfer-panel, .transfer-actions, .choice-options, .reference-picker)
+  :where(button:disabled) { opacity: 0.48; cursor: not-allowed; }
+:is(.catalog-panel, .catalog-form, .menu-row, .transfer-panel, .transfer-actions, .choice-options, .reference-picker)
+  button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+:is(.catalog-panel, .catalog-form, .menu-row, .transfer-panel, .transfer-actions, .choice-options, .reference-picker)
+  :is(input, select, textarea):is(.input-invalid, [aria-invalid="true"]) { border-color: var(--vermilion); background: var(--vermilion-tint); }
+:is(.catalog-panel, .catalog-form, .menu-row, .transfer-panel, .transfer-actions, .choice-options, .reference-picker)
+  :is(button, input, select, textarea):focus-visible { outline: 2px solid var(--vermilion); outline-offset: 2px; }
+
+@media (max-width: 680px) {
+  .catalog-panel { padding: 1.05rem; }
+  .transfer-panel { padding: 0.95rem; }
+  .choice-options { padding: 0.65rem 0.75rem; }
+  .menu-row > :is(label, input:not([type="checkbox"])),
+  .reference-picker :is(label, select, input:not([type="checkbox"])) { flex: 1 1 100%; }
+  :is(.menu-row, .transfer-actions, .reference-picker) button,
+  .catalog-form > button[type="submit"] { flex: 1 1 auto; min-height: 40px; }
+}
