@@ -205,7 +205,7 @@ Use this to move the Home kit from a 0.4 `formalys-web` to a 0.5, 0.6 or 0.7 bin
 
 1. Stop the server with `./formalys-home stop`, then run `./formalys-home status` and confirm it reports no running server.
 2. Back up while stopped with `./formalys-home backup`. Note the `backup: <dir>` path it prints, under `$FORMALYS_HOME/backups/`.
-3. Keep the 0.4 binary: move the current `formalys-web` out of the kit into a private location outside git. Copy the 0.9.0 (or 0.5+) release `formalys-web` (and updated `formalys-home`) into the same kit directory and make them executable. Do not copy, edit or delete anything in the state directory.
+3. Keep the 0.4 binary: move the current `formalys-web` out of the kit into a private location outside git. Copy the 0.10.0 (or 0.5+) release `formalys-web` (and updated `formalys-home`) into the same kit directory and make them executable. Do not copy, edit or delete anything in the state directory.
 4. Start with `./formalys-home start`. On first open, the 0.5+ binary upgrades schema 4 to schema 5 in one transaction and seeds form history. Records, catalog, keys and the certificate are unchanged.
 5. Check with `./formalys-home status`, which must return `{"env":"DEV","instance":"home","origin":"https://formalys.test:18443"}` over verified HTTPS. Then sign in with `./formalys-home key` in the separate test profile, open **Designer** for `inventory`, and confirm **Form history** lists the current revision once, with no user.
 6. Keep the backup until the Home instance has been checked.
