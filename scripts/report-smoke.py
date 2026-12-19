@@ -35,7 +35,19 @@ FIELDS = [
 Q_MARK = "rpt-q-marker-7f3a"
 V_MARK = "rpt-value-secret-91bc"
 TITLE = "Report smoke form"
-TOP_KEYS = {"app", "title", "revision", "fields", "rows"}
+TOP_KEYS = {"app", "title", "revision", "fields", "sort", "rows"}
+DEFAULT_SORT = {"by": "id", "dir": "desc"}
+SORT_APP = "sortkinds"
+SORT_TITLE = "Sort kinds form"
+SORT_FIELDS = [
+    {"label": "Name", "kind": "text", "required": False},
+    {"label": "Qty", "kind": "number", "required": False},
+    {"label": "Due", "kind": "date", "required": False},
+    {"label": "Done", "kind": "checkbox", "required": False},
+    {"label": "Colour", "kind": "choice", "required": False, "options": ["Red", "red", "Blue"]},
+    {"label": "Parent", "kind": "reference", "required": False},
+]
+SORT_KIND_INDEX = {"text": 0, "number": 1, "date": 2, "checkbox": 3, "choice": 4, "reference": 5}
 CSV_APP = "csvkinds"
 CSV_TITLE = "CSV kinds form"
 CSV_FIELDS = [
@@ -187,6 +199,7 @@ def check_shape(client: Any, alice: str, revision: int, failures: list[str]) -> 
     expect(body.get("title") == TITLE, "report title mismatch", failures)
     expect(body.get("revision") == revision, "report revision mismatch", failures)
     expect(body.get("fields") == FIELDS, "report fields mismatch", failures)
+    expect(body.get("sort") == DEFAULT_SORT, "report default sort key mismatch", failures)
     rows = body.get("rows")
     expect(isinstance(rows, list) and bool(rows), "report rows missing", failures)
     rows = rows if isinstance(rows, list) else []
@@ -223,7 +236,15 @@ def check_filter(client: Any, alice: str, failures: list[str]) -> None:
 
 def check_roles(client: Any, cookies: dict[str, str], all_ids: list[int], failures: list[str]) -> None:
     for name, cookie in cookies.items():
-        if name in {"ledger designer", "csv designer", "csv viewer", "summary designer", "summary viewer"}:
+        if name in {
+            "ledger designer",
+            "csv designer",
+            "csv viewer",
+            "summary designer",
+            "summary viewer",
+            "sort designer",
+            "sort viewer",
+        }:
             continue
         resp = report(client, cookie)
         expect(resp.status == 200, f"{name} report was refused", failures)
@@ -777,6 +798,305 @@ def check_summary_audit(client: Any, alice: str, failures: list[str]) -> None:
         expect(label not in blob, f"audit leaked the field label {label}", failures)
 
 
+def sort_raw(
+    q: str | None = None,
+    sort: str | None = None,
+    direction: str | None = None,
+    page: int | None = None,
+) -> str:
+    query: dict[str, str] = {}
+    if page is not None:
+        query["page"] = str(page)
+    if q is not None:
+        query["q"] = q
+    if sort is not None:
+        query["sort"] = sort
+    if direction is not None:
+        query["dir"] = direction
+    return ("?" + urlencode(query)) if query else ""
+
+
+def expected_sort(sort: str | None, direction: str | None) -> dict[str, Any]:
+    by: Any = "id" if sort in {None, "id"} else int(sort)
+    dir_value = "asc" if direction == "asc" else "desc"
+    return {"by": by, "dir": dir_value}
+
+
+def field_value(row: dict[str, Any], index: int) -> Any:
+    values = row.get("values") if isinstance(row.get("values"), list) else []
+    return values[index] if index < len(values) else None
+
+
+def expected_sorted_ids(rows: list[dict[str, Any]], fields: list[Any], sort: str | None, direction: str | None) -> list[int]:
+    reverse = direction != "asc"
+    present_rows = [r for r in rows if isinstance(r, dict) and isinstance(r.get("id"), int)]
+    if sort in {None, "id"}:
+        return [r["id"] for r in sorted(present_rows, key=lambda r: r["id"], reverse=reverse)]
+    index = int(sort)
+    field = fields[index] if index < len(fields) and isinstance(fields[index], dict) else {}
+    kind = str(field.get("kind") or "")
+    filled = [r for r in present_rows if field_value(r, index) is not None]
+    missing = [r for r in present_rows if field_value(r, index) is None]
+
+    def typed(row: dict[str, Any]) -> tuple[Any, ...]:
+        value = field_value(row, index)
+        if kind in {"text", "choice"}:
+            text = str(value)
+            return (text.lower(), text, row["id"])
+        if kind == "checkbox":
+            return (bool(value), row["id"])
+        return (value, row["id"])
+
+    filled.sort(key=typed, reverse=reverse)
+    missing.sort(key=lambda r: r["id"], reverse=reverse)
+    return [r["id"] for r in filled + missing]
+
+
+def report_rows(client: Any, cookie: str, failures: list[str], label: str, raw: str = "") -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    resp = report(client, cookie, raw=raw or None)
+    expect(resp.status == 200, f"{label} report GET failed", failures)
+    body = json_of(resp) if resp.status == 200 else {}
+    body = body if isinstance(body, dict) else {}
+    rows = [r for r in (body.get("rows") or []) if isinstance(r, dict)]
+    return body, rows
+
+
+def records_concat(
+    client: Any,
+    cookie: str,
+    failures: list[str],
+    label: str,
+    q: str | None = None,
+    sort: str | None = None,
+    direction: str | None = None,
+) -> tuple[list[int], dict[str, Any]]:
+    ids: list[int] = []
+    page = 1
+    sort_obj: dict[str, Any] = {}
+    total = 0
+    while True:
+        raw = sort_raw(q=q, sort=sort, direction=direction, page=page)
+        resp = client.request("GET", "/api/records" + raw, cookie=cookie, origin=None)
+        expect(resp.status == 200, f"{label} records page {page} failed", failures)
+        body = json_of(resp) if resp.status == 200 else {}
+        body = body if isinstance(body, dict) else {}
+        sort_obj = body.get("sort") if isinstance(body.get("sort"), dict) else {}
+        total = int(body.get("total") or 0)
+        rows = body.get("records") or []
+        expect(isinstance(rows, list), f"{label} records page {page} missing rows", failures)
+        page_ids = [r.get("id") for r in rows if isinstance(r, dict)]
+        ids += [i for i in page_ids if isinstance(i, int)]
+        if not rows or len(ids) >= total:
+            break
+        page += 1
+        if page > 40:
+            expect(False, f"{label} records paging did not terminate", failures)
+            break
+    expect(len(ids) == total, f"{label} records pages length differed from total", failures)
+    expect(len(ids) == len(set(ids)), f"{label} records pages had duplicate ids", failures)
+    return ids, sort_obj
+
+
+def csv_ids(client: Any, cookie: str, failures: list[str], label: str, raw: str) -> list[int]:
+    resp = report_csv(client, cookie, raw=raw or None)
+    body = json_of(report(client, cookie, raw=raw or None)) or {}
+    body = body if isinstance(body, dict) else {}
+    csv_success_headers(resp, str(body.get("app") or ""), int(body.get("revision") or 0), failures, label)
+    parsed = parse_csv(resp, failures, label)
+    ids: list[int] = []
+    for row in parsed[1:]:
+        try:
+            ids.append(int(row[0]))
+        except (IndexError, ValueError):
+            expect(False, f"{label} CSV id was not an integer", failures)
+    return ids
+
+
+def setup_sort_kinds(client: Any, cookies: dict[str, str], failures: list[str]) -> tuple[str, int]:
+    jade = cookies["sort designer"]
+    form = json_of(client.request("GET", "/api/form", cookie=jade, origin=None)) or {}
+    saved = client.request(
+        "POST",
+        "/api/form",
+        body=WEB["form_payload"](int(form.get("revision", 1)), SORT_TITLE, SORT_FIELDS),
+        cookie=jade,
+        extra_headers=scope("jade", SORT_APP),
+    )
+    expect(saved.status == 200, "sort kinds form save failed", failures)
+    revision = int((json_of(saved) or {}).get("revision", 2))
+    create(client, jade, revision, ["parent-a", None, None, None, None, None], failures, user="jade", app=SORT_APP)
+    create(client, jade, revision, ["parent-b", None, None, None, None, None], failures, user="jade", app=SORT_APP)
+    parents = [r.get("id") for r in ((json_of(report(client, jade)) or {}).get("rows") or []) if isinstance(r, dict)]
+    expect(len(parents) == 2 and all(isinstance(i, int) for i in parents), "sort kinds parent ids missing", failures)
+    parent_b = int(parents[0]) if parents else 2
+    parent_a = int(parents[1]) if len(parents) > 1 else 1
+    fixtures = [
+        ["beta", 10, "2024-03-01", True, "Blue", parent_a],
+        ["Alpha", 2, "2023-01-01", False, "Red", parent_b],
+        ["alpha", 2, "2024-03-01", True, "red", parent_a],
+        ["BETA", None, None, None, None, None],
+        [None, -3, "2025-12-19", False, "Blue", parent_b],
+        ["gamma", 2.5, "2023-01-01", True, "Red", None],
+        [None, None, None, None, None, None],
+        ["beta", 10, "2024-03-01", False, "red", parent_a],
+    ]
+    for vals in fixtures:
+        create(client, jade, revision, vals, failures, user="jade", app=SORT_APP)
+    return jade, revision
+
+
+def check_sort_case(
+    client: Any,
+    cookie: str,
+    failures: list[str],
+    label: str,
+    fields: list[Any],
+    base_rows: list[dict[str, Any]],
+    sort: str | None,
+    direction: str | None,
+    q: str | None = None,
+) -> list[int]:
+    raw = sort_raw(q=q, sort=sort, direction=direction)
+    want_sort = expected_sort(sort, direction)
+    matching = base_rows
+    if q:
+        _, matching = report_rows(client, cookie, failures, f"{label} q source", raw=sort_raw(q=q))
+    want = expected_sorted_ids(matching, fields, sort, direction)
+    body, rows = report_rows(client, cookie, failures, label, raw=raw)
+    got = [r.get("id") for r in rows]
+    expect(body.get("sort") == want_sort, f"{label} report sort key mismatch", failures)
+    expect(got == want, f"{label} report order mismatch", failures)
+    rec_ids, rec_sort = records_concat(client, cookie, failures, label, q=q, sort=sort, direction=direction)
+    expect(rec_sort == want_sort, f"{label} records sort key mismatch", failures)
+    expect(rec_ids == want, f"{label} records pages differed from expected order", failures)
+    expect(csv_ids(client, cookie, failures, label, raw) == want, f"{label} CSV order mismatch", failures)
+    return want
+
+
+def check_sorting(client: Any, cookies: dict[str, str], failures: list[str]) -> None:
+    alice = cookies["designer"]
+    jade = cookies["sort designer"]
+    inventory_body, inventory_rows = report_rows(client, alice, failures, "inventory default")
+    expect(inventory_body.get("sort") == DEFAULT_SORT, "inventory default report sort changed", failures)
+    default_ids = [r.get("id") for r in inventory_rows]
+    expect(default_ids == sorted(default_ids, reverse=True), "inventory default order changed", failures)
+    listed = json_of(client.request("GET", "/api/records?page=1", cookie=alice, origin=None)) or {}
+    expect(listed.get("sort") == DEFAULT_SORT, "records default sort key mismatch", failures)
+    for raw, sort, direction in (
+        ("", None, None),
+        ("?sort=id", "id", None),
+        ("?dir=desc", None, "desc"),
+        ("?sort=id&dir=desc", "id", "desc"),
+        ("?dir=asc", None, "asc"),
+        ("?sort=id&dir=asc", "id", "asc"),
+    ):
+        check_sort_case(
+            client,
+            alice,
+            failures,
+            f"inventory {raw or 'default'}",
+            inventory_body.get("fields") or FIELDS,
+            inventory_rows,
+            sort,
+            direction,
+        )
+
+    sort_body, sort_rows = report_rows(client, jade, failures, "sortkinds default")
+    expect(sort_body.get("fields") == SORT_FIELDS, "sortkinds fields mismatch", failures)
+    expect(sort_body.get("sort") == DEFAULT_SORT, "sortkinds default sort key mismatch", failures)
+    fields = sort_body.get("fields") if isinstance(sort_body.get("fields"), list) else SORT_FIELDS
+    values = [v for r in sort_rows for v in (r.get("values") or [])]
+    expect(None in values, "sortkinds fixture lacked a null cell", failures)
+    expect(True in values and False in values, "sortkinds fixture lacked both checkbox values", failures)
+    expect("Red" in values and "red" in values, "sortkinds fixture lacked case-variant choices", failures)
+    for kind, index in SORT_KIND_INDEX.items():
+        column = [field_value(r, index) for r in sort_rows]
+        expect(None in column, f"sortkinds {kind} fixture lacked a null", failures)
+        expect(len({v for v in column if v is not None}) < sum(1 for v in column if v is not None), f"sortkinds {kind} fixture lacked a tie", failures)
+        for direction in ("asc", "desc"):
+            check_sort_case(
+                client,
+                jade,
+                failures,
+                f"sortkinds {kind} {direction}",
+                fields,
+                sort_rows,
+                str(index),
+                direction,
+            )
+
+    expect(len(inventory_rows) > 20, "inventory sort fixture did not span records pages", failures)
+    for sort, direction in (("0", "asc"), ("1", "desc"), ("id", "asc")):
+        check_sort_case(
+            client,
+            alice,
+            failures,
+            f"inventory pages sort={sort} dir={direction}",
+            inventory_body.get("fields") or FIELDS,
+            inventory_rows,
+            sort,
+            direction,
+        )
+        check_sort_case(
+            client,
+            alice,
+            failures,
+            f"inventory q=page- sort={sort} dir={direction}",
+            inventory_body.get("fields") or FIELDS,
+            inventory_rows,
+            sort,
+            direction,
+            q="page-",
+        )
+
+    invalid = (
+        "?sort=ASC",
+        "?dir=ASC",
+        "?sort=01",
+        "?sort=%2B1",
+        "?sort=4",
+        "?sort=99",
+        "?sort=",
+        "?dir=",
+        "?sort=0&sort=1",
+        "?dir=asc&dir=desc",
+        "?sort=id&sort=id",
+    )
+    for raw in invalid:
+        rec = client.request("GET", "/api/records" + raw, cookie=alice, origin=None)
+        expect(denied(rec, {422}), f"records {raw} was not 422", failures)
+        expect(denied(report(client, alice, raw=raw), {422}), f"report {raw} was not 422", failures)
+        expect(csv_refusal(report_csv(client, alice, raw=raw), {422}), f"CSV {raw} was not 422 JSON", failures)
+    for raw in ("?sort=id", "?dir=asc", "?sort=0&dir=desc", "?q=page-&sort=0"):
+        expect(denied(report_summary(client, alice, raw=raw), {422}), f"summary {raw} was not 422", failures)
+    expect(report_summary(client, alice, q="page-1").status == 200, "summary without sort was refused", failures)
+
+    viewer = cookies["viewer"]
+    want = check_sort_case(
+        client,
+        viewer,
+        failures,
+        "inventory viewer sort",
+        inventory_body.get("fields") or FIELDS,
+        inventory_rows,
+        "0",
+        "asc",
+    )
+    designer_sorted = expected_sorted_ids(inventory_rows, inventory_body.get("fields") or FIELDS, "0", "asc")
+    expect(want == designer_sorted, "viewer sorted ids differed from designer", failures)
+    sort_viewer = cookies["sort viewer"]
+    check_sort_case(
+        client,
+        sort_viewer,
+        failures,
+        "sortkinds viewer sort",
+        fields,
+        sort_rows,
+        "4",
+        "desc",
+    )
+
+
 def check_audit(client: Any, alice: str, failures: list[str]) -> None:
     payload = audit_payload(client, alice)
     events = payload.get("events") if isinstance(payload, dict) else None
@@ -814,6 +1134,8 @@ def run_suite(exe: str) -> list[str]:
             "csv viewer": cli.issue(db, "report", "DEV", origin, "gina", "viewer", CSV_APP),
             "summary designer": cli.issue(db, "report", "DEV", origin, "hank", "designer", SUM_APP),
             "summary viewer": cli.issue(db, "report", "DEV", origin, "iris", "viewer", SUM_APP),
+            "sort designer": cli.issue(db, "report", "DEV", origin, "jade", "designer", SORT_APP),
+            "sort viewer": cli.issue(db, "report", "DEV", origin, "kyle", "viewer", SORT_APP),
         }
         server = WEB["Server"](exe, db, "report", "DEV", origin, cert, key, host, port, context)
         try:
@@ -834,6 +1156,7 @@ def run_suite(exe: str) -> list[str]:
 
             empty = json_of(report(client, alice)) or {}
             expect(empty.get("rows") == [] and empty.get("fields") == FIELDS and empty.get("title") == TITLE, "empty app report mismatch", failures)
+            expect(empty.get("sort") == DEFAULT_SORT, "empty app report sort key mismatch", failures)
 
             names = ["Alpha", "alphabet", "100%", "1000", f"{V_MARK}-row", "under_score"]
             names += [f"page-{i}" for i in range(1, 25)]
@@ -864,6 +1187,8 @@ def run_suite(exe: str) -> list[str]:
             _, csv_revision = setup_csv_kinds(client, cookies, failures)
             check_csv_inventory(client, cookies, revision, failures)
             check_csv_kinds(client, cookies, csv_revision, failures)
+            setup_sort_kinds(client, cookies, failures)
+            check_sorting(client, cookies, failures)
             check_limit(client, alice, revision, failures)
             check_csv_limit(client, alice, failures)
             check_audit(client, alice, failures)
@@ -910,6 +1235,7 @@ def main(argv: list[str]) -> int:
     print("        guards audit-without-values old-api compatibility")
     print("        csv headers BOM CRLF quoting formula-guard q 422 413 401 origin viewer audit")
     print("        summary shape tally q zero blank checkbox 250+ 422 401 origin 412 viewer audit")
+    print("        sort default kinds nulls ties pages q csv 422 summary viewer")
     return 0
 
 
