@@ -116,6 +116,7 @@ SENTINELS = (
     INVENTORY_VIEW,
     OTHER_RECORD,
     OTHER_VIEW,
+    "2026-12-18",
     "2026-12-19",
     "SN-REPAIRS",
     "SN-ARCHIVE",
@@ -499,6 +500,12 @@ def run(exe: str, root: Path) -> None:
         )
         create_view(site, cookies["other-designer"], "other", OTHER_VIEW, sort_label="Item")
 
+        def read_only_impact() -> dict:
+            rows = dump_tables(site.db)
+            body = impact_ok(site)
+            assert dump_tables(site.db) == rows, "core-change-impact mutated sqlite table rows"
+            return body
+
         before = dump_tables(site.db)
         first = impact_ok(site)
         after = dump_tables(site.db)
@@ -509,7 +516,7 @@ def run(exe: str, root: Path) -> None:
 
         # Previews write change_previews; run them after the read-only check.
         assert_preview_parity(site, first)
-        held = impact_ok(site)
+        held = read_only_impact()
         assert_mixed(held)
 
         unknown = impact_cli(site, CORE, 9, success=False)
@@ -522,15 +529,16 @@ def run(exe: str, root: Path) -> None:
         with sqlite3.connect(uat_db) as conn:
             conn.execute("UPDATE web_identity SET env='UAT'")
             conn.commit()
+        uat_rows = dump_tables(uat_db)
         uat = impact_cli(site, CORE, TARGET, env="UAT", db=uat_db, success=False)
         assert uat.stderr.strip() == "layer changes are allowed in DEV only"
-        assert dump_tables(site.db)["bindings"] == before["bindings"]
+        assert dump_tables(uat_db) == uat_rows, "refused UAT run mutated sqlite table rows"
 
         fleet_before = entry(first, "fleet")["app_revision"]
         preview = site.change_preview("fleet", CORE, TARGET)
         token = remember_token(preview)
         site.change_apply(token)
-        moved = impact_ok(site)
+        moved = read_only_impact()
         fleet = entry(moved, "fleet")
         assert fleet["outcome"] == "unchanged"
         assert fleet["from_version"] == 2
@@ -541,9 +549,8 @@ def run(exe: str, root: Path) -> None:
         repairs_before = entry(moved, "repairs")
         clear_owner_values(site, cookies["repairs-designer"], "repairs")
         drop_named_views(site, cookies["repairs-designer"], "repairs", (REPAIRS_VIEW,))
-        cleared = impact_ok(site)
+        cleared = read_only_impact()
         repairs = entry(cleared, "repairs")
-        assert repairs["outcome"] == "safe" or repairs["blockers"] != repairs_before["blockers"]
         assert repairs["outcome"] == "safe"
         assert repairs["blockers"] == []
         assert repairs["app_revision"] == repairs_before["app_revision"]
