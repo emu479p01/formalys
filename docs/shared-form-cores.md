@@ -35,9 +35,11 @@ until explicitly bound. Recover a pre-upgrade backup with the matching
 0.17 kit. See the [Home upgrade instructions](../deploy/home/README.md#manual-upgrade-from-017-to-018-with-the-same-state)
 for the backup and rollback sequence.
 
-Core package transport between instances and core-version rollback are
-planned separately. Record JSON and CSV transfer continue to transfer
-records.
+Core package transport between instances is planned for 0.19, with a
+two-step change preview and apply. It is not in 0.18. Core-version rollback is
+not supported in 0.19; recovery uses a backup. See
+[portable ISV cores (planned for 0.19)](portable-cores.md). Record JSON and CSV
+transfer continue to transfer records.
 
 ## Publish, bind, and upgrade a core
 
