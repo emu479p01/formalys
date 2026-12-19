@@ -11,6 +11,7 @@ serde_json = "1"
 sha2 = "0.10"
 
 [workspace]
+exclude = [".doxbev/worktrees/*"]
 
 [workspace.package]
 version = "0.1.0"
