@@ -17,3 +17,5 @@ Rust interface in src/store.rs
 `Store::open(db: &std::path::Path, instance: &str, url: &str, init: bool) -> Result<Self,String>`
 `store.execute(&mut self, actor: &str, command: &str, app: &str, args: &[String], package: Option<&[u8]>) -> Result<String,String>`
 CLI handles init actor/app/arity check and bounded file IO (FILE stays args[0]). All other policy, validation, JSON, audit and storage in store. Never log file paths, tokens or package bodies.
+
+Audit scope starts after opening an existing database and validating actor and app identifiers. Unknown actions are recorded as `unknown` to avoid echoing untrusted input. Audit returns preceding events as JSON lines with boolean `ok` and revision numbers `before` and `after`. Invalid identifiers, bootstrap failures and incomplete invocations are outside this boundary.

@@ -68,12 +68,14 @@ impl Store {
     ) -> Reply {
         ident(actor)?;
         ident(app)?;
-        if !matches!(
+        let command = if matches!(
             command,
             "create" | "grant" | "access" | "preview" | "apply" | "rollback" | "audit"
         ) {
-            return Err("unknown command".into());
-        }
+            command
+        } else {
+            "unknown"
+        };
         let mut tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -228,7 +230,7 @@ fn perform(
                 .prepare(
                     "SELECT json_object('id',id,'at',at,'instance',instance,'env',env,
                  'actor',actor,'action',action,'app',app,'target',target,
-                 'ok',ok,'reason',reason,'before',prior,'after',current)
+                 'ok',json(CASE WHEN ok THEN 'true' ELSE 'false' END),'reason',reason,'before',prior,'after',current)
                  FROM audit CROSS JOIN identity WHERE app=? ORDER BY id",
                 )
                 .map_err(storage)?;
