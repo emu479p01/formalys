@@ -28,6 +28,11 @@ pass() {
   echo "PASS $*"
 }
 
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+repo=$(cd -- "$script_dir/.." && pwd)
+repo_license="$repo/LICENSE"
+[[ -f $repo_license ]] || die "missing repository LICENSE"
+
 [[ $# -eq 1 ]] || usage
 archive_arg=$1
 [[ -f $archive_arg ]] || die "ARCHIVE not found"
@@ -83,8 +88,10 @@ fi
 mkdir -- "$work/extract"
 tar -xzf "$archive_dir/$base" -C "$work/extract"
 pkg="$work/extract/$name"
-[[ -x $pkg/formalys-home && -x $pkg/formalys-web && -f $pkg/README.md ]] \
+[[ -x $pkg/formalys-home && -x $pkg/formalys-web && -f $pkg/README.md && -f $pkg/LICENSE ]] \
   || die "extracted package is missing an expected file"
+cmp --silent "$pkg/LICENSE" "$repo_license" \
+  || die "package LICENSE does not match repository LICENSE"
 pass "extracted package layout"
 
 lr() {

@@ -9,10 +9,13 @@ synthetic **DEV** Formalys instance:
 - initial user: `alice`, designer, app `inventory`
 
 The launcher uses a sibling `formalys-web` binary and the host tools
-`python3`, OpenSSL, `curl` and `flock`. It works with Formalys **0.3**, **0.4** and **0.5**
-`formalys-web` binaries that keep the `init` / `issue` / `serve` CLI and
-public `GET /api/context`. It does not use Docker, does not talk to EMU, and
-does not require `sudo` or any system file edits.
+`python3`, OpenSSL, `curl` and `flock`. It works with Formalys **0.3**, **0.4**,
+**0.5**, **0.6** and **0.7** `formalys-web` binaries that keep the `init` /
+`issue` / `serve` CLI and public `GET /api/context`. The 0.7.0 `verify-backup`
+and `recover` commands run inside the launcher via embedded Python 3 stdlib and
+accept clean offline **schema 5** backups only. The launcher does not use
+Docker, does not talk to EMU, and does not require `sudo` or any system file
+edits.
 
 This is a local synthetic sandbox. It is not production hosting, not a public
 listener, and not an EMU migration.
@@ -44,10 +47,10 @@ launcher creates the directory with mode `0700` and files with a restrictive
 umask.
 
 State includes the SQLite database, the server certificate and key, the public
-CA certificate `tls/ca.crt`, the local designer key file, runtime PID identity
-and stopped backups. The launcher stores **only the public CA certificate**.
-It generates a local CA, signs a SAN certificate for `formalys.test`, then
-discards the CA private key.
+CA certificate `tls/ca.crt`, the local designer key file, runtime PID identity,
+stopped backups (`backups/`), and staged recovered copies (`recovered/`). The
+launcher stores **only the public CA certificate**. It generates a local CA,
+signs a SAN certificate for `formalys.test`, then discards the CA private key.
 
 Re-running `init` does not overwrite the database, certificates or designer
 key, and does not rotate the key.
@@ -62,6 +65,8 @@ Run these on the Home Server from the kit directory:
 ./formalys-home status
 ./formalys-home key
 ./formalys-home backup
+./formalys-home verify-backup formalys-20261219T060000Z
+./formalys-home recover formalys-20261219T060000Z
 ./formalys-home stop
 ```
 
@@ -71,7 +76,9 @@ Run these on the Home Server from the kit directory:
 | `start` | Start `formalys-web serve` detached on `127.0.0.1:18443`. After a reboot, run `start` again. |
 | `status` | If the owned process is running, fetch `GET /api/context` with verified HTTPS. |
 | `stop` | Signal the server only after verifying the owned PID, `/proc` start time, executable and exact database path. |
-| `backup` | Copy the stopped database, and any SQLite sidecar files, into a new `backups/formalys-<UTC time>` directory under the state directory. Refuses while the server or its port is live. |
+| `backup` | Copy the stopped database, and any SQLite sidecar files, into a new `backups/formalys-<UTC time>` directory under the state directory. Refuses while the server or its port is live. Unchanged in 0.7.0. |
+| `verify-backup NAME` | Verify a trusted stopped schema 5 backup at `$FORMALYS_HOME/backups/NAME/formalys.db` using a private scratch copy without modifying the backup or live database. Refuses while the server or port `18443` is live. |
+| `recover NAME` | Run all `verify-backup` checks and publish a cleaned `0600` database only to `$FORMALYS_HOME/recovered/NAME/formalys.db` (no overwrite, no automatic activation). Clears `sessions` and `import_previews` in the copy only. |
 | `key` | Print the local designer key. This is the only command that prints the key. |
 
 `status` uses:
@@ -89,18 +96,120 @@ verification stays on.
 The designer key is written to a `0600` file during `init` and is never
 logged. Do not paste it into chat, tickets or shell history files you share.
 
-## Manual upgrade from 0.4 to 0.5 with the same state
+## Verify and recover a stopped backup (0.7.0)
 
-Use this to move the Home kit from a 0.4 `formalys-web` to a 0.5 binary on the same database, keys and certificates. Nothing is re-initialised, and the designer key does not change. Run these from the kit directory:
+Use `verify-backup` and `recover` on **trusted stopped backups** inside an
+already initialized, stopped Home state directory containing synthetic private
+data only. `backup` itself is unchanged.
+
+```bash
+./formalys-home stop
+./formalys-home verify-backup formalys-20261219T060000Z
+./formalys-home recover formalys-20261219T060000Z
+```
+
+### Prerequisites and accepted backup names
+
+- The Home state directory must already be initialized and **stopped**. Both
+  commands hold the launcher lock (`$FORMALYS_HOME/lock`) and refuse if the
+  owned server is running, a PID record points to a live process, or
+  `127.0.0.1:18443` has an active listener.
+- `NAME` must be the **basename only** of a directory under
+  `$FORMALYS_HOME/backups/`, matching `formalys-YYYYMMDDTHHMMSSZ` with an
+  optional `-<digits>` suffix (for example `formalys-20261219T060000Z` or
+  `formalys-20261219T060000Z-12345`). Path separators, `..`, and symlinks are
+  rejected.
+
+### What `verify-backup NAME` checks
+
+`verify-backup` reads `$FORMALYS_HOME/backups/NAME/formalys.db` via a private
+scratch copy (using embedded Python 3 stdlib `sqlite3`) and rejects the backup
+if any of the following fail:
+
+- **Clean single-file backup layout**: the backup directory and `formalys.db`
+  must be non-symlink regular entries, with **no unexpected files and no SQLite
+  sidecar files** (`-wal`, `-shm`, `-journal`, etc.).
+- **SQLite integrity and schema 5**: `PRAGMA integrity_check` and
+  `PRAGMA foreign_key_check` must pass; the database must be schema version 5
+  with all expected schema 5 tables (`web_identity`, `forms`, `principals`,
+  `sessions`, `events`, `records`, `catalogs`, `import_previews`,
+  `form_history`) and matching current `forms` / `form_history` state.
+- **Home identity**: `web_identity` must match `home`, `DEV`, and
+  `https://formalys.test:18443`.
+- **Current key match**: the backup's `alice` designer (`inventory`) key digest
+  must match the **current** local key file (`$FORMALYS_HOME/alice-designer.key`).
+
+`verify-backup` never modifies the source backup or the live
+`$FORMALYS_HOME/formalys.db`, and never logs secrets or raw database details.
+
+### What `recover NAME` publishes
+
+`recover` runs all `verify-backup` checks, then prepares a cleaned copy:
+
+- Publishes **only** a new `$FORMALYS_HOME/recovered/NAME/formalys.db` with
+  mode `0600` inside `0700` private directories.
+- **No overwrite**: refuses if `$FORMALYS_HOME/recovered/NAME` already exists.
+- **Cleaned transient state**: clears `sessions` and `import_previews` in the
+  recovered copy only so old sessions and pending import previews cannot be
+  replayed.
+- **Retained application data**: preserves `records`, `events`, `principals`
+  (roles and grants), `forms`, `catalogs`, and `form_history` from the backup.
+- Never modifies the source backup or the live `$FORMALYS_HOME/formalys.db`,
+  and never logs secrets or raw database details.
+- **No automatic activation**: `recover` does **not** swap the live database or
+  start the server.
+
+### Manual activation
+
+If you decide to activate a recovered copy:
+
+1. Confirm the server is stopped (`./formalys-home stop`, then
+   `./formalys-home status`).
+2. Move the current `$FORMALYS_HOME/formalys.db` and any SQLite sidecar files
+   (`-wal`, `-shm`, `-journal`) into a separate private backup directory outside
+   git. Never mix sidecars from the previous live database with the recovered
+   file.
+3. Copy `$FORMALYS_HOME/recovered/NAME/formalys.db` to
+   `$FORMALYS_HOME/formalys.db` with mode `0600`.
+4. Start the server with `./formalys-home start` and verify with
+   `./formalys-home status`.
+5. Immediately review restored users, roles and grants (see below). Any data
+   written after the backup timestamp is discarded once activated.
+
+### Restored roles, current key and recovery limitations
+
+- **Restored roles and grants risk**: because `recover` keeps `principals`
+  (roles, `app_admin`, `editor` grants and principal key digests) from backup
+  time, activating a recovered database **reinstates any user keys, app-admin
+  privileges or viewer editor grants that were revoked, downgraded or rotated
+  after the backup was taken**. Clearing `sessions` and `import_previews`
+  forces fresh login and fresh import previews, but previously valid keys still
+  present in the backup can sign in again after activation. Audit principals
+  and revoke or reissue affected keys immediately after activating a recovered
+  database.
+- **Current key requirement**: verification checks the backup against the
+  current `$FORMALYS_HOME/alice-designer.key`. Backups from another Home
+  directory, from before re-initialization, or from before rotating `alice`'s
+  key are rejected.
+- **Trusted stopped backups only**: intended only for trusted private offline
+  backups of synthetic data. Do not pass untrusted SQLite files. Hot/online
+  backups, pre-schema-5 backups, and backups containing SQLite sidecars
+  (`-wal`, `-shm`, `-journal`) are rejected.
+- **Database only**: `verify-backup` and `recover` do not check or recover TLS
+  certificates, `server.key` or `alice-designer.key`.
+
+## Manual upgrade from 0.4 to 0.5–0.7 with the same state
+
+Use this to move the Home kit from a 0.4 `formalys-web` to a 0.5, 0.6 or 0.7 binary on the same database, keys and certificates (0.5, 0.6 and 0.7 all use schema 5, so moving between 0.5/0.6 and 0.7 needs no schema migration). Nothing is re-initialised, and the designer key does not change. Run these from the kit directory:
 
 1. Stop the server with `./formalys-home stop`, then run `./formalys-home status` and confirm it reports no running server.
 2. Back up while stopped with `./formalys-home backup`. Note the `backup: <dir>` path it prints, under `$FORMALYS_HOME/backups/`.
-3. Keep the 0.4 binary: move the current `formalys-web` out of the kit into a private location outside git. Copy the 0.5 release `formalys-web` into the same kit directory and make it executable. Do not copy, edit or delete anything in the state directory.
-4. Start with `./formalys-home start`. On first open, the 0.5 binary upgrades schema 4 to schema 5 in one transaction and seeds form history. Records, catalog, keys and the certificate are unchanged.
+3. Keep the 0.4 binary: move the current `formalys-web` out of the kit into a private location outside git. Copy the 0.7.0 (or 0.5+) release `formalys-web` (and updated `formalys-home`) into the same kit directory and make them executable. Do not copy, edit or delete anything in the state directory.
+4. Start with `./formalys-home start`. On first open, the 0.5+ binary upgrades schema 4 to schema 5 in one transaction and seeds form history. Records, catalog, keys and the certificate are unchanged.
 5. Check with `./formalys-home status`, which must return `{"env":"DEV","instance":"home","origin":"https://formalys.test:18443"}` over verified HTTPS. Then sign in with `./formalys-home key` in the separate test profile, open **Designer** for `inventory`, and confirm **Form history** lists the current revision once, with no user.
 6. Keep the backup until the Home instance has been checked.
 
-**Rollback.** If step 4 or 5 fails, run `./formalys-home stop`. Copy the backed-up `formalys.db` (and any sidecar files that were in the backup) back into `$FORMALYS_HOME` with mode `0600`, put the 0.4 binary back in the kit, then run `./formalys-home start`. Never start the 0.4 binary on a database that 0.5 has opened unless the backup has been restored first. Rolling back discards anything saved after the backup.
+**Rollback.** If step 4 or 5 fails, run `./formalys-home stop`. Copy the backed-up `formalys.db` (and any sidecar files that were in the backup) back into `$FORMALYS_HOME` with mode `0600`, put the 0.4 binary back in the kit, then run `./formalys-home start`. Never start the 0.4 binary on a database that 0.5+ has opened unless the backup has been restored first. Rolling back discards anything saved after the backup.
 
 ## Open the studio on the Home Server
 
@@ -180,3 +289,8 @@ The expected JSON is:
   replacement certificate. If the server certificate expires, keep a stopped
   backup and initialize a new `FORMALYS_HOME`.
 - No TLS verification bypasses.
+- `verify-backup` and `recover` require trusted stopped clean schema 5 backups
+  (no sidecars or extra files), match only the current `alice` designer key, do
+  not overwrite existing `recovered/NAME` outputs, do not recover TLS or key
+  files, and never activate a recovered database automatically. Activating a
+  recovered copy restores roles, grants and keys as they were at backup time.

@@ -14,6 +14,7 @@ RUN install -d -o 10001 -g 10001 -m 0700 /data
 # Program files stay root-owned, so the runtime user cannot change them.
 WORKDIR /opt/formalys
 COPY --chmod=0755 entrypoint.sh formalys-home formalys-web ./
+COPY --chmod=0644 LICENSE ./
 
 ENV FORMALYS_HOME=/data/home
 

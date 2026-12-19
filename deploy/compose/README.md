@@ -1,4 +1,4 @@
-# Formalys Home บน Docker Compose (0.6.0)
+# Formalys Home บน Docker Compose (0.7.0)
 
 คู่มือนี้อ่านจบในตัวเองได้ ไม่ต้องเปิดไฟล์อื่นเพื่อเริ่มใช้งาน
 
@@ -32,9 +32,9 @@
 **2.1 เข้าโฟลเดอร์ชุดติดตั้งและเริ่มบริการ**
 
 ```bash
-sha256sum -c formalys-compose-0.6.0-linux-x86_64.tar.gz.sha256
-tar -xzf formalys-compose-0.6.0-linux-x86_64.tar.gz
-cd formalys-compose-0.6.0-linux-x86_64
+sha256sum -c formalys-compose-0.7.0-linux-x86_64.tar.gz.sha256
+tar -xzf formalys-compose-0.7.0-linux-x86_64.tar.gz
+cd formalys-compose-0.7.0-linux-x86_64
 docker compose -p formalys-home up -d --build --wait
 ```
 
@@ -117,6 +117,8 @@ docker volume ls | grep formalys-home
 | ลบคอนเทนเนอร์ | `down` | volume ยังอยู่ ใช้ได้ตามปกติ |
 | พิมพ์ key | `exec -T formalys ./formalys-home key` | ดูข้อ 2.2 |
 | ดึง CA | `exec -T formalys cat /data/home/tls/ca.crt` | ดูข้อ 2.3 |
+| ตรวจสอบ backup (ขณะหยุด) | `run --rm --no-deps formalys verify-backup <NAME>` | ดูหัวข้อ 8 (ต้องหยุด `formalys` ก่อน) |
+| เตรียมไฟล์กู้คืน (ขณะหยุด) | `run --rm --no-deps formalys recover <NAME>` | ดูหัวข้อ 8 (ไม่สลับใช้งานอัตโนมัติ) |
 
 **ห้ามใช้ `down -v`** คำสั่งนี้ลบ volume ทั้งหมด รวมฐานข้อมูล key รหัส TLS และ backup ที่เก็บไว้ในนั้น ไม่มีทางกู้คืน
 
@@ -182,7 +184,7 @@ docker compose -p formalys-home stop formalys
 docker compose -p formalys-home run --rm --no-deps formalys backup
 ```
 
-ผลลัพธ์จะพิมพ์บรรทัด `backup: <path>` โดย path อยู่ภายใน volume ใต้ `/data/home/backups/formalys-<เวลา UTC>` ซึ่งเป็นรูปแบบเดียวกับชุด native
+ผลลัพธ์จะพิมพ์บรรทัด `backup: <path>` โดย path อยู่ภายใน volume ใต้ `/data/home/backups/formalys-<เวลา UTC>` ซึ่งเป็นรูปแบบเดียวกับชุด native (พฤติกรรมของคำสั่ง `backup` ไม่เปลี่ยนใน 0.7.0) หากต้องการตรวจสอบหรือเตรียมไฟล์กู้คืนจาก backup นี้ ให้ดูหัวข้อ 8 (หมายเหตุ: `verify-backup` และ `recover` รับเฉพาะ backup แบบไฟล์เดี่ยว schema 5 ที่ไม่มีไฟล์ sidecar เช่น `-wal`, `-shm`, `-journal`)
 
 **7.3 เริ่มบริการกลับ**
 
@@ -212,15 +214,47 @@ docker compose -p formalys-home cp formalys:/data/home/backups/. ./offhost-backu
 
 ---
 
-## 8. Restore และ rollback
+## 8. ตรวจสอบ backup, เตรียมไฟล์กู้คืน (0.7.0) และ Restore / Rollback
 
-ใช้เมื่อต้องย้อนข้อมูลกลับ หรือเมื่ออัปเกรดแล้วไม่ผ่าน การ restore จะทับข้อมูลปัจจุบันทั้งหมดที่บันทึกไว้หลัง backup
+ตั้งแต่เวอร์ชัน **0.7.0** entrypoint ของ Compose ส่งต่อคำสั่ง `verify-backup <NAME>` และ `recover <NAME>` ไปยัง `./formalys-home` เพื่อตรวจและเตรียมไฟล์ฐานข้อมูลแบบ offline จาก **backup ที่เชื่อถือได้ซึ่งสร้างขณะบริการหยุดแล้ว (trusted stopped backup)** ของข้อมูลสังเคราะห์ใน state ส่วนตัวเท่านั้น
+
+### 8.1 เงื่อนไขและรูปแบบชื่อ backup
+
+- ต้องเป็น Home ที่ `init` ไว้แล้ว และ**หยุดบริการอยู่เท่านั้น** คำสั่งจะถือ lock ของ launcher และปฏิเสธหากเซิร์ฟเวอร์ยังทำงานอยู่ มี PID ที่ยังทำงาน หรือพอร์ต `127.0.0.1:18443` ยังถูกใช้งาน
+- `<NAME>` ต้องเป็น**ชื่อโฟลเดอร์ basename เท่านั้น** ใต้ `/data/home/backups/` ตามรูปแบบ `formalys-YYYYMMDDTHHMMSSZ` (อาจมี `-<ตัวเลข>` ต่อท้าย เช่น `formalys-20261219T060000Z` หรือ `formalys-20261219T060000Z-12345`) ระบบปฏิเสธ path ที่มี `/`, `..` หรือ symlink
+
+```bash
+docker compose -p formalys-home stop formalys
+docker compose -p formalys-home run --rm --no-deps formalys verify-backup formalys-20261219T060000Z
+docker compose -p formalys-home run --rm --no-deps formalys recover formalys-20261219T060000Z
+```
+
+### 8.2 การทำงานของ `verify-backup <NAME>` และ `recover <NAME>`
+
+- **`verify-backup <NAME>`**: ตรวจเฉพาะไฟล์ `/data/home/backups/<NAME>/formalys.db` โดยคัดลอกไปตรวจในไฟล์ชั่วคราวส่วนตัวด้วย Python 3 stdlib (`sqlite3`) และปฏิเสธหากพบ symlink, ไฟล์ไม่ปกติ, ไฟล์แปลกปลอม, ไฟล์ sidecar ของ SQLite (`-wal`, `-shm`, `-journal`), ฐานข้อมูลเสียหาย (`integrity_check` / `foreign_key_check` ไม่ผ่าน), ไม่ใช่ schema 5 หรือตารางไม่ครบ (`web_identity`, `forms`, `principals`, `sessions`, `events`, `records`, `catalogs`, `import_previews`, `form_history`), ฟอร์มปัจจุบันไม่สอดคล้องกับ `form_history`, ตัวตน Home ไม่ตรง (`home`, `DEV`, `https://formalys.test:18443`) หรือ digest ของคีย์ `alice` (`designer`, `inventory`) ไม่ตรงกับ**คีย์ปัจจุบัน** (`/data/home/alice-designer.key`)
+  - **ไม่แก้ไข**ไฟล์ backup ต้นทางและไม่แก้ไขฐานข้อมูลที่ใช้งานอยู่ และไม่พิมพ์ความลับหรือข้อมูลดิบจากฐานข้อมูลลง log
+- **`recover <NAME>`**: รันการตรวจทั้งหมดเหมือน `verify-backup <NAME>` แล้วสร้างไฟล์ฐานข้อมูลใหม่ที่ทำความสะอาดแล้ว**เฉพาะที่** `/data/home/recovered/<NAME>/formalys.db` (สิทธิ์ `0600` ภายในไดเรกทอรีส่วนตัว `0700`)
+  - **ไม่เขียนทับ**: ปฏิเสธหาก `/data/home/recovered/<NAME>` มีอยู่แล้ว
+  - **ล้างข้อมูลชั่วคราวในสำเนาที่กู้คืนเท่านั้น**: ล้างตาราง `sessions` และ `import_previews` เพื่อป้องกันการนำเซสชันเก่าหรือ import preview ที่ค้างอยู่กลับมาใช้
+  - **คงข้อมูลหลักไว้**: เก็บ `records`, `events`, สิทธิ์/บทบาท (`principals` และ grants), `forms`, `catalogs` และ `form_history` ตามสภาพ ณ เวลาที่ทำ backup
+  - **ไม่แก้ไข** backup ต้นทางและไม่แตะฐานข้อมูลจริง และ**ไม่สลับมาใช้งานอัตโนมัติ (no automatic activation)**
+
+### 8.3 ความเสี่ยงจากสิทธิ์ที่ถูกย้อนกลับและข้อจำกัดสำคัญ
+
+- **ความเสี่ยงจากบทบาทและสิทธิ์ที่ถูกย้อนกลับ (Restored roles & grants risks)**: เนื่องจากไฟล์ที่กู้คืนคงตาราง `principals` (บทบาท `role`, สิทธิ์ `app_admin`, สิทธิ์ `editor` ของ viewer และ key digest) ตามเวลาที่ทำ backup หากนำไฟล์ที่กู้คืนมาสลับใช้งานจริง **คีย์ผู้ใช้ สิทธิ์ app-admin หรือสิทธิ์แก้ไขข้อมูลของ viewer ที่ถูกเพิกถอน ลดสิทธิ์ หรือหมุนเวียนไปหลังเวลา backup จะกลับมามีผลอีกครั้ง** แม้ `sessions` และ `import_previews` จะถูกล้างแล้ว (บังคับให้ลงชื่อเข้าใช้ใหม่และ preview ใหม่) แต่คีย์เดิมที่ยังอยู่ใน backup จะลงชื่อเข้าใช้ได้อีกทันทีหลังเปิดใช้งาน ผู้ดูแลจึงต้องตรวจสอบรายชื่อผู้ใช้และสิทธิ์ทันทีหลังเปิดใช้งาน และเพิกถอนหรือออกคีย์ใหม่ตามความจำเป็น
+- **ต้องตรงกับคีย์ปัจจุบัน**: ทั้งสองคำสั่งตรวจเทียบกับ `/data/home/alice-designer.key` ปัจจุบัน backup จาก volume/instance อื่น จากก่อนสร้าง state ใหม่ หรือจากก่อนเปลี่ยนคีย์ `alice` จะถูกปฏิเสธ
+- **รับเฉพาะ trusted stopped backup แบบสะอาด**: ใช้ได้กับ backup ส่วนตัวที่สร้างขณะหยุดของข้อมูลสังเคราะห์เท่านั้น ห้ามใช้กับไฟล์ SQLite จากแหล่งที่ไม่น่าเชื่อถือ ไม่รองรับ hot backup, schema เก่ากว่า schema 5 หรือ backup ที่มีไฟล์ sidecar (`-wal`, `-shm`, `-journal`)
+- **กู้คืนเฉพาะฐานข้อมูล**: ไม่ตรวจและไม่กู้คืนไฟล์ใบรับรอง TLS (`tls/ca.crt`, `tls/server.crt`, `tls/server.key`) หรือไฟล์คีย์ `alice-designer.key`
+
+### 8.4 การสลับใช้งานด้วยตนเอง (Manual activation) และ Rollback
+
+ใช้เมื่อผู้ดูแลตัดสินใจเปิดใช้งานไฟล์จาก `/data/home/recovered/<NAME>/formalys.db` หรือต้องย้อนข้อมูลกลับ/ย้อนเวอร์ชัน การสลับไฟล์จะทับข้อมูลปัจจุบันทั้งหมดที่บันทึกไว้หลัง backup
 
 1. หยุดบริการ: `docker compose -p formalys-home stop formalys`
 2. เก็บสำเนาสถานะปัจจุบันทั้งชุดก่อนกู้ วิธีนี้ใช้กับ volume เดิมที่ยังมีคีย์และใบรับรองตรงกับฐานข้อมูลเท่านั้น
-3. ใช้บัญชีเจ้าของข้อมูล UID/GID 10001 ย้ายไฟล์ `formalys.db` รวมถึงไฟล์ `-wal`, `-shm`, `-journal` ที่มีอยู่ออกจาก `/data/home` ไปเก็บในไดเรกทอรีสำรองใหม่ แล้วคัดลอกไฟล์ฐานข้อมูลและไฟล์ประกอบจาก backup ชุดเดียวกันกลับมา ตั้งสิทธิ์ไฟล์เป็น `0600` และตรวจเจ้าของก่อนเปิดบริการ ห้ามผสมไฟล์จากคนละชุด
+3. ใช้บัญชีเจ้าของข้อมูล UID/GID 10001 ย้ายไฟล์ `formalys.db` รวมถึงไฟล์ `-wal`, `-shm`, `-journal` ที่มีอยู่ออกจาก `/data/home` ไปเก็บในไดเรกทอรีสำรองใหม่ จากนั้นคัดลอกไฟล์ที่กู้คืน `/data/home/recovered/<NAME>/formalys.db` (หรือไฟล์จาก backup ชุดเดียวกันในกรณี rollback เวอร์ชันเก่ากว่า schema 5) มาวางเป็น `/data/home/formalys.db` ตั้งสิทธิ์ไฟล์เป็น `0600` และตรวจเจ้าของก่อนเปิดบริการ ห้ามผสมไฟล์ sidecar จากฐานข้อมูลเดิมกับไฟล์ที่กู้คืน
 4. ถ้าต้อง rollback เวอร์ชัน ให้นำ package เวอร์ชันเก่ากลับมาและ build ใหม่ (ดูหัวข้อ 9) **ห้ามเปิดฐานข้อมูลที่เวอร์ชันใหม่เปิดแล้วด้วยเวอร์ชันเก่า** ต้อง restore backup ก่อนเสมอ
-5. เริ่มบริการ: `docker compose -p formalys-home up -d --build --wait` แล้วตรวจด้วยข้อ 2.4
+5. เริ่มบริการ: `docker compose -p formalys-home up -d --build --wait` แล้วตรวจด้วยข้อ 2.4 จากนั้นตรวจสอบบทบาท สิทธิ์ และคีย์ของผู้ใช้ทันทีตามข้อ 8.3
 
 ---
 
@@ -279,12 +313,14 @@ docker compose -p formalys-home cp formalys:/data/home/backups/. ./offhost-backu
 - รองรับหนึ่ง Home instance ต่อโฮสต์ เพราะ origin และพอร์ตคงที่
 - ไม่มีการเชื่อมต่อ EMU ไม่มี deploy ออกภายนอก และไม่มีการแจ้งเตือนหรือ monitoring
 - ไม่มีการย้ายข้อมูลจากชุด native โดยอัตโนมัติ และไม่มีการต่ออายุใบรับรองโดยอัตโนมัติ
+- `verify-backup` และ `recover` ใช้ได้เฉพาะกับ backup ที่เชื่อถือได้ซึ่งสร้างขณะหยุด (schema 5 เดี่ยว ไม่มี sidecar) ต้องตรงกับคีย์ `alice` ปัจจุบัน ไม่เขียนทับผลลัพธ์เดิมใน `/data/home/recovered/<NAME>` ไม่กู้คืนไฟล์ TLS/คีย์ และไม่สลับใช้งานอัตโนมัติ
+- การสลับใช้ไฟล์ที่กู้คืนจะย้อนบทบาท สิทธิ์ และคีย์ผู้ใช้กลับไปตามเวลาที่ทำ backup จึงต้องตรวจสอบและเพิกถอนสิทธิ์ที่เปลี่ยนภายหลังด้วยตนเอง
 
 ---
 
 ## 12. สถานะการตรวจสอบ
 
-ณ การปล่อย 0.6.0 ชุดนี้ตรวจได้เฉพาะส่วนที่ไม่ต้องใช้ Docker daemon ได้แก่ entrypoint ที่ทดสอบจาก path ที่ stage ไว้โดยตรง และการตรวจ `docker compose config` ยังไม่มีการทดสอบ `docker compose up`, `run` และ backup บนเครื่องที่มี Docker daemon จริง ก่อนใช้งานจริงให้ทำขั้นตอนเหล่านี้บนเครื่องทดสอบก่อนเสมอ
+ณ การปล่อย 0.7.0 การตรวจในสภาพแวดล้อมที่ไม่มี Docker daemon ครอบคลุม `scripts/test-recovery.sh` (ทดสอบ `verify-backup` และ `recover` ของ `formalys-home` ในไดเรกทอรีชั่วคราวส่วนตัว), การทดสอบ entrypoint จาก path ที่ stage ไว้โดยตรง และการตรวจ `docker compose config` ส่วนการทดสอบ `docker compose up`, `run` (`backup`, `verify-backup`, `recover`) และ `scripts/test-compose.sh` บนเครื่องที่มี Docker Engine จริงยังไม่ได้รันในรอบนี้ ก่อนใช้งานจริงให้ทำขั้นตอนเหล่านี้บนเครื่องทดสอบก่อนเสมอ
 
 ---
 
@@ -293,6 +329,6 @@ docker compose -p formalys-home cp formalys:/data/home/backups/. ./offhost-backu
 สำหรับผู้พัฒนาที่จะ build package เอง (รายละเอียดคำสั่งอยู่ที่ root `README.md`)
 
 - ต้องมี `formalys-web` เป็นไบนารีสถิต (static) สำหรับ Linux x86_64 ที่ build จากซอร์สด้วย `--locked`
-- ใช้สคริปต์ `scripts/package-compose.sh BINARY VERSION OUTPUT_DIR` เพื่อสร้างไฟล์ `formalys-compose-0.6.0-linux-x86_64.tar.gz` และ checksum
-- ใช้สคริปต์ `scripts/test-compose.sh ARCHIVE` เพื่อตรวจ package ก่อนนำไปใช้
+- ใช้สคริปต์ `scripts/package-compose.sh BINARY VERSION OUTPUT_DIR` เพื่อสร้างไฟล์ `formalys-compose-0.7.0-linux-x86_64.tar.gz` และ checksum (โครงสร้างไฟล์ทั้ง 7 ไฟล์ใน archive ไม่เปลี่ยนจาก 0.6.0)
+- ใช้สคริปต์ `scripts/test-compose.sh ARCHIVE` เพื่อตรวจ package และ `scripts/test-recovery.sh BINARY` เพื่อตรวจคำสั่ง `verify-backup` และ `recover` ก่อนนำไปใช้
 - ห้ามนำไบนารีหรือ state ที่ build ไว้ในเครื่องพัฒนาไปใส่ใน git
