@@ -24,7 +24,9 @@ const SPENT: Error = Error(409, "change preview expired or already used, preview
 const STALE: Error = Error(409, "app changed since the preview, preview again");
 /// The most apps one impact summary assesses.
 pub(super) const MAX_IMPACT_APPS: usize = 1000;
-const TOO_MANY_APPS: Error = Error(413, "too many apps bound to this core, at most 1000");
+// Keep the number in step with MAX_IMPACT_APPS (a test checks it).
+pub(super) const TOO_MANY_APPS: Error =
+    Error(413, "too many apps bound to this core, at most 1000");
 const NEXT_STEP: &str = "Read only. Move one app at a time with core-change-preview APP CORE VERSION, then core-change-apply TOKEN.";
 /// The blocker categories of an impact summary, in report order: name, the
 /// blocker codes it covers and what to do about them.
@@ -182,6 +184,21 @@ pub(super) fn impact_within(
                 categories.push(*category);
             }
         }
+        // Every blocker code the assessment emits belongs to a category.
+        let covered: usize = blockers.as_array().map_or(0, |b| {
+            b.iter()
+                .filter(|b| {
+                    CATEGORIES.iter().any(|(_, codes, _)| {
+                        b["code"].as_str().is_some_and(|code| codes.contains(&code))
+                    })
+                })
+                .count()
+        });
+        debug_assert_eq!(
+            covered,
+            blockers.as_array().map_or(0, Vec::len),
+            "uncategorised blocker code"
+        );
         apps.push(json!({"app":app,"from_version":seen["from_version"],
             "app_revision":seen["app_revision"],"direction":seen["direction"],
             "outcome":seen["outcome"],"blockers":blockers,"categories":categories}));

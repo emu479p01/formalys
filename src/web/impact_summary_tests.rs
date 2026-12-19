@@ -232,6 +232,12 @@ fn a_mixed_core_is_counted_by_outcome_and_category() {
         assert_eq!(found["outcome"], outcome, "{name}");
         assert_eq!(found["categories"], categories, "{name}");
         assert_eq!(found.as_object().unwrap().len(), 7, "{found}");
+        // A blocked app always names at least one category.
+        assert_eq!(
+            outcome == "blocked",
+            !found["categories"].as_array().unwrap().is_empty(),
+            "{name}"
+        );
     }
     assert_eq!(
         codes(entry(&reply, "bravo")),
@@ -393,6 +399,11 @@ fn only_dev_and_only_published_versions_are_summarised() {
 #[test]
 fn more_apps_than_the_cap_are_refused_before_any_is_read() {
     assert_eq!(operator::MAX_IMPACT_APPS, 1000);
+    assert!(
+        operator::TOO_MANY_APPS
+            .1
+            .ends_with(&format!("at most {}", operator::MAX_IMPACT_APPS))
+    );
     let mut fleet = fleet();
     let lab = &mut fleet.lab;
     let within = |lab: &mut Lab, cap| operator::impact_within(&mut lab.db, &lab.c, "asset", 3, cap);

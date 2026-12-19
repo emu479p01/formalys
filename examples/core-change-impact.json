@@ -1,74 +1,74 @@
 {
-  "ok": true,
-  "core": "asset",
-  "version": 2,
-  "read_only": true,
-  "apps_total": 3,
-  "counts": {
-    "safe": 1,
-    "blocked": 1,
-    "unchanged": 1
-  },
-  "blocker_categories": [
-    {
-      "category": "data",
-      "apps": 1,
-      "blockers": 1,
-      "action": "Clear, migrate or fill the named field values in the app's records, or keep the current version."
-    },
-    {
-      "category": "views",
-      "apps": 1,
-      "blockers": 1,
-      "action": "Update or delete the saved views that use the named field or option."
-    }
-  ],
   "apps": [
     {
       "app": "archive",
-      "from_version": 2,
       "app_revision": 5,
-      "direction": "unchanged",
-      "outcome": "unchanged",
       "blockers": [],
-      "categories": []
+      "categories": [],
+      "direction": "unchanged",
+      "from_version": 2,
+      "outcome": "unchanged"
     },
     {
       "app": "inventory",
-      "from_version": 1,
       "app_revision": 4,
-      "direction": "upgrade",
-      "outcome": "safe",
       "blockers": [],
-      "categories": []
+      "categories": [],
+      "direction": "upgrade",
+      "from_version": 1,
+      "outcome": "safe"
     },
     {
       "app": "repairs",
-      "from_version": 1,
       "app_revision": 7,
-      "direction": "upgrade",
-      "outcome": "blocked",
       "blockers": [
         {
           "code": "removed_field_has_values",
-          "message": "records store values in a removed field",
           "field": "isv.asset.serial",
           "label": "Serial",
+          "message": "records store values in a removed field",
           "records": 3
         },
         {
           "code": "removed_field_in_view",
-          "message": "a saved view uses a removed field",
           "field": "isv.asset.serial",
           "label": "Serial",
+          "message": "a saved view uses a removed field",
           "views": 1
         }
       ],
       "categories": [
         "data",
         "views"
-      ]
+      ],
+      "direction": "upgrade",
+      "from_version": 1,
+      "outcome": "blocked"
     }
   ],
-  "next_step": "Read only. Move one app at a time with core-change-preview APP CORE VERSION, then core-change-apply TOKEN."
+  "apps_total": 3,
+  "blocker_categories": [
+    {
+      "action": "Clear, migrate or fill the named field values in the app's records, or keep the current version.",
+      "apps": 1,
+      "blockers": 1,
+      "category": "data"
+    },
+    {
+      "action": "Update or delete the saved views that use the named field or option.",
+      "apps": 1,
+      "blockers": 1,
+      "category": "views"
+    }
+  ],
+  "core": "asset",
+  "counts": {
+    "blocked": 1,
+    "safe": 1,
+    "unchanged": 1
+  },
+  "next_step": "Read only. Move one app at a time with core-change-preview APP CORE VERSION, then core-change-apply TOKEN.",
+  "ok": true,
+  "read_only": true,
+  "version": 2
 }

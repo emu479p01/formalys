@@ -78,7 +78,8 @@ studio core-change-impact asset 2
 
 The command prints one JSON object on stdout. On a refusal it prints only the
 message on stderr and exits 1; the status codes below name the kind of refusal.
-The top level has these keys, in this order:
+Read it as JSON: the object is printed on one line with its keys in
+alphabetical order, so compare parsed values, not text. The top level has these keys:
 
 - `ok` is `true`, `core` is the core name and `version` is the target version.
 - `read_only` is always `true`.
@@ -92,7 +93,8 @@ The top level has these keys, in this order:
 - `apps` lists one entry for each app, ordered by app name.
 - `next_step` is the fixed text: `Read only. Move one app at a time with core-change-preview APP CORE VERSION, then core-change-apply TOKEN.`
 
-Each app entry is `{"app","from_version","app_revision","direction","outcome","blockers","categories"}`.
+Each app entry has the keys `app`, `from_version`, `app_revision`, `direction`,
+`outcome`, `blockers` and `categories`.
 `direction` and `outcome` have the same values as the Designer assessment:
 `upgrade`, `rollback` or `unchanged`, and `safe`, `blocked` or `unchanged`.
 `blockers` holds the same finding objects that the Designer and
