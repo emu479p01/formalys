@@ -70,18 +70,26 @@ const NEW_REQUIRED: Error = Error(422, "new fields in a layer must be optional")
 const BAD_ID: Error = Error(422, "unknown or duplicate field id");
 const CORRUPT: Error = Error(500, "invalid stored layers");
 
+/// The reason whose `detail` is a field label, not a field ID.
+pub const LABEL_CLASH: &str = "label collision between layers";
+/// The reason whose `detail` names a layer, not a field.
+pub const LIMIT_CLASH: &str = "composed form exceeds a title, label, option or field limit";
+
 /// Why layers do not compose. `detail` names what collides.
 #[derive(Debug)]
 pub struct Clash {
     pub reason: &'static str,
     pub detail: String,
+    /// The layer at which composition first fails.
+    pub layer: Layer,
 }
 
 impl Clash {
-    fn new(reason: &'static str, detail: &str) -> Self {
+    fn new(reason: &'static str, detail: &str, layer: Layer) -> Self {
         Self {
             reason,
             detail: detail.to_owned(),
+            layer,
         }
     }
 }
@@ -350,6 +358,19 @@ impl Stack {
             .map(|i| &mut self.overlays[i])
     }
 
+    /// Each overlay's layer, the IDs of the fields it adds and of the lower
+    /// fields it patches.
+    pub fn overlays(&self) -> impl Iterator<Item = (Layer, Vec<&str>, Vec<&str>)> {
+        Layer::OVERLAYS
+            .into_iter()
+            .zip(&self.overlays)
+            .map(|(layer, overlay)| {
+                let added = overlay.fields.iter().filter_map(|f| f.id.as_deref());
+                let patched = overlay.patches.keys().map(String::as_str);
+                (layer, added.collect(), patched.collect())
+            })
+    }
+
     /// Keep an existing app's title and fields, with their IDs, as its DEV layer.
     pub fn adopt(&mut self, form: &Form) {
         self.overlays[1] = Overlay {
@@ -379,13 +400,17 @@ impl Stack {
                     .fields
                     .iter_mut()
                     .find(|f| has_id(f, id))
-                    .ok_or_else(|| Clash::new("a layer overrides a missing field", id))?;
+                    .ok_or_else(|| Clash::new("a layer overrides a missing field", id, through))?;
                 if let Some(label) = &patch.label {
                     field.label.clone_from(label);
                 }
                 for option in &patch.options {
                     let list = field.options.as_mut().ok_or_else(|| {
-                        Clash::new("options appended to a field that is not a choice", id)
+                        Clash::new(
+                            "options appended to a field that is not a choice",
+                            id,
+                            through,
+                        )
                     })?;
                     // A lower layer can start supplying a choice already used above.
                     // Keep the patch so the higher layer retains its own contribution.
@@ -397,7 +422,7 @@ impl Stack {
             for field in &overlay.fields {
                 if view.fields.iter().any(|f| f.id == field.id) {
                     let id = field.id.as_deref().unwrap_or_default();
-                    return Err(Clash::new("field id collision between layers", id));
+                    return Err(Clash::new("field id collision between layers", id, through));
                 }
                 view.fields.push(field.clone());
                 view.owners.push(layer);
@@ -409,7 +434,7 @@ impl Stack {
             .iter()
             .find(|f| !labels.insert(f.label.to_lowercase()))
         {
-            return Err(Clash::new("label collision between layers", &twice.label));
+            return Err(Clash::new(LABEL_CLASH, &twice.label, through));
         }
         let form = Form {
             revision: 1,
@@ -417,10 +442,7 @@ impl Stack {
             fields: view.fields.clone(),
         };
         if !form.valid() {
-            return Err(Clash::new(
-                "composed form exceeds a title, label, option or field limit",
-                through.name(),
-            ));
+            return Err(Clash::new(LIMIT_CLASH, through.name(), through));
         }
         Ok(view)
     }
