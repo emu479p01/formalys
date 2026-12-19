@@ -1,6 +1,7 @@
 mod catalog;
 mod db;
 mod form;
+mod history;
 mod records;
 mod transfer;
 mod validation;
@@ -158,6 +159,8 @@ fn routes(state: Shared) -> Router {
         .route("/api/logout", post(api))
         .route("/api/form", get(api).post(api))
         .route("/api/audit", get(api))
+        .route("/api/history", get(api))
+        .route("/api/restore", post(api))
         .route("/api/records", get(api).post(api))
         .route("/api/members", get(api).post(api))
         .fallback(|| async { Error(404, "not found") })
@@ -260,6 +263,12 @@ async fn api(
         let action = match uri.path() {
             "/api/logout" => Action::Logout,
             "/api/audit" => Action::Audit,
+            "/api/history" => Action::History(
+                axum::extract::Query::try_from_uri(&uri)
+                    .map_err(|_| Error(422, "invalid query"))?
+                    .0,
+            ),
+            "/api/restore" => Action::Restore(bytes.to_vec()),
             "/api/records" if method == Method::POST => Action::Data(Data::Change(bytes.to_vec())),
             "/api/records" => Action::Data(Data::List(
                 axum::extract::Query::try_from_uri(&uri)
