@@ -407,6 +407,13 @@ let viewsListHits = 0;
 let viewsPostHits = 0;
 let lastViewsPost = null;
 let viewsPostError = null;
+const DESIGNER_LAYERS = ["ISV", "LOC", "DEV", "CUS"];
+const layerRank = (name) => DESIGNER_LAYERS.indexOf(name);
+let formBoundLayers = null;
+let formLayerTitles = { ISV: null, LOC: null, DEV: null, CUS: null };
+let lastFormGetLayer = null;
+let formLayerGetLog = [];
+let lastFormPostLayer = null;
 let auth = false,
   editable = true,
   form = {
@@ -820,6 +827,109 @@ w.fetch = async (path, opts) => {
       ),
     });
   }
+  if (path === "/api/form" || path.startsWith("/api/form?")) {
+    const url = new URL(path, "https://demo.test");
+    const layer = url.searchParams.get("layer");
+    const layersMeta = () =>
+      formBoundLayers ? structuredClone(formBoundLayers) : undefined;
+    const effectivePayload = () => {
+      const out = { ...form, editable };
+      const meta = layersMeta();
+      if (meta) out.layers = meta;
+      return out;
+    };
+    const layerView = (name) => {
+      const rank = layerRank(name);
+      const fields = form.fields.filter((f) => {
+        if (!f.id) return true;
+        const owner = formBoundLayers.owners[f.id] || "DEV";
+        return layerRank(owner) <= rank;
+      });
+      const title = formLayerTitles[name] ?? form.title;
+      return {
+        ...form,
+        title,
+        fields: structuredClone(fields),
+        editable,
+        layers: layersMeta(),
+      };
+    };
+    if (opts?.body) {
+      assert.equal(opts.headers["X-Formalys-Scope"], "alice/inventory");
+      lastFormPostLayer = layer;
+      const data = JSON.parse(opts.body);
+      if (data.revision !== form.revision)
+        return send({ error: "conflict" }, 409);
+      if (layer) {
+        if (!formBoundLayers || !DESIGNER_LAYERS.includes(layer))
+          return send({ error: "invalid layer" }, 422);
+        if (!formBoundLayers.editable.includes(layer))
+          return send({ error: "permission denied" }, 403);
+        if (data.fields) {
+          if (formSaveForceLocked)
+            return send({ error: "fields locked while records exist" }, 409);
+          const rank = layerRank(layer);
+          for (const field of data.fields) {
+            const idx = form.fields.findIndex((f) => f.id === field.id);
+            const owner = field.id
+              ? formBoundLayers.owners[field.id] || "DEV"
+              : layer;
+            if (field.id && layerRank(owner) < rank) {
+              if (idx < 0) continue;
+              form.fields[idx].label = field.label;
+              if (field.kind === "choice" && field.options) {
+                const base = form.fields[idx].options || [];
+                const next = field.options;
+                if (next.length >= base.length && base.every((o, i) => o === next[i]))
+                  form.fields[idx].options = [...next];
+              }
+              continue;
+            }
+            if (idx >= 0) {
+              form.fields[idx] = { ...form.fields[idx], ...field };
+            } else {
+              const copy = structuredClone(field);
+              issueFieldIds([copy]);
+              formBoundLayers.owners[copy.id] = layer;
+              form.fields.push(copy);
+            }
+          }
+        }
+        if (data.title) {
+          formLayerTitles[layer] = data.title;
+          if (layer === "CUS") form.title = data.title;
+        }
+        form.revision++;
+        return send(layerView(layer));
+      }
+      if (data.fields) {
+        if (formSaveForceLocked)
+          return send({ error: "fields locked while records exist" }, 409);
+        const beforeFields = structuredClone(form.fields);
+        if (rows.length && !fieldsEvolveCompatible(form, data))
+          return send({ error: "fields locked while records exist" }, 409);
+        form = { ...form, ...data, revision: form.revision + 1 };
+        if (rows.length) {
+          issueFieldIds(form.fields);
+          for (const row of rows)
+            row.values = projectRowValues(
+              beforeFields,
+              form.fields,
+              row.values,
+            );
+        } else issueFieldIds(form.fields);
+      } else form = { ...form, ...data, revision: form.revision + 1 };
+      return send(effectivePayload());
+    }
+    lastFormGetLayer = layer;
+    formLayerGetLog.push(layer);
+    if (layer) {
+      if (!formBoundLayers || !DESIGNER_LAYERS.includes(layer))
+        return send({ error: "invalid layer" }, 422);
+      return send(layerView(layer));
+    }
+    return send(effectivePayload());
+  }
   if (path === "/api/restore") {
     restoreAttempts++;
     const data = JSON.parse(opts.body);
@@ -844,30 +954,7 @@ w.fetch = async (path, opts) => {
     });
     return send({ ok: true, revision: form.revision });
   }
-  if (opts?.body) {
-    assert.equal(opts.headers["X-Formalys-Scope"], "alice/inventory");
-    const data = JSON.parse(opts.body);
-    if (data.revision !== form.revision)
-      return send({ error: "conflict" }, 409);
-    if (data.fields) {
-      if (formSaveForceLocked)
-        return send({ error: "fields locked while records exist" }, 409);
-      const beforeFields = structuredClone(form.fields);
-      if (rows.length && !fieldsEvolveCompatible(form, data))
-        return send({ error: "fields locked while records exist" }, 409);
-      form = { ...form, ...data, revision: form.revision + 1 };
-      if (rows.length) {
-        issueFieldIds(form.fields);
-        for (const row of rows)
-          row.values = projectRowValues(
-            beforeFields,
-            form.fields,
-            row.values,
-          );
-      } else issueFieldIds(form.fields);
-    } else form = { ...form, ...data, revision: form.revision + 1 };
-  }
-  return send({ ...form, editable });
+  throw new Error("Unhandled fetch path: " + path);
 };
 const tick = () => new Promise((r) => setImmediate(r));
 const flush = async (n = 4) => {
@@ -2550,8 +2637,119 @@ function fill(el, value) {
   const afterReload = d.querySelector(".data-table tbody tr");
   assert.equal(afterReload.cells[1].textContent, "Red");
   assert.equal(afterReload.cells[3].textContent, "W-1");
+  formBoundLayers = {
+    core: "core.inventory",
+    version: 2,
+    owners: {
+      "isv.item": "ISV",
+      "isv.color": "ISV",
+      "dev.notes": "DEV",
+    },
+    editable: ["DEV", "CUS"],
+  };
+  formLayerTitles = {
+    ISV: "Inventory",
+    LOC: null,
+    DEV: null,
+    CUS: "Catalog",
+  };
+  form.revision = 7;
+  form.title = "Catalog";
+  form.fields = [
+    {
+      id: "isv.item",
+      label: "Product",
+      kind: "text",
+      required: true,
+    },
+    {
+      id: "isv.color",
+      label: "Color",
+      kind: "choice",
+      required: false,
+      options: ["Red", "Blue"],
+    },
+    {
+      id: "dev.notes",
+      label: "Notes",
+      kind: "text",
+      required: false,
+    },
+  ];
+  rows = [{ id: 1, version: 1, values: ["W-1", "Red", "ok"] }];
+  lastFormGetLayer = null;
+  lastFormPostLayer = null;
+  formLayerGetLog = [];
+  await click("btn-reload");
+  await click("btn-confirm-yes");
+  await flush(16);
+  assert(!$("layer-selector").hidden, "bound form shows layer selector");
+  assert($("layer-cus").checked, "defaults to highest editable layer");
+  const badges = [...d.querySelectorAll(".field-owner-badge")].map(
+    (n) => n.textContent,
+  );
+  assert.deepEqual(badges, ["ISV", "ISV", "DEV"], "ownership badges");
+  const switchLayer = async (layer) => {
+    const input = $("layer-" + layer.toLowerCase());
+    input.checked = true;
+    input.dispatchEvent(new w.Event("change", { bubbles: true }));
+    if (!$("confirm-bar").hidden) await click("btn-confirm-yes");
+    await flush(20);
+  };
+  await switchLayer("ISV");
+  assert(formLayerGetLog.includes("ISV"), "ISV layer fetch");
+  assert(!$("readonly-banner").hidden, "ISV layer is read-only");
+  assert($("btn-save").hidden);
+  assert.equal($("field-list").children.length, 2, "ISV view scopes fields");
+  await switchLayer("DEV");
+  assert(formLayerGetLog.includes("DEV"), "DEV layer fetch");
+  assert($("readonly-banner").hidden);
+  assert(!$("btn-save").hidden);
+  assert.equal($("field-list").children.length, 3);
+  fill($("form-title-input"), "Catalog (DEV)");
+  const isvItemLabel = $("field-list").children[0].querySelector("input.text-input");
+  fill(isvItemLabel, "Item label at DEV");
+  await click("btn-save");
+  await flush(12);
+  assert.equal(lastFormPostLayer, "DEV");
+  assert.equal(form.fields[0].label, "Item label at DEV");
+  assert.equal(form.revision, 8);
+  await click("tab-records");
+  if (!$("confirm-bar").hidden) await click("btn-confirm-yes");
+  await flush(24);
+  assert.equal(form.title, "Catalog", "records keep effective title after layer save");
+  await click("tab-designer");
+  if (!$("confirm-bar").hidden) await click("btn-confirm-yes");
+  await flush(16);
+  await switchLayer("CUS");
+  fill($("form-title-input"), "Customer catalog");
+  await click("btn-save");
+  await flush(12);
+  assert.equal(lastFormPostLayer, "CUS");
+  assert.equal(form.title, "Customer catalog");
+  await click("tab-records");
+  if (!$("confirm-bar").hidden) await click("btn-confirm-yes");
+  await flush(24);
+  assert.equal(
+    formLayerGetLog[formLayerGetLog.length - 1],
+    null,
+    "records tab reload uses effective GET /api/form",
+  );
+  await click("tab-designer");
+  if (!$("confirm-bar").hidden) await click("btn-confirm-yes");
+  await flush(12);
+  await flush(12);
+  $("history-list").firstElementChild.click();
+  await flush(12);
+  assert(!$("history-compare").hidden);
+  assert(
+    $("btn-history-restore").hidden,
+    "bound apps disable single-form restore",
+  );
+  formBoundLayers = null;
+  formLayerTitles = { ISV: null, LOC: null, DEV: null, CUS: null };
   console.log(
-    "DOM pass: Designer, form history, catalog settings, choice/reference, compatible field evolution with records, stable field IDs with reorder, Records transfer, CSV import, App Admin, App Admin viewer lifecycle, record sort, record reports, record summary, summary field filter, saved record views",
+    "DOM pass: Designer, form history, catalog settings, choice/reference, compatible field evolution with records, stable field IDs with reorder, bound form layers, Records transfer, CSV import, App Admin, App Admin viewer lifecycle, record sort, record reports, record summary, summary field filter, saved record views",
   );
 })().catch((e) => {
   console.error(e);
