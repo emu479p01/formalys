@@ -1,0 +1,247 @@
+mod db;
+mod form;
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::{DefaultBodyLimit, Request, State},
+    http::{HeaderMap, Method, StatusCode, header},
+    middleware::{self, Next},
+    response::{Html, IntoResponse, Response},
+    routing::{get, post},
+};
+use db::{Action, Error, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::{
+    net::SocketAddr,
+    path::Path,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+#[derive(Serialize)]
+struct Context {
+    instance: String,
+    env: String,
+    origin: String,
+}
+struct Runtime {
+    context: Context,
+    db: Mutex<rusqlite::Connection>,
+    attempts: Mutex<Vec<Instant>>,
+    slots: tokio::sync::Semaphore,
+}
+type Shared = Arc<Runtime>;
+const COOKIE: &str = "__Host-formalys";
+const USAGE: &str = "formalys-web init|issue|serve DB INSTANCE DEV|UAT|PROD https://HOST.test:PORT [USER ROLE APP | CERT KEY]";
+impl IntoResponse for Error {
+    fn into_response(self) -> Response {
+        (
+            StatusCode::from_u16(self.0).unwrap(),
+            Json(json!({"error":self.1})),
+        )
+            .into_response()
+    }
+}
+impl Context {
+    fn port(&self) -> Result<u16> {
+        let bad = || Error(400, "expected DEV, UAT or PROD and https://HOST.test:PORT");
+        if !matches!(self.env.as_str(), "DEV" | "UAT" | "PROD") {
+            return Err(bad());
+        }
+        let (url, port) = self.origin.rsplit_once(':').ok_or_else(bad)?;
+        formalys::validate_context(&self.instance, url).map_err(|_| bad())?;
+        let n = port.parse::<u16>().map_err(|_| bad())?;
+        if n < 1024 || n.to_string() != port {
+            return Err(bad());
+        }
+        Ok(n)
+    }
+}
+pub async fn run(args: &[String]) -> Result<()> {
+    let [cmd, path, instance, env, origin, extra @ ..] = args else {
+        return Err(Error(400, USAGE));
+    };
+    let c = Context {
+        instance: instance.clone(),
+        env: env.clone(),
+        origin: origin.clone(),
+    };
+    let port = c.port()?;
+    let path = Path::new(path);
+    match (cmd.as_str(), extra) {
+        ("init", []) => {
+            db::open(path, &c, true)?;
+        }
+        ("issue", [user, role, app]) => {
+            let mut conn = db::open(path, &c, false)?;
+            println!("{}", db::issue(&mut conn, &c, user, role, app)?);
+        }
+        ("serve", [cert, key]) => {
+            let conn = db::open(path, &c, false)?;
+            let config = axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key)
+                .await
+                .map_err(|_| Error(400, "could not load TLS certificate and key"))?;
+            let runtime = Arc::new(Runtime {
+                context: c,
+                db: Mutex::new(conn),
+                attempts: Mutex::new(Vec::new()),
+                slots: tokio::sync::Semaphore::new(16),
+            });
+            let addr = SocketAddr::from(([127, 0, 0, 1], port));
+            eprintln!("Formalys {env} | {instance} | {origin} | loopback only");
+            axum_server::tls_rustls::bind_rustls(addr, config)
+                .first_request_timeout(Duration::from_secs(10))
+                .serve(routes(runtime).into_make_service())
+                .await
+                .map_err(|_| Error(500, "HTTPS server failed"))?;
+        }
+        _ => return Err(Error(400, USAGE)),
+    }
+    Ok(())
+}
+fn routes(state: Shared) -> Router {
+    Router::new()
+        .route(
+            "/",
+            get(|| async { Html(include_str!("../../web/index.html")) }),
+        )
+        .route(
+            "/app.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../../web/app.js"),
+                )
+            }),
+        )
+        .route(
+            "/style.css",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+                    include_str!("../../web/style.css"),
+                )
+            }),
+        )
+        .route(
+            "/api/context",
+            get(|State(s): State<Shared>| async move { Json(json!(s.context)) }),
+        )
+        .route("/api/login", post(api))
+        .route("/api/logout", post(api))
+        .route("/api/form", get(api).post(api))
+        .route("/api/audit", get(api))
+        .fallback(|| async { Error(404, "not found") })
+        .layer(DefaultBodyLimit::max(32768))
+        .layer(middleware::from_fn_with_state(state.clone(), guard))
+        .with_state(state)
+}
+fn single<'a>(h: &'a HeaderMap, name: header::HeaderName) -> Option<&'a str> {
+    let mut values = h.get_all(name).iter();
+    let first = values.next()?.to_str().ok()?;
+    values.next().is_none().then_some(first)
+}
+async fn guard(State(s): State<Shared>, req: Request, next: Next) -> Response {
+    let h = req.headers();
+    let origin = &s.context.origin;
+    let host = origin.strip_prefix("https://").unwrap();
+    let authority = req.uri().authority().map(|a| a.as_str());
+    let mut res = if (h.contains_key(header::HOST) && single(h, header::HOST) != Some(host))
+        || authority.or_else(|| single(h, header::HOST)) != Some(host)
+    {
+        Error(403, "unexpected host").into_response()
+    } else if (req.method() == Method::POST || h.contains_key(header::ORIGIN))
+        && single(h, header::ORIGIN) != Some(origin)
+    {
+        Error(403, "unexpected origin").into_response()
+    } else if req.method() == Method::POST
+        && single(h, header::CONTENT_TYPE).and_then(|v| v.split(';').next())
+            != Some("application/json")
+    {
+        Error(415, "expected JSON").into_response()
+    } else if let Ok(_permit) = s.slots.try_acquire() {
+        match tokio::time::timeout(Duration::from_secs(10), next.run(req)).await {
+            Ok(response) => response,
+            Err(_) => Error(408, "request timeout").into_response(),
+        }
+    } else {
+        Error(503, "busy").into_response()
+    };
+    for (k, v) in [
+        ("cache-control", "no-store"),
+        ("x-content-type-options", "nosniff"),
+        ("referrer-policy", "no-referrer"),
+        (
+            "content-security-policy",
+            "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+        ),
+    ] {
+        res.headers_mut().insert(k, v.parse().unwrap());
+    }
+    res
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Login {
+    key: String,
+}
+fn cookie(h: &HeaderMap) -> Result<&str> {
+    let mut tokens = h
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|s| s.trim().split_once('='))
+        .filter(|(name, _)| *name == COOKIE);
+    let (_, t) = tokens.next().ok_or(Error(401, "sign in required"))?;
+    if tokens.next().is_some() || t.len() != 64 {
+        return Err(Error(401, "invalid session"));
+    }
+    Ok(t)
+}
+fn with_cookie(value: &str, ttl: u32) -> Response {
+    let header =
+        format!("{COOKIE}={value}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={ttl}");
+    ([(header::SET_COOKIE, header)], Json(json!({"ok":true}))).into_response()
+}
+async fn api(
+    State(s): State<Shared>,
+    method: Method,
+    uri: axum::http::Uri,
+    h: HeaderMap,
+    body: std::result::Result<Bytes, axum::extract::rejection::BytesRejection>,
+) -> Result<Response> {
+    let bytes = body.map_err(|_| Error(413, "request too large"))?;
+    tokio::task::spawn_blocking(move || {
+        let mut conn = s.db.lock().map_err(|_| Error(500, "storage unavailable"))?;
+        if uri.path() == "/api/login" {
+            let mut attempts = s.attempts.lock().map_err(|_| Error(503, "busy"))?;
+            attempts.retain(|t| t.elapsed() < Duration::from_secs(60));
+            if attempts.len() >= 20 {
+                return Err(Error(429, "try again in one minute"));
+            }
+            attempts.push(Instant::now());
+            let login: Login =
+                serde_json::from_slice(&bytes).map_err(|_| Error(400, "invalid login"))?;
+            let token = db::login(&mut conn, &login.key)?;
+            attempts.pop();
+            return Ok(with_cookie(&token, 1800));
+        }
+        let token = cookie(&h)?;
+        let action = match uri.path() {
+            "/api/logout" => Action::Logout,
+            "/api/audit" => Action::Audit,
+            "/api/form" if method == Method::POST => Action::Save(bytes.to_vec()),
+            _ => Action::Read,
+        };
+        let reply = db::dispatch(&mut conn, &s.context, token, action)?;
+        if uri.path() == "/api/logout" {
+            Ok(with_cookie("", 0))
+        } else {
+            Ok(Json(reply).into_response())
+        }
+    })
+    .await
+    .map_err(|_| Error(500, "worker failed"))?
+}
