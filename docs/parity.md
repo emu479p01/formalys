@@ -417,9 +417,13 @@ for synthetic records: same search and limits as the JSON report, refusals
 without partial files, and the formula guard.
 From 0.10, the summary charts of the record report (`GET /api/report/summary`)
 are covered for choice and checkbox fields of synthetic records.
+From 0.12, the drill-down value filter (`field` with `value` or `blank` on the
+record endpoints, and the summary filter in the report) is covered for choice
+and checkbox fields of synthetic records.
 Gaps: no reports/PDF/layout/parameters, no row caps on those, no views, no
-charts other than the 0.10 summary bars for choice and checkbox fields, no CSV
-export of other data, no validation report, no report designer.
+saved views or saved filters, no charts other than the 0.10 summary bars for
+choice and checkbox fields, no CSV export of other data, no validation report,
+no report designer.
 
 ### 10. Licensing
 

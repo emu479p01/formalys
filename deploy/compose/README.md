@@ -1,4 +1,4 @@
-# Formalys Home บน Docker Compose (0.11.0)
+# Formalys Home บน Docker Compose (0.12.0)
 
 คู่มือนี้อ่านจบในตัวเองได้ ไม่ต้องเปิดไฟล์อื่นเพื่อเริ่มใช้งาน
 
@@ -32,9 +32,9 @@
 **2.1 เข้าโฟลเดอร์ชุดติดตั้งและเริ่มบริการ**
 
 ```bash
-sha256sum -c formalys-compose-0.11.0-linux-x86_64.tar.gz.sha256
-tar -xzf formalys-compose-0.11.0-linux-x86_64.tar.gz
-cd formalys-compose-0.11.0-linux-x86_64
+sha256sum -c formalys-compose-0.12.0-linux-x86_64.tar.gz.sha256
+tar -xzf formalys-compose-0.12.0-linux-x86_64.tar.gz
+cd formalys-compose-0.12.0-linux-x86_64
 docker compose -p formalys-home up -d --build --wait
 ```
 
@@ -314,6 +314,7 @@ docker compose -p formalys-home run --rm --no-deps formalys recover formalys-202
 - ไม่มีการเชื่อมต่อ EMU ไม่มี deploy ออกภายนอก และไม่มีการแจ้งเตือนหรือ monitoring
 - ไม่มีการย้ายข้อมูลจากชุด native โดยอัตโนมัติ และไม่มีการต่ออายุใบรับรองโดยอัตโนมัติ
 - หน้า Report ใน Records มีส่วนสรุป (Summary) ตั้งแต่ 0.10.0 ที่แสดงจำนวนค่าของฟิลด์ choice และ checkbox เป็นกราฟแท่ง ใช้กับข้อมูลสังเคราะห์เท่านั้น และไม่บันทึกไว้ในเบราว์เซอร์
+- ตั้งแต่ 0.12.0 ในรายการ Records กรองข้อมูลตามค่าของฟิลด์แบบ choice หรือ Yes/No ได้ โดยคลิกค่าในส่วนสรุปของหน้า Report แล้วรายการ Report และไฟล์ CSV จะแสดงเฉพาะค่านั้น
 - ตั้งแต่ 0.11.0 คลิกหัวคอลัมน์ในรายการ Records เพื่อเรียงลำดับข้อมูล และหน้า Report กับไฟล์ CSV จะใช้ลำดับและคำค้นเดียวกับรายการที่แสดงอยู่
 - `verify-backup` และ `recover` ใช้ได้เฉพาะกับ backup ที่เชื่อถือได้ซึ่งสร้างขณะหยุด (schema 5 เดี่ยว ไม่มี sidecar) ต้องตรงกับคีย์ `alice` ปัจจุบัน ไม่เขียนทับผลลัพธ์เดิมใน `/data/home/recovered/<NAME>` ไม่กู้คืนไฟล์ TLS/คีย์ และไม่สลับใช้งานอัตโนมัติ
 - การสลับใช้ไฟล์ที่กู้คืนจะย้อนบทบาท สิทธิ์ และคีย์ผู้ใช้กลับไปตามเวลาที่ทำ backup จึงต้องตรวจสอบและเพิกถอนสิทธิ์ที่เปลี่ยนภายหลังด้วยตนเอง
@@ -331,6 +332,6 @@ docker compose -p formalys-home run --rm --no-deps formalys recover formalys-202
 สำหรับผู้พัฒนาที่จะ build package เอง (รายละเอียดคำสั่งอยู่ที่ root `README.md`)
 
 - ต้องมี `formalys-web` เป็นไบนารีสถิต (static) สำหรับ Linux x86_64 ที่ build จากซอร์สด้วย `--locked`
-- ใช้สคริปต์ `scripts/package-compose.sh BINARY VERSION OUTPUT_DIR` เพื่อสร้างไฟล์ `formalys-compose-0.11.0-linux-x86_64.tar.gz` และ checksum (โครงสร้างไฟล์ทั้ง 7 ไฟล์ใน archive ไม่เปลี่ยนจาก 0.6.0)
+- ใช้สคริปต์ `scripts/package-compose.sh BINARY VERSION OUTPUT_DIR` เพื่อสร้างไฟล์ `formalys-compose-0.12.0-linux-x86_64.tar.gz` และ checksum (โครงสร้างไฟล์ทั้ง 7 ไฟล์ใน archive ไม่เปลี่ยนจาก 0.6.0)
 - ใช้สคริปต์ `scripts/test-compose.sh ARCHIVE` เพื่อตรวจ package และ `scripts/test-recovery.sh BINARY` เพื่อตรวจคำสั่ง `verify-backup` และ `recover` ก่อนนำไปใช้
 - ห้ามนำไบนารีหรือ state ที่ build ไว้ในเครื่องพัฒนาไปใส่ใน git
