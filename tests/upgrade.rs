@@ -479,7 +479,12 @@ fn assert_rows_kept(before: &[(String, Vec<Vec<Value>>)], after: &[(String, Vec<
             .find(|(t, _)| t == table)
             .map(|(_, r)| r)
             .unwrap_or_else(|| panic!("table {table} disappeared"));
-        assert!(kept.starts_with(rows), "rows of {table} changed");
+        // Schema 3 appends columns to existing events and principals.
+        assert!(
+            kept.len() >= rows.len()
+                && kept.iter().zip(rows).all(|(new, old)| new.starts_with(old)),
+            "rows of {table} changed"
+        );
     }
 }
 
@@ -488,7 +493,13 @@ fn history_table(before: &State, after: &State) -> String {
     let added: Vec<&String> = after
         .tables
         .iter()
-        .filter(|t| !before.tables.contains(t))
+        .filter(|t| {
+            !before.tables.contains(t)
+                && !matches!(
+                    t.as_str(),
+                    "records" | "sqlite_sequence" | "catalogs" | "import_previews"
+                )
+        })
         .collect();
     assert_eq!(
         added.len(),
@@ -519,7 +530,7 @@ fn assert_seeded_history(path: &Path, before: &State, started: i64, ended: i64) 
     let (app_col, rev_col, actor_col, at_col, restored_col) = (
         col("app"),
         col("revision"),
-        col("actor"),
+        col("user"),
         col("at"),
         col("restored_from"),
     );

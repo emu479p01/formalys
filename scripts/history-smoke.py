@@ -229,6 +229,7 @@ def check_starter(client: Any, cookie: str, failures: list[str]) -> dict[str, An
     expect(len(items) == 1, "starter history did not contain exactly one snapshot", failures)
     starter = item_for(items, 1)
     expect(bool(starter), "starter snapshot revision 1 missing", failures)
+    expect("user" in starter and starter["user"] is None, "init snapshot must have no actor", failures)
     expect(starter.get("title") == STARTER_TITLE, "starter snapshot title mismatch", failures)
     expect(starter.get("restored_from") is None, "starter snapshot restored_from was not null", failures)
     expect(isinstance(starter.get("at"), int), "starter snapshot at is not unix seconds", failures)
@@ -637,7 +638,7 @@ def check_readonly(
         "inventory",
         {"revision": int(form.get("revision", 1)), "source": 1},
     )
-    expect(denied(blocked, {403, 409}), "UAT designer restore was not denied", failures)
+    expect(denied(blocked, {403}), "UAT designer restore was not denied", failures)
     after = get_form(server.client, cookie)
     expect(after.get("revision") == form.get("revision"), "UAT restore mutated the form", failures)
     expect(after.get("title") == form.get("title"), "UAT restore mutated the title", failures)
