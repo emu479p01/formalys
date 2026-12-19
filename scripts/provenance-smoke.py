@@ -581,7 +581,7 @@ def check_denials(site, cookies: dict[str, str], ids: dict[str, str]) -> None:
         body={},
     )
     POST_STATUS = posted.status
-    assert posted.status != 200, "POST /api/field-provenance succeeded"
+    assert posted.status == 405, f"POST /api/field-provenance returned {posted.status}"
     remember(posted.text())
 
     # Keep ids live so a missing CUS field cannot be confused with a grant error.
@@ -610,8 +610,10 @@ def check_uat(exe: str, root: Path, ca: Path, context, source_db: Path, key: str
         cookie = login(server.client, key)
         form = PORTABLE["read"](server.client, "/api/form", cookie)
         assert form.get("editable") is False, "UAT form was not read-only"
+        assert form["layers"]["history"] is True, "UAT designer lacks layers.history"
         extra = scope("alpha-designer", "alpha")
         path = provenance_path("CUS", STATUS)
+        before = dump_tables(db)
         response = server.client.request(
             "GET", path, cookie=cookie, origin=None, extra_headers=extra
         )
@@ -620,7 +622,6 @@ def check_uat(exe: str, root: Path, ca: Path, context, source_db: Path, key: str
         payload = response.json()
         assert payload["app"] == "alpha"
         assert payload["effective"]["label"] == "Condition"
-        before = dump_tables(db)
         denied = server.client.request(
             "GET", path, cookie=cookie, origin=None, extra_headers=None
         )
@@ -729,6 +730,8 @@ def run(exe: str, root: Path) -> None:
             {"Item": GAMMA_ITEM},
         )
 
+        assert form_of(site, cookies["alpha-designer"])["layers"]["history"] is True
+        assert form_of(site, cookies["alpha-viewer"])["layers"]["history"] is False
         before = dump_tables(site.db)
         check_layers(site, cookies, ids)
         check_unknown_bodies(site, cookies, ids)
