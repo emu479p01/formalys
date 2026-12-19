@@ -115,6 +115,8 @@ function alertBox(id, message) {
   show(id, !!message);
 }
 function signOut(message = "") {
+  reportReturnFocus = null;
+  resetReportPanel();
   resetData();
   saved = draft = latest = catalogSaved = catalogDraft = null;
   dirty = catalogDirty = false;
@@ -269,6 +271,7 @@ async function start() {
   view("loading");
   try {
     const ctx = await request("context");
+    appContext = ctx;
     for (const prefix of ["ctx", "login"]) {
       text(prefix + "-instance", ctx.instance);
       text(prefix + "-origin", ctx.origin);
@@ -354,6 +357,8 @@ function openForm(data, catalog, options = {}) {
   }
   historyScope = scope;
   clearHistorySelectionUi();
+  reportReturnFocus = null;
+  resetReportPanel();
   resetData();
   saved = data;
   catalogSaved = catalog ?? catalogSaved;
@@ -1063,12 +1068,134 @@ async function audit() {
 on("btn-refresh-audit", () => work(audit));
 
 let recordDirty = false;
+let recordsAppliedQ = "";
+let appContext = null;
+let reportLoadSeq = 0;
+let reportReturnFocus = null;
+function reportScope() {
+  return saved ? saved.user + "/" + saved.app : "";
+}
+function resetReportPanel() {
+  reportLoadSeq++;
+  document.body.classList.remove("report-open");
+  const panel = $("record-report");
+  if (!panel) return;
+  panel.hidden = true;
+  panel.querySelector(".report-meta")?.replaceChildren();
+  panel.querySelector(".report-scroll")?.replaceChildren();
+  const printBtn = $("btn-report-print");
+  if (printBtn) printBtn.disabled = true;
+}
+function closeReport() {
+  const focus = reportReturnFocus;
+  reportReturnFocus = null;
+  resetReportPanel();
+  if (focus && typeof focus.focus === "function") focus.focus();
+}
+function reportMeta(term, value) {
+  const dt = el("dt", "", term);
+  const dd = el("dd", "", value);
+  return [dt, dd];
+}
+function renderReportTable(data) {
+  const scroll = $("record-report").querySelector(".report-scroll");
+  const table = el("table", "report-table");
+  const head = table.createTHead().insertRow();
+  for (const label of ["ID", ...data.fields.map((f) => f.label)]) {
+    const th = el("th", "", label);
+    th.scope = "col";
+    head.append(th);
+  }
+  const body = table.createTBody();
+  for (const record of data.rows) {
+    const tr = body.insertRow();
+    const cells = [
+      { label: "ID", value: displayValue({ kind: "text" }, record.id) },
+      ...data.fields.map((field, i) => ({
+        label: field.label,
+        value: displayValue(field, record.values[i]),
+      })),
+    ];
+    for (const cell of cells) {
+      const td = tr.insertCell();
+      td.dataset.label = cell.label;
+      td.textContent = cell.value;
+    }
+  }
+  scroll.append(table);
+}
+function renderReportView(data, q) {
+  const meta = $("record-report").querySelector(".report-meta");
+  meta.replaceChildren(
+    ...reportMeta("Application", data.app),
+    ...reportMeta("Environment", appContext?.env ?? "—"),
+    ...reportMeta("Form title", data.title),
+    ...reportMeta("Revision", "REV " + data.revision),
+    ...reportMeta("Filter", q ? q : "(all)"),
+    ...reportMeta("Count", String(data.rows.length)),
+  );
+  const scroll = $("record-report").querySelector(".report-scroll");
+  scroll.replaceChildren();
+  if (!data.rows.length) {
+    const empty = el(
+      "p",
+      "report-empty",
+      q ? "No matching records." : "No records yet.",
+    );
+    scroll.append(empty);
+    return true;
+  }
+  renderReportTable(data);
+  return true;
+}
+function renderReportFailure(message, className = "report-empty") {
+  const meta = $("record-report").querySelector(".report-meta");
+  meta.replaceChildren();
+  const scroll = $("record-report").querySelector(".report-scroll");
+  scroll.replaceChildren(el("p", className, message));
+}
+async function openRecordReport(q) {
+  if (!saved || !appContext) return;
+  reportReturnFocus = document.activeElement;
+  const seq = ++reportLoadSeq;
+  const scope = reportScope();
+  resetReportPanel();
+  reportLoadSeq = seq;
+  $("btn-report-print").disabled = true;
+  try {
+    const data = await request(
+      "report?" + new URLSearchParams({ q: q ?? "" }),
+    );
+    if (seq !== reportLoadSeq || scope !== reportScope()) return;
+    if (data.app !== saved.app) return;
+    document.body.classList.add("report-open");
+    $("record-report").hidden = false;
+    const ready = renderReportView(data, q ?? "");
+    $("btn-report-print").disabled = !ready;
+    $("btn-report-close").focus();
+  } catch (e) {
+    if (seq !== reportLoadSeq || scope !== reportScope()) return;
+    if ([401, 412].includes(e.status)) return failure(e);
+    document.body.classList.add("report-open");
+    $("record-report").hidden = false;
+    const message =
+      e.status === 413
+        ? e.message ||
+          "Too many matching records for one report. Narrow your search and try again."
+        : e.message || "Could not load the report. Please retry.";
+    renderReportFailure(message, "report-empty");
+    $("btn-report-print").disabled = true;
+    $("btn-report-close").focus();
+  }
+}
 function resetData() {
   recordDirty = false;
   importPreview = null;
   $("data-pane").replaceChildren();
 }
 function switchPane(name) {
+  reportReturnFocus = null;
+  resetReportPanel();
   for (const tab of ["designer", "records", "members"])
     $("tab-" + tab).setAttribute("aria-pressed", String(tab === name));
   const designer = name === "designer";
@@ -1272,6 +1399,7 @@ async function members() {
 }
 async function listRecords(page = 1, q = "") {
   const result = await request("records?" + new URLSearchParams({ page, q }));
+  recordsAppliedQ = q;
   if (page > 1 && !result.records.length)
     return listRecords(Math.max(1, Math.ceil(result.total / 20)), q);
   if (result.revision !== saved.revision) {
@@ -1303,18 +1431,18 @@ async function listRecords(page = 1, q = "") {
   };
   const go = el("button", "btn btn-sm btn-secondary", "Search");
   go.type = "submit";
-  toolbar.append(
-    el("h2", "", recordsLabel),
-    search,
-    go,
+  toolbar.append(el("h2", "", recordsLabel), search, go);
+  const recordsBar = el("div", "data-toolbar");
+  recordsBar.append(
+    button("Report", () => work(() => openRecordReport(recordsAppliedQ))),
     button("Refresh", () => confirmLoss(() => listRecords(page, q))),
   );
   const editor = el("div");
   const edit = (record) =>
     confirmLoss(() => editRecord(editor, record, page, q));
   if (result.can_write)
-    toolbar.append(button("New record", () => edit(null), "primary"));
-  pane.append(toolbar, editor);
+    recordsBar.append(button("New record", () => edit(null), "primary"));
+  pane.append(toolbar, recordsBar, editor);
   if (!result.can_write) pane.append(el("p", "body-copy", "Read-only records"));
   if (result.records.length === 0)
     pane.append(
@@ -1567,4 +1695,16 @@ async function editRecord(container, record, page, q) {
   container.replaceChildren(form);
   requestAnimationFrame(() => inputs[0]?.input.focus());
 }
+on("btn-report-close", () => closeReport());
+on("btn-report-print", () => {
+  if ($("btn-report-print").disabled) return;
+  window.print();
+});
+document.addEventListener("keydown", (e) => {
+  if ($("record-report")?.hidden) return;
+  if (e.key === "Escape") {
+    e.preventDefault();
+    closeReport();
+  }
+});
 start();
