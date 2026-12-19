@@ -1058,6 +1058,32 @@ function fill(el, value) {
   );
   $("btn-report-close").click();
   await flush();
+  // An unsaved record edit blocks re-sorting from the report instead of
+  // being silently discarded by the list reload.
+  await dataButton("New record");
+  const draftInput = d.querySelector(".data-form input");
+  draftInput.value = draftInput.type === "number" ? "7" : "unsaved draft";
+  const draftValue = draftInput.value;
+  assert(draftValue);
+  draftInput.dispatchEvent(new w.Event("input", { bubbles: true }));
+  reportButton().click();
+  await flush(8);
+  const recordsBefore = lastRecordsRequest.href;
+  reportSortHeader(firstLabel).click();
+  await flush(12);
+  assert.equal(lastRecordsRequest.href, recordsBefore, "no list reload");
+  assert.match($("report-status").textContent, /Save or discard/);
+  assert.equal(
+    reportSortHeader(firstLabel).closest("th").getAttribute("aria-sort"),
+    "ascending",
+  );
+  $("btn-report-close").click();
+  await flush();
+  assert(draftInput.isConnected, "draft editor still open");
+  assert.equal(draftInput.value, draftValue);
+  await dataButton("Cancel");
+  if (!$("confirm-bar").hidden) await click("btn-confirm-yes");
+  await flush();
   await click("btn-logout");
   form.user = "alice";
   await login();

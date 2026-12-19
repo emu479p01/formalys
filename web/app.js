@@ -1430,6 +1430,14 @@ async function resortOpenReport(columnBy) {
   const seq = ++reportLoadSeq;
   const scope = reportScope();
   const filterQ = reportDisplayedQ;
+  // Re-sorting reloads the Records list, which would drop an open record
+  // edit or import preview; the confirm bar is hidden behind the report.
+  if (recordDirty || importPreview) {
+    showReportStatus(
+      "Save or discard your open record or import before changing the sort.",
+    );
+    return;
+  }
   clearReportStatus();
   try {
     // Re-sort the Records list first so the list, the report and the CSV
