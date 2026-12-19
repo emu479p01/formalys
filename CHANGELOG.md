@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.22.0 — 2026-12-20
+
+- New read-only Layer history for Designers. In a layered app, the "Layer history" button beside a field's owner badge opens a panel that shows how that field is built up layer by layer, from the layer that owns it to the layer you have selected: for each layer whether it defines the field, patches it or leaves it alone, any label override, options added and options that were already present, and the result after that layer. The panel ends with the effective label and the layer it comes from, and the layer each option comes from.
+- The history stops at the selected layer. Layers above it are never shown, and a field that is only added by a layer above the selected one, a field of another app and a field that does not exist all get the same "unknown field" answer, so the panel does not reveal what lies above your layer.
+- The history describes the saved form and shows its revision. A field you have not saved yet has no history (the button is disabled), the panel notes when you have unsaved changes, and if the form was saved elsewhere in the meantime the panel says it is out of date and asks you to reload.
+- Designers only, in DEV, UAT and PROD, for the app of the current session. The button is not shown to other roles. It writes nothing: no forms, layers, records, views or audit events, and no new permission or change to who can do what. Apps that are not layered show "form is not layered". The panel works with the keyboard and on narrow screens (360px).
+- For integrators: `GET /api/field-provenance?layer=L&field=ID` returns the same history (Designer role, scope header required, optional revision header; other methods are refused). `GET /api/form` for a layered app now also says inside `layers` whether the history is available to the current user (`layers.history`); clients that send the form back keep working.
+- Upgrade: the web schema stays 9 and 0.22 adds no migration, so a 0.19, 0.20 or 0.21 database opens as is. Take a stopped backup with the 0.22 kit after upgrading. An installation still on 0.18 or older is upgraded to schema 9 on first open: stop Formalys and take an offline backup with the matching old kit first, and keep that kit. Verify or recover a schema 8 backup only with the 0.18 kit.
+- Checked with Rust tests, DOM tests, 15 HTTPS smoke suites (including a new provenance suite with read-only and hidden-layer checks), the Native kit, recovery, the staged Compose configuration and the Compose entrypoint on synthetic data. Docker Engine and real-browser QA were not run.
+
 ## 0.21.0 — 2026-12-20
 
 - New operator command `core-change-impact CORE VERSION` for one DEV instance. Before moving apps to another version of a shared core, the operator sees in one report every app bound to that core and whether moving it to the target version is Safe, Blocked or Unchanged, for an upgrade or a rollback.
