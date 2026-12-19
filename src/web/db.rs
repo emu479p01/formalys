@@ -1129,7 +1129,7 @@ mod tests {
             report(&mut db, &c, &viewer, "").unwrap(),
             json!({"app":"inventory","title":"Inventory","revision":1,
                 "fields":[{"label":"Item","kind":"text","required":true}],
-                "sort":{"by":"id","dir":"desc"},"rows":[]})
+                "sort":{"by":"id","dir":"desc"},"filter":null,"rows":[]})
         );
         linked_form(&mut db, &c, &t);
         for i in 0..25 {
@@ -1139,7 +1139,7 @@ mod tests {
         insert(&db, "other", &json!(["foreign"]));
 
         let all = report(&mut db, &c, &viewer, "").unwrap();
-        assert_eq!(all.as_object().unwrap().len(), 6);
+        assert_eq!(all.as_object().unwrap().len(), 7);
         assert_eq!(all["revision"], 2);
         assert_eq!(all["fields"][2]["options"], json!(["Red", "Blue"]));
         let rows = all["rows"].as_array().unwrap();
@@ -1468,7 +1468,7 @@ mod tests {
         let got = summary(&mut db, &c, &t, "").unwrap();
         assert_eq!(
             got,
-            json!({"app":"inventory","title":"Inventory","revision":2,"total":6,"fields":[
+            json!({"app":"inventory","title":"Inventory","revision":2,"total":6,"filter":null,"fields":[
                 {"index":1,"label":"Colour","kind":"choice","counts":[
                     {"value":"Red","count":1},{"value":"Green","count":0},
                     {"value":"Blue","count":2},{"value":"(other)","count":1},
@@ -1815,5 +1815,249 @@ mod tests {
         // Sorting composes with search.
         let got = list(&mut db, &c, &t, "?q=n1&sort=1&dir=asc").unwrap();
         assert_eq!(got["total"], 15);
+    }
+
+    #[test]
+    fn filter_by_choice_checkbox_and_blank_with_totals_and_json() {
+        let (mut db, c, t) = sorted_fixture();
+        let got = list(&mut db, &c, &t, "?field=4&value=Blue").unwrap();
+        assert_eq!(ids(&got, "records"), [5, 2]);
+        assert_eq!(got["total"], 2);
+        assert_eq!(got["filter"], json!({"field":4,"value":"Blue"}));
+        let got = list(&mut db, &c, &t, "?field=3&value=true").unwrap();
+        assert_eq!(ids(&got, "records"), [5, 1]);
+        assert_eq!(got["filter"], json!({"field":3,"value":true}));
+        let got = list(&mut db, &c, &t, "?field=3&value=false").unwrap();
+        assert_eq!(ids(&got, "records"), [2]);
+        assert_eq!(got["filter"], json!({"field":3,"value":false}));
+        // Blank covers stored null and a body shorter than the index.
+        let got = list(&mut db, &c, &t, "?field=4&blank=true").unwrap();
+        assert_eq!(ids(&got, "records"), [4, 3]);
+        assert_eq!(got["total"], 2);
+        assert_eq!(got["filter"], json!({"field":4,"blank":true}));
+        let got = list(&mut db, &c, &t, "?field=3&blank=true").unwrap();
+        assert_eq!(ids(&got, "records"), [4, 3]);
+        // No filter: the key is null and nothing else changes.
+        let all = list(&mut db, &c, &t, "").unwrap();
+        assert_eq!(all["filter"], Value::Null);
+        assert_eq!(all["total"], 5);
+        // The report and CSV carry the same rows.
+        let rep = report(&mut db, &c, &t, "?field=4&value=Blue").unwrap();
+        assert_eq!(ids(&rep, "rows"), [5, 2]);
+        assert_eq!(rep["filter"], json!({"field":4,"value":"Blue"}));
+        assert_eq!(report(&mut db, &c, &t, "").unwrap()["filter"], Value::Null);
+        let csv_text = csv(&mut db, &c, &t, "?field=3&value=false").unwrap();
+        let lines: Vec<_> = csv_text.1.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[1].starts_with("\"2\","));
+        assert!(csv(&mut db, &c, &t, "?field=4&value=Red").is_ok());
+    }
+
+    #[test]
+    fn filter_composes_with_search_sort_and_pagination() {
+        let (mut db, c, t) = setup();
+        kinds_form(&mut db, &c, &t);
+        for i in 0..45 {
+            let colour = match i % 3 {
+                0 => json!("Red"),
+                1 => json!("Blue"),
+                _ => json!(null),
+            };
+            insert(
+                &db,
+                "inventory",
+                &json!([format!("n{}", i % 2), i, null, i % 2 == 0, colour]),
+            );
+        }
+        for dir in ["asc", "desc"] {
+            let q = format!("?field=4&value=Red&sort=1&dir={dir}");
+            let whole = ids(&report(&mut db, &c, &t, &q).unwrap(), "rows");
+            assert_eq!(whole.len(), 15);
+            let mut paged = Vec::new();
+            for page in 1..=2 {
+                let got = list(&mut db, &c, &t, &format!("{q}&page={page}")).unwrap();
+                assert_eq!(got["total"], 15);
+                paged.extend(ids(&got, "records"));
+            }
+            assert_eq!(paged, whole);
+        }
+        // q is ANDed: Red rows are i%3==0, "n1" rows are odd i.
+        let got = list(&mut db, &c, &t, "?q=n1&field=4&value=Red").unwrap();
+        assert_eq!(got["total"], 7);
+        let got = list(&mut db, &c, &t, "?q=n1&field=3&blank=true").unwrap();
+        assert_eq!(got["total"], 0);
+        let got = list(&mut db, &c, &t, "?q=n1&field=4&blank=true&sort=1&page=2").unwrap();
+        assert_eq!(got["total"], 7);
+        assert_eq!(got["records"].as_array().unwrap().len(), 0);
+        let got = list(&mut db, &c, &t, "?field=4&value=Red&page=2").unwrap();
+        assert_eq!(got["records"].as_array().unwrap().len(), 0);
+        assert_eq!(got["total"], 15);
+        let csv_text = csv(&mut db, &c, &t, "?q=n1&field=3&value=true").unwrap();
+        assert_eq!(csv_text.1.lines().count(), 1);
+    }
+
+    #[test]
+    fn summary_counts_within_the_filtered_set() {
+        let (mut db, c, t) = setup();
+        summary_form(&mut db, &c, &t);
+        insert(&db, "inventory", &json!(["a", "Red", true, "S"]));
+        insert(&db, "inventory", &json!(["b", "Red", false, "L"]));
+        insert(&db, "inventory", &json!(["c", "Blue", true, "L"]));
+        insert(&db, "inventory", &json!(["d", null, null]));
+        let all = summary(&mut db, &c, &t, "").unwrap();
+        assert_eq!(all["filter"], Value::Null);
+        assert_eq!(all["total"], 4);
+        let red = summary(&mut db, &c, &t, "?field=1&value=Red").unwrap();
+        assert_eq!(red["total"], 2);
+        assert_eq!(red["filter"], json!({"field":1,"value":"Red"}));
+        assert_eq!(
+            red["fields"][0]["counts"],
+            json!([{"value":"Red","count":2},{"value":"Green","count":0},{"value":"Blue","count":0}])
+        );
+        assert_eq!(
+            red["fields"][1]["counts"],
+            json!([{"value":true,"count":1},{"value":false,"count":1}])
+        );
+        let blank = summary(&mut db, &c, &t, "?field=3&blank=true").unwrap();
+        assert_eq!(blank["total"], 1);
+        assert_eq!(blank["filter"], json!({"field":3,"blank":true}));
+        assert_eq!(
+            blank["fields"][1]["counts"],
+            json!([{"value":true,"count":0},{"value":false,"count":0},{"value":null,"count":1}])
+        );
+        let yes = summary(&mut db, &c, &t, "?q=a&field=2&value=true").unwrap();
+        assert_eq!(yes["total"], 1);
+        assert_eq!(yes["filter"], json!({"field":2,"value":true}));
+        let none = summary(&mut db, &c, &t, "?field=2&value=false").unwrap();
+        assert_eq!(none["total"], 1);
+        // The summary still refuses sorting.
+        for query in ["?field=1&value=Red&sort=1", "?field=1&value=Red&dir=asc"] {
+            assert_eq!(summary(&mut db, &c, &t, query).unwrap_err().0, 422);
+        }
+    }
+
+    #[test]
+    fn filter_refuses_bad_combinations_on_every_route() {
+        let (mut db, c, t) = sorted_fixture();
+        let bad = [
+            "?field=0&value=a",
+            "?field=1&value=10",
+            "?field=2&blank=true",
+            "?field=5&value=1",
+            "?field=6&value=Red",
+            "?field=99&value=Red",
+            "?field=04&value=Red",
+            "?field=00&blank=true",
+            "?field=-1&value=Red",
+            "?field=%2B4&value=Red",
+            "?field=&value=Red",
+            "?field=x&value=Red",
+            "?field=4.0&value=Red",
+            "?field=999999999999999999999&value=Red",
+            "?field=4",
+            "?field=4&value=",
+            "?field=4&value=red",
+            "?field=4&value=Red%20",
+            "?field=4&value=Green",
+            "?field=4&value=Red&blank=true",
+            "?field=4&blank=false",
+            "?field=4&blank=",
+            "?field=4&blank=1",
+            "?field=4&blank=TRUE",
+            "?field=3&value=True",
+            "?field=3&value=yes",
+            "?field=3&value=1",
+            "?field=3&value=",
+            "?field=3&value=true&blank=true",
+            "?value=Red",
+            "?blank=true",
+            "?value=Red&blank=true",
+            "?field=4&field=3&value=Red",
+            "?field=4&value=Red&value=Blue",
+            "?field=4&blank=true&blank=true",
+            "?field=4&value=Red'%20OR%201=1--",
+            "?field=4&value=Red%00",
+            "?field=1)--&value=Red",
+        ];
+        for query in bad {
+            for route in ["list", "report", "csv"] {
+                let got = match route {
+                    "list" => list(&mut db, &c, &t, query),
+                    "report" => report(&mut db, &c, &t, query),
+                    _ => csv(&mut db, &c, &t, query).map(|_| Value::Null),
+                };
+                let e = got.unwrap_err();
+                assert_eq!(e.0, 422, "{route} {query}");
+            }
+            assert_eq!(
+                summary(&mut db, &c, &t, query).unwrap_err().0,
+                422,
+                "{query}"
+            );
+        }
+        for query in ["?field=4&value=Green", "?field=1&value=1"] {
+            assert_eq!(
+                list(&mut db, &c, &t, query).unwrap_err().1,
+                "invalid filter"
+            );
+        }
+        // A value that looks like SQL is just an unknown option, never run.
+        let rows: i64 = db
+            .query_row("SELECT count(*) FROM records", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 5);
+    }
+
+    #[test]
+    fn filter_follows_current_options_and_is_not_audited() {
+        let (mut db, c, t) = sorted_fixture();
+        let viewer = session(&mut db, &c, "bob", "viewer", "inventory");
+        assert_eq!(
+            list(&mut db, &c, &viewer, "?field=4&value=Red").unwrap()["total"],
+            1
+        );
+        report(&mut db, &c, &t, "?field=4&value=Blue").unwrap();
+        csv(&mut db, &c, &t, "?field=3&blank=true").unwrap();
+        assert_eq!(
+            report(&mut db, &c, &t, "?field=4&value=Nope")
+                .unwrap_err()
+                .0,
+            422
+        );
+        // A form without that option refuses it.
+        db.execute("DELETE FROM records", []).unwrap();
+        let form = json!({"revision":2,"title":"Inventory","fields":[
+            {"label":"=Name","kind":"text","required":false},
+            {"label":"Qty","kind":"number","required":false},
+            {"label":"When","kind":"date","required":false},
+            {"label":"Ok","kind":"checkbox","required":false},
+            {"label":"Colour","kind":"choice","required":false,"options":["Blue","Green"]},
+            {"label":"Parent","kind":"reference","required":false}]});
+        dispatch(&mut db, &c, &t, Action::Save(form.to_string().into_bytes())).unwrap();
+        assert_eq!(
+            list(&mut db, &c, &t, "?field=4&value=Red").unwrap_err().0,
+            422
+        );
+        assert_eq!(
+            list(&mut db, &c, &t, "?field=4&value=Blue").unwrap()["total"],
+            0
+        );
+        let log = dispatch(&mut db, &c, &t, Action::Audit).unwrap();
+        let text = log.to_string();
+        assert!(!text.contains("Blue") && !text.contains("field=") && !text.contains("filter"));
+        let events = log["events"].as_array().unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|e| e["action"] == "report.read" && e["ok"] == false)
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| e["action"] == "report.export" && e["ok"] == true)
+        );
+        assert!(events.iter().all(|e| e["target"].is_null()
+            || e["action"].as_str().unwrap().starts_with("form")
+            || e["action"].as_str().unwrap().starts_with("record")));
     }
 }

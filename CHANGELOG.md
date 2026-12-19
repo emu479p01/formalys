@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.12.0 — 2026-12-19
+
+- Click a value in the report summary, such as an option, Yes, No or Blank, to show only the records with that value. The Records list, the report, its summary and the CSV download all follow the same filter, search and sort.
+- A "Clear filter" chip in Records shows the active filter and removes it. The report lists it under "Field filter".
+- While a record edit or import is unsaved, filtering from the report is refused with a message so nothing is lost. Closing the report now always returns focus to the Report button.
+- The records and report APIs accept optional `field` with `value` or `blank=true`; the filter is not written to the audit log. The database schema is unchanged.
+
 ## 0.11.0 — 2026-12-19
 
 - Click any column header in Records to sort by it; click again to reverse. Blank values always come last, and the sort stays while you page and search.
