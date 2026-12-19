@@ -47,6 +47,10 @@ let rows = [],
   grant = false,
   exportHits = 0,
   importCommitted = false;
+let membersManageable = true;
+let membersList = [{ user: "bob", role: "viewer", editor: false }];
+let memberManageNextError = null;
+let memberKeySeq = 0;
 let csvImportCommitted = false;
 let csvImportPreviewHits = 0;
 let csvImportNextError = null;
@@ -580,14 +584,64 @@ w.fetch = async (path, opts) => {
     rows.push({ id: nextId, version: 1, values: data.values });
     return send({ ok: true, id: nextId, version: 1 });
   }
+  if (path === "/api/members/manage") {
+    const data = JSON.parse(opts.body);
+    if (!membersManageable)
+      return send({ error: "permission denied" }, 403);
+    if (memberManageNextError) {
+      const err = memberManageNextError;
+      memberManageNextError = null;
+      return send({ error: err.message }, err.status);
+    }
+    if (data.op === "create") {
+      const user = String(data.user ?? "").trim();
+      if (!user || !/^[a-z][a-z0-9_-]{0,47}$/.test(user))
+        return send({ error: "invalid user identifier" }, 422);
+      if (membersList.some((m) => m.user === user))
+        return send({ error: "user name is not available" }, 409);
+      const key = "issued-key-" + ++memberKeySeq;
+      membersList.push({
+        user,
+        role: "viewer",
+        editor: !!data.editor,
+      });
+      return send({ ok: true, user, key });
+    }
+    if (data.op === "rotate") {
+      const user = String(data.user ?? "");
+      const target = membersList.find(
+        (m) => m.user === user && m.role === "viewer",
+      );
+      if (!target) return send({ error: "permission denied" }, 403);
+      const key = "rotated-key-" + ++memberKeySeq;
+      return send({ ok: true, user, key });
+    }
+    if (data.op === "remove") {
+      const user = String(data.user ?? "");
+      const before = membersList.length;
+      membersList = membersList.filter(
+        (m) => !(m.user === user && m.role === "viewer"),
+      );
+      if (membersList.length === before)
+        return send({ error: "permission denied" }, 403);
+      return send({ ok: true, user });
+    }
+    return send({ error: "invalid member management request" }, 422);
+  }
   if (path === "/api/members") {
     if (opts.body) {
-      grant = JSON.parse(opts.body).editor;
+      const body = JSON.parse(opts.body);
+      grant = body.editor;
+      const member = membersList.find((m) => m.user === body.user);
+      if (member) member.editor = grant;
       return send({ ok: true });
     }
+    const list = membersList.map((m) =>
+      m.user === "bob" ? { ...m, editor: grant } : { ...m },
+    );
     return send({
-      manageable: true,
-      members: [{ user: "bob", role: "viewer", editor: grant }],
+      manageable: membersManageable,
+      members: list,
     });
   }
   if (path === "/api/audit") {
@@ -960,6 +1014,97 @@ function fill(el, value) {
   assert(grant);
   await dataButton("Revoke editing");
   assert(!grant);
+  membersList = [
+    { user: "bob", role: "viewer", editor: grant },
+    { user: "alice", role: "designer", editor: true },
+    { user: "dave", role: "app-admin", editor: false },
+  ];
+  await dataButton("Refresh");
+  await flush();
+  const rowButtons = (user) => {
+    const row = [...d.querySelectorAll(".data-table tbody tr")].find((tr) =>
+      tr.cells[0].textContent.includes(user),
+    );
+    assert(row, "row " + user);
+    return [...row.querySelectorAll("button")].map((b) => b.textContent);
+  };
+  assert(rowButtons("bob").includes("Rotate key"));
+  assert(rowButtons("bob").includes("Remove"));
+  assert(!rowButtons("alice").includes("Rotate key"));
+  assert(!rowButtons("alice").includes("Remove"));
+  assert(!rowButtons("dave").includes("Rotate key"));
+  assert(!rowButtons("dave").includes("Remove"));
+  fill($("member-user"), "jane");
+  await dataButton("Add viewer");
+  await flush(8);
+  const keyBox = d.querySelector(".member-key-box");
+  assert(keyBox);
+  const keyValue = d.querySelector(".member-key-value");
+  assert.equal(keyValue.textContent, "issued-key-1");
+  assert(keyBox.textContent.includes("jane"));
+  assert(keyBox.textContent.includes("created"));
+  await dataButton("Dismiss");
+  assert(!d.querySelector(".member-key-box"));
+  memberManageNextError = {
+    status: 409,
+    message: "user name is not available",
+  };
+  fill($("member-user"), "jane");
+  await dataButton("Add viewer");
+  await flush(8);
+  const inline409 = d.querySelector(".member-error");
+  assert(!inline409.hidden);
+  assert.equal(inline409.textContent, "user name is not available");
+  memberManageNextError = {
+    status: 422,
+    message: "invalid user identifier",
+  };
+  fill($("member-user"), "Bad");
+  await dataButton("Add viewer");
+  await flush(8);
+  assert.equal(
+    d.querySelector(".member-error").textContent,
+    "invalid user identifier",
+  );
+  await dataButton("Rotate key");
+  await flush();
+  assert(!$("confirm-bar").hidden);
+  await click("btn-confirm-yes");
+  await flush(8);
+  assert.equal(d.querySelector(".member-key-value").textContent, "rotated-key-2");
+  assert(d.querySelector(".member-key-box").textContent.includes("rotated"));
+  await dataButton("Remove");
+  await flush();
+  await click("btn-confirm-yes");
+  await flush(8);
+  assert(
+    ![...d.querySelectorAll(".data-table tbody tr")].some((tr) =>
+      tr.cells[0].textContent.includes("bob"),
+    ),
+  );
+  assert(!$("workspace-notice").hidden);
+  assert($("workspace-notice-text").textContent.includes('Removed viewer "bob"'));
+  fill($("member-user"), "newbie");
+  await dataButton("Add viewer");
+  await flush(8);
+  assert(d.querySelector(".member-key-box"));
+  await click("tab-records");
+  await flush();
+  assert(!d.querySelector(".member-key-box"));
+  await click("tab-members");
+  await flush(8);
+  membersManageable = false;
+  await dataButton("Refresh");
+  await flush(8);
+  assert(!d.querySelector(".member-create-form"));
+  assert(
+    ![...d.querySelectorAll("#data-pane button")].some(
+      (b) => b.textContent === "Rotate key" || b.textContent === "Remove",
+    ),
+  );
+  membersManageable = true;
+  membersList = [{ user: "bob", role: "viewer", editor: false }];
+  grant = false;
   await click("btn-logout");
   form.user = "alice";
   editable = true;
@@ -2115,7 +2260,7 @@ function fill(el, value) {
   await flush();
   assert($("btn-report-csv").disabled);
   console.log(
-    "DOM pass: Designer, form history, catalog settings, choice/reference, Records transfer, CSV import, App Admin, record sort, record reports, record summary, summary field filter, saved record views",
+    "DOM pass: Designer, form history, catalog settings, choice/reference, Records transfer, CSV import, App Admin, App Admin viewer lifecycle, record sort, record reports, record summary, summary field filter, saved record views",
   );
 })().catch((e) => {
   console.error(e);
