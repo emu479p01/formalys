@@ -43,7 +43,10 @@ records.
 
 The operator runs `formalys-web` locally with access to the private web
 database. Use the database's instance, environment, and origin when
-running these commands. For example, in the Native Home kit:
+running these commands. The first 0.18 command that opens a schema 7
+database upgrades it, including a preview or list command. Back up the
+stopped database before that first command. For example, in the Native
+Home kit:
 
 ```bash
 db="$FORMALYS_HOME/formalys.db"
@@ -93,8 +96,12 @@ after a preview, run the preview again and review the updated changes.
 The apply checks compatibility again and publishes the binding and the
 effective form together. Core revisions can append choice options and add
 optional fields. Keep prior field keys and kinds when publishing a higher
-version. Existing app fields retain their own IDs when bound. Use distinct
-field labels where layers are composed.
+version. Existing app fields retain their IDs and become DEV-owned. A different
+existing app title becomes a DEV title override. If an app has records,
+the core fields it adds must be optional. Binding rejects a label collision,
+such as both the app and the core defining an `Item` field. Rename the app
+field and preview again. A layer can remove a field it owns only when
+the app's records and higher-layer customizations permit removal.
 
 A DEV designer can edit the DEV layer of their own bound app. The operator
 can grant or revoke LOC and CUS access for an individual designer in

@@ -220,6 +220,7 @@ chmod 600 "$ref_db"
 schema_version=$(sqlite_query "$ref_db" "PRAGMA user_version")
 [[ $schema_version =~ ^[1-9][0-9]*$ ]] || die "reference database has no schema version"
 has_saved_views=$(sqlite_query "$ref_db" "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='saved_views'")
+has_cores=$(sqlite_query "$ref_db" "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='cores'")
 pass "reference schema version $schema_version from supplied binary"
 
 # ---- uninitialised Home is rejected ----------------------------------------
@@ -309,6 +310,23 @@ else
   echo "skip synthetic saved view (binary schema has no saved_views table)"
 fi
 
+if [[ $has_cores == 1 ]]; then
+  cat >"$work/core.json" <<'JSON'
+{"core":"assets","version":1,"title":"Asset information","fields":[{"key":"code","label":"Asset code","kind":"text","required":false}]}
+JSON
+  for cmd in publish apply grant; do
+    case "$cmd" in
+      publish) args=(core-publish "$work/core.json") ;;
+      apply) args=(core-apply inventory assets 1 0 1) ;;
+      grant) args=(layer-grant alice inventory LOC) ;;
+    esac
+    "$pkg/formalys-web" "${args[0]}" "$FORMALYS_HOME/formalys.db" home DEV \
+      "https://formalys.test:18443" "${args[@]:1}" >"$work/core-out.txt" 2>"$work/core-err.txt" \
+      || die "could not prepare bound app: $cmd"
+  done
+  pass "synthetic shared core, binding, overlays and layer grant"
+fi
+
 run_ok "backup" backup
 backup_line=$(tr -d '\r' < "$work/out.txt" | awk '/^backup: / {print substr($0, 9)}')
 [[ -n $backup_line && -d $backup_line && ! -L $backup_line ]] || die "backup did not create a directory"
@@ -389,6 +407,17 @@ pass "sessions and previews removed from recovered copy only"
   || die "recovered database is not schema $schema_version"
 [[ $(sqlite_query "$recovered_db" "PRAGMA integrity_check") == ok ]] || die "recovered database failed integrity_check"
 pass "records, events, grants and history retained"
+
+if [[ $has_cores == 1 ]]; then
+  for table in cores bindings overlays layer_grants; do
+    query="SELECT * FROM $table ORDER BY 1,2"
+    original=$(sqlite_query "$src_db" "$query")
+    [[ -n $original ]] || die "backup is missing $table rows"
+    [[ $(sqlite_query "$recovered_db" "$query") == "$original" ]] \
+      || die "recovered database changed $table rows"
+  done
+  pass "core definitions, bindings, overlays and layer grants retained"
+fi
 
 if [[ $has_saved_views == 1 ]]; then
   [[ $(sqlite_query "$recovered_db" "SELECT id,app,name,query,revision,ifnull(user,''),at FROM saved_views ORDER BY id") == "$src_saved_views" ]] \
