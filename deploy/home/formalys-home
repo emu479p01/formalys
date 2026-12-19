@@ -730,10 +730,11 @@ def verify(state_fd, copy, reference):
     ref.close()
 
     db = connect(copy, "ro")
-    if version != (5,) or db.execute("PRAGMA user_version").fetchone() != version:
-        raise Refused("database is not schema version 5")
+    schema_n = version[0] if version else None
+    if db.execute("PRAGMA user_version").fetchone() != version:
+        raise Refused(f"database is not schema version {schema_n}")
     if schema(db) != expected:
-        raise Refused("database tables do not match schema version 5")
+        raise Refused(f"database tables do not match schema version {schema_n}")
     if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
         raise Refused("database failed the integrity check")
     if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
