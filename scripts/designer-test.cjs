@@ -421,6 +421,64 @@ let coreReviewListDelay = null;
 let coreReviewImpactDelay = null;
 let coreReviewListError = null;
 let coreReviewImpactError = null;
+let coreReviewFixture = null;
+const defaultCoreReviewLayers = () => [
+  { layer: "LOC", fields: 0, patches: 0, touched: [], conflict: false },
+  {
+    layer: "DEV",
+    fields: 1,
+    patches: 0,
+    touched: ["dev.notes"],
+    conflict: false,
+  },
+  { layer: "CUS", fields: 0, patches: 0, touched: [], conflict: false },
+];
+const buildCoreReviewAssessment = (version, current_version) => {
+  const direction =
+    version > current_version
+      ? "upgrade"
+      : version < current_version
+        ? "rollback"
+        : "unchanged";
+  if (coreReviewFixture?.assessment)
+    return structuredClone(coreReviewFixture.assessment);
+  return {
+    version,
+    from_version: current_version,
+    app_revision: form.revision,
+    direction,
+    outcome: "safe",
+    blockers: [],
+    layers: defaultCoreReviewLayers(),
+  };
+};
+const buildCoreReviewImpact = (version, current_version, core) => {
+  if (coreReviewFixture && Object.prototype.hasOwnProperty.call(coreReviewFixture, "impact"))
+    return coreReviewFixture.impact
+      ? structuredClone(coreReviewFixture.impact)
+      : null;
+  return {
+    app: form.app,
+    core,
+    from_version: current_version,
+    to_version: version,
+    app_revision: form.revision,
+    records: rows.length,
+    title: form.title,
+    added: [
+      {
+        id: "isv.new",
+        label: "New shelf",
+        kind: "text",
+        required: false,
+      },
+    ],
+    relabelled: [{ id: "isv.item", from: "Product", to: "SKU" }],
+    options_added: [],
+    removed: [],
+    options_removed: [],
+  };
+};
 let auth = false,
   editable = true,
   form = {
@@ -871,39 +929,16 @@ w.fetch = async (path, opts) => {
       return finishImpact({ error: coreReviewImpactError }, 409);
     if (!coreReviewVersions.includes(version))
       return finishImpact({ error: "unknown core version" }, 404);
-    if (version <= current_version)
-      return finishImpact(
-        { error: "app is already at this core version or newer" },
-        409,
-      );
-    return finishImpact({
+    const assessment = buildCoreReviewAssessment(version, current_version);
+    const impact = buildCoreReviewImpact(version, current_version, core);
+    const payload = {
       core,
       current_version,
       versions: [...coreReviewVersions],
-      impact: {
-        app: form.app,
-        core,
-        from_version: current_version,
-        to_version: version,
-        app_revision: form.revision,
-        records: rows.length,
-        title: form.title,
-        added: [
-          {
-            id: "isv.new",
-            label: "New shelf",
-            kind: "text",
-            required: false,
-          },
-        ],
-        relabelled: [
-          { id: "isv.item", from: "Product", to: "SKU" },
-        ],
-        options_added: [],
-        removed: [],
-        options_removed: [],
-      },
-    });
+      assessment,
+    };
+    if (impact) payload.impact = impact;
+    return finishImpact(payload);
   }
   if (path === "/api/form" || path.startsWith("/api/form?")) {
     const url = new URL(path, "https://demo.test");
@@ -2804,18 +2839,127 @@ function fill(el, value) {
     [...coreReviewSelect.options].some((o) => o.value === "3" && !o.disabled),
     "newer installed version selectable",
   );
+  assert(
+    [...coreReviewSelect.options].some(
+      (o) => o.value === "1" && !o.disabled && o.textContent.includes("(rollback)"),
+    ),
+    "older installed version selectable and labelled rollback",
+  );
+  assert.equal(
+    d.querySelector("[data-core-review-apply], #btn-core-review-apply"),
+    null,
+    "no apply control in core review panel",
+  );
   coreReviewSelect.value = "3";
   coreReviewSelect.dispatchEvent(new w.Event("change", { bubbles: true }));
   await flush(20);
+  assert(!$("core-review-results").hidden, "assessment results visible");
+  assert(
+    $("core-review-outcome").textContent.includes("Safe:") &&
+      $("core-review-outcome").textContent.includes("version 3"),
+    "safe outcome banner",
+  );
   assert(!$("core-review-impact").hidden, "impact visible");
   assert(
     $("core-review-impact-sections").textContent.includes("New shelf"),
     "impact lists added fields",
   );
   assert(
+    $("core-review-layers-wrap").textContent.includes("DEV"),
+    "local layers block lists overlays",
+  );
+  const draftTitleBeforeReview = "Catalog (DEV review)";
+  fill($("form-title-input"), draftTitleBeforeReview);
+  assert.equal($("form-title-input").value, draftTitleBeforeReview);
+  assert(
     $("core-review-operator").textContent.includes("core-change-apply"),
     "operator workflow guidance",
   );
+  coreReviewFixture = {
+    assessment: {
+      version: 1,
+      from_version: 2,
+      app_revision: form.revision,
+      direction: "rollback",
+      outcome: "blocked",
+      blockers: [
+        {
+          code: "removed_field_has_values",
+          message: "records store values in a removed field",
+          field: "isv.legacy",
+          label: "Legacy tag",
+          records: 4,
+        },
+        {
+          code: "required_missing",
+          message: "records lack a value for a required field",
+          field: "isv.item",
+          label: "Product",
+          records: 2,
+        },
+      ],
+      layers: defaultCoreReviewLayers(),
+    },
+    impact: {
+      app: form.app,
+      core: "inventory",
+      from_version: 2,
+      to_version: 1,
+      app_revision: form.revision,
+      records: rows.length,
+      title: form.title,
+      removed: [{ id: "isv.legacy", label: "Legacy tag", kind: "text" }],
+    },
+  };
+  coreReviewSelect.value = "1";
+  coreReviewSelect.dispatchEvent(new w.Event("change", { bubbles: true }));
+  await flush(20);
+  assert(
+    $("core-review-outcome").textContent.includes("Blocked:") &&
+      $("core-review-outcome").textContent.includes("2 issue"),
+    "blocked outcome banner with issue count",
+  );
+  const blockerText = $("core-review-blockers").textContent;
+  assert(blockerText.includes("4 record"), "blocker shows record count");
+  assert(
+    blockerText.includes("Clear or migrate") && blockerText.includes("Fill the field"),
+    "blocker remedies shown",
+  );
+  assert(!blockerText.includes("W-1") && !blockerText.includes(" ok"), "no record values in UI");
+  assert.equal($("form-title-input").value, draftTitleBeforeReview);
+  coreReviewFixture = {
+    assessment: {
+      version: 3,
+      from_version: 2,
+      app_revision: form.revision,
+      direction: "upgrade",
+      outcome: "safe",
+      blockers: [],
+      layers: defaultCoreReviewLayers(),
+    },
+    impact: buildCoreReviewImpact(3, 2, "inventory"),
+  };
+  coreReviewSelect.value = "3";
+  coreReviewSelect.dispatchEvent(new w.Event("change", { bubbles: true }));
+  await flush(20);
+  assert(!$("core-review-outcome").hidden, "fresh assessment after re-select");
+  form.revision = 99;
+  coreReviewFixture = null;
+  await click("btn-reload");
+  await click("btn-confirm-yes");
+  await flush(24);
+  await switchLayer("DEV");
+  await flush(24);
+  assert(!$("core-review-stale").hidden, "stale warning after revision change");
+  assert($("core-review-outcome").hidden, "outcome hidden while stale");
+  await click("btn-core-review-refresh");
+  await flush(40);
+  assert($("core-review-stale").hidden, "stale cleared after refresh and re-request");
+  assert(
+    $("core-review-outcome").textContent.includes("Safe:"),
+    "outcome returns after refresh",
+  );
+  coreReviewFixture = null;
   coreReviewImpactError = "<unsafe>";
   coreReviewSelect.value = "3";
   coreReviewSelect.dispatchEvent(new w.Event("change", { bubbles: true }));
@@ -2837,8 +2981,8 @@ function fill(el, value) {
   await switchLayer("CUS");
   await flush(80);
   assert(
-    $("core-review-impact").hidden,
-    "in-flight impact preview discarded after leaving DEV layer",
+    $("core-review-results").hidden,
+    "in-flight assessment discarded after leaving DEV layer",
   );
   assert(
     $("core-review-panel").hidden,
@@ -2866,7 +3010,7 @@ function fill(el, value) {
   assert.equal(lastFormPostLayer, "DEV");
   assert.equal(form.fields[0].label, "Item label at DEV");
   assert.equal(form.fields[0].required, true, "display overrides preserve inherited validation");
-  assert.equal(form.revision, 8);
+  assert.equal(form.revision, 100);
   await click("tab-records");
   if (!$("confirm-bar").hidden) await click("btn-confirm-yes");
   await flush(24);

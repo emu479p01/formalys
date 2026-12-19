@@ -276,10 +276,27 @@
                 <label for="core-review-version" class="field-label">Compare version</label>
                 <select id="core-review-version" class="text-input core-review-select"></select>
               </div>
-              <div id="core-review-impact" class="core-review-impact" hidden aria-live="polite">
-                <h3 class="core-review-impact-heading">Change preview</h3>
-                <dl id="core-review-impact-meta" class="core-review-impact-meta"></dl>
-                <div id="core-review-impact-sections" class="core-review-impact-sections"></div>
+              <div id="core-review-results" class="core-review-results" hidden aria-live="polite">
+                <p id="core-review-stale" class="core-review-stale banner banner-warning" role="status" hidden>
+                  This assessment is out of date — refresh
+                </p>
+                <p id="core-review-outcome" class="core-review-outcome banner" role="status" hidden></p>
+                <div id="core-review-blockers-wrap" class="core-review-blockers-wrap" hidden>
+                  <h3 class="core-review-subheading">Issues to resolve</h3>
+                  <ul id="core-review-blockers" class="core-review-blockers"></ul>
+                </div>
+                <div id="core-review-layers-wrap" class="core-review-layers-wrap" hidden>
+                  <h3 class="core-review-subheading">Local layers</h3>
+                  <p class="core-review-layers-note body-copy">
+                    LOC, DEV, and CUS overlay layers are kept when the operator changes the core version.
+                  </p>
+                  <ul id="core-review-layers" class="core-review-layers"></ul>
+                </div>
+                <div id="core-review-impact" class="core-review-impact" hidden>
+                  <h3 class="core-review-impact-heading">Change preview</h3>
+                  <dl id="core-review-impact-meta" class="core-review-impact-meta"></dl>
+                  <div id="core-review-impact-sections" class="core-review-impact-sections"></div>
+                </div>
               </div>
               <p id="core-review-operator" class="core-review-operator-note body-copy"></p>
             </section>
