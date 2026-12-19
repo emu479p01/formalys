@@ -20,4 +20,4 @@ sha2 = "0.10"
 exclude = [".doxbev/worktrees"]
 
 [workspace.package]
-version = "0.18.0"
+version = "0.19.0"

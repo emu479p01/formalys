@@ -35,9 +35,9 @@ until explicitly bound. Recover a pre-upgrade backup with the matching
 0.17 kit. See the [Home upgrade instructions](../deploy/home/README.md#manual-upgrade-from-017-to-018-with-the-same-state)
 for the backup and rollback sequence.
 
-Core package transport between instances and core-version rollback are
-planned separately. Record JSON and CSV transfer continue to transfer
-records.
+Formalys 0.19 adds cross-instance core packages, a single-use change preview
+and impact-checked core rollback. See [portable ISV cores](portable-cores.md).
+Record JSON and CSV transfer continue to transfer records.
 
 ## Publish, bind, and upgrade a core
 

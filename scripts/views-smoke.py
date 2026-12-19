@@ -4,8 +4,10 @@
 Reuses scripts/web-smoke.py via runpy. Python stdlib + openssl.
 Loopback TLS only. Temporary directory. Never logs credentials.
 Upgrade prefers a schema-5 database made by the v0.12.0 binary.
-If that binary cannot be built, schema 5 is produced from SQL.
-The current binary then migrates that file through schema 8.
+If that binary cannot be built, schema 5 is produced from SQL by
+rewinding a current database to positional records, forms without field
+IDs, and the schema-5 table set. The current binary then migrates that
+file through schema 9.
 """
 
 from __future__ import annotations
@@ -365,10 +367,98 @@ def sqlite_query(path: Path, sql: str) -> list[tuple[Any, ...]]:
         db.close()
 
 
-def sqlite_exec(path: Path, sql: str) -> None:
+SCHEMA_5_TABLES = {
+    "web_identity",
+    "forms",
+    "principals",
+    "sessions",
+    "events",
+    "records",
+    "catalogs",
+    "import_previews",
+    "form_history",
+}
+SCHEMA_5_INDEXES = {"by_app", "records_by_app"}
+SCHEMA_5_TRIGGERS = {"form_history_keep_update", "form_history_keep_delete"}
+HISTORY_LOCK = """
+CREATE TRIGGER form_history_keep_update BEFORE UPDATE ON form_history
+BEGIN SELECT RAISE(ABORT,'form history is immutable'); END;
+CREATE TRIGGER form_history_keep_delete BEFORE DELETE ON form_history
+BEGIN SELECT RAISE(ABORT,'form history is immutable'); END;
+"""
+
+
+def without_field_ids(body: str) -> str:
+    form = json.loads(body)
+    fields = form.get("fields") if isinstance(form, dict) else None
+    if isinstance(fields, list):
+        for field in fields:
+            if isinstance(field, dict):
+                field.pop("id", None)
+    return json.dumps(form, ensure_ascii=False)
+
+
+def positional_record(form: Any, body: str) -> str:
+    stored = json.loads(body)
+    if isinstance(stored, list):
+        return json.dumps(stored, ensure_ascii=False)
+    fields = form.get("fields") if isinstance(form, dict) else None
+    values: list[Any] = []
+    if isinstance(stored, dict) and isinstance(fields, list):
+        for field in fields:
+            fid = field.get("id") if isinstance(field, dict) else None
+            values.append(stored.get(fid) if isinstance(fid, str) else None)
+    return json.dumps(values, ensure_ascii=False)
+
+
+def rewind_to_schema_5(path: Path) -> None:
+    """Turn a current database into a schema-5 fixture the upgrade can read.
+
+    Schema 7 stores ID-keyed record objects and schema 8/9 add layer tables.
+    Dropping saved_views and resetting user_version is not a schema-5 file.
+    """
     db = sqlite3.connect(str(path))
     try:
-        db.executescript(sql)
+        db.execute("PRAGMA foreign_keys=OFF")
+        forms = {
+            app: json.loads(body) for app, body in db.execute("SELECT app, body FROM forms")
+        }
+        for rec_id, app, body in list(db.execute("SELECT id, app, body FROM records")):
+            db.execute(
+                "UPDATE records SET body=? WHERE id=?",
+                (positional_record(forms.get(app), body), rec_id),
+            )
+        for app, body in list(db.execute("SELECT app, body FROM forms")):
+            db.execute("UPDATE forms SET body=? WHERE app=?", (without_field_ids(body), app))
+        db.execute("DROP TRIGGER IF EXISTS form_history_keep_update")
+        db.execute("DROP TRIGGER IF EXISTS form_history_keep_delete")
+        for app, revision, body in list(
+            db.execute("SELECT app, revision, body FROM form_history")
+        ):
+            db.execute(
+                "UPDATE form_history SET body=? WHERE app=? AND revision=?",
+                (without_field_ids(body), app, revision),
+            )
+        db.executescript(HISTORY_LOCK)
+        extras = [
+            name
+            for (name,) in db.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            )
+            if name not in SCHEMA_5_TABLES
+        ]
+        for name in extras:
+            db.execute(f'DROP TABLE IF EXISTS "{name}"')
+        for kind, name in list(
+            db.execute(
+                "SELECT type, name FROM sqlite_master WHERE type IN ('index','trigger') AND name NOT LIKE 'sqlite_%'"
+            )
+        ):
+            if kind == "index" and name not in SCHEMA_5_INDEXES:
+                db.execute(f'DROP INDEX IF EXISTS "{name}"')
+            elif kind == "trigger" and name not in SCHEMA_5_TRIGGERS:
+                db.execute(f'DROP TRIGGER IF EXISTS "{name}"')
+        db.execute("PRAGMA user_version=5")
         db.commit()
     finally:
         db.close()
@@ -857,9 +947,30 @@ def check_upgrade(
             exe, db, "upgrade", origin, cert, key, host, port, context, failures, "sql-fallback"
         )
         records_before = sqlite_query(db, "SELECT id,app,version,form_revision FROM records ORDER BY id")
-        sqlite_exec(db, "DROP TABLE IF EXISTS saved_views; PRAGMA user_version=5;")
+        rewind_to_schema_5(db)
         version = sqlite_query(db, "PRAGMA user_version")
         expect(version == [(5,)], f"SQL fallback user_version was {version}", failures)
+        tables = {row[0] for row in sqlite_query(db, "SELECT name FROM sqlite_master WHERE type='table'")}
+        expect("saved_views" not in tables, "SQL fallback database already had saved_views", failures)
+        expect("cores" not in tables, "SQL fallback database still had schema 8 tables", failures)
+        record_bodies = sqlite_query(db, "SELECT body FROM records ORDER BY id")
+        expect(
+            all(isinstance(json.loads(body), list) for (body,) in record_bodies),
+            "SQL fallback records were not positional arrays",
+            failures,
+        )
+        form_bodies = [json.loads(body) for (body,) in sqlite_query(db, "SELECT body FROM forms")]
+        expect(
+            all(
+                isinstance(form.get("fields"), list)
+                and all("id" not in field for field in form["fields"] if isinstance(field, dict))
+                for form in form_bodies
+                if isinstance(form, dict)
+            )
+            and all(isinstance(form, dict) for form in form_bodies),
+            "SQL fallback forms still had field ids",
+            failures,
+        )
 
     server = WEB["Server"](exe, db, "upgrade", "DEV", origin, cert, key, host, port, context)
     servers.append(server)
@@ -878,7 +989,7 @@ def check_upgrade(
     expect(made.status == 200, "create view after upgrade failed", failures)
     server.stop()
     version = sqlite_query(db, "PRAGMA user_version")
-    expect(version == [(8,)], f"upgraded user_version was {version}", failures)
+    expect(version == [(9,)], f"upgraded user_version was {version}", failures)
     tables = {row[0] for row in sqlite_query(db, "SELECT name FROM sqlite_master WHERE type='table'")}
     expect("saved_views" in tables, "upgraded database missing saved_views", failures)
     records_after = sqlite_query(db, "SELECT id,app,version,form_revision FROM records ORDER BY id")
@@ -989,7 +1100,7 @@ def main(argv: list[str]) -> int:
         return 1
     print("summary: pass")
     print("checks: create list apply order permissions 409 422 404 limit,")
-    print("        valid flag audit-without-values schema-5 upgrade to 8")
+    print("        valid flag audit-without-values schema-5 upgrade to 9")
     return 0
 
 

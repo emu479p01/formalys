@@ -784,6 +784,10 @@ def publish(state_fd, scratch, copy):
     db.execute("BEGIN IMMEDIATE")
     db.execute("DELETE FROM sessions")
     db.execute("DELETE FROM import_previews")
+    if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='change_previews'"
+    ).fetchone():
+        db.execute("DELETE FROM change_previews")
     db.execute("COMMIT")
     # Rebuild the file so deleted session and preview bytes do not remain.
     db.execute("VACUUM")

@@ -217,7 +217,7 @@ dependencies = [
 
 [[package]]
 name = "formalys"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "axum",
  "axum-server",

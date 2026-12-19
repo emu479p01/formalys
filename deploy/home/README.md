@@ -15,7 +15,7 @@ The launcher uses a sibling `formalys-web` binary and the host tools
 record reports) and the 0.9.0 change (CSV export of record reports) and the 0.10.0 change (record summary charts) and the 0.11.0 change (record sorting) and the 0.12.0 change (value filter from the report summary) are in the web studio only; those launcher commands are unchanged. The 0.13.0 change (saved views) and the 0.14.0 change (CSV record import, which stays on web schema 6 and reuses `import_previews` without a database migration) are in the web studio; the 0.15.0 change (DEV app-admin viewer create, rotate key and remove via `POST /api/members/manage`, still on web schema 6 with no migration) is also web-studio-only. The 0.16.0 change (compatible Designer field changes while records exist, still on web schema 6 with no migration) is also web-studio-only. The same launcher works without changes through 0.16.0, and `start`, `stop` and `backup` keep the same names and arguments. The 0.7.0 `verify-backup`
 and `recover` commands run inside the launcher via embedded Python 3 stdlib and
 accept clean offline backups whose schema matches the sibling `formalys-web`
-binary: **schema 8** for 0.18, **schema 7** for 0.17, **schema 6** for 0.13 through 0.16, and **schema 5** for 0.12. The launcher does not use
+binary: **schema 9** for 0.19, **schema 8** for 0.18, **schema 7** for 0.17, **schema 6** for 0.13 through 0.16, and **schema 5** for 0.12. The launcher does not use
 Docker, does not talk to EMU, and does not require `sudo` or any system file
 edits.
 
@@ -80,7 +80,7 @@ Run these on the Home Server from the kit directory:
 | `stop` | Signal the server only after verifying the owned PID, `/proc` start time, executable and exact database path. |
 | `backup` | Copy the stopped database, and any SQLite sidecar files, into a new `backups/formalys-<UTC time>` directory under the state directory. Refuses while the server or its port is live. Unchanged in 0.7.0. |
 | `verify-backup NAME` | Verify a trusted stopped backup whose schema matches the sibling binary at `$FORMALYS_HOME/backups/NAME/formalys.db` using a private scratch copy without modifying the backup or live database. Refuses while the server or port `18443` is live. |
-| `recover NAME` | Run all `verify-backup` checks and publish a cleaned `0600` database only to `$FORMALYS_HOME/recovered/NAME/formalys.db` (no overwrite, no automatic activation). Clears `sessions` and `import_previews` in the copy only. |
+| `recover NAME` | Run all `verify-backup` checks and publish a cleaned `0600` database only to `$FORMALYS_HOME/recovered/NAME/formalys.db` (no overwrite, no automatic activation). Clears sessions, import previews and pending core change previews in the copy only. |
 | `key` | Print the local designer key. This is the only command that prints the key. |
 
 `status` uses:
@@ -155,7 +155,7 @@ if any of the following fail:
 - Publishes **only** a new `$FORMALYS_HOME/recovered/NAME/formalys.db` with
   mode `0600` inside `0700` private directories.
 - **No overwrite**: refuses if `$FORMALYS_HOME/recovered/NAME` already exists.
-- **Cleaned transient state**: clears `sessions` and `import_previews` in the
+- **Cleaned transient state**: clears sessions, import previews and pending core change previews in the
   recovered copy only so old sessions and pending import previews cannot be
   replayed.
 - **Retained application data**: preserves `records`, `events`, `principals`
@@ -205,6 +205,26 @@ If you decide to activate a recovered copy:
   backups containing SQLite sidecars (`-wal`, `-shm`, `-journal`) are rejected.
 - **Database only**: `verify-backup` and `recover` do not check or recover TLS
   certificates, `server.key` or `alice-designer.key`.
+
+## Manual upgrade from 0.18 to 0.19 with the same state
+
+The first open with the 0.19 binary upgrades schema 8 to schema 9, including
+when an operator command opens the database before the server starts. Existing
+core bindings and app state stay in place. The launcher commands are unchanged.
+
+1. Stop the service and create a backup with `./formalys-home backup`. Keep
+   the backup, the 0.18 kit and the existing Home keys and certificates.
+2. Start the 0.19 kit with the same state directory. Check `./formalys-home status`
+   and inspect a bound app in Designer.
+3. Create and verify a new stopped backup with the 0.19 kit before transferring
+   packages or changing core versions.
+
+Use the 0.18 kit to verify and recover a schema 8 backup. If you need to return
+to 0.18, save a separate copy of the current stopped state, recover the schema 8
+backup with the 0.18 kit, then activate that recovered copy. The restored copy
+contains changes through the backup time. To return one app to an earlier core
+version while keeping the installation at 0.19, use the operator's core change
+preview and apply commands.
 
 ## Manual upgrade from 0.17 to 0.18 with the same state
 
