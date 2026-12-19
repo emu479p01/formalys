@@ -51,6 +51,10 @@ let coreReviewLoadSeq = 0;
 let coreReviewScope = "";
 let coreReviewCatalog = null;
 let coreReviewSelectedVersion = null;
+let coreReviewImpact = null;
+let coreReviewAssessment = null;
+let coreReviewAssessmentBasis = null;
+let coreReviewStale = false;
 const CORE_REVIEW_OPERATOR_NOTE =
   "Ask the local operator to run core-change-preview for this app and target version, then run core-change-apply with the preview token.";
 let catalogSaved,
@@ -116,7 +120,19 @@ function resetCoreReview() {
   coreReviewScope = "";
   coreReviewCatalog = null;
   coreReviewSelectedVersion = null;
+  coreReviewImpact = null;
+  coreReviewAssessment = null;
+  coreReviewAssessmentBasis = null;
+  coreReviewStale = false;
   $("core-review-version").replaceChildren();
+  show("core-review-results", false);
+  show("core-review-stale", false);
+  show("core-review-outcome", false);
+  show("core-review-blockers-wrap", false);
+  show("core-review-layers-wrap", false);
+  $("core-review-blockers").replaceChildren();
+  $("core-review-layers").replaceChildren();
+  text("core-review-outcome", "");
   show("core-review-impact", false);
   $("core-review-impact-sections").replaceChildren();
   $("core-review-impact-meta").replaceChildren();
@@ -136,6 +152,242 @@ function coreReviewFieldLabel(field) {
   if (field.id) parts.push("(" + String(field.id) + ")");
   if (field.kind) parts.push("· " + String(field.kind));
   return parts.length ? parts.join(" ") : "Field";
+}
+function coreReviewFieldRef(finding) {
+  const label = finding?.label ? String(finding.label) : "";
+  const id = finding?.field ? String(finding.field) : "";
+  if (label && id) return label + " (" + id + ")";
+  return label || id || "a field";
+}
+function coreReviewBlockerExplanation(finding) {
+  const ref = coreReviewFieldRef(finding);
+  const option = finding?.option ? String(finding.option) : "";
+  const records =
+    finding?.records != null ? Number(finding.records) : null;
+  const views = finding?.views != null ? Number(finding.views) : null;
+  const layer = finding?.layer ? String(finding.layer) : "";
+  switch (finding?.code) {
+    case "removed_field_has_values":
+      return (
+        "Records store values in removed field " +
+        ref +
+        (records != null ? " (" + records + " record(s))" : "")
+      );
+    case "removed_field_in_view":
+      return (
+        "A saved view uses removed field " +
+        ref +
+        (views != null ? " (" + views + " view(s))" : "")
+      );
+    case "type_changed":
+      return "A core change cannot alter the type of field " + ref;
+    case "removed_option_stored": {
+      const optPart = option ? ' option "' + option + '"' : " a removed option";
+      return (
+        "Records store" +
+        optPart +
+        " in field " +
+        ref +
+        (records != null ? " (" + records + " record(s))" : "")
+      );
+    }
+    case "removed_option_in_view": {
+      const optPart = option ? ' option "' + option + '"' : " a removed option";
+      return (
+        "A saved view uses" +
+        optPart +
+        " in field " +
+        ref +
+        (views != null ? " (" + views + " view(s))" : "")
+      );
+    }
+    case "required_missing":
+      return (
+        "Records lack a value for required field " +
+        ref +
+        (records != null ? " (" + records + " record(s))" : "")
+      );
+    case "layer_conflict":
+      return (
+        (layer ? layer + " layer: " : "Layer conflict: ") +
+        (finding?.message ? String(finding.message) : "composition failed")
+      );
+    default:
+      return finding?.message ? String(finding.message) : "Blocked";
+  }
+}
+function coreReviewBlockerRemedy(finding) {
+  const ref = coreReviewFieldRef(finding);
+  const option = finding?.option ? String(finding.option) : "";
+  const records =
+    finding?.records != null ? Number(finding.records) : null;
+  const views = finding?.views != null ? Number(finding.views) : null;
+  const layer = finding?.layer ? String(finding.layer) : "local";
+  switch (finding?.code) {
+    case "removed_field_has_values":
+      return records != null
+        ? "Clear or migrate the values in " +
+            records +
+            " record(s), or keep the current version"
+        : "Clear or migrate stored values, or keep the current version";
+    case "removed_field_in_view":
+      return views != null
+        ? "Update or delete " +
+            views +
+            " saved view(s) that use " +
+            ref
+        : "Update or delete saved views that use " + ref;
+    case "type_changed":
+      return "Not supported by a core change";
+    case "removed_option_stored":
+      return records != null
+        ? "Clear or migrate " +
+            records +
+            " record(s) storing" +
+            (option ? ' "' + option + '"' : " the option") +
+            ", or keep the current version"
+        : "Clear stored option values, or keep the current version";
+    case "removed_option_in_view":
+      return views != null
+        ? "Update or delete " +
+            views +
+            " saved view(s) that filter" +
+            (option ? ' "' + option + '"' : " the option")
+        : "Update saved views that use the option";
+    case "required_missing":
+      return records != null
+        ? "Fill the field in " + records + " record(s)"
+        : "Fill the field in affected records";
+    case "layer_conflict":
+      return (
+        "Adjust the " +
+        layer +
+        " layer" +
+        (finding?.message ? ": " + String(finding.message) : "")
+      );
+    default:
+      return "Resolve this issue before the operator can apply the version change";
+  }
+}
+function coreReviewRefreshStaleState() {
+  if (!coreReviewAssessment || !coreReviewAssessmentBasis) {
+    coreReviewStale = false;
+    return;
+  }
+  const revision = saved?.revision;
+  const current = coreReviewCatalog?.current_version;
+  coreReviewStale =
+    (revision != null &&
+      coreReviewAssessmentBasis.app_revision != null &&
+      revision !== coreReviewAssessmentBasis.app_revision) ||
+    (current != null &&
+      coreReviewAssessmentBasis.current_version != null &&
+      current !== coreReviewAssessmentBasis.current_version);
+}
+function renderCoreReviewAssessment() {
+  const assessment = coreReviewAssessment;
+  const staleEl = $("core-review-stale");
+  const outcomeEl = $("core-review-outcome");
+  const blockersWrap = $("core-review-blockers-wrap");
+  const blockersList = $("core-review-blockers");
+  const layersWrap = $("core-review-layers-wrap");
+  const layersList = $("core-review-layers");
+  blockersList.replaceChildren();
+  layersList.replaceChildren();
+  show("core-review-stale", coreReviewStale && !!assessment);
+  if (!assessment || coreReviewStale) {
+    outcomeEl.hidden = true;
+    outcomeEl.className = "core-review-outcome banner";
+    text("core-review-outcome", "");
+    show("core-review-blockers-wrap", false);
+    show("core-review-layers-wrap", false);
+    return;
+  }
+  const target = assessment.version;
+  const outcome = assessment.outcome;
+  if (outcome === "safe") {
+    outcomeEl.hidden = false;
+    outcomeEl.className = "core-review-outcome banner banner-success";
+    text(
+      "core-review-outcome",
+      "Safe: the operator can apply version " +
+        target +
+        " to this app.",
+    );
+  } else if (outcome === "blocked") {
+    const count = Array.isArray(assessment.blockers)
+      ? assessment.blockers.length
+      : 0;
+    outcomeEl.hidden = false;
+    outcomeEl.className = "core-review-outcome banner banner-error";
+    text(
+      "core-review-outcome",
+      "Blocked: " +
+        count +
+        " issue(s) must be resolved before the operator can apply version " +
+        target +
+        ".",
+    );
+  } else {
+    outcomeEl.hidden = true;
+    outcomeEl.className = "core-review-outcome banner";
+    text("core-review-outcome", "");
+  }
+  const blockers = assessment.blockers ?? [];
+  if (blockers.length) {
+    show("core-review-blockers-wrap", true);
+    for (const finding of blockers) {
+      const item = el("li", "core-review-blocker-item");
+      const explain = el("p", "core-review-blocker-explain", "");
+      explain.textContent = coreReviewBlockerExplanation(finding);
+      const remedy = el("p", "core-review-blocker-remedy", "");
+      remedy.textContent = coreReviewBlockerRemedy(finding);
+      item.append(explain, remedy);
+      blockersList.append(item);
+    }
+  } else show("core-review-blockers-wrap", false);
+  const layers = assessment.layers ?? [];
+  if (layers.length) {
+    show("core-review-layers-wrap", true);
+    for (const row of layers) {
+      const item = el("li", "core-review-layer-item");
+      const head = el("p", "core-review-layer-head", "");
+      const layerName = row?.layer ? String(row.layer) : "Layer";
+      const fields = row?.fields != null ? Number(row.fields) : 0;
+      const patches = row?.patches != null ? Number(row.patches) : 0;
+      let headText =
+        layerName +
+        " — kept · " +
+        fields +
+        " field(s) · " +
+        patches +
+        " patch(es)";
+      if (row?.conflict) headText += " · conflict";
+      head.textContent = headText;
+      item.append(head);
+      const touched = Array.isArray(row?.touched) ? row.touched : [];
+      if (touched.length) {
+        const touchedEl = el("p", "core-review-layer-touched", "");
+        touchedEl.textContent =
+          "Touched: " + touched.map(String).join(", ");
+        item.append(touchedEl);
+      }
+      layersList.append(item);
+    }
+  } else show("core-review-layers-wrap", false);
+}
+function renderCoreReviewResults() {
+  coreReviewRefreshStaleState();
+  renderCoreReviewAssessment();
+  const hasAssessment = !!coreReviewAssessment;
+  const showImpact = !!coreReviewImpact && !coreReviewStale;
+  if (hasAssessment || showImpact) {
+    show("core-review-results", true);
+    renderCoreReviewImpact(showImpact ? coreReviewImpact : null);
+  } else {
+    renderCoreReviewImpact(null);
+    show("core-review-results", false);
+  }
 }
 function appendCoreReviewBlock(container, title, lines) {
   if (!lines.length) return;
@@ -241,16 +493,18 @@ function renderCoreReviewVersionOptions() {
     const opt = el("option", "", "");
     opt.value = String(version);
     let label = "Version " + version;
-    if (version === current) label += " (current)";
-    else if (version < current) label += " (older)";
+    if (version === current) {
+      label += " (current)";
+      opt.disabled = true;
+    } else if (version > current) label += " (upgrade)";
+    else label += " (rollback)";
     opt.textContent = label;
-    if (version <= current) opt.disabled = true;
     select.append(opt);
   }
   if (
     selected != null &&
     versions.includes(selected) &&
-    selected > current
+    selected !== current
   )
     select.value = String(selected);
   else select.value = "";
@@ -276,22 +530,38 @@ function renderCoreReviewMeta() {
 async function loadCoreReviewImpact(version, seq) {
   const scope = coreReviewScopeKey();
   alertBox("core-review-error", "");
-  show("core-review-impact", false);
+  show("core-review-results", false);
   try {
     const result = await request("core-review", { version });
     if (seq !== coreReviewLoadSeq || scope !== coreReviewScopeKey()) return;
+    coreReviewAssessment = result.assessment ?? null;
     coreReviewImpact = result.impact ?? null;
-    if (!coreReviewImpact) {
-      alertBox("core-review-error", "No change preview was returned for that version.");
+    coreReviewStale = false;
+    if (coreReviewAssessment) {
+      coreReviewAssessmentBasis = {
+        app_revision: coreReviewAssessment.app_revision,
+        current_version:
+          result.current_version ?? coreReviewCatalog?.current_version ?? null,
+      };
+    } else coreReviewAssessmentBasis = null;
+    if (!coreReviewAssessment && !coreReviewImpact) {
+      alertBox(
+        "core-review-error",
+        "No assessment was returned for that version.",
+      );
+      coreReviewImpact = null;
+      renderCoreReviewResults();
       return;
     }
-    renderCoreReviewImpact(coreReviewImpact);
+    renderCoreReviewResults();
   } catch (e) {
     if (seq !== coreReviewLoadSeq || scope !== coreReviewScopeKey()) return;
     coreReviewImpact = null;
+    coreReviewAssessment = null;
+    coreReviewAssessmentBasis = null;
     if ([401, 412].includes(e.status)) failure(e);
     else {
-      renderCoreReviewImpact(null);
+      renderCoreReviewResults();
       alertBox(
         "core-review-error",
         e.message || "Could not load the change preview for that version.",
@@ -299,11 +569,12 @@ async function loadCoreReviewImpact(version, seq) {
     }
   }
 }
-async function loadCoreReviewCatalog() {
+async function loadCoreReviewCatalog(options = {}) {
   if (!canShowCoreReview()) {
     resetCoreReview();
     return;
   }
+  const reimpact = options.reimpact !== false;
   renderCoreReviewVisibility();
   const seq = ++coreReviewLoadSeq;
   const scope = coreReviewScopeKey();
@@ -315,14 +586,23 @@ async function loadCoreReviewCatalog() {
     coreReviewCatalog = result;
     renderCoreReviewMeta();
     renderCoreReviewVersionOptions();
-    if (
+    const current = result.current_version ?? 0;
+    const versionStillValid =
       coreReviewSelectedVersion != null &&
-      coreReviewSelectedVersion > (result.current_version ?? 0)
-    )
+      Array.isArray(result.versions) &&
+      result.versions.includes(coreReviewSelectedVersion) &&
+      coreReviewSelectedVersion !== current;
+    if (versionStillValid && reimpact)
       await loadCoreReviewImpact(coreReviewSelectedVersion, seq);
-    else {
+    else if (versionStillValid && coreReviewAssessment) {
+      coreReviewRefreshStaleState();
+      renderCoreReviewResults();
+    } else {
       coreReviewSelectedVersion = null;
-      renderCoreReviewImpact(null);
+      coreReviewAssessment = null;
+      coreReviewAssessmentBasis = null;
+      coreReviewImpact = null;
+      renderCoreReviewResults();
     }
   } catch (e) {
     if (seq !== coreReviewLoadSeq) return;
@@ -631,7 +911,7 @@ async function switchDesignerLayer(layer) {
   renderFields();
   update();
   renderCoreReviewVisibility();
-  if (canShowCoreReview()) void loadCoreReviewCatalog();
+  if (canShowCoreReview()) void loadCoreReviewCatalog({ reimpact: false });
   else coreReviewLoadSeq++;
 }
 function wireLayerSelector() {
@@ -848,7 +1128,7 @@ function openForm(data, catalog, options = {}) {
   void refreshAppRecordsTotal();
   if (!options.skipHistory) void loadHistory(1);
   renderCoreReviewVisibility();
-  if (canShowCoreReview()) void loadCoreReviewCatalog();
+  if (canShowCoreReview()) void loadCoreReviewCatalog({ reimpact: false });
 }
 function historyFieldKey(f) {
   return JSON.stringify(fieldShape(f));
@@ -1574,6 +1854,11 @@ function update() {
   }
   touchCatalog();
   if (latest) compare("draft", draft);
+  if (coreReviewAssessment) {
+    const wasStale = coreReviewStale;
+    coreReviewRefreshStaleState();
+    if (wasStale !== coreReviewStale) renderCoreReviewResults();
+  }
 }
 $("preview-form").onsubmit = (e) => {
   e.preventDefault();
@@ -3333,13 +3618,18 @@ on("btn-report-print", () => {
   window.print();
 });
 on("btn-report-csv", () => downloadReportCsv());
-on("btn-core-review-refresh", () => work(loadCoreReviewCatalog));
+on("btn-core-review-refresh", () =>
+  work(() => loadCoreReviewCatalog({ reimpact: true })),
+);
 $("core-review-version").addEventListener("change", () => {
   const raw = $("core-review-version").value;
   if (!raw) {
     coreReviewSelectedVersion = null;
     coreReviewImpact = null;
-    renderCoreReviewImpact(null);
+    coreReviewAssessment = null;
+    coreReviewAssessmentBasis = null;
+    coreReviewStale = false;
+    renderCoreReviewResults();
     alertBox("core-review-error", "");
     return;
   }
