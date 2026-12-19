@@ -95,12 +95,16 @@ let summaryHits = 0;
 let summaryDelay = null;
 let summaryForceError = null;
 let lastSummaryRequestQ = null;
+let lastSummaryRequest = null;
 const summaryScanCap = 10000;
 let reportCsvHits = 0;
 let reportCsvDelay = null;
 let reportCsvDisposition = null;
 let reportCsvForceError = null;
 let lastReportRequestQ = null;
+let lastReportRequestSort = null;
+let lastRecordsRequest = null;
+let recordsDelay = null;
 const recordSearchMatch = (values, fields, q) => {
   if (!q) return true;
   const needle = q.toLowerCase();
@@ -113,12 +117,50 @@ const recordSearchMatch = (values, fields, q) => {
     return text.toLowerCase().includes(needle);
   });
 };
-const matchingReportRows = (q) => {
-  const sorted = [...rows].sort((a, b) => b.id - a.id);
-  return sorted.filter((row) => recordSearchMatch(row.values, form.fields, q));
+const compareFieldValues = (a, b, field) => {
+  const nullish = (v) => v === null || v === undefined;
+  if (nullish(a)) return nullish(b) ? 0 : 1;
+  if (nullish(b)) return -1;
+  if (field?.kind === "number" || field?.kind === "reference")
+    return Number(a) - Number(b);
+  if (field?.kind === "checkbox") return (a === b ? 0 : a ? 1 : -1);
+  if (field?.kind === "date") return String(a).localeCompare(String(b));
+  const al = String(a).toLowerCase();
+  const bl = String(b).toLowerCase();
+  if (al !== bl) return al.localeCompare(bl);
+  return String(a).localeCompare(String(b));
 };
-const reportPayload = (q) => {
-  const matched = matchingReportRows(q);
+const sortMatchingRows = (matched, by, dir) => {
+  const mul = dir === "asc" ? 1 : -1;
+  return [...matched].sort((left, right) => {
+    let cmp = 0;
+    if (by === "id") cmp = left.id - right.id;
+    else cmp = compareFieldValues(left.values[by], right.values[by], form.fields[by]);
+    if (cmp === 0) cmp = left.id - right.id;
+    return cmp * mul;
+  });
+};
+const parseListSort = (url) => {
+  const sortKey = url.searchParams.get("sort");
+  const dirKey = url.searchParams.get("dir");
+  if (sortKey === null && dirKey === null)
+    return { by: "id", dir: "desc", params: false };
+  if (sortKey === null || dirKey === null) return { invalid: true };
+  if (dirKey !== "asc" && dirKey !== "desc") return { invalid: true };
+  if (sortKey === "id") return { by: "id", dir: dirKey, params: true };
+  if (!/^(0|[1-9][0-9]*)$/.test(sortKey)) return { invalid: true };
+  const index = Number(sortKey);
+  if (index >= form.fields.length) return { invalid: true };
+  return { by: index, dir: dirKey, params: true };
+};
+const matchingReportRows = (q, sort = { by: "id", dir: "desc" }) => {
+  const matched = rows.filter((row) =>
+    recordSearchMatch(row.values, form.fields, q),
+  );
+  return sortMatchingRows(matched, sort.by, sort.dir);
+};
+const reportPayload = (q, sort = { by: "id", dir: "desc" }) => {
+  const matched = matchingReportRows(q, sort);
   if (matched.length > reportLimit)
     return {
       ok: false,
@@ -136,6 +178,7 @@ const reportPayload = (q) => {
       title: form.title,
       revision: form.revision,
       fields: structuredClone(form.fields),
+      sort: { by: sort.by, dir: sort.dir },
       rows: matched.map((row) => ({
         id: row.id,
         values: structuredClone(row.values),
@@ -298,15 +341,20 @@ w.fetch = async (path, opts) => {
   if (path.startsWith("/api/report?")) {
     reportHits++;
     const url = new URL(path, "https://demo.test");
-    const unknown = [...url.searchParams.keys()].filter((k) => k !== "q");
+    const unknown = [...url.searchParams.keys()].filter(
+      (k) => k !== "q" && k !== "sort" && k !== "dir",
+    );
     if (unknown.length)
       return send({ error: "unknown query parameter" }, 422);
     const q = url.searchParams.get("q") ?? "";
+    const sort = parseListSort(url);
+    if (sort.invalid) return send({ error: "invalid sort" }, 422);
     lastReportRequestQ = q;
+    lastReportRequestSort = sort;
     if (q.length > 100 || /[\x00-\x1f\x7f-\x9f]/u.test(q))
       return send({ error: "invalid search" }, 422);
     if (reportDelay) await reportDelay();
-    const payload = reportPayload(q);
+    const payload = reportPayload(q, sort);
     if (!payload.ok) return send(payload.body, payload.status);
     return send(payload.body);
   }
@@ -318,6 +366,7 @@ w.fetch = async (path, opts) => {
       return send({ error: "unknown query parameter" }, 422);
     const q = url.searchParams.get("q") ?? "";
     lastSummaryRequestQ = q;
+    lastSummaryRequest = url;
     if (q.length > 100 || /[\x00-\x1f\x7f-\x9f]/u.test(q))
       return send({ error: "invalid search" }, 422);
     if (summaryDelay) await summaryDelay();
@@ -330,13 +379,18 @@ w.fetch = async (path, opts) => {
   if (path.startsWith("/api/report.csv?")) {
     reportCsvHits++;
     const url = new URL(path, "https://demo.test");
-    const unknown = [...url.searchParams.keys()].filter((k) => k !== "q");
+    const unknown = [...url.searchParams.keys()].filter(
+      (k) => k !== "q" && k !== "sort" && k !== "dir",
+    );
     if (unknown.length)
       return sendCsv({ error: "unknown query parameter" }, 422);
     const q = url.searchParams.get("q") ?? "";
+    const sort = parseListSort(url);
+    if (sort.invalid) return sendCsv({ error: "invalid sort" }, 422);
     if (q.length > 100 || /[\x00-\x1f\x7f-\x9f]/u.test(q))
       return sendCsv({ error: "invalid search" }, 422);
     lastReportCsvQ = q;
+    lastReportRequestSort = sort;
     assert.equal(
       opts.headers["X-Formalys-Scope"],
       form.user + "/" + form.app,
@@ -344,7 +398,7 @@ w.fetch = async (path, opts) => {
     if (reportCsvDelay) await reportCsvDelay();
     if (reportCsvForceError)
       return sendCsv(reportCsvForceError.body, reportCsvForceError.status);
-    const payload = reportPayload(q);
+    const payload = reportPayload(q, sort);
     if (!payload.ok) return sendCsv(payload.body, payload.status);
     const filename =
       reportCsvDisposition ??
@@ -358,8 +412,16 @@ w.fetch = async (path, opts) => {
   }
   if (path.startsWith("/api/records?")) {
     const url = new URL(path, "https://demo.test");
+    lastRecordsRequest = url;
+    if (recordsDelay) await recordsDelay();
     const page = Number(url.searchParams.get("page") || 1);
-    const sorted = [...rows].sort((a, b) => b.id - a.id);
+    const q = url.searchParams.get("q") ?? "";
+    const sort = parseListSort(url);
+    if (sort.invalid) return send({ error: "invalid sort" }, 422);
+    const matched = rows.filter((row) =>
+      recordSearchMatch(row.values, form.fields, q),
+    );
+    const sorted = sortMatchingRows(matched, sort.by, sort.dir);
     const total = sorted.length;
     const pageSize = 20;
     const slice = sorted.slice((page - 1) * pageSize, page * pageSize);
@@ -369,6 +431,7 @@ w.fetch = async (path, opts) => {
       records: slice,
       can_write: editable,
       revision: form.revision,
+      sort: { by: sort.by, dir: sort.dir },
     });
   }
   if (path === "/api/records") {
@@ -749,10 +812,76 @@ function fill(el, value) {
     return { id, version: 1, values };
   });
   await click("tab-records");
+  await flush(8);
+  const sortHeader = (label) =>
+    [...d.querySelectorAll(".data-table thead .sort-button")].find(
+      (b) => b.textContent === label,
+    );
+  const reportMetaValue = (term) => {
+    const dt = [...d.querySelectorAll(".report-meta dt")].find(
+      (node) => node.textContent === term,
+    );
+    assert(dt, "meta " + term);
+    return dt.nextElementSibling;
+  };
+  assert(sortHeader("ID"));
+  assert.equal(lastRecordsRequest.searchParams.get("sort"), null);
+  assert.equal(lastRecordsRequest.searchParams.get("dir"), null);
+  assert.equal(sortHeader("ID").closest("th").getAttribute("aria-sort"), "descending");
+  sortHeader("text").click();
+  await flush(8);
+  assert.equal(lastRecordsRequest.searchParams.get("sort"), "0");
+  assert.equal(lastRecordsRequest.searchParams.get("dir"), "asc");
+  assert.equal(lastRecordsRequest.searchParams.get("page"), "1");
+  assert.equal(
+    sortHeader("text").closest("th").getAttribute("aria-sort"),
+    "ascending",
+  );
+  sortHeader("text").click();
+  await flush(8);
+  assert.equal(lastRecordsRequest.searchParams.get("dir"), "desc");
+  sortHeader("ID").click();
+  await flush(8);
+  assert.equal(lastRecordsRequest.searchParams.get("sort"), "id");
+  assert.equal(lastRecordsRequest.searchParams.get("dir"), "asc");
+  assert.equal(sortHeader("ID").closest("th").getAttribute("aria-sort"), "ascending");
+  form.fields[0].label = "<img onerror=x>";
+  await click("tab-records");
+  await flush(8);
+  assert.equal(sortHeader("<img onerror=x>").textContent, "<img onerror=x>");
+  assert(!d.querySelector(".data-table thead img"));
+  assert.equal(lastRecordsRequest.searchParams.get("sort"), null);
+  assert.equal(sortHeader("ID").closest("th").getAttribute("aria-sort"), "descending");
+  sortHeader("ID").click();
+  await flush(8);
+  assert.equal(lastRecordsRequest.searchParams.get("sort"), "id");
+  assert.equal(lastRecordsRequest.searchParams.get("dir"), "asc");
   const listPager = d.querySelector("#data-pane > .data-pager");
   assert(listPager);
   listPager.querySelectorAll("button")[1].click();
-  await flush();
+  await flush(8);
+  assert.equal(lastRecordsRequest.searchParams.get("sort"), "id");
+  assert.equal(lastRecordsRequest.searchParams.get("dir"), "asc");
+  assert.equal(lastRecordsRequest.searchParams.get("page"), "2");
+  const recordsSearch = d.querySelector('#data-pane input[type="search"]');
+  fill(recordsSearch, "Red");
+  recordsSearch.form.requestSubmit();
+  await flush(8);
+  assert.equal(lastRecordsRequest.searchParams.get("q"), "Red");
+  assert.equal(lastRecordsRequest.searchParams.get("sort"), "id");
+  fill(recordsSearch, "");
+  recordsSearch.form.requestSubmit();
+  await flush(8);
+  sortHeader("ID").click();
+  await flush(8);
+  assert.equal(lastRecordsRequest.searchParams.get("sort"), null);
+  assert.equal(lastRecordsRequest.searchParams.get("dir"), null);
+  assert.equal(sortHeader("ID").closest("th").getAttribute("aria-sort"), "descending");
+  d.querySelector("#data-pane > .data-pager")
+    .querySelectorAll("button")[1]
+    .click();
+  await flush(8);
+  assert.equal(lastRecordsRequest.searchParams.get("page"), "2");
   const row4 = [...d.querySelectorAll(".data-table tbody tr")].find(
     (tr) => tr.cells[0].textContent === "4",
   );
@@ -797,15 +926,25 @@ function fill(el, value) {
   assert(importCommitted);
   assert($("record-report"));
   assert.equal($("record-report").parentElement, d.body);
-  const reportBtn = reportButton();
   rows.push({
     id: 26,
     version: 1,
     values: ["XSS <img onerror=alert(1)>", null, null, null, null],
   });
+  await click("tab-records");
+  await flush(8);
+  sortHeader("ID").click();
+  await flush(8);
+  assert.equal(lastRecordsRequest.searchParams.get("dir"), "asc");
+  const reportBtn = reportButton();
   reportBtn.focus();
   await reportBtn.click();
   await flush(8);
+  assert.equal(lastReportRequestSort.by, "id");
+  assert.equal(lastReportRequestSort.dir, "asc");
+  assert(!lastSummaryRequest.searchParams.has("sort"));
+  assert(!lastSummaryRequest.searchParams.has("dir"));
+  assert.equal(reportMetaValue("Sort").textContent, "Sorted by ID (ascending)");
   assert(d.body.classList.contains("report-open"));
   assert(!$("record-report").hidden);
   const shell = d.querySelector(".app-shell");
@@ -819,7 +958,7 @@ function fill(el, value) {
   );
   assert(xssCell, "report row rendered");
   assert(!d.querySelector("#record-report img"));
-  assert.equal(xssCell.dataset.label, "text");
+  assert.equal(xssCell.dataset.label, "<img onerror=x>");
   assert.equal(summaryHits, 1);
   const firstSummary = d.querySelector(".report-summary");
   assert(firstSummary, "summary with choice/checkbox fields");
@@ -859,6 +998,106 @@ function fill(el, value) {
   reportBtn.click();
   await flush(8);
   assert.equal($("form-title-input").value, "Studio draft");
+  $("btn-report-close").click();
+  await flush();
+  await click("tab-records");
+  if (!$("confirm-bar").hidden) await click("btn-confirm-yes");
+  await flush(8);
+  sortHeader("date").click();
+  await flush(8);
+  assert.equal(lastRecordsRequest.searchParams.get("sort"), "2");
+  // Re-sorting inside the open report re-sorts the Records list too, so the
+  // list, the report and the CSV keep one applied sort.
+  reportButton().click();
+  await flush(8);
+  assert.deepEqual(
+    [lastReportRequestSort.by, lastReportRequestSort.dir],
+    [2, "asc"],
+  );
+  const reportSortHeader = (label) =>
+    [...d.querySelectorAll(".report-table thead .sort-button")].find(
+      (b) => b.textContent === label,
+    );
+  const firstLabel = form.fields[0].label;
+  reportSortHeader(firstLabel).click();
+  await flush(12);
+  assert.equal(lastRecordsRequest.searchParams.get("sort"), "0");
+  assert.equal(lastRecordsRequest.searchParams.get("dir"), "asc");
+  assert.equal(lastRecordsRequest.searchParams.get("page"), "1");
+  assert.deepEqual(
+    [lastReportRequestSort.by, lastReportRequestSort.dir],
+    [0, "asc"],
+  );
+  assert.equal(
+    reportSortHeader(firstLabel).closest("th").getAttribute("aria-sort"),
+    "ascending",
+  );
+  assert.equal(
+    reportMetaValue("Sort").textContent,
+    "Sorted by " + firstLabel + " (ascending)",
+  );
+  $("btn-report-csv").click();
+  await flush(8);
+  assert.deepEqual(
+    [lastReportRequestSort.by, lastReportRequestSort.dir],
+    [0, "asc"],
+  );
+  $("btn-report-close").click();
+  await flush();
+  assert.equal(
+    sortHeader(firstLabel).closest("th").getAttribute("aria-sort"),
+    "ascending",
+    "list follows a sort chosen in the report",
+  );
+  assert.equal(sortHeader("date").closest("th").getAttribute("aria-sort"), "none");
+  reportButton().click();
+  await flush(8);
+  assert.deepEqual(
+    [lastReportRequestSort.by, lastReportRequestSort.dir],
+    [0, "asc"],
+  );
+  $("btn-report-close").click();
+  await flush();
+  // An unsaved record edit blocks re-sorting from the report instead of
+  // being silently discarded by the list reload.
+  await dataButton("New record");
+  const draftInput = d.querySelector(".data-form input");
+  draftInput.value = draftInput.type === "number" ? "7" : "unsaved draft";
+  const draftValue = draftInput.value;
+  assert(draftValue);
+  draftInput.dispatchEvent(new w.Event("input", { bubbles: true }));
+  reportButton().click();
+  await flush(8);
+  const recordsBefore = lastRecordsRequest.href;
+  reportSortHeader(firstLabel).click();
+  await flush(12);
+  assert.equal(lastRecordsRequest.href, recordsBefore, "no list reload");
+  assert.match($("report-status").textContent, /Save or discard/);
+  assert.equal(
+    reportSortHeader(firstLabel).closest("th").getAttribute("aria-sort"),
+    "ascending",
+  );
+  $("btn-report-close").click();
+  await flush();
+  assert(draftInput.isConnected, "draft editor still open");
+  assert.equal(draftInput.value, draftValue);
+  await dataButton("Cancel");
+  if (!$("confirm-bar").hidden) await click("btn-confirm-yes");
+  await flush();
+  await click("btn-logout");
+  form.user = "alice";
+  await login();
+  await click("tab-records");
+  if (!$("confirm-bar").hidden) await click("btn-confirm-yes");
+  await flush(12);
+  assert.equal(
+    sortHeader("ID").closest("th").getAttribute("aria-sort"),
+    "descending",
+    "sort resets to default after sign-out",
+  );
+  reportButton().click();
+  await flush(8);
+  assert.equal(reportMetaValue("Sort").textContent, "Newest first");
   $("btn-report-close").click();
   await flush();
   reportDelay = () => new Promise((r) => setTimeout(r, 80));
@@ -916,6 +1155,8 @@ function fill(el, value) {
   assert.equal(reportCsvHits, csvHitsBefore + 1);
   assert.equal(lastReportRequestQ, "nomatch-filter-xyz");
   assert.equal(lastReportCsvQ, "nomatch-filter-xyz");
+  assert.equal(lastReportRequestSort.dir, "desc");
+  assert.equal(lastReportRequestSort.by, "id");
   assert.equal(
     lastCsvDownload.download,
     `${form.app}-records-r${form.revision}.csv`,
@@ -1079,7 +1320,7 @@ function fill(el, value) {
   await flush();
   assert($("btn-report-csv").disabled);
   console.log(
-    "DOM pass: Designer, form history, catalog settings, choice/reference, Records transfer, App Admin, record reports, record summary",
+    "DOM pass: Designer, form history, catalog settings, choice/reference, Records transfer, App Admin, record sort, record reports, record summary",
   );
 })().catch((e) => {
   console.error(e);

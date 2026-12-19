@@ -172,7 +172,8 @@ formalys "$DB" "$INSTANCE" "$URL" mallory access orders > "$FIXTURE"/deny.out 2>
 # Assert deny.out is empty and deny.err contains DEV, dev1, dev1.formalys.test; assert no token/package body/path.
 ```
 
-**Coverage and gaps.** Covered: CLI stdout/stderr separation and context line.
+**Coverage and gaps.** Covered: CLI stdout/stderr separation and context line. From 0.11, the sortable
+record list and the sortable record report are covered for synthetic records.
 Gaps: no login/session/UI, no forms/lists/grids/dialogs, no browser redirects or
 client-side localization.
 
