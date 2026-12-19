@@ -491,13 +491,19 @@ missing_name="formalys-20200111T000000Z"
 copy_backup "$backup_line" "$missing_name" >/dev/null
 sqlite_exec "$FORMALYS_HOME/backups/$missing_name/formalys.db" "DROP TABLE records;"
 run_fail "reject missing tables" verify-backup "$missing_name"
+grep -F -q "database tables do not match schema version $schema_version" "$work/err.txt" \
+  || die "missing tables error was not reported"
 run_fail "reject missing tables recover" recover "$missing_name"
+grep -F -q "database tables do not match schema version $schema_version" "$work/err.txt" \
+  || die "missing tables recover error was not reported"
 
 schema_name="formalys-20200112T000000Z"
 copy_backup "$backup_line" "$schema_name" >/dev/null
 wrong_version=$((schema_version - 1))
 sqlite_exec "$FORMALYS_HOME/backups/$schema_name/formalys.db" "PRAGMA user_version=${wrong_version};"
 run_fail "reject schema other than $schema_version" recover "$schema_name"
+grep -F -q "database is not schema version $schema_version" "$work/err.txt" \
+  || die "wrong schema version error was not reported"
 
 history_name="formalys-20200113T000000Z"
 copy_backup "$backup_line" "$history_name" >/dev/null
@@ -619,7 +625,7 @@ run_ok "backup still works" backup
 pass "backup command unchanged"
 
 secret_scan "$work/cmd.log" "$work/out.txt" "$work/err.txt"
-if grep -E -q 'kept-item|synthetic-preview|BEGIN (RSA |EC )?PRIVATE KEY' "$work/cmd.log"; then
+if grep -E -q 'kept-item|kept-view|kept-view-query|synthetic-preview|BEGIN (RSA |EC )?PRIVATE KEY' "$work/cmd.log"; then
   die "command output contained raw database or secret material"
 fi
 pass "secrets and raw database details were not printed"

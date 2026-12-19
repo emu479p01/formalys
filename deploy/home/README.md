@@ -12,7 +12,7 @@ The launcher uses a sibling `formalys-web` binary and the host tools
 `python3`, OpenSSL, `curl` and `flock`. It works with Formalys **0.3**, **0.4**,
 **0.5**, **0.6**, **0.7**, **0.8**, **0.9**, **0.10**, **0.11**, **0.12** and **0.13** `formalys-web` binaries that keep the `init` /
 `issue` / `serve` CLI and public `GET /api/context`. The 0.8.0 change (printable
-record reports) and the 0.9.0 change (CSV export of record reports) and the 0.10.0 change (record summary charts) and the 0.11.0 change (record sorting) and the 0.12.0 change (value filter from the report summary) and the 0.13.0 change (saved views, schema 6) are in the web studio only; launcher commands are unchanged. The 0.7.0 `verify-backup`
+record reports) and the 0.9.0 change (CSV export of record reports) and the 0.10.0 change (record summary charts) and the 0.11.0 change (record sorting) and the 0.12.0 change (value filter from the report summary) are in the web studio only; those launcher commands are unchanged. The 0.13.0 change (saved views) is in the web studio; `start`, `stop` and `backup` keep the same names and arguments. The 0.7.0 `verify-backup`
 and `recover` commands run inside the launcher via embedded Python 3 stdlib and
 accept clean offline backups whose schema matches the sibling `formalys-web`
 binary: **schema 6** for 0.13 and **schema 5** for 0.12. The launcher does not use

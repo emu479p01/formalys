@@ -281,7 +281,7 @@ fn reopening_upgraded_database_is_idempotent() {
 
 #[test]
 fn future_schema_version_is_rejected_without_changes() {
-    for future in [6_i64, 1000] {
+    for future in [7_i64, 1000] {
         let s = Sandbox::new("future");
         seed_0_2(&s.db);
         Connection::open(&s.db)
@@ -292,7 +292,11 @@ fn future_schema_version_is_rejected_without_changes() {
         assert_eq!(before.user_version, future);
 
         let o = issue(&s.db, ENV, "bob", "viewer", "inventory");
-        refused(&o);
+        let msg = refused(&o);
+        assert!(
+            msg.contains("unsupported"),
+            "future version {future} was not refused as unsupported: {msg}"
+        );
 
         assert_eq!(state(&s.db), before, "future version {future} was modified");
     }
@@ -718,4 +722,104 @@ fn failed_schema_5_step_from_0_4_rolls_back_and_retry_succeeds() {
     assert_key_printed(&issue(&s.db, ENV, "bob", "viewer", "inventory"));
     let ended = now();
     assert_eq!(assert_seeded_history(&s.db, &base, started, ended), table);
+}
+
+const MIGRATION_0_5: &str = include_str!("../src/web/migration_005.sql");
+
+/// A synthetic real 0.5 database: the shipped 0.3–0.5 migrations and every schema-5 row.
+fn seed_0_5(path: &Path) {
+    seed_0_4(path);
+    Connection::open(path)
+        .unwrap()
+        .execute_batch(MIGRATION_0_5)
+        .unwrap();
+}
+
+#[test]
+fn upgrade_from_0_5_keeps_every_schema_5_row() {
+    let s = Sandbox::new("from5-rows");
+    seed_0_5(&s.db);
+    let before = state(&s.db);
+    assert_eq!(before.user_version, 5);
+    assert!(
+        before.tables.iter().any(|t| t == "form_history"),
+        "schema 5 seed is missing form history"
+    );
+    assert!(
+        !before.tables.iter().any(|t| t == "saved_views"),
+        "schema 5 seed already has saved_views"
+    );
+    let kept = dump(&s.db);
+    assert_eq!(records(&s.db).len(), 2, "synthetic records missing");
+
+    assert_key_printed(&issue(&s.db, ENV, "bob", "viewer", "inventory"));
+
+    let after = state(&s.db);
+    assert_eq!(after.user_version, 6);
+    assert!(
+        after.tables.iter().any(|t| t == "saved_views"),
+        "saved_views missing after upgrade"
+    );
+    assert_eq!(after.identity, before.identity, "identity changed");
+    assert_eq!(after.forms, before.forms, "form rows changed");
+    assert_eq!(after.sessions, before.sessions, "existing session changed");
+    assert!(after.principals.starts_with(&before.principals));
+    assert!(after.events.starts_with(&before.events));
+    assert_eq!(records(&s.db).len(), 2, "records changed");
+    assert_rows_kept(&kept, &dump(&s.db));
+    let views: i64 = Connection::open(&s.db)
+        .unwrap()
+        .query_row("SELECT count(*) FROM saved_views", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(views, 0, "upgrade invented saved views");
+}
+
+#[test]
+fn failed_schema_6_step_from_0_5_rolls_back_and_retry_succeeds() {
+    let s = Sandbox::new("fail6");
+    seed_0_5(&s.db);
+    // A conflicting table under the saved_views name makes the upgrade's CREATE fail.
+    Connection::open(&s.db)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE saved_views(sentinel TEXT NOT NULL); INSERT INTO saved_views VALUES('keep');",
+        )
+        .unwrap();
+    let before = state(&s.db);
+    let kept = dump(&s.db);
+
+    refused(&issue(&s.db, ENV, "bob", "viewer", "inventory"));
+
+    assert_eq!(
+        state(&s.db),
+        before,
+        "failed schema 6 step left partial changes"
+    );
+    assert_eq!(dump(&s.db), kept, "failed schema 6 step changed data");
+    assert_eq!(
+        state(&s.db).user_version,
+        5,
+        "version advanced after failure"
+    );
+    assert!(!state(&s.db).principals.iter().any(|p| p.0 == "bob"));
+    let sentinel: String = Connection::open(&s.db)
+        .unwrap()
+        .query_row("SELECT sentinel FROM saved_views", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(sentinel, "keep", "pre-existing table data was altered");
+
+    // Remove the conflict: the same command upgrades cleanly, with no residue from the failure.
+    Connection::open(&s.db)
+        .unwrap()
+        .execute_batch("DROP TABLE saved_views")
+        .unwrap();
+    let base = dump(&s.db);
+    assert_key_printed(&issue(&s.db, ENV, "bob", "viewer", "inventory"));
+    assert_eq!(state(&s.db).user_version, 6);
+    assert_rows_kept(&base, &dump(&s.db));
+    let views: i64 = Connection::open(&s.db)
+        .unwrap()
+        .query_row("SELECT count(*) FROM saved_views", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(views, 0, "retry invented saved views");
 }

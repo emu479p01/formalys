@@ -428,8 +428,9 @@ delete it and save it again.
 - **Valid flag.** Each time the list is read, the server checks the stored
   settings against the current saved form. A view that no longer fits, for
   example after a form change, is still listed, with `valid` false and
-  "needs update" in the select. It cannot be applied until it is deleted and
-  saved again.
+  "needs update" in the select. The flag is recomputed against the current
+  saved form, so the view becomes valid again if the form is restored or
+  changed back. It can also be deleted and saved again.
 - **Transfer and history.** Views are not part of the records export or import
   in 0.13. Restoring an earlier form revision does not change views.
 - **Audit.** Creating and deleting a view are recorded as `view.create` and
