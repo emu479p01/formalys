@@ -232,11 +232,23 @@ matching environment and hostname.
    but title edits remain allowed. Conflicting structural changes return
    `409`.
 9. **App Admin tab.** In `DEV`, an app administrator can list existing viewers
-   of the same app and grant or revoke their data-editing access. The role
-   only manages data editing: it cannot grant itself access, target designers,
-   administrators or foreign apps, or write records or designs. Authorization
-   is rechecked on each operation, including active sessions. Reissuing any
-   key resets supplemental privileges and sessions.
+   of the same app and grant or revoke their data-editing access with
+   `POST /api/members` (unchanged from earlier releases). When
+   `GET /api/members` returns `manageable: true` (a `DEV` app-admin only),
+   the tab also supports viewer lifecycle through `POST /api/members/manage`:
+   **Add viewer** creates a new viewer and shows a one-time access key in
+   `.member-key-box` (never stored in `localStorage`); **Rotate key** and
+   **Remove** appear on viewer rows only (never on designers or app-admins).
+   Rotate issues a new key and signs out every active session for that viewer
+   immediately; remove deletes the principal plus that user's `sessions` and
+   `import_previews` rows. `UAT`/`PROD` app-admins see a read-only members table
+   (`manageable: false`) with no create, rotate or remove controls. The role
+   never targets self, designers, administrators or foreign apps, and conveys
+   no record or design writes. Authorization is rechecked on each operation,
+   including active sessions. Successful lifecycle operations are audited as
+   `member.create`, `member.rotate_key` and `member.remove` with the target
+   username and current form revision, and never log issued keys. Reissuing any
+   offline key still resets supplemental privileges and sessions.
 10. **Resolve conflicts explicitly.** If the server returns `409` because the
     form revision, catalog revision or import preview is stale, the page keeps
     the draft and reports the conflict. Reload the latest form or catalog,
@@ -469,6 +481,49 @@ full app returns `409` with "too many views". Non-designers get `403`, and a
 delete for a view in another app returns `404`. The exact shapes and errors are
 in [`web-contract.md`](web-contract.md).
 
+## App Admin viewer lifecycle (0.15)
+
+`POST /api/members/manage` is a tagged JSON body (`op` is `create`, `rotate` or
+`remove`; unknown fields are rejected) under the usual POST guards (`401` without
+a session, `412` on `X-Formalys-Scope` mismatch, exact `Origin`, JSON and 32 KiB
+limit). Responses inherit the global `/api/*` `Cache-Control: no-store` policy.
+`GET /api/members` and `POST /api/members` stay unchanged. Web schema remains 6
+(reusing `principals`, `sessions` and `import_previews`).
+
+Only a `DEV` app-admin (`admin && dev`) may call the endpoint; designers,
+viewers, editor-viewers and `UAT`/`PROD` app-admins receive `403
+permission denied`.
+
+- **Create** sends `{"op":"create","user":"...","editor":true|false}`. The
+  `user` must pass `validate_identifier` (`[a-z][a-z0-9_-]{0,47}`, same as CLI
+  `issue`) or the server returns `422` `invalid user identifier`. Creating
+  `self.user` returns `403`. At most 50 principals per app (`409` `too many app
+  members`). If the username already exists in any app, the server returns `409`
+  `user name is not available` (a generic message that does not distinguish
+  same-app from cross-app). On success the server inserts a `viewer` principal
+  and returns `{"ok":true,"user":"...","key":"..."}` once; the key is never
+  stored in plaintext or logged. Audit: `member.create`.
+- **Rotate** sends `{"op":"rotate","user":"..."}`. The target must be a non-admin
+  `viewer` in the session app, not `self.user`, or the server returns `403`. In
+  one `IMMEDIATE` transaction the server updates the key digest and
+  `DELETE`s all `sessions` for that user, then returns `{"ok":true,"user":"...","key":"..."}`.
+  Existing session cookies for that viewer fail on the next request with `401`.
+  Audit: `member.rotate_key`.
+- **Remove** sends `{"op":"remove","user":"..."}` with the same target rules as
+  rotate. In one transaction the server deletes `sessions` and `import_previews`
+  for that user, then deletes the `viewer` principal, and returns
+  `{"ok":true,"user":"..."}`. Audit history for past actions remains; the
+  username may be created again later. Audit: `member.remove`.
+
+Invalid JSON, unknown `op`, or missing/extra fields return `422` `invalid member
+management request` (audited as `member.manage` with `ok: false`).
+
+When `manageable` is true, the UI shows `.member-create-form` (not nested in
+another form), inline `.member-error` for `403`/`409`/`422` messages, viewer-row
+`.member-row-actions` with **Rotate key** and **Remove** (each confirmed through
+`#confirm-bar`), and a one-time `.member-key-box` until dismissed or cleared on
+sign-out, tab change or app change.
+
 ## CSV record import (0.14)
 
 `DEV` data writers (a `DEV` designer or a `DEV` viewer granted editor access)
@@ -537,7 +592,16 @@ python3 scripts/catalog-smoke.py "${CARGO_TARGET_DIR:-target}/debug/formalys-web
 python3 scripts/report-smoke.py "${CARGO_TARGET_DIR:-target}/debug/formalys-web"
 python3 scripts/views-smoke.py "${CARGO_TARGET_DIR:-target}/debug/formalys-web"
 python3 scripts/csv-import-smoke.py "${CARGO_TARGET_DIR:-target}/debug/formalys-web"
+python3 scripts/members-smoke.py "${CARGO_TARGET_DIR:-target}/debug/formalys-web"
 ```
+
+`python3 scripts/members-smoke.py` covers 0.15 App Admin viewer lifecycle over
+loopback HTTPS: create with editor on/off and login checks, duplicate username
+(same-app and cross-app) and 50-principal cap `409` refusals, rotate and remove
+with immediate `401` on old sessions and failed login on old keys, `403`
+authorization boundaries, `422` on invalid usernames, and audit entries
+`member.create`, `member.rotate_key` and `member.remove` that never contain
+issued key material.
 
 `scripts/csv-import-smoke.py` covers 0.14 CSV record import over loopback HTTPS:
 round-trip export from `GET /api/report.csv` into `POST /api/import-csv`
@@ -589,8 +653,10 @@ above.
   service or remote administration API.
 - Browser writes are limited to a `DEV` designer for forms, form restores,
   catalog settings and saved views, plus record writes and imports by a `DEV` designer or a `DEV`
-  viewer granted editor access; an app administrator may only manage data
-  editing for existing viewers in `DEV`. `UAT` and `PROD` forms, catalog and
+  viewer granted editor access; an app administrator may manage data editing
+  for existing viewers in `DEV` and, from 0.15, create viewers (one-time key),
+  rotate viewer keys and remove viewers when `manageable` is true. `UAT` and
+  `PROD` forms, catalog and
   records are read-only simulations. Field definitions stay locked while
   records exist, except for title edits.
 - Export contains no keys or grants. JSON transfer packages and 0.14 CSV imports
