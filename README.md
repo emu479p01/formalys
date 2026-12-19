@@ -2,6 +2,30 @@
 
 Formalys 0.5 adds per-app form history with designer-only restore, and keeps the 0.4.0 feature set: an authenticated HTTPS form designer, editable app catalog settings, saved-form records with choice and reference fields, JSON record transfer, scoped app administration, and a separate command-line deployment simulator. Both runtimes are local sandboxes for synthetic data. Use private directories and trusted local files. Neither runtime connects to EMU, and there is no public infrastructure or external deployment target.
 
+## Home Server with Docker Compose
+
+An optional Docker Compose kit runs the Home instance on Linux x86_64 with rootful Docker. The service uses host networking, listens only on `127.0.0.1:18443`, and keeps its state in the named volume `formalys-home_state`. Read the [Compose quickstart and operations guide](deploy/compose/README.md) (Thai) for setup, SSH access, the CA certificate, backup, restore and upgrades. The native launcher in [deploy/home](deploy/home/README.md) is unchanged and keeps separate state.
+
+### Build the Compose kit
+
+Requirements: a stable Rust toolchain, a Linux x86_64 host, and the repository scripts. Run from the repository root:
+
+```bash
+cargo build --locked --release
+file target/release/formalys-web   # confirm it is a static binary before packaging
+scripts/package-compose.sh target/release/formalys-web 0.6.0 dist
+scripts/test-compose.sh dist/formalys-compose-0.6.0-linux-x86_64
+```
+
+`package-compose.sh BINARY VERSION OUTPUT_DIR` assembles the flat folder `formalys-compose-0.6.0-linux-x86_64` from `formalys-web` and the Compose sources; `test-compose.sh ARCHIVE` checks the package. Do not commit built binaries or state to git.
+
+Then start the service from the packaged folder, always with the same project name:
+
+```bash
+cd dist/formalys-compose-0.6.0-linux-x86_64
+docker compose -p formalys-home up -d --build --wait
+```
+
 ## Web studio, records and app administration
 
 Start with the [local web guide](docs/web.md) to create or upgrade a database, issue app-scoped keys and serve the studio on a trusted loopback HTTPS origin. The server embeds the frontend. No Node service is required.
