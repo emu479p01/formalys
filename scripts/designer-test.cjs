@@ -4,6 +4,7 @@ const fs = require("fs"),
 const dom = new JSDOM(fs.readFileSync("web/index.html", "utf8"), {
   url: "https://demo.test:8443",
   runScripts: "outside-only",
+  pretendToBeVisual: true,
 });
 const w = dom.window,
   d = w.document,
@@ -161,6 +162,10 @@ function fill(el, value) {
   await dataButton("New record");
   const inputs = d.querySelectorAll(".data-form input");
   assert.equal(inputs.length, 4);
+  for (const value of ["   ", "a".repeat(501)]) {
+    fill(inputs[0], value);
+    assert(!inputs[0].checkValidity());
+  }
   fill(inputs[0], "มะนาว <img>");
   fill(inputs[1], "12.5");
   fill(inputs[2], "2028-02-29");

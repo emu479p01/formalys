@@ -705,6 +705,21 @@ function editRecord(container, record, page, q) {
     input.type = field.kind;
     input.required = field.required;
     input.autocomplete = "off";
+    if (field.kind === "text") {
+      input.oninput = () => {
+        const value = input.value;
+        const invalid =
+          value &&
+          (!value.trim() ||
+            [...value].length > 500 ||
+            /[\u0000-\u001f\u007f-\u009f]/u.test(value));
+        input.setCustomValidity(
+          invalid
+            ? "Enter up to 500 characters. Spaces alone and control characters are not allowed."
+            : "",
+        );
+      };
+    }
     if (field.kind === "number") input.step = "any";
     if (field.kind === "date") {
       input.min = "0001-01-01";
@@ -749,7 +764,15 @@ function editRecord(container, record, page, q) {
       ? { op: "update", id: record.id, version: record.version }
       : { op: "create" };
     work(async () => {
-      await request("records", { ...body, revision: saved.revision, values });
+      try {
+        await request("records", { ...body, revision: saved.revision, values });
+      } catch (e) {
+        if (e.status === 404 || e.status === 409)
+          throw new Error(
+            "The record or form changed. Copy any edits you need, then reopen Records to load the latest data.",
+          );
+        throw e;
+      }
       resetData();
       await listRecords(record ? page : 1, record ? q : "");
       await audit();
@@ -757,6 +780,6 @@ function editRecord(container, record, page, q) {
     });
   };
   container.replaceChildren(form);
-  queueMicrotask(() => inputs[0].focus());
+  requestAnimationFrame(() => inputs[0]?.focus());
 }
 start();
