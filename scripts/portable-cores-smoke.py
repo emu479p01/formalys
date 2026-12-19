@@ -608,6 +608,14 @@ def run(exe: str, root: Path) -> None:
         break_path.write_text(json.dumps(ASSET_V3_BREAK), encoding="utf-8")
         clash.import_file(break_path, success=False)
 
+        # A good package padded past 4 MiB: only its size is wrong.
+        oversize = root / "oversize-asset-v1.json"
+        oversize.write_bytes(raw_v1.encode("utf-8").ljust(4 * 1024 * 1024 + 1))
+        listed_before = site.operator("core-list")
+        refused = site.import_file(oversize, success=False)
+        assert "4 MiB" in refused.stderr, "oversize package was not refused for its size"
+        assert site.operator("core-list") == listed_before, "oversize import changed core-list"
+
         site.import_file(pkg_v1)
         imported_once = snapshot(site.db)
         site.import_file(pkg_v1)
