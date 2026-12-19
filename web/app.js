@@ -1432,9 +1432,15 @@ async function downloadReportCsv() {
   }
 }
 function closeReport() {
-  const focus = reportReturnFocus;
+  let focus = reportReturnFocus;
   reportReturnFocus = null;
   resetReportPanel();
+  // A sort or filter applied from the report rebuilds the Records list, so
+  // the button that opened the report may be gone; use the current one.
+  if (focus && !focus.isConnected)
+    focus = [...($("data-pane")?.querySelectorAll("button") ?? [])].find(
+      (b) => b.textContent === "Report",
+    );
   if (focus && typeof focus.focus === "function") focus.focus();
 }
 function reportMeta(term, value) {

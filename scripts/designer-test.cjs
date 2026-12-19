@@ -1139,6 +1139,7 @@ function fill(el, value) {
   await flush();
   assert($("record-report").hidden);
   assert(!d.body.classList.contains("report-open"));
+  assert.equal(d.activeElement, reportButton(), "focus returns to Report");
   const search = d.querySelector('#data-pane input[type="search"]');
   fill(search, "nomatch-filter-xyz");
   search.form.requestSubmit();
@@ -1154,6 +1155,16 @@ function fill(el, value) {
   reportButton().click();
   await flush(8);
   assert.equal(reportHits, reportHitsBeforeNomatch + 2);
+  $("btn-report-close").click();
+  await flush();
+  const draftReportBtn = reportButton();
+  await click("tab-designer");
+  fill($("form-title-input"), "Studio draft");
+  await click("tab-records");
+  await flush(8);
+  draftReportBtn.click();
+  await flush(8);
+  assert.equal($("form-title-input").value, "Studio draft");
   $("btn-report-close").click();
   await flush();
   await click("tab-records");
