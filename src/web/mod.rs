@@ -165,6 +165,7 @@ fn routes(state: Shared) -> Router {
         .route("/api/members", get(api).post(api))
         .route("/api/report", get(api))
         .route("/api/report.csv", get(api))
+        .route("/api/report/summary", get(api))
         .fallback(|| async { Error(404, "not found") })
         .layer(DefaultBodyLimit::max(32768))
         .layer(middleware::from_fn_with_state(state.clone(), guard))
@@ -289,6 +290,11 @@ async fn api(
                     .ok()
                     .map(|query| query.0),
             )),
+            "/api/report/summary" => Action::Data(Data::ReportSummary(
+                axum::extract::Query::try_from_uri(&uri)
+                    .ok()
+                    .map(|query| query.0),
+            )),
             "/api/catalog" if method == Method::POST => {
                 Action::Data(Data::SaveCatalog(bytes.to_vec()))
             }
@@ -374,6 +380,72 @@ mod tests {
             .map_or_else(|e| e.0, |r| r.status().as_u16());
             assert_eq!(got, status, "{query}");
         }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn summary_route_parses_only_the_search_key() {
+        let c = Context {
+            env: "DEV".into(),
+            origin: "https://demo.test:8443".into(),
+            instance: "demo".into(),
+        };
+        let path = std::env::temp_dir().join(format!("formalys-{}.db", db::random().unwrap()));
+        let mut conn = db::open(&path, &c, true).unwrap();
+        let key = db::issue(&mut conn, &c, "alice", "designer", "inventory").unwrap();
+        let token = db::login(&mut conn, &key).unwrap();
+        let state = Arc::new(Runtime {
+            context: c,
+            db: Mutex::new(conn),
+            attempts: Mutex::new(Vec::new()),
+            slots: tokio::sync::Semaphore::new(1),
+        });
+        let mut headers = HeaderMap::new();
+        headers.insert(header::COOKIE, format!("{COOKIE}={token}").parse().unwrap());
+        for (query, status) in [
+            ("", 200),
+            ("?q=", 200),
+            ("?q=a%20b", 200),
+            ("?page=1", 422),
+            ("?q=a&app=other", 422),
+            ("?q=a&q=b", 422),
+            ("?q=%0A", 422),
+        ] {
+            let got = api(
+                State(state.clone()),
+                Method::GET,
+                format!("/api/report/summary{query}").parse().unwrap(),
+                headers.clone(),
+                Ok(Bytes::new()),
+            )
+            .await
+            .map_or_else(|e| e.0, |r| r.status().as_u16());
+            assert_eq!(got, status, "{query}");
+        }
+        let res = api(
+            State(state.clone()),
+            Method::GET,
+            "/api/report/summary".parse().unwrap(),
+            headers.clone(),
+            Ok(Bytes::new()),
+        )
+        .await
+        .unwrap();
+        let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["total"], 0);
+        assert_eq!(v["fields"], serde_json::json!([]));
+        let no_session = api(
+            State(state.clone()),
+            Method::GET,
+            "/api/report/summary".parse().unwrap(),
+            HeaderMap::new(),
+            Ok(Bytes::new()),
+        )
+        .await;
+        assert_eq!(no_session.unwrap_err().0, 401);
         std::fs::remove_file(path).unwrap();
     }
 

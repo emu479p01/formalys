@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local synthetic HTTPS acceptance smoke for GET /api/report and /api/report.csv.
+"""Local synthetic HTTPS acceptance smoke for GET /api/report, /api/report.csv and /api/report/summary.
 
 Reuses scripts/web-smoke.py via runpy. Python stdlib + openssl.
 Loopback TLS only. Temporary directory. Never logs credentials or keys.
@@ -46,6 +46,17 @@ CSV_FIELDS = [
 ]
 FORMULA_PREFIX = ("=", "+", "-", "@", "\t", "\r")
 BOM = b"\xef\xbb\xbf"
+SUM_APP = "sumkinds"
+SUM_TITLE = "Summary kinds form"
+SUM_FIELDS = [
+    {"label": "Name", "kind": "text", "required": True},
+    {"label": "Colour", "kind": "choice", "required": False, "options": ["Red", "Green", "Blue"]},
+    {"label": "Flag", "kind": "checkbox", "required": False},
+]
+SUM_TOP = {"app", "title", "revision", "total", "fields"}
+SUM_FIELD_KEYS = {"index", "label", "kind", "counts"}
+SUM_COUNT_KEYS = {"value", "count"}
+SUM_LABELS = ("Item", "Qty", "Due", "Done", "=Name", "Parent", "Name", "Colour", "Flag")
 
 
 def die(msg: str, code: int = 2) -> None:
@@ -88,6 +99,15 @@ def report(client: Any, cookie: str | None, q: str | None = None, raw: str | Non
 
 def report_csv(client: Any, cookie: str | None, q: str | None = None, raw: str | None = None, **kw: Any) -> Any:
     path = "/api/report.csv"
+    if raw is not None:
+        path += raw
+    elif q is not None:
+        path += "?" + urlencode({"q": q})
+    return client.request("GET", path, cookie=cookie, origin=kw.pop("origin", None), **kw)
+
+
+def report_summary(client: Any, cookie: str | None, q: str | None = None, raw: str | None = None, **kw: Any) -> Any:
+    path = "/api/report/summary"
     if raw is not None:
         path += raw
     elif q is not None:
@@ -203,7 +223,7 @@ def check_filter(client: Any, alice: str, failures: list[str]) -> None:
 
 def check_roles(client: Any, cookies: dict[str, str], all_ids: list[int], failures: list[str]) -> None:
     for name, cookie in cookies.items():
-        if name in {"ledger designer", "csv designer", "csv viewer"}:
+        if name in {"ledger designer", "csv designer", "csv viewer", "summary designer", "summary viewer"}:
             continue
         resp = report(client, cookie)
         expect(resp.status == 200, f"{name} report was refused", failures)
@@ -508,6 +528,255 @@ def check_csv_audit(client: Any, alice: str, failures: list[str]) -> None:
     expect(TITLE not in blob, "audit leaked the form title after CSV export", failures)
 
 
+def tally_report(body: dict[str, Any]) -> list[dict[str, Any]]:
+    fields = body.get("fields") if isinstance(body.get("fields"), list) else []
+    rows = body.get("rows") if isinstance(body.get("rows"), list) else []
+    tallied: list[dict[str, Any]] = []
+    for index, field in enumerate(fields):
+        if not isinstance(field, dict):
+            continue
+        kind = str(field.get("kind") or "")
+        if kind not in {"choice", "checkbox"}:
+            continue
+        values: list[Any] = []
+        for row in rows:
+            vals = row.get("values") if isinstance(row, dict) else None
+            values.append(vals[index] if isinstance(vals, list) and index < len(vals) else None)
+        counts: list[dict[str, Any]] = []
+        if kind == "choice":
+            options = [str(opt) for opt in (field.get("options") or [])]
+            for option in options:
+                counts.append({"value": option, "count": sum(1 for value in values if value == option)})
+            other = sum(1 for value in values if value is not None and value not in options)
+        else:
+            counts.append({"value": True, "count": sum(1 for value in values if value is True)})
+            counts.append({"value": False, "count": sum(1 for value in values if value is False)})
+            other = sum(1 for value in values if value is not None and value is not True and value is not False)
+        blank = sum(1 for value in values if value is None)
+        if other:
+            counts.append({"value": "(other)", "count": other})
+        if blank:
+            counts.append({"value": None, "count": blank})
+        tallied.append({"index": index, "label": field.get("label"), "kind": kind, "counts": counts})
+    return tallied
+
+
+def check_summary_shape(body: Any, app: str, title: str, revision: int, failures: list[str], label: str) -> dict[str, Any]:
+    expect(isinstance(body, dict), f"{label} summary body is not an object", failures)
+    body = body if isinstance(body, dict) else {}
+    expect(set(body) == SUM_TOP, f"{label} summary keys mismatch: {sorted(body)}", failures)
+    expect(body.get("app") == app, f"{label} summary app mismatch", failures)
+    expect(body.get("title") == title, f"{label} summary title mismatch", failures)
+    expect(body.get("revision") == revision, f"{label} summary revision mismatch", failures)
+    total = body.get("total")
+    expect(isinstance(total, int) and not isinstance(total, bool) and total >= 0, f"{label} summary total mismatch", failures)
+    fields = body.get("fields")
+    expect(isinstance(fields, list), f"{label} summary fields missing", failures)
+    fields = fields if isinstance(fields, list) else []
+    prev = -1
+    for field in fields:
+        expect(isinstance(field, dict) and set(field) == SUM_FIELD_KEYS, f"{label} summary field shape mismatch", failures)
+        if not isinstance(field, dict):
+            continue
+        index = field.get("index")
+        expect(isinstance(index, int) and not isinstance(index, bool) and index > prev, f"{label} summary field index mismatch", failures)
+        prev = index if isinstance(index, int) else prev
+        expect(field.get("kind") in {"choice", "checkbox"}, f"{label} summary listed a non choice/checkbox field", failures)
+        counts = field.get("counts")
+        expect(isinstance(counts, list) and bool(counts), f"{label} summary counts missing", failures)
+        for entry in counts if isinstance(counts, list) else []:
+            expect(isinstance(entry, dict) and set(entry) == SUM_COUNT_KEYS, f"{label} summary count shape mismatch", failures)
+            if isinstance(entry, dict):
+                count = entry.get("count")
+                expect(isinstance(count, int) and not isinstance(count, bool) and count >= 0, f"{label} summary count value mismatch", failures)
+    return body
+
+
+def check_summary_matches_report(
+    client: Any,
+    cookie: str,
+    failures: list[str],
+    label: str,
+    q: str | None = None,
+) -> dict[str, Any]:
+    json_resp = report(client, cookie, q=q)
+    sum_resp = report_summary(client, cookie, q=q)
+    expect(json_resp.status == 200, f"{label} report GET failed", failures)
+    expect(sum_resp.status == 200, f"{label} summary GET failed", failures)
+    report_body = json_of(json_resp) if json_resp.status == 200 else {}
+    report_body = report_body if isinstance(report_body, dict) else {}
+    summary_body = check_summary_shape(
+        json_of(sum_resp),
+        str(report_body.get("app") or ""),
+        str(report_body.get("title") or ""),
+        int(report_body.get("revision") or 0),
+        failures,
+        label,
+    )
+    rows = report_body.get("rows") if isinstance(report_body.get("rows"), list) else []
+    expect(summary_body.get("total") == len(rows), f"{label} summary total differs from report rows", failures)
+    expect(summary_body.get("fields") == tally_report(report_body), f"{label} summary counts differ from report tally", failures)
+    return summary_body
+
+
+def setup_summary_kinds(client: Any, cookies: dict[str, str], failures: list[str]) -> tuple[str, int]:
+    hank = cookies["summary designer"]
+    form = json_of(client.request("GET", "/api/form", cookie=hank, origin=None)) or {}
+    saved = client.request(
+        "POST",
+        "/api/form",
+        body=WEB["form_payload"](int(form.get("revision", 1)), SUM_TITLE, SUM_FIELDS),
+        cookie=hank,
+        extra_headers=scope("hank", SUM_APP),
+    )
+    expect(saved.status == 200, "summary kinds form save failed", failures)
+    revision = int((json_of(saved) or {}).get("revision", 2))
+    empty = check_summary_matches_report(client, hank, failures, "summary empty")
+    colour = next((f for f in (empty.get("fields") or []) if isinstance(f, dict) and f.get("label") == "Colour"), {})
+    expect(
+        [c.get("value") for c in (colour.get("counts") or [])] == ["Red", "Green", "Blue"]
+        and all(c.get("count") == 0 for c in (colour.get("counts") or [])),
+        "empty summary did not list choice options in order with zero counts",
+        failures,
+    )
+    flag = next((f for f in (empty.get("fields") or []) if isinstance(f, dict) and f.get("label") == "Flag"), {})
+    expect(
+        flag.get("counts") == [{"value": True, "count": 0}, {"value": False, "count": 0}],
+        "empty summary checkbox counts were not true then false",
+        failures,
+    )
+    create(client, hank, revision, ["alpha-sum", "Red", True], failures, user="hank", app=SUM_APP)
+    create(client, hank, revision, ["beta-sum", "Blue", False], failures, user="hank", app=SUM_APP)
+    create(client, hank, revision, ["gamma-sum", None, None], failures, user="hank", app=SUM_APP)
+    create(client, hank, revision, ["delta-sum", "Red", True], failures, user="hank", app=SUM_APP)
+    create(client, hank, revision, [f"{V_MARK}-sum", "Blue", False], failures, user="hank", app=SUM_APP)
+    return hank, revision
+
+
+def check_summary_kinds(client: Any, cookies: dict[str, str], revision: int, failures: list[str]) -> None:
+    hank = cookies["summary designer"]
+    body = check_summary_matches_report(client, hank, failures, "summary kinds")
+    expect(body.get("app") == SUM_APP and body.get("revision") == revision, "summary kinds identity mismatch", failures)
+    fields = body.get("fields") if isinstance(body.get("fields"), list) else []
+    expect([f.get("index") for f in fields if isinstance(f, dict)] == [1, 2], "summary kinds field order mismatch", failures)
+    colour = next((f for f in fields if isinstance(f, dict) and f.get("kind") == "choice"), {})
+    colour_counts = colour.get("counts") if isinstance(colour.get("counts"), list) else []
+    expect(
+        [c.get("value") for c in colour_counts] == ["Red", "Green", "Blue", None],
+        "summary choice counts were not option order then blank",
+        failures,
+    )
+    expect(any(c.get("value") == "Green" and c.get("count") == 0 for c in colour_counts), "summary omitted a zero-count option", failures)
+    expect(any(c.get("value") is None and int(c.get("count") or 0) > 0 for c in colour_counts), "summary omitted a blank choice count", failures)
+    flag = next((f for f in fields if isinstance(f, dict) and f.get("kind") == "checkbox"), {})
+    flag_counts = flag.get("counts") if isinstance(flag.get("counts"), list) else []
+    expect(
+        [c.get("value") for c in flag_counts[:2]] == [True, False],
+        "summary checkbox counts were not true then false",
+        failures,
+    )
+    expect(any(c.get("value") is True and int(c.get("count") or 0) > 0 for c in flag_counts), "summary missing checkbox true", failures)
+    expect(any(c.get("value") is False and int(c.get("count") or 0) > 0 for c in flag_counts), "summary missing checkbox false", failures)
+    expect(any(c.get("value") is None and int(c.get("count") or 0) > 0 for c in flag_counts), "summary missing checkbox blank", failures)
+    for q in ("alpha-sum", "Red", "true", "Blue", "zzz-no-match", ""):
+        filtered = check_summary_matches_report(client, hank, failures, f"summary q={q!r}", q=q)
+        report_ids = [r.get("id") for r in ((json_of(report(client, hank, q=q)) or {}).get("rows") or [])]
+        expect(filtered.get("total") == len(report_ids), f"summary q={q!r} total differs from report", failures)
+    none = check_summary_matches_report(client, hank, failures, "summary no match", q="zzz-no-match")
+    expect(none.get("total") == 0, "summary no-match total was not 0", failures)
+    viewer = check_summary_matches_report(client, cookies["summary viewer"], failures, "summary viewer")
+    expect(viewer.get("fields") == body.get("fields") and viewer.get("total") == body.get("total"), "summary viewer differed from designer", failures)
+    report_summary(client, hank, q=Q_MARK)
+    report_summary(client, hank, q=V_MARK)
+
+
+def check_summary_csvkinds(client: Any, cookies: dict[str, str], failures: list[str]) -> None:
+    body = check_summary_matches_report(client, cookies["csv designer"], failures, "csvkinds summary")
+    fields = body.get("fields") if isinstance(body.get("fields"), list) else []
+    expect(len(fields) == 1 and fields[0].get("kind") == "checkbox", "csvkinds summary fields mismatch", failures)
+    counts = fields[0].get("counts") if fields and isinstance(fields[0], dict) else []
+    expect([c.get("value") for c in counts[:2]] == [True, False], "csvkinds summary checkbox order mismatch", failures)
+    expect(any(c.get("value") is True and int(c.get("count") or 0) > 0 for c in counts), "csvkinds summary missing true", failures)
+    expect(any(c.get("value") is False and int(c.get("count") or 0) > 0 for c in counts), "csvkinds summary missing false", failures)
+    expect(any(c.get("value") is None and int(c.get("count") or 0) > 0 for c in counts), "csvkinds summary missing blank", failures)
+    viewer = check_summary_matches_report(client, cookies["csv viewer"], failures, "csvkinds summary viewer")
+    expect(viewer.get("fields") == fields, "csvkinds summary viewer differed from designer", failures)
+
+
+def check_summary_empty_fields(client: Any, cookies: dict[str, str], failures: list[str]) -> None:
+    body = check_summary_matches_report(client, cookies["ledger designer"], failures, "ledger summary")
+    expect(body.get("fields") == [], "ledger summary fields were not empty", failures)
+    expect(body.get("total") == 1, "ledger summary total mismatch", failures)
+    report_body = json_of(report(client, cookies["ledger designer"])) or {}
+    expect(tally_report(report_body if isinstance(report_body, dict) else {}) == [], "ledger report tally was not empty", failures)
+
+
+def check_summary_denials(client: Any, alice: str, failures: list[str]) -> None:
+    expect(denied(report_summary(client, None), {401}), "summary without session was not 401", failures)
+    expect(denied(report_summary(client, "bogus-session"), {401}), "summary with bogus session was not 401", failures)
+    bad_origin = report_summary(client, alice, origin="https://evil.test")
+    expect(
+        bad_origin.status in {400, 401, 403} and "fields" not in (json_of(bad_origin) or {}),
+        "summary foreign Origin was not refused",
+        failures,
+    )
+    mismatch = report_summary(client, alice, extra_headers=scope("bob", "inventory"))
+    expect(denied(mismatch, {412}), "summary mismatched X-Formalys-Scope was not 412", failures)
+    expect(denied(report_summary(client, alice, raw="?unknown=1"), {422}), "summary unknown query key was not 422", failures)
+    expect(denied(report_summary(client, alice, q="q" * 101), {422}), "summary q over 100 chars was not 422", failures)
+    ok_scope = report_summary(client, alice, extra_headers=scope("alice", "inventory"))
+    expect(ok_scope.status == 200, "summary matching X-Formalys-Scope was refused", failures)
+
+
+def check_summary_limit(client: Any, cookies: dict[str, str], failures: list[str]) -> None:
+    alice = cookies["designer"]
+    over = report(client, alice)
+    expect(denied(over, {413}), "summary limit fixture report was not 413", failures)
+    summ = report_summary(client, alice)
+    expect(summ.status == 200, "summary over 250 matches was refused", failures)
+    body = check_summary_shape(
+        json_of(summ),
+        "inventory",
+        TITLE,
+        int((json_of(client.request("GET", "/api/form", cookie=alice, origin=None)) or {}).get("revision") or 0),
+        failures,
+        "inventory over 250",
+    )
+    total = int(body.get("total") or 0)
+    expect(total > 250, "summary total was not greater than 250", failures)
+    expect(total == len(records_ids(client, alice)), "summary total differed from records API", failures)
+    expect(denied(report(client, alice), {413}), "report stopped returning 413 after summary", failures)
+    narrowed = check_summary_matches_report(client, alice, failures, "inventory q=fill-251", q="fill-251")
+    expect(narrowed.get("total") == 1, "narrowed summary after 413 did not return one match", failures)
+    check_summary_matches_report(client, alice, failures, "inventory q=page-1", q="page-1")
+    viewer = report_summary(client, cookies["viewer"])
+    expect(viewer.status == 200, "inventory viewer summary was refused", failures)
+    expect((json_of(viewer) or {}).get("total") == total, "inventory viewer summary total mismatch", failures)
+    report_summary(client, alice, q=Q_MARK)
+    report_summary(client, alice, q=V_MARK)
+    report_summary(client, alice, raw="?unknown=1")
+    report_summary(client, alice, q="q" * 101)
+
+
+def check_summary_audit(client: Any, alice: str, failures: list[str]) -> None:
+    payload = audit_payload(client, alice)
+    events = payload.get("events") if isinstance(payload, dict) else None
+    expect(isinstance(events, list), "audit events missing for summary", failures)
+    events = events if isinstance(events, list) else []
+    reads = [e for e in events if isinstance(e, dict) and e.get("action") == "report.summary"]
+    expect(any(e.get("ok") is True for e in reads), "audit missing successful report.summary", failures)
+    expect(any(e.get("ok") is False for e in reads), "audit missing refused report.summary", failures)
+    expect(all(e.get("target") is None for e in reads), "audit report.summary target was not null", failures)
+    blob = json.dumps(payload, ensure_ascii=True)
+    expect(Q_MARK not in blob, "audit leaked the summary q value", failures)
+    expect(V_MARK not in blob, "audit leaked a summary row value", failures)
+    expect(TITLE not in blob, "audit leaked the form title after summary", failures)
+    expect(SUM_TITLE not in blob, "audit leaked the summary form title", failures)
+    expect(CSV_TITLE not in blob, "audit leaked the CSV form title after summary", failures)
+    for label in SUM_LABELS:
+        expect(label not in blob, f"audit leaked the field label {label}", failures)
+
+
 def check_audit(client: Any, alice: str, failures: list[str]) -> None:
     payload = audit_payload(client, alice)
     events = payload.get("events") if isinstance(payload, dict) else None
@@ -543,6 +812,8 @@ def run_suite(exe: str) -> list[str]:
             "ledger designer": cli.issue(db, "report", "DEV", origin, "carol", "designer", "ledger"),
             "csv designer": cli.issue(db, "report", "DEV", origin, "erin", "designer", CSV_APP),
             "csv viewer": cli.issue(db, "report", "DEV", origin, "gina", "viewer", CSV_APP),
+            "summary designer": cli.issue(db, "report", "DEV", origin, "hank", "designer", SUM_APP),
+            "summary viewer": cli.issue(db, "report", "DEV", origin, "iris", "viewer", SUM_APP),
         }
         server = WEB["Server"](exe, db, "report", "DEV", origin, cert, key, host, port, context)
         try:
@@ -597,10 +868,18 @@ def run_suite(exe: str) -> list[str]:
             check_csv_limit(client, alice, failures)
             check_audit(client, alice, failures)
             check_csv_audit(client, alice, failures)
+            _, sum_revision = setup_summary_kinds(client, cookies, failures)
+            check_summary_kinds(client, cookies, sum_revision, failures)
+            check_summary_csvkinds(client, cookies, failures)
+            check_summary_empty_fields(client, cookies, failures)
+            check_summary_denials(client, alice, failures)
+            check_summary_limit(client, cookies, failures)
+            check_summary_audit(client, alice, failures)
             out = client.request("POST", "/api/logout", body={}, cookie=alice)
             expect(out.status == 200, "logout failed", failures)
             expect(denied(report(client, alice), {401}), "report after logout was not 401", failures)
             expect(csv_refusal(report_csv(client, alice), {401}), "CSV after logout was not 401 JSON", failures)
+            expect(denied(report_summary(client, alice), {401}), "summary after logout was not 401", failures)
         finally:
             server.stop()
     return failures
@@ -630,6 +909,7 @@ def main(argv: list[str]) -> int:
     print("checks: shape newest-first multi-page filter limit 413 roles")
     print("        guards audit-without-values old-api compatibility")
     print("        csv headers BOM CRLF quoting formula-guard q 422 413 401 origin viewer audit")
+    print("        summary shape tally q zero blank checkbox 250+ 422 401 origin 412 viewer audit")
     return 0
 
 
