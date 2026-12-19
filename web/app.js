@@ -114,9 +114,15 @@ function alertBox(id, message) {
   text($(id + "-text") ? id + "-text" : id, message);
   show(id, !!message);
 }
+function resetRecordsQueryState() {
+  recordsLoadSeq++;
+  recordsAppliedQ = "";
+  recordsAppliedSort = { ...RECORDS_SORT_DEFAULT };
+}
 function signOut(message = "") {
   reportReturnFocus = null;
   resetReportPanel();
+  resetRecordsQueryState();
   resetData();
   saved = draft = latest = catalogSaved = catalogDraft = null;
   dirty = catalogDirty = false;
@@ -359,6 +365,7 @@ function openForm(data, catalog, options = {}) {
   clearHistorySelectionUi();
   reportReturnFocus = null;
   resetReportPanel();
+  resetRecordsQueryState();
   resetData();
   saved = data;
   catalogSaved = catalog ?? catalogSaved;
@@ -1069,6 +1076,9 @@ on("btn-refresh-audit", () => work(audit));
 
 let recordDirty = false;
 let recordsAppliedQ = "";
+const RECORDS_SORT_DEFAULT = { by: "id", dir: "desc" };
+let recordsAppliedSort = { by: "id", dir: "desc" };
+let recordsLoadSeq = 0;
 let appContext = null;
 let reportLoadSeq = 0;
 let reportCsvSeq = 0;
@@ -1077,6 +1087,57 @@ let reportReturnFocus = null;
 const REPORT_CSV_FILENAME = /^[a-z0-9-]+-records-r[0-9]+\.csv$/;
 function reportScope() {
   return saved ? saved.user + "/" + saved.app : "";
+}
+function normalizeRecordsSort(sort) {
+  if (!sort) return null;
+  let by = sort.by;
+  if (by === "id") by = "id";
+  else if (typeof by === "string" && /^\d+$/.test(by)) by = Number(by);
+  else if (typeof by !== "number") return null;
+  return { by, dir: sort.dir === "asc" ? "asc" : "desc" };
+}
+function recordsSortQuery(sort) {
+  const out = {};
+  if (sort.by !== "id" || sort.dir !== "desc") {
+    out.sort = String(sort.by);
+    out.dir = sort.dir;
+  }
+  return out;
+}
+function recordsListQuery(page, q, sort) {
+  return { page: String(page), q, ...recordsSortQuery(sort) };
+}
+function reportListQuery(q, sort) {
+  return { q, ...recordsSortQuery(sort) };
+}
+function sortColumnLabel(by) {
+  if (by === "id") return "ID";
+  return saved?.fields[by]?.label ?? String(by);
+}
+function recordsSortMeta(sort) {
+  if (sort.by === "id" && sort.dir === "desc") return "Newest first";
+  const dirWord = sort.dir === "asc" ? "ascending" : "descending";
+  return "Sorted by " + sortColumnLabel(sort.by) + " (" + dirWord + ")";
+}
+function headerAriaSort(sort, columnBy) {
+  const active = sort.by === columnBy;
+  if (!active) return "none";
+  return sort.dir === "asc" ? "ascending" : "descending";
+}
+function nextRecordsSort(sort, columnBy) {
+  if (sort.by === columnBy)
+    return { by: columnBy, dir: sort.dir === "asc" ? "desc" : "asc" };
+  return { by: columnBy, dir: "asc" };
+}
+function appendSortHeader(row, label, columnBy, sort, onSort) {
+  const th = el("th", "");
+  th.scope = "col";
+  th.setAttribute("aria-sort", headerAriaSort(sort, columnBy));
+  const btn = el("button", "sort-button", label);
+  btn.type = "button";
+  btn.onclick = () => onSort(columnBy);
+  th.append(btn);
+  row.append(th);
 }
 function clearReportStatus() {
   const status = $("report-status");
@@ -1241,7 +1302,8 @@ async function downloadReportCsv() {
   const headers = { "X-Formalys-Scope": saved.user + "/" + saved.app };
   try {
     const response = await fetch(
-      "/api/report.csv?" + new URLSearchParams({ q }),
+      "/api/report.csv?" +
+        new URLSearchParams(reportListQuery(q, recordsAppliedSort)),
       { headers, cache: "no-store", credentials: "same-origin" },
     );
     if (
@@ -1307,11 +1369,12 @@ function renderReportTable(data) {
   const scroll = $("record-report").querySelector(".report-scroll");
   const table = el("table", "report-table");
   const head = table.createTHead().insertRow();
-  for (const label of ["ID", ...data.fields.map((f) => f.label)]) {
-    const th = el("th", "", label);
-    th.scope = "col";
-    head.append(th);
-  }
+  const sort = recordsAppliedSort;
+  const onSort = (columnBy) => work(() => resortOpenReport(columnBy));
+  appendSortHeader(head, "ID", "id", sort, onSort);
+  data.fields.forEach((field, i) =>
+    appendSortHeader(head, field.label, i, sort, onSort),
+  );
   const body = table.createTBody();
   for (const record of data.rows) {
     const tr = body.insertRow();
@@ -1338,6 +1401,7 @@ function renderReportView(data, q) {
     ...reportMeta("Form title", data.title),
     ...reportMeta("Revision", "REV " + data.revision),
     ...reportMeta("Filter", q ? q : "(all)"),
+    ...reportMeta("Sort", recordsSortMeta(recordsAppliedSort)),
     ...reportMeta("Count", String(data.rows.length)),
   );
   const scroll = $("record-report").querySelector(".report-scroll");
@@ -1360,6 +1424,37 @@ function renderReportFailure(message, className = "report-empty") {
   const scroll = $("record-report").querySelector(".report-scroll");
   scroll.replaceChildren(el("p", className, message));
 }
+async function resortOpenReport(columnBy) {
+  if (!saved || !appContext || $("record-report")?.hidden) return;
+  const next = nextRecordsSort(recordsAppliedSort, columnBy);
+  const seq = ++reportLoadSeq;
+  const scope = reportScope();
+  const filterQ = reportDisplayedQ;
+  clearReportStatus();
+  try {
+    const data = await request(
+      "report?" + new URLSearchParams(reportListQuery(filterQ, next)),
+    );
+    if (seq !== reportLoadSeq || scope !== reportScope()) return;
+    if (data.app !== saved.app) return;
+    recordsAppliedSort = normalizeRecordsSort(data.sort) ?? next;
+    reportDisplayedQ = filterQ;
+    const ready = renderReportView(data, filterQ);
+    $("btn-report-print").disabled = !ready;
+    $("btn-report-csv").disabled = !ready;
+  } catch (e) {
+    if (seq !== reportLoadSeq || scope !== reportScope()) return;
+    if ([401, 412].includes(e.status)) return failure(e);
+    const message =
+      e.status === 413
+        ? e.message ||
+          "Too many matching records for one report. Narrow your search and try again."
+        : e.message || "Could not load the report. Please retry.";
+    renderReportFailure(message, "report-empty");
+    $("btn-report-print").disabled = true;
+    $("btn-report-csv").disabled = true;
+  }
+}
 async function openRecordReport(q) {
   if (!saved || !appContext) return;
   reportReturnFocus = document.activeElement;
@@ -1369,14 +1464,16 @@ async function openRecordReport(q) {
   reportLoadSeq = seq;
   $("btn-report-print").disabled = true;
   $("btn-report-csv").disabled = true;
-  const filterQ = q ?? "";
+  const filterQ = q ?? recordsAppliedQ;
+  const filterSort = recordsAppliedSort;
   void fetchReportSummary(filterQ, seq, scope);
   try {
     const data = await request(
-      "report?" + new URLSearchParams({ q: filterQ }),
+      "report?" + new URLSearchParams(reportListQuery(filterQ, filterSort)),
     );
     if (seq !== reportLoadSeq || scope !== reportScope()) return;
     if (data.app !== saved.app) return;
+    recordsAppliedSort = normalizeRecordsSort(data.sort) ?? filterSort;
     document.body.classList.add("report-open");
     $("record-report").hidden = false;
     reportDisplayedQ = filterQ;
@@ -1610,11 +1707,21 @@ async function members() {
     }
   }
 }
-async function listRecords(page = 1, q = "") {
-  const result = await request("records?" + new URLSearchParams({ page, q }));
+async function listRecords(page = 1, q = recordsAppliedQ, sort = recordsAppliedSort) {
+  const seq = ++recordsLoadSeq;
+  const scope = reportScope();
+  const result = await request(
+    "records?" + new URLSearchParams(recordsListQuery(page, q, sort)),
+  );
+  if (seq !== recordsLoadSeq || scope !== reportScope()) return;
   recordsAppliedQ = q;
+  recordsAppliedSort = normalizeRecordsSort(result.sort) ?? sort;
   if (page > 1 && !result.records.length)
-    return listRecords(Math.max(1, Math.ceil(result.total / 20)), q);
+    return listRecords(
+      Math.max(1, Math.ceil(result.total / 20)),
+      q,
+      recordsAppliedSort,
+    );
   if (result.revision !== saved.revision) {
     resetData();
     $("data-pane").append(
@@ -1640,7 +1747,7 @@ async function listRecords(page = 1, q = "") {
   search.setAttribute("aria-label", "Search records");
   toolbar.onsubmit = (e) => {
     e.preventDefault();
-    confirmLoss(() => listRecords(1, search.value));
+    confirmLoss(() => listRecords(1, search.value, recordsAppliedSort));
   };
   const go = el("button", "btn btn-sm btn-secondary", "Search");
   go.type = "submit";
@@ -1648,11 +1755,18 @@ async function listRecords(page = 1, q = "") {
   const recordsBar = el("div", "data-toolbar");
   recordsBar.append(
     button("Report", () => work(() => openRecordReport(recordsAppliedQ))),
-    button("Refresh", () => confirmLoss(() => listRecords(page, q))),
+    button("Refresh", () =>
+      confirmLoss(() => listRecords(page, q, recordsAppliedSort)),
+    ),
   );
   const editor = el("div");
+  const listSort = recordsAppliedSort;
+  const applySort = (columnBy) =>
+    confirmLoss(() =>
+      listRecords(1, recordsAppliedQ, nextRecordsSort(listSort, columnBy)),
+    );
   const edit = (record) =>
-    confirmLoss(() => editRecord(editor, record, page, q));
+    confirmLoss(() => editRecord(editor, record, page, q, listSort));
   if (result.can_write)
     recordsBar.append(button("New record", () => edit(null), "primary"));
   pane.append(toolbar, recordsBar, editor);
@@ -1662,11 +1776,24 @@ async function listRecords(page = 1, q = "") {
       el("p", "body-copy", q ? "No matching records." : "No records yet."),
     );
   else {
-    const body = table([
-      "ID",
-      ...saved.fields.map((f) => f.label),
-      ...(result.can_write ? ["Actions"] : []),
-    ]);
+    const box = el("div", "data-scroll");
+    box.tabIndex = 0;
+    box.setAttribute("role", "region");
+    box.setAttribute("aria-label", "Scrollable results");
+    const dataTable = el("table", "data-table");
+    const headRow = dataTable.createTHead().insertRow();
+    appendSortHeader(headRow, "ID", "id", listSort, applySort);
+    saved.fields.forEach((field, i) =>
+      appendSortHeader(headRow, field.label, i, listSort, applySort),
+    );
+    if (result.can_write) {
+      const actionsTh = el("th", "", "Actions");
+      actionsTh.scope = "col";
+      headRow.append(actionsTh);
+    }
+    box.append(dataTable);
+    $("data-pane").append(box);
+    const body = dataTable.createTBody();
     for (const record of result.records) {
       const values = saved.fields.map((field, i) =>
         displayValue(field, record.values[i]),
@@ -1689,7 +1816,7 @@ async function listRecords(page = 1, q = "") {
                 id: record.id,
                 version: record.version,
               });
-              await listRecords(page, q);
+              await listRecords(page, q, listSort);
               await audit();
             }),
           "danger",
@@ -1699,10 +1826,10 @@ async function listRecords(page = 1, q = "") {
   }
   const pager = el("div", "data-pager");
   const prev = button("Previous", () =>
-    confirmLoss(() => listRecords(page - 1, q)),
+    confirmLoss(() => listRecords(page - 1, q, listSort)),
   );
   const next = button("Next", () =>
-    confirmLoss(() => listRecords(page + 1, q)),
+    confirmLoss(() => listRecords(page + 1, q, listSort)),
   );
   prev.disabled = page <= 1;
   next.disabled = page * 20 >= result.total;
@@ -1721,7 +1848,7 @@ async function listRecords(page = 1, q = "") {
   );
   pane.append(pager);
 }
-async function editRecord(container, record, page, q) {
+async function editRecord(container, record, page, q, sort = recordsAppliedSort) {
   const form = el("form", "data-form");
   form.append(
     el("h3", "", record ? "Edit record #" + record.id : "New record"),
@@ -1900,7 +2027,7 @@ async function editRecord(container, record, page, q) {
       }
       recordDirty = false;
       resetData();
-      await listRecords(record ? page : 1, record ? q : "");
+      await listRecords(record ? page : 1, record ? q : "", sort);
       await audit();
       if (saved) alertBox("workspace-notice", "Record saved.");
     });
