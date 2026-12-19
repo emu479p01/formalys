@@ -114,7 +114,9 @@ impl Access<'_> {
             params![user, self.app],
         )?;
         if n != 1 {
-            return Err(FORBIDDEN);
+            // The existence check above ran in this IMMEDIATE transaction, so
+            // this is unreachable; a 500 rolls back the session/preview deletes.
+            return Err(Error(500, "member removal failed"));
         }
         Ok(json!({"ok":true,"user":user}))
     }

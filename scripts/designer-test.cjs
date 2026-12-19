@@ -1084,6 +1084,7 @@ function fill(el, value) {
   );
   assert(!$("workspace-notice").hidden);
   assert($("workspace-notice-text").textContent.includes('Removed viewer "bob"'));
+  assert(!d.querySelector(".member-key-box"), "removing the viewer clears its shown key");
   fill($("member-user"), "newbie");
   await dataButton("Add viewer");
   await flush(8);

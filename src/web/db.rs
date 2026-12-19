@@ -3439,6 +3439,7 @@ mod tests {
         let (mut db, mut c, t) = setup();
         let admin = session(&mut db, &c, "boss", "app-admin", "inventory");
         let viewer = session(&mut db, &c, "bob", "viewer", "inventory");
+        let plain = session(&mut db, &c, "pat", "viewer", "inventory");
         dispatch(&mut db, &c, &admin, grant("bob", true)).unwrap();
         session(&mut db, &c, "peer", "app-admin", "inventory");
         session(&mut db, &c, "lead", "designer", "orders");
@@ -3446,7 +3447,7 @@ mod tests {
         let create = manage(json!({"op":"create","user":"jane","editor":false}));
         let rotate = manage(json!({"op":"rotate","user":"bob"}));
         let remove = manage(json!({"op":"remove","user":"bob"}));
-        for token in [&t, &viewer] {
+        for token in [&t, &viewer, &plain] {
             for action in [
                 manage(json!({"op":"create","user":"jane","editor":false})),
                 manage(json!({"op":"rotate","user":"bob"})),

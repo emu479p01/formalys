@@ -2158,7 +2158,14 @@ function appendMemberKeyBox(pane) {
   if (navigator.clipboard?.writeText) {
     box.append(
       button("Copy key", () =>
-        navigator.clipboard.writeText(issuedMemberKey.key),
+        navigator.clipboard
+          .writeText(issuedMemberKey.key)
+          .catch(() =>
+            alertBox(
+              "workspace-error",
+              "Copy failed. Select the key and copy it manually.",
+            ),
+          ),
       ),
     );
   }
