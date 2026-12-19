@@ -1,4 +1,11 @@
-use super::{Context, fields, form::Form, history, records::FORBIDDEN, upgrade, views};
+use super::{
+    Context, fields,
+    form::Form,
+    history,
+    layers::{self, Layer},
+    records::FORBIDDEN,
+    upgrade, views,
+};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -59,6 +66,7 @@ pub fn open(path: &Path, c: &Context, init: bool) -> Result<Connection> {
 }
 fn migrate(db: &mut Connection) -> Result<()> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let layered = include_str!("migration_008.sql");
     let steps = [
         include_str!("migration_003.sql"),
         include_str!("migration_004.sql"),
@@ -71,13 +79,19 @@ fn migrate(db: &mut Connection) -> Result<()> {
         4 => 2,
         5 => 3,
         6 => 4,
-        7 => return Ok(()),
+        7 => {
+            tx.execute_batch(layered)?;
+            tx.commit()?;
+            return Ok(());
+        }
+        8 => return Ok(()),
         _ => return Err(Error(400, "unsupported web schema version")),
     };
     for step in &steps[applied..] {
         tx.execute_batch(step)?;
     }
     upgrade::to_7(&tx)?;
+    tx.execute_batch(layered)?;
     tx.commit()?;
     Ok(())
 }
@@ -125,6 +139,10 @@ pub fn issue(
         app_admin=excluded.app_admin,editor=0",
         params![user, base, app, digest(&key), admin],
     )?;
+    tx.execute(
+        "DELETE FROM layer_grants WHERE user=?1 AND (app<>?2 OR ?3<>'designer')",
+        params![user, app, base],
+    )?;
     event(&tx, app, user, "issue", revision, true)?;
     tx.commit()?;
     Ok(key)
@@ -155,7 +173,7 @@ fn evolves(db: &Connection, app: &str, current: &Form, next: &Form) -> Result<bo
 }
 const LOCKED: Error = Error(409, "fields locked while records exist");
 /// Publish the next revision and keep its snapshot. The caller owns the transaction.
-fn publish(
+pub(super) fn publish(
     db: &Connection,
     app: &str,
     user: &str,
@@ -170,7 +188,7 @@ fn publish(
     history::snapshot(db, app, &form, Some(user), restored_from)?;
     Ok(form)
 }
-fn load(db: &Connection, app: &str) -> Result<Form> {
+pub(super) fn load(db: &Connection, app: &str) -> Result<Form> {
     let body: String = db
         .query_row("SELECT body FROM forms WHERE app=?", [app], |r| r.get(0))
         .optional()?
@@ -214,10 +232,33 @@ pub enum Action {
     Read,
     Save(Vec<u8>),
     SaveWithFieldIds(Vec<u8>),
+    /// The form as seen up to one layer of a layered app.
+    ReadLayer(Layer),
+    SaveLayer(Layer, Vec<u8>),
     History(history::Query),
     Restore(Vec<u8>),
     Audit,
     Logout,
+}
+/// Audit a form save; a layer save names its layer.
+fn saved(
+    db: &Connection,
+    app: &str,
+    user: &str,
+    revision: i64,
+    ok: bool,
+    layer: Option<Layer>,
+) -> Result<()> {
+    let action = if layer.is_some() {
+        "layer.save"
+    } else {
+        "save"
+    };
+    db.execute(
+        "INSERT INTO events(app,user,action,revision,ok,target) VALUES(?,?,?,?,?,?)",
+        params![app, user, action, revision, ok, layer.map(Layer::name)],
+    )?;
+    Ok(())
 }
 #[cfg(test)]
 fn dispatch(db: &mut Connection, c: &Context, token: &str, action: Action) -> Result<Value> {
@@ -284,6 +325,7 @@ pub fn scoped(
             let source = request.as_ref().map(|r| r.source.to_string());
             let result = match request {
                 _ if !editable => Err(FORBIDDEN),
+                _ if layers::load(&tx, &app)?.is_some() => Err(layers::NO_RESTORE),
                 None => Err(Error(422, "expected revision and source")),
                 Some(r) => history::restored(&tx, &app, &form, &r).and_then(|next| {
                     if !evolves(&tx, &app, &form, &next)? {
@@ -315,38 +357,62 @@ pub fn scoped(
             let events=stmt.query_map([&app],|r|Ok(json!({"at":r.get::<_,i64>(0)?,"user":r.get::<_,String>(1)?,"action":r.get::<_,String>(2)?,"revision":r.get::<_,i64>(3)?,"ok":r.get::<_,bool>(4)?,"target":r.get::<_,Option<String>>(5)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
             json!({"events":events})
         }
-        Action::Read | Action::Save(_) | Action::SaveWithFieldIds(_) => {
+        Action::Read
+        | Action::Save(_)
+        | Action::SaveWithFieldIds(_)
+        | Action::ReadLayer(_)
+        | Action::SaveLayer(..) => {
+            let mut stack = layers::load(&tx, &app)?;
+            let mut through = None;
             let save = match action {
-                Action::Save(bytes) => Some((bytes, false)),
-                Action::SaveWithFieldIds(bytes) => Some((bytes, true)),
+                Action::Save(bytes) => Some((bytes, false, None)),
+                Action::SaveWithFieldIds(bytes) => Some((bytes, true, None)),
+                Action::SaveLayer(layer, bytes) => Some((bytes, true, Some(layer))),
+                Action::ReadLayer(layer) => {
+                    through = Some(layer);
+                    None
+                }
                 _ => None,
             };
-            if let Some((bytes, explicit_ids)) = save {
-                let proposed = serde_json::from_slice::<Form>(&bytes);
-                let accepted = match proposed {
-                    _ if !editable => Err(Error(403, "read-only form")),
-                    Ok(f) if f.valid() && f.revision == form.revision => has_records(&tx, &app)
-                        .and_then(|records| {
-                            let viewed = views::referenced(&tx, &app)?;
-                            let next =
-                                fields::identify(&form, f, explicit_ids, records, &viewed, LOCKED)?;
-                            if evolves(&tx, &app, &form, &next)? {
-                                Ok(next)
-                            } else {
-                                Err(LOCKED)
-                            }
-                        }),
+            if let Some((bytes, explicit_ids, layer)) = save {
+                let allowed = match layer {
+                    Some(layer) => layers::editable(&tx, &app, &user, editable)?.contains(&layer),
+                    None => editable,
+                };
+                let proposed = match serde_json::from_slice::<Form>(&bytes) {
+                    _ if !allowed => Err(Error(403, "read-only form")),
+                    _ if layer.is_none() && stack.is_some() => Err(layers::LAYERED),
+                    _ if layer.is_some() && stack.is_none() => Err(layers::NOT_LAYERED),
+                    Ok(f) if f.valid() && f.revision == form.revision => Ok(f),
                     Ok(f) if f.valid() => Err(Error(409, "form changed, reload before saving")),
                     _ => Err(Error(422, "check title, labels and field types")),
                 };
+                let accepted = proposed.and_then(|f| {
+                    let next = match (&mut stack, layer) {
+                        (Some(stack), Some(layer)) => stack.edit(&form, layer, f)?,
+                        _ => {
+                            let records = has_records(&tx, &app)?;
+                            let viewed = views::referenced(&tx, &app)?;
+                            fields::identify(&form, f, explicit_ids, records, &viewed, LOCKED)?
+                        }
+                    };
+                    if evolves(&tx, &app, &form, &next)? {
+                        Ok(next)
+                    } else {
+                        Err(LOCKED)
+                    }
+                });
                 match accepted {
                     Ok(f) => {
                         form = publish(&tx, &app, &user, f, None)?;
-                        event(&tx, &app, &user, "save", form.revision, true)?;
+                        if let Some(stack) = &stack {
+                            stack.store(&tx, &app)?;
+                        }
+                        saved(&tx, &app, &user, form.revision, true, layer)?;
                     }
                     Err(e @ Error(500.., _)) => return Err(e),
                     Err(e) => {
-                        event(&tx, &app, &user, "save", form.revision, false)?;
+                        saved(&tx, &app, &user, form.revision, false, layer)?;
                         tx.commit()?;
                         return Err(e);
                     }
@@ -358,6 +424,17 @@ pub fn scoped(
             v["editable"] = json!(editable);
             v["is_admin"] = json!(admin);
             v["can_write"] = json!(write);
+            match &stack {
+                Some(stack) => {
+                    let view = stack.view(through.unwrap_or(Layer::Cus), &form)?;
+                    let allowed = layers::editable(&tx, &app, &user, editable)?;
+                    v["layers"] = stack.describe(&view, &allowed);
+                    v["title"] = json!(view.title);
+                    v["fields"] = json!(view.fields);
+                }
+                None if through.is_some() => return Err(layers::NOT_LAYERED),
+                None => {}
+            }
             v
         }
     };
@@ -925,7 +1002,7 @@ mod tests {
             db.execute_batch("DROP TABLE form_history").unwrap();
             migrate(&mut db).unwrap();
             migrate(&mut db).unwrap();
-            assert_eq!(version(&db), 7);
+            assert_eq!(version(&db), 8);
             let rows: i64 = db
                 .query_row(
                     "SELECT count(*) FROM form_history h JOIN forms f USING(app)
@@ -2190,7 +2267,7 @@ mod tests {
             db.execute_batch("DROP TABLE saved_views").unwrap();
             migrate(&mut db).unwrap();
             migrate(&mut db).unwrap();
-            assert_eq!(version(&db), 7);
+            assert_eq!(version(&db), 8);
             let forms: i64 = db
                 .query_row("SELECT count(*) FROM forms", [], |r| r.get(0))
                 .unwrap();
@@ -2210,9 +2287,9 @@ mod tests {
             }
         }
         let mut db = Connection::open_in_memory().unwrap();
-        db.execute_batch("PRAGMA user_version=8").unwrap();
+        db.execute_batch("PRAGMA user_version=9").unwrap();
         assert_eq!(migrate(&mut db).unwrap_err().0, 400);
-        assert_eq!(version(&db), 8);
+        assert_eq!(version(&db), 9);
     }
 
     #[test]
@@ -3161,7 +3238,7 @@ mod tests {
         assert_eq!(
             db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            7
+            8
         );
     }
 
