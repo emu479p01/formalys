@@ -1,6 +1,6 @@
 # Formalys Home: synthetic DEV only, for rootful Docker on Linux amd64.
 # The fixed name keeps the same state volume when the kit folder changes.
-name: formalys-compose
+name: formalys-home
 
 services:
   formalys:

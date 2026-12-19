@@ -32,6 +32,8 @@
 **2.1 เข้าโฟลเดอร์ชุดติดตั้งและเริ่มบริการ**
 
 ```bash
+sha256sum -c formalys-compose-0.6.0-linux-x86_64.tar.gz.sha256
+tar -xzf formalys-compose-0.6.0-linux-x86_64.tar.gz
 cd formalys-compose-0.6.0-linux-x86_64
 docker compose -p formalys-home up -d --build --wait
 ```
@@ -193,14 +195,14 @@ docker compose -p formalys-home up -d --wait
 Backup ที่อยู่แค่ใน volume เดียวกันจะหายไปพร้อมกับ volume จึงควรคัดลอกไปเก็บนอกเครื่องหรือบนดิสก์อื่น
 
 ```bash
-mkdir -p ./offhost-backup
-docker run --rm \
-  -v formalys-home_state:/data:ro \
-  -v "$PWD/offhost-backup:/out" \
-  busybox sh -c 'cp -a /data/home/backups/. /out/'
+umask 077
+mkdir ./offhost-backup
+docker compose -p formalys-home cp formalys:/data/home/backups/. ./offhost-backup/
 ```
 
-> หมายเหตุ: ไฟล์ที่คัดลอกออกมาจะเป็นของ root บนโฮสต์ ให้เปลี่ยนเป็นเจ้าของของผู้ดูแลก่อนเก็บ และขั้นตอนข้อ 7.4 ยังไม่ได้ทดสอบบนเครื่องที่มี Docker daemon จริง (ดูหัวข้อ 12) ก่อนพึ่งพา ให้ทดสอบกับ backup ที่ไม่ใช่ข้อมูลสำคัญก่อน
+ย้ายสำเนาไปเก็บนอกเครื่องในที่ปลอดภัย คำสั่งนี้ยังไม่ได้ทดสอบกับ Docker Engine จริง
+
+สำเนานี้มีเฉพาะฐานข้อมูลและไฟล์ประกอบของ SQLite ไม่มีใบรับรองหรือไฟล์คีย์ หากต้องการกู้ทั้งระบบ ให้หยุดบริการและเก็บสำเนา `/data/home` ทั้งชุดแยกไว้แบบเข้ารหัส ห้ามส่งคีย์ผ่านแชตหรือเก็บใน Git
 
 **ข้อควรระวัง**
 
@@ -215,26 +217,16 @@ docker run --rm \
 ใช้เมื่อต้องย้อนข้อมูลกลับ หรือเมื่ออัปเกรดแล้วไม่ผ่าน การ restore จะทับข้อมูลปัจจุบันทั้งหมดที่บันทึกไว้หลัง backup
 
 1. หยุดบริการ: `docker compose -p formalys-home stop formalys`
-2. ตรวจ uid/gid ที่ volume ใช้ (uid ของผู้ใช้ `nonroot` ระบุใน `Dockerfile` บรรทัด `USER`):
-   ```bash
-   docker run --rm -v formalys-home_state:/data busybox stat -c '%u:%g %a' /data/home
-   ```
-3. คัดลอกไฟล์จาก backup ที่ต้องการกลับเข้า `/data/home/` โดยให้ไฟล์เป็นของ uid/gid ข้อ 2 และมีสิทธิ์ `0600` (ฐานข้อมูลและ sidecar ของ SQLite ถ้ามี) ตัวอย่าง:
-   ```bash
-   docker run --rm \
-     -v formalys-home_state:/data \
-     -v "$PWD/offhost-backup:/in:ro" \
-     busybox sh -c 'cp /in/<ชื่อโฟลเดอร์ backup>/formalys.db /data/home/formalys.db && chmod 0600 /data/home/formalys.db && chown <uid>:<gid> /data/home/formalys.db'
-   ```
-   ปรับ `<ชื่อโฟลเดอร์ backup>` และ `<uid>:<gid>` ให้ตรงของจริงก่อนรัน (ถ้ามี `formalys.db-wal` หรือ `-shm` ต้องคัดลอกมาด้วย)
+2. เก็บสำเนาสถานะปัจจุบันทั้งชุดก่อนกู้ วิธีนี้ใช้กับ volume เดิมที่ยังมีคีย์และใบรับรองตรงกับฐานข้อมูลเท่านั้น
+3. ใช้บัญชีเจ้าของข้อมูล UID/GID 10001 ย้ายไฟล์ `formalys.db` รวมถึงไฟล์ `-wal`, `-shm`, `-journal` ที่มีอยู่ออกจาก `/data/home` ไปเก็บในไดเรกทอรีสำรองใหม่ แล้วคัดลอกไฟล์ฐานข้อมูลและไฟล์ประกอบจาก backup ชุดเดียวกันกลับมา ตั้งสิทธิ์ไฟล์เป็น `0600` และตรวจเจ้าของก่อนเปิดบริการ ห้ามผสมไฟล์จากคนละชุด
 4. ถ้าต้อง rollback เวอร์ชัน ให้นำ package เวอร์ชันเก่ากลับมาและ build ใหม่ (ดูหัวข้อ 9) **ห้ามเปิดฐานข้อมูลที่เวอร์ชันใหม่เปิดแล้วด้วยเวอร์ชันเก่า** ต้อง restore backup ก่อนเสมอ
 5. เริ่มบริการ: `docker compose -p formalys-home up -d --build --wait` แล้วตรวจด้วยข้อ 2.4
 
 ---
 
-## 9. การอัปเกรด (ไม่มี migration อัตโนมัติ)
+## 9. การอัปเกรดภายใน Docker
 
-ชุดนี้ **ไม่ย้ายข้อมูลเองโดยอัตโนมัติ** เมื่อมีการอัปเกรดไบนารี ผู้ดูแลต้องทำตามลำดับนี้
+ชุดนี้ไม่ย้ายข้อมูลจาก Native เข้า Docker แต่จะอัปเกรด schema ใน volume เมื่อเปิดฐานข้อมูลที่รองรับ เมื่อมีการอัปเกรดไบนารี ผู้ดูแลต้องทำตามลำดับนี้
 
 1. อ่าน release notes และ CHANGELOG ของเวอร์ชันใหม่ เพื่อดูว่ามีการเปลี่ยน schema หรือไม่
 2. หยุดบริการและทำ backup ตามหัวข้อ 7 ทุกครั้ง แม้จะไม่แน่ใจว่ามีการเปลี่ยน schema
@@ -301,6 +293,6 @@ docker run --rm \
 สำหรับผู้พัฒนาที่จะ build package เอง (รายละเอียดคำสั่งอยู่ที่ root `README.md`)
 
 - ต้องมี `formalys-web` เป็นไบนารีสถิต (static) สำหรับ Linux x86_64 ที่ build จากซอร์สด้วย `--locked`
-- ใช้สคริปต์ `scripts/package-compose.sh BINARY VERSION OUTPUT_DIR` เพื่อสร้างโฟลเดอร์ `formalys-compose-0.6.0-linux-x86_64`
+- ใช้สคริปต์ `scripts/package-compose.sh BINARY VERSION OUTPUT_DIR` เพื่อสร้างไฟล์ `formalys-compose-0.6.0-linux-x86_64.tar.gz` และ checksum
 - ใช้สคริปต์ `scripts/test-compose.sh ARCHIVE` เพื่อตรวจ package ก่อนนำไปใช้
 - ห้ามนำไบนารีหรือ state ที่ build ไว้ในเครื่องพัฒนาไปใส่ใน git
