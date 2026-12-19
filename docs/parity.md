@@ -2,13 +2,12 @@
 
 ## Scope and method
 
-- **Formalys baseline:** `CONTRACT.md` at commit `725301c` on `feature/formalys-foundation--w2`.
-  The contract defines a local, synthetic DEV CLI, not a web application. Its complete
-  command surface is only: operator `init`/`create`, ADMIN `grant`, ADMIN or member
-  `access`, deployer `preview`/`apply`/`rollback`, and auditor `audit` (`CONTRACT.md:3-19`).
-  The Rust interface belongs in `src/store.rs` (`CONTRACT.md:16-19`). At this baseline
-  `src/lib.rs:1-3` declares `mod store`, but `src/store.rs` is not present; the fixtures
-  below are therefore **test specifications**, not executed test results.
+- **Formalys 0.1.0** implements the local DEV [command contract](../CONTRACT.md).
+  The matrix distinguishes contract coverage from full EMU equivalence. The fixture
+  sketches below are specifications. For executed cases see [CLI tests](../tests/cli.rs),
+  [transaction tests](../tests/transactions.rs) and [package tests](../src/package.rs).
+  Rollback takes the current revision. Only commands dispatched with valid identifiers
+  against an open database reach the app audit log.
 - **EmuFramework reference:** read-only inspection of source, tests and docs at commit
   `767906e96bc5d60b5a7220867aa6c78f474c66ba` (reported package version `1.4.8` in
   `packages/core/src/index.ts:1` and `README.md`). No runtime data, databases, logs,
@@ -48,7 +47,8 @@ Shared fixture setup (run in a throwaway temp directory; identifiers satisfy
 `[a-z][a-z0-9_-]{0,47}`):
 
 ```sh
-DB=/tmp/formalys-fixture/formalys.db
+FIXTURE=$(mktemp -d) || exit 1
+DB="$FIXTURE/formalys.db"
 INSTANCE=dev1
 URL=https://dev1.formalys.test
 ```
@@ -83,8 +83,8 @@ namespace.
 ```sh
 formalys "$DB" "$INSTANCE" "$URL" operator init system
 formalys "$DB" "$INSTANCE" "$URL" operator create orders alice
-printf '%s' '{"schema":1,"app":"orders","version":1,"title":"Orders","layer":"CUS"}' > /tmp/formalys-fixture/bad-layer.json
-formalys "$DB" "$INSTANCE" "$URL" deployer preview orders /tmp/formalys-fixture/bad-layer.json
+printf '%s' '{"schema":1,"app":"orders","version":1,"title":"Orders","layer":"CUS"}' > "$FIXTURE"/bad-layer.json
+formalys "$DB" "$INSTANCE" "$URL" deployer preview orders "$FIXTURE"/bad-layer.json
 # expected: non-zero exit, stderr failure with DEV/instance/domain; stdout empty; audit records rejection
 ```
 
@@ -122,14 +122,14 @@ no artifact CRUD, schema sync, metadata revision hash, or UI authoring API.
 ```sh
 formalys "$DB" "$INSTANCE" "$URL" operator init system
 formalys "$DB" "$INSTANCE" "$URL" operator create orders alice
-cp /tmp/formalys-fixture/orders-v1.json /tmp/formalys-fixture/orders-v1-copy.json
-TOKEN=$(formalys "$DB" "$INSTANCE" "$URL" deployer preview orders /tmp/formalys-fixture/orders-v1-copy.json)
+cp "$FIXTURE"/orders-v1.json "$FIXTURE"/orders-v1-copy.json
+TOKEN=$(formalys "$DB" "$INSTANCE" "$URL" deployer preview orders "$FIXTURE"/orders-v1-copy.json)
 # expected: TOKEN is the only stdout line (no prompt/banner/log), nonzero exit if invalid
 # mutate the file after preview, then apply the mutated bytes with TOKEN: expected failure
-printf '%s' '{"schema":1,"app":"orders","version":2,"title":"Orders v2"}' > /tmp/formalys-fixture/orders-v1-copy.json
-formalys "$DB" "$INSTANCE" "$URL" deployer apply orders /tmp/formalys-fixture/orders-v1-copy.json "$TOKEN"
+printf '%s' '{"schema":1,"app":"orders","version":2,"title":"Orders v2"}' > "$FIXTURE"/orders-v1-copy.json
+formalys "$DB" "$INSTANCE" "$URL" deployer apply orders "$FIXTURE"/orders-v1-copy.json "$TOKEN"
 # expected: failure (exact bytes no longer match preview)
-formalys "$DB" "$INSTANCE" "$URL" deployer apply orders /tmp/formalys-fixture/orders-v1.json "$TOKEN"
+formalys "$DB" "$INSTANCE" "$URL" deployer apply orders "$FIXTURE"/orders-v1.json "$TOKEN"
 # expected: success; revision advances from 0 to 1
 formalys "$DB" "$INSTANCE" "$URL" alice access orders
 # expected: stdout includes effective role and revision 1
@@ -166,9 +166,9 @@ authenticated (`src/lib.rs:1`). `auditor audit` must emit one JSON object per li
 
 ```sh
 # Normal reply: stdout is machine-parseable (access); stderr carries DEV/dev1/dev1.formalys.test context.
-formalys "$DB" "$INSTANCE" "$URL" alice access orders > /tmp/formalys-fixture/access.out 2> /tmp/formalys-fixture/access.err
+formalys "$DB" "$INSTANCE" "$URL" alice access orders > "$FIXTURE"/access.out 2> "$FIXTURE"/access.err
 # Error path: unknown actor/app or bad command -> nonzero exit, stdout empty, stderr has DEV context.
-formalys "$DB" "$INSTANCE" "$URL" mallory access orders > /tmp/formalys-fixture/deny.out 2> /tmp/formalys-fixture/deny.err
+formalys "$DB" "$INSTANCE" "$URL" mallory access orders > "$FIXTURE"/deny.out 2> "$FIXTURE"/deny.err
 # Assert deny.out is empty and deny.err contains DEV, dev1, dev1.formalys.test; assert no token/package body/path.
 ```
 
@@ -209,10 +209,10 @@ at init (`CONTRACT.md:5`), plus deployment/revision history and the audit log.
 ```sh
 # Fresh DB rejects a second init and preserves existing state.
 formalys "$DB" "$INSTANCE" "$URL" operator init system
-sha256sum "$DB" > /tmp/formalys-fixture/db.sha
+sha256sum "$DB" > "$FIXTURE"/db.sha
 formalys "$DB" "$INSTANCE" "$URL" operator init system   # expected failure; DB bytes unchanged
 # Reopen after a rejection: audit still contains the rejected command as one JSON object.
-formalys "$DB" "$INSTANCE" "$URL" deployer preview orders /tmp/formalys-fixture/missing.json
+formalys "$DB" "$INSTANCE" "$URL" deployer preview orders "$FIXTURE"/missing.json
 formalys "$DB" "$INSTANCE" "$URL" auditor audit orders
 # expected: each stdout line parses as JSON; includes rejected preview; no file path logged
 ```
@@ -293,11 +293,11 @@ token, package JSON contents, or absolute FILE path (`CONTRACT.md:14,19`).
 **Synthetic fixture.**
 
 ```sh
-TOKEN=$(formalys "$DB" "$INSTANCE" "$URL" deployer preview orders /tmp/formalys-fixture/orders-v1.json)
+TOKEN=$(formalys "$DB" "$INSTANCE" "$URL" deployer preview orders "$FIXTURE"/orders-v1.json)
 BOGUS=not-a-real-token
-formalys "$DB" "$INSTANCE" "$URL" deployer apply orders /tmp/formalys-fixture/orders-v1.json "$BOGUS" 2> /tmp/formalys-fixture/apply.err
+formalys "$DB" "$INSTANCE" "$URL" deployer apply orders "$FIXTURE"/orders-v1.json "$BOGUS" 2> "$FIXTURE"/apply.err
 # Assert: apply.err does not contain BOGUS, /tmp/formalys-fixture, or package body/title.
-formalys "$DB" "$INSTANCE" "$URL" auditor audit orders > /tmp/formalys-fixture/audit.jsonl
+formalys "$DB" "$INSTANCE" "$URL" auditor audit orders > "$FIXTURE"/audit.jsonl
 # Assert: every line valid JSON; none contains TOKEN/BOGUS, FILE path, or raw package JSON.
 ```
 
@@ -329,11 +329,11 @@ a package must have no external side effects.
 **Synthetic fixture.**
 
 ```sh
-printf '%s' '{"schema":1,"app":"orders","version":1,"title":"Orders","script":"kernel.actions"}' > /tmp/formalys-fixture/bad-script.json
-formalys "$DB" "$INSTANCE" "$URL" deployer preview orders /tmp/formalys-fixture/bad-script.json
+printf '%s' '{"schema":1,"app":"orders","version":1,"title":"Orders","script":"kernel.actions"}' > "$FIXTURE"/bad-script.json
+formalys "$DB" "$INSTANCE" "$URL" deployer preview orders "$FIXTURE"/bad-script.json
 # expected: non-zero exit, rejection audited; no script executed, no outside file/network effect
-printf '%s' '{"schema":1,"app":"orders","version":1,"title":"Orders","code":"return 1"}' > /tmp/formalys-fixture/bad-code.json
-formalys "$DB" "$INSTANCE" "$URL" deployer preview orders /tmp/formalys-fixture/bad-code.json
+printf '%s' '{"schema":1,"app":"orders","version":1,"title":"Orders","code":"return 1"}' > "$FIXTURE"/bad-code.json
+formalys "$DB" "$INSTANCE" "$URL" deployer preview orders "$FIXTURE"/bad-code.json
 # expected: rejected for exact-schema reason
 ```
 
@@ -364,8 +364,8 @@ committed state. No “pending” or “running” states should exist.
 **Synthetic fixture.**
 
 ```sh
-formalys "$DB" "$INSTANCE" "$URL" deployer preview orders /tmp/formalys-fixture/orders-v1.json > /tmp/formalys-fixture/t1
-formalys "$DB" "$INSTANCE" "$URL" deployer apply orders /tmp/formalys-fixture/orders-v1.json "$(cat /tmp/formalys-fixture/t1)"
+formalys "$DB" "$INSTANCE" "$URL" deployer preview orders "$FIXTURE"/orders-v1.json > "$FIXTURE"/t1
+formalys "$DB" "$INSTANCE" "$URL" deployer apply orders "$FIXTURE"/orders-v1.json "$(cat "$FIXTURE"/t1)"
 # process exits; reopen DB in separate invocation:
 formalys "$DB" "$INSTANCE" "$URL" alice access orders
 # expected: revision 1 immediately, no job-wait command needed
@@ -403,10 +403,10 @@ implementation and errors go to stderr with non-zero exit (`CONTRACT.md:15`).
 **Synthetic fixture.**
 
 ```sh
-formalys "$DB" "$INSTANCE" "$URL" auditor audit orders > /tmp/formalys-fixture/audit-report.jsonl
+formalys "$DB" "$INSTANCE" "$URL" auditor audit orders > "$FIXTURE"/audit-report.jsonl
 # expected: each line parses with jq -c .; count >= number of commands for orders
 # includes both successful and rejected commands; no summary wrapper array
-formalys "$DB" "$INSTANCE" "$URL" report orders 2> /tmp/formalys-fixture/unknown.err
+formalys "$DB" "$INSTANCE" "$URL" report orders 2> "$FIXTURE"/unknown.err
 # expected: non-zero exit (unsupported command), stderr DEV context; no PDF/report file
 ```
 
@@ -442,16 +442,16 @@ Do not simulate license blocks; all valid commands work without external files.
 **Synthetic fixture.**
 
 ```sh
-printf '%s' '{"schema":1,"app":"orders","version":1,"title":"Orders v1"}' > /tmp/formalys-fixture/v1.json
-printf '%s' '{"schema":1,"app":"orders","version":2,"title":"Orders v2"}' > /tmp/formalys-fixture/v2.json
-T1=$(formalys "$DB" "$INSTANCE" "$URL" deployer preview orders /tmp/formalys-fixture/v1.json)
-formalys "$DB" "$INSTANCE" "$URL" deployer apply orders /tmp/formalys-fixture/v1.json "$T1"   # rev 1
-T2=$(formalys "$DB" "$INSTANCE" "$URL" deployer preview orders /tmp/formalys-fixture/v2.json)
-formalys "$DB" "$INSTANCE" "$URL" deployer apply orders /tmp/formalys-fixture/v2.json "$T2"   # rev 2
+printf '%s' '{"schema":1,"app":"orders","version":1,"title":"Orders v1"}' > "$FIXTURE"/v1.json
+printf '%s' '{"schema":1,"app":"orders","version":2,"title":"Orders v2"}' > "$FIXTURE"/v2.json
+T1=$(formalys "$DB" "$INSTANCE" "$URL" deployer preview orders "$FIXTURE"/v1.json)
+formalys "$DB" "$INSTANCE" "$URL" deployer apply orders "$FIXTURE"/v1.json "$T1"   # rev 1
+T2=$(formalys "$DB" "$INSTANCE" "$URL" deployer preview orders "$FIXTURE"/v2.json)
+formalys "$DB" "$INSTANCE" "$URL" deployer apply orders "$FIXTURE"/v2.json "$T2"   # rev 2
 formalys "$DB" "$INSTANCE" "$URL" deployer rollback orders 2                                   # new rev 3, artifact v1
 # version monotonicity: applying v1 again must fail even though rollback restored its artifact
-T3=$(formalys "$DB" "$INSTANCE" "$URL" deployer preview orders /tmp/formalys-fixture/v1.json)
-formalys "$DB" "$INSTANCE" "$URL" deployer apply orders /tmp/formalys-fixture/v1.json "$T3"    # expected failure
+T3=$(formalys "$DB" "$INSTANCE" "$URL" deployer preview orders "$FIXTURE"/v1.json)
+formalys "$DB" "$INSTANCE" "$URL" deployer apply orders "$FIXTURE"/v1.json "$T3"    # expected failure
 ```
 
 Boundary fixtures: version `0`, `-1`, `2147483648`, non-integer/string reject;
@@ -490,14 +490,14 @@ metadata change approval.
 **Synthetic fixture.**
 
 ```sh
-TOKEN=$(formalys "$DB" "$INSTANCE" "$URL" deployer preview orders /tmp/formalys-fixture/orders-v1.json)
+TOKEN=$(formalys "$DB" "$INSTANCE" "$URL" deployer preview orders "$FIXTURE"/orders-v1.json)
 # wrong actor
-formalys "$DB" "$INSTANCE" "$URL" alice apply orders /tmp/formalys-fixture/orders-v1.json "$TOKEN"   # reject
+formalys "$DB" "$INSTANCE" "$URL" alice apply orders "$FIXTURE"/orders-v1.json "$TOKEN"   # reject
 # wrong app
-formalys "$DB" "$INSTANCE" "$URL" deployer apply billing /tmp/formalys-fixture/orders-v1.json "$TOKEN" # reject
+formalys "$DB" "$INSTANCE" "$URL" deployer apply billing "$FIXTURE"/orders-v1.json "$TOKEN" # reject
 # wrong bytes
-printf ' ' >> /tmp/formalys-fixture/orders-v1.json
-formalys "$DB" "$INSTANCE" "$URL" deployer apply orders /tmp/formalys-fixture/orders-v1.json "$TOKEN"   # reject
+printf ' ' >> "$FIXTURE"/orders-v1.json
+formalys "$DB" "$INSTANCE" "$URL" deployer apply orders "$FIXTURE"/orders-v1.json "$TOKEN"   # reject
 # restore exact original bytes and apply succeeds
 # reuse same token after successful apply (revision changed): reject
 ```
@@ -544,8 +544,8 @@ even after rollback; there must be no external side effects.
 # - schema 1 -> accepted; 0, 2, 1.0, "1" -> rejected; extra/missing key -> rejected
 # - app mismatch between CLI arg and JSON -> rejected; invalid app id -> rejected
 # - malformed HTTPS_URL cases: http://, uppercase host, port, credentials, path, non-.test TLD -> rejected
-formalys "$DB" "$INSTANCE" "$URL" deployer preview orders /tmp/formalys-fixture/too-big.json   # reject
-formalys "$DB" "$INSTANCE" "$URL" deployer preview orders /tmp/formalys-fixture/max-version.json # accept
+formalys "$DB" "$INSTANCE" "$URL" deployer preview orders "$FIXTURE"/too-big.json   # reject
+formalys "$DB" "$INSTANCE" "$URL" deployer preview orders "$FIXTURE"/max-version.json # accept
 # No external side effects: execute with network unavailable/resolvable host irrelevant;
 # compare filesystem outside DB before/after; only DB file may change; stdout/stderr redacted.
 ```
@@ -580,15 +580,15 @@ must refuse to overwrite/truncate an existing database. Audit is queryable via
 
 ```sh
 # Existing DB integrity: init must fail without changing bytes.
-sha256sum "$DB" > /tmp/formalys-fixture/before.sha
-formalys "$DB" "$INSTANCE" "$URL" operator init system 2> /tmp/formalys-fixture/reinit.err
+sha256sum "$DB" > "$FIXTURE"/before.sha
+formalys "$DB" "$INSTANCE" "$URL" operator init system 2> "$FIXTURE"/reinit.err
 # expected: non-zero exit; sha256 matches before.sha; db remains readable
 # Persistence across restart: deploy v1, reopen process, check access revision and audit.
 formalys "$DB" "$INSTANCE" "$URL" alice access orders
 formalys "$DB" "$INSTANCE" "$URL" auditor audit orders
 # Test clean restore only by copying the DB file manually to a fresh path and reopening:
-cp "$DB" /tmp/formalys-fixture/copy.db
-formalys /tmp/formalys-fixture/copy.db "$INSTANCE" "$URL" alice access orders
+cp "$DB" "$FIXTURE"/copy.db
+formalys "$FIXTURE"/copy.db "$INSTANCE" "$URL" alice access orders
 ```
 
 Also test empty/missing parent directory creation for new DB if implementation
@@ -631,12 +631,12 @@ identities (`operator`, `deployer`, `auditor`) are not external integrations.
 #           https://user:pass@dev.formalys.test, https://dev.formalys.test/path, https://dev.formalys.com,
 #           https://-bad.test, https://.test
 # For each case run operator init system on a NEW DB and assert success/failure without any network attempt.
-formalys /tmp/formalys-fixture/netless.db dev1 https://unresolvable.formalys.test operator init system
+formalys "$FIXTURE"/netless.db dev1 https://unresolvable.formalys.test operator init system
 # expected: succeeds because no DNS/HTTP call is made; package workflow also works offline.
 # Good fixture URL:
-formalys /tmp/formalys-fixture/offline.db dev1 https://dev1.formalys.test operator init system
-formalys /tmp/formalys-fixture/offline.db dev1 https://dev1.formalys.test operator create orders alice
-formalys /tmp/formalys-fixture/offline.db dev1 https://dev1.formalys.test auditor audit orders
+formalys "$FIXTURE"/offline.db dev1 https://dev1.formalys.test operator init system
+formalys "$FIXTURE"/offline.db dev1 https://dev1.formalys.test operator create orders alice
+formalys "$FIXTURE"/offline.db dev1 https://dev1.formalys.test auditor audit orders
 ```
 
 **Coverage and gaps.** Covered: no external side effects, URL validation, offline
@@ -657,7 +657,7 @@ test, no AI/view tokens/API, no updater integration, no integration services.
    revision checks; token sole stdout; stale/bogus/reused token failures; apply
    increments revision; rollback `EXPECTED_REV`, one step to previous artifact,
    new revision; versions strictly increase after rollback.
-4. **Persistence/audit:** reopen DB preserves deployments/roles/revision; all
+4. **Persistence/audit:** reopen DB preserves deployments/roles/revision; dispatched
    commands including rejections appear as one JSON object per line in audit;
    audit/errors redact tokens, file paths, package bodies; failed calls leave DB
    unchanged except required audit entry; no files/network side effects.
