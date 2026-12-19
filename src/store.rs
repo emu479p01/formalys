@@ -182,7 +182,16 @@ fn perform(
         ("deployer", "preview", [_]) | ("deployer", "apply", [_, _]) => {
             let body = package.ok_or("package unavailable or too large")?;
             let p = parse(body, app)?;
-            let max:i64=db.query_row("SELECT coalesce(max(version),0) FROM history WHERE app=? HAVING EXISTS(SELECT 1 FROM apps WHERE name=?)",[app,app],|r|r.get(0)).optional().map_err(storage)?.ok_or("unknown app")?;
+            let max: i64 = db
+                .query_row(
+                    "SELECT coalesce((SELECT max(version) FROM history WHERE app=name),0)
+                 FROM apps WHERE name=?",
+                    [app],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(storage)?
+                .ok_or("unknown app")?;
             if p.version <= max {
                 return Err("version must exceed all previously deployed versions".into());
             }
@@ -204,15 +213,25 @@ fn perform(
             if *expected != rev.to_string() || rev < 2 {
                 return Err("expected current revision with a predecessor".into());
             }
-            db.execute(
+            let copied = db.execute(
                 "INSERT INTO history SELECT app,?,version,body FROM history WHERE app=? AND rev=?",
                 params![rev + 1, app, rev - 1],
             )
             .map_err(storage)?;
+            if copied != 1 {
+                return Err("missing predecessor".into());
+            }
             Ok(format!("rolled back as revision {}", rev + 1))
         }
         ("auditor", "audit", []) => {
-            let mut q=db.prepare("SELECT json_object('id',id,'at',at,'instance',instance,'env',env,'actor',actor,'action',action,'app',app,'target',target,'ok',ok,'reason',reason,'before',prior,'after',current) FROM audit CROSS JOIN identity WHERE app=? ORDER BY id").map_err(storage)?;
+            let mut q = db
+                .prepare(
+                    "SELECT json_object('id',id,'at',at,'instance',instance,'env',env,
+                 'actor',actor,'action',action,'app',app,'target',target,
+                 'ok',ok,'reason',reason,'before',prior,'after',current)
+                 FROM audit CROSS JOIN identity WHERE app=? ORDER BY id",
+                )
+                .map_err(storage)?;
             let rows = q
                 .query_map([app], |r| r.get::<_, String>(0))
                 .map_err(storage)?;
