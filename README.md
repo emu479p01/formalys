@@ -1,5 +1,7 @@
 # Formalys
 
+Formalys 0.22 adds **Layer history** in the Designer for a saved field of a bound app: a read-only panel, backed by `GET /api/field-provenance`, that shows how the field was defined and changed through the layers and its effective options with their origin layer. It shows only the saved state through the selected layer, keeps schema 9 and writes nothing. See [shared form cores](docs/shared-form-cores.md#field-layer-history).
+
 Formalys 0.21 adds `core-change-impact`, a read-only operator command for one DEV instance. It summarizes, for every app bound to a core, whether moving it to a target version is safe, blocked or unchanged, with counts and blocker categories and no record values. It applies nothing; move one app at a time with `core-change-preview` and `core-change-apply`. See [impact summary across apps](docs/portable-cores.md#impact-summary-across-apps).
 
 Formalys 0.20 lets a DEV Designer assess moving the app to any installed core
