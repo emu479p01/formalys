@@ -401,7 +401,20 @@ pub fn scoped(
                     Some(layer) => layers::editable(&tx, &app, &user, editable)?.contains(&layer),
                     None => editable,
                 };
-                let proposed = match serde_json::from_slice::<Form>(&bytes) {
+                let mut inherit_labels = Vec::new();
+                let parsed = if layer.is_some() {
+                    serde_json::from_slice::<layers::LayerSave>(&bytes).map(|save| {
+                        inherit_labels = save.inherit_labels;
+                        Form {
+                            revision: save.revision,
+                            title: save.title,
+                            fields: save.fields,
+                        }
+                    })
+                } else {
+                    serde_json::from_slice::<Form>(&bytes)
+                };
+                let proposed = match parsed {
                     _ if !allowed => Err(Error(403, "read-only form")),
                     _ if layer.is_none() && stack.is_some() => Err(layers::LAYERED),
                     _ if layer.is_some() && stack.is_none() => Err(layers::NOT_LAYERED),
@@ -411,7 +424,9 @@ pub fn scoped(
                 };
                 let accepted = proposed.and_then(|f| {
                     let next = match (&mut stack, layer) {
-                        (Some(stack), Some(layer)) => stack.edit(&form, layer, f)?,
+                        (Some(stack), Some(layer)) => {
+                            stack.edit(&form, layer, f, &inherit_labels)?
+                        }
                         _ => {
                             let records = has_records(&tx, &app)?;
                             let viewed = views::referenced(&tx, &app)?.into_keys().collect();
