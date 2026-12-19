@@ -76,9 +76,9 @@ any older version on a file that 0.13 or a later release has opened; to go back,
 restore the backup and start the older binary on it. The simulated CLI database
 is still not upgraded by the web binary.
 
-## Upgrade to schema 7 from a stopped web database (0.17, planned)
+## Upgrade to schema 7 from a stopped web database (0.17)
 
-Planned for 0.17. Stop every older server and keep a private offline backup
+Stop every older server and keep a private offline backup
 first, as described for schema 5 above. A 0.17 server then upgrades a schema 6
 database in place, in one transaction, to bind field identities and record
 values to durable field IDs. No record, form revision, catalog setting, key or

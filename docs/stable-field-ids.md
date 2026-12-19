@@ -1,10 +1,4 @@
-# Stable field IDs in 0.17 (schema 7, planned)
-
-Status: approved design for 0.17. It is not released yet. Until 0.17 ships, the
-running contract is 0.16 on schema 6 as described in [records.md](records.md)
-and [web-contract.md](web-contract.md). Where this page and those pages differ
-after 0.17 ships, this page wins for field identity, reordering and insertion,
-and the schema 7 upgrade.
+# Stable field IDs in 0.17 (schema 7)
 
 The web sandbox remains local and synthetic. Use synthetic fixtures, fake
 identities and synthetic records only.
@@ -18,9 +12,9 @@ identities and synthetic records only.
 - An ID is never reused, never derived from the label or the position, and never
   chosen by the client.
 - Clients echo the ID the server returned for each existing field when they save
-  the form. A field without an ID is new. An unknown ID, a foreign app's ID, or
+  the form. In a request that includes IDs, a field without an ID is new. An unknown ID, a foreign app's ID, or
   the same ID used twice in one form returns `422`.
-- Labels, positions and choice values are not identities. A rename keeps the ID.
+- Renaming a field with its ID keeps that identity. Older clients may omit all IDs for compatible edits in place. Moving an existing label to a different position while records exist requires IDs.
 
 ## Storage binds to IDs
 
@@ -40,10 +34,10 @@ before:
 - `values` in `GET /api/records`, `GET /api/report`, `GET /api/export`,
   `POST /api/import`, and the CSV import and export use the **current** field
   order. The server projects the ID-bound storage into that order on read.
-- The `field` index in filters, the `sort` index and the CSV header order are
-  zero-based positions in the current form, as in 0.16.
+- The `field` index in filters, the `sort` index are zero-based positions in the current form, as in 0.16. CSV columns follow the current form order.
 - Because the order is the current order, a reorder changes what a positional
   client sees. Clients read the current form before they write values.
+- The studio sends `X-Formalys-Form-Revision` with positional requests. The server returns `409` if another session changed the form. API clients can send the same optional header.
 - The export package and the JSON and CSV import keep their exact-schema
   checks. They compare against the current form, in current order.
 
@@ -54,10 +48,9 @@ From 0.17 the ID-aware Designer can, while records exist:
 - **reorder** existing fields. A reorder changes no stored value, record ID,
   record version or saved view. It saves a new form revision as any save does;
 - **insert optional fields** at any position. A new field is optional, and
-  existing rows read back with `null` in it. Every stored row gets `null` for
-  that field in the same transaction, as in 0.16.
+  existing rows read back with `null` in it.
 
-The other 0.16 rules still apply, unchanged:
+The remaining Designer rules still apply:
 
 - removing a field, changing a kind, making a field required, and removing,
   renaming, reordering or inserting choice options are refused with `409`;
@@ -68,13 +61,14 @@ The other 0.16 rules still apply, unchanged:
 
 ## Form history and restore
 
-- Each saved form and each restore is still an immutable revision. Revisions
-  saved from 0.17 on record the field IDs they contain.
-- Revisions saved before 0.17 are kept as stored. The contract does not promise
-  a field-ID mapping through that history, and no identities are invented for
-  it. Restoring such a revision is checked against the current form with the
-  compatible-change rules above.
-- Restore still appends a new revision and leaves the catalog untouched.
+- Each saved form and each restore is an immutable revision. The upgrade
+  adds IDs to older snapshots and retains their field definitions and revision metadata.
+- The migration carries IDs through compatible edits and known restores.
+  An ambiguous historical edit starts a new field lineage. A saved view
+  tied to an earlier field identity becomes invalid if the current form no
+  longer contains that identity.
+- Restore publishes a new revision with the snapshot's IDs and applies the
+  same compatibility rules against the current form.
 
 ## Upgrade to schema 7
 
@@ -99,8 +93,4 @@ The other 0.16 rules still apply, unchanged:
 
 See [the Home guide](../deploy/home/README.md) for the launcher steps.
 
-## Deferred
-
-- **0.18 layers** (ISV, LOC, DEV and CUS layers) are not part of 0.17. This page
-  says nothing about them.
-- **0.19 reusable core packages** are not part of 0.17 either.
+Layers are scheduled for 0.18 and reusable core packages for 0.19.

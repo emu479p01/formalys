@@ -37,6 +37,6 @@ Applies to `POST /api/form` and `POST /api/restore` when the app has at least on
 - Title-only changes are always accepted.
 - Readers (records, report, CSV, summary, JSON and CSV transfer and saved views) show old rows with `null` or a blank in the new columns. Saved views stay valid because field indexes and choice values do not move.
 
-## Stable field IDs (0.17, planned)
+## Stable field IDs (0.17)
 
-Version 0.17 (schema 7, planned) binds record values and saved-view field references to durable field IDs, and lets the Designer reorder fields and insert optional fields while records exist. The API keeps its positional `values`, `field` and `sort` shapes in current field order. The rules and the schema 7 upgrade are in [stable-field-ids.md](stable-field-ids.md). Where that page differs from the reorder and insertion refusals above, it describes the 0.17 contract.
+Version 0.17 (schema 7) binds record values and saved-view field references to durable field IDs, and lets the Designer reorder fields and insert optional fields while records exist. The API keeps its positional `values`, `field` and `sort` shapes in current field order. The rules and the schema 7 upgrade are in [stable-field-ids.md](stable-field-ids.md). Where that page differs from the reorder and insertion refusals above, it describes the 0.17 contract.

@@ -206,9 +206,9 @@ If you decide to activate a recovered copy:
 - **Database only**: `verify-backup` and `recover` do not check or recover TLS
   certificates, `server.key` or `alice-designer.key`.
 
-## Manual upgrade from 0.16 to 0.17 with the same state (planned)
+## Manual upgrade from 0.16 to 0.17 with the same state
 
-Planned: Formalys 0.17.0 moves the instance to **web schema 7** (stable field IDs). The upgrade happens on first open with the 0.17 binary, in place, and no automatic deploy is involved. Run these from the kit directory:
+Formalys 0.17.0 moves the instance to **web schema 7** (stable field IDs). The upgrade happens on first open with the 0.17 binary, in place, and no automatic deploy is involved. Run these from the kit directory:
 
 1. Stop the server with `./formalys-home stop`, then confirm with `./formalys-home status`.
 2. Back up while stopped with `./formalys-home backup`. Note the `backup: <dir>` path it prints. This backup is the rollback point; keep it until the upgraded instance has been checked.
@@ -217,7 +217,7 @@ Planned: Formalys 0.17.0 moves the instance to **web schema 7** (stable field ID
 
 **Rollback.** If step 4 or the check fails, run `./formalys-home stop`, copy the backed-up `formalys.db` (and any sidecar files in the backup) back into `$FORMALYS_HOME` with mode `0600`, put the 0.16 binary back in the kit and run `./formalys-home start`. Never start 0.16 on a schema 7 database. Rolling back discards anything saved after the backup.
 
-A schema 6 backup is accepted only by the 0.16 `verify-backup` and `recover`. To recover one with 0.17, first recover it with the 0.16 kit, activate the recovered copy, and then start 0.17 so that it upgrades.
+Use the 0.16 kit to verify or recover a pre-upgrade schema 6 backup. To recover one with 0.17, first recover it with the 0.16 kit, activate the recovered copy, and then start 0.17 so that it upgrades.
 
 ## Manual upgrade from 0.15 to 0.16 with the same state
 

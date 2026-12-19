@@ -628,6 +628,19 @@ def check_upgrade(
     expect(field_ids(moved_form.get("fields")) == [current_fields[1].get("id"), current_fields[0].get("id"), *[field.get("id") for field in current_fields[2:]]], "reorder did not keep field ids", failures)
     expect([field.get("label") for field in (moved_form.get("fields") or [])] == ["Colour", "Item", "Done", "Parent"], "reorder labels mismatch", failures)
 
+    stale_headers = {**scope("alice", APP), "X-Formalys-Form-Revision": str(current["revision"])}
+    for target in ("/api/records?sort=0", "/api/report?sort=0", "/api/report.csv?sort=0", "/api/report/summary"):
+        stale = server.client.request("GET", target, cookie=cookie, extra_headers=stale_headers, origin=None)
+        expect(stale.status == 409, f"{target} accepted stale field positions", failures)
+    stale_view = server.client.request(
+        "POST",
+        "/api/views",
+        body={"op": "create", "name": "Stale sort", "q": "", "sort": {"by": 0, "dir": "asc"}, "filter": None},
+        cookie=cookie,
+        extra_headers=stale_headers,
+    )
+    expect(stale_view.status == 409, "creating a view accepted stale field positions", failures)
+
     remapped_parent = ["Red", "parent-keep", True, None]
     remapped_child = ["Blue", "child-keep", True, parent["id"]]
     remapped_rows = [

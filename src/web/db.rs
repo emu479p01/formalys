@@ -220,7 +220,7 @@ pub enum Action {
 }
 #[cfg(test)]
 fn dispatch(db: &mut Connection, c: &Context, token: &str, action: Action) -> Result<Value> {
-    scoped(db, c, token, action, None)
+    scoped(db, c, token, action, None, None)
 }
 pub fn scoped(
     db: &mut Connection,
@@ -228,6 +228,7 @@ pub fn scoped(
     token: &str,
     action: Action,
     expected: Option<&str>,
+    expected_revision: Option<i64>,
 ) -> Result<Value> {
     // Lock before resolving membership so key rotation and saves are serialized.
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -247,6 +248,9 @@ pub fn scoped(
     let dev = c.env == "DEV";
     let write = dev && !admin && (editable || editor);
     let mut form = load(&tx, &app)?;
+    if expected_revision.is_some_and(|revision| revision != form.revision) {
+        return Err(Error(409, "form changed, reload before using records"));
+    }
     let reply = match action {
         Action::Data(request) => {
             let access = super::records::Access {
@@ -436,12 +440,22 @@ mod tests {
             401
         );
         assert_eq!(
-            scoped(&mut db, &c, &latest, Action::Read, Some("bob/orders"))
+            scoped(&mut db, &c, &latest, Action::Read, Some("bob/orders"), None)
                 .unwrap_err()
                 .0,
             412
         );
-        assert!(scoped(&mut db, &c, &latest, Action::Read, Some("alice/inventory")).is_ok());
+        assert!(
+            scoped(
+                &mut db,
+                &c,
+                &latest,
+                Action::Read,
+                Some("alice/inventory"),
+                None
+            )
+            .is_ok()
+        );
     }
 
     use super::super::records::Request as Data;
@@ -1092,7 +1106,8 @@ mod tests {
                 &c,
                 &t,
                 Action::Restore(back(2, 1).into_bytes()),
-                Some("other/other")
+                Some("other/other"),
+                None,
             )
             .unwrap_err()
             .0,
@@ -1205,6 +1220,7 @@ mod tests {
                 &viewer,
                 Action::Data(Data::Report(None)),
                 Some(scope),
+                None,
             )
             .unwrap_err()
             .0
@@ -3898,7 +3914,7 @@ mod field_id_tests {
             app
         }
         fn run(&mut self, action: Action) -> Result<Value> {
-            scoped(&mut self.db, &self.c, &self.t, action, None)
+            scoped(&mut self.db, &self.c, &self.t, action, None, None)
         }
         fn data(&mut self, request: super::super::records::Request) -> Result<Value> {
             self.run(Action::Data(request))
