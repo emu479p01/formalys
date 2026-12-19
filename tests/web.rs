@@ -430,3 +430,78 @@ fn no_plaintext_keys_in_the_database() {
         );
     }
 }
+
+#[test]
+fn operator_publishes_previews_applies_and_grants_a_shared_core() {
+    let s = fresh("core", DEV);
+    key(&issue(&s.db, DEV, "alice", "designer", "inventory"));
+    key(&issue(&s.db, DEV, "olga", "designer", "orders"));
+    let file = s.sub("asset.json");
+    fs::write(
+        &file,
+        r#"{"core":"asset","version":1,"title":"Asset","fields":[{"key":"serial","label":"Serial","kind":"text","required":false}]}"#,
+    )
+    .unwrap();
+    let run = |c: Ctx, command: &str, rest: &[&str]| {
+        let mut args = vec![command, s.db.as_str(), c.instance, c.env, c.origin];
+        args.extend_from_slice(rest);
+        web(&args)
+    };
+    let ok = |command: &str, rest: &[&str]| {
+        let o = run(DEV, command, rest);
+        assert!(o.status.success(), "{command} failed: {}", stderr(&o));
+        String::from_utf8(o.stdout).unwrap()
+    };
+
+    assert_eq!(
+        ok("core-publish", &[&file]),
+        "{\"core\":\"asset\",\"ok\":true,\"version\":1}\n"
+    );
+    refused(&run(DEV, "core-publish", &[&file]));
+    refused(&run(DEV, "core-publish", &[&s.sub("missing.json")]));
+    let preview = ok("core-preview", &["inventory", "asset", "1"]);
+    for part in [
+        r#""from_version":0"#,
+        r#""app_revision":1"#,
+        "isv.asset.serial",
+    ] {
+        assert!(preview.contains(part), "{preview}");
+    }
+    // A preview changes nothing, and apply needs both preconditions.
+    assert!(!ok("core-list", &[]).contains("inventory"));
+    refused(&run(DEV, "core-apply", &["inventory", "asset", "1"]));
+    let stale = ["inventory", "asset", "1", "0", "2"];
+    let msg = refused(&run(DEV, "core-apply", &stale));
+    assert!(msg.contains("preview again"), "wrong refusal: {msg}");
+    let applied = ok("core-apply", &["inventory", "asset", "1", "0", "1"]);
+    assert!(applied.contains(r#""revision":2"#), "{applied}");
+    ok("core-apply", &["orders", "asset", "1", "0", "1"]);
+    assert_eq!(
+        ok("core-list", &[]),
+        "{\"cores\":[{\"apps\":[\"inventory\",\"orders\"],\"core\":\"asset\",\"version\":1}]}\n"
+    );
+
+    ok("layer-grant", &["alice", "inventory", "LOC"]);
+    ok("layer-revoke", &["alice", "inventory", "LOC"]);
+    for bad in [
+        ["alice", "orders", "LOC"],
+        ["alice", "inventory", "DEV"],
+        ["nobody", "inventory", "CUS"],
+    ] {
+        refused(&run(DEV, "layer-grant", &bad));
+    }
+
+    // Another environment's identity does not open this database.
+    let msg = refused(&run(UAT, "layer-grant", &["alice", "inventory", "CUS"]));
+    assert!(msg.contains("identity mismatch"), "wrong refusal: {msg}");
+    let p = fresh("core-prod", PROD);
+    let msg = refused(&web(&[
+        "core-publish",
+        &p.db,
+        PROD.instance,
+        PROD.env,
+        PROD.origin,
+        &file,
+    ]));
+    assert!(msg.contains("DEV only"), "wrong refusal: {msg}");
+}
