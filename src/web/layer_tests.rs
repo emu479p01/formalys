@@ -879,6 +879,7 @@ async fn form_route_takes_only_one_exact_layer_name() {
         db: Mutex::new(conn),
         attempts: Mutex::new(Vec::new()),
         slots: tokio::sync::Semaphore::new(1),
+        active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
     });
     let mut headers = HeaderMap::new();
     headers.insert(header::COOKIE, format!("{COOKIE}={alice}").parse().unwrap());

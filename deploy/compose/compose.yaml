@@ -7,6 +7,7 @@ name: ${FORMALYS_PROJECT:-formalys-${FORMALYS_INSTANCE:-home}}
 
 services:
   formalys:
+    image: ${FORMALYS_IMAGE:-}
     build: .
     platform: linux/amd64
     # Host networking and no published ports: the server listens on the
@@ -35,7 +36,7 @@ services:
       interval: 5s
       timeout: 10s
       retries: 10
-      start_period: 30s
+      start_period: 90s
 
   cloudflared:
     profiles: ["tunnel"]

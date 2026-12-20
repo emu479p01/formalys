@@ -40,8 +40,8 @@ archive_arg=$1
 [[ -f $archive_arg ]] || die "ARCHIVE not found"
 archive_dir=$(cd -- "$(dirname -- "$archive_arg")" && pwd)
 base=$(basename -- "$archive_arg")
-[[ $base =~ ^(formalys-home-[0-9]+\.[0-9]+\.[0-9]+-linux-x86_64)\.tar\.gz$ ]] \
-  || die "ARCHIVE must be named formalys-home-X.Y.Z-linux-x86_64.tar.gz"
+[[ $base =~ ^(formalys-home-[0-9]+\.[0-9]+\.[0-9]+-linux-x86_64(-test)?)\.tar\.gz$ ]] \
+  || die "ARCHIVE must be named formalys-home-X.Y.Z-linux-x86_64[-test].tar.gz"
 name=${BASH_REMATCH[1]}
 [[ -f "$archive_dir/$base.sha256" ]] || die "missing adjacent $base.sha256"
 (cd -- "$archive_dir" && sha256sum -c --quiet -- "$base.sha256") \
@@ -100,7 +100,8 @@ fi
 mkdir -- "$work/extract"
 tar -xzf "$archive_dir/$base" -C "$work/extract"
 pkg="$work/extract/$name"
-[[ -x $pkg/formalys-home && -x $pkg/formalys-web && -f $pkg/README.md && -f $pkg/LICENSE ]] \
+[[ -x $pkg/formalys-home && -x $pkg/formalys-web && -f $pkg/README.md && -f $pkg/LICENSE \
+  && -f $pkg/formalys-runner.py && -f $pkg/build-info.json && -d $pkg/release-keys ]] \
   || die "extracted package is missing an expected file"
 cmp --silent "$pkg/LICENSE" "$repo_license" \
   || die "package LICENSE does not match repository LICENSE"

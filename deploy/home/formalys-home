@@ -94,7 +94,9 @@ script_dir() {
   printf '%s\n' "$dir"
 }
 
-BIN="$(script_dir)/formalys-web"
+KIT_DIR="$(script_dir)"
+BIN="${KIT_DIR}/formalys-web"
+RUNNER="${KIT_DIR}/formalys-runner.py"
 
 abs_path() {
   python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$1"
@@ -135,6 +137,7 @@ LOG_DIR="${STATE}/log"
 LOG_FILE="${LOG_DIR}/serve.log"
 BACKUP_DIR="${STATE}/backups"
 LOCK_FILE="${STATE}/lock"
+LEASE_FILE="${RUN_DIR}/service.lease"
 
 require_linux_x86_64() {
   local sys mach
@@ -151,6 +154,53 @@ require_tools() {
   need_cmd uname
   need_cmd flock
   [[ -x $BIN ]] || die "sibling formalys-web binary not found or not executable: $BIN"
+}
+
+runner_present() {
+  [[ -f $RUNNER && ! -L $RUNNER ]]
+}
+
+require_runner() {
+  runner_present || die "formalys-runner.py is missing from the kit directory"
+}
+
+run_runner() {
+  python3 -I "$RUNNER" \
+    --kit "$KIT_DIR" \
+    --state "$STATE" \
+    --db "$DB" \
+    --instance "$INSTANCE" \
+    --env "$ENV_NAME" \
+    --origin "$ORIGIN" \
+    --mode "$MODE" \
+    --listen "$LISTEN" \
+    --listen-http "$LISTEN_HTTP" \
+    --listen-host "$LISTEN_HOST" \
+    --listen-port "$LISTEN_PORT" \
+    --host "$HOST" \
+    --authority "$AUTHORITY" \
+    --origin-port "${ORIGIN_PORT:-}" \
+    --ca "$CA_CRT" \
+    --cert "$SERVER_CRT" \
+    --key "$SERVER_KEY" \
+    --log "$LOG_FILE" \
+    --bundled "$BIN" \
+    "$@"
+}
+
+selected_exe() {
+  python3 -I - "$STATE" "$BIN" <<'PY'
+import json, os, sys
+state, bundled = sys.argv[1], sys.argv[2]
+path = os.path.join(state, "current.json")
+if os.path.isfile(path) and not os.path.islink(path):
+    with open(path, encoding="utf-8") as fh:
+        current = json.load(fh).get("current")
+    if isinstance(current, str) and current:
+        print(os.path.realpath(os.path.join(state, "releases", current, "formalys-web")))
+        sys.exit(0)
+print(os.path.realpath(bundled))
+PY
 }
 
 ensure_private_dir() {
@@ -527,7 +577,11 @@ PY
 }
 
 current_exe() {
-  python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$BIN"
+  if runner_present && [[ -f ${STATE}/current.json ]]; then
+    selected_exe
+  else
+    python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$BIN"
+  fi
 }
 
 current_db() {
@@ -799,6 +853,12 @@ cmd_init() {
   write_key_file "$key"
   unset key
 
+  # Record the kit's binary as the first release, so versions and updates
+  # work right after init.
+  if runner_present; then
+    run_runner adopt >/dev/null || die "could not record the bundled release"
+  fi
+
   print_init_summary "initialized"
 }
 
@@ -917,7 +977,16 @@ cmd_start() {
 
   : >>"$LOG_FILE"
   chmod 600 "$LOG_FILE"
-  pid=$(start_detached) || die "failed to start formalys-web"
+  local start_rc=0
+  if runner_present; then
+    set +e
+    pid=$(run_runner start-native)
+    start_rc=$?
+    set -e
+    [[ $pid =~ ^[1-9][0-9]*$ ]] || die "failed to start formalys-web"
+  else
+    pid=$(start_detached) || die "failed to start formalys-web"
+  fi
   record_run_identity "$pid"
 
   if ! wait_for_ready; then
@@ -932,6 +1001,50 @@ cmd_start() {
 
   printf 'running pid %s\n' "$pid"
   printf 'origin: %s\n' "$ORIGIN"
+  if (( start_rc == 3 )); then
+    printf 'update failed; restored previous version\n'
+    return 3
+  fi
+  if (( start_rc != 0 )); then
+    die "failed to start formalys-web"
+  fi
+}
+
+cmd_serve() {
+  require_linux_x86_64
+  require_tools
+  require_runner
+  with_lock
+  require_initialized
+  load_stored_runtime
+  ensure_private_dir "$RUN_DIR"
+  ensure_private_dir "$LOG_DIR"
+  : >>"$LOG_FILE"
+  chmod 600 "$LOG_FILE"
+  # Replace this shell so Compose SIGTERM reaches the runner, which forwards
+  # it to the child and keeps the service lease for the child lifetime.
+  exec 9>&-
+  exec python3 -I "$RUNNER" \
+    --kit "$KIT_DIR" \
+    --state "$STATE" \
+    --db "$DB" \
+    --instance "$INSTANCE" \
+    --env "$ENV_NAME" \
+    --origin "$ORIGIN" \
+    --mode "$MODE" \
+    --listen "$LISTEN" \
+    --listen-http "$LISTEN_HTTP" \
+    --listen-host "$LISTEN_HOST" \
+    --listen-port "$LISTEN_PORT" \
+    --host "$HOST" \
+    --authority "$AUTHORITY" \
+    --origin-port "${ORIGIN_PORT:-}" \
+    --ca "$CA_CRT" \
+    --cert "$SERVER_CRT" \
+    --key "$SERVER_KEY" \
+    --log "$LOG_FILE" \
+    --bundled "$BIN" \
+    serve
 }
 
 cmd_status() {
@@ -961,6 +1074,15 @@ cmd_status() {
     fi
     printf 'running pid %s\n' "$pid"
     printf '%s\n' "$body"
+    if runner_present && [[ -f ${STATE}/current.json ]]; then
+      python3 -I - "$STATE/current.json" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as fh:
+    cur = json.load(fh)
+print("app: %s" % cur.get("current"))
+print("runner: 0.31.0")
+PY
+    fi
     return 0
   fi
 
@@ -1058,6 +1180,8 @@ cmd_backup() {
   if port_listener; then
     die "refusing backup: ${LISTEN_HTTP} is still in use"
   fi
+  with_service_lease
+  require_idle_update
 
   ensure_private_dir "$BACKUP_DIR"
   local stamp dest
@@ -1088,6 +1212,22 @@ require_stopped() {
   fi
   if port_listener; then
     die "refusing: ${LISTEN_HTTP} is still in use"
+  fi
+}
+
+with_service_lease() {
+  ensure_private_dir "$RUN_DIR"
+  if [[ -L $LEASE_FILE ]] || { [[ -e $LEASE_FILE ]] && [[ ! -f $LEASE_FILE ]]; }; then
+    die "service lease is not a regular file: $LEASE_FILE"
+  fi
+  exec 8>"$LEASE_FILE"
+  chmod 600 "$LEASE_FILE"
+  flock -n 8 || die "server is running"
+}
+
+require_idle_update() {
+  if runner_present && [[ -f ${STATE}/current.json ]]; then
+    run_runner require-idle || exit 1
   fi
 }
 
@@ -1290,6 +1430,8 @@ cmd_recovery() {
   require_initialized
   load_stored_runtime
   require_stopped
+  with_service_lease
+  require_idle_update
 
   recovery "$mode" "$name" || exit 1
   if [[ $mode == recover ]]; then
@@ -1312,6 +1454,8 @@ cmd_move_origin() {
   [[ ! -e ${STATE}/config.new ]] \
     || die "an earlier move-origin was interrupted; check the database origin and rename ${STATE}/config.new to ${CONFIG_FILE} if it moved"
   require_stopped
+  with_service_lease
+  require_idle_update
 
   parse_origin "$new_origin"
   local new_host=$HOST
@@ -1347,7 +1491,65 @@ cmd_health() {
   # Container healthcheck: no lock, no pid checks, just the live context.
   require_initialized
   load_stored_runtime
+  if runner_present; then
+    run_runner activation-ready >/dev/null 2>&1 || return 1
+  fi
   server_context 2>/dev/null | context_matches 2>/dev/null
+}
+
+cmd_versions() {
+  require_linux_x86_64
+  require_tools
+  require_runner
+  with_lock
+  require_initialized
+  load_stored_runtime
+  run_runner versions "$@"
+}
+
+cmd_update_check() {
+  require_linux_x86_64
+  require_tools
+  require_runner
+  with_lock
+  require_initialized
+  load_stored_runtime
+  run_runner update-check
+}
+
+cmd_update_fetch() {
+  require_linux_x86_64
+  require_tools
+  require_runner
+  with_lock
+  require_initialized
+  load_stored_runtime
+  run_runner update-fetch "$@"
+}
+
+cmd_update_apply() {
+  local version=$1
+  require_linux_x86_64
+  require_tools
+  require_runner
+  with_lock
+  require_initialized
+  load_stored_runtime
+  require_stopped
+  with_service_lease
+  run_runner update-apply "$version"
+}
+
+cmd_rollback() {
+  require_linux_x86_64
+  require_tools
+  require_runner
+  with_lock
+  require_initialized
+  load_stored_runtime
+  require_stopped
+  with_service_lease
+  run_runner rollback "$@"
 }
 
 cmd_key() {
@@ -1369,10 +1571,16 @@ Usage: $(basename "$0") init|start|status|stop|backup|key|health
        $(basename "$0") verify-backup NAME
        $(basename "$0") recover NAME
        $(basename "$0") move-origin NEW
+       $(basename "$0") versions [--json]
+       $(basename "$0") update-check
+       $(basename "$0") update-fetch VERSION | --file PATH | --file -
+       $(basename "$0") update-apply VERSION
+       $(basename "$0") rollback [--restore-backup]
 
 NAME is a backup directory name: formalys-YYYYMMDDTHHMMSSZ[-digits].
 recover writes a new copy under recovered/NAME and never swaps the live database.
 move-origin changes the stored origin while the server is stopped.
+update-apply and rollback require a stopped server and record a pending switch.
 
 Synthetic instance. Default origin ${DEFAULT_ORIGIN} in TLS mode on IPv4 loopback.
 Set FORMALYS_INSTANCE, FORMALYS_ENV=DEV|UAT|PROD, FORMALYS_ORIGIN,
@@ -1387,11 +1595,32 @@ main() {
   case $cmd in
     init) cmd_init ;;
     start) cmd_start ;;
+    serve) cmd_serve ;;
     status) cmd_status ;;
     stop) cmd_stop ;;
     backup) cmd_backup ;;
     key) cmd_key ;;
     health) cmd_health ;;
+    versions)
+      shift
+      cmd_versions "$@"
+      ;;
+    update-check)
+      [[ $# -eq 1 ]] || { usage >&2; exit 2; }
+      cmd_update_check
+      ;;
+    update-fetch)
+      shift
+      cmd_update_fetch "$@"
+      ;;
+    update-apply)
+      [[ $# -eq 2 ]] || { usage >&2; exit 2; }
+      cmd_update_apply "$2"
+      ;;
+    rollback)
+      shift
+      cmd_rollback "$@"
+      ;;
     verify-backup|recover)
       [[ $# -eq 2 ]] || { usage >&2; exit 2; }
       cmd_recovery "$cmd" "$2"

@@ -43,8 +43,8 @@ archive_arg=$1
 [[ -f $archive_arg && ! -L $archive_arg ]] || die "ARCHIVE not found"
 archive_dir=$(cd -- "$(dirname -- "$archive_arg")" && pwd)
 base=$(basename -- "$archive_arg")
-[[ $base =~ ^(formalys-compose-[0-9]+\.[0-9]+\.[0-9]+-linux-x86_64)\.tar\.gz$ ]] \
-  || die "ARCHIVE must be named formalys-compose-X.Y.Z-linux-x86_64.tar.gz"
+[[ $base =~ ^(formalys-compose-[0-9]+\.[0-9]+\.[0-9]+-linux-x86_64(-test)?)\.tar\.gz$ ]] \
+  || die "ARCHIVE must be named formalys-compose-X.Y.Z-linux-x86_64[-test].tar.gz"
 name=${BASH_REMATCH[1]}
 [[ -f "$archive_dir/$base.sha256" && ! -L "$archive_dir/$base.sha256" ]] \
   || die "missing adjacent $base.sha256"
@@ -127,7 +127,10 @@ need_cmd gzip
 python3 -I - "$archive_dir/$base" "$name" <<'PY' || die "archive members are not a safe Compose kit"
 import sys, tarfile
 
+import re
+
 archive, name = sys.argv[1], sys.argv[2]
+keys = 0
 allowed = {
     name,
     f"{name}/",
@@ -138,6 +141,8 @@ allowed = {
     f"{name}/entrypoint.sh",
     f"{name}/formalys-home",
     f"{name}/formalys-web",
+    f"{name}/formalys-runner.py",
+    f"{name}/build-info.json",
     f"{name}/LICENSE",
     f"{name}/README.md",
 }
@@ -149,6 +154,8 @@ required = {
     f"{name}/entrypoint.sh",
     f"{name}/formalys-home",
     f"{name}/formalys-web",
+    f"{name}/formalys-runner.py",
+    f"{name}/build-info.json",
     f"{name}/LICENSE",
     f"{name}/README.md",
 }
@@ -164,7 +171,14 @@ with tarfile.open(archive, "r:gz") as tf:
         parts = path.split("/")
         if any(p in ("", ".", "..") for p in parts[:-1]) or (parts and parts[-1] in (".", "..")):
             sys.exit(1)
-        if path not in allowed and path.rstrip("/") not in allowed:
+        key = re.fullmatch(re.escape(name) + r"/release-keys/[0-9a-f]{16}\.pem", path)
+        if path.rstrip("/") == f"{name}/release-keys":
+            if not m.isdir():
+                sys.exit(1)
+            continue
+        if key:
+            keys += 1
+        elif path not in allowed and path.rstrip("/") not in allowed:
             sys.exit(1)
         if m.issym() or m.islnk() or m.isfifo() or m.ischr() or m.isblk() or m.isdev():
             sys.exit(1)
@@ -174,8 +188,9 @@ with tarfile.open(archive, "r:gz") as tf:
             continue
         if not m.isreg():
             sys.exit(1)
-        seen.add(path)
-if seen != required:
+        if not key:
+            seen.add(path)
+if seen != required or keys < 1:
     sys.exit(1)
 PY
 
@@ -183,12 +198,13 @@ mkdir -- "$work/extract"
 tar --no-same-owner -xzf "$archive_dir/$base" -C "$work/extract"
 pkg="$work/extract/$name"
 [[ -d $pkg && ! -L $pkg ]] || die "extracted package directory is missing"
-for f in compose.yaml Dockerfile .dockerignore .env.example entrypoint.sh formalys-home formalys-web LICENSE README.md; do
+for f in compose.yaml Dockerfile .dockerignore .env.example entrypoint.sh formalys-home formalys-web formalys-runner.py build-info.json LICENSE README.md; do
   [[ -f $pkg/$f && ! -L $pkg/$f ]] || die "extracted package is missing an expected file"
 done
 extra=$(find "$pkg" -mindepth 1 -maxdepth 1 ! -name compose.yaml ! -name Dockerfile \
   ! -name .dockerignore ! -name .env.example ! -name entrypoint.sh ! -name formalys-home \
-  ! -name formalys-web ! -name LICENSE ! -name README.md | wc -l)
+  ! -name formalys-web ! -name formalys-runner.py ! -name build-info.json \
+  ! -name release-keys ! -name LICENSE ! -name README.md | wc -l)
 [[ $extra -eq 0 ]] || die "extracted package contains an unexpected file"
 cmp --silent "$pkg/LICENSE" "$repo_license" \
   || die "package LICENSE does not match repository LICENSE"
@@ -247,7 +263,7 @@ pass "extracted package layout"
 stage_port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 stage="$work/stage"
 mkdir -p "$stage/kit" "$stage/data"
-cp "$pkg/entrypoint.sh" "$pkg/formalys-home" "$pkg/formalys-web" "$stage/kit/"
+cp -R "$pkg/entrypoint.sh" "$pkg/formalys-home" "$pkg/formalys-web" "$pkg/formalys-runner.py" "$pkg/build-info.json" "$pkg/release-keys" "$stage/kit/"
 stage_usage=$("$stage/kit/formalys-web" 2>&1 || true)
 if [[ $stage_usage == *serve-proxy* ]]; then
   (
@@ -271,6 +287,8 @@ if [[ $stage_usage == *serve-proxy* ]]; then
   stage_pid=""
   [[ $stage_ok == 1 ]] || die "staged entrypoint health did not pass in proxy mode"
   pass "staged entrypoint health in proxy mode"
+  [[ -f $stage/data/home/current.json ]] || die "staged serve did not go through the update runner"
+  pass "staged serve recorded the bundled release"
   if FORMALYS_HOME="$stage/data/home" "$stage/kit/entrypoint.sh" health >/dev/null 2>&1; then
     die "staged entrypoint health passed with the server stopped"
   fi
@@ -283,8 +301,8 @@ if [[ $stage_usage == *serve-proxy* ]]; then
   [[ $two_dev_port != "$two_prod_port" ]] || die "could not allocate two staged ports"
   two="$work/two"
   mkdir -p "$two/dev-kit" "$two/prod-kit" "$two/dev-data" "$two/prod-data"
-  cp "$pkg/entrypoint.sh" "$pkg/formalys-home" "$pkg/formalys-web" "$two/dev-kit/"
-  cp "$pkg/entrypoint.sh" "$pkg/formalys-home" "$pkg/formalys-web" "$two/prod-kit/"
+  cp -R "$pkg/entrypoint.sh" "$pkg/formalys-home" "$pkg/formalys-web" "$pkg/formalys-runner.py" "$pkg/build-info.json" "$pkg/release-keys" "$two/dev-kit/"
+  cp -R "$pkg/entrypoint.sh" "$pkg/formalys-home" "$pkg/formalys-web" "$pkg/formalys-runner.py" "$pkg/build-info.json" "$pkg/release-keys" "$two/prod-kit/"
   (
     export FORMALYS_HOME="$two/dev-data/home"
     export FORMALYS_INSTANCE=dev

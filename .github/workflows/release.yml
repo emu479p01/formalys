@@ -1,0 +1,189 @@
+name: Publish signed release
+
+'on':
+  push:
+    tags:
+      - 'v*'
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: formalys-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/emu479p01/formalys
+
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Refuse an already published release
+        run: |
+          [[ $GITHUB_REPOSITORY == emu479p01/formalys ]]
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq -es --arg tag "$GITHUB_REF_NAME" 'all(.[][]; .tag_name != $tag or .draft)'
+
+  verify:
+    needs: preflight
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      release: true
+
+  image:
+    needs: verify
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: formalys-release
+          path: dist
+      - name: Build and push the packaged Compose image
+        id: push
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          COMMIT: ${{ needs.verify.outputs.commit }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          work=$(mktemp -d -- "$RUNNER_TEMP/formalys-image.XXXXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          export DOCKER_CONFIG="$work/docker"
+          printf '%s\n' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          unset GH_TOKEN
+          kit="formalys-compose-$VERSION-linux-x86_64"
+          (cd dist && sha256sum -c "$kit.tar.gz.sha256")
+          kit_hash=$(sha256sum < "dist/$kit.tar.gz")
+          kit_hash=${kit_hash%% *}
+          tar -xzf "dist/$kit.tar.gz" -C "$work"
+          # Build under a commit tag; the version tag is added only after signing.
+          ref="$IMAGE:build-$COMMIT"
+
+          # Reuse an existing build only when it came from the same kit and commit.
+          if docker manifest inspect "$ref" > "$work/existing.json" 2> "$work/inspect.err"; then
+            docker pull --platform linux/amd64 "$ref"
+            [[ $(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$ref") == "$COMMIT" ]]
+            [[ $(docker image inspect --format '{{ index .Config.Labels "io.formalys.compose-kit.sha256" }}' "$ref") == "$kit_hash" ]]
+            digest=$(docker image inspect "$ref" |
+              jq -er --arg prefix "$IMAGE@" '.[0].RepoDigests[] | select(startswith($prefix)) | ltrimstr($prefix)')
+          else
+            if ! grep -Eiq 'manifest unknown|no such manifest|name unknown' "$work/inspect.err"; then
+              cat "$work/inspect.err" >&2
+              exit 1
+            fi
+            docker buildx build --platform linux/amd64 --provenance=false --sbom=false \
+              --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+              --label "org.opencontainers.image.version=$VERSION" \
+              --label "org.opencontainers.image.revision=$COMMIT" \
+              --label "org.opencontainers.image.licenses=MIT" \
+              --label "org.opencontainers.image.description=Formalys self-hosted forms and records" \
+              --label "io.formalys.compose-kit.sha256=$kit_hash" \
+              --tag "$ref" --push --metadata-file "$work/image.json" "$work/$kit"
+            digest=$(jq -er '."containerimage.digest"' "$work/image.json")
+          fi
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: [verify, image]
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write
+      packages: write
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+      COMMIT: ${{ needs.verify.outputs.commit }}
+      DIGEST: ${{ needs.image.outputs.digest }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.verify.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: formalys-release
+          path: dist
+      - name: Sign the tested release assets
+        env:
+          FORMALYS_SIGNING_KEY: ${{ secrets.FORMALYS_SIGNING_KEY }}
+        run: |
+          set +x
+          umask 077
+          : "${FORMALYS_SIGNING_KEY:?Configure the FORMALYS_SIGNING_KEY secret}"
+          key=$(mktemp -- "$RUNNER_TEMP/formalys-signing.XXXXXXXX")
+          trap 'rm -f -- "$key"' EXIT
+          printf '%s\n' "$FORMALYS_SIGNING_KEY" > "$key"
+          unset FORMALYS_SIGNING_KEY
+          chmod +x "dist/formalys-web-$VERSION-linux-x86_64"
+          scripts/release-sign.sh "$VERSION" dist "$COMMIT" "$DIGEST" "$key"
+      - name: Create or resume a draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$VERSION"
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq -cs --arg tag "$tag" '[.[][] | select(.tag_name == $tag)]')
+          jq -e 'length <= 1 and all(.[]; .draft)' <<< "$releases"
+          if [[ $(jq 'length' <<< "$releases") == 0 ]]; then
+            gh release create "$tag" --draft --verify-tag --title "$tag" --generate-notes
+          fi
+          assets=$(gh release view "$tag" --json isDraft,assets)
+          jq -e '.isDraft' <<< "$assets"
+          for file in dist/*; do
+            name=${file##*/}
+            existing=$(jq -r --arg name "$name" '.assets[] | select(.name == $name) | .id' <<< "$assets")
+            if [[ -z $existing ]]; then
+              gh release upload "$tag" "$file"
+            fi
+          done
+      - name: Verify draft assets and anonymous image pull
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$VERSION"
+          work=$(mktemp -d -- "$RUNNER_TEMP/formalys-verify.XXXXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          gh release view "$tag" --json isDraft,assets > "$work/release.json"
+          jq -e '.isDraft' "$work/release.json"
+          jq -er '.assets[].name' "$work/release.json" | LC_ALL=C sort > "$work/remote"
+          (cd dist && printf '%s\n' *) | LC_ALL=C sort > "$work/local"
+          diff -u "$work/local" "$work/remote"
+          gh release download "$tag" --pattern '*' --dir "$work/assets"
+          for file in dist/*; do
+            local_hash=$(sha256sum < "$file")
+            remote_hash=$(sha256sum < "$work/assets/${file##*/}")
+            [[ $local_hash == "$remote_hash" ]]
+          done
+          mkdir "$work/docker"
+          printf '{}\n' > "$work/docker/config.json"
+          DOCKER_CONFIG="$work/docker" docker pull --platform linux/amd64 "$IMAGE@$DIGEST"
+      - name: Tag the signed image with its version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          work=$(mktemp -d -- "$RUNNER_TEMP/formalys-tag.XXXXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          export DOCKER_CONFIG="$work/docker"
+          printf '%s\n' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          unset GH_TOKEN
+          docker buildx imagetools create --tag "$IMAGE:v$VERSION" "$IMAGE@$DIGEST"
+      - name: Publish verified draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "v$VERSION" --json isDraft --jq '.isDraft' | grep -qx true
+          gh release edit "v$VERSION" --draft=false

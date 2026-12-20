@@ -46,7 +46,10 @@ use std::{
     io::Read,
     net::SocketAddr,
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -61,9 +64,18 @@ struct Runtime {
     db: Mutex<rusqlite::Connection>,
     attempts: Mutex<Vec<Instant>>,
     slots: tokio::sync::Semaphore,
+    active: Arc<AtomicBool>,
 }
 type Shared = Arc<Runtime>;
 const COOKIE: &str = "__Host-formalys";
+pub const WEB_SCHEMA_VERSION: u32 = 10;
+pub fn about_json() -> String {
+    format!(
+        r#"{{"version":"{}","schema":{},"gate":1}}"#,
+        env!("CARGO_PKG_VERSION"),
+        WEB_SCHEMA_VERSION
+    )
+}
 const USAGE: &str = "formalys-web COMMAND DB INSTANCE DEV|UAT|PROD https://HOST[:PORT] [ARGS...]
   init
   issue USER designer|viewer|app-admin APP
@@ -282,12 +294,13 @@ pub async fn run(args: &[String]) -> Result<()> {
             println!("{}", db::origin_move(&mut conn, &c, new)?);
         }
         ("serve", [cert, key, listen @ ..]) => {
+            let active = activation_gate()?;
             let addr = listen_addr(port, listen, false)?;
             let conn = db::open(path, &c, false)?;
             let config = axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key)
                 .await
                 .map_err(|_| Error(400, "could not load TLS certificate and key"))?;
-            let runtime = runtime(c, conn);
+            let runtime = runtime(c, conn, active);
             eprintln!("Formalys {env} | {instance} | {origin} | listen {addr} (tls)");
             axum_server::tls_rustls::bind_rustls(addr, config)
                 .first_request_timeout(Duration::from_secs(10))
@@ -296,9 +309,10 @@ pub async fn run(args: &[String]) -> Result<()> {
                 .map_err(|_| Error(500, "HTTPS server failed"))?;
         }
         ("serve-proxy", listen) => {
+            let active = activation_gate()?;
             let addr = listen_addr(port, listen, true)?;
             let conn = db::open(path, &c, false)?;
-            let runtime = runtime(c, conn);
+            let runtime = runtime(c, conn, active);
             let listener = std::net::TcpListener::bind(addr)
                 .map_err(|_| Error(500, "could not listen on the address"))?;
             listener
@@ -316,12 +330,42 @@ pub async fn run(args: &[String]) -> Result<()> {
     }
     Ok(())
 }
-fn runtime(context: Context, conn: rusqlite::Connection) -> Shared {
+fn activation_gate() -> Result<Arc<AtomicBool>> {
+    use std::{fs::File, os::fd::FromRawFd};
+    let Some(value) = std::env::var_os("FORMALYS_ACTIVATION_FD") else {
+        return Ok(Arc::new(std::sync::atomic::AtomicBool::new(true)));
+    };
+    let Some(fd) = value
+        .to_str()
+        .and_then(|v| v.parse::<i32>().ok())
+        .filter(|v| *v >= 0)
+    else {
+        return Err(Error(
+            400,
+            "FORMALYS_ACTIVATION_FD must be a non-negative integer",
+        ));
+    };
+    let active = Arc::new(AtomicBool::new(false));
+    let signal = Arc::clone(&active);
+    // The caller explicitly transfers ownership of the configured descriptor.
+    let mut file = unsafe { File::from_raw_fd(fd) };
+    std::thread::spawn(move || {
+        let mut byte = [0u8; 1];
+        if file.read_exact(&mut byte).is_ok() && byte[0] == b'A' {
+            signal.store(true, Ordering::Release);
+        } else {
+            std::process::exit(3);
+        }
+    });
+    Ok(active)
+}
+fn runtime(context: Context, conn: rusqlite::Connection, active: Arc<AtomicBool>) -> Shared {
     Arc::new(Runtime {
         context,
         db: Mutex::new(conn),
         attempts: Mutex::new(Vec::new()),
         slots: tokio::sync::Semaphore::new(16),
+        active,
     })
 }
 fn routes(state: Shared) -> Router {
@@ -437,6 +481,14 @@ async fn guard(State(s): State<Shared>, req: Request, next: Next) -> Response {
         && single(h, header::ORIGIN) != Some(origin)
     {
         Error(403, "unexpected origin").into_response()
+    } else if !s.active.load(Ordering::Acquire)
+        && !(req.method() == Method::GET && req.uri().path() == "/api/context")
+    {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "starting"})),
+        )
+            .into_response()
     } else if matches!(req.uri().path(), "/api/my-access" | "/api/my-sessions")
         && req.method() != Method::GET
     {
@@ -698,6 +750,7 @@ mod tests {
             db: Mutex::new(conn),
             attempts: Mutex::new(Vec::new()),
             slots: tokio::sync::Semaphore::new(1),
+            active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         });
         let mut headers = HeaderMap::new();
         headers.insert(header::COOKIE, format!("{COOKIE}={token}").parse().unwrap());
@@ -740,6 +793,7 @@ mod tests {
             db: Mutex::new(conn),
             attempts: Mutex::new(Vec::new()),
             slots: tokio::sync::Semaphore::new(1),
+            active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         });
         let mut headers = HeaderMap::new();
         headers.insert(header::COOKIE, format!("{COOKIE}={token}").parse().unwrap());
@@ -806,6 +860,7 @@ mod tests {
             db: Mutex::new(conn),
             attempts: Mutex::new(Vec::new()),
             slots: tokio::sync::Semaphore::new(1),
+            active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         });
         let mut headers = HeaderMap::new();
         headers.insert(header::COOKIE, format!("{COOKIE}={token}").parse().unwrap());
@@ -865,6 +920,7 @@ mod tests {
             db: Mutex::new(conn),
             attempts: Mutex::new(Vec::new()),
             slots: tokio::sync::Semaphore::new(1),
+            active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         });
         let mut headers = HeaderMap::new();
         headers.insert(header::COOKIE, format!("{COOKIE}={token}").parse().unwrap());
@@ -955,6 +1011,7 @@ mod tests {
             db: Mutex::new(conn),
             attempts: Mutex::new(Vec::new()),
             slots: tokio::sync::Semaphore::new(1),
+            active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         });
         let mut headers = HeaderMap::new();
         headers.insert(header::COOKIE, format!("{COOKIE}={token}").parse().unwrap());
@@ -1056,6 +1113,7 @@ mod tests {
             db: Mutex::new(conn),
             attempts: Mutex::new(Vec::new()),
             slots: tokio::sync::Semaphore::new(1),
+            active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         });
         let mut headers = HeaderMap::new();
         headers.insert(header::COOKIE, format!("{COOKIE}={token}").parse().unwrap());
@@ -1221,6 +1279,7 @@ mod tests {
             db: Mutex::new(conn),
             attempts: Mutex::new(Vec::new()),
             slots: tokio::sync::Semaphore::new(1),
+            active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         });
         let mut headers = HeaderMap::new();
         headers.insert(header::COOKIE, format!("{COOKIE}={token}").parse().unwrap());
@@ -1368,6 +1427,7 @@ mod tests {
             db: Mutex::new(conn),
             attempts: Mutex::new(Vec::new()),
             slots: tokio::sync::Semaphore::new(1),
+            active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1461,6 +1521,7 @@ mod tests {
             db: Mutex::new(conn),
             attempts: Mutex::new(Vec::new()),
             slots: tokio::sync::Semaphore::new(1),
+            active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         });
         let mut headers = HeaderMap::new();
         headers.insert(header::COOKIE, format!("{COOKIE}={token}").parse().unwrap());
@@ -1637,6 +1698,7 @@ mod tests {
             db: Mutex::new(conn),
             attempts: Mutex::new(Vec::new()),
             slots: tokio::sync::Semaphore::new(1),
+            active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         });
         let mut headers = HeaderMap::new();
         headers.insert(header::COOKIE, format!("{COOKIE}={token}").parse().unwrap());
@@ -1771,6 +1833,7 @@ mod tests {
             db: Mutex::new(conn),
             attempts: Mutex::new(Vec::new()),
             slots: tokio::sync::Semaphore::new(1),
+            active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();

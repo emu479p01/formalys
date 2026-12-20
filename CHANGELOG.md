@@ -2,6 +2,11 @@
 
 Older upgrade steps (schemas 5 to 7 and the 0.7 backup checks) are in [docs/upgrades.md](docs/upgrades.md). Each entry lists what changed in that version.
 
+## 0.31.0 — 2026-12-20
+
+- Add signed releases and a runner for staged updates, health checks and rollback.
+- Publish offline update bundles and a digest-pinned container image.
+
 ## 0.30.0 — 2026-12-20
 
 Several Formalys instances, such as DEV, UAT and PROD, can now run side by side on one server, each with its own domain, port, state, keys, backups and Cloudflare Tunnel. The web binary has no code change and stays on web schema 10.
