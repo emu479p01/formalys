@@ -1,9 +1,12 @@
 # Formalys 0.28.0 vs EmuFramework 1.4.8
 
-**สรุป ณ 20 ธันวาคม 2026** Formalys รองรับการออกแบบฟอร์มแบบแยกเลเยอร์ จัดการข้อมูล
-นำเข้า CSV ทำรายงาน ตรวจสอบสิทธิ์เซสชันปัจจุบัน และสั่งออกจากระบบเซสชันอื่นของบัญชีตัวเองผ่านเว็บแล้ว เริ่มทดลองย้ายแอปที่ใช้ฟังก์ชันเหล่านี้ด้วยข้อมูลจำลองได้
-แอปที่ต้องใช้สคริปต์ งานตามเวลา การเข้ารหัสรายฟิลด์ SSO, AI หรือระบบลิขสิทธิ์ ISV ยังมีช่องว่างสำคัญ
-ผลทดสอบของ Formalys ยังไม่ยืนยันว่าใช้ทรัพยากรน้อยกว่า EMU หรือแทนระบบเดิมได้ทั้งหมด
+**Summary as of December 20, 2026:** Formalys supports layered form design,
+record management, CSV import, reports, inspection of the current session's
+permissions, and signing out other sessions on the same account through the web.
+Apps that use these features can begin trial migration with synthetic data.
+Apps that need scripts, scheduled jobs, field-level encryption, SSO, AI, or ISV
+licensing still face significant gaps. Formalys tests have not established that
+it uses fewer resources than EMU or can fully replace the existing system.
 
 **Decision:** Pilot a form-and-record workflow with synthetic data. Keep workloads
 that depend on the gaps below on EMU until their requirements are met and tested.

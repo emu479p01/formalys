@@ -133,6 +133,8 @@ PID_FILE="${RUN_DIR}/server.pid"
 STARTTIME_FILE="${RUN_DIR}/server.starttime"
 EXE_FILE="${RUN_DIR}/server.exe"
 DB_FILE="${RUN_DIR}/server.db"
+KIT_FILE="${RUN_DIR}/server.kit"
+INSTANCE_FILE="${RUN_DIR}/server.instance"
 LOG_DIR="${STATE}/log"
 LOG_FILE="${LOG_DIR}/serve.log"
 BACKUP_DIR="${STATE}/backups"
@@ -576,8 +578,66 @@ print(starttime)
 PY
 }
 
+owned_supervisor_matches() {
+  python3 - "$1" "$(id -u)" "${2:-}" "${3:-}" "${4:-}" "${5:-}" "${6:-}" <<'PY'
+import os, sys
+pid, expect_uid, expect_start, expect_runner, expect_state, expect_kit, expect_instance = sys.argv[1:]
+base = f"/proc/{pid}"
+try:
+    with open(f"{base}/stat", "r", encoding="utf-8") as fh:
+        data = fh.read()
+    fields = data[data.rfind(")") + 2 :].split()
+    starttime = fields[19]
+    uid = None
+    with open(f"{base}/status", "r", encoding="utf-8") as fh:
+        for line in fh:
+            if line.startswith("Uid:"):
+                uid = line.split()[1]
+                break
+    with open(f"{base}/cmdline", "rb") as fh:
+        args = [a.decode("utf-8", "surrogateescape") for a in fh.read().split(b"\0") if a]
+except (FileNotFoundError, ProcessLookupError, IndexError, PermissionError, OSError):
+    sys.exit(1)
+if uid != expect_uid:
+    sys.exit(1)
+if expect_start and starttime != expect_start:
+    sys.exit(1)
+if expect_runner and expect_runner not in args:
+    sys.exit(1)
+if not args or args[-1] not in ("start-native", "serve", "supervise"):
+    sys.exit(1)
+if expect_state:
+    try:
+        idx = args.index("--state")
+        got = os.path.abspath(args[idx + 1])
+    except (ValueError, IndexError):
+        sys.exit(1)
+    if got != os.path.abspath(expect_state):
+        sys.exit(1)
+if expect_kit:
+    try:
+        idx = args.index("--kit")
+        got = os.path.realpath(args[idx + 1])
+    except (ValueError, IndexError, OSError):
+        sys.exit(1)
+    if got != os.path.realpath(expect_kit):
+        sys.exit(1)
+if expect_instance:
+    try:
+        idx = args.index("--instance")
+        got = args[idx + 1]
+    except (ValueError, IndexError):
+        sys.exit(1)
+    if got != expect_instance:
+        sys.exit(1)
+print(starttime)
+PY
+}
+
 current_exe() {
-  if runner_present && [[ -f ${STATE}/current.json ]]; then
+  if runner_present; then
+    python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$RUNNER"
+  elif [[ -f ${STATE}/current.json ]]; then
     selected_exe
   else
     python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$BIN"
@@ -593,22 +653,39 @@ load_run_identity() {
   RUN_STARTTIME=""
   RUN_EXE=""
   RUN_DB=""
+  RUN_KIT=""
+  RUN_INSTANCE=""
   RUN_PID=$(read_pidfile) || return 1
   [[ -f $STARTTIME_FILE && -f $EXE_FILE && -f $DB_FILE ]] || return 1
   RUN_STARTTIME=$(tr -d '[:space:]' <"$STARTTIME_FILE")
   RUN_EXE=$(tr -d '\n' <"$EXE_FILE")
   RUN_DB=$(tr -d '\n' <"$DB_FILE")
   [[ -n $RUN_STARTTIME && -n $RUN_EXE && -n $RUN_DB ]] || return 1
+  if [[ -f $KIT_FILE ]]; then
+    RUN_KIT=$(tr -d '\n' <"$KIT_FILE")
+  fi
+  if [[ -f $INSTANCE_FILE ]]; then
+    RUN_INSTANCE=$(tr -d '\n' <"$INSTANCE_FILE")
+  fi
+}
+
+identity_matches() {
+  local pid=$1 start=$2 exe=$3 db=$4
+  if runner_present; then
+    owned_supervisor_matches "$pid" "$start" "$exe" "$STATE" "${RUN_KIT:-$KIT_DIR}" "${RUN_INSTANCE:-$INSTANCE}" >/dev/null
+  else
+    owned_server_matches "$pid" "$start" "$exe" "$db" >/dev/null
+  fi
 }
 
 verified_running_pid() {
   load_run_identity || return 1
-  owned_server_matches "$RUN_PID" "$RUN_STARTTIME" "$RUN_EXE" "$RUN_DB" >/dev/null || return 1
+  identity_matches "$RUN_PID" "$RUN_STARTTIME" "$RUN_EXE" "$RUN_DB" || return 1
   printf '%s\n' "$RUN_PID"
 }
 
 clear_run_files() {
-  rm -f "$PID_FILE" "$STARTTIME_FILE" "$EXE_FILE" "$DB_FILE"
+  rm -f "$PID_FILE" "$STARTTIME_FILE" "$EXE_FILE" "$DB_FILE" "$KIT_FILE" "$INSTANCE_FILE"
 }
 
 https_context() {
@@ -924,10 +1001,12 @@ record_run_identity() {
   exe=$(current_exe)
   db=$(current_db)
   for i in $(seq 1 40); do
-    if start=$(owned_server_matches "$pid" "" "$exe" "$db"); then
-      break
+    if runner_present; then
+      start=$(owned_supervisor_matches "$pid" "" "$exe" "$STATE" "$KIT_DIR" "$INSTANCE") || start=""
+    else
+      start=$(owned_server_matches "$pid" "" "$exe" "$db") || start=""
     fi
-    start=""
+    [[ -n $start ]] && break
     sleep 0.05
   done
   [[ -n $start ]] || die "started process failed ownership checks"
@@ -935,7 +1014,9 @@ record_run_identity() {
   printf '%s\n' "$start" >"$STARTTIME_FILE"
   printf '%s\n' "$exe" >"$EXE_FILE"
   printf '%s\n' "$db" >"$DB_FILE"
-  chmod 600 "$PID_FILE" "$STARTTIME_FILE" "$EXE_FILE" "$DB_FILE"
+  printf '%s\n' "$KIT_DIR" >"$KIT_FILE"
+  printf '%s\n' "$INSTANCE" >"$INSTANCE_FILE"
+  chmod 600 "$PID_FILE" "$STARTTIME_FILE" "$EXE_FILE" "$DB_FILE" "$KIT_FILE" "$INSTANCE_FILE"
 }
 
 cmd_start() {
@@ -961,7 +1042,7 @@ cmd_start() {
   fi
 
   if [[ -f $PID_FILE ]]; then
-    if load_run_identity && owned_server_matches "$RUN_PID" "$RUN_STARTTIME" "$RUN_EXE" "$RUN_DB" >/dev/null; then
+    if load_run_identity && identity_matches "$RUN_PID" "$RUN_STARTTIME" "$RUN_EXE" "$RUN_DB"; then
       die "recorded process is running but could not be confirmed"
     fi
     # Stale pid file after reboot or crash: do not signal anyone.
@@ -969,6 +1050,10 @@ cmd_start() {
       die "pid file points at a live process that is not the owned Formalys server"
     fi
     clear_run_files
+  fi
+
+  if runner_present; then
+    run_runner recover-orphan >/dev/null || true
   fi
 
   if port_listener; then
@@ -990,7 +1075,7 @@ cmd_start() {
   record_run_identity "$pid"
 
   if ! wait_for_ready; then
-    if owned_server_matches "$pid" "$(tr -d '[:space:]' <"$STARTTIME_FILE")" "$(current_exe)" "$(current_db)" >/dev/null; then
+    if identity_matches "$pid" "$(tr -d '[:space:]' <"$STARTTIME_FILE")" "$(current_exe)" "$(current_db)"; then
       kill -TERM "$pid" 2>/dev/null || true
     fi
     if [[ $MODE == proxy ]]; then
@@ -1080,7 +1165,7 @@ import json, sys
 with open(sys.argv[1], encoding="utf-8") as fh:
     cur = json.load(fh)
 print("app: %s" % cur.get("current"))
-print("runner: 0.31.0")
+print("runner: 0.32.0")
 PY
     fi
     return 0
@@ -1092,8 +1177,9 @@ PY
 
 wait_for_exit() {
   local pid=$1
+  local tries=${2:-60}
   local i
-  for i in $(seq 1 40); do
+  for i in $(seq 1 "$tries"); do
     if ! proc_alive "$pid"; then
       return 0
     fi
@@ -1142,15 +1228,21 @@ cmd_stop() {
     return 0
   fi
 
-  owned_server_matches "$pid" "$start" "$exe" "$db" >/dev/null \
+  identity_matches "$pid" "$start" "$exe" "$db" \
     || die "refusing to signal pid ${pid}: owned PID, start time, executable or database did not match"
 
   kill -TERM "$pid" || die "failed to signal owned pid ${pid}"
-  if ! wait_for_exit "$pid"; then
-    owned_server_matches "$pid" "$start" "$exe" "$db" >/dev/null \
+  # Never wait for supervisor exit while holding the control lock.
+  exec 9>&-
+  # Up to 90 seconds: a running update finishes before the supervisor stops.
+  if ! wait_for_exit "$pid" 360; then
+    identity_matches "$pid" "$start" "$exe" "$db" \
       || die "pid ${pid} changed identity before a second signal"
     kill -KILL "$pid" || die "failed to kill owned pid ${pid}"
     wait_for_exit "$pid" || die "owned pid ${pid} did not exit"
+  fi
+  if runner_present; then
+    run_runner recover-orphan >/dev/null || true
   fi
 
   clear_run_files
@@ -1552,6 +1644,16 @@ cmd_rollback() {
   run_runner rollback "$@"
 }
 
+cmd_update_operator() {
+  require_linux_x86_64
+  require_tools
+  require_runner
+  with_lock
+  require_initialized
+  load_stored_runtime
+  run_runner update-operator "$@"
+}
+
 cmd_key() {
   require_linux_x86_64
   require_tools
@@ -1576,11 +1678,13 @@ Usage: $(basename "$0") init|start|status|stop|backup|key|health
        $(basename "$0") update-fetch VERSION | --file PATH | --file -
        $(basename "$0") update-apply VERSION
        $(basename "$0") rollback [--restore-backup]
+       $(basename "$0") update-operator grant USER APP | revoke USER APP | list
 
 NAME is a backup directory name: formalys-YYYYMMDDTHHMMSSZ[-digits].
 recover writes a new copy under recovered/NAME and never swaps the live database.
 move-origin changes the stored origin while the server is stopped.
 update-apply and rollback require a stopped server and record a pending switch.
+update-operator grants browser update access to a designer principal.
 
 Synthetic instance. Default origin ${DEFAULT_ORIGIN} in TLS mode on IPv4 loopback.
 Set FORMALYS_INSTANCE, FORMALYS_ENV=DEV|UAT|PROD, FORMALYS_ORIGIN,
@@ -1620,6 +1724,10 @@ main() {
     rollback)
       shift
       cmd_rollback "$@"
+      ;;
+    update-operator)
+      shift
+      cmd_update_operator "$@"
       ;;
     verify-backup|recover)
       [[ $# -eq 2 ]] || { usage >&2; exit 2; }

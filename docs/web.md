@@ -299,6 +299,31 @@ page uses only local CSS and JavaScript resources. Existing static `/app.js`,
 `/style.css` and `/records.css` routes remain, and the backend adds
 `/catalog.css` from `web/catalog.css`; there are no external dependencies.
 
+## Instance updates (0.32)
+
+On a 0.32 kit or image, a designer with an explicit local update grant can open **Instance updates** in the signed-in masthead. The grant is per user and app and applies in DEV, UAT and PROD. The allowlist starts empty. App admins cannot grant this permission.
+
+On the server, grant or revoke access for an existing designer:
+
+```bash
+./formalys-home update-operator grant alice inventory
+./formalys-home update-operator list
+./formalys-home update-operator revoke alice inventory
+```
+
+For Compose, use the running service and the same project and volume:
+
+```bash
+docker compose exec formalys /opt/formalys/entrypoint.sh update-operator grant alice inventory
+docker compose exec formalys /opt/formalys/entrypoint.sh update-operator revoke alice inventory
+```
+
+A grant is bound to the designer's current key. Reissuing the key requires a new grant. Revocation blocks future requests and queued jobs; a switch already underway completes or recovers. Before restoring an older app backup, revoke grants and grant them again afterward.
+
+The panel shows the running, previous, highest healthy, latest checked and staged versions, release notes, eligibility and the last switch result. Check for a release, download it or upload an offline bundle, then select an eligible version and confirm **Apply**. To return to an eligible previous version, confirm **Roll back**. Staging keeps the service running. Apply and rollback briefly interrupt it. The page retains the receipt in the tab and polls after the service returns to show the result. If it cannot confirm the result, it displays the receipt ID; sign in again if the session expires. After a successful switch, use **Reload to use the new version** after saving or discarding unsaved changes. The page does not automatically repeat update requests.
+
+The separate update audit log is in `$STATE/updater/state.sqlite3` (`$STATE` is the instance data directory). It records update and grant activity, including time, actor, operation, phase, source and target versions, transaction ID and error when present. It survives application rollback. See [upgrade notes](upgrades.md#moving-to-032) for the first installation, recovery and security limits.
+
 ## Roles and permissions
 
 This table shows what each role may do in each environment. `DEV` is the only environment where data and designs can change. `UAT` and `PROD` are read-only simulations. The checks are enforced on every request, including on active sessions.
@@ -325,6 +350,7 @@ This table shows what each role may do in each environment. `DEV` is the only en
 | Apply a saved view in Records (0.13) | Yes | Yes | Yes | Yes |
 | Save or delete a saved view in Records (0.13) | Yes | No | No | No |
 | Inspect session access, active sessions and sign out other sessions in **My access** (0.25–0.26) | Yes | Yes | Yes | Yes |
+| Manage instance updates (0.32) | Local update grant required | No | No | Designer with local update grant |
 
 Rules behind the table:
 

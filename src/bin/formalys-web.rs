@@ -12,6 +12,10 @@ async fn main() -> std::process::ExitCode {
         println!("{}", web::about_json());
         return std::process::ExitCode::SUCCESS;
     }
+    if args == ["--update-protocol"] {
+        println!("{{\"v\":1}}");
+        return std::process::ExitCode::SUCCESS;
+    }
     match web::run(&args).await {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {

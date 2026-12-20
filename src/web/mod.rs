@@ -25,6 +25,7 @@ mod records;
 mod sso_links;
 mod sso_preflight;
 mod transfer;
+mod updates;
 mod upgrade;
 mod validation;
 mod views;
@@ -65,9 +66,11 @@ struct Runtime {
     attempts: Mutex<Vec<Instant>>,
     slots: tokio::sync::Semaphore,
     active: Arc<AtomicBool>,
+    update_client: Option<updates::Client>,
 }
 type Shared = Arc<Runtime>;
 const COOKIE: &str = "__Host-formalys";
+const MAX_BODY: usize = 32 * 1024;
 pub const WEB_SCHEMA_VERSION: u32 = 10;
 pub fn about_json() -> String {
     format!(
@@ -295,12 +298,13 @@ pub async fn run(args: &[String]) -> Result<()> {
         }
         ("serve", [cert, key, listen @ ..]) => {
             let active = activation_gate()?;
+            let update_client = updates::Client::from_env()?;
             let addr = listen_addr(port, listen, false)?;
             let conn = db::open(path, &c, false)?;
             let config = axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key)
                 .await
                 .map_err(|_| Error(400, "could not load TLS certificate and key"))?;
-            let runtime = runtime(c, conn, active);
+            let runtime = runtime(c, conn, active, update_client);
             eprintln!("Formalys {env} | {instance} | {origin} | listen {addr} (tls)");
             axum_server::tls_rustls::bind_rustls(addr, config)
                 .first_request_timeout(Duration::from_secs(10))
@@ -310,9 +314,10 @@ pub async fn run(args: &[String]) -> Result<()> {
         }
         ("serve-proxy", listen) => {
             let active = activation_gate()?;
+            let update_client = updates::Client::from_env()?;
             let addr = listen_addr(port, listen, true)?;
             let conn = db::open(path, &c, false)?;
-            let runtime = runtime(c, conn, active);
+            let runtime = runtime(c, conn, active, update_client);
             let listener = std::net::TcpListener::bind(addr)
                 .map_err(|_| Error(500, "could not listen on the address"))?;
             listener
@@ -359,13 +364,19 @@ fn activation_gate() -> Result<Arc<AtomicBool>> {
     });
     Ok(active)
 }
-fn runtime(context: Context, conn: rusqlite::Connection, active: Arc<AtomicBool>) -> Shared {
+fn runtime(
+    context: Context,
+    conn: rusqlite::Connection,
+    active: Arc<AtomicBool>,
+    update_client: Option<updates::Client>,
+) -> Shared {
     Arc::new(Runtime {
         context,
         db: Mutex::new(conn),
         attempts: Mutex::new(Vec::new()),
         slots: tokio::sync::Semaphore::new(16),
         active,
+        update_client,
     })
 }
 fn routes(state: Shared) -> Router {
@@ -437,8 +448,9 @@ fn routes(state: Shared) -> Router {
         .route("/api/report", get(api))
         .route("/api/report.csv", get(api))
         .route("/api/report/summary", get(api))
+        .merge(updates::routes())
         .fallback(|| async { Error(404, "not found") })
-        .layer(DefaultBodyLimit::max(32768))
+        .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state)
 }
@@ -473,14 +485,25 @@ async fn guard(State(s): State<Shared>, req: Request, next: Next) -> Response {
     let origin = &s.context.origin;
     let host = origin.strip_prefix("https://").unwrap();
     let authority = req.uri().authority().map(|a| a.as_str());
+    let update = updates::operation(req.uri().path());
+    let forbidden = |message| {
+        Error(
+            403,
+            if update.is_some() {
+                "forbidden"
+            } else {
+                message
+            },
+        )
+    };
     let mut res = if (h.contains_key(header::HOST) && single(h, header::HOST) != Some(host))
         || authority.or_else(|| single(h, header::HOST)) != Some(host)
     {
-        Error(403, "unexpected host").into_response()
+        forbidden("unexpected host").into_response()
     } else if (req.method() == Method::POST || h.contains_key(header::ORIGIN))
         && single(h, header::ORIGIN) != Some(origin)
     {
-        Error(403, "unexpected origin").into_response()
+        forbidden("unexpected origin").into_response()
     } else if !s.active.load(Ordering::Acquire)
         && !(req.method() == Method::GET && req.uri().path() == "/api/context")
     {
@@ -496,7 +519,10 @@ async fn guard(State(s): State<Shared>, req: Request, next: Next) -> Response {
     } else if req.uri().path() == "/api/my-sessions/sign-out-others" && req.method() != Method::POST
     {
         method_not_allowed_post()
-    } else if req.method() == Method::POST
+    } else if update == Some(updates::Operation::Upload) && req.method() == Method::POST {
+        next.run(req).await
+    } else if update.is_none()
+        && req.method() == Method::POST
         && single(h, header::CONTENT_TYPE).and_then(|v| v.split(';').next())
             != Some("application/json")
     {
@@ -504,8 +530,11 @@ async fn guard(State(s): State<Shared>, req: Request, next: Next) -> Response {
     } else if let Ok(_permit) = s.slots.try_acquire() {
         match tokio::time::timeout(Duration::from_secs(10), next.run(req)).await {
             Ok(response) => response,
+            Err(_) if update.is_some() => Error(408, "timeout").into_response(),
             Err(_) => Error(408, "request timeout").into_response(),
         }
+    } else if update.is_some() {
+        Error(409, "busy").into_response()
     } else {
         Error(503, "busy").into_response()
     };
@@ -751,6 +780,7 @@ mod tests {
             attempts: Mutex::new(Vec::new()),
             slots: tokio::sync::Semaphore::new(1),
             active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            update_client: None,
         });
         let mut headers = HeaderMap::new();
         headers.insert(header::COOKIE, format!("{COOKIE}={token}").parse().unwrap());
@@ -794,6 +824,7 @@ mod tests {
             attempts: Mutex::new(Vec::new()),
             slots: tokio::sync::Semaphore::new(1),
             active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            update_client: None,
         });
         let mut headers = HeaderMap::new();
         headers.insert(header::COOKIE, format!("{COOKIE}={token}").parse().unwrap());
@@ -861,6 +892,7 @@ mod tests {
             attempts: Mutex::new(Vec::new()),
             slots: tokio::sync::Semaphore::new(1),
             active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            update_client: None,
         });
         let mut headers = HeaderMap::new();
         headers.insert(header::COOKIE, format!("{COOKIE}={token}").parse().unwrap());
@@ -921,6 +953,7 @@ mod tests {
             attempts: Mutex::new(Vec::new()),
             slots: tokio::sync::Semaphore::new(1),
             active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            update_client: None,
         });
         let mut headers = HeaderMap::new();
         headers.insert(header::COOKIE, format!("{COOKIE}={token}").parse().unwrap());
@@ -1012,6 +1045,7 @@ mod tests {
             attempts: Mutex::new(Vec::new()),
             slots: tokio::sync::Semaphore::new(1),
             active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            update_client: None,
         });
         let mut headers = HeaderMap::new();
         headers.insert(header::COOKIE, format!("{COOKIE}={token}").parse().unwrap());
@@ -1114,6 +1148,7 @@ mod tests {
             attempts: Mutex::new(Vec::new()),
             slots: tokio::sync::Semaphore::new(1),
             active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            update_client: None,
         });
         let mut headers = HeaderMap::new();
         headers.insert(header::COOKIE, format!("{COOKIE}={token}").parse().unwrap());
@@ -1280,6 +1315,7 @@ mod tests {
             attempts: Mutex::new(Vec::new()),
             slots: tokio::sync::Semaphore::new(1),
             active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            update_client: None,
         });
         let mut headers = HeaderMap::new();
         headers.insert(header::COOKIE, format!("{COOKIE}={token}").parse().unwrap());
@@ -1428,6 +1464,7 @@ mod tests {
             attempts: Mutex::new(Vec::new()),
             slots: tokio::sync::Semaphore::new(1),
             active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            update_client: None,
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1522,6 +1559,7 @@ mod tests {
             attempts: Mutex::new(Vec::new()),
             slots: tokio::sync::Semaphore::new(1),
             active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            update_client: None,
         });
         let mut headers = HeaderMap::new();
         headers.insert(header::COOKIE, format!("{COOKIE}={token}").parse().unwrap());
@@ -1699,6 +1737,7 @@ mod tests {
             attempts: Mutex::new(Vec::new()),
             slots: tokio::sync::Semaphore::new(1),
             active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            update_client: None,
         });
         let mut headers = HeaderMap::new();
         headers.insert(header::COOKIE, format!("{COOKIE}={token}").parse().unwrap());
@@ -1834,6 +1873,7 @@ mod tests {
             attempts: Mutex::new(Vec::new()),
             slots: tokio::sync::Semaphore::new(1),
             active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            update_client: None,
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();

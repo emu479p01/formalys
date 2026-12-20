@@ -1,65 +1,75 @@
-# Formalys Home บน Docker Compose (0.30.0)
+# Formalys Home on Docker Compose (0.32.0)
 
-> For 0.31 signed updates, offline bundles and rollback, follow the [upgrade guide](https://github.com/emu479p01/formalys/blob/master/docs/upgrades.md#signed-updates-031-and-later). Installing a newer kit or image does not switch the selected version.
+> For 0.31 signed updates, offline bundles and rollback, follow the [upgrade guide](https://github.com/emu479p01/formalys/blob/master/docs/upgrades.md#signed-updates-031-and-later). Installing a newer kit or image does not switch the selected version. For browser updates in 0.32, install the 0.32 kit, then grant access with `update-operator grant` as described below and in the [browser updates](https://github.com/emu479p01/formalys/blob/master/docs/upgrades.md#browser-updates-032) guide.
 
-คู่มือนี้อ่านจบในตัวเองได้ ไม่ต้องเปิดไฟล์อื่นเพื่อเริ่มใช้งาน
-
-ชุดนี้รัน **Formalys Home** ด้วย Docker Compose v2 บนเครื่อง Linux x86_64 ที่ใช้ Docker Engine แบบ rootful
-
-> **สถานะ: DEV sandbox สำหรับข้อมูลสังเคราะห์เท่านั้น**
-> ไม่ใช่ production hosting ไม่เชื่อมต่อ EMU ไม่มีการ deploy ไปที่ใด และไม่มีการเปิดพอร์ตให้เครือข่ายภายนอก
-> อย่านำข้อมูลลูกค้า ข้อมูลจริง หรือ credential จริงมาใช้
-
----
-
-## 1. ก่อนเริ่ม
-
-| สิ่งที่ต้องมี | วิธีตรวจ |
-|---|---|
-| Linux x86_64 | `uname -m` ต้องได้ `x86_64` |
-| Docker Engine (rootful) และ Compose v2 | `docker compose version` |
-| `curl` บนเครื่องโฮสต์ (ใช้ตรวจสุขภาพและดึง CA) | `curl --version` |
-| `ssh` (เฉพาะตอนเปิดจากเครื่องอื่น) | `ssh -V` |
-
-**สิทธิ์ Docker เทียบเท่า root** ให้ใช้ `docker` เฉพาะผู้ดูแลที่ไว้ใจได้
-
-ชุดนี้ไม่ต้องติดตั้ง Rust, Node หรือไลบรารีเพิ่มเติม และไม่แก้ไขไฟล์ระบบ เช่น `/etc/hosts` หรือ trust store
-
----
-
-## 2. เริ่มใช้งานอย่างรวดเร็ว
-
-ทุกคำสั่งในคู่มือนี้ต้องใส่ `-p formalys-home` เสมอ (เหตุผลอยู่ในหัวข้อ 3) ค่านี้ใช้กับ instance `home` เท่านั้น ถ้าเป็น instance อื่นให้ใช้ `-p formalys-<instance>` หรือไม่ใส่ `-p` เลยแล้วรันจากในโฟลเดอร์ชุดนั้น (ดูหัวข้อ 5B) ห้ามใช้ `-p formalys-home` กับชุดของ instance อื่น เพราะจะไปสร้าง container ของ `home` ใหม่ด้วยค่าของชุดนั้น
-
-**2.1 เข้าโฟลเดอร์ชุดติดตั้งและเริ่มบริการ**
+**Browser updates (0.32)**
+Install the 0.32 kit or image over the existing 0.31 data. While the service is stopped, select version 0.32 with the CLI. Then start the service and grant access to a local designer:
 
 ```bash
-sha256sum -c formalys-compose-0.30.0-linux-x86_64.tar.gz.sha256
-tar -xzf formalys-compose-0.30.0-linux-x86_64.tar.gz
-cd formalys-compose-0.30.0-linux-x86_64
-cp .env.example .env    # ไม่บังคับ ถ้าไม่สร้าง .env จะใช้ค่าเริ่มต้น (หัวข้อ 5A)
+docker compose -p formalys-home exec -T formalys /opt/formalys/entrypoint.sh update-operator grant alice inventory
+docker compose -p formalys-home exec -T formalys /opt/formalys/entrypoint.sh update-operator list
+```
+
+`grant` accepts only a principal that is a designer of that app. It binds the grant to the digest of the current key. The grant list starts empty. A designer with a grant uses the **Instance updates** panel to check, download or upload, and then Apply or Roll back. The updater runs under the same UID as the web service, so it does not stop code execution inside the web service. To roll back to 0.31, use the CLI while the service is stopped. The browser cannot do this.
+
+This guide is self-contained. You do not need to open any other file to get started.
+
+This kit runs **Formalys Home** with Docker Compose v2 on a Linux x86_64 machine that uses a rootful Docker Engine.
+
+> **Status: DEV sandbox for synthetic data only.**
+> This is not production hosting. It does not connect to EMU, it does not deploy anywhere, and it does not open ports to external networks.
+> Do not use customer data, real data or real credentials.
+
+---
+
+## 1. Before you start
+
+| What you need | How to check |
+|---|---|
+| Linux x86_64 | `uname -m` must print `x86_64` |
+| Docker Engine (rootful) and Compose v2 | `docker compose version` |
+| `curl` on the host (used for the health check and to fetch the CA) | `curl --version` |
+| `ssh` (only when you connect from another machine) | `ssh -V` |
+
+**Docker access is equivalent to root.** Give `docker` access only to trusted administrators.
+
+The kit does not need Rust, Node or any extra libraries. It does not change system files such as `/etc/hosts` or the trust store.
+
+---
+
+## 2. Quick start
+
+Always add `-p formalys-home` to every command in this guide (section 3 explains why). This value applies only to the `home` instance. For another instance, use `-p formalys-<instance>`, or leave out `-p` and run from inside that instance's kit folder (see section 5B). Never use `-p formalys-home` with the kit of another instance. It would recreate the `home` containers with that kit's settings.
+
+**2.1 Enter the kit folder and start the service**
+
+```bash
+sha256sum -c formalys-compose-0.32.0-linux-x86_64.tar.gz.sha256
+tar -xzf formalys-compose-0.32.0-linux-x86_64.tar.gz
+cd formalys-compose-0.32.0-linux-x86_64
+cp .env.example .env    # optional: without .env, the defaults apply (section 5A)
 docker compose -p formalys-home up -d --build --wait
 ```
 
-คำสั่งนี้ build image, สร้าง volume เก็บข้อมูลถ้ายังไม่มี, รัน `./formalys-home init` (ทำซ้ำได้ ไม่เขียนทับข้อมูลเดิม) แล้วเริ่ม `formalys-web` และรอจนตรวจสุขภาพผ่าน
+This command builds the image and creates the data volume if it does not exist. It then runs `./formalys-home init` (safe to repeat, never overwrites existing data), starts `formalys-web` and waits until the health check passes.
 
-**2.2 ดึง designer key**
+**2.2 Get the designer key**
 
 ```bash
 docker compose -p formalys-home exec -T formalys ./formalys-home key
 ```
 
-คำสั่งจะพิมพ์ key ออกทางจอ ให้คัดลอกไปเก็บในที่ปลอดภัย (เช่น password manager) **อย่าวางใน chat, ticket หรือไฟล์ที่ซิงก์** และอย่าเขียนลง shell history ที่ใช้ร่วมกัน
+The command prints the key on screen. Copy it to a safe place, such as a password manager. **Do not paste it into chat, tickets or synced files**, and do not write it into a shared shell history.
 
-**2.3 ดึง CA สาธารณะ**
+**2.3 Get the public CA**
 
 ```bash
 docker compose -p formalys-home exec -T formalys cat /data/home/tls/ca.crt > ca.crt
 ```
 
-ไฟล์ `ca.crt` เป็นใบรับรองสาธารณะเท่านั้น ไม่มี private key
+The `ca.crt` file is a public certificate only. It contains no private key.
 
-**2.4 ตรวจสุขภาพแบบ verified HTTPS**
+**2.4 Run a verified HTTPS health check**
 
 ```bash
 curl --resolve formalys.test:18443:127.0.0.1 \
@@ -68,223 +78,223 @@ curl --resolve formalys.test:18443:127.0.0.1 \
   https://formalys.test:18443/api/context
 ```
 
-ผลที่ถูกต้องคือ
+The correct result is:
 
 ```json
 {"env":"DEV","instance":"home","origin":"https://formalys.test:18443"}
 ```
 
-ถ้าตั้ง origin อื่นใน `.env` (หัวข้อ 5A) ให้ใช้ชื่อและพอร์ตนั้นแทนในคำสั่งนี้ทุกจุด ถ้าไม่ผ่าน ให้ดูหัวข้อ 10 ห้ามใช้ `curl -k` หรือ `--insecure` เพื่อข้ามการตรวจใบรับรอง
+If you set a different origin in `.env` (section 5A), use that name and port everywhere in this command. If the check fails, see section 10. Never use `curl -k` or `--insecure` to skip certificate checking.
 
-**2.5 เปิดในเบราว์เซอร์ (บนเครื่องโฮสต์เอง)**
+**2.5 Open it in a browser (on the host itself)**
 
-1. เพิ่มบรรทัดนี้ในไฟล์ hosts ของเครื่องที่เปิดเบราว์เซอร์:
+1. Add this line to the hosts file of the machine that runs the browser:
    ```text
    127.0.0.1 formalys.test
    ```
-2. สร้าง browser profile สำหรับทดสอบแยกต่างหาก
-3. นำเข้า **เฉพาะ** `ca.crt` เข้า profile นั้น
-4. เปิด `https://formalys.test:18443` แล้วลงชื่อเข้าใช้ด้วย key จากข้อ 2.2
+2. Create a separate browser profile for testing.
+3. Import **only** `ca.crt` into that profile.
+4. Open `https://formalys.test:18443` and sign in with the key from step 2.2.
 
 ---
 
-## 3. ทำไมต้องคงชื่อ project ไว้
+## 3. Why you must keep the project name
 
-Compose ตั้งชื่อ project จากชื่อโฟลเดอร์ถ้าไม่ระบุเอง และใช้ชื่อนั้นตั้งชื่อ volume เช่น `<project>_state`
+If you do not set a name, Compose takes the project name from the folder name. It uses that name to name volumes, such as `<project>_state`.
 
-- บริการนี้เก็บฐานข้อมูล key รหัส TLS และ backup ไว้ใน named volume ชื่อ **`formalys-home_state`** (ชื่อ project `formalys-home` ต่อด้วยชื่อ volume `state` ใน `compose.yaml`)
-- ชื่อ project คือ `formalys-<FORMALYS_INSTANCE>` (ค่าเริ่มต้น `formalys-home`) ตั้ง `FORMALYS_PROJECT` ใน `.env` ได้ถ้าต้องการชื่ออื่น ถ้าเปลี่ยนชื่อโฟลเดอร์ เปลี่ยน `FORMALYS_PROJECT` หรือรันด้วย `-p` ที่ไม่ตรงกับค่าเดิม Compose อาจสร้าง volume ชื่อใหม่ที่ว่างเปล่า ทำให้ดูเหมือนข้อมูลหาย ทั้งที่ข้อมูลเดิมยังอยู่ใน volume เก่า
-- `-p formalys-home` ยังใช้ได้กับ instance เดียวที่ใช้ค่าเริ่มต้น และทำให้ชื่อ volume คงที่ทุกครั้งที่รัน รวมถึงหลังอัปเกรดชุดติดตั้ง
-- ถ้ามีหลาย instance บนเครื่องเดียว ตั้ง `FORMALYS_INSTANCE` ไม่ซ้ำกัน แต่ละชุดจะได้ project และ volume ของตัวเองโดยอัตโนมัติ ดูหัวข้อ 5B
+- The service keeps its database, keys, TLS material and backups in a named volume called **`formalys-home_state`**. This is the project name `formalys-home` followed by the volume name `state` from `compose.yaml`.
+- The project name is `formalys-<FORMALYS_INSTANCE>` (default `formalys-home`). You can set `FORMALYS_PROJECT` in `.env` if you want a different name. If you rename the folder, change `FORMALYS_PROJECT`, or run with a `-p` value that does not match the original, Compose may create a new, empty volume under a new name. Your data then looks lost, but it is still in the old volume.
+- `-p formalys-home` still works for a single instance that uses the defaults. It keeps the volume name the same on every run, including after you upgrade the kit.
+- If you run several instances on one machine, give each a unique `FORMALYS_INSTANCE`. Each kit then gets its own project and volume automatically. See section 5B.
 
-ตรวจชื่อ volume ได้ด้วย
+Check the volume name with:
 
 ```bash
 docker volume ls | grep formalys-home
 ```
 
-ถ้ารายการไม่ตรงกับ `formalys-home_state` ให้หยุดและตรวจก่อนทำอย่างอื่น
+If the list does not show `formalys-home_state`, stop and investigate before you do anything else.
 
 ---
 
-## 4. คำสั่งประจำวัน
+## 4. Daily commands
 
-ทุกคำสั่งเริ่มด้วย `docker compose -p formalys-home` (สำหรับ instance อื่นใช้ `-p formalys-<instance>`)
+Every command starts with `docker compose -p formalys-home` (for another instance, use `-p formalys-<instance>`).
 
-| งาน | คำสั่ง | หมายเหตุ |
+| Task | Command | Notes |
 |---|---|---|
-| เริ่มหรือ build ใหม่ | `up -d --build --wait` | รัน `init` แบบทำซ้ำได้ ไม่เขียนทับข้อมูล |
-| เริ่มอีกครั้งหลังหยุด | `start` หรือ `up -d --wait` | ใช้หลังรีบูตเครื่องด้วย ถ้าคอนเทนเนอร์ไม่ขึ้นเอง |
-| ดูสถานะ | `ps` | ตรวจสถานะ health ของบริการ `formalys` |
-| ดู log | `logs --tail=100 formalys` | ห้ามวาง log ที่มี key หรือ token ลง chat |
-| หยุดชั่วคราว | `stop` | volume ยังอยู่ครบ |
-| ลบคอนเทนเนอร์ | `down` | volume ยังอยู่ ใช้ได้ตามปกติ |
-| พิมพ์ key | `exec -T formalys ./formalys-home key` | ดูข้อ 2.2 |
-| ดึง CA | `exec -T formalys cat /data/home/tls/ca.crt` | ดูข้อ 2.3 |
-| ย้าย origin (ขณะหยุด) | `run --rm --no-deps formalys move-origin <NEW>` | ดูหัวข้อ 5A.4 |
-| เริ่ม tunnel (ไม่บังคับ) | `--profile tunnel up -d --wait` | ดูหัวข้อ 5A.3 |
-| ตรวจสอบ backup (ขณะหยุด) | `run --rm --no-deps formalys verify-backup <NAME>` | ดูหัวข้อ 8 (ต้องหยุด `formalys` ก่อน) |
-| เตรียมไฟล์กู้คืน (ขณะหยุด) | `run --rm --no-deps formalys recover <NAME>` | ดูหัวข้อ 8 (ไม่สลับใช้งานอัตโนมัติ) |
+| Start or rebuild | `up -d --build --wait` | Runs `init` safely. Never overwrites data. |
+| Start again after a stop | `start` or `up -d --wait` | Also use this after a machine reboot if the container does not start on its own. |
+| Check status | `ps` | Shows the health status of the `formalys` service. |
+| View logs | `logs --tail=100 formalys` | Never paste logs that contain keys or tokens into chat. |
+| Stop temporarily | `stop` | The volume stays intact. |
+| Remove containers | `down` | The volume stays. Normal use continues as usual. |
+| Print the key | `exec -T formalys ./formalys-home key` | See step 2.2. |
+| Get the CA | `exec -T formalys cat /data/home/tls/ca.crt` | See step 2.3. |
+| Move the origin (while stopped) | `run --rm --no-deps formalys move-origin <NEW>` | See section 5A.4. |
+| Start the tunnel (optional) | `--profile tunnel up -d --wait` | See section 5A.3. |
+| Verify a backup (while stopped) | `run --rm --no-deps formalys verify-backup <NAME>` | See section 8. Stop `formalys` first. |
+| Prepare a recovery file (while stopped) | `run --rm --no-deps formalys recover <NAME>` | See section 8. It does not switch to the recovered file automatically. |
 
-**ห้ามใช้ `down -v`** คำสั่งนี้ลบ volume ทั้งหมด รวมฐานข้อมูล key รหัส TLS และ backup ที่เก็บไว้ในนั้น ไม่มีทางกู้คืน
+**Never use `down -v`.** It deletes all volumes, including the database, keys, TLS material and the backups stored there. You cannot recover them.
 
 ---
 
-## 5. การเข้าถึงจากเครื่องอื่นผ่าน SSH
+## 5. Access from another machine over SSH
 
-ค่าเริ่มต้นฟังที่ loopback ของโฮสต์ (`127.0.0.1:18443`) จึงต้องใช้ SSH tunnel วิธีเดียวกับชุด native ทุกประการ (ถ้าต้องการ origin สาธารณะ ดูหัวข้อ 5A)
+By default the service listens on the host loopback (`127.0.0.1:18443`), so you need an SSH tunnel. The method is the same as for the native kit. For a public origin, see section 5A.
 
-**บนเครื่องโฮสต์** ไม่ต้องทำอะไรเพิ่ม บริการฟังอยู่แล้ว
+**On the host:** do nothing extra. The service is already listening.
 
-**บนเครื่องลูกข่าย** เปิด tunnel:
+**On the client machine:** open a tunnel.
 
 ```bash
 ssh -L 127.0.0.1:18443:127.0.0.1:18443 USER@SERVER
 ```
 
-แล้วทำดังนี้
+Then follow these steps:
 
-1. เพิ่มในไฟล์ hosts ของเครื่องลูกข่าย:
+1. Add this line to the hosts file of the client machine:
    ```text
    127.0.0.1 formalys.test
    ```
-2. คัดลอก **เฉพาะ** `ca.crt` จากข้อ 2.3 มายังเครื่องลูกข่าย ห้ามคัดลอก key ใด ๆ
-3. สร้าง browser profile สำหรับทดสอบแยก แล้วนำเข้าเฉพาะ `ca.crt` ไปยัง profile นั้น
-4. ตรวจผ่าน tunnel ด้วยคำสั่งนี้ (ตั้งค่า `--cacert` ให้ชี้ไปยังไฟล์ที่คัดลอกมา):
+2. Copy **only** `ca.crt` from step 2.3 to the client machine. Never copy any key.
+3. Create a separate browser profile for testing and import only `ca.crt` into it.
+4. Check the connection through the tunnel with this command. Point `--cacert` at the file you copied:
    ```bash
    curl --resolve formalys.test:18443:127.0.0.1 \
      --noproxy '*' \
      --cacert ./ca.crt \
      https://formalys.test:18443/api/context
    ```
-5. เปิด `https://formalys.test:18443` ใน profile ที่ทดสอบไว้
+5. Open `https://formalys.test:18443` in the profile you prepared.
 
-ห้ามเปิดพอร์ต 18443 ให้เครือข่ายภายนอก ห้ามตั้ง port forward เพิ่มเติม การเข้าถึงจากอินเทอร์เน็ตทำได้ตามหัวข้อ 5A เท่านั้น
+Never open port 18443 to external networks. Never add extra port forwards. You can reach the service from the internet only as described in section 5A.
 
 ---
 
-## 5A. ตั้งค่า origin, โหมด proxy และ Cloudflare Tunnel (0.29.0)
+## 5A. Configure the origin, proxy mode and Cloudflare Tunnel (0.29.0)
 
-ค่าเริ่มต้นยังเป็น `https://formalys.test:18443` บน loopback ของโฮสต์ หากต้องการชื่อสาธารณะ เช่น `forms.example.com` ให้ตั้งค่าใน `.env` **ก่อนเริ่มบริการครั้งแรก** และดูวิธีย้ายหลังจากนั้นในข้อ 5A.4
+The default is still `https://formalys.test:18443` on the host loopback. To use a public name such as `forms.example.com`, set it in `.env` **before you first start the service**. To change it later, see step 5A.4.
 
-> **สถานะ: ยังเป็น DEV sandbox** ใครก็ตามที่เข้าถึง URL จะเห็นหน้าลงชื่อเข้าใช้ ควรใส่ Cloudflare Access หรือ Tailscale ACL ไว้หน้าเสมอ และยังใช้ได้กับข้อมูลสังเคราะห์เท่านั้น
+> **Status: still a DEV sandbox.** Anyone who can reach the URL sees the sign-in page. Always put Cloudflare Access or a Tailscale ACL in front of it. Use synthetic data only.
 
-**5A.1 ไฟล์ `.env`**
+**5A.1 The `.env` file**
 
 ```bash
 cp .env.example .env
 ```
 
-| ตัวแปร | ค่าเริ่มต้น | ความหมาย |
+| Variable | Default | Meaning |
 |---|---|---|
-| `FORMALYS_PROJECT` | `formalys-<FORMALYS_INSTANCE>` (ปิดไว้ใน `.env.example`) | ชื่อ Compose project ซึ่งขึ้นต้นชื่อ volume (`<ชื่อ>_state`) ตั้งเฉพาะเมื่อต้องการชื่ออื่น ชุดติดตั้งแต่ละชุดบนเครื่องเดียวกันต้องมีชื่อไม่ซ้ำกัน |
-| `FORMALYS_TUNNEL_METRICS_PORT` | `20241` | พอร์ต metrics ของ `cloudflared` บน loopback ถ้ามีหลาย instance ที่รัน tunnel ของตัวเอง ต้องตั้งให้ไม่ซ้ำกัน |
-| `FORMALYS_INSTANCE` | `home` | ชื่อ instance ใช้ 1–48 ตัวอักษร ขึ้นต้นด้วย a–z ตามด้วย a–z 0–9 `_` หรือ `-` บันทึกตอนเริ่มครั้งแรกและเปลี่ยนภายหลังไม่ได้ |
-| `FORMALYS_ENV` | `DEV` | `DEV`, `UAT` หรือ `PROD` บันทึกตอนเริ่มครั้งแรกและเปลี่ยนภายหลังไม่ได้ |
-| `FORMALYS_ORIGIN` | `https://formalys.test:18443` | `https://HOST` หรือ `https://HOST:PORT` ชื่อ DNS ตัวพิมพ์เล็กอย่างน้อยสองส่วน (TLD ใดก็ได้) พอร์ต 443 ไม่รับ ให้เขียนแบบไม่มีพอร์ตแทน ไม่รับ IP address และไม่รับส่วนท้ายสุดที่เป็นตัวเลขล้วน |
-| `FORMALYS_MODE` | `tls` | `tls` ให้บริการ HTTPS ด้วยใบรับรองของ Home, `proxy` ให้บริการ HTTP ธรรมดาสำหรับ reverse proxy บนเครื่องเดียวกัน |
-| `FORMALYS_LISTEN` | `127.0.0.1:18443` | `ADDR:PORT` พอร์ต 1024 ขึ้นไป ต้องระบุเมื่อ origin ไม่มีพอร์ตหรือพอร์ตต่ำกว่า 1024 โหมด `proxy` รับเฉพาะ loopback |
-| `TUNNEL_TOKEN` | placeholder | โทเคนของ Cloudflare Tunnel ใช้เฉพาะ profile `tunnel` **เป็นความลับ ห้าม commit `.env` และห้ามใส่โทเคนจริงในไฟล์ `.env.example`** |
+| `FORMALYS_PROJECT` | `formalys-<FORMALYS_INSTANCE>` (commented out in `.env.example`) | The Compose project name, which prefixes the volume name (`<name>_state`). Set it only if you want a different name. Each kit on the same machine must have a unique name. |
+| `FORMALYS_TUNNEL_METRICS_PORT` | `20241` | The `cloudflared` metrics port on loopback. If several instances run their own tunnel, give each a unique value. |
+| `FORMALYS_INSTANCE` | `home` | The instance name. Use 1 to 48 characters. It starts with a-z, followed by a-z, 0-9, `_` or `-`. It is saved at first start and cannot be changed later. |
+| `FORMALYS_ENV` | `DEV` | `DEV`, `UAT` or `PROD`. It is saved at first start and cannot be changed later. |
+| `FORMALYS_ORIGIN` | `https://formalys.test:18443` | `https://HOST` or `https://HOST:PORT`. The host must be a lowercase DNS name with at least two labels (any TLD). Port 443 is not accepted: write the origin without a port instead. IP addresses are not accepted. A final label that is all digits is not accepted. |
+| `FORMALYS_MODE` | `tls` | `tls` serves HTTPS with the Home certificate. `proxy` serves plain HTTP for a reverse proxy on the same machine. |
+| `FORMALYS_LISTEN` | `127.0.0.1:18443` | `ADDR:PORT`, port 1024 or higher. You must set it when the origin has no port or a port below 1024. `proxy` mode accepts loopback only. |
+| `TUNNEL_TOKEN` | placeholder | The Cloudflare Tunnel token. It is used only by the `tunnel` profile. **It is a secret. Never commit `.env`, and never put a real token in `.env.example`.** |
 
-ค่าเหล่านี้ รวมทั้ง `FORMALYS_INSTANCE` และ `FORMALYS_ENV` ถูกอ่านและบันทึกไว้ในข้อมูลของ Home ตอนเริ่มครั้งแรก หลังจากนั้นบริการใช้ค่าที่บันทึกไว้ ถ้าค่าใน `.env` ไม่ตรงกับที่บันทึกไว้ บริการจะไม่เริ่มและแจ้งข้อผิดพลาด ในเวอร์ชันนี้ยังไม่มีคำสั่งเปลี่ยนโหมดหรือ listen บนข้อมูลที่มีอยู่แล้ว
+Home reads these values, including `FORMALYS_INSTANCE` and `FORMALYS_ENV`, and saves them in its data at first start. After that, the service uses the saved values. If a value in `.env` does not match the saved one, the service refuses to start and reports an error. This version has no command to change the mode or the listen address on existing data.
 
-**5A.2 โหมด proxy**
+**5A.2 Proxy mode**
 
-ตั้ง `FORMALYS_MODE=proxy` และ `FORMALYS_LISTEN=127.0.0.1:18080` แล้วเริ่มบริการตามปกติ Formalys จะรัน `serve-proxy` และตรวจสุขภาพด้วย HTTP ธรรมดาไปยัง listen address โดยส่ง `Host` เป็นชื่อ origin ฝั่ง proxy ต้องส่ง `Host` เดิมต่อไปและให้เบราว์เซอร์เข้าถึงผ่าน HTTPS Formalys ไม่เชื่อ header `X-Forwarded-*`
+Set `FORMALYS_MODE=proxy` and `FORMALYS_LISTEN=127.0.0.1:18080`, then start the service as usual. Formalys runs `serve-proxy` and checks health with plain HTTP to the listen address, sending the origin name as `Host`. The proxy must pass the original `Host` through and let browsers reach it over HTTPS. Formalys does not trust `X-Forwarded-*` headers.
 
-**5A.3 Cloudflare Tunnel (ไม่บังคับ)**
+**5A.3 Cloudflare Tunnel (optional)**
 
-1. ใน Cloudflare Zero Trust สร้าง tunnel และเพิ่ม public hostname: `forms.example.com` ไปยัง service `http://127.0.0.1:18080`
-2. ตั้ง `FORMALYS_ORIGIN=https://forms.example.com`, `FORMALYS_MODE=proxy`, `FORMALYS_LISTEN=127.0.0.1:18080` และใส่ `TUNNEL_TOKEN` ใน `.env` (ค่าจริงห้าม commit)
-3. เริ่มบริการพร้อม tunnel:
+1. In Cloudflare Zero Trust, create a tunnel and add a public hostname: `forms.example.com` pointing to the service `http://127.0.0.1:18080`.
+2. In `.env`, set `FORMALYS_ORIGIN=https://forms.example.com`, `FORMALYS_MODE=proxy` and `FORMALYS_LISTEN=127.0.0.1:18080`, and add `TUNNEL_TOKEN`. Never commit the real value.
+3. Start the service with the tunnel:
    ```bash
    docker compose -p formalys-home --profile tunnel up -d --wait
    ```
-   คอนเทนเนอร์ `cloudflared` ใช้ image `cloudflare/cloudflared:2026.12.2` แบบ host network จึงเข้าถึง `127.0.0.1:18080` ได้ และไม่มีการเปิดพอร์ตขาเข้า
-4. **แนะนำให้ตั้ง Cloudflare Access** สำหรับ `forms.example.com` และอนุญาตเฉพาะผู้ใช้ที่ต้องการ
-5. ทดสอบ:
+   The `cloudflared` container uses the image `cloudflare/cloudflared:2026.12.2` on the host network. It can reach `127.0.0.1:18080`, and no inbound port is opened.
+4. **Set up Cloudflare Access** for `forms.example.com` and allow only the users who need it.
+5. Test:
    ```bash
    curl -sS -H 'Host: forms.example.com' http://127.0.0.1:18080/api/context
    curl -sS https://forms.example.com/api/context
    ```
-   ผลที่ถูกต้องคือ `{"env":"DEV","instance":"home","origin":"https://forms.example.com"}`
+   The correct result is `{"env":"DEV","instance":"home","origin":"https://forms.example.com"}`.
 
-การใช้ Tailscale Serve หรือ Caddy และขั้นตอนย้าย origin แบบ offline อยู่ใน [docs/public-access.md](../../docs/public-access.md) ซึ่งเป็นภาษาอังกฤษ
+Tailscale Serve, Caddy and the offline steps to move the origin are in [docs/public-access.md](../../docs/public-access.md).
 
-**5A.4 ย้าย origin ของข้อมูลที่มีอยู่ (`move-origin`)**
+**5A.4 Move the origin of existing data (`move-origin`)**
 
-คำสั่งนี้เปลี่ยน origin ที่บันทึกไว้เมื่อบริการหยุดอยู่เท่านั้น จะเพิกถอน session ทั้งหมด แต่คีย์เข้าใช้งานยังใช้ได้ โหมดและ listen ไม่เปลี่ยน ถ้าชื่อโฮสต์เปลี่ยนในโหมด `tls` ระบบจะสร้าง CA และใบรับรองใหม่ ต้องดึง `ca.crt` ใหม่ตามหัวข้อ 2.3 backup ที่สร้างก่อนย้ายยังมี origin เดิม `verify-backup` และ `recover` ยังรับได้และแสดงหมายเหตุ สำเนาที่กู้คืนต้องรัน `formalys-web origin-move` ก่อนนำไปใช้
+This command changes the saved origin, and only while the service is stopped. It revokes all sessions, but sign-in keys keep working. The mode and listen address do not change. If the host name changes in `tls` mode, the system creates a new CA and certificate, so fetch `ca.crt` again as in section 2.3. A backup made before the move still has the old origin. `verify-backup` and `recover` still accept it and print a note. A recovered copy must run `formalys-web origin-move` before you use it.
 
-1. หยุดบริการและสำรองข้อมูล:
+1. Stop the service and back up the data:
    ```bash
    docker compose -p formalys-home stop formalys
    docker compose -p formalys-home run --rm --no-deps formalys backup
    ```
-2. แก้ `.env` เป็น `FORMALYS_ORIGIN=https://forms.example.com` (แก้ก่อนหรือหลังคำสั่งย้ายก็ได้) แล้วรันคำสั่งย้าย:
+2. Edit `.env` to `FORMALYS_ORIGIN=https://forms.example.com` (before or after the move command), then run the move command:
    ```bash
    docker compose -p formalys-home run --rm --no-deps formalys move-origin https://forms.example.com
    ```
-3. เริ่มบริการ:
+3. Start the service:
    ```bash
    docker compose -p formalys-home up -d --wait
    ```
-4. ถ้าโหมดเป็น `tls` และชื่อเปลี่ยน ให้ดึง `ca.crt` ใหม่ตามหัวข้อ 2.3 แล้วทดสอบตามหัวข้อ 2.4 ด้วย origin ใหม่
+4. If the mode is `tls` and the name changed, fetch `ca.crt` again as in section 2.3, then test as in section 2.4 with the new origin.
 
-ระหว่างย้าย `FORMALYS_ORIGIN` จะเป็น origin เดิมหรือ origin ใหม่ก็ได้ แต่ก่อน `up` ครั้งถัดไปต้องเป็น origin ใหม่ ไม่อย่างนั้นการเริ่มจะถูกปฏิเสธ ให้แก้ `.env` แล้วลองใหม่
+During the move, `FORMALYS_ORIGIN` can be the old or the new origin. Before the next `up`, it must be the new origin. Otherwise the start is refused. Fix `.env` and try again.
 
-healthcheck ของ Compose เรียก `entrypoint.sh health` ซึ่งใช้ได้ทั้งโหมด `tls` และ `proxy` และ `cloudflared` เปิด metrics ไว้ที่ `127.0.0.1:${FORMALYS_TUNNEL_METRICS_PORT}` (ค่าเริ่มต้น `20241`) เท่านั้น
+The Compose health check runs `entrypoint.sh health`, which works in both `tls` and `proxy` mode. `cloudflared` exposes metrics only on `127.0.0.1:${FORMALYS_TUNNEL_METRICS_PORT}` (default `20241`).
 
 ---
 
-## 5B. หลาย instance บนเครื่องเดียว (0.30.0)
+## 5B. Several instances on one machine (0.30.0)
 
-เครื่องเดียวรันได้หลาย instance เช่น DEV, UAT และ PROD แต่ละ instance มี origin พอร์ต listen ข้อมูล key backup และ tunnel ของตัวเอง
+One machine can run several instances, such as DEV, UAT and PROD. Each instance has its own origin, listen port, data, keys, backups and tunnel.
 
-- ทำสำเนาโฟลเดอร์ชุดติดตั้งหนึ่งชุดต่อหนึ่ง instance ในแต่ละชุดให้มี `.env` ของตัวเอง โดยตั้ง `FORMALYS_INSTANCE`, `FORMALYS_ENV`, `FORMALYS_ORIGIN`, `FORMALYS_MODE`, `FORMALYS_LISTEN` และ (ถ้ารัน tunnel ของตัวเอง) `FORMALYS_TUNNEL_METRICS_PORT` ให้ไม่ซ้ำกับชุดอื่น
-- `FORMALYS_INSTANCE` และ `FORMALYS_ENV` ต้องมีใน `.env` ทุกชุด เพราะ Compose ส่งค่าเหล่านี้เข้าคอนเทนเนอร์เสมอ
-- ชุด Compose ใช้ host network ดังนั้นแต่ละชุดต้องมีพอร์ต `FORMALYS_LISTEN` ของตัวเอง
-- ใช้ `TUNNEL_TOKEN` แยกต่อ instance หรือใช้ `cloudflared` ตัวเดียวที่มี ingress rule หลายข้อ
-- ขั้นตอน ตัวอย่างคำสั่ง การตรวจสอบ และรายการตรวจก่อนใช้งานอยู่ใน [docs/public-access.md](../../docs/public-access.md#several-instances-on-one-server-0300)
+- Make one copy of the kit folder per instance. Give each copy its own `.env`. Set `FORMALYS_INSTANCE`, `FORMALYS_ENV`, `FORMALYS_ORIGIN`, `FORMALYS_MODE` and `FORMALYS_LISTEN` so they differ from every other kit. If the instance runs its own tunnel, also set `FORMALYS_TUNNEL_METRICS_PORT` to a unique value.
+- `FORMALYS_INSTANCE` and `FORMALYS_ENV` must be in every `.env`, because Compose always passes them into the container.
+- The Compose kit uses the host network, so each kit needs its own `FORMALYS_LISTEN` port.
+- Use a separate `TUNNEL_TOKEN` for each instance, or use one `cloudflared` with several ingress rules.
+- The steps, example commands, checks and the pre-use checklist are in [docs/public-access.md](../../docs/public-access.md#several-instances-on-one-server-0300).
 
-## 6. ใบรับรอง CA และ TLS
+## 6. CA certificate and TLS
 
-- ตอน `init` ระบบสร้าง CA ชั่วคราว เซ็นใบรับรองเซิร์ฟเวอร์สำหรับ `formalys.test` แล้ว **ลบ private key ของ CA ทิ้ง**
-- ที่เก็บถาวรมีเพียง `ca.crt` (สาธารณะ) และ `server.crt` / `server.key` (ของเซิร์ฟเวอร์ ทั้งสองอยู่ใน volume ภายใต้ `/data/home/tls/`)
-- `server.key` เป็นความลับ ห้ามคัดลอกออกจากคอนเทนเนอร์หรือ volume และห้ามนำไปไว้ในอิมเมจหรือ git
-- เครื่องที่จะเชื่อถือบริการนี้ต้องนำเข้าเฉพาะ `ca.crt` เข้า browser profile ทดสอบเท่านั้น ห้ามนำเข้าไฟล์อื่น
-- ระบบไม่ออกใบรับรองใหม่ให้อัตโนมัติ เมื่อใบรับรองเซิร์ฟเวอร์หมดอายุ ผู้ดูแลต้องตัดสินใจเองว่าจะเริ่ม instance ใหม่ด้วย volume ใหม่หรือไม่ (ดูข้อจำกัดในหัวข้อ 11)
-- ถ้า `move-origin` เปลี่ยนชื่อโฮสต์ในโหมด `tls` ระบบจะสร้าง CA และใบรับรองใหม่ ต้องดึง `ca.crt` ใหม่และนำเข้า profile ทดสอบอีกครั้ง
-- ห้ามปิดการตรวจใบรับรองทุกกรณี ไม่ว่าจะใช้ `curl -k`, `--insecure` หรือสวิตช์ของเบราว์เซอร์
+- During `init`, the system creates a temporary CA, signs a server certificate for `formalys.test`, and then **deletes the CA private key**.
+- Only `ca.crt` (public) and `server.crt` / `server.key` (the server's own files) are kept. All of them live in the volume under `/data/home/tls/`.
+- `server.key` is a secret. Never copy it out of the container or volume, and never put it in an image or in git.
+- A machine that will trust this service must import only `ca.crt`, and only into a test browser profile. Never import any other file.
+- The system does not renew certificates automatically. When the server certificate expires, the administrator decides whether to start a new instance with a new volume (see the limits in section 11).
+- If `move-origin` changes the host name in `tls` mode, the system creates a new CA and certificate. Fetch `ca.crt` again and import it into the test profile again.
+- Never disable certificate checking, whether with `curl -k`, `--insecure` or a browser switch.
 
 ---
 
 ## 7. Backup
 
-Backup ต้องทำขณะบริการหยุดเท่านั้น เพื่อให้ไฟล์ฐานข้อมูลสอดคล้องกัน คำสั่ง backup จะปฏิเสธการทำงานถ้าเซิร์ฟเวอร์ยังทำงานอยู่
+Take a backup only while the service is stopped, so the database files stay consistent. The backup command refuses to run while the server is running.
 
-**7.1 หยุดบริการ**
+**7.1 Stop the service**
 
 ```bash
 docker compose -p formalys-home stop formalys
 ```
 
-**7.2 สร้าง backup**
+**7.2 Create the backup**
 
 ```bash
 docker compose -p formalys-home run --rm --no-deps formalys backup
 ```
 
-ผลลัพธ์จะพิมพ์บรรทัด `backup: <path>` โดย path อยู่ภายใน volume ใต้ `/data/home/backups/formalys-<เวลา UTC>` ซึ่งเป็นรูปแบบเดียวกับชุด native (พฤติกรรมของคำสั่ง `backup` ไม่เปลี่ยนใน 0.7.0) หากต้องการตรวจสอบหรือเตรียมไฟล์กู้คืนจาก backup นี้ ให้ดูหัวข้อ 8 (หมายเหตุ: `verify-backup` และ `recover` รับเฉพาะ backup แบบไฟล์เดี่ยวที่ไม่มีไฟล์ sidecar เช่น `-wal`, `-shm`, `-journal` และต้องมี schema ตรงกับ `formalys-web` ที่ใช้งานอยู่ คือ schema 9 สำหรับ 0.19, schema 8 สำหรับ 0.18, schema 7 สำหรับ 0.17 และ schema 6 สำหรับ 0.13 ถึง 0.16)
+The output prints a line `backup: <path>`. The path is inside the volume, under `/data/home/backups/formalys-<UTC time>`. This is the same format as the native kit (the `backup` command did not change in 0.7.0). To verify a backup or prepare a recovery file from it, see section 8. Note that `verify-backup` and `recover` accept only a single-file backup with no sidecar files such as `-wal`, `-shm` or `-journal`. The backup schema must also match the running `formalys-web`: schema 9 for 0.19, schema 8 for 0.18, schema 7 for 0.17, and schema 6 for 0.13 to 0.16.
 
-**7.3 เริ่มบริการกลับ**
+**7.3 Start the service again**
 
 ```bash
 docker compose -p formalys-home up -d --wait
 ```
 
-**7.4 คัดลอก backup ออกจาก volume (แนะนำ)**
+**7.4 Copy the backup out of the volume (recommended)**
 
-Backup ที่อยู่แค่ใน volume เดียวกันจะหายไปพร้อมกับ volume จึงควรคัดลอกไปเก็บนอกเครื่องหรือบนดิสก์อื่น
+A backup that stays in the same volume is lost together with the volume. Copy it to another machine or another disk.
 
 ```bash
 umask 077
@@ -292,26 +302,26 @@ mkdir ./offhost-backup
 docker compose -p formalys-home cp formalys:/data/home/backups/. ./offhost-backup/
 ```
 
-ย้ายสำเนาไปเก็บนอกเครื่องในที่ปลอดภัย คำสั่งนี้ยังไม่ได้ทดสอบกับ Docker Engine จริง
+Move the copy to a safe place off the machine. This command has not been tested on a real Docker Engine.
 
-สำเนานี้มีเฉพาะฐานข้อมูลและไฟล์ประกอบของ SQLite ไม่มีใบรับรองหรือไฟล์คีย์ หากต้องการกู้ทั้งระบบ ให้หยุดบริการและเก็บสำเนา `/data/home` ทั้งชุดแยกไว้แบบเข้ารหัส ห้ามส่งคีย์ผ่านแชตหรือเก็บใน Git
+This copy holds only the SQLite database and its companion files. It has no certificates or key files. To be able to restore the whole system, stop the service and keep a separate, encrypted copy of the whole `/data/home` directory. Never send keys through chat or store them in Git.
 
-**ข้อควรระวัง**
+**Cautions**
 
-- ไฟล์ backup มีฐานข้อมูลและอาจมี key หรือ metadata ที่ละเอียดอ่อน จัดเก็บแบบจำกัดสิทธิ์ (`0600` / `0700`) และห้ามนำเข้า git
-- ควรทำ backup ก่อนอัปเกรดทุกครั้ง และก่อนลบหรือย้ายบริการ
-- ไม่มีการ backup อัตโนมัติ ผู้ดูแลต้องกำหนดรอบเอง
+- A backup file holds the database and may hold keys or sensitive metadata. Store it with restricted permissions (`0600` / `0700`), and never add it to git.
+- Take a backup before every upgrade, and before you delete or move the service.
+- There are no automatic backups. The administrator must set a schedule.
 
 ---
 
-## 8. ตรวจสอบ backup, เตรียมไฟล์กู้คืน (0.7.0) และ Restore / Rollback
+## 8. Verify a backup, prepare a recovery file (0.7.0), and restore or roll back
 
-ตั้งแต่เวอร์ชัน **0.7.0** entrypoint ของ Compose ส่งต่อคำสั่ง `verify-backup <NAME>` และ `recover <NAME>` ไปยัง `./formalys-home` เพื่อตรวจและเตรียมไฟล์ฐานข้อมูลแบบ offline จาก **backup ที่เชื่อถือได้ซึ่งสร้างขณะบริการหยุดแล้ว (trusted stopped backup)** ของข้อมูลสังเคราะห์ใน state ส่วนตัวเท่านั้น
+Since version **0.7.0**, the Compose entrypoint passes the commands `verify-backup <NAME>` and `recover <NAME>` to `./formalys-home`. They check and prepare the database file offline. They work only on a **trusted stopped backup** of synthetic data in a private state, which means a backup made while the service was stopped.
 
-### 8.1 เงื่อนไขและรูปแบบชื่อ backup
+### 8.1 Conditions and backup name format
 
-- ต้องเป็น Home ที่ `init` ไว้แล้ว และ**หยุดบริการอยู่เท่านั้น** คำสั่งจะถือ lock ของ launcher และปฏิเสธหากเซิร์ฟเวอร์ยังทำงานอยู่ มี PID ที่ยังทำงาน หรือพอร์ต listen ที่บันทึกไว้ (ค่าเริ่มต้น `127.0.0.1:18443`) ยังถูกใช้งาน
-- `<NAME>` ต้องเป็น**ชื่อโฟลเดอร์ basename เท่านั้น** ใต้ `/data/home/backups/` ตามรูปแบบ `formalys-YYYYMMDDTHHMMSSZ` (อาจมี `-<ตัวเลข>` ต่อท้าย เช่น `formalys-20261219T060000Z` หรือ `formalys-20261219T060000Z-12345`) ระบบปฏิเสธ path ที่มี `/`, `..` หรือ symlink
+- Home must already be initialized, and the service **must be stopped**. The command takes the launcher lock. It refuses to run if the server is running, if a live PID exists, or if the saved listen port (default `127.0.0.1:18443`) is in use.
+- `<NAME>` must be **only the folder's basename** under `/data/home/backups/`, in the format `formalys-YYYYMMDDTHHMMSSZ`. A `-<number>` suffix is allowed, for example `formalys-20261219T060000Z` or `formalys-20261219T060000Z-12345`. The system rejects any path that contains `/`, `..` or a symlink.
 
 ```bash
 docker compose -p formalys-home stop formalys
@@ -319,136 +329,147 @@ docker compose -p formalys-home run --rm --no-deps formalys verify-backup formal
 docker compose -p formalys-home run --rm --no-deps formalys recover formalys-20261219T060000Z
 ```
 
-### 8.2 การทำงานของ `verify-backup <NAME>` และ `recover <NAME>`
+### 8.2 What `verify-backup <NAME>` and `recover <NAME>` do
 
-- **`verify-backup <NAME>`**: ตรวจเฉพาะไฟล์ `/data/home/backups/<NAME>/formalys.db` โดยคัดลอกไปตรวจในไฟล์ชั่วคราวส่วนตัวด้วย Python 3 stdlib (`sqlite3`) และปฏิเสธหากพบ symlink, ไฟล์ไม่ปกติ, ไฟล์แปลกปลอม, ไฟล์ sidecar ของ SQLite (`-wal`, `-shm`, `-journal`), ฐานข้อมูลเสียหาย (`integrity_check` / `foreign_key_check` ไม่ผ่าน), schema ไม่ตรงกับ `formalys-web` ที่ใช้งานอยู่ (ใช้ schema 9 สำหรับ 0.19, schema 8 สำหรับ 0.18, schema 7 สำหรับ 0.17 และ schema 6 สำหรับ 0.13 ถึง 0.16) หรือตารางไม่ครบ (`web_identity`, `forms`, `principals`, `sessions`, `events`, `records`, `catalogs`, `import_previews`, `form_history` และ `saved_views` ใน schema 6), ฟอร์มปัจจุบันไม่สอดคล้องกับ `form_history`, ตัวตน Home ไม่ตรง (`home`, `DEV` และ origin ที่บันทึกไว้ ค่าเริ่มต้นคือ `https://formalys.test:18443`) หรือ digest ของคีย์ `alice` (`designer`, `inventory`) ไม่ตรงกับ**คีย์ปัจจุบัน** (`/data/home/alice-designer.key`)
-  - **ไม่แก้ไข**ไฟล์ backup ต้นทางและไม่แก้ไขฐานข้อมูลที่ใช้งานอยู่ และไม่พิมพ์ความลับหรือข้อมูลดิบจากฐานข้อมูลลง log
-- **`recover <NAME>`**: รันการตรวจทั้งหมดเหมือน `verify-backup <NAME>` แล้วสร้างไฟล์ฐานข้อมูลใหม่ที่ทำความสะอาดแล้ว**เฉพาะที่** `/data/home/recovered/<NAME>/formalys.db` (สิทธิ์ `0600` ภายในไดเรกทอรีส่วนตัว `0700`)
-  - **ไม่เขียนทับ**: ปฏิเสธหาก `/data/home/recovered/<NAME>` มีอยู่แล้ว
-  - **ล้างข้อมูลชั่วคราวในสำเนาที่กู้คืนเท่านั้น**: ล้างตาราง `sessions`, `import_previews` และ `change_previews` เพื่อป้องกันการนำเซสชันหรือ preview ที่ค้างอยู่กลับมาใช้
-  - **คงข้อมูลหลักไว้**: เก็บ `records`, `events`, สิทธิ์/บทบาท (`principals` และ grants), `forms`, `catalogs`, `form_history` และ `saved_views` ตามสภาพ ณ เวลาที่ทำ backup
-  - **ไม่แก้ไข** backup ต้นทางและไม่แตะฐานข้อมูลจริง และ**ไม่สลับมาใช้งานอัตโนมัติ (no automatic activation)**
+- **`verify-backup <NAME>`**: checks only the file `/data/home/backups/<NAME>/formalys.db`. It copies the file to a private temporary file and checks it with the Python 3 standard library (`sqlite3`). It rejects the backup if it finds any of these:
+  - a symlink, an irregular file, or a foreign file;
+  - SQLite sidecar files (`-wal`, `-shm`, `-journal`);
+  - a corrupt database (`integrity_check` or `foreign_key_check` fails);
+  - a schema that does not match the running `formalys-web` (schema 9 for 0.19, schema 8 for 0.18, schema 7 for 0.17, and schema 6 for 0.13 to 0.16);
+  - missing tables (`web_identity`, `forms`, `principals`, `sessions`, `events`, `records`, `catalogs`, `import_previews`, `form_history` and, in schema 6, `saved_views`);
+  - a current form that does not match `form_history`;
+  - a Home identity that does not match (`home`, `DEV` and the saved origin, default `https://formalys.test:18443`);
+  - a digest of the `alice` key (`designer`, `inventory`) that does not match the **current key** (`/data/home/alice-designer.key`).
 
-### 8.3 ความเสี่ยงจากสิทธิ์ที่ถูกย้อนกลับและข้อจำกัดสำคัญ
+  The command **does not modify** the source backup file or the live database. It does not print secrets or raw database content to the log.
+- **`recover <NAME>`**: runs every check that `verify-backup <NAME>` runs. It then creates a new, cleaned database file **only at** `/data/home/recovered/<NAME>/formalys.db` (permissions `0600` inside a private `0700` directory).
+  - **No overwrite**: it refuses to run if `/data/home/recovered/<NAME>` already exists.
+  - **Clears temporary data in the recovered copy only**: it empties the `sessions`, `import_previews` and `change_previews` tables, so old sessions and previews cannot come back.
+  - **Keeps the core data**: it keeps `records`, `events`, permissions and roles (`principals` and grants), `forms`, `catalogs`, `form_history` and `saved_views` exactly as they were when the backup was made.
+  - **It does not modify** the source backup, it does not touch the live database, and it **does not activate the copy automatically**.
 
-- **ความเสี่ยงจากบทบาทและสิทธิ์ที่ถูกย้อนกลับ (Restored roles & grants risks)**: เนื่องจากไฟล์ที่กู้คืนคงตาราง `principals` (บทบาท `role`, สิทธิ์ `app_admin`, สิทธิ์ `editor` ของ viewer และ key digest) ตามเวลาที่ทำ backup หากนำไฟล์ที่กู้คืนมาสลับใช้งานจริง **คีย์ผู้ใช้ สิทธิ์ app-admin หรือสิทธิ์แก้ไขข้อมูลของ viewer ที่ถูกเพิกถอน ลดสิทธิ์ หรือหมุนเวียนไปหลังเวลา backup จะกลับมามีผลอีกครั้ง** แม้ `sessions` และ `import_previews` จะถูกล้างแล้ว (บังคับให้ลงชื่อเข้าใช้ใหม่และ preview ใหม่) แต่คีย์เดิมที่ยังอยู่ใน backup จะลงชื่อเข้าใช้ได้อีกทันทีหลังเปิดใช้งาน ผู้ดูแลจึงต้องตรวจสอบรายชื่อผู้ใช้และสิทธิ์ทันทีหลังเปิดใช้งาน และเพิกถอนหรือออกคีย์ใหม่ตามความจำเป็น
-- **ต้องตรงกับคีย์ปัจจุบัน**: ทั้งสองคำสั่งตรวจเทียบกับ `/data/home/alice-designer.key` ปัจจุบัน backup จาก volume/instance อื่น จากก่อนสร้าง state ใหม่ หรือจากก่อนเปลี่ยนคีย์ `alice` จะถูกปฏิเสธ
-- **รับเฉพาะ trusted stopped backup แบบสะอาด**: ใช้ได้กับ backup ส่วนตัวที่สร้างขณะหยุดของข้อมูลสังเคราะห์เท่านั้น ห้ามใช้กับไฟล์ SQLite จากแหล่งที่ไม่น่าเชื่อถือ ไม่รองรับ hot backup, backup ที่ schema ไม่ตรงกับ `formalys-web` ที่ใช้งานอยู่ หรือ backup ที่มีไฟล์ sidecar (`-wal`, `-shm`, `-journal`)
-- **backup schema 5 กับชุด 0.13 และ 0.14**: ชุด 0.13 และ 0.14 ไม่รับ backup ที่เป็น schema 5 และจะแจ้ง `database is not schema version 6` ให้เลือกทำอย่างใดอย่างหนึ่ง (ก) ใช้ชุด 0.12 รันคำสั่ง `verify-backup` และ `recover` กับ backup นั้น แล้วสลับใช้ไฟล์ที่กู้คืนตามหัวข้อ 8.4 และตรวจสิทธิ์ตามหัวข้อ 8.3 จากนั้นจึงเริ่มบริการด้วย 0.13 หรือ 0.14 ซึ่งจะอัปเกรดเป็น schema 6 หรือ (ข) หยุดบริการ สร้าง backup ใหม่ด้วยคำสั่ง `backup` แล้วเริ่มบริการด้วย 0.13 หรือ 0.14 บนฐานข้อมูลเดิมโดยตรง ซึ่งจะอัปเกรดเป็น schema 6 ตอนเปิดครั้งแรก
-- **กู้คืนเฉพาะฐานข้อมูล**: ไม่ตรวจและไม่กู้คืนไฟล์ใบรับรอง TLS (`tls/ca.crt`, `tls/server.crt`, `tls/server.key`) หรือไฟล์คีย์ `alice-designer.key`
+### 8.3 Restored-permission risks and key limits
 
-### 8.4 การสลับใช้งานด้วยตนเอง (Manual activation) และ Rollback
+- **Restored roles and grants risk**: the recovered file keeps the `principals` table as it was at backup time. This includes `role`, `app_admin` rights, a viewer's `editor` right and key digests. If you switch the recovered file into use, **user keys, app-admin rights or viewer edit rights that were revoked, reduced or rotated after the backup time take effect again.** The `sessions` and `import_previews` tables are cleared, so everyone must sign in again and make new previews. But an old key that is still in the backup can sign in again as soon as you activate the file. After activation, the administrator must review the user list and permissions at once, and revoke or reissue keys as needed.
+- **Must match the current key**: both commands check against the current `/data/home/alice-designer.key`. They reject a backup from another volume or instance, from before the state was recreated, or from before the `alice` key changed.
+- **Only clean, trusted stopped backups**: use these commands only on private backups of synthetic data made while the service was stopped. Never use them on SQLite files from an untrusted source. They do not support hot backups, backups whose schema does not match the running `formalys-web`, or backups that have sidecar files (`-wal`, `-shm`, `-journal`).
+- **Schema 5 backups with the 0.13 and 0.14 kits**: the 0.13 and 0.14 kits do not accept a schema 5 backup and report `database is not schema version 6`. Choose one of two options. (a) Use the 0.12 kit to run `verify-backup` and `recover` on that backup, switch to the recovered file as in section 8.4, check permissions as in section 8.3, and then start the service with 0.13 or 0.14, which upgrades it to schema 6. Or (b) stop the service, create a new backup with the `backup` command, and start the service with 0.13 or 0.14 directly on the existing database. That upgrades it to schema 6 at first start.
+- **Database only**: the commands do not check or restore the TLS certificate files (`tls/ca.crt`, `tls/server.crt`, `tls/server.key`) or the key file `alice-designer.key`.
 
-ใช้เมื่อผู้ดูแลตัดสินใจเปิดใช้งานไฟล์จาก `/data/home/recovered/<NAME>/formalys.db` หรือต้องย้อนข้อมูลกลับ/ย้อนเวอร์ชัน การสลับไฟล์จะทับข้อมูลปัจจุบันทั้งหมดที่บันทึกไว้หลัง backup
+### 8.4 Manual activation and rollback
 
-1. หยุดบริการ: `docker compose -p formalys-home stop formalys`
-2. เก็บสำเนาสถานะปัจจุบันทั้งชุดก่อนกู้ วิธีนี้ใช้กับ volume เดิมที่ยังมีคีย์และใบรับรองตรงกับฐานข้อมูลเท่านั้น
-3. ใช้บัญชีเจ้าของข้อมูล UID/GID 10001 ย้ายไฟล์ `formalys.db` รวมถึงไฟล์ `-wal`, `-shm`, `-journal` ที่มีอยู่ออกจาก `/data/home` ไปเก็บในไดเรกทอรีสำรองใหม่ จากนั้นคัดลอกไฟล์ที่กู้คืน `/data/home/recovered/<NAME>/formalys.db` (หรือไฟล์จาก backup ชุดเดียวกันในกรณี rollback ไปเวอร์ชันก่อนหน้า) มาวางเป็น `/data/home/formalys.db` ตั้งสิทธิ์ไฟล์เป็น `0600` และตรวจเจ้าของก่อนเปิดบริการ ห้ามผสมไฟล์ sidecar จากฐานข้อมูลเดิมกับไฟล์ที่กู้คืน
-4. ถ้าต้อง rollback เวอร์ชัน ให้นำ package เวอร์ชันเก่ากลับมาและ build ใหม่ (ดูหัวข้อ 9) **ห้ามเปิดฐานข้อมูลที่เวอร์ชันใหม่เปิดแล้วด้วยเวอร์ชันเก่า** ต้อง restore backup ก่อนเสมอ
-5. เริ่มบริการ: `docker compose -p formalys-home up -d --build --wait` แล้วตรวจด้วยข้อ 2.4 จากนั้นตรวจสอบบทบาท สิทธิ์ และคีย์ของผู้ใช้ทันทีตามข้อ 8.3
+Use this when the administrator decides to activate the file from `/data/home/recovered/<NAME>/formalys.db`, or needs to roll data or the version back. Switching files overwrites all current data saved after the backup.
+
+1. Stop the service: `docker compose -p formalys-home stop formalys`
+2. Keep a copy of the whole current state before you restore. This method works only with the original volume, whose keys and certificates still match the database.
+3. As the data owner (UID/GID 10001), move `formalys.db`, plus any `-wal`, `-shm` and `-journal` files, out of `/data/home` into a new backup directory. Then copy the recovered file `/data/home/recovered/<NAME>/formalys.db` (or, for a rollback to an earlier version, the file from the same backup) to `/data/home/formalys.db`. Set the file permissions to `0600` and check the owner before you start the service. Never mix sidecar files from the old database with the recovered file.
+4. To roll back the version, bring back the older package and rebuild (see section 9). **Never open a database that a newer version has already opened with an older version.** Always restore a backup first.
+5. Start the service: `docker compose -p formalys-home up -d --build --wait`. Check it as in step 2.4. Then review user roles, permissions and keys at once, as in section 8.3.
 
 ---
 
-## 9. การอัปเกรดภายใน Docker
+## 9. Upgrading inside Docker
 
-ชุดนี้ไม่ย้ายข้อมูลจาก Native เข้า Docker แต่จะอัปเกรด schema ใน volume เมื่อเปิดฐานข้อมูลที่รองรับ เมื่อมีการอัปเกรดไบนารี ผู้ดูแลต้องทำตามลำดับนี้
+This kit does not move data from the native kit into Docker. It does upgrade the schema in the volume when it opens a supported database. When you upgrade the binary, the administrator must follow this order:
 
-1. อ่าน release notes และ CHANGELOG ของเวอร์ชันใหม่ เพื่อดูว่ามีการเปลี่ยน schema หรือไม่
-2. หยุดบริการและทำ backup ตามหัวข้อ 7 ทุกครั้ง แม้จะไม่แน่ใจว่ามีการเปลี่ยน schema
-3. เก็บชุดติดตั้งเก่าไว้ (ทั้งโฟลเดอร์หรือ archive) เพื่อใช้ rollback
-4. แตกชุดติดตั้งใหม่ วาง `formalys-web` ใหม่ตาม package แล้วรัน
+1. Read the release notes and the CHANGELOG of the new version to see whether the schema changes.
+2. Stop the service and take a backup as described in section 7. Do this every time, even if you are not sure the schema changes.
+3. Keep the old kit (the whole folder or an archive) for rollback.
+4. Unpack the new kit, put the new `formalys-web` in place as the package describes, and run:
    ```bash
    docker compose -p formalys-home up -d --build --wait
    ```
-5. ตรวจสุขภาพตามข้อ 2.4 และลงชื่อเข้าใช้ด้วย key เดิม
-6. เก็บ backup ไว้จนกว่าจะยืนยันว่า Home instance ใช้งานได้ปกติ
+5. Check health as in step 2.4 and sign in with the same key.
+6. Keep the backup until you confirm that the Home instance works normally.
 
-**การอัปเกรดจาก 0.28 เป็น 0.29** ไม่มีการเปลี่ยน schema (ยังเป็น web schema 10) ข้อมูลเดิมที่ยังไม่มีไฟล์ตั้งค่าจะใช้ค่าเริ่มต้นเดิม ให้หยุดบริการและสำรองข้อมูลก่อน แล้วแทนที่ไฟล์ในชุดติดตั้งด้วยชุด 0.29 ไม่ต้องแก้ volume หากต้องการเปลี่ยน origin ให้ใช้หัวข้อ 5A.4
+**Upgrading from 0.28 to 0.29** does not change the schema (it stays web schema 10). Existing data that has no config file uses the same defaults as before. Stop the service and back up first. Then replace the files in the kit with the 0.29 kit. You do not need to edit the volume. To change the origin, use section 5A.4.
 
-**การอัปเกรดจาก 0.29 เป็น 0.30** ไม่มีการเปลี่ยน schema (ยังเป็น web schema 10) และไม่ต้องแก้ volume ไฟล์ `config` เดิมที่ไม่มีบรรทัด `instance` และ `env` จะถูกอ่านเป็น `home` และ `DEV` และไม่ถูกเขียนทับตอนเริ่มบริการ ให้คง `.env` เดิมได้ (ถ้ามี `FORMALYS_PROJECT=formalys-home` ก็ใช้ได้ ถ้าไม่มี ค่าเริ่มต้นของ instance `home` ก็เป็น `formalys-home` เหมือนกัน) อย่าเปลี่ยนชื่อ project หรือ `FORMALYS_INSTANCE` ของชุดเดิม เพราะ Compose จะใช้ volume ใหม่ที่ว่างเปล่า ให้หยุดบริการและสำรองข้อมูลก่อน แล้วแทนที่ไฟล์ในชุดติดตั้งด้วยชุด 0.30
+**Upgrading from 0.29 to 0.30** does not change the schema (it stays web schema 10) and needs no volume edits. An existing `config` file with no `instance` and `env` lines is read as `home` and `DEV`, and it is not overwritten when the service starts. You can keep your existing `.env`. `FORMALYS_PROJECT=formalys-home` works if it is set. If it is not set, the default for the `home` instance is `formalys-home` as well. Do not change the project name or `FORMALYS_INSTANCE` of an existing kit, because Compose would use a new, empty volume. Stop the service and back up first. Then replace the files in the kit with the 0.30 kit.
 
-**การอัปเกรดจาก 0.18 เป็น 0.19** เมื่อเปิดฐานข้อมูลด้วยไบนารี 0.19 ครั้งแรก ระบบจะอัปเกรด schema 8 เป็น 9 ในธุรกรรมเดียว การผูก Core และข้อมูลของแต่ละแอปยังอยู่ครบ ให้หยุดบริการและเก็บ backup พร้อมชุด Compose 0.18 ก่อนอัปเกรด ใช้ชุด 0.18 ตรวจและกู้คืน backup ก่อนอัปเกรด หลังตรวจแอปในชุด 0.19 แล้วให้สร้างและตรวจ backup ใหม่ การย้อนเวอร์ชัน Core ของแอปใน 0.19 ใช้คำสั่ง preview และ apply ของผู้ดูแลระบบ
+**Upgrading from 0.18 to 0.19**: when you first open the database with the 0.19 binary, the system upgrades schema 8 to 9 in a single transaction. Core bindings and each app's data stay intact. Before you upgrade, stop the service and keep a backup together with the 0.18 Compose kit. Use the 0.18 kit to verify and restore backups made before the upgrade. After you check the apps in the 0.19 kit, create and verify a new backup. To roll back an app's Core version in 0.19, use the administrator's preview and apply commands.
 
-**การอัปเกรดจาก 0.17 เป็น 0.18** เมื่อเปิดบริการด้วย image 0.18 ครั้งแรก ฐานข้อมูลจะอัปเกรดจาก schema 7 เป็น 8 ในธุรกรรมเดียว ฟอร์มเดิมยังทำงานแยกกันจนกว่าผู้ดูแลจะผูกกับ core และยังใช้ ID ฟิลด์ ข้อมูล ประวัติ มุมมองที่บันทึกไว้ และสิทธิ์เดิม เก็บ backup ก่อนอัปเกรดและชุด Compose 0.17 สำหรับกู้คืน แล้วสร้าง backup ใหม่สำหรับชุด 0.18 หลังตรวจข้อมูล
+**Upgrading from 0.17 to 0.18**: when you first start the service with the 0.18 image, the database upgrades from schema 7 to 8 in a single transaction. Existing forms keep working separately until an administrator binds them to a core. They keep their field IDs, data, history, saved views and permissions. Keep a backup taken before the upgrade and the 0.17 Compose kit for restoring. After you check the data, create a new backup for the 0.18 kit.
 
-**การอัปเกรดจาก 0.16 เป็น 0.17** เมื่อเปิดบริการด้วย image 0.17 ครั้งแรก ฐานข้อมูลใน volume เดิมจะอัปเกรดจาก schema 6 เป็น 7 ในธุรกรรมเดียว เก็บ backup ที่สร้างขณะหยุดบริการและชุด Compose 0.16 ไว้สำหรับ rollback ใช้ชุด 0.16 กับ `verify-backup` และ `recover` ของ backup ก่อนอัปเกรด หลังตรวจข้อมูลแล้วให้สร้าง backup ใหม่สำหรับชุด 0.17
+**Upgrading from 0.16 to 0.17**: when you first start the service with the 0.17 image, the database in the existing volume upgrades from schema 6 to 7 in a single transaction. Keep a backup made while the service was stopped, and keep the 0.16 Compose kit, for rollback. Use the 0.16 kit with `verify-backup` and `recover` for backups made before the upgrade. After you check the data, create a new backup for the 0.17 kit.
 
-**0.16.0 ใช้ web schema 6 เดิม** (ผู้ออกแบบ `DEV` แก้ไขฟอร์มที่มีรายการแล้วได้แบบเข้ากันได้: เปลี่ยนชื่อฟิลด์ ทำฟิลด์ที่บังคับให้เป็นไม่บังคับ เพิ่มตัวเลือกต่อท้ายฟิลด์ choice และเพิ่มฟิลด์ไม่บังคับต่อท้าย รายการเดิมจะได้ค่าว่างในคอลัมน์ใหม่ ส่วนการเปลี่ยนแปลงที่ไม่เข้ากันยังถูกปฏิเสธด้วย `409`) โดยไม่มีการ migrate ฐานข้อมูล และใช้ launcher `formalys-home` ชุดเดิมโดยไม่ต้องแก้ไขคำสั่งใด ๆ
+**0.16.0 keeps web schema 6.** A `DEV` designer can make compatible edits to a form that already has records: rename a field, make a required field optional, add options to the end of a choice field, and add optional fields at the end. Existing records get an empty value in the new columns. Incompatible changes are still rejected with `409`. There is no database migration, and the existing `formalys-home` launcher works without any command changes.
 
-**0.15.0 ใช้ web schema 6 เดิม** (เพิ่มวงจรชีวิต viewer ในหน้า App Admin สำหรับ app-admin ใน `DEV` ผ่าน `POST /api/members/manage`: สร้าง viewer พร้อมแสดงคีย์ครั้งเดียว หมุนเวียนคีย์ที่ลงชื่อออกจาก session ทันที และลบ viewer โดยใช้ตาราง `principals` / `sessions` / `import_previews` เดิมและไม่มีการ migrate ฐานข้อมูล) และใช้ launcher `formalys-home` กับ entrypoint ชุดเดิมโดยไม่ต้องแก้ไขคำสั่งใด ๆ เมื่ออัปเกรดจาก 0.14.0 ให้ทำตามลำดับข้อ 1–6 ข้างต้นได้ทันที
+**0.15.0 keeps web schema 6.** It adds viewer lifecycle management on the App Admin page for app-admins in `DEV`, through `POST /api/members/manage`. An app-admin can create a viewer (the key is shown once), rotate a key (which signs the viewer out of their sessions at once) and delete a viewer. It uses the existing `principals` / `sessions` / `import_previews` tables, and there is no database migration. It uses the existing `formalys-home` launcher and entrypoint without any command changes. When you upgrade from 0.14.0, you can follow steps 1 to 6 above directly.
 
-**0.14.0 ใช้ web schema 6 เดิม** (เพิ่มการนำเข้าข้อมูลรายการจากไฟล์ CSV แบบ preview ก่อนยืนยันในหน้า Records โดยใช้ตาราง `import_previews` เดิมและไม่มีการ migrate ฐานข้อมูล) และใช้ launcher ชุดเดิมโดยไม่ต้องแก้ไขคำสั่งใด ๆ เมื่ออัปเกรดจาก 0.13.0 ให้ทำตามลำดับข้อ 1–6 ข้างต้นได้ทันที ส่วนการอัปเกรดข้ามจาก 0.12.0 มา 0.14.0 จะอัปเกรดฐานข้อมูลจาก schema 5 เป็น schema 6 ตอนเปิดครั้งแรกเช่นเดียวกับ 0.13.0
+**0.14.0 keeps web schema 6.** It adds CSV import of record data on the Records page, with a preview before you confirm. It uses the existing `import_previews` table, and there is no database migration. It uses the existing launcher without any command changes. When you upgrade from 0.13.0, you can follow steps 1 to 6 above directly. If you upgrade from 0.12.0 straight to 0.14.0, the database upgrades from schema 5 to schema 6 at first start, just as it does with 0.13.0.
 
-**0.13.0 ย้าย schema 5 เป็น schema 6** โดยเพิ่มตาราง `saved_views` ที่ว่างเปล่า ฐานข้อมูล schema 0, 3 หรือ 4 จะผ่าน schema 5 ไปเป็น 6 ในการอัปเกรดครั้งเดียว ข้อมูลรายการ แคตตาล็อก form history และ key ไม่เปลี่ยน เมื่ออัปเกรดจาก 0.12 ให้ทำตามลำดับข้อ 1–6 ข้างต้น และหลังจาก 0.13 หรือ 0.14 เปิดไฟล์แล้ว ห้ามเปิดไฟล์นั้นด้วย 0.12 อีก
+**0.13.0 moves schema 5 to schema 6** by adding an empty `saved_views` table. A database at schema 0, 3 or 4 passes through schema 5 to 6 in a single upgrade. Record data, catalogs, form history and keys do not change. When you upgrade from 0.12, follow steps 1 to 6 above. After 0.13 or 0.14 has opened the file, never open it with 0.12 again.
 
-**ชุด compose ไม่แชร์ข้อมูลกับชุด native** ชุด native เก็บข้อมูลใน `$HOME/.local/share/formalys-home` ส่วนชุดนี้เก็บใน volume ของ Docker การย้ายข้อมูลจาก native มาที่ compose (หรือกลับกัน) เป็นงานแยกต่างหากที่ต้องทำแบบ offline โดยผู้ดูแลเป็นผู้ตัดสินใจ ชุดนี้ไม่ทำให้อัตโนมัติ
+**The Compose kit does not share data with the native kit.** The native kit keeps its data in `$HOME/.local/share/formalys-home`. This kit keeps its data in a Docker volume. Moving data from native to Compose (or the other way) is a separate offline task that the administrator decides on. This kit does not automate it.
 
 ---
 
-## 10. การแก้ปัญหาเบื้องต้น
+## 10. Basic troubleshooting
 
-| อาการ | สิ่งที่ควรตรวจ |
+| Symptom | What to check |
 |---|---|
-| `up --wait` หมดเวลาหรือคอนเทนเนอร์ไม่ healthy | `ps`, แล้ว `logs --tail=200 formalys` ตรวจว่าพอร์ต 18443 ถูกโปรแกรมอื่นใช้อยู่บนโฮสต์หรือไม่ (`ss -ltnp | grep 18443`) |
-| `curl` ได้ใบรับรองไม่ถูกต้อง | ใช้ `ca.crt` ที่ดึงจากคอนเทนเนอร์ปัจจุบัน ไม่ใช่ไฟล์จากชุดอื่น และ `--resolve` ตรงกับชื่อ `formalys.test:18443` |
-| เบราว์เซอร์แจ้งว่าไม่น่าเชื่อถือ | ตรวจว่า import เฉพาะ `ca.crt` ใน profile ทดสอบ และ hosts มีบรรทัด `127.0.0.1 formalys.test` |
-| ข้อมูลหายหรือ key ไม่ตรง | ตรวจว่าใช้ `-p formalys-<instance>` ให้ตรงกับชุด (`formalys-home` สำหรับ `home`) และ `docker volume ls` มี `formalys-<instance>_state` ตัวเดียวต่อ instance ห้ามสร้าง volume ใหม่ทับเอง |
-| `up` แจ้งว่า origin หรือโหมดไม่ตรงกับที่บันทึก | ค่าใน `.env` ไม่ตรงกับค่าที่บันทึกไว้ ให้แก้ `.env` ให้ตรงกับค่าเดิม หรือย้าย origin ตามหัวข้อ 5A.4 |
-| หลังรีบูตเครื่องบริการไม่ทำงาน | `docker compose -p formalys-home up -d --wait` (ไม่ต้องรัน `init` ซ้ำ) |
+| `up --wait` times out, or the container is not healthy | Run `ps`, then `logs --tail=200 formalys`. Check whether another program on the host already uses port 18443 (`ss -ltnp | grep 18443`). |
+| `curl` reports an invalid certificate | Use the `ca.crt` fetched from the current container, not a file from another kit. Make sure `--resolve` matches the name `formalys.test:18443`. |
+| The browser says the site is not trusted | Check that you imported only `ca.crt` into the test profile, and that hosts has the line `127.0.0.1 formalys.test`. |
+| Data is missing or the key does not match | Check that `-p formalys-<instance>` matches the kit (`formalys-home` for `home`), and that `docker volume ls` shows exactly one `formalys-<instance>_state` per instance. Never create a new volume on top of it yourself. |
+| `up` reports that the origin or mode does not match the saved one | The value in `.env` does not match the saved value. Edit `.env` to match the original, or move the origin as in section 5A.4. |
+| The service is not running after a machine reboot | Run `docker compose -p formalys-home up -d --wait` (you do not need to run `init` again). |
 
 ---
 
-## 11. ความปลอดภัยและขอบเขต
+## 11. Security and limits
 
-**ขอบเขตการเข้าถึง**
-- บริการใช้ `network_mode: host` และไม่มี `ports:` ที่เปิดให้เครือข่าย ค่าเริ่มต้นฟังที่ `127.0.0.1:18443` ค่าอื่นตั้งได้เฉพาะผ่าน `FORMALYS_LISTEN` ตามหัวข้อ 5A
-- ไม่มีการปิดการตรวจ TLS ในทุกเส้นทาง
-- การเข้าถึงจากภายนอกทำได้ผ่าน SSH tunnel ตามหัวข้อ 5 หรือ origin สาธารณะตามหัวข้อ 5A เท่านั้น origin สาธารณะยังเป็น DEV sandbox จึงควรใส่ Cloudflare Access หรือ Tailscale ACL ไว้หน้า
-- ไฟล์ `.env` และ `TUNNEL_TOKEN` เป็นความลับ ห้าม commit และห้ามวางในแชท
+**Access scope**
+- The service uses `network_mode: host` and has no `ports:` that open to the network. By default it listens on `127.0.0.1:18443`. You can change this only through `FORMALYS_LISTEN`, as in section 5A.
+- TLS checking is never disabled on any path.
+- You can reach the service from outside only through an SSH tunnel (section 5) or a public origin (section 5A). A public origin is still a DEV sandbox, so put Cloudflare Access or a Tailscale ACL in front of it.
+- The `.env` file and `TUNNEL_TOKEN` are secrets. Never commit them, and never paste them into chat.
 
-**ความลับและ build context**
-- `.dockerignore` และ build context แบบ allowlist ทำให้ไฟล์ key ฐานข้อมูล ใบรับรอง และ backup ไม่ถูกส่งเข้า image
-- key ของผู้ออกแบบ (designer key) พิมพ์ออกมาเฉพาะจากคำสั่ง `key` และไม่ถูกบันทึกใน log
-- ห้ามนำ `server.key`, designer key, private key ใด ๆ หรือ backup ไปไว้ใน git, ticket, chat หรือไฟล์ที่ซิงก์
+**Secrets and the build context**
+- The `.dockerignore` file and the allowlist build context keep key files, the database, certificates and backups out of the image.
+- The designer key is printed only by the `key` command. It is never written to a log.
+- Never put `server.key`, the designer key, any private key or any backup in git, tickets, chat or synced files.
 
-**สิทธิ์และการแยกข้อมูล**
-- คอนเทนเนอร์รันด้วยผู้ใช้ `nonroot` ตัว volume `state` ถูกเตรียมให้ uid นั้นเป็นเจ้าของผ่าน copy-up ตอนสร้าง volume ครั้งแรก
-- สิทธิ์ของ Docker (`docker` group) เทียบเท่า root ผู้ที่เข้าถึงเครื่องได้จึงอ่านข้อมูลใน volume ได้ทั้งหมด
-- ข้อมูลไม่ได้เข้ารหัสขณะพัก (at rest) ผู้ดูแลเครื่องจึงเป็นผู้มีสิทธิ์เข้าถึงข้อมูลได้เสมอ
-- ระบบนี้ไม่ใช่ระบบป้องกันการดัดแปลงโดยเจ้าของเครื่องเอง
+**Permissions and data separation**
+- The container runs as the `nonroot` user. The `state` volume is prepared so that this UID owns it, through copy-up when the volume is first created.
+- Docker access (the `docker` group) is equivalent to root. Anyone who can reach the machine this way can read all the data in the volume.
+- Data is not encrypted at rest, so the machine's administrator can always access it.
+- This system does not protect against tampering by the machine's own owner.
 
-**ข้อจำกัด**
-- ใช้ข้อมูลสังเคราะห์เท่านั้น
-- รองรับหนึ่ง Home instance ต่อโฮสต์ เพราะ origin และพอร์ตคงที่
-- ไม่มีการเชื่อมต่อ EMU ไม่มี deploy ออกภายนอก และไม่มีการแจ้งเตือนหรือ monitoring
-- ไม่มีการย้ายข้อมูลจากชุด native โดยอัตโนมัติ และไม่มีการต่ออายุใบรับรองโดยอัตโนมัติ
-- หน้า Report ใน Records มีส่วนสรุป (Summary) ตั้งแต่ 0.10.0 ที่แสดงจำนวนค่าของฟิลด์ choice และ checkbox เป็นกราฟแท่ง ใช้กับข้อมูลสังเคราะห์เท่านั้น และไม่บันทึกไว้ในเบราว์เซอร์
-- ตั้งแต่ 0.16.0 ผู้ออกแบบ `DEV` บันทึกการแก้ไขฟอร์มที่เข้ากันได้ได้ขณะมีรายการแล้ว: เปลี่ยนชื่อฟิลด์ ทำฟิลด์ที่บังคับเป็นไม่บังคับ เพิ่มตัวเลือกต่อท้ายฟิลด์ choice และเพิ่มฟิลด์ไม่บังคับต่อท้าย การลบ ย้ายลำดับ เปลี่ยนชนิด ทำให้บังคับ หรือแก้ไขตัวเลือกเดิม ยังถูกปฏิเสธด้วย `409`
-- ตั้งแต่ 0.15.0 app-admin ใน `DEV` จัดการวงจรชีวิต viewer ในแท็บ App Admin ได้ (สร้าง viewer พร้อมคีย์ครั้งเดียว หมุนเวียนคีย์ที่ลงชื่อออกทันที ลบ viewer) ผ่าน `POST /api/members/manage` โดย `UAT`/`PROD` ยังอ่านตารางสมาชิกอย่างเดียว และยังคงใช้ web schema 6 เดิม
-- ตั้งแต่ 0.14.0 ในแผง Transfer ของหน้า Records นำเข้าข้อมูลรายการจากไฟล์ CSV ได้แบบสองขั้นตอน (Preview ก่อน Apply) โดยเพิ่มแถวใหม่ต่อท้ายข้อมูลเดิมเท่านั้น (ไม่ทับข้อมูลเดิม) จำกัดไม่เกิน 100 แถวและ 24,000 ไบต์ ใช้ได้เฉพาะผู้ออกแบบ `DEV` หรือ viewer ใน `DEV` ที่ได้รับสิทธิ์แก้ไขข้อมูล และยังคงใช้ web schema 6 เดิม
-- ตั้งแต่ 0.13.0 ในรายการ Records มี **Views** สำหรับเรียกมุมมองที่บันทึกไว้ (ค้นหา เรียง และกรองค่า) ได้ ผู้ออกแบบ `DEV` เท่านั้นที่บันทึกหรือลบมุมมองได้ จำกัด 20 มุมมองต่อแอป และมุมมองไม่รวมอยู่ในไฟล์ export/import
-- ตั้งแต่ 0.12.0 ในรายการ Records กรองข้อมูลตามค่าของฟิลด์แบบ choice หรือ Yes/No ได้ โดยคลิกค่าในส่วนสรุปของหน้า Report แล้วรายการ Report และไฟล์ CSV จะแสดงเฉพาะค่านั้น
-- ตั้งแต่ 0.11.0 คลิกหัวคอลัมน์ในรายการ Records เพื่อเรียงลำดับข้อมูล และหน้า Report กับไฟล์ CSV จะใช้ลำดับและคำค้นเดียวกับรายการที่แสดงอยู่
-- `verify-backup` และ `recover` ใช้ได้เฉพาะกับ backup ที่เชื่อถือได้ซึ่งสร้างขณะหยุด (schema ตรงกับ `formalys-web` ที่ใช้งานอยู่ เช่น schema 9 สำหรับ 0.19, schema 8 สำหรับ 0.18, schema 7 สำหรับ 0.17 และ schema 6 สำหรับ 0.13 ถึง 0.16 และไม่มี sidecar) ต้องตรงกับคีย์ `alice` ปัจจุบัน ไม่เขียนทับผลลัพธ์เดิมใน `/data/home/recovered/<NAME>` ไม่กู้คืนไฟล์ TLS/คีย์ และไม่สลับใช้งานอัตโนมัติ
-- การสลับใช้ไฟล์ที่กู้คืนจะย้อนบทบาท สิทธิ์ และคีย์ผู้ใช้กลับไปตามเวลาที่ทำ backup จึงต้องตรวจสอบและเพิกถอนสิทธิ์ที่เปลี่ยนภายหลังด้วยตนเอง
-
----
-
-## 12. สถานะการตรวจสอบ
-
-ชุดทดสอบของ 0.30.0 ครอบคลุม `scripts/test-home.sh` (UAT และ PROD ทำงานพร้อมกันบนข้อมูลสังเคราะห์ การอ่าน config ของ 0.29 และ state ที่ไม่มี config การคงชื่อ instance เดิมเมื่อ init ซ้ำโดยไม่ตั้ง `FORMALYS_INSTANCE` และการปฏิเสธ state ของ instance อื่น), `scripts/test-compose.sh` (ตรวจ package แบบ static และรันสอง instance คู่กันแบบ staged) และ `scripts/test-recovery.sh` (backup ของ instance ที่ไม่ใช่ `home`) ผลการรันของรอบ 0.30.0 ระบุไว้ใน release notes ยังไม่ได้ทดสอบ Docker Engine จริง Cloudflare Tunnel จริง และการทดสอบผ่านเบราว์เซอร์จริง
-
-ณ การปล่อย 0.30.0 ผ่านการทดสอบ `scripts/test-home.sh` (รวม UAT และ PROD รันพร้อมกัน), `scripts/test-recovery.sh` และ `scripts/test-compose.sh` แบบ static พร้อมการรันสอง instance ผ่าน entrypoint โดยไม่ใช้ Docker และ ณ การปล่อย 0.29.0 ผ่านการทดสอบบนข้อมูลสังเคราะห์ดังนี้ `scripts/test-home.sh` (รวม proxy mode และ move-origin กับ package จริง), `scripts/public-origin-smoke.py`, `scripts/test-recovery.sh` และ `scripts/test-compose.sh` ในส่วนที่ไม่ต้องใช้ Docker (ตรวจ checksum, โครงสร้าง และรายการไฟล์ 9 ไฟล์) เครื่องทดสอบไม่มี Docker Engine จึงยังไม่ได้ทดสอบ `docker compose config`, การรันคอนเทนเนอร์จริง และ Cloudflare Tunnel จริง รวมถึงการทดสอบผ่านเบราว์เซอร์จริง
-
-ณ การปล่อย 0.7.0 การตรวจในสภาพแวดล้อมที่ไม่มี Docker daemon ครอบคลุม `scripts/test-recovery.sh` (ทดสอบ `verify-backup` และ `recover` ของ `formalys-home` ในไดเรกทอรีชั่วคราวส่วนตัว), การทดสอบ entrypoint จาก path ที่ stage ไว้โดยตรง และการตรวจ `docker compose config` ส่วนการทดสอบ `docker compose up`, `run` (`backup`, `verify-backup`, `recover`) และ `scripts/test-compose.sh` บนเครื่องที่มี Docker Engine จริงยังไม่ได้รันในรอบนี้ ก่อนใช้งานจริงให้ทำขั้นตอนเหล่านี้บนเครื่องทดสอบก่อนเสมอ
+**Limits**
+- Use synthetic data only.
+- Each host supports one Home instance per fixed origin and port.
+- There is no EMU connection, no external deploy, and no alerting or monitoring.
+- There is no automatic data migration from the native kit, and no automatic certificate renewal.
+- Since 0.10.0, the Report page in Records has a Summary section that shows the counts of choice and checkbox field values as a bar chart. It is for synthetic data only, and it is not saved in the browser.
+- Since 0.16.0, a `DEV` designer can save compatible form edits while records exist: rename a field, make a required field optional, add options to the end of a choice field, and add optional fields at the end. Deleting, reordering, changing the type, making a field required, or editing existing options is still rejected with `409`.
+- Since 0.15.0, an app-admin in `DEV` can manage the viewer lifecycle on the App Admin tab (create a viewer with a one-time key, rotate a key and sign the viewer out at once, delete a viewer) through `POST /api/members/manage`. `UAT` and `PROD` still show the member table read-only. This still uses web schema 6.
+- Since 0.14.0, the Transfer panel on the Records page can import record data from a CSV file in two steps (Preview, then Apply). It only appends new rows and never overwrites existing data. It is limited to 100 rows and 24,000 bytes. Only a `DEV` designer, or a `DEV` viewer who has edit rights, can use it. This still uses web schema 6.
+- Since 0.13.0, the Records list has **Views**, which recall saved views (search, sort and value filter). Only a `DEV` designer can save or delete views. The limit is 20 views per app, and views are not included in export or import files.
+- Since 0.12.0, you can filter the Records list by the value of a choice or Yes/No field. Click a value in the Report page summary, and the Report list and the CSV file show only that value.
+- Since 0.11.0, you can click a column header in the Records list to sort the data. The Report page and the CSV file use the same order and search as the list on screen.
+- `verify-backup` and `recover` work only on trusted stopped backups. The schema must match the running `formalys-web` (for example schema 9 for 0.19, schema 8 for 0.18, schema 7 for 0.17, and schema 6 for 0.13 to 0.16), and there must be no sidecar files. The backup must match the current `alice` key. They never overwrite an existing result in `/data/home/recovered/<NAME>`, they do not restore TLS files or keys, and they do not activate the copy automatically.
+- Switching to a recovered file rolls roles, permissions and user keys back to the backup time. You must review the users and revoke any permissions that changed since then.
 
 ---
 
-## 13. การสร้างชุดติดตั้งจากซอร์ส
+## 12. Verification status
 
-สำหรับผู้พัฒนาที่จะ build package เอง (รายละเอียดคำสั่งอยู่ที่ root `README.md`)
+The 0.30.0 test suite covers `scripts/test-home.sh` (UAT and PROD running together on synthetic data, reading 0.29 config and state with no config, keeping the existing instance name when `init` runs again without `FORMALYS_INSTANCE`, and rejecting the state of another instance), `scripts/test-compose.sh` (static package checks and a staged run of two instances side by side) and `scripts/test-recovery.sh` (backups of an instance that is not `home`). The results of the 0.30.0 run are in the release notes. It has not been tested on a real Docker Engine, with a real Cloudflare Tunnel, or in a real browser.
 
-- ต้องมี `formalys-web` เป็นไบนารีสถิต (static) สำหรับ Linux x86_64 ที่ build จากซอร์สด้วย `--locked`
-- ใช้สคริปต์ `scripts/package-compose.sh BINARY VERSION OUTPUT_DIR` เพื่อสร้างไฟล์ `formalys-compose-0.30.0-linux-x86_64.tar.gz` และ checksum archive มี 9 ไฟล์ ได้แก่ `compose.yaml`, `Dockerfile`, `.dockerignore`, `.env.example`, `entrypoint.sh`, `README.md`, `LICENSE`, `formalys-home` และ `formalys-web`
-- ใช้สคริปต์ `scripts/test-compose.sh ARCHIVE` เพื่อตรวจ package และ `scripts/test-recovery.sh BINARY` เพื่อตรวจคำสั่ง `verify-backup` และ `recover` ก่อนนำไปใช้
-- ห้ามนำไบนารีหรือ state ที่ build ไว้ในเครื่องพัฒนาไปใส่ใน git
+At the 0.30.0 release, these tests passed: `scripts/test-home.sh` (including UAT and PROD running together), `scripts/test-recovery.sh`, and `scripts/test-compose.sh` as a static check plus a two-instance run through the entrypoint without Docker. At the 0.29.0 release, these tests passed on synthetic data: `scripts/test-home.sh` (including proxy mode and move-origin with the real package), `scripts/public-origin-smoke.py`, `scripts/test-recovery.sh`, and the parts of `scripts/test-compose.sh` that do not need Docker (checksum, structure and the 9-file list). The test machine has no Docker Engine, so `docker compose config`, a real container run, a real Cloudflare Tunnel and a real browser test were not run.
+
+From 0.32.0, CI also runs the kit on a real Docker Engine (`compose-live` in `.github/workflows/ci.yml`): start, `versions`, an offline update through `update-fetch --file -`, `update-apply` and restart.
+
+At the 0.7.0 release, checks in an environment with no Docker daemon covered `scripts/test-recovery.sh` (testing `verify-backup` and `recover` of `formalys-home` in a private temporary directory), testing the entrypoint from a directly staged path, and checking `docker compose config`. The tests of `docker compose up`, `run` (`backup`, `verify-backup`, `recover`) and `scripts/test-compose.sh` on a machine with a real Docker Engine were not run in that round. Before real use, always do these steps on a test machine first.
+
+---
+
+## 13. Build the kit from source
+
+This section is for developers who build the package themselves. The root `README.md` has the command details.
+
+- You need `formalys-web` as a static Linux x86_64 binary, built from source with `--locked`.
+- Run `scripts/package-compose.sh BINARY VERSION OUTPUT_DIR` to create the file `formalys-compose-VERSION-linux-x86_64.tar.gz` and its checksum. The archive holds `compose.yaml`, `Dockerfile`, `.dockerignore`, `.env.example`, `entrypoint.sh`, `README.md`, `LICENSE`, `formalys-home`, `formalys-web`, `formalys-runner.py`, `build-info.json` and `release-keys/`.
+- Run `scripts/test-compose.sh ARCHIVE` to check the package, and `scripts/test-recovery.sh BINARY` to check the `verify-backup` and `recover` commands before you use them.
+- Never put binaries or state built on a development machine into git.
