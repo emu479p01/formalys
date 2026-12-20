@@ -14,7 +14,10 @@ RUN install -d -o 10001 -g 10001 -m 0700 /data
 # Program files stay root-owned, so the runtime user cannot change them.
 WORKDIR /opt/formalys
 COPY --chmod=0755 entrypoint.sh formalys-home formalys-web ./
-COPY --chmod=0644 LICENSE ./
+COPY --chmod=0644 formalys-runner.py LICENSE ./
+COPY --chmod=0755 release-keys ./release-keys
+# Packager always writes build-info.json. Production builds set test-build false.
+COPY --chmod=0644 build-info.json ./
 
 ENV FORMALYS_HOME=/data/home
 ENV FORMALYS_INSTANCE=home

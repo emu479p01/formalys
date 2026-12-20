@@ -6,6 +6,11 @@
 #   recover        NAME  publish recovered database under recovered/NAME
 #   move-origin    NEW   change the stored origin while the server is stopped
 #   health         container healthcheck against the live /api/context
+#   versions       list staged and selected application versions
+#   update-check   advisory signed-release discovery
+#   update-fetch   stage a signed version from the network or an offline bundle
+#   update-apply   record a pending switch; the next serve completes it
+#   rollback       record a pending return to the previous healthy version
 # Works from whatever directory holds formalys-home and formalys-web.
 set -euo pipefail
 umask 077
@@ -14,7 +19,7 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 export FORMALYS_HOME="${FORMALYS_HOME:-/data/home}"
 
 usage() {
-  echo "usage: entrypoint.sh [serve|backup|verify-backup NAME|recover NAME|move-origin NEW|health]" >&2
+  echo "usage: entrypoint.sh [serve|backup|verify-backup NAME|recover NAME|move-origin NEW|health|versions|update-check|update-fetch|update-apply VERSION|rollback]" >&2
   exit 2
 }
 
@@ -81,6 +86,9 @@ case "$cmd" in
   serve)
     [[ $# -le 1 ]] || usage
     ./formalys-home init
+    if [[ -f ./formalys-runner.py && ! -L ./formalys-runner.py ]]; then
+      exec ./formalys-home serve
+    fi
     read_runtime
     extra=()
     if pass_listen_flag; then
@@ -110,6 +118,26 @@ case "$cmd" in
   health)
     [[ $# -eq 1 ]] || usage
     exec ./formalys-home health
+    ;;
+  versions)
+    shift
+    exec ./formalys-home versions "$@"
+    ;;
+  update-check)
+    [[ $# -eq 1 ]] || usage
+    exec ./formalys-home update-check
+    ;;
+  update-fetch)
+    shift
+    exec ./formalys-home update-fetch "$@"
+    ;;
+  update-apply)
+    [[ $# -eq 2 ]] || usage
+    exec ./formalys-home update-apply "$2"
+    ;;
+  rollback)
+    shift
+    exec ./formalys-home rollback "$@"
     ;;
   *)
     usage
