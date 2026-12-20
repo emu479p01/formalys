@@ -13,7 +13,7 @@ A portable Formalys core does not import an EMU application.
 
 The [original 0.1.0 study](parity-0.1.md) describes the legacy CLI. Its restrictions
 still matter when invoking that CLI. This comparison also covers the HTTPS studio,
-operator tools and installation kits for Formalys `0.28.0` (tested commit `pending 0.28 verification`; builds on the `0.27.0` release `b2fcea6`). The 0.28.0 change adds operator-only SSO account links (`sso-link-apply`, `sso-link-list`, `sso-link-revoke`) for mappings that pass the 0.27 preflight checks. Links are stored on web schema 10 and shown as a read-only **Corporate sign-in** row in My access. There is no SSO login yet, and live SSO remains open.
+operator tools and installation kits for Formalys `0.28.0` (tested commit `0c71512`; builds on the `0.27.0` release `b2fcea6`). The 0.28.0 change adds operator-only SSO account links (`sso-link-apply`, `sso-link-list`, `sso-link-revoke`) for mappings that pass the 0.27 preflight checks. Links are stored on web schema 10 and shown as a read-only **Corporate sign-in** row in My access. There is no SSO login yet, and live SSO remains open.
 The EMU reference is the same inspected source tree at `767906e`, version 1.4.8.
 The numbered sections in the original study give the corresponding EMU source
 paths and test references. Neither product was benchmarked for this update.
@@ -62,11 +62,15 @@ an override requires an authorized edit and a separate save.
 
 ## Evidence and migration gates
 
-- **0.28.0 (tested commit `pending 0.28 verification`).** Operator SSO account
-  links are documented in [SSO account links](sso-links.md), with the
-  [synthetic link plan](../examples/sso-link-plan.json). Test totals, smoke
-  results and the final commit are recorded at 0.28 verification (pending). Live
-  Docker Engine, real-browser visual QA, live SSO login and AI remain open.
+- **Verified on synthetic data at `0c71512` for 0.28.0.** All 260 Rust tests,
+  the Designer DOM suite, 21 HTTPS regression suites (including the new
+  [SSO links smoke](../scripts/sso-links-smoke.py)), nine static HTTPS suites,
+  offline recovery and Home installation passed, and the Home and Compose kits
+  carry the byte-identical static binary. Operator SSO account links are
+  documented in [SSO account links](sso-links.md), with the
+  [synthetic link plan](../examples/sso-link-plan.json). Compose was packaged
+  but not run because Docker Engine is not installed. Live Docker Engine,
+  real-browser visual QA, live SSO login and AI remain open.
 - **Verified on synthetic data at `93b6259` for 0.27.0.** All 243 Rust tests,
   the Designer DOM suite, 19 HTTPS regression suites, seven static HTTPS
   suites, offline recovery, Home installation, and staged Compose checks passed.
