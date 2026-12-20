@@ -42,3 +42,9 @@ python3 scripts/bench.py "${CARGO_TARGET_DIR:-target}/release/formalys"
 - The Linux benchmark harness uses three temporary databases. Each trial includes one deliberate rejection. Measurements include process startup and local I/O. They describe this CLI workload only.
 
 Other scripts in `scripts/` (for example `test-home.sh`, `test-compose.sh`, `public-origin-smoke.py`, `sso-preflight-smoke.py`, `sso-links-smoke.py` and the 0.19 to 0.22 portable core, impact and provenance suites) cover the kits and later features. Their results for each release are recorded in [CHANGELOG.md](../CHANGELOG.md).
+
+## Update tests (0.31)
+
+Run `scripts/test-updates.sh KIT_A.tar.gz BUNDLE_B.tar.gz BUNDLE_BAD.tar.gz TEST_PRIVKEY.pem` on a Linux x86-64 host with Python 3, OpenSSL, curl and the usual Home kit tools. The suite creates private temporary state and synthetic records, exercises offline updates, rollback and recovery, and signs malformed fixtures with the disposable key.
+
+CI must generate a disposable Ed25519 key pair, build kit A with `--test-key` using its public key, and provide a higher-version healthy signed bundle B and a still higher-version signed bundle whose executable exits immediately. Both bundles must use the same test key and the frozen update manifest and archive format. Pass the private key as the fourth argument; keep it out of logs and published artifacts. The suite does not use the production signing key.
