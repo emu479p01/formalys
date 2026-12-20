@@ -1177,8 +1177,9 @@ PY
 
 wait_for_exit() {
   local pid=$1
+  local tries=${2:-60}
   local i
-  for i in $(seq 1 60); do
+  for i in $(seq 1 "$tries"); do
     if ! proc_alive "$pid"; then
       return 0
     fi
@@ -1233,7 +1234,8 @@ cmd_stop() {
   kill -TERM "$pid" || die "failed to signal owned pid ${pid}"
   # Never wait for supervisor exit while holding the control lock.
   exec 9>&-
-  if ! wait_for_exit "$pid"; then
+  # Up to 90 seconds: a running update finishes before the supervisor stops.
+  if ! wait_for_exit "$pid" 360; then
     identity_matches "$pid" "$start" "$exe" "$db" \
       || die "pid ${pid} changed identity before a second signal"
     kill -KILL "$pid" || die "failed to kill owned pid ${pid}"

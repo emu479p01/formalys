@@ -15,7 +15,7 @@ services:
     network_mode: host
     # The supervisor runs in the foreground; init reaps children and forwards signals.
     init: true
-    stop_grace_period: 20s
+    stop_grace_period: 90s
     cap_drop:
       - ALL
     security_opt:

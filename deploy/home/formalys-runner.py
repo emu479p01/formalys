@@ -2130,8 +2130,33 @@ def stop_pid(pid):
         time.sleep(0.1)
 
 
-def recover_orphan(st):
+def open_supervisor_lock(st):
+    """Held by a live supervisor for its whole life and never passed to the
+    web child, so it tells a running supervisor from an orphaned child."""
     ensure_dir(st.run_dir)
+    path = os.path.join(st.run_dir, "supervisor.lock")
+    refuse_symlink(path, "supervisor lock")
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        die("another supervisor is running for this instance")
+    return fd
+
+
+def recover_orphan(st, held=False):
+    ensure_dir(st.run_dir)
+    if not held:
+        fd = open_supervisor_lock(st)
+        try:
+            return _recover_orphan(st)
+        finally:
+            os.close(fd)
+    return _recover_orphan(st)
+
+
+def _recover_orphan(st):
     recorded = None
     start = None
     if os.path.isfile(st.child_pid_path) and not os.path.islink(st.child_pid_path):
@@ -2163,10 +2188,11 @@ def recover_orphan(st):
 
 
 def acquire_lease_recovering(st):
+    # Only the supervisor calls this, while it holds the supervisor lock.
     try:
         return acquire_lease(st, True)
     except RunnerError:
-        recover_orphan(st)
+        recover_orphan(st, held=True)
         return acquire_lease(st, True)
 
 
@@ -2318,6 +2344,76 @@ def web_actor(user, app):
     return {"kind": "web", "uid": None, "user": user, "app": app}
 
 
+FORBIDDEN_AUDIT_INTERVAL = 60
+_forbidden_seen = {}
+_forbidden_lock = threading.Lock()
+
+
+def audit_forbidden(st, conn, req_id, actor, op, target):
+    """Record a refused request, at most once a minute per actor and op, so
+    a signed-in user without a grant cannot flood the audit table."""
+    key = (actor.get("user"), actor.get("app"), op)
+    now = time.monotonic()
+    with _forbidden_lock:
+        last = _forbidden_seen.get(key)
+        if last is not None and now - last < FORBIDDEN_AUDIT_INTERVAL:
+            return
+        _forbidden_seen[key] = now
+        if len(_forbidden_seen) > 4096:
+            _forbidden_seen.clear()
+    try:
+        audit_write(
+            st,
+            conn,
+            {
+                "id": req_id,
+                "actor": web_actor(actor.get("user"), actor.get("app")),
+                "op": op,
+                "phase": "queued",
+                "from": None,
+                "target": target,
+                "txid": None,
+                "error": "forbidden",
+            },
+        )
+        conn.commit()
+    except sqlite3.Error:
+        raise ProtocolError("storage", req_id)
+
+
+def audit_job_outcome(st, conn, job_id):
+    """Make sure every finished browser job has a final audit row."""
+    row = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+    if row is None or row["state"] in ("queued", "running"):
+        return
+    done = conn.execute(
+        "SELECT 1 FROM audit WHERE id=? AND phase='done' LIMIT 1", (job_id,)
+    ).fetchone()
+    if done is not None:
+        return
+    try:
+        actor = json.loads(row["actor"])
+    except (TypeError, ValueError):
+        actor = {}
+    if not isinstance(actor, dict):
+        actor = {}
+    audit_write(
+        st,
+        conn,
+        {
+            "id": job_id,
+            "actor": web_actor(actor.get("user"), actor.get("app")),
+            "op": row["op"],
+            "phase": "done",
+            "from": row["from_ver"],
+            "target": row["target"],
+            "txid": row["txid"],
+            "error": row["error"],
+        },
+    )
+    conn.commit()
+
+
 def audit_cli(st, op, frm, target, txid, error=None, phase="done"):
     conn = updater_connect(st)
     try:
@@ -2387,11 +2483,16 @@ def cmd_update_operator(st, action, user, app):
             digest = principal_digest(st, user, app)
             if digest is None:
                 die("grant requires an existing designer principal in that app")
-            prev = conn.execute(
-                "SELECT generation FROM grants WHERE user=? AND app=?",
-                (user, app),
-            ).fetchone()
-            generation = 1 if prev is None else int(prev["generation"]) + 1
+            # One counter for the whole instance, kept in meta, so a revoke
+            # followed by a new grant never reuses an old generation.
+            prev = conn.execute("SELECT value FROM meta WHERE key='grant_generation'").fetchone()
+            top = conn.execute("SELECT MAX(generation) AS g FROM grants").fetchone()
+            generation = max(int(prev["value"]) if prev else 0, int(top["g"] or 0)) + 1
+            conn.execute(
+                "INSERT INTO meta(key, value) VALUES('grant_generation', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (str(generation),),
+            )
             conn.execute(
                 """
                 INSERT INTO grants(user, app, digest, generation, granted_at)
@@ -2623,17 +2724,17 @@ def latest_obj(st, current):
         parse_version(version)
     except RunnerError:
         return None
-        eligible = False
-        if current:
-            if os.path.isdir(st.release_dir(version)):
-                eligible = version_eligible(st, version, current)
-            else:
-                eligible = not version_gt(current["highest_healthy"], version)
-            try:
-                if version_gt(str(obj.get("min_runner") or "0.0.0"), RUNNER_VERSION):
-                    eligible = False
-            except RunnerError:
+    eligible = False
+    if current:
+        if os.path.isdir(st.release_dir(version)):
+            eligible = version_eligible(st, version, current)
+        else:
+            eligible = not version_gt(current["highest_healthy"], version)
+        try:
+            if version_gt(str(obj.get("min_runner") or "0.0.0"), RUNNER_VERSION):
                 eligible = False
+        except RunnerError:
+            eligible = False
     return {
         "version": version,
         "min_runner": obj.get("min_runner"),
@@ -2757,8 +2858,10 @@ def send_reply(conn, obj):
 
 def read_exact(conn, size, idle, total):
     deadline = time.time() + total
-    data = b""
-    while len(data) < size:
+    data = bytearray(size)
+    view = memoryview(data)
+    got = 0
+    while got < size:
         remaining = deadline - time.time()
         if remaining <= 0:
             raise ProtocolError("timeout")
@@ -2766,11 +2869,11 @@ def read_exact(conn, size, idle, total):
         ready, _, _ = select.select([conn], [], [], wait)
         if not ready:
             raise ProtocolError("timeout")
-        chunk = conn.recv(min(1024 * 1024, size - len(data)))
-        if not chunk:
+        n = conn.recv_into(view[got:], min(1024 * 1024, size - got))
+        if not n:
             raise ProtocolError("bad_request")
-        data += chunk
-    return data
+        got += n
+    return bytes(data)
 
 
 def read_request_line(conn):
@@ -3482,24 +3585,7 @@ def admit_job(sup, conn, req, upload_sha=None):
             raise ProtocolError("id_expired", req["id"])
     generation = live_grant(st=sup.st, conn=conn, user=req["actor"]["user"], app=req["actor"]["app"])
     if generation is None:
-        try:
-            audit_write(
-                sup.st,
-                conn,
-                {
-                    "id": req["id"],
-                    "actor": web_actor(req["actor"]["user"], req["actor"]["app"]),
-                    "op": req["op"],
-                    "phase": "queued",
-                    "from": None,
-                    "target": req["args"].get("version"),
-                    "txid": None,
-                    "error": "forbidden",
-                },
-            )
-            conn.commit()
-        except sqlite3.Error:
-            raise ProtocolError("storage", req["id"])
+        audit_forbidden(sup.st, conn, req["id"], req["actor"], req["op"], req["args"].get("version"))
         raise ProtocolError("forbidden", req["id"])
     current = load_current(sup.st)
     frm = current["current"] if current else None
@@ -3538,94 +3624,6 @@ def handle_status(sup, conn_db, req):
     return payload
 
 
-def handle_connection(sup, conn):
-    conn.settimeout(ADMIT_TIMEOUT)
-    req_id = None
-    try:
-        if not sup.peer_allowed(conn):
-            raise ProtocolError("forbidden")
-        if sup.blocked:
-            raise ProtocolError("unavailable")
-        line = read_request_line(conn)
-        req = parse_request(line)
-        req_id = req["id"]
-        with sup.db_lock:
-            db = updater_connect(sup.st)
-            try:
-                if req["op"] == "status":
-                    result = handle_status(sup, db, req)
-                    send_reply(conn, reply_ok(req_id, result))
-                    return
-                if req["op"] == "upload":
-                    existing = lookup_dedup(db, req, None)
-                    # Upload intent includes sha256, so a first lookup without the body
-                    # only conflicts when actor/op/args already differ.
-                    row = db.execute("SELECT * FROM requests WHERE id=?", (req["id"],)).fetchone()
-                    if row is not None:
-                        if row["actor"] != canonical_json(req["actor"]) or row["op"] != req["op"] or row["args"] != canonical_json(req["args"]):
-                            raise ProtocolError("id_conflict", req_id)
-                    generation = live_grant(sup.st, db, req["actor"]["user"], req["actor"]["app"])
-                    if generation is None:
-                        raise ProtocolError("forbidden", req_id)
-                    if row is None and not id_in_window(req_id):
-                        raise ProtocolError("id_expired", req_id)
-                    if row is None and sup.job_busy:
-                        raise ProtocolError("busy", req_id)
-                    if row is None:
-                        sup.job_busy = True
-                    send_reply(conn, reply_ok(req_id, {"ready": True}))
-                    try:
-                        blob = read_exact(conn, req["args"]["size"], UPLOAD_IDLE, UPLOAD_TOTAL)
-                    except ProtocolError:
-                        if row is None:
-                            sup.job_busy = False
-                        raise
-                    digest = sha256_bytes(blob)
-                    if row is not None:
-                        if (row["upload_sha256"] or "") != digest:
-                            raise ProtocolError("id_conflict", req_id)
-                        send_reply(conn, reply_ok(req_id, json.loads(row["result"])))
-                        return
-                    generation = live_grant(sup.st, db, req["actor"]["user"], req["actor"]["app"])
-                    if generation is None:
-                        sup.job_busy = False
-                        raise ProtocolError("forbidden", req_id)
-                    job = admit_job(sup, db, req, digest)
-                    send_reply(conn, reply_ok(req_id, job))
-                    try:
-                        run_stage_job(sup, db, req, blob)
-                    finally:
-                        sup.job_busy = False
-                    return
-                job = admit_job(sup, db, req, None)
-                send_reply(conn, reply_ok(req_id, job))
-                if job["state"] != "queued":
-                    return
-                sup.job_busy = True
-            finally:
-                db.close()
-        # Run the accepted job after the receipt is sent. Status stays on this loop
-        # only if we dispatched; here we run inline after reply so a second
-        # connection is accepted by the outer select while... actually this
-        # function is called from the main loop, so we must not block status.
-        # The caller starts a worker for mutating ops.
-    except ProtocolError as exc:
-        try:
-            send_reply(conn, reply_err(exc.req_id or req_id, exc.code))
-        except OSError:
-            pass
-    except Exception:
-        try:
-            send_reply(conn, reply_err(req_id, "storage"))
-        except OSError:
-            pass
-    finally:
-        try:
-            conn.close()
-        except OSError:
-            pass
-
-
 def worker_job(sup, req):
     db = updater_connect(sup.st)
     try:
@@ -3639,6 +3637,10 @@ def worker_job(sup, req):
         except Exception:
             pass
     finally:
+        try:
+            audit_job_outcome(sup.st, db, req.get("id"))
+        except Exception:
+            pass
         db.close()
         sup.release_job()
 
@@ -3672,24 +3674,7 @@ def dispatch_connection(sup, conn):
                         raise ProtocolError("id_conflict", req_id)
                 generation = live_grant(sup.st, db, req["actor"]["user"], req["actor"]["app"])
                 if generation is None:
-                    try:
-                        audit_write(
-                            sup.st,
-                            db,
-                            {
-                                "id": req_id,
-                                "actor": web_actor(req["actor"]["user"], req["actor"]["app"]),
-                                "op": "upload",
-                                "phase": "queued",
-                                "from": None,
-                                "target": None,
-                                "txid": None,
-                                "error": "forbidden",
-                            },
-                        )
-                        db.commit()
-                    except sqlite3.Error:
-                        raise ProtocolError("storage", req_id)
+                    audit_forbidden(sup.st, db, req_id, req["actor"], "upload", None)
                     raise ProtocolError("forbidden", req_id)
                 if row is None and not id_in_window(req_id):
                     raise ProtocolError("id_expired", req_id)
@@ -3747,6 +3732,9 @@ def dispatch_connection(sup, conn):
                     return
                 sup.release_job()
                 return
+            if live_grant(sup.st, db, req["actor"]["user"], req["actor"]["app"]) is None:
+                audit_forbidden(sup.st, db, req_id, req["actor"], req["op"], req["args"].get("version"))
+                raise ProtocolError("forbidden", req_id)
             existing = lookup_dedup(db, req, None)
             if existing is not None:
                 send_reply(conn, reply_ok(req_id, existing))
@@ -3797,6 +3785,10 @@ def _upload_worker(sup, req, blob):
         except Exception:
             pass
     finally:
+        try:
+            audit_job_outcome(sup.st, db, req.get("id"))
+        except Exception:
+            pass
         db.close()
         sup.release_job()
 
@@ -3811,6 +3803,13 @@ def run_supervisor(st, detach=False, ready_fd=None):
         ready_fd = int(ready_fd_env)
 
     def handle(signum, _frame):
+        # During an apply or rollback, let the job reach its end instead of
+        # killing the trial child (a healthy update would be reported as
+        # failed). A second signal stops at once; a kill falls back to
+        # startup recovery from current.json.
+        if (sup.job_busy or sup.job_lock.locked()) and not getattr(sup, "stop_requested", False):
+            sup.stop_requested = True
+            return
         sup.stop_flag = True
         proc = sup.child
         if proc is not None and proc.poll() is None:
@@ -3823,7 +3822,8 @@ def run_supervisor(st, detach=False, ready_fd=None):
     signal.signal(signal.SIGINT, handle)
     failed = False
     try:
-        recover_orphan(st)
+        sup.supervisor_lock_fd = open_supervisor_lock(st)
+        recover_orphan(st, held=True)
         sup.lease_fd = acquire_lease_recovering(st)
         clean_spool(st)
         ensure_dir(st.log_dir)
@@ -3856,6 +3856,8 @@ def run_supervisor(st, detach=False, ready_fd=None):
             os.close(ready_fd)
             ready_fd = None
         while not sup.stop_flag:
+            if getattr(sup, "stop_requested", False) and not sup.job_busy and not sup.job_lock.locked():
+                break
             child = sup.child
             if child is not None and child.poll() is not None and not sup.job_lock.locked() and not sup.job_busy and not sup.blocked:
                 break
