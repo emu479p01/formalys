@@ -506,7 +506,7 @@ fn refuses_database_with_recovery_files_or_unsupported_format() {
     fs::remove_file(journal).unwrap();
 
     let db = Connection::open(&path).unwrap();
-    db.pragma_update(None, "user_version", 10).unwrap();
+    db.pragma_update(None, "user_version", 11).unwrap();
     drop(db);
     let before = fs::read(&path).unwrap();
     let output = preflight(&s.db, DEV, &bytes);

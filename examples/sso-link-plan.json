@@ -1,0 +1,19 @@
+{
+  "format": "formalys.sso-mapping-plan.v1",
+  "mappings": [
+    {
+      "issuer": "https://idp.example.test",
+      "subject": "opaque-subject-0101",
+      "user": "alice",
+      "app": "inventory",
+      "expected_role": "designer"
+    },
+    {
+      "issuer": "https://idp.example.test",
+      "subject": "opaque-subject-0102",
+      "user": "bob",
+      "app": "inventory",
+      "expected_role": "viewer"
+    }
+  ]
+}

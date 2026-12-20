@@ -378,7 +378,7 @@ fn an_existing_schema_8_core_migrates_and_gets_one_lineage_on_first_export() {
     lab.publish(&asset(1)).unwrap();
     lab.db
         .execute_batch(
-            "DROP TABLE change_previews; DROP TABLE core_lineages; PRAGMA user_version=8;",
+            "DROP TABLE sso_links; DROP TABLE change_previews; DROP TABLE core_lineages; PRAGMA user_version=8;",
         )
         .unwrap();
     lab.db = db::open(&lab.path, &lab.c, false).unwrap();

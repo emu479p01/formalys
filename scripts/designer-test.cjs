@@ -484,6 +484,7 @@ const buildMyAccessResponse = () => {
       record_write,
       app_admin_view,
       app_admin_manage,
+      sso_linked: false,
     },
     layered,
     core: null,
@@ -4695,6 +4696,71 @@ function fill(el, value) {
     $("my-access-capabilities").textContent.includes("Edit form"),
     "bound DEV designer shows designer edit",
   );
+  const corporateSignInBadge = () => {
+    for (const item of $("my-access-capabilities").querySelectorAll(
+      ".my-access-capability",
+    )) {
+      const title = item.querySelector(".my-access-capability-title");
+      if (title?.textContent !== "Corporate sign-in") continue;
+      const badge = item.querySelector(".my-access-badge");
+      const detail = item.querySelector(".my-access-capability-detail");
+      return {
+        badge: badge?.textContent ?? "",
+        detail: detail?.textContent ?? "",
+      };
+    }
+    return { badge: "", detail: "" };
+  };
+  const ssoDefault = corporateSignInBadge();
+  assert.equal(ssoDefault.badge, "Not linked", "default my access shows not linked");
+  assert(
+    ssoDefault.detail.includes("Sign-in still uses your Formalys key."),
+    "corporate sign-in hint",
+  );
+  myAccessFixture = {
+    ...buildMyAccessResponse(),
+    access: { ...buildMyAccessResponse().access, sso_linked: true },
+  };
+  await click("btn-my-access-refresh");
+  await flush(12);
+  assert.equal(
+    corporateSignInBadge().badge,
+    "Linked",
+    "sso_linked true shows linked",
+  );
+  myAccessFixture = {
+    ...buildMyAccessResponse(),
+    access: { ...buildMyAccessResponse().access, sso_linked: false },
+  };
+  await click("btn-my-access-refresh");
+  await flush(12);
+  assert.equal(
+    corporateSignInBadge().badge,
+    "Not linked",
+    "sso_linked false shows not linked",
+  );
+  const accessNoSso = { ...buildMyAccessResponse().access };
+  delete accessNoSso.sso_linked;
+  myAccessFixture = { ...buildMyAccessResponse(), access: accessNoSso };
+  await click("btn-my-access-refresh");
+  await flush(12);
+  assert.equal(
+    corporateSignInBadge().badge,
+    "Not linked",
+    "missing sso_linked shows not linked",
+  );
+  myAccessFixture = {
+    ...buildMyAccessResponse(),
+    access: { ...buildMyAccessResponse().access, sso_linked: "yes" },
+  };
+  await click("btn-my-access-refresh");
+  await flush(12);
+  assert.equal(
+    corporateSignInBadge().badge,
+    "Not linked",
+    "non-boolean sso_linked shows not linked",
+  );
+  myAccessFixture = null;
   assert(
     $("my-access-layers-wrap").textContent.includes("CUS") &&
       $("my-access-layers-wrap").textContent.includes("Granted"),
@@ -4720,12 +4786,12 @@ function fill(el, value) {
   await flush(12);
   assert.equal(
     myAccessRequests.length,
-    myAccessBefore + 2,
+    myAccessBefore + 6,
     "refresh loads my-access again",
   );
   assert.equal(
     mySessionsRequests.length,
-    mySessionsBefore + 2,
+    mySessionsBefore + 6,
     "refresh loads my-sessions again",
   );
   assert.equal($("form-title-input").value, dirtyTitle, "refresh preserves designer draft");
