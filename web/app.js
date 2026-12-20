@@ -1971,11 +1971,13 @@ async function load() {
           restore.recordDraft?.q || "",
           restore.recordDraft?.sort || RECORDS_SORT_DEFAULT,
         );
-        if (!recordsWritable) {
+        if (recordsWritable === false) {
           alertBox(
             "workspace-notice",
             "The records draft could not be recovered because your account can no longer write records.",
           );
+        } else if (recordsWritable !== true) {
+          // Superseded or revision-reloaded by listRecords(); do not mount a stale draft.
         } else if (restore.recordDraft) {
           if (restore.recordDraft.revision !== current.revision) {
             alertBox(

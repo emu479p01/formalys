@@ -4934,6 +4934,15 @@ function fill(el, value) {
     "CSV import preview held on My Access 412",
   );
   myAccessNextError = null;
+  csvImportNextError = { status: 412, message: "session changed during csv" };
+  $("key-input").value = "a".repeat(64);
+  await click("btn-login-submit");
+  await flush(24);
+  assert(!$("view-login").hidden, "412 during CSV import regeneration signs out");
+  assert(
+    $("login-notice").textContent.includes("Draft held"),
+    "412 during CSV import regeneration preserves pendingDraft",
+  );
   await login();
   await flush(24);
   assert(
