@@ -1,8 +1,9 @@
-# Formalys Home: synthetic DEV only, for rootful Docker on Linux amd64.
-# The fixed name keeps the same state volume when the kit folder changes.
-# Copy .env.example to .env to set FORMALYS_ORIGIN, FORMALYS_MODE and
-# FORMALYS_LISTEN. Optional Cloudflare Tunnel: docker compose --profile tunnel
-name: formalys-home
+# Formalys: synthetic instance for rootful Docker on Linux amd64.
+# The default project name keeps the same state volume when the kit folder
+# changes. Copy .env.example to .env to set FORMALYS_PROJECT, FORMALYS_INSTANCE,
+# FORMALYS_ENV, FORMALYS_ORIGIN, FORMALYS_MODE and FORMALYS_LISTEN.
+# Optional Cloudflare Tunnel: docker compose --profile tunnel
+name: ${FORMALYS_PROJECT:-formalys-home}
 
 services:
   formalys:
@@ -19,6 +20,8 @@ services:
       - no-new-privileges:true
     environment:
       FORMALYS_HOME: /data/home
+      FORMALYS_INSTANCE: ${FORMALYS_INSTANCE:-home}
+      FORMALYS_ENV: ${FORMALYS_ENV:-DEV}
       FORMALYS_ORIGIN: ${FORMALYS_ORIGIN:-https://formalys.test:18443}
       FORMALYS_MODE: ${FORMALYS_MODE:-tls}
       FORMALYS_LISTEN: ${FORMALYS_LISTEN:-127.0.0.1:18443}
