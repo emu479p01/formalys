@@ -2442,11 +2442,8 @@ on("btn-save", () =>
         if (usedInheritLabels) {
           resetFieldProvenance();
           const layerView = updated;
-          const composed = await request("form");
-          saved = {
-            ...composed,
-            layers: layerView.layers ?? composed.layers,
-          };
+          const committedRevision = layerView.revision;
+          saved = layerView;
           layerBaseline = structuredClone(formData(layerView));
           draft = structuredClone(layerBaseline);
           draftInheritLabels.clear();
@@ -2458,7 +2455,21 @@ on("btn-save", () =>
           applyDesignerAccess();
           renderFields();
           update();
-          if (historySnapshot) renderHistoryCompare();
+          let composedMatch = false;
+          try {
+            const composed = await request("form");
+            if (composed.revision === committedRevision) {
+              composedMatch = true;
+              saved = {
+                ...composed,
+                layers: layerView.layers ?? composed.layers,
+              };
+            }
+          } catch (_) {}
+          if (historySnapshot) {
+            if (composedMatch) renderHistoryCompare();
+            else clearHistorySelectionUi();
+          }
           renderCoreReviewVisibility();
           if (canShowCoreReview())
             void loadCoreReviewCatalog({ reimpact: false });

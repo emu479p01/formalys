@@ -419,6 +419,8 @@ let formPostCount = 0;
 let devLabelOverrides = {};
 let formLayerSaveError = null;
 let formLayerSaveConflictOnce = null;
+let formComposedGetErrorOnce = null;
+let formComposedGetAheadOnce = false;
 let coreReviewRequests = [];
 let coreReviewVersions = [1, 2, 3];
 let coreReviewListDelay = null;
@@ -1142,6 +1144,16 @@ w.fetch = async (path, opts) => {
       if (!formBoundLayers || !DESIGNER_LAYERS.includes(layer))
         return send({ error: "invalid layer" }, 422);
       return send(layerView(layer));
+    }
+    if (formComposedGetErrorOnce) {
+      const err = formComposedGetErrorOnce;
+      formComposedGetErrorOnce = null;
+      return send({ error: err }, 503);
+    }
+    if (formComposedGetAheadOnce) {
+      formComposedGetAheadOnce = false;
+      const payload = effectivePayload();
+      return send({ ...payload, revision: payload.revision + 1 });
     }
     return send(effectivePayload());
   }
@@ -3433,6 +3445,101 @@ function fill(el, value) {
   assert(
     $("btn-history-restore").disabled,
     "history restore disabled when current matches selected full snapshot",
+  );
+  // Post-inherit composed GET failure must not undo a committed inherit save.
+  devLabelOverrides["isv.color"] = "Shade";
+  fieldProvenanceFixture = devInheritProvenance();
+  colorCard().querySelector(".field-provenance-btn").click();
+  await flush(12);
+  d.querySelector(".field-inherit-label-btn").click();
+  await flush(8);
+  const revBeforeComposedFail = form.revision;
+  formComposedGetErrorOnce = "composed refresh unavailable";
+  formLayerSaveConflictOnce = null;
+  lastFormPostBody = null;
+  await click("btn-save");
+  await flush(12);
+  assert.equal(form.revision, revBeforeComposedFail + 1);
+  assert(
+    $("workspace-notice").textContent.includes("Revision " + form.revision + " saved."),
+    "inherit save succeeds when composed GET fails after POST",
+  );
+  assert($("btn-save").disabled, "composed GET failure still clears dirty after POST");
+  assert.deepEqual(lastFormPostBody?.inherit_labels, ["isv.color"]);
+  const historyRevFail = form.revision;
+  historyStore = [
+    {
+      revision: historyRevFail,
+      title: form.title,
+      user: form.user,
+      at: 1_800_000_200,
+      restored_from: null,
+      fields: structuredClone(form.fields),
+    },
+  ];
+  await click("btn-refresh-history");
+  await flush(12);
+  $("history-list").firstElementChild.click();
+  await flush(12);
+  assert(
+    !$("history-compare").hidden,
+    "history compare works after composed GET failure once client reloads form",
+  );
+  // Stale composed revision must not advance saved.revision past the POST commit.
+  devLabelOverrides["isv.color"] = "Shade";
+  fieldProvenanceFixture = devInheritProvenance();
+  colorCard().querySelector(".field-provenance-btn").click();
+  await flush(12);
+  d.querySelector(".field-inherit-label-btn").click();
+  await flush(8);
+  const revBeforeAhead = form.revision;
+  formComposedGetAheadOnce = true;
+  lastFormPostBody = null;
+  await click("btn-save");
+  await flush(12);
+  assert.equal(form.revision, revBeforeAhead + 1);
+  assert(
+    $("workspace-notice").textContent.includes("Revision " + form.revision + " saved."),
+    "inherit save succeeds when composed GET returns a later revision",
+  );
+  assert($("btn-save").disabled);
+  historyStore = [
+    {
+      revision: form.revision,
+      title: form.title,
+      user: form.user,
+      at: 1_800_000_300,
+      restored_from: null,
+      fields: structuredClone(form.fields),
+    },
+  ];
+  $("history-list").replaceChildren();
+  await click("btn-refresh-history");
+  await flush(12);
+  $("history-list").firstElementChild.click();
+  await flush(12);
+  assert(!$("history-compare").hidden, "history compare after ahead composed GET when revisions match on reload");
+  // Open history compare before save: mismatch/failure hides misleading diff until reload.
+  $("history-list").firstElementChild.click();
+  await flush(8);
+  assert(!$("history-compare").hidden);
+  devLabelOverrides["isv.color"] = "Shade";
+  fieldProvenanceFixture = devInheritProvenance();
+  colorCard().querySelector(".field-provenance-btn").click();
+  await flush(12);
+  d.querySelector(".field-inherit-label-btn").click();
+  await flush(8);
+  formComposedGetErrorOnce = "composed refresh unavailable";
+  lastFormPostBody = null;
+  await click("btn-save");
+  await flush(12);
+  assert(
+    $("history-compare").hidden,
+    "inherit save clears open history compare when composed snapshot is unavailable",
+  );
+  assert(
+    $("workspace-notice").textContent.includes("saved."),
+    "save notice still shown when history compare cleared",
   );
   // Conflict adopt clears draftInheritLabels.
   devLabelOverrides["isv.color"] = "Shade";
