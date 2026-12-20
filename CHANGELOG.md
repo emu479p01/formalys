@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.23.0 — 2026-12-20
+
+- In Designer, open **Layer history** and choose **Use inherited label** to remove a local label override. Review the change in your draft and select **Save revision** to apply it. Typing a new label cancels the pending change.
+- Later label edits in lower layers now flow through the restored field. Choice options, field IDs, records and other overrides stay intact. Existing layer permissions and audit rules apply.
+- **Keep draft for review** refreshes the latest revision after a conflict and preserves pending label changes and unrelated edits. A failed History refresh no longer makes a successful save appear to fail.
+- API clients can read `inherited_label` from field provenance and submit field IDs in `inherit_labels` on a layered form save. A non-empty list returns the form through the selected layer. Omitting the list preserves existing behavior.
+- Upgrade: the web schema stays 9 and 0.23 adds no migration, role, permission or grant, so a 0.19, 0.20, 0.21 or 0.22 database opens as is. Take a stopped backup with the 0.23 kit after upgrading. An installation still on 0.18 or older is upgraded to schema 9 on first open: stop Formalys and take an offline backup with the matching old kit first, and keep that kit. Verify or recover a schema 8 backup only with the 0.18 kit.
+- Checked with Rust tests, DOM tests, 16 HTTPS smoke suites (including the new label-inherit suite and updated provenance suite), the Native kit, recovery, the staged Compose configuration and the Compose entrypoint on synthetic data. Docker Engine and real-browser QA were not run.
+
 ## 0.22.0 — 2026-12-20
 
 - New read-only Layer history for Designers. In a layered app, the "Layer history" button beside a field's owner badge opens a panel that shows how that field is built up layer by layer, from the layer that owns it to the layer you have selected: for each layer whether it defines the field, patches it or leaves it alone, any label override, options added and options that were already present, and the result after that layer. The panel ends with the effective label and the layer it comes from, and the layer each option comes from.
