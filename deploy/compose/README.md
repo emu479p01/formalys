@@ -1,6 +1,16 @@
 # Formalys Home บน Docker Compose (0.30.0)
 
-> For 0.31 signed updates, offline bundles and rollback, follow the [upgrade guide](https://github.com/emu479p01/formalys/blob/master/docs/upgrades.md#signed-updates-031-and-later). Installing a newer kit or image does not switch the selected version.
+> For 0.31 signed updates, offline bundles and rollback, follow the [upgrade guide](https://github.com/emu479p01/formalys/blob/master/docs/upgrades.md#signed-updates-031-and-later). Installing a newer kit or image does not switch the selected version. สำหรับอัปเดตผ่านเบราว์เซอร์ใน 0.32 ให้ติดตั้งชุด 0.32 แล้วให้สิทธิ์ด้วย `update-operator grant` ตามหัวข้อด้านล่างและ [browser updates](https://github.com/emu479p01/formalys/blob/master/docs/upgrades.md#browser-updates-032)
+
+**อัปเดตผ่านเบราว์เซอร์ (0.32)**  
+ติดตั้งชุดหรือ image 0.32 บนข้อมูล 0.31 เดิม แล้วเริ่มบริการ จากนั้นให้สิทธิ์ผู้ออกแบบในเครื่อง:
+
+```bash
+docker compose -p formalys-home exec -T formalys ./formalys-home update-operator grant alice inventory
+docker compose -p formalys-home exec -T formalys ./formalys-home update-operator list
+```
+
+`grant` รับเฉพาะ principal ที่เป็น designer ของแอปนั้น และผูกกับ digest ของคีย์ปัจจุบัน รายการสิทธิ์เริ่มต้นว่าง ผู้ออกแบบที่ได้รับสิทธิ์ใช้แผง **Instance updates** เพื่อตรวจ ดาวน์โหลดหรืออัปโหลด แล้ว Apply หรือ Roll back ชุดนี้ยังใช้ UID เดียวกับเว็บ จึงไม่กันการรันโค้ดในเว็บ การย้อนกลับไป 0.31 ใช้ CLI ขณะหยุดบริการ ไม่ใช้เบราว์เซอร์
 
 คู่มือนี้อ่านจบในตัวเองได้ ไม่ต้องเปิดไฟล์อื่นเพื่อเริ่มใช้งาน
 

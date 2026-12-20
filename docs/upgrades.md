@@ -1,5 +1,27 @@
 # Upgrade notes
 
+## Browser updates (0.32)
+
+Install the 0.32 kit or image once on the existing 0.31 state, start it, then grant update access locally. The allowlist starts empty. `update-operator grant USER APP` accepts only a principal whose role is designer in that app, and binds the grant to that principal's current key digest. Reissuing a designer key requires a new grant. Before restoring an older app backup, revoke grants and re-enroll afterward.
+
+```bash
+./formalys-home start
+./formalys-home update-operator grant alice inventory
+./formalys-home update-operator list
+```
+
+For Compose, keep the same project and volume:
+
+```bash
+docker compose exec formalys /opt/formalys/entrypoint.sh update-operator grant alice inventory
+```
+
+A granted designer opens **Instance updates** in the signed-in masthead, checks for a signed release, downloads or uploads a bundle, then confirms Apply or Roll back. Staging leaves the service running. Apply and rollback cause a brief outage; the page keeps the receipt and polls until the running version and outcome are known. Sign in again if the session expired.
+
+The supervisor and the web child still share one Unix user. Web code execution can act through the peer socket or change local state, audit files, backups and executables. Host or volume compromise has the same limit. Split identity is deferred.
+
+Browser rollback works only between releases that advertise update protocol v1. Rolling back to 0.31 uses the stopped CLI: `./formalys-home stop`, `./formalys-home rollback` if 0.31 is the previous healthy version, then `./formalys-home start`. If the 0.32 selection cannot boot, install the 0.31 kit against the same state and start it. Schema-changing CLI rollback still requires `--restore-backup`.
+
 ## Signed updates (0.31 and later)
 
 The selected version lives in the data folder, in `releases/<v>/` and `current.json`, not in configuration. Installing a newer kit or image registers its bundled binary but does not switch the current version. For the initial move from 0.30, stop and back up with the old kit, then install and start the 0.31 kit with the existing data. Keep the old kit and backup.

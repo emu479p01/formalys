@@ -1,6 +1,6 @@
 # Formalys Home launcher
 
-> For 0.31 signed updates, offline bundles and rollback, follow the [upgrade guide](https://github.com/emu479p01/formalys/blob/master/docs/upgrades.md#signed-updates-031-and-later). Installing a newer kit or image does not switch the selected version.
+> For 0.31 signed updates, offline bundles and rollback, follow the [upgrade guide](https://github.com/emu479p01/formalys/blob/master/docs/upgrades.md#signed-updates-031-and-later). Installing a newer kit or image does not switch the selected version. For 0.32 browser updates, grant a designer locally with `update-operator grant` as described in [browser updates](https://github.com/emu479p01/formalys/blob/master/docs/upgrades.md#browser-updates-032).
 
 This directory contains a portable Linux x86-64 Bash launcher for one fixed
 synthetic **DEV** Formalys instance:
@@ -167,9 +167,12 @@ Run these on the server from the kit directory:
 | Command | Behaviour |
 |---|---|
 | `init` | Create the database, local TLS material and the initial `alice` designer key for `inventory`. Safe to re-run: existing state is left unchanged. |
-| `start` | Start `formalys-web serve` (TLS mode) or `serve-proxy` (proxy mode) detached on the stored listen address, by default `127.0.0.1:18443`. After a reboot, run `start` again. |
-| `status` | If the owned process is running, fetch `GET /api/context`: with verified HTTPS in `tls` mode, or over plain HTTP to the listen address in `proxy` mode. |
-| `stop` | Signal the server only after verifying the owned PID, `/proc` start time, executable and exact database path. |
+| `start` | Start the update supervisor detached. The supervisor owns `formalys-web serve` (TLS mode) or `serve-proxy` (proxy mode) on the stored listen address, by default `127.0.0.1:18443`. After a reboot, run `start` again. |
+| `status` | If the owned supervisor is running, fetch `GET /api/context`: with verified HTTPS in `tls` mode, or over plain HTTP to the listen address in `proxy` mode. |
+| `stop` | Signal the supervisor only after verifying the owned PID, `/proc` start time, kit and instance identity. The supervisor then stops the web child. |
+| `update-operator grant USER APP` | Grant browser update access to an existing designer principal in that app. The grant is bound to the principal's current key digest. |
+| `update-operator revoke USER APP` | Remove a browser update grant. Queued browser jobs for that grant are refused. |
+| `update-operator list` | List current update grants. |
 | `backup` | Copy the stopped database, and any SQLite sidecar files, into a new `backups/formalys-<UTC time>` directory under the state directory. Refuses while the server or its port is live. Unchanged in 0.7.0. |
 | `verify-backup NAME` | Verify a trusted stopped backup whose schema matches the sibling binary at `$FORMALYS_HOME/backups/NAME/formalys.db` using a private scratch copy without modifying the backup or live database. Refuses while the server or port `18443` is live. |
 | `recover NAME` | Run all `verify-backup` checks and publish a cleaned `0600` database only to `$FORMALYS_HOME/recovered/NAME/formalys.db` (no overwrite, no automatic activation). Clears sessions, import previews and pending core change previews in the copy only. |
@@ -512,13 +515,18 @@ The expected JSON is:
 - Stop the server before `backup`. The backup command refuses to copy a live
   database.
 - `stop` will not signal a PID unless the process is owned by the current
-  user and still matches the recorded start time, `formalys-web` executable
-  and database path.
+  user and still matches the recorded start time, kit and instance identity
+  of the update supervisor.
 
 ## Limits
 
 - Synthetic data only. Do not load customer records, real credentials or EMU
   databases.
+- Browser updates share the service Unix user with the web child. A person
+  who can run code as that user can reach the update socket or change local
+  state. Split identity is deferred.
+- Rolling back from 0.32 to 0.31 uses the stopped CLI (`stop`, `rollback` or
+  a 0.31 kit), not the browser.
 - Default loopback only. Publishing the origin is a separate decision: follow
   [public access](../../docs/public-access.md), keep Cloudflare Access or
   Tailscale ACLs in front of it, and remember that anyone who reaches the
