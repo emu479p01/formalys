@@ -189,90 +189,39 @@ pub(super) fn publish(
     history::snapshot(db, app, &form, Some(user), restored_from)?;
     Ok(form)
 }
-/// Minimal metadata from the published form: revision and field ID order only,
-/// skipping every unrelated key/value via `IgnoredAny` so higher-layer field
-/// data is never parsed into values.
+/// Minimal metadata from the published form: revision and string field ID order
+/// only, queried via SQLite JSON functions so higher-layer field properties or
+/// non-string/out-of-range IDs are never deserialized into Rust values.
 fn load_revision_and_order(db: &Connection, app: &str) -> Result<(i64, Vec<String>)> {
-    fn optional_string<'de, D: serde::Deserializer<'de>>(
-        deserializer: D,
-    ) -> std::result::Result<Option<String>, D::Error> {
-        struct IdVisitor;
-        impl<'de> serde::de::Visitor<'de> for IdVisitor {
-            type Value = Option<String>;
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("an optional string field id")
-            }
-            fn visit_str<E: serde::de::Error>(
-                self,
-                v: &str,
-            ) -> std::result::Result<Self::Value, E> {
-                Ok(Some(v.to_owned()))
-            }
-            fn visit_string<E: serde::de::Error>(
-                self,
-                v: String,
-            ) -> std::result::Result<Self::Value, E> {
-                Ok(Some(v))
-            }
-            fn visit_none<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_bool<E: serde::de::Error>(
-                self,
-                _: bool,
-            ) -> std::result::Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_i64<E: serde::de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_u64<E: serde::de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(
-                self,
-                mut seq: A,
-            ) -> std::result::Result<Self::Value, A::Error> {
-                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
-                Ok(None)
-            }
-            fn visit_map<A: serde::de::MapAccess<'de>>(
-                self,
-                mut map: A,
-            ) -> std::result::Result<Self::Value, A::Error> {
-                while map
-                    .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
-                    .is_some()
-                {}
-                Ok(None)
-            }
-        }
-        deserializer.deserialize_any(IdVisitor)
-    }
-    #[derive(serde::Deserialize)]
-    struct FieldIdOnly {
-        #[serde(default, deserialize_with = "optional_string")]
-        id: Option<String>,
-    }
-    #[derive(serde::Deserialize)]
-    struct FormOrder {
-        revision: i64,
-        fields: Vec<FieldIdOnly>,
-    }
-    let body: String = db
-        .query_row("SELECT body FROM forms WHERE app=?", [app], |r| r.get(0))
+    let revision: Option<i64> = db
+        .query_row(
+            "SELECT CASE WHEN json_type(body, '$.revision') = 'integer'
+             THEN CAST(json_extract(body, '$.revision') AS INTEGER) END
+             FROM forms WHERE app=?",
+            [app],
+            |r| r.get(0),
+        )
         .optional()?
         .ok_or(Error(404, "unknown app"))?;
-    let meta: FormOrder =
-        serde_json::from_str(&body).map_err(|_| Error(500, "invalid stored form"))?;
-    let ids = meta.fields.into_iter().filter_map(|f| f.id).collect();
-    Ok((meta.revision, ids))
+    let revision = revision.ok_or(Error(500, "invalid stored form"))?;
+    let fields_is_array: bool = db.query_row(
+        "SELECT json_type(body, '$.fields') = 'array' FROM forms WHERE app=?",
+        [app],
+        |r| r.get(0),
+    )?;
+    if !fields_is_array {
+        return Err(Error(500, "invalid stored form"));
+    }
+    let mut stmt = db.prepare(
+        "SELECT json_extract(value, '$.id')
+         FROM forms, json_each(forms.body, '$.fields')
+         WHERE forms.app=? AND json_type(value, '$.id') = 'text'
+         ORDER BY CAST(key AS INTEGER)",
+    )?;
+    let ids = stmt
+        .query_map([app], |r| r.get::<_, String>(0))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok((revision, ids))
 }
 pub(super) fn load(db: &Connection, app: &str) -> Result<Form> {
     let body: String = db
