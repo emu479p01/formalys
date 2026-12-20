@@ -837,7 +837,7 @@ fn schema_7_migrates_in_one_transaction_and_keeps_data() {
     let rows = lab.rows(&alice);
     lab.db
         .execute_batch(
-            "DROP TABLE change_previews; DROP TABLE core_lineages;
+            "DROP TABLE sso_links; DROP TABLE change_previews; DROP TABLE core_lineages;
             DROP TABLE layer_grants; DROP TABLE overlays; DROP TABLE bindings; DROP TABLE cores;
             PRAGMA user_version=7; CREATE TABLE overlays(sentinel TEXT);",
         )
@@ -854,7 +854,7 @@ fn schema_7_migrates_in_one_transaction_and_keeps_data() {
     );
     lab.db.execute_batch("DROP TABLE overlays").unwrap();
     lab.db = db::open(&lab.path, &lab.c, false).unwrap();
-    assert_eq!(version(&lab.db), 9);
+    assert_eq!(version(&lab.db), 10);
     assert_eq!(lab.get(&alice), before);
     assert_eq!(lab.rows(&alice), rows);
 }
