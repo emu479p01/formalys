@@ -44,9 +44,9 @@ Always add `-p formalys-home` to every command in this guide (section 3 explains
 **2.1 Enter the kit folder and start the service**
 
 ```bash
-sha256sum -c formalys-compose-0.30.0-linux-x86_64.tar.gz.sha256
-tar -xzf formalys-compose-0.30.0-linux-x86_64.tar.gz
-cd formalys-compose-0.30.0-linux-x86_64
+sha256sum -c formalys-compose-0.32.0-linux-x86_64.tar.gz.sha256
+tar -xzf formalys-compose-0.32.0-linux-x86_64.tar.gz
+cd formalys-compose-0.32.0-linux-x86_64
 cp .env.example .env    # optional: without .env, the defaults apply (section 5A)
 docker compose -p formalys-home up -d --build --wait
 ```
@@ -459,6 +459,8 @@ The 0.30.0 test suite covers `scripts/test-home.sh` (UAT and PROD running togeth
 
 At the 0.30.0 release, these tests passed: `scripts/test-home.sh` (including UAT and PROD running together), `scripts/test-recovery.sh`, and `scripts/test-compose.sh` as a static check plus a two-instance run through the entrypoint without Docker. At the 0.29.0 release, these tests passed on synthetic data: `scripts/test-home.sh` (including proxy mode and move-origin with the real package), `scripts/public-origin-smoke.py`, `scripts/test-recovery.sh`, and the parts of `scripts/test-compose.sh` that do not need Docker (checksum, structure and the 9-file list). The test machine has no Docker Engine, so `docker compose config`, a real container run, a real Cloudflare Tunnel and a real browser test were not run.
 
+From 0.32.0, CI also runs the kit on a real Docker Engine (`compose-live` in `.github/workflows/ci.yml`): start, `versions`, an offline update through `update-fetch --file -`, `update-apply` and restart.
+
 At the 0.7.0 release, checks in an environment with no Docker daemon covered `scripts/test-recovery.sh` (testing `verify-backup` and `recover` of `formalys-home` in a private temporary directory), testing the entrypoint from a directly staged path, and checking `docker compose config`. The tests of `docker compose up`, `run` (`backup`, `verify-backup`, `recover`) and `scripts/test-compose.sh` on a machine with a real Docker Engine were not run in that round. Before real use, always do these steps on a test machine first.
 
 ---
@@ -468,6 +470,6 @@ At the 0.7.0 release, checks in an environment with no Docker daemon covered `sc
 This section is for developers who build the package themselves. The root `README.md` has the command details.
 
 - You need `formalys-web` as a static Linux x86_64 binary, built from source with `--locked`.
-- Run `scripts/package-compose.sh BINARY VERSION OUTPUT_DIR` to create the file `formalys-compose-0.30.0-linux-x86_64.tar.gz` and its checksum. The archive has 9 files: `compose.yaml`, `Dockerfile`, `.dockerignore`, `.env.example`, `entrypoint.sh`, `README.md`, `LICENSE`, `formalys-home` and `formalys-web`.
+- Run `scripts/package-compose.sh BINARY VERSION OUTPUT_DIR` to create the file `formalys-compose-VERSION-linux-x86_64.tar.gz` and its checksum. The archive holds `compose.yaml`, `Dockerfile`, `.dockerignore`, `.env.example`, `entrypoint.sh`, `README.md`, `LICENSE`, `formalys-home`, `formalys-web`, `formalys-runner.py`, `build-info.json` and `release-keys/`.
 - Run `scripts/test-compose.sh ARCHIVE` to check the package, and `scripts/test-recovery.sh BINARY` to check the `verify-backup` and `recover` commands before you use them.
 - Never put binaries or state built on a development machine into git.
