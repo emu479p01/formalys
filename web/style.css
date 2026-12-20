@@ -2133,6 +2133,145 @@ tr.history-changed > :first-child { border-left: 3px solid var(--vermilion); }
   }
 }
 
+/* Saved local label overrides inventory (0.24) */
+.layer-overrides-panel {
+  margin: 0 0 1.15rem;
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--rule-hairline);
+  border-radius: var(--radius-sm);
+  background: var(--paper-tint);
+  min-width: 0;
+}
+
+.layer-overrides-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.5rem 0.75rem;
+  margin-bottom: 0.55rem;
+}
+
+.layer-overrides-title-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.35rem 0.5rem;
+  min-width: 0;
+}
+
+.layer-overrides-status {
+  margin: 0 0 0.5rem;
+  color: var(--muted);
+}
+
+.layer-overrides-banner {
+  margin: 0 0 0.65rem;
+}
+
+.layer-overrides-dirty-note {
+  margin: 0 0 0.65rem;
+  color: var(--muted);
+}
+
+.layer-overrides-empty {
+  margin: 0.35rem 0 0;
+  color: var(--muted);
+}
+
+.layer-overrides-list {
+  list-style: none;
+  margin: 0.65rem 0 0;
+  padding: 0;
+  display: grid;
+  gap: 0.75rem;
+}
+
+.layer-overrides-item {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+  padding: 0.65rem 0.75rem;
+  min-width: 0;
+}
+
+.layer-overrides-item-head {
+  display: grid;
+  gap: 0.35rem;
+  margin-bottom: 0.5rem;
+  min-width: 0;
+}
+
+.layer-overrides-label-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.5rem;
+}
+
+.layer-overrides-current-label {
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.layer-overrides-badge,
+.layer-overrides-inherit-badge {
+  font-size: 0.78rem;
+  font-weight: 500;
+  padding: 0.15rem 0.45rem;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--rule-hairline);
+  background: var(--paper-tint);
+  color: var(--muted);
+}
+
+.layer-overrides-inherit-badge {
+  border-color: var(--sage-border);
+  color: var(--sage-ink);
+  background: var(--sage-tint);
+}
+
+.layer-overrides-inherited {
+  margin: 0;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.layer-overrides-meta {
+  margin: 0;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.layer-overrides-field-id {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 0.85em;
+  overflow-wrap: anywhere;
+}
+
+.layer-override-history-btn {
+  width: 100%;
+  max-width: 14rem;
+}
+
+.layer-override-history-btn:focus-visible,
+.layer-overrides-panel .btn:focus-visible {
+  outline: 2px solid var(--vermilion);
+  outline-offset: 2px;
+}
+
+@media (max-width: 360px) {
+  .layer-overrides-header {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .layer-override-history-btn {
+    max-width: none;
+  }
+}
+
 /* Bound app core version review (0.19) */
 .core-review-panel {
   margin: 0 0 1.15rem;

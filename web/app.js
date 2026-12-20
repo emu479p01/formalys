@@ -54,6 +54,9 @@ let fieldProvenanceScope = "";
 let fieldProvenanceReturnFocus = null;
 let fieldProvenanceLastData = null;
 let fieldProvenanceLastDataScope = "";
+let layerOverridesLoadSeq = 0;
+let layerOverridesScope = "";
+let layerOverridesLastData = null;
 let draftInheritLabels = new Set();
 let coreReviewCatalog = null;
 let coreReviewSelectedVersion = null;
@@ -704,14 +707,210 @@ function resetFieldProvenance() {
   text("field-provenance-banner", "");
   text("field-provenance-dirty-note", "");
 }
+function layerOverridesScopeKey() {
+  if (!saved?.layers || !designerLayer) return "";
+  return [
+    saved.user,
+    saved.app,
+    saved.revision,
+    designerLayer,
+  ].join("/");
+}
+function resetLayerOverrides() {
+  layerOverridesLoadSeq++;
+  layerOverridesScope = "";
+  layerOverridesLastData = null;
+  alertBox("layer-overrides-error", "");
+  text("layer-overrides-status", "");
+  text("layer-overrides-banner", "");
+  show("layer-overrides-banner", false);
+  text("layer-overrides-dirty-note", "");
+  show("layer-overrides-dirty-note", false);
+  text("layer-overrides-empty", "");
+  show("layer-overrides-empty", false);
+  $("layer-overrides-list").replaceChildren();
+  text("layer-overrides-count", "0");
+}
+function renderLayerOverridesVisibility() {
+  const visible = formIsBound();
+  show("layer-label-overrides-panel", visible);
+  if (!visible) resetLayerOverrides();
+}
+function refreshLayerOverridesDirtyNote() {
+  if (!$("layer-overrides-dirty-note") || !layerOverridesLastData) return;
+  const rendered =
+    (layerOverridesLastData.overrides?.length ?? 0) > 0 ||
+    !$("layer-overrides-empty").hidden;
+  if (!rendered) return;
+  if (dirty) {
+    text(
+      "layer-overrides-dirty-note",
+      "Your unsaved changes are not included.",
+    );
+    show("layer-overrides-dirty-note", true);
+  } else {
+    text("layer-overrides-dirty-note", "");
+    show("layer-overrides-dirty-note", false);
+  }
+  if (layerOverridesLastData.overrides?.length > 0)
+    renderLayerOverridesList(layerOverridesLastData);
+}
+function layerOverridesSavedField(item) {
+  const baseline = layerBaseline?.fields?.find((f) => f.id === item.field.id);
+  if (baseline) return baseline;
+  return { id: item.field.id, label: item.current_label };
+}
+function renderLayerOverridesList(data) {
+  const list = $("layer-overrides-list");
+  list.replaceChildren();
+  for (const item of data.overrides || []) {
+    const li = el("li", "layer-overrides-item");
+    const head = el("div", "layer-overrides-item-head");
+    const titleRow = el("div", "layer-overrides-label-row");
+    titleRow.append(
+      el("span", "layer-overrides-current-label", item.current_label),
+    );
+    if (item.redundant)
+      titleRow.append(
+        el("span", "layer-overrides-badge", "Matches inherited"),
+      );
+    if (draftInheritLabels.has(item.field.id))
+      titleRow.append(
+        el("span", "layer-overrides-inherit-badge", "Inheriting label on save"),
+      );
+    head.append(titleRow);
+    const inherited = item.inherited_label;
+    if (inherited)
+      head.append(
+        el(
+          "p",
+          "layer-overrides-inherited body-copy",
+          "Inherited: " +
+            inherited.label +
+            " (from " +
+            inherited.layer +
+            ")",
+        ),
+      );
+    const meta = el("p", "layer-overrides-meta body-copy");
+    meta.append(
+      el("code", "layer-overrides-field-id", item.field.id),
+      document.createTextNode(" · Owner: " + item.field.owner),
+    );
+    head.append(meta);
+    li.append(head);
+    const historyBtn = el(
+      "button",
+      "btn btn-quiet btn-sm layer-override-history-btn",
+      "Layer history",
+    );
+    historyBtn.type = "button";
+    historyBtn.dataset.fieldId = item.field.id;
+    historyBtn.setAttribute(
+      "aria-label",
+      "Layer history for " + item.current_label,
+    );
+    historyBtn.onclick = () =>
+      void openFieldProvenance(layerOverridesSavedField(item), historyBtn);
+    li.append(historyBtn);
+    list.append(li);
+  }
+}
+function renderLayerOverrides(data) {
+  layerOverridesLastData = data;
+  const overrides = data.overrides || [];
+  text("layer-overrides-count", String(overrides.length));
+  if (data.saved_state) {
+    text(
+      "layer-overrides-banner",
+      "Saved state, revision " + data.revision + ", layer " + data.layer,
+    );
+    show("layer-overrides-banner", true);
+  } else {
+    text("layer-overrides-banner", "");
+    show("layer-overrides-banner", false);
+  }
+  if (overrides.length === 0) {
+    text(
+      "layer-overrides-empty",
+      "No saved local label overrides on " + data.layer + ".",
+    );
+    show("layer-overrides-empty", true);
+    $("layer-overrides-list").replaceChildren();
+  } else {
+    text("layer-overrides-empty", "");
+    show("layer-overrides-empty", false);
+    renderLayerOverridesList(data);
+  }
+  refreshLayerOverridesDirtyNote();
+}
+async function loadLayerOverrides() {
+  if (!formIsBound() || !designerLayer) {
+    renderLayerOverridesVisibility();
+    return;
+  }
+  renderLayerOverridesVisibility();
+  const scope = layerOverridesScopeKey();
+  const seq = ++layerOverridesLoadSeq;
+  layerOverridesScope = scope;
+  alertBox("layer-overrides-error", "");
+  text("layer-overrides-status", "Loading saved label overrides…");
+  text("layer-overrides-banner", "");
+  show("layer-overrides-banner", false);
+  text("layer-overrides-dirty-note", "");
+  show("layer-overrides-dirty-note", false);
+  text("layer-overrides-empty", "");
+  show("layer-overrides-empty", false);
+  $("layer-overrides-list").replaceChildren();
+  text("layer-overrides-count", "…");
+  try {
+    const result = await request(
+      "layer-label-overrides?" +
+        new URLSearchParams({ layer: designerLayer }),
+    );
+    if (seq !== layerOverridesLoadSeq || layerOverridesScope !== scope) return;
+    renderLayerOverrides(result);
+    text("layer-overrides-status", "");
+  } catch (e) {
+    if (seq !== layerOverridesLoadSeq || layerOverridesScope !== scope) return;
+    layerOverridesLastData = null;
+    $("layer-overrides-list").replaceChildren();
+    text("layer-overrides-banner", "");
+    show("layer-overrides-banner", false);
+    text("layer-overrides-empty", "");
+    show("layer-overrides-empty", false);
+    text("layer-overrides-count", "0");
+    if ([401, 412].includes(e.status)) return failure(e);
+    if (e.status === 409) {
+      text(
+        "layer-overrides-status",
+        "The saved form changed. Reload the form to see current label overrides.",
+      );
+      return;
+    }
+    if (e.status === 403) {
+      text(
+        "layer-overrides-status",
+        "Only designers of this app can see label overrides.",
+      );
+      return;
+    }
+    text(
+      "layer-overrides-status",
+      e.message || "Could not load label overrides.",
+    );
+  }
+}
 function closeFieldProvenance() {
   let focus = fieldProvenanceReturnFocus;
   const fieldId = focus?.dataset?.fieldId;
   resetFieldProvenance();
   if (focus && !focus.isConnected && fieldId)
-    focus = [...document.querySelectorAll(".field-provenance-btn")].find(
-      (b) => b.dataset.fieldId === fieldId,
-    );
+    focus = [
+      ...document.querySelectorAll(
+        ".field-provenance-btn, .layer-override-history-btn",
+      ),
+    ].find((b) => b.dataset.fieldId === fieldId);
   if (focus && focus.isConnected && typeof focus.focus === "function")
     focus.focus();
 }
@@ -1014,7 +1213,11 @@ async function request(path, data) {
   const headers = {};
   if (saved && path !== "login") {
     headers["X-Formalys-Scope"] = saved.user + "/" + saved.app;
-    if (/^(records\?|views$|report(?:\/summary)?\?|field-provenance\?)/.test(path))
+    if (
+      /^(records\?|views$|report(?:\/summary)?\?|field-provenance\?|layer-label-overrides\?)/.test(
+        path,
+      )
+    )
       headers["X-Formalys-Form-Revision"] = String(saved.revision);
   }
   const opts = { headers, cache: "no-store" };
@@ -1078,6 +1281,7 @@ function signOut(message = "") {
   designerLayer = layerBaseline = null;
   resetCoreReview();
   resetFieldProvenance();
+  resetLayerOverrides();
   historyLoadSeq++;
   historyScope = "";
   historyPage = 1;
@@ -1247,6 +1451,7 @@ async function switchDesignerLayer(layer) {
   renderCoreReviewVisibility();
   if (canShowCoreReview()) void loadCoreReviewCatalog({ reimpact: false });
   else coreReviewLoadSeq++;
+  void loadLayerOverrides();
 }
 function wireLayerSelector() {
   for (const layer of DESIGNER_LAYERS) {
@@ -1351,6 +1556,7 @@ async function load() {
   } else {
     designerLayer = null;
     renderLayerSelector();
+    renderLayerOverridesVisibility();
   }
   applyDesignerAccess();
   pendingDraft = null;
@@ -1401,6 +1607,7 @@ function clearHistorySelectionUi() {
 }
 function openForm(data, catalog, options = {}) {
   resetFieldProvenance();
+  resetLayerOverrides();
   draftInheritLabels.clear();
   historyLoadSeq++;
   const scope = data.user + "/" + data.app;
@@ -1465,6 +1672,7 @@ function openForm(data, catalog, options = {}) {
   if (!options.skipHistory) void loadHistory(1);
   renderCoreReviewVisibility();
   if (canShowCoreReview()) void loadCoreReviewCatalog({ reimpact: false });
+  renderLayerOverridesVisibility();
 }
 function historyFieldKey(f) {
   return JSON.stringify(fieldShape(f));
@@ -2143,6 +2351,7 @@ function update() {
       JSON.stringify(layerBaseline ?? formData(saved)) ||
     draftInheritLabels.size > 0;
   refreshFieldProvenanceDirtyNote();
+  refreshLayerOverridesDirtyNote();
   const fields = draft.fields;
   const invalid = !fieldsValid(fields);
   alertBox(
@@ -2474,6 +2683,7 @@ on("btn-save", () =>
           if (canShowCoreReview())
             void loadCoreReviewCatalog({ reimpact: false });
           else coreReviewLoadSeq++;
+          void loadLayerOverrides();
         } else {
           await switchDesignerLayer(designerLayer);
         }
@@ -4163,6 +4373,7 @@ $("core-review-version").addEventListener("change", () => {
   coreReviewSelectedVersion = Number(raw);
   void loadCoreReviewImpact(coreReviewSelectedVersion, ++coreReviewLoadSeq);
 });
+on("btn-layer-overrides-refresh", () => void loadLayerOverrides());
 on("btn-field-provenance-close", () => closeFieldProvenance());
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
