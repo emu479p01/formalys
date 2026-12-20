@@ -68,6 +68,9 @@ const DEPENDS: Error = Error(409, "a higher layer depends on this field");
 const TIGHTEN: Error = Error(409, "a layer cannot make a field required");
 const NEW_REQUIRED: Error = Error(422, "new fields in a layer must be optional");
 const BAD_ID: Error = Error(422, "unknown or duplicate field id");
+const OWN_INHERIT: Error = Error(422, "only lower-layer fields can inherit labels");
+const INHERIT_MISMATCH: Error = Error(422, "inherited field label must match the inherited label");
+const MAX_FIELD_BYTES: usize = 200;
 pub(super) const CORRUPT: Error = Error(500, "invalid stored layers");
 
 /// The reason whose `detail` is a field label, not a field ID.
@@ -328,6 +331,17 @@ fn own_options(
     Ok(posted.iter().filter(|o| !foreign(o)).cloned().collect())
 }
 
+/// A layered form save. `inherit_labels` is accepted only on `POST /api/form?layer=`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LayerSave {
+    pub revision: i64,
+    pub title: String,
+    pub fields: Vec<Field>,
+    #[serde(default)]
+    pub inherit_labels: Vec<String>,
+}
+
 /// The layers of one bound app.
 #[derive(Clone)]
 pub struct Stack {
@@ -490,11 +504,30 @@ impl Stack {
     /// `posted` may be the view through the layer or the whole effective form:
     /// a value equal to either is unchanged, and higher layer fields may be
     /// left out.
-    pub fn edit(&mut self, current: &Form, layer: Layer, posted: Form) -> Result<Form> {
+    pub fn edit(
+        &mut self,
+        current: &Form,
+        layer: Layer,
+        posted: Form,
+        inherit_labels: &[String],
+    ) -> Result<Form> {
         let full = self.view(Layer::Cus, current)?;
         let through = self.view(layer, current)?;
         let previous = Layer::ALL.into_iter().rfind(|l| *l < layer).ok_or(LOWER)?;
         let below = self.view(previous, current)?;
+        let mut inherit = HashSet::new();
+        for id in inherit_labels {
+            if id.is_empty() || id.len() > MAX_FIELD_BYTES || !inherit.insert(id.as_str()) {
+                return Err(BAD_ID);
+            }
+            // `through` hides every field owned above `layer`, so a higher-layer
+            // ID is as unknown as one that never existed.
+            match through.owner(id) {
+                Some(owner) if owner < layer => {}
+                Some(owner) if owner == layer => return Err(OWN_INHERIT),
+                _ => return Err(BAD_ID),
+            }
+        }
         let mut overlay = self.overlay(layer).ok_or(LOWER)?.clone();
         let mut seen = HashSet::new();
         let mut order = Vec::new();
@@ -530,7 +563,12 @@ impl Stack {
                 }
                 let base = below.field(&id).ok_or(CORRUPT)?;
                 let patch = overlay.patches.entry(id.clone()).or_default();
-                if relabelled {
+                if inherit.contains(id.as_str()) {
+                    if field.label != base.label {
+                        return Err(INHERIT_MISMATCH);
+                    }
+                    patch.label = None;
+                } else if relabelled {
                     patch.label = (field.label != base.label).then(|| field.label.clone());
                 }
                 if let Some(list) = &field.options

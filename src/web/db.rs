@@ -401,17 +401,39 @@ pub fn scoped(
                     Some(layer) => layers::editable(&tx, &app, &user, editable)?.contains(&layer),
                     None => editable,
                 };
-                let proposed = match serde_json::from_slice::<Form>(&bytes) {
+                let mut inherit_labels = Vec::new();
+                let parsed = if layer.is_some() {
+                    serde_json::from_slice::<layers::LayerSave>(&bytes).map(|save| {
+                        inherit_labels = save.inherit_labels;
+                        Form {
+                            revision: save.revision,
+                            title: save.title,
+                            fields: save.fields,
+                        }
+                    })
+                } else {
+                    serde_json::from_slice::<Form>(&bytes)
+                };
+                let valid = |f: &Form| {
+                    if layer.is_some() && !inherit_labels.is_empty() {
+                        f.valid_with_inherit_labels(&inherit_labels)
+                    } else {
+                        f.valid()
+                    }
+                };
+                let proposed = match parsed {
                     _ if !allowed => Err(Error(403, "read-only form")),
                     _ if layer.is_none() && stack.is_some() => Err(layers::LAYERED),
                     _ if layer.is_some() && stack.is_none() => Err(layers::NOT_LAYERED),
-                    Ok(f) if f.valid() && f.revision == form.revision => Ok(f),
-                    Ok(f) if f.valid() => Err(Error(409, "form changed, reload before saving")),
+                    Ok(f) if valid(&f) && f.revision == form.revision => Ok(f),
+                    Ok(f) if valid(&f) => Err(Error(409, "form changed, reload before saving")),
                     _ => Err(Error(422, "check title, labels and field types")),
                 };
                 let accepted = proposed.and_then(|f| {
                     let next = match (&mut stack, layer) {
-                        (Some(stack), Some(layer)) => stack.edit(&form, layer, f)?,
+                        (Some(stack), Some(layer)) => {
+                            stack.edit(&form, layer, f, &inherit_labels)?
+                        }
                         _ => {
                             let records = has_records(&tx, &app)?;
                             let viewed = views::referenced(&tx, &app)?.into_keys().collect();
@@ -431,6 +453,11 @@ pub fn scoped(
                             stack.store(&tx, &app)?;
                         }
                         saved(&tx, &app, &user, form.revision, true, layer)?;
+                        if let Some(layer) = layer
+                            && !inherit_labels.is_empty()
+                        {
+                            through = Some(layer);
+                        }
                     }
                     Err(e @ Error(500.., _)) => return Err(e),
                     Err(e) => {

@@ -2092,6 +2092,47 @@ tr.history-changed > :first-child { border-left: 3px solid var(--vermilion); }
   }
 }
 
+.field-provenance-inherit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem 0.75rem;
+  margin: 0.85rem 0 0.35rem;
+  padding: 0.65rem 0.75rem;
+  border: 1px solid var(--rule-hairline);
+  border-radius: var(--radius-sm);
+  background: var(--paper-subtle);
+}
+
+.field-provenance-inherit-status {
+  margin: 0;
+  flex: 1 1 12rem;
+  min-width: 0;
+  font-size: 0.88rem;
+  color: var(--ink-muted);
+}
+
+.field-inherit-note {
+  margin: 0.35rem 0 0;
+  font-size: 0.85rem;
+  color: var(--sage-text);
+  background: var(--sage-bg);
+  border: 1px solid var(--sage-border);
+  border-radius: var(--radius-xs);
+  padding: 0.35rem 0.55rem;
+}
+
+@media (max-width: 360px) {
+  .field-provenance-inherit-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .field-inherit-label-btn {
+    width: 100%;
+  }
+}
+
 /* Bound app core version review (0.19) */
 .core-review-panel {
   margin: 0 0 1.15rem;

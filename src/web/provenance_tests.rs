@@ -175,7 +175,8 @@ fn every_layer_up_to_the_one_asked_for_shows_its_own_contribution() {
         "effective":{"label":"Condition","label_layer":"CUS","kind":"choice","required":true,
             "options":[{"value":"New","layer":"ISV"},{"value":"Used","layer":"ISV"},
                 {"value":"Refurbished","layer":"LOC"}]},
-        "saved_state":true});
+        "saved_state":true,
+        "inherited_label":{"label":"Estado","layer":"LOC"}});
     assert_eq!(reply, expected, "{reply}");
     // The same request gives the same bytes.
     let again = ask(&mut lab, &alice, Layer::Cus, STATUS).unwrap();
@@ -508,4 +509,76 @@ fn an_empty_stored_patch_contributes_nothing() {
     assert_eq!(dev["layer"], "DEV");
     assert_eq!(dev["contribution"], "none");
     assert_eq!(dev["label_override"], Value::Null);
+}
+
+#[test]
+fn inherited_label_is_the_last_layer_below_through() {
+    let (mut lab, alice, _) = example();
+    add_field(&mut lab, &alice, Layer::Dev, "Keeper");
+    add_field(&mut lab, &alice, Layer::Cus, "Note");
+    let keeper = id_of(&mut lab, &alice, "Keeper");
+    let note = id_of(&mut lab, &alice, "Note");
+    relabel(&mut lab, &alice, Layer::Dev, STATUS, "Asset status");
+    relabel(&mut lab, &alice, Layer::Cus, &keeper, "Custodian");
+
+    let through_isv = ask(&mut lab, &alice, Layer::Isv, STATUS).unwrap();
+    assert_eq!(through_isv["inherited_label"], Value::Null);
+    assert_eq!(through_isv["effective"]["label"], "Status");
+    assert!(!through_isv.to_string().contains("Estado"));
+    assert!(!through_isv.to_string().contains("Asset status"));
+    assert!(!through_isv.to_string().contains("Condition"));
+
+    let through_loc = ask(&mut lab, &alice, Layer::Loc, STATUS).unwrap();
+    assert_eq!(
+        through_loc["inherited_label"],
+        json!({"label":"Status","layer":"ISV"})
+    );
+    assert_eq!(through_loc["steps"][1]["label_override"], "Estado");
+    assert!(!through_loc.to_string().contains("Asset status"));
+    assert!(!through_loc.to_string().contains("Condition"));
+
+    let through_dev = ask(&mut lab, &alice, Layer::Dev, STATUS).unwrap();
+    assert_eq!(
+        through_dev["inherited_label"],
+        json!({"label":"Estado","layer":"LOC"})
+    );
+    assert_eq!(through_dev["steps"][2]["label_override"], "Asset status");
+    assert!(!through_dev.to_string().contains("Condition"));
+
+    let through_cus = ask(&mut lab, &alice, Layer::Cus, STATUS).unwrap();
+    assert_eq!(
+        through_cus["inherited_label"],
+        json!({"label":"Asset status","layer":"DEV"})
+    );
+    assert_eq!(through_cus["steps"][3]["label_override"], "Condition");
+
+    let keeper_dev = ask(&mut lab, &alice, Layer::Dev, &keeper).unwrap();
+    assert_eq!(keeper_dev["field"]["owner"], "DEV");
+    assert_eq!(keeper_dev["inherited_label"], Value::Null);
+    assert!(!keeper_dev.to_string().contains("Custodian"));
+
+    let keeper_cus = ask(&mut lab, &alice, Layer::Cus, &keeper).unwrap();
+    assert_eq!(
+        keeper_cus["inherited_label"],
+        json!({"label":"Keeper","layer":"DEV"})
+    );
+
+    let note_cus = ask(&mut lab, &alice, Layer::Cus, &note).unwrap();
+    assert_eq!(note_cus["field"]["owner"], "CUS");
+    assert_eq!(note_cus["inherited_label"], Value::Null);
+
+    for (through, field) in [
+        (Layer::Loc, keeper.as_str()),
+        (Layer::Dev, note.as_str()),
+        (Layer::Isv, keeper.as_str()),
+    ] {
+        assert_eq!(
+            status(ask(&mut lab, &alice, through, field)),
+            UNKNOWN,
+            "{through:?} {field}"
+        );
+    }
+
+    let again = ask(&mut lab, &alice, Layer::Cus, STATUS).unwrap();
+    assert_eq!(again.to_string(), through_cus.to_string());
 }

@@ -961,3 +961,461 @@ fn a_compact_core_over_the_canonical_limit_is_not_published() {
     assert_eq!(lab.dump(), before);
     lab.publish(&asset()).unwrap();
 }
+
+const SERIAL: &str = "isv.asset.serial";
+const STATE: &str = "isv.asset.state";
+const BAD_ID: (u16, &str) = (422, "unknown or duplicate field id");
+const OWN_INHERIT: (u16, &str) = (422, "only lower-layer fields can inherit labels");
+const MISMATCH: (u16, &str) = (422, "inherited field label must match the inherited label");
+const READ_ONLY: (u16, &str) = (403, "read-only form");
+const STALE: (u16, &str) = (409, "form changed, reload before saving");
+const CLASH: (u16, &str) = (409, "label collision between layers");
+
+fn overlay(lab: &Lab, layer: &str) -> Value {
+    let body: String = lab
+        .db
+        .query_row(
+            "SELECT body FROM overlays WHERE app='inventory' AND layer=?",
+            [layer],
+            |r| r.get(0),
+        )
+        .unwrap();
+    serde_json::from_str(&body).unwrap()
+}
+
+fn last_save(lab: &mut Lab, token: &str) -> Value {
+    lab.run(token, Action::Audit).unwrap()["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["action"] == "layer.save")
+        .cloned()
+        .unwrap()
+}
+
+fn save_inherit(
+    lab: &mut Lab,
+    token: &str,
+    layer: Layer,
+    form: &Value,
+    inherit: &[&str],
+) -> Result<Value> {
+    let mut body = json!({
+        "revision": form["revision"],
+        "title": form["title"],
+        "fields": form["fields"],
+        "inherit_labels": inherit,
+    });
+    if inherit.is_empty() {
+        body.as_object_mut().unwrap().remove("inherit_labels");
+    }
+    lab.run(
+        token,
+        Action::SaveLayer(layer, body.to_string().into_bytes()),
+    )
+}
+
+fn field_id<'a>(form: &'a Value, id: &str) -> &'a Value {
+    form["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"] == id)
+        .unwrap()
+}
+
+fn set_label(form: &mut Value, id: &str, label: &str) {
+    let field = form["fields"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["id"] == id)
+        .unwrap();
+    field["label"] = json!(label);
+}
+
+/// Bound inventory: LOC labels Serial "Estado" and appends Leased; DEV overrides
+/// Serial and appends Lost; CUS relabels Serial and DEV's Owner.
+fn inherited_setup(lab: &mut Lab) -> String {
+    let alice = layered(lab);
+    let mut loc = lab.through(&alice, Layer::Loc);
+    set_label(&mut loc, SERIAL, "Estado");
+    lab.save(&alice, Layer::Loc, &loc).unwrap();
+    let mut dev = lab.through(&alice, Layer::Dev);
+    set_label(&mut dev, SERIAL, "Asset tag");
+    lab.save(&alice, Layer::Dev, &dev).unwrap();
+    let mut cus = lab.through(&alice, Layer::Cus);
+    set_label(&mut cus, SERIAL, "Condition");
+    lab.save(&alice, Layer::Cus, &cus).unwrap();
+    alice
+}
+
+#[test]
+fn inherit_labels_clears_a_dev_override_and_keeps_the_rest() {
+    let mut lab = Lab::new();
+    let alice = inherited_setup(&mut lab);
+    lab.record(
+        &alice,
+        json!(["widget", "S-1", "Lost", "T1", "ann", "keep"]),
+    )
+    .unwrap();
+    let before_ids: Vec<String> = lab.get(&alice)["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["id"].as_str().unwrap().to_owned())
+        .collect();
+    let rows = lab.rows(&alice);
+    let loc_before = overlay(&lab, "LOC");
+    let cus_before = overlay(&lab, "CUS");
+    let mut cus = lab.through(&alice, Layer::Cus);
+    set_label(&mut cus, SERIAL, "Estado");
+    lab.save(&alice, Layer::Cus, &cus).unwrap();
+    assert_eq!(overlay(&lab, "CUS")["patches"][SERIAL]["label"], "Estado");
+    let mut dev = lab.through(&alice, Layer::Dev);
+    set_label(&mut dev, SERIAL, "Estado");
+    set_label(&mut dev, STATE, "Kind");
+    dev["title"] = json!("Desk");
+    let saved = save_inherit(&mut lab, &alice, Layer::Dev, &dev, &[SERIAL]).unwrap();
+    assert_eq!(field_id(&saved, SERIAL)["label"], "Estado");
+    assert_eq!(
+        field_id(&lab.through(&alice, Layer::Dev), SERIAL)["label"],
+        "Estado"
+    );
+    assert_eq!(field_id(&saved, STATE)["label"], "Kind");
+    assert_eq!(lab.through(&alice, Layer::Dev)["title"], "Desk");
+    assert_eq!(
+        field_id(&saved, STATE)["options"],
+        json!(["New", "Used", "Leased", "Lost"])
+    );
+    assert!(overlay(&lab, "DEV")["patches"].get(SERIAL).is_none());
+    assert_eq!(
+        overlay(&lab, "DEV")["patches"][STATE]["options"],
+        json!(["Lost"])
+    );
+    assert_eq!(overlay(&lab, "DEV")["patches"][STATE]["label"], "Kind");
+    assert_eq!(overlay(&lab, "LOC"), loc_before);
+    assert_eq!(overlay(&lab, "CUS")["patches"][SERIAL]["label"], "Estado");
+    assert_eq!(overlay(&lab, "CUS")["fields"], cus_before["fields"]);
+    let after_ids: Vec<String> = lab.get(&alice)["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(after_ids, before_ids);
+    assert!(
+        saved["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| !f["id"].as_str().unwrap().starts_with("cus."))
+    );
+    assert_eq!(lab.rows(&alice), rows);
+    let audit = last_save(&mut lab, &alice);
+    assert_eq!(audit["ok"], true);
+    assert_eq!(audit["target"], "DEV");
+}
+
+#[test]
+fn inherit_labels_clears_a_redundant_override() {
+    let mut lab = Lab::new();
+    let alice = layered(&mut lab);
+    let mut loc = lab.through(&alice, Layer::Loc);
+    set_label(&mut loc, SERIAL, "Serial");
+    lab.save(&alice, Layer::Loc, &loc).unwrap();
+    let mut dev = lab.through(&alice, Layer::Dev);
+    set_label(&mut dev, SERIAL, "Estado");
+    lab.save(&alice, Layer::Dev, &dev).unwrap();
+    let mut cus = lab.through(&alice, Layer::Cus);
+    set_label(&mut cus, SERIAL, "Condition");
+    lab.save(&alice, Layer::Cus, &cus).unwrap();
+    let mut loc = lab.through(&alice, Layer::Loc);
+    set_label(&mut loc, SERIAL, "Estado");
+    lab.save(&alice, Layer::Loc, &loc).unwrap();
+    assert_eq!(overlay(&lab, "DEV")["patches"][SERIAL]["label"], "Estado");
+    assert_eq!(overlay(&lab, "LOC")["patches"][SERIAL]["label"], "Estado");
+    let dev = lab.through(&alice, Layer::Dev);
+    assert_eq!(field_id(&dev, SERIAL)["label"], "Estado");
+    save_inherit(&mut lab, &alice, Layer::Dev, &dev, &[SERIAL]).unwrap();
+    assert!(overlay(&lab, "DEV")["patches"].get(SERIAL).is_none());
+    assert_eq!(
+        overlay(&lab, "DEV")["patches"][STATE]["options"],
+        json!(["Lost"])
+    );
+    assert_eq!(
+        field_id(&lab.through(&alice, Layer::Dev), SERIAL)["label"],
+        "Estado"
+    );
+    assert_eq!(field_id(&lab.get(&alice), SERIAL)["label"], "Condition");
+}
+
+#[test]
+fn a_reverted_dev_label_follows_later_lower_layer_renames() {
+    let mut lab = Lab::new();
+    let alice = inherited_setup(&mut lab);
+    let mut dev = lab.through(&alice, Layer::Dev);
+    set_label(&mut dev, SERIAL, "Estado");
+    save_inherit(&mut lab, &alice, Layer::Dev, &dev, &[SERIAL]).unwrap();
+    let mut cus = lab.through(&alice, Layer::Cus);
+    set_label(&mut cus, SERIAL, "Estado");
+    lab.save(&alice, Layer::Cus, &cus).unwrap();
+    assert!(
+        overlay(&lab, "CUS")["patches"]
+            .get(SERIAL)
+            .and_then(|p| p.get("label"))
+            .is_none()
+    );
+
+    let mut loc = lab.through(&alice, Layer::Loc);
+    set_label(&mut loc, SERIAL, "Etiqueta");
+    lab.save(&alice, Layer::Loc, &loc).unwrap();
+    assert_eq!(
+        field_id(&lab.through(&alice, Layer::Dev), SERIAL)["label"],
+        "Etiqueta"
+    );
+    assert_eq!(field_id(&lab.get(&alice), SERIAL)["label"], "Etiqueta");
+
+    let mut loc = lab.through(&alice, Layer::Loc);
+    set_label(&mut loc, SERIAL, "Serial");
+    lab.save(&alice, Layer::Loc, &loc).unwrap();
+    lab.publish(&asset_2()).unwrap();
+    lab.apply("inventory", "asset", 2).unwrap();
+    assert_eq!(
+        field_id(&lab.through(&alice, Layer::Isv), SERIAL)["label"],
+        "Serial number"
+    );
+    assert_eq!(
+        field_id(&lab.through(&alice, Layer::Dev), SERIAL)["label"],
+        "Serial number"
+    );
+    assert_eq!(field_id(&lab.get(&alice), SERIAL)["label"], "Serial number");
+}
+
+#[test]
+fn inherit_labels_conflict_audit_and_higher_layer_collision() {
+    let mut lab = Lab::new();
+    let alice = layered(&mut lab);
+    let mut loc = lab.through(&alice, Layer::Loc);
+    set_label(&mut loc, SERIAL, "Estado");
+    lab.save(&alice, Layer::Loc, &loc).unwrap();
+    let mut dev = lab.through(&alice, Layer::Dev);
+    set_label(&mut dev, SERIAL, "Asset tag");
+    lab.save(&alice, Layer::Dev, &dev).unwrap();
+    let mut cus = lab.through(&alice, Layer::Cus);
+    fields(&mut cus).push(text("Estado"));
+    lab.save(&alice, Layer::Cus, &cus).unwrap();
+    let before = lab.dump();
+    let mut dev = lab.through(&alice, Layer::Dev);
+    set_label(&mut dev, SERIAL, "Estado");
+    let refused = save_inherit(&mut lab, &alice, Layer::Dev, &dev, &[SERIAL]).unwrap_err();
+    assert_eq!((refused.0, refused.1), CLASH);
+    assert_eq!(lab.dump(), before);
+    let audit = last_save(&mut lab, &alice);
+    assert_eq!(audit["ok"], false);
+    assert_eq!(audit["target"], "DEV");
+
+    let mut stale = lab.through(&alice, Layer::Dev);
+    stale["revision"] = json!(1);
+    set_label(&mut stale, SERIAL, "Estado");
+    let refused = save_inherit(&mut lab, &alice, Layer::Dev, &stale, &[SERIAL]).unwrap_err();
+    assert_eq!((refused.0, refused.1), STALE);
+    assert_eq!(lab.dump(), before);
+    assert_eq!(last_save(&mut lab, &alice)["ok"], false);
+}
+
+#[test]
+fn inherit_labels_validation_hides_higher_layers_and_other_apps() {
+    let mut lab = Lab::new();
+    let alice = inherited_setup(&mut lab);
+    let olga = lab.session("olga", "designer", "orders");
+    lab.apply("orders", "asset", 1).unwrap();
+    let mut orders = lab.through(&olga, Layer::Dev);
+    fields(&mut orders).push(text("Foreign"));
+    lab.save(&olga, Layer::Dev, &orders).unwrap();
+    let foreign = id(&lab.get(&olga), "Foreign");
+    let note = id(&lab.get(&alice), "Note");
+    let owner = id(&lab.through(&alice, Layer::Dev), "Owner");
+    let unbound = lab.session("lee", "designer", "other");
+    let peer = lab.session("peer", "designer", "inventory");
+    let viewer = lab.session("bob", "viewer", "inventory");
+    let before = lab.dump();
+    let mut dev = lab.through(&alice, Layer::Dev);
+    set_label(&mut dev, SERIAL, "Estado");
+
+    for id in [
+        "no-such-field",
+        foreign.as_str(),
+        note.as_str(),
+        "",
+        &"x".repeat(201),
+    ] {
+        let refused = save_inherit(&mut lab, &alice, Layer::Dev, &dev, &[id]).unwrap_err();
+        assert_eq!((refused.0, refused.1), BAD_ID, "{id}");
+        assert_eq!(lab.dump(), before, "{id}");
+    }
+    let refused = save_inherit(&mut lab, &alice, Layer::Dev, &dev, &[SERIAL, SERIAL]).unwrap_err();
+    assert_eq!((refused.0, refused.1), BAD_ID);
+    let refused = save_inherit(&mut lab, &alice, Layer::Dev, &dev, &[owner.as_str()]).unwrap_err();
+    assert_eq!((refused.0, refused.1), OWN_INHERIT);
+
+    let mut mismatched = dev.clone();
+    set_label(&mut mismatched, SERIAL, "Asset tag");
+    let refused = save_inherit(&mut lab, &alice, Layer::Dev, &mismatched, &[SERIAL]).unwrap_err();
+    assert_eq!((refused.0, refused.1), MISMATCH);
+    assert_eq!(lab.dump(), before);
+
+    let lone = lab.get(&unbound);
+    let unbound_body = json!({
+        "revision": lone["revision"],
+        "title": lone["title"],
+        "fields": lone["fields"],
+        "inherit_labels": [SERIAL],
+    })
+    .to_string()
+    .into_bytes();
+    let refused = lab
+        .run(&unbound, Action::Save(unbound_body.clone()))
+        .unwrap_err();
+    assert_eq!(refused.0, 422);
+    let refused = lab
+        .run(&unbound, Action::SaveWithFieldIds(unbound_body))
+        .unwrap_err();
+    assert_eq!(refused.0, 422);
+
+    let loc = lab.through(&alice, Layer::Loc);
+    assert_eq!(
+        save_inherit(&mut lab, &peer, Layer::Loc, &loc, &[SERIAL])
+            .unwrap_err()
+            .0,
+        403
+    );
+    assert_eq!(last_save(&mut lab, &alice)["ok"], false);
+    let refused = save_inherit(&mut lab, &viewer, Layer::Dev, &dev, &[SERIAL]).unwrap_err();
+    assert_eq!((refused.0, refused.1), READ_ONLY);
+    assert_eq!(last_save(&mut lab, &alice)["ok"], false);
+    lab.c = context("UAT");
+    let refused = save_inherit(&mut lab, &alice, Layer::Dev, &dev, &[SERIAL]).unwrap_err();
+    assert_eq!((refused.0, refused.1), READ_ONLY);
+    assert_eq!(last_save(&mut lab, &alice)["ok"], false);
+    lab.c = context("DEV");
+    assert_eq!(lab.dump(), before);
+}
+
+#[test]
+fn omitted_inherit_labels_keeps_a_redundant_override() {
+    let mut lab = Lab::new();
+    let alice = layered(&mut lab);
+    let mut loc = lab.through(&alice, Layer::Loc);
+    set_label(&mut loc, SERIAL, "Serial");
+    lab.save(&alice, Layer::Loc, &loc).unwrap();
+    let mut dev = lab.through(&alice, Layer::Dev);
+    set_label(&mut dev, SERIAL, "Estado");
+    lab.save(&alice, Layer::Dev, &dev).unwrap();
+    let mut cus = lab.through(&alice, Layer::Cus);
+    set_label(&mut cus, SERIAL, "Condition");
+    lab.save(&alice, Layer::Cus, &cus).unwrap();
+    let mut loc = lab.through(&alice, Layer::Loc);
+    set_label(&mut loc, SERIAL, "Estado");
+    lab.save(&alice, Layer::Loc, &loc).unwrap();
+    assert_eq!(overlay(&lab, "DEV")["patches"][SERIAL]["label"], "Estado");
+    assert_eq!(overlay(&lab, "LOC")["patches"][SERIAL]["label"], "Estado");
+    let kept = overlay(&lab, "DEV");
+    let again = lab.through(&alice, Layer::Dev);
+    save_inherit(&mut lab, &alice, Layer::Dev, &again, &[]).unwrap();
+    assert_eq!(overlay(&lab, "DEV"), kept);
+}
+
+#[test]
+fn inherit_labels_save_response_hides_higher_layer_fields_and_overrides() {
+    let mut lab = Lab::new();
+    let alice = inherited_setup(&mut lab);
+    let note_id = id(&lab.get(&alice), "Note");
+    let mut dev = lab.through(&alice, Layer::Dev);
+    set_label(&mut dev, SERIAL, "Estado");
+    let reply = save_inherit(&mut lab, &alice, Layer::Dev, &dev, &[SERIAL]).unwrap();
+    let reply_ids: Vec<&str> = reply["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["id"].as_str())
+        .collect();
+    assert!(
+        !reply_ids.contains(&note_id.as_str()),
+        "CUS field must not leak in DEV inherit_labels save response"
+    );
+    assert!(
+        reply["layers"]["owners"].get(&note_id).is_none(),
+        "CUS owner must not leak in DEV inherit_labels save response"
+    );
+    assert_eq!(field_id(&reply, SERIAL)["label"], "Estado");
+    // Stored CUS overlay remains intact when read through CUS.
+    let cus = lab.get(&alice);
+    assert_eq!(field_id(&cus, SERIAL)["label"], "Condition");
+    assert_eq!(field_id(&cus, &note_id)["label"], "Note");
+}
+
+#[test]
+fn inherit_labels_same_layer_collision_returns_409_and_unrelated_duplicate_stays_422() {
+    let mut lab = Lab::new();
+    let alice = layered(&mut lab);
+    let mut loc = lab.through(&alice, Layer::Loc);
+    set_label(&mut loc, SERIAL, "Estado");
+    lab.save(&alice, Layer::Loc, &loc).unwrap();
+    let mut dev = lab.through(&alice, Layer::Dev);
+    set_label(&mut dev, SERIAL, "Asset tag");
+    fields(&mut dev).push(text("Estado"));
+    lab.save(&alice, Layer::Dev, &dev).unwrap();
+    let before = lab.dump();
+    let audit_before = lab.run(&alice, Action::Audit).unwrap()["events"]
+        .as_array()
+        .unwrap()
+        .len();
+
+    // Same-layer collision caused by reverting SERIAL to inherited "Estado" -> 409 LABEL_CLASH.
+    let mut dev = lab.through(&alice, Layer::Dev);
+    set_label(&mut dev, SERIAL, "Estado");
+    let refused = save_inherit(&mut lab, &alice, Layer::Dev, &dev, &[SERIAL]).unwrap_err();
+    assert_eq!((refused.0, refused.1), CLASH);
+    assert_eq!(lab.dump(), before);
+    let events = lab.run(&alice, Action::Audit).unwrap();
+    let list = events["events"].as_array().unwrap();
+    assert_eq!(list.len(), audit_before + 1);
+    assert_eq!(list[0]["ok"], false);
+    assert_eq!(list[0]["target"], "DEV");
+
+    // Unrelated duplicate labels (not involving the reverted field) still return 422.
+    let mut unrelated = lab.through(&alice, Layer::Dev);
+    set_label(&mut unrelated, SERIAL, "Estado");
+    let state_id = id(&unrelated, "State");
+    set_label(&mut unrelated, &state_id, "Dup");
+    fields(&mut unrelated).push(text("Dup"));
+    let refused = save_inherit(&mut lab, &alice, Layer::Dev, &unrelated, &[SERIAL]).unwrap_err();
+    assert_eq!(
+        (refused.0, refused.1),
+        (422, "check title, labels and field types")
+    );
+    assert_eq!(lab.dump(), before);
+
+    // Stale revision with unrelated duplicate labels still returns 422 before 409.
+    let mut stale_unrelated = unrelated.clone();
+    stale_unrelated["revision"] = json!(1);
+    let refused =
+        save_inherit(&mut lab, &alice, Layer::Dev, &stale_unrelated, &[SERIAL]).unwrap_err();
+    assert_eq!(
+        (refused.0, refused.1),
+        (422, "check title, labels and field types")
+    );
+    assert_eq!(lab.dump(), before);
+
+    // A label group with one inherited field AND two unrelated fields returns 422.
+    let mut triple = lab.through(&alice, Layer::Dev);
+    set_label(&mut triple, SERIAL, "Estado");
+    set_label(&mut triple, &state_id, "Estado");
+    let refused = save_inherit(&mut lab, &alice, Layer::Dev, &triple, &[SERIAL]).unwrap_err();
+    assert_eq!(
+        (refused.0, refused.1),
+        (422, "check title, labels and field types")
+    );
+    assert_eq!(lab.dump(), before);
+}
