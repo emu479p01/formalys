@@ -121,6 +121,8 @@ let lastRecordsRequest = null;
 let recordsGetHits = 0;
 let recordsDelay = null;
 let recordsCanWrite = null;
+let recordsListCanWriteOverride = null;
+let importNextError = null;
 const recordSearchMatch = (values, fields, q) => {
   if (!q) return true;
   const needle = q.toLowerCase();
@@ -692,6 +694,11 @@ w.fetch = async (path, opts) => {
     });
   }
   if (path === "/api/import") {
+    if (importNextError) {
+      const err = importNextError;
+      importNextError = null;
+      return send({ error: err.message }, err.status);
+    }
     const data = JSON.parse(opts.body);
     if (data.token) {
       assert.equal(data.token, "tok-import");
@@ -838,7 +845,7 @@ w.fetch = async (path, opts) => {
       page,
       total,
       records: slice,
-      can_write: recordsCanWrite ?? editable,
+      can_write: recordsListCanWriteOverride ?? recordsCanWrite ?? editable,
       revision: form.revision,
       sort: { by: sort.by, dir: sort.dir },
       filter: filterResponseBody(flt.filter),
@@ -4846,6 +4853,94 @@ function fill(el, value) {
   editable = true;
   recordsCanWrite = null;
   await click("btn-reload");
+  if (!$("confirm-bar").hidden) await click("btn-confirm-yes");
+  await flush(16);
+  // Recheck /api/records can_write: even if /api/form says can_write:true, /api/records can_write:false must NOT mount editor.
+  await click("tab-records");
+  await flush(16);
+  await dataButton("New record");
+  const revCheckInput = d.querySelector(".data-form input.text-input");
+  revCheckInput.value = "Should not mount";
+  revCheckInput.dispatchEvent(new w.Event("input", { bubbles: true }));
+  await openMyAccess();
+  myAccessNextError = { status: 401, message: "sign in required" };
+  await click("btn-my-access-refresh");
+  await flush(12);
+  myAccessNextError = null;
+  recordsListCanWriteOverride = false;
+  await login();
+  await flush(24);
+  assert(
+    !d.querySelector(".data-form"),
+    "record draft not mounted when /api/records returns can_write:false",
+  );
+  assert(
+    $("workspace-notice").textContent.includes("no longer write records"),
+    "notice shown when /api/records revokes write access",
+  );
+  recordsListCanWriteOverride = null;
+  // JSON import preview recovery across My Access 401, including a second 401 during regeneration preserving pendingDraft.
+  await click("tab-records");
+  await flush(16);
+  const myAccessJsonFileInput = d.querySelector('input[aria-label="Import package file"]');
+  Object.defineProperty(myAccessJsonFileInput, "files", {
+    configurable: true,
+    value: [{ text: async () => JSON.stringify({ rows: [{ values: ["pkg-row"] }] }) }],
+  });
+  await dataButton("Preview import");
+  await flush(16);
+  assert(
+    d.querySelector(".transfer-panel").textContent.includes("1"),
+    "JSON import preview shown before 401",
+  );
+  await openMyAccess();
+  myAccessNextError = { status: 401, message: "sign in required" };
+  await click("btn-my-access-refresh");
+  await flush(12);
+  assert(
+    $("login-notice").textContent.includes("Draft held"),
+    "JSON import preview held on My Access 401",
+  );
+  myAccessNextError = null;
+  importNextError = { status: 401, message: "session expired again" };
+  $("key-input").value = "a".repeat(64);
+  await click("btn-login-submit");
+  await flush(24);
+  assert(!$("view-login").hidden, "second 401 during JSON import regeneration signs out");
+  assert(
+    $("login-notice").textContent.includes("Draft held"),
+    "second 401 during JSON import regeneration preserves pendingDraft",
+  );
+  await login();
+  await flush(24);
+  assert(
+    $("workspace-notice").textContent.includes("Import preview regenerated"),
+    "JSON import preview regenerated on subsequent login",
+  );
+  // CSV import preview recovery across My Access 412.
+  const myAccessCsvFileInput = d.querySelector('input[aria-label="Import records CSV"]');
+  Object.defineProperty(myAccessCsvFileInput, "files", {
+    configurable: true,
+    value: [{ size: 32, text: async () => "Item\ncsv-keep\n" }],
+  });
+  await dataButton("Preview CSV import");
+  await flush(16);
+  await openMyAccess();
+  myAccessNextError = { status: 412, message: "session changed" };
+  await click("btn-my-access-refresh");
+  await flush(12);
+  assert(
+    $("login-notice").textContent.includes("Draft held"),
+    "CSV import preview held on My Access 412",
+  );
+  myAccessNextError = null;
+  await login();
+  await flush(24);
+  assert(
+    $("workspace-notice").textContent.includes("CSV import preview regenerated"),
+    "CSV import preview regenerated after 412",
+  );
+  await click("tab-designer");
   if (!$("confirm-bar").hidden) await click("btn-confirm-yes");
   await flush(16);
   // Role-only drift in UAT (designer -> viewer where editable/is_admin/can_write are all false).

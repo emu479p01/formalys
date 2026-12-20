@@ -1966,12 +1966,17 @@ async function load() {
         );
       } else {
         switchPane("records");
-        await listRecords(
+        const recordsWritable = await listRecords(
           restore.recordDraft?.page || 1,
           restore.recordDraft?.q || "",
           restore.recordDraft?.sort || RECORDS_SORT_DEFAULT,
         );
-        if (restore.recordDraft) {
+        if (!recordsWritable) {
+          alertBox(
+            "workspace-notice",
+            "The records draft could not be recovered because your account can no longer write records.",
+          );
+        } else if (restore.recordDraft) {
           if (restore.recordDraft.revision !== current.revision) {
             alertBox(
               "workspace-notice",
@@ -2007,7 +2012,21 @@ async function load() {
                 "workspace-notice",
                 "Import preview regenerated. Review before confirming.",
               );
-            } catch {
+            } catch (e) {
+              if ([401, 412].includes(e.status)) {
+                pendingDraft = {
+                  user: current.user,
+                  app: current.app,
+                  draft: null,
+                  inheritLabels: [],
+                  layer: designerLayer,
+                  catalogDraft: null,
+                  recordDraft: null,
+                  importPackage: restore.importPackage,
+                  csvImport: null,
+                };
+                return failure(e);
+              }
               alertBox(
                 "workspace-notice",
                 "The import preview could not be regenerated.",
@@ -2033,7 +2052,21 @@ async function load() {
                 "workspace-notice",
                 "CSV import preview regenerated. Review before confirming.",
               );
-            } catch {
+            } catch (e) {
+              if ([401, 412].includes(e.status)) {
+                pendingDraft = {
+                  user: current.user,
+                  app: current.app,
+                  draft: null,
+                  inheritLabels: [],
+                  layer: designerLayer,
+                  catalogDraft: null,
+                  recordDraft: null,
+                  importPackage: null,
+                  csvImport: restore.csvImport,
+                };
+                return failure(e);
+              }
               alertBox(
                 "workspace-notice",
                 "The CSV import preview could not be regenerated.",
@@ -4624,6 +4657,7 @@ async function listRecords(
     next,
   );
   pane.append(pager);
+  return !!result.can_write;
 }
 async function editRecord(
   container,

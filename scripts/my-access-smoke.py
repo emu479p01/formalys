@@ -570,6 +570,17 @@ def check_denials(site, cookies: dict[str, str]) -> None:
     assert post_allow == "GET", f"POST Allow was {post_allow!r}"
     remember(posted.text())
 
+    posted_plain = site.client.request(
+        "POST",
+        "/api/my-access",
+        cookie=cookie,
+        extra_headers=scope(user, app),
+    )
+    assert posted_plain.status == 405, f"plain POST my-access returned {posted_plain.status}"
+    plain_allow = dict((k.lower(), v) for k, v in posted_plain.headers).get("allow")
+    assert plain_allow == "GET", f"plain POST Allow was {plain_allow!r}"
+    remember(posted_plain.text())
+
     logged_out = site.client.request("POST", "/api/logout", body={}, cookie=cookie)
     remember(logged_out.text())
     assert logged_out.status == 200, f"logout returned {logged_out.status}"
