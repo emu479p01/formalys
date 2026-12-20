@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.28.0 — 2026-12-20
+
+- Added operator commands `formalys-web sso-link-apply`, `sso-link-list` and `sso-link-revoke` to store, review and remove links between a corporate identity (issuer and subject) and an existing Formalys account.
+- Links are stored only when every row of the mapping plan passes the 0.27 preflight checks plus two new checks for identities or accounts that are already linked; otherwise nothing is stored.
+- Every link and unlink is recorded in the audit log without the corporate identity, and the list shows only a short fingerprint.
+- A link is removed automatically when the account is re-issued to another app or role, or when an App Admin grants or revokes record editing.
+- My access now shows a read-only **Corporate sign-in** row (Linked / Not linked). Sign-in still uses the Formalys key; SSO login is not enabled yet.
+- Web database schema 10 adds the `sso_links` table; `sso-preflight` still reads schema 9 databases without changing them.
+
 ## 0.27.0 — 2026-12-20
 
 - Added `formalys-web sso-preflight` for operators to check planned SSO account mappings using synthetic data on a stopped rollback-journal database or a consistent offline backup.
