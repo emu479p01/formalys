@@ -284,10 +284,108 @@ pub enum Action {
     FieldProvenance(super::provenance::Query),
     /// A designer's read-only inventory of saved local label overrides.
     LayerLabelOverrides(super::provenance::LayerQuery),
+    /// The current session's read-only access summary.
+    MyAccess,
     History(history::Query),
     Restore(Vec<u8>),
     Audit,
     Logout,
+}
+/// Session capabilities shared by `scoped` enforcement and `GET /api/my-access`.
+struct Capabilities {
+    designer_edit: bool,
+    designer_history: bool,
+    record_write: bool,
+    app_admin_view: bool,
+    app_admin_manage: bool,
+    effective_editor: bool,
+    display_role: String,
+    dev: bool,
+    admin: bool,
+}
+impl Capabilities {
+    fn for_session(role: &str, admin: bool, editor: bool, env: &str) -> Self {
+        let dev = env == "DEV";
+        let designer_edit = role == "designer" && dev;
+        Self {
+            designer_edit,
+            designer_history: role == "designer",
+            record_write: dev && !admin && (designer_edit || editor),
+            app_admin_view: admin,
+            app_admin_manage: admin && dev,
+            effective_editor: !admin && role == "viewer" && editor,
+            display_role: if admin {
+                "app-admin".into()
+            } else {
+                role.into()
+            },
+            dev,
+            admin,
+        }
+    }
+}
+/// Per-layer editing rows for a bound app. Dormant grants stay hidden because
+/// `layers::editable` returns none unless `designer_edit` is true.
+fn layer_access(caps: &Capabilities, allowed: &[Layer]) -> Value {
+    json!(
+        Layer::ALL
+            .into_iter()
+            .map(|layer| {
+                let (editable, reason) = match layer {
+                    Layer::Isv => (false, "operator_only"),
+                    Layer::Dev if caps.designer_edit => (true, "designer_dev"),
+                    Layer::Loc | Layer::Cus if caps.designer_edit && allowed.contains(&layer) => {
+                        (true, "granted")
+                    }
+                    Layer::Loc | Layer::Cus if caps.designer_edit => (false, "no_grant"),
+                    _ if caps.designer_history => (false, "read_only_env"),
+                    _ => (false, "not_designer"),
+                };
+                json!({"layer": layer.name(), "editable": editable, "reason": reason})
+            })
+            .collect::<Vec<_>>()
+    )
+}
+/// Read-only session access. Touches principals (already resolved), bindings
+/// and layer grants; never deserializes `forms.body` and never writes.
+fn my_access(
+    tx: &rusqlite::Connection,
+    c: &Context,
+    user: &str,
+    app: &str,
+    caps: &Capabilities,
+) -> Result<Value> {
+    let bound = layers::binding(tx, app)?;
+    let (layered, core, layers) = match bound {
+        None => (false, Value::Null, json!([])),
+        Some((name, version)) => {
+            let allowed = layers::editable(tx, app, user, caps.designer_edit)?;
+            (
+                true,
+                json!({"name": name, "version": version}),
+                layer_access(caps, &allowed),
+            )
+        }
+    };
+    Ok(json!({
+        "user": user,
+        "app": app,
+        "instance": c.instance,
+        "env": c.env,
+        "role": caps.display_role,
+        "editor": caps.effective_editor,
+        "app_admin": caps.admin,
+        "access": {
+            "designer_edit": caps.designer_edit,
+            "designer_history": caps.designer_history,
+            "record_write": caps.record_write,
+            "app_admin_view": caps.app_admin_view,
+            "app_admin_manage": caps.app_admin_manage,
+        },
+        "layered": layered,
+        "core": core,
+        "layers": layers,
+    }))
 }
 /// Audit a form save; a layer save names its layer.
 fn saved(
@@ -335,13 +433,20 @@ pub fn scoped(
     if expected.is_some_and(|scope| scope != format!("{user}/{app}")) {
         return Err(Error(412, "session changed"));
     }
-    let editable = role == "designer" && c.env == "DEV";
-    let dev = c.env == "DEV";
-    let write = dev && !admin && (editable || editor);
+    let caps = Capabilities::for_session(&role, admin, editor, &c.env);
+    let editable = caps.designer_edit;
+    let write = caps.record_write;
+    if matches!(action, Action::MyAccess) {
+        // Session-scoped inspection: ignore form revision, write nothing, and
+        // do not deserialize `forms.body`.
+        let reply = my_access(&tx, c, &user, &app, &caps)?;
+        tx.commit()?;
+        return Ok(reply);
+    }
     if let Action::LayerLabelOverrides(query) = action {
         // Same designer-only, write-nothing rules as field provenance. Only
         // reads revision/order metadata and overlays at or below `query.layer`.
-        if role != "designer" {
+        if !caps.designer_history {
             return Err(FORBIDDEN);
         }
         let (revision, order) = load_revision_and_order(&tx, &app)?;
@@ -361,10 +466,10 @@ pub fn scoped(
             let access = super::records::Access {
                 app: &app,
                 user: &user,
-                design: editable,
-                dev,
-                admin,
-                write,
+                design: caps.designer_edit,
+                dev: caps.dev,
+                admin: caps.app_admin_view,
+                write: caps.record_write,
             };
             let result = access.run(&tx, &form, request);
             if !matches!(&result, Err(Error(500.., _))) {
@@ -381,7 +486,7 @@ pub fn scoped(
         Action::FieldProvenance(query) => {
             // Like history, open to designers where the form is read-only. It
             // writes nothing, not even an audit event for a refusal.
-            if role != "designer" {
+            if !caps.designer_history {
                 return Err(FORBIDDEN);
             }
             if expected_revision.is_some_and(|revision| revision != form.revision) {
@@ -390,9 +495,10 @@ pub fn scoped(
             super::provenance::read(&tx, &app, &form, &query)?
         }
         Action::LayerLabelOverrides(_) => unreachable!("handled before full form load"),
+        Action::MyAccess => unreachable!("handled before full form load"),
         Action::History(query) => {
             // Reading history stays available to designers where the form is read-only.
-            if role != "designer" {
+            if !caps.designer_history {
                 event(&tx, &app, &user, "form.history", form.revision, false)?;
                 tx.commit()?;
                 return Err(FORBIDDEN);
@@ -4079,6 +4185,311 @@ mod tests {
             5
         );
         assert_eq!(bodies(&db, "inventory"), [r#"["solo",null,null,null]"#]);
+    }
+
+    fn events(db: &Connection) -> i64 {
+        db.query_row("SELECT count(*) FROM events", [], |r| r.get(0))
+            .unwrap()
+    }
+    fn access(db: &mut Connection, c: &Context, token: &str) -> Value {
+        let before = events(db);
+        let reply = dispatch(db, c, token, Action::MyAccess).unwrap();
+        assert_eq!(events(db), before, "my-access wrote events");
+        reply
+    }
+    fn bind(db: &mut Connection, c: &Context, app: &str) {
+        let core = json!({"core":"starter","version":1,"title":"Starter","fields":[
+            {"key":"serial","label":"Serial","kind":"text","required":false}]});
+        super::super::operator::publish(db, c, core.to_string().as_bytes()).unwrap();
+        let seen = super::super::operator::preview(db, app, "starter", 1).unwrap();
+        super::super::operator::apply(
+            db,
+            c,
+            app,
+            "starter",
+            1,
+            seen["from_version"].as_i64().unwrap(),
+            seen["app_revision"].as_i64().unwrap(),
+        )
+        .unwrap();
+    }
+    fn no_secrets(reply: &Value, token: &str) {
+        let text = reply.to_string();
+        for key in [
+            "token", "key", "digest", "expires", "origin", "cookie", "members", "users", "grants",
+        ] {
+            assert!(reply.get(key).is_none(), "{key} leaked in {text}");
+            assert!(
+                reply["access"].get(key).is_none(),
+                "{key} leaked in access {text}"
+            );
+        }
+        assert!(!text.contains(token), "session token leaked");
+        let mut keys = reply
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "access",
+                "app",
+                "app_admin",
+                "core",
+                "editor",
+                "env",
+                "instance",
+                "layered",
+                "layers",
+                "role",
+                "user"
+            ]
+        );
+    }
+    #[test]
+    fn my_access_matches_enforced_capabilities_for_every_role_and_env() {
+        let (mut db, mut c, designer) = setup();
+        let viewer = session(&mut db, &c, "bob", "viewer", "inventory");
+        let admin = session(&mut db, &c, "boss", "app-admin", "inventory");
+        dispatch(&mut db, &c, &admin, grant("bob", true)).unwrap();
+        let editor = viewer;
+        let plain = session(&mut db, &c, "pat", "viewer", "inventory");
+        for env in ["DEV", "UAT", "PROD"] {
+            c.env = env.into();
+            let dev = env == "DEV";
+            for (token, user, role, editor_flag, admin_flag) in [
+                (&designer, "alice", "designer", false, false),
+                (&plain, "pat", "viewer", false, false),
+                (&editor, "bob", "viewer", true, false),
+                (&admin, "boss", "app-admin", false, true),
+            ] {
+                let reply = access(&mut db, &c, token);
+                no_secrets(&reply, token);
+                let designer_role = role == "designer";
+                assert_eq!(
+                    reply,
+                    json!({
+                        "user": user,
+                        "app": "inventory",
+                        "instance": "demo",
+                        "env": env,
+                        "role": role,
+                        "editor": editor_flag,
+                        "app_admin": admin_flag,
+                        "access": {
+                            "designer_edit": designer_role && dev,
+                            "designer_history": designer_role,
+                            "record_write": dev && !admin_flag && ((designer_role && dev) || editor_flag),
+                            "app_admin_view": admin_flag,
+                            "app_admin_manage": admin_flag && dev,
+                        },
+                        "layered": false,
+                        "core": null,
+                        "layers": [],
+                    }),
+                    "{user} {env}"
+                );
+                let form = dispatch(&mut db, &c, token, Action::Read).unwrap();
+                assert_eq!(form["editable"], reply["access"]["designer_edit"]);
+                assert_eq!(form["can_write"], reply["access"]["record_write"]);
+                assert_eq!(form["is_admin"], reply["app_admin"]);
+                let history = dispatch(&mut db, &c, token, Action::History(Default::default()));
+                assert_eq!(history.is_ok(), reply["access"]["designer_history"] == true);
+                let members = dispatch(&mut db, &c, token, Action::Data(Data::Members));
+                assert_eq!(members.is_ok(), reply["access"]["app_admin_view"] == true);
+                let managed = dispatch(
+                    &mut db,
+                    &c,
+                    token,
+                    manage(json!({"op":"create","user":"erin","editor":false})),
+                );
+                if reply["access"]["app_admin_manage"] == true {
+                    assert!(managed.is_ok(), "{user} {env} manage");
+                    dispatch(
+                        &mut db,
+                        &c,
+                        token,
+                        manage(json!({"op":"remove","user":"erin"})),
+                    )
+                    .unwrap();
+                } else {
+                    assert_eq!(managed.unwrap_err().0, 403, "{user} {env} manage");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn my_access_reports_bound_layers_without_disclosing_dormant_grants() {
+        let (mut db, mut c, designer) = setup();
+        let viewer = session(&mut db, &c, "bob", "viewer", "inventory");
+        let admin = session(&mut db, &c, "boss", "app-admin", "inventory");
+        dispatch(&mut db, &c, &admin, grant("bob", true)).unwrap();
+        bind(&mut db, &c, "inventory");
+        let unbound_events = events(&db);
+
+        let reply = access(&mut db, &c, &designer);
+        no_secrets(&reply, &designer);
+        assert_eq!(reply["layered"], true);
+        assert_eq!(reply["core"], json!({"name":"starter","version":1}));
+        assert_eq!(
+            reply["layers"],
+            json!([
+                {"layer":"ISV","editable":false,"reason":"operator_only"},
+                {"layer":"LOC","editable":false,"reason":"no_grant"},
+                {"layer":"DEV","editable":true,"reason":"designer_dev"},
+                {"layer":"CUS","editable":false,"reason":"no_grant"}
+            ])
+        );
+        assert_eq!(
+            dispatch(&mut db, &c, &designer, Action::Read).unwrap()["layers"]["editable"],
+            json!(["DEV"])
+        );
+
+        super::super::operator::grant(&mut db, &c, "alice", "inventory", "LOC", true).unwrap();
+        super::super::operator::grant(&mut db, &c, "alice", "inventory", "CUS", true).unwrap();
+        let granted = access(&mut db, &c, &designer);
+        assert_eq!(
+            granted["layers"],
+            json!([
+                {"layer":"ISV","editable":false,"reason":"operator_only"},
+                {"layer":"LOC","editable":true,"reason":"granted"},
+                {"layer":"DEV","editable":true,"reason":"designer_dev"},
+                {"layer":"CUS","editable":true,"reason":"granted"}
+            ])
+        );
+        super::super::operator::grant(&mut db, &c, "alice", "inventory", "LOC", false).unwrap();
+        let revoked = access(&mut db, &c, &designer);
+        assert_eq!(revoked["layers"][1]["reason"], "no_grant");
+        assert_eq!(revoked["layers"][3]["reason"], "granted");
+
+        for token in [&viewer, &admin] {
+            let seen = access(&mut db, &c, token);
+            no_secrets(&seen, token);
+            assert_eq!(
+                seen["layers"],
+                json!([
+                    {"layer":"ISV","editable":false,"reason":"operator_only"},
+                    {"layer":"LOC","editable":false,"reason":"not_designer"},
+                    {"layer":"DEV","editable":false,"reason":"not_designer"},
+                    {"layer":"CUS","editable":false,"reason":"not_designer"}
+                ])
+            );
+            assert!(!seen.to_string().contains("granted"));
+            assert!(!seen.to_string().contains("no_grant"));
+        }
+
+        for env in ["UAT", "PROD"] {
+            c.env = env.into();
+            let seen = access(&mut db, &c, &designer);
+            assert_eq!(seen["access"]["designer_edit"], false);
+            assert_eq!(seen["access"]["designer_history"], true);
+            assert_eq!(seen["access"]["record_write"], false);
+            assert_eq!(
+                seen["layers"],
+                json!([
+                    {"layer":"ISV","editable":false,"reason":"operator_only"},
+                    {"layer":"LOC","editable":false,"reason":"read_only_env"},
+                    {"layer":"DEV","editable":false,"reason":"read_only_env"},
+                    {"layer":"CUS","editable":false,"reason":"read_only_env"}
+                ])
+            );
+            assert!(!seen.to_string().contains("granted"));
+            let admin_seen = access(&mut db, &c, &admin);
+            assert_eq!(admin_seen["access"]["app_admin_view"], true);
+            assert_eq!(admin_seen["access"]["app_admin_manage"], false);
+            assert_eq!(admin_seen["access"]["record_write"], false);
+            assert_eq!(admin_seen["layers"][2]["reason"], "not_designer");
+        }
+        assert!(events(&db) > unbound_events);
+        let before = events(&db);
+        c.env = "DEV".into();
+        access(&mut db, &c, &designer);
+        scoped(
+            &mut db,
+            &c,
+            &designer,
+            Action::MyAccess,
+            Some("alice/inventory"),
+            Some(999),
+        )
+        .unwrap();
+        assert_eq!(events(&db), before);
+    }
+
+    #[test]
+    fn my_access_is_read_only_and_does_not_load_the_form_body() {
+        let (mut db, c, token) = setup();
+        let body: String = db
+            .query_row("SELECT body FROM forms WHERE app='inventory'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        db.execute("UPDATE forms SET body='not-json' WHERE app='inventory'", [])
+            .unwrap();
+        let before = events(&db);
+        let reply = dispatch(&mut db, &c, &token, Action::MyAccess).unwrap();
+        assert_eq!(reply["user"], "alice");
+        assert_eq!(reply["layered"], false);
+        assert_eq!(events(&db), before);
+        assert_eq!(
+            dispatch(&mut db, &c, &token, Action::Read).unwrap_err().0,
+            500
+        );
+
+        db.execute("UPDATE forms SET body=? WHERE app='inventory'", [&body])
+            .unwrap();
+        db.execute("UPDATE sessions SET expires=unixepoch()", [])
+            .unwrap();
+        let before = events(&db);
+        assert_eq!(
+            dispatch(&mut db, &c, &token, Action::MyAccess)
+                .unwrap_err()
+                .0,
+            401
+        );
+        assert_eq!(
+            scoped(
+                &mut db,
+                &c,
+                &token,
+                Action::MyAccess,
+                Some("bob/orders"),
+                None
+            )
+            .unwrap_err()
+            .0,
+            401
+        );
+        assert_eq!(events(&db), before);
+
+        let key = issue(&mut db, &c, "alice", "designer", "inventory").unwrap();
+        let fresh = login(&mut db, &key).unwrap();
+        let before = events(&db);
+        assert_eq!(
+            scoped(
+                &mut db,
+                &c,
+                &fresh,
+                Action::MyAccess,
+                Some("bob/orders"),
+                None
+            )
+            .unwrap_err()
+            .0,
+            412
+        );
+        dispatch(&mut db, &c, &fresh, Action::Logout).unwrap();
+        assert_eq!(
+            dispatch(&mut db, &c, &fresh, Action::MyAccess)
+                .unwrap_err()
+                .0,
+            401
+        );
+        assert_eq!(events(&db), before + 1);
     }
 }
 
