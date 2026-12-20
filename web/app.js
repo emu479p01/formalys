@@ -934,7 +934,8 @@ async function loadLayerOverrides() {
 function closeFieldProvenance() {
   let focus = fieldProvenanceReturnFocus;
   const fieldId = focus?.dataset?.fieldId;
-  const selector = focus?.classList?.contains("layer-override-history-btn")
+  const fromInventory = focus?.classList?.contains("layer-override-history-btn");
+  const selector = fromInventory
     ? ".layer-override-history-btn"
     : ".field-provenance-btn";
   resetFieldProvenance();
@@ -942,6 +943,12 @@ function closeFieldProvenance() {
     focus = [...document.querySelectorAll(selector)].find(
       (b) => b.dataset.fieldId === fieldId,
     );
+  if (!focus && fromInventory) {
+    const refresh = $("btn-layer-overrides-refresh");
+    if (refresh && !refresh.disabled && !refresh.closest("[hidden]"))
+      refresh.focus();
+    return;
+  }
   if (focus && focus.isConnected && typeof focus.focus === "function")
     focus.focus();
 }

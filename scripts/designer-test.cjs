@@ -3375,6 +3375,84 @@ function fill(el, value) {
     "stale async overrides response ignored after layer switch",
   );
   await switchLayer("DEV");
+  {
+    const rowBtn = () =>
+      d.querySelector('.layer-override-history-btn[data-field-id="isv.color"]');
+    const esc = () =>
+      w.document.dispatchEvent(
+        new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+    const holdNext = () => {
+      const box = { release: null };
+      layerLabelOverridesDelay = () => new Promise((r) => (box.release = r));
+      return box;
+    };
+    const visibleFocusTarget = () => {
+      const a = d.activeElement;
+      if (!a || a === d.body || !a.isConnected || a.closest("[hidden]")) return null;
+      const refresh = $("btn-layer-overrides-refresh");
+      const row = rowBtn();
+      return [row, refresh].includes(a) ? a : null;
+    };
+
+    await flush(8);
+    devLabelOverrides = { "isv.color": "Shade" };
+    await click("btn-layer-overrides-refresh");
+    await flush(12);
+    assert(rowBtn(), "override inventory row for focus regression");
+
+    fieldProvenanceFixture = structuredClone(fieldProvenanceMock);
+    rowBtn().click();
+    await flush(16);
+    $("btn-field-provenance-close").click();
+    await flush(4);
+    assert.equal(
+      d.activeElement,
+      rowBtn(),
+      "close returns focus to inventory row when refresh idle",
+    );
+
+    rowBtn().click();
+    await flush(16);
+    const holdClose = holdNext();
+    $("btn-layer-overrides-refresh").click();
+    await flush(4);
+    $("btn-field-provenance-close").click();
+    await flush(4);
+    assert.equal(
+      d.activeElement,
+      $("btn-layer-overrides-refresh"),
+      "close during refresh focuses Refresh when inventory row is gone",
+    );
+    holdClose.release();
+    layerLabelOverridesDelay = null;
+    await flush(24);
+    assert(
+      visibleFocusTarget(),
+      "close during refresh keeps focus on a visible control after load",
+    );
+
+    rowBtn().click();
+    await flush(16);
+    const holdEsc = holdNext();
+    $("btn-layer-overrides-refresh").click();
+    await flush(4);
+    esc();
+    await flush(4);
+    assert.equal(
+      d.activeElement,
+      $("btn-layer-overrides-refresh"),
+      "Escape during refresh focuses Refresh when inventory row is gone",
+    );
+    holdEsc.release();
+    layerLabelOverridesDelay = null;
+    await flush(24);
+    assert(
+      visibleFocusTarget(),
+      "Escape during refresh keeps focus on a visible control after load",
+    );
+    fieldProvenanceFixture = fieldProvenanceMock;
+  }
   const colorCard = () =>
     [...$("field-list").children].find((card) =>
       card.querySelector('.field-provenance-btn[data-field-id="isv.color"]'),
