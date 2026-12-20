@@ -91,9 +91,9 @@ curl --resolve formalys.test:18443:127.0.0.1 \
 Compose ตั้งชื่อ project จากชื่อโฟลเดอร์ถ้าไม่ระบุเอง และใช้ชื่อนั้นตั้งชื่อ volume เช่น `<project>_state`
 
 - บริการนี้เก็บฐานข้อมูล key รหัส TLS และ backup ไว้ใน named volume ชื่อ **`formalys-home_state`** (ชื่อ project `formalys-home` ต่อด้วยชื่อ volume `state` ใน `compose.yaml`)
-- ชื่อ project มาจาก `FORMALYS_PROJECT` ในไฟล์ `.env` ค่าเริ่มต้นคือ `formalys-home` ถ้าเปลี่ยนชื่อโฟลเดอร์ เปลี่ยน `FORMALYS_PROJECT` หรือรันด้วย `-p` ที่ไม่ตรงกับค่าเดิม Compose อาจสร้าง volume ชื่อใหม่ที่ว่างเปล่า ทำให้ดูเหมือนข้อมูลหาย ทั้งที่ข้อมูลเดิมยังอยู่ใน volume เก่า
+- ชื่อ project คือ `formalys-<FORMALYS_INSTANCE>` (ค่าเริ่มต้น `formalys-home`) ตั้ง `FORMALYS_PROJECT` ใน `.env` ได้ถ้าต้องการชื่ออื่น ถ้าเปลี่ยนชื่อโฟลเดอร์ เปลี่ยน `FORMALYS_PROJECT` หรือรันด้วย `-p` ที่ไม่ตรงกับค่าเดิม Compose อาจสร้าง volume ชื่อใหม่ที่ว่างเปล่า ทำให้ดูเหมือนข้อมูลหาย ทั้งที่ข้อมูลเดิมยังอยู่ใน volume เก่า
 - `-p formalys-home` ยังใช้ได้กับ instance เดียวที่ใช้ค่าเริ่มต้น และทำให้ชื่อ volume คงที่ทุกครั้งที่รัน รวมถึงหลังอัปเกรดชุดติดตั้ง
-- ถ้ามีหลาย instance บนเครื่องเดียว แต่ละชุดต้องมี `FORMALYS_PROJECT` ของตัวเอง ดูหัวข้อ 5B
+- ถ้ามีหลาย instance บนเครื่องเดียว ตั้ง `FORMALYS_INSTANCE` ไม่ซ้ำกัน แต่ละชุดจะได้ project และ volume ของตัวเองโดยอัตโนมัติ ดูหัวข้อ 5B
 
 ตรวจชื่อ volume ได้ด้วย
 
@@ -175,7 +175,8 @@ cp .env.example .env
 
 | ตัวแปร | ค่าเริ่มต้น | ความหมาย |
 |---|---|---|
-| `FORMALYS_PROJECT` | `formalys-home` | ชื่อ Compose project ซึ่งขึ้นต้นชื่อ volume (`<ชื่อ>_state`) ชุดติดตั้งแต่ละชุดบนเครื่องเดียวกันต้องมีชื่อไม่ซ้ำกัน |
+| `FORMALYS_PROJECT` | `formalys-<FORMALYS_INSTANCE>` (ปิดไว้ใน `.env.example`) | ชื่อ Compose project ซึ่งขึ้นต้นชื่อ volume (`<ชื่อ>_state`) ตั้งเฉพาะเมื่อต้องการชื่ออื่น ชุดติดตั้งแต่ละชุดบนเครื่องเดียวกันต้องมีชื่อไม่ซ้ำกัน |
+| `FORMALYS_TUNNEL_METRICS_PORT` | `20241` | พอร์ต metrics ของ `cloudflared` บน loopback ถ้ามีหลาย instance ที่รัน tunnel ของตัวเอง ต้องตั้งให้ไม่ซ้ำกัน |
 | `FORMALYS_INSTANCE` | `home` | ชื่อ instance ใช้ 1–48 ตัวอักษร ขึ้นต้นด้วย a–z ตามด้วย a–z 0–9 `_` หรือ `-` บันทึกตอนเริ่มครั้งแรกและเปลี่ยนภายหลังไม่ได้ |
 | `FORMALYS_ENV` | `DEV` | `DEV`, `UAT` หรือ `PROD` บันทึกตอนเริ่มครั้งแรกและเปลี่ยนภายหลังไม่ได้ |
 | `FORMALYS_ORIGIN` | `https://formalys.test:18443` | `https://HOST` หรือ `https://HOST:PORT` ชื่อ DNS ตัวพิมพ์เล็กอย่างน้อยสองส่วน (TLD ใดก็ได้) พอร์ต 443 ไม่รับ ให้เขียนแบบไม่มีพอร์ตแทน ไม่รับ IP address และไม่รับส่วนท้ายสุดที่เป็นตัวเลขล้วน |
@@ -229,7 +230,7 @@ cp .env.example .env
 
 ระหว่างย้าย `FORMALYS_ORIGIN` จะเป็น origin เดิมหรือ origin ใหม่ก็ได้ แต่ก่อน `up` ครั้งถัดไปต้องเป็น origin ใหม่ ไม่อย่างนั้นการเริ่มจะถูกปฏิเสธ ให้แก้ `.env` แล้วลองใหม่
 
-healthcheck ของ Compose เรียก `entrypoint.sh health` ซึ่งใช้ได้ทั้งโหมด `tls` และ `proxy` และ `cloudflared` เปิด metrics ไว้ที่ `127.0.0.1:20241` เท่านั้น
+healthcheck ของ Compose เรียก `entrypoint.sh health` ซึ่งใช้ได้ทั้งโหมด `tls` และ `proxy` และ `cloudflared` เปิด metrics ไว้ที่ `127.0.0.1:${FORMALYS_TUNNEL_METRICS_PORT}` (ค่าเริ่มต้น `20241`) เท่านั้น
 
 ---
 
@@ -237,7 +238,7 @@ healthcheck ของ Compose เรียก `entrypoint.sh health` ซึ่�
 
 เครื่องเดียวรันได้หลาย instance เช่น DEV, UAT และ PROD แต่ละ instance มี origin พอร์ต listen ข้อมูล key backup และ tunnel ของตัวเอง
 
-- ทำสำเนาโฟลเดอร์ชุดติดตั้งหนึ่งชุดต่อหนึ่ง instance ในแต่ละชุดให้มี `.env` ของตัวเอง โดยตั้ง `FORMALYS_PROJECT`, `FORMALYS_INSTANCE`, `FORMALYS_ENV`, `FORMALYS_ORIGIN`, `FORMALYS_MODE` และ `FORMALYS_LISTEN` ให้ไม่ซ้ำกับชุดอื่น
+- ทำสำเนาโฟลเดอร์ชุดติดตั้งหนึ่งชุดต่อหนึ่ง instance ในแต่ละชุดให้มี `.env` ของตัวเอง โดยตั้ง `FORMALYS_INSTANCE`, `FORMALYS_ENV`, `FORMALYS_ORIGIN`, `FORMALYS_MODE`, `FORMALYS_LISTEN` และ (ถ้ารัน tunnel ของตัวเอง) `FORMALYS_TUNNEL_METRICS_PORT` ให้ไม่ซ้ำกับชุดอื่น
 - `FORMALYS_INSTANCE` และ `FORMALYS_ENV` ต้องมีใน `.env` ทุกชุด เพราะ Compose ส่งค่าเหล่านี้เข้าคอนเทนเนอร์เสมอ
 - ชุด Compose ใช้ host network ดังนั้นแต่ละชุดต้องมีพอร์ต `FORMALYS_LISTEN` ของตัวเอง
 - ใช้ `TUNNEL_TOKEN` แยกต่อ instance หรือใช้ `cloudflared` ตัวเดียวที่มี ingress rule หลายข้อ
@@ -362,7 +363,7 @@ docker compose -p formalys-home run --rm --no-deps formalys recover formalys-202
 
 **การอัปเกรดจาก 0.28 เป็น 0.29** ไม่มีการเปลี่ยน schema (ยังเป็น web schema 10) ข้อมูลเดิมที่ยังไม่มีไฟล์ตั้งค่าจะใช้ค่าเริ่มต้นเดิม ให้หยุดบริการและสำรองข้อมูลก่อน แล้วแทนที่ไฟล์ในชุดติดตั้งด้วยชุด 0.29 ไม่ต้องแก้ volume หากต้องการเปลี่ยน origin ให้ใช้หัวข้อ 5A.4
 
-**การอัปเกรดจาก 0.29 เป็น 0.30** ไม่มีการเปลี่ยน schema (ยังเป็น web schema 10) และไม่ต้องแก้ volume ไฟล์ `config` เดิมที่ไม่มีบรรทัด `instance` และ `env` จะถูกอ่านเป็น `home` และ `DEV` และไม่ถูกเขียนทับตอนเริ่มบริการ ให้คง `.env` เดิม โดยเฉพาะ `FORMALYS_PROJECT=formalys-home` หากเปลี่ยนค่านี้ Compose จะใช้ volume ใหม่ที่ว่างเปล่า ให้หยุดบริการและสำรองข้อมูลก่อน แล้วแทนที่ไฟล์ในชุดติดตั้งด้วยชุด 0.30
+**การอัปเกรดจาก 0.29 เป็น 0.30** ไม่มีการเปลี่ยน schema (ยังเป็น web schema 10) และไม่ต้องแก้ volume ไฟล์ `config` เดิมที่ไม่มีบรรทัด `instance` และ `env` จะถูกอ่านเป็น `home` และ `DEV` และไม่ถูกเขียนทับตอนเริ่มบริการ ให้คง `.env` เดิมได้ (ถ้ามี `FORMALYS_PROJECT=formalys-home` ก็ใช้ได้ ถ้าไม่มี ค่าเริ่มต้นของ instance `home` ก็เป็น `formalys-home` เหมือนกัน) อย่าเปลี่ยนชื่อ project หรือ `FORMALYS_INSTANCE` ของชุดเดิม เพราะ Compose จะใช้ volume ใหม่ที่ว่างเปล่า ให้หยุดบริการและสำรองข้อมูลก่อน แล้วแทนที่ไฟล์ในชุดติดตั้งด้วยชุด 0.30
 
 **การอัปเกรดจาก 0.18 เป็น 0.19** เมื่อเปิดฐานข้อมูลด้วยไบนารี 0.19 ครั้งแรก ระบบจะอัปเกรด schema 8 เป็น 9 ในธุรกรรมเดียว การผูก Core และข้อมูลของแต่ละแอปยังอยู่ครบ ให้หยุดบริการและเก็บ backup พร้อมชุด Compose 0.18 ก่อนอัปเกรด ใช้ชุด 0.18 ตรวจและกู้คืน backup ก่อนอัปเกรด หลังตรวจแอปในชุด 0.19 แล้วให้สร้างและตรวจ backup ใหม่ การย้อนเวอร์ชัน Core ของแอปใน 0.19 ใช้คำสั่ง preview และ apply ของผู้ดูแลระบบ
 

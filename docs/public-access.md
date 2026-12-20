@@ -383,18 +383,22 @@ cd /path/to/kit
 
 Later commands (`stop`, `backup`, `status`) use the same subshell pattern.
 
-**Compose kit.** Use one copy of the kit folder per instance. Each copy has its
-own `.env` with its own `FORMALYS_PROJECT`. The project name sets the Compose
-project and its `state` volume, so two copies must not share a project name.
+**Compose kit.** Use one copy of the kit folder per instance, each with its own
+`.env`. The Compose project, and with it the `state` volume, defaults to
+`formalys-<FORMALYS_INSTANCE>`, so different instance names never share a
+project. Set `FORMALYS_PROJECT` only to override that name. Each copy that runs
+its own tunnel needs its own `FORMALYS_TUNNEL_METRICS_PORT` (default `20241`),
+because every `cloudflared` uses the host network.
 
 ```dotenv
-# formalys-compose-dev/.env
-FORMALYS_PROJECT=formalys-dev
+# formalys-compose-dev/.env   (project: formalys-dev)
 FORMALYS_INSTANCE=dev
 FORMALYS_ENV=DEV
 FORMALYS_ORIGIN=https://dev.forms.example.com
 FORMALYS_MODE=proxy
 FORMALYS_LISTEN=127.0.0.1:18081
+TUNNEL_TOKEN=<token of the dev tunnel>
+FORMALYS_TUNNEL_METRICS_PORT=20241
 ```
 
 Start it from inside that copy:
@@ -404,9 +408,9 @@ cd formalys-compose-dev
 docker compose up -d --build --wait
 ```
 
-Compose reads `FORMALYS_PROJECT` from `.env`, so `-p` is not needed. If you
-pass `-p`, it must equal that value. `-p formalys-home` is correct only for the
-default single instance.
+Compose reads the project name from `.env`, so `-p` is not needed. If you
+pass `-p`, it must equal `formalys-<instance>` (or your `FORMALYS_PROJECT`).
+`-p formalys-home` is correct for the default instance `home`.
 
 Keep `FORMALYS_INSTANCE` and `FORMALYS_ENV` in every `.env`. Compose always
 passes them to the container. A `.env` without them falls back to `home` and
