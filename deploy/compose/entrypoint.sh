@@ -5,6 +5,7 @@
 #   verify-backup  NAME  offline backup checks (stopped Home required)
 #   recover        NAME  publish recovered database under recovered/NAME
 #   move-origin    NEW   change the stored origin while the server is stopped
+#   health         container healthcheck against the live /api/context
 # Works from whatever directory holds formalys-home and formalys-web.
 set -euo pipefail
 umask 077
@@ -13,7 +14,7 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 export FORMALYS_HOME="${FORMALYS_HOME:-/data/home}"
 
 usage() {
-  echo "usage: entrypoint.sh [serve|backup|verify-backup NAME|recover NAME|move-origin NEW]" >&2
+  echo "usage: entrypoint.sh [serve|backup|verify-backup NAME|recover NAME|move-origin NEW|health]" >&2
   exit 2
 }
 
@@ -99,6 +100,10 @@ case "$cmd" in
   move-origin)
     [[ $# -eq 2 ]] || usage
     exec ./formalys-home move-origin "$2"
+    ;;
+  health)
+    [[ $# -eq 1 ]] || usage
+    exec ./formalys-home health
     ;;
   *)
     usage

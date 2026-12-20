@@ -310,6 +310,17 @@ fi
 grep -q 'move-origin' "$work/mismatch.err" || die "origin mismatch error did not mention move-origin"
 pass "mismatching env origin is refused"
 
+for bad_origin in "https://forms.example.com:443" "https://forms.123"; do
+  bad_home="$work/bad-origin-home"
+  rm -rf "$bad_home"
+  if FORMALYS_HOME="$bad_home" FORMALYS_ORIGIN="$bad_origin" FORMALYS_LISTEN=127.0.0.1:18999 \
+      lr init >/dev/null 2>&1; then
+    die "launcher accepted origin $bad_origin"
+  fi
+  [[ ! -e $bad_home/tls ]] || die "launcher created state for refused origin $bad_origin"
+done
+pass "launcher refuses origins the binary refuses, before creating state"
+
 # Existing Home state without a config file keeps today's defaults.
 compat_home="$work/formalys-home-compat"
 cp -a -- "$FORMALYS_HOME" "$compat_home"
@@ -374,11 +385,28 @@ FORMALYS_HOME="$proxy_home" lr stop >/dev/null 2>&1 || die "proxy stop failed"
 proxy_started=0
 pass "proxy stop"
 
+FORMALYS_HOME="$proxy_home" lr health >/dev/null 2>&1 && die "health passed with the server stopped"
+pass "health fails when stopped"
+
+FORMALYS_HOME="$proxy_home" lr backup >"$work/proxy-backup.out" 2>&1 || die "proxy backup failed"
+proxy_backup=$(sed -n 's/^backup: .*\/\(formalys-[0-9TZ-]*\)$/\1/p' "$work/proxy-backup.out" | head -1)
+[[ -n $proxy_backup ]] || proxy_backup=$(ls "$proxy_home/backups" | head -1)
+[[ -n $proxy_backup ]] || die "proxy backup name not found"
+pass "proxy backup before move-origin"
+
 MOVED_ORIGIN="https://moved-proxy.test:${PROXY_PORT}"
-FORMALYS_HOME="$proxy_home" lr move-origin "$MOVED_ORIGIN" >/dev/null 2>&1 \
+# Compose users may already have the new origin in .env when they move.
+FORMALYS_HOME="$proxy_home" FORMALYS_ORIGIN="$MOVED_ORIGIN" lr move-origin "$MOVED_ORIGIN" >/dev/null 2>&1 \
   || die "move-origin failed"
 grep -qx "origin=${MOVED_ORIGIN}" "$proxy_home/config" || die "config origin was not updated"
-pass "move-origin"
+[[ ! -e $proxy_home/config.new ]] || die "staged config was left behind"
+pass "move-origin with the new origin already in the environment"
+
+FORMALYS_HOME="$proxy_home" lr verify-backup "$proxy_backup" >/dev/null 2>"$work/verify-old.err" \
+  || die "backup taken before move-origin no longer verifies"
+grep -q 'differs from the current origin' "$work/verify-old.err" \
+  || die "verify-backup did not note the old backup origin"
+pass "backup taken before move-origin still verifies"
 
 if FORMALYS_HOME="$proxy_home" FORMALYS_ORIGIN="$PROXY_ORIGIN" lr status \
     >/dev/null 2>"$work/mismatch-proxy.err"; then

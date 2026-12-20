@@ -150,14 +150,14 @@ if ":" in rest:
     if not port or port[0] == "0" or not port.isdigit():
         sys.exit(1)
     n = int(port)
-    if n < 1 or n > 65535 or str(n) != port:
+    if n < 1 or n > 65535 or str(n) != port or n == 443:
         sys.exit(1)
 if not host or host != host.lower() or len(host) > 253:
     sys.exit(1)
 if re.fullmatch(r"[0-9.]+", host):
     sys.exit(1)
 labels = host.split(".")
-if len(labels) < 2:
+if len(labels) < 2 or labels[-1].isdigit():
     sys.exit(1)
 label_re = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 if any(not label_re.fullmatch(label) or len(label) > 63 for label in labels):
@@ -169,7 +169,7 @@ print(port)
 print(authority)
 print(https_port)
 PY
-  ) || die "invalid origin; expected https://HOST or https://HOST:PORT"
+  ) || die "invalid origin; expected https://HOST or https://HOST:PORT (write :443 origins without a port)"
   HOST=$(printf '%s\n' "$parsed" | sed -n '1p')
   ORIGIN_PORT=$(printf '%s\n' "$parsed" | sed -n '2p')
   AUTHORITY=$(printf '%s\n' "$parsed" | sed -n '3p')
@@ -230,7 +230,6 @@ PY
   LISTEN_HOST=$(printf '%s\n' "$parsed" | sed -n '1p')
   LISTEN_PORT=$(printf '%s\n' "$parsed" | sed -n '2p')
   LISTEN_HTTP=$(printf '%s\n' "$parsed" | sed -n '3p')
-  LOOPBACK=$LISTEN_HOST
 }
 
 apply_origin_listen() {
@@ -280,7 +279,9 @@ default_listen_for_origin() {
 }
 
 check_env_against_stored() {
-  if [[ -n ${FORMALYS_ORIGIN+x} ]]; then
+  # move-origin accepts FORMALYS_ORIGIN equal to the old or the new origin,
+  # so Compose users may edit .env before or after the move.
+  if [[ -n ${FORMALYS_ORIGIN+x} && ${MOVE_ORIGIN_TO-} != "${FORMALYS_ORIGIN}" ]]; then
     [[ -n ${FORMALYS_ORIGIN} ]] || die "FORMALYS_ORIGIN is set but empty"
     if [[ $FORMALYS_ORIGIN != "$ORIGIN" ]]; then
       die "FORMALYS_ORIGIN does not match the stored origin; use $(basename "$0") move-origin NEW to change it"
@@ -342,11 +343,12 @@ resolve_init_runtime() {
 }
 
 write_config() {
+  local target=${1:-$CONFIG_FILE}
   local tmp="${STATE}/config.tmp"
   printf 'origin=%s\nmode=%s\nlisten=%s\n' "$ORIGIN" "$MODE" "$LISTEN" >"$tmp"
   chmod 600 "$tmp"
-  mv "$tmp" "$CONFIG_FILE"
-  chmod 600 "$CONFIG_FILE"
+  mv "$tmp" "$target"
+  chmod 600 "$target"
 }
 
 pass_listen_flag() {
@@ -661,6 +663,10 @@ cmd_init() {
 
   generate_tls
 
+  # The config goes in before the database, so a complete state with a custom
+  # origin always has its config. A state without one keeps the old defaults.
+  write_config
+
   "$BIN" init "$DB" "$INSTANCE" "$ENV_NAME" "$ORIGIN" \
     || die "formalys-web init failed"
   chmod 600 "$DB"
@@ -672,7 +678,6 @@ cmd_init() {
   write_key_file "$key"
   unset key
 
-  write_config
   print_init_summary "initialized"
 }
 
@@ -1050,8 +1055,15 @@ def verify(state_fd, copy, reference):
     if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
         raise Refused("database failed the foreign key check")
     identity = db.execute("SELECT id,instance,env,origin FROM web_identity").fetchall()
-    if identity != [(1, instance, env, origin)]:
+    if len(identity) != 1 or identity[0][:3] != (1, instance, env):
         raise Refused("database belongs to a different instance")
+    if identity[0][3] != origin:
+        # A backup taken before move-origin keeps its old origin.
+        print(
+            f"note: backup origin {identity[0][3]} differs from the current origin {origin};"
+            " run formalys-web origin-move on a recovered copy before serving it",
+            file=sys.stderr,
+        )
     found = db.execute(
         "SELECT role,app,digest FROM principals WHERE user=?", (user,)
     ).fetchall()
@@ -1172,6 +1184,7 @@ cmd_move_origin() {
   require_tools
   with_lock
   require_initialized
+  MOVE_ORIGIN_TO=$new_origin
   load_stored_runtime
   require_stopped
 
@@ -1182,12 +1195,18 @@ cmd_move_origin() {
   old_host=$HOST
   [[ $new_origin != "$ORIGIN" ]] || die "new origin must differ from the current origin"
 
-  "$BIN" origin-move "$DB" "$INSTANCE" "$ENV_NAME" "$ORIGIN" "$new_origin" \
-    || die "formalys-web origin-move failed"
-
+  local old_origin=$ORIGIN
   ORIGIN=$new_origin
   apply_origin_listen
-  write_config
+  # Stage the new config first; it replaces the old one only after the
+  # database has moved, so a failure leaves the two in step.
+  write_config "${STATE}/config.new"
+  if ! "$BIN" origin-move "$DB" "$INSTANCE" "$ENV_NAME" "$old_origin" "$new_origin"; then
+    rm -f "${STATE}/config.new"
+    die "formalys-web origin-move failed"
+  fi
+  mv "${STATE}/config.new" "$CONFIG_FILE" \
+    || die "database moved to ${new_origin} but the config was not updated; rename ${STATE}/config.new to ${CONFIG_FILE}"
 
   if [[ $MODE == tls && $new_host != "$old_host" ]]; then
     generate_tls
@@ -1197,6 +1216,13 @@ cmd_move_origin() {
   fi
 
   printf 'moved origin to %s\n' "$ORIGIN"
+}
+
+cmd_health() {
+  # Container healthcheck: no lock, no pid checks, just the live context.
+  require_initialized
+  load_stored_runtime
+  server_context 2>/dev/null | context_matches
 }
 
 cmd_key() {
@@ -1214,7 +1240,7 @@ cmd_key() {
 
 usage() {
   cat <<EOF
-Usage: $(basename "$0") init|start|status|stop|backup|key
+Usage: $(basename "$0") init|start|status|stop|backup|key|health
        $(basename "$0") verify-backup NAME
        $(basename "$0") recover NAME
        $(basename "$0") move-origin NEW
@@ -1238,6 +1264,7 @@ main() {
     stop) cmd_stop ;;
     backup) cmd_backup ;;
     key) cmd_key ;;
+    health) cmd_health ;;
     verify-backup|recover)
       [[ $# -eq 2 ]] || { usage >&2; exit 2; }
       cmd_recovery "$cmd" "$2"

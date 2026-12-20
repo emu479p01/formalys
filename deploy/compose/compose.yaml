@@ -27,42 +27,8 @@ services:
     healthcheck:
       # TLS: verified HTTPS against this instance's own CA.
       # Proxy: plain HTTP on the listen address with the origin Host header.
-      # Stored $FORMALYS_HOME/config wins over the container environment.
-      test:
-        - CMD-SHELL
-        - >-
-          python3 -c 'import json,os,subprocess,sys
-          home=os.environ.get("FORMALYS_HOME","/data/home")
-          origin=os.environ.get("FORMALYS_ORIGIN","https://formalys.test:18443")
-          mode=os.environ.get("FORMALYS_MODE","tls")
-          listen=os.environ.get("FORMALYS_LISTEN","127.0.0.1:18443")
-          cfg=os.path.join(home,"config")
-          if os.path.isfile(cfg):
-            vals={}
-            with open(cfg,encoding="utf-8") as fh:
-              for raw in fh:
-                line=raw.strip()
-                if not line or line.startswith("#") or "=" not in line: continue
-                k,v=line.split("=",1); vals[k]=v
-            origin=vals.get("origin",origin); mode=vals.get("mode",mode); listen=vals.get("listen",listen)
-          if not origin.startswith("https://"): sys.exit(1)
-          rest=origin[8:]; host,port=(rest.rsplit(":",1) if ":" in rest else (rest,""))
-          authority=host if not port else host+":"+port
-          https_port=port or "443"
-          if listen.startswith("["):
-            listen_host,listen_port=listen[1:].split("]:",1)
-          else:
-            listen_host,listen_port=listen.rsplit(":",1)
-          want={"env":"DEV","instance":"home","origin":origin}
-          if mode=="proxy":
-            cmd=["curl","--silent","--fail","--noproxy","*","--max-time","5","-H","Host: "+authority,"http://"+listen+"/api/context"]
-          else:
-            cmd=["curl","--silent","--fail","--proto","=https","--resolve",host+":"+https_port+":"+listen_host,"--noproxy","*","--cacert",os.path.join(home,"tls","ca.crt"),"--max-time","5"]
-            if listen_port!=https_port:
-              cmd+=["--connect-to",host+":"+https_port+":"+listen_host+":"+listen_port]
-            cmd+=[origin+"/api/context"]
-          got=json.loads(subprocess.check_output(cmd))
-          sys.exit(0 if got==want else 1)'
+      # The launcher reads the stored $FORMALYS_HOME/config.
+      test: ["CMD", "/opt/formalys/entrypoint.sh", "health"]
       interval: 5s
       timeout: 10s
       retries: 10
@@ -73,7 +39,8 @@ services:
     image: cloudflare/cloudflared:2026.12.2
     platform: linux/amd64
     network_mode: host
-    command: ["tunnel", "--no-autoupdate", "run"]
+    # Metrics stay on loopback; the container default is every interface.
+    command: ["tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:20241", "run"]
     environment:
       TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}
     cap_drop:

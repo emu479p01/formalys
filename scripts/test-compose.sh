@@ -188,14 +188,14 @@ grep -Eq 'profiles:[[:space:]]*\["tunnel"\]' "$pkg/compose.yaml" \
   || die "compose.yaml is missing the tunnel profile"
 grep -Eq 'cloudflare/cloudflared:[0-9]{4}\.[0-9]+\.[0-9]+' "$pkg/compose.yaml" \
   || die "cloudflared image is not pinned by tag"
-grep -Eq 'tunnel --no-autoupdate run|"tunnel", "--no-autoupdate", "run"' "$pkg/compose.yaml" \
-  || die "cloudflared command is not tunnel --no-autoupdate run"
+grep -Fq '"tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:20241", "run"' "$pkg/compose.yaml" \
+  || die "cloudflared command must keep metrics on loopback"
 grep -Eq 'TUNNEL_TOKEN' "$pkg/compose.yaml" || die "compose.yaml does not pass TUNNEL_TOKEN"
 grep -Eq 'cap_drop:' "$pkg/compose.yaml" || die "compose.yaml does not drop capabilities"
 grep -Eq 'no-new-privileges:true' "$pkg/compose.yaml" \
   || die "compose.yaml does not set no-new-privileges"
-grep -Eq 'FORMALYS_MODE|mode=="proxy"|mode == proxy' "$pkg/compose.yaml" \
-  || die "healthcheck does not handle proxy mode"
+grep -Fq 'test: ["CMD", "/opt/formalys/entrypoint.sh", "health"]' "$pkg/compose.yaml" \
+  || die "healthcheck must run entrypoint.sh health"
 grep -qx 'FORMALYS_ORIGIN=https://formalys.test:18443' "$pkg/.env.example" \
   || die ".env.example is missing the default origin placeholder"
 grep -qx 'FORMALYS_MODE=tls' "$pkg/.env.example" \
@@ -211,6 +211,43 @@ fi
 grep -Eq '127\.0\.0\.1:18443|formalys\.test:18443' "$pkg/.env.example" "$pkg/entrypoint.sh" \
   >/dev/null || die "kit does not keep the loopback origin"
 pass "extracted package layout"
+
+# ---- staged entrypoint run (no Docker) -----------------------------------
+# Runs the kit's entrypoint from a copy in proxy mode and checks that the
+# same `health` command the Compose healthcheck uses passes and fails.
+stage_port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+stage="$work/stage"
+mkdir -p "$stage/kit" "$stage/data"
+cp "$pkg/entrypoint.sh" "$pkg/formalys-home" "$pkg/formalys-web" "$stage/kit/"
+stage_usage=$("$stage/kit/formalys-web" 2>&1 || true)
+if [[ $stage_usage == *serve-proxy* ]]; then
+  (
+    export FORMALYS_HOME="$stage/data/home"
+    export FORMALYS_ORIGIN="https://forms.example.com"
+    export FORMALYS_MODE=proxy
+    export FORMALYS_LISTEN="127.0.0.1:${stage_port}"
+    exec "$stage/kit/entrypoint.sh" serve
+  ) >"$stage/serve.log" 2>&1 &
+  stage_pid=$!
+  stage_ok=0
+  for ((i = 0; i < 40; i++)); do
+    if FORMALYS_HOME="$stage/data/home" "$stage/kit/entrypoint.sh" health >/dev/null 2>&1; then
+      stage_ok=1
+      break
+    fi
+    sleep 0.25
+  done
+  kill "$stage_pid" 2>/dev/null || true
+  wait "$stage_pid" 2>/dev/null || true
+  [[ $stage_ok == 1 ]] || die "staged entrypoint health did not pass in proxy mode"
+  pass "staged entrypoint health in proxy mode"
+  if FORMALYS_HOME="$stage/data/home" "$stage/kit/entrypoint.sh" health >/dev/null 2>&1; then
+    die "staged entrypoint health passed with the server stopped"
+  fi
+  pass "staged entrypoint health fails when stopped"
+else
+  echo "SKIP staged entrypoint run: formalys-web serve-proxy is unsupported"
+fi
 
 if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
   docker compose -f "$pkg/compose.yaml" --project-directory "$pkg" config >/dev/null \
