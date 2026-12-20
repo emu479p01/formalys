@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
-# Formalys Home: portable Linux x86-64 launcher for a synthetic DEV instance.
+# Formalys: portable Linux x86-64 launcher for a synthetic instance.
 # Default origin is https://formalys.test:18443 in TLS mode on IPv4 loopback.
-# FORMALYS_ORIGIN, FORMALYS_MODE (tls|proxy) and FORMALYS_LISTEN are read at
-# init and stored in $STATE/config; later commands use the stored values.
+# FORMALYS_INSTANCE, FORMALYS_ENV (DEV|UAT|PROD), FORMALYS_ORIGIN,
+# FORMALYS_MODE (tls|proxy) and FORMALYS_LISTEN are read at init and stored
+# in $STATE/config; later commands use the stored values.
 set -euo pipefail
 
 umask 077
 
-INSTANCE="home"
-ENV_NAME="DEV"
+DEFAULT_INSTANCE="home"
+DEFAULT_ENV="DEV"
+INSTANCE="$DEFAULT_INSTANCE"
+ENV_NAME="$DEFAULT_ENV"
 DEFAULT_ORIGIN="https://formalys.test:18443"
 DEFAULT_MODE="tls"
 DEFAULT_LISTEN="127.0.0.1:18443"
@@ -23,6 +26,7 @@ LISTEN_HOST="127.0.0.1"
 LISTEN_PORT="18443"
 LISTEN_HTTP="127.0.0.1:18443"
 MOVE_ORIGIN_TO=""
+INIT_LOCK=""
 DESIGNER_USER="alice"
 DESIGNER_ROLE="designer"
 DESIGNER_APP="inventory"
@@ -34,6 +38,53 @@ die() {
 
 need_cmd() {
   command -v "$1" >/dev/null 2>&1 || die "missing required command: $1"
+}
+
+require_ident() {
+  python3 -c '
+import sys
+s = sys.argv[1]
+ok = (
+    1 <= len(s) <= 48
+    and s[0] in "abcdefghijklmnopqrstuvwxyz"
+    and all(c in "abcdefghijklmnopqrstuvwxyz0123456789_-" for c in s)
+)
+sys.exit(0 if ok else 1)
+' "$1" || die "invalid instance identifier; expected 1-48 chars, first a-z, then a-z 0-9 _ -"
+}
+
+require_env_name() {
+  case $1 in
+    DEV|UAT|PROD) ;;
+    *) die "FORMALYS_ENV must be DEV, UAT or PROD" ;;
+  esac
+}
+
+check_identity_env_syntax() {
+  if [[ -n ${FORMALYS_INSTANCE+x} ]]; then
+    [[ -n ${FORMALYS_INSTANCE} ]] || die "FORMALYS_INSTANCE is set but empty"
+    require_ident "$FORMALYS_INSTANCE"
+  fi
+  if [[ -n ${FORMALYS_ENV+x} ]]; then
+    [[ -n ${FORMALYS_ENV} ]] || die "FORMALYS_ENV is set but empty"
+    require_env_name "$FORMALYS_ENV"
+  fi
+}
+
+requested_instance() {
+  if [[ -n ${FORMALYS_INSTANCE+x} ]]; then
+    printf '%s\n' "$FORMALYS_INSTANCE"
+  else
+    printf '%s\n' "$DEFAULT_INSTANCE"
+  fi
+}
+
+requested_env() {
+  if [[ -n ${FORMALYS_ENV+x} ]]; then
+    printf '%s\n' "$FORMALYS_ENV"
+  else
+    printf '%s\n' "$DEFAULT_ENV"
+  fi
 }
 
 script_dir() {
@@ -50,17 +101,23 @@ abs_path() {
 }
 
 state_root() {
-  local root
+  local root inst
   if [[ -n ${FORMALYS_HOME+x} ]]; then
     [[ -n ${FORMALYS_HOME} ]] || die "FORMALYS_HOME is set but empty"
     root=$FORMALYS_HOME
   else
     [[ -n ${HOME:-} ]] || die "HOME is unset"
-    root="${HOME}/.local/share/formalys-home"
+    inst=$(requested_instance)
+    if [[ $inst == "$DEFAULT_INSTANCE" ]]; then
+      root="${HOME}/.local/share/formalys-home"
+    else
+      root="${HOME}/.local/share/formalys-${inst}"
+    fi
   fi
   abs_path "$root"
 }
 
+check_identity_env_syntax
 STATE=$(state_root)
 DB="${STATE}/formalys.db"
 TLS_DIR="${STATE}/tls"
@@ -103,7 +160,13 @@ ensure_private_dir() {
 }
 
 with_lock() {
+  # Only init may create a state directory; other commands must not leave an
+  # empty one behind for a mistyped instance name.
+  [[ -d $STATE || ${INIT_LOCK-} == 1 ]] || die "not initialized: $STATE does not exist"
   ensure_private_dir "$STATE"
+  if [[ -L $LOCK_FILE ]] || { [[ -e $LOCK_FILE ]] && [[ ! -f $LOCK_FILE ]]; }; then
+    die "lock file is not a regular file: $LOCK_FILE"
+  fi
   exec 9>"$LOCK_FILE"
   chmod 600 "$LOCK_FILE"
   flock -x 9 || die "could not lock state directory"
@@ -115,6 +178,20 @@ file_mode() {
 
 is_complete_init() {
   [[ -f $DB && -f $CA_CRT && -f $SERVER_CRT && -f $SERVER_KEY && -f $KEY_FILE ]]
+}
+
+foreign_state_dir() {
+  # A new state dir must be missing, empty, or hold only our lock file.
+  [[ -d $STATE ]] || return 1
+  local entry
+  for entry in "$STATE"/* "$STATE"/.[!.]* "$STATE"/..?*; do
+    [[ -e $entry || -L $entry ]] || continue
+    if [[ $entry == "$STATE/lock" && -f $entry && ! -L $entry ]]; then
+      continue
+    fi
+    return 0
+  done
+  return 1
 }
 
 any_init_artifact() {
@@ -253,21 +330,39 @@ try:
             if "=" not in line:
                 sys.exit(1)
             key, value = line.split("=", 1)
-            if key not in ("origin", "mode", "listen") or key in vals or not value:
+            if key not in ("origin", "mode", "listen", "instance", "env") or key in vals or not value:
                 sys.exit(1)
             vals[key] = value
 except OSError:
     sys.exit(1)
-if set(vals) != {"origin", "mode", "listen"}:
+if not {"origin", "mode", "listen"} <= set(vals):
+    sys.exit(1)
+has_instance = "instance" in vals
+has_env = "env" in vals
+if has_instance != has_env:
+    sys.exit(1)
+instance = vals.get("instance", "home")
+env = vals.get("env", "DEV")
+if not (
+    1 <= len(instance) <= 48
+    and instance[0] in "abcdefghijklmnopqrstuvwxyz"
+    and all(c in "abcdefghijklmnopqrstuvwxyz0123456789_-" for c in instance)
+):
+    sys.exit(1)
+if env not in ("DEV", "UAT", "PROD"):
     sys.exit(1)
 print(vals["origin"])
 print(vals["mode"])
 print(vals["listen"])
+print(instance)
+print(env)
 PY
   ) || die "state config is missing or invalid: $CONFIG_FILE"
   ORIGIN=$(printf '%s\n' "$parsed" | sed -n '1p')
   MODE=$(printf '%s\n' "$parsed" | sed -n '2p')
   LISTEN=$(printf '%s\n' "$parsed" | sed -n '3p')
+  INSTANCE=$(printf '%s\n' "$parsed" | sed -n '4p')
+  ENV_NAME=$(printf '%s\n' "$parsed" | sed -n '5p')
 }
 
 default_listen_for_origin() {
@@ -299,6 +394,18 @@ check_env_against_stored() {
       die "FORMALYS_LISTEN does not match the stored listen address"
     fi
   fi
+  if [[ -n ${FORMALYS_INSTANCE+x} ]]; then
+    [[ -n ${FORMALYS_INSTANCE} ]] || die "FORMALYS_INSTANCE is set but empty"
+    if [[ $FORMALYS_INSTANCE != "$INSTANCE" ]]; then
+      die "FORMALYS_INSTANCE does not match the stored instance; instance cannot be changed after init"
+    fi
+  fi
+  if [[ -n ${FORMALYS_ENV+x} ]]; then
+    [[ -n ${FORMALYS_ENV} ]] || die "FORMALYS_ENV is set but empty"
+    if [[ $FORMALYS_ENV != "$ENV_NAME" ]]; then
+      die "FORMALYS_ENV does not match the stored environment; env cannot be changed after init"
+    fi
+  fi
 }
 
 load_stored_runtime() {
@@ -309,12 +416,18 @@ load_stored_runtime() {
     ORIGIN=$DEFAULT_ORIGIN
     MODE=$DEFAULT_MODE
     LISTEN=$DEFAULT_LISTEN
+    INSTANCE=$DEFAULT_INSTANCE
+    ENV_NAME=$DEFAULT_ENV
   fi
   apply_origin_listen
   check_env_against_stored
 }
 
 resolve_init_runtime() {
+  INSTANCE=$(requested_instance)
+  ENV_NAME=$(requested_env)
+  require_ident "$INSTANCE"
+  require_env_name "$ENV_NAME"
   if [[ -n ${FORMALYS_ORIGIN+x} ]]; then
     [[ -n ${FORMALYS_ORIGIN} ]] || die "FORMALYS_ORIGIN is set but empty"
     ORIGIN=$FORMALYS_ORIGIN
@@ -345,7 +458,8 @@ resolve_init_runtime() {
 write_config() {
   local target=${1:-$CONFIG_FILE}
   local tmp="${STATE}/config.tmp"
-  printf 'origin=%s\nmode=%s\nlisten=%s\n' "$ORIGIN" "$MODE" "$LISTEN" >"$tmp"
+  printf 'origin=%s\nmode=%s\nlisten=%s\ninstance=%s\nenv=%s\n' \
+    "$ORIGIN" "$MODE" "$LISTEN" "$INSTANCE" "$ENV_NAME" >"$tmp"
   chmod 600 "$tmp"
   mv "$tmp" "$target"
   chmod 600 "$target"
@@ -488,9 +602,9 @@ context_matches() {
   python3 -c '
 import json,sys
 got=json.load(sys.stdin)
-want={"env":"DEV","instance":"home","origin":sys.argv[1]}
+want={"env":sys.argv[2],"instance":sys.argv[3],"origin":sys.argv[1]}
 sys.exit(0 if got==want else 1)
-' "$ORIGIN"
+' "$ORIGIN" "$ENV_NAME" "$INSTANCE"
 }
 
 wait_for_ready() {
@@ -525,7 +639,7 @@ PY
 }
 
 listen_busy_message() {
-  printf '%s is already in use\n' "$LISTEN_HTTP"
+  printf '%s is already in use; another instance may use it\n' "$LISTEN_HTTP"
 }
 
 discard_secret_file() {
@@ -638,12 +752,19 @@ print_init_summary() {
 cmd_init() {
   require_linux_x86_64
   require_tools
+  # Checked before the lock, which would create and chmod the directory.
+  if ! any_init_artifact && foreign_state_dir; then
+    die "refusing init: $STATE is not empty and has no Formalys config or database (leftover backups, logs or other files); move them away, or choose FORMALYS_HOME or another instance name"
+  fi
+  INIT_LOCK=1
   with_lock
 
   if is_complete_init; then
     if ca_private_leftovers; then
       die "refusing reinit: leftover CA private material is present"
     fi
+    # An unset FORMALYS_INSTANCE re-runs init on the stored instance; a
+    # different one is refused by the stored-identity check.
     load_stored_runtime
     print_init_summary "already initialized"
     return 0
@@ -833,10 +954,10 @@ cmd_status() {
   if pid=$(verified_running_pid); then
     if [[ $MODE == proxy ]]; then
       body=$(server_context) || die "running pid ${pid} but proxy /api/context failed"
-      printf '%s\n' "$body" | context_matches || die "proxy /api/context did not match the home instance"
+      printf '%s\n' "$body" | context_matches || die "proxy /api/context did not match this instance"
     else
       body=$(server_context) || die "running pid ${pid} but verified HTTPS /api/context failed"
-      printf '%s\n' "$body" | context_matches || die "HTTPS /api/context did not match the home instance"
+      printf '%s\n' "$body" | context_matches || die "HTTPS /api/context did not match this instance"
     fi
     printf 'running pid %s\n' "$pid"
     printf '%s\n' "$body"
@@ -873,6 +994,8 @@ cmd_stop() {
     ORIGIN=$DEFAULT_ORIGIN
     MODE=$DEFAULT_MODE
     LISTEN=$DEFAULT_LISTEN
+    INSTANCE=$DEFAULT_INSTANCE
+    ENV_NAME=$DEFAULT_ENV
     apply_origin_listen
   fi
 
@@ -1251,9 +1374,11 @@ NAME is a backup directory name: formalys-YYYYMMDDTHHMMSSZ[-digits].
 recover writes a new copy under recovered/NAME and never swaps the live database.
 move-origin changes the stored origin while the server is stopped.
 
-Synthetic DEV instance. Default origin ${DEFAULT_ORIGIN} in TLS mode on IPv4 loopback.
-Set FORMALYS_ORIGIN, FORMALYS_MODE=tls|proxy and FORMALYS_LISTEN at init.
-State directory: \$FORMALYS_HOME or \$HOME/.local/share/formalys-home
+Synthetic instance. Default origin ${DEFAULT_ORIGIN} in TLS mode on IPv4 loopback.
+Set FORMALYS_INSTANCE, FORMALYS_ENV=DEV|UAT|PROD, FORMALYS_ORIGIN,
+FORMALYS_MODE=tls|proxy and FORMALYS_LISTEN at init.
+State directory: \$FORMALYS_HOME, else \$HOME/.local/share/formalys-home
+for instance home, else \$HOME/.local/share/formalys-<instance>
 EOF
 }
 

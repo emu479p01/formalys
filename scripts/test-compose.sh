@@ -68,8 +68,23 @@ project="fctest$(python3 -I -c 'import secrets; print(secrets.token_hex(8))')"
 started=0
 pkg=""
 ca_file=""
+stage_pid=""
+two_dev_pid=""
+two_prod_pid=""
 cleanup() {
   local rc=$?
+  if [[ -n ${stage_pid:-} ]]; then
+    kill "$stage_pid" >/dev/null 2>&1 || true
+    wait "$stage_pid" >/dev/null 2>&1 || true
+  fi
+  if [[ -n ${two_dev_pid:-} ]]; then
+    kill "$two_dev_pid" >/dev/null 2>&1 || true
+    wait "$two_dev_pid" >/dev/null 2>&1 || true
+  fi
+  if [[ -n ${two_prod_pid:-} ]]; then
+    kill "$two_prod_pid" >/dev/null 2>&1 || true
+    wait "$two_prod_pid" >/dev/null 2>&1 || true
+  fi
   if (( started )) && [[ -n $pkg && -f $pkg/compose.yaml ]]; then
     compose down -v --remove-orphans --rmi local >/dev/null 2>&1 || true
   fi
@@ -184,11 +199,17 @@ grep -Eq '^[[:space:]]*network_mode:[[:space:]]*host[[:space:]]*$' "$pkg/compose
 grep -Eq 'FORMALYS_ORIGIN' "$pkg/compose.yaml" || die "compose.yaml does not pass FORMALYS_ORIGIN"
 grep -Eq 'FORMALYS_MODE' "$pkg/compose.yaml" || die "compose.yaml does not pass FORMALYS_MODE"
 grep -Eq 'FORMALYS_LISTEN' "$pkg/compose.yaml" || die "compose.yaml does not pass FORMALYS_LISTEN"
+grep -Eq 'FORMALYS_INSTANCE' "$pkg/compose.yaml" || die "compose.yaml does not pass FORMALYS_INSTANCE"
+grep -Eq 'FORMALYS_ENV' "$pkg/compose.yaml" || die "compose.yaml does not pass FORMALYS_ENV"
+grep -Fxq 'name: ${FORMALYS_PROJECT:-formalys-${FORMALYS_INSTANCE:-home}}' "$pkg/compose.yaml" \
+  || die "compose.yaml project name must default to formalys-<instance>"
+grep -Eq '^FORMALYS_PROJECT=' "$pkg/.env.example" \
+  && die ".env.example must leave FORMALYS_PROJECT commented out"
 grep -Eq 'profiles:[[:space:]]*\["tunnel"\]' "$pkg/compose.yaml" \
   || die "compose.yaml is missing the tunnel profile"
 grep -Eq 'cloudflare/cloudflared:[0-9]{4}\.[0-9]+\.[0-9]+' "$pkg/compose.yaml" \
   || die "cloudflared image is not pinned by tag"
-grep -Fq '"tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:20241", "run"' "$pkg/compose.yaml" \
+grep -Fq '"tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:${FORMALYS_TUNNEL_METRICS_PORT:-20241}", "run"' "$pkg/compose.yaml" \
   || die "cloudflared command must keep metrics on loopback"
 grep -Eq 'TUNNEL_TOKEN' "$pkg/compose.yaml" || die "compose.yaml does not pass TUNNEL_TOKEN"
 grep -Eq 'cap_drop:' "$pkg/compose.yaml" || die "compose.yaml does not drop capabilities"
@@ -196,6 +217,14 @@ grep -Eq 'no-new-privileges:true' "$pkg/compose.yaml" \
   || die "compose.yaml does not set no-new-privileges"
 grep -Fq 'test: ["CMD", "/opt/formalys/entrypoint.sh", "health"]' "$pkg/compose.yaml" \
   || die "healthcheck must run entrypoint.sh health"
+grep -qx '# FORMALYS_PROJECT=formalys-home' "$pkg/.env.example" \
+  || die ".env.example is missing the commented project override"
+grep -qx 'FORMALYS_TUNNEL_METRICS_PORT=20241' "$pkg/.env.example" \
+  || die ".env.example is missing the tunnel metrics port"
+grep -qx 'FORMALYS_INSTANCE=home' "$pkg/.env.example" \
+  || die ".env.example is missing the default instance placeholder"
+grep -qx 'FORMALYS_ENV=DEV' "$pkg/.env.example" \
+  || die ".env.example is missing the default env placeholder"
 grep -qx 'FORMALYS_ORIGIN=https://formalys.test:18443' "$pkg/.env.example" \
   || die ".env.example is missing the default origin placeholder"
 grep -qx 'FORMALYS_MODE=tls' "$pkg/.env.example" \
@@ -239,12 +268,98 @@ if [[ $stage_usage == *serve-proxy* ]]; then
   done
   kill "$stage_pid" 2>/dev/null || true
   wait "$stage_pid" 2>/dev/null || true
+  stage_pid=""
   [[ $stage_ok == 1 ]] || die "staged entrypoint health did not pass in proxy mode"
   pass "staged entrypoint health in proxy mode"
   if FORMALYS_HOME="$stage/data/home" "$stage/kit/entrypoint.sh" health >/dev/null 2>&1; then
     die "staged entrypoint health passed with the server stopped"
   fi
   pass "staged entrypoint health fails when stopped"
+
+  # Two instances side by side: DEV proxy and PROD proxy, different ports
+  # and origins, both healthy at once, identities correct, backups separate.
+  two_dev_port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+  two_prod_port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+  [[ $two_dev_port != "$two_prod_port" ]] || die "could not allocate two staged ports"
+  two="$work/two"
+  mkdir -p "$two/dev-kit" "$two/prod-kit" "$two/dev-data" "$two/prod-data"
+  cp "$pkg/entrypoint.sh" "$pkg/formalys-home" "$pkg/formalys-web" "$two/dev-kit/"
+  cp "$pkg/entrypoint.sh" "$pkg/formalys-home" "$pkg/formalys-web" "$two/prod-kit/"
+  (
+    export FORMALYS_HOME="$two/dev-data/home"
+    export FORMALYS_INSTANCE=dev
+    export FORMALYS_ENV=DEV
+    export FORMALYS_ORIGIN="https://dev.example.com"
+    export FORMALYS_MODE=proxy
+    export FORMALYS_LISTEN="127.0.0.1:${two_dev_port}"
+    exec "$two/dev-kit/entrypoint.sh" serve
+  ) >"$two/dev-serve.log" 2>&1 &
+  two_dev_pid=$!
+  (
+    export FORMALYS_HOME="$two/prod-data/home"
+    export FORMALYS_INSTANCE=prod
+    export FORMALYS_ENV=PROD
+    export FORMALYS_ORIGIN="https://prod.example.com"
+    export FORMALYS_MODE=proxy
+    export FORMALYS_LISTEN="127.0.0.1:${two_prod_port}"
+    exec "$two/prod-kit/entrypoint.sh" serve
+  ) >"$two/prod-serve.log" 2>&1 &
+  two_prod_pid=$!
+  two_dev_ok=0
+  two_prod_ok=0
+  for ((i = 0; i < 40; i++)); do
+    if FORMALYS_HOME="$two/dev-data/home" "$two/dev-kit/entrypoint.sh" health >/dev/null 2>&1; then
+      two_dev_ok=1
+    fi
+    if FORMALYS_HOME="$two/prod-data/home" "$two/prod-kit/entrypoint.sh" health >/dev/null 2>&1; then
+      two_prod_ok=1
+    fi
+    if [[ $two_dev_ok == 1 && $two_prod_ok == 1 ]]; then
+      break
+    fi
+    sleep 0.25
+  done
+  [[ $two_dev_ok == 1 && $two_prod_ok == 1 ]] || {
+    kill "$two_dev_pid" "$two_prod_pid" 2>/dev/null || true
+    wait "$two_dev_pid" 2>/dev/null || true
+    wait "$two_prod_pid" 2>/dev/null || true
+    die "staged two-instance health did not pass while both were running"
+  }
+  code=$(curl --noproxy '*' --silent --max-time 5 -o "$work/resp.json" -w '%{http_code}' \
+    -H "Host: dev.example.com" \
+    "http://127.0.0.1:${two_dev_port}/api/context") || die "staged DEV context request failed"
+  [[ $code == 200 ]] || die "staged DEV GET /api/context returned $code"
+  python3 -I -c 'import json,sys
+d=json.load(open(sys.argv[1], encoding="utf-8"))
+sys.exit(0 if d.get("origin")=="https://dev.example.com" and d.get("env")=="DEV" and d.get("instance")=="dev" else 1)' \
+    "$work/resp.json" || die "staged DEV context identity mismatch"
+  code=$(curl --noproxy '*' --silent --max-time 5 -o "$work/resp.json" -w '%{http_code}' \
+    -H "Host: prod.example.com" \
+    "http://127.0.0.1:${two_prod_port}/api/context") || die "staged PROD context request failed"
+  [[ $code == 200 ]] || die "staged PROD GET /api/context returned $code"
+  python3 -I -c 'import json,sys
+d=json.load(open(sys.argv[1], encoding="utf-8"))
+sys.exit(0 if d.get("origin")=="https://prod.example.com" and d.get("env")=="PROD" and d.get("instance")=="prod" else 1)' \
+    "$work/resp.json" || die "staged PROD context identity mismatch"
+  grep -qx 'instance=dev' "$two/dev-data/home/config" || die "staged DEV config instance mismatch"
+  grep -qx 'env=DEV' "$two/dev-data/home/config" || die "staged DEV config env mismatch"
+  grep -qx 'instance=prod' "$two/prod-data/home/config" || die "staged PROD config instance mismatch"
+  grep -qx 'env=PROD' "$two/prod-data/home/config" || die "staged PROD config env mismatch"
+  pass "staged two instances healthy at once with correct identities"
+  kill "$two_dev_pid" "$two_prod_pid" 2>/dev/null || true
+  wait "$two_dev_pid" 2>/dev/null || true
+  wait "$two_prod_pid" 2>/dev/null || true
+  two_dev_pid=""
+  two_prod_pid=""
+  FORMALYS_HOME="$two/dev-data/home" "$two/dev-kit/entrypoint.sh" backup >/dev/null \
+    || die "staged DEV backup failed"
+  FORMALYS_HOME="$two/prod-data/home" "$two/prod-kit/entrypoint.sh" backup >/dev/null \
+    || die "staged PROD backup failed"
+  [[ -d $two/dev-data/home/backups && -d $two/prod-data/home/backups ]] \
+    || die "staged backups were not written"
+  [[ $two/dev-data/home/backups != "$two/prod-data/home/backups" ]] \
+    || die "staged instances shared a backup directory"
+  pass "staged two-instance backups stay separate"
 else
   echo "SKIP staged entrypoint run: formalys-web serve-proxy is unsupported"
 fi
