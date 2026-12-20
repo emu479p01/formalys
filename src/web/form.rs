@@ -27,6 +27,11 @@ pub struct Field {
 
 impl Form {
     pub fn valid(&self) -> bool {
+        self.valid_shape() && self.unique_labels()
+    }
+
+    /// Shape, limits and field kinds without checking cross-field label uniqueness.
+    pub fn valid_shape(&self) -> bool {
         let title = self.title.trim();
         if self.revision < 1
             || title != self.title
@@ -39,14 +44,12 @@ impl Form {
         if !(1..=32).contains(&self.fields.len()) {
             return false;
         }
-        let mut labels = std::collections::HashSet::new();
         self.fields.iter().all(|field| {
             let label = field.label.trim();
             label == field.label
                 && !label.is_empty()
                 && !has_controls(label)
                 && char_count(label) <= 80
-                && labels.insert(label.to_lowercase())
                 && match field.kind.as_str() {
                     "choice" => field.options.as_deref().is_some_and(valid_options),
                     "text" | "number" | "date" | "checkbox" | "reference" => {
@@ -54,6 +57,32 @@ impl Form {
                     }
                     _ => false,
                 }
+        })
+    }
+
+    pub fn unique_labels(&self) -> bool {
+        let mut labels = std::collections::HashSet::new();
+        self.fields
+            .iter()
+            .all(|field| labels.insert(field.label.to_lowercase()))
+    }
+
+    /// Shape and label uniqueness, allowing a duplicate label group only when
+    /// at most one field in the group is outside `inherit_labels` (so a
+    /// validated revert collision can reach layer composition and return 409).
+    pub fn valid_with_inherit_labels(&self, inherit_labels: &[String]) -> bool {
+        if !self.valid_shape() {
+            return false;
+        }
+        if inherit_labels.is_empty() {
+            return self.unique_labels();
+        }
+        let inherit: std::collections::HashSet<&str> =
+            inherit_labels.iter().map(String::as_str).collect();
+        let mut non_inherit_labels = std::collections::HashSet::new();
+        self.fields.iter().all(|field| {
+            let is_inherited = field.id.as_deref().is_some_and(|id| inherit.contains(id));
+            is_inherited || non_inherit_labels.insert(field.label.to_lowercase())
         })
     }
 

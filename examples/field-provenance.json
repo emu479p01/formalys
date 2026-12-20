@@ -27,6 +27,10 @@
     "owner": "ISV",
     "required": true
   },
+  "inherited_label": {
+    "label": "Estado",
+    "layer": "LOC"
+  },
   "ok": true,
   "revision": 7,
   "saved_state": true,

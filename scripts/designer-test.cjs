@@ -414,7 +414,13 @@ let formLayerTitles = { ISV: null, LOC: null, DEV: null, CUS: null };
 let lastFormGetLayer = null;
 let formLayerGetLog = [];
 let lastFormPostLayer = null;
+let lastFormPostBody = null;
+let formPostCount = 0;
+let devLabelOverrides = {};
 let formLayerSaveError = null;
+let formLayerSaveConflictOnce = null;
+let formComposedGetErrorOnce = null;
+let formComposedGetAheadOnce = false;
 let coreReviewRequests = [];
 let coreReviewVersions = [1, 2, 3];
 let coreReviewListDelay = null;
@@ -1050,7 +1056,9 @@ w.fetch = async (path, opts) => {
     if (opts?.body) {
       assert.equal(opts.headers["X-Formalys-Scope"], "alice/inventory");
       lastFormPostLayer = layer;
+      formPostCount++;
       const data = JSON.parse(opts.body);
+      lastFormPostBody = structuredClone(data);
       if (data.revision !== form.revision)
         return send({ error: layer ? "form changed, reload before saving" : "conflict" }, 409);
       if (layer) {
@@ -1058,7 +1066,20 @@ w.fetch = async (path, opts) => {
           return send({ error: "invalid layer" }, 422);
         if (!formBoundLayers.editable.includes(layer))
           return send({ error: "permission denied" }, 403);
+        if (formLayerSaveConflictOnce) {
+          const err = formLayerSaveConflictOnce;
+          formLayerSaveConflictOnce = null;
+          return send({ error: err }, 409);
+        }
         if (formLayerSaveError) return send({ error: formLayerSaveError }, 409);
+        if (Array.isArray(data.inherit_labels)) {
+          for (const id of data.inherit_labels) {
+            delete devLabelOverrides[id];
+            const posted = data.fields.find((f) => f.id === id);
+            const idx = form.fields.findIndex((f) => f.id === id);
+            if (posted && idx >= 0) form.fields[idx].label = posted.label;
+          }
+        }
         if (data.fields) {
           if (formSaveForceLocked)
             return send({ error: "fields locked while records exist" }, 409);
@@ -1094,6 +1115,8 @@ w.fetch = async (path, opts) => {
           if (layer === "CUS") form.title = data.title;
         }
         form.revision++;
+        if (Array.isArray(data.inherit_labels) && data.inherit_labels.length)
+          return send(layerView(layer));
         return send(effectivePayload());
       }
       if (data.fields) {
@@ -1121,6 +1144,16 @@ w.fetch = async (path, opts) => {
       if (!formBoundLayers || !DESIGNER_LAYERS.includes(layer))
         return send({ error: "invalid layer" }, 422);
       return send(layerView(layer));
+    }
+    if (formComposedGetErrorOnce) {
+      const err = formComposedGetErrorOnce;
+      formComposedGetErrorOnce = null;
+      return send({ error: err }, 503);
+    }
+    if (formComposedGetAheadOnce) {
+      formComposedGetAheadOnce = false;
+      const payload = effectivePayload();
+      return send({ ...payload, revision: payload.revision + 1 });
     }
     return send(effectivePayload());
   }
@@ -2843,6 +2876,7 @@ function fill(el, value) {
       "isv.item": "ISV",
       "isv.color": "ISV",
       "dev.notes": "DEV",
+      "cus.tag": "CUS",
     },
     editable: ["DEV", "CUS"],
   };
@@ -2874,8 +2908,14 @@ function fill(el, value) {
       kind: "text",
       required: false,
     },
+    {
+      id: "cus.tag",
+      label: "Tag",
+      kind: "text",
+      required: false,
+    },
   ];
-  rows = [{ id: 1, version: 1, values: ["W-1", "Red", "ok"] }];
+  rows = [{ id: 1, version: 1, values: ["W-1", "Red", "ok", "sale"] }];
   lastFormGetLayer = null;
   lastFormPostLayer = null;
   formLayerGetLog = [];
@@ -2888,7 +2928,7 @@ function fill(el, value) {
   const badges = [...d.querySelectorAll(".field-owner-badge")].map(
     (n) => n.textContent,
   );
-  assert.deepEqual(badges, ["ISV", "ISV", "DEV"], "ownership badges");
+  assert.deepEqual(badges, ["ISV", "ISV", "DEV", "CUS"], "ownership badges");
   const switchLayer = async (layer) => {
     const input = $("layer-" + layer.toLowerCase());
     input.checked = true;
@@ -2897,7 +2937,7 @@ function fill(el, value) {
     await flush(20);
   };
   const provenanceButtons = () => [...d.querySelectorAll(".field-provenance-btn")];
-  assert.equal(provenanceButtons().length, 3, "layer history on saved bound fields");
+  assert.equal(provenanceButtons().length, 4, "layer history on saved bound fields");
   assert(
     provenanceButtons().every((b) => !b.disabled),
     "saved fields enable layer history",
@@ -3072,7 +3112,7 @@ function fill(el, value) {
   );
   assert.equal(
     d.querySelectorAll(".field-owner-badge").length,
-    3,
+    4,
     "owner badges stay for non-designers",
   );
   formDesigner = true;
@@ -3091,8 +3131,557 @@ function fill(el, value) {
   assert(formLayerGetLog.includes("DEV"), "DEV layer fetch");
   assert($("readonly-banner").hidden);
   assert(!$("btn-save").hidden);
-  assert.equal($("field-list").children.length, 3);
+  assert.equal($("field-list").children.length, 3, "DEV view omits CUS-owned fields");
   await flush(16);
+  devLabelOverrides = { "isv.color": "Shade" };
+  const colorField = form.fields.find((f) => f.id === "isv.color");
+  colorField.label = "Shade";
+  const colorCard = () =>
+    [...$("field-list").children].find((card) =>
+      card.querySelector('.field-provenance-btn[data-field-id="isv.color"]'),
+    );
+  const colorLabelInput = () => colorCard().querySelector("input.text-input");
+  const colorChoiceOptions = () =>
+    colorCard().querySelector("textarea.choice-options");
+  fill(colorLabelInput(), "Shade");
+  await flush(8);
+  const devInheritProvenance = (extra = {}) => ({
+    ok: true,
+    app: form.app,
+    revision: form.revision,
+    core: formBoundLayers.core,
+    version: formBoundLayers.version,
+    through: "DEV",
+    field: {
+      id: "isv.color",
+      owner: "ISV",
+      kind: "choice",
+      required: false,
+    },
+    inherited_label: { label: "Color", layer: "ISV" },
+    steps: [
+      {
+        layer: "ISV",
+        contribution: "defined",
+        defined: {
+          label: "Color",
+          kind: "choice",
+          required: false,
+          options: ["Red", "Blue"],
+        },
+        label_override: null,
+        options_appended: [],
+        options_already_present: [],
+        result: { label: "Color", options: ["Red", "Blue"] },
+      },
+      {
+        layer: "DEV",
+        contribution: "patched",
+        label_override: devLabelOverrides["isv.color"] ?? "Shade",
+        options_appended: [],
+        options_already_present: [],
+        result: { label: "Shade", options: ["Red", "Blue"] },
+      },
+    ],
+    effective: {
+      label: "Shade",
+      label_layer: "DEV",
+      kind: "choice",
+      required: false,
+      options: [
+        { value: "Red", layer: "ISV" },
+        { value: "Blue", layer: "ISV" },
+      ],
+    },
+    saved_state: true,
+    ...extra,
+  });
+  fieldProvenanceFixture = devInheritProvenance();
+  fieldProvenanceNextError = null;
+  fieldProvenanceDelay = null;
+  const devColorHistoryBtn = colorCard().querySelector(".field-provenance-btn");
+  devColorHistoryBtn.click();
+  await flush(16);
+  const provText = $("field-provenance-content").textContent;
+  assert(
+    provText.includes("Inherited label") &&
+      provText.includes("Color (from ISV)"),
+    "provenance shows inherited label and source layer",
+  );
+  const inheritBtn = d.querySelector(".field-inherit-label-btn");
+  assert(inheritBtn, "DEV editor sees inherit control when label_override exists");
+  assert.equal(inheritBtn.textContent, "Use inherited label");
+  const postsBeforeInherit = formPostCount;
+  fill($("form-title-input"), "Catalog (inherit draft title)");
+  fill(colorChoiceOptions(), "Red\nBlue\nGreen");
+  await flush(8);
+  inheritBtn.click();
+  await flush(12);
+  assert.equal(formPostCount, postsBeforeInherit, "inherit action does not POST");
+  assert.equal(colorLabelInput().value, "Color", "draft label set to inherited");
+  assert.equal($("form-title-input").value, "Catalog (inherit draft title)");
+  assert.equal(colorChoiceOptions().value, "Red\nBlue\nGreen");
+  assert(
+    colorCard().querySelector(".field-inherit-note"),
+    "inline inherit note on field card",
+  );
+  assert(!$("btn-save").disabled, "inherit marks draft dirty for save");
+  const inheritBtnPending = d.querySelector(".field-inherit-label-btn");
+  assert(inheritBtnPending?.disabled, "inherit button disabled while pending");
+  assert.equal(inheritBtnPending.textContent, "Inheriting label on save");
+  assert(
+    $("field-provenance-content").textContent.includes(
+      "Will revert to inherited label on save.",
+    ),
+  );
+  // Blocker 2 regression: cancelling a revert on field A while field B's
+  // provenance request is pending must not render field A's history under B.
+  let releaseFieldB;
+  fieldProvenanceDelay = () => new Promise((r) => (releaseFieldB = r));
+  const otherCard = [...$("field-list").children].find(
+    (c) => c !== colorCard() && c.querySelector(".field-provenance-btn"),
+  );
+  assert(otherCard, "second field card exists for pending-history race check");
+  otherCard.querySelector(".field-provenance-btn").click();
+  await flush(4);
+  const headingB = $("field-provenance-heading").textContent;
+  fill(colorLabelInput(), "Shade");
+  await flush(8);
+  assert.equal(
+    $("field-provenance-heading").textContent,
+    headingB,
+    "pending field B heading unchanged while editing field A",
+  );
+  assert(
+    !$("field-provenance-content").querySelector(".field-inherit-label-btn"),
+    "field A cached history/action did not render under pending field B",
+  );
+  releaseFieldB();
+  fieldProvenanceDelay = null;
+  await flush(12);
+  $("btn-field-provenance-close").click();
+  await flush(4);
+
+  // Clean-draft redundant override test: revert must mark dirty solely via
+  // draftInheritLabels (no pre-existing unsaved title/option edits) and
+  // trigger beforeunload protection.
+  await click("btn-reload");
+  if (!$("confirm-bar").hidden) await click("btn-confirm-yes");
+  await flush(20);
+  await switchLayer("DEV");
+  await flush(12);
+  assert($("btn-save").disabled, "clean draft before redundant-override test");
+  const baseColorLabel = colorLabelInput().value;
+  devLabelOverrides["isv.color"] = baseColorLabel;
+  fieldProvenanceFixture = devInheritProvenance({
+    inherited_label: { label: baseColorLabel, layer: "ISV" },
+    steps: [
+      {
+        ...devInheritProvenance().steps[0],
+        defined: {
+          ...devInheritProvenance().steps[0].defined,
+          label: baseColorLabel,
+        },
+        result: { label: baseColorLabel, options: ["Red", "Blue"] },
+      },
+      {
+        ...devInheritProvenance().steps[1],
+        label_override: baseColorLabel,
+        result: { label: baseColorLabel, options: ["Red", "Blue"] },
+      },
+    ],
+    effective: {
+      label: baseColorLabel,
+      label_layer: "DEV",
+      kind: "choice",
+      required: false,
+      options: [
+        { value: "Red", layer: "ISV" },
+        { value: "Blue", layer: "ISV" },
+      ],
+    },
+  });
+  colorCard().querySelector(".field-provenance-btn").click();
+  await flush(12);
+  const redundantInherit = d.querySelector(".field-inherit-label-btn");
+  assert(redundantInherit, "redundant override still offers inherit");
+  redundantInherit.click();
+  await flush(12);
+  assert(!$("btn-save").disabled, "redundant override inherit marks clean draft dirty");
+  const unloadEvt = new w.Event("beforeunload", { cancelable: true });
+  w.dispatchEvent(unloadEvt);
+  assert(unloadEvt.defaultPrevented, "beforeunload protects dirty inherit draft");
+  fill(colorLabelInput(), "Custom shade");
+  await flush(8);
+  assert(
+    !colorCard().querySelector(".field-inherit-note"),
+    "typing in label cancels inherit revert",
+  );
+  const refreshedInherit = d.querySelector(".field-inherit-label-btn");
+  assert(
+    refreshedInherit && !refreshedInherit.disabled,
+    "provenance action refreshed after label edit",
+  );
+  lastFormPostBody = null;
+  await click("btn-save");
+  await flush(12);
+  assert.equal(lastFormPostLayer, "DEV");
+  assert.equal(
+    lastFormPostBody?.inherit_labels,
+    undefined,
+    "save omits inherit_labels after label edit cancels revert",
+  );
+  // Conflict rebase with a real revision increment AND concurrent lower-layer
+  // rename: rebase updates saved.revision, refreshes the pending inherited
+  // label, surfaces a review notice, and retry save succeeds.
+  devLabelOverrides["isv.color"] = "Custom shade";
+  fieldProvenanceFixture = devInheritProvenance({
+    inherited_label: { label: "Color", layer: "ISV" },
+  });
+  colorCard().querySelector(".field-provenance-btn").click();
+  await flush(12);
+  d.querySelector(".field-inherit-label-btn").click();
+  await flush(12);
+  assert.equal(colorLabelInput().value, "Color");
+  fill($("form-title-input"), "Catalog (inherit conflict title)");
+  await flush(4);
+  const saveRev = form.revision;
+  // Simulate concurrent server revision increment + LOC renaming Color -> Primary Color
+  // BEFORE the user clicks Save (which triggers 409 and conflict() fetching latest at saveRev + 1).
+  form.revision = saveRev + 1;
+  formLayerSaveConflictOnce = "form changed, reload before saving";
+  lastFormPostBody = null;
+  await click("btn-save");
+  await flush(12);
+  assert(!$("conflict-panel").hidden, "409 conflict on inherit save");
+  assert(lastFormPostBody?.inherit_labels?.includes("isv.color"));
+  assert(
+    $("btn-conflict-retry-fetch").hidden,
+    "fetch latest hidden after conflict panel loads",
+  );
+  // Second concurrent save on the server after the panel loaded: keep draft must
+  // refetch latest before provenance, not retry at the stale revision forever.
+  form.revision = saveRev + 2;
+  assert.equal(
+    $("form-title-input").value,
+    "Catalog (inherit conflict title)",
+    "conflict panel preserves unrelated draft title",
+  );
+  // Simulate a 503 during rebase provenance refresh: conflict panel must stay
+  // visible with btn-save disabled and retryable via btn-conflict-rebase.
+  fieldProvenanceNextError = {
+    status: 503,
+    body: { error: "temporary provenance failure" },
+  };
+  await click("btn-conflict-rebase");
+  await flush(16);
+  assert(!$("conflict-panel").hidden, "conflict panel stays visible on rebase provenance 503");
+  assert($("btn-save").disabled, "btn-save stays disabled on rebase provenance 503");
+  assert(!$("btn-conflict-rebase").disabled, "btn-conflict-rebase stays retryable after 503");
+  assert(
+    $("conflict-summary").textContent.includes("Could not refresh inherited label"),
+    "conflict summary reports failed provenance refresh",
+  );
+  fieldProvenanceNextError = null;
+  fieldProvenanceFixture = devInheritProvenance({
+    revision: form.revision,
+    inherited_label: { label: "Primary Color", layer: "LOC" },
+  });
+  await click("btn-conflict-rebase");
+  await flush(16);
+  assert($("conflict-panel").hidden, "conflict panel closes after retry succeeds");
+  assert(
+    colorCard().querySelector(".field-inherit-note"),
+    "rebase preserves inherit_labels draft state",
+  );
+  assert.equal(
+    colorLabelInput().value,
+    "Primary Color",
+    "rebase refreshes draft label to new inherited label",
+  );
+  assert(
+    $("workspace-notice").textContent.includes("Primary Color"),
+    "rebase surfaces notice when inherited label changed",
+  );
+  formLayerSaveConflictOnce = null;
+  lastFormPostBody = null;
+  await click("btn-save");
+  await flush(12);
+  assert.deepEqual(lastFormPostBody?.inherit_labels, ["isv.color"]);
+  assert.equal(
+    lastFormPostBody?.fields?.find((f) => f.id === "isv.color")?.label,
+    "Primary Color",
+  );
+  assert.equal(form.revision, saveRev + 3);
+  assert($("btn-save").disabled, "successful inherit save clears dirty immediately from POST response");
+  assert(
+    !colorCard().querySelector(".field-inherit-note"),
+    "successful save clears inherit state immediately from POST response",
+  );
+  // Blocker 2 regression: inherit save response is DEV-through; history must
+  // compare the full composed saved form (including unchanged CUS fields).
+  const historyRev = form.revision;
+  historyStore = [
+    {
+      revision: historyRev,
+      title: form.title,
+      user: form.user,
+      at: 1_800_000_100,
+      restored_from: null,
+      fields: structuredClone(form.fields),
+    },
+  ];
+  await click("btn-refresh-history");
+  await flush(12);
+  $("history-list").firstElementChild.click();
+  await flush(12);
+  assert(!$("history-compare").hidden, "history compare opens after inherit save");
+  assert(
+    !$("history-compare-current-fields").querySelector(
+      "[data-history-field-id='cus.tag'].history-changed",
+    ),
+    "unchanged CUS fields are not marked changed in history compare",
+  );
+  assert(
+    $("btn-history-restore").disabled,
+    "history restore disabled when current matches selected full snapshot",
+  );
+  // Post-inherit composed GET failure must not undo a committed inherit save.
+  devLabelOverrides["isv.color"] = "Shade";
+  fieldProvenanceFixture = devInheritProvenance();
+  colorCard().querySelector(".field-provenance-btn").click();
+  await flush(12);
+  d.querySelector(".field-inherit-label-btn").click();
+  await flush(8);
+  const revBeforeComposedFail = form.revision;
+  formComposedGetErrorOnce = "composed refresh unavailable";
+  formLayerSaveConflictOnce = null;
+  lastFormPostBody = null;
+  await click("btn-save");
+  await flush(12);
+  assert.equal(form.revision, revBeforeComposedFail + 1);
+  assert(
+    $("workspace-notice").textContent.includes("Revision " + form.revision + " saved."),
+    "inherit save succeeds when composed GET fails after POST",
+  );
+  assert($("btn-save").disabled, "composed GET failure still clears dirty after POST");
+  assert.deepEqual(lastFormPostBody?.inherit_labels, ["isv.color"]);
+  const historyRevFail = form.revision;
+  historyStore = [
+    {
+      revision: historyRevFail,
+      title: form.title,
+      user: form.user,
+      at: 1_800_000_200,
+      restored_from: null,
+      fields: structuredClone(form.fields),
+    },
+  ];
+  await click("btn-refresh-history");
+  await flush(12);
+  $("history-list").firstElementChild.click();
+  await flush(12);
+  assert(
+    !$("history-compare").hidden,
+    "history compare works after composed GET failure once client reloads form",
+  );
+  // Stale composed revision must not advance saved.revision past the POST commit.
+  devLabelOverrides["isv.color"] = "Shade";
+  fieldProvenanceFixture = devInheritProvenance();
+  colorCard().querySelector(".field-provenance-btn").click();
+  await flush(12);
+  d.querySelector(".field-inherit-label-btn").click();
+  await flush(8);
+  const revBeforeAhead = form.revision;
+  formComposedGetAheadOnce = true;
+  lastFormPostBody = null;
+  await click("btn-save");
+  await flush(12);
+  assert.equal(form.revision, revBeforeAhead + 1);
+  assert(
+    $("workspace-notice").textContent.includes("Revision " + form.revision + " saved."),
+    "inherit save succeeds when composed GET returns a later revision",
+  );
+  assert($("btn-save").disabled);
+  historyStore = [
+    {
+      revision: form.revision,
+      title: form.title,
+      user: form.user,
+      at: 1_800_000_300,
+      restored_from: null,
+      fields: structuredClone(form.fields),
+    },
+  ];
+  $("history-list").replaceChildren();
+  await click("btn-refresh-history");
+  await flush(12);
+  $("history-list").firstElementChild.click();
+  await flush(12);
+  assert(!$("history-compare").hidden, "history compare after ahead composed GET when revisions match on reload");
+  // Open history compare before save: mismatch/failure hides misleading diff until reload.
+  $("history-list").firstElementChild.click();
+  await flush(8);
+  assert(!$("history-compare").hidden);
+  devLabelOverrides["isv.color"] = "Shade";
+  fieldProvenanceFixture = devInheritProvenance();
+  colorCard().querySelector(".field-provenance-btn").click();
+  await flush(12);
+  d.querySelector(".field-inherit-label-btn").click();
+  await flush(8);
+  formComposedGetErrorOnce = "composed refresh unavailable";
+  lastFormPostBody = null;
+  await click("btn-save");
+  await flush(12);
+  assert(
+    $("history-compare").hidden,
+    "inherit save clears open history compare when composed snapshot is unavailable",
+  );
+  assert(
+    $("workspace-notice").textContent.includes("saved."),
+    "save notice still shown when history compare cleared",
+  );
+  // Conflict adopt clears draftInheritLabels.
+  devLabelOverrides["isv.color"] = "Shade";
+  fieldProvenanceFixture = devInheritProvenance();
+  colorCard().querySelector(".field-provenance-btn").click();
+  await flush(12);
+  d.querySelector(".field-inherit-label-btn").click();
+  await flush(12);
+  formLayerSaveConflictOnce = "form changed, reload before saving";
+  await click("btn-save");
+  await flush(12);
+  assert(!$("conflict-panel").hidden, "409 conflict before adopt");
+  await click("btn-conflict-adopt");
+  if (!$("confirm-bar").hidden) await click("btn-confirm-yes");
+  await flush(20);
+  assert(
+    !colorCard()?.querySelector(".field-inherit-note"),
+    "conflict adopt clears draftInheritLabels",
+  );
+  await switchLayer("DEV");
+  await flush(12);
+  fill(colorLabelInput(), "Shade");
+  await flush(4);
+  fieldProvenanceFixture = devInheritProvenance();
+  devColorHistoryBtn.click();
+  await flush(12);
+  d.querySelector(".field-inherit-label-btn").click();
+  await flush(8);
+  $("layer-cus").click();
+  assert(!$("confirm-bar").hidden, "dirty inherit draft protected on layer switch");
+  await click("btn-confirm-no");
+  fill(colorLabelInput(), "Shade");
+  await flush(4);
+  fieldProvenanceFixture = devInheritProvenance();
+  devColorHistoryBtn.click();
+  await flush(12);
+  d.querySelector(".field-inherit-label-btn").click();
+  await flush(8);
+  await switchLayer("CUS");
+  fill($("form-title-input"), "Catalog (CUS inherit cancel)");
+  await flush(4);
+  fieldProvenanceFixture = {
+    ...devInheritProvenance(),
+    through: "CUS",
+    inherited_label: { label: "Color", layer: "ISV" },
+    steps: [
+      devInheritProvenance().steps[0],
+      {
+        layer: "CUS",
+        contribution: "none",
+        label_override: null,
+        options_appended: [],
+        options_already_present: [],
+        result: { label: "Shade", options: ["Red", "Blue"] },
+      },
+    ],
+  };
+  const cusColorBtn = [...$("field-list").children]
+    .find((card) => card.querySelector('.field-provenance-btn[aria-label^="Layer history for"]'))
+    ?.querySelector(".field-provenance-btn");
+  cusColorBtn.click();
+  await flush(12);
+  assert(
+    !$("field-provenance-content").querySelector(".field-inherit-label-btn"),
+    "CUS without through-layer label_override hides revert button",
+  );
+  assert(
+    $("field-provenance-content").textContent.includes("Color (from ISV)"),
+    "read-only layer still shows inherited label info",
+  );
+  $("btn-field-provenance-close").click();
+  await flush(4);
+  await switchLayer("ISV");
+  fieldProvenanceFixture = devInheritProvenance({ through: "ISV", inherited_label: null });
+  const isvColorBtn = $("field-list")
+    .querySelector(".field-provenance-btn");
+  isvColorBtn.click();
+  await flush(12);
+  assert(
+    !$("field-provenance-content").querySelector(".field-inherit-label-btn"),
+    "non-editable ISV layer hides revert button",
+  );
+  $("btn-field-provenance-close").click();
+  await flush(4);
+  await switchLayer("DEV");
+  await flush(12);
+  editable = false;
+  await click("btn-reload");
+  if (!$("confirm-bar").hidden) await click("btn-confirm-yes");
+  await flush(20);
+  fieldProvenanceFixture = devInheritProvenance();
+  const roColorBtn = colorCard()?.querySelector(".field-provenance-btn");
+  assert(roColorBtn, "read-only designer still has Layer history button");
+  roColorBtn.click();
+  await flush(12);
+  assert(
+    $("field-provenance-content").textContent.includes("Inherited label"),
+    "read-only session renders provenance with Inherited label",
+  );
+  assert(
+    !$("field-provenance-content").querySelector(".field-inherit-label-btn"),
+    "read-only session hides revert button",
+  );
+  $("btn-field-provenance-close").click();
+  await flush(4);
+  editable = true;
+  await click("btn-reload");
+  if (!$("confirm-bar").hidden) await click("btn-confirm-yes");
+  await flush(20);
+  await switchLayer("DEV");
+  await flush(12);
+  let releaseStaleInherit;
+  fieldProvenanceDelay = () => new Promise((r) => (releaseStaleInherit = r));
+  fieldProvenanceFixture = devInheritProvenance({
+    through: "STALE",
+    field: { id: "stale.inherit", owner: "ISV", kind: "text", required: false },
+    inherited_label: { label: "Stale", layer: "ISV" },
+    steps: [
+      {
+        layer: "DEV",
+        contribution: "patched",
+        label_override: "X",
+        options_appended: [],
+        options_already_present: [],
+        result: { label: "X", options: null },
+      },
+    ],
+  });
+  colorCard().querySelector(".field-provenance-btn").click();
+  await flush(4);
+  await switchLayer("CUS");
+  releaseStaleInherit();
+  fieldProvenanceDelay = null;
+  await flush(16);
+  assert(
+    !$("field-provenance-content").textContent.includes("stale.inherit"),
+    "stale inherit provenance response ignored",
+  );
+  await switchLayer("DEV");
+  await flush(12);
+  devLabelOverrides = {};
+  fieldProvenanceFixture = null;
   assert(!$("core-review-panel").hidden, "core review on DEV layer");
   assert(
     $("core-review-meta").textContent.includes("version 2"),
@@ -3374,7 +3963,7 @@ function fill(el, value) {
   formBoundLayers = null;
   formLayerTitles = { ISV: null, LOC: null, DEV: null, CUS: null };
   console.log(
-    "DOM pass: Designer, form history, catalog settings, choice/reference, compatible field evolution with records, stable field IDs with reorder, bound form layers, field layer history, core version review, Records transfer, CSV import, App Admin, App Admin viewer lifecycle, record sort, record reports, record summary, summary field filter, saved record views",
+    "DOM pass: Designer, form history, catalog settings, choice/reference, compatible field evolution with records, stable field IDs with reorder, bound form layers, field layer history, inherited label revert draft, core version review, Records transfer, CSV import, App Admin, App Admin viewer lifecycle, record sort, record reports, record summary, summary field filter, saved record views",
   );
 })().catch((e) => {
   console.error(e);

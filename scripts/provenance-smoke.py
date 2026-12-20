@@ -96,6 +96,7 @@ TOP_KEYS = (
     "steps",
     "effective",
     "saved_state",
+    "inherited_label",
 )
 FIELD_KEYS = ("id", "owner", "kind", "required")
 STEP_KEYS = (
