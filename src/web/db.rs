@@ -65,7 +65,6 @@ pub fn open(path: &Path, c: &Context, init: bool) -> Result<Connection> {
     Ok(db)
 }
 /// Open an existing schema-9 web database strictly read-only. Never migrates.
-#[allow(dead_code)]
 pub fn open_readonly(path: &Path, c: &Context) -> Result<Connection> {
     if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
         return Err(Error(400, "expected regular database file"));
