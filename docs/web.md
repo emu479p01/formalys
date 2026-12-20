@@ -148,7 +148,11 @@ matching environment and hostname.
    (**Records**) and `members` (**App Admin**). The UI filters `members` by
    `is_admin` and shows it only to app administrators. All roles can read their
    app's form, catalog and records. **App Admin** is for app administrators
-   managing viewer data editing in `DEV`.
+   managing viewer data editing in `DEV`. From 0.25, every signed-in role in
+   `DEV`, `UAT` or `PROD` also sees **My access** (`#btn-my-access`) in the
+   session masthead beside **Sign out**, opening a read-only session access
+   summary above the workspace tabs without switching tabs or touching unsaved
+   drafts; see [My access panel (0.25)](#my-access-panel-025) below.
 3. **Designer tab.** A `viewer`, an `app-admin` and any designer on a
    read-only form see the form and catalog without save controls. Only a `DEV`
    designer can save changes. Edit app settings (name, description and menu
@@ -625,7 +629,15 @@ python3 scripts/report-smoke.py "${CARGO_TARGET_DIR:-target}/debug/formalys-web"
 python3 scripts/views-smoke.py "${CARGO_TARGET_DIR:-target}/debug/formalys-web"
 python3 scripts/csv-import-smoke.py "${CARGO_TARGET_DIR:-target}/debug/formalys-web"
 python3 scripts/members-smoke.py "${CARGO_TARGET_DIR:-target}/debug/formalys-web"
+python3 scripts/my-access-smoke.py "${CARGO_TARGET_DIR:-target}/debug/formalys-web"
 ```
+
+`python3 scripts/my-access-smoke.py` covers 0.25 read-only session access
+inspection (`GET /api/my-access`) over loopback HTTPS: unbound and layered
+`DEV`, `UAT` and `PROD` apps across `designer`, `viewer`, delegated `editor`
+and `app-admin`, live reflection of App Admin `editor` grants/revocations and
+operator `layer-grant`/`layer-revoke` changes, `401`/`400`/`412`/`422`/`405`
+refusals, zero sensitive fields, and zero audit rows written.
 
 `python3 scripts/members-smoke.py` covers 0.15 App Admin viewer lifecycle over
 loopback HTTPS: create with editor on/off and login checks, duplicate username
@@ -822,3 +834,82 @@ The rules for which fields and actions are shown are in
 [Shared form cores](shared-form-cores.md#field-layer-history),
 [Restore an inherited field label](shared-form-cores.md#restore-an-inherited-field-label)
 and [Saved label overrides inventory](shared-form-cores.md#saved-label-overrides-inventory).
+
+## My access panel (0.25)
+
+Every signed-in user in `DEV`, `UAT` or `PROD` can open **My access**
+(`#btn-my-access`) from `#masthead-session` (placed right before **Sign out**),
+on both unbound and layered apps and from any active tab (**Designer**,
+**Records** or **App Admin**). The panel (`section#my-access-panel.my-access-panel`,
+above `.data-tabs` inside `#view-workspace`) is strictly read-only, writes
+nothing to the database or activity log, and adds no new grants, schema changes,
+SSO or AI controls.
+
+1. **Open, refresh and close.** Choosing **My access** when the panel is closed
+   reveals `#my-access-panel`, sets `aria-expanded="true"` on `#btn-my-access`,
+   moves focus to `h2#my-access-heading` (`tabindex="-1"`, eyebrow
+   **Current session**), and fetches `GET /api/my-access` with the required
+   `X-Formalys-Scope` header. **Refresh** (`#btn-my-access-refresh`) fetches
+   fresh session access data without moving focus away. Clicking **My access**
+   while open, clicking **Close** (`#btn-my-access-close`), or pressing `Escape`
+   anywhere inside `#my-access-panel` hides the panel, sets
+   `aria-expanded="false"`, and returns focus to `#btn-my-access`.
+2. **Session summary (`#my-access-summary`).** Displays the current session's
+   **User**, **Application**, **Instance**, **Environment** (`DEV`, `UAT` or
+   `PROD`) and human-readable **Role**: **Designer**, **App Admin**,
+   **Data editor (viewer)** (a `viewer` granted record-editing access), or
+   **Viewer**. No session tokens, cookies, access keys, digests, expiry times or
+   other users' memberships are shown.
+3. **Effective capabilities (`#my-access-capabilities`).** Lists three
+   authoritative capabilities derived from the same server rules enforced on API
+   requests:
+   - **Record write**: **Allowed** (for a `DEV` designer or a `DEV` viewer
+     granted editor access) or **Not allowed** with a plain-English reason
+     (read-only `UAT`/`PROD` environment, App Admin role without record writes,
+     or ungranted viewer).
+   - **App Admin**: **Manage members** (`DEV` app-admin), **View members only**
+     (`UAT`/`PROD` app-admin), or **Not allowed**.
+   - **Designer**: **Edit form** (`DEV` designer), **Read-only history**
+     (`UAT`/`PROD` designer), or **Not allowed**.
+4. **Per-layer editing access (`#my-access-layers-wrap`).**
+   - **Bound (layered) app (`layered: true`)**: shows the bound shared core
+     (`<core.name>` `v<core.version>`) and all four layers in fixed order
+     (`ISV`, `LOC`, `DEV`, `CUS`), each with an **Editable** or **Read-only**
+     badge and plain-English reason:
+     - **Operator CLI only** (`operator_only`, always on `ISV`),
+     - **Default for DEV designer** (`designer_dev`, `DEV` layer for a `DEV`
+       designer),
+     - **Granted** (`granted`, `LOC` or `CUS` granted to a `DEV` designer),
+     - **No layer grant** (`no_grant`, ungranted `LOC` or `CUS` for a `DEV`
+       designer),
+     - **Read-only environment** (`read_only_env`, designer in `UAT` or `PROD`;
+       dormant layer grants are never disclosed),
+     - **Designer role required** (`not_designer`, non-designer roles on `LOC`,
+       `DEV` and `CUS`).
+   - **Unbound app (`layered: false`)**: shows
+     `"This application is not bound to a shared core; per-layer editing does not apply."`
+   - A read-only footnote reminds the user:
+     `"Read-only summary of your current session. Access changes require an App Admin or local operator."`
+5. **Live role and grant change notice (`#my-access-changed`).** Each successful
+   response is compared against the workspace's loaded state (`saved.editable`,
+   `saved.is_admin`, `saved.can_write`, whether the form is bound, and when
+   bound, the sorted editable layer list). If an App Admin grants or revokes
+   viewer record editing, or a local operator changes layer grants or core
+   bindings while the workspace is open, `#my-access-changed` (`role="status"`,
+   `aria-live="polite"`) announces the drift and offers **Reload workspace**
+   (`#btn-my-access-reload`). Choosing **Reload workspace** runs through the
+   standard unsaved-changes confirmation (`confirmLoss(load)`), so dirty drafts
+   are never overwritten silently.
+6. **Draft preservation, error handling and sign-out.** Opening, refreshing,
+   failing or closing **My access** never switches the active tab and never
+   modifies `dirty`, `catalogDirty`, `recordDirty`, `draft`,
+   `draftInheritLabels`, `catalogDraft`, `importPreview` or `csvImportPreview`.
+   Session expiry or cross-tab account switches (`401` or `412`) use the
+   standard draft-preserving recovery flow (`pendingDraft`) before signing out.
+   Non-authentication failures (`500`, `503` or network errors) appear inside
+   `#my-access-error` (`role="alert"`) while keeping any previously rendered
+   content, **Refresh** and **Close** available. Late responses from an earlier
+   request, closed panel or previous session are discarded, and **Sign out**
+   resets and hides the panel. The panel uses no inline styles and stays
+   readable at 360 pixels wide. See
+   [web-contract.md](web-contract.md#025-my-access).

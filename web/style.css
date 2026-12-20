@@ -2425,6 +2425,207 @@ tr.history-changed > :first-child { border-left: 3px solid var(--vermilion); }
   }
 }
 
+.my-access-panel {
+  margin: 0 0 0.85rem;
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--rule-hairline);
+  border-radius: var(--radius-sm);
+  background: var(--paper-elevated);
+  min-width: 0;
+}
+
+.my-access-header {
+  margin-bottom: 0.55rem;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.my-access-title-wrap {
+  min-width: 0;
+}
+
+.my-access-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.my-access-status {
+  margin: 0 0 0.5rem;
+  min-height: 1.25em;
+}
+
+.my-access-changed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem 0.65rem;
+  margin: 0 0 0.65rem;
+}
+
+.my-access-summary {
+  display: grid;
+  grid-template-columns: minmax(6.5rem, auto) 1fr;
+  gap: 0.3rem 0.65rem;
+  margin: 0 0 0.75rem;
+  min-width: 0;
+}
+
+.my-access-summary-row {
+  display: contents;
+}
+
+.my-access-summary dt {
+  margin: 0;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  font-size: 0.82rem;
+}
+
+.my-access-summary dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.my-access-capabilities {
+  margin: 0 0 0.75rem;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 0.55rem;
+}
+
+.my-access-capability {
+  padding: 0.55rem 0.65rem;
+  border: 1px solid var(--rule-hairline);
+  border-radius: var(--radius-xs);
+  background: var(--paper-tint);
+  min-width: 0;
+}
+
+.my-access-capability-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem 0.5rem;
+  margin-bottom: 0.25rem;
+}
+
+.my-access-capability-title {
+  font-weight: 600;
+  font-size: 0.86rem;
+  color: var(--ink-primary);
+}
+
+.my-access-capability-detail {
+  margin: 0;
+  font-size: 0.84rem;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+.my-access-badge {
+  display: inline-block;
+  padding: 0.1rem 0.45rem;
+  border-radius: var(--radius-xs);
+  font-size: 0.74rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.my-access-badge-yes {
+  color: var(--ink-primary);
+  background: var(--paper-elevated);
+  border: 1px solid var(--rule-hairline);
+}
+
+.my-access-badge-no {
+  color: var(--ink-secondary);
+  background: var(--readonly-bg);
+  border: 1px solid var(--readonly-border);
+}
+
+.my-access-layers-wrap {
+  margin: 0 0 0.65rem;
+  min-width: 0;
+}
+
+.my-access-core-meta {
+  margin: 0 0 0.45rem;
+}
+
+.my-access-unbound-note {
+  margin: 0;
+}
+
+.my-access-layers {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 0.45rem;
+}
+
+.my-access-layer-row {
+  padding: 0.5rem 0.6rem;
+  border: 1px solid var(--rule-hairline);
+  border-radius: var(--radius-xs);
+  background: var(--paper-tint);
+  min-width: 0;
+}
+
+.my-access-layer-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem 0.5rem;
+  margin-bottom: 0.2rem;
+}
+
+.my-access-layer-name {
+  font-weight: 600;
+  font-size: 0.84rem;
+}
+
+.my-access-layer-reason {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+.my-access-footnote {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 360px) {
+  .my-access-panel {
+    padding: 0.75rem 0.65rem;
+  }
+
+  .my-access-header {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .my-access-actions {
+    width: 100%;
+  }
+
+  .my-access-actions .btn {
+    flex: 1 1 auto;
+    min-height: 42px;
+  }
+}
+
 /* Designer compatible changes (0.16) */
 .designer-lock-note {
   margin: 0 0 0.85rem;

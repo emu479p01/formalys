@@ -2,6 +2,8 @@
 
 [Formalys vs EmuFramework — coverage, gaps and verification](docs/parity.md)
 
+Formalys 0.25 adds **My access** in the studio header. Check your current app, environment, role and effective permissions without leaving your draft. The [read-only panel](docs/web.md) shows existing access and cannot grant permissions.
+
 Formalys 0.24 adds a read-only **Saved label overrides** inventory in the Designer for bound apps (`GET /api/layer-label-overrides?layer=L`). In one scoped read per selected layer—with zero higher-layer disclosure and no per-field N+1 requests—it lists saved local field label overrides on that layer (including redundant explicit overrides, while excluding owner definitions and options-only patches) with their current and inherited labels, source layer, stable field ID and owner, and links each item straight into **Layer history** without losing unsaved draft edits. It uses the same designer role, session scope and revision checks as field provenance, writes nothing (zero audit rows), offers no bulk writes, keeps schema 9 and adds no new permissions or grants. See [saved label overrides inventory](docs/shared-form-cores.md#saved-label-overrides-inventory).
 
 Formalys 0.23 lets an authorized `DEV` layer editor restore a lower-layer field's inherited label from **Layer history** in the Designer. `GET /api/field-provenance` reports `inherited_label` without hidden-layer disclosure, **Use inherited label** stages the revert in the draft only, and saving sends `inherit_labels` on `POST /api/form?layer=L` to clear that layer's label override while preserving appended choice options, other patches, higher layers, stable field IDs and records so future lower-layer renames and core upgrades propagate. It uses existing save, conflict and audit checks, keeps schema 9 and adds no new permissions or grants. See [restore an inherited field label](docs/shared-form-cores.md#restore-an-inherited-field-label).
@@ -43,18 +45,18 @@ Requirements: a stable Rust toolchain, a Linux x86_64 host, and the repository s
 # Install musl-tools and binutils on the Linux amd64 build host first.
 rustup target add x86_64-unknown-linux-musl
 CC_x86_64_unknown_linux_musl=musl-gcc cargo build --locked --release --target x86_64-unknown-linux-musl --bin formalys-web
-scripts/package-compose.sh "${CARGO_TARGET_DIR:-target}/x86_64-unknown-linux-musl/release/formalys-web" 0.24.0 dist
+scripts/package-compose.sh "${CARGO_TARGET_DIR:-target}/x86_64-unknown-linux-musl/release/formalys-web" 0.25.0 dist
 # Requires a local rootful Docker Engine with Compose v2 and port 18443 free.
-scripts/test-compose.sh dist/formalys-compose-0.24.0-linux-x86_64.tar.gz
+scripts/test-compose.sh dist/formalys-compose-0.25.0-linux-x86_64.tar.gz
 ```
 
-`package-compose.sh BINARY VERSION OUTPUT_DIR` assembles the flat folder `formalys-compose-0.24.0-linux-x86_64` from `formalys-web` and the Compose sources; `test-compose.sh ARCHIVE` checks the package. Do not commit built binaries or state to git.
+`package-compose.sh BINARY VERSION OUTPUT_DIR` assembles the flat folder `formalys-compose-0.25.0-linux-x86_64` from `formalys-web` and the Compose sources; `test-compose.sh ARCHIVE` checks the package. Do not commit built binaries or state to git.
 
 Then start the service from the packaged folder, always with the same project name:
 
 ```bash
-tar -xzf dist/formalys-compose-0.24.0-linux-x86_64.tar.gz -C dist
-cd dist/formalys-compose-0.24.0-linux-x86_64
+tar -xzf dist/formalys-compose-0.25.0-linux-x86_64.tar.gz -C dist
+cd dist/formalys-compose-0.25.0-linux-x86_64
 docker compose -p formalys-home up -d --build --wait
 ```
 
@@ -72,7 +74,7 @@ docker compose -p formalys-home run --rm --no-deps formalys verify-backup formal
 docker compose -p formalys-home run --rm --no-deps formalys recover formalys-20261219T060000Z
 ```
 
-- **Trusted stopped backups only**: requires an already initialized, stopped Home instance (launcher lock held, no active server or `127.0.0.1:18443` listener) and synthetic private state. `NAME` must be the backup directory basename only (`formalys-YYYYMMDDTHHMMSSZ` with an optional `-<digits>` suffix). Symlinks, path traversal, non-regular files, unexpected files, SQLite sidecars (`-wal`, `-shm`, `-journal`), databases whose schema does not match the sibling `formalys-web` binary (9 for 0.19 through 0.24, 6 for 0.13 through 0.16), corrupt databases, and form/history mismatches are rejected.
+- **Trusted stopped backups only**: requires an already initialized, stopped Home instance (launcher lock held, no active server or `127.0.0.1:18443` listener) and synthetic private state. `NAME` must be the backup directory basename only (`formalys-YYYYMMDDTHHMMSSZ` with an optional `-<digits>` suffix). Symlinks, path traversal, non-regular files, unexpected files, SQLite sidecars (`-wal`, `-shm`, `-journal`), databases whose schema does not match the sibling `formalys-web` binary (9 for 0.19 through 0.25, 6 for 0.13 through 0.16), corrupt databases, and form/history mismatches are rejected.
 - **Current key and Home identity check**: `verify-backup` inspects a private scratch copy using embedded Python 3 stdlib (`PRAGMA integrity_check`, `PRAGMA foreign_key_check`, the schema version and tables of a reference database created by the sibling binary, including `saved_views` from schema 6, form history match, Home `DEV` `https://formalys.test:18443` identity, and `alice` designer `inventory` key digest match against the current local key file). Neither the source backup nor the live database is modified, and no secrets or raw database details are logged.
 - **No automatic activation**: `recover` runs the same checks and writes a new `0600` database only to `$FORMALYS_HOME/recovered/NAME/formalys.db` inside private `0700` directories (refusing to overwrite existing output). It clears `sessions` and `import_previews` in the recovered copy only, while retaining `records`, `events`, grants/principals, forms, catalogs, `form_history` and `saved_views`. It never swaps the live database automatically; activation is a manual offline step (see [deploy/home/README.md](deploy/home/README.md) and [deploy/compose/README.md](deploy/compose/README.md)).
 - **Restored roles and grants risks**: activating a recovered copy restores principals, key digests and viewer editor/app-admin grants from the backup point in time. Any keys, app-admin privileges or viewer editor grants revoked or downgraded after that backup will work again once activated (sessions are cleared, so users must sign in again). Review and revoke or reissue affected keys immediately after manual activation. TLS certificates and key files are not recovered from database backups.
