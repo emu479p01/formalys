@@ -2,6 +2,8 @@
 
 [Formalys vs EmuFramework — coverage, gaps and verification](docs/parity.md)
 
+Formalys 0.27.0 adds an offline, operator-only, strictly read-only **`sso-preflight`** CLI check (F-001 phase 1). `formalys-web sso-preflight DB INSTANCE DEV|UAT|PROD https://HOST.test:PORT < plan.json` validates a `formalys.sso-mapping-plan.v1` plan against an existing schema 9 database and reports, in redacted JSON, which planned external identity mappings are ready and which would fail (duplicates, unknown or moved accounts, role mismatches). It never links accounts, changes login, makes network calls or writes to the database, and live SSO remains open. See [SSO mapping preflight](docs/sso-preflight.md) and the synthetic [valid mapping plan](examples/sso-mapping-plan-valid.json).
+
 Formalys 0.26 adds self-service **Active sessions** management inside **My access** for all signed-in roles across `DEV`, `UAT` and `PROD`. `GET /api/my-sessions` reports your current session's expiry and the count of other active sessions (`GET /api/my-access` remains read-only and unchanged), and an explicit confirmed `POST /api/my-sessions/sign-out-others` revokes only other active sessions for your account while preserving your current session, other accounts and unsaved studio drafts. Browser tabs sharing the same `__Host-formalys` cookie share the current session, and signing out other sessions does not rotate your login access key. Web schema stays 9 with no database migration or new grants. See [active sessions in My access](docs/web.md#active-sessions-in-my-access-026) and the [0.26 web contract](docs/web-contract.md#026-my-sessions).
 
 Formalys 0.25 adds **My access** in the studio header. Check your current app, environment, role and effective permissions without leaving your draft. The [read-only panel](docs/web.md#my-access-panel-025) shows existing access and cannot grant permissions.
@@ -47,18 +49,18 @@ Requirements: a stable Rust toolchain, a Linux x86_64 host, and the repository s
 # Install musl-tools and binutils on the Linux amd64 build host first.
 rustup target add x86_64-unknown-linux-musl
 CC_x86_64_unknown_linux_musl=musl-gcc cargo build --locked --release --target x86_64-unknown-linux-musl --bin formalys-web
-scripts/package-compose.sh "${CARGO_TARGET_DIR:-target}/x86_64-unknown-linux-musl/release/formalys-web" 0.26.0 dist
+scripts/package-compose.sh "${CARGO_TARGET_DIR:-target}/x86_64-unknown-linux-musl/release/formalys-web" 0.27.0 dist
 # Requires a local rootful Docker Engine with Compose v2 and port 18443 free.
-scripts/test-compose.sh dist/formalys-compose-0.26.0-linux-x86_64.tar.gz
+scripts/test-compose.sh dist/formalys-compose-0.27.0-linux-x86_64.tar.gz
 ```
 
-`package-compose.sh BINARY VERSION OUTPUT_DIR` assembles the flat folder `formalys-compose-0.26.0-linux-x86_64` from `formalys-web` and the Compose sources; `test-compose.sh ARCHIVE` checks the package. Do not commit built binaries or state to git.
+`package-compose.sh BINARY VERSION OUTPUT_DIR` assembles the flat folder `formalys-compose-0.27.0-linux-x86_64` from `formalys-web` and the Compose sources; `test-compose.sh ARCHIVE` checks the package. Do not commit built binaries or state to git.
 
 Then start the service from the packaged folder, always with the same project name:
 
 ```bash
-tar -xzf dist/formalys-compose-0.26.0-linux-x86_64.tar.gz -C dist
-cd dist/formalys-compose-0.26.0-linux-x86_64
+tar -xzf dist/formalys-compose-0.27.0-linux-x86_64.tar.gz -C dist
+cd dist/formalys-compose-0.27.0-linux-x86_64
 docker compose -p formalys-home up -d --build --wait
 ```
 
@@ -183,6 +185,7 @@ python3 scripts/field-ids-smoke.py "${CARGO_TARGET_DIR:-target}/release/formalys
 python3 scripts/shared-cores-smoke.py "${CARGO_TARGET_DIR:-target}/release/formalys-web" /path/to/v0.17.0/formalys-web
 python3 scripts/my-access-smoke.py "${CARGO_TARGET_DIR:-target}/release/formalys-web"
 python3 scripts/my-sessions-smoke.py "${CARGO_TARGET_DIR:-target}/release/formalys-web"
+python3 scripts/sso-preflight-smoke.py "${CARGO_TARGET_DIR:-target}/release/formalys-web"
 scripts/test-recovery.sh "${CARGO_TARGET_DIR:-target}/release/formalys-web"
 python3 scripts/bench.py "${CARGO_TARGET_DIR:-target}/release/formalys"
 ```

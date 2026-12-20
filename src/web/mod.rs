@@ -21,6 +21,7 @@ mod provenance;
 #[cfg(test)]
 mod provenance_tests;
 mod records;
+mod sso_preflight;
 mod transfer;
 mod upgrade;
 mod validation;
@@ -75,7 +76,8 @@ const USAGE: &str = "formalys-web COMMAND DB INSTANCE DEV|UAT|PROD https://HOST.
   core-change-apply TOKEN
   core-change-impact CORE VERSION
   layer-grant USER APP LOC|CUS
-  layer-revoke USER APP LOC|CUS";
+  layer-revoke USER APP LOC|CUS
+  sso-preflight";
 /// A small regular file holding one core version or a core package.
 fn bounded_file(path: &Path, max: usize, bad: &'static str) -> Result<Vec<u8>> {
     let bad = || Error(400, bad);
@@ -200,6 +202,20 @@ pub async fn run(args: &[String]) -> Result<()> {
             let allowed = command == "layer-grant";
             let done = operator::grant(&mut conn, &c, user, app, layer, allowed)?;
             println!("{done}");
+        }
+        ("sso-preflight", []) => {
+            use std::io::{self, Write};
+
+            let bytes = sso_preflight::read_bounded(io::stdin().lock())?;
+            let mut conn = db::open_readonly(path, &c)?;
+            let (ok, report) = sso_preflight::evaluate(&mut conn, &c, &bytes)?;
+            let mut stdout = io::stdout().lock();
+            writeln!(stdout, "{report}")
+                .and_then(|()| stdout.flush())
+                .map_err(|_| Error(500, "could not write preflight report"))?;
+            if !ok {
+                return Err(Error(422, "sso preflight failed"));
+            }
         }
         ("serve", [cert, key]) => {
             let conn = db::open(path, &c, false)?;

@@ -138,6 +138,29 @@ formalys_web serve "$db" demo DEV "$origin" \
 Open the `ORIGIN` in the browser. `DEV`, `UAT` and `PROD` databases use their
 matching environment and hostname.
 
+## Operator CLI commands
+
+The `formalys-web` operator CLI runs offline against a local database. Commands
+include:
+
+- `init`, `issue USER designer|viewer|app-admin APP`, `serve CERT KEY`
+- `core-publish`, `core-list`, `core-preview`, `core-apply`, `core-export`,
+  `core-import`, `core-change-preview`, `core-change-apply`, `core-change-impact`
+- `layer-grant USER APP LOC|CUS`, `layer-revoke USER APP LOC|CUS`
+- `sso-preflight DB INSTANCE DEV|UAT|PROD https://HOST.test:PORT < plan.json` (0.27)
+
+### SSO mapping preflight (0.27)
+
+`sso-preflight` reads a `formalys.sso-mapping-plan.v1` JSON plan from stdin and
+checks it against existing accounts. It opens a stopped schema-9 database or
+an offline backup in rollback-journal format and returns redacted JSON. It does not
+link accounts, change login or make network calls, and the web UI is unchanged.
+Exit `0` means every row is ready; exit `1` means a row failed or the input or
+database was rejected. The full contract, issue codes and open identity-provider
+questions are in [`sso-preflight.md`](sso-preflight.md). The synthetic example
+plans are [`examples/sso-mapping-plan-valid.json`](../examples/sso-mapping-plan-valid.json)
+and [`examples/sso-mapping-plan-invalid.json`](../examples/sso-mapping-plan-invalid.json).
+
 ## Browser workflow
 
 1. **Sign in.** Enter the issued key on the public page. Login sets a secure
