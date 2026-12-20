@@ -4,6 +4,17 @@ Older upgrade steps (schemas 5 to 7 and the 0.7 backup checks) are in [docs/upgr
 
 ## 0.31.0 — 2026-12-20
 
+Signed releases and updates without editing version numbers on the server.
+
+- Releases are signed with Ed25519 (key 781da968342b1480, fingerprint 781da968342b14803b90549c881e38b57b4570c65c771144a52e5b42c10943b8) and published on GitHub Releases and ghcr.io.
+- New update runner in the native and Compose kits: versions, update-check, update-fetch (online, or an offline bundle with --file), update-apply and rollback. The selected version lives in the data folder.
+- An update is applied on the next start. If the new version fails its health check, the runner restores the database snapshot and starts the previous version.
+- formalys-web gains --about and a readiness gate, so a new version serves only its health endpoint until the runner accepts it.
+- CI builds, tests and signs releases; the image gets its version tag only after signing.
+- Moving from 0.30: back up, install the 0.31 kit on the same data. There is no runner rollback to 0.30; reinstall the 0.30 kit and restore a backup.
+
+## 0.31.0 — 2026-12-20
+
 - Add signed releases and a runner for staged updates, health checks and rollback.
 - Publish offline update bundles and a digest-pinned container image.
 
