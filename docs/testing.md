@@ -48,3 +48,9 @@ Other scripts in `scripts/` (for example `test-home.sh`, `test-compose.sh`, `pub
 Run `scripts/test-updates.sh KIT_A.tar.gz BUNDLE_B.tar.gz BUNDLE_BAD.tar.gz TEST_PRIVKEY.pem` on a Linux x86-64 host with Python 3, OpenSSL, curl and the usual Home kit tools. The suite creates private temporary state and synthetic records, exercises offline updates, rollback and recovery, and signs malformed fixtures with the disposable key.
 
 CI must generate a disposable Ed25519 key pair, build kit A with `--test-key` using its public key, and provide a higher-version healthy signed bundle B and a still higher-version signed bundle whose executable exits immediately. Both bundles must use the same test key and the frozen update manifest and archive format. Pass the private key as the fourth argument; keep it out of logs and published artifacts. The suite does not use the production signing key.
+
+## Browser updates (0.32)
+
+Run `python3 scripts/ui-updates-smoke.py KIT_A.tar.gz BUNDLE_B.tar.gz BUNDLE_BAD.tar.gz` with the same disposable test-signed Home kit and signed bundles used by `test-updates.sh`. It creates a separate temporary instance and uses its CA for HTTPS. It exercises grant and scope checks, upload idempotency, apply and rollback, recovery, record preservation and audit inspection. The test stops the instance on exit.
+
+CI also runs a separate `compose-live` job using Docker Compose and disposable test fixtures. It starts the Compose kit, stages a signed bundle over stdin, applies it while stopped, starts it again and removes its volume. This job is currently non-blocking; its result is reported in the job summary.
