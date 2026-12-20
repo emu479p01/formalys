@@ -1,10 +1,10 @@
 # Public access recipes (0.29.0)
 
 Formalys serves its studio on one HTTPS origin. By default that origin is
-`https://formalys.test:18443`, and the server listens on IPv4 loopback of the
-machine it runs on. Only that machine can reach it. This page describes three ways to
-reach the same instance from other places, and how to move an existing instance
-to a new origin.
+`https://formalys.test:18443`, and the server listens on IPv4 loopback of
+the machine it runs on. Only that machine can reach it. This page describes
+three ways to reach the same instance from other places, and how to move an
+existing instance to a new origin.
 
 > **Status: sandbox.** Formalys 0.29.0 is still a DEV sandbox for synthetic
 > data. Putting it on a route that other people can reach means anyone who has
