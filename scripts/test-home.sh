@@ -60,14 +60,20 @@ chmod 700 "$work"
 
 started=0
 proxy_started=0
+extra_started=()
 pkg=""
 cleanup() {
-  local rc=$?
+  local rc=$? extra
   if (( started )) && [[ -n $pkg ]]; then
     (cd -- "$pkg" && ./formalys-home stop) >/dev/null 2>&1 || true
   fi
   if (( proxy_started )) && [[ -n $pkg ]]; then
     (cd -- "$pkg" && FORMALYS_HOME="$work/formalys-home-proxy" ./formalys-home stop) >/dev/null 2>&1 || true
+  fi
+  if [[ -n $pkg ]]; then
+    for extra in "${extra_started[@]+"${extra_started[@]}"}"; do
+      (cd -- "$pkg" && FORMALYS_HOME="$extra" ./formalys-home stop) >/dev/null 2>&1 || true
+    done
   fi
   if [[ -n ${work:-} && -d $work ]]; then
     rm -rf -- "$work"
@@ -302,6 +308,10 @@ grep -qx 'origin=https://formalys.test:18443' "$FORMALYS_HOME/config" \
 grep -qx 'mode=tls' "$FORMALYS_HOME/config" || die "state config mode is not tls"
 grep -qx 'listen=127.0.0.1:18443' "$FORMALYS_HOME/config" \
   || die "state config listen is not the default"
+grep -qx 'instance=home' "$FORMALYS_HOME/config" \
+  || die "state config instance is not home"
+grep -qx 'env=DEV' "$FORMALYS_HOME/config" \
+  || die "state config env is not DEV"
 pass "init wrote private config"
 
 if FORMALYS_ORIGIN="https://other.test:18443" lr status >/dev/null 2>"$work/mismatch.err"; then
@@ -328,11 +338,161 @@ rm -f -- "$compat_home/config"
 FORMALYS_HOME="$compat_home" lr start >/dev/null 2>&1 || die "start without config failed"
 started=1
 wait_ready || die "server without config did not answer on $ORIGIN"
+code=$(curl --noproxy '*' --resolve "$RESOLVE" --cacert "$compat_home/tls/ca.crt" \
+  --proto '=https' --tlsv1.2 --silent --max-time 5 -o "$work/resp.json" -w '%{http_code}' \
+  "$ORIGIN/api/context") || die "no-config context request failed"
+[[ $code == 200 ]] || die "no-config GET /api/context returned $code"
+json_ok "$work/resp.json" "d.get('origin') == '$ORIGIN' and d.get('env') == 'DEV' and d.get('instance') == 'home'" \
+  || die "state without config did not keep home/DEV defaults"
 FORMALYS_HOME="$compat_home" lr status >/dev/null 2>&1 || die "status without config failed"
 FORMALYS_HOME="$compat_home" lr stop >/dev/null 2>&1 || die "stop without config failed"
 started=0
 stopped_ok || die "server without config still answers after stop"
 pass "state without config keeps default origin"
+
+# 0.29 config has origin/mode/listen only and means home/DEV.
+legacy_home="$work/formalys-home-legacy"
+cp -a -- "$FORMALYS_HOME" "$legacy_home"
+printf 'origin=%s\nmode=tls\nlisten=127.0.0.1:%s\n' "$ORIGIN" "$PORT" >"$legacy_home/config"
+chmod 600 "$legacy_home/config"
+FORMALYS_HOME="$legacy_home" lr start >/dev/null 2>&1 || die "start with 0.29 config failed"
+started=1
+wait_ready || die "server with 0.29 config did not answer on $ORIGIN"
+code=$(curl --noproxy '*' --resolve "$RESOLVE" --cacert "$legacy_home/tls/ca.crt" \
+  --proto '=https' --tlsv1.2 --silent --max-time 5 -o "$work/resp.json" -w '%{http_code}' \
+  "$ORIGIN/api/context") || die "0.29 config context request failed"
+[[ $code == 200 ]] || die "0.29 config GET /api/context returned $code"
+json_ok "$work/resp.json" "d.get('origin') == '$ORIGIN' and d.get('env') == 'DEV' and d.get('instance') == 'home'" \
+  || die "0.29 config without instance/env did not mean home/DEV"
+FORMALYS_HOME="$legacy_home" lr status >/dev/null 2>&1 || die "status with 0.29 config failed"
+FORMALYS_HOME="$legacy_home" lr stop >/dev/null 2>&1 || die "stop with 0.29 config failed"
+started=0
+stopped_ok || die "server with 0.29 config still answers after stop"
+pass "0.29 config without instance/env means home/DEV"
+
+if FORMALYS_INSTANCE=UAT lr status >/dev/null 2>"$work/bad-ident.err"; then
+  die "invalid FORMALYS_INSTANCE was accepted"
+fi
+pass "invalid instance identifier is refused"
+
+if FORMALYS_INSTANCE=other lr status >/dev/null 2>"$work/mismatch-inst.err"; then
+  die "mismatching FORMALYS_INSTANCE was accepted"
+fi
+grep -q 'cannot be changed after init' "$work/mismatch-inst.err" \
+  || die "instance mismatch error was not clear"
+if FORMALYS_ENV=PROD lr status >/dev/null 2>"$work/mismatch-env.err"; then
+  die "mismatching FORMALYS_ENV was accepted"
+fi
+grep -q 'cannot be changed after init' "$work/mismatch-env.err" \
+  || die "env mismatch error was not clear"
+pass "mismatching instance or env after init is refused"
+
+# ---- UAT and PROD identities ----------------------------------------------
+
+UAT_PORT=18445
+UAT_ORIGIN="https://uat.test:${UAT_PORT}"
+uat_home="$work/formalys-uat"
+PROD_PORT=18446
+PROD_ORIGIN="https://prod.test:${PROD_PORT}"
+prod_home="$work/formalys-prod"
+
+port_busy_n() {
+  (exec 3<>"/dev/tcp/127.0.0.1/$1") >/dev/null 2>&1
+}
+
+if port_busy_n "$UAT_PORT"; then
+  die "127.0.0.1:$UAT_PORT is already in use; not touching it"
+fi
+if port_busy_n "$PROD_PORT"; then
+  die "127.0.0.1:$PROD_PORT is already in use; not touching it"
+fi
+
+FORMALYS_HOME="$uat_home" FORMALYS_INSTANCE=uat FORMALYS_ENV=UAT \
+  FORMALYS_ORIGIN="$UAT_ORIGIN" FORMALYS_LISTEN="127.0.0.1:${UAT_PORT}" \
+  lr init >/dev/null 2>&1 || die "UAT init failed"
+grep -qx 'instance=uat' "$uat_home/config" || die "UAT config instance mismatch"
+grep -qx 'env=UAT' "$uat_home/config" || die "UAT config env mismatch"
+pass "UAT init"
+
+extra_started+=("$uat_home")
+FORMALYS_HOME="$uat_home" lr start >/dev/null 2>&1 || die "UAT start failed"
+code=$(curl --noproxy '*' --resolve "uat.test:${UAT_PORT}:127.0.0.1" --cacert "$uat_home/tls/ca.crt" \
+  --proto '=https' --tlsv1.2 --silent --max-time 5 -o "$work/resp.json" -w '%{http_code}' \
+  "$UAT_ORIGIN/api/context") || die "UAT context request failed"
+[[ $code == 200 ]] || die "UAT GET /api/context returned $code"
+json_ok "$work/resp.json" "d.get('origin') == '$UAT_ORIGIN' and d.get('env') == 'UAT' and d.get('instance') == 'uat'" \
+  || die "UAT context identity mismatch"
+pass "UAT health"
+
+FORMALYS_HOME="$prod_home" FORMALYS_INSTANCE=prod FORMALYS_ENV=PROD \
+  FORMALYS_ORIGIN="$PROD_ORIGIN" FORMALYS_LISTEN="127.0.0.1:${PROD_PORT}" \
+  lr init >/dev/null 2>&1 || die "PROD init failed"
+grep -qx 'instance=prod' "$prod_home/config" || die "PROD config instance mismatch"
+grep -qx 'env=PROD' "$prod_home/config" || die "PROD config env mismatch"
+pass "PROD init"
+
+extra_started+=("$prod_home")
+FORMALYS_HOME="$prod_home" lr start >/dev/null 2>&1 || die "PROD start failed"
+code=$(curl --noproxy '*' --resolve "prod.test:${PROD_PORT}:127.0.0.1" --cacert "$prod_home/tls/ca.crt" \
+  --proto '=https' --tlsv1.2 --silent --max-time 5 -o "$work/resp.json" -w '%{http_code}' \
+  "$PROD_ORIGIN/api/context") || die "PROD context request failed"
+[[ $code == 200 ]] || die "PROD GET /api/context returned $code"
+json_ok "$work/resp.json" "d.get('origin') == '$PROD_ORIGIN' and d.get('env') == 'PROD' and d.get('instance') == 'prod'" \
+  || die "PROD context identity mismatch"
+pass "PROD health"
+
+code=$(curl --noproxy '*' --resolve "uat.test:${UAT_PORT}:127.0.0.1" --cacert "$uat_home/tls/ca.crt" \
+  --proto '=https' --tlsv1.2 --silent --max-time 5 -o "$work/resp.json" -w '%{http_code}' \
+  "$UAT_ORIGIN/api/context") || die "UAT context request failed while PROD was running"
+[[ $code == 200 ]] || die "UAT stopped answering while PROD was running"
+json_ok "$work/resp.json" "d.get('instance') == 'uat' and d.get('env') == 'UAT'" \
+  || die "UAT identity changed while PROD was running"
+pass "UAT and PROD healthy at once"
+
+if FORMALYS_HOME="$uat_home" lr init >/dev/null 2>"$work/shared-state.err"; then
+  die "init accepted a state directory that belongs to another instance"
+fi
+grep -q 'another instance' "$work/shared-state.err" \
+  || die "shared state dir error did not mention another instance"
+pass "init refuses a state dir that belongs to another instance"
+
+FORMALYS_HOME="$uat_home" lr stop >/dev/null 2>&1 || die "UAT stop failed"
+FORMALYS_HOME="$prod_home" lr stop >/dev/null 2>&1 || die "PROD stop failed"
+extra_started=()
+pass "UAT and PROD stop"
+
+FORMALYS_HOME="$uat_home" lr backup >"$work/uat-backup.out" 2>&1 || die "UAT backup failed"
+FORMALYS_HOME="$prod_home" lr backup >"$work/prod-backup.out" 2>&1 || die "PROD backup failed"
+uat_backup=$(ls "$uat_home/backups" | head -1)
+prod_backup=$(ls "$prod_home/backups" | head -1)
+[[ -n $uat_backup && -d $uat_home/backups/$uat_backup ]] || die "UAT backup missing"
+[[ -n $prod_backup && -d $prod_home/backups/$prod_backup ]] || die "PROD backup missing"
+[[ $uat_home/backups/$uat_backup != "$prod_home/backups/$prod_backup" ]] \
+  || die "UAT and PROD backups share a path"
+FORMALYS_HOME="$uat_home" lr verify-backup "$uat_backup" >/dev/null 2>&1 \
+  || die "UAT backup did not verify against the UAT instance"
+if FORMALYS_HOME="$prod_home" lr verify-backup "$uat_backup" >/dev/null 2>&1; then
+  die "UAT backup verified against the PROD instance"
+fi
+pass "UAT and PROD backups stay separate"
+
+# Default state dir for a non-home instance uses the instance name.
+named_home_root="$work/named-home"
+mkdir -p -- "$named_home_root"
+(
+  unset FORMALYS_HOME
+  export HOME="$named_home_root"
+  export FORMALYS_INSTANCE=lab
+  export FORMALYS_ENV=DEV
+  export FORMALYS_ORIGIN="https://lab.test:18447"
+  export FORMALYS_LISTEN="127.0.0.1:18447"
+  cd -- "$pkg" && ./formalys-home init
+) >/dev/null 2>&1 || die "named-instance init without FORMALYS_HOME failed"
+[[ -f $named_home_root/.local/share/formalys-lab/config ]] \
+  || die "named instance did not use \$HOME/.local/share/formalys-<instance>"
+grep -qx 'instance=lab' "$named_home_root/.local/share/formalys-lab/config" \
+  || die "named instance config mismatch"
+pass "named instance default state dir"
 
 # ---- proxy mode and move-origin -------------------------------------------
 
@@ -399,6 +559,8 @@ MOVED_ORIGIN="https://moved-proxy.test:${PROXY_PORT}"
 FORMALYS_HOME="$proxy_home" FORMALYS_ORIGIN="$MOVED_ORIGIN" lr move-origin "$MOVED_ORIGIN" >/dev/null 2>&1 \
   || die "move-origin failed"
 grep -qx "origin=${MOVED_ORIGIN}" "$proxy_home/config" || die "config origin was not updated"
+grep -qx 'instance=home' "$proxy_home/config" || die "move-origin dropped the stored instance"
+grep -qx 'env=DEV' "$proxy_home/config" || die "move-origin dropped the stored env"
 [[ ! -e $proxy_home/config.new ]] || die "staged config was left behind"
 pass "move-origin with the new origin already in the environment"
 
