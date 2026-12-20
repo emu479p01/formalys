@@ -13,10 +13,7 @@ Signed releases and updates without editing version numbers on the server.
 - CI builds, tests and signs releases; the image gets its version tag only after signing.
 - Moving from 0.30: back up, install the 0.31 kit on the same data. There is no runner rollback to 0.30; reinstall the 0.30 kit and restore a backup.
 
-## 0.31.0 — 2026-12-20
-
-- Add signed releases and a runner for staged updates, health checks and rollback.
-- Publish offline update bundles and a digest-pinned container image.
+Checked with 274 Rust tests, the update test (20 checks: update, rollback, failed-update recovery and rejected bundles), the Home kit, recovery and static Compose tests, and a security review. Not run on the build machine: live Docker Compose, real downloads from GitHub and the release workflow itself.
 
 ## 0.30.0 — 2026-12-20
 
