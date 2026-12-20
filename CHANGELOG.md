@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.26.0 — 2026-12-20
+
+- Added self-service **Active sessions** management inside the **My access** panel for every signed-in role (`designer`, `viewer`, delegated `editor`, `app-admin`) across `DEV`, `UAT` and `PROD`, on both unbound and shared-core apps.
+- `GET /api/my-sessions` provides a separate, strictly read-only, scoped (`X-Formalys-Scope`) view of the current session's expiry (`expires_at`, `expires_in_seconds`) and count of **other** unexpired sessions (`other_active_sessions`) using a single transaction timestamp, with zero database writes, zero audit rows, and zero session identifiers or credentials exposed. `GET /api/my-access` remains read-only and unchanged.
+- `POST /api/my-sessions/sign-out-others` requires an explicit strict JSON object `{"confirm": true}` (rejecting arrays, duplicate keys, unknown/target fields and malformed bodies with `422`), preserves the current session, expired rows, other accounts and the user's login access key, revokes only other unexpired sessions for the current account, and records one `sessions.revoke_others` audit row with `target = NULL`.
+- The studio UI runs `GET /api/my-sessions` independently of `GET /api/my-access`, requires explicit inline confirmation before posting (with no automatic mutation retries), disables revocation while a refresh or revoke is in flight, preserves the in-flight revoke lock across panel close/reopen and same-account workspace reloads, handles `Escape` and focus safely, preserves unsaved Designer/Catalog/Records/import drafts (including across `401`/`412` recovery), and documents that browser tabs sharing the `__Host-formalys` cookie share the current session and that signing out other sessions does not rotate the login access key.
+- Updated `README.md`, `docs/parity.md`, `docs/web.md` and `docs/web-contract.md` for `0.26.0`.
+- Upgrade: web schema remains 9 with no migration, login/cookie changes, new grants, SSO or AI; a `0.19` through `0.25` database opens as is (take a stopped backup after upgrading; `0.18` or older upgrades to schema 9 on first open, so take an offline backup with the matching old kit first).
+- Checked on synthetic data with 222 Rust tests, Designer DOM tests, 19 HTTPS smoke suites (including `my-sessions-smoke.py`), offline recovery, 7 static musl smokes, fresh Home and Compose kits, `test-home.sh`, and staged Compose config/entrypoint acceptance. Live Docker Engine and real-browser visual QA were not run.
+
 ## 0.25.0 — 2026-12-20
 
 - Added an accessible, read-only **My access** panel in the studio masthead (`My access`) for every signed-in role (`designer`, `viewer`, delegated `editor`, `app-admin`) across `DEV`, `UAT` and `PROD`, on both unbound and shared-core apps.
