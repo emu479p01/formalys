@@ -515,3 +515,154 @@ The response (`200 OK`) is deterministic and describes saved state only:
     `403` shows `"Only designers of this app can see label overrides."`; other
     errors show `e.message || "Could not load label overrides."` with
     **Refresh** kept enabled for retry.
+
+## 0.25 my access
+
+Version 0.25 keeps web schema 9 with no database migration and adds no new
+roles, permissions, grants, member-management endpoints, login/cookie changes,
+SSO or AI behavior.
+
+`GET /api/my-access` is a strictly read-only, current-session self-service
+inspection endpoint returning the authenticated caller's session identity, role,
+effective studio capabilities and per-layer editing access.
+
+- **Method and query string**:
+  - `GET` only (`POST` and other methods are not routed and return `405`).
+  - Query string is forbidden: any query string (`uri.query().is_some()`,
+    including a bare `?` or parameters such as `?user=alice`, `?app=other`,
+    `?env=DEV` or `?layer=DEV`) returns `422 {"error": "invalid query"}`. The
+    endpoint inspects the authenticated session only and accepts no target
+    `user`, `app`, `env` or `layer` input.
+- **Authentication and headers**:
+  - Requires a valid `__Host-formalys` session cookie
+    (`401 {"error": "sign in required"}` when missing,
+    `401 {"error": "invalid session"}` when unknown, expired or invalidated).
+  - `X-Formalys-Scope` is **required** (same enforcement as `/api/core-review`,
+    `/api/field-provenance` and `/api/layer-label-overrides`):
+    - Missing header → `400 {"error": "scope required"}`
+    - Duplicate or invalid header → `400 {"error": "invalid scope"}`
+    - Value does not match `<session.user>/<session.app>` →
+      `412 {"error": "session changed"}`
+  - `X-Formalys-Form-Revision` is optional and not required: if sent with a
+    malformed value, global header validation returns
+    `400 {"error": "invalid form revision"}`; a valid positive integer does not
+    fail `GET /api/my-access` when the form revision advances because session
+    access inspection is not revision-locked.
+  - Standard `/api/*` response headers apply (`Cache-Control: no-store`,
+    `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and CSP).
+- **Roles, environments and authoritative capability computation**:
+  - Open to **all** authenticated roles (`designer`, `viewer`, `viewer` with
+    `editor=1`, and `app-admin`) across **all** environments (`DEV`, `UAT` and
+    `PROD`) on both **unbound** and **bound (layered)** apps.
+  - Derives capabilities through the single shared `Capabilities` helper used by
+    `db::scoped` authorization enforcement, guaranteeing zero drift between
+    reported and enforced permissions:
+    - `role`: `"app-admin"` when `app_admin` is true, otherwise the principal's
+      stored role (`"designer"` or `"viewer"`).
+    - `editor`: `true` only when `!app_admin && role == "viewer"` and the
+      principal has `editor=1`; `false` otherwise.
+    - `app_admin`: boolean `app_admin` flag on the principal.
+    - `access.designer_edit`: `role == "designer" && env == "DEV"`.
+    - `access.designer_history`: `role == "designer"` (in `DEV`, `UAT` or
+      `PROD`).
+    - `access.record_write`:
+      `env == "DEV" && !app_admin && (designer_edit || editor)`.
+    - `access.app_admin_view`: `app_admin`.
+    - `access.app_admin_manage`: `app_admin && env == "DEV"`.
+  - Does not deserialize `forms.body`; reads only the authenticated
+    session/principal, `bindings` (`SELECT core, version FROM bindings WHERE app=?`),
+    and (when bound and `designer_edit` is true) `layer_grants` via
+    `layers::editable`.
+- **Per-layer editing access and `layers[].reason` values**:
+  - When the session app is **unbound**: `"layered": false`, `"core": null`, and
+    `"layers": []`.
+  - When the session app is **bound** to a shared core `(name, version)`:
+    `"layered": true`, `"core": {"name": name, "version": version}`, and
+    `"layers"` contains four entries in fixed order `["ISV", "LOC", "DEV", "CUS"]`,
+    each `{"layer": L, "editable": bool, "reason": REASON}` using these exact
+    `reason` codes:
+    - `"operator_only"`: always returned for `ISV` (`editable: false`), which is
+      managed only through offline operator CLI commands.
+    - `"designer_dev"`: returned for `DEV` (`editable: true`) when
+      `access.designer_edit` is true (`DEV` designer).
+    - `"granted"`: returned for `LOC` or `CUS` (`editable: true`) when
+      `access.designer_edit` is true and the designer holds a `layer_grants`
+      entry for that layer on the session app.
+    - `"no_grant"`: returned for `LOC` or `CUS` (`editable: false`) when
+      `access.designer_edit` is true and the designer does not hold a grant for
+      that layer.
+    - `"read_only_env"`: returned for `LOC`, `DEV` and `CUS` (`editable: false`)
+      when `access.designer_history` is true in `UAT` or `PROD` (dormant
+      `layer_grants` rows are never queried or disclosed in read-only
+      environments).
+    - `"not_designer"`: returned for `LOC`, `DEV` and `CUS` (`editable: false`)
+      for non-designer sessions (`viewer`, delegated `editor` and `app-admin`;
+      dormant `layer_grants` rows are never disclosed).
+
+Exact `200 OK` JSON shape for a bound app:
+
+```json
+{
+  "user": "alice",
+  "app": "inventory",
+  "instance": "demo",
+  "env": "DEV",
+  "role": "designer",
+  "editor": false,
+  "app_admin": false,
+  "access": {
+    "designer_edit": true,
+    "designer_history": true,
+    "record_write": true,
+    "app_admin_view": false,
+    "app_admin_manage": false
+  },
+  "layered": true,
+  "core": {
+    "name": "starter",
+    "version": 1
+  },
+  "layers": [
+    { "layer": "ISV", "editable": false, "reason": "operator_only" },
+    { "layer": "LOC", "editable": false, "reason": "no_grant" },
+    { "layer": "DEV", "editable": true, "reason": "designer_dev" },
+    { "layer": "CUS", "editable": true, "reason": "granted" }
+  ]
+}
+```
+
+For an unbound app, `"layered"` is `false`, `"core"` is `null`, and `"layers"`
+is `[]`, with all top-level identity, role and `access` fields unchanged.
+
+- **Zero DB writes, zero audit rows and zero sensitive fields**:
+  - Strictly read-only: performs zero SQLite writes and inserts **zero** rows
+    into `events` on both `200 OK` and any `4xx` refusal (`400`, `401`, `405`,
+    `412`, `422`).
+  - Never includes sensitive or cross-principal fields: `token`, `key`,
+    `digest`, `expires`, `origin`, `cookie`, session tokens, database paths,
+    server internals, or `members`/`users`/`grants` for other users or apps are
+    never present.
+- **0.25 UI hooks**:
+  - In `#masthead-session` before `#btn-logout`,
+    `button#btn-my-access[type=button][aria-expanded="false"][aria-controls="my-access-panel"]`
+    (**My access**) is visible for all signed-in roles across `DEV`, `UAT` and
+    `PROD` on every tab.
+  - Inside `#view-workspace` above `.data-tabs`,
+    `section#my-access-panel.my-access-panel[aria-labelledby="my-access-heading"][hidden]`
+    contains `h2#my-access-heading[tabindex="-1"]` (**My access**, eyebrow
+    **Current session**), `button#btn-my-access-refresh[type=button]`
+    (**Refresh**), `button#btn-my-access-close[type=button]` (**Close**),
+    `p#my-access-status[role=status][aria-live=polite]`,
+    `p#my-access-error[role=alert]`,
+    `div#my-access-changed[role=status][aria-live=polite]` (with
+    `#my-access-changed-text` and `button#btn-my-access-reload[type=button]`
+    **Reload workspace**, invoking `confirmLoss(load)`),
+    `dl#my-access-summary`, `ul#my-access-capabilities`, and
+    `div#my-access-layers-wrap`.
+  - Opening, refreshing, failing or closing `#my-access-panel` never mutates
+    `dirty`, `catalogDirty`, `recordDirty`, `draft`, `draftInheritLabels`,
+    `catalogDraft`, `importPreview` or `csvImportPreview`, and never switches
+    the active tab. `401` and `412` delegate to `failure(e)` so dirty drafts are
+    preserved in `pendingDraft`. Sequence-guarded requests drop late responses
+    after reload, close or `signOut()`, and closing via `#btn-my-access`,
+    `#btn-my-access-close` or `Escape` returns focus to `#btn-my-access`.

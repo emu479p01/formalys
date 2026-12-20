@@ -1,8 +1,8 @@
-# Formalys 0.24.0 vs EmuFramework 1.4.8
+# Formalys 0.25.0 vs EmuFramework 1.4.8
 
 **สรุป ณ 20 ธันวาคม 2026** Formalys รองรับการออกแบบฟอร์มแบบแยกเลเยอร์ จัดการข้อมูล
-นำเข้า CSV และทำรายงานผ่านเว็บแล้ว เริ่มทดลองย้ายแอปที่ใช้ฟังก์ชันเหล่านี้ด้วยข้อมูลจำลองได้
-แอปที่ต้องใช้สคริปต์ งานตามเวลา การเข้ารหัสรายฟิลด์ หรือระบบลิขสิทธิ์ ISV ยังมีช่องว่างสำคัญ
+นำเข้า CSV ทำรายงาน และตรวจสอบสิทธิ์เซสชันปัจจุบันแบบอ่านอย่างเดียวผ่านเว็บแล้ว เริ่มทดลองย้ายแอปที่ใช้ฟังก์ชันเหล่านี้ด้วยข้อมูลจำลองได้
+แอปที่ต้องใช้สคริปต์ งานตามเวลา การเข้ารหัสรายฟิลด์ SSO, AI หรือระบบลิขสิทธิ์ ISV ยังมีช่องว่างสำคัญ
 ผลทดสอบของ Formalys ยังไม่ยืนยันว่าใช้ทรัพยากรน้อยกว่า EMU หรือแทนระบบเดิมได้ทั้งหมด
 
 **Decision:** Pilot a form-and-record workflow with synthetic data. Keep workloads
@@ -13,7 +13,7 @@ A portable Formalys core does not import an EMU application.
 
 The [original 0.1.0 study](parity-0.1.md) describes the legacy CLI. Its restrictions
 still matter when invoking that CLI. This comparison also covers the HTTPS studio,
-operator tools and installation kits at Formalys release `48973fc`, merged into master by [PR #23](https://github.com/emu479p01/formalys/pull/23) at `c14e8fe`.
+operator tools and installation kits for Formalys `0.25.0` (release commit SHA `TBD at 0.25.0 release`; builds on `0.24.0` release `48973fc`, merged into master by [PR #23](https://github.com/emu479p01/formalys/pull/23) at `c14e8fe`).
 The EMU reference is the same inspected source tree at `767906e`, version 1.4.8.
 The numbered sections in the original study give the corresponding EMU source
 paths and test references. Neither product was benchmarked for this update.
@@ -22,13 +22,13 @@ paths and test references. Neither product was benchmarked for this update.
 **Gap** means the EMU capability has no documented equivalent in this release.
 The links point to Formalys contracts or executable checks. No row asserts complete parity.
 
-| # | Workflow | Formalys 0.24.0 | Remaining EMU requirement |
+| # | Workflow | Formalys 0.25.0 | Remaining EMU requirement |
 |---|---|---|---|
 | 1 | Layers | **Partial** · [Versioned shared cores](shared-form-cores.md) with ISV → LOC → DEV → CUS, field provenance and label inheritance | SYS and the wider metadata extension model |
 | 2 | Designer | **Partial** · [Form editing](stable-field-ids.md), stable field IDs, compatible changes with records, [history and restore](../scripts/history-smoke.py) | General metadata authoring, change sets and EMU model exchange |
-| 3 | UI | **Partial** · [HTTPS studio](web.md) with Designer, Records and App Admin | EMU page/component model and equivalent navigation for existing applications |
+| 3 | UI | **Partial** · [HTTPS studio](web.md) with Designer, Records, App Admin and read-only [My access](web.md#my-access-panel-025) session panel | EMU page/component model and equivalent navigation for existing applications |
 | 4 | Data lifecycle | **Partial** · [Record CRUD and transfer](records.md), JSON and [CSV preview/import](../scripts/csv-import-smoke.py) | XLSX, entity ZIPs, archive lifecycle, server-side record drafts and full app-data replacement |
-| 5 | Permissions | **Partial** · [App membership and editing grants](../scripts/members-smoke.py), scoped sessions and layer editing rules | Role → Duty → Privilege policy and equivalent executable administration |
+| 5 | Permissions | **Partial** · [App membership and editing grants](../scripts/members-smoke.py), scoped sessions, layer editing rules and read-only [My access](../scripts/my-access-smoke.py) self-service inspection ([contract](web-contract.md#025-my-access)) | Role → Duty → Privilege policy, SSO and equivalent executable administration |
 | 6 | Encryption | **Gap** · [HTTPS and session controls](web-contract.md) protect access. Audit redaction limits logged content. | Field-level encryption, masking, key management and encrypted record drafts |
 | 7 | Scripts | **Gap** · [Form definitions](web-contract.md) describe fields and validation | User-defined scripts, functions and lifecycle hooks |
 | 8 | Jobs | **Gap** · [Operator commands](portable-cores.md) run on demand | Scheduled archive jobs, queues and background maintenance orchestration |
@@ -39,9 +39,9 @@ The links point to Formalys contracts or executable checks. No row asserts compl
 | 13 | Backup | **Partial** · [Stopped-instance backup verification and recovery](../scripts/test-recovery.sh) | Selective EMU backup components, archive restore and per-app data replacement |
 | 14 | Integrations | **Gap** · The [web API](web-contract.md) serves scoped Formalys workflows | Outbound function HTTP and SMTP services, AI and external view tokens |
 
-## Layer workflow in the latest releases
+## Layer and session access workflow (0.18–0.25)
 
-| Release | Operator or designer action | Evidence |
+| Release | Operator, designer or user action | Evidence |
 |---|---|---|
 | 0.18 | Share a versioned ISV core between apps in one instance | [Shared core checks](../scripts/shared-cores-smoke.py) |
 | 0.19 | Preview and apply a portable core package across instances and check rollback eligibility | [Package contract](portable-cores.md) |
@@ -50,6 +50,7 @@ The links point to Formalys contracts or executable checks. No row asserts compl
 | 0.22 | Inspect a saved field's owner, label history and option sources through the selected layer | [Provenance checks](../scripts/provenance-smoke.py) |
 | 0.23 | Stage removal of a local label override, then save with permission and conflict checks | [Inheritance checks](../scripts/label-inherit-smoke.py) |
 | 0.24 | Find saved label overrides in one scoped read and open Layer history without losing draft edits | [Inventory checks](../scripts/label-overrides-smoke.py) |
+| 0.25 | Inspect the current session's role, effective capabilities and per-layer editing access in a read-only panel without losing draft edits | [My access checks](../scripts/my-access-smoke.py) |
 
 For example, if LOC explicitly repeats the ISV label **Color**, the LOC list shows
 **Matches inherited**. A DEV patch that only appends a choice does not appear in
@@ -58,14 +59,14 @@ an override requires an authorized edit and a separate save.
 
 ## Evidence and migration gates
 
-- **Verified on synthetic data at `df73133`** before release metadata changed.
-  `cargo test` passed 210 tests (3 library, 161 web binary, 6 CLI, 7 transaction,
-  17 upgrade and 16 web integration tests). The [Designer DOM suite](../scripts/designer-test.cjs),
-  17 HTTPS suites, recovery and Home installation passed. Five HTTPS suites
-  also passed against the static musl binary (`label-overrides`, `label-inherit`,
-  `provenance`, `impact` and `portable-cores`).
-  Compose configuration and the staged entrypoint passed. A live Docker Engine
-  run and real-browser visual checks remain open. See the [release notes](../CHANGELOG.md).
+- **Verification for `0.25.0` on synthetic data (release commit SHA `TBD at 0.25.0 release`; final release SHA and exact test totals are recorded at `0.25.0` release, building on `0.24.0` verified at `df73133`).**
+  Verification covers `cargo test` (library, web binary, CLI, transaction,
+  upgrade and web integration tests), the [Designer DOM suite](../scripts/designer-test.cjs),
+  18 HTTPS suites (including [`my-access-smoke.py`](../scripts/my-access-smoke.py)),
+  stopped-instance recovery, Home installation, HTTPS smoke checks against the
+  static musl binary, and staged Compose configuration and entrypoint checks.
+  A live Docker Engine run and real-browser visual QA were not run and remain
+  open; SSO and AI workflows remain unscheduled. See the [release notes](../CHANGELOG.md).
 - **Before migrating an app**, map each required workflow to the table, rehearse
   import and recovery on a copy, and compare record counts, stable IDs, permission
   denials and report totals. Validate its scripts and integrations separately.
