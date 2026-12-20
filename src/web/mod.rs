@@ -14,6 +14,7 @@ mod layer_tests;
 mod layers;
 mod members;
 mod operator;
+mod origin;
 mod portable;
 #[cfg(test)]
 mod portable_tests;
@@ -63,10 +64,12 @@ struct Runtime {
 }
 type Shared = Arc<Runtime>;
 const COOKIE: &str = "__Host-formalys";
-const USAGE: &str = "formalys-web COMMAND DB INSTANCE DEV|UAT|PROD https://HOST.test:PORT [ARGS...]
+const USAGE: &str = "formalys-web COMMAND DB INSTANCE DEV|UAT|PROD https://HOST[:PORT] [ARGS...]
   init
   issue USER designer|viewer|app-admin APP
-  serve CERT KEY
+  serve CERT KEY [--listen ADDR:PORT]
+  serve-proxy [--listen ADDR:PORT]   (plain HTTP behind a proxy on this host; loopback only)
+  origin-move NEW_ORIGIN             (stopped instance; signs everyone out)
   core-publish FILE
   core-list
   core-preview APP CORE VERSION
@@ -113,19 +116,46 @@ impl IntoResponse for Error {
     }
 }
 impl Context {
-    fn port(&self) -> Result<u16> {
-        let bad = || Error(400, "expected DEV, UAT or PROD and https://HOST.test:PORT");
+    /// Validate env, instance and origin; returns the origin's port when it has one.
+    fn check(&self) -> Result<Option<u16>> {
+        let bad = || {
+            Error(
+                400,
+                "expected DEV, UAT or PROD and https://HOST[:PORT] with a lowercase DNS name",
+            )
+        };
         if !matches!(self.env.as_str(), "DEV" | "UAT" | "PROD") {
             return Err(bad());
         }
-        let (url, port) = self.origin.rsplit_once(':').ok_or_else(bad)?;
-        formalys::validate_context(&self.instance, url).map_err(|_| bad())?;
-        let n = port.parse::<u16>().map_err(|_| bad())?;
-        if n < 1024 || n.to_string() != port {
-            return Err(bad());
-        }
-        Ok(n)
+        formalys::validate_identifier(&self.instance).map_err(|_| bad())?;
+        origin::parse_origin(&self.origin)
+            .map(|o| o.port)
+            .ok_or_else(bad)
     }
+}
+/// `[--listen ADDR:PORT]` or nothing; the address defaults to loopback on the origin's port.
+fn listen_addr(origin_port: Option<u16>, args: &[String], proxy: bool) -> Result<SocketAddr> {
+    let addr = match args {
+        [] => match origin_port {
+            Some(p) if p >= 1024 => SocketAddr::from(([127, 0, 0, 1], p)),
+            Some(_) => {
+                return Err(Error(
+                    400,
+                    "origin port is below 1024: pass --listen ADDR:PORT",
+                ));
+            }
+            None => return Err(Error(400, "origin has no port: pass --listen ADDR:PORT")),
+        },
+        [flag, value] if flag == "--listen" => origin::parse_listen(value).ok_or(Error(
+            400,
+            "expected --listen ADDR:PORT with an IP literal and a port of 1024 or more",
+        ))?,
+        _ => return Err(Error(400, USAGE)),
+    };
+    if proxy && !origin::is_loopback(&addr) {
+        return Err(Error(400, "proxy mode listens on loopback only"));
+    }
+    Ok(addr)
 }
 pub async fn run(args: &[String]) -> Result<()> {
     let [cmd, path, instance, env, origin, extra @ ..] = args else {
@@ -136,7 +166,7 @@ pub async fn run(args: &[String]) -> Result<()> {
         env: env.clone(),
         origin: origin.clone(),
     };
-    let port = c.port()?;
+    let port = c.check()?;
     let path = Path::new(path);
     match (cmd.as_str(), extra) {
         ("init", []) => {
@@ -244,28 +274,50 @@ pub async fn run(args: &[String]) -> Result<()> {
             let mut conn = db::open(path, &c, false)?;
             println!("{}", sso_links::revoke(&mut conn, user)?);
         }
-        ("serve", [cert, key]) => {
+        ("origin-move", [new]) => {
+            if origin::parse_origin(new).is_none() {
+                return Err(Error(400, "expected a new https://HOST[:PORT] origin"));
+            }
+            let mut conn = db::open(path, &c, false)?;
+            println!("{}", db::origin_move(&mut conn, &c, new)?);
+        }
+        ("serve", [cert, key, listen @ ..]) => {
+            let addr = listen_addr(port, listen, false)?;
             let conn = db::open(path, &c, false)?;
             let config = axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key)
                 .await
                 .map_err(|_| Error(400, "could not load TLS certificate and key"))?;
-            let runtime = Arc::new(Runtime {
-                context: c,
-                db: Mutex::new(conn),
-                attempts: Mutex::new(Vec::new()),
-                slots: tokio::sync::Semaphore::new(16),
-            });
-            let addr = SocketAddr::from(([127, 0, 0, 1], port));
-            eprintln!("Formalys {env} | {instance} | {origin} | loopback only");
+            let runtime = runtime(c, conn);
+            eprintln!("Formalys {env} | {instance} | {origin} | listen {addr} (tls)");
             axum_server::tls_rustls::bind_rustls(addr, config)
                 .first_request_timeout(Duration::from_secs(10))
                 .serve(routes(runtime).into_make_service())
                 .await
                 .map_err(|_| Error(500, "HTTPS server failed"))?;
         }
+        ("serve-proxy", listen) => {
+            let addr = listen_addr(port, listen, true)?;
+            let conn = db::open(path, &c, false)?;
+            let runtime = runtime(c, conn);
+            let listener = tokio::net::TcpListener::bind(addr)
+                .await
+                .map_err(|_| Error(500, "could not listen on the address"))?;
+            eprintln!("Formalys {env} | {instance} | {origin} | listen {addr} (proxy)");
+            axum::serve(listener, routes(runtime).into_make_service())
+                .await
+                .map_err(|_| Error(500, "HTTP server failed"))?;
+        }
         _ => return Err(Error(400, USAGE)),
     }
     Ok(())
+}
+fn runtime(context: Context, conn: rusqlite::Connection) -> Shared {
+    Arc::new(Runtime {
+        context,
+        db: Mutex::new(conn),
+        attempts: Mutex::new(Vec::new()),
+        slots: tokio::sync::Semaphore::new(16),
+    })
 }
 fn routes(state: Shared) -> Router {
     Router::new()
