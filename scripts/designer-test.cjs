@@ -437,6 +437,70 @@ let layerLabelOverridesDelay = null;
 let formComposedGetDelay = null;
 let layerLabelOverridesNextError = null;
 let layerLabelOverridesFixture = null;
+let myAccessRequests = [];
+let myAccessDelay = null;
+let myAccessNextError = null;
+let myAccessFixture = null;
+const buildMyAccessResponse = () => {
+  const dev = contextEnv === "DEV";
+  const admin = !!form.is_admin;
+  const role = sessionRole === "designer" && !admin ? "designer" : "viewer";
+  const editor =
+    !admin &&
+    role === "viewer" &&
+    (recordsCanWrite === true || form.editor === true);
+  const designer_edit = role === "designer" && dev;
+  const designer_history = role === "designer";
+  const record_write = dev && !admin && (designer_edit || editor);
+  const app_admin_view = admin;
+  const app_admin_manage = admin && dev;
+  const layered = !!formBoundLayers;
+  const payload = {
+    user: form.user,
+    app: form.app,
+    instance: "demo",
+    env: contextEnv,
+    role,
+    editor,
+    app_admin: admin,
+    access: {
+      designer_edit,
+      designer_history,
+      record_write,
+      app_admin_view,
+      app_admin_manage,
+    },
+    layered,
+    core: null,
+    layers: [],
+  };
+  if (layered) {
+    const allowed = new Set(formBoundLayers.editable || []);
+    payload.core = {
+      name: formBoundLayers.core,
+      version: formBoundLayers.version,
+    };
+    payload.layers = DESIGNER_LAYERS.map((layer) => {
+      if (layer === "ISV")
+        return { layer, editable: false, reason: "operator_only" };
+      if (layer === "DEV") {
+        if (designer_edit)
+          return { layer, editable: true, reason: "designer_dev" };
+        if (designer_history)
+          return { layer, editable: false, reason: "read_only_env" };
+        return { layer, editable: false, reason: "not_designer" };
+      }
+      if (designer_edit && allowed.has(layer))
+        return { layer, editable: true, reason: "granted" };
+      if (designer_edit)
+        return { layer, editable: false, reason: "no_grant" };
+      if (designer_history)
+        return { layer, editable: false, reason: "read_only_env" };
+      return { layer, editable: false, reason: "not_designer" };
+    });
+  }
+  return payload;
+};
 const isvFieldBaseLabels = {
   "isv.item": "Product",
   "isv.color": "Color",
@@ -1125,8 +1189,20 @@ w.fetch = async (path, opts) => {
       formBoundLayers
         ? { ...structuredClone(formBoundLayers), history: formDesigner }
         : undefined;
+    const sessionCanWrite = () => {
+      if (form.is_admin) return false;
+      if (contextEnv !== "DEV") return false;
+      if (sessionRole === "designer" && editable) return true;
+      if (recordsCanWrite === true || form.editor === true) return true;
+      return !!form.can_write;
+    };
     const effectivePayload = () => {
-      const out = { ...form, editable };
+      const out = {
+        ...form,
+        editable,
+        is_admin: !!form.is_admin,
+        can_write: sessionCanWrite(),
+      };
       const meta = layersMeta();
       if (meta) out.layers = meta;
       return out;
@@ -1279,6 +1355,29 @@ w.fetch = async (path, opts) => {
       fields: structuredClone(form.fields),
     });
     return send({ ok: true, revision: form.revision });
+  }
+  if (path === "/api/my-access") {
+    myAccessRequests.push({
+      scope: opts.headers["X-Formalys-Scope"],
+      cache: opts.cache,
+    });
+    assert.equal(opts.headers["X-Formalys-Scope"], form.user + "/" + form.app);
+    assert.equal(opts.cache, "no-store");
+    const finish = (body, status = 200) => {
+      if (myAccessDelay) {
+        return new Promise((resolve) =>
+          setTimeout(() => resolve(send(body, status)), myAccessDelay),
+        );
+      }
+      return send(body, status);
+    };
+    if (myAccessNextError) {
+      const err = myAccessNextError;
+      myAccessNextError = null;
+      return finish({ error: err.message }, err.status);
+    }
+    if (myAccessFixture) return finish(structuredClone(myAccessFixture));
+    return finish(buildMyAccessResponse());
   }
   throw new Error("Unhandled fetch path: " + path);
 };
@@ -4447,10 +4546,285 @@ function fill(el, value) {
     $("btn-history-restore").hidden,
     "bound apps disable single-form restore",
   );
+
+  const openMyAccess = async () => {
+    if (!$("my-access-panel").hidden) {
+      await flush(12);
+      return;
+    }
+    $("btn-my-access").focus();
+    await click("btn-my-access");
+    await flush(12);
+    assert(!$("my-access-panel").hidden, "my access panel opens");
+    assert.equal(
+      $("btn-my-access").getAttribute("aria-expanded"),
+      "true",
+      "my access toggle expanded",
+    );
+  };
+  const closeMyAccess = async () => {
+    await click("btn-my-access-close");
+    assert($("my-access-panel").hidden, "my access panel closes");
+    assert.equal(
+      $("btn-my-access").getAttribute("aria-expanded"),
+      "false",
+      "my access toggle collapsed",
+    );
+  };
+  const myAccessBefore = myAccessRequests.length;
+  await openMyAccess();
+  assert(
+    $("my-access-summary").textContent.includes("alice"),
+    "my access shows user",
+  );
+  assert(
+    $("my-access-summary").textContent.includes("inventory"),
+    "my access shows app",
+  );
+  assert(
+    $("my-access-capabilities").textContent.includes("Edit form"),
+    "bound DEV designer shows designer edit",
+  );
+  assert(
+    $("my-access-layers-wrap").textContent.includes("CUS") &&
+      $("my-access-layers-wrap").textContent.includes("Granted"),
+    "bound DEV designer shows granted CUS layer",
+  );
+  assert(
+    $("my-access-layers-wrap").textContent.includes("LOC") &&
+      $("my-access-layers-wrap").textContent.includes("No layer grant"),
+    "bound DEV designer shows LOC without grant",
+  );
+  assert($("my-access-changed").hidden, "matching access hides drift banner");
+  fill($("form-title-input"), "Draft title for my access");
+  await flush(8);
+  const catalogInput = $("catalog-form").querySelector("input.text-input");
+  if (catalogInput) fill(catalogInput, "Catalog draft name");
+  const dirtyTitle = $("form-title-input").value;
+  const dirtyCatalog = catalogInput?.value ?? null;
+  assert(
+    $("ws-dirty-pill").textContent.includes("Unsaved"),
+    "designer draft dirty before my-access refresh",
+  );
+  await click("btn-my-access-refresh");
+  await flush(12);
+  assert.equal($("form-title-input").value, dirtyTitle, "refresh preserves designer draft");
+  if (catalogInput)
+    assert.equal(catalogInput.value, dirtyCatalog, "refresh preserves catalog draft");
+  await closeMyAccess();
+  await openMyAccess();
+  assert.equal($("form-title-input").value, dirtyTitle, "reopen preserves designer draft");
+  myAccessFixture = buildMyAccessResponse();
+  myAccessFixture.layers = myAccessFixture.layers.map((layer) =>
+    layer.layer === "LOC"
+      ? { ...layer, editable: true, reason: "granted" }
+      : layer,
+  );
+  await click("btn-my-access-refresh");
+  await flush(12);
+  assert(!$("my-access-changed").hidden, "layer grant drift shows reload banner");
+  $("btn-my-access-reload").click();
+  assert(!$("confirm-bar").hidden, "reload workspace respects dirty drafts");
+  await click("btn-confirm-no");
+  $("btn-my-access-reload").click();
+  await click("btn-confirm-yes");
+  await flush(24);
+  assert($("my-access-panel").hidden, "reload via confirm closes my access");
+  myAccessFixture = null;
+  await openMyAccess();
+  myAccessNextError = { status: 503, message: "service unavailable" };
+  await click("btn-my-access-refresh");
+  await flush(12);
+  assert(
+    !$("my-access-error").hidden &&
+      $("my-access-error").textContent.includes("service unavailable"),
+    "503 shows inline my access error",
+  );
+  myAccessNextError = null;
+  await click("btn-my-access-refresh");
+  await flush(12);
+  assert($("my-access-error").hidden, "successful refresh clears my access error");
+  myAccessDelay = 40;
+  $("btn-my-access-refresh").click();
+  await flush(4);
+  await closeMyAccess();
+  await flush(48);
+  assert(
+  myAccessRequests.length >= myAccessBefore + 4,
+    "refresh issued my-access requests",
+  );
+  $("btn-my-access").click();
+  await flush(12);
+  assert(
+    !$("my-access-layers-wrap").textContent.includes("stale-loc-grant"),
+    "stale my-access response ignored after close",
+  );
+  myAccessDelay = null;
+  await closeMyAccess();
+  myAccessFixture = buildMyAccessResponse();
+  myAccessFixture.user = "late-user";
+  myAccessDelay = 40;
+  $("btn-my-access-refresh").click();
+  await flush(4);
+  await closeMyAccess();
+  await flush(48);
+  assert(
+    !$("my-access-summary").textContent.includes("late-user"),
+    "stale my-access response ignored after panel close",
+  );
+  myAccessDelay = null;
+  myAccessFixture = null;
+  fill($("form-title-input"), "Pending draft from my access");
+  const pendingTitle = $("form-title-input").value;
+  await openMyAccess();
+  myAccessNextError = { status: 401, message: "sign in required" };
+  await click("btn-my-access-refresh");
+  await flush(12);
+  assert(!$("view-login").hidden, "401 refresh signs user out");
+  assert(
+    $("login-notice").textContent.includes("Draft held"),
+    "401 my-access preserves pending draft via failure()",
+  );
+  myAccessNextError = null;
+  await login();
+  await flush(24);
+  assert.equal(
+    $("form-title-input").value,
+    pendingTitle,
+    "pending draft recovered after my-access 401",
+  );
+  fill($("form-title-input"), "412 draft hold");
+  const pending412 = $("form-title-input").value;
+  await openMyAccess();
+  myAccessNextError = { status: 412, message: "session changed" };
+  await click("btn-my-access-refresh");
+  await flush(12);
+  assert(!$("view-login").hidden, "412 my-access refresh signs user out");
+  assert(
+    $("login-notice").textContent.includes("Draft held"),
+    "412 my-access routes through failure() with pending draft",
+  );
+  myAccessNextError = null;
+  await login();
+  await flush(24);
+  assert.equal(
+    $("form-title-input").value,
+    pending412,
+    "pending draft recovered after my-access 412",
+  );
+  await openMyAccess();
+  $("btn-my-access").focus();
+  d.dispatchEvent(
+    new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+  );
+  await flush(4);
+  assert($("my-access-panel").hidden, "Escape closes my access panel");
+  assert.equal(d.activeElement, $("btn-my-access"), "Escape returns focus to toggle");
+  assert.equal(
+    $("btn-my-access").getAttribute("aria-expanded"),
+    "false",
+    "Escape collapses my access toggle",
+  );
+  await openMyAccess();
+  await click("btn-my-access");
+  assert($("my-access-panel").hidden, "toggle closes my access panel");
+  assert.equal(d.activeElement, $("btn-my-access"), "toggle close returns focus");
+  await click("tab-records");
+  if (!$("confirm-bar").hidden) await click("btn-confirm-yes");
+  await flush(16);
+  await dataButton("New record");
+  const recordInput = d.querySelector(".data-form input.text-input");
+  fill(recordInput, "Record draft keep");
+  await openMyAccess();
+  assert(
+    !$("my-access-panel").hidden,
+    "my access available on Records tab with record draft",
+  );
+  assert.equal(recordInput.value, "Record draft keep", "open preserves record draft");
+  await closeMyAccess();
+  myAccessNextError = { status: 503, message: "temporary outage" };
+  await openMyAccess();
+  await flush(12);
+  assert.equal(recordInput.value, "Record draft keep", "my-access error preserves record draft");
+  myAccessNextError = null;
+  await closeMyAccess();
+  await click("tab-designer");
+  if (!$("confirm-bar").hidden) await click("btn-confirm-yes");
+  await flush(12);
+  myAccessFixture = null;
+  formBoundLayers = null;
+  formLayerTitles = { ISV: null, LOC: null, DEV: null, CUS: null };
+  await click("btn-reload");
+  await click("btn-confirm-yes");
+  await flush(16);
+  await openMyAccess();
+  assert(
+    $("my-access-layers-wrap").textContent.includes(
+      "not bound to a shared core",
+    ),
+    "unbound app shows per-layer note",
+  );
+  await closeMyAccess();
+  await click("btn-logout");
+  editable = false;
+  sessionRole = "viewer";
+  await login();
+  await openMyAccess();
+  assert(
+    $("my-access-capabilities").textContent.includes("Not allowed"),
+    "unbound viewer shows no designer access",
+  );
+  await closeMyAccess();
+  await click("btn-logout");
+  editable = false;
+  recordsCanWrite = true;
+  form.editor = true;
+  await login();
+  await openMyAccess();
+  assert(
+    $("my-access-capabilities").textContent.includes("Allowed"),
+    "unbound editor viewer can write records",
+  );
+  recordsCanWrite = null;
+  delete form.editor;
+  await closeMyAccess();
+  await click("btn-logout");
+  editable = false;
+  form.is_admin = true;
+  sessionRole = "viewer";
+  await login();
+  await openMyAccess();
+  assert(
+    $("my-access-capabilities").textContent.includes("Manage members"),
+    "DEV app admin can manage members in my access",
+  );
+  form.is_admin = false;
+  await closeMyAccess();
+  await click("btn-logout");
+  contextEnv = "UAT";
+  editable = true;
+  sessionRole = "designer";
+  await login();
+  await openMyAccess();
+  assert(
+    $("my-access-capabilities").textContent.includes("Read-only history"),
+    "UAT designer is read-only",
+  );
+  assert(
+    $("my-access-capabilities").textContent.includes("Not allowed"),
+    "UAT designer cannot write records",
+  );
+  await closeMyAccess();
+  await click("btn-logout");
+  contextEnv = "DEV";
+  editable = true;
+  await login();
+  await flush(12);
+
   formBoundLayers = null;
   formLayerTitles = { ISV: null, LOC: null, DEV: null, CUS: null };
   console.log(
-    "DOM pass: Designer, form history, catalog settings, choice/reference, compatible field evolution with records, stable field IDs with reorder, bound form layers, field layer history, saved label overrides inventory, inherited label revert draft, core version review, Records transfer, CSV import, App Admin, App Admin viewer lifecycle, record sort, record reports, record summary, summary field filter, saved record views",
+    "DOM pass: Designer, form history, catalog settings, choice/reference, compatible field evolution with records, stable field IDs with reorder, bound form layers, field layer history, saved label overrides inventory, inherited label revert draft, core version review, My access read-only session panel, Records transfer, CSV import, App Admin, App Admin viewer lifecycle, record sort, record reports, record summary, summary field filter, saved record views",
   );
 })().catch((e) => {
   console.error(e);
