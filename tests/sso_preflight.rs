@@ -478,6 +478,63 @@ fn missing_database_and_identity_errors_are_redacted() {
     }
 }
 
+#[test]
+fn refuses_database_with_recovery_files_or_unsupported_format() {
+    let s = fresh("unsupported-db", DEV);
+    seed_dev(&s.db);
+    let path = s.path();
+    let bytes = plan(&[row(
+        SENTINEL_ISSUER,
+        "s-a",
+        "alice",
+        "inventory",
+        "designer",
+    )]);
+
+    let before = fs::read(&path).unwrap();
+    let journal = sidecar(&path, "-journal");
+    fs::write(&journal, b"synthetic journal").unwrap();
+    let output = preflight(&s.db, DEV, &bytes);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        stderr(&output).trim(),
+        "expected database without SQLite sidecars"
+    );
+    assert_eq!(fs::read(&journal).unwrap(), b"synthetic journal");
+    assert_eq!(fs::read(&path).unwrap(), before);
+    fs::remove_file(journal).unwrap();
+
+    let db = Connection::open(&path).unwrap();
+    db.pragma_update(None, "user_version", 10).unwrap();
+    drop(db);
+    let before = fs::read(&path).unwrap();
+    let output = preflight(&s.db, DEV, &bytes);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(stderr(&output).trim(), "unsupported web schema version");
+    assert_eq!(fs::read(&path).unwrap(), before);
+
+    let db = Connection::open(&path).unwrap();
+    db.pragma_update(None, "user_version", 9).unwrap();
+    let mode: String = db
+        .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(mode, "wal");
+    drop(db);
+    let before = fs::read(&path).unwrap();
+    let output = preflight(&s.db, DEV, &bytes);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        stderr(&output).trim(),
+        "expected offline rollback-journal database"
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert!(!sidecar(&path, "-wal").exists());
+    assert!(!sidecar(&path, "-shm").exists());
+}
+
 #[cfg(unix)]
 #[test]
 fn readonly_database_stays_byte_identical_without_sqlite_sidecars() {

@@ -177,14 +177,18 @@ Errors never echo the plan, the database contents or any identifier.
 
 ## Read-only database guarantees
 
+- Use a stopped database or a consistent offline backup. Keep the database
+  unchanged for the duration of the check. The command accepts Formalys's
+  default rollback-journal format and refuses WAL-format databases or a
+  database with existing `-wal`, `-shm`, or `-journal` files.
 - The database is opened with `SQLITE_OPEN_READ_ONLY` and `SQLITE_OPEN_NOFOLLOW`.
   A symlink or a non-regular file is rejected before opening.
 - The connection sets `PRAGMA trusted_schema=OFF` and `PRAGMA query_only=ON`.
 - The `web_identity` row must match the `INSTANCE`, `DEV|UAT|PROD` and origin
-  arguments. Otherwise the command fails with `400 web database identity mismatch`.
+  arguments. Otherwise stderr reports `web database identity mismatch`.
 - `PRAGMA user_version` must equal **9**. Otherwise the command fails with
-  `400 unsupported web schema version`. The command **never** runs migrations.
-- All reads happen in one deferred read transaction that is never committed.
+  `unsupported web schema version`. The command **never** runs migrations.
+- Mapping evaluation uses one deferred read transaction that is never committed.
 - The command works on a `0444` file or in a read-only directory, because it
   never creates or rewrites a file.
 - Zero writes, zero migrations, zero `events` rows and zero sidecar files are created.

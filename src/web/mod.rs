@@ -204,10 +204,15 @@ pub async fn run(args: &[String]) -> Result<()> {
             println!("{done}");
         }
         ("sso-preflight", []) => {
+            use std::io::{self, Write};
+
+            let bytes = sso_preflight::read_bounded(io::stdin().lock())?;
             let mut conn = db::open_readonly(path, &c)?;
-            let bytes = sso_preflight::read_bounded(std::io::stdin().lock())?;
             let (ok, report) = sso_preflight::evaluate(&mut conn, &c, &bytes)?;
-            println!("{report}");
+            let mut stdout = io::stdout().lock();
+            writeln!(stdout, "{report}")
+                .and_then(|()| stdout.flush())
+                .map_err(|_| Error(500, "could not write preflight report"))?;
             if !ok {
                 return Err(Error(422, "sso preflight failed"));
             }

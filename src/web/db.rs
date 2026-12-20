@@ -9,7 +9,11 @@ use super::{
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{fs::OpenOptions, path::Path};
+use std::{
+    fs::{File, OpenOptions},
+    io::Read,
+    path::Path,
+};
 pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug)]
 pub struct Error(pub u16, pub &'static str);
@@ -68,6 +72,26 @@ pub fn open(path: &Path, c: &Context, init: bool) -> Result<Connection> {
 pub fn open_readonly(path: &Path, c: &Context) -> Result<Connection> {
     if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
         return Err(Error(400, "expected regular database file"));
+    }
+    // Check the stopped database before SQLite reads its schema. A read-only
+    // connection can still create sidecars in WAL mode.
+    let mut header = [0; 20];
+    File::open(path)
+        .and_then(|mut file| file.read_exact(&mut header))
+        .map_err(|_| Error(400, "expected SQLite database file"))?;
+    if &header[..16] != b"SQLite format 3\0" {
+        return Err(Error(400, "expected SQLite database file"));
+    }
+    if header[18..20] != [1, 1] {
+        return Err(Error(400, "expected offline rollback-journal database"));
+    }
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut sidecar = path.as_os_str().to_os_string();
+        sidecar.push(suffix);
+        match std::fs::symlink_metadata(sidecar) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return Err(Error(400, "expected database without SQLite sidecars")),
+        }
     }
     let db = Connection::open_with_flags(
         path,
