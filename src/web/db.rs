@@ -190,13 +190,14 @@ pub(super) fn publish(
     Ok(form)
 }
 /// Minimal metadata from the published form: revision and string field ID order
-/// only, queried via SQLite JSON functions so higher-layer field properties or
-/// non-string/out-of-range IDs are never deserialized into Rust values.
+/// only, queried via SQLite JSON functions so higher-layer field properties,
+/// scalar entries, or non-string/out-of-range IDs are never deserialized into
+/// Rust values.
 fn load_revision_and_order(db: &Connection, app: &str) -> Result<(i64, Vec<String>)> {
     let revision: Option<i64> = db
         .query_row(
-            "SELECT CASE WHEN json_type(body, '$.revision') = 'integer'
-             THEN CAST(json_extract(body, '$.revision') AS INTEGER) END
+            "SELECT CASE WHEN typeof(json_extract(body, '$.revision')) = 'integer'
+             THEN json_extract(body, '$.revision') END
              FROM forms WHERE app=?",
             [app],
             |r| r.get(0),
@@ -213,14 +214,20 @@ fn load_revision_and_order(db: &Connection, app: &str) -> Result<(i64, Vec<Strin
         return Err(Error(500, "invalid stored form"));
     }
     let mut stmt = db.prepare(
-        "SELECT json_extract(value, '$.id')
+        "SELECT CASE WHEN type = 'object'
+             THEN CASE WHEN json_type(value, '$.id') = 'text'
+                  THEN json_extract(value, '$.id') END
+             END
          FROM forms, json_each(forms.body, '$.fields')
-         WHERE forms.app=? AND json_type(value, '$.id') = 'text'
+         WHERE forms.app=?
          ORDER BY CAST(key AS INTEGER)",
     )?;
     let ids = stmt
-        .query_map([app], |r| r.get::<_, String>(0))?
-        .collect::<std::result::Result<Vec<_>, _>>()?;
+        .query_map([app], |r| r.get::<_, Option<String>>(0))?
+        .collect::<std::result::Result<Vec<_>, _>>()?
+        .into_iter()
+        .flatten()
+        .collect();
     Ok((revision, ids))
 }
 pub(super) fn load(db: &Connection, app: &str) -> Result<Form> {

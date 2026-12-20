@@ -903,12 +903,15 @@ fn layer_label_overrides_ignores_corrupt_higher_layer_overlay() {
         })
         .unwrap();
     let mut form_json: Value = serde_json::from_str(&form_body).unwrap();
-    for field in form_json["fields"].as_array_mut().unwrap() {
+    let fields = form_json["fields"].as_array_mut().unwrap();
+    for field in fields.iter_mut() {
         if field["id"] == cus_only_id {
             field["id"] = json!("REPLACE_ID_WITH_OUT_OF_RANGE_NUM");
             field["corrupt_num"] = json!("REPLACE_WITH_OUT_OF_RANGE_NUM");
         }
     }
+    // Also append a plain non-JSON scalar string entry to `fields`.
+    fields.push(json!("corrupt-scalar-not-json"));
     let patched_body = form_json
         .to_string()
         .replace("\"REPLACE_ID_WITH_OUT_OF_RANGE_NUM\"", "1e99999")
