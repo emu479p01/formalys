@@ -131,15 +131,25 @@ Failure, with one row that cannot be linked (`ok` is `false`, nothing is stored)
     "identity_linked_elsewhere": 1
   },
   "rows": [
-    { "row": 0, "status": "failed", "issues": ["identity_linked_elsewhere"] }
+    {
+      "row": 0,
+      "status": "failed",
+      "issues": [
+        {
+          "code": "identity_linked_elsewhere",
+          "message": "issuer and subject are already linked to another account"
+        }
+      ]
+    },
+    { "row": 1, "status": "ready", "issues": [] }
   ],
   "next_step": "No links were stored. Fix the failed rows and run sso-preflight again."
 }
 ```
 
-The example shows only the failed row. The full report lists every row by index,
-and the status of a row that passes but is not stored after a failed apply is
-not fixed by this release; see the open questions in the release notes.
+The report always lists every row by index. After a failed apply, a row without
+issues has status `ready` (it passed but nothing was stored), and `linked` and
+`unchanged` are both `0`.
 
 The report never contains a raw `issuer`, `subject`, `user` or `app`. Rows are
 identified only by their zero-based index. `issue_counts` lists only codes with
