@@ -64,6 +64,31 @@ pub fn open(path: &Path, c: &Context, init: bool) -> Result<Connection> {
     migrate(&mut db)?;
     Ok(db)
 }
+/// Open an existing schema-9 web database strictly read-only. Never migrates.
+#[allow(dead_code)]
+pub fn open_readonly(path: &Path, c: &Context) -> Result<Connection> {
+    if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+        return Err(Error(400, "expected regular database file"));
+    }
+    let db = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;")?;
+    let binding = params![c.instance, c.env, c.origin];
+    if !db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM web_identity WHERE instance=? AND env=? AND origin=?)",
+        binding,
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Err(Error(400, "web database identity mismatch"));
+    }
+    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version != 9 {
+        return Err(Error(400, "unsupported web schema version"));
+    }
+    Ok(db)
+}
 fn migrate(db: &mut Connection) -> Result<()> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let steps = [
