@@ -27,7 +27,7 @@
 
 ## 2. เริ่มใช้งานอย่างรวดเร็ว
 
-ทุกคำสั่งในคู่มือนี้ต้องใส่ `-p formalys-home` เสมอ (เหตุผลอยู่ในหัวข้อ 3)
+ทุกคำสั่งในคู่มือนี้ต้องใส่ `-p formalys-home` เสมอ (เหตุผลอยู่ในหัวข้อ 3) ค่านี้ใช้กับ instance `home` เท่านั้น ถ้าเป็น instance อื่นให้ใช้ `-p formalys-<instance>` หรือไม่ใส่ `-p` เลยแล้วรันจากในโฟลเดอร์ชุดนั้น (ดูหัวข้อ 5B) ห้ามใช้ `-p formalys-home` กับชุดของ instance อื่น เพราะจะไปสร้าง container ของ `home` ใหม่ด้วยค่าของชุดนั้น
 
 **2.1 เข้าโฟลเดอร์ชุดติดตั้งและเริ่มบริการ**
 
@@ -107,7 +107,7 @@ docker volume ls | grep formalys-home
 
 ## 4. คำสั่งประจำวัน
 
-ทุกคำสั่งเริ่มด้วย `docker compose -p formalys-home`
+ทุกคำสั่งเริ่มด้วย `docker compose -p formalys-home` (สำหรับ instance อื่นใช้ `-p formalys-<instance>`)
 
 | งาน | คำสั่ง | หมายเหตุ |
 |---|---|---|
@@ -390,7 +390,7 @@ docker compose -p formalys-home run --rm --no-deps formalys recover formalys-202
 | `up --wait` หมดเวลาหรือคอนเทนเนอร์ไม่ healthy | `ps`, แล้ว `logs --tail=200 formalys` ตรวจว่าพอร์ต 18443 ถูกโปรแกรมอื่นใช้อยู่บนโฮสต์หรือไม่ (`ss -ltnp | grep 18443`) |
 | `curl` ได้ใบรับรองไม่ถูกต้อง | ใช้ `ca.crt` ที่ดึงจากคอนเทนเนอร์ปัจจุบัน ไม่ใช่ไฟล์จากชุดอื่น และ `--resolve` ตรงกับชื่อ `formalys.test:18443` |
 | เบราว์เซอร์แจ้งว่าไม่น่าเชื่อถือ | ตรวจว่า import เฉพาะ `ca.crt` ใน profile ทดสอบ และ hosts มีบรรทัด `127.0.0.1 formalys.test` |
-| ข้อมูลหายหรือ key ไม่ตรง | ตรวจว่าใช้ `-p formalys-home` และ `docker volume ls` มี `formalys-home_state` ตัวเดียว ห้ามสร้าง volume ใหม่ทับเอง |
+| ข้อมูลหายหรือ key ไม่ตรง | ตรวจว่าใช้ `-p formalys-<instance>` ให้ตรงกับชุด (`formalys-home` สำหรับ `home`) และ `docker volume ls` มี `formalys-<instance>_state` ตัวเดียวต่อ instance ห้ามสร้าง volume ใหม่ทับเอง |
 | `up` แจ้งว่า origin หรือโหมดไม่ตรงกับที่บันทึก | ค่าใน `.env` ไม่ตรงกับค่าที่บันทึกไว้ ให้แก้ `.env` ให้ตรงกับค่าเดิม หรือย้าย origin ตามหัวข้อ 5A.4 |
 | หลังรีบูตเครื่องบริการไม่ทำงาน | `docker compose -p formalys-home up -d --wait` (ไม่ต้องรัน `init` ซ้ำ) |
 
@@ -436,7 +436,7 @@ docker compose -p formalys-home run --rm --no-deps formalys recover formalys-202
 
 ชุดทดสอบของ 0.30.0 ครอบคลุม `scripts/test-home.sh` (UAT และ PROD ทำงานพร้อมกันบนข้อมูลสังเคราะห์ การอ่าน config ของ 0.29 และ state ที่ไม่มี config การคงชื่อ instance เดิมเมื่อ init ซ้ำโดยไม่ตั้ง `FORMALYS_INSTANCE` และการปฏิเสธ state ของ instance อื่น), `scripts/test-compose.sh` (ตรวจ package แบบ static และรันสอง instance คู่กันแบบ staged) และ `scripts/test-recovery.sh` (backup ของ instance ที่ไม่ใช่ `home`) ผลการรันของรอบ 0.30.0 ระบุไว้ใน release notes ยังไม่ได้ทดสอบ Docker Engine จริง Cloudflare Tunnel จริง และการทดสอบผ่านเบราว์เซอร์จริง
 
-ณ การปล่อย 0.29.0 ผ่านการทดสอบบนข้อมูลสังเคราะห์ดังนี้ `scripts/test-home.sh` (รวม proxy mode และ move-origin กับ package จริง), `scripts/public-origin-smoke.py`, `scripts/test-recovery.sh` และ `scripts/test-compose.sh` ในส่วนที่ไม่ต้องใช้ Docker (ตรวจ checksum, โครงสร้าง และรายการไฟล์ 9 ไฟล์) เครื่องทดสอบไม่มี Docker Engine จึงยังไม่ได้ทดสอบ `docker compose config`, การรันคอนเทนเนอร์จริง และ Cloudflare Tunnel จริง รวมถึงการทดสอบผ่านเบราว์เซอร์จริง
+ณ การปล่อย 0.30.0 ผ่านการทดสอบ `scripts/test-home.sh` (รวม UAT และ PROD รันพร้อมกัน), `scripts/test-recovery.sh` และ `scripts/test-compose.sh` แบบ static พร้อมการรันสอง instance ผ่าน entrypoint โดยไม่ใช้ Docker และ ณ การปล่อย 0.29.0 ผ่านการทดสอบบนข้อมูลสังเคราะห์ดังนี้ `scripts/test-home.sh` (รวม proxy mode และ move-origin กับ package จริง), `scripts/public-origin-smoke.py`, `scripts/test-recovery.sh` และ `scripts/test-compose.sh` ในส่วนที่ไม่ต้องใช้ Docker (ตรวจ checksum, โครงสร้าง และรายการไฟล์ 9 ไฟล์) เครื่องทดสอบไม่มี Docker Engine จึงยังไม่ได้ทดสอบ `docker compose config`, การรันคอนเทนเนอร์จริง และ Cloudflare Tunnel จริง รวมถึงการทดสอบผ่านเบราว์เซอร์จริง
 
 ณ การปล่อย 0.7.0 การตรวจในสภาพแวดล้อมที่ไม่มี Docker daemon ครอบคลุม `scripts/test-recovery.sh` (ทดสอบ `verify-backup` และ `recover` ของ `formalys-home` ในไดเรกทอรีชั่วคราวส่วนตัว), การทดสอบ entrypoint จาก path ที่ stage ไว้โดยตรง และการตรวจ `docker compose config` ส่วนการทดสอบ `docker compose up`, `run` (`backup`, `verify-backup`, `recover`) และ `scripts/test-compose.sh` บนเครื่องที่มี Docker Engine จริงยังไม่ได้รันในรอบนี้ ก่อนใช้งานจริงให้ทำขั้นตอนเหล่านี้บนเครื่องทดสอบก่อนเสมอ
 

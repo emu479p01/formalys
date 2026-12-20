@@ -382,10 +382,20 @@ chmod 755 "$foreign_home"
 if FORMALYS_HOME="$foreign_home" lr init >/dev/null 2>"$work/foreign.err"; then
   die "init took over a directory holding other files"
 fi
-grep -q 'not Formalys state' "$work/foreign.err" || die "foreign state dir refusal unclear"
+grep -q 'has no Formalys config' "$work/foreign.err" || die "foreign state dir refusal unclear"
 [[ $(stat -c %a "$foreign_home") == 755 && ! -e $foreign_home/lock ]] \
   || die "refused init changed the foreign directory"
 pass "init refuses a non-empty directory that is not Formalys state"
+
+symlock_home="$work/symlock-state"
+mkdir -p "$symlock_home"
+printf 'keep\n' >"$work/victim.txt"
+ln -s "$work/victim.txt" "$symlock_home/lock"
+if FORMALYS_HOME="$symlock_home" lr init >/dev/null 2>&1; then
+  die "init accepted a lock symlink"
+fi
+[[ $(cat "$work/victim.txt") == keep ]] || die "init wrote through a lock symlink"
+pass "init refuses a lock symlink and leaves its target alone"
 
 if FORMALYS_HOME="$work/typo-state" lr key >/dev/null 2>&1; then
   die "key succeeded for a missing state directory"

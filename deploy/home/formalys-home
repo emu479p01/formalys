@@ -164,6 +164,9 @@ with_lock() {
   # empty one behind for a mistyped instance name.
   [[ -d $STATE || ${INIT_LOCK-} == 1 ]] || die "not initialized: $STATE does not exist"
   ensure_private_dir "$STATE"
+  if [[ -L $LOCK_FILE ]] || { [[ -e $LOCK_FILE ]] && [[ ! -f $LOCK_FILE ]]; }; then
+    die "lock file is not a regular file: $LOCK_FILE"
+  fi
   exec 9>"$LOCK_FILE"
   chmod 600 "$LOCK_FILE"
   flock -x 9 || die "could not lock state directory"
@@ -183,7 +186,9 @@ foreign_state_dir() {
   local entry
   for entry in "$STATE"/* "$STATE"/.[!.]* "$STATE"/..?*; do
     [[ -e $entry || -L $entry ]] || continue
-    [[ $entry == "$STATE/lock" ]] && continue
+    if [[ $entry == "$STATE/lock" && -f $entry && ! -L $entry ]]; then
+      continue
+    fi
     return 0
   done
   return 1
@@ -749,7 +754,7 @@ cmd_init() {
   require_tools
   # Checked before the lock, which would create and chmod the directory.
   if ! any_init_artifact && foreign_state_dir; then
-    die "refusing init: $STATE exists and holds files that are not Formalys state; choose FORMALYS_HOME or another instance name"
+    die "refusing init: $STATE is not empty and has no Formalys config or database (leftover backups, logs or other files); move them away, or choose FORMALYS_HOME or another instance name"
   fi
   INIT_LOCK=1
   with_lock

@@ -41,4 +41,4 @@ python3 scripts/bench.py "${CARGO_TARGET_DIR:-target}/release/formalys"
 - `scripts/test-recovery.sh BINARY` checks `verify-backup` and `recover` using the repository launcher and the supplied `formalys-web` binary staged in a private temporary directory. It uses only temporary synthetic databases.
 - The Linux benchmark harness uses three temporary databases. Each trial includes one deliberate rejection. Measurements include process startup and local I/O. They describe this CLI workload only.
 
-Other scripts in `scripts/` (for example `test-home.sh`, `test-compose.sh`, `public-origin-smoke.py` and the 0.19 to 0.30 portable core, impact and provenance suites) cover the kits and later features. Their results for each release are recorded in [CHANGELOG.md](../CHANGELOG.md).
+Other scripts in `scripts/` (for example `test-home.sh`, `test-compose.sh`, `public-origin-smoke.py`, `sso-preflight-smoke.py`, `sso-links-smoke.py` and the 0.19 to 0.22 portable core, impact and provenance suites) cover the kits and later features. Their results for each release are recorded in [CHANGELOG.md](../CHANGELOG.md).

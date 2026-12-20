@@ -4,10 +4,10 @@ This guide covers the local browser UI and HTTPS API in
 [`docs/web-contract.md`](web-contract.md), plus saved-form records, app catalog
 settings, choice and reference fields, and JSON and CSV record transfer in
 [`docs/records.md`](records.md). Use it only with synthetic data and trusted
-local files. `DEV`, `UAT` and `PROD` are local simulation labels, not
-production deployment targets. There is no public infrastructure, hosted
-service or external deployment target, and there are no EMU compatibility
-claims.
+local files. `DEV`, `UAT` and `PROD` can run as separate instances on one
+server (see [public access](public-access.md#several-instances-on-one-server-0300)),
+but Formalys is still a sandbox for synthetic data, not production hosting.
+There is no hosted service, and there are no EMU compatibility claims.
 
 For versioned ISV definitions and app-specific Designer permissions, see
 [Shared form cores and app layers](shared-form-cores.md).
