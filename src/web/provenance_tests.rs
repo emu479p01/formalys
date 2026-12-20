@@ -8,7 +8,7 @@ use super::{
     layers::Layer,
     operator,
     portable_tests::{Lab, context, status},
-    provenance::Query,
+    provenance::{LayerQuery, Query},
     records::Request as Data,
 };
 use axum::{
@@ -581,4 +581,299 @@ fn inherited_label_is_the_last_layer_below_through() {
 
     let again = ask(&mut lab, &alice, Layer::Cus, STATUS).unwrap();
     assert_eq!(again.to_string(), through_cus.to_string());
+}
+
+const PRIORITY: &str = "isv.asset.priority";
+
+fn ticket_core(version: i64) -> Value {
+    json!({"core":"asset","version":version,"title":"Asset","fields":[
+        {"key":"status","label":"Status","kind":"choice","required":true,
+            "options":["New","Used"]},
+        {"key":"serial","label":"Serial","kind":"text","required":false},
+        {"key":"priority","label":"Priority","kind":"choice","required":false,
+            "options":["Low","High"]}]})
+}
+
+/// Bound inventory with Status, Serial and Priority, plus LOC/CUS grants.
+fn layered() -> (Lab, String) {
+    let mut lab = Lab::new();
+    let alice = lab.session("alice", "designer", "inventory");
+    lab.publish(&ticket_core(1)).unwrap();
+    lab.publish(&ticket_core(2)).unwrap();
+    lab.change("inventory", 2).unwrap();
+    grant(&mut lab, "alice", "inventory");
+    (lab, alice)
+}
+
+/// Store an explicit label patch that a save would drop as redundant.
+fn plant_label(lab: &mut Lab, layer: Layer, id: &str, label: &str) {
+    let body: String = lab
+        .db
+        .query_row(
+            "SELECT body FROM overlays WHERE app='inventory' AND layer=?",
+            [layer.name()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let mut overlay: Value = serde_json::from_str(&body).unwrap();
+    let patches = overlay["patches"].as_object_mut().unwrap();
+    let mut patch = patches.get(id).cloned().unwrap_or_else(|| json!({}));
+    patch["label"] = json!(label);
+    patches.insert(id.to_owned(), patch);
+    lab.db
+        .execute(
+            "UPDATE overlays SET body=? WHERE app='inventory' AND layer=?",
+            rusqlite::params![overlay.to_string(), layer.name()],
+        )
+        .unwrap();
+}
+
+fn ask_overrides_at(
+    lab: &mut Lab,
+    token: &str,
+    layer: Layer,
+    revision: Option<i64>,
+) -> Result<Value> {
+    let before = (everything(lab), std::fs::read(&lab.path).unwrap());
+    let action = Action::LayerLabelOverrides(LayerQuery { layer });
+    let reply = db::scoped(&mut lab.db, &lab.c, token, action, None, revision);
+    assert_eq!(everything(lab), before.0, "label overrides wrote rows");
+    assert_eq!(
+        std::fs::read(&lab.path).unwrap(),
+        before.1,
+        "label overrides wrote"
+    );
+    reply
+}
+
+fn ask_overrides(lab: &mut Lab, token: &str, layer: Layer) -> Result<Value> {
+    ask_overrides_at(lab, token, layer, None)
+}
+
+fn override_ids(reply: &Value) -> Vec<&str> {
+    reply["overrides"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["field"]["id"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn layer_label_overrides_lists_local_and_redundant_and_excludes_owner_and_options_only() {
+    let (mut lab, alice) = layered();
+    relabel(&mut lab, &alice, Layer::Loc, STATUS, "Estado");
+    relabel(&mut lab, &alice, Layer::Dev, STATUS, "Asset status");
+    plant_label(&mut lab, Layer::Dev, SERIAL, "Serial");
+    append(&mut lab, &alice, Layer::Dev, PRIORITY, "Urgent");
+    add_field(&mut lab, &alice, Layer::Dev, "Keeper");
+    let keeper = id_of(&mut lab, &alice, "Keeper");
+    let revision = lab.get(&alice)["revision"].clone();
+
+    let reply = ask_overrides(&mut lab, &alice, Layer::Dev).unwrap();
+    let expected = json!({
+        "ok": true,
+        "app": "inventory",
+        "revision": revision,
+        "core": "asset",
+        "version": 2,
+        "layer": "DEV",
+        "saved_state": true,
+        "overrides": [
+            {
+                "field": {"id": STATUS, "owner": "ISV", "kind": "choice", "required": true},
+                "current_label": "Asset status",
+                "inherited_label": {"label": "Estado", "layer": "LOC"},
+                "redundant": false
+            },
+            {
+                "field": {"id": SERIAL, "owner": "ISV", "kind": "text", "required": false},
+                "current_label": "Serial",
+                "inherited_label": {"label": "Serial", "layer": "ISV"},
+                "redundant": true
+            }
+        ]
+    });
+    assert_eq!(reply, expected, "{reply}");
+    assert_eq!(override_ids(&reply), [STATUS, SERIAL]);
+    let text = reply.to_string();
+    for hidden in [PRIORITY, keeper.as_str(), "Urgent", "Keeper", "Priority"] {
+        assert!(!text.contains(hidden), "{hidden}: {text}");
+    }
+    let again = ask_overrides(&mut lab, &alice, Layer::Dev).unwrap();
+    assert_eq!(again.to_string(), reply.to_string());
+
+    let isv = ask_overrides(&mut lab, &alice, Layer::Isv).unwrap();
+    assert_eq!(isv["layer"], "ISV");
+    assert_eq!(isv["overrides"], json!([]));
+    assert_eq!(isv["saved_state"], true);
+}
+
+#[test]
+fn layer_label_overrides_no_higher_layer_disclosure() {
+    let (mut lab, alice) = layered();
+    relabel(&mut lab, &alice, Layer::Loc, STATUS, "Estado");
+    relabel(&mut lab, &alice, Layer::Dev, SERIAL, "Asset tag");
+    relabel(&mut lab, &alice, Layer::Cus, STATUS, "Condition");
+    add_field(&mut lab, &alice, Layer::Cus, "Note");
+    let note = id_of(&mut lab, &alice, "Note");
+
+    let loc = ask_overrides(&mut lab, &alice, Layer::Loc).unwrap();
+    assert_eq!(override_ids(&loc), [STATUS]);
+    assert_eq!(loc["overrides"][0]["current_label"], "Estado");
+    assert_eq!(
+        loc["overrides"][0]["inherited_label"],
+        json!({"label":"Status","layer":"ISV"})
+    );
+    let loc_text = loc.to_string();
+    for hidden in [
+        "Asset tag",
+        "Condition",
+        "Note",
+        note.as_str(),
+        SERIAL,
+        "CUS",
+        "DEV",
+    ] {
+        assert!(!loc_text.contains(hidden), "{hidden}: {loc_text}");
+    }
+
+    let dev = ask_overrides(&mut lab, &alice, Layer::Dev).unwrap();
+    assert_eq!(override_ids(&dev), [SERIAL]);
+    assert_eq!(dev["overrides"][0]["current_label"], "Asset tag");
+    assert_eq!(
+        dev["overrides"][0]["inherited_label"],
+        json!({"label":"Serial","layer":"ISV"})
+    );
+    let dev_text = dev.to_string();
+    for hidden in ["Condition", "Note", note.as_str(), "CUS"] {
+        assert!(!dev_text.contains(hidden), "{hidden}: {dev_text}");
+    }
+}
+
+#[test]
+fn layer_label_overrides_role_scope_revision_and_errors() {
+    let (mut lab, alice) = layered();
+    relabel(&mut lab, &alice, Layer::Dev, STATUS, "Asset status");
+    let viewer = lab.session("bob", "viewer", "inventory");
+    let editor = lab.session("erin", "viewer", "inventory");
+    lab.db
+        .execute("UPDATE principals SET editor=1 WHERE user='erin'", [])
+        .unwrap();
+    let admin = lab.session("boss", "app-admin", "inventory");
+    let revision = lab.get(&alice)["revision"].as_i64().unwrap();
+
+    for env in ["DEV", "UAT", "PROD"] {
+        lab.c = context(env);
+        let reply = ask_overrides(&mut lab, &alice, Layer::Dev).unwrap();
+        assert_eq!(
+            reply["overrides"][0]["current_label"], "Asset status",
+            "{env}"
+        );
+        for token in [&viewer, &editor, &admin] {
+            let refused = ask_overrides_at(&mut lab, token, Layer::Dev, Some(revision + 1));
+            assert_eq!(status(refused), (403, "permission denied"), "{env}");
+        }
+    }
+    lab.c = context("DEV");
+
+    let matching = ask_overrides_at(&mut lab, &alice, Layer::Dev, Some(revision)).unwrap();
+    assert_eq!(matching["revision"], revision);
+    let stale = ask_overrides_at(&mut lab, &alice, Layer::Dev, Some(revision + 1));
+    assert_eq!(
+        status(stale),
+        (409, "form changed, reload to see label overrides")
+    );
+
+    let lone = lab.session("lee", "designer", "other");
+    let unbound = ask_overrides(&mut lab, &lone, Layer::Dev);
+    assert_eq!(status(unbound), (409, "form is not layered"));
+}
+
+#[tokio::test]
+async fn layer_label_overrides_route_needs_a_scope_and_one_exact_query() {
+    let (lab, alice) = layered();
+    let state = Arc::new(Runtime {
+        context: context("DEV"),
+        db: Mutex::new(db::open(&lab.path, &lab.c, false).unwrap()),
+        attempts: Mutex::new(Vec::new()),
+        slots: tokio::sync::Semaphore::new(1),
+    });
+    let call = |query: String, scope: Option<&str>, revision: Option<&str>| {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::COOKIE, format!("{COOKIE}={alice}").parse().unwrap());
+        for (name, value) in [
+            ("x-formalys-scope", scope),
+            ("x-formalys-form-revision", revision),
+        ] {
+            if let Some(value) = value {
+                headers.insert(name, value.parse().unwrap());
+            }
+        }
+        api(
+            State(state.clone()),
+            Method::GET,
+            format!("/api/layer-label-overrides{query}")
+                .parse()
+                .unwrap(),
+            headers,
+            Ok(Bytes::new()),
+        )
+    };
+    let mine = Some("alice/inventory");
+    let response = call("?layer=DEV".into(), mine, None).await.unwrap();
+    assert_eq!(response.status(), 200);
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let reply: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(reply["layer"], "DEV");
+    assert_eq!(reply["overrides"], json!([]));
+
+    for (scope, revision, expected) in [
+        (None, None, (400, "scope required")),
+        (Some("alice/orders"), None, (412, "session changed")),
+        (mine, Some("0"), (400, "invalid form revision")),
+        (mine, Some("x"), (400, "invalid form revision")),
+        (
+            mine,
+            Some("999"),
+            (409, "form changed, reload to see label overrides"),
+        ),
+    ] {
+        let refused = call("?layer=DEV".into(), scope, revision)
+            .await
+            .unwrap_err();
+        assert_eq!((refused.0, refused.1), expected);
+    }
+
+    let mut invalid = HeaderMap::new();
+    invalid.insert(header::COOKIE, format!("{COOKIE}={alice}").parse().unwrap());
+    invalid.append("x-formalys-scope", "alice/inventory".parse().unwrap());
+    invalid.append("x-formalys-scope", "alice/inventory".parse().unwrap());
+    let refused = api(
+        State(state.clone()),
+        Method::GET,
+        "/api/layer-label-overrides?layer=DEV".parse().unwrap(),
+        invalid,
+        Ok(Bytes::new()),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!((refused.0, refused.1), (400, "invalid scope"));
+
+    for query in [
+        String::new(),
+        "?".into(),
+        "?layer=".into(),
+        "?layer=dev".into(),
+        "?layer=SYS".into(),
+        "?field=isv.asset.status".into(),
+        "?layer=DEV&app=orders".into(),
+        "?layer=DEV&layer=CUS".into(),
+        "?layer=DEV&field=isv.asset.status".into(),
+    ] {
+        let refused = call(query.clone(), mine, None).await.unwrap_err();
+        assert_eq!((refused.0, refused.1), (422, "invalid query"), "{query}");
+    }
 }
