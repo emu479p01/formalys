@@ -2,6 +2,17 @@
 
 Older upgrade steps (schemas 5 to 7 and the 0.7 backup checks) are in [docs/upgrades.md](docs/upgrades.md). Each entry lists what changed in that version.
 
+## 0.30.0 — 2026-12-20
+
+Several Formalys instances, such as DEV, UAT and PROD, can now run side by side on one server, each with its own domain, port, state, keys, backups and Cloudflare Tunnel. The web binary has no code change and stays on web schema 10.
+
+- **Instance and environment:** the launcher reads `FORMALYS_INSTANCE` (default `home`) and `FORMALYS_ENV` (`DEV`, `UAT` or `PROD`, default `DEV`) at `init` and stores them in `$STATE/config`. They cannot change later. A 0.29 config without these lines means `home`/`DEV`.
+- **Separate state:** a non-`home` instance defaults to `$HOME/.local/share/formalys-<instance>`. Init refuses a directory that already belongs to another instance or holds non-Formalys files, and other commands no longer create a missing state directory.
+- **Compose:** the project, and with it the state volume, defaults to `formalys-<instance>` (still `formalys-home` for the default instance). `FORMALYS_TUNNEL_METRICS_PORT` gives each tunnel its own metrics port.
+- **Docs:** the README now covers what Formalys is, prerequisites, getting started and the latest update only. Older upgrade steps are in [docs/upgrades.md](docs/upgrades.md), tests in [docs/testing.md](docs/testing.md), the legacy CLI in [docs/cli.md](docs/cli.md), and the EMU comparison in [docs/parity.md](docs/parity.md). There is a new "Several instances on one server" guide in [docs/public-access.md](docs/public-access.md).
+
+Checked with 271 Rust tests, the Home kit test (including UAT and PROD side by side), the recovery test, and the static Compose test with a staged two-instance run. Not run on the build machine: live Docker Compose, real tunnels and real-browser QA.
+
 ## 0.29.0 — 2026-12-20
 
 Formalys can now run on your own server and be reached through Cloudflare Tunnel, Tailscale Serve or Caddy under a real domain. It is still a sandbox for synthetic data; production hardening is not part of this release.
