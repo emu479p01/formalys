@@ -3559,6 +3559,10 @@ function fill(el, value) {
       ],
     },
   });
+  const invBtnBeforeStage = d.querySelector(
+    '.layer-override-history-btn[data-field-id="isv.color"]',
+  );
+  assert(invBtnBeforeStage, "inventory history button present before stage");
   colorCard().querySelector(".field-provenance-btn").click();
   await flush(12);
   const redundantInherit = d.querySelector(".field-inherit-label-btn");
@@ -3566,6 +3570,124 @@ function fill(el, value) {
   redundantInherit.click();
   await flush(12);
   assert(!$("btn-save").disabled, "redundant override inherit marks clean draft dirty");
+  assert(
+    invBtnBeforeStage.isConnected,
+    "updating pending inherit badge preserves inventory button node",
+  );
+  // Regression (should-fix 1): closing Layer history opened from a field card
+  // returns focus to the field card's button, not the inventory button.
+  $("btn-field-provenance-close").click();
+  await flush(4);
+  assert.equal(
+    d.activeElement,
+    colorCard().querySelector(".field-provenance-btn"),
+    "closing history opened from field card focuses field card button",
+  );
+  // Regression (blocker 2): 401 on Refresh while a redundant inherit revert is
+  // staged preserves draftInheritLabels across re-login and submits it on save.
+  layerLabelOverridesNextError = {
+    body: { error: "sign in required" },
+    status: 401,
+  };
+  await click("btn-layer-overrides-refresh");
+  await flush(16);
+  layerLabelOverridesNextError = null;
+  assert(!$("view-login").hidden, "401 on refresh returns to login with pending draft");
+  fill($("key-input"), "a".repeat(64));
+  $("login-form").dispatchEvent(new w.Event("submit", { cancelable: true }));
+  await flush(32);
+  assert(!$("view-workspace").hidden, "re-login returns to workspace");
+  assert(
+    !$("btn-save").disabled,
+    "recovered redundant inherit revert keeps Save enabled",
+  );
+  assert(
+    colorCard().querySelector(".field-inherit-note"),
+    "recovered redundant inherit revert restores inline note",
+  );
+  // Regression (blocker 3): a held Refresh response or delayed Refresh error
+  // from revision N must not overwrite revision N+1 after save commits.
+  let releasePreSaveRefresh;
+  const revBeforeSave = form.revision;
+  layerLabelOverridesDelay = () =>
+    new Promise((resolve) => {
+      releasePreSaveRefresh = resolve;
+    });
+  $("btn-layer-overrides-refresh").click();
+  await flush(4);
+  layerLabelOverridesDelay = null;
+  lastFormPostBody = null;
+  await click("btn-save");
+  await flush(24);
+  assert.deepEqual(
+    lastFormPostBody?.inherit_labels,
+    ["isv.color"],
+    "recovered save submits inherit_labels",
+  );
+  releasePreSaveRefresh();
+  await flush(16);
+  assert(
+    !$("layer-overrides-banner").textContent.includes(
+      "revision " + revBeforeSave + ",",
+    ),
+    "stale pre-save Refresh response ignored after newer revision commits",
+  );
+  // Delayed Refresh error from older revision is also ignored after revision bump.
+  let releaseDelayedErr;
+  layerLabelOverridesDelay = () =>
+    new Promise((resolve) => {
+      releaseDelayedErr = resolve;
+    });
+  layerLabelOverridesNextError = {
+    body: { error: "stale refresh error" },
+    status: 503,
+  };
+  $("btn-layer-overrides-refresh").click();
+  await flush(4);
+  layerLabelOverridesDelay = null;
+  layerLabelOverridesNextError = null;
+  await switchLayer("ISV");
+  releaseDelayedErr();
+  await flush(16);
+  assert(
+    !$("layer-overrides-status").textContent.includes("stale refresh error"),
+    "delayed Refresh error from older scope ignored",
+  );
+  await switchLayer("DEV");
+  // Re-stage redundant override for the existing cancel-by-typing test below.
+  devLabelOverrides["isv.color"] = baseColorLabel;
+  fieldProvenanceFixture = devInheritProvenance({
+    inherited_label: { label: baseColorLabel, layer: "ISV" },
+    steps: [
+      {
+        ...devInheritProvenance().steps[0],
+        defined: {
+          ...devInheritProvenance().steps[0].defined,
+          label: baseColorLabel,
+        },
+        result: { label: baseColorLabel, options: ["Red", "Blue"] },
+      },
+      {
+        ...devInheritProvenance().steps[1],
+        label_override: baseColorLabel,
+        result: { label: baseColorLabel, options: ["Red", "Blue"] },
+      },
+    ],
+    effective: {
+      label: baseColorLabel,
+      label_layer: "DEV",
+      kind: "choice",
+      required: false,
+      options: [
+        { value: "Red", layer: "ISV" },
+        { value: "Blue", layer: "ISV" },
+      ],
+    },
+  });
+  colorCard().querySelector(".field-provenance-btn").click();
+  await flush(12);
+  d.querySelector(".field-inherit-label-btn").click();
+  await flush(12);
   const unloadEvt = new w.Event("beforeunload", { cancelable: true });
   w.dispatchEvent(unloadEvt);
   assert(unloadEvt.defaultPrevented, "beforeunload protects dirty inherit draft");

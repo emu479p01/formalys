@@ -2162,7 +2162,7 @@ tr.history-changed > :first-child { border-left: 3px solid var(--vermilion); }
 
 .layer-overrides-status {
   margin: 0 0 0.5rem;
-  color: var(--muted);
+  color: var(--ink-muted);
 }
 
 .layer-overrides-banner {
@@ -2171,12 +2171,12 @@ tr.history-changed > :first-child { border-left: 3px solid var(--vermilion); }
 
 .layer-overrides-dirty-note {
   margin: 0 0 0.65rem;
-  color: var(--muted);
+  color: var(--ink-muted);
 }
 
 .layer-overrides-empty {
   margin: 0.35rem 0 0;
-  color: var(--muted);
+  color: var(--ink-muted);
 }
 
 .layer-overrides-list {
@@ -2188,9 +2188,9 @@ tr.history-changed > :first-child { border-left: 3px solid var(--vermilion); }
 }
 
 .layer-overrides-item {
-  border: 1px solid var(--border);
+  border: 1px solid var(--rule-hairline);
   border-radius: var(--radius-xs);
-  background: var(--surface);
+  background: var(--paper-sheet);
   padding: 0.65rem 0.75rem;
   min-width: 0;
 }
@@ -2211,7 +2211,7 @@ tr.history-changed > :first-child { border-left: 3px solid var(--vermilion); }
 
 .layer-overrides-current-label {
   font-weight: 600;
-  color: var(--ink);
+  color: var(--ink-primary);
   overflow-wrap: anywhere;
 }
 
@@ -2223,24 +2223,24 @@ tr.history-changed > :first-child { border-left: 3px solid var(--vermilion); }
   border-radius: var(--radius-xs);
   border: 1px solid var(--rule-hairline);
   background: var(--paper-tint);
-  color: var(--muted);
+  color: var(--ink-muted);
 }
 
 .layer-overrides-inherit-badge {
   border-color: var(--sage-border);
-  color: var(--sage-ink);
-  background: var(--sage-tint);
+  color: var(--sage-text);
+  background: var(--sage-bg);
 }
 
 .layer-overrides-inherited {
   margin: 0;
-  color: var(--muted);
+  color: var(--ink-muted);
   overflow-wrap: anywhere;
 }
 
 .layer-overrides-meta {
   margin: 0;
-  color: var(--muted);
+  color: var(--ink-muted);
   overflow-wrap: anywhere;
 }
 

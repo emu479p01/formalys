@@ -158,16 +158,22 @@ impl LayerQuery {
     }
 }
 
-/// Saved local label overrides on `query.layer`. Composition stays at or below
-/// that layer, so a higher layer's patches and fields are never read.
+/// Saved local label overrides on `query.layer`. Overlays strictly above
+/// `query.layer` are never read or deserialized, and each layer view `<= query.layer`
+/// is composed once and reused across all rows.
 pub(super) fn overrides(
     db: &Connection,
     app: &str,
-    published: &Form,
+    revision: i64,
+    order: &[String],
     query: &LayerQuery,
 ) -> Result<Value> {
-    let stack = layers::load(db, app)?.ok_or(layers::NOT_LAYERED)?;
-    let through = stack.view(query.layer, published)?;
+    let stack = layers::load_through(db, app, query.layer)?.ok_or(layers::NOT_LAYERED)?;
+    let mut views: Vec<(Layer, layers::View)> = Vec::new();
+    for layer in Layer::ALL.into_iter().filter(|l| *l <= query.layer) {
+        views.push((layer, stack.view_ordered(layer, order)?));
+    }
+    let through = &views.last().ok_or(layers::CORRUPT)?.1;
     let mut listed = Vec::new();
     for field in &through.fields {
         let id = field.id.as_deref().ok_or(layers::CORRUPT)?;
@@ -179,7 +185,7 @@ pub(super) fn overrides(
             continue;
         };
         let (inherited_text, inherited_source) =
-            inherited_below(&stack, published, owner, query.layer, id)?;
+            inherited_below(&stack, &views, owner, query.layer, id)?;
         listed.push(json!({
             "field": {"id": id, "owner": owner.name(), "kind": field.kind,
                 "required": field.required},
@@ -191,7 +197,7 @@ pub(super) fn overrides(
     Ok(json!({
         "ok": true,
         "app": app,
-        "revision": published.revision,
+        "revision": revision,
         "core": stack.core.core,
         "version": stack.core.version,
         "layer": query.layer.name(),
@@ -200,15 +206,19 @@ pub(super) fn overrides(
     }))
 }
 
-/// Label and source from layers `owner..query.layer`, never above `query.layer`.
+/// Label and source from pre-composed views `owner..query.layer`, never above `query.layer`.
 fn inherited_below(
     stack: &layers::Stack,
-    published: &Form,
+    views: &[(Layer, layers::View)],
     owner: Layer,
     through: Layer,
     id: &str,
 ) -> Result<(String, Layer)> {
-    let defined = stack.view(owner, published)?;
+    let defined = views
+        .iter()
+        .find(|(layer, _)| *layer == owner)
+        .map(|(_, view)| view)
+        .ok_or(layers::CORRUPT)?;
     let mut text = defined.field(id).ok_or(layers::CORRUPT)?.label.clone();
     let mut source = owner;
     for layer in Layer::ALL
@@ -224,7 +234,11 @@ fn inherited_below(
         .into_iter()
         .rfind(|l| *l < through)
         .ok_or(layers::CORRUPT)?;
-    let seen = stack.view(below, published)?;
+    let seen = views
+        .iter()
+        .find(|(layer, _)| *layer == below)
+        .map(|(_, view)| view)
+        .ok_or(layers::CORRUPT)?;
     if seen.field(id).ok_or(layers::CORRUPT)?.label != text {
         return Err(layers::CORRUPT);
     }

@@ -736,6 +736,24 @@ function renderLayerOverridesVisibility() {
   show("layer-label-overrides-panel", visible);
   if (!visible) resetLayerOverrides();
 }
+function syncLayerOverridesInheritBadges() {
+  const list = $("layer-overrides-list");
+  if (!list) return;
+  for (const li of list.querySelectorAll(".layer-overrides-item")) {
+    const fieldId = li.dataset.fieldId;
+    const titleRow = li.querySelector(".layer-overrides-label-row");
+    if (!fieldId || !titleRow) continue;
+    const existing = titleRow.querySelector(".layer-overrides-inherit-badge");
+    const pending = draftInheritLabels.has(fieldId);
+    if (pending && !existing) {
+      titleRow.append(
+        el("span", "layer-overrides-inherit-badge", "Inheriting label on save"),
+      );
+    } else if (!pending && existing) {
+      existing.remove();
+    }
+  }
+}
 function refreshLayerOverridesDirtyNote() {
   if (!$("layer-overrides-dirty-note") || !layerOverridesLastData) return;
   const rendered =
@@ -753,7 +771,7 @@ function refreshLayerOverridesDirtyNote() {
     show("layer-overrides-dirty-note", false);
   }
   if (layerOverridesLastData.overrides?.length > 0)
-    renderLayerOverridesList(layerOverridesLastData);
+    syncLayerOverridesInheritBadges();
 }
 function layerOverridesSavedField(item) {
   const baseline = layerBaseline?.fields?.find((f) => f.id === item.field.id);
@@ -765,6 +783,7 @@ function renderLayerOverridesList(data) {
   list.replaceChildren();
   for (const item of data.overrides || []) {
     const li = el("li", "layer-overrides-item");
+    li.dataset.fieldId = item.field.id;
     const head = el("div", "layer-overrides-item-head");
     const titleRow = el("div", "layer-overrides-label-row");
     titleRow.append(
@@ -869,11 +888,21 @@ async function loadLayerOverrides() {
       "layer-label-overrides?" +
         new URLSearchParams({ layer: designerLayer }),
     );
-    if (seq !== layerOverridesLoadSeq || layerOverridesScope !== scope) return;
+    if (
+      seq !== layerOverridesLoadSeq ||
+      layerOverridesScope !== scope ||
+      layerOverridesScopeKey() !== scope
+    )
+      return;
     renderLayerOverrides(result);
     text("layer-overrides-status", "");
   } catch (e) {
-    if (seq !== layerOverridesLoadSeq || layerOverridesScope !== scope) return;
+    if (
+      seq !== layerOverridesLoadSeq ||
+      layerOverridesScope !== scope ||
+      layerOverridesScopeKey() !== scope
+    )
+      return;
     layerOverridesLastData = null;
     $("layer-overrides-list").replaceChildren();
     text("layer-overrides-banner", "");
@@ -905,13 +934,14 @@ async function loadLayerOverrides() {
 function closeFieldProvenance() {
   let focus = fieldProvenanceReturnFocus;
   const fieldId = focus?.dataset?.fieldId;
+  const selector = focus?.classList?.contains("layer-override-history-btn")
+    ? ".layer-override-history-btn"
+    : ".field-provenance-btn";
   resetFieldProvenance();
   if (focus && !focus.isConnected && fieldId)
-    focus = [
-      ...document.querySelectorAll(
-        ".field-provenance-btn, .layer-override-history-btn",
-      ),
-    ].find((b) => b.dataset.fieldId === fieldId);
+    focus = [...document.querySelectorAll(selector)].find(
+      (b) => b.dataset.fieldId === fieldId,
+    );
   if (focus && focus.isConnected && typeof focus.focus === "function")
     focus.focus();
 }
@@ -1325,6 +1355,7 @@ function failure(e) {
         user: saved.user,
         app: saved.app,
         draft: dirty ? draft : null,
+        inheritLabels: dirty ? [...draftInheritLabels] : [],
         layer: designerLayer,
         catalogDraft: catalogDirty ? catalogDraft : null,
       };
@@ -1435,6 +1466,7 @@ function applyDesignerAccess() {
 }
 async function switchDesignerLayer(layer) {
   resetFieldProvenance();
+  resetLayerOverrides();
   const view = await request(formApiPath(layer));
   designerLayer = layer;
   if (view.layers) saved.layers = view.layers;
@@ -1566,6 +1598,11 @@ async function load() {
     const recoverCatalog = current.editable && restore.catalogDraft;
     if (recoverForm) {
       draft = restore.draft;
+      draftInheritLabels = new Set(
+        (restore.inheritLabels || []).filter((id) =>
+          draft.fields.some((f) => f.id === id),
+        ),
+      );
       $("form-title-input").value = draft.title;
       renderFields();
     }
@@ -2569,6 +2606,7 @@ on("btn-conflict-rebase", () =>
       }
       show("conflict-panel", false);
       resetFieldProvenance();
+      resetLayerOverrides();
       layerBaseline = structuredClone(formData(latest));
       saved.revision = latest.revision;
       if (latest.layers) saved.layers = latest.layers;
@@ -2652,6 +2690,7 @@ on("btn-save", () =>
         if (!designerLayer) designerLayer = defaultDesignerLayer(saved.layers);
         if (usedInheritLabels) {
           resetFieldProvenance();
+          resetLayerOverrides();
           const layerView = updated;
           const committedRevision = layerView.revision;
           saved = layerView;

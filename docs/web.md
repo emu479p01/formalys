@@ -811,7 +811,7 @@ nothing to the server.
    `"The saved form changed. Reload the form to see current label overrides."`,
    a non-designer refusal (`403`) shows
    `"Only designers of this app can see label overrides."`, and transient errors
-   appear in `#layer-overrides-error` while **Refresh** stays enabled to retry.
+   appear in `#layer-overrides-status` while **Refresh** stays enabled to retry.
    Stale async responses from an earlier layer, revision or session are ignored.
    The panel is readable at 360 pixels wide and wraps long monospace field IDs.
 

@@ -189,6 +189,32 @@ pub(super) fn publish(
     history::snapshot(db, app, &form, Some(user), restored_from)?;
     Ok(form)
 }
+/// Minimal metadata from the published form: revision and field ID order only,
+/// without deserializing higher-layer field labels or options.
+fn load_revision_and_order(db: &Connection, app: &str) -> Result<(i64, Vec<String>)> {
+    #[derive(serde::Deserialize)]
+    struct FieldIdOnly {
+        id: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct FormOrder {
+        revision: i64,
+        fields: Vec<FieldIdOnly>,
+    }
+    let body: String = db
+        .query_row("SELECT body FROM forms WHERE app=?", [app], |r| r.get(0))
+        .optional()?
+        .ok_or(Error(404, "unknown app"))?;
+    let meta: FormOrder =
+        serde_json::from_str(&body).map_err(|_| Error(500, "invalid stored form"))?;
+    let ids = meta
+        .fields
+        .into_iter()
+        .map(|f| f.id)
+        .collect::<Option<Vec<_>>>()
+        .ok_or(Error(500, "invalid stored form"))?;
+    Ok((meta.revision, ids))
+}
 pub(super) fn load(db: &Connection, app: &str) -> Result<Form> {
     let body: String = db
         .query_row("SELECT body FROM forms WHERE app=?", [app], |r| r.get(0))
@@ -296,6 +322,18 @@ pub fn scoped(
     let editable = role == "designer" && c.env == "DEV";
     let dev = c.env == "DEV";
     let write = dev && !admin && (editable || editor);
+    if let Action::LayerLabelOverrides(query) = action {
+        // Same designer-only, write-nothing rules as field provenance. Only
+        // reads revision/order metadata and overlays at or below `query.layer`.
+        if role != "designer" {
+            return Err(FORBIDDEN);
+        }
+        let (revision, order) = load_revision_and_order(&tx, &app)?;
+        if expected_revision.is_some_and(|expected_rev| expected_rev != revision) {
+            return Err(super::provenance::OVERRIDES_STALE);
+        }
+        return super::provenance::overrides(&tx, &app, revision, &order, &query);
+    }
     let mut form = load(&tx, &app)?;
     if matches!(action, Action::Data(_))
         && expected_revision.is_some_and(|revision| revision != form.revision)
@@ -335,16 +373,7 @@ pub fn scoped(
             }
             super::provenance::read(&tx, &app, &form, &query)?
         }
-        Action::LayerLabelOverrides(query) => {
-            // Same designer-only, write-nothing rules as field provenance.
-            if role != "designer" {
-                return Err(FORBIDDEN);
-            }
-            if expected_revision.is_some_and(|revision| revision != form.revision) {
-                return Err(super::provenance::OVERRIDES_STALE);
-            }
-            super::provenance::overrides(&tx, &app, &form, &query)?
-        }
+        Action::LayerLabelOverrides(_) => unreachable!("handled before full form load"),
         Action::History(query) => {
             // Reading history stays available to designers where the form is read-only.
             if role != "designer" {

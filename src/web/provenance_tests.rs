@@ -877,3 +877,35 @@ async fn layer_label_overrides_route_needs_a_scope_and_one_exact_query() {
         assert_eq!((refused.0, refused.1), (422, "invalid query"), "{query}");
     }
 }
+
+#[test]
+fn layer_label_overrides_ignores_corrupt_higher_layer_overlay() {
+    let (mut lab, alice) = layered();
+    relabel(&mut lab, &alice, Layer::Loc, STATUS, "Estado");
+    relabel(&mut lab, &alice, Layer::Dev, SERIAL, "Asset tag");
+    relabel(&mut lab, &alice, Layer::Cus, STATUS, "Condition");
+
+    // Store a schema-invalid JSON overlay at CUS (valid JSON for SQLite CHECK,
+    // invalid Overlay shape); lower-layer queries must never read or parse it.
+    lab.db
+        .execute(
+            "UPDATE overlays SET body='{\"unexpected\":true}' WHERE app='inventory' AND layer='CUS'",
+            [],
+        )
+        .unwrap();
+
+    let isv = ask_overrides(&mut lab, &alice, Layer::Isv).unwrap();
+    assert_eq!(isv["overrides"], json!([]));
+
+    let loc = ask_overrides(&mut lab, &alice, Layer::Loc).unwrap();
+    assert_eq!(override_ids(&loc), [STATUS]);
+    assert_eq!(loc["overrides"][0]["current_label"], "Estado");
+
+    let dev = ask_overrides(&mut lab, &alice, Layer::Dev).unwrap();
+    assert_eq!(override_ids(&dev), [SERIAL]);
+    assert_eq!(dev["overrides"][0]["current_label"], "Asset tag");
+
+    // Querying CUS itself still fails cleanly because CUS overlay is corrupt.
+    let cus = ask_overrides(&mut lab, &alice, Layer::Cus);
+    assert_eq!(status(cus), (500, "invalid stored layers"));
+}
