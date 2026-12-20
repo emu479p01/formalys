@@ -3657,10 +3657,10 @@ function fill(el, value) {
   await saveDone;
   await flush(16);
   assert(
-    !$("layer-overrides-banner").textContent.includes(
-      "revision " + revBeforeSave + ",",
+    $("layer-overrides-banner").textContent.includes(
+      "revision " + form.revision + ",",
     ),
-    "panel reflects newer revision after save completes",
+    "panel reflects newer committed revision after save completes",
   );
   // Delayed Refresh 503 error captured before layer switch is also ignored.
   let releaseDelayedErr;

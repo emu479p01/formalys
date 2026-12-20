@@ -906,12 +906,16 @@ fn layer_label_overrides_ignores_corrupt_higher_layer_overlay() {
     for field in form_json["fields"].as_array_mut().unwrap() {
         if field["id"] == cus_only_id {
             field["id"] = json!(null);
+            field["corrupt_num"] = json!("REPLACE_WITH_OUT_OF_RANGE_NUM");
         }
     }
+    let patched_body = form_json
+        .to_string()
+        .replace("\"REPLACE_WITH_OUT_OF_RANGE_NUM\"", "1e99999");
     lab.db
         .execute(
             "UPDATE forms SET body=? WHERE app='inventory'",
-            [form_json.to_string()],
+            [patched_body],
         )
         .unwrap();
 
