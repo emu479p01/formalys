@@ -380,3 +380,138 @@ permission or grant.
   switch, form switch, successful save and sign-out clear the pending set, with
   dirty-draft loss confirmation where applicable. Stale provenance responses from an
   earlier layer, revision, field or session are ignored.
+
+## 0.24 saved label overrides inventory
+
+Version 0.24 keeps web schema 9 with no database migration and adds no new role,
+permission or grant.
+
+`GET /api/layer-label-overrides?layer=L` is strictly read-only and designer-only.
+In one scoped read transaction (avoiding per-field `/api/field-provenance` N+1
+requests), it returns every saved local field label override on layer `L` for
+the authenticated session app's bound form.
+
+- **Query and method**: `layer` is required and must be one of `ISV`, `LOC`,
+  `DEV` or `CUS` (`deny_unknown_fields`). A missing `layer`, an unknown layer
+  name, or any extra or duplicate query parameter returns `422 "invalid query"`.
+  Only `GET` (and the matching `HEAD`) is routed; other methods return `405`.
+- **Headers and guards**:
+  - `X-Formalys-Scope` is required: omitting it returns `400 "scope required"`,
+    an invalid or duplicate header returns `400 "invalid scope"`, and a value
+    that does not match `<user>/<app>` returns `412 "session changed"`.
+  - `X-Formalys-Form-Revision` is optional: when present, it must be a positive
+    integer (`400 "invalid form revision"` otherwise), and a value that differs
+    from the saved `form.revision` returns
+    `409 "form changed, reload to see label overrides"`.
+  - Standard session cookie authentication (`401` without a valid session) and
+    Host/Origin guards apply.
+- **Role and binding**:
+  - Only a `designer` of the session app may call the endpoint, in `DEV`, `UAT`
+    or `PROD` (even when the form or selected layer is read-only). `viewer`
+    (with or without `editor`) and `app-admin` callers receive
+    `403 "permission denied"`.
+  - An app that is not bound to a shared core returns
+    `409 "form is not layered"`.
+- **Semantics and zero higher-layer disclosure**:
+  - Composes `through = stack.view(L, published)` using only layers `<= L`;
+    overlays and fields from any layer strictly above `L` (`> L`) are never
+    inspected or disclosed.
+  - Iterates `through.fields` in published view order (matching the Designer
+    field list):
+    - **Excludes owner definitions**: fields with `owner == L` are skipped, so
+      `layer=ISV` always returns `"overrides": []`.
+    - **Excludes options-only patches and unpatched fields**: when
+      `stack.patch(L, id)` has no `label` (`None`), the field is skipped even
+      when `options` is non-empty.
+    - **Includes all explicit label overrides on `L`**: every lower-layer field
+      (`owner < L`) whose patch on `L` sets `Some(current_label)` is returned,
+      including **redundant explicit overrides** where
+      `current_label == inherited_label.label` (`"redundant": true`).
+    - Computes `inherited_label` strictly from layers `owner..L`
+      (`owner <= l < L`, never touching `> L`): `label` is the label composed
+      immediately below `L`, and `layer` is the last layer `< L` (`owner` or a
+      lower overlay) that set it.
+    - Sets `redundant` to `current_label == inherited_label.label`.
+
+The response (`200 OK`) is deterministic and describes saved state only:
+
+```json
+{
+  "app": "helpdesk",
+  "core": "ticket",
+  "layer": "DEV",
+  "ok": true,
+  "overrides": [
+    {
+      "current_label": "Issue Summary",
+      "field": {
+        "id": "isv.ticket.subject",
+        "kind": "text",
+        "owner": "ISV",
+        "required": true
+      },
+      "inherited_label": {
+        "label": "Ticket Subject",
+        "layer": "LOC"
+      },
+      "redundant": false
+    }
+  ],
+  "revision": 4,
+  "saved_state": true,
+  "version": 1
+}
+```
+
+- When `L` has no saved local label overrides, `"overrides"` is `[]`.
+- `saved_state` is always `true`, and `revision` is the saved form revision.
+  Drafts never reach the server.
+- The response never contains record values, saved views, member names, other
+  apps' data, higher-layer fields or overlays, the app title or tokens.
+- The request is strictly read-only: it writes nothing to any table and records
+  zero audit events on both `200` and refusals (`400`, `401`, `403`, `409`,
+  `412`, `422`).
+- **0.24 UI hooks**:
+  - `request()` sends `X-Formalys-Form-Revision: String(saved.revision)` on
+    `layer-label-overrides?...` alongside `field-provenance?...`.
+  - Inside `.editor-pane`,
+    `section#layer-label-overrides-panel.layer-overrides-panel[aria-labelledby="layer-overrides-heading"]`
+    is shown when `formIsBound()` and hidden and reset for unbound forms, on
+    sign-out or when switching apps. It contains `h2#layer-overrides-heading`
+    (**Saved label overrides**), count badge
+    `span#layer-overrides-count.count-badge`,
+    `button#btn-layer-overrides-refresh[type=button]` (**Refresh**),
+    `p#layer-overrides-status[role=status][aria-live=polite]`,
+    `p#layer-overrides-error.inline-error[role=alert]`,
+    `p#layer-overrides-banner`, `p#layer-overrides-dirty-note`,
+    `p#layer-overrides-empty`, and
+    `ol#layer-overrides-list[aria-label="Saved local label overrides"]`.
+  - The panel fetches `GET /api/layer-label-overrides?layer=<designerLayer>`
+    once when `switchDesignerLayer()` loads a layer on a bound form, after save,
+    reload, or conflict adopt/rebase, and on **Refresh** (never calling
+    `/api/field-provenance` per field). Responses or errors from an earlier
+    request sequence or mismatched `user/app/revision/designerLayer` scope are
+    discarded.
+  - Strictly read-only with no bulk write controls: loading, refreshing, or
+    opening history from the panel never mutates `draft`, `dirty` or
+    `draftInheritLabels` and never triggers `confirmLoss`. When `dirty` is true
+    and data is rendered, `#layer-overrides-dirty-note` displays
+    `"Your unsaved changes are not included."` Rows whose `field.id` is in
+    `draftInheritLabels` update in place to show `"Inheriting label on save"`
+    without re-fetching.
+  - Each item in `#layer-overrides-list` displays `current_label` (plus
+    `"Matches inherited"` when `redundant` is true, and
+    `"Inheriting label on save"` when staged in `draftInheritLabels`),
+    `Inherited: <inherited_label.label> (from <inherited_label.layer>)`,
+    monospace `<field.id>`, `Owner: <field.owner>`, and
+    `button.layer-override-history-btn[type=button]` (text **Layer history**,
+    `aria-label="Layer history for <current_label>"`,
+    `data-field-id="<field.id>"`). Clicking it calls `openFieldProvenance()` for
+    that field while keeping `draft` and `draftInheritLabels` intact, and
+    `closeFieldProvenance()` preserves focus return by `data-field-id`.
+  - Empty `overrides` shows `"No saved local label overrides on <layer>."` in
+    `#layer-overrides-empty`. `401` and `412` delegate to `failure(e)`; `409`
+    shows `"The saved form changed. Reload the form to see current label overrides."`;
+    `403` shows `"Only designers of this app can see label overrides."`; other
+    errors show `e.message || "Could not load label overrides."` with
+    **Refresh** kept enabled for retry.
