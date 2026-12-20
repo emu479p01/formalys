@@ -2,16 +2,18 @@
 # Isolated Docker Compose acceptance check of an extracted Compose Home kit.
 #
 # Verifies the adjacent SHA-256 file, extracts ARCHIVE into a fresh temporary
-# directory, and runs a uniquely named Compose project against a local rootful
-# engine. The service stays on 127.0.0.1:18443. Health, TLS, login, record
-# persistence, restart and stopped backup are checked with the kit CA.
-# The designer key is captured to a private file and never printed.
-# Certificate verification is never disabled.
+# directory, and always runs static kit checks. If Docker Compose is available,
+# `docker compose config` is also checked. When a local rootful engine is
+# present, a uniquely named Compose project is started. The service stays on
+# 127.0.0.1:18443. Health, TLS, login, record persistence, restart and stopped
+# backup are checked with the kit CA. The designer key is captured to a private
+# file and never printed. Certificate verification is never disabled.
 #
 # If 127.0.0.1:18443 is occupied, or the Docker engine is remote or rootless,
-# the script refuses to run and does not touch the listener or foreign
+# the live checks refuse to run and do not touch the listener or foreign
 # resources. Cleanup removes only this project's containers, network, volume
-# and locally built image.
+# and locally built image. Without a Docker engine, the script stops after the
+# static and staged checks.
 #
 # Usage: scripts/test-compose.sh ARCHIVE
 set -euo pipefail
@@ -99,40 +101,11 @@ compose() {
 
 [[ $(uname -s) == Linux ]] || die "this check supports Linux only"
 [[ $(uname -m) == x86_64 ]] || die "this check supports Linux x86-64 only"
-need_cmd docker
 need_cmd curl
 need_cmd python3
 need_cmd tar
 need_cmd sha256sum
 need_cmd gzip
-docker compose version >/dev/null 2>&1 || die "Docker Compose v2 is required"
-
-if [[ -n ${DOCKER_HOST:-} && ${DOCKER_HOST} != unix://* ]]; then
-  die "refusing remote Docker engine"
-fi
-if [[ -n ${DOCKER_CONTEXT:-} ]]; then
-  ctx_host=$(docker context inspect "$DOCKER_CONTEXT" --format '{{.Endpoints.docker.Host}}' 2>/dev/null) \
-    || die "could not inspect Docker context"
-  [[ $ctx_host == unix://* ]] || die "refusing remote Docker engine"
-fi
-engine_host=$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null) \
-  || die "could not inspect the local Docker engine"
-[[ $engine_host == unix://* ]] || die "refusing remote Docker engine"
-docker info >/dev/null 2>&1 || die "local Docker engine is unavailable"
-sec_opts=$(docker info --format '{{json .SecurityOptions}}' 2>/dev/null) || die "docker info failed"
-[[ $sec_opts != *rootless* ]] || die "refusing rootless Docker engine"
-ostype=$(docker info --format '{{.OSType}}' 2>/dev/null) || die "docker info failed"
-[[ $ostype == linux ]] || die "refusing non-Linux Docker engine"
-arch=$(docker info --format '{{.Architecture}}' 2>/dev/null) || true
-if [[ -n $arch && $arch != x86_64 && $arch != amd64 ]]; then
-  die "refusing non-amd64 Docker engine"
-fi
-pass "local rootful Docker engine"
-
-if port_busy; then
-  die "127.0.0.1:$PORT is already in use; not touching it"
-fi
-pass "loopback port is free"
 
 # ---- safe extraction ------------------------------------------------------
 
@@ -146,6 +119,7 @@ allowed = {
     f"{name}/compose.yaml",
     f"{name}/Dockerfile",
     f"{name}/.dockerignore",
+    f"{name}/.env.example",
     f"{name}/entrypoint.sh",
     f"{name}/formalys-home",
     f"{name}/formalys-web",
@@ -156,6 +130,7 @@ required = {
     f"{name}/compose.yaml",
     f"{name}/Dockerfile",
     f"{name}/.dockerignore",
+    f"{name}/.env.example",
     f"{name}/entrypoint.sh",
     f"{name}/formalys-home",
     f"{name}/formalys-web",
@@ -193,11 +168,11 @@ mkdir -- "$work/extract"
 tar --no-same-owner -xzf "$archive_dir/$base" -C "$work/extract"
 pkg="$work/extract/$name"
 [[ -d $pkg && ! -L $pkg ]] || die "extracted package directory is missing"
-for f in compose.yaml Dockerfile .dockerignore entrypoint.sh formalys-home formalys-web LICENSE README.md; do
+for f in compose.yaml Dockerfile .dockerignore .env.example entrypoint.sh formalys-home formalys-web LICENSE README.md; do
   [[ -f $pkg/$f && ! -L $pkg/$f ]] || die "extracted package is missing an expected file"
 done
 extra=$(find "$pkg" -mindepth 1 -maxdepth 1 ! -name compose.yaml ! -name Dockerfile \
-  ! -name .dockerignore ! -name entrypoint.sh ! -name formalys-home \
+  ! -name .dockerignore ! -name .env.example ! -name entrypoint.sh ! -name formalys-home \
   ! -name formalys-web ! -name LICENSE ! -name README.md | wc -l)
 [[ $extra -eq 0 ]] || die "extracted package contains an unexpected file"
 cmp --silent "$pkg/LICENSE" "$repo_license" \
@@ -206,9 +181,79 @@ cmp --silent "$pkg/LICENSE" "$repo_license" \
   || die "extracted package is missing an executable file"
 grep -Eq '^[[:space:]]*network_mode:[[:space:]]*host[[:space:]]*$' "$pkg/compose.yaml" \
   || die "compose.yaml does not use host networking"
-grep -Eq '127\.0\.0\.1:18443|formalys\.test:18443' "$pkg/compose.yaml" "$pkg/entrypoint.sh" \
+grep -Eq 'FORMALYS_ORIGIN' "$pkg/compose.yaml" || die "compose.yaml does not pass FORMALYS_ORIGIN"
+grep -Eq 'FORMALYS_MODE' "$pkg/compose.yaml" || die "compose.yaml does not pass FORMALYS_MODE"
+grep -Eq 'FORMALYS_LISTEN' "$pkg/compose.yaml" || die "compose.yaml does not pass FORMALYS_LISTEN"
+grep -Eq 'profiles:[[:space:]]*\["tunnel"\]' "$pkg/compose.yaml" \
+  || die "compose.yaml is missing the tunnel profile"
+grep -Eq 'cloudflare/cloudflared:[0-9]{4}\.[0-9]+\.[0-9]+' "$pkg/compose.yaml" \
+  || die "cloudflared image is not pinned by tag"
+grep -Eq 'tunnel --no-autoupdate run|"tunnel", "--no-autoupdate", "run"' "$pkg/compose.yaml" \
+  || die "cloudflared command is not tunnel --no-autoupdate run"
+grep -Eq 'TUNNEL_TOKEN' "$pkg/compose.yaml" || die "compose.yaml does not pass TUNNEL_TOKEN"
+grep -Eq 'cap_drop:' "$pkg/compose.yaml" || die "compose.yaml does not drop capabilities"
+grep -Eq 'no-new-privileges:true' "$pkg/compose.yaml" \
+  || die "compose.yaml does not set no-new-privileges"
+grep -Eq 'FORMALYS_MODE|mode=="proxy"|mode == proxy' "$pkg/compose.yaml" \
+  || die "healthcheck does not handle proxy mode"
+grep -qx 'FORMALYS_ORIGIN=https://formalys.test:18443' "$pkg/.env.example" \
+  || die ".env.example is missing the default origin placeholder"
+grep -qx 'FORMALYS_MODE=tls' "$pkg/.env.example" \
+  || die ".env.example is missing the default mode placeholder"
+grep -qx 'FORMALYS_LISTEN=127.0.0.1:18443' "$pkg/.env.example" \
+  || die ".env.example is missing the default listen placeholder"
+grep -qx 'TUNNEL_TOKEN=replace-with-cloudflare-tunnel-token' "$pkg/.env.example" \
+  || die ".env.example is missing the tunnel token placeholder"
+if grep -Eq 'TUNNEL_TOKEN=eyJ|TUNNEL_TOKEN=[A-Za-z0-9_-]{40,}' "$pkg/.env.example"; then
+  die ".env.example must not contain a real tunnel token"
+fi
+[[ ! -e $pkg/.env ]] || die "extracted package must not contain a real .env file"
+grep -Eq '127\.0\.0\.1:18443|formalys\.test:18443' "$pkg/.env.example" "$pkg/entrypoint.sh" \
   >/dev/null || die "kit does not keep the loopback origin"
 pass "extracted package layout"
+
+if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+  docker compose -f "$pkg/compose.yaml" --project-directory "$pkg" config >/dev/null \
+    || die "docker compose config failed"
+  docker compose -f "$pkg/compose.yaml" --project-directory "$pkg" --profile tunnel config >/dev/null \
+    || die "docker compose --profile tunnel config failed"
+  pass "docker compose config"
+else
+  echo "SKIP docker compose config: Docker Compose is unavailable"
+fi
+
+if ! command -v docker >/dev/null 2>&1; then
+  echo "SKIP live Compose checks: Docker Engine is not installed"
+  echo "PASS compose package static test: $name"
+  exit 0
+fi
+
+if [[ -n ${DOCKER_HOST:-} && ${DOCKER_HOST} != unix://* ]]; then
+  die "refusing remote Docker engine"
+fi
+if [[ -n ${DOCKER_CONTEXT:-} ]]; then
+  ctx_host=$(docker context inspect "$DOCKER_CONTEXT" --format '{{.Endpoints.docker.Host}}' 2>/dev/null) \
+    || die "could not inspect Docker context"
+  [[ $ctx_host == unix://* ]] || die "refusing remote Docker engine"
+fi
+engine_host=$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null) \
+  || die "could not inspect the local Docker engine"
+[[ $engine_host == unix://* ]] || die "refusing remote Docker engine"
+docker info >/dev/null 2>&1 || die "local Docker engine is unavailable"
+sec_opts=$(docker info --format '{{json .SecurityOptions}}' 2>/dev/null) || die "docker info failed"
+[[ $sec_opts != *rootless* ]] || die "refusing rootless Docker engine"
+ostype=$(docker info --format '{{.OSType}}' 2>/dev/null) || die "docker info failed"
+[[ $ostype == linux ]] || die "refusing non-Linux Docker engine"
+arch=$(docker info --format '{{.Architecture}}' 2>/dev/null) || true
+if [[ -n $arch && $arch != x86_64 && $arch != amd64 ]]; then
+  die "refusing non-amd64 Docker engine"
+fi
+pass "local rootful Docker engine"
+
+if port_busy; then
+  die "127.0.0.1:$PORT is already in use; not touching it"
+fi
+pass "loopback port is free"
 
 # Keep Compose from inheriting a caller project or file override.
 unset COMPOSE_FILE COMPOSE_PATH_SEPARATOR COMPOSE_PROFILES || true
