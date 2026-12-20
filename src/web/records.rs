@@ -354,7 +354,7 @@ impl Access<'_> {
                         )?;
                         if count == 1 {
                             let role = if g.editor { "editor" } else { "viewer" };
-                            db::drop_stale_link(db, &g.user, &self.app, role)?;
+                            db::drop_stale_link(db, &g.user, self.app, role)?;
                             Ok(json!({"ok":true}))
                         } else {
                             Err(FORBIDDEN)
