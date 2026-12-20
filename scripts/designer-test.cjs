@@ -443,6 +443,19 @@ let myAccessRequests = [];
 let myAccessDeferred = null;
 let myAccessNextError = null;
 let myAccessFixture = null;
+let mySessionsRequests = [];
+let mySessionsDeferred = null;
+let mySessionsNextError = null;
+let mySessionsFixture = null;
+let mySessionsSignOutRequests = [];
+let mySessionsSignOutDeferred = null;
+let mySessionsSignOutNextError = null;
+const buildMySessionsResponse = (overrides = {}) => ({
+  expires_at: 1_800_000_000,
+  expires_in_seconds: 1795,
+  other_active_sessions: 2,
+  ...overrides,
+});
 const buildMyAccessResponse = () => {
   const dev = contextEnv === "DEV";
   const admin = !!form.is_admin;
@@ -1385,6 +1398,62 @@ w.fetch = async (path, opts) => {
     }
     if (myAccessFixture) return finish(structuredClone(myAccessFixture));
     return finish(buildMyAccessResponse());
+  }
+  if (path === "/api/my-sessions") {
+    mySessionsRequests.push({
+      scope: opts.headers["X-Formalys-Scope"],
+      cache: opts.cache,
+    });
+    assert.equal(opts.headers["X-Formalys-Scope"], form.user + "/" + form.app);
+    assert.equal(opts.cache, "no-store");
+    const finish = (body, status = 200) => {
+      if (mySessionsDeferred) {
+        return new Promise((resolve) => {
+          mySessionsDeferred.push(() => resolve(send(body, status)));
+        });
+      }
+      return send(body, status);
+    };
+    if (mySessionsNextError) {
+      const err = mySessionsNextError;
+      mySessionsNextError = null;
+      return finish({ error: err.message }, err.status);
+    }
+    if (mySessionsFixture) return finish(structuredClone(mySessionsFixture));
+    return finish(buildMySessionsResponse());
+  }
+  if (path === "/api/my-sessions/sign-out-others") {
+    assert.equal(opts.method, "POST");
+    assert.equal(opts.headers["Content-Type"], "application/json");
+    const body = JSON.parse(opts.body || "{}");
+    mySessionsSignOutRequests.push({
+      scope: opts.headers["X-Formalys-Scope"],
+      body,
+    });
+    assert.equal(opts.headers["X-Formalys-Scope"], form.user + "/" + form.app);
+    const finish = (payload, status = 200) => {
+      if (mySessionsSignOutDeferred) {
+        return new Promise((resolve) => {
+          mySessionsSignOutDeferred.push(() => resolve(send(payload, status)));
+        });
+      }
+      return send(payload, status);
+    };
+    if (mySessionsSignOutNextError) {
+      const err = mySessionsSignOutNextError;
+      mySessionsSignOutNextError = null;
+      return finish({ error: err.message }, err.status);
+    }
+    const revoked =
+      mySessionsFixture?.other_active_sessions ??
+      buildMySessionsResponse().other_active_sessions;
+    return finish({
+      ok: true,
+      revoked,
+      expires_at: 1_800_000_000,
+      expires_in_seconds: 1790,
+      other_active_sessions: 0,
+    });
   }
   throw new Error("Unhandled fetch path: " + path);
 };
@@ -4579,7 +4648,41 @@ function fill(el, value) {
     );
   };
   const myAccessBefore = myAccessRequests.length;
+  const mySessionsBefore = mySessionsRequests.length;
   await openMyAccess();
+  assert.equal(
+    myAccessRequests.length,
+    myAccessBefore + 1,
+    "open my access loads my-access",
+  );
+  assert.equal(
+    mySessionsRequests.length,
+    mySessionsBefore + 1,
+    "open my access loads my-sessions independently",
+  );
+  assert(
+    $("my-sessions-summary").textContent.includes("GMT"),
+    "my sessions shows UTC expiry",
+  );
+  assert(
+    $("my-sessions-summary").textContent.includes("remaining"),
+    "my sessions shows remaining time",
+  );
+  assert(
+    $("my-sessions-summary").textContent.includes("2 other active sessions"),
+    "my sessions shows other session count",
+  );
+  assert(!$("btn-my-sessions-revoke").disabled, "other sessions enable revoke");
+  const sessionsNote = d.querySelector(".my-sessions-note");
+  assert(sessionsNote, "my sessions note present");
+  assert(
+    sessionsNote.textContent.includes("sharing this cookie"),
+    "note mentions shared cookie tabs",
+  );
+  assert(
+    sessionsNote.textContent.includes("does not rotate your access key"),
+    "note mentions no key rotation",
+  );
   assert(
     $("my-access-summary").textContent.includes("alice"),
     "my access shows user",
@@ -4615,6 +4718,16 @@ function fill(el, value) {
   );
   await click("btn-my-access-refresh");
   await flush(12);
+  assert.equal(
+    myAccessRequests.length,
+    myAccessBefore + 2,
+    "refresh loads my-access again",
+  );
+  assert.equal(
+    mySessionsRequests.length,
+    mySessionsBefore + 2,
+    "refresh loads my-sessions again",
+  );
   assert.equal($("form-title-input").value, dirtyTitle, "refresh preserves designer draft");
   if (catalogInput)
     assert.equal(catalogInput.value, dirtyCatalog, "refresh preserves catalog draft");
@@ -4647,7 +4760,24 @@ function fill(el, value) {
       $("my-access-error").textContent.includes("service unavailable"),
     "503 shows inline my access error",
   );
+  assert(
+    $("my-sessions-summary").textContent.includes("other active session"),
+    "my-access 503 does not erase my-sessions summary",
+  );
   myAccessNextError = null;
+  mySessionsNextError = { status: 503, message: "sessions unavailable" };
+  await click("btn-my-access-refresh");
+  await flush(12);
+  assert(
+    !$("my-sessions-error").hidden &&
+      $("my-sessions-error").textContent.includes("sessions unavailable"),
+    "my sessions 503 shows inline error",
+  );
+  assert(
+    $("my-access-summary").textContent.includes("alice"),
+    "my-sessions 503 does not erase my-access summary",
+  );
+  mySessionsNextError = null;
   await click("btn-my-access-refresh");
   await flush(12);
   assert($("my-access-error").hidden, "successful refresh clears my access error");
@@ -4757,6 +4887,173 @@ function fill(el, value) {
     pending412,
     "pending draft recovered after my-access 412",
   );
+  // My sessions: render, confirm flow, revoke POST, stale guards, draft preservation.
+  mySessionsFixture = buildMySessionsResponse({ other_active_sessions: 0 });
+  await openMyAccess();
+  await flush(12);
+  assert(
+    $("my-sessions-summary").textContent.includes("only this session"),
+    "zero other sessions copy",
+  );
+  assert($("btn-my-sessions-revoke").disabled, "zero other sessions disable revoke");
+  mySessionsFixture = buildMySessionsResponse({ other_active_sessions: 2 });
+  await click("btn-my-access-refresh");
+  await flush(12);
+  assert(!$("btn-my-sessions-revoke").disabled, "other sessions re-enable revoke");
+  const signOutBefore = mySessionsSignOutRequests.length;
+  await click("btn-my-sessions-revoke");
+  await flush(8);
+  assert.equal(
+    mySessionsSignOutRequests.length,
+    signOutBefore,
+    "revoke opens confirm without POST",
+  );
+  assert(!$("my-sessions-confirm").hidden, "confirm banner visible");
+  assert.equal(
+    d.activeElement,
+    $("btn-my-sessions-confirm-cancel"),
+    "revoke focuses cancel button",
+  );
+  await click("btn-my-sessions-confirm-cancel");
+  await flush(8);
+  assert($("my-sessions-confirm").hidden, "cancel hides confirm");
+  assert(
+    !$("my-access-panel").hidden,
+    "cancel keeps my access panel open",
+  );
+  assert.equal(
+    d.activeElement,
+    $("btn-my-sessions-revoke"),
+    "cancel returns focus to revoke",
+  );
+  await click("btn-my-sessions-revoke");
+  await flush(8);
+  $("my-access-heading").dispatchEvent(
+    new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+  );
+  await flush(8);
+  assert($("my-sessions-confirm").hidden, "Escape cancels confirm");
+  assert(
+    !$("my-access-panel").hidden,
+    "Escape on confirm keeps panel open",
+  );
+  assert.equal(
+    d.activeElement,
+    $("btn-my-sessions-revoke"),
+    "Escape on confirm focuses revoke",
+  );
+  fill($("form-title-input"), "Sessions draft keep");
+  const sessionsDraft = $("form-title-input").value;
+  await click("btn-my-sessions-revoke");
+  await flush(8);
+  await click("btn-my-sessions-confirm-yes");
+  await flush(16);
+  assert.equal(
+    mySessionsSignOutRequests.length,
+    signOutBefore + 1,
+    "confirm sends one sign-out POST",
+  );
+  assert.deepEqual(
+    mySessionsSignOutRequests[mySessionsSignOutRequests.length - 1].body,
+    { confirm: true },
+    "sign-out POST body exact",
+  );
+  assert(
+    $("my-sessions-summary").textContent.includes("only this session"),
+    "successful revoke shows zero others",
+  );
+  assert(!$("my-sessions-notice").hidden, "successful revoke shows notice");
+  assert($("btn-my-sessions-revoke").disabled, "revoke disabled after success");
+  assert.equal(
+    d.activeElement,
+    $("my-sessions-heading"),
+    "successful revoke focuses sessions heading",
+  );
+  assert.equal($("form-title-input").value, sessionsDraft, "revoke preserves designer draft");
+  mySessionsFixture = buildMySessionsResponse({ other_active_sessions: 1 });
+  await click("btn-my-access-refresh");
+  await flush(12);
+  const priorSummary = $("my-sessions-summary").textContent;
+  const signOutAtErr = mySessionsSignOutRequests.length;
+  await click("btn-my-sessions-revoke");
+  await flush(8);
+  mySessionsSignOutNextError = { status: 503, message: "revoke failed" };
+  await click("btn-my-sessions-confirm-yes");
+  await flush(16);
+  assert.equal(
+    mySessionsSignOutRequests.length,
+    signOutAtErr + 1,
+    "503 revoke sends exactly one POST",
+  );
+  assert(
+    !$("my-sessions-error").hidden &&
+      $("my-sessions-error").textContent.includes("revoke failed"),
+    "503 revoke shows error",
+  );
+  assert.equal(
+    $("my-sessions-summary").textContent,
+    priorSummary,
+    "503 revoke preserves prior summary",
+  );
+  assert(!$("btn-my-sessions-revoke").disabled, "503 revoke re-enables controls");
+  mySessionsSignOutNextError = null;
+  mySessionsDeferred = [];
+  mySessionsFixture = {
+    ...buildMySessionsResponse({ other_active_sessions: 9 }),
+    expires_in_seconds: 42,
+  };
+  $("btn-my-access-refresh").click();
+  await flush(4);
+  const resolveStaleSessions200 = mySessionsDeferred.shift();
+  mySessionsDeferred = null;
+  mySessionsFixture = buildMySessionsResponse({ other_active_sessions: 1 });
+  await click("btn-my-access-refresh");
+  await flush(12);
+  resolveStaleSessions200();
+  await flush(12);
+  assert(
+    !$("my-sessions-summary").textContent.includes("9 other active sessions"),
+    "stale sessions 200 ignored after newer refresh",
+  );
+  mySessionsDeferred = [];
+  mySessionsNextError = { status: 401, message: "stale sessions 401" };
+  $("btn-my-access-refresh").click();
+  await flush(4);
+  const resolveSessions401 = mySessionsDeferred.shift();
+  mySessionsDeferred = null;
+  await closeMyAccess();
+  resolveSessions401();
+  await flush(12);
+  assert($("view-login").hidden, "stale my-sessions 401 ignored after close");
+  await openMyAccess();
+  await flush(12);
+  mySessionsNextError = { status: 401, message: "sign in required" };
+  await click("btn-my-access-refresh");
+  await flush(12);
+  assert(!$("view-login").hidden, "401 my-sessions refresh signs user out");
+  assert(
+    $("login-notice").textContent.includes("Draft held"),
+    "401 my-sessions preserves pending draft via failure()",
+  );
+  mySessionsNextError = null;
+  await login();
+  await flush(24);
+  assert.equal(
+    $("form-title-input").value,
+    sessionsDraft,
+    "pending draft recovered after my-sessions 401",
+  );
+  mySessionsFixture = buildMySessionsResponse({ other_active_sessions: 1 });
+  await openMyAccess();
+  await flush(12);
+  mySessionsNextError = { status: 412, message: "session changed" };
+  await click("btn-my-access-refresh");
+  await flush(12);
+  assert(!$("view-login").hidden, "412 my-sessions refresh signs user out");
+  mySessionsNextError = null;
+  await login();
+  await flush(24);
+  mySessionsFixture = buildMySessionsResponse({ other_active_sessions: 0 });
   // Escape outside #my-access-panel must NOT close it or steal focus; Escape inside MUST close & return focus.
   await openMyAccess();
   $("form-title-input").focus();
@@ -5056,7 +5353,7 @@ function fill(el, value) {
   formBoundLayers = null;
   formLayerTitles = { ISV: null, LOC: null, DEV: null, CUS: null };
   console.log(
-    "DOM pass: Designer, form history, catalog settings, choice/reference, compatible field evolution with records, stable field IDs with reorder, bound form layers, field layer history, saved label overrides inventory, inherited label revert draft, core version review, My access read-only session panel, Records transfer, CSV import, App Admin, App Admin viewer lifecycle, record sort, record reports, record summary, summary field filter, saved record views",
+    "DOM pass: Designer, form history, catalog settings, choice/reference, compatible field evolution with records, stable field IDs with reorder, bound form layers, field layer history, saved label overrides inventory, inherited label revert draft, core version review, My access read-only session panel, My sessions self-service revoke, Records transfer, CSV import, App Admin, App Admin viewer lifecycle, record sort, record reports, record summary, summary field filter, saved record views",
   );
 })().catch((e) => {
   console.error(e);
