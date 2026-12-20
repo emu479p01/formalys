@@ -2,6 +2,19 @@
 
 Older upgrade steps (schemas 5 to 7 and the 0.7 backup checks) are in [docs/upgrades.md](docs/upgrades.md). Each entry lists what changed in that version.
 
+## 0.32.0 — 2026-12-20
+
+Instance updates from the browser for locally granted designers.
+
+- The **Instance updates** panel checks releases, stages a signed download or uploaded bundle, and applies or rolls back an eligible version. It reconnects after a switch and shows the result.
+- A supervisor manages updates through a local Unix socket. A separate audit log records update activity and survives rollback. Update access starts empty and must be granted locally to a designer with `update-operator grant USER APP`.
+- Moving from 0.31 requires installing and selecting the 0.32 kit or image once. Browser rollback requires update-protocol-capable releases; use the stopped CLI to return to 0.31. See [upgrade notes](docs/upgrades.md).
+- The web process and supervisor share a Unix user. Separate users and sealed execution are planned for a later version.
+- CI now runs the Compose kit on a real Docker Engine, including an offline update.
+- Repository docs are English only; the Compose guide was rewritten.
+
+Checked with 282 Rust tests, the designer DOM suite, the browser update smoke (grant, upload, apply, rollback, failed-trial and crash recovery, revoke, audit), the CLI update test, the Home kit, recovery and Compose tests, live Docker Compose in CI, a security review and QA. Not run: a real browser session against a public release.
+
 ## 0.31.0 — 2026-12-20
 
 Signed releases and updates without editing version numbers on the server.

@@ -1872,10 +1872,14 @@ function validChoiceOptions(options) {
   }
   return true;
 }
-async function request(path, data) {
-  const headers = {};
-  if (saved && path !== "login") {
-    headers["X-Formalys-Scope"] = saved.user + "/" + saved.app;
+function sessionScope() {
+  return saved ? saved.user + "/" + saved.app : "";
+}
+async function request(path, data, options = {}) {
+  const headers = { ...options.headers };
+  const scope = sessionScope();
+  if (scope && path !== "login") {
+    headers["X-Formalys-Scope"] = scope;
     if (
       /^(records\?|views$|report(?:\/summary)?\?|field-provenance\?|layer-label-overrides\?)/.test(
         path,
@@ -1883,7 +1887,7 @@ async function request(path, data) {
     )
       headers["X-Formalys-Form-Revision"] = String(saved.revision);
   }
-  const opts = { headers, cache: "no-store" };
+  const opts = { headers, cache: "no-store", signal: options.signal };
   if (data) {
     headers["Content-Type"] = "application/json";
     if (path === "form" && savedFormUsesFieldIds())
@@ -1917,6 +1921,7 @@ function resetRecordsQueryState() {
   recordsViewSaveOpen = false;
 }
 function signOut(message = "") {
+  resetInstanceUpdates();
   issuedMemberKey = null;
   reportReturnFocus = null;
   resetReportPanel();
@@ -2219,7 +2224,10 @@ async function load() {
     request("context"),
   ]);
   const scope = current.user + "/" + current.app;
-  if (saved && saved.user + "/" + saved.app !== scope) issuedMemberKey = null;
+  if (saved && sessionScope() !== scope) {
+    issuedMemberKey = null;
+    resetInstanceUpdates();
+  }
   appContext = ctx;
   const restore = pendingDraft;
   const sameAccount = restore?.user === current.user && restore.app === current.app;
@@ -2386,6 +2394,7 @@ async function load() {
       }
     }
   }
+  resumeInstanceUpdate();
   await audit();
 }
 function applyMenuTabs() {
@@ -5245,4 +5254,382 @@ document.addEventListener("keydown", (e) => {
   e.preventDefault();
   closeReport();
 });
+const UPDATE_RECEIPT = "formalys.updateReceipt";
+const UPDATE_ACTIVE = ["queued", "running"];
+const UPDATE_SWITCH = ["apply", "rollback"];
+const UPDATE_ERRORS = {
+  bad_request: "The update request was invalid.",
+  busy: "Another update is in progress. Check status before trying again.",
+  downgrade: "The target is below the highest healthy version.",
+  forbidden: "You do not have update access",
+  id_conflict: "The receipt ID is already in use.",
+  id_expired: "The update request expired.",
+  incompatible: "The release is incompatible with this instance or its installed kit.",
+  interrupted: "The update was interrupted.",
+  legacy_target: "This version requires the stopped CLI.",
+  network: "Could not reach the GitHub release source.",
+  no_space: "There is not enough disk space for the update.",
+  recovery_failed: "Recovery failed. Use the local CLI to recover the instance.",
+  snapshot_failed: "Could not create the update snapshot.",
+  stale_selection: "The running selection changed. Check status before trying again.",
+  storage: "The update service could not access its storage.",
+  timeout: "The update timed out.",
+  too_large: "The bundle exceeds the upload limit.",
+  trial_failed: "The selected version failed its health check.",
+  unsupported_media: "The upload was rejected. Select an update bundle.",
+  verification: "Release verification failed.",
+};
+let instanceUpdates;
+
+function updateMessage(id, value) {
+  if ($(id).textContent !== value) text(id, value);
+}
+function setUpdatePanel(open) {
+  show("instance-updates", open);
+  $("btn-instance-updates").setAttribute("aria-expanded", String(open));
+}
+function resetInstanceUpdates() {
+  clearTimeout(instanceUpdates?.timer);
+  instanceUpdates = null;
+  if ($("updates-confirm").open) $("updates-confirm").close();
+  $("updates-file").value = "";
+  $("updates-target").replaceChildren();
+  $("updates-summary").replaceChildren();
+  for (const id of ["updates-status", "updates-job", "updates-notes", "updates-release-detail"])
+    text(id, "");
+  for (const id of ["updates-actions", "updates-release-notes", "updates-release-detail",
+    "btn-updates-status", "btn-updates-reload"])
+    show(id, false);
+  setUpdatePanel(false);
+}
+function updateSessionCurrent(state) {
+  return instanceUpdates === state && state.scope === sessionScope();
+}
+function storeUpdateReceipt(state) {
+  try {
+    if (state.id)
+      sessionStorage.setItem(UPDATE_RECEIPT, JSON.stringify({ id: state.id, scope: state.scope }));
+    else
+      sessionStorage.removeItem(UPDATE_RECEIPT);
+  } catch {
+    // The open document can poll even if tab storage is disabled.
+  }
+}
+function resumeInstanceUpdate() {
+  const scope = sessionScope();
+  if (instanceUpdates || !scope) return;
+  instanceUpdates = { scope };
+  let receipt;
+  try {
+    receipt = JSON.parse(sessionStorage.getItem(UPDATE_RECEIPT));
+  } catch {
+    return;
+  }
+  if (!receipt || receipt.scope !== scope || !/^\d+-[0-9a-f]{32}$/.test(receipt.id)) {
+    if (receipt) storeUpdateReceipt(instanceUpdates);
+    return;
+  }
+  instanceUpdates.id = receipt.id;
+  instanceUpdates.lastReply = Date.now();
+  setUpdatePanel(true);
+  void loadUpdateStatus(instanceUpdates);
+}
+function updateJobLabel(job) {
+  const state = job.state[0].toUpperCase() + job.state.slice(1);
+  const parts = [job.phase === job.state ? state : state + " (" + job.phase + ")"];
+  if (job.target) parts.push("Target " + job.target);
+  if (job.active_version) parts.push("Running " + job.active_version);
+  if (job.error) parts.push(UPDATE_ERRORS[job.error] || "The update failed.");
+  return parts.join(" · ");
+}
+function renderUpdateJob(job) {
+  updateMessage("updates-job", job ? updateJobLabel(job) : "");
+  show("btn-updates-reload", job?.state === "succeeded" && UPDATE_SWITCH.includes(job.op));
+}
+function versionBelow(version, minimum) {
+  return version.localeCompare(minimum, "en", { numeric: true }) < 0;
+}
+function renderUpdateStatus(data) {
+  const candidates = data.staged.filter(({ eligible, version }) => eligible && version !== data.current);
+  const target = $("updates-target");
+  const selected = target.value;
+  target.replaceChildren(...candidates.map(({ version }) => {
+    const option = el("option", "", version);
+    option.value = version;
+    return option;
+  }));
+  if (candidates.some(({ version }) => version === selected)) target.value = selected;
+  const staged = data.staged.map(({ version, source, eligible }) =>
+    version + " (" + source + (eligible ? "" : ", ineligible") + ")",
+  );
+  $("updates-summary").replaceChildren(
+    myAccessSummaryRow("Running version", data.current || "Unknown"),
+    myAccessSummaryRow("Previous version", data.previous?.version || "None"),
+    myAccessSummaryRow("Highest healthy version", data.highest_healthy || "None"),
+    myAccessSummaryRow("Latest checked version", data.latest?.version || "None"),
+    myAccessSummaryRow("Staged versions", staged.join(", ") || "None"),
+    myAccessSummaryRow("Last switch result", data.last_switch ? updateJobLabel(data.last_switch) : "None"),
+  );
+  const release = data.latest;
+  const newer = release && versionBelow(data.current || "0.0.0", release.version);
+  const releaseDetail = release && (
+    typeof data.runner === "string" && versionBelow(data.runner, release.min_runner)
+      ? "This release requires kit version " + release.min_runner + " or newer."
+      : !newer
+        ? "No newer eligible release was found."
+        : !release.eligible
+          ? "The latest release is ineligible for this instance. It requires kit version " + release.min_runner + " or newer and a compatible schema."
+          : ""
+  );
+  text("updates-release-detail", releaseDetail || "");
+  show("updates-release-detail", !!releaseDetail);
+  text("updates-notes", release?.notes || "");
+  show("updates-release-notes", !!release?.notes);
+  renderUpdateJob(data.job);
+}
+function syncUpdateActions(state) {
+  const data = state.data;
+  const locked = !data || state.submitting || state.loading || !!state.id ||
+    UPDATE_ACTIVE.includes(data.job?.state);
+  show("updates-actions", !!data);
+  $("btn-updates-check").disabled = locked;
+  $("btn-updates-upload").disabled = locked;
+  $("btn-updates-fetch").disabled = locked || !data.latest?.eligible;
+  $("updates-target").disabled = locked || !$("updates-target").value;
+  $("btn-updates-apply").disabled = locked || !data.current || !$("updates-target").value;
+  $("btn-updates-rollback").disabled = locked || !data.current || !data.previous?.eligible;
+}
+function scheduleUpdatePoll(state, delay) {
+  clearTimeout(state.timer);
+  state.timer = setTimeout(() => {
+    state.timer = null;
+    void loadUpdateStatus(state);
+  }, delay);
+}
+function updateUnavailable(state, message) {
+  state.data = null;
+  $("updates-summary").replaceChildren();
+  show("updates-release-notes", false);
+  show("updates-release-detail", false);
+  renderUpdateJob(null);
+  updateMessage("updates-status", message);
+}
+function retryUpdateStatus(state, delay = 10_000) {
+  if (!state.id) {
+    show("btn-updates-status", true);
+  } else if (Date.now() - state.lastReply >= 300_000) {
+    updateMessage("updates-status", "Could not confirm the result. Receipt ID " + state.id);
+    show("btn-updates-status", true);
+  } else {
+    const remaining = 300_000 - (Date.now() - state.lastReply);
+    scheduleUpdatePoll(state, Math.min(delay, remaining));
+  }
+}
+async function loadUpdateStatus(state) {
+  if (!updateSessionCurrent(state) || state.loading || state.submitting) return;
+  state.loading = true;
+  show("btn-updates-status", false);
+  syncUpdateActions(state);
+  if (!state.data && !state.id) updateMessage("updates-status", "Loading update status…");
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10_000);
+  try {
+    const data = await request(
+      state.id ? "updates?" + new URLSearchParams({ id: state.id }) : "updates",
+      undefined,
+      { signal: controller.signal },
+    );
+    if (!updateSessionCurrent(state)) return;
+    state.data = data;
+    if (state.id && data.job?.id !== state.id) {
+      renderUpdateStatus({ ...data, job: null });
+      updateMessage("updates-status", "Waiting for receipt " + state.id + "…");
+      retryUpdateStatus(state, 2_000);
+      return;
+    }
+    updateMessage("updates-status", "");
+    renderUpdateStatus(data);
+    if (UPDATE_ACTIVE.includes(data.job?.state)) {
+      state.lastReply = Date.now();
+      scheduleUpdatePoll(state, 2_000);
+    } else if (state.id) {
+      state.id = null;
+      storeUpdateReceipt(state);
+    }
+  } catch (error) {
+    if (!updateSessionCurrent(state)) return;
+    if ([401, 412].includes(error.status)) return failure(error);
+    if (error.status === 403) {
+      updateUnavailable(state, "You do not have update access");
+    } else if (error.status === 404 && state.id) {
+      updateMessage("updates-status", "Waiting for receipt " + state.id + "…");
+      retryUpdateStatus(state, 2_000);
+    } else {
+      const message = error.status === 503
+        ? "Updates are not available on this instance"
+        : "Could not reach the update service.";
+      if (state.id) {
+        state.data = null;
+        updateMessage("updates-status", message + " · Waiting for receipt " + state.id + "…");
+      } else {
+        updateUnavailable(state, message);
+      }
+      retryUpdateStatus(state);
+    }
+  } finally {
+    clearTimeout(timeout);
+    state.loading = false;
+    if (updateSessionCurrent(state)) syncUpdateActions(state);
+  }
+}
+function uploadUpdateBundle(state, file) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/updates/upload");
+    xhr.timeout = 125_000;
+    xhr.setRequestHeader("X-Formalys-Scope", sessionScope());
+    xhr.setRequestHeader("X-Formalys-Update-Id", state.id);
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.responseType = "json";
+    xhr.upload.onprogress = (event) => {
+      if (updateSessionCurrent(state))
+        updateMessage("updates-status", "Uploaded " + event.loaded.toLocaleString() +
+          " of " + file.size.toLocaleString() + " bytes.");
+    };
+    xhr.upload.onload = () => {
+      if (updateSessionCurrent(state))
+        updateMessage("updates-status", "Upload sent. Waiting for verification…");
+    };
+    xhr.onload = () => {
+      if (xhr.status === 202 && xhr.response) resolve(xhr.response);
+      else reject(Object.assign(new Error(xhr.response?.error), { status: xhr.status }));
+    };
+    xhr.onerror = xhr.ontimeout = xhr.onabort = () => reject(new Error("Upload interrupted"));
+    // The browser sets Origin and Content-Length for the same-origin File upload.
+    xhr.send(file);
+  });
+}
+async function submitInstanceUpdate(state, op, body) {
+  if (!updateSessionCurrent(state) || state.submitting || state.loading || state.id || !state.data ||
+      UPDATE_ACTIVE.includes(state.data.job?.state)) return;
+  const random = crypto.getRandomValues(new Uint8Array(16));
+  const hex = Array.from(random, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  state.id = Math.floor(Date.now() / 1000) + "-" + hex;
+  state.submitting = true;
+  storeUpdateReceipt(state);
+  syncUpdateActions(state);
+  renderUpdateJob(null);
+  updateMessage("updates-status", op === "upload" ? "Uploading bundle…" : "Submitting update request…");
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10_000);
+  let poll = true;
+  try {
+    const job = op === "upload"
+      ? await uploadUpdateBundle(state, body)
+      : await request("updates/" + op, body, {
+        headers: { "X-Formalys-Update-Id": state.id },
+        signal: controller.signal,
+      });
+    if (!updateSessionCurrent(state)) return;
+    renderUpdateJob(job);
+    updateMessage("updates-status", "");
+  } catch (error) {
+    if (!updateSessionCurrent(state)) return;
+    if ([401, 412].includes(error.status)) return failure(error);
+    if (error.status >= 400 && error.status < 500 && error.status !== 408) {
+      poll = false;
+      state.id = null;
+      storeUpdateReceipt(state);
+      if (error.status === 403) {
+        updateUnavailable(state, "You do not have update access");
+      } else {
+        updateMessage("updates-status", UPDATE_ERRORS[error.message] || "The update request was rejected.");
+        if (error.status === 409) {
+          state.data = null;
+          show("btn-updates-status", true);
+        }
+      }
+    } else {
+      updateMessage("updates-status", "Waiting for receipt " + state.id + "…");
+    }
+  } finally {
+    clearTimeout(timeout);
+    state.submitting = false;
+    if (updateSessionCurrent(state)) {
+      syncUpdateActions(state);
+      if (poll) {
+        state.lastReply = Date.now();
+        scheduleUpdatePoll(state, 2_000);
+      }
+    }
+  }
+}
+function confirmInstanceSwitch(op, trigger) {
+  const state = instanceUpdates;
+  const version = op === "apply" ? $("updates-target").value : state.data.previous.version;
+  const ifCurrent = state.data.current;
+  const dialog = $("updates-confirm");
+  const action = op === "apply" ? "Apply" : "Roll back to";
+  text("updates-confirm-heading", action + " version " + version + "?");
+  text("updates-confirm-text", "The instance will restart and be briefly unavailable." +
+    (op === "rollback" ? " Current records will be kept." : ""));
+  text("btn-updates-confirm", action + " " + version);
+  const form = dialog.querySelector("form");
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    const confirm = event.submitter === $("btn-updates-confirm");
+    dialog.close();
+    if (confirm && updateSessionCurrent(state) && state.data?.current === ifCurrent && !trigger.disabled) {
+      $("instance-updates-heading").focus();
+      void submitInstanceUpdate(state, op, { version, if_current: ifCurrent, confirm: true });
+    }
+  };
+  dialog.showModal();
+  $("btn-updates-cancel").focus();
+}
+on("btn-instance-updates", () => {
+  const open = $("instance-updates").hidden;
+  setUpdatePanel(open);
+  if (!open) return;
+  resumeInstanceUpdate();
+  $("instance-updates-heading").focus();
+  const state = instanceUpdates;
+  if (state && !state.timer && $("btn-updates-status").hidden) void loadUpdateStatus(state);
+});
+on("btn-updates-close", () => {
+  setUpdatePanel(false);
+  $("btn-instance-updates").focus();
+});
+on("btn-updates-status", () => {
+  instanceUpdates.lastReply = Date.now();
+  void loadUpdateStatus(instanceUpdates);
+});
+on("btn-updates-check", () => void submitInstanceUpdate(instanceUpdates, "check", {}));
+on("btn-updates-fetch", () => {
+  void submitInstanceUpdate(instanceUpdates, "fetch", { version: instanceUpdates.data.latest.version });
+});
+on("btn-updates-upload", () => $("updates-file").click());
+$("updates-file").addEventListener("change", (event) => {
+  const file = event.target.files[0];
+  event.target.value = "";
+  if (file && instanceUpdates && !$("btn-updates-upload").disabled)
+    void submitInstanceUpdate(instanceUpdates, "upload", file);
+});
+on("btn-updates-apply", (event) => confirmInstanceSwitch("apply", event.currentTarget));
+on("btn-updates-rollback", (event) => confirmInstanceSwitch("rollback", event.currentTarget));
+on("btn-updates-reload", () => {
+  if (hasDraftChanges() || pendingDraft) {
+    updateMessage("updates-status", "Save or discard your unsaved changes before reloading.");
+    return;
+  }
+  window.location.reload();
+});
+$("instance-updates").addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  event.stopPropagation();
+  if ($("updates-confirm").open) return;
+  event.preventDefault();
+  $("btn-updates-close").click();
+});
+
 start();

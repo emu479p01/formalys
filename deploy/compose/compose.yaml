@@ -13,8 +13,9 @@ services:
     # Host networking and no published ports: the server listens on the
     # configured address, default 127.0.0.1:18443.
     network_mode: host
-    # formalys-web has no signal handler, so it must not run as PID 1.
+    # The supervisor runs in the foreground; init reaps children and forwards signals.
     init: true
+    stop_grace_period: 90s
     cap_drop:
       - ALL
     security_opt:
@@ -36,7 +37,7 @@ services:
       interval: 5s
       timeout: 10s
       retries: 10
-      start_period: 90s
+      start_period: 120s
 
   cloudflared:
     profiles: ["tunnel"]

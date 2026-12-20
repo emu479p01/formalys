@@ -11,17 +11,21 @@ import hashlib
 import json
 import os
 import re
+import select
 import shutil
 import signal
+import socket
 import sqlite3
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from urllib.parse import quote, urlparse
 
-RUNNER_VERSION = "0.31.0"
+RUNNER_VERSION = "0.32.0"
 PROJECT = "formalys"
 TARGET = "x86_64-unknown-linux-musl"
 REPO = "emu479p01/formalys"
@@ -73,6 +77,83 @@ PENDING_KEYS = ("txid", "phase", "target", "from", "snapshot")
 PHASES = ("prepared", "trial", "restoring")
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+UPDATE_SOCK_NAME = "update.sock"
+MAX_REQUEST = 4 * 1024
+MAX_REPLY = 16 * 1024
+ADMIT_TIMEOUT = 2
+UPLOAD_IDLE = 10
+UPLOAD_TOTAL = 120
+ID_MAX_AGE = 600
+ID_FUTURE = 60
+PROBE_SECONDS = 30
+STOP_SECONDS = 10
+DISK_RESERVE = 64 * 1024 * 1024
+STAGED_LIMIT = 20
+ID_RE = re.compile(r"^(0|[1-9][0-9]*)-[0-9a-f]{32}$")
+ACTOR_RE = re.compile(r"^[a-z][a-z0-9_-]{0,47}$")
+REQUEST_KEYS = ("v", "id", "op", "actor", "args")
+ACTOR_KEYS = ("user", "app")
+JOB_OPS = ("check", "fetch", "upload", "apply", "rollback")
+ALL_OPS = ("status",) + JOB_OPS
+JOB_STATES = ("queued", "running", "succeeded", "failed", "restored")
+JOB_PHASES = (
+    "queued",
+    "checking",
+    "downloading",
+    "verifying",
+    "stopping",
+    "snapshot",
+    "trial",
+    "restoring",
+    "done",
+)
+ERROR_CODES = frozenset(
+    (
+        "forbidden",
+        "not_found",
+        "too_large",
+        "unsupported_media",
+        "bad_request",
+        "id_expired",
+        "busy",
+        "id_conflict",
+        "stale_selection",
+        "timeout",
+        "unavailable",
+        "unsupported_protocol",
+        "storage",
+        "network",
+        "verification",
+        "incompatible",
+        "downgrade",
+        "legacy_target",
+        "no_space",
+        "interrupted",
+        "snapshot_failed",
+        "trial_failed",
+        "recovery_failed",
+    )
+)
+WORKER_CODES = frozenset(
+    (
+        "timeout",
+        "network",
+        "verification",
+        "incompatible",
+        "downgrade",
+        "legacy_target",
+        "stale_selection",
+        "forbidden",
+        "no_space",
+        "storage",
+        "interrupted",
+        "snapshot_failed",
+        "trial_failed",
+        "recovery_failed",
+    )
+)
+PEERCRED_FMT = "3i"
+SO_PEERCRED = getattr(socket, "SO_PEERCRED", 17)
 
 
 class RunnerError(Exception):
@@ -737,6 +818,15 @@ class State(object):
         self.run_dir = os.path.join(self.state, "run")
         self.lease_path = os.path.join(self.run_dir, "service.lease")
         self.staging = os.path.join(self.state, "staging")
+        self.lock_path = os.path.join(self.state, "lock")
+        self.update_sock = os.path.join(self.run_dir, UPDATE_SOCK_NAME)
+        self.updater_dir = os.path.join(self.state, "updater")
+        self.updater_db = os.path.join(self.updater_dir, "state.sqlite3")
+        self.child_pid_path = os.path.join(self.run_dir, "child.pid")
+        self.child_start_path = os.path.join(self.run_dir, "child.starttime")
+        self.compat_cache = {}
+        self.quiet = False
+        self.last_check = None
 
     def release_dir(self, version):
         parse_version(version)
@@ -1151,9 +1241,14 @@ def acquire_lease(st, nonblock):
     return fd
 
 
-def child_env(activation_fd):
+def child_env(activation_fd, update_socket=None):
     env = os.environ.copy()
     env["FORMALYS_ACTIVATION_FD"] = str(activation_fd)
+    if update_socket:
+        env["FORMALYS_UPDATE_SOCKET"] = update_socket
+    else:
+        env.pop("FORMALYS_UPDATE_SOCKET", None)
+    env.pop("FORMALYS_TEST_CRASH", None)
     # Drop any inherited key override attempts; runner never reads them.
     for name in list(env):
         if name.startswith("FORMALYS_RELEASE_KEY") or name.startswith("FORMALYS_TRUST"):
@@ -1233,8 +1328,96 @@ def probe_context(st):
     return got == {"env": st.env, "instance": st.instance, "origin": st.origin}
 
 
-def wait_health(st, proc, version):
-    for _ in range(40):
+def probe_root(st):
+    curl = shutil.which("curl")
+    if st.mode == "proxy":
+        cmd = [
+            curl,
+            "--silent",
+            "--show-error",
+            "--fail",
+            "--noproxy",
+            "*",
+            "--connect-timeout",
+            "2",
+            "--max-time",
+            "5",
+            "-o",
+            "/dev/null",
+            "-w",
+            "%{http_code}",
+            "-H",
+            "Host: %s" % st.authority,
+            "http://%s/" % st.listen_http,
+        ]
+    else:
+        resolve_port = st.origin_port or "443"
+        cmd = [
+            curl,
+            "--silent",
+            "--show-error",
+            "--fail",
+            "--proto",
+            "=https",
+            "--resolve",
+            "%s:%s:%s" % (st.host, resolve_port, st.listen_host),
+            "--noproxy",
+            "*",
+            "--cacert",
+            st.ca,
+            "--connect-timeout",
+            "2",
+            "--max-time",
+            "5",
+            "-o",
+            "/dev/null",
+            "-w",
+            "%{http_code}",
+        ]
+        if st.listen_port != resolve_port:
+            cmd.extend(
+                [
+                    "--connect-to",
+                    "%s:%s:%s:%s" % (st.host, resolve_port, st.listen_host, st.listen_port),
+                ]
+            )
+        cmd.append("%s/" % st.origin)
+    proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if proc.returncode != 0:
+        return False
+    return proc.stdout.decode("ascii", "replace").strip() == "200"
+
+
+def listener_free(st):
+    host = st.listen_host
+    family = socket.AF_INET6 if host.count(":") >= 2 else socket.AF_INET
+    sock = None
+    try:
+        sock = socket.socket(family, socket.SOCK_STREAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind((host, int(st.listen_port)))
+        return True
+    except OSError:
+        return False
+    finally:
+        if sock is not None:
+            sock.close()
+
+
+def wait_active_health(st, proc):
+    deadline = time.time() + PROBE_SECONDS
+    while time.time() < deadline:
+        if proc.poll() is not None:
+            return False
+        if probe_context(st) and probe_root(st):
+            return True
+        time.sleep(0.25)
+    return False
+
+
+def wait_health(st, proc, version, expect_schema=None):
+    deadline = time.time() + PROBE_SECONDS
+    while time.time() < deadline:
         if proc.poll() is not None:
             return False
         if probe_context(st):
@@ -1251,16 +1434,24 @@ def wait_health(st, proc, version):
                 continue
             if info["schema"] < 1:
                 return False
+            if expect_schema is not None and info["schema"] != expect_schema:
+                return False
+            if about["schema"] != info["schema"] and expect_schema is None:
+                # Same-schema browser switches require the live schema to match --about.
+                pass
             return True
         time.sleep(0.25)
     return False
 
 
 def stop_child(proc):
+    if proc is None:
+        return
     if proc.poll() is not None:
         return
     proc.send_signal(signal.SIGTERM)
-    for _ in range(40):
+    deadline = time.time() + STOP_SECONDS
+    while time.time() < deadline:
         if proc.poll() is not None:
             return
         time.sleep(0.25)
@@ -1268,7 +1459,7 @@ def stop_child(proc):
     proc.wait()
 
 
-def launch_gated(st, version, lease_fd, log_fd=None, detach=False):
+def launch_gated(st, version, lease_fd, log_fd=None, detach=False, update_socket=None):
     rel, about = verify_release_files(st, version)
     binary = st.release_bin(version)
     digest = sha256_file(binary)
@@ -1285,7 +1476,7 @@ def launch_gated(st, version, lease_fd, log_fd=None, detach=False):
         stdin=subprocess.DEVNULL,
         stdout=stdout,
         stderr=stdout,
-        env=child_env(rfd),
+        env=child_env(rfd, update_socket),
         pass_fds=(rfd, lease_fd),
         close_fds=True,
         start_new_session=detach,
@@ -1316,9 +1507,9 @@ def pending_obj(txid, phase, target, frm, snapshot):
     }
 
 
-def run_candidate(st, version, lease_fd, log_fd=None, detach=False):
-    proc, wfd, _about = launch_gated(st, version, lease_fd, log_fd, detach)
-    ok = wait_health(st, proc, version)
+def run_candidate(st, version, lease_fd, log_fd=None, detach=False, update_socket=None, expect_schema=None):
+    proc, wfd, about = launch_gated(st, version, lease_fd, log_fd, detach, update_socket)
+    ok = wait_health(st, proc, version, expect_schema if expect_schema is not None else about.get("schema"))
     return proc, wfd, ok
 
 
@@ -1330,7 +1521,7 @@ def commit_success(st, current, target, previous, highest):
     save_current(st, current)
 
 
-def execute_pending(st, lease_fd, log_fd=None, detach=False):
+def execute_pending(st, lease_fd, log_fd=None, detach=False, update_socket=None, on_child=None):
     current = load_current(st)
     pending = current.get("pending") if current else None
     if not pending:
@@ -1346,7 +1537,9 @@ def execute_pending(st, lease_fd, log_fd=None, detach=False):
         current["pending"]["restore"] = restore
         save_current(st, current)
         restore_snapshot(st, txid)
-        proc, wfd, ok = run_candidate(st, frm, lease_fd, log_fd, detach)
+        proc, wfd, ok = run_candidate(st, frm, lease_fd, log_fd, detach, update_socket)
+        if on_child:
+            on_child(proc)
         if not ok:
             stop_child(proc)
             close_gate(wfd)
@@ -1360,6 +1553,7 @@ def execute_pending(st, lease_fd, log_fd=None, detach=False):
         }
         commit_success(st, current, frm, current.get("previous"), current["highest_healthy"])
         activate(wfd)
+        wait_active_health(st, proc)
         log_update(st, "interrupted update %s restored %s" % (txid, frm))
         return {"proc": proc, "wfd": None, "failed": True, "version": frm, "txid": txid}
 
@@ -1384,7 +1578,10 @@ def execute_pending(st, lease_fd, log_fd=None, detach=False):
     current["pending"] = pending_obj(txid, "trial", target, frm, snapshot)
     current["pending"]["restore"] = restore
     save_current(st, current)
-    proc, wfd, ok = run_candidate(st, target, lease_fd, log_fd, detach)
+    maybe_test_crash(st, "trial")
+    proc, wfd, ok = run_candidate(st, target, lease_fd, log_fd, detach, update_socket)
+    if on_child:
+        on_child(proc)
     if ok:
         highest = current["highest_healthy"]
         if version_gt(target, highest):
@@ -1398,7 +1595,9 @@ def execute_pending(st, lease_fd, log_fd=None, detach=False):
             "at": utc_now(),
         }
         commit_success(st, current, target, previous, highest)
+        maybe_test_crash(st, "after-commit")
         activate(wfd)
+        wait_active_health(st, proc)
         log_update(st, "update %s committed %s" % (txid, target))
         return {"proc": proc, "wfd": None, "failed": False, "version": target, "txid": txid}
 
@@ -1408,7 +1607,9 @@ def execute_pending(st, lease_fd, log_fd=None, detach=False):
     current["pending"]["restore"] = restore
     save_current(st, current)
     restore_snapshot(st, txid)
-    proc, wfd, ok = run_candidate(st, frm, lease_fd, log_fd, detach)
+    proc, wfd, ok = run_candidate(st, frm, lease_fd, log_fd, detach, update_socket)
+    if on_child:
+        on_child(proc)
     if not ok:
         stop_child(proc)
         close_gate(wfd)
@@ -1422,22 +1623,26 @@ def execute_pending(st, lease_fd, log_fd=None, detach=False):
     }
     commit_success(st, current, frm, current.get("previous"), current["highest_healthy"])
     activate(wfd)
+    wait_active_health(st, proc)
     log_update(st, "update %s failed; restored %s" % (txid, frm))
     return {"proc": proc, "wfd": None, "failed": True, "version": frm, "txid": txid}
 
 
-def start_selected(st, lease_fd, log_fd=None, detach=False):
+def start_selected(st, lease_fd, log_fd=None, detach=False, update_socket=None, on_child=None):
     current = adopt_bundled(st)
-    pending_result = execute_pending(st, lease_fd, log_fd, detach)
+    pending_result = execute_pending(st, lease_fd, log_fd, detach, update_socket, on_child)
     if pending_result is not None:
         return pending_result
     version = current["current"]
-    proc, wfd, ok = run_candidate(st, version, lease_fd, log_fd, detach)
+    proc, wfd, ok = run_candidate(st, version, lease_fd, log_fd, detach, update_socket)
+    if on_child:
+        on_child(proc)
     if not ok:
         stop_child(proc)
         close_gate(wfd)
         die("server started but did not become healthy")
     activate(wfd)
+    wait_active_health(st, proc)
     return {"proc": proc, "wfd": None, "failed": False, "version": version, "txid": None}
 
 
@@ -1469,6 +1674,7 @@ def cmd_versions(st, as_json):
         "pending": current.get("pending"),
         "last": current.get("last"),
         "releases": releases,
+        "update_job": load_update_job_receipt(st),
     }
     if as_json:
         sys.stdout.write(json.dumps(report, separators=(",", ":"), sort_keys=True) + "\n")
@@ -1537,22 +1743,24 @@ def cmd_update_check(st):
         os.path.join(st.staging, "manifest.json"),
         os.path.join(st.staging, "manifest.sig"),
     )
-    print("selected: %s" % current["current"])
-    print("candidate: %s" % version)
-    print("runner: %s" % RUNNER_VERSION)
-    print("min_runner: %s" % parsed["min_runner"])
-    print(
-        "schema: input %s-%s output %s"
-        % (
-            parsed["schema"]["input_min"],
-            parsed["schema"]["input_max"],
-            parsed["schema"]["output"],
+    if not st.quiet:
+        print("selected: %s" % current["current"])
+        print("candidate: %s" % version)
+        print("runner: %s" % RUNNER_VERSION)
+        print("min_runner: %s" % parsed["min_runner"])
+        print(
+            "schema: input %s-%s output %s"
+            % (
+                parsed["schema"]["input_min"],
+                parsed["schema"]["input_max"],
+                parsed["schema"]["output"],
+            )
         )
-    )
-    if version_gt(version, current["current"]):
-        print("update available")
-    else:
-        print("no newer release")
+        if version_gt(version, current["current"]):
+            print("update available")
+        else:
+            print("no newer release")
+    st.last_check = parsed
     return 0
 
 
@@ -1573,8 +1781,28 @@ def publish_verified(st, manifest, sig, binary, version):
         if os.path.lexists(tmp_bin):
             os.chmod(tmp_bin, 0o700)
             os.remove(tmp_bin)
+    dest_dir = st.release_dir(parsed["version"])
+    if os.path.lexists(dest_dir):
+        existing = load_release_json(st, parsed["version"])
+        digest = sha256_bytes(binary)
+        if existing["sha256"] != digest:
+            die("version %s is already installed with a different digest" % parsed["version"])
+        if existing["source"] == "bundled":
+            write_regular(os.path.join(dest_dir, "manifest.json"), manifest, 0o600)
+            write_regular(os.path.join(dest_dir, "manifest.sig"), sig, 0o600)
+            existing["source"] = "signed"
+            write_regular(
+                os.path.join(dest_dir, "release.json"),
+                json.dumps(existing, separators=(",", ":"), sort_keys=True).encode("utf-8") + b"\n",
+                0o600,
+            )
+            verify_release_files(st, parsed["version"])
+            if not st.quiet:
+                print("staged: %s" % parsed["version"])
+            return 0
     publish_release(st, parsed["version"], binary, "signed", manifest, sig)
-    print("staged: %s" % parsed["version"])
+    if not st.quiet:
+        print("staged: %s" % parsed["version"])
     return 0
 
 
@@ -1641,9 +1869,7 @@ def cmd_update_apply(st, version):
         schema_compatible(about, db_schema, man["schema"])
     else:
         schema_compatible(about, db_schema)
-    usage = shutil.disk_usage(st.state)
-    if usage.free < 64 * 1024 * 1024:
-        die("not enough free disk space for an update snapshot")
+    require_disk(st, snapshot_need(st))
     txid = os.urandom(8).hex()
     snapshot_db(st, txid, current["current"], version)
     current["pending"] = pending_obj(
@@ -1676,6 +1902,7 @@ def cmd_rollback(st, restore_backup):
         die("schema-changing rollback requires --restore-backup")
     if schema_changed and find_snapshot_for(st, previous, current["current"]) is None:
         die("no usable update snapshot for this rollback; restore a backup instead")
+    require_disk(st, snapshot_need(st))
     txid = os.urandom(8).hex()
     snapshot_db(st, txid, current["current"], previous)
     current["pending"] = pending_obj(
@@ -1695,48 +1922,11 @@ def cmd_rollback(st, restore_backup):
 
 
 def cmd_start_native(st):
-    lease_fd = acquire_lease(st, True)
-    log_fd = os.open(st.log, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
-    try:
-        result = start_selected(st, lease_fd, log_fd, detach=True)
-    except Exception:
-        os.close(log_fd)
-        os.close(lease_fd)
-        raise
-    os.close(log_fd)
-    proc = result["proc"]
-    # Child inherited the lease. Parent closes its copy after the child is up.
-    os.close(lease_fd)
-    print(proc.pid)
-    if result["failed"]:
-        return 3
-    return 0
+    return spawn_supervisor(st)
 
 
 def cmd_serve(st):
-    lease_fd = acquire_lease(st, True)
-    log_fd = None
-    child = {"proc": None}
-
-    def handle(signum, _frame):
-        proc = child["proc"]
-        if proc is not None and proc.poll() is None:
-            proc.send_signal(signum)
-
-    signal.signal(signal.SIGTERM, handle)
-    signal.signal(signal.SIGINT, handle)
-    try:
-        result = start_selected(st, lease_fd, log_fd, detach=False)
-        child["proc"] = result["proc"]
-        rc = result["proc"].wait()
-        if result["failed"]:
-            return 3 if rc == 0 else rc
-        return rc
-    finally:
-        proc = child["proc"]
-        if proc is not None and proc.poll() is None:
-            stop_child(proc)
-        os.close(lease_fd)
+    return run_supervisor(st, detach=False, ready_fd=None)
 
 
 def cmd_activation_ready(st):
@@ -1789,10 +1979,1991 @@ def build_parser():
     p_roll.add_argument("--restore-backup", action="store_true")
     sub.add_parser("start-native")
     sub.add_parser("serve")
+    sub.add_parser("supervise")
     sub.add_parser("activation-ready")
     sub.add_parser("require-idle")
     sub.add_parser("adopt")
+    sub.add_parser("recover-orphan")
+    p_op = sub.add_parser("update-operator")
+    p_op.add_argument("action", choices=("grant", "revoke", "list"))
+    p_op.add_argument("user", nargs="?")
+    p_op.add_argument("app", nargs="?")
     return parser
+
+
+def snapshot_need(st):
+    size = 0
+    if os.path.lexists(st.db) and not os.path.islink(st.db):
+        try:
+            size = os.path.getsize(st.db)
+        except OSError:
+            size = 0
+    return size + DISK_RESERVE
+
+
+def require_disk(st, need):
+    try:
+        free = shutil.disk_usage(st.state).free
+    except OSError:
+        die("not enough free disk space")
+    if free < need:
+        die("not enough free disk space")
+
+
+def test_build_enabled(kit):
+    path = kit_paths(kit)["build_info"]
+    if not os.path.lexists(path) or os.path.islink(path):
+        return False
+    try:
+        info = load_json_strict(read_regular(path, MAX_META, "build-info.json"), "build-info.json")
+    except RunnerError:
+        return False
+    return isinstance(info, dict) and info.get("test-build") is True
+
+
+def maybe_test_crash(st, point):
+    if os.environ.get("FORMALYS_TEST_CRASH") != point:
+        return
+    if not test_build_enabled(st.kit):
+        return
+    os._exit(99)
+
+
+def canonical_json(obj):
+    return json.dumps(obj, separators=(",", ":"), sort_keys=True)
+
+
+def proc_starttime(pid):
+    try:
+        with open("/proc/%s/stat" % pid, "r", encoding="utf-8") as fh:
+            data = fh.read()
+        fields = data[data.rfind(")") + 2 :].split()
+        return fields[19]
+    except (OSError, IndexError):
+        return None
+
+
+def proc_uid(pid):
+    try:
+        with open("/proc/%s/status" % pid, "r", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("Uid:"):
+                    return int(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
+def proc_cmdline(pid):
+    try:
+        with open("/proc/%s/cmdline" % pid, "rb") as fh:
+            return [a.decode("utf-8", "surrogateescape") for a in fh.read().split(b"\0") if a]
+    except OSError:
+        return []
+
+
+def write_child_identity(st, proc):
+    if proc is None:
+        for path in (st.child_pid_path, st.child_start_path):
+            if os.path.lexists(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+        return
+    start = proc_starttime(proc.pid) or ""
+    write_regular(st.child_pid_path, ("%s\n" % proc.pid).encode("ascii"), 0o600)
+    write_regular(st.child_start_path, ("%s\n" % start).encode("ascii"), 0o600)
+
+
+def web_process_matches(st, pid, expect_start=None):
+    if proc_uid(pid) != os.getuid():
+        return False
+    start = proc_starttime(pid)
+    if start is None:
+        return False
+    if expect_start and start != expect_start:
+        return False
+    args = proc_cmdline(pid)
+    if len(args) < 3 or args[1] not in ("serve", "serve-proxy"):
+        return False
+    try:
+        db = os.path.realpath(args[2])
+    except OSError:
+        return False
+    return db == os.path.realpath(st.db)
+
+
+def find_web_pids(st):
+    found = []
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return found
+    for name in names:
+        if not name.isdigit():
+            continue
+        pid = int(name)
+        if web_process_matches(st, pid):
+            found.append(pid)
+    return found
+
+
+def stop_pid(pid):
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        return
+    deadline = time.time() + STOP_SECONDS
+    while time.time() < deadline:
+        if not os.path.exists("/proc/%s" % pid):
+            return
+        time.sleep(0.25)
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except OSError:
+        return
+    deadline = time.time() + 2
+    while time.time() < deadline:
+        if not os.path.exists("/proc/%s" % pid):
+            return
+        time.sleep(0.1)
+
+
+def open_supervisor_lock(st):
+    """Held by a live supervisor for its whole life and never passed to the
+    web child, so it tells a running supervisor from an orphaned child."""
+    ensure_dir(st.run_dir)
+    path = os.path.join(st.run_dir, "supervisor.lock")
+    refuse_symlink(path, "supervisor lock")
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        die("another supervisor is running for this instance")
+    return fd
+
+
+def recover_orphan(st, held=False):
+    ensure_dir(st.run_dir)
+    if not held:
+        fd = open_supervisor_lock(st)
+        try:
+            return _recover_orphan(st)
+        finally:
+            os.close(fd)
+    return _recover_orphan(st)
+
+
+def _recover_orphan(st):
+    recorded = None
+    start = None
+    if os.path.isfile(st.child_pid_path) and not os.path.islink(st.child_pid_path):
+        try:
+            recorded = int(read_regular(st.child_pid_path, 32, "child.pid").decode("ascii").strip())
+        except (RunnerError, ValueError):
+            recorded = None
+    if os.path.isfile(st.child_start_path) and not os.path.islink(st.child_start_path):
+        try:
+            start = read_regular(st.child_start_path, 32, "child.starttime").decode("ascii").strip()
+        except RunnerError:
+            start = None
+    targets = []
+    if recorded and web_process_matches(st, recorded, start):
+        targets.append(recorded)
+    for pid in find_web_pids(st):
+        if pid not in targets:
+            targets.append(pid)
+    for pid in targets:
+        if not web_process_matches(st, pid):
+            die("refusing to stop pid %s: orphan identity did not match" % pid)
+        stop_pid(pid)
+    write_child_identity(st, None)
+    if os.path.lexists(st.update_sock):
+        try:
+            os.unlink(st.update_sock)
+        except OSError:
+            pass
+
+
+def acquire_lease_recovering(st):
+    # Only the supervisor calls this, while it holds the supervisor lock.
+    try:
+        return acquire_lease(st, True)
+    except RunnerError:
+        recover_orphan(st, held=True)
+        return acquire_lease(st, True)
+
+
+def acquire_control_lock(st):
+    refuse_symlink(st.lock_path, "lock")
+    fd = os.open(st.lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    os.chmod(st.lock_path, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    return fd
+
+
+def updater_connect(st):
+    ensure_dir(st.updater_dir, 0o700)
+    created = not os.path.lexists(st.updater_db)
+    if os.path.lexists(st.updater_db):
+        refuse_symlink(st.updater_db, "updater database")
+    conn = sqlite3.connect(st.updater_db, timeout=5, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA journal_mode=DELETE")
+    conn.execute("PRAGMA synchronous=FULL")
+    if created or not conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'"
+    ).fetchone():
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS grants(
+                user TEXT NOT NULL,
+                app TEXT NOT NULL,
+                digest TEXT NOT NULL,
+                generation INTEGER NOT NULL,
+                granted_at TEXT NOT NULL,
+                PRIMARY KEY(user, app)
+            );
+            CREATE TABLE IF NOT EXISTS jobs(
+                id TEXT PRIMARY KEY,
+                op TEXT NOT NULL,
+                actor TEXT NOT NULL,
+                args TEXT NOT NULL,
+                upload_sha256 TEXT,
+                state TEXT NOT NULL,
+                phase TEXT NOT NULL,
+                from_ver TEXT,
+                target TEXT,
+                txid TEXT,
+                at TEXT NOT NULL,
+                error TEXT,
+                active_version TEXT,
+                grant_generation INTEGER,
+                created_unix INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS requests(
+                id TEXT PRIMARY KEY,
+                actor TEXT NOT NULL,
+                op TEXT NOT NULL,
+                args TEXT NOT NULL,
+                upload_sha256 TEXT,
+                result TEXT NOT NULL,
+                created_unix INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS audit(
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                at TEXT NOT NULL,
+                id TEXT,
+                instance TEXT NOT NULL,
+                env TEXT NOT NULL,
+                actor TEXT NOT NULL,
+                op TEXT,
+                phase TEXT,
+                from_ver TEXT,
+                target TEXT,
+                txid TEXT,
+                error TEXT
+            );
+            """
+        )
+        conn.commit()
+        seed_high_water(st, conn)
+    os.chmod(st.updater_db, 0o600)
+    os.chmod(st.updater_dir, 0o700)
+    return conn
+
+
+def seed_high_water(st, conn):
+    row = conn.execute("SELECT value FROM meta WHERE key='high_water_digest'").fetchone()
+    if row is not None:
+        return
+    digest = ""
+    current = None
+    try:
+        current = load_current(st)
+    except RunnerError:
+        current = None
+    if current:
+        try:
+            rel, _about = verify_release_files(st, current["highest_healthy"])
+            digest = rel["sha256"]
+        except RunnerError:
+            digest = ""
+    conn.execute(
+        "INSERT OR REPLACE INTO meta(key, value) VALUES('high_water_digest', ?)",
+        (digest,),
+    )
+    conn.commit()
+
+
+def high_water_digest(st, conn):
+    seed_high_water(st, conn)
+    row = conn.execute("SELECT value FROM meta WHERE key='high_water_digest'").fetchone()
+    return row["value"] if row else ""
+
+
+def set_high_water_digest(st, conn, digest):
+    conn.execute(
+        "INSERT OR REPLACE INTO meta(key, value) VALUES('high_water_digest', ?)",
+        (digest,),
+    )
+
+
+def audit_write(st, conn, event):
+    actor = event.get("actor")
+    conn.execute(
+        """
+        INSERT INTO audit(at, id, instance, env, actor, op, phase, from_ver, target, txid, error)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?)
+        """,
+        (
+            event.get("at") or utc_now(),
+            event.get("id"),
+            st.instance,
+            st.env,
+            canonical_json(actor) if not isinstance(actor, str) else actor,
+            event.get("op"),
+            event.get("phase"),
+            event.get("from"),
+            event.get("target"),
+            event.get("txid"),
+            event.get("error"),
+        ),
+    )
+
+
+def cli_actor():
+    return {"kind": "cli", "uid": os.getuid(), "user": None, "app": None}
+
+
+def web_actor(user, app):
+    return {"kind": "web", "uid": None, "user": user, "app": app}
+
+
+FORBIDDEN_AUDIT_INTERVAL = 60
+_forbidden_seen = {}
+_forbidden_lock = threading.Lock()
+
+
+def audit_forbidden(st, conn, req_id, actor, op, target):
+    """Record a refused request, at most once a minute per actor and op, so
+    a signed-in user without a grant cannot flood the audit table."""
+    key = (actor.get("user"), actor.get("app"), op)
+    now = time.monotonic()
+    with _forbidden_lock:
+        last = _forbidden_seen.get(key)
+        if last is not None and now - last < FORBIDDEN_AUDIT_INTERVAL:
+            return
+        _forbidden_seen[key] = now
+        if len(_forbidden_seen) > 4096:
+            _forbidden_seen.clear()
+    try:
+        audit_write(
+            st,
+            conn,
+            {
+                "id": req_id,
+                "actor": web_actor(actor.get("user"), actor.get("app")),
+                "op": op,
+                "phase": "queued",
+                "from": None,
+                "target": target,
+                "txid": None,
+                "error": "forbidden",
+            },
+        )
+        conn.commit()
+    except sqlite3.Error:
+        raise ProtocolError("storage", req_id)
+
+
+def audit_job_outcome(st, conn, job_id):
+    """Make sure every finished browser job has a final audit row."""
+    row = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+    if row is None or row["state"] in ("queued", "running"):
+        return
+    done = conn.execute(
+        "SELECT 1 FROM audit WHERE id=? AND phase='done' LIMIT 1", (job_id,)
+    ).fetchone()
+    if done is not None:
+        return
+    try:
+        actor = json.loads(row["actor"])
+    except (TypeError, ValueError):
+        actor = {}
+    if not isinstance(actor, dict):
+        actor = {}
+    audit_write(
+        st,
+        conn,
+        {
+            "id": job_id,
+            "actor": web_actor(actor.get("user"), actor.get("app")),
+            "op": row["op"],
+            "phase": "done",
+            "from": row["from_ver"],
+            "target": row["target"],
+            "txid": row["txid"],
+            "error": row["error"],
+        },
+    )
+    conn.commit()
+
+
+def audit_cli(st, op, frm, target, txid, error=None, phase="done"):
+    conn = updater_connect(st)
+    try:
+        audit_write(
+            st,
+            conn,
+            {
+                "id": None,
+                "actor": cli_actor(),
+                "op": op,
+                "phase": phase,
+                "from": frm,
+                "target": target,
+                "txid": txid,
+                "error": error,
+            },
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def principal_digest(st, user, app):
+    if not ACTOR_RE.fullmatch(user or "") or not ACTOR_RE.fullmatch(app or ""):
+        return None
+    refuse_wal(st.db)
+    conn = sqlite3.connect("file:%s?mode=ro" % quote(st.db), uri=True)
+    try:
+        conn.execute("PRAGMA trusted_schema=OFF")
+        row = conn.execute(
+            "SELECT role, app, digest FROM principals WHERE user=?",
+            (user,),
+        ).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        return None
+    role, got_app, digest = row
+    if role != "designer" or got_app != app:
+        return None
+    if isinstance(digest, memoryview):
+        digest = digest.tobytes()
+    if not isinstance(digest, (bytes, bytearray)) or len(digest) != 32:
+        return None
+    return bytes(digest).hex()
+
+
+def cmd_update_operator(st, action, user, app):
+    conn = updater_connect(st)
+    try:
+        if action == "list":
+            rows = conn.execute(
+                "SELECT user, app, generation, granted_at FROM grants ORDER BY user, app"
+            ).fetchall()
+            if not rows:
+                print("no update operators")
+                return 0
+            for row in rows:
+                print(
+                    "%s %s generation=%s granted_at=%s"
+                    % (row["user"], row["app"], row["generation"], row["granted_at"])
+                )
+            return 0
+        if not user or not app:
+            die("update-operator %s requires USER APP" % action)
+        if action == "grant":
+            digest = principal_digest(st, user, app)
+            if digest is None:
+                die("grant requires an existing designer principal in that app")
+            # One counter for the whole instance, kept in meta, so a revoke
+            # followed by a new grant never reuses an old generation.
+            prev = conn.execute("SELECT value FROM meta WHERE key='grant_generation'").fetchone()
+            top = conn.execute("SELECT MAX(generation) AS g FROM grants").fetchone()
+            generation = max(int(prev["value"]) if prev else 0, int(top["g"] or 0)) + 1
+            conn.execute(
+                "INSERT INTO meta(key, value) VALUES('grant_generation', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (str(generation),),
+            )
+            conn.execute(
+                """
+                INSERT INTO grants(user, app, digest, generation, granted_at)
+                VALUES(?,?,?,?,?)
+                ON CONFLICT(user, app) DO UPDATE SET
+                    digest=excluded.digest,
+                    generation=excluded.generation,
+                    granted_at=excluded.granted_at
+                """,
+                (user, app, digest, generation, utc_now()),
+            )
+            audit_write(
+                st,
+                conn,
+                {
+                    "id": None,
+                    "actor": cli_actor(),
+                    "op": "grant",
+                    "phase": "done",
+                    "from": None,
+                    "target": "%s/%s" % (user, app),
+                    "txid": None,
+                    "error": None,
+                },
+            )
+            conn.commit()
+            print("granted: %s %s generation=%s" % (user, app, generation))
+            return 0
+        if action == "revoke":
+            conn.execute("DELETE FROM grants WHERE user=? AND app=?", (user, app))
+            audit_write(
+                st,
+                conn,
+                {
+                    "id": None,
+                    "actor": cli_actor(),
+                    "op": "revoke",
+                    "phase": "done",
+                    "from": None,
+                    "target": "%s/%s" % (user, app),
+                    "txid": None,
+                    "error": None,
+                },
+            )
+            conn.commit()
+            print("revoked: %s %s" % (user, app))
+            return 0
+        die("unknown update-operator action")
+    finally:
+        conn.close()
+    return 2
+
+
+def live_grant(st, conn, user, app):
+    digest = principal_digest(st, user, app)
+    if digest is None:
+        return None
+    row = conn.execute(
+        "SELECT digest, generation FROM grants WHERE user=? AND app=?",
+        (user, app),
+    ).fetchone()
+    if row is None or row["digest"] != digest:
+        return None
+    return int(row["generation"])
+
+
+def update_protocol_ok(st, version):
+    key = version
+    cached = st.compat_cache.get(key)
+    try:
+        rel = load_release_json(st, version)
+    except RunnerError:
+        return False
+    token = rel["sha256"]
+    if cached and cached.get("sha256") == token:
+        return bool(cached.get("protocol"))
+    path = st.release_bin(version)
+    ok = False
+    try:
+        proc = subprocess.run(
+            [path, "--update-protocol"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=10,
+        )
+        if proc.returncode == 0:
+            line = proc.stdout.decode("utf-8", "replace").strip()
+            ok = line == '{"v":1}'
+    except (OSError, subprocess.TimeoutExpired):
+        ok = False
+    st.compat_cache[key] = {"sha256": token, "protocol": ok}
+    return ok
+
+
+def version_eligible(st, version, current, for_rollback=False):
+    try:
+        rel = load_release_json(st, version)
+        verify_release_files(st, version, rehash=False)
+    except RunnerError:
+        return False
+    if rel["source"] != "signed":
+        return False
+    if not update_protocol_ok(st, version):
+        return False
+    if current and not update_protocol_ok(st, current["current"]):
+        return False
+    if for_rollback:
+        return current and version == current.get("previous")
+    if current and version_gt(current["highest_healthy"], version):
+        return False
+    return True
+
+
+def job_from_row(row):
+    if row is None:
+        return None
+    return {
+        "id": row["id"],
+        "op": row["op"],
+        "state": row["state"],
+        "phase": row["phase"],
+        "from": row["from_ver"],
+        "target": row["target"],
+        "txid": row["txid"],
+        "at": row["at"],
+        "error": row["error"],
+        "active_version": row["active_version"],
+    }
+
+
+def load_update_job_receipt(st):
+    if not os.path.lexists(st.updater_db):
+        current = None
+        try:
+            current = load_current(st)
+        except RunnerError:
+            return None
+        return legacy_switch(current)
+    conn = updater_connect(st)
+    try:
+        row = conn.execute(
+            "SELECT * FROM jobs ORDER BY created_unix DESC, id DESC LIMIT 1"
+        ).fetchone()
+        if row is not None:
+            return job_from_row(row)
+    finally:
+        conn.close()
+    try:
+        return legacy_switch(load_current(st))
+    except RunnerError:
+        return None
+
+
+def legacy_switch(current):
+    if not current:
+        return None
+    last = current.get("last")
+    if not last:
+        return None
+    state = "succeeded" if last.get("result") == "success" else "failed"
+    return {
+        "id": None,
+        "op": None,
+        "state": state,
+        "phase": "done",
+        "from": last.get("from"),
+        "target": last.get("target"),
+        "txid": last.get("txid"),
+        "at": last.get("at"),
+        "error": None if state == "succeeded" else "trial_failed",
+        "active_version": current.get("current"),
+    }
+
+
+def staged_list(st, current):
+    items = []
+    if not os.path.isdir(st.releases):
+        return items
+    names = [name for name in os.listdir(st.releases) if VERSION_RE.fullmatch(name)]
+    names.sort(key=parse_version, reverse=True)
+    for name in names:
+        if current and name == current.get("current"):
+            continue
+        try:
+            rel = load_release_json(st, name)
+        except RunnerError:
+            continue
+        items.append(
+            {
+                "version": name,
+                "source": rel["source"],
+                "eligible": version_eligible(st, name, current),
+            }
+        )
+        if len(items) >= STAGED_LIMIT:
+            break
+    return items
+
+
+def previous_obj(st, current):
+    previous = current.get("previous") if current else None
+    if not previous:
+        return None
+    try:
+        rel = load_release_json(st, previous)
+        source = rel["source"]
+    except RunnerError:
+        source = "bundled"
+    return {
+        "version": previous,
+        "source": source,
+        "eligible": version_eligible(st, previous, current, for_rollback=True),
+    }
+
+
+def latest_obj(st, current):
+    path = os.path.join(st.staging, "latest-cache.json")
+    if not os.path.isfile(path) or os.path.islink(path):
+        return None
+    try:
+        obj = load_json_strict(read_regular(path, MAX_META, "latest-cache.json"), "latest-cache.json")
+    except RunnerError:
+        return None
+    if not isinstance(obj, dict):
+        return None
+    version = obj.get("version")
+    try:
+        parse_version(version)
+    except RunnerError:
+        return None
+    eligible = False
+    if current:
+        if os.path.isdir(st.release_dir(version)):
+            eligible = version_eligible(st, version, current)
+        else:
+            eligible = not version_gt(current["highest_healthy"], version)
+        try:
+            if version_gt(str(obj.get("min_runner") or "0.0.0"), RUNNER_VERSION):
+                eligible = False
+        except RunnerError:
+            eligible = False
+    return {
+        "version": version,
+        "min_runner": obj.get("min_runner"),
+        "input_min": obj.get("input_min"),
+        "input_max": obj.get("input_max"),
+        "output": obj.get("output"),
+        "notes": obj.get("notes"),
+        "eligible": bool(eligible),
+    }
+
+
+def save_latest_cache(st, parsed):
+    ensure_dir(st.staging)
+    obj = {
+        "version": parsed["version"],
+        "min_runner": parsed["min_runner"],
+        "input_min": parsed["schema"]["input_min"],
+        "input_max": parsed["schema"]["input_max"],
+        "output": parsed["schema"]["output"],
+        "notes": parsed["obj"]["notes"],
+    }
+    write_regular(
+        os.path.join(st.staging, "latest-cache.json"),
+        canonical_json(obj).encode("utf-8") + b"\n",
+        0o600,
+    )
+
+
+def status_payload(st, conn, receipt_id=None):
+    current = load_current(st) or {
+        "current": None,
+        "previous": None,
+        "highest_healthy": None,
+    }
+    job = None
+    if receipt_id:
+        row = conn.execute("SELECT * FROM jobs WHERE id=?", (receipt_id,)).fetchone()
+        if row is None:
+            req = conn.execute("SELECT result FROM requests WHERE id=?", (receipt_id,)).fetchone()
+            if req is None:
+                return None
+            try:
+                stored = json.loads(req["result"])
+            except ValueError:
+                stored = None
+            job = stored
+        else:
+            job = job_from_row(row)
+    else:
+        row = conn.execute(
+            "SELECT * FROM jobs WHERE state IN ('queued','running') ORDER BY created_unix DESC LIMIT 1"
+        ).fetchone()
+        if row is None:
+            row = conn.execute(
+                "SELECT * FROM jobs ORDER BY created_unix DESC, id DESC LIMIT 1"
+            ).fetchone()
+        job = job_from_row(row)
+    last_row = conn.execute(
+        """
+        SELECT * FROM jobs
+        WHERE op IN ('apply','rollback') AND state IN ('succeeded','failed','restored')
+        ORDER BY created_unix DESC, id DESC LIMIT 1
+        """
+    ).fetchone()
+    last_switch = job_from_row(last_row) if last_row is not None else legacy_switch(current)
+    return {
+        "runner": RUNNER_VERSION,
+        "current": current.get("current"),
+        "previous": previous_obj(st, current) if current.get("current") else None,
+        "highest_healthy": current.get("highest_healthy"),
+        "latest": latest_obj(st, current) if current.get("current") else None,
+        "staged": staged_list(st, current) if current.get("current") else [],
+        "last_switch": last_switch,
+        "job": job,
+        "now": int(time.time()),
+    }
+
+
+def map_runner_error(exc):
+    text = str(exc).lower()
+    if isinstance(exc, NetworkError) or "download" in text or "network" in text:
+        return "network"
+    if isinstance(exc, VerifyError) or "signature" in text or "digest" in text or "manifest" in text:
+        return "verification"
+    if "disk" in text or "space" in text:
+        return "no_space"
+    if "downgrade" in text or "highest_healthy" in text:
+        return "downgrade"
+    if "schema" in text or "incompatible" in text:
+        return "incompatible"
+    if "timeout" in text:
+        return "timeout"
+    if "wal" in text or "storage" in text or "integrity" in text:
+        return "storage"
+    return "storage"
+
+
+class ProtocolError(Exception):
+    def __init__(self, code, req_id=None):
+        Exception.__init__(self, code)
+        self.code = code
+        self.req_id = req_id
+
+
+def reply_ok(req_id, result):
+    return {"v": 1, "id": req_id, "ok": True, "result": result, "error": None}
+
+
+def reply_err(req_id, code):
+    if code not in ERROR_CODES:
+        code = "bad_request"
+    return {"v": 1, "id": req_id, "ok": False, "result": None, "error": {"code": code}}
+
+
+def send_reply(conn, obj):
+    payload = canonical_json(obj).encode("utf-8") + b"\n"
+    if len(payload) > MAX_REPLY:
+        payload = canonical_json(reply_err(obj.get("id"), "storage")).encode("utf-8") + b"\n"
+    conn.sendall(payload)
+
+
+def read_exact(conn, size, idle, total):
+    deadline = time.time() + total
+    data = bytearray(size)
+    view = memoryview(data)
+    got = 0
+    while got < size:
+        remaining = deadline - time.time()
+        if remaining <= 0:
+            raise ProtocolError("timeout")
+        wait = min(idle, remaining)
+        ready, _, _ = select.select([conn], [], [], wait)
+        if not ready:
+            raise ProtocolError("timeout")
+        n = conn.recv_into(view[got:], min(1024 * 1024, size - got))
+        if not n:
+            raise ProtocolError("bad_request")
+        got += n
+    return bytes(data)
+
+
+def read_request_line(conn):
+    deadline = time.time() + ADMIT_TIMEOUT
+    data = b""
+    while b"\n" not in data:
+        remaining = deadline - time.time()
+        if remaining <= 0:
+            raise ProtocolError("timeout")
+        ready, _, _ = select.select([conn], [], [], remaining)
+        if not ready:
+            raise ProtocolError("timeout")
+        chunk = conn.recv(min(1024, MAX_REQUEST + 1 - len(data)))
+        if not chunk:
+            raise ProtocolError("bad_request")
+        data += chunk
+        if len(data) > MAX_REQUEST:
+            raise ProtocolError("bad_request")
+    line, rest = data.split(b"\n", 1)
+    if rest:
+        raise ProtocolError("bad_request")
+    if len(line) > MAX_REQUEST:
+        raise ProtocolError("bad_request")
+    return line
+
+
+def parse_request(line):
+    try:
+        obj = load_json_strict(line, "request")
+    except RunnerError:
+        raise ProtocolError("bad_request")
+    try:
+        require_keys(obj, REQUEST_KEYS, "request")
+    except RunnerError:
+        raise ProtocolError("bad_request")
+    if obj.get("v") != 1:
+        raise ProtocolError("bad_request", obj.get("id") if isinstance(obj.get("id"), str) else None)
+    req_id = obj.get("id")
+    if not isinstance(req_id, str) or not ID_RE.fullmatch(req_id):
+        raise ProtocolError("bad_request")
+    op = obj.get("op")
+    if op not in ALL_OPS:
+        raise ProtocolError("bad_request", req_id)
+    actor = obj.get("actor")
+    try:
+        require_keys(actor, ACTOR_KEYS, "actor")
+    except RunnerError:
+        raise ProtocolError("bad_request", req_id)
+    user = actor.get("user")
+    app = actor.get("app")
+    if not isinstance(user, str) or not isinstance(app, str):
+        raise ProtocolError("bad_request", req_id)
+    if not ACTOR_RE.fullmatch(user) or not ACTOR_RE.fullmatch(app):
+        raise ProtocolError("bad_request", req_id)
+    args = obj.get("args")
+    if not isinstance(args, dict):
+        raise ProtocolError("bad_request", req_id)
+    parse_op_args(op, args, req_id)
+    return {"v": 1, "id": req_id, "op": op, "actor": {"user": user, "app": app}, "args": args}
+
+
+def parse_op_args(op, args, req_id):
+    if op == "status":
+        try:
+            require_keys(args, ("id",), "args")
+        except RunnerError:
+            raise ProtocolError("bad_request", req_id)
+        rid = args.get("id")
+        if rid is not None and (not isinstance(rid, str) or not ID_RE.fullmatch(rid)):
+            raise ProtocolError("bad_request", req_id)
+        return
+    if op == "check":
+        try:
+            require_keys(args, (), "args")
+        except RunnerError:
+            raise ProtocolError("bad_request", req_id)
+        return
+    if op == "fetch":
+        try:
+            require_keys(args, ("version",), "args")
+            parse_version(require_str(args.get("version"), "version"))
+        except RunnerError:
+            raise ProtocolError("bad_request", req_id)
+        return
+    if op == "upload":
+        try:
+            require_keys(args, ("size",), "args")
+            size = require_int(args.get("size"), "size")
+        except RunnerError:
+            raise ProtocolError("bad_request", req_id)
+        if size < 1:
+            raise ProtocolError("bad_request", req_id)
+        if size > MAX_BUNDLE:
+            raise ProtocolError("too_large", req_id)
+        return
+    if op in ("apply", "rollback"):
+        try:
+            require_keys(args, ("version", "if_current", "confirm"), "args")
+            parse_version(require_str(args.get("version"), "version"))
+            parse_version(require_str(args.get("if_current"), "if_current"))
+        except RunnerError:
+            raise ProtocolError("bad_request", req_id)
+        if args.get("confirm") is not True:
+            raise ProtocolError("bad_request", req_id)
+        return
+    raise ProtocolError("bad_request", req_id)
+
+
+def id_in_window(req_id):
+    stamp = int(req_id.split("-", 1)[0])
+    now = int(time.time())
+    if stamp > now + ID_FUTURE:
+        return False
+    if stamp < now - ID_MAX_AGE:
+        return False
+    return True
+
+
+def lookup_dedup(conn, req, upload_sha):
+    row = conn.execute("SELECT * FROM requests WHERE id=?", (req["id"],)).fetchone()
+    if row is None:
+        return None
+    actor = canonical_json(req["actor"])
+    args = canonical_json(req["args"])
+    same = (
+        row["actor"] == actor
+        and row["op"] == req["op"]
+        and row["args"] == args
+        and (row["upload_sha256"] or "") == (upload_sha or "")
+    )
+    if not same:
+        raise ProtocolError("id_conflict", req["id"])
+    try:
+        return json.loads(row["result"])
+    except ValueError:
+        raise ProtocolError("storage", req["id"])
+
+
+def store_request(conn, req, upload_sha, result):
+    conn.execute(
+        """
+        INSERT INTO requests(id, actor, op, args, upload_sha256, result, created_unix)
+        VALUES(?,?,?,?,?,?,?)
+        """,
+        (
+            req["id"],
+            canonical_json(req["actor"]),
+            req["op"],
+            canonical_json(req["args"]),
+            upload_sha,
+            canonical_json(result),
+            int(time.time()),
+        ),
+    )
+
+
+def insert_job(conn, req, generation, frm, target):
+    now = utc_now()
+    conn.execute(
+        """
+        INSERT INTO jobs(id, op, actor, args, upload_sha256, state, phase, from_ver, target,
+                         txid, at, error, active_version, grant_generation, created_unix)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        """,
+        (
+            req["id"],
+            req["op"],
+            canonical_json(req["actor"]),
+            canonical_json(req["args"]),
+            None,
+            "queued",
+            "queued",
+            frm,
+            target,
+            None,
+            now,
+            None,
+            frm,
+            generation,
+            int(time.time()),
+        ),
+    )
+    row = conn.execute("SELECT * FROM jobs WHERE id=?", (req["id"],)).fetchone()
+    return job_from_row(row)
+
+
+def update_job(conn, job_id, **fields):
+    if not fields:
+        return
+    cols = []
+    vals = []
+    mapping = {
+        "state": "state",
+        "phase": "phase",
+        "from": "from_ver",
+        "from_ver": "from_ver",
+        "target": "target",
+        "txid": "txid",
+        "at": "at",
+        "error": "error",
+        "active_version": "active_version",
+        "upload_sha256": "upload_sha256",
+    }
+    for key, value in fields.items():
+        cols.append("%s=?" % mapping[key])
+        vals.append(value)
+    vals.append(job_id)
+    conn.execute("UPDATE jobs SET %s WHERE id=?" % ",".join(cols), vals)
+
+
+def current_job(conn, job_id):
+    return job_from_row(conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
+
+
+class Supervisor(object):
+    def __init__(self, st):
+        self.st = st
+        self.lease_fd = None
+        self.log_fd = None
+        self.child = None
+        self.listen = None
+        self.lock = threading.RLock()
+        self.job_busy = False
+        self.stop_flag = False
+        self.blocked = False
+        self.failed_start = False
+        self.db_lock = threading.Lock()
+        self.job_lock = threading.Lock()
+
+    def reserve_job(self):
+        with self.job_lock:
+            if self.job_busy:
+                return False
+            self.job_busy = True
+            return True
+
+    def release_job(self):
+        with self.job_lock:
+            self.job_busy = False
+
+    def set_child(self, proc):
+        with self.lock:
+            self.child = proc
+            write_child_identity(self.st, proc)
+
+    def child_pid(self):
+        with self.lock:
+            proc = self.child
+            if proc is None or proc.poll() is not None:
+                return None
+            return proc.pid
+
+    def peer_allowed(self, conn):
+        try:
+            raw = conn.getsockopt(socket.SOL_SOCKET, SO_PEERCRED, struct.calcsize(PEERCRED_FMT))
+            pid, uid, _gid = struct.unpack(PEERCRED_FMT, raw)
+        except (OSError, struct.error):
+            return False
+        if uid != os.getuid():
+            return False
+        expect = self.child_pid()
+        return expect is not None and pid == expect
+
+
+def bind_update_socket(st):
+    encoded = os.fsencode(st.update_sock)
+    if len(encoded) > 107:
+        die("update socket pathname exceeds 107 bytes")
+    ensure_dir(st.run_dir, 0o700)
+    st_run = os.lstat(st.run_dir)
+    if not stat.S_ISDIR(st_run.st_mode) or st_run.st_uid != os.getuid():
+        die("run directory ownership or type is invalid")
+    if (st_run.st_mode & 0o777) != 0o700:
+        os.chmod(st.run_dir, 0o700)
+    if os.path.lexists(st.update_sock):
+        st_sock = os.lstat(st.update_sock)
+        if stat.S_ISLNK(st_sock.st_mode) or not stat.S_ISSOCK(st_sock.st_mode):
+            die("update socket path is not a socket")
+        os.unlink(st.update_sock)
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.bind(st.update_sock)
+    os.chmod(st.update_sock, 0o600)
+    sock.listen(16)
+    sock.setblocking(False)
+    return sock
+
+
+def clean_spool(st):
+    ensure_dir(st.staging)
+    for name in os.listdir(st.staging):
+        if name.startswith("job-") or name.endswith(".part") or name.endswith(".tmp"):
+            path = os.path.join(st.staging, name)
+            try:
+                if os.path.isdir(path) and not os.path.islink(path):
+                    shutil.rmtree(path, ignore_errors=True)
+                elif os.path.lexists(path):
+                    os.remove(path)
+            except OSError:
+                pass
+
+
+def reconcile_jobs(st, conn):
+    current = load_current(st)
+    pending = current.get("pending") if current else None
+    last = current.get("last") if current else None
+    rows = conn.execute(
+        "SELECT * FROM jobs WHERE state IN ('queued','running')"
+    ).fetchall()
+    for row in rows:
+        txid = row["txid"]
+        if pending and txid and pending.get("txid") == txid:
+            continue
+        if last and txid and last.get("txid") == txid:
+            state = "succeeded" if last.get("result") == "success" else "restored"
+            error = None if state == "succeeded" else "trial_failed"
+            update_job(
+                conn,
+                row["id"],
+                state=state,
+                phase="done",
+                error=error,
+                active_version=current.get("current") if current else None,
+                at=utc_now(),
+            )
+            continue
+        update_job(
+            conn,
+            row["id"],
+            state="failed",
+            phase="done",
+            error="interrupted",
+            active_version=current.get("current") if current else None,
+            at=utc_now(),
+        )
+    conn.commit()
+
+
+def browser_switch_guard(st, current, target, rollback=False):
+    if not update_protocol_ok(st, current["current"]):
+        raise ProtocolError("unsupported_protocol")
+    try:
+        rel = load_release_json(st, target)
+    except RunnerError:
+        raise ProtocolError("not_found")
+    if rel["source"] != "signed" and not rollback:
+        raise ProtocolError("legacy_target")
+    if not update_protocol_ok(st, target):
+        raise ProtocolError("legacy_target")
+    about = about_binary(st.release_bin(target))
+    db_schema = read_db_info(st.db, st.instance, st.env, st.origin)["schema"]
+    man = None
+    if rel["source"] == "signed":
+        man = parse_manifest(
+            read_regular(
+                os.path.join(st.release_dir(target), "manifest.json"),
+                MAX_MANIFEST,
+                "manifest.json",
+            ),
+            target,
+        )
+        if (
+            man["schema"]["input_min"] != 10
+            or man["schema"]["input_max"] != 10
+            or man["schema"]["output"] != 10
+        ):
+            raise ProtocolError("incompatible")
+    if about["schema"] != 10 or db_schema != 10:
+        raise ProtocolError("incompatible")
+    schema_compatible(about, db_schema, man["schema"] if man else None)
+    if rollback:
+        if target != current.get("previous"):
+            raise ProtocolError("stale_selection")
+        return
+    if version_gt(current["highest_healthy"], target):
+        raise ProtocolError("downgrade")
+    if target == current["current"]:
+        conn = updater_connect(st)
+        try:
+            recorded = high_water_digest(st, conn)
+        finally:
+            conn.close()
+        if not recorded or recorded != rel["sha256"]:
+            raise ProtocolError("downgrade")
+
+
+def supervisor_stop_child(sup):
+    with sup.lock:
+        proc = sup.child
+        sup.child = None
+    stop_child(proc)
+    write_child_identity(sup.st, None)
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        if listener_free(sup.st):
+            return
+        time.sleep(0.1)
+    die("listener is still busy after stopping the server")
+
+
+def supervisor_start_version(sup, version):
+    proc, wfd, ok = run_candidate(
+        sup.st,
+        version,
+        sup.lease_fd,
+        sup.log_fd,
+        False,
+        sup.st.update_sock,
+    )
+    sup.set_child(proc)
+    return proc, wfd, ok
+
+
+def run_apply_job(sup, conn, req, rollback=False):
+    st = sup.st
+    current = load_current(st)
+    target = req["args"]["version"]
+    frm = current["current"]
+    update_job(conn, req["id"], state="running", phase="stopping", at=utc_now(), from_ver=frm, target=target)
+    conn.commit()
+    lock_fd = acquire_control_lock(st)
+    restored = False
+    txid = None
+    try:
+        generation = live_grant(st, conn, req["actor"]["user"], req["actor"]["app"])
+        row = conn.execute("SELECT grant_generation FROM jobs WHERE id=?", (req["id"],)).fetchone()
+        if generation is None or row is None or int(row["grant_generation"]) != generation:
+            raise ProtocolError("forbidden")
+        current = load_current(st)
+        if current.get("pending"):
+            raise ProtocolError("busy")
+        if req["args"]["if_current"] != current["current"]:
+            raise ProtocolError("stale_selection")
+        browser_switch_guard(st, current, target, rollback=rollback)
+        require_disk(st, snapshot_need(st))
+        supervisor_stop_child(sup)
+        txid = os.urandom(8).hex()
+        update_job(conn, req["id"], phase="snapshot", txid=txid, at=utc_now())
+        conn.commit()
+        try:
+            snapshot_db(st, txid, current["current"], target)
+        except Exception:
+            proc, wfd, ok = supervisor_start_version(sup, frm)
+            if ok:
+                activate(wfd)
+                wait_active_health(st, proc)
+            raise ProtocolError("snapshot_failed")
+        restore = False
+        if rollback:
+            about = about_binary(st.release_bin(target))
+            db_info = read_db_info(st.db, st.instance, st.env, st.origin)
+            restore = about["schema"] != db_info["schema"]
+        current["pending"] = pending_obj(
+            txid, "prepared", target, frm, "backups/updates/%s/formalys.db" % txid
+        )
+        current["pending"]["restore"] = restore
+        save_current(st, current)
+        update_job(conn, req["id"], phase="trial", txid=txid, at=utc_now())
+        conn.commit()
+        if restore:
+            source = find_snapshot_for(st, target, frm) or txid
+            restore_snapshot(st, source)
+        current["pending"] = pending_obj(txid, "trial", target, frm, current["pending"]["snapshot"])
+        current["pending"]["restore"] = restore
+        save_current(st, current)
+        maybe_test_crash(st, "trial")
+        proc, wfd, ok = supervisor_start_version(sup, target)
+        if ok:
+            highest = current["highest_healthy"]
+            if version_gt(target, highest):
+                highest = target
+            previous = frm if not rollback else current.get("previous")
+            if rollback:
+                previous = frm
+            current["last"] = {
+                "txid": txid,
+                "result": "success",
+                "from": frm,
+                "target": target,
+                "at": utc_now(),
+            }
+            commit_success(st, current, target, previous, highest)
+            try:
+                rel = load_release_json(st, highest)
+                set_high_water_digest(st, conn, rel["sha256"])
+            except RunnerError:
+                pass
+            maybe_test_crash(st, "after-commit")
+            activate(wfd)
+            wait_active_health(st, proc)
+            update_job(
+                conn,
+                req["id"],
+                state="succeeded",
+                phase="done",
+                error=None,
+                active_version=target,
+                at=utc_now(),
+            )
+            audit_write(
+                st,
+                conn,
+                {
+                    "id": req["id"],
+                    "actor": web_actor(req["actor"]["user"], req["actor"]["app"]),
+                    "op": req["op"],
+                    "phase": "done",
+                    "from": frm,
+                    "target": target,
+                    "txid": txid,
+                    "error": None,
+                },
+            )
+            conn.commit()
+            log_update(st, "browser %s %s committed %s" % (req["op"], txid, target))
+            return
+        stop_child(proc)
+        close_gate(wfd)
+        sup.set_child(None)
+        update_job(conn, req["id"], phase="restoring", at=utc_now())
+        conn.commit()
+        current = load_current(st)
+        current["pending"] = pending_obj(txid, "restoring", target, frm, "backups/updates/%s/formalys.db" % txid)
+        current["pending"]["restore"] = restore
+        save_current(st, current)
+        try:
+            restore_snapshot(st, txid)
+        except Exception:
+            sup.blocked = True
+            update_job(
+                conn,
+                req["id"],
+                state="failed",
+                phase="done",
+                error="recovery_failed",
+                active_version=None,
+                at=utc_now(),
+            )
+            conn.commit()
+            raise ProtocolError("recovery_failed")
+        proc, wfd, ok = supervisor_start_version(sup, frm)
+        if not ok:
+            stop_child(proc)
+            close_gate(wfd)
+            sup.set_child(None)
+            sup.blocked = True
+            update_job(
+                conn,
+                req["id"],
+                state="failed",
+                phase="done",
+                error="recovery_failed",
+                active_version=None,
+                at=utc_now(),
+            )
+            conn.commit()
+            raise ProtocolError("recovery_failed")
+        current["last"] = {
+            "txid": txid,
+            "result": "failed",
+            "from": frm,
+            "target": target,
+            "at": utc_now(),
+        }
+        commit_success(st, current, frm, current.get("previous"), current["highest_healthy"])
+        activate(wfd)
+        wait_active_health(st, proc)
+        restored = True
+        update_job(
+            conn,
+            req["id"],
+            state="restored",
+            phase="done",
+            error="trial_failed",
+            active_version=frm,
+            at=utc_now(),
+        )
+        audit_write(
+            st,
+            conn,
+            {
+                "id": req["id"],
+                "actor": web_actor(req["actor"]["user"], req["actor"]["app"]),
+                "op": req["op"],
+                "phase": "done",
+                "from": frm,
+                "target": target,
+                "txid": txid,
+                "error": "trial_failed",
+            },
+        )
+        conn.commit()
+        log_update(st, "browser %s %s failed; restored %s" % (req["op"], txid, frm))
+    except ProtocolError as exc:
+        if not restored and current_job(conn, req["id"]) and current_job(conn, req["id"])["state"] in (
+            "queued",
+            "running",
+        ):
+            update_job(
+                conn,
+                req["id"],
+                state="failed",
+                phase="done",
+                error=exc.code if exc.code in ERROR_CODES else "storage",
+                active_version=load_current(st).get("current") if load_current(st) else None,
+                at=utc_now(),
+            )
+            conn.commit()
+        raise
+    except RunnerError as exc:
+        code = map_runner_error(exc)
+        update_job(
+            conn,
+            req["id"],
+            state="failed",
+            phase="done",
+            error=code if code in WORKER_CODES else "storage",
+            active_version=load_current(st).get("current") if load_current(st) else None,
+            at=utc_now(),
+        )
+        conn.commit()
+        raise ProtocolError(code)
+    finally:
+        os.close(lock_fd)
+
+
+def run_stage_job(sup, conn, req, upload_bytes=None):
+    st = sup.st
+    st.quiet = True
+    lock_fd = acquire_control_lock(st)
+    try:
+        generation = live_grant(st, conn, req["actor"]["user"], req["actor"]["app"])
+        row = conn.execute("SELECT grant_generation FROM jobs WHERE id=?", (req["id"],)).fetchone()
+        if generation is None or row is None or int(row["grant_generation"]) != generation:
+            raise ProtocolError("forbidden")
+        current = load_current(st)
+        frm = current["current"] if current else None
+        if req["op"] == "check":
+            update_job(conn, req["id"], state="running", phase="checking", at=utc_now())
+            conn.commit()
+            cmd_update_check(st)
+            if st.last_check:
+                save_latest_cache(st, st.last_check)
+            target = st.last_check["version"] if st.last_check else None
+        elif req["op"] == "fetch":
+            update_job(conn, req["id"], state="running", phase="downloading", at=utc_now(), target=req["args"]["version"])
+            conn.commit()
+            require_disk(st, MAX_BUNDLE + DISK_RESERVE)
+            cmd_update_fetch(st, req["args"]["version"], None)
+            target = req["args"]["version"]
+        else:
+            update_job(conn, req["id"], state="running", phase="verifying", at=utc_now())
+            conn.commit()
+            require_disk(st, len(upload_bytes) + DISK_RESERVE)
+            manifest, sig, binary, version = parse_ustar_bundle(upload_bytes)
+            publish_verified(st, manifest, sig, binary, version)
+            target = version
+        update_job(
+            conn,
+            req["id"],
+            state="succeeded",
+            phase="done",
+            target=target,
+            error=None,
+            active_version=frm,
+            at=utc_now(),
+        )
+        audit_write(
+            st,
+            conn,
+            {
+                "id": req["id"],
+                "actor": web_actor(req["actor"]["user"], req["actor"]["app"]),
+                "op": req["op"],
+                "phase": "done",
+                "from": frm,
+                "target": target,
+                "txid": None,
+                "error": None,
+            },
+        )
+        conn.commit()
+    except ProtocolError:
+        raise
+    except RunnerError as exc:
+        code = map_runner_error(exc)
+        update_job(
+            conn,
+            req["id"],
+            state="failed",
+            phase="done",
+            error=code if code in WORKER_CODES else "storage",
+            at=utc_now(),
+        )
+        conn.commit()
+        raise ProtocolError(code)
+    finally:
+        st.quiet = False
+        os.close(lock_fd)
+
+
+def admit_job(sup, conn, req, upload_sha=None):
+    existing = lookup_dedup(conn, req, upload_sha)
+    if existing is not None:
+        return existing
+    if not id_in_window(req["id"]):
+        # Lost acknowledgement lookup is status-only; a new mutating id must be fresh.
+        stored = conn.execute("SELECT result FROM requests WHERE id=?", (req["id"],)).fetchone()
+        if stored is None:
+            raise ProtocolError("id_expired", req["id"])
+    generation = live_grant(st=sup.st, conn=conn, user=req["actor"]["user"], app=req["actor"]["app"])
+    if generation is None:
+        audit_forbidden(sup.st, conn, req["id"], req["actor"], req["op"], req["args"].get("version"))
+        raise ProtocolError("forbidden", req["id"])
+    current = load_current(sup.st)
+    frm = current["current"] if current else None
+    target = req["args"].get("version")
+    try:
+        job = insert_job(conn, req, generation, frm, target)
+        store_request(conn, req, upload_sha, job)
+        audit_write(
+            sup.st,
+            conn,
+            {
+                "id": req["id"],
+                "actor": web_actor(req["actor"]["user"], req["actor"]["app"]),
+                "op": req["op"],
+                "phase": "queued",
+                "from": frm,
+                "target": target,
+                "txid": None,
+                "error": None,
+            },
+        )
+        conn.commit()
+    except sqlite3.Error:
+        conn.rollback()
+        raise ProtocolError("storage", req["id"])
+    return job
+
+
+def handle_status(sup, conn_db, req):
+    generation = live_grant(sup.st, conn_db, req["actor"]["user"], req["actor"]["app"])
+    if generation is None:
+        raise ProtocolError("forbidden", req["id"])
+    payload = status_payload(sup.st, conn_db, req["args"].get("id"))
+    if payload is None:
+        raise ProtocolError("not_found", req["id"])
+    return payload
+
+
+def worker_job(sup, req):
+    db = updater_connect(sup.st)
+    try:
+        if req["op"] in ("apply", "rollback"):
+            run_apply_job(sup, db, req, rollback=(req["op"] == "rollback"))
+        else:
+            run_stage_job(sup, db, req, None)
+    except Exception as exc:
+        try:
+            log_update(sup.st, "job %s failed: %s" % (req.get("id"), exc))
+        except Exception:
+            pass
+    finally:
+        try:
+            audit_job_outcome(sup.st, db, req.get("id"))
+        except Exception:
+            pass
+        db.close()
+        sup.release_job()
+
+
+def dispatch_connection(sup, conn):
+    conn.settimeout(ADMIT_TIMEOUT)
+    req_id = None
+    handed = False
+    try:
+        if not sup.peer_allowed(conn):
+            raise ProtocolError("forbidden")
+        if sup.blocked:
+            raise ProtocolError("unavailable")
+        line = read_request_line(conn)
+        req = parse_request(line)
+        req_id = req["id"]
+        db = updater_connect(sup.st)
+        try:
+            if req["op"] == "status":
+                result = handle_status(sup, db, req)
+                send_reply(conn, reply_ok(req_id, result))
+                return
+            if req["op"] == "upload":
+                row = db.execute("SELECT * FROM requests WHERE id=?", (req["id"],)).fetchone()
+                if row is not None:
+                    if (
+                        row["actor"] != canonical_json(req["actor"])
+                        or row["op"] != req["op"]
+                        or row["args"] != canonical_json(req["args"])
+                    ):
+                        raise ProtocolError("id_conflict", req_id)
+                generation = live_grant(sup.st, db, req["actor"]["user"], req["actor"]["app"])
+                if generation is None:
+                    audit_forbidden(sup.st, db, req_id, req["actor"], "upload", None)
+                    raise ProtocolError("forbidden", req_id)
+                if row is None and not id_in_window(req_id):
+                    raise ProtocolError("id_expired", req_id)
+                if row is None and not sup.reserve_job():
+                    raise ProtocolError("busy", req_id)
+                send_reply(conn, reply_ok(req_id, {"ready": True}))
+                try:
+                    blob = read_exact(conn, req["args"]["size"], UPLOAD_IDLE, UPLOAD_TOTAL)
+                except ProtocolError as exc:
+                    if row is None:
+                        sup.release_job()
+                        try:
+                            audit_write(
+                                sup.st,
+                                db,
+                                {
+                                    "id": req_id,
+                                    "actor": web_actor(req["actor"]["user"], req["actor"]["app"]),
+                                    "op": "upload",
+                                    "phase": "done",
+                                    "from": None,
+                                    "target": None,
+                                    "txid": None,
+                                    "error": exc.code,
+                                },
+                            )
+                            db.commit()
+                        except sqlite3.Error:
+                            pass
+                    raise
+                digest = sha256_bytes(blob)
+                if row is not None:
+                    if (row["upload_sha256"] or "") != digest:
+                        raise ProtocolError("id_conflict", req_id)
+                    send_reply(conn, reply_ok(req_id, json.loads(row["result"])))
+                    return
+                generation = live_grant(sup.st, db, req["actor"]["user"], req["actor"]["app"])
+                if generation is None:
+                    sup.release_job()
+                    raise ProtocolError("forbidden", req_id)
+                try:
+                    job = admit_job(sup, db, req, digest)
+                except ProtocolError:
+                    sup.release_job()
+                    raise
+                send_reply(conn, reply_ok(req_id, job))
+                if job.get("state") == "queued":
+                    handed = True
+                    thread = threading.Thread(
+                        target=lambda: _upload_worker(sup, req, blob),
+                        daemon=True,
+                    )
+                    thread.start()
+                    conn.close()
+                    return
+                sup.release_job()
+                return
+            if live_grant(sup.st, db, req["actor"]["user"], req["actor"]["app"]) is None:
+                audit_forbidden(sup.st, db, req_id, req["actor"], req["op"], req["args"].get("version"))
+                raise ProtocolError("forbidden", req_id)
+            existing = lookup_dedup(db, req, None)
+            if existing is not None:
+                send_reply(conn, reply_ok(req_id, existing))
+                return
+            if not sup.reserve_job():
+                raise ProtocolError("busy", req_id)
+            try:
+                job = admit_job(sup, db, req, None)
+            except ProtocolError:
+                sup.release_job()
+                raise
+            send_reply(conn, reply_ok(req_id, job))
+            if job.get("state") == "queued":
+                handed = True
+                thread = threading.Thread(target=worker_job, args=(sup, req), daemon=True)
+                thread.start()
+                conn.close()
+                return
+            sup.release_job()
+            return
+        finally:
+            db.close()
+    except ProtocolError as exc:
+        try:
+            send_reply(conn, reply_err(exc.req_id or req_id, exc.code))
+        except OSError:
+            pass
+    except Exception:
+        try:
+            send_reply(conn, reply_err(req_id, "storage"))
+        except OSError:
+            pass
+    finally:
+        if not handed:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+
+def _upload_worker(sup, req, blob):
+    db = updater_connect(sup.st)
+    try:
+        run_stage_job(sup, db, req, blob)
+    except Exception as exc:
+        try:
+            log_update(sup.st, "upload job %s failed: %s" % (req.get("id"), exc))
+        except Exception:
+            pass
+    finally:
+        try:
+            audit_job_outcome(sup.st, db, req.get("id"))
+        except Exception:
+            pass
+        db.close()
+        sup.release_job()
+
+
+def run_supervisor(st, detach=False, ready_fd=None):
+    os.umask(0o077)
+    if len(os.fsencode(st.update_sock)) > 107:
+        die("update socket pathname exceeds 107 bytes")
+    sup = Supervisor(st)
+    ready_fd_env = os.environ.get("FORMALYS_READY_FD")
+    if ready_fd is None and ready_fd_env and ready_fd_env.isdigit():
+        ready_fd = int(ready_fd_env)
+
+    def handle(signum, _frame):
+        # During an apply or rollback, let the job reach its end instead of
+        # killing the trial child (a healthy update would be reported as
+        # failed). A second signal stops at once; a kill falls back to
+        # startup recovery from current.json.
+        if (sup.job_busy or sup.job_lock.locked()) and not getattr(sup, "stop_requested", False):
+            sup.stop_requested = True
+            return
+        sup.stop_flag = True
+        proc = sup.child
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.send_signal(signal.SIGTERM)
+            except OSError:
+                pass
+
+    signal.signal(signal.SIGTERM, handle)
+    signal.signal(signal.SIGINT, handle)
+    failed = False
+    try:
+        sup.supervisor_lock_fd = open_supervisor_lock(st)
+        recover_orphan(st, held=True)
+        sup.lease_fd = acquire_lease_recovering(st)
+        clean_spool(st)
+        ensure_dir(st.log_dir)
+        if st.log:
+            sup.log_fd = os.open(st.log, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+        db = updater_connect(st)
+        try:
+            reconcile_jobs(st, db)
+        finally:
+            db.close()
+        sup.listen = bind_update_socket(st)
+        result = start_selected(
+            st,
+            sup.lease_fd,
+            sup.log_fd,
+            detach=False,
+            update_socket=st.update_sock,
+            on_child=sup.set_child,
+        )
+        failed = bool(result["failed"])
+        # start_selected may have finished or undone an interrupted
+        # transaction; close the browser receipts linked to it.
+        db = updater_connect(st)
+        try:
+            reconcile_jobs(st, db)
+        finally:
+            db.close()
+        if ready_fd is not None:
+            os.write(ready_fd, b"ok 3\n" if failed else b"ok 0\n")
+            os.close(ready_fd)
+            ready_fd = None
+        while not sup.stop_flag:
+            if getattr(sup, "stop_requested", False) and not sup.job_busy and not sup.job_lock.locked():
+                break
+            child = sup.child
+            if child is not None and child.poll() is not None and not sup.job_lock.locked() and not sup.job_busy and not sup.blocked:
+                break
+            readers = [sup.listen] if sup.listen is not None else []
+            try:
+                ready, _, _ = select.select(readers, [], [], 0.25)
+            except InterruptedError:
+                continue
+            if sup.listen in ready:
+                try:
+                    conn, _addr = sup.listen.accept()
+                except OSError:
+                    continue
+                thread = threading.Thread(target=dispatch_connection, args=(sup, conn), daemon=True)
+                thread.start()
+        return 3 if failed else 0
+    except Exception:
+        if ready_fd is not None:
+            try:
+                os.write(ready_fd, b"fail\n")
+                os.close(ready_fd)
+            except OSError:
+                pass
+        raise
+    finally:
+        sup.stop_flag = True
+        if sup.listen is not None:
+            try:
+                sup.listen.close()
+            except OSError:
+                pass
+        if os.path.lexists(st.update_sock):
+            try:
+                os.unlink(st.update_sock)
+            except OSError:
+                pass
+        proc = sup.child
+        if proc is not None and proc.poll() is None:
+            stop_child(proc)
+        write_child_identity(st, None)
+        if sup.log_fd is not None:
+            try:
+                os.close(sup.log_fd)
+            except OSError:
+                pass
+        if sup.lease_fd is not None:
+            try:
+                os.close(sup.lease_fd)
+            except OSError:
+                pass
+
+
+def spawn_supervisor(st):
+    recover_orphan(st)
+    ready_r, ready_w = os.pipe()
+    pid = os.fork()
+    if pid > 0:
+        os.close(ready_w)
+        data = b""
+        deadline = time.time() + 90
+        while time.time() < deadline and b"\n" not in data:
+            remain = deadline - time.time()
+            ready, _, _ = select.select([ready_r], [], [], max(remain, 0))
+            if not ready:
+                break
+            chunk = os.read(ready_r, 64)
+            if not chunk:
+                break
+            data += chunk
+        os.close(ready_r)
+        line = data.decode("ascii", "replace").strip()
+        if not line.startswith("ok"):
+            die("failed to start the update supervisor")
+        print(pid)
+        if line.endswith("3"):
+            return 3
+        return 0
+    os.close(ready_r)
+    os.setsid()
+    os.chdir("/")
+    maxfd = os.sysconf("SC_OPEN_MAX")
+    for fd in range(3, min(int(maxfd), 1024)):
+        if fd == ready_w:
+            continue
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    log_fd = os.open(st.log, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+    null_fd = os.open("/dev/null", os.O_RDONLY)
+    os.dup2(null_fd, 0)
+    os.dup2(log_fd, 1)
+    os.dup2(log_fd, 2)
+    os.close(null_fd)
+    os.close(log_fd)
+    rc = 1
+    try:
+        rc = run_supervisor(st, detach=True, ready_fd=ready_w)
+    except Exception as exc:
+        try:
+            os.write(ready_w, b"fail\n")
+        except OSError:
+            pass
+        sys.stderr.write("%s\n" % exc)
+        rc = 1
+    os._exit(rc if isinstance(rc, int) else 1)
 
 
 def main(argv):
@@ -1803,10 +3974,24 @@ def main(argv):
         return 2
     st = State(args)
     os.umask(0o077)
+    try:
+        return dispatch_cli(st, args)
+    except RunnerError as exc:
+        if args.cmd in ("update-check", "update-fetch", "update-apply", "rollback", "update-operator"):
+            try:
+                audit_cli(st, args.cmd.replace("update-", ""), None, None, None, error="storage", phase="done")
+            except Exception:
+                pass
+        raise exc
+
+
+def dispatch_cli(st, args):
     if args.cmd == "versions":
         return cmd_versions(st, args.json)
     if args.cmd == "update-check":
-        return cmd_update_check(st)
+        rc = cmd_update_check(st)
+        audit_cli(st, "check", None, None, None)
+        return rc
     if args.cmd == "update-fetch":
         if args.file and args.version:
             die("update-fetch accepts VERSION or --file, not both")
@@ -1814,14 +3999,32 @@ def main(argv):
             die("update-fetch requires VERSION or --file")
         if args.file and args.file != "-" and not args.file:
             die("update-fetch --file PATH is empty")
-        return cmd_update_fetch(st, args.version, args.file)
+        rc = cmd_update_fetch(st, args.version, args.file)
+        audit_cli(st, "fetch", None, args.version, None)
+        return rc
     if args.cmd == "update-apply":
-        return cmd_update_apply(st, args.version)
+        rc = cmd_update_apply(st, args.version)
+        current = load_current(st)
+        txid = None
+        if current and current.get("pending"):
+            txid = current["pending"].get("txid")
+        audit_cli(st, "apply", current.get("current") if current else None, args.version, txid)
+        return rc
     if args.cmd == "rollback":
-        return cmd_rollback(st, args.restore_backup)
+        rc = cmd_rollback(st, args.restore_backup)
+        current = load_current(st)
+        txid = None
+        target = current.get("previous") if current else None
+        frm = current.get("current") if current else None
+        if current and current.get("pending"):
+            txid = current["pending"].get("txid")
+            target = current["pending"].get("target")
+            frm = current["pending"].get("from")
+        audit_cli(st, "rollback", frm, target, txid)
+        return rc
     if args.cmd == "start-native":
         return cmd_start_native(st)
-    if args.cmd == "serve":
+    if args.cmd in ("serve", "supervise"):
         return cmd_serve(st)
     if args.cmd == "activation-ready":
         return cmd_activation_ready(st)
@@ -1830,6 +4033,11 @@ def main(argv):
     if args.cmd == "adopt":
         adopt_bundled(st)
         return 0
+    if args.cmd == "recover-orphan":
+        recover_orphan(st)
+        return 0
+    if args.cmd == "update-operator":
+        return cmd_update_operator(st, args.action, args.user, args.app)
     die("unknown command")
     return 2
 

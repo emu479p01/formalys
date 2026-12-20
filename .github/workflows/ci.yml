@@ -136,6 +136,10 @@ jobs:
                   puts("{\"version\":\"$failing\",\"schema\":10,\"gate\":1}");
                   return 0;
               }
+              if (argc == 2 && strcmp(argv[1], "--update-protocol") == 0) {
+                  puts("{\"v\":1}");
+                  return 0;
+              }
               return 1;
           }
           EOF_C
@@ -152,6 +156,12 @@ jobs:
               "$work/kits/formalys-home-$VERSION-linux-x86_64-test.tar.gz" \
               "$work/healthy/formalys-update-$healthy-linux-x86_64.tar.gz" \
               "$work/failing/formalys-update-$failing-linux-x86_64.tar.gz" "$work/private.pem"
+            python3 scripts/ui-updates-smoke.py \
+              "$work/kits/formalys-home-$VERSION-linux-x86_64-test.tar.gz" \
+              "$work/healthy/formalys-update-$healthy-linux-x86_64.tar.gz" \
+              "$work/failing/formalys-update-$failing-linux-x86_64.tar.gz"
+            mkdir -p "$RUNNER_TEMP/compose-fixtures"
+            cp "$work/kits/formalys-compose-$VERSION-linux-x86_64-test.tar.gz" "$work/healthy/formalys-update-$healthy-linux-x86_64.tar.gz" "$RUNNER_TEMP/compose-fixtures/"
           else
             echo "scripts/test-updates.sh is absent"
           fi
@@ -161,3 +171,46 @@ jobs:
           name: formalys-release
           path: dist/
           if-no-files-found: error
+      - name: Upload disposable Compose fixtures
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: compose-test-fixtures
+          path: ${{ runner.temp }}/compose-fixtures/
+          if-no-files-found: error
+          retention-days: 1
+  compose-live:
+    needs: verify
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: compose-test-fixtures
+          path: fixtures
+      - name: Run live offline update
+        run: |
+          set -euo pipefail
+          mkdir kit
+          tar -xzf fixtures/formalys-compose-*-test.tar.gz -C kit
+          pkg=$(find kit -name compose.yaml -printf '%h\n')
+          bundle=$(realpath fixtures/formalys-update-*.tar.gz)
+          version=$(tar -xOzf "$bundle" manifest.json | jq -r .version)
+          cd "$pkg"
+          cleanup() {
+            rc=$?
+            docker compose down -v --remove-orphans || true
+            if (( rc == 0 )); then
+              echo 'PASS compose-live offline update' | tee -a "$GITHUB_STEP_SUMMARY"
+            else
+              echo 'FAIL compose-live offline update (non-blocking)' | tee -a "$GITHUB_STEP_SUMMARY"
+            fi
+            exit "$rc"
+          }
+          trap cleanup EXIT
+          docker compose up -d --build --wait
+          docker compose exec -T formalys ./formalys-home versions
+          docker compose exec -T formalys ./formalys-home update-fetch --file - < "$bundle"
+          docker compose stop
+          docker compose run --rm --no-deps formalys update-apply "$version"
+          docker compose up -d --wait
+          docker compose exec -T formalys ./formalys-home versions

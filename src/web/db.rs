@@ -610,6 +610,42 @@ fn saved(
 fn dispatch(db: &mut Connection, c: &Context, token: &str, action: Action) -> Result<Value> {
     scoped(db, c, token, action, None, None)
 }
+
+struct Session {
+    user: String,
+    role: String,
+    app: String,
+    admin: bool,
+    editor: bool,
+    expires: i64,
+}
+
+fn live_session(db: &Connection, digest: &[u8], now: i64) -> Result<Session> {
+    db.query_row(
+        "SELECT p.user,p.role,p.app,p.app_admin,p.editor,s.expires FROM principals p JOIN sessions s
+         ON p.user=s.user WHERE s.digest=?1 AND s.expires>?2",
+        params![digest, now],
+        |r| {
+            Ok(Session {
+                user: r.get(0)?,
+                role: r.get(1)?,
+                app: r.get(2)?,
+                admin: r.get(3)?,
+                editor: r.get(4)?,
+                expires: r.get(5)?,
+            })
+        },
+    )
+    .optional()?
+    .ok_or(DENIED)
+}
+
+pub(super) fn update_actor(db: &Connection, token: &str) -> Result<(String, String)> {
+    let now = db.query_row("SELECT unixepoch()", [], |r| r.get(0))?;
+    let Session { user, app, .. } = live_session(db, &digest(token), now)?;
+    Ok((user, app))
+}
+
 pub fn scoped(
     db: &mut Connection,
     c: &Context,
@@ -622,24 +658,14 @@ pub fn scoped(
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let now: i64 = tx.query_row("SELECT unixepoch()", [], |r| r.get(0))?;
     let current_digest = digest(token);
-    let (user, role, app, admin, editor, expires): (String, String, String, bool, bool, i64) = tx
-        .query_row(
-            "SELECT p.user,p.role,p.app,p.app_admin,p.editor,s.expires FROM principals p JOIN sessions s
-         ON p.user=s.user WHERE s.digest=?1 AND s.expires>?2",
-            params![&current_digest, now],
-            |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                ))
-            },
-        )
-        .optional()?
-        .ok_or(DENIED)?;
+    let Session {
+        user,
+        role,
+        app,
+        admin,
+        editor,
+        expires,
+    } = live_session(&tx, &current_digest, now)?;
     if expected.is_some_and(|scope| scope != format!("{user}/{app}")) {
         return Err(Error(412, "session changed"));
     }

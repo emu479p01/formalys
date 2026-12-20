@@ -11,6 +11,7 @@
 #   update-fetch   stage a signed version from the network or an offline bundle
 #   update-apply   record a pending switch; the next serve completes it
 #   rollback       record a pending return to the previous healthy version
+#   update-operator grant|revoke|list   manage browser update grants
 # Works from whatever directory holds formalys-home and formalys-web.
 set -euo pipefail
 umask 077
@@ -19,7 +20,7 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 export FORMALYS_HOME="${FORMALYS_HOME:-/data/home}"
 
 usage() {
-  echo "usage: entrypoint.sh [serve|backup|verify-backup NAME|recover NAME|move-origin NEW|health|versions|update-check|update-fetch|update-apply VERSION|rollback]" >&2
+  echo "usage: entrypoint.sh [serve|backup|verify-backup NAME|recover NAME|move-origin NEW|health|versions|update-check|update-fetch|update-apply VERSION|rollback|update-operator ...]" >&2
   exit 2
 }
 
@@ -138,6 +139,10 @@ case "$cmd" in
   rollback)
     shift
     exec ./formalys-home rollback "$@"
+    ;;
+  update-operator)
+    shift
+    exec ./formalys-home update-operator "$@"
     ;;
   *)
     usage

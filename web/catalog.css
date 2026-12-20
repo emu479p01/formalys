@@ -131,3 +131,44 @@
   :is(.menu-row, .transfer-actions, .reference-picker) button,
   .catalog-form > button[type="submit"] { flex: 1 1 auto; min-height: 40px; }
 }
+
+#instance-updates p:empty {
+  min-height: 0;
+  margin: 0;
+}
+
+#updates-notes {
+  white-space: pre-wrap;
+}
+
+#updates-notes,
+#updates-status,
+#updates-job {
+  overflow-wrap: anywhere;
+}
+
+#updates-actions {
+  align-items: center;
+  margin-block: 0.65rem;
+}
+
+#updates-target {
+  max-width: 100%;
+  font: inherit;
+  color: var(--ink-primary);
+  background: var(--paper-elevated);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius-sm);
+  padding: 0.25rem;
+}
+
+#updates-confirm {
+  max-width: min(32rem, calc(100% - 2rem));
+  margin: auto;
+  padding: 1.25rem;
+  color: var(--ink-primary);
+}
+
+#updates-confirm::backdrop {
+  background: rgb(0 0 0 / 35%);
+}
