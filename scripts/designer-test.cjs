@@ -5113,8 +5113,64 @@ function fill(el, value) {
   resolveStalePostErr();
   await flush(12);
   assert($("my-sessions-error").hidden, "stale POST error after close does not show error");
-  // Stale deferred POST after account switch is dropped cleanly.
+  // Opening confirmation while a refresh is pending: when refresh completes with a new count,
+  // confirmation is dismissed so the user cannot act on the obsolete count.
+  mySessionsFixture = buildMySessionsResponse({ other_active_sessions: 1 });
   await openMyAccess();
+  await flush(12);
+  mySessionsDeferred = [];
+  mySessionsFixture = buildMySessionsResponse({ other_active_sessions: 2 });
+  $("btn-my-access-refresh").click();
+  await flush(4);
+  const resolveConfirmDuringRefresh = mySessionsDeferred.shift();
+  mySessionsDeferred = null;
+  await click("btn-my-sessions-revoke");
+  await flush(4);
+  assert(!$("my-sessions-confirm").hidden, "confirm opened while refresh pending");
+  assert(
+    $("my-sessions-confirm-text").textContent.includes("1 other active session"),
+    "confirm initially showed old count 1",
+  );
+  resolveConfirmDuringRefresh();
+  await flush(12);
+  assert(
+    $("my-sessions-confirm").hidden,
+    "refresh completion dismisses obsolete confirmation opened during refresh",
+  );
+  assert(
+    $("my-sessions-summary").textContent.includes("2 other active sessions"),
+    "summary updated to new count 2",
+  );
+  // Same-account workspace reload while deferred POST is pending keeps the revoke lock active.
+  await click("btn-my-sessions-revoke");
+  await flush(4);
+  mySessionsSignOutDeferred = [];
+  const countBeforeReloadPending = mySessionsSignOutRequests.length;
+  $("btn-my-sessions-confirm-yes").click();
+  await flush(4);
+  const resolveReloadPendingPost = mySessionsSignOutDeferred.shift();
+  mySessionsSignOutDeferred = null;
+  await click("btn-reload");
+  if (!$("confirm-bar").hidden) await click("btn-confirm-yes");
+  await flush(16);
+  await openMyAccess();
+  await flush(8);
+  assert(
+    $("btn-my-sessions-revoke").disabled && $("btn-my-access-refresh").disabled,
+    "same-account workspace reload preserves in-flight revoke lock",
+  );
+  assert.equal(
+    mySessionsSignOutRequests.length,
+    countBeforeReloadPending + 1,
+    "no second POST allowed after same-account workspace reload",
+  );
+  mySessionsFixture = buildMySessionsResponse({ other_active_sessions: 0 });
+  resolveReloadPendingPost();
+  await flush(16);
+  assert(!$("btn-my-access-refresh").disabled, "lock clears after owning POST settles");
+  // Stale deferred POST success and 401 after account switch with panel reopened for new account.
+  mySessionsFixture = buildMySessionsResponse({ other_active_sessions: 2 });
+  await click("btn-my-access-refresh");
   await flush(12);
   await click("btn-my-sessions-revoke");
   await flush(4);
@@ -5130,9 +5186,21 @@ function fill(el, value) {
   form.user = "bob";
   await login();
   await flush(12);
+  await openMyAccess();
+  await flush(12);
   resolveStaleSwitchPost();
   await flush(12);
-  assert($("my-sessions-notice").hidden, "stale POST success after account switch ignored");
+  assert($("my-sessions-notice").hidden, "stale POST success after account switch ignored with panel open");
+  assert($("view-login").hidden, "new account stays signed in after stale POST success");
+  // Now test stale POST 401 after account switch with panel reopened for new account.
+  await click("btn-my-sessions-revoke");
+  await flush(4);
+  mySessionsSignOutDeferred = [];
+  mySessionsSignOutNextError = { status: 401, message: "stale account 401" };
+  $("btn-my-sessions-confirm-yes").click();
+  await flush(4);
+  const resolveStaleSwitch401 = mySessionsSignOutDeferred.shift();
+  mySessionsSignOutDeferred = null;
   await click("btn-logout");
   await flush(8);
   form.user = origUser;
@@ -5141,6 +5209,10 @@ function fill(el, value) {
   fill($("form-title-input"), sessionsDraft);
   await openMyAccess();
   await flush(12);
+  resolveStaleSwitch401();
+  await flush(12);
+  assert($("view-login").hidden, "stale POST 401 after account switch does not sign out new account");
+  assert($("my-sessions-error").hidden, "stale POST 401 after account switch does not show error");
   mySessionsDeferred = [];
   mySessionsFixture = {
     ...buildMySessionsResponse({ other_active_sessions: 9 }),

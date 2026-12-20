@@ -514,7 +514,13 @@ def check_audit_negatives(site, cookie: str, keys: dict[str, str]) -> None:
         )
         assert refused.status == 422, f"invalid body {body!r} returned {refused.status}"
         assert error_of(refused) == "confirmation required"
-    for raw_body in (b"{", b"null", b""):
+    for raw_body in (
+        b"{",
+        b"null",
+        b"",
+        b'{"confirm":false,"confirm":true}',
+        b'{"confirm":true,"confirm":true}',
+    ):
         malformed = call(
             site,
             cookie,
@@ -526,6 +532,17 @@ def check_audit_negatives(site, cookie: str, keys: dict[str, str]) -> None:
         )
         assert malformed.status == 422, f"malformed JSON {raw_body!r} returned {malformed.status}"
         assert error_of(malformed) == "confirmation required"
+    get_with_body = call(
+        site,
+        cookie,
+        "/api/my-sessions",
+        user="alice",
+        app=PLAIN,
+        method="GET",
+        raw_body=b'{"user":"bob"}',
+    )
+    assert get_with_body.status == 422, f"GET with body returned {get_with_body.status}"
+    assert error_of(get_with_body) == "unexpected body"
     assert event_count(site.db) == before_events, "422 sign-out-others wrote audit rows"
     assert session_count(site.db) == before_sessions, "422 sign-out-others modified sessions"
     sessions_ok(site, other, "alice", PLAIN)

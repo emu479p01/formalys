@@ -691,10 +691,11 @@ sessions (`POST /api/my-sessions/sign-out-others`) for all signed-in roles acros
     `405 {"error": "method not allowed"}` with `Allow: GET` (enforced in `guard`
     after Host/Origin checks and before `Content-Type` checks, and also guarded
     in `api`).
-  - **Query string**: forbidden. Any query string (`uri.query().is_some()`,
-    including a bare `?`, `?user=alice` or `?app=other`) returns
-    `422 {"error": "invalid query"}`. Accepts no client-supplied `user`, `app`,
-    `digest`, `token` or session identifier.
+  - **Query string and body**: both forbidden. Any query string
+    (`uri.query().is_some()`, including a bare `?`, `?user=alice` or
+    `?app=other`) returns `422 {"error": "invalid query"}`, and any non-empty
+    request body returns `422 {"error": "unexpected body"}`. Accepts no
+    client-supplied `user`, `app`, `digest`, `token` or session identifier.
   - **Authentication and headers**:
     - Requires a valid `__Host-formalys` session cookie:
       missing, expired, unknown or logged-out cookie →
@@ -754,8 +755,9 @@ sessions (`POST /api/my-sessions/sign-out-others`) for all signed-in roles acros
     `X-Formalys-Scope` → `400` / `412`, optional `X-Formalys-Form-Revision`
     ignored when valid and `400` when invalid, open to all signed-in roles
     across `DEV`, `UAT` and `PROD` on unbound and bound apps).
-  - **Strict request body**: exact JSON `{"confirm": true}` parsed with
-    `#[serde(deny_unknown_fields)]`:
+  - **Strict request body**: exact JSON object `{"confirm": true}` parsed with
+    a custom map-only visitor that rejects non-object values (such as `[true]`),
+    duplicate `"confirm"` keys, and any unknown fields:
     ```json
     { "confirm": true }
     ```

@@ -62,6 +62,7 @@ let myAccessReturnFocus = null;
 let myAccessBaseline = null;
 let mySessionsLoadSeq = 0;
 let mySessionsRevokeSeq = 0;
+let mySessionsRevokeScope = "";
 let mySessionsLastData = null;
 let mySessionsRevoking = false;
 let historyAccessKnown = null;
@@ -730,11 +731,16 @@ function myAccessScopeKey() {
 function myAccessPanelOpen() {
   return !$("my-access-panel").hidden;
 }
-function resetMySessionsUi() {
+function resetMySessionsUi(nextScope = "") {
   mySessionsLoadSeq++;
-  mySessionsRevokeSeq++;
+  const keepRevoke =
+    mySessionsRevoking && !!nextScope && nextScope === mySessionsRevokeScope;
+  if (!keepRevoke) {
+    mySessionsRevokeSeq++;
+    mySessionsRevoking = false;
+    mySessionsRevokeScope = "";
+  }
   mySessionsLastData = null;
-  mySessionsRevoking = false;
   show("my-sessions-confirm", false);
   show("my-sessions-notice", false);
   alertBox("my-sessions-error", "");
@@ -820,6 +826,11 @@ function syncMySessionsControls() {
 }
 function renderMySessions(data) {
   mySessionsLastData = data;
+  const confirmEl = $("my-sessions-confirm");
+  const focusWasInConfirm =
+    !confirmEl.hidden && confirmEl.contains(document.activeElement);
+  show("my-sessions-confirm", false);
+  text("my-sessions-confirm-text", "");
   const summary = $("my-sessions-summary");
   summary.replaceChildren(
     myAccessSummaryRow("Current session expires", mySessionsExpiryText(data)),
@@ -829,6 +840,11 @@ function renderMySessions(data) {
     ),
   );
   syncMySessionsControls();
+  if (focusWasInConfirm) {
+    if (!$("btn-my-sessions-revoke").disabled)
+      $("btn-my-sessions-revoke").focus();
+    else $("my-sessions-heading").focus();
+  }
 }
 function mySessionsRevokedNotice(revoked) {
   const n = Math.max(0, Math.floor(Number(revoked) || 0));
@@ -912,6 +928,7 @@ async function revokeOtherSessions() {
   const seq = ++mySessionsLoadSeq;
   const revokeSeq = ++mySessionsRevokeSeq;
   mySessionsRevoking = true;
+  mySessionsRevokeScope = scope;
   alertBox("my-sessions-error", "");
   show("my-sessions-notice", false);
   text("my-sessions-status", "Signing out other sessions…");
@@ -919,7 +936,9 @@ async function revokeOtherSessions() {
   syncMySessionsControls();
   try {
     const data = await request("my-sessions/sign-out-others", { confirm: true });
-    if (revokeSeq === mySessionsRevokeSeq) mySessionsRevoking = false;
+    if (revokeSeq !== mySessionsRevokeSeq) return;
+    mySessionsRevoking = false;
+    mySessionsRevokeScope = "";
     if (mySessionsStale(seq, scope)) {
       syncMySessionsControls();
       if (saved && myAccessScopeKey() === scope && myAccessPanelOpen()) {
@@ -943,7 +962,9 @@ async function revokeOtherSessions() {
     syncMySessionsControls();
     $("my-sessions-heading").focus();
   } catch (e) {
-    if (revokeSeq === mySessionsRevokeSeq) mySessionsRevoking = false;
+    if (revokeSeq !== mySessionsRevokeSeq) return;
+    mySessionsRevoking = false;
+    mySessionsRevokeScope = "";
     if (mySessionsStale(seq, scope)) {
       syncMySessionsControls();
       if (saved && myAccessScopeKey() === scope && myAccessPanelOpen()) {
@@ -970,11 +991,11 @@ async function revokeOtherSessions() {
     else $("btn-my-access-refresh").focus();
   }
 }
-function resetMyAccess() {
+function resetMyAccess(nextScope = "") {
   myAccessLoadSeq++;
   myAccessReturnFocus = null;
   myAccessBaseline = null;
-  resetMySessionsUi();
+  resetMySessionsUi(nextScope);
   show("my-access-panel", false);
   $("btn-my-access").setAttribute("aria-expanded", "false");
   alertBox("my-access-error", "");
@@ -2356,7 +2377,7 @@ function clearHistorySelectionUi() {
   show("history-actions", false);
 }
 function openForm(data, catalog, options = {}) {
-  resetMyAccess();
+  resetMyAccess(data.user + "/" + data.app);
   resetFieldProvenance();
   resetLayerOverrides();
   draftInheritLabels.clear();

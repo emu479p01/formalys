@@ -452,6 +452,9 @@ async fn api(
             "/api/my-sessions" if uri.query().is_some() => {
                 return Err(Error(422, "invalid query"));
             }
+            "/api/my-sessions" if !bytes.is_empty() => {
+                return Err(Error(422, "unexpected body"));
+            }
             "/api/my-sessions" => Action::MySessions,
             "/api/my-sessions/sign-out-others" if uri.query().is_some() => {
                 return Err(Error(422, "invalid query"));
@@ -1466,6 +1469,37 @@ mod tests {
         }
         let logged_out = call("", headers).await.unwrap_err();
         assert_eq!((logged_out.0, logged_out.1), (401, "sign in required"));
+        {
+            let (active, events_before_body) = {
+                let mut conn = state.db.lock().unwrap();
+                let key =
+                    db::issue(&mut conn, &state.context, "alice", "designer", "inventory").unwrap();
+                let active = db::login(&mut conn, &key).unwrap();
+                let events_before_body = events(&conn);
+                (active, events_before_body)
+            };
+            let mut body_headers = HeaderMap::new();
+            body_headers.insert(
+                header::COOKIE,
+                format!("{COOKIE}={active}").parse().unwrap(),
+            );
+            body_headers.insert("x-formalys-scope", "alice/inventory".parse().unwrap());
+            let non_empty_body = api(
+                State(state.clone()),
+                Method::GET,
+                "/api/my-sessions".parse().unwrap(),
+                body_headers,
+                Ok(Bytes::from_static(br#"{"user":"bob"}"#)),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(
+                (non_empty_body.0, non_empty_body.1),
+                (422, "unexpected body")
+            );
+            let conn = state.db.lock().unwrap();
+            assert_eq!(events(&conn), events_before_body);
+        }
         {
             let conn = state.db.lock().unwrap();
             let dump: String = conn

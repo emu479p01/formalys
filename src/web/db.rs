@@ -392,14 +392,45 @@ fn my_access(
     }))
 }
 const CONFIRM_REQUIRED: Error = Error(422, "confirmation required");
-fn parse_confirm_object(bytes: &[u8]) -> Result<()> {
-    let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(bytes) else {
-        return Err(CONFIRM_REQUIRED);
-    };
-    if map.len() != 1 || map.get("confirm") != Some(&Value::Bool(true)) {
-        return Err(CONFIRM_REQUIRED);
+struct ConfirmOnly;
+impl<'de> serde::Deserialize<'de> for ConfirmOnly {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        struct ConfirmVisitor;
+        impl<'de> serde::de::Visitor<'de> for ConfirmVisitor {
+            type Value = ConfirmOnly;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON object {\"confirm\": true}")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut confirm: Option<bool> = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    if key != "confirm" {
+                        return Err(serde::de::Error::unknown_field(&key, &["confirm"]));
+                    }
+                    if confirm.is_some() {
+                        return Err(serde::de::Error::duplicate_field("confirm"));
+                    }
+                    confirm = Some(map.next_value::<bool>()?);
+                }
+                if confirm == Some(true) {
+                    Ok(ConfirmOnly)
+                } else {
+                    Err(serde::de::Error::custom("confirmation required"))
+                }
+            }
+        }
+        deserializer.deserialize_map(ConfirmVisitor)
     }
-    Ok(())
+}
+fn parse_confirm_object(bytes: &[u8]) -> Result<()> {
+    serde_json::from_slice::<ConfirmOnly>(bytes)
+        .map(|_| ())
+        .map_err(|_| CONFIRM_REQUIRED)
 }
 fn other_active_sessions(
     tx: &Connection,
@@ -4889,6 +4920,8 @@ mod tests {
             b"1",
             br#"{"confirm":1}"#,
             br#"{"confirm":false}"#,
+            br#"{"confirm":false,"confirm":true}"#,
+            br#"{"confirm":true,"confirm":true}"#,
             br#"{"confirm":true,"user":"alice"}"#,
             br#"{"confirm":"yes"}"#,
             b"{",
