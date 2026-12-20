@@ -853,6 +853,7 @@ async function loadLayerOverrides() {
   const scope = layerOverridesScopeKey();
   const seq = ++layerOverridesLoadSeq;
   layerOverridesScope = scope;
+  layerOverridesLastData = null;
   alertBox("layer-overrides-error", "");
   text("layer-overrides-status", "Loading saved label overrides…");
   text("layer-overrides-banner", "");
@@ -2616,6 +2617,7 @@ on("btn-conflict-rebase", () =>
       $("form-title-input").value = draft.title;
       renderFields();
       update();
+      void loadLayerOverrides();
       if (notices.length) alertBox("workspace-notice", notices.join(" "));
       return;
     }
