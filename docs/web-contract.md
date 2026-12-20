@@ -905,3 +905,38 @@ Exact `200 OK` addition inside `access` (other keys as in
   operator commands. Their contract is in [SSO account links](sso-links.md).
 - **No SSO login**: nothing reads `sso_links` for authentication. `/api/login`,
   `/api/logout` and the `__Host-formalys` cookie attributes are unchanged.
+
+## 0.32 Instance updates
+
+The six routes below require an active session for a designer with a local update-operator grant for the session's user and app. The permission applies in DEV, UAT and PROD. The actor comes from the session, never the body. See [Instance updates](web.md#instance-updates-032) for grants and operating steps.
+
+| Method and route | Request body | Success |
+|---|---|---|
+| `GET /api/updates` | None. Optional sole query `id=REQUEST_ID` selects a receipt. | `200` status |
+| `POST /api/updates/check` | JSON `{}` | `202` job receipt |
+| `POST /api/updates/fetch` | JSON `{"version":"X.Y.Z"}` | `202` job receipt |
+| `POST /api/updates/upload` | Raw bundle, `application/octet-stream`, with one `Content-Length`; no `Transfer-Encoding`. | `202` job receipt |
+| `POST /api/updates/apply` | JSON `{"version":"X.Y.Z","if_current":"X.Y.Z","confirm":true}` | `202` job receipt |
+| `POST /api/updates/rollback` | JSON `{"version":"X.Y.Z","if_current":"X.Y.Z","confirm":true}` | `202` job receipt |
+
+Every route requires one `X-Formalys-Scope: user/app` matching the session and the session cookie. Host must match the configured origin. Every POST requires one exact `Origin` and one `X-Formalys-Update-Id: SECONDS-HEX`, where `SECONDS` is decimal Unix seconds and `HEX` is 32 lowercase hexadecimal characters. The supervisor accepts new IDs at most 600 seconds old and 60 seconds in the future. GET also checks Origin if it is supplied. POST routes reject query strings; status rejects other query forms. JSON bodies must be objects with exactly the listed fields; version components are decimal, at most nine digits each, with no leading zeros except `0`. JSON requests use `application/json` and the normal 32 KiB limit. Uploads are limited to 80 MiB, 120 seconds total and 10 seconds idle, with one upload at a time. All replies have `Cache-Control: no-store`.
+
+A status contains `runner`, `current`, `previous`, `highest_healthy`, `latest`, `staged`, `last_switch`, `job` and `now`. A job receipt contains `id`, `op`, `state`, `phase`, `from`, `target`, `txid`, `at`, `error` and `active_version`; unavailable values can be null. States are `queued`, `running`, `succeeded`, `failed` and `restored`. Accepted repeats return `202` with the receipt. Worker failures appear in the receipt; a `202` does not mean the job succeeded. The browser polls status and does not automatically repeat POSTs.
+
+Errors use `{"error":"CODE"}`. The update routes return:
+
+| HTTP | Codes |
+|---|---|
+| 400 | `bad_request`, `id_expired` |
+| 401 | `unauthenticated` |
+| 403 | `forbidden` |
+| 404 | `not_found` |
+| 405 | `bad_request` (wrong method; `Allow` names the permitted method) |
+| 408 | `timeout` |
+| 409 | `busy`, `id_conflict`, `stale_selection` |
+| 412 | `scope_mismatch` |
+| 413 | `too_large` |
+| 415 | `unsupported_media` |
+| 503 | `unavailable`, `unsupported_protocol`, `storage`, or `starting` while the web process is not active |
+
+Job errors include `timeout`, `network`, `verification`, `incompatible`, `downgrade`, `legacy_target`, `stale_selection`, `forbidden`, `no_space`, `storage`, `interrupted`, `snapshot_failed`, `trial_failed` and `recovery_failed`.

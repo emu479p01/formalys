@@ -71,9 +71,9 @@ Two more options, each in one line:
 - **Public access:** reach the studio through a tunnel or proxy, see [public access](docs/public-access.md).
 - **Several instances on one server:** run DEV, UAT and PROD side by side, see [several instances on one server](docs/public-access.md#several-instances-on-one-server-0300).
 
-## Update to 0.31
+## Update
 
-The signed update runner keeps the selected version in the data folder. Installing a newer kit or image alone does not switch it. See [upgrades](docs/upgrades.md) for update and rollback instructions.
+Version 0.32 adds browser updates for a designer granted access locally. Install and select the 0.32 kit or image once, then grant access. See [upgrades](docs/upgrades.md) for the steps and rollback instructions.
 
 ## Documentation
 
