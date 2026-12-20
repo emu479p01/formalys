@@ -185,6 +185,7 @@ python3 scripts/field-ids-smoke.py "${CARGO_TARGET_DIR:-target}/release/formalys
 python3 scripts/shared-cores-smoke.py "${CARGO_TARGET_DIR:-target}/release/formalys-web" /path/to/v0.17.0/formalys-web
 python3 scripts/my-access-smoke.py "${CARGO_TARGET_DIR:-target}/release/formalys-web"
 python3 scripts/my-sessions-smoke.py "${CARGO_TARGET_DIR:-target}/release/formalys-web"
+python3 scripts/sso-preflight-smoke.py "${CARGO_TARGET_DIR:-target}/release/formalys-web"
 scripts/test-recovery.sh "${CARGO_TARGET_DIR:-target}/release/formalys-web"
 python3 scripts/bench.py "${CARGO_TARGET_DIR:-target}/release/formalys"
 ```

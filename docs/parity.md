@@ -13,7 +13,10 @@ A portable Formalys core does not import an EMU application.
 
 The [original 0.1.0 study](parity-0.1.md) describes the legacy CLI. Its restrictions
 still matter when invoking that CLI. This comparison also covers the HTTPS studio,
-operator tools and installation kits for Formalys `0.27.0` (tested commit `TBD at release`; builds on `0.26.0` release `f296a00`, merged into master by [PR #26](https://github.com/emu479p01/formalys/pull/26) at `d1460cf`). The 0.27.0 change is an offline operator `sso-preflight` check only; it does not add live SSO.
+operator tools and installation kits for Formalys `0.27.0` (implementation tested
+at `93b6259`, based on the `0.26.0` release `f296a00`). The new
+`sso-preflight` command checks a proposed mapping against existing accounts
+in an offline database. Live SSO remains open.
 The EMU reference is the same inspected source tree at `767906e`, version 1.4.8.
 The numbered sections in the original study give the corresponding EMU source
 paths and test references. Neither product was benchmarked for this update.
@@ -61,12 +64,15 @@ an override requires an authorized edit and a separate save.
 
 ## Evidence and migration gates
 
-- **0.27.0 (tested commit `TBD at release`).** The `sso-preflight` check is
-  documented in [SSO mapping preflight](sso-preflight.md), with synthetic
+- **Verified on synthetic data at `93b6259` for 0.27.0.** All 243 Rust tests,
+  the Designer DOM suite, 19 HTTPS regression suites, seven static HTTPS
+  suites, offline recovery, Home installation, and staged Compose checks passed.
+  The [SSO preflight smoke](../scripts/sso-preflight-smoke.py) passed on the
+  native and static release binaries. The
+  [SSO mapping preflight guide](sso-preflight.md) includes synthetic
   [valid](../examples/sso-mapping-plan-valid.json) and
-  [invalid](../examples/sso-mapping-plan-invalid.json) plans. No executable
-  release check is recorded yet; release verification will be recorded at release. Live Docker Engine, real-browser visual QA, live SSO and
-  AI remain open.
+  [invalid](../examples/sso-mapping-plan-invalid.json) plans. Live Docker
+  Engine, real-browser visual QA, live SSO and AI remain open.
 - **Verified on synthetic data at `58c6780` for 0.26.0.** All 222 Rust tests,
   the [Designer DOM suite](../scripts/designer-test.cjs), 19 HTTPS suites including
   [My access](../scripts/my-access-smoke.py) and [My sessions](../scripts/my-sessions-smoke.py),

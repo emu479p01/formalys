@@ -152,8 +152,8 @@ include:
 ### SSO mapping preflight (0.27)
 
 `sso-preflight` reads a `formalys.sso-mapping-plan.v1` JSON plan from stdin and
-checks it against existing accounts. It is strictly read-only: it opens the
-database read-only, requires schema 9, and returns redacted JSON. It does not
+checks it against existing accounts. It opens a stopped schema-9 database or
+an offline backup in rollback-journal format and returns redacted JSON. It does not
 link accounts, change login or make network calls, and the web UI is unchanged.
 Exit `0` means every row is ready; exit `1` means a row failed or the input or
 database was rejected. The full contract, issue codes and open identity-provider

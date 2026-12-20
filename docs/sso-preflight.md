@@ -52,9 +52,10 @@ The plan is a single JSON object on **stdin**.
 ### Bounds
 
 - Maximum size: **256 KiB** (`256 * 1024` bytes). Stdin is read up to one byte past
-  the limit. Anything larger returns `413` with a static message and does not echo input.
-- `mappings`: **1 to 1000** rows. Zero rows returns `400`; more than 1000 returns `413`.
-- Empty stdin returns `400`.
+  the limit.
+- `mappings` must have **1 to 1000** rows.
+- Empty stdin, excessive input and an out-of-range row count each exit `1` with
+  a fixed error message.
 
 ### Strict parsing
 
@@ -82,7 +83,7 @@ Every row has exactly these five required string fields.
 
 | Field | Rule |
 |---|---|
-| `issuer` | `https://` host, optional `:port` and path. 1 to 256 bytes, printable ASCII only (`0x21`–`0x7e`). Lowercase `https://` scheme. Valid host (no leading or trailing `.`, no `..`). Optional port `1`–`65535`. No `?`, `#`, `@` or `\`. Compared **verbatim**, case-sensitive, never normalized. |
+| `issuer` | `https://` host, optional `:port` and path. 1 to 256 bytes, printable ASCII only (`0x21`–`0x7e`). Lowercase `https://` scheme. Host labels have 1 to 63 ASCII letters, digits, or hyphens, and start and end with a letter or digit. Optional decimal port `1`–`65535` with no leading zeros. No `?`, `#`, `@` or `\`. Compared **verbatim**, case-sensitive, never normalized. |
 | `subject` | Opaque external subject identifier. 1 to 256 bytes. No leading or trailing whitespace and no control characters. Compared **verbatim**, case-sensitive. |
 | `user` | Formalys username. Must pass the same `validate_identifier` rule as the CLI (`[a-z][a-z0-9_-]{0,47}`). |
 | `app` | Formalys app identifier. Must pass `validate_identifier` and must not be `system`. |
@@ -172,6 +173,7 @@ identified only by their zero-based index.
 | `0` | Full report | Nothing | Valid plan and every row is `ready`. |
 | `1` | Full report | Static `sso preflight failed` | Valid plan with at least one `failed` row. |
 | `1` | Nothing | Static redacted error | Invocation error, DB open or identity error, input bounds, or strict JSON structure error. |
+| `1` | Possibly incomplete report | `could not write preflight report` | Writing the JSON to stdout failed. |
 
 Errors never echo the plan, the database contents or any identifier.
 

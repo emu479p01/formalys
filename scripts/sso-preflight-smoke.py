@@ -106,13 +106,18 @@ def run_cli(
     args: list[str],
     stdin: bytes | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.run(
-        [exe, *args],
-        input=stdin,
-        capture_output=True,
-        timeout=CLI_TIMEOUT_S,
-        check=False,
-    )
+    try:
+        return subprocess.run(
+            [exe, *args],
+            input=stdin,
+            capture_output=True,
+            timeout=CLI_TIMEOUT_S,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        die(f"synthetic {args[0]} command timed out")
+    except OSError:
+        die(f"could not run synthetic {args[0]} command")
 
 
 def decode(data: bytes) -> str:
@@ -262,7 +267,8 @@ def seed_fixture(exe: str, db: Path, env: str) -> None:
             )
             conn.execute("UPDATE principals SET app=? WHERE user='dave'", (OTHER_APP,))
         conn.commit()
-        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        if conn.execute("PRAGMA journal_mode").fetchone() != ("delete",):
+            die("expected a synthetic database in default rollback-journal mode")
     finally:
         conn.close()
 
@@ -439,6 +445,34 @@ def check_strict_and_identity(
     assert_unchanged(before, after, label, failures)
 
 
+def check_existing_sidecar(
+    exe: str,
+    db: Path,
+    env: str,
+    valid_bytes: bytes,
+    needles: list[str],
+    failures: list[str],
+) -> None:
+    label = f"{env} existing journal sidecar"
+    journal = Path(str(db) + "-journal")
+    journal.write_bytes(b"synthetic journal")
+    try:
+        before = snapshot(db)
+        proc = preflight(exe, db, env, valid_bytes)
+        stdout, stderr = decode(proc.stdout), decode(proc.stderr)
+        expect(proc.returncode == 1, f"{label}: exit was not 1", failures)
+        expect(stdout == "", f"{label}: stdout was not empty", failures)
+        expect(
+            stderr.strip() == "expected database without SQLite sidecars",
+            f"{label}: stderr mismatch",
+            failures,
+        )
+        assert_redacted(stdout, stderr, needles, label, failures)
+        assert_unchanged(before, snapshot(db), label, failures)
+    finally:
+        journal.unlink(missing_ok=True)
+
+
 def check_readonly(
     exe: str,
     db: Path,
@@ -480,7 +514,9 @@ def run_env(exe: str, root: Path, env: str, valid: tuple[bytes, dict[str, Any]],
     check_invalid_example(exe, db, env, invalid[0], invalid_needles, failures)
     if env == "DEV":
         check_strict_and_identity(exe, db, env, valid[0], valid_needles, failures)
-        check_readonly(exe, db, env, valid[0], valid_needles, failures)
+        check_existing_sidecar(exe, db, env, valid[0], valid_needles, failures)
+        if os.geteuid() != 0:
+            check_readonly(exe, db, env, valid[0], valid_needles, failures)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -495,8 +531,11 @@ def main(argv: list[str] | None = None) -> int:
     with tempfile.TemporaryDirectory(prefix="formalys-sso-preflight-") as tmp:
         root = Path(tmp)
         os.chmod(root, 0o700)
-        for env in ("DEV", "UAT", "PROD"):
-            run_env(exe, root, env, valid, invalid, failures)
+        try:
+            for env in ("DEV", "UAT", "PROD"):
+                run_env(exe, root, env, valid, invalid, failures)
+        except sqlite3.Error:
+            die("could not inspect or seed the synthetic database")
     if failures:
         print("summary: fail")
         for reason in failures:
@@ -504,7 +543,11 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print("PASS sso-preflight: valid/invalid synthetic examples on DEV/UAT/PROD,")
     print("        strict redaction, unchanged fixture DB and sidecars,")
-    print("        empty/unknown/trailing input, identity mismatch, 0444 read-only")
+    print("        empty/unknown/trailing input, identity mismatch, sidecar refusal")
+    if os.geteuid() == 0:
+        print("SKIP permission check while running as root")
+    else:
+        print("PASS 0444 database in a 0555 directory")
     return 0
 
 
