@@ -1,4 +1,4 @@
-# Formalys Home บน Docker Compose (0.29.0)
+# Formalys Home บน Docker Compose (0.30.0)
 
 คู่มือนี้อ่านจบในตัวเองได้ ไม่ต้องเปิดไฟล์อื่นเพื่อเริ่มใช้งาน
 
@@ -27,14 +27,14 @@
 
 ## 2. เริ่มใช้งานอย่างรวดเร็ว
 
-ทุกคำสั่งในคู่มือนี้ต้องใส่ `-p formalys-home` เสมอ (เหตุผลอยู่ในหัวข้อ 3)
+ทุกคำสั่งในคู่มือนี้ต้องใส่ `-p formalys-home` เสมอ (เหตุผลอยู่ในหัวข้อ 3) ค่านี้ใช้กับ instance `home` เท่านั้น ถ้าเป็น instance อื่นให้ใช้ `-p formalys-<instance>` หรือไม่ใส่ `-p` เลยแล้วรันจากในโฟลเดอร์ชุดนั้น (ดูหัวข้อ 5B) ห้ามใช้ `-p formalys-home` กับชุดของ instance อื่น เพราะจะไปสร้าง container ของ `home` ใหม่ด้วยค่าของชุดนั้น
 
 **2.1 เข้าโฟลเดอร์ชุดติดตั้งและเริ่มบริการ**
 
 ```bash
-sha256sum -c formalys-compose-0.29.0-linux-x86_64.tar.gz.sha256
-tar -xzf formalys-compose-0.29.0-linux-x86_64.tar.gz
-cd formalys-compose-0.29.0-linux-x86_64
+sha256sum -c formalys-compose-0.30.0-linux-x86_64.tar.gz.sha256
+tar -xzf formalys-compose-0.30.0-linux-x86_64.tar.gz
+cd formalys-compose-0.30.0-linux-x86_64
 cp .env.example .env    # ไม่บังคับ ถ้าไม่สร้าง .env จะใช้ค่าเริ่มต้น (หัวข้อ 5A)
 docker compose -p formalys-home up -d --build --wait
 ```
@@ -86,13 +86,14 @@ curl --resolve formalys.test:18443:127.0.0.1 \
 
 ---
 
-## 3. ทำไมต้องใช้ `-p formalys-home` ทุกครั้ง
+## 3. ทำไมต้องคงชื่อ project ไว้
 
 Compose ตั้งชื่อ project จากชื่อโฟลเดอร์ถ้าไม่ระบุเอง และใช้ชื่อนั้นตั้งชื่อ volume เช่น `<project>_state`
 
 - บริการนี้เก็บฐานข้อมูล key รหัส TLS และ backup ไว้ใน named volume ชื่อ **`formalys-home_state`** (ชื่อ project `formalys-home` ต่อด้วยชื่อ volume `state` ใน `compose.yaml`)
-- ถ้าเปลี่ยนชื่อโฟลเดอร์ หรือรันโดยไม่ใส่ `-p` Compose อาจสร้าง volume ชื่อใหม่ที่ว่างเปล่า ทำให้ดูเหมือนข้อมูลหาย ทั้งที่ข้อมูลเดิมยังอยู่ใน volume เก่า
-- `-p formalys-home` ทำให้ชื่อ volume คงที่ทุกครั้งที่รัน รวมถึงหลังอัปเกรดชุดติดตั้ง
+- ชื่อ project คือ `formalys-<FORMALYS_INSTANCE>` (ค่าเริ่มต้น `formalys-home`) ตั้ง `FORMALYS_PROJECT` ใน `.env` ได้ถ้าต้องการชื่ออื่น ถ้าเปลี่ยนชื่อโฟลเดอร์ เปลี่ยน `FORMALYS_PROJECT` หรือรันด้วย `-p` ที่ไม่ตรงกับค่าเดิม Compose อาจสร้าง volume ชื่อใหม่ที่ว่างเปล่า ทำให้ดูเหมือนข้อมูลหาย ทั้งที่ข้อมูลเดิมยังอยู่ใน volume เก่า
+- `-p formalys-home` ยังใช้ได้กับ instance เดียวที่ใช้ค่าเริ่มต้น และทำให้ชื่อ volume คงที่ทุกครั้งที่รัน รวมถึงหลังอัปเกรดชุดติดตั้ง
+- ถ้ามีหลาย instance บนเครื่องเดียว ตั้ง `FORMALYS_INSTANCE` ไม่ซ้ำกัน แต่ละชุดจะได้ project และ volume ของตัวเองโดยอัตโนมัติ ดูหัวข้อ 5B
 
 ตรวจชื่อ volume ได้ด้วย
 
@@ -106,7 +107,7 @@ docker volume ls | grep formalys-home
 
 ## 4. คำสั่งประจำวัน
 
-ทุกคำสั่งเริ่มด้วย `docker compose -p formalys-home`
+ทุกคำสั่งเริ่มด้วย `docker compose -p formalys-home` (สำหรับ instance อื่นใช้ `-p formalys-<instance>`)
 
 | งาน | คำสั่ง | หมายเหตุ |
 |---|---|---|
@@ -174,12 +175,16 @@ cp .env.example .env
 
 | ตัวแปร | ค่าเริ่มต้น | ความหมาย |
 |---|---|---|
+| `FORMALYS_PROJECT` | `formalys-<FORMALYS_INSTANCE>` (ปิดไว้ใน `.env.example`) | ชื่อ Compose project ซึ่งขึ้นต้นชื่อ volume (`<ชื่อ>_state`) ตั้งเฉพาะเมื่อต้องการชื่ออื่น ชุดติดตั้งแต่ละชุดบนเครื่องเดียวกันต้องมีชื่อไม่ซ้ำกัน |
+| `FORMALYS_TUNNEL_METRICS_PORT` | `20241` | พอร์ต metrics ของ `cloudflared` บน loopback ถ้ามีหลาย instance ที่รัน tunnel ของตัวเอง ต้องตั้งให้ไม่ซ้ำกัน |
+| `FORMALYS_INSTANCE` | `home` | ชื่อ instance ใช้ 1–48 ตัวอักษร ขึ้นต้นด้วย a–z ตามด้วย a–z 0–9 `_` หรือ `-` บันทึกตอนเริ่มครั้งแรกและเปลี่ยนภายหลังไม่ได้ |
+| `FORMALYS_ENV` | `DEV` | `DEV`, `UAT` หรือ `PROD` บันทึกตอนเริ่มครั้งแรกและเปลี่ยนภายหลังไม่ได้ |
 | `FORMALYS_ORIGIN` | `https://formalys.test:18443` | `https://HOST` หรือ `https://HOST:PORT` ชื่อ DNS ตัวพิมพ์เล็กอย่างน้อยสองส่วน (TLD ใดก็ได้) พอร์ต 443 ไม่รับ ให้เขียนแบบไม่มีพอร์ตแทน ไม่รับ IP address และไม่รับส่วนท้ายสุดที่เป็นตัวเลขล้วน |
 | `FORMALYS_MODE` | `tls` | `tls` ให้บริการ HTTPS ด้วยใบรับรองของ Home, `proxy` ให้บริการ HTTP ธรรมดาสำหรับ reverse proxy บนเครื่องเดียวกัน |
 | `FORMALYS_LISTEN` | `127.0.0.1:18443` | `ADDR:PORT` พอร์ต 1024 ขึ้นไป ต้องระบุเมื่อ origin ไม่มีพอร์ตหรือพอร์ตต่ำกว่า 1024 โหมด `proxy` รับเฉพาะ loopback |
 | `TUNNEL_TOKEN` | placeholder | โทเคนของ Cloudflare Tunnel ใช้เฉพาะ profile `tunnel` **เป็นความลับ ห้าม commit `.env` และห้ามใส่โทเคนจริงในไฟล์ `.env.example`** |
 
-ค่าเหล่านี้ถูกอ่านและบันทึกไว้ในข้อมูลของ Home ตอนเริ่มครั้งแรก หลังจากนั้นบริการใช้ค่าที่บันทึกไว้ ถ้าค่าใน `.env` ไม่ตรงกับที่บันทึกไว้ บริการจะไม่เริ่มและแจ้งข้อผิดพลาด ในเวอร์ชันนี้ยังไม่มีคำสั่งเปลี่ยนโหมดหรือ listen บนข้อมูลที่มีอยู่แล้ว
+ค่าเหล่านี้ รวมทั้ง `FORMALYS_INSTANCE` และ `FORMALYS_ENV` ถูกอ่านและบันทึกไว้ในข้อมูลของ Home ตอนเริ่มครั้งแรก หลังจากนั้นบริการใช้ค่าที่บันทึกไว้ ถ้าค่าใน `.env` ไม่ตรงกับที่บันทึกไว้ บริการจะไม่เริ่มและแจ้งข้อผิดพลาด ในเวอร์ชันนี้ยังไม่มีคำสั่งเปลี่ยนโหมดหรือ listen บนข้อมูลที่มีอยู่แล้ว
 
 **5A.2 โหมด proxy**
 
@@ -225,9 +230,19 @@ cp .env.example .env
 
 ระหว่างย้าย `FORMALYS_ORIGIN` จะเป็น origin เดิมหรือ origin ใหม่ก็ได้ แต่ก่อน `up` ครั้งถัดไปต้องเป็น origin ใหม่ ไม่อย่างนั้นการเริ่มจะถูกปฏิเสธ ให้แก้ `.env` แล้วลองใหม่
 
-healthcheck ของ Compose เรียก `entrypoint.sh health` ซึ่งใช้ได้ทั้งโหมด `tls` และ `proxy` และ `cloudflared` เปิด metrics ไว้ที่ `127.0.0.1:20241` เท่านั้น
+healthcheck ของ Compose เรียก `entrypoint.sh health` ซึ่งใช้ได้ทั้งโหมด `tls` และ `proxy` และ `cloudflared` เปิด metrics ไว้ที่ `127.0.0.1:${FORMALYS_TUNNEL_METRICS_PORT}` (ค่าเริ่มต้น `20241`) เท่านั้น
 
 ---
+
+## 5B. หลาย instance บนเครื่องเดียว (0.30.0)
+
+เครื่องเดียวรันได้หลาย instance เช่น DEV, UAT และ PROD แต่ละ instance มี origin พอร์ต listen ข้อมูล key backup และ tunnel ของตัวเอง
+
+- ทำสำเนาโฟลเดอร์ชุดติดตั้งหนึ่งชุดต่อหนึ่ง instance ในแต่ละชุดให้มี `.env` ของตัวเอง โดยตั้ง `FORMALYS_INSTANCE`, `FORMALYS_ENV`, `FORMALYS_ORIGIN`, `FORMALYS_MODE`, `FORMALYS_LISTEN` และ (ถ้ารัน tunnel ของตัวเอง) `FORMALYS_TUNNEL_METRICS_PORT` ให้ไม่ซ้ำกับชุดอื่น
+- `FORMALYS_INSTANCE` และ `FORMALYS_ENV` ต้องมีใน `.env` ทุกชุด เพราะ Compose ส่งค่าเหล่านี้เข้าคอนเทนเนอร์เสมอ
+- ชุด Compose ใช้ host network ดังนั้นแต่ละชุดต้องมีพอร์ต `FORMALYS_LISTEN` ของตัวเอง
+- ใช้ `TUNNEL_TOKEN` แยกต่อ instance หรือใช้ `cloudflared` ตัวเดียวที่มี ingress rule หลายข้อ
+- ขั้นตอน ตัวอย่างคำสั่ง การตรวจสอบ และรายการตรวจก่อนใช้งานอยู่ใน [docs/public-access.md](../../docs/public-access.md#several-instances-on-one-server-0300)
 
 ## 6. ใบรับรอง CA และ TLS
 
@@ -348,6 +363,8 @@ docker compose -p formalys-home run --rm --no-deps formalys recover formalys-202
 
 **การอัปเกรดจาก 0.28 เป็น 0.29** ไม่มีการเปลี่ยน schema (ยังเป็น web schema 10) ข้อมูลเดิมที่ยังไม่มีไฟล์ตั้งค่าจะใช้ค่าเริ่มต้นเดิม ให้หยุดบริการและสำรองข้อมูลก่อน แล้วแทนที่ไฟล์ในชุดติดตั้งด้วยชุด 0.29 ไม่ต้องแก้ volume หากต้องการเปลี่ยน origin ให้ใช้หัวข้อ 5A.4
 
+**การอัปเกรดจาก 0.29 เป็น 0.30** ไม่มีการเปลี่ยน schema (ยังเป็น web schema 10) และไม่ต้องแก้ volume ไฟล์ `config` เดิมที่ไม่มีบรรทัด `instance` และ `env` จะถูกอ่านเป็น `home` และ `DEV` และไม่ถูกเขียนทับตอนเริ่มบริการ ให้คง `.env` เดิมได้ (ถ้ามี `FORMALYS_PROJECT=formalys-home` ก็ใช้ได้ ถ้าไม่มี ค่าเริ่มต้นของ instance `home` ก็เป็น `formalys-home` เหมือนกัน) อย่าเปลี่ยนชื่อ project หรือ `FORMALYS_INSTANCE` ของชุดเดิม เพราะ Compose จะใช้ volume ใหม่ที่ว่างเปล่า ให้หยุดบริการและสำรองข้อมูลก่อน แล้วแทนที่ไฟล์ในชุดติดตั้งด้วยชุด 0.30
+
 **การอัปเกรดจาก 0.18 เป็น 0.19** เมื่อเปิดฐานข้อมูลด้วยไบนารี 0.19 ครั้งแรก ระบบจะอัปเกรด schema 8 เป็น 9 ในธุรกรรมเดียว การผูก Core และข้อมูลของแต่ละแอปยังอยู่ครบ ให้หยุดบริการและเก็บ backup พร้อมชุด Compose 0.18 ก่อนอัปเกรด ใช้ชุด 0.18 ตรวจและกู้คืน backup ก่อนอัปเกรด หลังตรวจแอปในชุด 0.19 แล้วให้สร้างและตรวจ backup ใหม่ การย้อนเวอร์ชัน Core ของแอปใน 0.19 ใช้คำสั่ง preview และ apply ของผู้ดูแลระบบ
 
 **การอัปเกรดจาก 0.17 เป็น 0.18** เมื่อเปิดบริการด้วย image 0.18 ครั้งแรก ฐานข้อมูลจะอัปเกรดจาก schema 7 เป็น 8 ในธุรกรรมเดียว ฟอร์มเดิมยังทำงานแยกกันจนกว่าผู้ดูแลจะผูกกับ core และยังใช้ ID ฟิลด์ ข้อมูล ประวัติ มุมมองที่บันทึกไว้ และสิทธิ์เดิม เก็บ backup ก่อนอัปเกรดและชุด Compose 0.17 สำหรับกู้คืน แล้วสร้าง backup ใหม่สำหรับชุด 0.18 หลังตรวจข้อมูล
@@ -373,7 +390,7 @@ docker compose -p formalys-home run --rm --no-deps formalys recover formalys-202
 | `up --wait` หมดเวลาหรือคอนเทนเนอร์ไม่ healthy | `ps`, แล้ว `logs --tail=200 formalys` ตรวจว่าพอร์ต 18443 ถูกโปรแกรมอื่นใช้อยู่บนโฮสต์หรือไม่ (`ss -ltnp | grep 18443`) |
 | `curl` ได้ใบรับรองไม่ถูกต้อง | ใช้ `ca.crt` ที่ดึงจากคอนเทนเนอร์ปัจจุบัน ไม่ใช่ไฟล์จากชุดอื่น และ `--resolve` ตรงกับชื่อ `formalys.test:18443` |
 | เบราว์เซอร์แจ้งว่าไม่น่าเชื่อถือ | ตรวจว่า import เฉพาะ `ca.crt` ใน profile ทดสอบ และ hosts มีบรรทัด `127.0.0.1 formalys.test` |
-| ข้อมูลหายหรือ key ไม่ตรง | ตรวจว่าใช้ `-p formalys-home` และ `docker volume ls` มี `formalys-home_state` ตัวเดียว ห้ามสร้าง volume ใหม่ทับเอง |
+| ข้อมูลหายหรือ key ไม่ตรง | ตรวจว่าใช้ `-p formalys-<instance>` ให้ตรงกับชุด (`formalys-home` สำหรับ `home`) และ `docker volume ls` มี `formalys-<instance>_state` ตัวเดียวต่อ instance ห้ามสร้าง volume ใหม่ทับเอง |
 | `up` แจ้งว่า origin หรือโหมดไม่ตรงกับที่บันทึก | ค่าใน `.env` ไม่ตรงกับค่าที่บันทึกไว้ ให้แก้ `.env` ให้ตรงกับค่าเดิม หรือย้าย origin ตามหัวข้อ 5A.4 |
 | หลังรีบูตเครื่องบริการไม่ทำงาน | `docker compose -p formalys-home up -d --wait` (ไม่ต้องรัน `init` ซ้ำ) |
 
@@ -417,7 +434,9 @@ docker compose -p formalys-home run --rm --no-deps formalys recover formalys-202
 
 ## 12. สถานะการตรวจสอบ
 
-ณ การปล่อย 0.29.0 ผ่านการทดสอบบนข้อมูลสังเคราะห์ดังนี้ `scripts/test-home.sh` (รวม proxy mode และ move-origin กับ package จริง), `scripts/public-origin-smoke.py`, `scripts/test-recovery.sh` และ `scripts/test-compose.sh` ในส่วนที่ไม่ต้องใช้ Docker (ตรวจ checksum, โครงสร้าง และรายการไฟล์ 9 ไฟล์) เครื่องทดสอบไม่มี Docker Engine จึงยังไม่ได้ทดสอบ `docker compose config`, การรันคอนเทนเนอร์จริง และ Cloudflare Tunnel จริง รวมถึงการทดสอบผ่านเบราว์เซอร์จริง
+ชุดทดสอบของ 0.30.0 ครอบคลุม `scripts/test-home.sh` (UAT และ PROD ทำงานพร้อมกันบนข้อมูลสังเคราะห์ การอ่าน config ของ 0.29 และ state ที่ไม่มี config การคงชื่อ instance เดิมเมื่อ init ซ้ำโดยไม่ตั้ง `FORMALYS_INSTANCE` และการปฏิเสธ state ของ instance อื่น), `scripts/test-compose.sh` (ตรวจ package แบบ static และรันสอง instance คู่กันแบบ staged) และ `scripts/test-recovery.sh` (backup ของ instance ที่ไม่ใช่ `home`) ผลการรันของรอบ 0.30.0 ระบุไว้ใน release notes ยังไม่ได้ทดสอบ Docker Engine จริง Cloudflare Tunnel จริง และการทดสอบผ่านเบราว์เซอร์จริง
+
+ณ การปล่อย 0.30.0 ผ่านการทดสอบ `scripts/test-home.sh` (รวม UAT และ PROD รันพร้อมกัน), `scripts/test-recovery.sh` และ `scripts/test-compose.sh` แบบ static พร้อมการรันสอง instance ผ่าน entrypoint โดยไม่ใช้ Docker และ ณ การปล่อย 0.29.0 ผ่านการทดสอบบนข้อมูลสังเคราะห์ดังนี้ `scripts/test-home.sh` (รวม proxy mode และ move-origin กับ package จริง), `scripts/public-origin-smoke.py`, `scripts/test-recovery.sh` และ `scripts/test-compose.sh` ในส่วนที่ไม่ต้องใช้ Docker (ตรวจ checksum, โครงสร้าง และรายการไฟล์ 9 ไฟล์) เครื่องทดสอบไม่มี Docker Engine จึงยังไม่ได้ทดสอบ `docker compose config`, การรันคอนเทนเนอร์จริง และ Cloudflare Tunnel จริง รวมถึงการทดสอบผ่านเบราว์เซอร์จริง
 
 ณ การปล่อย 0.7.0 การตรวจในสภาพแวดล้อมที่ไม่มี Docker daemon ครอบคลุม `scripts/test-recovery.sh` (ทดสอบ `verify-backup` และ `recover` ของ `formalys-home` ในไดเรกทอรีชั่วคราวส่วนตัว), การทดสอบ entrypoint จาก path ที่ stage ไว้โดยตรง และการตรวจ `docker compose config` ส่วนการทดสอบ `docker compose up`, `run` (`backup`, `verify-backup`, `recover`) และ `scripts/test-compose.sh` บนเครื่องที่มี Docker Engine จริงยังไม่ได้รันในรอบนี้ ก่อนใช้งานจริงให้ทำขั้นตอนเหล่านี้บนเครื่องทดสอบก่อนเสมอ
 
@@ -428,6 +447,6 @@ docker compose -p formalys-home run --rm --no-deps formalys recover formalys-202
 สำหรับผู้พัฒนาที่จะ build package เอง (รายละเอียดคำสั่งอยู่ที่ root `README.md`)
 
 - ต้องมี `formalys-web` เป็นไบนารีสถิต (static) สำหรับ Linux x86_64 ที่ build จากซอร์สด้วย `--locked`
-- ใช้สคริปต์ `scripts/package-compose.sh BINARY VERSION OUTPUT_DIR` เพื่อสร้างไฟล์ `formalys-compose-0.29.0-linux-x86_64.tar.gz` และ checksum archive มี 9 ไฟล์ ได้แก่ `compose.yaml`, `Dockerfile`, `.dockerignore`, `.env.example`, `entrypoint.sh`, `README.md`, `LICENSE`, `formalys-home` และ `formalys-web`
+- ใช้สคริปต์ `scripts/package-compose.sh BINARY VERSION OUTPUT_DIR` เพื่อสร้างไฟล์ `formalys-compose-0.30.0-linux-x86_64.tar.gz` และ checksum archive มี 9 ไฟล์ ได้แก่ `compose.yaml`, `Dockerfile`, `.dockerignore`, `.env.example`, `entrypoint.sh`, `README.md`, `LICENSE`, `formalys-home` และ `formalys-web`
 - ใช้สคริปต์ `scripts/test-compose.sh ARCHIVE` เพื่อตรวจ package และ `scripts/test-recovery.sh BINARY` เพื่อตรวจคำสั่ง `verify-backup` และ `recover` ก่อนนำไปใช้
 - ห้ามนำไบนารีหรือ state ที่ build ไว้ในเครื่องพัฒนาไปใส่ใน git

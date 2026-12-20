@@ -1,4 +1,4 @@
-# Formalys Home for Docker Compose: synthetic DEV only, Linux amd64.
+# Formalys for Docker Compose: synthetic instance, Linux amd64.
 # The build context is the packaged kit folder. It holds no keys, certificates
 # or databases; all private state is created at run time in the /data volume.
 FROM debian:trixie-slim
@@ -17,6 +17,8 @@ COPY --chmod=0755 entrypoint.sh formalys-home formalys-web ./
 COPY --chmod=0644 LICENSE ./
 
 ENV FORMALYS_HOME=/data/home
+ENV FORMALYS_INSTANCE=home
+ENV FORMALYS_ENV=DEV
 ENV FORMALYS_ORIGIN=https://formalys.test:18443
 ENV FORMALYS_MODE=tls
 ENV FORMALYS_LISTEN=127.0.0.1:18443

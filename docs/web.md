@@ -4,10 +4,10 @@ This guide covers the local browser UI and HTTPS API in
 [`docs/web-contract.md`](web-contract.md), plus saved-form records, app catalog
 settings, choice and reference fields, and JSON and CSV record transfer in
 [`docs/records.md`](records.md). Use it only with synthetic data and trusted
-local files. `DEV`, `UAT` and `PROD` are local simulation labels, not
-production deployment targets. There is no public infrastructure, hosted
-service or external deployment target, and there are no EMU compatibility
-claims.
+local files. `DEV`, `UAT` and `PROD` can run as separate instances on one
+server (see [public access](public-access.md#several-instances-on-one-server-0300)),
+but Formalys is still a sandbox for synthetic data, not production hosting.
+There is no hosted service, and there are no EMU compatibility claims.
 
 For versioned ISV definitions and app-specific Designer permissions, see
 [Shared form cores and app layers](shared-form-cores.md).
@@ -46,50 +46,11 @@ Use certificate verification normally. Do not use insecure verification flags
 or workarounds such as `curl -k`/`--insecure`, browser certificate-ignore
 switches, or `NODE_TLS_REJECT_UNAUTHORIZED=0`.
 
-## Upgrade to schema 5 from a stopped web database
+## Upgrading an existing database
 
-Before opening an existing web database of schema 0, 3 or 4 with the 0.5
-server, stop all older servers and make an offline backup in a private local
-directory with restrictive permissions. Back up the database file and its
-SQLite journal, WAL or shared-memory sidecars, if present; keep the backup
-private and out of source control. With the launcher kit, `./formalys-home backup`
-does this for you; see [the Home guide](../deploy/home/README.md).
-
-```bash
-cp "$db" "$sandbox/backup-demo-web.db"
-chmod 600 "$sandbox/backup-demo-web.db"
-```
-
-After verifying the origin, instance and `ENV`, opening the database upgrades
-it transactionally to schema 5. Schema 5 adds form history: it seeds one
-snapshot of each existing app's current form, with no earlier history invented
-and no actor recorded, and changes no records, catalog settings, keys or
-fields. Never run older versions on upgraded files. To go back, restore the
-backup with the older binary as described in the Home guide. The simulated CLI
-database stays separate and is not upgraded by the web binary.
-
-## Upgrade to schema 6 from a stopped web database
-
-Stop every older server and make an offline private backup first, as described
-for schema 5 above. Then start the 0.13 or 0.14 server against the existing
-database (0.14 through 0.16 stay on schema 6 without a migration from 0.13).
-After verifying the origin, instance and `ENV`, it upgrades a schema 5 database
-to schema 6 transactionally by adding an empty `saved_views` table. A schema 0,
-3 or 4 database goes through schema 5 to schema 6 in the same way. Records,
-catalog settings, form history, keys and fields are unchanged. Never run 0.12 or
-any older version on a file that 0.13 or a later release has opened; to go back, stop the server,
-restore the backup and start the older binary on it. The simulated CLI database
-is still not upgraded by the web binary.
-
-## Upgrade to schema 7 from a stopped web database (0.17)
-
-Stop every older server and keep a private offline backup
-first, as described for schema 5 above. A 0.17 server then upgrades a schema 6
-database in place, in one transaction, to bind field identities and record
-values to durable field IDs. No record, form revision, catalog setting, key or
-grant changes. Keep the backup as the rollback point. Never run 0.16 on the
-upgraded file. The full rules, including what the upgrade does not promise for
-earlier form history, are in [stable-field-ids.md](stable-field-ids.md).
+Upgrade notes for schemas 5, 6 and 7, and the offline backup verification and recovery
+commands from 0.7, are in [upgrades.md](upgrades.md). Each upgrade needs a stopped
+server and an offline backup first.
 
 ## Initialize, issue scoped keys offline, and serve
 
@@ -337,6 +298,40 @@ replies are JSON; POST requests require an exact `Origin`,
 page uses only local CSS and JavaScript resources. Existing static `/app.js`,
 `/style.css` and `/records.css` routes remain, and the backend adds
 `/catalog.css` from `web/catalog.css`; there are no external dependencies.
+
+## Roles and permissions
+
+This table shows what each role may do in each environment. `DEV` is the only environment where data and designs can change. `UAT` and `PROD` are read-only simulations. The checks are enforced on every request, including on active sessions.
+
+| Capability | DEV designer | DEV viewer | DEV app-admin | UAT / PROD simulation |
+|---|---|---|---|---|
+| Read assigned form, catalog, records and recent app history | Yes | Yes | Yes | Yes |
+| Change title, field types, order, required status, choices and references | Yes | No | No | No |
+| Edit app name, description and menu labels in **Designer** | Yes | No | No | No |
+| Save form or catalog changes against the current revision | Yes | No | No | No |
+| Create, update and delete saved-form records | Yes | Editor grant required | No | No |
+| Open a printable record report of the applied search (0.8) | Yes | Yes | Yes | Yes |
+| Download the record report as CSV (0.9) | Yes | Yes | Yes | Yes |
+| See the record summary charts in the report (0.10) | Yes | Yes | Yes | Yes |
+| Sort records by column (0.11) | Yes | Yes | Yes | Yes |
+| Filter records by a choice or Yes/No value (0.12) | Yes | Yes | Yes | Yes |
+| Export records package | Yes | Yes | Yes | Yes |
+| Import records package | Yes | Editor grant required | No | No |
+| Import records from CSV (0.14) | Yes | Editor grant required | No | No |
+| Manage viewer data-editing access in **App Admin** | No | No | Yes, existing viewers only | No |
+| Create, rotate key or remove viewers in **App Admin** (0.15) | No | No | Yes, `DEV` only | No |
+| Read form history list and saved revisions | Yes | No | No | Designers only |
+| Restore an earlier saved form as a new revision | Yes | No | No | No |
+| Apply a saved view in Records (0.13) | Yes | Yes | Yes | Yes |
+| Save or delete a saved view in Records (0.13) | Yes | No | No | No |
+| Inspect session access, active sessions and sign out other sessions in **My access** (0.25–0.26) | Yes | Yes | Yes | Yes |
+
+Rules behind the table:
+
+- An editor grant applies only to an existing `DEV` viewer of the same app. An app administrator can grant or revoke only data editing. That role conveys no record or design writes, and cannot target self, designers, administrators or users of other apps.
+- From 0.15, a `DEV` app administrator can create viewers (with a one-time issued key), rotate a viewer's access key (invalidating active sessions immediately) and remove viewers. Designers, other app-admins, `UAT` and `PROD` app-admins and non-administrators cannot use these operations, and the endpoint never targets designers, app-admins or principals in other apps. Reissuing any key resets that user's supplemental privileges and sessions.
+- Each web identity belongs to one app. The catalog always includes the three stable menu IDs `designer`, `records` and `members`, with unique labels. Only a `DEV` designer can save catalog changes.
+- Saved views, CSV imports and form history follow the designer and editor rules above. The exact routes and status codes are in [web-contract.md](web-contract.md) and [records.md](records.md).
 
 ## Form history (Designer tab)
 
