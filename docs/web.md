@@ -150,9 +150,14 @@ matching environment and hostname.
    app's form, catalog and records. **App Admin** is for app administrators
    managing viewer data editing in `DEV`. From 0.25, every signed-in role in
    `DEV`, `UAT` or `PROD` also sees **My access** (`#btn-my-access`) in the
-   session masthead beside **Sign out**, opening a read-only session access
+   session masthead beside **Sign out**, opening a session access
    summary above the workspace tabs without switching tabs or touching unsaved
-   drafts; see [My access panel (0.25)](#my-access-panel-025) below.
+   drafts, and from 0.26 it includes **Active sessions** (`#my-sessions-section`)
+   to inspect current session expiry and sign out other active sessions for your
+   account after explicit confirmation; see
+   [My access panel (0.25)](#my-access-panel-025) and
+   [Active sessions in My access (0.26)](#active-sessions-in-my-access-026)
+   below.
 3. **Designer tab.** A `viewer`, an `app-admin` and any designer on a
    read-only form see the form and catalog without save controls. Only a `DEV`
    designer can save changes. Edit app settings (name, description and menu
@@ -630,7 +635,18 @@ python3 scripts/views-smoke.py "${CARGO_TARGET_DIR:-target}/debug/formalys-web"
 python3 scripts/csv-import-smoke.py "${CARGO_TARGET_DIR:-target}/debug/formalys-web"
 python3 scripts/members-smoke.py "${CARGO_TARGET_DIR:-target}/debug/formalys-web"
 python3 scripts/my-access-smoke.py "${CARGO_TARGET_DIR:-target}/debug/formalys-web"
+python3 scripts/my-sessions-smoke.py "${CARGO_TARGET_DIR:-target}/debug/formalys-web"
 ```
+
+`python3 scripts/my-sessions-smoke.py` covers 0.26 self-service session
+management (`GET /api/my-sessions` and `POST /api/my-sessions/sign-out-others`)
+over loopback HTTPS: all signed-in roles (`designer`, `viewer`, delegated
+`editor` and `app-admin`) across `DEV`, `UAT` and `PROD` while `GET /api/my-access`
+stays unchanged, multi-session revocation preserving the current session and
+other accounts without rotating access keys, idempotent re-revocation (`revoked: 0`),
+expired-session exclusion, zero audit rows on `GET` and `422`,
+`sessions.revoke_others` audit with `target: null`, strict guard/method/query/body
+refusals, and zero sensitive fields.
 
 `python3 scripts/my-access-smoke.py` covers 0.25 read-only session access
 inspection (`GET /api/my-access`) over loopback HTTPS: unbound and layered
@@ -705,7 +721,10 @@ above.
   for existing viewers in `DEV` and, from 0.15, create viewers (one-time key),
   rotate viewer keys and remove viewers when `manageable` is true. `UAT` and
   `PROD` forms, catalog and
-  records are read-only simulations. Field changes while records exist follow
+  records are read-only simulations (from 0.26, any signed-in user in `DEV`,
+  `UAT` or `PROD` may also revoke their own other active sessions via confirmed
+  `POST /api/my-sessions/sign-out-others`, without changing app data, keys or
+  grants). Field changes while records exist follow
   the compatible-change rule in [compatible form changes](#compatible-form-changes-016).
 - Export contains no keys or grants. JSON transfer packages and 0.14 CSV imports
   are each limited to 100 rows and 24000 bytes and append fresh rows without
@@ -841,18 +860,22 @@ Every signed-in user in `DEV`, `UAT` or `PROD` can open **My access**
 (`#btn-my-access`) from `#masthead-session` (placed right before **Sign out**),
 on both unbound and layered apps and from any active tab (**Designer**,
 **Records** or **App Admin**). The panel (`section#my-access-panel.my-access-panel`,
-above `.data-tabs` inside `#view-workspace`) is strictly read-only, writes
-nothing to the database or activity log, and adds no new grants, schema changes,
-SSO or AI controls.
+above `.data-tabs` inside `#view-workspace`) adds no new grants, schema changes,
+SSO or AI controls; its 0.25 access inspection (`GET /api/my-access`) is strictly
+read-only and writes nothing to the database or activity log, while 0.26 adds the
+separate **Active sessions** subsection (`#my-sessions-section`) below
+`#my-access-layers-wrap` (see
+[Active sessions in My access (0.26)](#active-sessions-in-my-access-026)).
 
 1. **Open, refresh and close.** Choosing **My access** when the panel is closed
    reveals `#my-access-panel`, sets `aria-expanded="true"` on `#btn-my-access`,
    moves focus to `h2#my-access-heading` (`tabindex="-1"`, eyebrow
-   **Current session**), and fetches `GET /api/my-access` with the required
+   **Current session**), and fetches `GET /api/my-access` (and, from 0.26,
+   `GET /api/my-sessions` independently) with the required
    `X-Formalys-Scope` header. **Refresh** (`#btn-my-access-refresh`) fetches
-   fresh session access data without moving focus away. Clicking **My access**
+   fresh session access and active-session data without moving focus away. Clicking **My access**
    while open, clicking **Close** (`#btn-my-access-close`), or pressing `Escape`
-   anywhere inside `#my-access-panel` hides the panel, sets
+   inside `#my-access-panel` (when `#my-sessions-confirm` is hidden) hides the panel, sets
    `aria-expanded="false"`, and returns focus to `#btn-my-access`.
 2. **Session summary (`#my-access-summary`).** Displays the current session's
    **User**, **Application**, **Instance**, **Environment** (`DEV`, `UAT` or
@@ -913,3 +936,79 @@ SSO or AI controls.
    resets and hides the panel. The panel uses no inline styles and stays
    readable at 360 pixels wide. See
    [web-contract.md](web-contract.md#025-my-access).
+
+### Active sessions in My access (0.26)
+
+Inside `#my-access-panel` (between `#my-access-layers-wrap` and
+`.my-access-footnote`), `section#my-sessions-section.my-sessions-section`
+(**Active sessions**, `h3#my-sessions-heading`) adds self-service session
+inspection and revocation of **other** active sessions for every signed-in role
+(`designer`, `viewer`, delegated `editor` and `app-admin`) across `DEV`, `UAT`
+and `PROD` on both unbound and bound apps, while keeping web schema 9 and
+`GET /api/my-access` completely unchanged.
+
+1. **Separate scoped read (`GET /api/my-sessions`).** Opening **My access** or
+   choosing **Refresh** (`#btn-my-access-refresh`) runs `loadMySessions()`
+   (`GET /api/my-sessions` with required `X-Formalys-Scope`) independently of
+   `loadMyAccess()` (`GET /api/my-access`). Failure of one request never blocks
+   or erases the other. `#my-sessions-summary` displays:
+   - **Current session expires**: formatted UTC timestamp from `expires_at` plus
+     human-readable remaining time from `expires_in_seconds`.
+   - **Other active sessions**: `0 (only this session)`,
+     `1 other active session`, or `N other active sessions` (counting only other
+     unexpired sessions for the current user; expired rows are excluded without
+     mutating the database or writing audit events).
+   No session tokens, keys, digests, cookies, origins, row IDs, session lists or
+   other accounts' sessions are returned or shown.
+2. **Explicit confirmation and `POST /api/my-sessions/sign-out-others`.**
+   **Sign out other sessions** (`#btn-my-sessions-revoke`, enabled when
+   `other_active_sessions > 0` and no request is in flight) never sends a `POST`
+   directly. Choosing it reveals `#my-sessions-confirm` (`role="region"`,
+   `aria-label="Confirm sign out of other sessions"`) with `#my-sessions-confirm-text`
+   stating the current count and moves focus to **Cancel**
+   (`#btn-my-sessions-confirm-cancel`). Choosing **Confirm sign out**
+   (`#btn-my-sessions-confirm-yes`) sends `POST /api/my-sessions/sign-out-others`
+   with `{"confirm": true}` and required `X-Formalys-Scope`. The server deletes
+   only **other** unexpired sessions for the current account, keeping the current
+   session active, leaving every other user account untouched, and recording one
+   `sessions.revoke_others` audit entry (`target: null`). On success,
+   `#my-sessions-confirm` closes, `#my-sessions-summary` updates
+   (`other_active_sessions` becomes `0`), and `#my-sessions-notice`
+   (`role="status"`, `aria-live="polite"`) announces how many other sessions
+   were signed out.
+3. **Confirmation cancel, `Escape` handling and no automatic mutation retries.**
+   - Choosing **Cancel** (`#btn-my-sessions-confirm-cancel`) or pressing
+     `Escape` while `#my-sessions-confirm` is visible hides
+     `#my-sessions-confirm` without sending any `POST`, keeps
+     `#my-access-panel` open, and returns focus to `#btn-my-sessions-revoke`.
+     Pressing `Escape` when `#my-sessions-confirm` is hidden closes
+     `#my-access-panel` and returns focus to `#btn-my-access`.
+   - While `POST /api/my-sessions/sign-out-others` is in flight, session action
+     buttons and `#btn-my-access-refresh` are disabled. If the request fails
+     (`500`, `503` or network error), `#my-sessions-error` (`role="alert"`)
+     displays the error, preserves the last loaded `#my-sessions-summary`,
+     re-enables controls, and **never retries automatically** (at most one
+     `POST` is sent per explicit user confirmation).
+4. **Draft preservation and stale / `401` / `412` recovery.** Opening,
+   refreshing, confirming, cancelling, revoking, failing or closing never
+   switches the active tab and never mutates `dirty`, `catalogDirty`,
+   `recordDirty`, `draft`, `draftInheritLabels`, `catalogDraft`,
+   `importPreview` or `csvImportPreview`. Sequence and `user/app` scope guards
+   (`mySessionsLoadSeq`) drop late responses after refresh, revoke, panel close,
+   account switch or sign-out. Any non-stale `401` (expired or revoked session)
+   or `412` (cross-tab account change) delegates to `failure(e)`, preserving
+   dirty Designer, Catalog, Records and JSON/CSV import drafts in `pendingDraft`
+   for same-account sign-in recovery.
+5. **Shared cookie tabs and access key boundaries (`.my-sessions-note`).**
+   - **Shared cookie tabs**: browser tabs in the same browser profile share the
+     `__Host-formalys` session cookie and therefore share your **current**
+     session (`other_active_sessions` counts separate logins such as another
+     browser, device or private window, and revoking other sessions keeps tabs
+     sharing the current cookie signed in).
+   - **Does not rotate your access key**: signing out other sessions deletes
+     only those other session rows; your login access key still works until an
+     App Admin (`DEV` viewer key rotation in **App Admin**) or local operator
+     (`formalys-web issue`) rotates or revokes the key.
+
+See [web-contract.md](web-contract.md#026-my-sessions) for the exact HTTP and
+DOM contract.
