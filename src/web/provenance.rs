@@ -11,6 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub(super) const STALE: Error = Error(409, "form changed, reload to see provenance");
+pub(super) const OVERRIDES_STALE: Error = Error(409, "form changed, reload to see label overrides");
 const INVALID: Error = Error(422, "invalid query");
 const UNKNOWN: Error = Error(404, "unknown field");
 const MAX_FIELD_BYTES: usize = 200;
@@ -135,4 +136,97 @@ pub(super) fn read(db: &Connection, app: &str, published: &Form, query: &Query) 
         "saved_state": true,
         "inherited_label": inherited_label,
     }))
+}
+
+/// One layer's saved local label overrides.
+pub struct LayerQuery {
+    pub(super) layer: Layer,
+}
+
+impl LayerQuery {
+    pub fn parse(uri: &axum::http::Uri) -> Result<Self> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            layer: String,
+        }
+        let axum::extract::Query(raw) =
+            axum::extract::Query::<Raw>::try_from_uri(uri).map_err(|_| INVALID)?;
+        Ok(Self {
+            layer: Layer::parse(&raw.layer).ok_or(INVALID)?,
+        })
+    }
+}
+
+/// Saved local label overrides on `query.layer`. Composition stays at or below
+/// that layer, so a higher layer's patches and fields are never read.
+pub(super) fn overrides(
+    db: &Connection,
+    app: &str,
+    published: &Form,
+    query: &LayerQuery,
+) -> Result<Value> {
+    let stack = layers::load(db, app)?.ok_or(layers::NOT_LAYERED)?;
+    let through = stack.view(query.layer, published)?;
+    let mut listed = Vec::new();
+    for field in &through.fields {
+        let id = field.id.as_deref().ok_or(layers::CORRUPT)?;
+        let owner = through.owner(id).ok_or(layers::CORRUPT)?;
+        if owner == query.layer {
+            continue;
+        }
+        let Some((Some(current_label), _)) = stack.patch(query.layer, id) else {
+            continue;
+        };
+        let (inherited_text, inherited_source) =
+            inherited_below(&stack, published, owner, query.layer, id)?;
+        listed.push(json!({
+            "field": {"id": id, "owner": owner.name(), "kind": field.kind,
+                "required": field.required},
+            "current_label": current_label,
+            "inherited_label": {"label": inherited_text, "layer": inherited_source.name()},
+            "redundant": current_label == inherited_text,
+        }));
+    }
+    Ok(json!({
+        "ok": true,
+        "app": app,
+        "revision": published.revision,
+        "core": stack.core.core,
+        "version": stack.core.version,
+        "layer": query.layer.name(),
+        "saved_state": true,
+        "overrides": listed,
+    }))
+}
+
+/// Label and source from layers `owner..query.layer`, never above `query.layer`.
+fn inherited_below(
+    stack: &layers::Stack,
+    published: &Form,
+    owner: Layer,
+    through: Layer,
+    id: &str,
+) -> Result<(String, Layer)> {
+    let defined = stack.view(owner, published)?;
+    let mut text = defined.field(id).ok_or(layers::CORRUPT)?.label.clone();
+    let mut source = owner;
+    for layer in Layer::ALL
+        .into_iter()
+        .filter(|l| owner < *l && *l < through)
+    {
+        if let Some((Some(label), _)) = stack.patch(layer, id) {
+            text = label.to_owned();
+            source = layer;
+        }
+    }
+    let below = Layer::ALL
+        .into_iter()
+        .rfind(|l| *l < through)
+        .ok_or(layers::CORRUPT)?;
+    let seen = stack.view(below, published)?;
+    if seen.field(id).ok_or(layers::CORRUPT)?.label != text {
+        return Err(layers::CORRUPT);
+    }
+    Ok((text, source))
 }
