@@ -738,7 +738,8 @@ cmd_init() {
       die "refusing reinit: leftover CA private material is present"
     fi
     load_stored_runtime
-    if [[ $INSTANCE != "$(requested_instance)" ]]; then
+    # An unset FORMALYS_INSTANCE re-runs init on the stored instance.
+    if [[ -n ${FORMALYS_INSTANCE+x} && $INSTANCE != "$FORMALYS_INSTANCE" ]]; then
       die "state already belongs to another instance"
     fi
     print_init_summary "already initialized"

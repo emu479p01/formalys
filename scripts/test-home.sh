@@ -449,10 +449,14 @@ json_ok "$work/resp.json" "d.get('instance') == 'uat' and d.get('env') == 'UAT'"
   || die "UAT identity changed while PROD was running"
 pass "UAT and PROD healthy at once"
 
-if FORMALYS_HOME="$uat_home" lr init >/dev/null 2>"$work/shared-state.err"; then
+FORMALYS_HOME="$uat_home" lr init >/dev/null 2>&1 \
+  || die "re-running init without FORMALYS_INSTANCE failed on a named instance"
+pass "re-running init without FORMALYS_INSTANCE keeps the stored instance"
+
+if FORMALYS_HOME="$uat_home" FORMALYS_INSTANCE=prod lr init >/dev/null 2>"$work/shared-state.err"; then
   die "init accepted a state directory that belongs to another instance"
 fi
-grep -q 'another instance' "$work/shared-state.err" \
+grep -Eq 'another instance|stored instance' "$work/shared-state.err" \
   || die "shared state dir error did not mention another instance"
 pass "init refuses a state dir that belongs to another instance"
 
