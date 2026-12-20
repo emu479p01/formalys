@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.29.0 — 2026-12-20
+
+Formalys can now run on a Home server and be reached through Cloudflare Tunnel, Tailscale Serve or Caddy under a real domain. It is still a sandbox for synthetic data; production hardening is not part of this release.
+
+- **Real-domain origins:** `ORIGIN` may be `https://HOST` or `https://HOST:PORT` with any TLD (`.test` still works). Port 443 is written without a port. The CLI deployment simulator keeps `.test` only.
+- **Listen address:** `serve CERT KEY --listen ADDR:PORT` chooses where HTTPS listens (default `127.0.0.1:<origin port>`).
+- **Proxy mode:** new `serve-proxy [--listen ADDR:PORT]` serves plain HTTP on loopback only, for a proxy on the same host. Host and Origin are still matched exactly; `X-Forwarded-*` is never trusted; the cookie stays `__Host-` and `Secure`.
+- **Move an instance:** new offline `origin-move NEW_ORIGIN` rebinds the database to a new origin and signs everyone out; access keys stay valid. No schema change (web schema 10).
+- **Home launcher:** `FORMALYS_ORIGIN`, `FORMALYS_MODE` (`tls`|`proxy`) and `FORMALYS_LISTEN` are read at `init` and stored in `$STATE/config`; new `move-origin NEW` and `health` commands. Existing state without a config keeps the old defaults. Backups taken before a move still verify, with a note.
+- **Compose kit:** `.env.example`, proxy mode, and an optional `cloudflared` service (`--profile tunnel`, pinned image, metrics on loopback). The healthcheck now runs `entrypoint.sh health` in both modes.
+- **Login limit:** a correct key always signs in; the 20-per-minute cap now only applies to failed attempts, so one noisy client cannot lock out real users.
+- **Docs:** new [Public access](docs/public-access.md) guide with Cloudflare Tunnel, Tailscale Serve and Caddy recipes.
+
+Not tested on the build machine: live Docker Compose, a real tunnel and real-browser QA.
+
 ## 0.28.0 — 2026-12-20
 
 - Added operator commands `formalys-web sso-link-apply`, `sso-link-list` and `sso-link-revoke` to store, review and remove links between a corporate identity (issuer and subject) and an existing Formalys account.
