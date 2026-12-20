@@ -94,3 +94,56 @@ fn apply_list_reapply_fail_revoke_never_print_raw_identity() {
     assert_eq!(events, 0);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+fn schema9(name: &str) -> (std::path::PathBuf, String) {
+    let dir = std::env::temp_dir().join(format!("formalys-links-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("web.db");
+    let path = db.to_str().unwrap().to_string();
+    assert!(web(&path, "init", &[], b"").status.success());
+    assert!(
+        web(&path, "issue", &["alice", "designer", "inventory"], b"")
+            .status
+            .success()
+    );
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute_batch("DROP TABLE sso_links; PRAGMA user_version=9;")
+        .unwrap();
+    (dir, path)
+}
+
+fn version(db: &str) -> i64 {
+    rusqlite::Connection::open(db)
+        .unwrap()
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap()
+}
+
+#[test]
+fn invalid_plan_leaves_schema_9_untouched() {
+    let (dir, db) = schema9("badplan");
+    let o = web(&db, "sso-link-apply", &[], b"{not json");
+    assert!(!o.status.success());
+    assert_eq!(version(&db), 9);
+    let o = web(
+        &db,
+        "sso-link-apply",
+        &[],
+        br#"{"format":"x","mappings":[]}"#,
+    );
+    assert!(!o.status.success());
+    assert_eq!(version(&db), 9);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn preflight_reads_a_schema_9_file_without_migrating_it() {
+    let (dir, db) = schema9("preflight9");
+    let o = web(&db, "sso-preflight", &[], &plan("alice", "designer"));
+    assert!(o.status.success(), "{}", text(&o));
+    let report: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(report["ok"], true);
+    assert_eq!(version(&db), 9);
+    let _ = std::fs::remove_dir_all(dir);
+}
