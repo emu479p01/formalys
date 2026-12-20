@@ -1,5 +1,7 @@
 # Formalys Home: synthetic DEV only, for rootful Docker on Linux amd64.
 # The fixed name keeps the same state volume when the kit folder changes.
+# Copy .env.example to .env to set FORMALYS_ORIGIN, FORMALYS_MODE and
+# FORMALYS_LISTEN. Optional Cloudflare Tunnel: docker compose --profile tunnel
 name: formalys-home
 
 services:
@@ -7,7 +9,7 @@ services:
     build: .
     platform: linux/amd64
     # Host networking and no published ports: the server listens on the
-    # host's 127.0.0.1:18443 only.
+    # configured address, default 127.0.0.1:18443.
     network_mode: host
     # formalys-web has no signal handler, so it must not run as PID 1.
     init: true
@@ -15,21 +17,72 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    environment:
+      FORMALYS_HOME: /data/home
+      FORMALYS_ORIGIN: ${FORMALYS_ORIGIN:-https://formalys.test:18443}
+      FORMALYS_MODE: ${FORMALYS_MODE:-tls}
+      FORMALYS_LISTEN: ${FORMALYS_LISTEN:-127.0.0.1:18443}
     volumes:
       - state:/data
     healthcheck:
-      # Verified HTTPS against this instance's own CA, never through a proxy.
+      # TLS: verified HTTPS against this instance's own CA.
+      # Proxy: plain HTTP on the listen address with the origin Host header.
+      # Stored $FORMALYS_HOME/config wins over the container environment.
       test:
         - CMD-SHELL
         - >-
-          curl --silent --fail --output /dev/null --proto '=https'
-          --resolve formalys.test:18443:127.0.0.1 --noproxy '*'
-          --cacert "$$FORMALYS_HOME/tls/ca.crt" --max-time 5
-          https://formalys.test:18443/api/context
+          python3 -c 'import json,os,subprocess,sys
+          home=os.environ.get("FORMALYS_HOME","/data/home")
+          origin=os.environ.get("FORMALYS_ORIGIN","https://formalys.test:18443")
+          mode=os.environ.get("FORMALYS_MODE","tls")
+          listen=os.environ.get("FORMALYS_LISTEN","127.0.0.1:18443")
+          cfg=os.path.join(home,"config")
+          if os.path.isfile(cfg):
+            vals={}
+            with open(cfg,encoding="utf-8") as fh:
+              for raw in fh:
+                line=raw.strip()
+                if not line or line.startswith("#") or "=" not in line: continue
+                k,v=line.split("=",1); vals[k]=v
+            origin=vals.get("origin",origin); mode=vals.get("mode",mode); listen=vals.get("listen",listen)
+          if not origin.startswith("https://"): sys.exit(1)
+          rest=origin[8:]; host,port=(rest.rsplit(":",1) if ":" in rest else (rest,""))
+          authority=host if not port else host+":"+port
+          https_port=port or "443"
+          if listen.startswith("["):
+            listen_host,listen_port=listen[1:].split("]:",1)
+          else:
+            listen_host,listen_port=listen.rsplit(":",1)
+          want={"env":"DEV","instance":"home","origin":origin}
+          if mode=="proxy":
+            cmd=["curl","--silent","--fail","--noproxy","*","--max-time","5","-H","Host: "+authority,"http://"+listen+"/api/context"]
+          else:
+            cmd=["curl","--silent","--fail","--proto","=https","--resolve",host+":"+https_port+":"+listen_host,"--noproxy","*","--cacert",os.path.join(home,"tls","ca.crt"),"--max-time","5"]
+            if listen_port!=https_port:
+              cmd+=["--connect-to",host+":"+https_port+":"+listen_host+":"+listen_port]
+            cmd+=[origin+"/api/context"]
+          got=json.loads(subprocess.check_output(cmd))
+          sys.exit(0 if got==want else 1)'
       interval: 5s
       timeout: 10s
       retries: 10
       start_period: 30s
+
+  cloudflared:
+    profiles: ["tunnel"]
+    image: cloudflare/cloudflared:2026.12.2
+    platform: linux/amd64
+    network_mode: host
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      formalys:
+        condition: service_healthy
 
 volumes:
   state:
