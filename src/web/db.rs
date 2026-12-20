@@ -202,7 +202,10 @@ fn load_revision_and_order(db: &Connection, app: &str) -> Result<(i64, Vec<Strin
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 f.write_str("an optional string field id")
             }
-            fn visit_str<E: serde::de::Error>(self, v: &str) -> std::result::Result<Self::Value, E> {
+            fn visit_str<E: serde::de::Error>(
+                self,
+                v: &str,
+            ) -> std::result::Result<Self::Value, E> {
                 Ok(Some(v.to_owned()))
             }
             fn visit_string<E: serde::de::Error>(
@@ -217,7 +220,10 @@ fn load_revision_and_order(db: &Connection, app: &str) -> Result<(i64, Vec<Strin
             fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
                 Ok(None)
             }
-            fn visit_bool<E: serde::de::Error>(self, _: bool) -> std::result::Result<Self::Value, E> {
+            fn visit_bool<E: serde::de::Error>(
+                self,
+                _: bool,
+            ) -> std::result::Result<Self::Value, E> {
                 Ok(None)
             }
             fn visit_i64<E: serde::de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
