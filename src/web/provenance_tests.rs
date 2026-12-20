@@ -937,4 +937,15 @@ fn layer_label_overrides_ignores_corrupt_higher_layer_overlay() {
     // Querying CUS itself still fails cleanly because CUS overlay is corrupt.
     let cus = ask_overrides(&mut lab, &alice, Layer::Cus);
     assert_eq!(status(cus), (500, "invalid stored layers"));
+
+    // Invalid boolean revision in `forms.body` is rejected as invalid stored form.
+    form_json["revision"] = json!(true);
+    lab.db
+        .execute(
+            "UPDATE forms SET body=? WHERE app='inventory'",
+            [form_json.to_string()],
+        )
+        .unwrap();
+    let bad_rev = ask_overrides(&mut lab, &alice, Layer::Dev);
+    assert_eq!(status(bad_rev), (500, "invalid stored form"));
 }

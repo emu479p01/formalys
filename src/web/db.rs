@@ -196,7 +196,8 @@ pub(super) fn publish(
 fn load_revision_and_order(db: &Connection, app: &str) -> Result<(i64, Vec<String>)> {
     let revision: Option<i64> = db
         .query_row(
-            "SELECT CASE WHEN typeof(json_extract(body, '$.revision')) = 'integer'
+            "SELECT CASE WHEN json_type(body, '$.revision') = 'integer'
+                          AND typeof(json_extract(body, '$.revision')) = 'integer'
              THEN json_extract(body, '$.revision') END
              FROM forms WHERE app=?",
             [app],
