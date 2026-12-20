@@ -2,7 +2,7 @@
 
 Formalys is a Rust form and records studio. Each app has a saved form that you design in an HTTPS web studio, and its records can be searched, reported on and transferred as CSV or JSON. Apps can share versioned ISV form cores with their own LOC, DEV and CUS layers, and app admins manage viewer access.
 
-Formalys is a sandbox for synthetic data. It is still DEV-only, it is not production hosting, and it does not connect to EMU. [Formalys vs EMU Framework](docs/parity.md) lists coverage, gaps and verification.
+Formalys is a sandbox for synthetic data. It is not production hosting yet, and it does not connect to EMU. Design changes happen only in `DEV`; `UAT` and `PROD` instances are read-only for designers. [Formalys vs EMU Framework](docs/parity.md) lists coverage, gaps and verification.
 
 ## What it does
 
@@ -90,7 +90,8 @@ Docker Compose kit (from the 0.29 kit):
 ```bash
 docker compose -p formalys-home stop formalys
 docker compose -p formalys-home run --rm --no-deps formalys backup
-# Unpack the 0.30 kit in a new folder and copy your .env into it. Keep FORMALYS_PROJECT=formalys-home.
+# Unpack the 0.30 kit in a new folder and copy your .env into it. The project stays formalys-home
+# (the default for instance home); a 0.29 .env with FORMALYS_PROJECT=formalys-home also works.
 docker compose -p formalys-home up -d --build --wait
 ```
 
