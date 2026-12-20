@@ -86,7 +86,7 @@ The remaining Designer rules still apply:
 - The upgrade is not deployed automatically. It runs only when an operator
   starts 0.17 on a stopped database.
 - Before the first open, stop every older server and keep a private offline
-  backup. On the Home Server, `./formalys-home backup` takes it. The backup is
+  backup. With the launcher kit, `./formalys-home backup` takes it. The backup is
   the rollback point. It is kept until the upgraded instance has been checked.
 - Never run 0.16 on a schema 7 database. 0.16 refuses other schema versions.
 - Rollback: stop the server, restore the pre-upgrade backup with mode `0600`,

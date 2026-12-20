@@ -2,7 +2,7 @@
 
 ## 0.29.0 — 2026-12-20
 
-Formalys can now run on a Home server and be reached through Cloudflare Tunnel, Tailscale Serve or Caddy under a real domain. It is still a sandbox for synthetic data; production hardening is not part of this release.
+Formalys can now run on your own server and be reached through Cloudflare Tunnel, Tailscale Serve or Caddy under a real domain. It is still a sandbox for synthetic data; production hardening is not part of this release.
 
 - **Real-domain origins:** `ORIGIN` may be `https://HOST` or `https://HOST:PORT` with any TLD (`.test` still works). Port 443 is written without a port. The CLI deployment simulator keeps `.test` only.
 - **Listen address:** `serve CERT KEY --listen ADDR:PORT` chooses where HTTPS listens (default `127.0.0.1:<origin port>`).

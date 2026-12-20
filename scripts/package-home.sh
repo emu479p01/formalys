@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Package a supplied formalys-web binary with the Home Server launcher into a
+# Package a supplied formalys-web binary with the Home launcher into a
 # versioned Linux archive and an adjacent SHA-256 file.
 #
 # The archive holds exactly four files, all taken from the supplied binary and

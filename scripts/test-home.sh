@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Synthetic end-to-end check of an extracted Home Server package.
+# Synthetic end-to-end check of an extracted Home launcher package.
 #
 # Extracts ARCHIVE into a fresh temporary directory, uses an isolated HOME and
 # FORMALYS_HOME inside it, and exercises the launcher: init, start, status, key,

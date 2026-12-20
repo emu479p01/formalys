@@ -2,7 +2,7 @@
 
 Formalys serves its studio on one HTTPS origin. By default that origin is
 `https://formalys.test:18443`, and the server listens on IPv4 loopback of the
-Home server. Only that machine can reach it. This page describes three ways to
+machine it runs on. Only that machine can reach it. This page describes three ways to
 reach the same instance from other places, and how to move an existing instance
 to a new origin.
 
@@ -180,7 +180,7 @@ Use `tailscale serve reset` to remove the published listener.
 `<machine>.<tailnet>.ts.net` as the expected name. Access is limited by the
 tailnet, and ACLs can restrict it further to named users or devices.
 
-**Verify.** From the Home server, check the local listener with the tailnet name
+**Verify.** From the server, check the local listener with the tailnet name
 as `Host`:
 
 ```bash
@@ -197,10 +197,10 @@ If the second check is refused, first confirm the `Host` value that Tailscale
 sends to the local listener, then compare it with the stored origin. Do not add
 forwarded-host headers to work around it, because Formalys ignores them.
 
-## Recipe C: Caddy on the Home server
+## Recipe C: Caddy on the same server
 
 Caddy terminates HTTPS for the public name and obtains the certificate itself.
-The public name must resolve to the Home server, and ports 80 and 443 must
+The public name must resolve to the server, and ports 80 and 443 must
 reach Caddy for the certificate challenge.
 
 **1. Start Formalys in proxy mode.**

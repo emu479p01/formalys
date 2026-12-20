@@ -52,7 +52,7 @@ Before opening an existing web database of schema 0, 3 or 4 with the 0.5
 server, stop all older servers and make an offline backup in a private local
 directory with restrictive permissions. Back up the database file and its
 SQLite journal, WAL or shared-memory sidecars, if present; keep the backup
-private and out of source control. On the Home Server, `./formalys-home backup`
+private and out of source control. With the launcher kit, `./formalys-home backup`
 does this for you; see [the Home guide](../deploy/home/README.md).
 
 ```bash
