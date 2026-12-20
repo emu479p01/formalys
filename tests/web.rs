@@ -644,6 +644,14 @@ fn about_reports_version_schema_and_gate() {
 }
 
 #[test]
+fn update_protocol_flag_is_exact_and_does_not_need_a_database() {
+    let out = web(&["--update-protocol"]);
+    assert!(out.status.success());
+    assert_eq!(out.stdout, b"{\"v\":1}\n");
+    assert!(out.stderr.is_empty());
+}
+
+#[test]
 fn proxy_activation_gate_allows_context_then_activates() {
     let s = fresh("gate", REAL);
     let port = free_port();
