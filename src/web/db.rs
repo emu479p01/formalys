@@ -189,6 +189,48 @@ pub(super) fn publish(
     history::snapshot(db, app, &form, Some(user), restored_from)?;
     Ok(form)
 }
+/// Minimal metadata from the published form: revision and string field ID order
+/// only, queried via SQLite JSON functions so higher-layer field properties,
+/// scalar entries, or non-string/out-of-range IDs are never deserialized into
+/// Rust values.
+fn load_revision_and_order(db: &Connection, app: &str) -> Result<(i64, Vec<String>)> {
+    let revision: Option<i64> = db
+        .query_row(
+            "SELECT CASE WHEN json_type(body, '$.revision') = 'integer'
+                          AND typeof(json_extract(body, '$.revision')) = 'integer'
+             THEN json_extract(body, '$.revision') END
+             FROM forms WHERE app=?",
+            [app],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or(Error(404, "unknown app"))?;
+    let revision = revision.ok_or(Error(500, "invalid stored form"))?;
+    let fields_is_array: bool = db.query_row(
+        "SELECT json_type(body, '$.fields') = 'array' FROM forms WHERE app=?",
+        [app],
+        |r| r.get(0),
+    )?;
+    if !fields_is_array {
+        return Err(Error(500, "invalid stored form"));
+    }
+    let mut stmt = db.prepare(
+        "SELECT CASE WHEN type = 'object'
+             THEN CASE WHEN json_type(value, '$.id') = 'text'
+                  THEN json_extract(value, '$.id') END
+             END
+         FROM forms, json_each(forms.body, '$.fields')
+         WHERE forms.app=?
+         ORDER BY CAST(key AS INTEGER)",
+    )?;
+    let ids = stmt
+        .query_map([app], |r| r.get::<_, Option<String>>(0))?
+        .collect::<std::result::Result<Vec<_>, _>>()?
+        .into_iter()
+        .flatten()
+        .collect();
+    Ok((revision, ids))
+}
 pub(super) fn load(db: &Connection, app: &str) -> Result<Form> {
     let body: String = db
         .query_row("SELECT body FROM forms WHERE app=?", [app], |r| r.get(0))
@@ -240,6 +282,8 @@ pub enum Action {
     CoreReview(Vec<u8>),
     /// A designer's read-only look at one field's layer history.
     FieldProvenance(super::provenance::Query),
+    /// A designer's read-only inventory of saved local label overrides.
+    LayerLabelOverrides(super::provenance::LayerQuery),
     History(history::Query),
     Restore(Vec<u8>),
     Audit,
@@ -294,6 +338,18 @@ pub fn scoped(
     let editable = role == "designer" && c.env == "DEV";
     let dev = c.env == "DEV";
     let write = dev && !admin && (editable || editor);
+    if let Action::LayerLabelOverrides(query) = action {
+        // Same designer-only, write-nothing rules as field provenance. Only
+        // reads revision/order metadata and overlays at or below `query.layer`.
+        if role != "designer" {
+            return Err(FORBIDDEN);
+        }
+        let (revision, order) = load_revision_and_order(&tx, &app)?;
+        if expected_revision.is_some_and(|expected_rev| expected_rev != revision) {
+            return Err(super::provenance::OVERRIDES_STALE);
+        }
+        return super::provenance::overrides(&tx, &app, revision, &order, &query);
+    }
     let mut form = load(&tx, &app)?;
     if matches!(action, Action::Data(_))
         && expected_revision.is_some_and(|revision| revision != form.revision)
@@ -333,6 +389,7 @@ pub fn scoped(
             }
             super::provenance::read(&tx, &app, &form, &query)?
         }
+        Action::LayerLabelOverrides(_) => unreachable!("handled before full form load"),
         Action::History(query) => {
             // Reading history stays available to designers where the form is read-only.
             if role != "designer" {

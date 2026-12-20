@@ -220,6 +220,58 @@ is added.
   the override is cleared, subsequent lower-layer label renames (such as `LOC`)
   and `ISV` core upgrades propagate through that layer automatically.
 
-The API is described in [web-contract.md](web-contract.md#022-field-layer-history)
-and [web-contract.md](web-contract.md#023-restore-inherited-field-labels), and
-the web guide in [web.md](web.md#field-layer-history-designer-tab).
+## Saved label overrides inventory
+
+Version 0.24 gives a Designer a read-only inventory of all saved local field
+label overrides on the selected layer of a bound app. In the Designer tab, the
+**Saved label overrides** panel loads the selected layer in one scoped request
+(`GET /api/layer-label-overrides?layer=L`) instead of querying **Layer history**
+per field. Web schema stays 9 with no database migration, and no new role,
+permission or grant is added.
+
+- **Who can use it.** Only a designer of the session app can read the inventory,
+  in `DEV` or in the read-only `UAT` and `PROD` simulations (including layers
+  the designer cannot edit). Viewers (with or without editor access) and app
+  administrators receive `403`. Unbound apps return `409` from the API and hide
+  the panel in the Designer. Neither reads nor refusals write database changes
+  or audit events.
+- **Included and excluded fields.** Fields appear in the published Designer
+  order through the selected layer:
+  - **Includes explicit local label overrides**, including **redundant explicit
+    overrides** where the saved override text equals the inherited label
+    (`redundant: true`, marked **Matches inherited** so designers can spot a
+    pinned override that would otherwise mask future lower-layer renames).
+  - **Excludes owner definitions** (`owner == L`). Selecting `ISV` always
+    returns an empty list because `ISV` defines its fields rather than
+    overriding a lower layer.
+  - **Excludes options-only patches and unpatched fields** where the selected
+    layer appends choice options without setting a label override, or does not
+    patch the field.
+- **Through the selected layer only.** Composition and inherited-label lookup
+  inspect only layers up to and strictly below the selected layer (`<= L` and
+  `< L`). Fields and label overrides from higher layers (`> L`) are never read
+  or disclosed.
+- **Saved state, drafts, and linking to Layer history.** Each row shows the
+  current saved label on the selected layer (plus **Matches inherited** when
+  redundant, and **Inheriting label on save** when staged to revert in the
+  current draft), `Inherited: <label> (from <layer>)`, the stable field ID and
+  `Owner: <layer>`, and a **Layer history** button. The panel reflects saved
+  state only: when the draft is dirty, it notes `"Your unsaved changes are not
+  included."` Choosing **Layer history** on a row opens the existing field
+  provenance panel for that field on the selected layer without modifying or
+  losing unsaved draft edits or pending `inherit_labels`, and **Refresh**
+  reloads the saved inventory without touching the draft. There are no bulk
+  write or batch revert actions.
+- **Empty, error, and narrow-screen layout.** A layer with no saved local label
+  overrides shows `"No saved local label overrides on <layer>."` Stale revisions
+  (`409`), permission refusals (`403`) and transient errors report inline while
+  keeping **Refresh** enabled for retry, and stale async responses from an
+  earlier layer, revision or session are discarded. Closing **Layer history**
+  returns focus to the button that opened it. The panel is keyboard-accessible
+  and readable at 360 pixels wide with wrapped monospace field IDs.
+
+The API is described in [web-contract.md](web-contract.md#022-field-layer-history),
+[web-contract.md](web-contract.md#023-restore-inherited-field-labels) and
+[web-contract.md](web-contract.md#024-saved-label-overrides-inventory), and
+the web guide in [web.md](web.md#field-layer-history-designer-tab) and
+[web.md](web.md#saved-label-overrides-designer-tab).
