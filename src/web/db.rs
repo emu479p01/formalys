@@ -68,6 +68,23 @@ pub fn open(path: &Path, c: &Context, init: bool) -> Result<Connection> {
     migrate(&mut db)?;
     Ok(db)
 }
+/// Offline: rebind the database to a new origin and sign everyone out (keys stay valid).
+pub fn origin_move(conn: &mut Connection, c: &Context, new: &str) -> Result<String> {
+    if new == c.origin {
+        return Err(Error(400, "new origin equals the current origin"));
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let moved = tx.execute(
+        "UPDATE web_identity SET origin=? WHERE id=1 AND instance=? AND env=? AND origin=?",
+        params![new, c.instance, c.env, c.origin],
+    )?;
+    if moved != 1 {
+        return Err(Error(400, "web database identity mismatch"));
+    }
+    let revoked = tx.execute("DELETE FROM sessions", [])?;
+    tx.commit()?;
+    Ok(json!({"origin_from":c.origin,"origin_to":new,"sessions_revoked":revoked}).to_string())
+}
 /// Open an existing schema-9 or 10 web database strictly read-only. Never migrates.
 pub fn open_readonly(path: &Path, c: &Context) -> Result<Connection> {
     if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {

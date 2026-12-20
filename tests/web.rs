@@ -182,22 +182,22 @@ fn instance_must_be_a_valid_identifier() {
 }
 
 #[test]
-fn origin_must_be_exact_https_test_host_with_unprivileged_port() {
+fn origin_must_be_https_dns_name_with_optional_valid_port() {
     let bad = [
         "http://demo.test:8443",
-        "https://demo.test",
         "https://demo.test:443",
-        "https://demo.test:80",
-        "https://demo.test:1023",
         "https://demo.test:08443",
         "https://demo.test:0",
         "https://demo.test:65536",
         "https://demo.test:8443/",
         "https://demo.test:8443 ",
         "https://user@demo.test:8443",
-        "https://demo.example:8443",
-        "https://demo.test.example:8443",
+        "https://Demo.example:8443",
+        "https://demo.example.:8443",
+        "https://localhost:8443",
         "https://127.0.0.1:8443",
+        "https://127.0.0.1",
+        "https://-demo.test:8443",
         "demo.test:8443",
         "",
     ];
@@ -205,6 +205,23 @@ fn origin_must_be_exact_https_test_host_with_unprivileged_port() {
         let s = Sandbox::new("origin");
         refused(&init(&s.db, Ctx { origin, ..DEV }));
         assert!(!s.path().exists(), "rejected origin created a database");
+    }
+}
+
+#[test]
+fn origin_accepts_real_domains_with_or_without_port() {
+    for origin in [
+        "https://demo.test:8443",
+        "https://demo.test",
+        "https://demo.test:80",
+        "https://forms.example.com",
+        "https://forms.example.com:9443",
+    ] {
+        let s = Sandbox::new("origin-ok");
+        let o = init(&s.db, Ctx { origin, ..DEV });
+        assert!(o.status.success(), "{origin} refused: {}", stderr(&o));
+        let ctx = Ctx { origin, ..DEV };
+        key(&issue(&s.db, ctx, "alice", "designer", "inventory"));
     }
 }
 
@@ -504,4 +521,397 @@ fn operator_publishes_previews_applies_and_grants_a_shared_core() {
         &file,
     ]));
     assert!(msg.contains("DEV only"), "wrong refusal: {msg}");
+}
+
+// ---- 0.29 public origin, proxy mode and origin-move ----
+
+use std::{
+    io::{Read, Write},
+    net::{TcpListener, TcpStream},
+    process::{Child, Stdio},
+    time::Duration,
+};
+
+const REAL: Ctx<'static> = Ctx {
+    env: "DEV",
+    instance: "demo",
+    origin: "https://forms.example.com",
+};
+
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+struct Proxy(Child);
+
+impl Drop for Proxy {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn serve_proxy(db: &str, c: Ctx, port: u16) -> Proxy {
+    let listen = format!("127.0.0.1:{port}");
+    let child = Command::new(env!("CARGO_BIN_EXE_formalys-web"))
+        .args([
+            "serve-proxy",
+            db,
+            c.instance,
+            c.env,
+            c.origin,
+            "--listen",
+            &listen,
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let proxy = Proxy(child);
+    for _ in 0..100 {
+        if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            return proxy;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("serve-proxy did not start");
+}
+
+/// One plain HTTP/1.1 request; returns (status, header block, body).
+fn http(
+    port: u16,
+    method: &str,
+    path: &str,
+    host: &str,
+    origin: Option<&str>,
+    extra: &[(&str, &str)],
+    body: &str,
+) -> (u16, String, String) {
+    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n");
+    if let Some(o) = origin {
+        req += &format!("Origin: {o}\r\n");
+    }
+    for (k, v) in extra {
+        req += &format!("{k}: {v}\r\n");
+    }
+    if method == "POST" {
+        req += &format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            body.len()
+        );
+    }
+    req += "\r\n";
+    req += body;
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    stream.write_all(req.as_bytes()).unwrap();
+    let mut raw = String::new();
+    stream.read_to_string(&mut raw).unwrap();
+    let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+    (status, head.to_owned(), body.to_owned())
+}
+
+fn login(port: u16, host: &str, origin: Option<&str>, key: &str) -> (u16, String, String) {
+    http(
+        port,
+        "POST",
+        "/api/login",
+        host,
+        origin,
+        &[],
+        &format!("{{\"key\":\"{key}\"}}"),
+    )
+}
+
+#[test]
+fn proxy_mode_serves_a_real_domain_over_plain_http() {
+    let s = fresh("proxy", REAL);
+    let k = String::from_utf8(key(&issue(&s.db, REAL, "alice", "designer", "inventory"))).unwrap();
+    let port = free_port();
+    let _server = serve_proxy(&s.db, REAL, port);
+    let host = "forms.example.com";
+    let origin = "https://forms.example.com";
+
+    let (status, _, body) = http(port, "GET", "/api/context", host, None, &[], "");
+    assert_eq!(status, 200);
+    assert!(body.contains(origin), "context lacks origin: {body}");
+
+    let (status, head, _) = login(port, host, Some(origin), &k);
+    assert_eq!(status, 200, "login refused: {head}");
+    let lower = head.to_lowercase();
+    assert!(lower.contains("set-cookie: __host-formalys="));
+    assert!(lower.contains("secure"));
+    assert!(lower.contains("httponly"));
+
+    // Wrong Host, wrong Origin, port-laden variants and trusted-forwarded-header attempts are all refused.
+    for bad_host in [
+        "evil.example.com",
+        "forms.example.com:443",
+        "forms.example.com:8443",
+        "127.0.0.1",
+        "forms.example.com.",
+        "FORMS.example.com",
+    ] {
+        let (status, _, _) = http(port, "GET", "/api/context", bad_host, None, &[], "");
+        assert_eq!(status, 403, "host {bad_host} accepted");
+        let (status, _, _) = login(port, bad_host, Some(origin), &k);
+        assert_eq!(status, 403, "login with host {bad_host} accepted");
+    }
+    for bad_origin in [
+        "https://evil.example.com",
+        "http://forms.example.com",
+        "https://forms.example.com:443",
+        "https://forms.example.com/",
+        "null",
+    ] {
+        let (status, _, _) = login(port, host, Some(bad_origin), &k);
+        assert_eq!(status, 403, "origin {bad_origin} accepted");
+    }
+    let (status, _, _) = login(port, host, None, &k);
+    assert_eq!(status, 403, "POST without Origin accepted");
+    let (status, _, _) = http(
+        port,
+        "GET",
+        "/api/context",
+        "evil.example.com",
+        None,
+        &[
+            ("X-Forwarded-Host", host),
+            ("X-Forwarded-Proto", "https"),
+            ("Forwarded", "host=forms.example.com;proto=https"),
+        ],
+        "",
+    );
+    assert_eq!(status, 403, "X-Forwarded-* was trusted");
+    let (status, _, _) = http(
+        port,
+        "GET",
+        "/api/context",
+        host,
+        Some("https://evil.example.com"),
+        &[],
+        "",
+    );
+    assert_eq!(status, 403, "foreign Origin on GET accepted");
+}
+
+#[test]
+fn proxy_mode_listen_rules() {
+    let s = fresh("proxy-listen", REAL);
+    for listen in [
+        "0.0.0.0:18555",
+        "192.168.1.5:18555",
+        "[::]:18555",
+        "[2001:db8::1]:18555",
+    ] {
+        let msg = refused(&web(&[
+            "serve-proxy",
+            &s.db,
+            REAL.instance,
+            REAL.env,
+            REAL.origin,
+            "--listen",
+            listen,
+        ]));
+        assert!(msg.contains("loopback only"), "{listen}: {msg}");
+    }
+    for listen in [
+        "127.0.0.1:80",
+        "127.0.0.1:1023",
+        "127.0.0.1",
+        "localhost:18555",
+    ] {
+        refused(&web(&[
+            "serve-proxy",
+            &s.db,
+            REAL.instance,
+            REAL.env,
+            REAL.origin,
+            "--listen",
+            listen,
+        ]));
+    }
+    // A portless origin has no default listen address.
+    let msg = refused(&web(&[
+        "serve-proxy",
+        &s.db,
+        REAL.instance,
+        REAL.env,
+        REAL.origin,
+    ]));
+    assert!(msg.contains("--listen"), "no hint: {msg}");
+    refused(&web(&[
+        "serve-proxy",
+        &s.db,
+        REAL.instance,
+        REAL.env,
+        REAL.origin,
+        "--listen",
+    ]));
+    refused(&web(&[
+        "serve-proxy",
+        &s.db,
+        REAL.instance,
+        REAL.env,
+        REAL.origin,
+        "extra",
+    ]));
+}
+
+#[test]
+fn proxy_mode_defaults_to_the_origin_port_on_loopback() {
+    let port = free_port();
+    let origin = format!("https://forms.example.com:{port}");
+    let c = Ctx {
+        origin: &origin,
+        ..REAL
+    };
+    let s = fresh("proxy-default", c);
+    let _server = {
+        let child = Command::new(env!("CARGO_BIN_EXE_formalys-web"))
+            .args(["serve-proxy", &s.db, c.instance, c.env, c.origin])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        Proxy(child)
+    };
+    let host = format!("forms.example.com:{port}");
+    for _ in 0..100 {
+        if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let (status, _, _) = http(port, "GET", "/api/context", &host, None, &[], "");
+    assert_eq!(status, 200);
+    let (status, _, _) = http(
+        port,
+        "GET",
+        "/api/context",
+        "forms.example.com",
+        None,
+        &[],
+        "",
+    );
+    assert_eq!(status, 403, "port-less Host accepted for a port origin");
+}
+
+#[test]
+fn tls_serve_listen_rules() {
+    let s = fresh("tls-listen", REAL);
+    // Portless origin needs --listen; the refusal comes before any TLS file is read.
+    let msg = refused(&web(&[
+        "serve",
+        &s.db,
+        REAL.instance,
+        REAL.env,
+        REAL.origin,
+        &s.sub("c.pem"),
+        &s.sub("k.pem"),
+    ]));
+    assert!(msg.contains("--listen"), "{msg}");
+    let msg = refused(&web(&[
+        "serve",
+        &s.db,
+        REAL.instance,
+        REAL.env,
+        REAL.origin,
+        &s.sub("c.pem"),
+        &s.sub("k.pem"),
+        "--listen",
+        "0.0.0.0:18556",
+    ]));
+    assert!(
+        msg.contains("could not load TLS"),
+        "non-loopback TLS: {msg}"
+    );
+}
+
+fn origin_move(db: &str, c: Ctx, new: &str) -> Output {
+    web(&["origin-move", db, c.instance, c.env, c.origin, new])
+}
+
+#[test]
+fn origin_move_rebinds_and_signs_everyone_out() {
+    let s = fresh("move", REAL);
+    let k = String::from_utf8(key(&issue(&s.db, REAL, "alice", "designer", "inventory"))).unwrap();
+    let port = free_port();
+    {
+        let _server = serve_proxy(&s.db, REAL, port);
+        let (status, _, _) = login(
+            port,
+            "forms.example.com",
+            Some("https://forms.example.com"),
+            &k,
+        );
+        assert_eq!(status, 200);
+        let (status, _, _) = login(
+            port,
+            "forms.example.com",
+            Some("https://forms.example.com"),
+            &k,
+        );
+        assert_eq!(status, 200);
+    }
+    let count = |db: &str| -> i64 {
+        rusqlite::Connection::open(db)
+            .unwrap()
+            .query_row("SELECT count(*) FROM sessions", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(count(&s.db), 2);
+
+    // Same origin, malformed origin and wrong identity are refused and change nothing.
+    refused(&origin_move(&s.db, REAL, REAL.origin));
+    refused(&origin_move(&s.db, REAL, "https://Forms.example.com"));
+    refused(&origin_move(&s.db, REAL, "http://forms2.example.com"));
+    refused(&origin_move(
+        &s.db,
+        Ctx {
+            origin: "https://other.example.com",
+            ..REAL
+        },
+        "https://forms2.example.com",
+    ));
+    assert_eq!(count(&s.db), 2);
+
+    let new = "https://forms2.example.org:9443";
+    let o = origin_move(&s.db, REAL, new);
+    assert!(o.status.success(), "move failed: {}", stderr(&o));
+    let out = String::from_utf8(o.stdout).unwrap();
+    assert_eq!(
+        out.trim(),
+        format!(
+            r#"{{"origin_from":"https://forms.example.com","origin_to":"{new}","sessions_revoked":2}}"#
+        )
+    );
+    assert_eq!(count(&s.db), 0);
+
+    // The old origin no longer opens the database; the new one does and the key still works.
+    refused(&issue(&s.db, REAL, "bob", "viewer", "inventory"));
+    let moved = Ctx {
+        origin: new,
+        ..REAL
+    };
+    key(&issue(&s.db, moved, "bob", "viewer", "inventory"));
+    let port = free_port();
+    let _server = serve_proxy(&s.db, moved, port);
+    let host = "forms2.example.org:9443";
+    let (status, _, _) = login(port, host, Some(new), &k);
+    assert_eq!(status, 200, "old key must still work after the move");
+    let (status, _, _) = login(
+        port,
+        "forms.example.com",
+        Some("https://forms.example.com"),
+        &k,
+    );
+    assert_eq!(status, 403);
 }
