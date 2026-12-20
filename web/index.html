@@ -37,6 +37,7 @@
         <div id="masthead-session" class="masthead-session" hidden>
           <span id="session-identity" class="identity-chip"></span>
           <span id="session-mode-badge" class="mode-badge"></span>
+          <button id="btn-my-access" class="btn btn-quiet btn-sm" type="button" aria-expanded="false" aria-controls="my-access-panel">My access</button>
           <button id="btn-logout" class="btn btn-quiet btn-sm" type="button">Sign out</button>
         </div>
       </div>
@@ -143,6 +144,30 @@
       </section>
 
       <section id="view-workspace" class="workspace-view" hidden aria-label="Form designer workspace">
+        <section id="my-access-panel" class="my-access-panel" aria-labelledby="my-access-heading" hidden>
+          <div class="pane-header my-access-header">
+            <div class="my-access-title-wrap">
+              <p class="eyebrow">Current session</p>
+              <h2 id="my-access-heading" class="section-subheading" tabindex="-1">My access</h2>
+            </div>
+            <div class="my-access-actions">
+              <button id="btn-my-access-refresh" class="btn btn-quiet btn-sm" type="button">Refresh</button>
+              <button id="btn-my-access-close" class="btn btn-quiet btn-sm" type="button">Close</button>
+            </div>
+          </div>
+          <p id="my-access-status" class="my-access-status body-copy" role="status" aria-live="polite" hidden></p>
+          <p id="my-access-error" class="inline-error inline-error-block" role="alert" hidden></p>
+          <p id="my-access-changed" class="my-access-changed banner banner-warning" role="status" aria-live="polite" hidden>
+            <span id="my-access-changed-text"></span>
+            <button id="btn-my-access-reload" class="btn btn-quiet btn-sm" type="button">Reload workspace</button>
+          </p>
+          <dl id="my-access-summary" class="my-access-summary"></dl>
+          <ul id="my-access-capabilities" class="my-access-capabilities"></ul>
+          <div id="my-access-layers-wrap" class="my-access-layers-wrap"></div>
+          <p class="my-access-footnote body-copy">
+            Read-only summary of your current session. Access changes require an App Admin or local operator.
+          </p>
+        </section>
         <nav class="data-tabs" aria-label="App workspace">
           <button id="tab-designer" aria-pressed="true">Designer</button>
           <button id="tab-records" aria-pressed="false">Records</button>
