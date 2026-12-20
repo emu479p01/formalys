@@ -69,7 +69,7 @@ const USAGE: &str = "formalys-web COMMAND DB INSTANCE DEV|UAT|PROD https://HOST[
   issue USER designer|viewer|app-admin APP
   serve CERT KEY [--listen ADDR:PORT]
   serve-proxy [--listen ADDR:PORT]   (plain HTTP behind a proxy on this host; loopback only)
-  origin-move NEW_ORIGIN             (stopped instance; signs everyone out)
+  origin-move NEW_ORIGIN             (run ONLY with the instance stopped: a running server is not detected; signs everyone out)
   core-publish FILE
   core-list
   core-preview APP CORE VERSION
@@ -299,11 +299,16 @@ pub async fn run(args: &[String]) -> Result<()> {
             let addr = listen_addr(port, listen, true)?;
             let conn = db::open(path, &c, false)?;
             let runtime = runtime(c, conn);
-            let listener = tokio::net::TcpListener::bind(addr)
-                .await
+            let listener = std::net::TcpListener::bind(addr)
+                .map_err(|_| Error(500, "could not listen on the address"))?;
+            listener
+                .set_nonblocking(true)
                 .map_err(|_| Error(500, "could not listen on the address"))?;
             eprintln!("Formalys {env} | {instance} | {origin} | listen {addr} (proxy)");
-            axum::serve(listener, routes(runtime).into_make_service())
+            axum_server::from_tcp(listener)
+                .map_err(|_| Error(500, "could not listen on the address"))?
+                .first_request_timeout(Duration::from_secs(10))
+                .serve(routes(runtime).into_make_service())
                 .await
                 .map_err(|_| Error(500, "HTTP server failed"))?;
         }
@@ -513,16 +518,22 @@ async fn api(
     tokio::task::spawn_blocking(move || {
         let mut conn = s.db.lock().map_err(|_| Error(500, "storage unavailable"))?;
         if uri.path() == "/api/login" {
+            // Keys are random 256-bit values checked by one SHA-256 lookup, so a correct key is
+            // always accepted. The cap only throttles failed attempts (no lockout of real users).
             let mut attempts = s.attempts.lock().map_err(|_| Error(503, "busy"))?;
             attempts.retain(|t| t.elapsed() < Duration::from_secs(60));
-            if attempts.len() >= 20 {
-                return Err(Error(429, "try again in one minute"));
-            }
-            attempts.push(Instant::now());
-            let login: Login =
-                serde_json::from_slice(&bytes).map_err(|_| Error(400, "invalid login"))?;
-            let token = db::login(&mut conn, &login.key)?;
-            attempts.pop();
+            let capped = attempts.len() >= 20;
+            let token = match serde_json::from_slice::<Login>(&bytes)
+                .map_err(|_| Error(400, "invalid login"))
+                .and_then(|login| db::login(&mut conn, &login.key))
+            {
+                Ok(token) => token,
+                Err(_) if capped => return Err(Error(429, "try again in one minute")),
+                Err(e) => {
+                    attempts.push(Instant::now());
+                    return Err(e);
+                }
+            };
             return Ok(with_cookie(&token, 1800));
         }
         let token = cookie(&h)?;

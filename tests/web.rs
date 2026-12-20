@@ -915,3 +915,47 @@ fn origin_move_rebinds_and_signs_everyone_out() {
     );
     assert_eq!(status, 403);
 }
+
+#[test]
+fn proxy_mode_closes_a_connection_that_never_finishes_its_first_request() {
+    let s = fresh("proxy-timeout", REAL);
+    let port = free_port();
+    let _server = serve_proxy(&s.db, REAL, port);
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(15)))
+        .unwrap();
+    stream
+        .write_all(b"GET /api/context HTTP/1.1\r\nHost: forms.exam")
+        .unwrap();
+    let started = std::time::Instant::now();
+    let mut buf = [0u8; 256];
+    let closed = matches!(stream.read(&mut buf), Ok(0) | Err(_));
+    assert!(closed || started.elapsed() < Duration::from_secs(15));
+    assert!(
+        started.elapsed() < Duration::from_secs(14),
+        "half-sent request stayed open for {:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn login_cap_only_throttles_failed_attempts() {
+    let s = fresh("login-cap", REAL);
+    let k = String::from_utf8(key(&issue(&s.db, REAL, "alice", "designer", "inventory"))).unwrap();
+    let port = free_port();
+    let _server = serve_proxy(&s.db, REAL, port);
+    let host = "forms.example.com";
+    let origin = "https://forms.example.com";
+    let wrong = "0".repeat(64);
+    for i in 0..20 {
+        let (status, _, _) = login(port, host, Some(origin), &wrong);
+        assert_eq!(status, 401, "failure {i}");
+    }
+    let (status, _, _) = login(port, host, Some(origin), &wrong);
+    assert_eq!(status, 429, "wrong key over the cap");
+    let (status, head, _) = login(port, host, Some(origin), &k);
+    assert_eq!(status, 200, "correct key must still sign in: {head}");
+    let (status, _, _) = login(port, host, Some(origin), &wrong);
+    assert_eq!(status, 429, "still capped for wrong keys");
+}
