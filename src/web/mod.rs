@@ -21,6 +21,8 @@ mod provenance;
 #[cfg(test)]
 mod provenance_tests;
 mod records;
+#[allow(dead_code)]
+mod sso_preflight;
 mod transfer;
 mod upgrade;
 mod validation;
