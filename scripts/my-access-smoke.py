@@ -60,6 +60,7 @@ ACCESS_KEYS = (
     "record_write",
     "app_admin_view",
     "app_admin_manage",
+    "sso_linked",
 )
 LAYER_KEYS = ("layer", "editable", "reason")
 CORE_KEYS = ("name", "version")
@@ -250,6 +251,7 @@ def expected_access(
     record_write: bool,
     app_admin_view: bool,
     app_admin_manage: bool,
+    sso_linked: bool = False,
 ) -> dict[str, bool]:
     return {
         "designer_edit": designer_edit,
@@ -257,6 +259,7 @@ def expected_access(
         "record_write": record_write,
         "app_admin_view": app_admin_view,
         "app_admin_manage": app_admin_manage,
+        "sso_linked": sso_linked,
     }
 
 
