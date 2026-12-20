@@ -2269,7 +2269,21 @@ async function conflict(current) {
     "conflict-summary",
     "Compare both versions. Keeping your draft will replace the newer form only when you save again.",
   );
-  latest = current ?? (await request(designerFormRequestPath()));
+  if (current !== undefined) latest = current;
+  else {
+    try {
+      latest = await request(designerFormRequestPath());
+    } catch (e) {
+      text(
+        "conflict-summary",
+        "Could not fetch the latest revision (" +
+          (e.message || "request failed") +
+          ").",
+      );
+      show("btn-conflict-retry-fetch", true);
+      throw e;
+    }
+  }
   compare("server", latest);
   compare("draft", draft);
   show("conflict-compare", true);
@@ -2280,11 +2294,28 @@ on("btn-conflict-retry-fetch", () => work(conflict));
 on("btn-conflict-adopt", () => confirmLoss(load));
 on("btn-conflict-rebase", () =>
   work(async () => {
-    if (!latest) return;
     const local = draft;
     const localCatalog = catalogDirty ? catalogDraft : null;
     const localInheritLabels = new Set(draftInheritLabels);
     if (formIsBound()) {
+      try {
+        latest = await request(designerFormRequestPath());
+        compare("server", latest);
+        compare("draft", local);
+        show("conflict-compare", true);
+        show("btn-conflict-retry-fetch", false);
+      } catch (e) {
+        text(
+          "conflict-summary",
+          "Could not fetch the latest revision (" +
+            (e.message || "request failed") +
+            ").",
+        );
+        show("btn-conflict-retry-fetch", true);
+        $("btn-conflict-rebase").disabled = true;
+        $("btn-save").disabled = true;
+        return;
+      }
       const keptInherit = [...localInheritLabels].filter((id) =>
         local.fields.some((f) => f.id === id),
       );
@@ -2379,6 +2410,7 @@ on("btn-conflict-rebase", () =>
       if (notices.length) alertBox("workspace-notice", notices.join(" "));
       return;
     }
+    if (!latest) return;
     openForm(latest, catalogSaved);
     if (localCatalog) {
       catalogDraft = localCatalog;
@@ -2409,7 +2441,13 @@ on("btn-save", () =>
         if (!designerLayer) designerLayer = defaultDesignerLayer(saved.layers);
         if (usedInheritLabels) {
           resetFieldProvenance();
-          layerBaseline = structuredClone(formData(updated));
+          const layerView = updated;
+          const composed = await request("form");
+          saved = {
+            ...composed,
+            layers: layerView.layers ?? composed.layers,
+          };
+          layerBaseline = structuredClone(formData(layerView));
           draft = structuredClone(layerBaseline);
           draftInheritLabels.clear();
           $("form-title-input").value = draft.title;
@@ -2420,6 +2458,7 @@ on("btn-save", () =>
           applyDesignerAccess();
           renderFields();
           update();
+          if (historySnapshot) renderHistoryCompare();
           renderCoreReviewVisibility();
           if (canShowCoreReview())
             void loadCoreReviewCatalog({ reimpact: false });
