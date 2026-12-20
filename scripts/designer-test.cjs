@@ -443,6 +443,19 @@ let myAccessRequests = [];
 let myAccessDeferred = null;
 let myAccessNextError = null;
 let myAccessFixture = null;
+let mySessionsRequests = [];
+let mySessionsDeferred = null;
+let mySessionsNextError = null;
+let mySessionsFixture = null;
+let mySessionsSignOutRequests = [];
+let mySessionsSignOutDeferred = null;
+let mySessionsSignOutNextError = null;
+const buildMySessionsResponse = (overrides = {}) => ({
+  expires_at: 1_800_000_000,
+  expires_in_seconds: 1795,
+  other_active_sessions: 2,
+  ...overrides,
+});
 const buildMyAccessResponse = () => {
   const dev = contextEnv === "DEV";
   const admin = !!form.is_admin;
@@ -1385,6 +1398,62 @@ w.fetch = async (path, opts) => {
     }
     if (myAccessFixture) return finish(structuredClone(myAccessFixture));
     return finish(buildMyAccessResponse());
+  }
+  if (path === "/api/my-sessions") {
+    mySessionsRequests.push({
+      scope: opts.headers["X-Formalys-Scope"],
+      cache: opts.cache,
+    });
+    assert.equal(opts.headers["X-Formalys-Scope"], form.user + "/" + form.app);
+    assert.equal(opts.cache, "no-store");
+    const finish = (body, status = 200) => {
+      if (mySessionsDeferred) {
+        return new Promise((resolve) => {
+          mySessionsDeferred.push(() => resolve(send(body, status)));
+        });
+      }
+      return send(body, status);
+    };
+    if (mySessionsNextError) {
+      const err = mySessionsNextError;
+      mySessionsNextError = null;
+      return finish({ error: err.message }, err.status);
+    }
+    if (mySessionsFixture) return finish(structuredClone(mySessionsFixture));
+    return finish(buildMySessionsResponse());
+  }
+  if (path === "/api/my-sessions/sign-out-others") {
+    assert.equal(opts.method, "POST");
+    assert.equal(opts.headers["Content-Type"], "application/json");
+    const body = JSON.parse(opts.body || "{}");
+    mySessionsSignOutRequests.push({
+      scope: opts.headers["X-Formalys-Scope"],
+      body,
+    });
+    assert.equal(opts.headers["X-Formalys-Scope"], form.user + "/" + form.app);
+    const finish = (payload, status = 200) => {
+      if (mySessionsSignOutDeferred) {
+        return new Promise((resolve) => {
+          mySessionsSignOutDeferred.push(() => resolve(send(payload, status)));
+        });
+      }
+      return send(payload, status);
+    };
+    if (mySessionsSignOutNextError) {
+      const err = mySessionsSignOutNextError;
+      mySessionsSignOutNextError = null;
+      return finish({ error: err.message }, err.status);
+    }
+    const revoked =
+      mySessionsFixture?.other_active_sessions ??
+      buildMySessionsResponse().other_active_sessions;
+    return finish({
+      ok: true,
+      revoked,
+      expires_at: 1_800_000_000,
+      expires_in_seconds: 1790,
+      other_active_sessions: 0,
+    });
   }
   throw new Error("Unhandled fetch path: " + path);
 };
@@ -4579,7 +4648,41 @@ function fill(el, value) {
     );
   };
   const myAccessBefore = myAccessRequests.length;
+  const mySessionsBefore = mySessionsRequests.length;
   await openMyAccess();
+  assert.equal(
+    myAccessRequests.length,
+    myAccessBefore + 1,
+    "open my access loads my-access",
+  );
+  assert.equal(
+    mySessionsRequests.length,
+    mySessionsBefore + 1,
+    "open my access loads my-sessions independently",
+  );
+  assert(
+    $("my-sessions-summary").textContent.includes("GMT"),
+    "my sessions shows UTC expiry",
+  );
+  assert(
+    $("my-sessions-summary").textContent.includes("remaining"),
+    "my sessions shows remaining time",
+  );
+  assert(
+    $("my-sessions-summary").textContent.includes("2 other active sessions"),
+    "my sessions shows other session count",
+  );
+  assert(!$("btn-my-sessions-revoke").disabled, "other sessions enable revoke");
+  const sessionsNote = d.querySelector(".my-sessions-note");
+  assert(sessionsNote, "my sessions note present");
+  assert(
+    sessionsNote.textContent.includes("sharing this cookie"),
+    "note mentions shared cookie tabs",
+  );
+  assert(
+    sessionsNote.textContent.includes("does not rotate your access key"),
+    "note mentions no key rotation",
+  );
   assert(
     $("my-access-summary").textContent.includes("alice"),
     "my access shows user",
@@ -4615,6 +4718,16 @@ function fill(el, value) {
   );
   await click("btn-my-access-refresh");
   await flush(12);
+  assert.equal(
+    myAccessRequests.length,
+    myAccessBefore + 2,
+    "refresh loads my-access again",
+  );
+  assert.equal(
+    mySessionsRequests.length,
+    mySessionsBefore + 2,
+    "refresh loads my-sessions again",
+  );
   assert.equal($("form-title-input").value, dirtyTitle, "refresh preserves designer draft");
   if (catalogInput)
     assert.equal(catalogInput.value, dirtyCatalog, "refresh preserves catalog draft");
@@ -4647,7 +4760,24 @@ function fill(el, value) {
       $("my-access-error").textContent.includes("service unavailable"),
     "503 shows inline my access error",
   );
+  assert(
+    $("my-sessions-summary").textContent.includes("other active session"),
+    "my-access 503 does not erase my-sessions summary",
+  );
   myAccessNextError = null;
+  mySessionsNextError = { status: 503, message: "sessions unavailable" };
+  await click("btn-my-access-refresh");
+  await flush(12);
+  assert(
+    !$("my-sessions-error").hidden &&
+      $("my-sessions-error").textContent.includes("sessions unavailable"),
+    "my sessions 503 shows inline error",
+  );
+  assert(
+    $("my-access-summary").textContent.includes("alice"),
+    "my-sessions 503 does not erase my-access summary",
+  );
+  mySessionsNextError = null;
   await click("btn-my-access-refresh");
   await flush(12);
   assert($("my-access-error").hidden, "successful refresh clears my access error");
@@ -4757,6 +4887,399 @@ function fill(el, value) {
     pending412,
     "pending draft recovered after my-access 412",
   );
+  // My sessions: render, confirm flow, revoke POST, stale guards, draft preservation.
+  mySessionsFixture = buildMySessionsResponse({ other_active_sessions: 0 });
+  await openMyAccess();
+  await flush(12);
+  assert(
+    $("my-sessions-summary").textContent.includes("only this session"),
+    "zero other sessions copy",
+  );
+  assert($("btn-my-sessions-revoke").disabled, "zero other sessions disable revoke");
+  mySessionsFixture = buildMySessionsResponse({ other_active_sessions: 2 });
+  await click("btn-my-access-refresh");
+  await flush(12);
+  assert(!$("btn-my-sessions-revoke").disabled, "other sessions re-enable revoke");
+  const signOutBefore = mySessionsSignOutRequests.length;
+  await click("btn-my-sessions-revoke");
+  await flush(8);
+  assert.equal(
+    mySessionsSignOutRequests.length,
+    signOutBefore,
+    "revoke opens confirm without POST",
+  );
+  assert(!$("my-sessions-confirm").hidden, "confirm banner visible");
+  assert.equal(
+    d.activeElement,
+    $("btn-my-sessions-confirm-cancel"),
+    "revoke focuses cancel button",
+  );
+  await click("btn-my-sessions-confirm-cancel");
+  await flush(8);
+  assert($("my-sessions-confirm").hidden, "cancel hides confirm");
+  assert(
+    !$("my-access-panel").hidden,
+    "cancel keeps my access panel open",
+  );
+  assert.equal(
+    d.activeElement,
+    $("btn-my-sessions-revoke"),
+    "cancel returns focus to revoke",
+  );
+  await click("btn-my-sessions-revoke");
+  await flush(8);
+  $("my-access-heading").dispatchEvent(
+    new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+  );
+  await flush(8);
+  assert($("my-sessions-confirm").hidden, "Escape cancels confirm");
+  assert(
+    !$("my-access-panel").hidden,
+    "Escape on confirm keeps panel open",
+  );
+  assert.equal(
+    d.activeElement,
+    $("btn-my-sessions-revoke"),
+    "Escape on confirm focuses revoke",
+  );
+  fill($("form-title-input"), "Sessions draft keep");
+  const sessionsDraft = $("form-title-input").value;
+  await click("btn-my-sessions-revoke");
+  await flush(8);
+  await click("btn-my-sessions-confirm-yes");
+  await flush(16);
+  assert.equal(
+    mySessionsSignOutRequests.length,
+    signOutBefore + 1,
+    "confirm sends one sign-out POST",
+  );
+  assert.deepEqual(
+    mySessionsSignOutRequests[mySessionsSignOutRequests.length - 1].body,
+    { confirm: true },
+    "sign-out POST body exact",
+  );
+  assert(
+    $("my-sessions-summary").textContent.includes("only this session"),
+    "successful revoke shows zero others",
+  );
+  assert(
+    !$("my-sessions-notice").hidden &&
+      $("my-sessions-notice").textContent.includes("2 other active sessions"),
+    "successful revoke shows exact revoked count notice",
+  );
+  assert($("btn-my-sessions-revoke").disabled, "revoke disabled after success");
+  assert.equal(
+    d.activeElement,
+    $("my-sessions-heading"),
+    "successful revoke focuses sessions heading",
+  );
+  assert.equal($("form-title-input").value, sessionsDraft, "revoke preserves designer draft");
+  mySessionsFixture = buildMySessionsResponse({ other_active_sessions: 1 });
+  await click("btn-my-access-refresh");
+  await flush(12);
+  const priorSummary = $("my-sessions-summary").textContent;
+  const signOutAtErr = mySessionsSignOutRequests.length;
+  await click("btn-my-sessions-revoke");
+  await flush(8);
+  mySessionsSignOutNextError = { status: 503, message: "revoke failed" };
+  await click("btn-my-sessions-confirm-yes");
+  await flush(16);
+  assert.equal(
+    mySessionsSignOutRequests.length,
+    signOutAtErr + 1,
+    "503 revoke sends exactly one POST",
+  );
+  assert(
+    !$("my-sessions-error").hidden &&
+      $("my-sessions-error").textContent.includes("revoke failed"),
+    "503 revoke shows error",
+  );
+  assert.equal(
+    $("my-sessions-summary").textContent,
+    priorSummary,
+    "503 revoke preserves prior summary",
+  );
+  assert(!$("btn-my-sessions-revoke").disabled, "503 revoke re-enables controls");
+  assert.equal(
+    d.activeElement,
+    $("btn-my-sessions-revoke"),
+    "503 revoke restores focus to revoke button",
+  );
+  mySessionsSignOutNextError = null;
+  // Refresh dismisses open confirmation and disables revoke when new count is 0.
+  await click("btn-my-sessions-revoke");
+  await flush(8);
+  assert(!$("my-sessions-confirm").hidden, "confirm open before refresh");
+  mySessionsFixture = buildMySessionsResponse({ other_active_sessions: 0 });
+  await click("btn-my-access-refresh");
+  await flush(12);
+  assert($("my-sessions-confirm").hidden, "refresh dismisses open confirmation");
+  assert($("btn-my-sessions-revoke").disabled, "revoke disabled when refresh returns 0");
+  const countBeforeZeroConfirm = mySessionsSignOutRequests.length;
+  $("btn-my-sessions-confirm-yes").click();
+  await flush(8);
+  assert.equal(
+    mySessionsSignOutRequests.length,
+    countBeforeZeroConfirm,
+    "cannot send revoke POST after refresh drops count to 0",
+  );
+  // While a refresh is pending, revoke is disabled so the user cannot confirm with a stale count;
+  // once the refresh resolves, revoke re-enables with the refreshed count.
+  mySessionsFixture = buildMySessionsResponse({ other_active_sessions: 2 });
+  await click("btn-my-access-refresh");
+  await flush(12);
+  mySessionsDeferred = [];
+  mySessionsFixture = buildMySessionsResponse({ other_active_sessions: 3 });
+  $("btn-my-access-refresh").click();
+  await flush(4);
+  assert(!$("my-sessions-status").hidden, "loading indicator shown during refresh");
+  assert($("btn-my-sessions-revoke").disabled, "revoke disabled while session refresh is pending");
+  const countDuringPendingGet = mySessionsSignOutRequests.length;
+  $("btn-my-sessions-revoke").click();
+  await flush(4);
+  assert($("my-sessions-confirm").hidden, "cannot open confirm while refresh is pending");
+  assert.equal(mySessionsSignOutRequests.length, countDuringPendingGet, "no POST while refresh pending");
+  const resolveInterleavedGet = mySessionsDeferred.shift();
+  mySessionsDeferred = null;
+  resolveInterleavedGet();
+  await flush(12);
+  assert($("my-sessions-status").hidden, "loading indicator cleared after refresh completes");
+  assert(!$("btn-my-sessions-revoke").disabled, "revoke re-enabled after refresh completes");
+  assert(
+    $("my-sessions-summary").textContent.includes("3 other active sessions"),
+    "summary updated to refreshed count 3",
+  );
+  await click("btn-my-sessions-revoke");
+  await flush(4);
+  assert(
+    $("my-sessions-confirm-text").textContent.includes("3 other active sessions"),
+    "confirm uses refreshed count 3",
+  );
+  await click("btn-my-sessions-confirm-yes");
+  await flush(12);
+  assert(
+    $("my-sessions-summary").textContent.includes("only this session"),
+    "revoke succeeds after refresh completes",
+  );
+  // Close + reopen while deferred POST is pending keeps revoke locked (no double POST),
+  // and Escape during pending POST never focuses a disabled button.
+  mySessionsFixture = buildMySessionsResponse({ other_active_sessions: 2 });
+  await click("btn-my-access-refresh");
+  await flush(12);
+  await click("btn-my-sessions-revoke");
+  await flush(4);
+  mySessionsSignOutDeferred = [];
+  const countBeforePending = mySessionsSignOutRequests.length;
+  $("btn-my-sessions-confirm-yes").click();
+  await flush(4);
+  assert.equal(mySessionsSignOutRequests.length, countBeforePending + 1, "one pending POST sent");
+  const resolvePendingRevoke = mySessionsSignOutDeferred.shift();
+  mySessionsSignOutDeferred = null;
+  $("my-access-panel").dispatchEvent(
+    new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+  );
+  await flush(4);
+  assert($("my-access-panel").hidden, "Escape during pending POST closes panel cleanly");
+  assert.equal(
+    d.activeElement,
+    $("btn-my-access"),
+    "Escape during pending POST focuses enabled My access button",
+  );
+  await openMyAccess();
+  await flush(8);
+  assert($("btn-my-sessions-revoke").disabled, "reopen keeps revoke disabled while POST pending");
+  assert($("btn-my-access-refresh").disabled, "reopen keeps refresh disabled while POST pending");
+  $("btn-my-sessions-revoke").click();
+  await flush(4);
+  assert($("my-sessions-confirm").hidden, "cannot open confirm while POST still pending");
+  assert.equal(mySessionsSignOutRequests.length, countBeforePending + 1, "no second POST while pending");
+  mySessionsFixture = buildMySessionsResponse({ other_active_sessions: 0 });
+  resolvePendingRevoke();
+  await flush(16);
+  assert(!$("btn-my-access-refresh").disabled, "refresh re-enabled after pending POST settles");
+  assert(
+    $("my-sessions-summary").textContent.includes("only this session"),
+    "reopened panel refreshes cleanly after pending POST settles",
+  );
+  // Stale deferred POST success and error after panel close are dropped cleanly.
+  mySessionsFixture = buildMySessionsResponse({ other_active_sessions: 2 });
+  await click("btn-my-access-refresh");
+  await flush(12);
+  await click("btn-my-sessions-revoke");
+  await flush(4);
+  mySessionsSignOutDeferred = [];
+  $("btn-my-sessions-confirm-yes").click();
+  await flush(4);
+  const resolveStalePostOk = mySessionsSignOutDeferred.shift();
+  mySessionsSignOutDeferred = null;
+  await closeMyAccess();
+  resolveStalePostOk();
+  await flush(12);
+  assert($("my-sessions-notice").hidden, "stale POST success after close does not show notice");
+  await openMyAccess();
+  await flush(12);
+  await click("btn-my-sessions-revoke");
+  await flush(4);
+  mySessionsSignOutDeferred = [];
+  mySessionsSignOutNextError = { status: 503, message: "stale close err" };
+  $("btn-my-sessions-confirm-yes").click();
+  await flush(4);
+  const resolveStalePostErr = mySessionsSignOutDeferred.shift();
+  mySessionsSignOutDeferred = null;
+  await closeMyAccess();
+  resolveStalePostErr();
+  await flush(12);
+  assert($("my-sessions-error").hidden, "stale POST error after close does not show error");
+  // While a refresh is pending, revoke stays disabled until the new count arrives.
+  mySessionsFixture = buildMySessionsResponse({ other_active_sessions: 1 });
+  await openMyAccess();
+  await flush(12);
+  mySessionsDeferred = [];
+  mySessionsFixture = buildMySessionsResponse({ other_active_sessions: 2 });
+  $("btn-my-access-refresh").click();
+  await flush(4);
+  const resolveConfirmDuringRefresh = mySessionsDeferred.shift();
+  mySessionsDeferred = null;
+  assert($("btn-my-sessions-revoke").disabled, "revoke disabled while refresh pending");
+  $("btn-my-sessions-revoke").click();
+  await flush(4);
+  assert($("my-sessions-confirm").hidden, "confirm cannot open with stale count while refresh pending");
+  resolveConfirmDuringRefresh();
+  await flush(12);
+  assert(!$("btn-my-sessions-revoke").disabled, "revoke re-enabled with new count 2");
+  assert(
+    $("my-sessions-summary").textContent.includes("2 other active sessions"),
+    "summary updated to new count 2",
+  );
+  // Same-account workspace reload while deferred POST is pending keeps the revoke lock active.
+  await click("btn-my-sessions-revoke");
+  await flush(4);
+  mySessionsSignOutDeferred = [];
+  const countBeforeReloadPending = mySessionsSignOutRequests.length;
+  $("btn-my-sessions-confirm-yes").click();
+  await flush(4);
+  const resolveReloadPendingPost = mySessionsSignOutDeferred.shift();
+  mySessionsSignOutDeferred = null;
+  await click("btn-reload");
+  if (!$("confirm-bar").hidden) await click("btn-confirm-yes");
+  await flush(16);
+  await openMyAccess();
+  await flush(8);
+  assert(
+    $("btn-my-sessions-revoke").disabled && $("btn-my-access-refresh").disabled,
+    "same-account workspace reload preserves in-flight revoke lock",
+  );
+  assert.equal(
+    mySessionsSignOutRequests.length,
+    countBeforeReloadPending + 1,
+    "no second POST allowed after same-account workspace reload",
+  );
+  mySessionsFixture = buildMySessionsResponse({ other_active_sessions: 0 });
+  resolveReloadPendingPost();
+  await flush(16);
+  assert(!$("btn-my-access-refresh").disabled, "lock clears after owning POST settles");
+  // Stale deferred POST success and 401 after account switch with panel reopened for new account.
+  mySessionsFixture = buildMySessionsResponse({ other_active_sessions: 2 });
+  await click("btn-my-access-refresh");
+  await flush(12);
+  await click("btn-my-sessions-revoke");
+  await flush(4);
+  mySessionsSignOutDeferred = [];
+  $("btn-my-sessions-confirm-yes").click();
+  await flush(4);
+  const resolveStaleSwitchPost = mySessionsSignOutDeferred.shift();
+  mySessionsSignOutDeferred = null;
+  const origUser = form.user;
+  await click("btn-logout");
+  if (!$("confirm-bar").hidden) await click("btn-confirm-yes");
+  await flush(8);
+  form.user = "bob";
+  await login();
+  await flush(12);
+  await openMyAccess();
+  await flush(12);
+  resolveStaleSwitchPost();
+  await flush(12);
+  assert($("my-sessions-notice").hidden, "stale POST success after account switch ignored with panel open");
+  assert($("view-login").hidden, "new account stays signed in after stale POST success");
+  // Now test stale POST 401 after account switch with panel reopened for new account.
+  await click("btn-my-sessions-revoke");
+  await flush(4);
+  mySessionsSignOutDeferred = [];
+  mySessionsSignOutNextError = { status: 401, message: "stale account 401" };
+  $("btn-my-sessions-confirm-yes").click();
+  await flush(4);
+  const resolveStaleSwitch401 = mySessionsSignOutDeferred.shift();
+  mySessionsSignOutDeferred = null;
+  await click("btn-logout");
+  await flush(8);
+  form.user = origUser;
+  await login();
+  await flush(12);
+  fill($("form-title-input"), sessionsDraft);
+  await openMyAccess();
+  await flush(12);
+  resolveStaleSwitch401();
+  await flush(12);
+  assert($("view-login").hidden, "stale POST 401 after account switch does not sign out new account");
+  assert($("my-sessions-error").hidden, "stale POST 401 after account switch does not show error");
+  mySessionsDeferred = [];
+  mySessionsFixture = {
+    ...buildMySessionsResponse({ other_active_sessions: 9 }),
+    expires_in_seconds: 42,
+  };
+  $("btn-my-access-refresh").click();
+  await flush(4);
+  const resolveStaleSessions200 = mySessionsDeferred.shift();
+  mySessionsDeferred = null;
+  mySessionsFixture = buildMySessionsResponse({ other_active_sessions: 1 });
+  await click("btn-my-access-refresh");
+  await flush(12);
+  resolveStaleSessions200();
+  await flush(12);
+  assert(
+    !$("my-sessions-summary").textContent.includes("9 other active sessions"),
+    "stale sessions 200 ignored after newer refresh",
+  );
+  mySessionsDeferred = [];
+  mySessionsNextError = { status: 401, message: "stale sessions 401" };
+  $("btn-my-access-refresh").click();
+  await flush(4);
+  const resolveSessions401 = mySessionsDeferred.shift();
+  mySessionsDeferred = null;
+  await closeMyAccess();
+  resolveSessions401();
+  await flush(12);
+  assert($("view-login").hidden, "stale my-sessions 401 ignored after close");
+  await openMyAccess();
+  await flush(12);
+  mySessionsNextError = { status: 401, message: "sign in required" };
+  await click("btn-my-access-refresh");
+  await flush(12);
+  assert(!$("view-login").hidden, "401 my-sessions refresh signs user out");
+  assert(
+    $("login-notice").textContent.includes("Draft held"),
+    "401 my-sessions preserves pending draft via failure()",
+  );
+  mySessionsNextError = null;
+  await login();
+  await flush(24);
+  assert.equal(
+    $("form-title-input").value,
+    sessionsDraft,
+    "pending draft recovered after my-sessions 401",
+  );
+  mySessionsFixture = buildMySessionsResponse({ other_active_sessions: 1 });
+  await openMyAccess();
+  await flush(12);
+  mySessionsNextError = { status: 412, message: "session changed" };
+  await click("btn-my-access-refresh");
+  await flush(12);
+  assert(!$("view-login").hidden, "412 my-sessions refresh signs user out");
+  mySessionsNextError = null;
+  await login();
+  await flush(24);
+  mySessionsFixture = buildMySessionsResponse({ other_active_sessions: 0 });
   // Escape outside #my-access-panel must NOT close it or steal focus; Escape inside MUST close & return focus.
   await openMyAccess();
   $("form-title-input").focus();
@@ -5056,7 +5579,7 @@ function fill(el, value) {
   formBoundLayers = null;
   formLayerTitles = { ISV: null, LOC: null, DEV: null, CUS: null };
   console.log(
-    "DOM pass: Designer, form history, catalog settings, choice/reference, compatible field evolution with records, stable field IDs with reorder, bound form layers, field layer history, saved label overrides inventory, inherited label revert draft, core version review, My access read-only session panel, Records transfer, CSV import, App Admin, App Admin viewer lifecycle, record sort, record reports, record summary, summary field filter, saved record views",
+    "DOM pass: Designer, form history, catalog settings, choice/reference, compatible field evolution with records, stable field IDs with reorder, bound form layers, field layer history, saved label overrides inventory, inherited label revert draft, core version review, My access read-only session panel, My sessions self-service revoke, Records transfer, CSV import, App Admin, App Admin viewer lifecycle, record sort, record reports, record summary, summary field filter, saved record views",
   );
 })().catch((e) => {
   console.error(e);

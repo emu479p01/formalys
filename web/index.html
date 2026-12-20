@@ -164,8 +164,26 @@
           <dl id="my-access-summary" class="my-access-summary"></dl>
           <ul id="my-access-capabilities" class="my-access-capabilities"></ul>
           <div id="my-access-layers-wrap" class="my-access-layers-wrap"></div>
+          <section id="my-sessions-section" class="my-sessions-section" aria-labelledby="my-sessions-heading">
+            <h3 id="my-sessions-heading" class="my-sessions-heading" tabindex="-1">Active sessions</h3>
+            <p id="my-sessions-status" class="my-sessions-status body-copy" role="status" aria-live="polite" hidden></p>
+            <p id="my-sessions-error" class="inline-error inline-error-block" role="alert" hidden></p>
+            <p id="my-sessions-notice" class="my-sessions-notice banner banner-success" role="status" aria-live="polite" hidden></p>
+            <dl id="my-sessions-summary" class="my-access-summary"></dl>
+            <div class="my-sessions-actions">
+              <button id="btn-my-sessions-revoke" class="btn btn-secondary btn-sm" type="button" disabled>Sign out other sessions</button>
+            </div>
+            <div id="my-sessions-confirm" class="my-sessions-confirm banner banner-warning" role="region" aria-label="Confirm sign out of other sessions" hidden>
+              <p id="my-sessions-confirm-text" class="my-sessions-confirm-text"></p>
+              <div class="my-sessions-confirm-actions">
+                <button id="btn-my-sessions-confirm-yes" class="btn btn-danger btn-sm" type="button">Confirm sign out</button>
+                <button id="btn-my-sessions-confirm-cancel" class="btn btn-quiet btn-sm" type="button">Cancel</button>
+              </div>
+            </div>
+            <p class="my-sessions-note body-copy">Browser tabs sharing this cookie share your current session. Signing out other sessions does not rotate your access key; contact an App Admin or local operator to rotate or revoke a key.</p>
+          </section>
           <p class="my-access-footnote body-copy">
-            Read-only summary of your current session. Access changes require an App Admin or local operator.
+            The access summary above is read-only. Session management signs out other browsers and devices only; it does not change your role or access key. Access changes require an App Admin or local operator.
           </p>
         </section>
         <nav class="data-tabs" aria-label="App workspace">

@@ -670,4 +670,189 @@ is `[]`, with all top-level identity, role and `access` fields unchanged.
     the active tab. `401` and `412` delegate to `failure(e)` so dirty drafts are
     preserved in `pendingDraft`. Sequence-guarded requests drop late responses
     after reload, close or `signOut()`, and closing via `#btn-my-access`,
-    `#btn-my-access-close` or `Escape` returns focus to `#btn-my-access`.
+    `#btn-my-access-close` or `Escape` (when `#my-sessions-confirm` is hidden)
+    returns focus to `#btn-my-access`.
+
+### 0.26 My Sessions
+
+Version 0.26 extends **My access** with self-service session inspection
+(`GET /api/my-sessions`) and explicit, confirmed revocation of **other** active
+sessions (`POST /api/my-sessions/sign-out-others`) for all signed-in roles across
+`DEV`, `UAT` and `PROD`, while keeping web schema **9** unchanged.
+
+- **`GET /api/my-access` unchanged**:
+  - `GET /api/my-access` remains strictly read-only and 100% compatible with
+    0.25: zero changes to its route, response shape or forbidden-key invariants
+    (it still never includes `expires`, `expires_at`, `expires_in_seconds` or
+    `other_active_sessions`).
+- **`GET /api/my-sessions`**:
+  - **Method**: `GET` only (`axum::routing::any(api)`). Any non-`GET` method
+    (`POST`, `HEAD`, `PUT`, `DELETE`, etc.) returns
+    `405 {"error": "method not allowed"}` with `Allow: GET` (enforced in `guard`
+    after Host/Origin checks and before `Content-Type` checks, and also guarded
+    in `api`).
+  - **Query string and body**: both forbidden. Any query string
+    (`uri.query().is_some()`, including a bare `?`, `?user=alice` or
+    `?app=other`) returns `422 {"error": "invalid query"}`. Any non-empty
+    request body within the 32 KiB `DefaultBodyLimit` returns
+    `422 {"error": "unexpected body"}` (with zero DB writes or audit rows),
+    while an oversized body exceeding 32 KiB returns
+    `413 {"error": "request too large"}` before route validation. Accepts no
+    client-supplied `user`, `app`, `digest`, `token` or session identifier.
+  - **Authentication and headers**:
+    - Requires a valid `__Host-formalys` session cookie:
+      missing, expired, unknown or logged-out cookie →
+      `401 {"error": "sign in required"}`; malformed (non-64-char) or duplicate
+      cookie → `401 {"error": "invalid session"}`.
+    - `X-Formalys-Scope` is **required**:
+      missing → `400 {"error": "scope required"}`;
+      duplicate, non-UTF-8 or malformed `<user>/<app>` →
+      `400 {"error": "invalid scope"}`;
+      mismatched against `{session.user}/{session.app}` →
+      `412 {"error": "session changed"}`.
+    - `X-Formalys-Form-Revision` is optional and not required: an invalid header
+      returns `400 {"error": "invalid form revision"}` via global header
+      validation, while a valid integer is ignored (session-scoped).
+  - **Authorization**: open to **all** signed-in roles (`designer`, `viewer`,
+    delegated `editor` and `app-admin`) across `DEV`, `UAT` and `PROD` on both
+    unbound and bound apps.
+  - **Strictly read-only and single `unixepoch()` snapshot**: executes inside
+    the `IMMEDIATE` transaction in `db::scoped` before `load(&tx, &app)`, does
+    not deserialize `forms.body`, performs **zero** SQLite writes (does not
+    prune expired rows), and inserts **zero** rows into `events` on both
+    `200 OK` and any `4xx` refusal. Captures `now` (`SELECT unixepoch()`) once
+    inside the transaction, verifies `s.expires > now` for the current session,
+    and counts other unexpired sessions with:
+    ```sql
+    SELECT count(*) FROM sessions WHERE user=?1 AND digest<>?2 AND expires>?3
+    ```
+  - **Response (`200 OK`, `Cache-Control: no-store`)**:
+    ```json
+    {
+      "expires_at": 1766207800,
+      "expires_in_seconds": 1795,
+      "other_active_sessions": 2
+    }
+    ```
+    where `expires_at` is the current session's Unix expiry timestamp in
+    seconds, `expires_in_seconds` is `(expires_at - now).max(0)` (`>= 1` for a
+    valid session), and `other_active_sessions` is an integer `>= 0` (expired
+    sessions are excluded).
+  - **Forbidden keys**: never includes `token`, `key`, `digest`, `cookie`,
+    `origin`, `sessions`, `rowid`, session lists, or any other account's data.
+- **`POST /api/my-sessions/sign-out-others`**:
+  - **Method, Origin and Content-Type**:
+    - `POST` only (`axum::routing::any(api)`). Any non-`POST` method (`GET`,
+      `HEAD`, `PUT`, `DELETE`, etc.) returns
+      `405 {"error": "method not allowed"}` with `Allow: POST` (enforced in
+      `guard` after Host/Origin checks and before `Content-Type` checks, and
+      also guarded in `api`).
+    - Exact `Origin` matching `s.context.origin` is required
+      (`403 {"error": "unexpected origin"}`), `Content-Type` must be
+      `application/json` (`415 {"error": "expected JSON"}`), and the 32 KiB
+      body limit applies.
+  - **Query string**: forbidden (`uri.query().is_some()`, including `?` or
+    `?user=...`) → `422 {"error": "invalid query"}`.
+  - **Authentication, scope and authorization**: identical to
+    `GET /api/my-sessions` (`__Host-formalys` cookie → `401`, required
+    `X-Formalys-Scope` → `400` / `412`, optional `X-Formalys-Form-Revision`
+    ignored when valid and `400` when invalid, open to all signed-in roles
+    across `DEV`, `UAT` and `PROD` on unbound and bound apps).
+  - **Strict request body**: exact JSON object `{"confirm": true}` parsed with
+    a custom map-only visitor that rejects non-object values (such as `[true]`),
+    duplicate `"confirm"` keys, and any unknown fields:
+    ```json
+    { "confirm": true }
+    ```
+    Missing `confirm`, `confirm: false`, non-boolean `confirm`, invalid JSON,
+    empty body, or any extra/unknown field (`user`, `app`, `session`, `digest`,
+    `token`, etc.) returns `422 {"error": "confirmation required"}` with
+    **zero** DB writes and **zero** `events` audit rows.
+  - **Transactional revocation and audit**: inside the `db::scoped` `IMMEDIATE`
+    transaction (before full `load(&tx, &app)`, without deserializing
+    `forms.body`):
+    1. Validates `confirm == true` before mutating anything.
+    2. Deletes only **other** unexpired sessions for the current user using the
+       single transaction `now` (`SELECT unixepoch()`):
+       ```sql
+       DELETE FROM sessions WHERE user=?1 AND digest<>?2 AND expires>?3
+       ```
+       Preserves the current session (`digest == current_digest`) and every
+       other account's sessions, excludes already-expired rows from the count,
+       and records `revoked` = affected row count (`>= 0`; idempotent with
+       `revoked: 0` when no other unexpired sessions exist).
+    3. Reads the session app's current form revision via
+       `load_revision_and_order(&tx, &app)?.0`.
+    4. Writes one audit row to `events`:
+       ```sql
+       INSERT INTO events(app,user,action,revision,ok,target) VALUES(?,?,'sessions.revoke_others',?,1,NULL)
+       ```
+       (`action = "sessions.revoke_others"`, `ok = 1`, `target = null` so no
+       session metadata leaks into the app-wide `/api/audit` feed).
+    5. Commits the transaction.
+  - **Response (`200 OK`, `Cache-Control: no-store`)**:
+    ```json
+    {
+      "ok": true,
+      "revoked": 2,
+      "expires_at": 1766207800,
+      "expires_in_seconds": 1790,
+      "other_active_sessions": 0
+    }
+    ```
+  - **Forbidden keys**: never includes `token`, `key`, `digest`, `cookie`,
+    `origin`, `sessions`, `rowid`, session lists, or any other account's data.
+- **Operational invariants**:
+  - **Shared cookie tabs**: browser tabs sharing the same `__Host-formalys`
+    cookie share the current session and remain signed in when other sessions
+    are revoked.
+  - **No key rotation**: revoking other sessions deletes only those other
+    `sessions` rows and does **not** rotate or revoke the user's login access
+    key (App Admin viewer key rotation in `DEV` and offline `formalys-web issue`
+    are separate).
+  - **No schema or login changes**: web schema stays **9**; `/api/login`,
+    `/api/logout` and cookie attributes (`__Host-formalys`,
+    `Secure; HttpOnly; SameSite=Strict; Max-Age=1800`) are unchanged, with no
+    new grants, SSO or AI behavior.
+  - **No automatic mutation retries**: the studio sends at most one
+    `POST /api/my-sessions/sign-out-others` per explicit user confirmation and
+    never retries automatically on network or `5xx` errors.
+- **0.26 UI DOM contract**:
+  - Inside `#my-access-panel` (between `#my-access-layers-wrap` and
+    `.my-access-footnote`),
+    `section#my-sessions-section.my-sessions-section[aria-labelledby="my-sessions-heading"]`
+    contains:
+    - `h3#my-sessions-heading.my-sessions-heading[tabindex="-1"]`
+      (**Active sessions**),
+    - `p#my-sessions-status.my-sessions-status.body-copy[role=status][aria-live=polite][hidden]`,
+    - `p#my-sessions-error.inline-error.inline-error-block[role=alert][hidden]`,
+    - `p#my-sessions-notice.my-sessions-notice.banner.banner-success[role=status][aria-live=polite][hidden]`,
+    - `dl#my-sessions-summary.my-access-summary` (**Current session expires**
+      and **Other active sessions**),
+    - `div.my-sessions-actions` holding
+      `button#btn-my-sessions-revoke.btn.btn-secondary.btn-sm[type=button]`
+      (**Sign out other sessions**, disabled when `other_active_sessions === 0`
+      or while a request is in flight),
+    - `div#my-sessions-confirm.my-sessions-confirm.banner.banner-warning[role=region][aria-label="Confirm sign out of other sessions"][hidden]`
+      containing `p#my-sessions-confirm-text.my-sessions-confirm-text` and
+      `div.my-sessions-confirm-actions` with
+      `button#btn-my-sessions-confirm-yes.btn.btn-danger.btn-sm[type=button]`
+      (**Confirm sign out**) and
+      `button#btn-my-sessions-confirm-cancel.btn.btn-quiet.btn-sm[type=button]`
+      (**Cancel**),
+    - `p.my-sessions-note.body-copy` explaining shared cookie tabs and that
+      signing out other sessions does not rotate the user's access key.
+  - Opening `#my-access-panel` or clicking `#btn-my-access-refresh` triggers
+    `loadMyAccess()` and `loadMySessions()` independently. Clicking
+    `#btn-my-sessions-revoke` opens `#my-sessions-confirm` without sending a
+    `POST` and moves focus to `#btn-my-sessions-confirm-cancel`. Clicking
+    `#btn-my-sessions-confirm-cancel` or pressing `Escape` while
+    `#my-sessions-confirm` is visible hides `#my-sessions-confirm` without
+    sending a `POST`, keeps `#my-access-panel` open, and returns focus to
+    `#btn-my-sessions-revoke`. Clicking `#btn-my-sessions-confirm-yes` disables
+    session action buttons and `#btn-my-access-refresh` while in flight and
+    sends one `POST /api/my-sessions/sign-out-others` with `{"confirm": true}`.
+    `mySessionsLoadSeq` and `user/app` scope checks drop stale responses,
+    non-stale `401`/`412` responses delegate to `failure(e)` to preserve dirty
+    drafts in `pendingDraft`, zero draft state is mutated, and zero inline
+    styles are used.
