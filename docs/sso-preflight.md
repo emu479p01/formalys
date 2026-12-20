@@ -1,10 +1,13 @@
-# SSO mapping preflight (0.27, F-001 phase 1)
+# SSO mapping preflight (0.27, F-001 phase 1; link checks 0.28)
 
 `formalys-web sso-preflight` is an **offline, operator-only, strictly read-only**
 check. An operator gives it a planned list of external identity mappings and an
 existing Formalys web database. It reports which planned rows could be linked
-later, and which would fail. It never links an account, never logs anyone in and
+and which would fail. It never links an account, never logs anyone in and
 never changes the database. Use it only with synthetic data in this release.
+
+From 0.28 the operator can store links for rows that pass this check. See
+[SSO account links](sso-links.md). Preflight itself still writes nothing.
 
 ```text
 formalys-web sso-preflight DB INSTANCE DEV|UAT|PROD https://HOST.test:PORT < plan.json
@@ -25,7 +28,9 @@ Phase 1 is deliberately narrow. It does **not**:
 - write to the database: no writes, no migrations, no `events` audit rows and no SQLite sidecar files;
 - verify the identity provider: it makes **no claim** that an issuer is real, trusted, reachable, or that a subject exists there. There is no OIDC discovery, token validation or JWKS check;
 - change the UI: the browser studio is unchanged;
-- change the schema: the web database stays at **schema 9**.
+- migrate the schema: it accepts web database **schema 9 or 10** and never runs
+  a migration. Schema 10 (0.28) adds the `sso_links` table; on schema 9 the two link
+  checks (12 and 13) are skipped.
 
 Full live SSO remains an open EMU requirement. See
 [parity row 5](parity.md).
@@ -111,7 +116,7 @@ holds the delegated editor grant. The tool never grants or revokes it.
 
 Each row is evaluated independently, in input order. It collects every
 applicable issue in the fixed order below. Each code is a stable identifier
-that appears in the report.
+that appears in the report. Codes 12 and 13 are evaluated only on schema 10.
 
 | # | Code | Meaning |
 |---|---|---|
@@ -126,6 +131,8 @@ that appears in the report.
 | 9 | `unknown_user` | `user` does not exist in this database. Only checked when `user` is valid. |
 | 10 | `app_mismatch` | `user` exists but is bound to a different app. The report does not name that app. |
 | 11 | `role_mismatch` | `user` exists on the same app, and the effective role is not `expected_role`. Skipped when `app_mismatch` fires, so the report never reveals a role on another app. |
+| 12 | `identity_linked_elsewhere` | Schema 10 only. The exact `(issuer, subject)` already has a link to a **different** `user`. Only checked when `issuer` and `subject` are valid. |
+| 13 | `user_already_linked` | Schema 10 only. `user` already has a link with a **different** issuer or subject. Only checked when `user` is valid and exists. An identical link (same user, issuer and subject) is not an issue. |
 
 A row is `ready` when it has no issues and `failed` otherwise. Issue counts in
 the report are totals across all rows.
@@ -188,8 +195,9 @@ Errors never echo the plan, the database contents or any identifier.
 - The connection sets `PRAGMA trusted_schema=OFF` and `PRAGMA query_only=ON`.
 - The `web_identity` row must match the `INSTANCE`, `DEV|UAT|PROD` and origin
   arguments. Otherwise stderr reports `web database identity mismatch`.
-- `PRAGMA user_version` must equal **9**. Otherwise the command fails with
+- `PRAGMA user_version` must equal **9** or **10**. Otherwise the command fails with
   `unsupported web schema version`. The command **never** runs migrations.
+  On schema 9 the link checks (codes 12 and 13) are skipped.
 - Mapping evaluation uses one deferred read transaction that is never committed.
 - The command works on a `0444` file or in a read-only directory, because it
   never creates or rewrites a file.
@@ -201,7 +209,9 @@ Both example files use the synthetic issuer `https://idp.example.test`. They are
 written for a sandbox database in which `inventory` exists, `alice` is a
 designer, `bob` is a viewer, `erin` is a viewer with the delegated editor grant,
 `admin` is an app admin, `dave` is bound to a different app, and `grace` does
-not exist. The outcomes below follow from the rules above.
+not exist. The outcomes below follow from the rules above. On a schema 10
+database that already holds links for these identities, codes 12 and 13 can
+also appear.
 
 **Valid plan** (`sso-mapping-plan-valid.json`): all four rows are `ready`, so the
 command exits `0`.
@@ -241,4 +251,5 @@ them is decided by this release.
 
 Until these questions are answered in writing for each environment, keep
 `sso-preflight` as a synthetic-data check only. See also
-[`parity.md`](parity.md) row 5 and [`web.md`](web.md#operator-cli-commands).
+[`parity.md`](parity.md) row 5, [`web.md`](web.md#operator-cli-commands) and
+[SSO account links](sso-links.md).

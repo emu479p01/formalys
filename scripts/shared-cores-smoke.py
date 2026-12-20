@@ -256,7 +256,7 @@ def check_readonly(exe: str, db: Path, tls: Path, ca: Path, context, designer_ke
         assert snapshot(copy) == before, f"{env} changed a bound app"
 
 
-def run(exe: str, legacy: str, root: Path, *, schema: int = 9, upgrade: str | None = None) -> None:
+def run(exe: str, legacy: str, root: Path, *, schema: int = 10, upgrade: str | None = None) -> None:
     db = root / "web.db"
     tls = root / "tls"
     tls.mkdir()
@@ -321,7 +321,7 @@ def check_bound_migration(exe: str, identity: tuple, cert, key, port, context, k
     current = WEB["Server"](exe, *identity, cert, key, HOST, port, context)
     try:
         current.start()
-        assert version(db) == 9, "new server did not migrate a schema 8 database"
+        assert version(db) == 10, "new server did not migrate a schema 8 database"
         assert snapshot(db) == before, "migration changed app data"
         assert layer_state() == before_layers, "migration changed shared core or layer data"
         for app, designer_key in keys.items():

@@ -68,7 +68,7 @@ pub fn open(path: &Path, c: &Context, init: bool) -> Result<Connection> {
     migrate(&mut db)?;
     Ok(db)
 }
-/// Open an existing schema-9 web database strictly read-only. Never migrates.
+/// Open an existing schema-9 or 10 web database strictly read-only. Never migrates.
 pub fn open_readonly(path: &Path, c: &Context) -> Result<Connection> {
     if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
         return Err(Error(400, "expected regular database file"));
@@ -107,7 +107,7 @@ pub fn open_readonly(path: &Path, c: &Context) -> Result<Connection> {
         return Err(Error(400, "web database identity mismatch"));
     }
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version != 9 {
+    if !matches!(version, 9 | 10) {
         return Err(Error(400, "unsupported web schema version"));
     }
     Ok(db)
@@ -128,7 +128,8 @@ fn migrate(db: &mut Connection) -> Result<()> {
         4 => 2,
         5 => 3,
         6..=8 => 4,
-        9 => return Ok(()),
+        9 => 4,
+        10 => return Ok(()),
         _ => return Err(Error(400, "unsupported web schema version")),
     };
     if version < 7 {
@@ -140,7 +141,10 @@ fn migrate(db: &mut Connection) -> Result<()> {
     if version < 8 {
         tx.execute_batch(include_str!("migration_008.sql"))?;
     }
-    tx.execute_batch(include_str!("migration_009.sql"))?;
+    if version < 9 {
+        tx.execute_batch(include_str!("migration_009.sql"))?;
+    }
+    tx.execute_batch(include_str!("migration_010.sql"))?;
     tx.commit()?;
     Ok(())
 }
@@ -193,8 +197,30 @@ pub fn issue(
         params![user, app, base],
     )?;
     event(&tx, app, user, "issue", revision, true)?;
+    drop_stale_link(
+        &tx,
+        user,
+        app,
+        super::sso_preflight::effective_role(base, admin, false),
+    )?;
     tx.commit()?;
     Ok(key)
+}
+/// Deletes the user's SSO link, with an `sso.unlink` event, when its app or role snapshot no longer matches.
+pub(super) fn drop_stale_link(db: &Connection, user: &str, app: &str, role: &str) -> Result<()> {
+    let linked: Option<(String, String)> = db
+        .query_row("SELECT app,role FROM sso_links WHERE user=?", [user], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .optional()?;
+    if let Some((linked_app, linked_role)) = linked
+        && (linked_app != app || linked_role != role)
+    {
+        db.execute("DELETE FROM sso_links WHERE user=?", [user])?;
+        let at = load(db, &linked_app)?.revision;
+        super::operator::audit(db, &linked_app, "sso.unlink", at, user)?;
+    }
+    Ok(())
 }
 fn event(db: &Connection, app: &str, user: &str, action: &str, rev: i64, ok: bool) -> Result<()> {
     db.execute(
@@ -408,6 +434,11 @@ fn my_access(
     caps: &Capabilities,
 ) -> Result<Value> {
     let bound = layers::binding(tx, app)?;
+    let linked: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sso_links WHERE user=?)",
+        [user],
+        |r| r.get(0),
+    )?;
     let (layered, core, layers) = match bound {
         None => (false, Value::Null, json!([])),
         Some((name, version)) => {
@@ -433,6 +464,7 @@ fn my_access(
             "record_write": caps.record_write,
             "app_admin_view": caps.app_admin_view,
             "app_admin_manage": caps.app_admin_manage,
+            "sso_linked": linked,
         },
         "layered": layered,
         "core": core,
@@ -974,6 +1006,35 @@ mod tests {
         assert!(!log.contains("private") && !log.contains("changed"));
     }
     #[test]
+    fn editor_grant_and_revoke_drop_a_stale_sso_link() {
+        let (mut db, c, _t) = setup();
+        let admin = session(&mut db, &c, "boss", "app-admin", "inventory");
+        issue(&mut db, &c, "bob", "viewer", "inventory").unwrap();
+        let link = |db: &Connection, role: &str| {
+            db.execute("DELETE FROM sso_links", []).unwrap();
+            db.execute(
+                "INSERT INTO sso_links(user,issuer,subject,app,role) VALUES('bob','https://i.test','s','inventory',?)",
+                [role],
+            )
+            .unwrap();
+        };
+        let count =
+            |db: &Connection, sql: &str| -> i64 { db.query_row(sql, [], |r| r.get(0)).unwrap() };
+        let links = "SELECT count(*) FROM sso_links";
+        let unlinks = "SELECT count(*) FROM events WHERE action='sso.unlink' AND target='bob' AND app='inventory'";
+        link(&db, "viewer");
+        dispatch(&mut db, &c, &admin, grant("bob", true)).unwrap();
+        assert_eq!((count(&db, links), count(&db, unlinks)), (0, 1));
+        link(&db, "editor");
+        dispatch(&mut db, &c, &admin, grant("bob", true)).unwrap();
+        assert_eq!((count(&db, links), count(&db, unlinks)), (1, 1));
+        dispatch(&mut db, &c, &admin, grant("bob", false)).unwrap();
+        assert_eq!((count(&db, links), count(&db, unlinks)), (0, 2));
+        link(&db, "viewer");
+        dispatch(&mut db, &c, &admin, grant("bob", false)).unwrap();
+        assert_eq!((count(&db, links), count(&db, unlinks)), (1, 2));
+    }
+    #[test]
     fn grants_recheck_existing_sessions_and_protect_admins() {
         let (mut db, c, t) = setup();
         let admin = session(&mut db, &c, "boss", "app-admin", "inventory");
@@ -1393,7 +1454,7 @@ mod tests {
             db.execute_batch("DROP TABLE form_history").unwrap();
             migrate(&mut db).unwrap();
             migrate(&mut db).unwrap();
-            assert_eq!(version(&db), 9);
+            assert_eq!(version(&db), 10);
             let rows: i64 = db
                 .query_row(
                     "SELECT count(*) FROM form_history h JOIN forms f USING(app)
@@ -2658,7 +2719,7 @@ mod tests {
             db.execute_batch("DROP TABLE saved_views").unwrap();
             migrate(&mut db).unwrap();
             migrate(&mut db).unwrap();
-            assert_eq!(version(&db), 9);
+            assert_eq!(version(&db), 10);
             let forms: i64 = db
                 .query_row("SELECT count(*) FROM forms", [], |r| r.get(0))
                 .unwrap();
@@ -2678,9 +2739,9 @@ mod tests {
             }
         }
         let mut db = Connection::open_in_memory().unwrap();
-        db.execute_batch("PRAGMA user_version=10").unwrap();
+        db.execute_batch("PRAGMA user_version=11").unwrap();
         assert_eq!(migrate(&mut db).unwrap_err().0, 400);
-        assert_eq!(version(&db), 10);
+        assert_eq!(version(&db), 11);
     }
 
     #[test]
@@ -3629,7 +3690,7 @@ mod tests {
         assert_eq!(
             db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            9
+            10
         );
     }
 
@@ -4462,6 +4523,7 @@ mod tests {
                             "record_write": dev && !admin_flag && ((designer_role && dev) || editor_flag),
                             "app_admin_view": admin_flag,
                             "app_admin_manage": admin_flag && dev,
+                            "sso_linked": false,
                         },
                         "layered": false,
                         "core": null,
@@ -4531,6 +4593,47 @@ mod tests {
         }
     }
 
+    #[test]
+    fn my_access_reports_sso_linked_as_a_boolean_for_the_session_user_only() {
+        let (mut db, c, _designer) = setup();
+        let bob = session(&mut db, &c, "bob", "viewer", "inventory");
+        let pat = session(&mut db, &c, "pat", "viewer", "inventory");
+        assert_eq!(access(&mut db, &c, &bob)["access"]["sso_linked"], false);
+        db.execute(
+            "INSERT INTO sso_links(user,issuer,subject,app,role) VALUES('bob','https://i.test','s','inventory','viewer')",
+            [],
+        )
+        .unwrap();
+        let reply = access(&mut db, &c, &bob);
+        assert_eq!(reply["access"]["sso_linked"], true);
+        assert_eq!(access(&mut db, &c, &pat)["access"]["sso_linked"], false);
+        assert!(!reply.to_string().contains("i.test"));
+    }
+    #[test]
+    fn migration_9_to_10_keeps_rows_and_failure_keeps_9() {
+        let (mut db, c, _t) = setup();
+        let version = |db: &Connection| {
+            db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                .unwrap()
+        };
+        session(&mut db, &c, "bob", "viewer", "inventory");
+        db.execute_batch("DROP TABLE sso_links; PRAGMA user_version=9;")
+            .unwrap();
+        let before: i64 = db
+            .query_row("SELECT count(*) FROM principals", [], |r| r.get(0))
+            .unwrap();
+        db.execute_batch("CREATE VIEW sso_links AS SELECT 1 AS x")
+            .unwrap();
+        assert_eq!(migrate(&mut db).unwrap_err().0, 500);
+        assert_eq!(version(&db), 9);
+        db.execute_batch("DROP VIEW sso_links").unwrap();
+        migrate(&mut db).unwrap();
+        assert_eq!(version(&db), 10);
+        let after: i64 = db
+            .query_row("SELECT count(*) FROM principals", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(before, after);
+    }
     #[test]
     fn my_access_reports_bound_layers_without_disclosing_dormant_grants() {
         let (mut db, mut c, designer) = setup();

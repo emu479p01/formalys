@@ -856,3 +856,50 @@ sessions (`POST /api/my-sessions/sign-out-others`) for all signed-in roles acros
     non-stale `401`/`412` responses delegate to `failure(e)` to preserve dirty
     drafts in `pendingDraft`, zero draft state is mutated, and zero inline
     styles are used.
+
+## 0.28 SSO links
+
+Version 0.28 moves web schema **9 → 10** to add the `sso_links` table. It adds
+**no** HTTP route, no login or cookie change and no web write path for links.
+The only web API change is one boolean in `GET /api/my-access`.
+
+- **Schema 10** (`src/web/migration_010.sql`): table `sso_links(user PRIMARY KEY
+  REFERENCES principals(user) ON DELETE CASCADE, issuer, subject, app, role CHECK
+  IN ('designer','viewer','editor','app-admin'), at DEFAULT unixepoch(),
+  UNIQUE(issuer, subject))`, then `PRAGMA user_version=10`. `app` and `role` are a
+  snapshot of the principal's app and effective role at link time. Migration runs
+  in the existing single IMMEDIATE transaction. A failure leaves version 9.
+- **Preflight on 9 or 10**: `db::open_readonly` accepts `user_version` 9 or 10.
+  On 9 the link checks are skipped. Any other version returns
+  `unsupported web schema version`.
+- **`GET /api/my-access` gains `access.sso_linked`**: a boolean, `true` when
+  `sso_links` has a row for the session user, otherwise `false`. The route, query
+  rules, headers, status codes and all other keys are unchanged. Nothing else
+  from the link is returned: no issuer, subject, fingerprint, app or timestamp.
+
+Exact `200 OK` addition inside `access` (other keys as in
+[0.25 my access](#025-my-access)):
+
+```json
+"access": {
+  "designer_edit": true,
+  "designer_history": true,
+  "record_write": true,
+  "app_admin_view": false,
+  "app_admin_manage": false,
+  "sso_linked": false
+}
+```
+
+- **Forbidden keys**: `issuer`, `subject`, `fingerprint`, `sso_links` and any link
+  timestamp never appear in any `/api/*` response.
+- **UI (0.28 DOM contract)**: one row in `#my-access-panel`, labelled **Corporate
+  sign-in**, shows **Linked** or **Not linked** with the hint text **Sign-in still
+  uses your Formalys key.** It uses the existing My access summary styles and
+  reads only `access.sso_linked`.
+- **Audit log view**: `sso.link` and `sso.unlink` events are shown like other
+  events. They carry the target user and app, never raw identity values.
+- **CLI, not HTTP**: `sso-link-apply`, `sso-link-list` and `sso-link-revoke` are
+  operator commands. Their contract is in [SSO account links](sso-links.md).
+- **No SSO login**: nothing reads `sso_links` for authentication. `/api/login`,
+  `/api/logout` and the `__Host-formalys` cookie attributes are unchanged.
