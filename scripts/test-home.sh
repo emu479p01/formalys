@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Synthetic end-to-end check of an extracted Home Server package.
+# Synthetic end-to-end check of an extracted Home launcher package.
 #
 # Extracts ARCHIVE into a fresh temporary directory, uses an isolated HOME and
 # FORMALYS_HOME inside it, and exercises the launcher: init, start, status, key,
@@ -7,8 +7,10 @@
 # restart persistence checks and stop. The key is captured to a private file
 # and never printed. Certificate verification is never disabled.
 #
-# Only 127.0.0.1:18443 is used. If that port is already occupied, the script
-# refuses to run and does not touch the listener.
+# Default checks use 127.0.0.1:18443. If that port is already occupied, the
+# script refuses to run and does not touch the listener. After the default
+# flow, the script covers stored config, origin mismatch, and, when the
+# packaged binary supports them, proxy mode and move-origin.
 #
 # Usage: scripts/test-home.sh ARCHIVE
 set -euo pipefail
@@ -57,11 +59,15 @@ work=$(mktemp -d)
 chmod 700 "$work"
 
 started=0
+proxy_started=0
 pkg=""
 cleanup() {
   local rc=$?
   if (( started )) && [[ -n $pkg ]]; then
     (cd -- "$pkg" && ./formalys-home stop) >/dev/null 2>&1 || true
+  fi
+  if (( proxy_started )) && [[ -n $pkg ]]; then
+    (cd -- "$pkg" && FORMALYS_HOME="$work/formalys-home-proxy" ./formalys-home stop) >/dev/null 2>&1 || true
   fi
   if [[ -n ${work:-} && -d $work ]]; then
     rm -rf -- "$work"
@@ -285,5 +291,143 @@ pass "record gone after delete"
 
 stop_server
 pass "final stop"
+
+# ---- stored config and default back-compat --------------------------------
+
+[[ -f $FORMALYS_HOME/config ]] || die "init did not write state config"
+mode=$(python3 -I -c 'import os,sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777)[2:])' "$FORMALYS_HOME/config")
+[[ $mode == 600 ]] || die "state config permissions are not 0600"
+grep -qx 'origin=https://formalys.test:18443' "$FORMALYS_HOME/config" \
+  || die "state config origin is not the default"
+grep -qx 'mode=tls' "$FORMALYS_HOME/config" || die "state config mode is not tls"
+grep -qx 'listen=127.0.0.1:18443' "$FORMALYS_HOME/config" \
+  || die "state config listen is not the default"
+pass "init wrote private config"
+
+if FORMALYS_ORIGIN="https://other.test:18443" lr status >/dev/null 2>"$work/mismatch.err"; then
+  die "mismatching FORMALYS_ORIGIN was accepted"
+fi
+grep -q 'move-origin' "$work/mismatch.err" || die "origin mismatch error did not mention move-origin"
+pass "mismatching env origin is refused"
+
+for bad_origin in "https://forms.example.com:443" "https://forms.123"; do
+  bad_home="$work/bad-origin-home"
+  rm -rf "$bad_home"
+  if FORMALYS_HOME="$bad_home" FORMALYS_ORIGIN="$bad_origin" FORMALYS_LISTEN=127.0.0.1:18999 \
+      lr init >/dev/null 2>&1; then
+    die "launcher accepted origin $bad_origin"
+  fi
+  [[ ! -e $bad_home/tls ]] || die "launcher created state for refused origin $bad_origin"
+done
+pass "launcher refuses origins the binary refuses, before creating state"
+
+# Existing Home state without a config file keeps today's defaults.
+compat_home="$work/formalys-home-compat"
+cp -a -- "$FORMALYS_HOME" "$compat_home"
+rm -f -- "$compat_home/config"
+FORMALYS_HOME="$compat_home" lr start >/dev/null 2>&1 || die "start without config failed"
+started=1
+wait_ready || die "server without config did not answer on $ORIGIN"
+FORMALYS_HOME="$compat_home" lr status >/dev/null 2>&1 || die "status without config failed"
+FORMALYS_HOME="$compat_home" lr stop >/dev/null 2>&1 || die "stop without config failed"
+started=0
+stopped_ok || die "server without config still answers after stop"
+pass "state without config keeps default origin"
+
+# ---- proxy mode and move-origin -------------------------------------------
+
+binary_usage=$("$pkg/formalys-web" 2>&1 || true)
+if [[ $binary_usage != *serve-proxy* || $binary_usage != *origin-move* ]]; then
+  echo "SKIP proxy mode and move-origin: formalys-web serve-proxy is unsupported"
+  echo "PASS home package test: $name"
+  exit 0
+fi
+
+PROXY_PORT=18444
+PROXY_ORIGIN="https://home-proxy.test:${PROXY_PORT}"
+PROXY_LISTEN="127.0.0.1:${PROXY_PORT}"
+proxy_home="$work/formalys-home-proxy"
+
+port_busy_proxy() {
+  (exec 3<>"/dev/tcp/127.0.0.1/$PROXY_PORT") >/dev/null 2>&1
+}
+
+if port_busy_proxy; then
+  die "127.0.0.1:$PROXY_PORT is already in use; not touching it"
+fi
+
+FORMALYS_HOME="$proxy_home" FORMALYS_ORIGIN="$PROXY_ORIGIN" FORMALYS_MODE=proxy \
+  FORMALYS_LISTEN="$PROXY_LISTEN" lr init >/dev/null 2>&1 || die "proxy init failed"
+grep -qx "origin=${PROXY_ORIGIN}" "$proxy_home/config" || die "proxy config origin mismatch"
+grep -qx 'mode=proxy' "$proxy_home/config" || die "proxy config mode mismatch"
+pass "proxy init"
+
+proxy_started=1
+FORMALYS_HOME="$proxy_home" lr start >/dev/null 2>&1 || die "proxy start failed"
+code=$(curl --noproxy '*' --silent --max-time 5 -o "$work/resp.json" -w '%{http_code}' \
+  -H "Host: home-proxy.test:${PROXY_PORT}" \
+  "http://${PROXY_LISTEN}/api/context") || die "proxy context request failed"
+[[ $code == 200 ]] || die "proxy GET /api/context returned $code"
+json_ok "$work/resp.json" "d.get('origin') == '$PROXY_ORIGIN' and d.get('env') == 'DEV'" \
+  || die "proxy context does not match origin or DEV"
+pass "proxy health"
+
+FORMALYS_HOME="$proxy_home" lr status >/dev/null 2>&1 || die "proxy status failed"
+pass "proxy status"
+
+if FORMALYS_HOME="$proxy_home" lr move-origin "https://moved-proxy.test:${PROXY_PORT}" \
+    >/dev/null 2>"$work/move-running.err"; then
+  die "move-origin succeeded while the server was running"
+fi
+pass "move-origin refused while running"
+
+FORMALYS_HOME="$proxy_home" lr stop >/dev/null 2>&1 || die "proxy stop failed"
+proxy_started=0
+pass "proxy stop"
+
+FORMALYS_HOME="$proxy_home" lr health >/dev/null 2>&1 && die "health passed with the server stopped"
+pass "health fails when stopped"
+
+FORMALYS_HOME="$proxy_home" lr backup >"$work/proxy-backup.out" 2>&1 || die "proxy backup failed"
+proxy_backup=$(sed -n 's/^backup: .*\/\(formalys-[0-9TZ-]*\)$/\1/p' "$work/proxy-backup.out" | head -1)
+[[ -n $proxy_backup ]] || proxy_backup=$(ls "$proxy_home/backups" | head -1)
+[[ -n $proxy_backup ]] || die "proxy backup name not found"
+pass "proxy backup before move-origin"
+
+MOVED_ORIGIN="https://moved-proxy.test:${PROXY_PORT}"
+# Compose users may already have the new origin in .env when they move.
+FORMALYS_HOME="$proxy_home" FORMALYS_ORIGIN="$MOVED_ORIGIN" lr move-origin "$MOVED_ORIGIN" >/dev/null 2>&1 \
+  || die "move-origin failed"
+grep -qx "origin=${MOVED_ORIGIN}" "$proxy_home/config" || die "config origin was not updated"
+[[ ! -e $proxy_home/config.new ]] || die "staged config was left behind"
+pass "move-origin with the new origin already in the environment"
+
+FORMALYS_HOME="$proxy_home" lr verify-backup "$proxy_backup" >/dev/null 2>"$work/verify-old.err" \
+  || die "backup taken before move-origin no longer verifies"
+grep -q 'differs from the current origin' "$work/verify-old.err" \
+  || die "verify-backup did not note the old backup origin"
+pass "backup taken before move-origin still verifies"
+
+if FORMALYS_HOME="$proxy_home" FORMALYS_ORIGIN="$PROXY_ORIGIN" lr status \
+    >/dev/null 2>"$work/mismatch-proxy.err"; then
+  die "old FORMALYS_ORIGIN was accepted after move-origin"
+fi
+grep -q 'move-origin' "$work/mismatch-proxy.err" \
+  || die "post-move origin mismatch error did not mention move-origin"
+pass "old env origin refused after move-origin"
+
+proxy_started=1
+FORMALYS_HOME="$proxy_home" lr start >/dev/null 2>&1 || die "proxy start after move-origin failed"
+code=$(curl --noproxy '*' --silent --max-time 5 -o "$work/resp.json" -w '%{http_code}' \
+  -H "Host: moved-proxy.test:${PROXY_PORT}" \
+  "http://${PROXY_LISTEN}/api/context") || die "moved proxy context request failed"
+[[ $code == 200 ]] || die "moved proxy GET /api/context returned $code"
+json_ok "$work/resp.json" "d.get('origin') == '$MOVED_ORIGIN'" \
+  || die "moved proxy context does not match the new origin"
+pass "proxy health after move-origin"
+
+FORMALYS_HOME="$proxy_home" lr stop >/dev/null 2>&1 || die "final proxy stop failed"
+proxy_started=0
+pass "final proxy stop"
 
 echo "PASS home package test: $name"

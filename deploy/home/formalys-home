@@ -1,16 +1,28 @@
 #!/usr/bin/env bash
-# Formalys Home: portable Linux x86-64 launcher for a fixed synthetic DEV
-# instance at https://formalys.test:18443 on IPv4 loopback only.
+# Formalys Home: portable Linux x86-64 launcher for a synthetic DEV instance.
+# Default origin is https://formalys.test:18443 in TLS mode on IPv4 loopback.
+# FORMALYS_ORIGIN, FORMALYS_MODE (tls|proxy) and FORMALYS_LISTEN are read at
+# init and stored in $STATE/config; later commands use the stored values.
 set -euo pipefail
 
 umask 077
 
 INSTANCE="home"
 ENV_NAME="DEV"
+DEFAULT_ORIGIN="https://formalys.test:18443"
+DEFAULT_MODE="tls"
+DEFAULT_LISTEN="127.0.0.1:18443"
 HOST="formalys.test"
 PORT="18443"
-ORIGIN="https://formalys.test:18443"
-LOOPBACK="127.0.0.1"
+ORIGIN="$DEFAULT_ORIGIN"
+MODE="$DEFAULT_MODE"
+LISTEN="$DEFAULT_LISTEN"
+AUTHORITY="formalys.test:18443"
+ORIGIN_PORT="18443"
+LISTEN_HOST="127.0.0.1"
+LISTEN_PORT="18443"
+LISTEN_HTTP="127.0.0.1:18443"
+MOVE_ORIGIN_TO=""
 DESIGNER_USER="alice"
 DESIGNER_ROLE="designer"
 DESIGNER_APP="inventory"
@@ -56,6 +68,7 @@ CA_CRT="${TLS_DIR}/ca.crt"
 SERVER_CRT="${TLS_DIR}/server.crt"
 SERVER_KEY="${TLS_DIR}/server.key"
 KEY_FILE="${STATE}/alice-designer.key"
+CONFIG_FILE="${STATE}/config"
 RUN_DIR="${STATE}/run"
 PID_FILE="${RUN_DIR}/server.pid"
 STARTTIME_FILE="${RUN_DIR}/server.starttime"
@@ -105,7 +118,7 @@ is_complete_init() {
 }
 
 any_init_artifact() {
-  [[ -e $DB || -e $CA_CRT || -e $SERVER_CRT || -e $SERVER_KEY || -e $KEY_FILE || -d $TLS_DIR ]]
+  [[ -e $DB || -e $CA_CRT || -e $SERVER_CRT || -e $SERVER_KEY || -e $KEY_FILE || -d $TLS_DIR || -e $CONFIG_FILE ]]
 }
 
 ca_private_leftovers() {
@@ -116,6 +129,233 @@ ca_private_leftovers() {
   done
   shopt -u nullglob
   return 1
+}
+
+parse_origin() {
+  local parsed
+  parsed=$(python3 - "$1" <<'PY'
+import re, sys
+origin = sys.argv[1]
+if not origin.startswith("https://"):
+    sys.exit(1)
+rest = origin[8:]
+if not rest or any(c in rest for c in "/?#@[]"):
+    sys.exit(1)
+if rest.endswith("."):
+    sys.exit(1)
+host = rest
+port = ""
+if ":" in rest:
+    host, port = rest.rsplit(":", 1)
+    if not port or port[0] == "0" or not port.isdigit():
+        sys.exit(1)
+    n = int(port)
+    if n < 1 or n > 65535 or str(n) != port or n == 443:
+        sys.exit(1)
+if not host or host != host.lower() or len(host) > 253:
+    sys.exit(1)
+if re.fullmatch(r"[0-9.]+", host):
+    sys.exit(1)
+labels = host.split(".")
+if len(labels) < 2 or labels[-1].isdigit():
+    sys.exit(1)
+label_re = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+if any(not label_re.fullmatch(label) or len(label) > 63 for label in labels):
+    sys.exit(1)
+authority = host if not port else f"{host}:{port}"
+https_port = port if port else "443"
+print(host)
+print(port)
+print(authority)
+print(https_port)
+PY
+  ) || die "invalid origin; expected https://HOST or https://HOST:PORT (write :443 origins without a port)"
+  HOST=$(printf '%s\n' "$parsed" | sed -n '1p')
+  ORIGIN_PORT=$(printf '%s\n' "$parsed" | sed -n '2p')
+  AUTHORITY=$(printf '%s\n' "$parsed" | sed -n '3p')
+  PORT=$(printf '%s\n' "$parsed" | sed -n '4p')
+}
+
+parse_listen() {
+  local parsed
+  parsed=$(python3 - "$1" "$2" <<'PY'
+import ipaddress, sys
+listen, mode = sys.argv[1], sys.argv[2]
+host = ""
+port = ""
+if listen.startswith("["):
+    end = listen.find("]")
+    if end < 0 or end + 1 >= len(listen) or listen[end + 1] != ":":
+        sys.exit(1)
+    host = listen[1:end]
+    port = listen[end + 2 :]
+    try:
+        addr = ipaddress.IPv6Address(host)
+    except ValueError:
+        sys.exit(1)
+    host_out = str(addr)
+    http = f"[{host_out}]:{port}"
+    family = "ipv6"
+else:
+    if listen.count(":") != 1:
+        sys.exit(1)
+    host, port = listen.split(":")
+    try:
+        addr = ipaddress.IPv4Address(host)
+    except ValueError:
+        sys.exit(1)
+    host_out = str(addr)
+    http = f"{host_out}:{port}"
+    family = "ipv4"
+if not port or port[0] == "0" or not port.isdigit():
+    sys.exit(1)
+n = int(port)
+if n < 1024 or n > 65535 or str(n) != port:
+    sys.exit(1)
+if mode == "proxy" and not addr.is_loopback:
+    sys.exit(2)
+print(host_out)
+print(port)
+print(http)
+print(family)
+print("1" if addr.is_loopback else "0")
+PY
+  ) || {
+    local rc=$?
+    if [[ $rc -eq 2 ]]; then
+      die "proxy mode listens on loopback only"
+    fi
+    die "invalid FORMALYS_LISTEN; expected ADDR:PORT with port >= 1024"
+  }
+  LISTEN_HOST=$(printf '%s\n' "$parsed" | sed -n '1p')
+  LISTEN_PORT=$(printf '%s\n' "$parsed" | sed -n '2p')
+  LISTEN_HTTP=$(printf '%s\n' "$parsed" | sed -n '3p')
+}
+
+apply_origin_listen() {
+  parse_origin "$ORIGIN"
+  [[ $MODE == tls || $MODE == proxy ]] || die "FORMALYS_MODE must be tls or proxy"
+  parse_listen "$LISTEN" "$MODE"
+}
+
+read_config_file() {
+  local parsed
+  parsed=$(python3 - "$CONFIG_FILE" <<'PY'
+import sys
+path = sys.argv[1]
+vals = {}
+try:
+    with open(path, encoding="utf-8") as fh:
+        for raw in fh:
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            if "=" not in line:
+                sys.exit(1)
+            key, value = line.split("=", 1)
+            if key not in ("origin", "mode", "listen") or key in vals or not value:
+                sys.exit(1)
+            vals[key] = value
+except OSError:
+    sys.exit(1)
+if set(vals) != {"origin", "mode", "listen"}:
+    sys.exit(1)
+print(vals["origin"])
+print(vals["mode"])
+print(vals["listen"])
+PY
+  ) || die "state config is missing or invalid: $CONFIG_FILE"
+  ORIGIN=$(printf '%s\n' "$parsed" | sed -n '1p')
+  MODE=$(printf '%s\n' "$parsed" | sed -n '2p')
+  LISTEN=$(printf '%s\n' "$parsed" | sed -n '3p')
+}
+
+default_listen_for_origin() {
+  if [[ -n $ORIGIN_PORT ]]; then
+    printf '127.0.0.1:%s\n' "$ORIGIN_PORT"
+  else
+    printf '%s\n' "$DEFAULT_LISTEN"
+  fi
+}
+
+check_env_against_stored() {
+  # move-origin accepts FORMALYS_ORIGIN equal to the old or the new origin,
+  # so Compose users may edit .env before or after the move.
+  if [[ -n ${FORMALYS_ORIGIN+x} && ${MOVE_ORIGIN_TO-} != "${FORMALYS_ORIGIN}" ]]; then
+    [[ -n ${FORMALYS_ORIGIN} ]] || die "FORMALYS_ORIGIN is set but empty"
+    if [[ $FORMALYS_ORIGIN != "$ORIGIN" ]]; then
+      die "FORMALYS_ORIGIN does not match the stored origin; use $(basename "$0") move-origin NEW to change it"
+    fi
+  fi
+  if [[ -n ${FORMALYS_MODE+x} ]]; then
+    [[ -n ${FORMALYS_MODE} ]] || die "FORMALYS_MODE is set but empty"
+    if [[ $FORMALYS_MODE != "$MODE" ]]; then
+      die "FORMALYS_MODE does not match the stored mode"
+    fi
+  fi
+  if [[ -n ${FORMALYS_LISTEN+x} ]]; then
+    [[ -n ${FORMALYS_LISTEN} ]] || die "FORMALYS_LISTEN is set but empty"
+    if [[ $FORMALYS_LISTEN != "$LISTEN" ]]; then
+      die "FORMALYS_LISTEN does not match the stored listen address"
+    fi
+  fi
+}
+
+load_stored_runtime() {
+  if [[ -f $CONFIG_FILE ]]; then
+    [[ $(file_mode "$CONFIG_FILE") == 600 ]] || die "state config permissions are not 0600"
+    read_config_file
+  else
+    ORIGIN=$DEFAULT_ORIGIN
+    MODE=$DEFAULT_MODE
+    LISTEN=$DEFAULT_LISTEN
+  fi
+  apply_origin_listen
+  check_env_against_stored
+}
+
+resolve_init_runtime() {
+  if [[ -n ${FORMALYS_ORIGIN+x} ]]; then
+    [[ -n ${FORMALYS_ORIGIN} ]] || die "FORMALYS_ORIGIN is set but empty"
+    ORIGIN=$FORMALYS_ORIGIN
+  else
+    ORIGIN=$DEFAULT_ORIGIN
+  fi
+  if [[ -n ${FORMALYS_MODE+x} ]]; then
+    [[ -n ${FORMALYS_MODE} ]] || die "FORMALYS_MODE is set but empty"
+    MODE=$FORMALYS_MODE
+  else
+    MODE=$DEFAULT_MODE
+  fi
+  parse_origin "$ORIGIN"
+  if [[ -n ${FORMALYS_LISTEN+x} ]]; then
+    [[ -n ${FORMALYS_LISTEN} ]] || die "FORMALYS_LISTEN is set but empty"
+    LISTEN=$FORMALYS_LISTEN
+  elif [[ -n $ORIGIN_PORT ]]; then
+    if (( ORIGIN_PORT < 1024 )); then
+      die "FORMALYS_LISTEN is required when the origin port is below 1024"
+    fi
+    LISTEN=$(default_listen_for_origin)
+  else
+    die "FORMALYS_LISTEN is required when the origin has no port"
+  fi
+  apply_origin_listen
+}
+
+write_config() {
+  local target=${1:-$CONFIG_FILE}
+  local tmp="${STATE}/config.tmp"
+  printf 'origin=%s\nmode=%s\nlisten=%s\n' "$ORIGIN" "$MODE" "$LISTEN" >"$tmp"
+  chmod 600 "$tmp"
+  mv "$tmp" "$target"
+  chmod 600 "$target"
+}
+
+pass_listen_flag() {
+  if [[ -z $ORIGIN_PORT ]]; then
+    return 0
+  fi
+  [[ $LISTEN != "127.0.0.1:${ORIGIN_PORT}" ]]
 }
 
 read_pidfile() {
@@ -164,7 +404,7 @@ if expect_start and starttime != expect_start:
     sys.exit(1)
 if expect_exe and exe != expect_exe:
     sys.exit(1)
-if len(args) < 3 or args[1] != "serve":
+if len(args) < 3 or args[1] not in ("serve", "serve-proxy"):
     sys.exit(1)
 if expect_db and args[2] != expect_db:
     sys.exit(1)
@@ -204,29 +444,59 @@ clear_run_files() {
 }
 
 https_context() {
+  local resolve_port=${ORIGIN_PORT:-443}
+  if [[ $LISTEN_PORT != "$resolve_port" ]]; then
+    curl --silent --show-error --fail \
+      --proto '=https' \
+      --resolve "${HOST}:${resolve_port}:${LISTEN_HOST}" \
+      --connect-to "${HOST}:${resolve_port}:${LISTEN_HOST}:${LISTEN_PORT}" \
+      --noproxy '*' \
+      --cacert "$CA_CRT" \
+      --connect-timeout 2 \
+      --max-time 5 \
+      "${ORIGIN}/api/context"
+  else
+    curl --silent --show-error --fail \
+      --proto '=https' \
+      --resolve "${HOST}:${resolve_port}:${LISTEN_HOST}" \
+      --noproxy '*' \
+      --cacert "$CA_CRT" \
+      --connect-timeout 2 \
+      --max-time 5 \
+      "${ORIGIN}/api/context"
+  fi
+}
+
+proxy_context() {
   curl --silent --show-error --fail \
-    --proto '=https' \
-    --resolve "${HOST}:${PORT}:${LOOPBACK}" \
     --noproxy '*' \
-    --cacert "$CA_CRT" \
     --connect-timeout 2 \
     --max-time 5 \
-    "${ORIGIN}/api/context"
+    -H "Host: ${AUTHORITY}" \
+    "http://${LISTEN_HTTP}/api/context"
+}
+
+server_context() {
+  if [[ $MODE == proxy ]]; then
+    proxy_context
+  else
+    https_context
+  fi
 }
 
 context_matches() {
   python3 -c '
 import json,sys
 got=json.load(sys.stdin)
-want={"env":"DEV","instance":"home","origin":"https://formalys.test:18443"}
+want={"env":"DEV","instance":"home","origin":sys.argv[1]}
 sys.exit(0 if got==want else 1)
-'
+' "$ORIGIN"
 }
 
-wait_for_https() {
+wait_for_ready() {
   local i
   for i in $(seq 1 40); do
-    if https_context 2>/dev/null | context_matches; then
+    if server_context 2>/dev/null | context_matches; then
       return 0
     fi
     sleep 0.25
@@ -235,10 +505,11 @@ wait_for_https() {
 }
 
 port_listener() {
-  python3 - "$LOOPBACK" "$PORT" <<'PY'
-import socket, sys
+  python3 - "$LISTEN_HOST" "$LISTEN_PORT" <<'PY'
+import ipaddress, socket, sys
 host, port = sys.argv[1], int(sys.argv[2])
-s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+family = socket.AF_INET6 if ipaddress.ip_address(host).version == 6 else socket.AF_INET
+s = socket.socket(family, socket.SOCK_STREAM)
 # A full accept queue can make connect time out on a live server.
 # Probe the bind instead and treat any failure as occupied.
 try:
@@ -251,6 +522,10 @@ else:
 finally:
     s.close()
 PY
+}
+
+listen_busy_message() {
+  printf '%s is already in use\n' "$LISTEN_HTTP"
 }
 
 discard_secret_file() {
@@ -351,6 +626,15 @@ write_key_file() {
   chmod 600 "$KEY_FILE"
 }
 
+print_init_summary() {
+  local verb=$1
+  printf '%s\n' "$verb"
+  printf 'state: %s\n' "$STATE"
+  printf 'origin: %s\n' "$ORIGIN"
+  printf 'public CA: %s\n' "$CA_CRT"
+  printf 'retrieve the designer key with: %s key\n' "$(basename "$0")"
+}
+
 cmd_init() {
   require_linux_x86_64
   require_tools
@@ -360,17 +644,16 @@ cmd_init() {
     if ca_private_leftovers; then
       die "refusing reinit: leftover CA private material is present"
     fi
-    printf 'already initialized\n'
-    printf 'state: %s\n' "$STATE"
-    printf 'origin: %s\n' "$ORIGIN"
-    printf 'public CA: %s\n' "$CA_CRT"
-    printf 'retrieve the designer key with: %s key\n' "$(basename "$0")"
+    load_stored_runtime
+    print_init_summary "already initialized"
     return 0
   fi
 
   if any_init_artifact; then
     die "refusing reinit: incomplete or existing state would be overwritten; inspect $STATE"
   fi
+
+  resolve_init_runtime
 
   ensure_private_dir "$STATE"
   ensure_private_dir "$TLS_DIR"
@@ -379,6 +662,10 @@ cmd_init() {
   ensure_private_dir "$BACKUP_DIR"
 
   generate_tls
+
+  # The config goes in before the database, so a complete state with a custom
+  # origin always has its config. A state without one keeps the old defaults.
+  write_config
 
   "$BIN" init "$DB" "$INSTANCE" "$ENV_NAME" "$ORIGIN" \
     || die "formalys-web init failed"
@@ -391,11 +678,7 @@ cmd_init() {
   write_key_file "$key"
   unset key
 
-  printf 'initialized\n'
-  printf 'state: %s\n' "$STATE"
-  printf 'origin: %s\n' "$ORIGIN"
-  printf 'public CA: %s\n' "$CA_CRT"
-  printf 'retrieve the designer key with: %s key\n' "$(basename "$0")"
+  print_init_summary "initialized"
 }
 
 require_initialized() {
@@ -407,9 +690,13 @@ require_initialized() {
 }
 
 start_detached() {
-  python3 - "$BIN" "$DB" "$INSTANCE" "$ENV_NAME" "$ORIGIN" "$SERVER_CRT" "$SERVER_KEY" "$LOG_FILE" <<'PY'
+  local pass_listen=0
+  if pass_listen_flag; then
+    pass_listen=1
+  fi
+  python3 - "$BIN" "$DB" "$INSTANCE" "$ENV_NAME" "$ORIGIN" "$MODE" "$LISTEN" "$pass_listen" "$SERVER_CRT" "$SERVER_KEY" "$LOG_FILE" <<'PY'
 import os, sys
-binary, db, instance, env, origin, cert, key, log = sys.argv[1:]
+binary, db, instance, env, origin, mode, listen, pass_listen, cert, key, log = sys.argv[1:]
 r, w = os.pipe()
 pid = os.fork()
 if pid > 0:
@@ -440,7 +727,13 @@ for fd in range(3, min(int(maxfd), 1024)):
         os.close(fd)
     except OSError:
         pass
-os.execv(binary, [binary, "serve", db, instance, env, origin, cert, key])
+if mode == "proxy":
+    args = [binary, "serve-proxy", db, instance, env, origin]
+else:
+    args = [binary, "serve", db, instance, env, origin, cert, key]
+if pass_listen == "1":
+    args.extend(["--listen", listen])
+os.execv(binary, args)
 PY
 }
 
@@ -469,15 +762,19 @@ cmd_start() {
   require_tools
   with_lock
   require_initialized
+  load_stored_runtime
   ensure_private_dir "$RUN_DIR"
   ensure_private_dir "$LOG_DIR"
 
   local pid
   if pid=$(verified_running_pid); then
-    if https_context 2>/dev/null | context_matches; then
+    if server_context 2>/dev/null | context_matches; then
       printf 'already running pid %s\n' "$pid"
       printf 'origin: %s\n' "$ORIGIN"
       return 0
+    fi
+    if [[ $MODE == proxy ]]; then
+      die "recorded process is running but proxy context check failed"
     fi
     die "recorded process is running but HTTPS context check failed"
   fi
@@ -494,7 +791,7 @@ cmd_start() {
   fi
 
   if port_listener; then
-    die "127.0.0.1:${PORT} is already in use"
+    die "$(listen_busy_message)"
   fi
 
   : >>"$LOG_FILE"
@@ -502,9 +799,12 @@ cmd_start() {
   pid=$(start_detached) || die "failed to start formalys-web"
   record_run_identity "$pid"
 
-  if ! wait_for_https; then
+  if ! wait_for_ready; then
     if owned_server_matches "$pid" "$(tr -d '[:space:]' <"$STARTTIME_FILE")" "$(current_exe)" "$(current_db)" >/dev/null; then
       kill -TERM "$pid" 2>/dev/null || true
+    fi
+    if [[ $MODE == proxy ]]; then
+      die "server started but proxy /api/context did not become ready"
     fi
     die "server started but verified HTTPS /api/context did not become ready"
   fi
@@ -527,11 +827,17 @@ cmd_status() {
     printf 'not initialized\n'
     return 1
   fi
+  load_stored_runtime
 
   local pid body
   if pid=$(verified_running_pid); then
-    body=$(https_context) || die "running pid ${pid} but verified HTTPS /api/context failed"
-    printf '%s\n' "$body" | context_matches || die "HTTPS /api/context did not match the home instance"
+    if [[ $MODE == proxy ]]; then
+      body=$(server_context) || die "running pid ${pid} but proxy /api/context failed"
+      printf '%s\n' "$body" | context_matches || die "proxy /api/context did not match the home instance"
+    else
+      body=$(server_context) || die "running pid ${pid} but verified HTTPS /api/context failed"
+      printf '%s\n' "$body" | context_matches || die "HTTPS /api/context did not match the home instance"
+    fi
     printf 'running pid %s\n' "$pid"
     printf '%s\n' "$body"
     return 0
@@ -561,11 +867,19 @@ cmd_stop() {
     return 0
   fi
   with_lock
+  if is_complete_init; then
+    load_stored_runtime
+  else
+    ORIGIN=$DEFAULT_ORIGIN
+    MODE=$DEFAULT_MODE
+    LISTEN=$DEFAULT_LISTEN
+    apply_origin_listen
+  fi
 
   local pid start exe db
   if ! load_run_identity; then
     if port_listener && is_complete_init; then
-      die "no owned pid record, but 127.0.0.1:${PORT} is in use"
+      die "no owned pid record, but ${LISTEN_HTTP} is in use"
     fi
     clear_run_files
     printf 'already stopped\n'
@@ -610,6 +924,7 @@ cmd_backup() {
   require_tools
   with_lock
   require_initialized
+  load_stored_runtime
 
   if verified_running_pid >/dev/null; then
     die "refusing backup while the server is running; stop it first"
@@ -618,7 +933,7 @@ cmd_backup() {
     die "refusing backup: pid file still points at a live process"
   fi
   if port_listener; then
-    die "refusing backup: 127.0.0.1:${PORT} is still in use"
+    die "refusing backup: ${LISTEN_HTTP} is still in use"
   fi
 
   ensure_private_dir "$BACKUP_DIR"
@@ -649,7 +964,7 @@ require_stopped() {
     die "refusing: pid file still points at a live process"
   fi
   if port_listener; then
-    die "refusing: 127.0.0.1:${PORT} is still in use"
+    die "refusing: ${LISTEN_HTTP} is still in use"
   fi
 }
 
@@ -740,8 +1055,15 @@ def verify(state_fd, copy, reference):
     if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
         raise Refused("database failed the foreign key check")
     identity = db.execute("SELECT id,instance,env,origin FROM web_identity").fetchall()
-    if identity != [(1, instance, env, origin)]:
+    if len(identity) != 1 or identity[0][:3] != (1, instance, env):
         raise Refused("database belongs to a different instance")
+    if identity[0][3] != origin:
+        # A backup taken before move-origin keeps its old origin.
+        print(
+            f"note: backup origin {identity[0][3]!r} differs from the current origin {origin};"
+            " run formalys-web origin-move on a recovered copy before serving it",
+            file=sys.stderr,
+        )
     found = db.execute(
         "SELECT role,app,digest FROM principals WHERE user=?", (user,)
     ).fetchall()
@@ -843,6 +1165,7 @@ cmd_recovery() {
   require_tools
   with_lock
   require_initialized
+  load_stored_runtime
   require_stopped
 
   recovery "$mode" "$name" || exit 1
@@ -852,6 +1175,56 @@ cmd_recovery() {
   else
     printf 'verified: %s\n' "$name"
   fi
+}
+
+cmd_move_origin() {
+  local new_origin=$1
+  local old_host
+  require_linux_x86_64
+  require_tools
+  with_lock
+  require_initialized
+  MOVE_ORIGIN_TO=$new_origin
+  load_stored_runtime
+  [[ ! -e ${STATE}/config.new ]] \
+    || die "an earlier move-origin was interrupted; check the database origin and rename ${STATE}/config.new to ${CONFIG_FILE} if it moved"
+  require_stopped
+
+  parse_origin "$new_origin"
+  local new_host=$HOST
+  ORIGIN_PORT=""
+  parse_origin "$ORIGIN"
+  old_host=$HOST
+  [[ $new_origin != "$ORIGIN" ]] || die "new origin must differ from the current origin"
+
+  local old_origin=$ORIGIN
+  ORIGIN=$new_origin
+  apply_origin_listen
+  # Stage the new config first; it replaces the old one only after the
+  # database has moved, so a failure leaves the two in step.
+  write_config "${STATE}/config.new"
+  if ! "$BIN" origin-move "$DB" "$INSTANCE" "$ENV_NAME" "$old_origin" "$new_origin"; then
+    rm -f "${STATE}/config.new"
+    die "formalys-web origin-move failed"
+  fi
+  mv "${STATE}/config.new" "$CONFIG_FILE" \
+    || die "database moved to ${new_origin} but the config was not updated; rename ${STATE}/config.new to ${CONFIG_FILE}"
+
+  if [[ $MODE == tls && $new_host != "$old_host" ]]; then
+    generate_tls
+    printf 'moved origin to %s\n' "$ORIGIN"
+    printf 'public CA: %s\n' "$CA_CRT"
+    return 0
+  fi
+
+  printf 'moved origin to %s\n' "$ORIGIN"
+}
+
+cmd_health() {
+  # Container healthcheck: no lock, no pid checks, just the live context.
+  require_initialized
+  load_stored_runtime
+  server_context 2>/dev/null | context_matches 2>/dev/null
 }
 
 cmd_key() {
@@ -869,14 +1242,17 @@ cmd_key() {
 
 usage() {
   cat <<EOF
-Usage: $(basename "$0") init|start|status|stop|backup|key
+Usage: $(basename "$0") init|start|status|stop|backup|key|health
        $(basename "$0") verify-backup NAME
        $(basename "$0") recover NAME
+       $(basename "$0") move-origin NEW
 
 NAME is a backup directory name: formalys-YYYYMMDDTHHMMSSZ[-digits].
 recover writes a new copy under recovered/NAME and never swaps the live database.
+move-origin changes the stored origin while the server is stopped.
 
-Fixed synthetic DEV instance ${ORIGIN} on IPv4 loopback only.
+Synthetic DEV instance. Default origin ${DEFAULT_ORIGIN} in TLS mode on IPv4 loopback.
+Set FORMALYS_ORIGIN, FORMALYS_MODE=tls|proxy and FORMALYS_LISTEN at init.
 State directory: \$FORMALYS_HOME or \$HOME/.local/share/formalys-home
 EOF
 }
@@ -890,9 +1266,14 @@ main() {
     stop) cmd_stop ;;
     backup) cmd_backup ;;
     key) cmd_key ;;
+    health) cmd_health ;;
     verify-backup|recover)
       [[ $# -eq 2 ]] || { usage >&2; exit 2; }
       cmd_recovery "$cmd" "$2"
+      ;;
+    move-origin)
+      [[ $# -eq 2 ]] || { usage >&2; exit 2; }
+      cmd_move_origin "$2"
       ;;
     -h|--help|help) usage ;;
     *) usage >&2; exit 2 ;;

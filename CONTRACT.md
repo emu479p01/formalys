@@ -2,7 +2,7 @@
 
 Local CLI positional arguments
 `formalys DB INSTANCE HTTPS_URL ACTOR COMMAND APP [ARGS...]`
-Identifiers match [a-z][a-z0-9_-]{0,47}. HTTPS_URL is https:// plus lowercase ASCII DNS labels ending in .test, without port, credentials, slash or path. Database bound at init to DEV, instance and URL.
+Identifiers match [a-z][a-z0-9_-]{0,47}. HTTPS_URL is https:// plus lowercase ASCII DNS labels ending in .test, without port, credentials, slash or path. Database bound at init to DEV, instance and URL. These rules apply to the CLI simulator only; the web binary (`formalys-web`) accepts a wider origin grammar with optional ports, documented in docs/web-contract.md.
 Commands
 - operator init system (new DB only)
 - operator create APP ADMIN (first revision 0)
