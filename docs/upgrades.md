@@ -1,12 +1,49 @@
-# Upgrade notes for older versions
+# Upgrade notes
 
-This page keeps the upgrade steps for older web database schemas and the offline backup checks from 0.7. For the current upgrade (0.29 to 0.30), see the [README](../README.md#update-to-030). For the kit steps of 0.18 through 0.29, see the "Manual upgrade" sections in [deploy/home/README.md](../deploy/home/README.md) and the upgrade section of [deploy/compose/README.md](../deploy/compose/README.md). Version-by-version changes are in [CHANGELOG.md](../CHANGELOG.md).
+## Signed updates (0.31 and later)
 
-General rules for every upgrade that opens an existing database:
+The selected version lives in the data folder, in `releases/<v>/` and `current.json`, not in configuration. Installing a newer kit or image registers its bundled binary but does not switch the current version. For the initial move from 0.30, stop and back up with the old kit, then install and start the 0.31 kit with the existing data. Keep the old kit and backup.
 
-- Stop every older server first, and make an offline private backup. With the launcher kit, `./formalys-home backup` does this; otherwise copy the database file and any SQLite journal or WAL/shared-memory sidecars into a private directory with restrictive permissions that stays out of source control.
-- Never run an older version on an upgraded file. To go back, stop the server, restore the backup and start the older binary. Anything saved after the backup is lost.
-- Keep the backup until the upgraded instance has been checked.
+`update-check` reports whether a newer signed release exists. It is advisory and needs network access. Fetch a version, then stop and apply it:
+
+```bash
+./formalys-home update-fetch VERSION
+./formalys-home stop
+./formalys-home update-apply VERSION
+./formalys-home start
+./formalys-home versions
+```
+
+For offline use, replace the first command with `./formalys-home update-fetch --file PATH` or pipe the bundle to `./formalys-home update-fetch --file -`.
+
+For Compose, use the same project and data volume throughout:
+
+```bash
+docker compose exec formalys /opt/formalys/entrypoint.sh update-fetch VERSION
+docker compose stop
+docker compose run --rm formalys update-apply VERSION
+docker compose up -d --wait
+docker compose exec formalys /opt/formalys/entrypoint.sh versions
+```
+
+The switch happens on the next start. If the new version fails its health check, the runner restores the database snapshot taken at apply and starts the previous version. Native `start` exits 3 in that case.
+
+To roll back, stop the instance, run `./formalys-home rollback`, then start it. For Compose use `docker compose run --rm formalys rollback` while stopped, then `docker compose up -d --wait`. Same-schema rollback keeps live data. A schema-changing rollback requires `--restore-backup` and discards records written after the snapshot. The runner cannot roll back to 0.30: reinstall the 0.30 kit and restore a backup.
+
+Releases use Ed25519 signatures. The runner and kit fix the trusted public key; no environment variable or option adds a key. Its ID is `781da968342b1480`; its SHA-256 DER fingerprint is `781da968342b14803b90549c881e38b57b4570c65c771144a52e5b42c10943b8`. Downloads use HTTPS from GitHub Releases of `emu479p01/formalys`; images come from `ghcr.io`. A person who can write files as the service Unix user can tamper with the installation. Signatures protect downloads, not a compromised account.
+
+Each release contains `formalys-web-X.Y.Z-linux-x86_64`, Home and Compose kits with `.sha256` files, `manifest.json`, `manifest.sig`, `SHA256SUMS`, and `formalys-update-X.Y.Z-linux-x86_64.tar.gz` for offline use. The ghcr image is pinned by digest. With the trusted public key and release files in the current directory, verify manually:
+
+```bash
+openssl pkeyutl -verify -pubin -inkey 781da968342b1480.pem -rawin -in manifest.json -sigfile manifest.sig
+sha256sum -c SHA256SUMS
+```
+
+See [release maintenance](releases.md) and the kit guides for details.
+
+## Older versions
+
+For historical kit steps see the [native guide](../deploy/home/README.md) and [Compose guide](../deploy/compose/README.md). Version changes are in the [changelog](../CHANGELOG.md).
 
 ## Verify and recover a stopped backup (0.7.0)
 

@@ -413,6 +413,7 @@ async fn the_route_needs_a_scope_and_one_exact_query() {
         db: Mutex::new(db::open(&lab.path, &lab.c, false).unwrap()),
         attempts: Mutex::new(Vec::new()),
         slots: tokio::sync::Semaphore::new(1),
+        active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
     });
     let call = |query: String, scope: Option<&str>, revision: Option<&str>| {
         let mut headers = HeaderMap::new();
@@ -798,6 +799,7 @@ async fn layer_label_overrides_route_needs_a_scope_and_one_exact_query() {
         db: Mutex::new(db::open(&lab.path, &lab.c, false).unwrap()),
         attempts: Mutex::new(Vec::new()),
         slots: tokio::sync::Semaphore::new(1),
+        active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
     });
     let call = |query: String, scope: Option<&str>, revision: Option<&str>| {
         let mut headers = HeaderMap::new();

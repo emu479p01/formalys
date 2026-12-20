@@ -631,6 +631,137 @@ fn login(port: u16, host: &str, origin: Option<&str>, key: &str) -> (u16, String
 }
 
 #[test]
+fn about_reports_version_schema_and_gate() {
+    let out = Command::new(env!("CARGO_BIN_EXE_formalys-web"))
+        .arg("--about")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let about: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(about["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(about["schema"], 10);
+    assert_eq!(about["gate"], 1);
+}
+
+#[test]
+fn proxy_activation_gate_allows_context_then_activates() {
+    let s = fresh("gate", REAL);
+    let port = free_port();
+    let listen = format!("127.0.0.1:{port}");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_formalys-web"))
+        .args([
+            "serve-proxy",
+            &s.db,
+            REAL.instance,
+            REAL.env,
+            REAL.origin,
+            "--listen",
+            &listen,
+        ])
+        .env("FORMALYS_ACTIVATION_FD", "0")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    for _ in 0..100 {
+        if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(
+        http(
+            port,
+            "GET",
+            "/api/context",
+            "forms.example.com",
+            None,
+            &[],
+            ""
+        )
+        .0,
+        200
+    );
+    assert_eq!(
+        http(
+            port,
+            "POST",
+            "/api/login",
+            "forms.example.com",
+            Some(REAL.origin),
+            &[],
+            "{}"
+        )
+        .0,
+        503
+    );
+    input.write_all(b"A").unwrap();
+    // The server reads the byte asynchronously; allow it a moment to open.
+    let mut status = 503;
+    for _ in 0..50 {
+        status = http(
+            port,
+            "POST",
+            "/api/login",
+            "forms.example.com",
+            Some(REAL.origin),
+            &[],
+            "{}",
+        )
+        .0;
+        if status != 503 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_ne!(status, 503);
+    drop(input);
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn activation_invalid_fd_exits_two_and_eof_exits_three() {
+    let bad = Command::new(env!("CARGO_BIN_EXE_formalys-web"))
+        .args([
+            "serve-proxy",
+            "/unused",
+            "demo",
+            "DEV",
+            "https://forms.example.com",
+        ])
+        .env("FORMALYS_ACTIVATION_FD", "abc")
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("non-negative integer"));
+
+    let s = fresh("gate-eof", REAL);
+    let port = free_port();
+    let listen = format!("127.0.0.1:{port}");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_formalys-web"))
+        .args([
+            "serve-proxy",
+            &s.db,
+            REAL.instance,
+            REAL.env,
+            REAL.origin,
+            "--listen",
+            &listen,
+        ])
+        .env("FORMALYS_ACTIVATION_FD", "0")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    drop(child.stdin.take());
+    assert_eq!(child.wait().unwrap().code(), Some(3));
+}
+
+#[test]
 fn proxy_mode_serves_a_real_domain_over_plain_http() {
     let s = fresh("proxy", REAL);
     let k = String::from_utf8(key(&issue(&s.db, REAL, "alice", "designer", "inventory"))).unwrap();
