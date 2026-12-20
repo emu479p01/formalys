@@ -1167,6 +1167,13 @@ function myAccessDesignerDetail(access, env) {
       : "Form editing is read-only outside DEV.";
   return "You do not have designer access for this application.";
 }
+function myAccessSsoLinkedBadge(access) {
+  const linked = access.sso_linked === true;
+  return {
+    badge: linked ? "Linked" : "Not linked",
+    positive: linked,
+  };
+}
 function renderMyAccess(data) {
   const summary = $("my-access-summary");
   summary.replaceChildren();
@@ -1183,6 +1190,7 @@ function renderMyAccess(data) {
   capabilities.replaceChildren();
   const adminBadge = myAccessAppAdminBadge(access);
   const designerBadge = myAccessDesignerBadge(access);
+  const ssoBadge = myAccessSsoLinkedBadge(access);
   capabilities.append(
     myAccessCapabilityItem(
       "Record write",
@@ -1201,6 +1209,12 @@ function renderMyAccess(data) {
       myAccessDesignerDetail(access, env),
       designerBadge.badge,
       designerBadge.positive,
+    ),
+    myAccessCapabilityItem(
+      "Corporate sign-in",
+      "Sign-in still uses your Formalys key.",
+      ssoBadge.badge,
+      ssoBadge.positive,
     ),
   );
   const layersWrap = $("my-access-layers-wrap");
