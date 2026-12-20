@@ -69,9 +69,10 @@ jobs:
           kit_hash=$(sha256sum < "dist/$kit.tar.gz")
           kit_hash=${kit_hash%% *}
           tar -xzf "dist/$kit.tar.gz" -C "$work"
-          ref="$IMAGE:v$VERSION"
+          # Build under a commit tag; the version tag is added only after signing.
+          ref="$IMAGE:build-$COMMIT"
 
-          # Reuse an existing version only when it was built from the same kit and commit.
+          # Reuse an existing build only when it came from the same kit and commit.
           if docker manifest inspect "$ref" > "$work/existing.json" 2> "$work/inspect.err"; then
             docker pull --platform linux/amd64 "$ref"
             [[ $(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$ref") == "$COMMIT" ]]
@@ -102,6 +103,7 @@ jobs:
     environment: release
     permissions:
       contents: write
+      packages: write
     env:
       VERSION: ${{ needs.verify.outputs.version }}
       COMMIT: ${{ needs.verify.outputs.commit }}
@@ -121,7 +123,7 @@ jobs:
         run: |
           set +x
           umask 077
-          : "${FORMALYS_SIGNING_KEY:?Configure the release environment signing secret}"
+          : "${FORMALYS_SIGNING_KEY:?Configure the FORMALYS_SIGNING_KEY secret}"
           key=$(mktemp -- "$RUNNER_TEMP/formalys-signing.XXXXXXXX")
           trap 'rm -f -- "$key"' EXIT
           printf '%s\n' "$FORMALYS_SIGNING_KEY" > "$key"
@@ -169,6 +171,16 @@ jobs:
           mkdir "$work/docker"
           printf '{}\n' > "$work/docker/config.json"
           DOCKER_CONFIG="$work/docker" docker pull --platform linux/amd64 "$IMAGE@$DIGEST"
+      - name: Tag the signed image with its version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          work=$(mktemp -d -- "$RUNNER_TEMP/formalys-tag.XXXXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          export DOCKER_CONFIG="$work/docker"
+          printf '%s\n' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          unset GH_TOKEN
+          docker buildx imagetools create --tag "$IMAGE:v$VERSION" "$IMAGE@$DIGEST"
       - name: Publish verified draft
         env:
           GH_TOKEN: ${{ github.token }}

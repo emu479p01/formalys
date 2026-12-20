@@ -1,7 +1,7 @@
 # Formalys for Docker Compose: synthetic instance, Linux amd64.
 # The build context is the packaged kit folder. It holds no keys, certificates
 # or databases; all private state is created at run time in the /data volume.
-FROM debian:trixie-slim
+FROM debian:trixie-slim@sha256:353279db7fe205451ab3aaf24621c31ce51c344b72fc8a1e9e8003dc03833747
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl openssl python3 util-linux \

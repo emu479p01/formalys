@@ -19,7 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 RUNNER_VERSION = "0.31.0"
 PROJECT = "formalys"
@@ -274,7 +274,7 @@ def load_json_strict(data, what):
         return json.loads(text, object_pairs_hook=no_duplicate_pairs)
     except VerifyError:
         raise
-    except ValueError:
+    except (ValueError, RecursionError):
         raise VerifyError("%s is not valid JSON" % what)
 
 
@@ -666,7 +666,10 @@ def parse_ustar_bundle(raw):
             die("offline bundle is truncated")
         if header[257:263] != b"ustar\x00" and header[257:263] != b"ustar ":
             die("offline bundle is not ustar")
-        name = header[0:100].split(b"\x00", 1)[0].decode("ascii", "strict")
+        try:
+            name = header[0:100].split(b"\x00", 1)[0].decode("ascii", "strict")
+        except UnicodeDecodeError:
+            raise VerifyError("offline bundle member name is not ASCII")
         prefix = header[345:500].split(b"\x00", 1)[0]
         if prefix:
             die("ustar prefix is not allowed")
@@ -951,7 +954,7 @@ def refuse_wal(db):
         die("WAL databases are not supported; recover the instance first")
     if os.path.lexists(db):
         refuse_symlink(db, "database")
-        conn = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
+        conn = sqlite3.connect("file:%s?mode=ro" % quote(db), uri=True)
         try:
             mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
         finally:
@@ -962,7 +965,7 @@ def refuse_wal(db):
 
 def read_db_info(path, instance, env, origin):
     refuse_wal(path)
-    conn = sqlite3.connect("file:%s?mode=ro" % path, uri=True)
+    conn = sqlite3.connect("file:%s?mode=ro" % quote(path), uri=True)
     try:
         conn.execute("PRAGMA trusted_schema=OFF")
         schema = conn.execute("PRAGMA user_version").fetchone()[0]
@@ -1026,6 +1029,7 @@ def snapshot_db(st, txid, source_version, target_version):
             "target": target_version,
             "schema": snap_info["schema"],
             "source_schema": info["schema"],
+            "created": time.time_ns(),
         }
         write_regular(
             os.path.join(dest_dir, "meta.json"),
@@ -1041,7 +1045,10 @@ def snapshot_db(st, txid, source_version, target_version):
 def find_snapshot_for(st, frm, target):
     if not os.path.isdir(st.backup_updates):
         return None
+    # The newest matching snapshot whose identity still matches this
+    # instance (a move-origin makes older snapshots unusable).
     found = None
+    newest = -1
     for name in sorted(os.listdir(st.backup_updates)):
         meta_path = os.path.join(st.backup_updates, name, "meta.json")
         if not os.path.isfile(meta_path) or os.path.islink(meta_path):
@@ -1050,8 +1057,19 @@ def find_snapshot_for(st, frm, target):
             meta = load_json_strict(read_regular(meta_path, MAX_META, "meta.json"), "meta.json")
         except RunnerError:
             continue
-        if meta.get("from") == frm and meta.get("target") == target:
-            found = name
+        if meta.get("from") != frm or meta.get("target") != target:
+            continue
+        created = meta.get("created")
+        if isinstance(created, bool) or not isinstance(created, int):
+            created = 0
+        if created <= newest:
+            continue
+        try:
+            read_db_info(os.path.join(st.backup_updates, name, "formalys.db"), st.instance, st.env, st.origin)
+        except RunnerError:
+            continue
+        found = name
+        newest = created
     return found
 
 
@@ -1061,27 +1079,48 @@ def restore_snapshot(st, txid):
     meta = load_json_strict(read_regular(os.path.join(dest_dir, "meta.json"), MAX_META, "meta.json"), "meta.json")
     if sha256_file(snap) != meta["sha256"]:
         die("snapshot digest mismatch for transaction %s" % txid)
+    # Check the snapshot before the live database is touched.
+    read_db_info(snap, st.instance, st.env, st.origin)
     sides = db_sidecars(st.db)
-    failed_dir = os.path.join(dest_dir, "failed")
+    # Each restore keeps its own copy of the replaced database; none is overwritten.
+    failed_dir = os.path.join(dest_dir, "failed-%d" % time.time_ns())
+    if os.path.lexists(failed_dir):
+        die("restore folder already exists: %s" % failed_dir)
     ensure_dir(failed_dir)
-    for path, name in (
-        (st.db, "formalys.db"),
-        (sides["journal"], "formalys.db-journal"),
-        (sides["wal"], "formalys.db-wal"),
-        (sides["shm"], "formalys.db-shm"),
-    ):
-        if os.path.lexists(path):
-            target = os.path.join(failed_dir, name)
-            if os.path.lexists(target):
-                os.remove(target)
-            os.rename(path, target)
-    tmp = st.db + ".restore"
-    copy_regular(snap, tmp, 0o600, MAX_BINARY * 4, meta["sha256"])
-    os.rename(tmp, st.db)
-    os.chmod(st.db, 0o600)
-    fsync_path(st.db)
-    fsync_dir(st.state)
-    read_db_info(st.db, st.instance, st.env, st.origin)
+    moved = []
+    try:
+        for path, name in (
+            (st.db, "formalys.db"),
+            (sides["journal"], "formalys.db-journal"),
+            (sides["wal"], "formalys.db-wal"),
+            (sides["shm"], "formalys.db-shm"),
+        ):
+            if os.path.lexists(path):
+                target = os.path.join(failed_dir, name)
+                os.rename(path, target)
+                moved.append((path, target))
+        tmp = st.db + ".restore"
+        copy_regular(snap, tmp, 0o600, MAX_BINARY * 4, meta["sha256"])
+        os.rename(tmp, st.db)
+        os.chmod(st.db, 0o600)
+        fsync_path(st.db)
+        fsync_dir(st.state)
+        read_db_info(st.db, st.instance, st.env, st.origin)
+    except BaseException:
+        # Put the live database back as it was.
+        leftovers = [st.db + ".restore"]
+        if any(path == st.db for path, _ in moved):
+            leftovers.append(st.db)
+        for leftover in leftovers:
+            if os.path.lexists(leftover):
+                try:
+                    os.remove(leftover)
+                except OSError:
+                    pass
+        for path, target in reversed(moved):
+            os.rename(target, path)
+        fsync_dir(st.state)
+        raise
 
 
 def schema_compatible(about, db_schema, manifest_schema=None):
@@ -1327,7 +1366,21 @@ def execute_pending(st, lease_fd, log_fd=None, detach=False):
     # prepared
     if restore:
         source = find_snapshot_for(st, target, frm) or txid
-        restore_snapshot(st, source)
+        try:
+            restore_snapshot(st, source)
+        except RunnerError as exc:
+            # Cancel the transaction so the next start runs the current version.
+            current["pending"] = None
+            current["last"] = {
+                "txid": txid,
+                "result": "failed",
+                "from": frm,
+                "target": target,
+                "at": utc_now(),
+            }
+            save_current(st, current)
+            log_update(st, "rollback %s cancelled: %s" % (txid, exc))
+            die("rollback cancelled, the database is unchanged (%s); start again to run %s" % (exc, frm))
     current["pending"] = pending_obj(txid, "trial", target, frm, snapshot)
     current["pending"]["restore"] = restore
     save_current(st, current)
@@ -1621,6 +1674,8 @@ def cmd_rollback(st, restore_backup):
     schema_changed = about["schema"] != db_info["schema"]
     if schema_changed and not restore_backup:
         die("schema-changing rollback requires --restore-backup")
+    if schema_changed and find_snapshot_for(st, previous, current["current"]) is None:
+        die("no usable update snapshot for this rollback; restore a backup instead")
     txid = os.urandom(8).hex()
     snapshot_db(st, txid, current["current"], previous)
     current["pending"] = pending_obj(
