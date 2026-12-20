@@ -34,8 +34,8 @@ Use synthetic data only. The commands below run on the server where you install 
 ### A. Docker Compose kit
 
 ```bash
-tar -xzf formalys-compose-0.30.0-linux-x86_64.tar.gz
-cd formalys-compose-0.30.0-linux-x86_64
+tar -xzf formalys-compose-0.31.0-linux-x86_64.tar.gz
+cd formalys-compose-0.31.0-linux-x86_64
 docker compose -p formalys-home up -d --build --wait
 docker compose -p formalys-home exec -T formalys ./formalys-home key
 ```
@@ -45,8 +45,8 @@ Full guide: [deploy/compose/README.md](deploy/compose/README.md) (in Thai). Buil
 ### B. Native launcher
 
 ```bash
-tar -xzf formalys-home-0.30.0-linux-x86_64.tar.gz
-cd formalys-home-0.30.0-linux-x86_64
+tar -xzf formalys-home-0.31.0-linux-x86_64.tar.gz
+cd formalys-home-0.31.0-linux-x86_64
 ./formalys-home init
 ./formalys-home start
 ./formalys-home key
@@ -60,8 +60,8 @@ Full guide: [deploy/home/README.md](deploy/home/README.md). The launcher keeps i
 rustup target add x86_64-unknown-linux-musl
 cargo test --locked
 CC_x86_64_unknown_linux_musl=musl-gcc cargo build --locked --release --target x86_64-unknown-linux-musl --bin formalys-web
-scripts/package-compose.sh "${CARGO_TARGET_DIR:-target}/x86_64-unknown-linux-musl/release/formalys-web" 0.30.0 dist
-scripts/test-compose.sh dist/formalys-compose-0.30.0-linux-x86_64.tar.gz
+scripts/package-compose.sh "${CARGO_TARGET_DIR:-target}/x86_64-unknown-linux-musl/release/formalys-web" 0.31.0 dist
+scripts/test-compose.sh dist/formalys-compose-0.31.0-linux-x86_64.tar.gz
 ```
 
 `scripts/package-home.sh` takes the same binary and builds the native archive. The checks are in [testing](docs/testing.md), and the legacy CLI sandbox is in [cli](docs/cli.md).
@@ -71,31 +71,9 @@ Two more options, each in one line:
 - **Public access:** reach the studio through a tunnel or proxy, see [public access](docs/public-access.md).
 - **Several instances on one server:** run DEV, UAT and PROD side by side, see [several instances on one server](docs/public-access.md#several-instances-on-one-server-0300).
 
-## Update to 0.30
+## Update to 0.31
 
-Version 0.30 lets one server run several instances. It adds `FORMALYS_INSTANCE` (default `home`) and `FORMALYS_ENV` (default `DEV`), which the launcher and the Compose kit store at `init`. The web schema stays at **10**, so there is no database migration, and existing state keeps working with no change to its data or volume.
-
-Native launcher (from the 0.29 kit):
-
-```bash
-./formalys-home stop
-./formalys-home backup
-# Replace formalys-home and formalys-web in the kit directory with the 0.30 files, then:
-./formalys-home start
-./formalys-home status
-```
-
-Docker Compose kit (from the 0.29 kit):
-
-```bash
-docker compose -p formalys-home stop formalys
-docker compose -p formalys-home run --rm --no-deps formalys backup
-# Unpack the 0.30 kit in a new folder and copy your .env into it. The project stays formalys-home
-# (the default for instance home); a 0.29 .env with FORMALYS_PROJECT=formalys-home also works.
-docker compose -p formalys-home up -d --build --wait
-```
-
-Check that `status` (or the health check) reports `"instance":"home"` and `"env":"DEV"` with your origin. Do not set `FORMALYS_INSTANCE` or `FORMALYS_ENV` on existing 0.29 state unless they are `home` and `DEV`. Keep the backup and the 0.29 kit until the instance has been checked. Older upgrade paths are in [docs/upgrades.md](docs/upgrades.md) and the [release notes](CHANGELOG.md).
+The signed update runner keeps the selected version in the data folder. Installing a newer kit or image alone does not switch it. See [upgrades](docs/upgrades.md) for update and rollback instructions.
 
 ## Documentation
 

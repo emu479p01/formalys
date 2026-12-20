@@ -1,5 +1,7 @@
 # Formalys Home launcher
 
+> For 0.31 signed updates, offline bundles and rollback, follow the [upgrade guide](../../docs/upgrades.md#signed-updates-031-and-later). Installing a newer kit or image does not switch the selected version.
+
 This directory contains a portable Linux x86-64 Bash launcher for one fixed
 synthetic **DEV** Formalys instance:
 
