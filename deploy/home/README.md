@@ -1,6 +1,6 @@
 # Formalys Home launcher
 
-> For 0.31 signed updates, offline bundles and rollback, follow the [upgrade guide](../../docs/upgrades.md#signed-updates-031-and-later). Installing a newer kit or image does not switch the selected version.
+> For 0.31 signed updates, offline bundles and rollback, follow the [upgrade guide](https://github.com/emu479p01/formalys/blob/master/docs/upgrades.md#signed-updates-031-and-later). Installing a newer kit or image does not switch the selected version.
 
 This directory contains a portable Linux x86-64 Bash launcher for one fixed
 synthetic **DEV** Formalys instance:
@@ -39,15 +39,20 @@ environment settings are handled by the launcher.
 
 ## Kit layout
 
-Copy these two files into the same private directory on the server:
+Keep the kit's files together in one private directory on the server:
 
 ```text
 formalys-home
 formalys-web
+formalys-runner.py
+build-info.json
+release-keys/
 ```
 
 `formalys-web` is the release binary. Do not commit that binary to git.
-`formalys-home` looks for `formalys-web` beside itself.
+`formalys-home` looks for the other files beside itself. Without
+`formalys-runner.py`, `build-info.json` and `release-keys/`, the kit starts
+the 0.30 way and signed updates are not available.
 
 Optional: keep this `README.md` with the kit.
 

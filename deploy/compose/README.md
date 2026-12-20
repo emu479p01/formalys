@@ -1,6 +1,6 @@
 # Formalys Home บน Docker Compose (0.30.0)
 
-> For 0.31 signed updates, offline bundles and rollback, follow the [upgrade guide](../../docs/upgrades.md#signed-updates-031-and-later). Installing a newer kit or image does not switch the selected version.
+> For 0.31 signed updates, offline bundles and rollback, follow the [upgrade guide](https://github.com/emu479p01/formalys/blob/master/docs/upgrades.md#signed-updates-031-and-later). Installing a newer kit or image does not switch the selected version.
 
 คู่มือนี้อ่านจบในตัวเองได้ ไม่ต้องเปิดไฟล์อื่นเพื่อเริ่มใช้งาน
 

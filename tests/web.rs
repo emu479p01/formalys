@@ -698,19 +698,25 @@ fn proxy_activation_gate_allows_context_then_activates() {
         503
     );
     input.write_all(b"A").unwrap();
-    assert_ne!(
-        http(
+    // The server reads the byte asynchronously; allow it a moment to open.
+    let mut status = 503;
+    for _ in 0..50 {
+        status = http(
             port,
             "POST",
             "/api/login",
             "forms.example.com",
             Some(REAL.origin),
             &[],
-            "{}"
+            "{}",
         )
-        .0,
-        503
-    );
+        .0;
+        if status != 503 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_ne!(status, 503);
     drop(input);
     let _ = child.kill();
     let _ = child.wait();

@@ -27,6 +27,10 @@ package_kit() {
   version=$2
   [[ $version =~ ^$component\.$component\.$component$ ]] || die "VERSION must be stable X.Y.Z"
   [[ -f $binary && -x $binary ]] || die "BINARY must be an executable file"
+  local about
+  about=$("$binary" --about 2>/dev/null) || die "BINARY does not support --about"
+  python3 -I -c 'import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if d.get("version")==sys.argv[2] else 1)' "$about" "$version" \
+    || die "BINARY reports a different version than $version"
   if [[ $kit == compose ]]; then
     local info
     info=$(file -bL -- "$binary")
