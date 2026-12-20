@@ -148,6 +148,9 @@ include:
   `core-import`, `core-change-preview`, `core-change-apply`, `core-change-impact`
 - `layer-grant USER APP LOC|CUS`, `layer-revoke USER APP LOC|CUS`
 - `sso-preflight DB INSTANCE DEV|UAT|PROD https://HOST.test:PORT < plan.json` (0.27)
+- `sso-link-apply DB INSTANCE DEV|UAT|PROD https://HOST.test:PORT < plan.json`,
+  `sso-link-list DB INSTANCE DEV|UAT|PROD https://HOST.test:PORT`,
+  `sso-link-revoke DB INSTANCE DEV|UAT|PROD https://HOST.test:PORT USER` (0.28)
 
 ### SSO mapping preflight (0.27)
 
@@ -160,6 +163,23 @@ database was rejected. The full contract, issue codes and open identity-provider
 questions are in [`sso-preflight.md`](sso-preflight.md). The synthetic example
 plans are [`examples/sso-mapping-plan-valid.json`](../examples/sso-mapping-plan-valid.json)
 and [`examples/sso-mapping-plan-invalid.json`](../examples/sso-mapping-plan-invalid.json).
+
+### SSO account links (0.28)
+
+`sso-link-apply` stores links from a `formalys.sso-mapping-plan.v1` plan, but
+only when every row passes the [preflight](sso-preflight.md) checks and the two
+link checks (codes 12 and 13). It is all or nothing and runs in one write
+transaction. `sso-link-list` prints redacted links with a fingerprint, and
+`sso-link-revoke` removes one account's link. Every change is audited as
+`sso.link` or `sso.unlink`. Links are stored on web schema **10**, which
+`db::open` migrates from 9 on the first writable open. Re-issuing an account
+with a different app or effective role removes its link.
+
+There is **no SSO login** in 0.28. Nothing reads the links to sign anyone in. The
+Framework Admin runs these commands with shell access, and no web API or screen
+creates, lists or revokes links. The full workflow, report formats, issue codes
+and limits are in [SSO account links](sso-links.md). The HTTP contract for the
+My access row is in [web-contract.md](web-contract.md#028-sso-links).
 
 ## Browser workflow
 
@@ -1038,3 +1058,11 @@ and `PROD` on both unbound and bound apps, while keeping web schema 9 and
 
 See [web-contract.md](web-contract.md#026-my-sessions) for the exact HTTP and
 DOM contract.
+
+### Corporate sign-in in My access (0.28)
+
+**My access** shows one extra row, **Corporate sign-in**, reading **Linked** or
+**Not linked**, with the hint "Sign-in still uses your Formalys key." The value
+comes from `access.sso_linked` in `GET /api/my-access`. It is a read-only
+boolean. It shows nothing else about the link and does not change how you sign
+in. Links are managed only by the operator CLI described above.
