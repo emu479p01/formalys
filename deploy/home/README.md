@@ -124,7 +124,8 @@ Run these on the Home Server from the kit directory:
 | `backup` | Copy the stopped database, and any SQLite sidecar files, into a new `backups/formalys-<UTC time>` directory under the state directory. Refuses while the server or its port is live. Unchanged in 0.7.0. |
 | `verify-backup NAME` | Verify a trusted stopped backup whose schema matches the sibling binary at `$FORMALYS_HOME/backups/NAME/formalys.db` using a private scratch copy without modifying the backup or live database. Refuses while the server or port `18443` is live. |
 | `recover NAME` | Run all `verify-backup` checks and publish a cleaned `0600` database only to `$FORMALYS_HOME/recovered/NAME/formalys.db` (no overwrite, no automatic activation). Clears sessions, import previews and pending core change previews in the copy only. |
-| `move-origin NEW` | Stopped instance only. Store a new origin in `config`, rebind the database, revoke every session and keep all access keys valid. Mode and listen address are unchanged. In `tls` mode a host change regenerates the local CA and certificate, so reinstall `tls/ca.crt`. A backup taken before the move keeps the old origin. |
+| `move-origin NEW` | Stopped instance only. Store a new origin in `config`, rebind the database, revoke every session and keep all access keys valid. Mode and listen address are unchanged. In `tls` mode a host change regenerates the local CA and certificate, so reinstall `tls/ca.crt`. A backup taken before the move keeps the old origin; `verify-backup` and `recover` still accept it with a note. `FORMALYS_ORIGIN` may hold the old or the new origin during the move. |
+| `health` | Exit 0 when the live `/api/context` matches this instance (TLS or proxy mode). No lock and no pid checks; the Compose healthcheck uses it. |
 | `key` | Print the local designer key. This is the only command that prints the key. |
 
 `status` uses this curl call for the default origin:

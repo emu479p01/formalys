@@ -206,24 +206,26 @@ cp .env.example .env
 
 **5A.4 ย้าย origin ของข้อมูลที่มีอยู่ (`move-origin`)**
 
-คำสั่งนี้เปลี่ยน origin ที่บันทึกไว้เมื่อบริการหยุดอยู่เท่านั้น จะเพิกถอน session ทั้งหมด แต่คีย์เข้าใช้งานยังใช้ได้ โหมดและ listen ไม่เปลี่ยน ถ้าชื่อโฮสต์เปลี่ยนในโหมด `tls` ระบบจะสร้าง CA และใบรับรองใหม่ ต้องดึง `ca.crt` ใหม่ตามหัวข้อ 2.3 และ backup ที่สร้างก่อนย้ายจะยังมี origin เดิม
+คำสั่งนี้เปลี่ยน origin ที่บันทึกไว้เมื่อบริการหยุดอยู่เท่านั้น จะเพิกถอน session ทั้งหมด แต่คีย์เข้าใช้งานยังใช้ได้ โหมดและ listen ไม่เปลี่ยน ถ้าชื่อโฮสต์เปลี่ยนในโหมด `tls` ระบบจะสร้าง CA และใบรับรองใหม่ ต้องดึง `ca.crt` ใหม่ตามหัวข้อ 2.3 backup ที่สร้างก่อนย้ายยังมี origin เดิม `verify-backup` และ `recover` ยังรับได้และแสดงหมายเหตุ สำเนาที่กู้คืนต้องรัน `formalys-web origin-move` ก่อนนำไปใช้
 
 1. หยุดบริการและสำรองข้อมูล:
    ```bash
    docker compose -p formalys-home stop formalys
    docker compose -p formalys-home run --rm --no-deps formalys backup
    ```
-2. **ยังไม่แก้ `.env`** รันคำสั่งย้าย คอนเทนเนอร์รับ `FORMALYS_ORIGIN` จาก `.env` เสมอ ค่านั้นต้องตรงกับ origin เดิมที่บันทึกไว้:
+2. แก้ `.env` เป็น `FORMALYS_ORIGIN=https://forms.example.com` (แก้ก่อนหรือหลังคำสั่งย้ายก็ได้) แล้วรันคำสั่งย้าย:
    ```bash
    docker compose -p formalys-home run --rm --no-deps formalys move-origin https://forms.example.com
    ```
-3. แก้ `.env` เป็น `FORMALYS_ORIGIN=https://forms.example.com` แล้วเริ่มบริการ:
+3. เริ่มบริการ:
    ```bash
    docker compose -p formalys-home up -d --wait
    ```
 4. ถ้าโหมดเป็น `tls` และชื่อเปลี่ยน ให้ดึง `ca.crt` ใหม่ตามหัวข้อ 2.3 แล้วทดสอบตามหัวข้อ 2.4 ด้วย origin ใหม่
 
-ถ้าแก้ `.env` ก่อนรันคำสั่งย้าย คำสั่งจะถูกปฏิเสธ ถ้าแก้หลังย้ายแต่ก่อน `up` การเริ่มจะถูกปฏิเสธ ให้แก้ `.env` ให้ตรงกับค่าที่ใช้อยู่ในขั้นนั้นแล้วลองใหม่
+ระหว่างย้าย `FORMALYS_ORIGIN` จะเป็น origin เดิมหรือ origin ใหม่ก็ได้ แต่ก่อน `up` ครั้งถัดไปต้องเป็น origin ใหม่ ไม่อย่างนั้นการเริ่มจะถูกปฏิเสธ ให้แก้ `.env` แล้วลองใหม่
+
+healthcheck ของ Compose เรียก `entrypoint.sh health` ซึ่งใช้ได้ทั้งโหมด `tls` และ `proxy` และ `cloudflared` เปิด metrics ไว้ที่ `127.0.0.1:20241` เท่านั้น
 
 ---
 

@@ -287,9 +287,10 @@ What it does:
   certificate. Reinstall the new `tls/ca.crt` on every client.
 - Does not change the database schema.
 
-A backup taken before the move still carries the old origin. The launcher's
-`verify-backup` and `recover` check the stored origin, so use the backup with
-the matching origin, or verify it before the move.
+A backup taken before the move still carries the old origin. `verify-backup`
+and `recover` still accept it (instance and environment must match) and print a
+note. A recovered copy keeps the old origin: run `formalys-web origin-move` on
+that copy before serving it.
 
 **Native launcher.**
 
@@ -297,35 +298,47 @@ the matching origin, or verify it before the move.
 ./formalys-home stop
 ./formalys-home status
 ./formalys-home backup
-# FORMALYS_ORIGIN must be unset or equal to the current stored origin.
+# FORMALYS_ORIGIN may be unset, the current origin or the new origin.
 ./formalys-home move-origin https://forms.example.com
 ./formalys-home start
 ./formalys-home status
 ```
 
-The launcher refuses `move-origin` while the server is running, and refuses
-it if `FORMALYS_ORIGIN` holds a value that differs from the stored origin. The
-error message suggests `move-origin`, which is the correct command, but the
-environment variable must match the stored value first.
+The launcher refuses `move-origin` while the server is running. During the
+move, `FORMALYS_ORIGIN` may hold either the current or the new origin. The new
+config is staged as `config.new` and replaces `config` only after the database
+has moved.
 
 **Compose kit.** The container's environment always carries `FORMALYS_ORIGIN`
-from `.env`, so run the move while `.env` still holds the current origin, and
-change `.env` afterwards.
+from `.env`. Edit `.env` before or after the move; it must hold the new origin
+before the next `up`.
 
 ```bash
 docker compose -p formalys-home stop formalys
+# Edit .env: FORMALYS_ORIGIN=https://forms.example.com (before or after the move)
 docker compose -p formalys-home run --rm --no-deps formalys move-origin https://forms.example.com
-# Now edit .env: FORMALYS_ORIGIN=https://forms.example.com
 docker compose -p formalys-home up -d --wait
 ```
 
-If `.env` is changed before the move, the `run` command is refused. If it is
-changed after the move but before `up`, the start is refused because the stored
-origin and the environment differ. In both cases, correct `.env` and retry.
+If `.env` still holds the old origin at `up`, the start is refused because the
+stored origin and the environment differ. Correct `.env` and retry.
 
 The web binary has the same operation for a stopped database. Its arguments
 are `origin-move DB INSTANCE ENV CURRENT_ORIGIN NEW_ORIGIN`. The binary does
 not check for a running server; the launcher and the Compose entrypoint do.
+
+## Login limit and exposure
+
+The login endpoint allows 20 failed attempts per minute for the whole
+instance. Behind a proxy the server cannot tell clients apart (it never trusts
+`X-Forwarded-*`), so the limit is global. From 0.29 a correct key always signs
+in, even while the limit is reached; only wrong keys get `429`. Keys are random
+256-bit values, so the limit is not what protects them. Add rate limiting at
+the edge (Cloudflare WAF rules, Cloudflare Access, Tailscale ACLs or a Caddy
+rate-limit module) if you need to slow down noisy clients.
+
+`serve-proxy` closes a connection that has not sent a complete first request
+within 10 seconds, the same as `serve`.
 
 ## Checklist
 
