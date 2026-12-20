@@ -21,6 +21,7 @@ mod provenance;
 #[cfg(test)]
 mod provenance_tests;
 mod records;
+mod sso_links;
 mod sso_preflight;
 mod transfer;
 mod upgrade;
@@ -77,7 +78,10 @@ const USAGE: &str = "formalys-web COMMAND DB INSTANCE DEV|UAT|PROD https://HOST.
   core-change-impact CORE VERSION
   layer-grant USER APP LOC|CUS
   layer-revoke USER APP LOC|CUS
-  sso-preflight";
+  sso-preflight
+  sso-link-apply   (plan on stdin)
+  sso-link-list
+  sso-link-revoke USER";
 /// A small regular file holding one core version or a core package.
 fn bounded_file(path: &Path, max: usize, bad: &'static str) -> Result<Vec<u8>> {
     let bad = || Error(400, bad);
@@ -216,6 +220,28 @@ pub async fn run(args: &[String]) -> Result<()> {
             if !ok {
                 return Err(Error(422, "sso preflight failed"));
             }
+        }
+        ("sso-link-apply", []) => {
+            use std::io::{self, Write};
+
+            let bytes = sso_preflight::read_bounded(io::stdin().lock())?;
+            let mut conn = db::open(path, &c, false)?;
+            let (ok, report) = sso_links::apply(&mut conn, &c, &bytes)?;
+            let mut stdout = io::stdout().lock();
+            writeln!(stdout, "{report}")
+                .and_then(|()| stdout.flush())
+                .map_err(|_| Error(500, "could not write link report"))?;
+            if !ok {
+                return Err(Error(422, "sso link apply failed"));
+            }
+        }
+        ("sso-link-list", []) => {
+            let conn = db::open(path, &c, false)?;
+            println!("{}", sso_links::list(&conn)?);
+        }
+        ("sso-link-revoke", [user]) => {
+            let mut conn = db::open(path, &c, false)?;
+            println!("{}", sso_links::revoke(&mut conn, user)?);
         }
         ("serve", [cert, key]) => {
             let conn = db::open(path, &c, false)?;

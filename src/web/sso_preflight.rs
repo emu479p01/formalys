@@ -51,6 +51,14 @@ const APP_MISMATCH: (&str, &str) = (
     "app_mismatch",
     "existing account is bound to a different app",
 );
+const IDENTITY_LINKED_ELSEWHERE: (&str, &str) = (
+    "identity_linked_elsewhere",
+    "issuer and subject are already linked to another account",
+);
+const USER_ALREADY_LINKED: (&str, &str) = (
+    "user_already_linked",
+    "target account is already linked to a different identity",
+);
 const ROLE_MISMATCH: (&str, &str) = (
     "role_mismatch",
     "existing account role does not match expected_role",
@@ -71,12 +79,12 @@ pub(super) fn read_bounded<R: Read>(reader: R) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-struct MappingRow {
-    issuer: String,
-    subject: String,
-    user: String,
-    app: String,
-    expected_role: String,
+pub(super) struct MappingRow {
+    pub(super) issuer: String,
+    pub(super) subject: String,
+    pub(super) user: String,
+    pub(super) app: String,
+    pub(super) expected_role: String,
 }
 
 struct MappingPlan {
@@ -227,7 +235,7 @@ impl<'de> Deserialize<'de> for Mappings {
     }
 }
 
-fn parse_plan(bytes: &[u8]) -> Result<Vec<MappingRow>> {
+pub(super) fn parse_plan(bytes: &[u8]) -> Result<Vec<MappingRow>> {
     let mut deserializer = serde_json::Deserializer::from_slice(bytes);
     let plan = MappingPlan::deserialize(&mut deserializer).map_err(|_| INVALID_PLAN)?;
     deserializer.end().map_err(|_| INVALID_PLAN)?;
@@ -307,7 +315,7 @@ fn valid_expected_role(role: &str) -> bool {
     matches!(role, "designer" | "viewer" | "editor" | "app-admin")
 }
 
-fn effective_role(role: &str, admin: bool, editor: bool) -> &'static str {
+pub(super) fn effective_role(role: &str, admin: bool, editor: bool) -> &'static str {
     if admin {
         "app-admin"
     } else if role == "designer" {
@@ -323,12 +331,14 @@ fn issue(pair: (&'static str, &'static str)) -> Value {
     json!({"code": pair.0, "message": pair.1})
 }
 
-pub(super) fn evaluate(db: &mut Connection, c: &Context, bytes: &[u8]) -> Result<(bool, Value)> {
-    let mappings = parse_plan(bytes)?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Deferred)?;
+pub(super) type Issues = Vec<(&'static str, &'static str)>;
+
+/// Evaluate every row inside the caller's transaction. Link checks run only on schema 10.
+pub(super) fn check(tx: &Connection, mappings: &[MappingRow]) -> Result<Vec<Issues>> {
+    let links = tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? >= 10;
     let mut identity_counts: HashMap<(&str, &str), usize> = HashMap::new();
     let mut user_counts: HashMap<&str, usize> = HashMap::new();
-    for row in &mappings {
+    for row in mappings {
         if valid_issuer(&row.issuer) && valid_subject(&row.subject) {
             *identity_counts
                 .entry((row.issuer.as_str(), row.subject.as_str()))
@@ -338,16 +348,14 @@ pub(super) fn evaluate(db: &mut Connection, c: &Context, bytes: &[u8]) -> Result
             *user_counts.entry(row.user.as_str()).or_insert(0) += 1;
         }
     }
-    let mut rows = Vec::with_capacity(mappings.len());
-    let mut issue_counts: BTreeMap<&'static str, usize> = BTreeMap::new();
-    let mut ready = 0usize;
-    for (index, row) in mappings.iter().enumerate() {
+    let mut all = Vec::with_capacity(mappings.len());
+    for row in mappings {
         let issuer_ok = valid_issuer(&row.issuer);
         let subject_ok = valid_subject(&row.subject);
         let user_ok = valid_user(&row.user);
         let app_ok = valid_app(&row.app);
         let role_ok = valid_expected_role(&row.expected_role);
-        let mut issues = Vec::new();
+        let mut issues: Issues = Vec::new();
         if !issuer_ok {
             issues.push(INVALID_ISSUER);
         }
@@ -416,13 +424,45 @@ pub(super) fn evaluate(db: &mut Connection, c: &Context, bytes: &[u8]) -> Result
         {
             issues.push(ROLE_MISMATCH);
         }
+        if links {
+            if issuer_ok
+                && subject_ok
+                && tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sso_links WHERE issuer=? AND subject=? AND user<>?)",
+                    [&row.issuer, &row.subject, &row.user],
+                    |r| r.get::<_, bool>(0),
+                )?
+            {
+                issues.push(IDENTITY_LINKED_ELSEWHERE);
+            }
+            if principal.is_some()
+                && tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sso_links WHERE user=? AND (issuer<>? OR subject<>?))",
+                    [&row.user, &row.issuer, &row.subject],
+                    |r| r.get::<_, bool>(0),
+                )?
+            {
+                issues.push(USER_ALREADY_LINKED);
+            }
+        }
+        all.push(issues);
+    }
+    Ok(all)
+}
+
+/// Rows, issue counts and failed total for a report.
+pub(super) fn rows_report(all: Vec<Issues>) -> (Vec<Value>, BTreeMap<&'static str, usize>, usize) {
+    let mut rows = Vec::with_capacity(all.len());
+    let mut issue_counts = BTreeMap::new();
+    let mut failed = 0;
+    for (index, issues) in all.into_iter().enumerate() {
         for (code, _) in &issues {
             *issue_counts.entry(*code).or_insert(0) += 1;
         }
         let status = if issues.is_empty() {
-            ready += 1;
             "ready"
         } else {
+            failed += 1;
             "failed"
         };
         rows.push(json!({
@@ -431,7 +471,14 @@ pub(super) fn evaluate(db: &mut Connection, c: &Context, bytes: &[u8]) -> Result
             "issues": issues.into_iter().map(issue).collect::<Vec<_>>(),
         }));
     }
-    let failed = mappings.len() - ready;
+    (rows, issue_counts, failed)
+}
+
+pub(super) fn evaluate(db: &mut Connection, c: &Context, bytes: &[u8]) -> Result<(bool, Value)> {
+    let mappings = parse_plan(bytes)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Deferred)?;
+    let (rows, issue_counts, failed) = rows_report(check(&tx, &mappings)?);
+    let ready = mappings.len() - failed;
     let ok = failed == 0;
     let report = json!({
         "ok": ok,
