@@ -1636,7 +1636,8 @@ mod updates {
             );
             writeln!(
                 stream.get_mut(),
-                r#"{{"ok":true,"result":{{"ready":true}}}}"#
+                "{}",
+                json!({"v": 1, "id": expected_id, "ok": true, "result": {"ready": true}, "error": null})
             )
             .unwrap();
             ready.send(()).unwrap();
@@ -1713,7 +1714,8 @@ mod updates {
             );
             writeln!(
                 stream.get_mut(),
-                r#"{{"ok":true,"result":{{"ready":true}}}}"#
+                "{}",
+                json!({"v": 1, "id": expected_id, "ok": true, "result": {"ready": true}, "error": null})
             )
             .unwrap();
             ready.send(()).unwrap();

@@ -82,9 +82,11 @@ def main():
             return rid, status, result
         def wait(rid, wanted):
             deadline = time.monotonic() + 180
+            last = None
             while time.monotonic() < deadline:
                 try:
                     status, data = request('GET', '/api/updates?id=' + urllib.parse.quote(rid))
+                    last = (status, data)
                     if status == 401:
                         login()
                     elif status == 200 and data.get('job') and data['job']['state'] in ('succeeded', 'failed', 'restored'):
@@ -93,7 +95,7 @@ def main():
                 except (OSError, http.client.HTTPException, ssl.SSLError):
                     pass
                 time.sleep(1)
-            raise AssertionError('receipt timeout: ' + rid)
+            raise AssertionError(f'receipt timeout: {rid}; last reply {last}')
         def job(op, payload, wanted='succeeded', raw=False):
             rid, status, data = post(op, payload, raw=raw)
             assert status == 202, (op, status, data)

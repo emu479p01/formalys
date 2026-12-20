@@ -3844,6 +3844,13 @@ def run_supervisor(st, detach=False, ready_fd=None):
             on_child=sup.set_child,
         )
         failed = bool(result["failed"])
+        # start_selected may have finished or undone an interrupted
+        # transaction; close the browser receipts linked to it.
+        db = updater_connect(st)
+        try:
+            reconcile_jobs(st, db)
+        finally:
+            db.close()
         if ready_fd is not None:
             os.write(ready_fd, b"ok 3\n" if failed else b"ok 0\n")
             os.close(ready_fd)

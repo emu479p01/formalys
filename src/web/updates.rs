@@ -391,9 +391,12 @@ impl Client {
             let reply = reply_line(&mut socket).await?;
             match parse::<ReadyReply>(&reply) {
                 Ok(ReadyReply {
+                    v: 1,
+                    id,
                     ok: true,
                     result: Ready { ready: true },
-                }) => Ok(socket),
+                    error: None,
+                }) if id == call.id => Ok(socket),
                 _ => match decode_reply::<Job>(&reply, &call.id) {
                     Err(error) => Err(error),
                     Ok(_) => Err(UNAVAILABLE),
@@ -459,11 +462,15 @@ async fn reply_line(socket: &mut BufReader<UnixStream>) -> Result<Vec<u8>> {
     Ok(line)
 }
 
+/// The interim reply is a full v1 OK envelope (contract B).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReadyReply {
+    v: u8,
+    id: String,
     ok: bool,
     result: Ready,
+    error: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
