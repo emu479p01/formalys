@@ -884,13 +884,34 @@ fn layer_label_overrides_ignores_corrupt_higher_layer_overlay() {
     relabel(&mut lab, &alice, Layer::Loc, STATUS, "Estado");
     relabel(&mut lab, &alice, Layer::Dev, SERIAL, "Asset tag");
     relabel(&mut lab, &alice, Layer::Cus, STATUS, "Condition");
+    add_field(&mut lab, &alice, Layer::Cus, "CusOnly");
+    let cus_only_id = id_of(&mut lab, &alice, "CusOnly");
 
     // Store a schema-invalid JSON overlay at CUS (valid JSON for SQLite CHECK,
-    // invalid Overlay shape); lower-layer queries must never read or parse it.
+    // invalid Overlay shape) AND corrupt the CUS-only field's id in published
+    // `forms.body`; lower-layer queries must never fail on higher-layer storage.
     lab.db
         .execute(
             "UPDATE overlays SET body='{\"unexpected\":true}' WHERE app='inventory' AND layer='CUS'",
             [],
+        )
+        .unwrap();
+    let form_body: String = lab
+        .db
+        .query_row("SELECT body FROM forms WHERE app='inventory'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let mut form_json: Value = serde_json::from_str(&form_body).unwrap();
+    for field in form_json["fields"].as_array_mut().unwrap() {
+        if field["id"] == cus_only_id {
+            field["id"] = json!(null);
+        }
+    }
+    lab.db
+        .execute(
+            "UPDATE forms SET body=? WHERE app='inventory'",
+            [form_json.to_string()],
         )
         .unwrap();
 

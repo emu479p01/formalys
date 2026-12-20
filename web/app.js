@@ -2601,6 +2601,7 @@ on("btn-conflict-rebase", () =>
           );
           $("btn-save").disabled = true;
           $("btn-conflict-rebase").disabled = false;
+          void loadLayerOverrides();
           return;
         }
       }

@@ -434,6 +434,7 @@ let fieldProvenanceDelay = null;
 let fieldProvenanceNextError = null;
 let layerLabelOverridesRequests = [];
 let layerLabelOverridesDelay = null;
+let formComposedGetDelay = null;
 let layerLabelOverridesNextError = null;
 let layerLabelOverridesFixture = null;
 const isvFieldBaseLabels = {
@@ -966,26 +967,35 @@ w.fetch = async (path, opts) => {
       scope: opts.headers["X-Formalys-Scope"],
     });
     assert.equal(opts.headers["X-Formalys-Scope"], form.user + "/" + form.app);
-    if (layerLabelOverridesDelay) await layerLabelOverridesDelay();
+    const delay = layerLabelOverridesDelay;
+    let body, status = 200;
     if (layerLabelOverridesNextError) {
       const err = layerLabelOverridesNextError;
       layerLabelOverridesNextError = null;
-      return send(err.body, err.status);
+      body = err.body;
+      status = err.status;
+    } else if (!formBoundLayers) {
+      body = { error: "form is not layered" };
+      status = 409;
+    } else if (sessionRole !== "designer") {
+      body = { error: "designers only" };
+      status = 403;
+    } else {
+      const revHdr = opts.headers["X-Formalys-Form-Revision"];
+      if (revHdr != null && Number(revHdr) !== form.revision) {
+        body = { error: "form changed, reload to see label overrides" };
+        status = 409;
+      } else if (layerLabelOverridesFixture) {
+        body = structuredClone(layerLabelOverridesFixture);
+      } else if (!DESIGNER_LAYERS.includes(layer)) {
+        body = { error: "invalid query" };
+        status = 422;
+      } else {
+        body = buildLayerLabelOverridesResponse(layer);
+      }
     }
-    if (!formBoundLayers)
-      return send({ error: "form is not layered" }, 409);
-    if (sessionRole !== "designer")
-      return send({ error: "designers only" }, 403);
-    const revHdr = opts.headers["X-Formalys-Form-Revision"];
-    if (revHdr != null && Number(revHdr) !== form.revision)
-      return send(
-        { error: "form changed, reload to see label overrides" },
-        409,
-      );
-    if (layerLabelOverridesFixture) return send(layerLabelOverridesFixture);
-    if (!DESIGNER_LAYERS.includes(layer))
-      return send({ error: "invalid query" }, 422);
-    return send(buildLayerLabelOverridesResponse(layer));
+    if (delay) await delay();
+    return send(body, status);
   }
   if (path.startsWith("/api/field-provenance?")) {
     const url = new URL(path, "https://demo.test");
@@ -1228,6 +1238,11 @@ w.fetch = async (path, opts) => {
       if (!formBoundLayers || !DESIGNER_LAYERS.includes(layer))
         return send({ error: "invalid layer" }, 422);
       return send(layerView(layer));
+    }
+    if (formComposedGetDelay) {
+      const delay = formComposedGetDelay;
+      formComposedGetDelay = null;
+      await delay();
     }
     if (formComposedGetErrorOnce) {
       const err = formComposedGetErrorOnce;
@@ -3605,9 +3620,10 @@ function fill(el, value) {
     colorCard().querySelector(".field-inherit-note"),
     "recovered redundant inherit revert restores inline note",
   );
-  // Regression (blocker 3): a held Refresh response or delayed Refresh error
-  // from revision N must not overwrite revision N+1 after save commits.
+  // Regression (blocker 3): a held pre-save Refresh 200 response released while
+  // save awaits its composed-form GET must not overwrite the newer revision.
   let releasePreSaveRefresh;
+  let releaseComposedGet;
   const revBeforeSave = form.revision;
   layerLabelOverridesDelay = () =>
     new Promise((resolve) => {
@@ -3616,23 +3632,37 @@ function fill(el, value) {
   $("btn-layer-overrides-refresh").click();
   await flush(4);
   layerLabelOverridesDelay = null;
+  formComposedGetDelay = () =>
+    new Promise((resolve) => {
+      releaseComposedGet = resolve;
+    });
   lastFormPostBody = null;
-  await click("btn-save");
-  await flush(24);
+  const saveDone = click("btn-save");
+  await flush(12);
   assert.deepEqual(
     lastFormPostBody?.inherit_labels,
     ["isv.color"],
     "recovered save submits inherit_labels",
   );
+  // Release the captured rev-N 200 Refresh response while save is mid-composed-GET.
   releasePreSaveRefresh();
+  await flush(12);
+  assert(
+    !$("layer-overrides-banner").textContent.includes(
+      "revision " + revBeforeSave + ",",
+    ),
+    "stale pre-save Refresh 200 response ignored mid-save",
+  );
+  releaseComposedGet();
+  await saveDone;
   await flush(16);
   assert(
     !$("layer-overrides-banner").textContent.includes(
       "revision " + revBeforeSave + ",",
     ),
-    "stale pre-save Refresh response ignored after newer revision commits",
+    "panel reflects newer revision after save completes",
   );
-  // Delayed Refresh error from older revision is also ignored after revision bump.
+  // Delayed Refresh 503 error captured before layer switch is also ignored.
   let releaseDelayedErr;
   layerLabelOverridesDelay = () =>
     new Promise((resolve) => {
@@ -3645,13 +3675,12 @@ function fill(el, value) {
   $("btn-layer-overrides-refresh").click();
   await flush(4);
   layerLabelOverridesDelay = null;
-  layerLabelOverridesNextError = null;
   await switchLayer("ISV");
   releaseDelayedErr();
   await flush(16);
   assert(
     !$("layer-overrides-status").textContent.includes("stale refresh error"),
-    "delayed Refresh error from older scope ignored",
+    "delayed Refresh 503 error from older scope ignored",
   );
   await switchLayer("DEV");
   // Re-stage redundant override for the existing cancel-by-typing test below.

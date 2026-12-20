@@ -190,16 +190,13 @@ pub(super) fn publish(
     Ok(form)
 }
 /// Minimal metadata from the published form: revision and field ID order only,
-/// without deserializing higher-layer field labels or options.
+/// without deserializing higher-layer field labels, options, or failing on
+/// higher-layer field IDs.
 fn load_revision_and_order(db: &Connection, app: &str) -> Result<(i64, Vec<String>)> {
-    #[derive(serde::Deserialize)]
-    struct FieldIdOnly {
-        id: Option<String>,
-    }
     #[derive(serde::Deserialize)]
     struct FormOrder {
         revision: i64,
-        fields: Vec<FieldIdOnly>,
+        fields: Vec<Value>,
     }
     let body: String = db
         .query_row("SELECT body FROM forms WHERE app=?", [app], |r| r.get(0))
@@ -210,9 +207,8 @@ fn load_revision_and_order(db: &Connection, app: &str) -> Result<(i64, Vec<Strin
     let ids = meta
         .fields
         .into_iter()
-        .map(|f| f.id)
-        .collect::<Option<Vec<_>>>()
-        .ok_or(Error(500, "invalid stored form"))?;
+        .filter_map(|f| f.get("id").and_then(Value::as_str).map(str::to_owned))
+        .collect();
     Ok((meta.revision, ids))
 }
 pub(super) fn load(db: &Connection, app: &str) -> Result<Form> {
