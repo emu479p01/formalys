@@ -283,7 +283,7 @@ fn routes(state: Shared) -> Router {
         .route("/api/core-review", post(api))
         .route("/api/field-provenance", get(api))
         .route("/api/layer-label-overrides", get(api))
-        .route("/api/my-access", get(api))
+        .route("/api/my-access", axum::routing::any(api))
         .route("/api/records", get(api).post(api))
         .route("/api/views", get(api).post(api))
         .route("/api/members", get(api).post(api))
@@ -301,6 +301,19 @@ fn single(h: &HeaderMap, name: header::HeaderName) -> Option<&str> {
     let first = values.next()?.to_str().ok()?;
     values.next().is_none().then_some(first)
 }
+fn valid_scope(scope: &str) -> bool {
+    scope.split_once('/').is_some_and(|(user, app)| {
+        formalys::validate_identifier(user).is_ok() && formalys::validate_identifier(app).is_ok()
+    })
+}
+fn method_not_allowed_get() -> Response {
+    (
+        StatusCode::METHOD_NOT_ALLOWED,
+        [(header::ALLOW, "GET")],
+        Json(json!({"error": "method not allowed"})),
+    )
+        .into_response()
+}
 async fn guard(State(s): State<Shared>, req: Request, next: Next) -> Response {
     let h = req.headers();
     let origin = &s.context.origin;
@@ -314,6 +327,8 @@ async fn guard(State(s): State<Shared>, req: Request, next: Next) -> Response {
         && single(h, header::ORIGIN) != Some(origin)
     {
         Error(403, "unexpected origin").into_response()
+    } else if req.uri().path() == "/api/my-access" && req.method() != Method::GET {
+        method_not_allowed_get()
     } else if req.method() == Method::POST
         && single(h, header::CONTENT_TYPE).and_then(|v| v.split(';').next())
             != Some("application/json")
@@ -379,6 +394,9 @@ async fn api(
     body: std::result::Result<Bytes, axum::extract::rejection::BytesRejection>,
 ) -> Result<Response> {
     let bytes = body.map_err(|_| Error(413, "request too large"))?;
+    if uri.path() == "/api/my-access" && method != Method::GET {
+        return Ok(method_not_allowed_get());
+    }
     tokio::task::spawn_blocking(move || {
         let mut conn = s.db.lock().map_err(|_| Error(500, "storage unavailable"))?;
         if uri.path() == "/api/login" {
@@ -469,6 +487,7 @@ async fn api(
         let scope = if h.contains_key("x-formalys-scope") {
             Some(
                 single(&h, header::HeaderName::from_static("x-formalys-scope"))
+                    .filter(|value| valid_scope(value))
                     .ok_or(Error(400, "invalid scope"))?,
             )
         } else {
@@ -1094,7 +1113,10 @@ mod tests {
         for secret in [
             "token", "digest", "expires", "origin", "cookie", &token, &key,
         ] {
-            assert!(!text.contains(secret), "{secret} leaked in {text}");
+            assert!(
+                !text.contains(secret),
+                "my-access response leaked sensitive content"
+            );
         }
         for query in ["?", "?user=alice", "?app=other", "?layer=DEV"] {
             let refused = call(query, headers.clone()).await.unwrap_err();
@@ -1118,6 +1140,24 @@ mod tests {
         duplicate.append("x-formalys-scope", "alice/inventory".parse().unwrap());
         let refused = call("", duplicate).await.unwrap_err();
         assert_eq!((refused.0, refused.1), (400, "invalid scope"));
+        for bad_scope in [
+            "",
+            "alice",
+            "alice/",
+            "/inventory",
+            "alice/inventory/extra",
+            "ALICE/inventory",
+        ] {
+            let mut malformed = HeaderMap::new();
+            malformed.insert(header::COOKIE, format!("{COOKIE}={token}").parse().unwrap());
+            malformed.insert("x-formalys-scope", bad_scope.parse().unwrap());
+            let refused = call("", malformed).await.unwrap_err();
+            assert_eq!(
+                (refused.0, refused.1),
+                (400, "invalid scope"),
+                "{bad_scope}"
+            );
+        }
         let mut mismatch = headers.clone();
         mismatch.insert("x-formalys-scope", "bob/orders".parse().unwrap());
         let refused = call("", mismatch).await.unwrap_err();
@@ -1223,9 +1263,31 @@ mod tests {
         }
         assert!(response.contains("\"user\":\"alice\""));
         assert!(!response.contains(&token) && !response.contains(&key));
-        let post = "POST /api/my-access HTTP/1.1\r\nHost: demo.test:8443\r\nOrigin: https://demo.test:8443\r\nContent-Type: application/json\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-        let refused = exchange(addr, post.into()).await;
-        assert!(refused.starts_with("HTTP/1.1 405"), "{refused}");
+        let head = format!(
+            "HEAD /api/my-access HTTP/1.1\r\nHost: demo.test:8443\r\nCookie: {COOKIE}={token}\r\nX-Formalys-Scope: alice/inventory\r\nConnection: close\r\n\r\n"
+        );
+        let head_refused = exchange(addr, head).await;
+        assert!(head_refused.starts_with("HTTP/1.1 405"), "{head_refused}");
+        assert!(
+            head_refused.to_ascii_lowercase().contains("allow: get\r\n"),
+            "{head_refused}"
+        );
+        let post_json = "POST /api/my-access HTTP/1.1\r\nHost: demo.test:8443\r\nOrigin: https://demo.test:8443\r\nContent-Type: application/json\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let refused_json = exchange(addr, post_json.into()).await;
+        assert!(refused_json.starts_with("HTTP/1.1 405"), "{refused_json}");
+        assert!(
+            refused_json.to_ascii_lowercase().contains("allow: get\r\n"),
+            "{refused_json}"
+        );
+        let post_plain = "POST /api/my-access HTTP/1.1\r\nHost: demo.test:8443\r\nOrigin: https://demo.test:8443\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let refused_plain = exchange(addr, post_plain.into()).await;
+        assert!(refused_plain.starts_with("HTTP/1.1 405"), "{refused_plain}");
+        assert!(
+            refused_plain
+                .to_ascii_lowercase()
+                .contains("allow: get\r\n"),
+            "{refused_plain}"
+        );
         {
             let conn = state.db.lock().unwrap();
             assert_eq!(events(&conn), before);

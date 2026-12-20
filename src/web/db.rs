@@ -435,7 +435,6 @@ pub fn scoped(
     }
     let caps = Capabilities::for_session(&role, admin, editor, &c.env);
     let editable = caps.designer_edit;
-    let write = caps.record_write;
     if matches!(action, Action::MyAccess) {
         // Session-scoped inspection: ignore form revision, write nothing, and
         // do not deserialize `forms.body`.
@@ -633,9 +632,9 @@ pub fn scoped(
             let mut v = json!(form);
             v["app"] = json!(app);
             v["user"] = json!(user);
-            v["editable"] = json!(editable);
-            v["is_admin"] = json!(admin);
-            v["can_write"] = json!(write);
+            v["editable"] = json!(caps.designer_edit);
+            v["is_admin"] = json!(caps.app_admin_view);
+            v["can_write"] = json!(caps.record_write);
             match &stack {
                 Some(stack) => {
                     let view = stack.view(through.unwrap_or(Layer::Cus), &form)?;
@@ -4296,6 +4295,38 @@ mod tests {
                 assert_eq!(form["editable"], reply["access"]["designer_edit"]);
                 assert_eq!(form["can_write"], reply["access"]["record_write"]);
                 assert_eq!(form["is_admin"], reply["app_admin"]);
+                let create_record = dispatch(
+                    &mut db,
+                    &c,
+                    token,
+                    Action::Data(Data::Change(
+                        json!({"op":"create","revision":form["revision"],"values":["probe"]})
+                            .to_string()
+                            .into_bytes(),
+                    )),
+                );
+                if reply["access"]["record_write"] == true {
+                    let created = create_record.expect("record_write should allow record create");
+                    let id = created["id"].as_i64().unwrap();
+                    let version = created["version"].as_i64().unwrap();
+                    dispatch(
+                        &mut db,
+                        &c,
+                        token,
+                        Action::Data(Data::Change(
+                            json!({"op":"delete","id":id,"version":version,"revision":form["revision"]})
+                                .to_string()
+                                .into_bytes(),
+                        )),
+                    )
+                    .unwrap();
+                } else {
+                    assert_eq!(
+                        create_record.unwrap_err().0,
+                        403,
+                        "{user} {env} record_write"
+                    );
+                }
                 let history = dispatch(&mut db, &c, token, Action::History(Default::default()));
                 assert_eq!(history.is_ok(), reply["access"]["designer_history"] == true);
                 let members = dispatch(&mut db, &c, token, Action::Data(Data::Members));

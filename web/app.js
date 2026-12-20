@@ -59,6 +59,8 @@ let layerOverridesScope = "";
 let layerOverridesLastData = null;
 let myAccessLoadSeq = 0;
 let myAccessReturnFocus = null;
+let myAccessBaseline = null;
+let historyAccessKnown = null;
 let draftInheritLabels = new Set();
 let coreReviewCatalog = null;
 let coreReviewSelectedVersion = null;
@@ -727,6 +729,7 @@ function myAccessPanelOpen() {
 function resetMyAccess() {
   myAccessLoadSeq++;
   myAccessReturnFocus = null;
+  myAccessBaseline = null;
   show("my-access-panel", false);
   $("btn-my-access").setAttribute("aria-expanded", "false");
   alertBox("my-access-error", "");
@@ -779,6 +782,16 @@ function myAccessDriftDetected(data) {
   if (!!saved.editable !== !!access.designer_edit) return true;
   if (!!saved.is_admin !== !!data.app_admin) return true;
   if (!!saved.can_write !== !!access.record_write) return true;
+  if (
+    saved.layers?.history !== undefined &&
+    !!saved.layers.history !== !!access.designer_history
+  )
+    return true;
+  if (
+    historyAccessKnown !== null &&
+    historyAccessKnown !== !!access.designer_history
+  )
+    return true;
   if (!!formIsBound() !== !!data.layered) return true;
   if (data.layered && formIsBound()) {
     const current = savedMyAccessEditableLayers();
@@ -786,6 +799,27 @@ function myAccessDriftDetected(data) {
     if (
       current.length !== next.length ||
       current.some((layer, index) => layer !== next[index])
+    )
+      return true;
+  }
+  if (myAccessBaseline) {
+    const baseAccess = myAccessBaseline.access || {};
+    if (myAccessBaseline.role !== data.role) return true;
+    if (!!myAccessBaseline.editor !== !!data.editor) return true;
+    if (!!myAccessBaseline.app_admin !== !!data.app_admin) return true;
+    if (!!baseAccess.designer_edit !== !!access.designer_edit) return true;
+    if (!!baseAccess.designer_history !== !!access.designer_history)
+      return true;
+    if (!!baseAccess.record_write !== !!access.record_write) return true;
+    if (!!baseAccess.app_admin_view !== !!access.app_admin_view) return true;
+    if (!!baseAccess.app_admin_manage !== !!access.app_admin_manage)
+      return true;
+    if (!!myAccessBaseline.layered !== !!data.layered) return true;
+    const baseLayers = myAccessEditableLayers(myAccessBaseline);
+    const nextLayers = myAccessEditableLayers(data);
+    if (
+      baseLayers.length !== nextLayers.length ||
+      baseLayers.some((layer, index) => layer !== nextLayers[index])
     )
       return true;
   }
@@ -938,8 +972,6 @@ async function loadMyAccess() {
   const scope = myAccessScopeKey();
   const seq = ++myAccessLoadSeq;
   alertBox("my-access-error", "");
-  show("my-access-changed", false);
-  text("my-access-changed-text", "");
   text("my-access-status", "Loading access summary…");
   show("my-access-status", true);
   try {
@@ -955,12 +987,16 @@ async function loadMyAccess() {
     show("my-access-status", false);
     renderMyAccess(data);
     const drift = myAccessDriftDetected(data);
+    if (!myAccessBaseline && !drift) myAccessBaseline = data;
     if (drift) {
       text(
         "my-access-changed-text",
         "Your session access no longer matches this workspace. Reload to apply the current permissions.",
       );
       show("my-access-changed", true);
+    } else {
+      text("my-access-changed-text", "");
+      show("my-access-changed", false);
     }
   } catch (e) {
     if (
@@ -1604,6 +1640,7 @@ function signOut(message = "") {
   resetLayerOverrides();
   resetMyAccess();
   historyLoadSeq++;
+  historyAccessKnown = null;
   historyScope = "";
   historyPage = 1;
   historyMore = false;
@@ -1640,7 +1677,10 @@ function signOut(message = "") {
 }
 function failure(e) {
   if (e.status === 401 || e.status === 412) {
-    if (saved && (dirty || catalogDirty))
+    if (
+      saved &&
+      (dirty || catalogDirty || recordDirty || importPreview || csvImportPreview)
+    )
       pendingDraft = {
         user: saved.user,
         app: saved.app,
@@ -1648,10 +1688,16 @@ function failure(e) {
         inheritLabels: dirty ? [...draftInheritLabels] : [],
         layer: designerLayer,
         catalogDraft: catalogDirty ? catalogDraft : null,
+        recordDraft:
+          recordDirty && activeRecordEditor ? activeRecordEditor.snapshot() : null,
+        importPackage: importPreview?.package
+          ? structuredClone(importPreview.package)
+          : null,
+        csvImport: csvImportPreview?.csv ? { csv: csvImportPreview.csv } : null,
       };
     return signOut(
       pendingDraft
-        ? "Draft held in this tab. Sign in as the same designer to recover it. A different account or reload discards it."
+        ? "Draft held in this tab. Sign in as the same account to recover it. A different account or reload discards it."
         : "Your session changed. Sign in again.",
     );
   }
@@ -1912,6 +1958,91 @@ async function load() {
       await conflict(formIsBound() ? undefined : current);
     touchCatalog();
     update();
+    if (restore.recordDraft || restore.importPackage || restore.csvImport) {
+      if (!current.can_write) {
+        alertBox(
+          "workspace-notice",
+          "The records draft could not be recovered because your account can no longer write records.",
+        );
+      } else {
+        switchPane("records");
+        await listRecords(
+          restore.recordDraft?.page || 1,
+          restore.recordDraft?.q || "",
+          restore.recordDraft?.sort || RECORDS_SORT_DEFAULT,
+        );
+        if (restore.recordDraft) {
+          if (restore.recordDraft.revision !== current.revision) {
+            alertBox(
+              "workspace-notice",
+              "The form changed while signed out. The record draft could not be recovered.",
+            );
+          } else {
+            const editorHost = $("data-pane").querySelector(".record-editor-host");
+            if (editorHost) {
+              await editRecord(
+                editorHost,
+                restore.recordDraft.record,
+                restore.recordDraft.page,
+                restore.recordDraft.q,
+                restore.recordDraft.sort,
+                restore.recordDraft.values,
+              );
+              alertBox(
+                "workspace-notice",
+                "Record draft recovered. Review your changes before saving.",
+              );
+            }
+          }
+        } else if (restore.importPackage) {
+          const panel = $("data-pane").querySelector(".transfer-panel");
+          if (panel) {
+            try {
+              const res = await request("import", {
+                package: restore.importPackage,
+              });
+              importPreview = { package: restore.importPackage, ...res };
+              renderImportPreview(panel, importPreview);
+              alertBox(
+                "workspace-notice",
+                "Import preview regenerated. Review before confirming.",
+              );
+            } catch {
+              alertBox(
+                "workspace-notice",
+                "The import preview could not be regenerated.",
+              );
+            }
+          }
+        } else if (restore.csvImport) {
+          const panel = $("data-pane").querySelector(".transfer-panel");
+          if (panel) {
+            try {
+              const res = await request("import-csv", {
+                csv: restore.csvImport.csv,
+                token: null,
+              });
+              csvImportPreview = {
+                token: res.token,
+                csv: restore.csvImport.csv,
+                count: res.count,
+                ignoredIdColumn: !!res.ignored_id_column,
+              };
+              renderCsvImportPreview(panel, csvImportPreview);
+              alertBox(
+                "workspace-notice",
+                "CSV import preview regenerated. Review before confirming.",
+              );
+            } catch {
+              alertBox(
+                "workspace-notice",
+                "The CSV import preview could not be regenerated.",
+              );
+            }
+          }
+        }
+      }
+    }
   }
   await audit();
 }
@@ -1939,6 +2070,7 @@ function openForm(data, catalog, options = {}) {
   resetLayerOverrides();
   draftInheritLabels.clear();
   historyLoadSeq++;
+  historyAccessKnown = null;
   const scope = data.user + "/" + data.app;
   if (historyScope && historyScope !== scope) {
     historyItems = [];
@@ -2158,6 +2290,7 @@ async function loadHistory(page = 1) {
       "history?" + new URLSearchParams({ page: Math.max(1, page) }),
     );
     if (seq !== historyLoadSeq) return;
+    historyAccessKnown = true;
     historyPage = result.page;
     historyMore = result.more;
     historyItems = result.items || [];
@@ -2166,6 +2299,7 @@ async function loadHistory(page = 1) {
   } catch (e) {
     if (seq !== historyLoadSeq) return;
     if (e.status === 403) {
+      historyAccessKnown = false;
       show("history-panel", false);
       return;
     }
@@ -3061,6 +3195,7 @@ async function audit() {
 on("btn-refresh-audit", () => work(audit));
 
 let recordDirty = false;
+let activeRecordEditor = null;
 let recordsAppliedQ = "";
 const RECORDS_SORT_DEFAULT = { by: "id", dir: "desc" };
 let recordsAppliedSort = { by: "id", dir: "desc" };
@@ -3807,6 +3942,7 @@ async function openRecordReport(q) {
 }
 function resetData() {
   recordDirty = false;
+  activeRecordEditor = null;
   importPreview = null;
   csvImportPreview = null;
   $("data-pane").replaceChildren();
@@ -4395,7 +4531,7 @@ async function listRecords(
       }),
     ),
   );
-  const editor = el("div");
+  const editor = el("div", "record-editor-host");
   const applySort = (columnBy) =>
     confirmLoss(() =>
       listRecords(
@@ -4489,7 +4625,14 @@ async function listRecords(
   );
   pane.append(pager);
 }
-async function editRecord(container, record, page, q, sort = recordsAppliedSort) {
+async function editRecord(
+  container,
+  record,
+  page,
+  q,
+  sort = recordsAppliedSort,
+  restoredValues = null,
+) {
   const form = el("form", "data-form");
   form.append(
     el("h3", "", record ? "Edit record #" + record.id : "New record"),
@@ -4542,7 +4685,9 @@ async function editRecord(container, record, page, q, sort = recordsAppliedSort)
   const inputs = saved.fields.map((field, i) => {
     const label = el("label", "", field.label + (field.required ? " *" : ""));
     let input;
-    const value = record?.values[i];
+    const hasRestored =
+      Array.isArray(restoredValues) && restoredValues.length === saved.fields.length;
+    const value = hasRestored ? restoredValues[i] : record?.values[i];
     if (field.kind === "choice") {
       input = el("select", "select-input");
       input.required = field.required;
@@ -4608,7 +4753,26 @@ async function editRecord(container, record, page, q, sort = recordsAppliedSort)
     return { input, field };
   });
   if (hasReference) await loadRefSuggest(1);
-  recordDirty = false;
+  recordDirty =
+    Array.isArray(restoredValues) && restoredValues.length === saved.fields.length;
+  activeRecordEditor = {
+    snapshot: () => ({
+      record: record
+        ? {
+            id: record.id,
+            version: record.version,
+            values: [...record.values],
+          }
+        : null,
+      page,
+      q,
+      sort: { ...sort },
+      revision: saved.revision,
+      values: inputs.map(({ input }) =>
+        input.type === "checkbox" ? input.checked : input.value,
+      ),
+    }),
+  };
   form.oninput = () => {
     recordDirty = true;
   };
@@ -4620,6 +4784,7 @@ async function editRecord(container, record, page, q, sort = recordsAppliedSort)
     button("Cancel", () => {
       const close = () => {
         recordDirty = false;
+        activeRecordEditor = null;
         container.replaceChildren();
       };
       if (recordDirty) confirmLoss(close);
@@ -4712,13 +4877,14 @@ on("btn-my-access", () => toggleMyAccess());
 on("btn-my-access-close", () => closeMyAccess());
 on("btn-my-access-refresh", () => void loadMyAccess());
 on("btn-my-access-reload", () => confirmLoss(load));
+$("my-access-panel").addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || $("my-access-panel").hidden) return;
+  e.preventDefault();
+  e.stopPropagation();
+  closeMyAccess();
+});
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
-  if (!$("my-access-panel")?.hidden) {
-    e.preventDefault();
-    closeMyAccess();
-    return;
-  }
   if (!$("field-provenance-panel")?.hidden) {
     e.preventDefault();
     closeFieldProvenance();

@@ -540,6 +540,11 @@ def check_denials(site, cookies: dict[str, str]) -> None:
     assert missing_scope.status == 400, f"missing scope returned {missing_scope.status}"
     assert error_of(missing_scope) == "scope required"
 
+    for bad_scope in ("malformed", "alice/", "/inventory", "alice/inv/extra", "ALICE/app"):
+        bad = call(site, cookie, extra={"X-Formalys-Scope": bad_scope})
+        assert bad.status == 400, f"malformed scope {bad_scope!r} returned {bad.status}"
+        assert error_of(bad) == "invalid scope"
+
     wrong = call(site, cookie, extra=scope("other", "app"))
     assert wrong.status == 412, f"wrong scope returned {wrong.status}"
     assert error_of(wrong) == "session changed"
@@ -554,8 +559,15 @@ def check_denials(site, cookies: dict[str, str]) -> None:
         assert refused.status == 422, f"{path} returned {refused.status}"
         assert error_of(refused) == "invalid query"
 
+    headed = call(site, cookie, user=user, app=app, method="HEAD")
+    assert headed.status == 405, f"HEAD my-access returned {headed.status}"
+    head_allow = dict((k.lower(), v) for k, v in headed.headers).get("allow")
+    assert head_allow == "GET", f"HEAD Allow was {head_allow!r}"
+
     posted = call(site, cookie, user=user, app=app, method="POST", body={})
     assert posted.status == 405, f"POST my-access returned {posted.status}"
+    post_allow = dict((k.lower(), v) for k, v in posted.headers).get("allow")
+    assert post_allow == "GET", f"POST Allow was {post_allow!r}"
     remember(posted.text())
 
     logged_out = site.client.request("POST", "/api/logout", body={}, cookie=cookie)
@@ -601,8 +613,12 @@ def check_readonly_env(
             user: login(server.client, keys[user])
             for user in (
                 "plain-designer",
+                "plain-viewer",
+                "plain-editor",
                 "plain-admin",
                 "layered-designer",
+                "layered-viewer",
+                "layered-editor",
                 "layered-admin",
             )
         }
@@ -626,6 +642,27 @@ def check_readonly_env(
             ),
         )
         assert_unbound(unbound_designer)
+
+        for user, editor_flag in (("plain-viewer", False), ("plain-editor", True)):
+            seen = access_ok(site, cookies[user], user, PLAIN)
+            assert_identity(
+                seen,
+                user=user,
+                app=PLAIN,
+                instance=instance,
+                env=env,
+                role="viewer",
+                editor=editor_flag,
+                app_admin=False,
+                access=expected_access(
+                    designer_edit=False,
+                    designer_history=False,
+                    record_write=False,
+                    app_admin_view=False,
+                    app_admin_manage=False,
+                ),
+            )
+            assert_unbound(seen)
 
         unbound_admin = access_ok(site, cookies["plain-admin"], "plain-admin", PLAIN)
         assert_identity(
@@ -681,6 +718,35 @@ def check_readonly_env(
             f"{env} designer my-access disclosed a dormant layer grant"
         )
         assert grant_rows(db) == dormant, f"{env} my-access mutated layer_grants"
+
+        for user, editor_flag in (("layered-viewer", False), ("layered-editor", True)):
+            seen = access_ok(site, cookies[user], user, LAYERED)
+            assert_identity(
+                seen,
+                user=user,
+                app=LAYERED,
+                instance=instance,
+                env=env,
+                role="viewer",
+                editor=editor_flag,
+                app_admin=False,
+                access=expected_access(
+                    designer_edit=False,
+                    designer_history=False,
+                    record_write=False,
+                    app_admin_view=False,
+                    app_admin_manage=False,
+                ),
+            )
+            assert_layers(
+                seen,
+                {
+                    "ISV": (False, "operator_only"),
+                    "LOC": (False, "not_designer"),
+                    "DEV": (False, "not_designer"),
+                    "CUS": (False, "not_designer"),
+                },
+            )
 
         bound_admin = access_ok(site, cookies["layered-admin"], "layered-admin", LAYERED)
         assert_identity(

@@ -527,21 +527,26 @@ inspection endpoint returning the authenticated caller's session identity, role,
 effective studio capabilities and per-layer editing access.
 
 - **Method and query string**:
-  - `GET` only (`POST` and other methods are not routed and return `405`).
+  - `GET` only: `HEAD`, `POST`, and all other non-`GET` methods return
+    `405 {"error": "method not allowed"}` with `Allow: GET` (after Host/Origin
+    checks).
   - Query string is forbidden: any query string (`uri.query().is_some()`,
     including a bare `?` or parameters such as `?user=alice`, `?app=other`,
     `?env=DEV` or `?layer=DEV`) returns `422 {"error": "invalid query"}`. The
     endpoint inspects the authenticated session only and accepts no target
     `user`, `app`, `env` or `layer` input.
 - **Authentication and headers**:
-  - Requires a valid `__Host-formalys` session cookie
-    (`401 {"error": "sign in required"}` when missing,
-    `401 {"error": "invalid session"}` when unknown, expired or invalidated).
+  - Requires a valid `__Host-formalys` session cookie:
+    - Missing, unknown, expired, or logged-out cookie →
+      `401 {"error": "sign in required"}`
+    - Malformed (non-64-char) or duplicate cookie →
+      `401 {"error": "invalid session"}`
   - `X-Formalys-Scope` is **required** (same enforcement as `/api/core-review`,
     `/api/field-provenance` and `/api/layer-label-overrides`):
     - Missing header → `400 {"error": "scope required"}`
-    - Duplicate or invalid header → `400 {"error": "invalid scope"}`
-    - Value does not match `<session.user>/<session.app>` →
+    - Duplicate, non-UTF-8, or malformed `<user>/<app>` header (where either
+      side fails identifier validation) → `400 {"error": "invalid scope"}`
+    - Well-formed `<user>/<app>` that does not match the current session →
       `412 {"error": "session changed"}`
   - `X-Formalys-Form-Revision` is optional and not required: if sent with a
     malformed value, global header validation returns

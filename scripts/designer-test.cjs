@@ -438,7 +438,7 @@ let formComposedGetDelay = null;
 let layerLabelOverridesNextError = null;
 let layerLabelOverridesFixture = null;
 let myAccessRequests = [];
-let myAccessDelay = null;
+let myAccessDeferred = null;
 let myAccessNextError = null;
 let myAccessFixture = null;
 const buildMyAccessResponse = () => {
@@ -1364,10 +1364,10 @@ w.fetch = async (path, opts) => {
     assert.equal(opts.headers["X-Formalys-Scope"], form.user + "/" + form.app);
     assert.equal(opts.cache, "no-store");
     const finish = (body, status = 200) => {
-      if (myAccessDelay) {
-        return new Promise((resolve) =>
-          setTimeout(() => resolve(send(body, status)), myAccessDelay),
-        );
+      if (myAccessDeferred) {
+        return new Promise((resolve) => {
+          myAccessDeferred.push(() => resolve(send(body, status)));
+        });
       }
       return send(body, status);
     };
@@ -4644,35 +4644,73 @@ function fill(el, value) {
   await click("btn-my-access-refresh");
   await flush(12);
   assert($("my-access-error").hidden, "successful refresh clears my access error");
-  myAccessDelay = 40;
+  // Preserve known drift notice across a subsequent refresh failure (503).
+  myAccessFixture = buildMyAccessResponse();
+  myAccessFixture.role = "viewer";
+  myAccessFixture.access = {
+    ...myAccessFixture.access,
+    designer_edit: false,
+    designer_history: false,
+    record_write: false,
+  };
+  await click("btn-my-access-refresh");
+  await flush(12);
+  assert(!$("my-access-changed").hidden, "role change shows drift notice");
+  myAccessNextError = { status: 503, message: "still unavailable" };
+  await click("btn-my-access-refresh");
+  await flush(12);
+  assert(!$("my-access-error").hidden, "503 shows inline error");
+  assert(
+    !$("my-access-changed").hidden,
+    "failed refresh preserves already-known drift notice",
+  );
+  myAccessNextError = null;
+  myAccessFixture = null;
+  await click("btn-my-access-refresh");
+  await flush(12);
+  assert($("my-access-changed").hidden, "matching refresh clears drift notice");
+  // Deterministic stale-response tests using manually resolved promises:
+  // (a) stale 200 after a newer refresh; (b) stale 401 after close; (c) stale 412 after workspace reset.
+  myAccessDeferred = [];
+  myAccessFixture = { ...buildMyAccessResponse(), user: "stale-refresh-user" };
   $("btn-my-access-refresh").click();
   await flush(4);
-  await closeMyAccess();
-  await flush(48);
-  assert(
-  myAccessRequests.length >= myAccessBefore + 4,
-    "refresh issued my-access requests",
-  );
-  $("btn-my-access").click();
+  assert.equal(myAccessDeferred.length, 1, "first refresh is pending");
+  const resolveStale200 = myAccessDeferred.shift();
+  myAccessDeferred = null;
+  myAccessFixture = null;
+  await click("btn-my-access-refresh");
+  await flush(12);
+  resolveStale200();
   await flush(12);
   assert(
-    !$("my-access-layers-wrap").textContent.includes("stale-loc-grant"),
-    "stale my-access response ignored after close",
+    !$("my-access-summary").textContent.includes("stale-refresh-user"),
+    "stale 200 ignored after newer refresh",
   );
-  myAccessDelay = null;
-  await closeMyAccess();
-  myAccessFixture = buildMyAccessResponse();
-  myAccessFixture.user = "late-user";
-  myAccessDelay = 40;
+  myAccessDeferred = [];
+  myAccessNextError = { status: 401, message: "stale 401" };
   $("btn-my-access-refresh").click();
   await flush(4);
+  const resolveStale401 = myAccessDeferred.shift();
+  myAccessDeferred = null;
   await closeMyAccess();
-  await flush(48);
-  assert(
-    !$("my-access-summary").textContent.includes("late-user"),
-    "stale my-access response ignored after panel close",
-  );
-  myAccessDelay = null;
+  resolveStale401();
+  await flush(12);
+  assert($("view-login").hidden, "stale 401 ignored after panel close");
+  await openMyAccess();
+  myAccessDeferred = [];
+  myAccessNextError = { status: 412, message: "stale 412" };
+  $("btn-my-access-refresh").click();
+  await flush(4);
+  const resolveStale412 = myAccessDeferred.shift();
+  myAccessDeferred = null;
+  await click("btn-reload");
+  if (!$("confirm-bar").hidden) await click("btn-confirm-yes");
+  await flush(16);
+  resolveStale412();
+  await flush(12);
+  assert($("view-login").hidden, "stale 412 ignored after workspace reset");
+  myAccessNextError = null;
   myAccessFixture = null;
   fill($("form-title-input"), "Pending draft from my access");
   const pendingTitle = $("form-title-input").value;
@@ -4712,13 +4750,28 @@ function fill(el, value) {
     pending412,
     "pending draft recovered after my-access 412",
   );
+  // Escape outside #my-access-panel must NOT close it or steal focus; Escape inside MUST close & return focus.
   await openMyAccess();
-  $("btn-my-access").focus();
-  d.dispatchEvent(
+  $("form-title-input").focus();
+  $("form-title-input").dispatchEvent(
     new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
   );
   await flush(4);
-  assert($("my-access-panel").hidden, "Escape closes my access panel");
+  assert(
+    !$("my-access-panel").hidden,
+    "Escape outside my-access-panel does not close panel",
+  );
+  assert.equal(
+    d.activeElement,
+    $("form-title-input"),
+    "Escape outside my-access-panel does not steal focus",
+  );
+  $("my-access-heading").focus();
+  $("my-access-heading").dispatchEvent(
+    new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+  );
+  await flush(4);
+  assert($("my-access-panel").hidden, "Escape inside panel closes my access panel");
   assert.equal(d.activeElement, $("btn-my-access"), "Escape returns focus to toggle");
   assert.equal(
     $("btn-my-access").getAttribute("aria-expanded"),
@@ -4734,7 +4787,8 @@ function fill(el, value) {
   await flush(16);
   await dataButton("New record");
   const recordInput = d.querySelector(".data-form input.text-input");
-  fill(recordInput, "Record draft keep");
+  recordInput.value = "Record draft keep";
+  recordInput.dispatchEvent(new w.Event("input", { bubbles: true }));
   await openMyAccess();
   assert(
     !$("my-access-panel").hidden,
@@ -4747,6 +4801,80 @@ function fill(el, value) {
   await flush(12);
   assert.equal(recordInput.value, "Record draft keep", "my-access error preserves record draft");
   myAccessNextError = null;
+  // My Access 401 while editing a record holds the record draft and recovers it after same-account sign-in.
+  myAccessNextError = { status: 401, message: "sign in required" };
+  await click("btn-my-access-refresh");
+  await flush(12);
+  assert(!$("view-login").hidden, "401 on Records signs out");
+  assert(
+    $("login-notice").textContent.includes("Draft held"),
+    "401 on Records holds record draft in memory",
+  );
+  myAccessNextError = null;
+  await login();
+  await flush(24);
+  const recoveredRecordInput = d.querySelector(".data-form input.text-input");
+  assert(recoveredRecordInput, "record editor reopened after 401 recovery");
+  assert.equal(
+    recoveredRecordInput.value,
+    "Record draft keep",
+    "record input value recovered after 401",
+  );
+  // My Access 412 while editing a record also holds the record draft and rechecks can_write on re-login.
+  await openMyAccess();
+  myAccessNextError = { status: 412, message: "session changed" };
+  await click("btn-my-access-refresh");
+  await flush(12);
+  assert(!$("view-login").hidden, "412 on Records signs out");
+  assert(
+    $("login-notice").textContent.includes("Draft held"),
+    "412 on Records holds record draft in memory",
+  );
+  myAccessNextError = null;
+  editable = false;
+  recordsCanWrite = false;
+  await login();
+  await flush(24);
+  assert(
+    !d.querySelector(".data-form"),
+    "record draft not restored when can_write became false",
+  );
+  assert(
+    $("workspace-notice").textContent.includes("no longer write records"),
+    "user notified when record draft cannot be restored",
+  );
+  editable = true;
+  recordsCanWrite = null;
+  await click("btn-reload");
+  if (!$("confirm-bar").hidden) await click("btn-confirm-yes");
+  await flush(16);
+  // Role-only drift in UAT (designer -> viewer where editable/is_admin/can_write are all false).
+  contextEnv = "UAT";
+  editable = false;
+  sessionRole = "designer";
+  await click("btn-reload");
+  await flush(16);
+  await openMyAccess();
+  myAccessFixture = {
+    ...buildMyAccessResponse(),
+    role: "viewer",
+    access: {
+      designer_edit: false,
+      designer_history: false,
+      record_write: false,
+      app_admin_view: false,
+      app_admin_manage: false,
+    },
+  };
+  await click("btn-my-access-refresh");
+  await flush(12);
+  assert(
+    !$("my-access-changed").hidden,
+    "role-only UAT change (designer -> viewer) triggers drift banner",
+  );
+  myAccessFixture = null;
+  contextEnv = "DEV";
+  editable = true;
   await closeMyAccess();
   await click("tab-designer");
   if (!$("confirm-bar").hidden) await click("btn-confirm-yes");
