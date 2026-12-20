@@ -3,4 +3,8 @@
 !entrypoint.sh
 !formalys-home
 !formalys-web
+!formalys-runner.py
 !LICENSE
+!release-keys
+!release-keys/**
+!build-info.json
