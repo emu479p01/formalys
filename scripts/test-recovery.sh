@@ -636,6 +636,29 @@ run_fail "reject alice not inventory" verify-backup "$app_name"
 [[ ! -e $FORMALYS_HOME/recovered/$key_name ]] || die "wrong key recover published output"
 pass "wrong identity and key rejected"
 
+# ---- stored non-home identity ----------------------------------------------
+
+alt_home="$work/alt-state"
+FORMALYS_HOME="$alt_home" FORMALYS_INSTANCE=lab FORMALYS_ENV=PROD \
+  lr init >"$work/out.txt" 2>"$work/err.txt" || die "non-home init failed"
+secret_scan "$work/out.txt" "$work/err.txt"
+grep -qx 'instance=lab' "$alt_home/config" || die "non-home config instance mismatch"
+grep -qx 'env=PROD' "$alt_home/config" || die "non-home config env mismatch"
+FORMALYS_HOME="$alt_home" lr backup >"$work/out.txt" 2>"$work/err.txt" || die "non-home backup failed"
+alt_backup=$(tr -d '\r' < "$work/out.txt" | awk '/^backup: / {print substr($0, 9)}')
+alt_name=$(basename -- "$alt_backup")
+FORMALYS_HOME="$alt_home" lr verify-backup "$alt_name" >"$work/out.txt" 2>"$work/err.txt" \
+  || die "non-home backup did not verify against stored identity"
+if FORMALYS_HOME="$FORMALYS_HOME" lr verify-backup "$name" >/dev/null 2>&1; then
+  :
+else
+  die "default home backup no longer verifies"
+fi
+# Copy the lab backup into the default home backups and refuse it there.
+copy_backup "$alt_backup" "formalys-20200120T000000Z" >/dev/null
+run_fail "reject backup from another instance" verify-backup formalys-20200120T000000Z
+pass "recovery uses the stored instance and env"
+
 # ---- stopped Home, listener and lock ---------------------------------------
 
 python3 -I - "$PORT" <<'PY' &
