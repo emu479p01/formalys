@@ -30,7 +30,7 @@ Proxy mode (`serve-proxy`) and `move-origin` (`origin-move`) need the 0.29
 
 ## Kit layout
 
-Copy these two files into the same private directory on the Home Server:
+Copy these two files into the same private directory on the server:
 
 ```text
 formalys-home
@@ -102,7 +102,7 @@ key, and does not rotate the key.
 
 ## Commands
 
-Run these on the Home Server from the kit directory:
+Run these on the server from the kit directory:
 
 ```bash
 ./formalys-home init
@@ -380,9 +380,9 @@ Use this to move the Home kit from a 0.4 `formalys-web` to a 0.5, 0.6 or 0.7 bin
 
 **Rollback.** If step 4 or 5 fails, run `./formalys-home stop`. Copy the backed-up `formalys.db` (and any sidecar files that were in the backup) back into `$FORMALYS_HOME` with mode `0600`, put the 0.4 binary back in the kit, then run `./formalys-home start`. Never start the 0.4 binary on a database that 0.5+ has opened unless the backup has been restored first. Rolling back discards anything saved after the backup.
 
-## Open the studio on the Home Server
+## Open the studio on the host
 
-By default the server listens only on IPv4 loopback. On the Home Server itself,
+By default the server listens only on IPv4 loopback. On that machine itself,
 `formalys.test` must resolve to `127.0.0.1` for a browser. The launcher does
 not edit `/etc/hosts` or any trust store.
 
@@ -401,11 +401,11 @@ Sign in with the value printed by `./formalys-home key`.
 
 ## Open the studio from another machine over SSH
 
-Keep the Formalys listener on the Home Server loopback. Forward that loopback
+Keep the Formalys listener on the server's loopback. Forward that loopback
 port to the client loopback with this exact SSH forwarding:
 
 ```bash
-ssh -L 127.0.0.1:18443:127.0.0.1:18443 USER@HOME_SERVER
+ssh -L 127.0.0.1:18443:127.0.0.1:18443 USER@SERVER
 ```
 
 On the **client**:
@@ -416,8 +416,8 @@ On the **client**:
    127.0.0.1 formalys.test
    ```
 
-2. Copy **only** the public CA certificate from the Home Server state
-   directory (`tls/ca.crt`). Do not copy private keys.
+2. Copy **only** the public CA certificate from the state directory on
+   the server (`tls/ca.crt`). Do not copy private keys.
 3. Create a separate test browser profile and import that public CA into the
    profile trust store only.
 4. Open `https://formalys.test:18443` in that profile.
@@ -439,7 +439,7 @@ The expected JSON is:
 
 ## Restart, backup and stop
 
-- After a Home Server restart, run `./formalys-home start`. `init` is not
+- After the machine restarts, run `./formalys-home start`. `init` is not
   required again.
 - Stop the server before `backup`. The backup command refuses to copy a live
   database.
