@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.27.0 — 2026-12-20
+
+- Added `formalys-web sso-preflight` for operators to check planned SSO account mappings using synthetic data on a stopped rollback-journal database or a consistent offline backup.
+- The report identifies duplicate mappings, missing users or apps, and app or role mismatches by row number while keeping submitted identities and account details private.
+- Added synthetic mapping plans and a guide for running the check. The check leaves the database and login flow unchanged, and live SSO remains a separate step.
+
 ## 0.26.0 — 2026-12-20
 
 - Added self-service **Active sessions** management inside the **My access** panel for every signed-in role (`designer`, `viewer`, delegated `editor`, `app-admin`) across `DEV`, `UAT` and `PROD`, on both unbound and shared-core apps.

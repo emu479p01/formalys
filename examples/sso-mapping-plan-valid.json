@@ -1,0 +1,33 @@
+{
+  "format": "formalys.sso-mapping-plan.v1",
+  "mappings": [
+    {
+      "issuer": "https://idp.example.test",
+      "subject": "opaque-subject-0001",
+      "user": "alice",
+      "app": "inventory",
+      "expected_role": "designer"
+    },
+    {
+      "issuer": "https://idp.example.test",
+      "subject": "opaque-subject-0002",
+      "user": "bob",
+      "app": "inventory",
+      "expected_role": "viewer"
+    },
+    {
+      "issuer": "https://idp.example.test",
+      "subject": "opaque-subject-0003",
+      "user": "erin",
+      "app": "inventory",
+      "expected_role": "editor"
+    },
+    {
+      "issuer": "https://idp.example.test",
+      "subject": "opaque-subject-0004",
+      "user": "admin",
+      "app": "inventory",
+      "expected_role": "app-admin"
+    }
+  ]
+}

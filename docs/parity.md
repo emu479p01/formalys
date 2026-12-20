@@ -1,4 +1,4 @@
-# Formalys 0.26.0 vs EmuFramework 1.4.8
+# Formalys 0.27.0 vs EmuFramework 1.4.8
 
 **สรุป ณ 20 ธันวาคม 2026** Formalys รองรับการออกแบบฟอร์มแบบแยกเลเยอร์ จัดการข้อมูล
 นำเข้า CSV ทำรายงาน ตรวจสอบสิทธิ์เซสชันปัจจุบัน และสั่งออกจากระบบเซสชันอื่นของบัญชีตัวเองผ่านเว็บแล้ว เริ่มทดลองย้ายแอปที่ใช้ฟังก์ชันเหล่านี้ด้วยข้อมูลจำลองได้
@@ -13,7 +13,10 @@ A portable Formalys core does not import an EMU application.
 
 The [original 0.1.0 study](parity-0.1.md) describes the legacy CLI. Its restrictions
 still matter when invoking that CLI. This comparison also covers the HTTPS studio,
-operator tools and installation kits for Formalys `0.26.0` (tested code `58c6780`; builds on `0.25.0` release `9102d44`, merged into master by [PR #25](https://github.com/emu479p01/formalys/pull/25) at `27476be`).
+operator tools and installation kits for Formalys `0.27.0` (implementation tested
+at `93b6259`, based on the `0.26.0` release `f296a00`). The new
+`sso-preflight` command checks a proposed mapping against existing accounts
+in an offline database. Live SSO remains open.
 The EMU reference is the same inspected source tree at `767906e`, version 1.4.8.
 The numbered sections in the original study give the corresponding EMU source
 paths and test references. Neither product was benchmarked for this update.
@@ -22,13 +25,13 @@ paths and test references. Neither product was benchmarked for this update.
 **Gap** means the EMU capability has no documented equivalent in this release.
 The links point to Formalys contracts or executable checks. No row asserts complete parity.
 
-| # | Workflow | Formalys 0.26.0 | Remaining EMU requirement |
+| # | Workflow | Formalys 0.27.0 | Remaining EMU requirement |
 |---|---|---|---|
 | 1 | Layers | **Partial** · [Versioned shared cores](shared-form-cores.md) with ISV → LOC → DEV → CUS, field provenance and label inheritance | SYS and the wider metadata extension model |
 | 2 | Designer | **Partial** · [Form editing](stable-field-ids.md), stable field IDs, compatible changes with records, [history and restore](../scripts/history-smoke.py) | General metadata authoring, change sets and EMU model exchange |
 | 3 | UI | **Partial** · [HTTPS studio](web.md) with Designer, Records, App Admin, read-only [My access](web.md#my-access-panel-025) and confirmed [Active sessions](web.md#active-sessions-in-my-access-026) self-service session management (`GET /api/my-sessions`, `POST /api/my-sessions/sign-out-others`; [checks](../scripts/my-sessions-smoke.py), [contract](web-contract.md#026-my-sessions)) | EMU page/component model and equivalent navigation for existing applications |
 | 4 | Data lifecycle | **Partial** · [Record CRUD and transfer](records.md), JSON and [CSV preview/import](../scripts/csv-import-smoke.py) | XLSX, entity ZIPs, archive lifecycle, server-side record drafts and full app-data replacement |
-| 5 | Permissions | **Partial** · [App membership and editing grants](../scripts/members-smoke.py), scoped sessions, layer editing rules, read-only [My access](../scripts/my-access-smoke.py) ([0.25 contract](web-contract.md#025-my-access)) and self-service session management (`GET /api/my-sessions`, `POST /api/my-sessions/sign-out-others`; [checks](../scripts/my-sessions-smoke.py), [0.26 contract](web-contract.md#026-my-sessions)) | Role → Duty → Privilege policy, SSO and equivalent executable administration |
+| 5 | Permissions | **Partial** · [App membership and editing grants](../scripts/members-smoke.py), scoped sessions, layer editing rules, read-only [My access](../scripts/my-access-smoke.py) ([0.25 contract](web-contract.md#025-my-access)), self-service session management (`GET /api/my-sessions`, `POST /api/my-sessions/sign-out-others`; [checks](../scripts/my-sessions-smoke.py), [0.26 contract](web-contract.md#026-my-sessions)) and an offline operator [`sso-preflight`](sso-preflight.md) check of planned identity mappings (read-only; no login, linking or network) | Live SSO login and account linking, Role → Duty → Privilege policy and equivalent executable administration |
 | 6 | Encryption | **Gap** · [HTTPS and session controls](web-contract.md) protect access. Audit redaction limits logged content. | Field-level encryption, masking, key management and encrypted record drafts |
 | 7 | Scripts | **Gap** · [Form definitions](web-contract.md) describe fields and validation | User-defined scripts, functions and lifecycle hooks |
 | 8 | Jobs | **Gap** · [Operator commands](portable-cores.md) run on demand | Scheduled archive jobs, queues and background maintenance orchestration |
@@ -39,7 +42,7 @@ The links point to Formalys contracts or executable checks. No row asserts compl
 | 13 | Backup | **Partial** · [Stopped-instance backup verification and recovery](../scripts/test-recovery.sh) | Selective EMU backup components, archive restore and per-app data replacement |
 | 14 | Integrations | **Gap** · The [web API](web-contract.md) serves scoped Formalys workflows | Outbound function HTTP and SMTP services, AI and external view tokens |
 
-## Layer and session access workflow (0.18–0.26)
+## Layer and session access workflow (0.18–0.27)
 
 | Release | Operator, designer or user action | Evidence |
 |---|---|---|
@@ -52,6 +55,7 @@ The links point to Formalys contracts or executable checks. No row asserts compl
 | 0.24 | Find saved label overrides in one scoped read and open Layer history without losing draft edits | [Inventory checks](../scripts/label-overrides-smoke.py) |
 | 0.25 | Inspect the current session's role, effective capabilities and per-layer editing access in a read-only panel without losing draft edits | [My access checks](../scripts/my-access-smoke.py) |
 | 0.26 | Inspect current session expiry and other active session count, and sign out other active sessions after explicit confirmation without rotating keys or losing draft edits | [My sessions checks](../scripts/my-sessions-smoke.py) |
+| 0.27 | Offline operator `sso-preflight` check of a planned SSO mapping plan against existing accounts, with redacted output and no login, linking or database changes (SSO remains open) | [SSO preflight guide](sso-preflight.md) and [valid](../examples/sso-mapping-plan-valid.json) and [invalid](../examples/sso-mapping-plan-invalid.json) synthetic plans |
 
 For example, if LOC explicitly repeats the ISV label **Color**, the LOC list shows
 **Matches inherited**. A DEV patch that only appends a choice does not appear in
@@ -60,6 +64,15 @@ an override requires an authorized edit and a separate save.
 
 ## Evidence and migration gates
 
+- **Verified on synthetic data at `93b6259` for 0.27.0.** All 243 Rust tests,
+  the Designer DOM suite, 19 HTTPS regression suites, seven static HTTPS
+  suites, offline recovery, Home installation, and staged Compose checks passed.
+  The [SSO preflight smoke](../scripts/sso-preflight-smoke.py) passed on the
+  native and static release binaries. The
+  [SSO mapping preflight guide](sso-preflight.md) includes synthetic
+  [valid](../examples/sso-mapping-plan-valid.json) and
+  [invalid](../examples/sso-mapping-plan-invalid.json) plans. Live Docker
+  Engine, real-browser visual QA, live SSO and AI remain open.
 - **Verified on synthetic data at `58c6780` for 0.26.0.** All 222 Rust tests,
   the [Designer DOM suite](../scripts/designer-test.cjs), 19 HTTPS suites including
   [My access](../scripts/my-access-smoke.py) and [My sessions](../scripts/my-sessions-smoke.py),
