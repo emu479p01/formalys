@@ -7,11 +7,20 @@ async fn main() -> std::process::ExitCode {
         .skip(1)
         .map(|s| s.into_string().ok())
         .collect::<Option<Vec<_>>>();
-    match web::run(&args.unwrap_or_default()).await {
+    let args = args.unwrap_or_default();
+    if args == ["--about"] {
+        println!("{}", web::about_json());
+        return std::process::ExitCode::SUCCESS;
+    }
+    match web::run(&args).await {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{}", e.1);
-            std::process::ExitCode::FAILURE
+            if e.1.starts_with("FORMALYS_ACTIVATION_FD") {
+                std::process::ExitCode::from(2)
+            } else {
+                std::process::ExitCode::FAILURE
+            }
         }
     }
 }
