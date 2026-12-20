@@ -1,4 +1,4 @@
-# Formalys Home บน Docker Compose (0.16.0)
+# Formalys Home บน Docker Compose (0.29.0)
 
 คู่มือนี้อ่านจบในตัวเองได้ ไม่ต้องเปิดไฟล์อื่นเพื่อเริ่มใช้งาน
 
@@ -32,9 +32,10 @@
 **2.1 เข้าโฟลเดอร์ชุดติดตั้งและเริ่มบริการ**
 
 ```bash
-sha256sum -c formalys-compose-0.16.0-linux-x86_64.tar.gz.sha256
-tar -xzf formalys-compose-0.16.0-linux-x86_64.tar.gz
-cd formalys-compose-0.16.0-linux-x86_64
+sha256sum -c formalys-compose-0.29.0-linux-x86_64.tar.gz.sha256
+tar -xzf formalys-compose-0.29.0-linux-x86_64.tar.gz
+cd formalys-compose-0.29.0-linux-x86_64
+cp .env.example .env    # ไม่บังคับ ถ้าไม่สร้าง .env จะใช้ค่าเริ่มต้น (หัวข้อ 5A)
 docker compose -p formalys-home up -d --build --wait
 ```
 
@@ -71,7 +72,7 @@ curl --resolve formalys.test:18443:127.0.0.1 \
 {"env":"DEV","instance":"home","origin":"https://formalys.test:18443"}
 ```
 
-ถ้าไม่ผ่าน ให้ดูหัวข้อ 10 ห้ามใช้ `curl -k` หรือ `--insecure` เพื่อข้ามการตรวจใบรับรอง
+ถ้าตั้ง origin อื่นใน `.env` (หัวข้อ 5A) ให้ใช้ชื่อและพอร์ตนั้นแทนในคำสั่งนี้ทุกจุด ถ้าไม่ผ่าน ให้ดูหัวข้อ 10 ห้ามใช้ `curl -k` หรือ `--insecure` เพื่อข้ามการตรวจใบรับรอง
 
 **2.5 เปิดในเบราว์เซอร์ (บนเครื่องโฮสต์เอง)**
 
@@ -117,6 +118,8 @@ docker volume ls | grep formalys-home
 | ลบคอนเทนเนอร์ | `down` | volume ยังอยู่ ใช้ได้ตามปกติ |
 | พิมพ์ key | `exec -T formalys ./formalys-home key` | ดูข้อ 2.2 |
 | ดึง CA | `exec -T formalys cat /data/home/tls/ca.crt` | ดูข้อ 2.3 |
+| ย้าย origin (ขณะหยุด) | `run --rm --no-deps formalys move-origin <NEW>` | ดูหัวข้อ 5A.4 |
+| เริ่ม tunnel (ไม่บังคับ) | `--profile tunnel up -d --wait` | ดูหัวข้อ 5A.3 |
 | ตรวจสอบ backup (ขณะหยุด) | `run --rm --no-deps formalys verify-backup <NAME>` | ดูหัวข้อ 8 (ต้องหยุด `formalys` ก่อน) |
 | เตรียมไฟล์กู้คืน (ขณะหยุด) | `run --rm --no-deps formalys recover <NAME>` | ดูหัวข้อ 8 (ไม่สลับใช้งานอัตโนมัติ) |
 
@@ -126,7 +129,7 @@ docker volume ls | grep formalys-home
 
 ## 5. การเข้าถึงจากเครื่องอื่นผ่าน SSH
 
-บริการฟังเฉพาะ loopback ของโฮสต์ (`127.0.0.1:18443`) จึงต้องใช้ SSH tunnel วิธีเดียวกับชุด native ทุกประการ
+ค่าเริ่มต้นฟังที่ loopback ของโฮสต์ (`127.0.0.1:18443`) จึงต้องใช้ SSH tunnel วิธีเดียวกับชุด native ทุกประการ (ถ้าต้องการ origin สาธารณะ ดูหัวข้อ 5A)
 
 **บนเครื่องโฮสต์ (Home Server)** ไม่ต้องทำอะไรเพิ่ม บริการฟังอยู่แล้ว
 
@@ -153,7 +156,76 @@ ssh -L 127.0.0.1:18443:127.0.0.1:18443 USER@HOME_SERVER
    ```
 5. เปิด `https://formalys.test:18443` ใน profile ที่ทดสอบไว้
 
-ห้ามเปิดพอร์ต 18443 ให้เครือข่ายภายนอก ห้ามตั้ง reverse proxy หรือ port forward อื่น ๆ นอกจาก tunnel นี้
+ห้ามเปิดพอร์ต 18443 ให้เครือข่ายภายนอก ห้ามตั้ง port forward เพิ่มเติม การเข้าถึงจากอินเทอร์เน็ตทำได้ตามหัวข้อ 5A เท่านั้น
+
+---
+
+## 5A. ตั้งค่า origin, โหมด proxy และ Cloudflare Tunnel (0.29.0)
+
+ค่าเริ่มต้นยังเป็น `https://formalys.test:18443` บน loopback ของโฮสต์ หากต้องการชื่อสาธารณะ เช่น `forms.example.com` ให้ตั้งค่าใน `.env` **ก่อนเริ่มบริการครั้งแรก** และดูวิธีย้ายหลังจากนั้นในข้อ 5A.4
+
+> **สถานะ: ยังเป็น DEV sandbox** ใครก็ตามที่เข้าถึง URL จะเห็นหน้าลงชื่อเข้าใช้ ควรใส่ Cloudflare Access หรือ Tailscale ACL ไว้หน้าเสมอ และยังใช้ได้กับข้อมูลสังเคราะห์เท่านั้น
+
+**5A.1 ไฟล์ `.env`**
+
+```bash
+cp .env.example .env
+```
+
+| ตัวแปร | ค่าเริ่มต้น | ความหมาย |
+|---|---|---|
+| `FORMALYS_ORIGIN` | `https://formalys.test:18443` | `https://HOST` หรือ `https://HOST:PORT` ชื่อ DNS ตัวพิมพ์เล็กอย่างน้อยสองส่วน (TLD ใดก็ได้) พอร์ต 443 ไม่รับ ให้เขียนแบบไม่มีพอร์ตแทน ไม่รับ IP address และไม่รับส่วนท้ายสุดที่เป็นตัวเลขล้วน |
+| `FORMALYS_MODE` | `tls` | `tls` ให้บริการ HTTPS ด้วยใบรับรองของ Home, `proxy` ให้บริการ HTTP ธรรมดาสำหรับ reverse proxy บนเครื่องเดียวกัน |
+| `FORMALYS_LISTEN` | `127.0.0.1:18443` | `ADDR:PORT` พอร์ต 1024 ขึ้นไป ต้องระบุเมื่อ origin ไม่มีพอร์ตหรือพอร์ตต่ำกว่า 1024 โหมด `proxy` รับเฉพาะ loopback |
+| `TUNNEL_TOKEN` | placeholder | โทเคนของ Cloudflare Tunnel ใช้เฉพาะ profile `tunnel` **เป็นความลับ ห้าม commit `.env` และห้ามใส่โทเคนจริงในไฟล์ `.env.example`** |
+
+ค่าเหล่านี้ถูกอ่านและบันทึกไว้ในข้อมูลของ Home ตอนเริ่มครั้งแรก หลังจากนั้นบริการใช้ค่าที่บันทึกไว้ ถ้าค่าใน `.env` ไม่ตรงกับที่บันทึกไว้ บริการจะไม่เริ่มและแจ้งข้อผิดพลาด ในเวอร์ชันนี้ยังไม่มีคำสั่งเปลี่ยนโหมดหรือ listen บนข้อมูลที่มีอยู่แล้ว
+
+**5A.2 โหมด proxy**
+
+ตั้ง `FORMALYS_MODE=proxy` และ `FORMALYS_LISTEN=127.0.0.1:18080` แล้วเริ่มบริการตามปกติ Formalys จะรัน `serve-proxy` และตรวจสุขภาพด้วย HTTP ธรรมดาไปยัง listen address โดยส่ง `Host` เป็นชื่อ origin ฝั่ง proxy ต้องส่ง `Host` เดิมต่อไปและให้เบราว์เซอร์เข้าถึงผ่าน HTTPS Formalys ไม่เชื่อ header `X-Forwarded-*`
+
+**5A.3 Cloudflare Tunnel (ไม่บังคับ)**
+
+1. ใน Cloudflare Zero Trust สร้าง tunnel และเพิ่ม public hostname: `forms.example.com` ไปยัง service `http://127.0.0.1:18080`
+2. ตั้ง `FORMALYS_ORIGIN=https://forms.example.com`, `FORMALYS_MODE=proxy`, `FORMALYS_LISTEN=127.0.0.1:18080` และใส่ `TUNNEL_TOKEN` ใน `.env` (ค่าจริงห้าม commit)
+3. เริ่มบริการพร้อม tunnel:
+   ```bash
+   docker compose -p formalys-home --profile tunnel up -d --wait
+   ```
+   คอนเทนเนอร์ `cloudflared` ใช้ image `cloudflare/cloudflared:2026.12.2` แบบ host network จึงเข้าถึง `127.0.0.1:18080` ได้ และไม่มีการเปิดพอร์ตขาเข้า
+4. **แนะนำให้ตั้ง Cloudflare Access** สำหรับ `forms.example.com` และอนุญาตเฉพาะผู้ใช้ที่ต้องการ
+5. ทดสอบ:
+   ```bash
+   curl -sS -H 'Host: forms.example.com' http://127.0.0.1:18080/api/context
+   curl -sS https://forms.example.com/api/context
+   ```
+   ผลที่ถูกต้องคือ `{"env":"DEV","instance":"home","origin":"https://forms.example.com"}`
+
+การใช้ Tailscale Serve หรือ Caddy และขั้นตอนย้าย origin แบบ offline อยู่ใน [docs/public-access.md](../../docs/public-access.md) ซึ่งเป็นภาษาอังกฤษ
+
+**5A.4 ย้าย origin ของข้อมูลที่มีอยู่ (`move-origin`)**
+
+คำสั่งนี้เปลี่ยน origin ที่บันทึกไว้เมื่อบริการหยุดอยู่เท่านั้น จะเพิกถอน session ทั้งหมด แต่คีย์เข้าใช้งานยังใช้ได้ โหมดและ listen ไม่เปลี่ยน ถ้าชื่อโฮสต์เปลี่ยนในโหมด `tls` ระบบจะสร้าง CA และใบรับรองใหม่ ต้องดึง `ca.crt` ใหม่ตามหัวข้อ 2.3 backup ที่สร้างก่อนย้ายยังมี origin เดิม `verify-backup` และ `recover` ยังรับได้และแสดงหมายเหตุ สำเนาที่กู้คืนต้องรัน `formalys-web origin-move` ก่อนนำไปใช้
+
+1. หยุดบริการและสำรองข้อมูล:
+   ```bash
+   docker compose -p formalys-home stop formalys
+   docker compose -p formalys-home run --rm --no-deps formalys backup
+   ```
+2. แก้ `.env` เป็น `FORMALYS_ORIGIN=https://forms.example.com` (แก้ก่อนหรือหลังคำสั่งย้ายก็ได้) แล้วรันคำสั่งย้าย:
+   ```bash
+   docker compose -p formalys-home run --rm --no-deps formalys move-origin https://forms.example.com
+   ```
+3. เริ่มบริการ:
+   ```bash
+   docker compose -p formalys-home up -d --wait
+   ```
+4. ถ้าโหมดเป็น `tls` และชื่อเปลี่ยน ให้ดึง `ca.crt` ใหม่ตามหัวข้อ 2.3 แล้วทดสอบตามหัวข้อ 2.4 ด้วย origin ใหม่
+
+ระหว่างย้าย `FORMALYS_ORIGIN` จะเป็น origin เดิมหรือ origin ใหม่ก็ได้ แต่ก่อน `up` ครั้งถัดไปต้องเป็น origin ใหม่ ไม่อย่างนั้นการเริ่มจะถูกปฏิเสธ ให้แก้ `.env` แล้วลองใหม่
+
+healthcheck ของ Compose เรียก `entrypoint.sh health` ซึ่งใช้ได้ทั้งโหมด `tls` และ `proxy` และ `cloudflared` เปิด metrics ไว้ที่ `127.0.0.1:20241` เท่านั้น
 
 ---
 
@@ -164,6 +236,7 @@ ssh -L 127.0.0.1:18443:127.0.0.1:18443 USER@HOME_SERVER
 - `server.key` เป็นความลับ ห้ามคัดลอกออกจากคอนเทนเนอร์หรือ volume และห้ามนำไปไว้ในอิมเมจหรือ git
 - เครื่องที่จะเชื่อถือบริการนี้ต้องนำเข้าเฉพาะ `ca.crt` เข้า browser profile ทดสอบเท่านั้น ห้ามนำเข้าไฟล์อื่น
 - ระบบไม่ออกใบรับรองใหม่ให้อัตโนมัติ เมื่อใบรับรองเซิร์ฟเวอร์หมดอายุ ผู้ดูแลต้องตัดสินใจเองว่าจะเริ่ม instance ใหม่ด้วย volume ใหม่หรือไม่ (ดูข้อจำกัดในหัวข้อ 11)
+- ถ้า `move-origin` เปลี่ยนชื่อโฮสต์ในโหมด `tls` ระบบจะสร้าง CA และใบรับรองใหม่ ต้องดึง `ca.crt` ใหม่และนำเข้า profile ทดสอบอีกครั้ง
 - ห้ามปิดการตรวจใบรับรองทุกกรณี ไม่ว่าจะใช้ `curl -k`, `--insecure` หรือสวิตช์ของเบราว์เซอร์
 
 ---
@@ -220,7 +293,7 @@ docker compose -p formalys-home cp formalys:/data/home/backups/. ./offhost-backu
 
 ### 8.1 เงื่อนไขและรูปแบบชื่อ backup
 
-- ต้องเป็น Home ที่ `init` ไว้แล้ว และ**หยุดบริการอยู่เท่านั้น** คำสั่งจะถือ lock ของ launcher และปฏิเสธหากเซิร์ฟเวอร์ยังทำงานอยู่ มี PID ที่ยังทำงาน หรือพอร์ต `127.0.0.1:18443` ยังถูกใช้งาน
+- ต้องเป็น Home ที่ `init` ไว้แล้ว และ**หยุดบริการอยู่เท่านั้น** คำสั่งจะถือ lock ของ launcher และปฏิเสธหากเซิร์ฟเวอร์ยังทำงานอยู่ มี PID ที่ยังทำงาน หรือพอร์ต listen ที่บันทึกไว้ (ค่าเริ่มต้น `127.0.0.1:18443`) ยังถูกใช้งาน
 - `<NAME>` ต้องเป็น**ชื่อโฟลเดอร์ basename เท่านั้น** ใต้ `/data/home/backups/` ตามรูปแบบ `formalys-YYYYMMDDTHHMMSSZ` (อาจมี `-<ตัวเลข>` ต่อท้าย เช่น `formalys-20261219T060000Z` หรือ `formalys-20261219T060000Z-12345`) ระบบปฏิเสธ path ที่มี `/`, `..` หรือ symlink
 
 ```bash
@@ -231,7 +304,7 @@ docker compose -p formalys-home run --rm --no-deps formalys recover formalys-202
 
 ### 8.2 การทำงานของ `verify-backup <NAME>` และ `recover <NAME>`
 
-- **`verify-backup <NAME>`**: ตรวจเฉพาะไฟล์ `/data/home/backups/<NAME>/formalys.db` โดยคัดลอกไปตรวจในไฟล์ชั่วคราวส่วนตัวด้วย Python 3 stdlib (`sqlite3`) และปฏิเสธหากพบ symlink, ไฟล์ไม่ปกติ, ไฟล์แปลกปลอม, ไฟล์ sidecar ของ SQLite (`-wal`, `-shm`, `-journal`), ฐานข้อมูลเสียหาย (`integrity_check` / `foreign_key_check` ไม่ผ่าน), schema ไม่ตรงกับ `formalys-web` ที่ใช้งานอยู่ (ใช้ schema 9 สำหรับ 0.19, schema 8 สำหรับ 0.18, schema 7 สำหรับ 0.17 และ schema 6 สำหรับ 0.13 ถึง 0.16) หรือตารางไม่ครบ (`web_identity`, `forms`, `principals`, `sessions`, `events`, `records`, `catalogs`, `import_previews`, `form_history` และ `saved_views` ใน schema 6), ฟอร์มปัจจุบันไม่สอดคล้องกับ `form_history`, ตัวตน Home ไม่ตรง (`home`, `DEV`, `https://formalys.test:18443`) หรือ digest ของคีย์ `alice` (`designer`, `inventory`) ไม่ตรงกับ**คีย์ปัจจุบัน** (`/data/home/alice-designer.key`)
+- **`verify-backup <NAME>`**: ตรวจเฉพาะไฟล์ `/data/home/backups/<NAME>/formalys.db` โดยคัดลอกไปตรวจในไฟล์ชั่วคราวส่วนตัวด้วย Python 3 stdlib (`sqlite3`) และปฏิเสธหากพบ symlink, ไฟล์ไม่ปกติ, ไฟล์แปลกปลอม, ไฟล์ sidecar ของ SQLite (`-wal`, `-shm`, `-journal`), ฐานข้อมูลเสียหาย (`integrity_check` / `foreign_key_check` ไม่ผ่าน), schema ไม่ตรงกับ `formalys-web` ที่ใช้งานอยู่ (ใช้ schema 9 สำหรับ 0.19, schema 8 สำหรับ 0.18, schema 7 สำหรับ 0.17 และ schema 6 สำหรับ 0.13 ถึง 0.16) หรือตารางไม่ครบ (`web_identity`, `forms`, `principals`, `sessions`, `events`, `records`, `catalogs`, `import_previews`, `form_history` และ `saved_views` ใน schema 6), ฟอร์มปัจจุบันไม่สอดคล้องกับ `form_history`, ตัวตน Home ไม่ตรง (`home`, `DEV` และ origin ที่บันทึกไว้ ค่าเริ่มต้นคือ `https://formalys.test:18443`) หรือ digest ของคีย์ `alice` (`designer`, `inventory`) ไม่ตรงกับ**คีย์ปัจจุบัน** (`/data/home/alice-designer.key`)
   - **ไม่แก้ไข**ไฟล์ backup ต้นทางและไม่แก้ไขฐานข้อมูลที่ใช้งานอยู่ และไม่พิมพ์ความลับหรือข้อมูลดิบจากฐานข้อมูลลง log
 - **`recover <NAME>`**: รันการตรวจทั้งหมดเหมือน `verify-backup <NAME>` แล้วสร้างไฟล์ฐานข้อมูลใหม่ที่ทำความสะอาดแล้ว**เฉพาะที่** `/data/home/recovered/<NAME>/formalys.db` (สิทธิ์ `0600` ภายในไดเรกทอรีส่วนตัว `0700`)
   - **ไม่เขียนทับ**: ปฏิเสธหาก `/data/home/recovered/<NAME>` มีอยู่แล้ว
@@ -273,6 +346,8 @@ docker compose -p formalys-home run --rm --no-deps formalys recover formalys-202
 5. ตรวจสุขภาพตามข้อ 2.4 และลงชื่อเข้าใช้ด้วย key เดิม
 6. เก็บ backup ไว้จนกว่าจะยืนยันว่า Home instance ใช้งานได้ปกติ
 
+**การอัปเกรดจาก 0.28 เป็น 0.29** ไม่มีการเปลี่ยน schema (ยังเป็น web schema 10) ข้อมูลเดิมที่ยังไม่มีไฟล์ตั้งค่าจะใช้ค่าเริ่มต้นเดิม ให้หยุดบริการและสำรองข้อมูลก่อน แล้วแทนที่ไฟล์ในชุดติดตั้งด้วยชุด 0.29 ไม่ต้องแก้ volume หากต้องการเปลี่ยน origin ให้ใช้หัวข้อ 5A.4
+
 **การอัปเกรดจาก 0.18 เป็น 0.19** เมื่อเปิดฐานข้อมูลด้วยไบนารี 0.19 ครั้งแรก ระบบจะอัปเกรด schema 8 เป็น 9 ในธุรกรรมเดียว การผูก Core และข้อมูลของแต่ละแอปยังอยู่ครบ ให้หยุดบริการและเก็บ backup พร้อมชุด Compose 0.18 ก่อนอัปเกรด ใช้ชุด 0.18 ตรวจและกู้คืน backup ก่อนอัปเกรด หลังตรวจแอปในชุด 0.19 แล้วให้สร้างและตรวจ backup ใหม่ การย้อนเวอร์ชัน Core ของแอปใน 0.19 ใช้คำสั่ง preview และ apply ของผู้ดูแลระบบ
 
 **การอัปเกรดจาก 0.17 เป็น 0.18** เมื่อเปิดบริการด้วย image 0.18 ครั้งแรก ฐานข้อมูลจะอัปเกรดจาก schema 7 เป็น 8 ในธุรกรรมเดียว ฟอร์มเดิมยังทำงานแยกกันจนกว่าผู้ดูแลจะผูกกับ core และยังใช้ ID ฟิลด์ ข้อมูล ประวัติ มุมมองที่บันทึกไว้ และสิทธิ์เดิม เก็บ backup ก่อนอัปเกรดและชุด Compose 0.17 สำหรับกู้คืน แล้วสร้าง backup ใหม่สำหรับชุด 0.18 หลังตรวจข้อมูล
@@ -299,6 +374,7 @@ docker compose -p formalys-home run --rm --no-deps formalys recover formalys-202
 | `curl` ได้ใบรับรองไม่ถูกต้อง | ใช้ `ca.crt` ที่ดึงจากคอนเทนเนอร์ปัจจุบัน ไม่ใช่ไฟล์จากชุดอื่น และ `--resolve` ตรงกับชื่อ `formalys.test:18443` |
 | เบราว์เซอร์แจ้งว่าไม่น่าเชื่อถือ | ตรวจว่า import เฉพาะ `ca.crt` ใน profile ทดสอบ และ hosts มีบรรทัด `127.0.0.1 formalys.test` |
 | ข้อมูลหายหรือ key ไม่ตรง | ตรวจว่าใช้ `-p formalys-home` และ `docker volume ls` มี `formalys-home_state` ตัวเดียว ห้ามสร้าง volume ใหม่ทับเอง |
+| `up` แจ้งว่า origin หรือโหมดไม่ตรงกับที่บันทึก | ค่าใน `.env` ไม่ตรงกับค่าที่บันทึกไว้ ให้แก้ `.env` ให้ตรงกับค่าเดิม หรือย้าย origin ตามหัวข้อ 5A.4 |
 | หลังรีบูตเครื่องบริการไม่ทำงาน | `docker compose -p formalys-home up -d --wait` (ไม่ต้องรัน `init` ซ้ำ) |
 
 ---
@@ -306,9 +382,10 @@ docker compose -p formalys-home run --rm --no-deps formalys recover formalys-202
 ## 11. ความปลอดภัยและขอบเขต
 
 **ขอบเขตการเข้าถึง**
-- บริการใช้ `network_mode: host` และฟังเฉพาะ `127.0.0.1:18443` ไม่มี `ports:` ที่เปิดให้เครือข่าย
+- บริการใช้ `network_mode: host` และไม่มี `ports:` ที่เปิดให้เครือข่าย ค่าเริ่มต้นฟังที่ `127.0.0.1:18443` ค่าอื่นตั้งได้เฉพาะผ่าน `FORMALYS_LISTEN` ตามหัวข้อ 5A
 - ไม่มีการปิดการตรวจ TLS ในทุกเส้นทาง
-- การเข้าถึงจากภายนอกทำได้ผ่าน SSH tunnel ตามหัวข้อ 5 เท่านั้น
+- การเข้าถึงจากภายนอกทำได้ผ่าน SSH tunnel ตามหัวข้อ 5 หรือ origin สาธารณะตามหัวข้อ 5A เท่านั้น origin สาธารณะยังเป็น DEV sandbox จึงควรใส่ Cloudflare Access หรือ Tailscale ACL ไว้หน้า
+- ไฟล์ `.env` และ `TUNNEL_TOKEN` เป็นความลับ ห้าม commit และห้ามวางในแชท
 
 **ความลับและ build context**
 - `.dockerignore` และ build context แบบ allowlist ทำให้ไฟล์ key ฐานข้อมูล ใบรับรอง และ backup ไม่ถูกส่งเข้า image
@@ -340,6 +417,8 @@ docker compose -p formalys-home run --rm --no-deps formalys recover formalys-202
 
 ## 12. สถานะการตรวจสอบ
 
+ณ การปล่อย 0.29.0 ผ่านการทดสอบบนข้อมูลสังเคราะห์ดังนี้ `scripts/test-home.sh` (รวม proxy mode และ move-origin กับ package จริง), `scripts/public-origin-smoke.py`, `scripts/test-recovery.sh` และ `scripts/test-compose.sh` ในส่วนที่ไม่ต้องใช้ Docker (ตรวจ checksum, โครงสร้าง และรายการไฟล์ 9 ไฟล์) เครื่องทดสอบไม่มี Docker Engine จึงยังไม่ได้ทดสอบ `docker compose config`, การรันคอนเทนเนอร์จริง และ Cloudflare Tunnel จริง รวมถึงการทดสอบผ่านเบราว์เซอร์จริง
+
 ณ การปล่อย 0.7.0 การตรวจในสภาพแวดล้อมที่ไม่มี Docker daemon ครอบคลุม `scripts/test-recovery.sh` (ทดสอบ `verify-backup` และ `recover` ของ `formalys-home` ในไดเรกทอรีชั่วคราวส่วนตัว), การทดสอบ entrypoint จาก path ที่ stage ไว้โดยตรง และการตรวจ `docker compose config` ส่วนการทดสอบ `docker compose up`, `run` (`backup`, `verify-backup`, `recover`) และ `scripts/test-compose.sh` บนเครื่องที่มี Docker Engine จริงยังไม่ได้รันในรอบนี้ ก่อนใช้งานจริงให้ทำขั้นตอนเหล่านี้บนเครื่องทดสอบก่อนเสมอ
 
 ---
@@ -349,6 +428,6 @@ docker compose -p formalys-home run --rm --no-deps formalys recover formalys-202
 สำหรับผู้พัฒนาที่จะ build package เอง (รายละเอียดคำสั่งอยู่ที่ root `README.md`)
 
 - ต้องมี `formalys-web` เป็นไบนารีสถิต (static) สำหรับ Linux x86_64 ที่ build จากซอร์สด้วย `--locked`
-- ใช้สคริปต์ `scripts/package-compose.sh BINARY VERSION OUTPUT_DIR` เพื่อสร้างไฟล์ `formalys-compose-0.16.0-linux-x86_64.tar.gz` และ checksum (โครงสร้างไฟล์ทั้ง 7 ไฟล์ใน archive ไม่เปลี่ยนจาก 0.6.0)
+- ใช้สคริปต์ `scripts/package-compose.sh BINARY VERSION OUTPUT_DIR` เพื่อสร้างไฟล์ `formalys-compose-0.29.0-linux-x86_64.tar.gz` และ checksum archive มี 9 ไฟล์ ได้แก่ `compose.yaml`, `Dockerfile`, `.dockerignore`, `.env.example`, `entrypoint.sh`, `README.md`, `LICENSE`, `formalys-home` และ `formalys-web`
 - ใช้สคริปต์ `scripts/test-compose.sh ARCHIVE` เพื่อตรวจ package และ `scripts/test-recovery.sh BINARY` เพื่อตรวจคำสั่ง `verify-backup` และ `recover` ก่อนนำไปใช้
 - ห้ามนำไบนารีหรือ state ที่ build ไว้ในเครื่องพัฒนาไปใส่ใน git

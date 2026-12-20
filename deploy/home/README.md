@@ -10,7 +10,7 @@ synthetic **DEV** Formalys instance:
 
 The launcher uses a sibling `formalys-web` binary and the host tools
 `python3`, OpenSSL, `curl` and `flock`. It works with Formalys **0.3**, **0.4**,
-**0.5**, **0.6**, **0.7**, **0.8**, **0.9**, **0.10**, **0.11**, **0.12**, **0.13**, **0.14**, **0.15** and **0.16** `formalys-web` binaries that keep the `init` /
+**0.5**, **0.6**, **0.7**, **0.8**, **0.9**, **0.10**, **0.11**, **0.12**, **0.13**, **0.14**, **0.15**, **0.16** and **0.29** `formalys-web` binaries that keep the `init` /
 `issue` / `serve` CLI and public `GET /api/context`. The 0.8.0 change (printable
 record reports) and the 0.9.0 change (CSV export of record reports) and the 0.10.0 change (record summary charts) and the 0.11.0 change (record sorting) and the 0.12.0 change (value filter from the report summary) are in the web studio only; those launcher commands are unchanged. The 0.13.0 change (saved views) and the 0.14.0 change (CSV record import, which stays on web schema 6 and reuses `import_previews` without a database migration) are in the web studio; the 0.15.0 change (DEV app-admin viewer create, rotate key and remove via `POST /api/members/manage`, still on web schema 6 with no migration) is also web-studio-only. The 0.16.0 change (compatible Designer field changes while records exist, still on web schema 6 with no migration) is also web-studio-only. The same launcher works without changes through 0.16.0, and `start`, `stop` and `backup` keep the same names and arguments. The 0.7.0 `verify-backup`
 and `recover` commands run inside the launcher via embedded Python 3 stdlib and
@@ -20,7 +20,13 @@ Docker, does not talk to EMU, and does not require `sudo` or any system file
 edits.
 
 This is a local synthetic sandbox. It is not production hosting, not a public
-listener, and not an EMU migration.
+listener by default, and not an EMU migration. Version 0.29.0 adds a
+configurable origin, a proxy mode and an offline origin move, so the same kit can
+sit behind a public name. Read [public access](../../docs/public-access.md)
+before you expose it; the sandbox limits still apply.
+
+Proxy mode (`serve-proxy`) and `move-origin` (`origin-move`) need the 0.29
+`formalys-web` binary.
 
 ## Kit layout
 
@@ -35,6 +41,43 @@ formalys-web
 `formalys-home` looks for `formalys-web` beside itself.
 
 Optional: keep this `README.md` with the kit.
+
+## Origin, mode and listen address (0.29.0)
+
+`init` reads three settings from the environment and stores them in
+`$FORMALYS_HOME/config` (mode `0600`). Later commands use the stored values.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `FORMALYS_ORIGIN` | `https://formalys.test:18443` | `https://HOST` or `https://HOST:PORT`. HOST is a lowercase DNS name with at least two labels, of any TLD. IP literals, port `443`, uppercase letters, paths and an all-numeric last label are refused. |
+| `FORMALYS_MODE` | `tls` | `tls` serves HTTPS with the state's certificate through `serve`. `proxy` serves plain HTTP through `serve-proxy` for a proxy on the same host. |
+| `FORMALYS_LISTEN` | `127.0.0.1:<origin port>`, or `127.0.0.1:18443` without a port | `ADDR:PORT` with an IP literal and a port of 1024 or more. Required when the origin has no port or its port is below 1024. Proxy mode accepts loopback only. |
+
+Rules:
+
+- If `FORMALYS_ORIGIN`, `FORMALYS_MODE` or `FORMALYS_LISTEN` is set and differs
+  from the stored value, the launcher stops with an error. For an origin
+  change, use `move-origin NEW`, and only while the server is stopped.
+- State created before 0.29 has no config file. The launcher then uses the
+  default origin, `tls` and `127.0.0.1:18443`.
+- Mode and listen address are fixed at `init`. This release has no command to
+  change them. Use a new state directory and restore the data with the offline
+  backup and recovery commands.
+- In `proxy` mode, `start` runs `serve-proxy --listen ADDR:PORT`. `status` and
+  the health check use plain HTTP to the listen address with the origin
+  authority in `Host`. In `tls` mode they use verified HTTPS with `tls/ca.crt`.
+- X-Forwarded headers are never trusted. Host and Origin must match the stored
+  origin exactly.
+
+Example: a public name behind a proxy on the same host.
+
+```bash
+FORMALYS_ORIGIN=https://forms.example.com \
+FORMALYS_MODE=proxy \
+FORMALYS_LISTEN=127.0.0.1:18080 \
+./formalys-home init
+./formalys-home start
+```
 
 ## State directory
 
@@ -75,15 +118,17 @@ Run these on the Home Server from the kit directory:
 | Command | Behaviour |
 |---|---|
 | `init` | Create the database, local TLS material and the initial `alice` designer key for `inventory`. Safe to re-run: existing state is left unchanged. |
-| `start` | Start `formalys-web serve` detached on `127.0.0.1:18443`. After a reboot, run `start` again. |
-| `status` | If the owned process is running, fetch `GET /api/context` with verified HTTPS. |
+| `start` | Start `formalys-web serve` (TLS mode) or `serve-proxy` (proxy mode) detached on the stored listen address, by default `127.0.0.1:18443`. After a reboot, run `start` again. |
+| `status` | If the owned process is running, fetch `GET /api/context`: with verified HTTPS in `tls` mode, or over plain HTTP to the listen address in `proxy` mode. |
 | `stop` | Signal the server only after verifying the owned PID, `/proc` start time, executable and exact database path. |
 | `backup` | Copy the stopped database, and any SQLite sidecar files, into a new `backups/formalys-<UTC time>` directory under the state directory. Refuses while the server or its port is live. Unchanged in 0.7.0. |
 | `verify-backup NAME` | Verify a trusted stopped backup whose schema matches the sibling binary at `$FORMALYS_HOME/backups/NAME/formalys.db` using a private scratch copy without modifying the backup or live database. Refuses while the server or port `18443` is live. |
 | `recover NAME` | Run all `verify-backup` checks and publish a cleaned `0600` database only to `$FORMALYS_HOME/recovered/NAME/formalys.db` (no overwrite, no automatic activation). Clears sessions, import previews and pending core change previews in the copy only. |
+| `move-origin NEW` | Stopped instance only. Store a new origin in `config`, rebind the database, revoke every session and keep all access keys valid. Mode and listen address are unchanged. In `tls` mode a host change regenerates the local CA and certificate, so reinstall `tls/ca.crt`. A backup taken before the move keeps the old origin; `verify-backup` and `recover` still accept it with a note. `FORMALYS_ORIGIN` may hold the old or the new origin during the move. |
+| `health` | Exit 0 when the live `/api/context` matches this instance (TLS or proxy mode). No lock and no pid checks; the Compose healthcheck uses it. |
 | `key` | Print the local designer key. This is the only command that prints the key. |
 
-`status` uses:
+`status` uses this curl call for the default origin:
 
 ```bash
 curl --resolve formalys.test:18443:127.0.0.1 \
@@ -114,8 +159,8 @@ data only. `backup` itself is unchanged.
 
 - The Home state directory must already be initialized and **stopped**. Both
   commands hold the launcher lock (`$FORMALYS_HOME/lock`) and refuse if the
-  owned server is running, a PID record points to a live process, or
-  `127.0.0.1:18443` has an active listener.
+  owned server is running, a PID record points to a live process, or the
+  configured listen address (by default `127.0.0.1:18443`) has an active listener.
 - `NAME` must be the **basename only** of a directory under
   `$FORMALYS_HOME/backups/`, matching `formalys-YYYYMMDDTHHMMSSZ` with an
   optional `-<digits>` suffix (for example `formalys-20261219T060000Z` or
@@ -205,6 +250,24 @@ If you decide to activate a recovered copy:
   backups containing SQLite sidecars (`-wal`, `-shm`, `-journal`) are rejected.
 - **Database only**: `verify-backup` and `recover` do not check or recover TLS
   certificates, `server.key` or `alice-designer.key`.
+
+## Manual upgrade from 0.28 to 0.29 with the same state
+
+Formalys 0.29.0 stays on **web schema 10**, so there is no database migration.
+Existing state has no `config` file. The launcher then keeps the default origin,
+`tls` mode and `127.0.0.1:18443`, so an unchanged default installation needs no
+changes to its state.
+
+1. Run `./formalys-home stop`, then confirm with `./formalys-home status`.
+2. Run `./formalys-home backup` and keep the backup, the 0.28 kit and the 0.28 binary.
+3. Copy the 0.29 `formalys-home` and `formalys-web` into the kit directory and
+   make them executable. Do not edit the state directory.
+4. Run `./formalys-home start`, then `./formalys-home status`. For the default
+   origin it must return `{"env":"DEV","instance":"home","origin":"https://formalys.test:18443"}`.
+
+To use a new origin, run `move-origin` while stopped (see the commands table).
+Rolling back after `move-origin` means restoring the backup taken before the
+move with the 0.28 kit, because the 0.28 launcher only knows the default origin.
 
 ## Manual upgrade from 0.18 to 0.19 with the same state
 
@@ -319,7 +382,7 @@ Use this to move the Home kit from a 0.4 `formalys-web` to a 0.5, 0.6 or 0.7 bin
 
 ## Open the studio on the Home Server
 
-The server listens only on IPv4 loopback. On the Home Server itself,
+By default the server listens only on IPv4 loopback. On the Home Server itself,
 `formalys.test` must resolve to `127.0.0.1` for a browser. The launcher does
 not edit `/etc/hosts` or any trust store.
 
@@ -388,9 +451,12 @@ The expected JSON is:
 
 - Synthetic data only. Do not load customer records, real credentials or EMU
   databases.
-- Loopback only. Do not publish port `18443`, add a tunnel, or bind a public
-  interface.
-- One home instance per machine, because the origin and port are fixed.
+- Default loopback only. Publishing the origin is a separate decision: follow
+  [public access](../../docs/public-access.md), keep Cloudflare Access or
+  Tailscale ACLs in front of it, and remember that anyone who reaches the
+  sign-in page can try to sign in.
+- One Home instance per state directory. The origin is stored at `init` and
+  changes only through `move-origin`.
 - The CA private key is discarded after signing. `init` will not mint a
   replacement certificate. If the server certificate expires, keep a stopped
   backup and initialize a new `FORMALYS_HOME`.

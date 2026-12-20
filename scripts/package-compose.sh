@@ -2,11 +2,11 @@
 # Package a static Linux x86-64 formalys-web binary with the Docker Compose
 # kit into a versioned archive and an adjacent SHA-256 file.
 #
-# The archive holds exactly eight files in one flat folder: compose.yaml,
-# Dockerfile, .dockerignore, entrypoint.sh and README.md from deploy/compose/,
-# LICENSE (repository root), formalys-home (deploy/home) and the supplied
-# formalys-web binary. It
-# never includes state, databases, keys, certificates or other private files.
+# The archive holds exactly nine files in one flat folder: compose.yaml,
+# Dockerfile, .dockerignore, .env.example, entrypoint.sh and README.md from
+# deploy/compose/, LICENSE (repository root), formalys-home (deploy/home) and
+# the supplied formalys-web binary. It never includes state, databases, keys,
+# certificates, a real .env file or other private files.
 #
 # Usage: scripts/package-compose.sh BINARY VERSION OUTPUT_DIR
 #   BINARY      path to the built static formalys-web executable (Linux x86-64)
@@ -53,10 +53,11 @@ compose_yaml="$compose_dir/compose.yaml"
 dockerfile="$compose_dir/Dockerfile"
 dockerignore="$compose_dir/.dockerignore"
 entrypoint="$compose_dir/entrypoint.sh"
+env_example="$compose_dir/.env.example"
 readme="$compose_dir/README.md"
 license="$repo/LICENSE"
 
-for path in "$compose_yaml" "$dockerfile" "$dockerignore" "$entrypoint" "$readme" "$license" "$launcher"; do
+for path in "$compose_yaml" "$dockerfile" "$dockerignore" "$entrypoint" "$env_example" "$readme" "$license" "$launcher"; do
   [[ -f $path ]] || die "missing required file: $path"
 done
 
@@ -75,12 +76,13 @@ cp -L -- "$compose_yaml" "$pkg/compose.yaml"
 cp -L -- "$dockerfile" "$pkg/Dockerfile"
 cp -L -- "$dockerignore" "$pkg/.dockerignore"
 cp -L -- "$entrypoint" "$pkg/entrypoint.sh"
+cp -L -- "$env_example" "$pkg/.env.example"
 cp -L -- "$readme" "$pkg/README.md"
 cp -L -- "$license" "$pkg/LICENSE"
 cp -L -- "$launcher" "$pkg/formalys-home"
 cp -L -- "$binary" "$pkg/formalys-web"
 chmod 0755 "$pkg/formalys-web" "$pkg/formalys-home" "$pkg/entrypoint.sh"
-chmod 0644 "$pkg/compose.yaml" "$pkg/Dockerfile" "$pkg/.dockerignore" "$pkg/README.md" "$pkg/LICENSE"
+chmod 0644 "$pkg/compose.yaml" "$pkg/Dockerfile" "$pkg/.dockerignore" "$pkg/.env.example" "$pkg/README.md" "$pkg/LICENSE"
 
 # Deterministic archive: sorted names, root ownership, fixed mtime, no gzip name.
 tar --sort=name --owner=0 --group=0 --numeric-owner \
@@ -90,6 +92,7 @@ tar --sort=name --owner=0 --group=0 --numeric-owner \
 expected=$(printf '%s\n' \
   "$name/" \
   "$name/.dockerignore" \
+  "$name/.env.example" \
   "$name/Dockerfile" \
   "$name/LICENSE" \
   "$name/README.md" \
@@ -98,7 +101,7 @@ expected=$(printf '%s\n' \
   "$name/formalys-home" \
   "$name/formalys-web" | sort)
 listed=$(tar -tzf "$stage/$archive" | sort)
-[[ $listed == "$expected" ]] || die "archive contents are not the expected eight files"
+[[ $listed == "$expected" ]] || die "archive contents are not the expected nine files"
 
 (cd -- "$stage" && sha256sum -- "$archive") > "$stage/$archive.sha256"
 

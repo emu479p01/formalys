@@ -14,10 +14,12 @@ For versioned ISV definitions and app-specific Designer permissions, see
 
 ## Prerequisites and trusted local HTTPS
 
-`formalys-web` binds IPv4 `127.0.0.1` on the explicit nondefault unprivileged
-port in `ORIGIN`. Use a lowercase `.test` hostname that resolves to `127.0.0.1`
-on this machine (for example through `/etc/hosts` or a local resolver), with a
-separate host per environment:
+By default `formalys-web` binds IPv4 `127.0.0.1` on the port in `ORIGIN`. For
+local work, use a lowercase `.test` hostname that resolves to `127.0.0.1` on
+this machine (for example through `/etc/hosts` or a local resolver), with a
+separate host per environment. From 0.29 the origin may also be a real domain,
+with or without a port, and `--listen` or `serve-proxy` chooses where the
+server listens; see [Public access](public-access.md).
 
 | `ENV` | Example `ORIGIN` |
 |---|---|

@@ -2,6 +2,8 @@
 
 [Formalys vs EmuFramework — coverage, gaps and verification](docs/parity.md)
 
+Formalys 0.29.0 lets the Home instance sit behind a public name. `ORIGIN` may now be any lowercase DNS name with an optional port, and `.test` still works. Port `443` is refused, so write the origin without a port. `formalys-web serve CERT KEY --listen ADDR:PORT` binds a chosen TLS address, and `formalys-web serve-proxy` serves plain HTTP on loopback for a proxy on the same host. `origin-move NEW_ORIGIN` changes a stopped instance's origin and revokes all sessions while keys stay valid. The Home launcher and the Compose kit read `FORMALYS_ORIGIN`, `FORMALYS_MODE` (`tls` or `proxy`) and `FORMALYS_LISTEN` at init and store them, and the Compose kit has an optional Cloudflare Tunnel profile. Host and Origin are still matched exactly, and forwarding headers are never trusted. Web schema stays 10 with no migration. This is still a DEV sandbox: anyone who reaches a public URL reaches the sign-in page, so put Cloudflare Access or Tailscale ACLs in front of it and keep to synthetic data. See [public access recipes](docs/public-access.md).
+
 Formalys 0.28.0 adds operator-only **SSO account links** (F-001 phase 2). `formalys-web sso-link-apply` stores links from a `formalys.sso-mapping-plan.v1` plan, all or nothing, only for rows that pass the preflight checks and the two link checks. `sso-link-list` shows redacted links, and `sso-link-revoke` removes one. Every change is audited. My access shows a read-only **Corporate sign-in** row. There is **no SSO login yet**, and the web schema moves to 10. See [SSO account links](docs/sso-links.md).
 
 Formalys 0.27.0 adds an offline, operator-only, strictly read-only **`sso-preflight`** CLI check (F-001 phase 1). `formalys-web sso-preflight DB INSTANCE DEV|UAT|PROD https://HOST.test:PORT < plan.json` validates a `formalys.sso-mapping-plan.v1` plan against an existing schema 9 database and reports, in redacted JSON, which planned external identity mappings are ready and which would fail (duplicates, unknown or moved accounts, role mismatches). It never links accounts, changes login, makes network calls or writes to the database, and live SSO remains open. See [SSO mapping preflight](docs/sso-preflight.md) and the synthetic [valid mapping plan](examples/sso-mapping-plan-valid.json).
@@ -41,7 +43,7 @@ Formalys 0.16.0 lets a `DEV` designer save compatible form changes while records
 
 ## Home Server with Docker Compose
 
-An optional Docker Compose kit runs the Home instance on Linux x86_64 with rootful Docker. The service uses host networking, listens only on `127.0.0.1:18443`, and keeps its state in the named volume `formalys-home_state`. Read the [Compose quickstart and operations guide](deploy/compose/README.md) (Thai) for setup, SSH access, the CA certificate, backup, verification, recovery, restore and upgrades. The native launcher in [deploy/home](deploy/home/README.md) keeps separate state and supports the same offline `verify-backup` and `recover` commands.
+An optional Docker Compose kit runs the Home instance on Linux x86_64 with rootful Docker. The service uses host networking, listens on `127.0.0.1:18443` unless `FORMALYS_LISTEN` says otherwise, and keeps its state in the named volume `formalys-home_state`. Read the [Compose quickstart and operations guide](deploy/compose/README.md) (Thai) for setup, SSH access, the CA certificate, backup, verification, recovery, restore and upgrades. The native launcher in [deploy/home](deploy/home/README.md) keeps separate state and supports the same offline `verify-backup` and `recover` commands.
 
 ### Build the Compose kit
 
@@ -51,18 +53,18 @@ Requirements: a stable Rust toolchain, a Linux x86_64 host, and the repository s
 # Install musl-tools and binutils on the Linux amd64 build host first.
 rustup target add x86_64-unknown-linux-musl
 CC_x86_64_unknown_linux_musl=musl-gcc cargo build --locked --release --target x86_64-unknown-linux-musl --bin formalys-web
-scripts/package-compose.sh "${CARGO_TARGET_DIR:-target}/x86_64-unknown-linux-musl/release/formalys-web" 0.28.0 dist
+scripts/package-compose.sh "${CARGO_TARGET_DIR:-target}/x86_64-unknown-linux-musl/release/formalys-web" 0.29.0 dist
 # Requires a local rootful Docker Engine with Compose v2 and port 18443 free.
-scripts/test-compose.sh dist/formalys-compose-0.28.0-linux-x86_64.tar.gz
+scripts/test-compose.sh dist/formalys-compose-0.29.0-linux-x86_64.tar.gz
 ```
 
-`package-compose.sh BINARY VERSION OUTPUT_DIR` assembles the flat folder `formalys-compose-0.28.0-linux-x86_64` from `formalys-web` and the Compose sources; `test-compose.sh ARCHIVE` checks the package. Do not commit built binaries or state to git.
+`package-compose.sh BINARY VERSION OUTPUT_DIR` assembles the flat folder `formalys-compose-0.29.0-linux-x86_64` from `formalys-web` and the Compose sources; `test-compose.sh ARCHIVE` checks the package. Do not commit built binaries or state to git.
 
 Then start the service from the packaged folder, always with the same project name:
 
 ```bash
-tar -xzf dist/formalys-compose-0.28.0-linux-x86_64.tar.gz -C dist
-cd dist/formalys-compose-0.28.0-linux-x86_64
+tar -xzf dist/formalys-compose-0.29.0-linux-x86_64.tar.gz -C dist
+cd dist/formalys-compose-0.29.0-linux-x86_64
 docker compose -p formalys-home up -d --build --wait
 ```
 
@@ -80,14 +82,18 @@ docker compose -p formalys-home run --rm --no-deps formalys verify-backup formal
 docker compose -p formalys-home run --rm --no-deps formalys recover formalys-20261219T060000Z
 ```
 
-- **Trusted stopped backups only**: requires an already initialized, stopped Home instance (launcher lock held, no active server or `127.0.0.1:18443` listener) and synthetic private state. `NAME` must be the backup directory basename only (`formalys-YYYYMMDDTHHMMSSZ` with an optional `-<digits>` suffix). Symlinks, path traversal, non-regular files, unexpected files, SQLite sidecars (`-wal`, `-shm`, `-journal`), databases whose schema does not match the sibling `formalys-web` binary (9 for 0.19 through 0.26, 6 for 0.13 through 0.16), corrupt databases, and form/history mismatches are rejected.
-- **Current key and Home identity check**: `verify-backup` inspects a private scratch copy using embedded Python 3 stdlib (`PRAGMA integrity_check`, `PRAGMA foreign_key_check`, the schema version and tables of a reference database created by the sibling binary, including `saved_views` from schema 6, form history match, Home `DEV` `https://formalys.test:18443` identity, and `alice` designer `inventory` key digest match against the current local key file). Neither the source backup nor the live database is modified, and no secrets or raw database details are logged.
+- **Trusted stopped backups only**: requires an already initialized, stopped Home instance (launcher lock held, no active server or listener on the configured Home address, by default `127.0.0.1:18443`) and synthetic private state. `NAME` must be the backup directory basename only (`formalys-YYYYMMDDTHHMMSSZ` with an optional `-<digits>` suffix). Symlinks, path traversal, non-regular files, unexpected files, SQLite sidecars (`-wal`, `-shm`, `-journal`), databases whose schema does not match the sibling `formalys-web` binary (9 for 0.19 through 0.26, 6 for 0.13 through 0.16), corrupt databases, and form/history mismatches are rejected.
+- **Current key and Home identity check**: `verify-backup` inspects a private scratch copy using embedded Python 3 stdlib (`PRAGMA integrity_check`, `PRAGMA foreign_key_check`, the schema version and tables of a reference database created by the sibling binary, including `saved_views` from schema 6, form history match, the stored Home `DEV` origin identity (by default `https://formalys.test:18443`), and `alice` designer `inventory` key digest match against the current local key file). Neither the source backup nor the live database is modified, and no secrets or raw database details are logged.
 - **No automatic activation**: `recover` runs the same checks and writes a new `0600` database only to `$FORMALYS_HOME/recovered/NAME/formalys.db` inside private `0700` directories (refusing to overwrite existing output). It clears `sessions` and `import_previews` in the recovered copy only, while retaining `records`, `events`, grants/principals, forms, catalogs, `form_history` and `saved_views`. It never swaps the live database automatically; activation is a manual offline step (see [deploy/home/README.md](deploy/home/README.md) and [deploy/compose/README.md](deploy/compose/README.md)).
 - **Restored roles and grants risks**: activating a recovered copy restores principals, key digests and viewer editor/app-admin grants from the backup point in time. Any keys, app-admin privileges or viewer editor grants revoked or downgraded after that backup will work again once activated (sessions are cleared, so users must sign in again). Review and revoke or reissue affected keys immediately after manual activation. TLS certificates and key files are not recovered from database backups.
 
+## Public access
+
+The Home instance listens on loopback by default. [Public access recipes](docs/public-access.md) describe a Cloudflare Tunnel, Tailscale Serve, a Caddy reverse proxy, direct HTTPS on a LAN address, and the offline `move-origin` command for changing an existing instance's public name.
+
 ## Web studio, records and app administration
 
-Start with the [local web guide](docs/web.md) to create or upgrade a database, issue app-scoped keys and serve the studio on a trusted loopback HTTPS origin. The server embeds the frontend. No Node service is required.
+Start with the [local web guide](docs/web.md) to create or upgrade a database, issue app-scoped keys and serve the studio on a trusted HTTPS origin. The default origin is loopback; see [public access](docs/public-access.md) for other routes. The server embeds the frontend. No Node service is required.
 
 The authenticated UI has three stable menu IDs: `designer` (**Designer**), `records` (**Records**) and `members` (**App Admin**, shown only when `is_admin` is true). All users can read their app's form, catalog, records and recent app history. Records use the currently saved form. While rows exist, a save may rename fields, make required fields optional, append choice options and append optional fields; removing, reordering, changing a kind, making a field required or changing existing choice options returns `409`. Only a `DEV` designer can edit app catalog settings (name, description and menu labels) and save them against the current catalog revision. Conflicting structural, catalog or record saves return `409`. Designers of an app can read its saved form history; a `DEV` designer can restore an earlier revision as a new revision. See [form history and restore](#form-history-and-restore-schema-5).
 

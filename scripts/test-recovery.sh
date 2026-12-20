@@ -594,7 +594,11 @@ origin_name="formalys-20200116T000000Z"
 copy_backup "$backup_line" "$origin_name" >/dev/null
 sqlite_exec "$FORMALYS_HOME/backups/$origin_name/formalys.db" \
   "UPDATE web_identity SET origin='https://other.test:18443' WHERE id=1;"
-run_fail "reject wrong origin" verify-backup "$origin_name"
+# 0.29: a backup taken before move-origin keeps its old origin. It still
+# verifies, with a note; instance and env differences are refused above.
+run_ok "accept old origin with a note" verify-backup "$origin_name"
+grep -q 'differs from the current origin' "$work/err.txt" \
+  || die "old-origin backup verified without a note"
 
 key_name="formalys-20200117T000000Z"
 copy_backup "$backup_line" "$key_name" >/dev/null

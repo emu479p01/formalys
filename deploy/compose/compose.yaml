@@ -1,5 +1,7 @@
 # Formalys Home: synthetic DEV only, for rootful Docker on Linux amd64.
 # The fixed name keeps the same state volume when the kit folder changes.
+# Copy .env.example to .env to set FORMALYS_ORIGIN, FORMALYS_MODE and
+# FORMALYS_LISTEN. Optional Cloudflare Tunnel: docker compose --profile tunnel
 name: formalys-home
 
 services:
@@ -7,7 +9,7 @@ services:
     build: .
     platform: linux/amd64
     # Host networking and no published ports: the server listens on the
-    # host's 127.0.0.1:18443 only.
+    # configured address, default 127.0.0.1:18443.
     network_mode: host
     # formalys-web has no signal handler, so it must not run as PID 1.
     init: true
@@ -15,21 +17,39 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    environment:
+      FORMALYS_HOME: /data/home
+      FORMALYS_ORIGIN: ${FORMALYS_ORIGIN:-https://formalys.test:18443}
+      FORMALYS_MODE: ${FORMALYS_MODE:-tls}
+      FORMALYS_LISTEN: ${FORMALYS_LISTEN:-127.0.0.1:18443}
     volumes:
       - state:/data
     healthcheck:
-      # Verified HTTPS against this instance's own CA, never through a proxy.
-      test:
-        - CMD-SHELL
-        - >-
-          curl --silent --fail --output /dev/null --proto '=https'
-          --resolve formalys.test:18443:127.0.0.1 --noproxy '*'
-          --cacert "$$FORMALYS_HOME/tls/ca.crt" --max-time 5
-          https://formalys.test:18443/api/context
+      # TLS: verified HTTPS against this instance's own CA.
+      # Proxy: plain HTTP on the listen address with the origin Host header.
+      # The launcher reads the stored $FORMALYS_HOME/config.
+      test: ["CMD", "/opt/formalys/entrypoint.sh", "health"]
       interval: 5s
       timeout: 10s
       retries: 10
       start_period: 30s
+
+  cloudflared:
+    profiles: ["tunnel"]
+    image: cloudflare/cloudflared:2026.12.2
+    platform: linux/amd64
+    network_mode: host
+    # Metrics stay on loopback; the container default is every interface.
+    command: ["tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:20241", "run"]
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      formalys:
+        condition: service_healthy
 
 volumes:
   state:

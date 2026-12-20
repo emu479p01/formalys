@@ -17,6 +17,9 @@ COPY --chmod=0755 entrypoint.sh formalys-home formalys-web ./
 COPY --chmod=0644 LICENSE ./
 
 ENV FORMALYS_HOME=/data/home
+ENV FORMALYS_ORIGIN=https://formalys.test:18443
+ENV FORMALYS_MODE=tls
+ENV FORMALYS_LISTEN=127.0.0.1:18443
 
 USER 10001:10001
 ENTRYPOINT ["/opt/formalys/entrypoint.sh"]

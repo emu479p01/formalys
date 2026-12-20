@@ -35,7 +35,7 @@ The links point to Formalys contracts or executable checks. No row asserts compl
 | 9 | Reports | **Partial** · [Browser reports and summaries](../scripts/report-smoke.py), [saved search, sort and filter views](../scripts/views-smoke.py) | PDF report designer, parameterized rendering and chart views |
 | 10 | Licensing | **Gap** · [Core versions](portable-cores.md) track changes | Signed offline ISV licenses, installation binding, renewal and expiry enforcement |
 | 11 | Approvals | **Partial** · [Single-use core preview/apply](../scripts/portable-cores-smoke.py) and CSV confirmation | General human approval inbox, scoped AI actions and EMU high-risk confirmation rules |
-| 12 | Deployment | **Partial** · [Home and Compose kits](../README.md#home-server-with-docker-compose), portable core upgrades, impact checks and rollback | EMU model-package compatibility, updater and full application promotion |
+| 12 | Deployment | **Partial** · [Home and Compose kits](../README.md#home-server-with-docker-compose), [public access recipes](public-access.md) for a proxy, Cloudflare Tunnel profile, Tailscale Serve and Caddy with an offline origin move (0.29), portable core upgrades, impact checks and rollback | EMU model-package compatibility, updater, full application promotion, and live tunnel or public-route operation |
 | 13 | Backup | **Partial** · [Stopped-instance backup verification and recovery](../scripts/test-recovery.sh) | Selective EMU backup components, archive restore and per-app data replacement |
 | 14 | Integrations | **Gap** · The [web API](web-contract.md) serves scoped Formalys workflows | Outbound function HTTP and SMTP services, AI and external view tokens |
 
@@ -62,6 +62,22 @@ an override requires an authorized edit and a separate save.
 
 ## Evidence and migration gates
 
+- **Verified on synthetic data at this release for 0.29.0.** The Home kit test
+  (`scripts/test-home.sh`) passed against the packaged archive, covering the
+  stored config, origin mismatch refusal, proxy-mode start, health and status,
+  a refused `move-origin` while running, the move itself and the refused old
+  origin afterwards. [`scripts/public-origin-smoke.py`](../scripts/public-origin-smoke.py)
+  passed against the packaged `formalys-web`: portless origins that need
+  `--listen`, loopback-only proxy, `Host` and `Origin` refusals, `X-Forwarded-*`
+  ignored, session revocation on move and the new origin. `scripts/test-recovery.sh`
+  passed against the same binary. `scripts/test-compose.sh` passed its static
+  package checks (checksum, layout and the nine-file set); the Compose config
+  and live checks were skipped because Docker Engine is not installed. Open:
+  the Rust suite (`cargo test --locked`), clippy and fmt, which were not run on
+  the build machine because it has no C linker; live Docker Engine; a live
+  Cloudflare Tunnel or Tailscale Serve route; real-browser QA of the public
+  routes; live SSO and AI. The [public access recipes](public-access.md) are
+  sandbox guidance, not production hosting.
 - **Verified on synthetic data at `0c71512` for 0.28.0.** All 260 Rust tests,
   the Designer DOM suite, 21 HTTPS regression suites (including the new
   [SSO links smoke](../scripts/sso-links-smoke.py)), nine static HTTPS suites,
