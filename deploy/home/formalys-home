@@ -26,6 +26,7 @@ LISTEN_HOST="127.0.0.1"
 LISTEN_PORT="18443"
 LISTEN_HTTP="127.0.0.1:18443"
 MOVE_ORIGIN_TO=""
+INIT_LOCK=""
 DESIGNER_USER="alice"
 DESIGNER_ROLE="designer"
 DESIGNER_APP="inventory"
@@ -159,6 +160,9 @@ ensure_private_dir() {
 }
 
 with_lock() {
+  # Only init may create a state directory; other commands must not leave an
+  # empty one behind for a mistyped instance name.
+  [[ -d $STATE || ${INIT_LOCK-} == 1 ]] || die "not initialized: $STATE does not exist"
   ensure_private_dir "$STATE"
   exec 9>"$LOCK_FILE"
   chmod 600 "$LOCK_FILE"
@@ -171,6 +175,18 @@ file_mode() {
 
 is_complete_init() {
   [[ -f $DB && -f $CA_CRT && -f $SERVER_CRT && -f $SERVER_KEY && -f $KEY_FILE ]]
+}
+
+foreign_state_dir() {
+  # A new state dir must be missing, empty, or hold only our lock file.
+  [[ -d $STATE ]] || return 1
+  local entry
+  for entry in "$STATE"/* "$STATE"/.[!.]* "$STATE"/..?*; do
+    [[ -e $entry || -L $entry ]] || continue
+    [[ $entry == "$STATE/lock" ]] && continue
+    return 0
+  done
+  return 1
 }
 
 any_init_artifact() {
@@ -731,17 +747,20 @@ print_init_summary() {
 cmd_init() {
   require_linux_x86_64
   require_tools
+  # Checked before the lock, which would create and chmod the directory.
+  if ! any_init_artifact && foreign_state_dir; then
+    die "refusing init: $STATE exists and holds files that are not Formalys state; choose FORMALYS_HOME or another instance name"
+  fi
+  INIT_LOCK=1
   with_lock
 
   if is_complete_init; then
     if ca_private_leftovers; then
       die "refusing reinit: leftover CA private material is present"
     fi
+    # An unset FORMALYS_INSTANCE re-runs init on the stored instance; a
+    # different one is refused by the stored-identity check.
     load_stored_runtime
-    # An unset FORMALYS_INSTANCE re-runs init on the stored instance.
-    if [[ -n ${FORMALYS_INSTANCE+x} && $INSTANCE != "$FORMALYS_INSTANCE" ]]; then
-      die "state already belongs to another instance"
-    fi
     print_init_summary "already initialized"
     return 0
   fi

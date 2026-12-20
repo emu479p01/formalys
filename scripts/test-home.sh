@@ -375,6 +375,24 @@ if FORMALYS_INSTANCE=UAT lr status >/dev/null 2>"$work/bad-ident.err"; then
 fi
 pass "invalid instance identifier is refused"
 
+foreign_home="$work/foreign-state"
+mkdir -p "$foreign_home"
+printf 'not formalys\n' >"$foreign_home/notes.txt"
+chmod 755 "$foreign_home"
+if FORMALYS_HOME="$foreign_home" lr init >/dev/null 2>"$work/foreign.err"; then
+  die "init took over a directory holding other files"
+fi
+grep -q 'not Formalys state' "$work/foreign.err" || die "foreign state dir refusal unclear"
+[[ $(stat -c %a "$foreign_home") == 755 && ! -e $foreign_home/lock ]] \
+  || die "refused init changed the foreign directory"
+pass "init refuses a non-empty directory that is not Formalys state"
+
+if FORMALYS_HOME="$work/typo-state" lr key >/dev/null 2>&1; then
+  die "key succeeded for a missing state directory"
+fi
+[[ ! -e $work/typo-state ]] || die "a command left a state directory behind for a missing instance"
+pass "commands do not create a state directory for a missing instance"
+
 if FORMALYS_INSTANCE=other lr status >/dev/null 2>"$work/mismatch-inst.err"; then
   die "mismatching FORMALYS_INSTANCE was accepted"
 fi
@@ -475,9 +493,14 @@ prod_backup=$(ls "$prod_home/backups" | head -1)
   || die "UAT and PROD backups share a path"
 FORMALYS_HOME="$uat_home" lr verify-backup "$uat_backup" >/dev/null 2>&1 \
   || die "UAT backup did not verify against the UAT instance"
-if FORMALYS_HOME="$prod_home" lr verify-backup "$uat_backup" >/dev/null 2>&1; then
+# Place the UAT backup under PROD's backups with a name PROD cannot have,
+# so the identity check (not a missing folder) decides.
+cp -a "$uat_home/backups/$uat_backup" "$prod_home/backups/formalys-20200101T000000Z"
+if FORMALYS_HOME="$prod_home" lr verify-backup formalys-20200101T000000Z >/dev/null 2>"$work/cross.err"; then
   die "UAT backup verified against the PROD instance"
 fi
+grep -q 'different instance' "$work/cross.err" || die "cross-instance refusal did not name the identity"
+rm -rf "$prod_home/backups/formalys-20200101T000000Z"
 pass "UAT and PROD backups stay separate"
 
 # Default state dir for a non-home instance uses the instance name.

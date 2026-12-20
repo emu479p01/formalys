@@ -657,6 +657,7 @@ fi
 # Copy the lab backup into the default home backups and refuse it there.
 copy_backup "$alt_backup" "formalys-20200120T000000Z" >/dev/null
 run_fail "reject backup from another instance" verify-backup formalys-20200120T000000Z
+grep -q 'different instance' "$work/err.txt" || die "cross-instance refusal did not name the identity"
 pass "recovery uses the stored instance and env"
 
 # ---- stopped Home, listener and lock ---------------------------------------

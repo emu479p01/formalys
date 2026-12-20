@@ -201,13 +201,15 @@ grep -Eq 'FORMALYS_MODE' "$pkg/compose.yaml" || die "compose.yaml does not pass 
 grep -Eq 'FORMALYS_LISTEN' "$pkg/compose.yaml" || die "compose.yaml does not pass FORMALYS_LISTEN"
 grep -Eq 'FORMALYS_INSTANCE' "$pkg/compose.yaml" || die "compose.yaml does not pass FORMALYS_INSTANCE"
 grep -Eq 'FORMALYS_ENV' "$pkg/compose.yaml" || die "compose.yaml does not pass FORMALYS_ENV"
-grep -Eq '^name:[[:space:]]*\$\{FORMALYS_PROJECT:-formalys-home\}[[:space:]]*$' "$pkg/compose.yaml" \
-  || die "compose.yaml project name is not FORMALYS_PROJECT with formalys-home default"
+grep -Fxq 'name: ${FORMALYS_PROJECT:-formalys-${FORMALYS_INSTANCE:-home}}' "$pkg/compose.yaml" \
+  || die "compose.yaml project name must default to formalys-<instance>"
+grep -Eq '^FORMALYS_PROJECT=' "$pkg/.env.example" \
+  && die ".env.example must leave FORMALYS_PROJECT commented out"
 grep -Eq 'profiles:[[:space:]]*\["tunnel"\]' "$pkg/compose.yaml" \
   || die "compose.yaml is missing the tunnel profile"
 grep -Eq 'cloudflare/cloudflared:[0-9]{4}\.[0-9]+\.[0-9]+' "$pkg/compose.yaml" \
   || die "cloudflared image is not pinned by tag"
-grep -Fq '"tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:20241", "run"' "$pkg/compose.yaml" \
+grep -Fq '"tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:${FORMALYS_TUNNEL_METRICS_PORT:-20241}", "run"' "$pkg/compose.yaml" \
   || die "cloudflared command must keep metrics on loopback"
 grep -Eq 'TUNNEL_TOKEN' "$pkg/compose.yaml" || die "compose.yaml does not pass TUNNEL_TOKEN"
 grep -Eq 'cap_drop:' "$pkg/compose.yaml" || die "compose.yaml does not drop capabilities"
@@ -215,8 +217,10 @@ grep -Eq 'no-new-privileges:true' "$pkg/compose.yaml" \
   || die "compose.yaml does not set no-new-privileges"
 grep -Fq 'test: ["CMD", "/opt/formalys/entrypoint.sh", "health"]' "$pkg/compose.yaml" \
   || die "healthcheck must run entrypoint.sh health"
-grep -qx 'FORMALYS_PROJECT=formalys-home' "$pkg/.env.example" \
-  || die ".env.example is missing the default project placeholder"
+grep -qx '# FORMALYS_PROJECT=formalys-home' "$pkg/.env.example" \
+  || die ".env.example is missing the commented project override"
+grep -qx 'FORMALYS_TUNNEL_METRICS_PORT=20241' "$pkg/.env.example" \
+  || die ".env.example is missing the tunnel metrics port"
 grep -qx 'FORMALYS_INSTANCE=home' "$pkg/.env.example" \
   || die ".env.example is missing the default instance placeholder"
 grep -qx 'FORMALYS_ENV=DEV' "$pkg/.env.example" \

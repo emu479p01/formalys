@@ -3,7 +3,7 @@
 # changes. Copy .env.example to .env to set FORMALYS_PROJECT, FORMALYS_INSTANCE,
 # FORMALYS_ENV, FORMALYS_ORIGIN, FORMALYS_MODE and FORMALYS_LISTEN.
 # Optional Cloudflare Tunnel: docker compose --profile tunnel
-name: ${FORMALYS_PROJECT:-formalys-home}
+name: ${FORMALYS_PROJECT:-formalys-${FORMALYS_INSTANCE:-home}}
 
 services:
   formalys:
@@ -43,7 +43,7 @@ services:
     platform: linux/amd64
     network_mode: host
     # Metrics stay on loopback; the container default is every interface.
-    command: ["tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:20241", "run"]
+    command: ["tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:${FORMALYS_TUNNEL_METRICS_PORT:-20241}", "run"]
     environment:
       TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}
     cap_drop:
