@@ -7,6 +7,7 @@ use super::{
     upgrade, views,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fs::OpenOptions, path::Path};
@@ -286,6 +287,10 @@ pub enum Action {
     LayerLabelOverrides(super::provenance::LayerQuery),
     /// The current session's read-only access summary.
     MyAccess,
+    /// The current session's expiry and count of other unexpired sessions.
+    MySessions,
+    /// Revoke every other unexpired session for the current account.
+    SignOutOtherSessions(Vec<u8>),
     History(history::Query),
     Restore(Vec<u8>),
     Audit,
@@ -387,6 +392,81 @@ fn my_access(
         "layers": layers,
     }))
 }
+const CONFIRM_REQUIRED: Error = Error(422, "confirmation required");
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignOutOtherSessions {
+    confirm: bool,
+}
+fn session_now(tx: &Connection) -> Result<i64> {
+    Ok(tx.query_row("SELECT unixepoch()", [], |r| r.get(0))?)
+}
+fn current_session_expires(tx: &Connection, token: &str, now: i64) -> Result<i64> {
+    let expires = tx
+        .query_row(
+            "SELECT expires FROM sessions WHERE digest=?1",
+            [digest(token)],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?
+        .ok_or(DENIED)?;
+    if expires <= now {
+        return Err(DENIED);
+    }
+    Ok(expires)
+}
+fn other_active_sessions(tx: &Connection, user: &str, token: &str, now: i64) -> Result<i64> {
+    Ok(tx.query_row(
+        "SELECT count(*) FROM sessions WHERE user=?1 AND digest<>?2 AND expires>?3",
+        params![user, digest(token), now],
+        |r| r.get(0),
+    )?)
+}
+/// Read-only session expiry. Captures one `now`, writes nothing, and never
+/// deserializes `forms.body`.
+fn my_sessions(tx: &Connection, token: &str, user: &str) -> Result<Value> {
+    let now = session_now(tx)?;
+    let expires = current_session_expires(tx, token, now)?;
+    let others = other_active_sessions(tx, user, token, now)?;
+    Ok(json!({
+        "expires_at": expires,
+        "expires_in_seconds": (expires - now).max(0),
+        "other_active_sessions": others,
+    }))
+}
+/// Revoke other unexpired sessions for `user` and write one audit row.
+/// The current session, other accounts, and the login key stay unchanged.
+fn sign_out_other_sessions(
+    tx: &Connection,
+    token: &str,
+    user: &str,
+    app: &str,
+    bytes: &[u8],
+) -> Result<Value> {
+    let parsed: SignOutOtherSessions =
+        serde_json::from_slice(bytes).map_err(|_| CONFIRM_REQUIRED)?;
+    if !parsed.confirm {
+        return Err(CONFIRM_REQUIRED);
+    }
+    let now = session_now(tx)?;
+    let expires = current_session_expires(tx, token, now)?;
+    let revoked = tx.execute(
+        "DELETE FROM sessions WHERE user=?1 AND digest<>?2 AND expires>?3",
+        params![user, digest(token), now],
+    )?;
+    let revision = load_revision_and_order(tx, app)?.0;
+    tx.execute(
+        "INSERT INTO events(app,user,action,revision,ok,target) VALUES(?,?,'sessions.revoke_others',?,1,NULL)",
+        params![app, user, revision],
+    )?;
+    Ok(json!({
+        "ok": true,
+        "revoked": revoked,
+        "expires_at": expires,
+        "expires_in_seconds": (expires - now).max(0),
+        "other_active_sessions": 0,
+    }))
+}
 /// Audit a form save; a layer save names its layer.
 fn saved(
     db: &Connection,
@@ -439,6 +519,20 @@ pub fn scoped(
         // Session-scoped inspection: ignore form revision, write nothing, and
         // do not deserialize `forms.body`.
         let reply = my_access(&tx, c, &user, &app, &caps)?;
+        tx.commit()?;
+        return Ok(reply);
+    }
+    if matches!(action, Action::MySessions) {
+        // Session-scoped read: ignore form revision, write nothing, and do not
+        // deserialize `forms.body`.
+        let reply = my_sessions(&tx, token, &user)?;
+        tx.commit()?;
+        return Ok(reply);
+    }
+    if let Action::SignOutOtherSessions(bytes) = &action {
+        // Session-scoped write: ignore form revision and do not deserialize
+        // `forms.body`. Body validation happens before any mutation.
+        let reply = sign_out_other_sessions(&tx, token, &user, &app, bytes)?;
         tx.commit()?;
         return Ok(reply);
     }
@@ -495,6 +589,8 @@ pub fn scoped(
         }
         Action::LayerLabelOverrides(_) => unreachable!("handled before full form load"),
         Action::MyAccess => unreachable!("handled before full form load"),
+        Action::MySessions => unreachable!("handled before full form load"),
+        Action::SignOutOtherSessions(_) => unreachable!("handled before full form load"),
         Action::History(query) => {
             // Reading history stays available to designers where the form is read-only.
             if !caps.designer_history {
@@ -4521,6 +4617,428 @@ mod tests {
             401
         );
         assert_eq!(events(&db), before + 1);
+    }
+
+    fn sessions_reply(reply: &Value, token: &str) {
+        let text = reply.to_string();
+        for key in [
+            "token", "key", "digest", "cookie", "origin", "sessions", "rowid", "user", "app",
+            "expires",
+        ] {
+            assert!(reply.get(key).is_none(), "forbidden key leaked in response");
+        }
+        assert!(!text.contains(token), "session token leaked");
+        let mut keys = reply
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>();
+        keys.sort();
+        assert_eq!(
+            keys,
+            ["expires_at", "expires_in_seconds", "other_active_sessions"]
+        );
+        assert!(reply["expires_at"].as_i64().unwrap() > 0);
+        assert!(reply["expires_in_seconds"].as_i64().unwrap() >= 1);
+        assert!(reply["other_active_sessions"].as_i64().unwrap() >= 0);
+    }
+    fn revoke_reply(reply: &Value, token: &str) {
+        let text = reply.to_string();
+        for key in [
+            "token", "key", "digest", "cookie", "origin", "sessions", "rowid", "user", "app",
+            "expires",
+        ] {
+            assert!(reply.get(key).is_none(), "forbidden key leaked in response");
+        }
+        assert!(!text.contains(token), "session token leaked");
+        let mut keys = reply
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "expires_at",
+                "expires_in_seconds",
+                "ok",
+                "other_active_sessions",
+                "revoked"
+            ]
+        );
+        assert_eq!(reply["ok"], true);
+        assert_eq!(reply["other_active_sessions"], 0);
+        assert!(reply["expires_in_seconds"].as_i64().unwrap() >= 1);
+        assert!(reply["revoked"].as_i64().unwrap() >= 0);
+    }
+    fn confirm() -> Action {
+        Action::SignOutOtherSessions(br#"{"confirm":true}"#.to_vec())
+    }
+    fn session_count(db: &Connection, user: &str) -> i64 {
+        db.query_row("SELECT count(*) FROM sessions WHERE user=?", [user], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    }
+    fn login_digest(db: &Connection, user: &str) -> Vec<u8> {
+        db.query_row("SELECT digest FROM principals WHERE user=?", [user], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    }
+    fn revoke_events(db: &Connection) -> Vec<(String, String, i64, bool, Option<String>)> {
+        db.prepare(
+            "SELECT app,user,revision,ok,target FROM events WHERE action='sessions.revoke_others' ORDER BY id",
+        )
+        .unwrap()
+        .query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap()
+    }
+
+    #[test]
+    fn my_sessions_counts_other_unexpired_sessions_for_every_role_and_env() {
+        let (mut db, mut c, _) = setup();
+        let admin_seed = session(&mut db, &c, "boss", "app-admin", "inventory");
+        let designer_key = issue(&mut db, &c, "alice", "designer", "inventory").unwrap();
+        let designer = login(&mut db, &designer_key).unwrap();
+        let designer_other = login(&mut db, &designer_key).unwrap();
+        let designer_third = login(&mut db, &designer_key).unwrap();
+        let expired = login(&mut db, &designer_key).unwrap();
+        db.execute(
+            "UPDATE sessions SET expires=unixepoch() WHERE digest=?",
+            [digest(&expired)],
+        )
+        .unwrap();
+        let plain_key = issue(&mut db, &c, "pat", "viewer", "inventory").unwrap();
+        let plain = login(&mut db, &plain_key).unwrap();
+        login(&mut db, &plain_key).unwrap();
+        let editor_key = issue(&mut db, &c, "bob", "viewer", "inventory").unwrap();
+        dispatch(&mut db, &c, &admin_seed, grant("bob", true)).unwrap();
+        let editor = login(&mut db, &editor_key).unwrap();
+        login(&mut db, &editor_key).unwrap();
+        let admin_key = issue(&mut db, &c, "boss", "app-admin", "inventory").unwrap();
+        let admin = login(&mut db, &admin_key).unwrap();
+        login(&mut db, &admin_key).unwrap();
+        let before_sessions = session_count(&db, "alice")
+            + session_count(&db, "pat")
+            + session_count(&db, "bob")
+            + session_count(&db, "boss");
+        for env in ["DEV", "UAT", "PROD"] {
+            c.env = env.into();
+            for (token, scope, expected_others) in [
+                (&designer, "alice/inventory", 2),
+                (&plain, "pat/inventory", 1),
+                (&editor, "bob/inventory", 1),
+                (&admin, "boss/inventory", 1),
+            ] {
+                let before = events(&db);
+                let reply = dispatch(&mut db, &c, token, Action::MySessions).unwrap();
+                sessions_reply(&reply, token);
+                assert_eq!(reply["other_active_sessions"], expected_others, "{env}");
+                assert_eq!(events(&db), before, "GET my-sessions wrote events");
+                scoped(
+                    &mut db,
+                    &c,
+                    token,
+                    Action::MySessions,
+                    Some(scope),
+                    Some(999),
+                )
+                .unwrap();
+                assert_eq!(events(&db), before);
+            }
+        }
+        assert_eq!(
+            session_count(&db, "alice")
+                + session_count(&db, "pat")
+                + session_count(&db, "bob")
+                + session_count(&db, "boss"),
+            before_sessions,
+            "GET my-sessions deleted session rows"
+        );
+        assert_eq!(
+            dispatch(&mut db, &c, &designer_other, Action::MySessions).unwrap()["other_active_sessions"],
+            2
+        );
+        assert_eq!(
+            dispatch(&mut db, &c, &designer_third, Action::Read).unwrap()["user"],
+            "alice"
+        );
+    }
+
+    #[test]
+    fn my_sessions_works_on_bound_apps_without_loading_the_form_body() {
+        let (mut db, mut c, token) = setup();
+        bind(&mut db, &c, "inventory");
+        let body: String = db
+            .query_row("SELECT body FROM forms WHERE app='inventory'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        db.execute("UPDATE forms SET body='not-json' WHERE app='inventory'", [])
+            .unwrap();
+        let before = events(&db);
+        for env in ["DEV", "UAT", "PROD"] {
+            c.env = env.into();
+            let reply = dispatch(&mut db, &c, &token, Action::MySessions).unwrap();
+            sessions_reply(&reply, &token);
+            assert_eq!(reply["other_active_sessions"], 0);
+        }
+        assert_eq!(events(&db), before);
+        db.execute("UPDATE forms SET body=? WHERE app='inventory'", [&body])
+            .unwrap();
+        db.execute("UPDATE sessions SET expires=unixepoch()", [])
+            .unwrap();
+        let before = events(&db);
+        assert_eq!(
+            dispatch(&mut db, &c, &token, Action::MySessions)
+                .unwrap_err()
+                .0,
+            401
+        );
+        assert_eq!(
+            scoped(
+                &mut db,
+                &c,
+                &token,
+                Action::MySessions,
+                Some("bob/orders"),
+                None
+            )
+            .unwrap_err()
+            .0,
+            401
+        );
+        assert_eq!(events(&db), before);
+        let key = issue(&mut db, &c, "alice", "designer", "inventory").unwrap();
+        let fresh = login(&mut db, &key).unwrap();
+        let before = events(&db);
+        assert_eq!(
+            scoped(
+                &mut db,
+                &c,
+                &fresh,
+                Action::MySessions,
+                Some("bob/orders"),
+                None
+            )
+            .unwrap_err()
+            .0,
+            412
+        );
+        dispatch(&mut db, &c, &fresh, Action::Logout).unwrap();
+        assert_eq!(
+            dispatch(&mut db, &c, &fresh, Action::MySessions)
+                .unwrap_err()
+                .0,
+            401
+        );
+        assert_eq!(events(&db), before + 1);
+    }
+
+    #[test]
+    fn sign_out_other_sessions_preserves_current_session_other_users_and_login_key() {
+        let (mut db, mut c, _) = setup();
+        let alice_key = issue(&mut db, &c, "alice", "designer", "inventory").unwrap();
+        let current = login(&mut db, &alice_key).unwrap();
+        let other_a = login(&mut db, &alice_key).unwrap();
+        let other_b = login(&mut db, &alice_key).unwrap();
+        let expired = login(&mut db, &alice_key).unwrap();
+        let bob_key = issue(&mut db, &c, "bob", "viewer", "inventory").unwrap();
+        let bob = login(&mut db, &bob_key).unwrap();
+        let bob_other = login(&mut db, &bob_key).unwrap();
+        db.execute(
+            "UPDATE sessions SET expires=unixepoch() WHERE digest=?",
+            [digest(&expired)],
+        )
+        .unwrap();
+        let key_digest = login_digest(&db, "alice");
+        let before = events(&db);
+        let seen = dispatch(&mut db, &c, &current, Action::MySessions).unwrap();
+        sessions_reply(&seen, &current);
+        assert_eq!(seen["other_active_sessions"], 2);
+        assert_eq!(events(&db), before);
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM sessions WHERE digest=?",
+                [digest(&expired)],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            1,
+            "GET my-sessions must not delete expired rows"
+        );
+
+        for body in [
+            b"{}" as &[u8],
+            br#"{"confirm":false}"#,
+            br#"{"confirm":true,"user":"alice"}"#,
+            br#"{"confirm":"yes"}"#,
+            b"{",
+            b"",
+            br#"{"confirm":true,"app":"inventory"}"#,
+            br#"{"confirm":true,"digest":"x"}"#,
+        ] {
+            let refused = dispatch(
+                &mut db,
+                &c,
+                &current,
+                Action::SignOutOtherSessions(body.to_vec()),
+            )
+            .unwrap_err();
+            assert_eq!((refused.0, refused.1), (422, "confirmation required"));
+            assert_eq!(events(&db), before);
+            assert_eq!(
+                dispatch(&mut db, &c, &other_a, Action::Read).unwrap()["user"],
+                "alice"
+            );
+        }
+
+        let reply = dispatch(&mut db, &c, &current, confirm()).unwrap();
+        revoke_reply(&reply, &current);
+        assert_eq!(reply["revoked"], 2);
+        assert_eq!(events(&db), before + 1);
+        assert_eq!(
+            revoke_events(&db),
+            [("inventory".into(), "alice".into(), 1, true, None)]
+        );
+        assert_eq!(login_digest(&db, "alice"), key_digest);
+        assert_eq!(
+            dispatch(&mut db, &c, &current, Action::Read).unwrap()["user"],
+            "alice"
+        );
+        assert_eq!(
+            dispatch(&mut db, &c, &current, Action::MySessions).unwrap()["other_active_sessions"],
+            0
+        );
+        assert_eq!(
+            dispatch(&mut db, &c, &other_a, Action::Read).unwrap_err().0,
+            401
+        );
+        assert_eq!(
+            dispatch(&mut db, &c, &other_b, Action::Read).unwrap_err().0,
+            401
+        );
+        assert_eq!(
+            dispatch(&mut db, &c, &bob, Action::Read).unwrap()["user"],
+            "bob"
+        );
+        assert_eq!(
+            dispatch(&mut db, &c, &bob_other, Action::Read).unwrap()["user"],
+            "bob"
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM sessions WHERE digest=?",
+                [digest(&expired)],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            1,
+            "expired rows must stay until login cleanup"
+        );
+        let idle = dispatch(&mut db, &c, &current, confirm()).unwrap();
+        revoke_reply(&idle, &current);
+        assert_eq!(idle["revoked"], 0);
+        assert_eq!(revoke_events(&db).len(), 2);
+        assert_eq!(login_digest(&db, "alice"), key_digest);
+        let again = login(&mut db, &alice_key).unwrap();
+        assert_eq!(
+            dispatch(&mut db, &c, &again, Action::Read).unwrap()["user"],
+            "alice"
+        );
+
+        for env in ["UAT", "PROD"] {
+            c.env = env.into();
+            let extra = login(&mut db, &alice_key).unwrap();
+            let reply = dispatch(&mut db, &c, &current, confirm()).unwrap();
+            revoke_reply(&reply, &current);
+            assert!(reply["revoked"].as_i64().unwrap() >= 1, "{env}");
+            assert_eq!(
+                dispatch(&mut db, &c, &extra, Action::Read).unwrap_err().0,
+                401
+            );
+            assert_eq!(
+                dispatch(&mut db, &c, &current, Action::Read).unwrap()["user"],
+                "alice"
+            );
+        }
+    }
+
+    #[test]
+    fn sign_out_other_sessions_is_open_to_every_role_on_bound_and_unbound_apps() {
+        let (mut db, mut c, _) = setup();
+        let admin_token = session(&mut db, &c, "boss", "app-admin", "inventory");
+        for (user, role) in [
+            ("alice", "designer"),
+            ("pat", "viewer"),
+            ("bob", "viewer"),
+            ("boss", "app-admin"),
+        ] {
+            let key = issue(&mut db, &c, user, role, "inventory").unwrap();
+            if user == "bob" {
+                dispatch(&mut db, &c, &admin_token, grant("bob", true)).unwrap();
+            }
+            let current = login(&mut db, &key).unwrap();
+            let other = login(&mut db, &key).unwrap();
+            let before = events(&db);
+            let reply = scoped(
+                &mut db,
+                &c,
+                &current,
+                confirm(),
+                Some(&format!("{user}/inventory")),
+                Some(999),
+            )
+            .unwrap();
+            revoke_reply(&reply, &current);
+            assert_eq!(reply["revoked"], 1, "{user}");
+            assert_eq!(events(&db), before + 1);
+            assert_eq!(
+                dispatch(&mut db, &c, &other, Action::Read).unwrap_err().0,
+                401,
+                "{user}"
+            );
+            assert_eq!(
+                dispatch(&mut db, &c, &current, Action::Read).unwrap()["user"],
+                user
+            );
+        }
+        bind(&mut db, &c, "inventory");
+        for env in ["DEV", "UAT", "PROD"] {
+            c.env = env.into();
+            let key = issue(&mut db, &c, "alice", "designer", "inventory").unwrap();
+            let current = login(&mut db, &key).unwrap();
+            let other = login(&mut db, &key).unwrap();
+            let seen = dispatch(&mut db, &c, &current, Action::MySessions).unwrap();
+            sessions_reply(&seen, &current);
+            assert_eq!(seen["other_active_sessions"], 1, "{env}");
+            let reply = dispatch(&mut db, &c, &current, confirm()).unwrap();
+            revoke_reply(&reply, &current);
+            assert_eq!(reply["revoked"], 1, "{env}");
+            assert_eq!(
+                dispatch(&mut db, &c, &other, Action::Read).unwrap_err().0,
+                401
+            );
+        }
+        let last = revoke_events(&db);
+        assert!(
+            last.iter()
+                .all(|(_, _, _, ok, target)| *ok && target.is_none())
+        );
+        let access_key = issue(&mut db, &c, "alice", "designer", "inventory").unwrap();
+        let access_token = login(&mut db, &access_key).unwrap();
+        let access = dispatch(&mut db, &c, &access_token, Action::MyAccess).unwrap();
+        assert!(access.get("expires_at").is_none());
+        assert!(access.get("other_active_sessions").is_none());
+        assert!(access.get("expires").is_none());
     }
 }
 
