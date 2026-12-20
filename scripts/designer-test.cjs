@@ -432,6 +432,61 @@ let fieldProvenanceRequests = [];
 let fieldProvenanceFixture = null;
 let fieldProvenanceDelay = null;
 let fieldProvenanceNextError = null;
+let layerLabelOverridesRequests = [];
+let layerLabelOverridesDelay = null;
+let formComposedGetDelay = null;
+let layerLabelOverridesNextError = null;
+let layerLabelOverridesFixture = null;
+const isvFieldBaseLabels = {
+  "isv.item": "Product",
+  "isv.color": "Color",
+};
+let locLabelOverrides = {};
+let cusLabelOverrides = {};
+const buildLayerLabelOverridesResponse = (layer) => {
+  const rank = layerRank(layer);
+  const overrides = [];
+  const source =
+    layer === "DEV"
+      ? devLabelOverrides
+      : layer === "LOC"
+        ? locLabelOverrides
+        : layer === "CUS"
+          ? cusLabelOverrides
+          : {};
+  for (const [id, current_label] of Object.entries(source)) {
+    if (current_label == null || current_label === "") continue;
+    const row = form.fields.find((f) => f.id === id);
+    if (!row) continue;
+    const owner = formBoundLayers.owners[id] || "ISV";
+    if (layerRank(owner) >= rank || owner === layer) continue;
+    const inherited_label = {
+      label: isvFieldBaseLabels[id] || row.label,
+      layer: owner,
+    };
+    overrides.push({
+      field: {
+        id,
+        owner,
+        kind: row.kind,
+        required: !!row.required,
+      },
+      current_label,
+      inherited_label,
+      redundant: current_label === inherited_label.label,
+    });
+  }
+  return {
+    ok: true,
+    app: form.app,
+    revision: form.revision,
+    core: formBoundLayers.core,
+    version: formBoundLayers.version,
+    layer,
+    saved_state: true,
+    overrides,
+  };
+};
 const defaultCoreReviewLayers = () => [
   { layer: "LOC", fields: 0, patches: 0, touched: [], conflict: false },
   {
@@ -903,6 +958,45 @@ w.fetch = async (path, opts) => {
       ),
     });
   }
+  if (path.startsWith("/api/layer-label-overrides?")) {
+    const url = new URL(path, "https://demo.test");
+    const layer = url.searchParams.get("layer");
+    layerLabelOverridesRequests.push({
+      layer,
+      revision: opts.headers["X-Formalys-Form-Revision"],
+      scope: opts.headers["X-Formalys-Scope"],
+    });
+    assert.equal(opts.headers["X-Formalys-Scope"], form.user + "/" + form.app);
+    const delay = layerLabelOverridesDelay;
+    let body, status = 200;
+    if (layerLabelOverridesNextError) {
+      const err = layerLabelOverridesNextError;
+      layerLabelOverridesNextError = null;
+      body = err.body;
+      status = err.status;
+    } else if (!formBoundLayers) {
+      body = { error: "form is not layered" };
+      status = 409;
+    } else if (sessionRole !== "designer") {
+      body = { error: "designers only" };
+      status = 403;
+    } else {
+      const revHdr = opts.headers["X-Formalys-Form-Revision"];
+      if (revHdr != null && Number(revHdr) !== form.revision) {
+        body = { error: "form changed, reload to see label overrides" };
+        status = 409;
+      } else if (layerLabelOverridesFixture) {
+        body = structuredClone(layerLabelOverridesFixture);
+      } else if (!DESIGNER_LAYERS.includes(layer)) {
+        body = { error: "invalid query" };
+        status = 422;
+      } else {
+        body = buildLayerLabelOverridesResponse(layer);
+      }
+    }
+    if (delay) await delay();
+    return send(body, status);
+  }
   if (path.startsWith("/api/field-provenance?")) {
     const url = new URL(path, "https://demo.test");
     const layer = url.searchParams.get("layer");
@@ -1144,6 +1238,11 @@ w.fetch = async (path, opts) => {
       if (!formBoundLayers || !DESIGNER_LAYERS.includes(layer))
         return send({ error: "invalid layer" }, 422);
       return send(layerView(layer));
+    }
+    if (formComposedGetDelay) {
+      const delay = formComposedGetDelay;
+      formComposedGetDelay = null;
+      await delay();
     }
     if (formComposedGetErrorOnce) {
       const err = formComposedGetErrorOnce;
@@ -2869,6 +2968,15 @@ function fill(el, value) {
     0,
     "unbound apps omit layer history",
   );
+  assert(
+    $("layer-label-overrides-panel").hidden,
+    "unbound apps hide label overrides panel",
+  );
+  assert.equal(
+    layerLabelOverridesRequests.length,
+    0,
+    "unbound apps make zero label override requests",
+  );
   formBoundLayers = {
     core: "inventory",
     version: 2,
@@ -2919,12 +3027,36 @@ function fill(el, value) {
   lastFormGetLayer = null;
   lastFormPostLayer = null;
   formLayerGetLog = [];
+  layerLabelOverridesRequests = [];
+  locLabelOverrides = {};
+  cusLabelOverrides = {};
+  devLabelOverrides = {};
   await click("btn-reload");
   await click("btn-confirm-yes");
   await flush(16);
   assert(!$("layer-selector").hidden, "bound form shows layer selector");
   assert($("layer-cus").checked, "defaults to highest editable layer");
   assert($("core-review-panel").hidden, "core review only on DEV layer");
+  assert(
+    !$("layer-label-overrides-panel").hidden,
+    "bound form shows label overrides panel",
+  );
+  const overridesForLayer = (layer) =>
+    layerLabelOverridesRequests.filter((r) => r.layer === layer);
+  assert.equal(
+    overridesForLayer("CUS").length,
+    1,
+    "one scoped label overrides read on layer load",
+  );
+  assert.equal(
+    fieldProvenanceRequests.length,
+    0,
+    "label overrides inventory does not N+1 field-provenance",
+  );
+  assert(
+    $("layer-overrides-empty").textContent.includes("CUS"),
+    "empty overrides on CUS until fixtures set",
+  );
   const badges = [...d.querySelectorAll(".field-owner-badge")].map(
     (n) => n.textContent,
   );
@@ -3119,23 +3251,208 @@ function fill(el, value) {
   await click("btn-reload");
   if (!$("confirm-bar").hidden) await click("btn-confirm-yes");
   await flush(20);
+  layerLabelOverridesRequests = [];
   await switchLayer("ISV");
   assert(formLayerGetLog.includes("ISV"), "ISV layer fetch");
+  assert.equal(overridesForLayer("ISV").length, 1, "ISV layer triggers one overrides read");
+  assert(
+    $("layer-overrides-empty").textContent.includes("No saved local label overrides on ISV"),
+    "ISV layer empty overrides inventory",
+  );
   assert(!$("readonly-banner").hidden, "ISV layer is read-only");
   assert($("btn-save").hidden);
   assert.equal($("field-list").children.length, 2, "ISV view scopes fields");
   assert.equal($("form-title-input").value, "Inventory", "title follows the selected layer");
   const inheritedRequired = $("field-list").querySelector("input[type=checkbox]");
   assert(inheritedRequired.checked && inheritedRequired.disabled, "inherited required field remains required");
+  const devOverrideReadsBefore = overridesForLayer("DEV").length;
   await switchLayer("DEV");
   assert(formLayerGetLog.includes("DEV"), "DEV layer fetch");
+  assert.equal(
+    overridesForLayer("DEV").length,
+    devOverrideReadsBefore + 1,
+    "DEV layer adds one overrides read",
+  );
   assert($("readonly-banner").hidden);
   assert(!$("btn-save").hidden);
   assert.equal($("field-list").children.length, 3, "DEV view omits CUS-owned fields");
   await flush(16);
-  devLabelOverrides = { "isv.color": "Shade" };
   const colorField = form.fields.find((f) => f.id === "isv.color");
+  const provBeforeOverridesRefresh = fieldProvenanceRequests.length;
+  devLabelOverrides = { "isv.color": "Shade" };
   colorField.label = "Shade";
+  await click("btn-layer-overrides-refresh");
+  await flush(16);
+  assert.equal(
+    fieldProvenanceRequests.length,
+    provBeforeOverridesRefresh,
+    "refresh inventory still avoids per-field provenance N+1",
+  );
+  assert.equal($("layer-overrides-count").textContent, "1");
+  const overridesListText = $("layer-overrides-list").textContent;
+  assert(
+    overridesListText.includes("Shade") &&
+      overridesListText.includes("Inherited: Color (from ISV)") &&
+      overridesListText.includes("isv.color") &&
+      overridesListText.includes("Owner: ISV"),
+    "override row shows current, inherited, id, owner",
+  );
+  fill($("form-title-input"), "Catalog (dirty overrides note)");
+  await flush(8);
+  assert(
+    !$("layer-overrides-dirty-note").hidden &&
+      $("layer-overrides-dirty-note").textContent.includes(
+        "Your unsaved changes are not included.",
+      ),
+    "dirty draft note on overrides panel",
+  );
+  const overrideHistoryBtn = d.querySelector(
+    '.layer-override-history-btn[data-field-id="isv.color"]',
+  );
+  assert(overrideHistoryBtn, "override row exposes layer history");
+  const draftTitleBeforeHistory = $("form-title-input").value;
+  overrideHistoryBtn.click();
+  await flush(16);
+  assert(!$("field-provenance-panel").hidden, "override history opens provenance panel");
+  assert.equal(
+    $("form-title-input").value,
+    draftTitleBeforeHistory,
+    "opening history from inventory keeps draft title",
+  );
+  $("btn-field-provenance-close").click();
+  await flush(4);
+  assert.equal(
+    d.activeElement,
+    overrideHistoryBtn,
+    "close returns focus to override history button",
+  );
+  layerLabelOverridesNextError = {
+    body: { error: "temporary outage" },
+    status: 503,
+  };
+  await click("btn-layer-overrides-refresh");
+  await flush(12);
+  assert(
+    $("layer-overrides-status").textContent.includes("temporary outage"),
+    "transient override load error",
+  );
+  assert.equal(
+    $("form-title-input").value,
+    draftTitleBeforeHistory,
+    "refresh error keeps draft edits",
+  );
+  layerLabelOverridesNextError = null;
+  await click("btn-layer-overrides-refresh");
+  await flush(12);
+  assert.equal($("layer-overrides-count").textContent, "1", "retry after transient error");
+  const savedRev = form.revision;
+  form.revision++;
+  await click("btn-layer-overrides-refresh");
+  await flush(12);
+  assert(
+    $("layer-overrides-status").textContent.includes(
+      "Reload the form to see current label overrides",
+    ),
+    "409 stale revision on overrides inventory",
+  );
+  form.revision = savedRev;
+  let releaseStaleOverrides;
+  layerLabelOverridesDelay = () =>
+    new Promise((resolve) => {
+      releaseStaleOverrides = resolve;
+    });
+  $("btn-layer-overrides-refresh").click();
+  await flush(4);
+  $("layer-isv").checked = true;
+  $("layer-isv").dispatchEvent(new w.Event("change", { bubbles: true }));
+  if (!$("confirm-bar").hidden) await click("btn-confirm-yes");
+  await flush(8);
+  releaseStaleOverrides();
+  layerLabelOverridesDelay = null;
+  await flush(24);
+  assert(
+    $("layer-overrides-empty").textContent.includes("ISV"),
+    "stale async overrides response ignored after layer switch",
+  );
+  await switchLayer("DEV");
+  {
+    const rowBtn = () =>
+      d.querySelector('.layer-override-history-btn[data-field-id="isv.color"]');
+    const esc = () =>
+      w.document.dispatchEvent(
+        new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+    const holdNext = () => {
+      const box = { release: null };
+      layerLabelOverridesDelay = () => new Promise((r) => (box.release = r));
+      return box;
+    };
+    const visibleFocusTarget = () => {
+      const a = d.activeElement;
+      if (!a || a === d.body || !a.isConnected || a.closest("[hidden]")) return null;
+      const refresh = $("btn-layer-overrides-refresh");
+      const row = rowBtn();
+      return [row, refresh].includes(a) ? a : null;
+    };
+
+    await flush(8);
+    devLabelOverrides = { "isv.color": "Shade" };
+    await click("btn-layer-overrides-refresh");
+    await flush(12);
+    assert(rowBtn(), "override inventory row for focus regression");
+
+    fieldProvenanceFixture = structuredClone(fieldProvenanceMock);
+    rowBtn().click();
+    await flush(16);
+    $("btn-field-provenance-close").click();
+    await flush(4);
+    assert.equal(
+      d.activeElement,
+      rowBtn(),
+      "close returns focus to inventory row when refresh idle",
+    );
+
+    rowBtn().click();
+    await flush(16);
+    const holdClose = holdNext();
+    $("btn-layer-overrides-refresh").click();
+    await flush(4);
+    $("btn-field-provenance-close").click();
+    await flush(4);
+    assert.equal(
+      d.activeElement,
+      $("btn-layer-overrides-refresh"),
+      "close during refresh focuses Refresh when inventory row is gone",
+    );
+    holdClose.release();
+    layerLabelOverridesDelay = null;
+    await flush(24);
+    assert(
+      visibleFocusTarget(),
+      "close during refresh keeps focus on a visible control after load",
+    );
+
+    rowBtn().click();
+    await flush(16);
+    const holdEsc = holdNext();
+    $("btn-layer-overrides-refresh").click();
+    await flush(4);
+    esc();
+    await flush(4);
+    assert.equal(
+      d.activeElement,
+      $("btn-layer-overrides-refresh"),
+      "Escape during refresh focuses Refresh when inventory row is gone",
+    );
+    holdEsc.release();
+    layerLabelOverridesDelay = null;
+    await flush(24);
+    assert(
+      visibleFocusTarget(),
+      "Escape during refresh keeps focus on a visible control after load",
+    );
+    fieldProvenanceFixture = fieldProvenanceMock;
+  }
   const colorCard = () =>
     [...$("field-list").children].find((card) =>
       card.querySelector('.field-provenance-btn[data-field-id="isv.color"]'),
@@ -3230,6 +3547,10 @@ function fill(el, value) {
   assert(inheritBtnPending?.disabled, "inherit button disabled while pending");
   assert.equal(inheritBtnPending.textContent, "Inheriting label on save");
   assert(
+    $("layer-overrides-list").textContent.includes("Inheriting label on save"),
+    "pending inherit badge on overrides inventory",
+  );
+  assert(
     $("field-provenance-content").textContent.includes(
       "Will revert to inherited label on save.",
     ),
@@ -3272,6 +3593,175 @@ function fill(el, value) {
   await flush(12);
   assert($("btn-save").disabled, "clean draft before redundant-override test");
   const baseColorLabel = colorLabelInput().value;
+  isvFieldBaseLabels["isv.color"] = baseColorLabel;
+  devLabelOverrides["isv.color"] = baseColorLabel;
+  layerLabelOverridesFixture = {
+    ok: true,
+    app: form.app,
+    revision: form.revision,
+    core: formBoundLayers.core,
+    version: formBoundLayers.version,
+    layer: "DEV",
+    saved_state: true,
+    overrides: [
+      {
+        field: {
+          id: "isv.color",
+          owner: "ISV",
+          kind: "choice",
+          required: false,
+        },
+        current_label: baseColorLabel,
+        inherited_label: { label: baseColorLabel, layer: "ISV" },
+        redundant: true,
+      },
+    ],
+  };
+  await click("btn-layer-overrides-refresh");
+  await flush(12);
+  layerLabelOverridesFixture = null;
+  assert(
+    $("layer-overrides-list").textContent.includes("Matches inherited"),
+    "redundant explicit override badge",
+  );
+  fieldProvenanceFixture = devInheritProvenance({
+    inherited_label: { label: baseColorLabel, layer: "ISV" },
+    steps: [
+      {
+        ...devInheritProvenance().steps[0],
+        defined: {
+          ...devInheritProvenance().steps[0].defined,
+          label: baseColorLabel,
+        },
+        result: { label: baseColorLabel, options: ["Red", "Blue"] },
+      },
+      {
+        ...devInheritProvenance().steps[1],
+        label_override: baseColorLabel,
+        result: { label: baseColorLabel, options: ["Red", "Blue"] },
+      },
+    ],
+    effective: {
+      label: baseColorLabel,
+      label_layer: "DEV",
+      kind: "choice",
+      required: false,
+      options: [
+        { value: "Red", layer: "ISV" },
+        { value: "Blue", layer: "ISV" },
+      ],
+    },
+  });
+  const invBtnBeforeStage = d.querySelector(
+    '.layer-override-history-btn[data-field-id="isv.color"]',
+  );
+  assert(invBtnBeforeStage, "inventory history button present before stage");
+  colorCard().querySelector(".field-provenance-btn").click();
+  await flush(12);
+  const redundantInherit = d.querySelector(".field-inherit-label-btn");
+  assert(redundantInherit, "redundant override still offers inherit");
+  redundantInherit.click();
+  await flush(12);
+  assert(!$("btn-save").disabled, "redundant override inherit marks clean draft dirty");
+  assert(
+    invBtnBeforeStage.isConnected,
+    "updating pending inherit badge preserves inventory button node",
+  );
+  // Regression (should-fix 1): closing Layer history opened from a field card
+  // returns focus to the field card's button, not the inventory button.
+  $("btn-field-provenance-close").click();
+  await flush(4);
+  assert.equal(
+    d.activeElement,
+    colorCard().querySelector(".field-provenance-btn"),
+    "closing history opened from field card focuses field card button",
+  );
+  // Regression (blocker 2): 401 on Refresh while a redundant inherit revert is
+  // staged preserves draftInheritLabels across re-login and submits it on save.
+  layerLabelOverridesNextError = {
+    body: { error: "sign in required" },
+    status: 401,
+  };
+  await click("btn-layer-overrides-refresh");
+  await flush(16);
+  layerLabelOverridesNextError = null;
+  assert(!$("view-login").hidden, "401 on refresh returns to login with pending draft");
+  fill($("key-input"), "a".repeat(64));
+  $("login-form").dispatchEvent(new w.Event("submit", { cancelable: true }));
+  await flush(32);
+  assert(!$("view-workspace").hidden, "re-login returns to workspace");
+  assert(
+    !$("btn-save").disabled,
+    "recovered redundant inherit revert keeps Save enabled",
+  );
+  assert(
+    colorCard().querySelector(".field-inherit-note"),
+    "recovered redundant inherit revert restores inline note",
+  );
+  // Regression (blocker 3): a held pre-save Refresh 200 response released while
+  // save awaits its composed-form GET must not overwrite the newer revision.
+  let releasePreSaveRefresh;
+  let releaseComposedGet;
+  const revBeforeSave = form.revision;
+  layerLabelOverridesDelay = () =>
+    new Promise((resolve) => {
+      releasePreSaveRefresh = resolve;
+    });
+  $("btn-layer-overrides-refresh").click();
+  await flush(4);
+  layerLabelOverridesDelay = null;
+  formComposedGetDelay = () =>
+    new Promise((resolve) => {
+      releaseComposedGet = resolve;
+    });
+  lastFormPostBody = null;
+  const saveDone = click("btn-save");
+  await flush(12);
+  assert.deepEqual(
+    lastFormPostBody?.inherit_labels,
+    ["isv.color"],
+    "recovered save submits inherit_labels",
+  );
+  // Release the captured rev-N 200 Refresh response while save is mid-composed-GET.
+  releasePreSaveRefresh();
+  await flush(12);
+  assert(
+    !$("layer-overrides-banner").textContent.includes(
+      "revision " + revBeforeSave + ",",
+    ),
+    "stale pre-save Refresh 200 response ignored mid-save",
+  );
+  releaseComposedGet();
+  await saveDone;
+  await flush(16);
+  assert(
+    $("layer-overrides-banner").textContent.includes(
+      "revision " + form.revision + ",",
+    ),
+    "panel reflects newer committed revision after save completes",
+  );
+  // Delayed Refresh 503 error captured before layer switch is also ignored.
+  let releaseDelayedErr;
+  layerLabelOverridesDelay = () =>
+    new Promise((resolve) => {
+      releaseDelayedErr = resolve;
+    });
+  layerLabelOverridesNextError = {
+    body: { error: "stale refresh error" },
+    status: 503,
+  };
+  $("btn-layer-overrides-refresh").click();
+  await flush(4);
+  layerLabelOverridesDelay = null;
+  await switchLayer("ISV");
+  releaseDelayedErr();
+  await flush(16);
+  assert(
+    !$("layer-overrides-status").textContent.includes("stale refresh error"),
+    "delayed Refresh 503 error from older scope ignored",
+  );
+  await switchLayer("DEV");
+  // Re-stage redundant override for the existing cancel-by-typing test below.
   devLabelOverrides["isv.color"] = baseColorLabel;
   fieldProvenanceFixture = devInheritProvenance({
     inherited_label: { label: baseColorLabel, layer: "ISV" },
@@ -3303,11 +3793,8 @@ function fill(el, value) {
   });
   colorCard().querySelector(".field-provenance-btn").click();
   await flush(12);
-  const redundantInherit = d.querySelector(".field-inherit-label-btn");
-  assert(redundantInherit, "redundant override still offers inherit");
-  redundantInherit.click();
+  d.querySelector(".field-inherit-label-btn").click();
   await flush(12);
-  assert(!$("btn-save").disabled, "redundant override inherit marks clean draft dirty");
   const unloadEvt = new w.Event("beforeunload", { cancelable: true });
   w.dispatchEvent(unloadEvt);
   assert(unloadEvt.defaultPrevented, "beforeunload protects dirty inherit draft");
@@ -3963,7 +4450,7 @@ function fill(el, value) {
   formBoundLayers = null;
   formLayerTitles = { ISV: null, LOC: null, DEV: null, CUS: null };
   console.log(
-    "DOM pass: Designer, form history, catalog settings, choice/reference, compatible field evolution with records, stable field IDs with reorder, bound form layers, field layer history, inherited label revert draft, core version review, Records transfer, CSV import, App Admin, App Admin viewer lifecycle, record sort, record reports, record summary, summary field filter, saved record views",
+    "DOM pass: Designer, form history, catalog settings, choice/reference, compatible field evolution with records, stable field IDs with reorder, bound form layers, field layer history, saved label overrides inventory, inherited label revert draft, core version review, Records transfer, CSV import, App Admin, App Admin viewer lifecycle, record sort, record reports, record summary, summary field filter, saved record views",
   );
 })().catch((e) => {
   console.error(e);

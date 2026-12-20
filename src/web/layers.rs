@@ -226,6 +226,19 @@ impl View {
         )
     }
 
+    /// Put fields in the order of `order` (published field IDs); anything new
+    /// follows in layer order.
+    fn arranged_ids(mut self, order: &[String]) -> Self {
+        let mut pairs: Vec<(Field, Layer)> = self.fields.into_iter().zip(self.owners).collect();
+        pairs.sort_by_key(|(f, _)| {
+            f.id.as_deref()
+                .and_then(|id| order.iter().position(|o| o == id))
+                .unwrap_or(usize::MAX)
+        });
+        (self.fields, self.owners) = pairs.into_iter().unzip();
+        self
+    }
+
     /// Put fields and options in the order `previous` published them; anything
     /// new follows, in layer order.
     fn arranged(mut self, previous: &[Field]) -> Self {
@@ -492,6 +505,13 @@ impl Stack {
         Ok(view.arranged(&published.fields))
     }
 
+    /// Like `view`, using only published field IDs for ordering (never reading
+    /// full published field data).
+    pub(super) fn view_ordered(&self, through: Layer, order: &[String]) -> Result<View> {
+        let view = self.compose(through).map_err(|_| CORRUPT)?;
+        Ok(view.arranged_ids(order))
+    }
+
     /// The `layers` object of `GET /api/form`.
     pub fn describe(&self, view: &View, editable: &[Layer]) -> Value {
         json!({"core":self.core.core,"version":self.core.version,"owners":view.owner_map(),
@@ -705,8 +725,9 @@ pub fn core(db: &Connection, name: &str, version: i64) -> Result<Option<Core>> {
         .transpose()
 }
 
-/// The layers of a bound app; `None` for an ordinary one.
-pub fn load(db: &Connection, app: &str) -> Result<Option<Stack>> {
+/// The layers of a bound app through `through` (inclusive); `None` for an
+/// ordinary app. Overlays strictly above `through` are never read or parsed.
+pub fn load_through(db: &Connection, app: &str, through: Layer) -> Result<Option<Stack>> {
     let bound: Option<(String, i64)> = db
         .query_row(
             "SELECT core,version FROM bindings WHERE app=?",
@@ -718,7 +739,7 @@ pub fn load(db: &Connection, app: &str) -> Result<Option<Stack>> {
         return Ok(None);
     };
     let mut stack = Stack::new(core(db, &name, version)?.ok_or(CORRUPT)?);
-    for layer in Layer::OVERLAYS {
+    for layer in Layer::OVERLAYS.into_iter().filter(|l| *l <= through) {
         let body: Option<String> = db
             .query_row(
                 "SELECT body FROM overlays WHERE app=? AND layer=?",
@@ -732,6 +753,11 @@ pub fn load(db: &Connection, app: &str) -> Result<Option<Stack>> {
         }
     }
     Ok(Some(stack))
+}
+
+/// The layers of a bound app; `None` for an ordinary one.
+pub fn load(db: &Connection, app: &str) -> Result<Option<Stack>> {
+    load_through(db, app, Layer::Cus)
 }
 
 /// The layers a session may edit: a DEV designer has DEV, plus explicit grants.

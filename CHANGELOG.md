@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.24.0 — 2026-12-20
+
+- In Designer, bound forms now show a read-only **Saved label overrides** inventory for the selected layer. It lists each saved local field label override with its current label, inherited label and source layer, stable field ID, owner layer, and a **Matches inherited** badge for redundant explicit overrides.
+- Owner-defined fields (`ISV` is always empty) and options-only patches are excluded, and layers above the selected layer are never disclosed. Choose **Layer history** on any row to inspect or revert that field in the existing Layer history panel without losing unsaved draft edits or pending label reverts.
+- The inventory uses one scoped read (`GET /api/layer-label-overrides?layer=<L>`) per layer instead of per-field requests, enforces the same designer role, session scope and revision rules as field provenance, writes nothing to the database or audit log, and adds no bulk write actions.
+- Pending label reverts are now preserved across session-expiry (`401`/`412`) draft recovery, and stale inventory responses or errors from earlier layers or revisions are ignored.
+- Closing **Layer history** during a refresh returns keyboard focus to **Refresh** when the original row is unavailable.
+- Upgrade: the web schema stays 9 and 0.24 adds no migration, role, permission or grant, so a 0.19 through 0.23 database opens as is. Take a stopped backup with the 0.24 kit after upgrading. An installation still on 0.18 or older is upgraded to schema 9 on first open: stop Formalys and take an offline backup with the matching old kit first, and keep that kit.
+- Checked with 210 Rust tests, Designer DOM tests, 17 HTTPS smoke suites (including the new label-overrides suite), the Native kit, offline recovery, the staged Compose configuration and the Compose entrypoint on synthetic data. Docker Engine and real-browser QA were not run.
+
 ## 0.23.0 — 2026-12-20
 
 - In Designer, open **Layer history** and choose **Use inherited label** to remove a local label override. Review the change in your draft and select **Save revision** to apply it. Typing a new label cancels the pending change.

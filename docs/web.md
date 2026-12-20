@@ -773,8 +773,52 @@ disabled with the note "Save first to see layer history".
 6. **Close.** Escape or **Close** closes the panel and returns focus to the button
    that opened it.
 
-The requests and responses are in [web-contract.md](web-contract.md#022-field-layer-history)
-and [web-contract.md](web-contract.md#023-restore-inherited-field-labels).
+## Saved label overrides (Designer tab)
+
+Designers of a bound app also see **Saved label overrides**
+(`#layer-label-overrides-panel`) in the Designer tab, in `DEV`, `UAT` or `PROD`.
+The panel is hidden for unbound apps, has no bulk write buttons, and writes
+nothing to the server.
+
+1. **Load.** Opening a bound form, switching `#layer-selector`, saving,
+   reloading, resolving a conflict, or clicking **Refresh**
+   (`#btn-layer-overrides-refresh`) sends one scoped
+   `GET /api/layer-label-overrides?layer=<layer>` request for the saved
+   revision. It never makes per-field `GET /api/field-provenance` calls, and it
+   never alters `draft`, `dirty` or pending `inherit_labels`.
+2. **Read.** The count badge (`#layer-overrides-count`) and ordered list
+   (`#layer-overrides-list`) show every saved local field label override on the
+   selected layer in published field order: the current saved label on that
+   layer, **Matches inherited** when an explicit override matches the inherited
+   label (`redundant: true`), **Inheriting label on save** when that field is
+   staged to revert in the current draft,
+   `Inherited: <label> (from <layer>)`, the monospace field ID and
+   `Owner: <layer>`. Fields defined on the selected layer (`ISV` is always
+   empty) and options-only patches are excluded, and layers above the selected
+   layer are never disclosed.
+3. **Open Layer history without losing drafts.** Choose **Layer history**
+   (`.layer-override-history-btn`) on any row to open `#field-provenance-panel`
+   for that field at the selected layer while keeping all unsaved draft edits
+   and pending `inherit_labels` intact. In `DEV` on an editable layer, you can
+   stage **Use inherited label** there and save with **Save revision** as usual.
+   Closing **Layer history** returns focus to the button that opened it.
+4. **Saved state and dirty drafts.** The panel shows saved state only
+   (`#layer-overrides-banner`). While the Designer draft is dirty,
+   `#layer-overrides-dirty-note` reads `"Your unsaved changes are not included."`
+5. **Empty, error, and stale states.** When the selected layer has no saved
+   local label overrides, `#layer-overrides-empty` reads
+   `"No saved local label overrides on <layer>."` A stale revision (`409`) shows
+   `"The saved form changed. Reload the form to see current label overrides."`,
+   a non-designer refusal (`403`) shows
+   `"Only designers of this app can see label overrides."`, and transient errors
+   appear in `#layer-overrides-status` while **Refresh** stays enabled to retry.
+   Stale async responses from an earlier layer, revision or session are ignored.
+   The panel is readable at 360 pixels wide and wraps long monospace field IDs.
+
+The requests and responses are in [web-contract.md](web-contract.md#022-field-layer-history),
+[web-contract.md](web-contract.md#023-restore-inherited-field-labels) and
+[web-contract.md](web-contract.md#024-saved-label-overrides-inventory).
 The rules for which fields and actions are shown are in
-[Shared form cores](shared-form-cores.md#field-layer-history) and
-[Restore an inherited field label](shared-form-cores.md#restore-an-inherited-field-label).
+[Shared form cores](shared-form-cores.md#field-layer-history),
+[Restore an inherited field label](shared-form-cores.md#restore-an-inherited-field-label)
+and [Saved label overrides inventory](shared-form-cores.md#saved-label-overrides-inventory).

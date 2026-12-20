@@ -282,6 +282,7 @@ fn routes(state: Shared) -> Router {
         .route("/api/restore", post(api))
         .route("/api/core-review", post(api))
         .route("/api/field-provenance", get(api))
+        .route("/api/layer-label-overrides", get(api))
         .route("/api/records", get(api).post(api))
         .route("/api/views", get(api).post(api))
         .route("/api/members", get(api).post(api))
@@ -404,6 +405,9 @@ async fn api(
             "/api/restore" => Action::Restore(bytes.to_vec()),
             "/api/core-review" => Action::CoreReview(bytes.to_vec()),
             "/api/field-provenance" => Action::FieldProvenance(provenance::Query::parse(&uri)?),
+            "/api/layer-label-overrides" => {
+                Action::LayerLabelOverrides(provenance::LayerQuery::parse(&uri)?)
+            }
             "/api/records" if method == Method::POST => Action::Data(Data::Change(bytes.to_vec())),
             "/api/records" => Action::Data(Data::List(
                 axum::extract::Query::try_from_uri(&uri)
@@ -465,7 +469,12 @@ async fn api(
         } else {
             None
         };
-        if scope.is_none() && matches!(uri.path(), "/api/core-review" | "/api/field-provenance") {
+        if scope.is_none()
+            && matches!(
+                uri.path(),
+                "/api/core-review" | "/api/field-provenance" | "/api/layer-label-overrides"
+            )
+        {
             return Err(Error(400, "scope required"));
         }
         let revision_header = header::HeaderName::from_static("x-formalys-form-revision");
