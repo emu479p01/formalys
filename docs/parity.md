@@ -35,7 +35,7 @@ The links point to Formalys contracts or executable checks. No row asserts compl
 | 9 | Reports | **Partial** · [Browser reports and summaries](../scripts/report-smoke.py), [saved search, sort and filter views](../scripts/views-smoke.py) | PDF report designer, parameterized rendering and chart views |
 | 10 | Licensing | **Gap** · [Core versions](portable-cores.md) track changes | Signed offline ISV licenses, installation binding, renewal and expiry enforcement |
 | 11 | Approvals | **Partial** · [Single-use core preview/apply](../scripts/portable-cores-smoke.py) and CSV confirmation | General human approval inbox, scoped AI actions and EMU high-risk confirmation rules |
-| 12 | Deployment | **Partial** · [Home and Compose kits](../README.md#docker-compose-kit), [public access recipes](public-access.md) for a proxy, Cloudflare Tunnel profile, Tailscale Serve and Caddy with an offline origin move (0.29), portable core upgrades, impact checks and rollback | EMU model-package compatibility, updater, full application promotion, and live tunnel or public-route operation |
+| 12 | Deployment | **Partial** · [Home and Compose kits](../README.md#docker-compose-kit), [public access recipes](public-access.md) for a proxy, Cloudflare Tunnel profile, Tailscale Serve and Caddy with an offline origin move (0.29), several instances per server with their own origin, port, state and tunnel (0.30), portable core upgrades, impact checks and rollback | EMU model-package compatibility, updater, full application promotion, and live tunnel or public-route operation |
 | 13 | Backup | **Partial** · [Stopped-instance backup verification and recovery](../scripts/test-recovery.sh) | Selective EMU backup components, archive restore and per-app data replacement |
 | 14 | Integrations | **Gap** · The [web API](web-contract.md) serves scoped Formalys workflows | Outbound function HTTP and SMTP services, AI and external view tokens |
 
@@ -62,6 +62,19 @@ an override requires an authorized edit and a separate save.
 
 ## Evidence and migration gates
 
+- **Verified on synthetic data at this release for 0.30.0.** The kit tests cover:
+  `scripts/test-home.sh` with UAT and PROD initialized, started and checked side
+  by side, each with its own origin, identity, state directory and backup, plus
+  refusal of a state directory that belongs to another instance; back-compat
+  with 0.29 config (no `instance=` and `env=` lines means `home` and `DEV`) and
+  with state that has no config file; `scripts/test-compose.sh` with static
+  package checks and a staged run of two instances (DEV and PROD proxies on
+  different ports and origins, both healthy at once, separate backups); and
+  `scripts/test-recovery.sh` with a backup from a non-`home` instance. Results
+  for this release are in the release notes. Rust tests: see release notes.
+  Open: live Docker Engine (`docker compose config`, containers and volumes),
+  live Cloudflare Tunnel routes for several instances, and real-browser QA of
+  the public routes.
 - **Verified on synthetic data at this release for 0.29.0.** The Home kit test
   (`scripts/test-home.sh`) passed against the packaged archive, covering the
   stored config, origin mismatch refusal, proxy-mode start, health and status,

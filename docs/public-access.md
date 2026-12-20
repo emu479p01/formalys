@@ -1,4 +1,4 @@
-# Public access recipes (0.29.0)
+# Public access recipes (0.30.0)
 
 Formalys serves its studio on one HTTPS origin. By default that origin is
 `https://formalys.test:18443`, and the server listens on IPv4 loopback of
@@ -6,7 +6,7 @@ the machine it runs on. Only that machine can reach it. This page describes
 three ways to reach the same instance from other places, and how to move an
 existing instance to a new origin.
 
-> **Status: sandbox.** Formalys 0.29.0 is still a DEV sandbox for synthetic
+> **Status: sandbox.** Formalys 0.30.0 is still a DEV sandbox for synthetic
 > data. Putting it on a route that other people can reach means anyone who has
 > the URL can load the sign-in page. Put an access layer in front of it where
 > you can: Cloudflare Access for the tunnel recipe, or Tailscale ACLs for the
@@ -68,14 +68,15 @@ In the Home kits these values are set with `FORMALYS_ORIGIN`,
 2. Pick a loopback listen port, for example `127.0.0.1:18080`. Nothing else on
    the host should use it.
 3. Decide on the state directory. Mode and listen address are written when the
-   Home state is initialized. This release has no command to change them on
-   an existing state. To change them, use a new state directory and restore the
-   data with the offline backup and recovery commands.
+   Home state is initialized, and so are the instance and environment (0.30).
+   This release has no command to change any of them on an existing state. To
+   change them, use a new state directory and restore the data with the offline
+   backup and recovery commands.
 
 ## Recipe A: Cloudflare Tunnel
 
-Cloudflare terminates HTTPS for the public name. `cloudflared` on the Home
-server makes an outbound connection to Cloudflare, so no inbound port is opened
+Cloudflare terminates HTTPS for the public name. `cloudflared` on the
+machine makes an outbound connection to Cloudflare, so no inbound port is opened
 on the router.
 
 **1. Create the public hostname in the Cloudflare dashboard.**
@@ -326,6 +327,186 @@ stored origin and the environment differ. Correct `.env` and retry.
 The web binary has the same operation for a stopped database. Its arguments
 are `origin-move DB INSTANCE ENV CURRENT_ORIGIN NEW_ORIGIN`. The binary does
 not check for a running server; the launcher and the Compose entrypoint do.
+
+## Several instances on one server (0.30.0)
+
+One machine can run more than one Formalys instance, for example DEV, UAT and
+PROD. Each instance has its own origin, listen port, state directory, database,
+keys, backups and, if you publish it, its own tunnel or ingress rule. Instances
+do not share sessions or data.
+
+Two settings are chosen at `init` and stored in the state's `config` file:
+
+- `FORMALYS_INSTANCE` is the instance name: 1 to 48 characters, first `a` to
+  `z`, then `a` to `z`, `0` to `9`, `_` or `-`. The default is `home`.
+- `FORMALYS_ENV` is `DEV`, `UAT` or `PROD`. The default is `DEV`.
+
+Neither can be changed after init, and there is no command to move an
+instance to another name or environment. Later commands with a different value
+stop with an error. Re-running `init` without `FORMALYS_INSTANCE` keeps the
+stored instance. Choose both before the first start.
+
+### Worked example
+
+| Instance | Environment | Origin | Listen address | Default state directory (native) |
+|---|---|---|---|---|
+| `dev` | `DEV` | `https://dev.forms.example.com` | `127.0.0.1:18081` | `$HOME/.local/share/formalys-dev` |
+| `uat` | `UAT` | `https://uat.forms.example.com` | `127.0.0.1:18082` | `$HOME/.local/share/formalys-uat` |
+| `prod` | `PROD` | `https://forms.example.com` | `127.0.0.1:18083` | `$HOME/.local/share/formalys-prod` |
+
+Each instance runs in proxy mode. Each hostname points at its own listen port
+through its own tunnel or ingress rule.
+
+**Native launcher.** One kit folder can serve all three instances, because
+each instance keeps its state in its own directory. Every command for an
+instance other than `home` needs that instance's `FORMALYS_INSTANCE` (or
+`FORMALYS_HOME`). Without it, the launcher reads the `home` state directory. One
+simple way is an env file per instance, which stays out of git:
+
+```bash
+# dev.env
+export FORMALYS_INSTANCE=dev
+export FORMALYS_ENV=DEV
+export FORMALYS_ORIGIN=https://dev.forms.example.com
+export FORMALYS_MODE=proxy
+export FORMALYS_LISTEN=127.0.0.1:18081
+```
+
+Load each file in its own subshell, so values do not leak between instances:
+
+```bash
+cd /path/to/kit
+(. ./dev.env && ./formalys-home init && ./formalys-home start && ./formalys-home status)
+(. ./uat.env && ./formalys-home init && ./formalys-home start && ./formalys-home status)
+(. ./prod.env && ./formalys-home init && ./formalys-home start && ./formalys-home status)
+```
+
+Later commands (`stop`, `backup`, `status`) use the same subshell pattern.
+
+**Compose kit.** Use one copy of the kit folder per instance. Each copy has its
+own `.env` with its own `FORMALYS_PROJECT`. The project name sets the Compose
+project and its `state` volume, so two copies must not share a project name.
+
+```dotenv
+# formalys-compose-dev/.env
+FORMALYS_PROJECT=formalys-dev
+FORMALYS_INSTANCE=dev
+FORMALYS_ENV=DEV
+FORMALYS_ORIGIN=https://dev.forms.example.com
+FORMALYS_MODE=proxy
+FORMALYS_LISTEN=127.0.0.1:18081
+```
+
+Start it from inside that copy:
+
+```bash
+cd formalys-compose-dev
+docker compose up -d --build --wait
+```
+
+Compose reads `FORMALYS_PROJECT` from `.env`, so `-p` is not needed. If you
+pass `-p`, it must equal that value. `-p formalys-home` is correct only for the
+default single instance.
+
+Keep `FORMALYS_INSTANCE` and `FORMALYS_ENV` in every `.env`. Compose always
+passes them to the container. A `.env` without them falls back to `home` and
+`DEV`, and the start is refused for an instance stored under another name.
+
+The Compose kits use host networking, so each copy needs its own
+`FORMALYS_LISTEN` port.
+
+**Tunnel options.** Choose one of these.
+
+- **One tunnel per instance.** Create one Cloudflare Tunnel per instance, and
+  give each kit copy its own `TUNNEL_TOKEN`. Start each copy with
+  `docker compose --profile tunnel up -d --wait`. Each public hostname points at
+  its own listen address, for example `http://127.0.0.1:18081`. Native: run
+  `TUNNEL_TOKEN=... cloudflared tunnel run` once per instance.
+- **One `cloudflared` with several ingress rules.** Create one tunnel, add a DNS
+  route for each hostname (`cloudflared tunnel route dns <tunnel> <hostname>`),
+  and run a single `cloudflared` on the machine. Kit copies then do not use
+  `--profile tunnel`. A locally managed tunnel reads its rules from a config
+  file such as this one:
+
+  ```yaml
+  # /etc/cloudflared/config.yml
+  tunnel: <TUNNEL-UUID>
+  credentials-file: /etc/cloudflared/<TUNNEL-UUID>.json
+
+  ingress:
+    - hostname: dev.forms.example.com
+      service: http://127.0.0.1:18081
+    - hostname: uat.forms.example.com
+      service: http://127.0.0.1:18082
+    - hostname: forms.example.com
+      service: http://127.0.0.1:18083
+    - service: http_status:404
+  ```
+
+  Run it with `cloudflared tunnel --config /etc/cloudflared/config.yml run`.
+  The last rule must be the catch-all. A tunnel started with a token takes its
+  rules from the Cloudflare dashboard instead, so the file does not apply there.
+
+Whichever option you choose, put Cloudflare Access on each hostname, not only
+on the first one.
+
+**Verify each instance.** Check the public name of each instance. Each must
+return its own instance and environment:
+
+```bash
+curl -sS https://dev.forms.example.com/api/context
+curl -sS https://uat.forms.example.com/api/context
+curl -sS https://forms.example.com/api/context
+```
+
+For example, the DEV check returns
+`{"env":"DEV","instance":"dev","origin":"https://dev.forms.example.com"}`.
+
+Check the local listener of one instance with its own `Host`, and a `Host`
+that belongs to another instance. The second request must return `403`:
+
+```bash
+curl -sS -H 'Host: uat.forms.example.com' http://127.0.0.1:18082/api/context
+curl -sS -o /dev/null -w '%{http_code}\n' -H 'Host: uat.forms.example.com' http://127.0.0.1:18081/api/context
+```
+
+Native: `(. ./dev.env && ./formalys-home status)`. Compose: `docker compose ps`
+must show the service as healthy in that copy.
+
+**What each environment allows.** `FORMALYS_ENV` sets which rules apply to an
+instance. It does not change how the instance is reached. The rules are the
+ones already in the docs:
+
+- `DEV`: designers can change form definitions, catalog settings and records,
+  and app admins can manage viewers. Layer changes are allowed only in `DEV`
+  (see [portable cores](portable-cores.md)).
+- `UAT` and `PROD`: read-only. Users can still read forms and records, and run
+  reports and exports. Designers cannot save form or catalog changes, and
+  records cannot be created, changed, deleted or imported. See the capability
+  table in the [README](../README.md#web-studio-records-and-app-administration), the read-only notes in
+  [shared form cores](shared-form-cores.md) and the contract in
+  [records](records.md).
+
+The sandbox labels `DEV`, `UAT` and `PROD` are simulation labels, as described
+in [the web guide](web.md). The sandbox limits apply to every instance: synthetic
+data only.
+
+**Checklist for each instance.**
+
+- A public name that no other instance uses. Its origin matches that name exactly.
+- A listen port on `127.0.0.1` that no other instance uses. If the port is
+  busy, `start` stops with the message "another instance may use it".
+- Its own state directory. Two instances must never share a state directory or
+  a Compose project. `init` refuses a state directory that belongs to another
+  instance when `FORMALYS_INSTANCE` names a different one.
+- Its own designer key. Each instance creates its key at `init`. Keep the key
+  file in that instance's state, and do not copy key files between instances.
+- Its own backups. Run `backup` for each instance, and run `verify-backup` and
+  `recover` with that instance's settings. A backup from one instance does not
+  verify against another.
+- Its own tunnel token or ingress rule, and its own Cloudflare Access
+  application.
+- The environment chosen at `init`, recorded before the first start.
 
 ## Login limit and exposure
 

@@ -5,12 +5,13 @@ synthetic **DEV** Formalys instance:
 
 - origin: `https://formalys.test:18443`
 - bind: IPv4 `127.0.0.1` only
-- instance: `home`
+- instance: `home` by default (set `FORMALYS_INSTANCE` for another name, 0.30)
+- environment: `DEV` by default (set `FORMALYS_ENV`, 0.30)
 - initial user: `alice`, designer, app `inventory`
 
 The launcher uses a sibling `formalys-web` binary and the host tools
 `python3`, OpenSSL, `curl` and `flock`. It works with Formalys **0.3**, **0.4**,
-**0.5**, **0.6**, **0.7**, **0.8**, **0.9**, **0.10**, **0.11**, **0.12**, **0.13**, **0.14**, **0.15**, **0.16** and **0.29** `formalys-web` binaries that keep the `init` /
+**0.5**, **0.6**, **0.7**, **0.8**, **0.9**, **0.10**, **0.11**, **0.12**, **0.13**, **0.14**, **0.15**, **0.16**, **0.29** and **0.30** `formalys-web` binaries that keep the `init` /
 `issue` / `serve` CLI and public `GET /api/context`. The 0.8.0 change (printable
 record reports) and the 0.9.0 change (CSV export of record reports) and the 0.10.0 change (record summary charts) and the 0.11.0 change (record sorting) and the 0.12.0 change (value filter from the report summary) are in the web studio only; those launcher commands are unchanged. The 0.13.0 change (saved views) and the 0.14.0 change (CSV record import, which stays on web schema 6 and reuses `import_previews` without a database migration) are in the web studio; the 0.15.0 change (DEV app-admin viewer create, rotate key and remove via `POST /api/members/manage`, still on web schema 6 with no migration) is also web-studio-only. The 0.16.0 change (compatible Designer field changes while records exist, still on web schema 6 with no migration) is also web-studio-only. The same launcher works without changes through 0.16.0, and `start`, `stop` and `backup` keep the same names and arguments. The 0.7.0 `verify-backup`
 and `recover` commands run inside the launcher via embedded Python 3 stdlib and
@@ -25,8 +26,14 @@ configurable origin, a proxy mode and an offline origin move, so the same kit ca
 sit behind a public name. Read [public access](../../docs/public-access.md)
 before you expose it; the sandbox limits still apply.
 
+Version 0.30.0 lets one machine run several instances, for example DEV, UAT and
+PROD, each with its own origin, listen port, state directory and tunnel. It adds
+`FORMALYS_INSTANCE` and `FORMALYS_ENV`. See
+[several instances on one server](../../docs/public-access.md#several-instances-on-one-server-0300).
+
 Proxy mode (`serve-proxy`) and `move-origin` (`origin-move`) need the 0.29
-`formalys-web` binary.
+`formalys-web` binary. Version 0.30.0 changes no web code; its instance and
+environment settings are handled by the launcher.
 
 ## Kit layout
 
@@ -79,6 +86,32 @@ FORMALYS_LISTEN=127.0.0.1:18080 \
 ./formalys-home start
 ```
 
+## Instance and environment (0.30.0)
+
+`init` reads two more settings from the environment and stores them in
+`$FORMALYS_HOME/config` with the origin, mode and listen address.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `FORMALYS_INSTANCE` | `home` | Instance name: 1 to 48 characters, first `a` to `z`, then `a` to `z`, `0` to `9`, `_` or `-`. It is stored as `instance=`. |
+| `FORMALYS_ENV` | `DEV` | `DEV`, `UAT` or `PROD`. It is stored as `env=`. |
+
+Rules:
+
+- Both are read at `init` and cannot be changed afterwards. There is no move
+  command for them.
+- If `FORMALYS_INSTANCE` or `FORMALYS_ENV` is set after init and differs from
+  the stored value, the launcher stops with an error.
+- Re-running `init` without `FORMALYS_INSTANCE` keeps the stored instance.
+- Set `FORMALYS_INSTANCE` on every command for an instance other than `home`
+  (or set `FORMALYS_HOME`). Without it, the launcher reads the `home` state
+  directory.
+- A config without `instance=` and `env=` lines, which is what 0.29 wrote, means
+  `home` and `DEV`. A missing config file keeps the 0.28 and 0.29 defaults.
+- Environment rules are the ones described in the
+  [README](../../README.md#web-studio-records-and-app-administration):
+  `UAT` and `PROD` are read-only for designers and record writes.
+
 ## State directory
 
 By default, private state lives in:
@@ -87,7 +120,16 @@ By default, private state lives in:
 $HOME/.local/share/formalys-home
 ```
 
-Override it with an absolute `FORMALYS_HOME` path for isolated tests. The
+For an instance other than `home`, without `FORMALYS_HOME`, the default is
+`$HOME/.local/share/formalys-<instance>`. For example, `FORMALYS_INSTANCE=uat`
+uses `$HOME/.local/share/formalys-uat`.
+
+Override it with an absolute `FORMALYS_HOME` path for isolated tests.
+
+Two instances must never share a state directory or a listen port. `init`
+refuses a state directory that belongs to another instance when
+`FORMALYS_INSTANCE` names a different one. A busy listen port stops `start`
+with a message that another instance may use it. The
 launcher creates the directory with mode `0700` and files with a restrictive
 umask.
 
@@ -250,6 +292,25 @@ If you decide to activate a recovered copy:
   backups containing SQLite sidecars (`-wal`, `-shm`, `-journal`) are rejected.
 - **Database only**: `verify-backup` and `recover` do not check or recover TLS
   certificates, `server.key` or `alice-designer.key`.
+
+## Manual upgrade from 0.29 to 0.30 with the same state
+
+Formalys 0.30.0 stays on **web schema 10**, so there is no database migration.
+The 0.29 config has no `instance=` and `env=` lines. The 0.30 launcher reads it
+as `home` and `DEV`, and does not rewrite it on `start`, `status` or `stop`.
+
+1. Run `./formalys-home stop`, then confirm with `./formalys-home status`.
+2. Run `./formalys-home backup` and keep the backup, the 0.29 kit and the 0.29 binary.
+3. Copy the 0.30 `formalys-home` and `formalys-web` into the kit directory and
+   make them executable. Do not edit the state directory.
+4. Run `./formalys-home start`, then `./formalys-home status`. For the default
+   state it must return `{"env":"DEV","instance":"home","origin":"https://formalys.test:18443"}`
+   or the origin you set before.
+
+Do not set `FORMALYS_INSTANCE` or `FORMALYS_ENV` on an existing 0.29 state
+unless they are `home` and `DEV`. To run another instance, use the 0.30
+instructions in [public access](../../docs/public-access.md#several-instances-on-one-server-0300)
+with a new state directory.
 
 ## Manual upgrade from 0.28 to 0.29 with the same state
 
@@ -455,8 +516,9 @@ The expected JSON is:
   [public access](../../docs/public-access.md), keep Cloudflare Access or
   Tailscale ACLs in front of it, and remember that anyone who reaches the
   sign-in page can try to sign in.
-- One Home instance per state directory. The origin is stored at `init` and
-  changes only through `move-origin`.
+- One instance per state directory. The origin, instance and environment are
+  stored at `init`. The origin changes only through `move-origin`. Two instances
+  on one machine need separate state directories and listen ports.
 - The CA private key is discarded after signing. `init` will not mint a
   replacement certificate. If the server certificate expires, keep a stopped
   backup and initialize a new `FORMALYS_HOME`.

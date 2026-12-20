@@ -2,6 +2,8 @@
 
 [Formalys vs EmuFramework — coverage, gaps and verification](docs/parity.md)
 
+Formalys 0.30.0 lets one server run several instances, for example DEV, UAT and PROD, side by side. Each instance has its own origin, listen port, state directory, keys, backups and tunnel. `FORMALYS_INSTANCE` (default `home`) and `FORMALYS_ENV` (`DEV`, `UAT` or `PROD`, default `DEV`) are read at `init`, stored with the origin settings and cannot be changed later. The launcher uses `$HOME/.local/share/formalys-<instance>` for an instance other than `home`, and the Compose kit takes its project name from `FORMALYS_PROJECT`, so each copy of the kit keeps its own volume. The web binary has no code change in 0.30, and the schema stays 10. Setup steps and a worked example are in [public access](docs/public-access.md#several-instances-on-one-server-0300). Still a DEV sandbox with synthetic data.
+
 Formalys 0.29.0 lets the Home instance sit behind a public name. `ORIGIN` may now be any lowercase DNS name with an optional port, and `.test` still works. Port `443` is refused, so write the origin without a port. `formalys-web serve CERT KEY --listen ADDR:PORT` binds a chosen TLS address, and `formalys-web serve-proxy` serves plain HTTP on loopback for a proxy on the same host. `origin-move NEW_ORIGIN` changes a stopped instance's origin and revokes all sessions while keys stay valid. The Home launcher and the Compose kit read `FORMALYS_ORIGIN`, `FORMALYS_MODE` (`tls` or `proxy`) and `FORMALYS_LISTEN` at init and store them, and the Compose kit has an optional Cloudflare Tunnel profile. Host and Origin are still matched exactly, and forwarding headers are never trusted. Web schema stays 10 with no migration. This is still a DEV sandbox: anyone who reaches a public URL reaches the sign-in page, so put Cloudflare Access or Tailscale ACLs in front of it and keep to synthetic data. See [public access recipes](docs/public-access.md).
 
 Formalys 0.28.0 adds operator-only **SSO account links** (F-001 phase 2). `formalys-web sso-link-apply` stores links from a `formalys.sso-mapping-plan.v1` plan, all or nothing, only for rows that pass the preflight checks and the two link checks. `sso-link-list` shows redacted links, and `sso-link-revoke` removes one. Every change is audited. My access shows a read-only **Corporate sign-in** row. There is **no SSO login yet**, and the web schema moves to 10. See [SSO account links](docs/sso-links.md).
@@ -43,7 +45,7 @@ Formalys 0.16.0 lets a `DEV` designer save compatible form changes while records
 
 ## Docker Compose kit
 
-An optional Docker Compose kit runs the Home instance on Linux x86_64 with rootful Docker. The service uses host networking, listens on `127.0.0.1:18443` unless `FORMALYS_LISTEN` says otherwise, and keeps its state in the named volume `formalys-home_state`. Read the [Compose quickstart and operations guide](deploy/compose/README.md) (Thai) for setup, SSH access, the CA certificate, backup, verification, recovery, restore and upgrades. The native launcher in [deploy/home](deploy/home/README.md) keeps separate state and supports the same offline `verify-backup` and `recover` commands.
+An optional Docker Compose kit runs the Home instance on Linux x86_64 with rootful Docker. The service uses host networking, listens on `127.0.0.1:18443` unless `FORMALYS_LISTEN` says otherwise, and keeps its state in the named volume `formalys-home_state` (the volume name follows `FORMALYS_PROJECT`, which defaults to `formalys-home`). Read the [Compose quickstart and operations guide](deploy/compose/README.md) (Thai) for setup, SSH access, the CA certificate, backup, verification, recovery, restore and upgrades. The native launcher in [deploy/home](deploy/home/README.md) keeps separate state and supports the same offline `verify-backup` and `recover` commands.
 
 ### Build the Compose kit
 
@@ -53,18 +55,18 @@ Requirements: a stable Rust toolchain, a Linux x86_64 host, and the repository s
 # Install musl-tools and binutils on the Linux amd64 build host first.
 rustup target add x86_64-unknown-linux-musl
 CC_x86_64_unknown_linux_musl=musl-gcc cargo build --locked --release --target x86_64-unknown-linux-musl --bin formalys-web
-scripts/package-compose.sh "${CARGO_TARGET_DIR:-target}/x86_64-unknown-linux-musl/release/formalys-web" 0.29.0 dist
+scripts/package-compose.sh "${CARGO_TARGET_DIR:-target}/x86_64-unknown-linux-musl/release/formalys-web" 0.30.0 dist
 # Requires a local rootful Docker Engine with Compose v2 and port 18443 free.
-scripts/test-compose.sh dist/formalys-compose-0.29.0-linux-x86_64.tar.gz
+scripts/test-compose.sh dist/formalys-compose-0.30.0-linux-x86_64.tar.gz
 ```
 
-`package-compose.sh BINARY VERSION OUTPUT_DIR` assembles the flat folder `formalys-compose-0.29.0-linux-x86_64` from `formalys-web` and the Compose sources; `test-compose.sh ARCHIVE` checks the package. Do not commit built binaries or state to git.
+`package-compose.sh BINARY VERSION OUTPUT_DIR` assembles the flat folder `formalys-compose-0.30.0-linux-x86_64` from `formalys-web` and the Compose sources; `test-compose.sh ARCHIVE` checks the package. Do not commit built binaries or state to git.
 
 Then start the service from the packaged folder, always with the same project name:
 
 ```bash
-tar -xzf dist/formalys-compose-0.29.0-linux-x86_64.tar.gz -C dist
-cd dist/formalys-compose-0.29.0-linux-x86_64
+tar -xzf dist/formalys-compose-0.30.0-linux-x86_64.tar.gz -C dist
+cd dist/formalys-compose-0.30.0-linux-x86_64
 docker compose -p formalys-home up -d --build --wait
 ```
 
