@@ -1610,11 +1610,14 @@ def cmd_rollback(st, restore_backup):
     previous = current.get("previous")
     if not previous:
         die("no previous version to roll back to")
-    if previous == "0.30.0" or parse_version(previous) < parse_version("0.31.0"):
-        die("rollback to 0.30 is not supported; reinstall the 0.30 kit and restore a backup")
     verify_release_files(st, previous)
     db_info = read_db_info(st.db, st.instance, st.env, st.origin)
-    about = about_binary(st.release_bin(previous))
+    # A release without --about and the readiness gate (0.30 and older) cannot
+    # be run by the runner; that path is a 0.30 kit reinstall plus a backup.
+    try:
+        about = about_binary(st.release_bin(previous))
+    except RunnerError:
+        die("rollback to 0.30 is not supported; reinstall the 0.30 kit and restore a backup")
     schema_changed = about["schema"] != db_info["schema"]
     if schema_changed and not restore_backup:
         die("schema-changing rollback requires --restore-backup")

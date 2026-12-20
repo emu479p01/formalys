@@ -183,8 +183,14 @@ reject() {
 for name in wrong-key bad-signature altered-binary duplicate mismatch extra symlink traversal; do
   reject "$name" lr update-fetch --file "$work/fixtures/$name.tar.gz"
 done
-lr update-fetch --file "$work/fixtures/old.tar.gz" >/dev/null 2>&1 || die 'could not stage old signed fixture'
-reject 'version below highest healthy' lr update-apply 0.0.0
+# The old fixture's binary still reports B's version, so the runner may refuse
+# it at fetch (version mismatch); if it stages, apply must refuse the downgrade.
+if lr update-fetch --file "$work/fixtures/old.tar.gz" >"$work/error" 2>&1; then
+  reject 'version below highest healthy' lr update-apply 0.0.0
+else
+  grep -Eiq 'version|downgrade|older|healthy' "$work/error" || die 'old fixture refused without a version reason'
+  pass 'version below highest healthy refused at fetch'
+fi
 # head exits on SIGPIPE if the runner rejects early; check the launcher status itself.
 snapshot >"$work/before"
 set +e

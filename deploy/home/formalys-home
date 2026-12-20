@@ -853,6 +853,12 @@ cmd_init() {
   write_key_file "$key"
   unset key
 
+  # Record the kit's binary as the first release, so versions and updates
+  # work right after init.
+  if runner_present; then
+    run_runner adopt >/dev/null || die "could not record the bundled release"
+  fi
+
   print_init_summary "initialized"
 }
 
