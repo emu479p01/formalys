@@ -1,6 +1,6 @@
 use super::{
     csv_import::Import as CsvImport,
-    db::{Error, Result},
+    db::{self, Error, Result},
     fields,
     form::Form,
     transfer::Import,
@@ -353,6 +353,8 @@ impl Access<'_> {
                             params![g.editor, g.user, self.app],
                         )?;
                         if count == 1 {
+                            let role = if g.editor { "editor" } else { "viewer" };
+                            db::drop_stale_link(db, &g.user, self.app, role)?;
                             Ok(json!({"ok":true}))
                         } else {
                             Err(FORBIDDEN)

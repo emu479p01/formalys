@@ -25,35 +25,51 @@ fn fingerprint(issuer: &str, subject: &str) -> String {
 }
 
 /// All or nothing: the whole plan is evaluated and written in one IMMEDIATE transaction.
-pub(super) fn apply(db: &mut Connection, c: &Context, bytes: &[u8]) -> Result<(bool, Value)> {
-    let mappings = sso_preflight::parse_plan(bytes)?;
+pub(super) fn apply(
+    db: &mut Connection,
+    c: &Context,
+    mappings: &[sso_preflight::MappingRow],
+) -> Result<(bool, Value)> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let (mut rows, issue_counts, failed) =
-        sso_preflight::rows_report(sso_preflight::check(&tx, &mappings)?);
+        sso_preflight::rows_report(sso_preflight::check(&tx, mappings)?);
     let ok = failed == 0;
     let (mut linked, mut unchanged) = (0, 0);
     if ok {
         for (row, entry) in mappings.iter().zip(rows.iter_mut()) {
-            let same: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sso_links WHERE user=? AND issuer=? AND subject=?)",
-                [&row.user, &row.issuer, &row.subject],
-                |r| r.get(0),
-            )?;
-            if same {
-                unchanged += 1;
-                entry["status"] = json!("unchanged");
-                continue;
+            let stored: Option<(String, String)> = tx
+                .query_row(
+                    "SELECT app,role FROM sso_links WHERE user=? AND issuer=? AND subject=?",
+                    [&row.user, &row.issuer, &row.subject],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            match stored {
+                Some((app, role)) if app == row.app && role == row.expected_role => {
+                    unchanged += 1;
+                    entry["status"] = json!("unchanged");
+                    continue;
+                }
+                // Same identity with a stale snapshot: refresh it in place.
+                Some(_) => {
+                    tx.execute(
+                        "UPDATE sso_links SET app=?,role=?,at=unixepoch() WHERE user=?",
+                        [&row.app, &row.expected_role, &row.user],
+                    )?;
+                }
+                _ => {
+                    tx.execute(
+                        "INSERT INTO sso_links(user,issuer,subject,app,role) VALUES(?,?,?,?,?)",
+                        [
+                            &row.user,
+                            &row.issuer,
+                            &row.subject,
+                            &row.app,
+                            &row.expected_role,
+                        ],
+                    )?;
+                }
             }
-            tx.execute(
-                "INSERT INTO sso_links(user,issuer,subject,app,role) VALUES(?,?,?,?,?)",
-                [
-                    &row.user,
-                    &row.issuer,
-                    &row.subject,
-                    &row.app,
-                    &row.expected_role,
-                ],
-            )?;
             let revision = db::load(&tx, &row.app)?.revision;
             operator::audit(&tx, &row.app, "sso.link", revision, &row.user)?;
             linked += 1;
@@ -165,6 +181,10 @@ mod tests {
             .into_bytes()
     }
 
+    fn apply_plan(db: &mut Connection, c: &Context, bytes: &[u8]) -> Result<(bool, Value)> {
+        apply(db, c, &sso_preflight::parse_plan(bytes)?)
+    }
+
     fn count(db: &Connection, sql: &str) -> i64 {
         db.query_row(sql, [], |r| r.get(0)).unwrap()
     }
@@ -182,7 +202,7 @@ mod tests {
     fn apply_links_is_idempotent_and_redacted() {
         let (mut db, c, _guard) = setup();
         let p = plan(&[row("s1", "alice", "designer"), row("s2", "bob", "viewer")]);
-        let (ok, report) = apply(&mut db, &c, &p).unwrap();
+        let (ok, report) = apply_plan(&mut db, &c, &p).unwrap();
         assert!(ok);
         assert_eq!(report["format"], REPORT_FORMAT);
         assert_eq!(report["read_only"], false);
@@ -201,7 +221,7 @@ mod tests {
             "SELECT count(*) FROM events WHERE user='@operator' AND target IN ('alice','bob')",
         );
         assert_eq!(events, 2);
-        let (ok, again) = apply(&mut db, &c, &p).unwrap();
+        let (ok, again) = apply_plan(&mut db, &c, &p).unwrap();
         assert!(ok);
         assert_eq!(
             again["counts"],
@@ -233,7 +253,7 @@ mod tests {
     fn one_failing_row_rolls_everything_back() {
         let (mut db, c, _guard) = setup();
         let p = plan(&[row("s1", "alice", "designer"), row("s2", "bob", "editor")]);
-        let (ok, report) = apply(&mut db, &c, &p).unwrap();
+        let (ok, report) = apply_plan(&mut db, &c, &p).unwrap();
         assert!(!ok);
         assert_eq!(
             report["counts"],
@@ -252,12 +272,12 @@ mod tests {
     #[test]
     fn link_conflicts_report_new_codes_in_apply_and_preflight() {
         let (mut db, c, _guard) = setup();
-        apply(&mut db, &c, &plan(&[row("s1", "alice", "designer")])).unwrap();
+        apply_plan(&mut db, &c, &plan(&[row("s1", "alice", "designer")])).unwrap();
         let p = plan(&[
             row("s1", "bob", "viewer"),
             row("other", "alice", "designer"),
         ]);
-        let (ok, report) = apply(&mut db, &c, &p).unwrap();
+        let (ok, report) = apply_plan(&mut db, &c, &p).unwrap();
         assert!(!ok);
         assert_eq!(codes(&report, 0), ["identity_linked_elsewhere"]);
         assert_eq!(codes(&report, 1), ["user_already_linked"]);
@@ -284,7 +304,7 @@ mod tests {
         let (mut db, c, _guard) = setup();
         assert_eq!(revoke(&mut db, "alice").unwrap_err().0, 404);
         assert_eq!(revoke(&mut db, "Bad User").unwrap_err().0, 400);
-        apply(
+        apply_plan(
             &mut db,
             &c,
             &plan(&[row("s2", "bob", "viewer"), row("s1", "alice", "designer")]),
@@ -315,7 +335,7 @@ mod tests {
     #[test]
     fn reissue_removes_only_stale_links() {
         let (mut db, c, _guard) = setup();
-        apply(
+        apply_plan(
             &mut db,
             &c,
             &plan(&[row("s1", "alice", "designer"), row("s2", "bob", "viewer")]),
@@ -353,7 +373,7 @@ mod tests {
     #[test]
     fn reissue_to_another_app_removes_link() {
         let (mut db, c, _guard) = setup();
-        apply(&mut db, &c, &plan(&[row("s2", "bob", "viewer")])).unwrap();
+        apply_plan(&mut db, &c, &plan(&[row("s2", "bob", "viewer")])).unwrap();
         db::issue(&mut db, &c, "bob", "designer", "orders").unwrap();
         assert_eq!(count(&db, "SELECT count(*) FROM sso_links"), 0);
         assert_eq!(
@@ -366,9 +386,74 @@ mod tests {
     }
 
     #[test]
+    fn stale_snapshot_is_refreshed_not_unchanged() {
+        let (mut db, c, _guard) = setup();
+        apply_plan(&mut db, &c, &plan(&[row("s2", "bob", "viewer")])).unwrap();
+        db.execute("UPDATE principals SET editor=1 WHERE user='bob'", [])
+            .unwrap();
+        let (ok, report) = apply_plan(&mut db, &c, &plan(&[row("s2", "bob", "editor")])).unwrap();
+        assert!(ok);
+        assert_eq!(
+            report["counts"],
+            json!({"linked": 1, "unchanged": 0, "failed": 0})
+        );
+        assert_eq!(report["rows"][0]["status"], "linked");
+        assert_eq!(
+            count(
+                &db,
+                "SELECT count(*) FROM sso_links WHERE user='bob' AND role='editor'"
+            ),
+            1
+        );
+        assert_eq!(
+            count(
+                &db,
+                "SELECT count(*) FROM events WHERE action='sso.link' AND target='bob'"
+            ),
+            2
+        );
+        let (_, again) = apply_plan(&mut db, &c, &plan(&[row("s2", "bob", "editor")])).unwrap();
+        assert_eq!(again["rows"][0]["status"], "unchanged");
+    }
+
+    #[test]
+    fn audit_failure_rolls_back_every_link() {
+        let (mut db, c, _guard) = setup();
+        db.execute_batch(
+            "CREATE TRIGGER no_audit BEFORE INSERT ON events WHEN NEW.action='sso.link'
+            BEGIN SELECT RAISE(ABORT,'audit failed'); END;",
+        )
+        .unwrap();
+        let p = plan(&[row("s1", "alice", "designer"), row("s2", "bob", "viewer")]);
+        assert!(apply_plan(&mut db, &c, &p).is_err());
+        assert_eq!(count(&db, "SELECT count(*) FROM sso_links"), 0);
+        assert_eq!(
+            count(&db, "SELECT count(*) FROM events WHERE action='sso.link'"),
+            0
+        );
+    }
+
+    #[test]
+    fn editor_link_is_removed_when_reissued_as_viewer() {
+        let (mut db, c, _guard) = setup();
+        db.execute("UPDATE principals SET editor=1 WHERE user='bob'", [])
+            .unwrap();
+        apply_plan(&mut db, &c, &plan(&[row("s2", "bob", "editor")])).unwrap();
+        db::issue(&mut db, &c, "bob", "viewer", "inventory").unwrap();
+        assert_eq!(count(&db, "SELECT count(*) FROM sso_links"), 0);
+        assert_eq!(
+            count(
+                &db,
+                "SELECT count(*) FROM events WHERE action='sso.unlink' AND target='bob' AND app='inventory'"
+            ),
+            1
+        );
+    }
+
+    #[test]
     fn deleting_a_principal_cascades() {
         let (mut db, c, _guard) = setup();
-        apply(&mut db, &c, &plan(&[row("s2", "bob", "viewer")])).unwrap();
+        apply_plan(&mut db, &c, &plan(&[row("s2", "bob", "viewer")])).unwrap();
         db.execute("DELETE FROM principals WHERE user='bob'", [])
             .unwrap();
         assert_eq!(count(&db, "SELECT count(*) FROM sso_links"), 0);

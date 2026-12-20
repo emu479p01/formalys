@@ -75,12 +75,18 @@ issue. It is reported as `unchanged`.
 
 ## Apply: all or nothing
 
+- The plan is parsed and validated before the database is opened. An invalid plan
+  leaves the database untouched, including its schema version (a schema 9 file
+  stays at schema 9).
 - If **any** row has an issue, nothing is stored. The redacted report is printed
   to stdout with `"ok": false`, stderr shows `sso link apply failed`, and the
   command exits `1`. There are no rows and no events.
 - If **every** row passes, each row is stored in order:
-  - an identical link (same user, issuer and subject) already exists → `unchanged`,
-    with no write and no event;
+  - an identical link (same user, issuer and subject, and the same stored app and
+    role) already exists → `unchanged`, with no write and no event;
+  - the same identity is linked but its stored app or role is stale → the row is
+    refreshed in place (app, role and time updated) → `linked`, with one
+    `sso.link` event;
   - otherwise the link is inserted → `linked`, with one `sso.link` event.
   The command commits and exits `0`.
 - Stored `app` and `role` are a snapshot of the account's app and **effective**
@@ -222,6 +228,10 @@ changes, the link no longer matches, and it is removed:
   - If both are unchanged, the link stays.
 - `issue` resets `editor` to `0`. So an `editor` link is removed when the user is
   re-issued as a plain viewer.
+- Granting or revoking `editor` in the web member editor does the same check: if
+  the new effective role (`editor` or `viewer`) differs from the stored link role,
+  the link is deleted and one `sso.unlink` event is written in the same
+  transaction. A link whose role already matches stays.
 - Deleting the principal removes its link through `ON DELETE CASCADE`.
 
 After a removal, the operator must re-run preflight and apply if the account
@@ -231,8 +241,8 @@ should be linked again.
 
 | Action | When | Target | App | User |
 |---|---|---|---|---|
-| `sso.link` | A new link is stored by apply | the user | the row's app | the operator audit identity (`@operator`) |
-| `sso.unlink` | Revoke, or re-issue that changes app or effective role | the user | the stored link's app | the operator audit identity (`@operator`) |
+| `sso.link` | A new or refreshed link is stored by apply | the user | the row's app | the operator audit identity (`@operator`) |
+| `sso.unlink` | Revoke, or re-issue or editor grant/revoke that changes app or effective role | the user | the stored link's app | the operator audit identity (`@operator`) |
 
 - Events are written only on success, and only for rows that changed. `unchanged`
   rows and failed applies write nothing.

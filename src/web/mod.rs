@@ -225,8 +225,9 @@ pub async fn run(args: &[String]) -> Result<()> {
             use std::io::{self, Write};
 
             let bytes = sso_preflight::read_bounded(io::stdin().lock())?;
+            let mappings = sso_preflight::parse_plan(&bytes)?;
             let mut conn = db::open(path, &c, false)?;
-            let (ok, report) = sso_links::apply(&mut conn, &c, &bytes)?;
+            let (ok, report) = sso_links::apply(&mut conn, &c, &mappings)?;
             let mut stdout = io::stdout().lock();
             writeln!(stdout, "{report}")
                 .and_then(|()| stdout.flush())

@@ -186,11 +186,6 @@ pub fn issue(
     tx.execute("DELETE FROM import_previews WHERE user=?", [user])?;
     let admin = role == "app-admin";
     let base = if admin { "viewer" } else { role };
-    let linked: Option<(String, String)> = tx
-        .query_row("SELECT app,role FROM sso_links WHERE user=?", [user], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })
-        .optional()?;
     tx.execute(
         "INSERT INTO principals(user,role,app,digest,app_admin) VALUES(?,?,?,?,?)
         ON CONFLICT(user) DO UPDATE SET role=excluded.role,app=excluded.app,digest=excluded.digest,
@@ -202,16 +197,30 @@ pub fn issue(
         params![user, app, base],
     )?;
     event(&tx, app, user, "issue", revision, true)?;
-    if let Some((linked_app, linked_role)) = linked
-        && (linked_app != app
-            || linked_role != super::sso_preflight::effective_role(base, admin, false))
-    {
-        tx.execute("DELETE FROM sso_links WHERE user=?", [user])?;
-        let at = load(&tx, &linked_app)?.revision;
-        super::operator::audit(&tx, &linked_app, "sso.unlink", at, user)?;
-    }
+    drop_stale_link(
+        &tx,
+        user,
+        app,
+        super::sso_preflight::effective_role(base, admin, false),
+    )?;
     tx.commit()?;
     Ok(key)
+}
+/// Deletes the user's SSO link, with an `sso.unlink` event, when its app or role snapshot no longer matches.
+pub(super) fn drop_stale_link(db: &Connection, user: &str, app: &str, role: &str) -> Result<()> {
+    let linked: Option<(String, String)> = db
+        .query_row("SELECT app,role FROM sso_links WHERE user=?", [user], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .optional()?;
+    if let Some((linked_app, linked_role)) = linked
+        && (linked_app != app || linked_role != role)
+    {
+        db.execute("DELETE FROM sso_links WHERE user=?", [user])?;
+        let at = load(db, &linked_app)?.revision;
+        super::operator::audit(db, &linked_app, "sso.unlink", at, user)?;
+    }
+    Ok(())
 }
 fn event(db: &Connection, app: &str, user: &str, action: &str, rev: i64, ok: bool) -> Result<()> {
     db.execute(
@@ -995,6 +1004,35 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(!log.contains("private") && !log.contains("changed"));
+    }
+    #[test]
+    fn editor_grant_and_revoke_drop_a_stale_sso_link() {
+        let (mut db, c, _t) = setup();
+        let admin = session(&mut db, &c, "boss", "app-admin", "inventory");
+        issue(&mut db, &c, "bob", "viewer", "inventory").unwrap();
+        let link = |db: &Connection, role: &str| {
+            db.execute("DELETE FROM sso_links", []).unwrap();
+            db.execute(
+                "INSERT INTO sso_links(user,issuer,subject,app,role) VALUES('bob','https://i.test','s','inventory',?)",
+                [role],
+            )
+            .unwrap();
+        };
+        let count =
+            |db: &Connection, sql: &str| -> i64 { db.query_row(sql, [], |r| r.get(0)).unwrap() };
+        let links = "SELECT count(*) FROM sso_links";
+        let unlinks = "SELECT count(*) FROM events WHERE action='sso.unlink' AND target='bob' AND app='inventory'";
+        link(&db, "viewer");
+        dispatch(&mut db, &c, &admin, grant("bob", true)).unwrap();
+        assert_eq!((count(&db, links), count(&db, unlinks)), (0, 1));
+        link(&db, "editor");
+        dispatch(&mut db, &c, &admin, grant("bob", true)).unwrap();
+        assert_eq!((count(&db, links), count(&db, unlinks)), (1, 1));
+        dispatch(&mut db, &c, &admin, grant("bob", false)).unwrap();
+        assert_eq!((count(&db, links), count(&db, unlinks)), (0, 2));
+        link(&db, "viewer");
+        dispatch(&mut db, &c, &admin, grant("bob", false)).unwrap();
+        assert_eq!((count(&db, links), count(&db, unlinks)), (1, 2));
     }
     #[test]
     fn grants_recheck_existing_sessions_and_protect_admins() {
