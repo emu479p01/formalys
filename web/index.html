@@ -38,6 +38,7 @@
           <span id="session-identity" class="identity-chip"></span>
           <span id="session-mode-badge" class="mode-badge"></span>
           <button id="btn-my-access" class="btn btn-quiet btn-sm" type="button" aria-expanded="false" aria-controls="my-access-panel">My access</button>
+          <button id="btn-instance-updates" class="btn btn-quiet btn-sm" type="button" aria-expanded="false" aria-controls="instance-updates">Instance updates</button>
           <button id="btn-logout" class="btn btn-quiet btn-sm" type="button">Sign out</button>
         </div>
       </div>
@@ -144,6 +145,43 @@
       </section>
 
       <section id="view-workspace" class="workspace-view" hidden aria-label="Form designer workspace">
+        <section id="instance-updates" class="my-access-panel" aria-labelledby="instance-updates-heading" hidden>
+          <div class="pane-header my-access-header">
+            <h2 id="instance-updates-heading" class="section-subheading" tabindex="-1">Instance updates</h2>
+            <button id="btn-updates-close" class="btn btn-quiet btn-sm" type="button">Close</button>
+          </div>
+          <p id="updates-status" class="my-access-status body-copy" role="status" aria-live="polite"></p>
+          <dl id="updates-summary" class="my-access-summary"></dl>
+          <p id="updates-release-detail" class="body-copy" hidden></p>
+          <section id="updates-release-notes" aria-labelledby="updates-notes-heading" hidden>
+            <h3 id="updates-notes-heading" class="section-subheading">Release notes</h3>
+            <p id="updates-notes" class="body-copy"></p>
+          </section>
+          <p id="updates-job" class="body-copy" role="status" aria-live="polite"></p>
+          <div id="updates-actions" class="my-access-actions" hidden>
+            <button id="btn-updates-check" class="btn btn-secondary btn-sm" type="button">Check for updates</button>
+            <button id="btn-updates-fetch" class="btn btn-secondary btn-sm" type="button">Download</button>
+            <button id="btn-updates-upload" class="btn btn-secondary btn-sm" type="button">Upload bundle</button>
+            <input id="updates-file" type="file" accept=".tar.gz,.tgz" hidden>
+            <label id="updates-target-label" for="updates-target">Staged version</label>
+            <select id="updates-target"></select>
+            <button id="btn-updates-apply" class="btn btn-primary btn-sm" type="button">Apply</button>
+            <button id="btn-updates-rollback" class="btn btn-secondary btn-sm" type="button">Roll back</button>
+          </div>
+          <div class="my-access-actions">
+            <button id="btn-updates-status" class="btn btn-secondary btn-sm" type="button" hidden>Check status</button>
+            <button id="btn-updates-reload" class="btn btn-secondary btn-sm" type="button" hidden>Reload to use the new version</button>
+          </div>
+          <dialog id="updates-confirm" class="sheet-card" aria-labelledby="updates-confirm-heading" aria-describedby="updates-confirm-text">
+            <h3 id="updates-confirm-heading" class="section-subheading"></h3>
+            <p id="updates-confirm-text" class="body-copy"></p>
+            <form method="dialog" class="my-access-actions">
+              <button id="btn-updates-cancel" class="btn btn-secondary btn-sm" value="cancel" autofocus>Cancel</button>
+              <button id="btn-updates-confirm" class="btn btn-primary btn-sm" value="confirm"></button>
+            </form>
+          </dialog>
+        </section>
+
         <section id="my-access-panel" class="my-access-panel" aria-labelledby="my-access-heading" hidden>
           <div class="pane-header my-access-header">
             <div class="my-access-title-wrap">
