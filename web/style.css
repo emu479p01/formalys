@@ -2609,7 +2609,7 @@ tr.history-changed > :first-child { border-left: 3px solid var(--vermilion); }
 .my-sessions-section {
   margin-top: 1.1rem;
   padding-top: 1rem;
-  border-top: 1px solid var(--border-subtle);
+  border-top: 1px solid var(--rule-hairline);
 }
 
 .my-sessions-heading {

@@ -359,7 +359,18 @@ def grant_editor(instance, cookie: str, user: str, app: str, target: str) -> Non
     assert isinstance(payload, dict) and payload.get("ok") is True
 
 
-def check_roles(site, cookies: dict[str, str], env: str, instance: str) -> None:
+def session_count(db: Path) -> int:
+    with sqlite3.connect(db) as conn:
+        return int(conn.execute("SELECT count(*) FROM sessions").fetchone()[0])
+
+
+def check_roles(
+    site,
+    cookies: dict[str, str],
+    keys: dict[str, str],
+    env: str,
+    instance: str,
+) -> None:
     for user, _role, app in ROLE_USERS:
         access = access_ok(site, cookies[user], user, app)
         assert access["env"] == env
@@ -368,6 +379,20 @@ def check_roles(site, cookies: dict[str, str], env: str, instance: str) -> None:
         assert sessions["other_active_sessions"] == 0, (
             f"{user}/{app} {env} other_active_sessions was {sessions['other_active_sessions']}"
         )
+        extra = login(site.client, keys[user])
+        with_extra = sessions_ok(site, cookies[user], user, app)
+        assert with_extra["other_active_sessions"] == 1, (
+            f"{user}/{app} {env} expected 1 other session, got {with_extra['other_active_sessions']}"
+        )
+        revoked = revoke_ok(site, cookies[user], user, app, revoked=1)
+        assert revoked["other_active_sessions"] == 0
+        denied = call(site, extra, "/api/my-sessions", user=user, app=app)
+        assert denied.status == 401, (
+            f"{user}/{app} {env} revoked session returned {denied.status}"
+        )
+        error_of(denied)
+        after = sessions_ok(site, cookies[user], user, app)
+        assert after["other_active_sessions"] == 0
 
 
 def check_lifecycle(site, keys: dict[str, str]) -> str:
@@ -452,7 +477,7 @@ def check_expired_excluded(site, keys: dict[str, str], current: str) -> str:
     return current
 
 
-def check_audit_negatives(site, cookie: str) -> None:
+def check_audit_negatives(site, cookie: str, keys: dict[str, str]) -> None:
     missing = call(site, None, "/api/my-sessions", user="alice", app=PLAIN)
     assert missing.status == 401
     error_of(missing)
@@ -463,9 +488,17 @@ def check_audit_negatives(site, cookie: str) -> None:
     assert refused_query.status == 422
     error_of(refused_query)
 
-    before = event_count(site.db)
+    other = login(site.client, keys["alice"])
+    before_events = event_count(site.db)
+    before_sessions = session_count(site.db)
     for body in (
         {},
+        [True],
+        [False],
+        True,
+        "true",
+        1,
+        {"confirm": 1},
         {"confirm": False},
         {"confirm": True, "user": "alice"},
         {"confirm": "yes"},
@@ -481,18 +514,22 @@ def check_audit_negatives(site, cookie: str) -> None:
         )
         assert refused.status == 422, f"invalid body {body!r} returned {refused.status}"
         assert error_of(refused) == "confirmation required"
-    malformed = call(
-        site,
-        cookie,
-        "/api/my-sessions/sign-out-others",
-        user="alice",
-        app=PLAIN,
-        method="POST",
-        raw_body=b"{",
-    )
-    assert malformed.status == 422, f"malformed JSON returned {malformed.status}"
-    assert error_of(malformed) == "confirmation required"
-    assert event_count(site.db) == before, "422 sign-out-others wrote audit rows"
+    for raw_body in (b"{", b"null", b""):
+        malformed = call(
+            site,
+            cookie,
+            "/api/my-sessions/sign-out-others",
+            user="alice",
+            app=PLAIN,
+            method="POST",
+            raw_body=raw_body,
+        )
+        assert malformed.status == 422, f"malformed JSON {raw_body!r} returned {malformed.status}"
+        assert error_of(malformed) == "confirmation required"
+    assert event_count(site.db) == before_events, "422 sign-out-others wrote audit rows"
+    assert session_count(site.db) == before_sessions, "422 sign-out-others modified sessions"
+    sessions_ok(site, other, "alice", PLAIN)
+    revoke_ok(site, cookie, "alice", PLAIN, revoked=1)
 
 
 def check_security(site, cookie: str, other_cookie: str, keys: dict[str, str]) -> None:
@@ -702,7 +739,7 @@ def check_readonly_env(
     site = type("EnvSite", (), {"client": server.client, "db": db, "origin": origin})()
     try:
         cookies = {user: login(server.client, keys[user]) for user, _role, _app in ROLE_USERS}
-        check_roles(site, cookies, env, instance)
+        check_roles(site, cookies, keys, env, instance)
     finally:
         server.stop()
         db.unlink(missing_ok=True)
@@ -726,16 +763,16 @@ def run(exe: str, root: Path) -> None:
         grant_editor(site, cookies["plain-admin"], "plain-admin", PLAIN, "plain-editor")
         grant_editor(site, cookies["layered-admin"], "layered-admin", LAYERED, "layered-editor")
 
-        check_roles(site, cookies, "DEV", INSTANCE)
+        check_roles(site, cookies, site.keys, "DEV", INSTANCE)
 
         site.publish(root, ASSET_V1)
         site.bind(LAYERED, CORE, 1)
-        check_roles(site, cookies, "DEV", INSTANCE)
+        check_roles(site, cookies, site.keys, "DEV", INSTANCE)
 
         current = check_lifecycle(site, site.keys)
         current = check_expired_excluded(site, site.keys, current)
         bob_cookie = login(site.client, site.keys["bob"])
-        check_audit_negatives(site, current)
+        check_audit_negatives(site, current, site.keys)
         check_security(site, current, bob_cookie, site.keys)
 
         source_keys = dict(site.keys)

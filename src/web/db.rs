@@ -7,7 +7,6 @@ use super::{
     upgrade, views,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
-use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fs::OpenOptions, path::Path};
@@ -393,41 +392,37 @@ fn my_access(
     }))
 }
 const CONFIRM_REQUIRED: Error = Error(422, "confirmation required");
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SignOutOtherSessions {
-    confirm: bool,
-}
-fn session_now(tx: &Connection) -> Result<i64> {
-    Ok(tx.query_row("SELECT unixepoch()", [], |r| r.get(0))?)
-}
-fn current_session_expires(tx: &Connection, token: &str, now: i64) -> Result<i64> {
-    let expires = tx
-        .query_row(
-            "SELECT expires FROM sessions WHERE digest=?1",
-            [digest(token)],
-            |r| r.get::<_, i64>(0),
-        )
-        .optional()?
-        .ok_or(DENIED)?;
-    if expires <= now {
-        return Err(DENIED);
+fn parse_confirm_object(bytes: &[u8]) -> Result<()> {
+    let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(bytes) else {
+        return Err(CONFIRM_REQUIRED);
+    };
+    if map.len() != 1 || map.get("confirm") != Some(&Value::Bool(true)) {
+        return Err(CONFIRM_REQUIRED);
     }
-    Ok(expires)
+    Ok(())
 }
-fn other_active_sessions(tx: &Connection, user: &str, token: &str, now: i64) -> Result<i64> {
+fn other_active_sessions(
+    tx: &Connection,
+    user: &str,
+    current_digest: &[u8],
+    now: i64,
+) -> Result<i64> {
     Ok(tx.query_row(
         "SELECT count(*) FROM sessions WHERE user=?1 AND digest<>?2 AND expires>?3",
-        params![user, digest(token), now],
+        params![user, current_digest, now],
         |r| r.get(0),
     )?)
 }
-/// Read-only session expiry. Captures one `now`, writes nothing, and never
-/// deserializes `forms.body`.
-fn my_sessions(tx: &Connection, token: &str, user: &str) -> Result<Value> {
-    let now = session_now(tx)?;
-    let expires = current_session_expires(tx, token, now)?;
-    let others = other_active_sessions(tx, user, token, now)?;
+/// Read-only session expiry. Uses the transaction's single `now`, writes
+/// nothing, and never deserializes `forms.body`.
+fn my_sessions(
+    tx: &Connection,
+    user: &str,
+    current_digest: &[u8],
+    expires: i64,
+    now: i64,
+) -> Result<Value> {
+    let others = other_active_sessions(tx, user, current_digest, now)?;
     Ok(json!({
         "expires_at": expires,
         "expires_in_seconds": (expires - now).max(0),
@@ -438,21 +433,17 @@ fn my_sessions(tx: &Connection, token: &str, user: &str) -> Result<Value> {
 /// The current session, other accounts, and the login key stay unchanged.
 fn sign_out_other_sessions(
     tx: &Connection,
-    token: &str,
     user: &str,
     app: &str,
+    current_digest: &[u8],
+    expires: i64,
+    now: i64,
     bytes: &[u8],
 ) -> Result<Value> {
-    let parsed: SignOutOtherSessions =
-        serde_json::from_slice(bytes).map_err(|_| CONFIRM_REQUIRED)?;
-    if !parsed.confirm {
-        return Err(CONFIRM_REQUIRED);
-    }
-    let now = session_now(tx)?;
-    let expires = current_session_expires(tx, token, now)?;
+    parse_confirm_object(bytes)?;
     let revoked = tx.execute(
         "DELETE FROM sessions WHERE user=?1 AND digest<>?2 AND expires>?3",
-        params![user, digest(token), now],
+        params![user, current_digest, now],
     )?;
     let revision = load_revision_and_order(tx, app)?.0;
     tx.execute(
@@ -501,12 +492,23 @@ pub fn scoped(
 ) -> Result<Value> {
     // Lock before resolving membership so key rotation and saves are serialized.
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let (user, role, app, admin, editor): (String, String, String, bool, bool) = tx
+    let now: i64 = tx.query_row("SELECT unixepoch()", [], |r| r.get(0))?;
+    let current_digest = digest(token);
+    let (user, role, app, admin, editor, expires): (String, String, String, bool, bool, i64) = tx
         .query_row(
-            "SELECT p.user,p.role,p.app,p.app_admin,p.editor FROM principals p JOIN sessions s
-         ON p.user=s.user WHERE s.digest=? AND s.expires>unixepoch()",
-            [digest(token)],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            "SELECT p.user,p.role,p.app,p.app_admin,p.editor,s.expires FROM principals p JOIN sessions s
+         ON p.user=s.user WHERE s.digest=?1 AND s.expires>?2",
+            params![&current_digest, now],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
         )
         .optional()?
         .ok_or(DENIED)?;
@@ -525,14 +527,15 @@ pub fn scoped(
     if matches!(action, Action::MySessions) {
         // Session-scoped read: ignore form revision, write nothing, and do not
         // deserialize `forms.body`.
-        let reply = my_sessions(&tx, token, &user)?;
+        let reply = my_sessions(&tx, &user, &current_digest, expires, now)?;
         tx.commit()?;
         return Ok(reply);
     }
     if let Action::SignOutOtherSessions(bytes) = &action {
         // Session-scoped write: ignore form revision and do not deserialize
         // `forms.body`. Body validation happens before any mutation.
-        let reply = sign_out_other_sessions(&tx, token, &user, &app, bytes)?;
+        let reply =
+            sign_out_other_sessions(&tx, &user, &app, &current_digest, expires, now, bytes)?;
         tx.commit()?;
         return Ok(reply);
     }
@@ -4878,6 +4881,13 @@ mod tests {
 
         for body in [
             b"{}" as &[u8],
+            b"[true]",
+            b"[false]",
+            b"true",
+            br#""true""#,
+            b"null",
+            b"1",
+            br#"{"confirm":1}"#,
             br#"{"confirm":false}"#,
             br#"{"confirm":true,"user":"alice"}"#,
             br#"{"confirm":"yes"}"#,
@@ -4886,6 +4896,9 @@ mod tests {
             br#"{"confirm":true,"app":"inventory"}"#,
             br#"{"confirm":true,"digest":"x"}"#,
         ] {
+            let sessions_before: i64 = db
+                .query_row("SELECT count(*) FROM sessions", [], |r| r.get(0))
+                .unwrap();
             let refused = dispatch(
                 &mut db,
                 &c,
@@ -4895,6 +4908,12 @@ mod tests {
             .unwrap_err();
             assert_eq!((refused.0, refused.1), (422, "confirmation required"));
             assert_eq!(events(&db), before);
+            assert_eq!(
+                db.query_row("SELECT count(*) FROM sessions", [], |r| r.get::<_, i64>(0))
+                    .unwrap(),
+                sessions_before,
+                "invalid body must leave sessions table unchanged"
+            );
             assert_eq!(
                 dispatch(&mut db, &c, &other_a, Action::Read).unwrap()["user"],
                 "alice"

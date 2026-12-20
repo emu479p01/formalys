@@ -950,8 +950,11 @@ and `PROD` on both unbound and bound apps, while keeping web schema 9 and
 1. **Separate scoped read (`GET /api/my-sessions`).** Opening **My access** or
    choosing **Refresh** (`#btn-my-access-refresh`) runs `loadMySessions()`
    (`GET /api/my-sessions` with required `X-Formalys-Scope`) independently of
-   `loadMyAccess()` (`GET /api/my-access`). Failure of one request never blocks
-   or erases the other. `#my-sessions-summary` displays:
+   `loadMyAccess()` (`GET /api/my-access`). A non-authentication failure (`500`,
+   `503` or network error) on one request never blocks or erases the other;
+   authentication or scope failures (`401` or `412`) on either request
+   intentionally reset the panel through `failure(e)` while preserving unsaved
+   drafts for same-account recovery. `#my-sessions-summary` displays:
    - **Current session expires**: formatted UTC timestamp from `expires_at` plus
      human-readable remaining time from `expires_in_seconds`.
    - **Other active sessions**: `0 (only this session)`,
