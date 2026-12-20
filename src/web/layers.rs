@@ -725,17 +725,21 @@ pub fn core(db: &Connection, name: &str, version: i64) -> Result<Option<Core>> {
         .transpose()
 }
 
+/// The core name and version bound to `app`, if any. Reads `bindings` only.
+pub fn binding(db: &Connection, app: &str) -> Result<Option<(String, i64)>> {
+    db.query_row(
+        "SELECT core,version FROM bindings WHERE app=?",
+        [app],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
 /// The layers of a bound app through `through` (inclusive); `None` for an
 /// ordinary app. Overlays strictly above `through` are never read or parsed.
 pub fn load_through(db: &Connection, app: &str, through: Layer) -> Result<Option<Stack>> {
-    let bound: Option<(String, i64)> = db
-        .query_row(
-            "SELECT core,version FROM bindings WHERE app=?",
-            [app],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    let Some((name, version)) = bound else {
+    let Some((name, version)) = binding(db, app)? else {
         return Ok(None);
     };
     let mut stack = Stack::new(core(db, &name, version)?.ok_or(CORRUPT)?);
