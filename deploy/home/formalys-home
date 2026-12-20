@@ -22,7 +22,7 @@ ORIGIN_PORT="18443"
 LISTEN_HOST="127.0.0.1"
 LISTEN_PORT="18443"
 LISTEN_HTTP="127.0.0.1:18443"
-LOOPBACK="127.0.0.1"
+MOVE_ORIGIN_TO=""
 DESIGNER_USER="alice"
 DESIGNER_ROLE="designer"
 DESIGNER_APP="inventory"
@@ -1060,7 +1060,7 @@ def verify(state_fd, copy, reference):
     if identity[0][3] != origin:
         # A backup taken before move-origin keeps its old origin.
         print(
-            f"note: backup origin {identity[0][3]} differs from the current origin {origin};"
+            f"note: backup origin {identity[0][3]!r} differs from the current origin {origin};"
             " run formalys-web origin-move on a recovered copy before serving it",
             file=sys.stderr,
         )
@@ -1186,6 +1186,8 @@ cmd_move_origin() {
   require_initialized
   MOVE_ORIGIN_TO=$new_origin
   load_stored_runtime
+  [[ ! -e ${STATE}/config.new ]] \
+    || die "an earlier move-origin was interrupted; check the database origin and rename ${STATE}/config.new to ${CONFIG_FILE} if it moved"
   require_stopped
 
   parse_origin "$new_origin"
@@ -1222,7 +1224,7 @@ cmd_health() {
   # Container healthcheck: no lock, no pid checks, just the live context.
   require_initialized
   load_stored_runtime
-  server_context 2>/dev/null | context_matches
+  server_context 2>/dev/null | context_matches 2>/dev/null
 }
 
 cmd_key() {

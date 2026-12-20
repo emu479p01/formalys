@@ -519,7 +519,8 @@ async fn api(
         let mut conn = s.db.lock().map_err(|_| Error(500, "storage unavailable"))?;
         if uri.path() == "/api/login" {
             // Keys are random 256-bit values checked by one SHA-256 lookup, so a correct key is
-            // always accepted. The cap only throttles failed attempts (no lockout of real users).
+            // always accepted. The cap limits log noise from failures; it does not slow guessing,
+            // which 256-bit keys make pointless anyway.
             let mut attempts = s.attempts.lock().map_err(|_| Error(503, "busy"))?;
             attempts.retain(|t| t.elapsed() < Duration::from_secs(60));
             let capped = attempts.len() >= 20;
