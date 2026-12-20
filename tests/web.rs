@@ -1,5 +1,5 @@
-//! Black-box checks of the offline formalys-web commands (init, issue) as described in docs/web-contract.md.
-//! Std only, synthetic data, each test in its own fresh temporary directory. Keys are never printed.
+//! Black-box checks of the formalys-web CLI and HTTP API.
+//! Tests use synthetic data and separate temporary directories. Keys are never printed.
 
 use std::{
     fs,
@@ -556,8 +556,18 @@ impl Drop for Proxy {
 }
 
 fn serve_proxy(db: &str, c: Ctx, port: u16) -> Proxy {
+    serve_proxy_with_socket(db, c, port, None)
+}
+
+fn serve_proxy_with_socket(db: &str, c: Ctx, port: u16, socket: Option<&std::path::Path>) -> Proxy {
     let listen = format!("127.0.0.1:{port}");
-    let child = Command::new(env!("CARGO_BIN_EXE_formalys-web"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_formalys-web"));
+    if let Some(socket) = socket {
+        command.env("FORMALYS_UPDATE_SOCKET", socket);
+    } else {
+        command.env_remove("FORMALYS_UPDATE_SOCKET");
+    }
+    let child = command
         .args([
             "serve-proxy",
             db,
@@ -606,16 +616,28 @@ fn http(
     }
     req += "\r\n";
     req += body;
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let mut stream = connect_http(port);
+    stream.write_all(req.as_bytes()).unwrap();
+    read_http(stream).expect("server closed without responding")
+}
+
+fn connect_http(port: u16) -> TcpStream {
+    let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
         .unwrap();
-    stream.write_all(req.as_bytes()).unwrap();
+    stream
+}
+
+fn read_http(mut stream: TcpStream) -> Option<(u16, String, String)> {
     let mut raw = String::new();
     stream.read_to_string(&mut raw).unwrap();
+    if raw.is_empty() {
+        return None;
+    }
     let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
     let status = head.split(' ').nth(1).unwrap().parse().unwrap();
-    (status, head.to_owned(), body.to_owned())
+    Some((status, head.to_owned(), body.to_owned()))
 }
 
 fn login(port: u16, host: &str, origin: Option<&str>, key: &str) -> (u16, String, String) {
@@ -705,6 +727,17 @@ fn proxy_activation_gate_allows_context_then_activates() {
         .0,
         503
     );
+    let status = http(
+        port,
+        "GET",
+        "/api/updates",
+        "forms.example.com",
+        None,
+        &[],
+        "",
+    );
+    assert_eq!(status.0, 503);
+    assert_eq!(status.2, r#"{"error":"starting"}"#);
     input.write_all(b"A").unwrap();
     // The server reads the byte asynchronously; allow it a moment to open.
     let mut status = 503;
@@ -1097,4 +1130,615 @@ fn login_cap_only_throttles_failed_attempts() {
     assert_eq!(status, 200, "correct key must still sign in: {head}");
     let (status, _, _) = login(port, host, Some(origin), &wrong);
     assert_eq!(status, 429, "still capped for wrong keys");
+}
+
+mod updates {
+    use super::*;
+    use serde_json::{Value, json};
+    use std::{
+        io::{BufRead, BufReader},
+        net::Shutdown,
+        os::unix::{
+            fs::PermissionsExt,
+            net::{UnixListener, UnixStream},
+        },
+        path::Path,
+        sync::mpsc,
+        thread,
+        time::Instant,
+    };
+
+    const HOST: &str = "forms.example.com";
+    const SCOPE: (&str, &str) = ("X-Formalys-Scope", "alice/inventory");
+    const ID_HEADER: &str = "X-Formalys-Update-Id";
+
+    struct Web {
+        port: u16,
+        cookie: String,
+        _proxy: Proxy,
+    }
+
+    impl Web {
+        fn start(s: &Sandbox, socket: Option<&Path>) -> Self {
+            let issued = key(&issue(&s.db, REAL, "alice", "designer", "inventory"));
+            let port = free_port();
+            let proxy = serve_proxy_with_socket(&s.db, REAL, port, socket);
+            let (status, headers, _) = login(
+                port,
+                HOST,
+                Some(REAL.origin),
+                std::str::from_utf8(&issued).unwrap(),
+            );
+            assert_eq!(status, 200);
+            let cookie = headers
+                .lines()
+                .find_map(|line| line.strip_prefix("set-cookie: "))
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap()
+                .to_owned();
+            Self {
+                port,
+                cookie,
+                _proxy: proxy,
+            }
+        }
+
+        fn request(
+            &self,
+            method: &str,
+            path: &str,
+            origin: Option<&str>,
+            extra: &[(&str, &str)],
+            body: &str,
+        ) -> (u16, Value) {
+            let mut headers = vec![("Cookie", self.cookie.as_str())];
+            headers.extend_from_slice(extra);
+            response(http(self.port, method, path, HOST, origin, &headers, body))
+        }
+
+        fn post(&self, op: &str, id: &str, body: &str) -> (u16, Value) {
+            self.request(
+                "POST",
+                op,
+                Some(REAL.origin),
+                &[SCOPE, (ID_HEADER, id)],
+                body,
+            )
+        }
+
+        fn upload_headers(&self, id: &str, media: &str, length: &str) -> String {
+            format!(
+                "POST /api/updates/upload HTTP/1.1\r\nHost: {HOST}\r\nOrigin: {}\r\n\
+                 Cookie: {}\r\n{}: {}\r\n{ID_HEADER}: {id}\r\nContent-Type: {media}\r\n\
+                 {length}Connection: close\r\n\r\n",
+                REAL.origin, self.cookie, SCOPE.0, SCOPE.1,
+            )
+        }
+    }
+
+    fn response((status, headers, body): (u16, String, String)) -> (u16, Value) {
+        assert!(
+            headers
+                .lines()
+                .any(|line| line == "cache-control: no-store")
+        );
+        (status, serde_json::from_str(&body).unwrap())
+    }
+
+    fn error(status: u16, code: &str) -> (u16, Value) {
+        (status, json!({"error": code}))
+    }
+
+    fn id(n: u64) -> String {
+        let seconds = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        format!("{seconds}-{n:032x}")
+    }
+
+    fn supervisor(s: &Sandbox) -> (PathBuf, UnixListener) {
+        let dir = s.dir.join("run");
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        let path = dir.join("update.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        (path, listener)
+    }
+
+    fn receive(listener: &UnixListener) -> (Value, BufReader<UnixStream>) {
+        let until = Instant::now() + Duration::from_secs(6);
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break BufReader::new(stream),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < until => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => panic!("fake supervisor did not accept a request: {e}"),
+            }
+        };
+        stream
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_secs(6)))
+            .unwrap();
+        let mut request = String::new();
+        stream.read_line(&mut request).unwrap();
+        assert!(request.ends_with('\n'));
+        (serde_json::from_str(&request).unwrap(), stream)
+    }
+
+    fn expected(id: &Value, op: &str, args: Value) -> Value {
+        json!({"v": 1, "id": id, "op": op, "actor": {"user": "alice", "app": "inventory"}, "args": args})
+    }
+
+    fn success(stream: &mut BufReader<UnixStream>, id: &Value, result: &Value) {
+        writeln!(
+            stream.get_mut(),
+            "{}",
+            json!({"v": 1, "id": id, "ok": true, "result": result, "error": null})
+        )
+        .unwrap();
+    }
+
+    fn receipt(id: &str, op: &str) -> Value {
+        json!({
+            "id": id, "op": op, "state": "queued", "phase": "queued", "from": "0.32.0",
+            "target": null, "txid": null, "at": "2026-12-20T10:00:00Z",
+            "error": null, "active_version": null
+        })
+    }
+
+    #[test]
+    fn update_api_requires_session_scope_origin_and_strict_requests() {
+        let s = fresh("update-guard", REAL);
+        let web = Web::start(&s, None);
+        let check = "/api/updates/check";
+        let request_id = id(1);
+        let post = |origin, headers: &[(&str, &str)], body: &str| {
+            web.request("POST", check, origin, headers, body)
+        };
+        let authenticated = &[SCOPE, (ID_HEADER, request_id.as_str())];
+
+        assert_eq!(
+            response(http(web.port, "GET", "/api/updates", HOST, None, &[], "")),
+            error(401, "unauthenticated")
+        );
+        assert_eq!(
+            response(http(
+                web.port,
+                "POST",
+                check,
+                HOST,
+                Some(REAL.origin),
+                authenticated,
+                "{}"
+            )),
+            error(401, "unauthenticated")
+        );
+        assert_eq!(
+            post(Some(REAL.origin), &[(ID_HEADER, &request_id)], "{}"),
+            error(400, "bad_request")
+        );
+        assert_eq!(
+            post(
+                Some(REAL.origin),
+                &[(SCOPE.0, "bob/inventory"), (ID_HEADER, &request_id)],
+                "{}"
+            ),
+            error(412, "scope_mismatch")
+        );
+        assert_eq!(
+            post(
+                Some(REAL.origin),
+                &[SCOPE, SCOPE, (ID_HEADER, &request_id)],
+                "{}"
+            ),
+            error(400, "bad_request")
+        );
+        assert_eq!(post(None, authenticated, "{}"), error(403, "forbidden"));
+        assert_eq!(
+            post(Some("https://other.example.com"), authenticated, "{}"),
+            error(403, "forbidden")
+        );
+        assert_eq!(
+            response(http(
+                web.port,
+                "GET",
+                "/api/updates",
+                "other.example.com",
+                None,
+                authenticated,
+                ""
+            )),
+            error(403, "forbidden")
+        );
+        assert_eq!(
+            post(Some(REAL.origin), &[SCOPE], "{}"),
+            error(400, "bad_request")
+        );
+        assert_eq!(
+            post(Some(REAL.origin), &[SCOPE, (ID_HEADER, "invalid")], "{}"),
+            error(400, "bad_request")
+        );
+        assert_eq!(
+            post(
+                Some(REAL.origin),
+                &[SCOPE, (ID_HEADER, &request_id), (ID_HEADER, &request_id)],
+                "{}"
+            ),
+            error(400, "bad_request")
+        );
+        for body in [
+            r#"{"actor":{"user":"bob","app":"inventory"}}"#,
+            "[]",
+            "null",
+            "{",
+        ] {
+            assert_eq!(
+                post(Some(REAL.origin), authenticated, body),
+                error(400, "bad_request")
+            );
+        }
+        assert_eq!(
+            post(Some(REAL.origin), authenticated, &" ".repeat(32 * 1024 + 1)),
+            error(413, "too_large")
+        );
+        for body in [
+            r#"{"version":"0.32.1","version":"0.32.1","if_current":"0.32.0","confirm":true}"#,
+            r#"{"version":"0.32.1","if_current":"0.32.0","confirm":false}"#,
+            r#"{"version":"0.32","if_current":"0.32.0","confirm":true}"#,
+        ] {
+            assert_eq!(
+                web.post("/api/updates/apply", &request_id, body),
+                error(400, "bad_request")
+            );
+        }
+        for path in [
+            "/api/updates?",
+            "/api/updates?unexpected=x",
+            "/api/updates?id=wrong",
+        ] {
+            assert_eq!(
+                web.request("GET", path, None, &[SCOPE], ""),
+                error(400, "bad_request")
+            );
+        }
+        let repeated = format!("/api/updates?id={request_id}&id={request_id}");
+        assert_eq!(
+            web.request("GET", &repeated, None, &[SCOPE], ""),
+            error(400, "bad_request")
+        );
+        assert_eq!(
+            web.request(
+                "GET",
+                "/api/updates",
+                None,
+                &[SCOPE, ("Content-Length", "1")],
+                "x"
+            ),
+            error(400, "bad_request")
+        );
+        assert_eq!(
+            web.request(
+                "POST",
+                "/api/updates/check?",
+                Some(REAL.origin),
+                authenticated,
+                "{}"
+            ),
+            error(400, "bad_request")
+        );
+        assert_eq!(
+            web.request("GET", check, None, &[SCOPE], ""),
+            error(405, "bad_request")
+        );
+        let (status, headers, body) = http(web.port, "HEAD", "/api/updates", HOST, None, &[], "");
+        assert_eq!(status, 405);
+        assert!(headers.contains("allow: GET"));
+        assert!(body.is_empty());
+        assert_eq!(
+            web.request("GET", "/api/updates", None, &[SCOPE], ""),
+            error(503, "unavailable")
+        );
+        assert_eq!(
+            post(Some(REAL.origin), authenticated, "{}"),
+            error(503, "unavailable")
+        );
+        rusqlite::Connection::open(&s.db)
+            .unwrap()
+            .execute("UPDATE sessions SET expires=unixepoch()", [])
+            .unwrap();
+        assert_eq!(
+            web.request("GET", "/api/updates", None, &[SCOPE], ""),
+            error(401, "unauthenticated")
+        );
+    }
+
+    #[test]
+    fn update_api_forwards_status_and_control_job_args() {
+        let s = fresh("update-forward", REAL);
+        let (path, listener) = supervisor(&s);
+        let web = Web::start(&s, Some(&path));
+        let check_id = id(1);
+        let selected = receipt(&check_id, "check");
+        let status = json!({
+            "runner": "0.32.0", "current": "0.32.0", "previous": null,
+            "highest_healthy": "0.32.0", "latest": null,
+            "staged": [{"version": "0.32.1", "source": "signed", "eligible": true}],
+            "last_switch": null, "job": selected, "now": 1797760800u64
+        });
+        let status_reply = status.clone();
+        let switch = json!({"version": "0.32.1", "if_current": "0.32.0", "confirm": true});
+        let script = [
+            ("check", check_id.clone(), json!({})),
+            ("fetch", id(2), json!({"version": "0.32.1"})),
+            ("apply", id(3), switch.clone()),
+            ("rollback", id(4), switch),
+        ];
+        let requests = script.clone();
+        let target = check_id.clone();
+        let peer = thread::spawn(move || {
+            for requested in [None, Some(target)] {
+                let (got, mut stream) = receive(&listener);
+                let req_id = got["id"].as_str().unwrap();
+                let (seconds, random) = req_id.split_once('-').unwrap();
+                assert!(seconds.parse::<u64>().is_ok());
+                assert_eq!(random.len(), 32);
+                assert!(
+                    random
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                );
+                assert_eq!(
+                    got,
+                    expected(&got["id"], "status", json!({"id": requested}))
+                );
+                success(&mut stream, &got["id"], &status_reply);
+            }
+            for (op, id, args) in requests {
+                let (got, mut stream) = receive(&listener);
+                assert_eq!(got, expected(&json!(id), op, args));
+                success(&mut stream, &got["id"], &receipt(&id, op));
+            }
+        });
+        for route in [
+            "/api/updates".to_owned(),
+            format!("/api/updates?id={check_id}"),
+        ] {
+            assert_eq!(
+                web.request("GET", &route, None, &[SCOPE], ""),
+                (200, status.clone())
+            );
+        }
+        for (op, id, args) in script {
+            assert_eq!(
+                web.post(&format!("/api/updates/{op}"), &id, &args.to_string()),
+                (202, receipt(&id, op))
+            );
+        }
+        peer.join().unwrap();
+    }
+
+    #[test]
+    fn update_api_maps_socket_failures_and_rejects_malformed_replies() {
+        let s = fresh("update-errors", REAL);
+        let (path, listener) = supervisor(&s);
+        let web = Web::start(&s, Some(&path));
+        let errors = [
+            (409, "busy"),
+            (403, "forbidden"),
+            (404, "not_found"),
+            (413, "too_large"),
+            (415, "unsupported_media"),
+            (400, "bad_request"),
+            (400, "id_expired"),
+            (409, "id_conflict"),
+            (409, "stale_selection"),
+            (408, "timeout"),
+            (503, "unavailable"),
+            (503, "unsupported_protocol"),
+            (503, "storage"),
+        ];
+        let peer = thread::spawn(move || {
+            for (_, code) in errors {
+                let (request, mut stream) = receive(&listener);
+                writeln!(stream.get_mut(), "{}", json!({
+                    "v": 1, "id": request["id"], "ok": false, "result": null, "error": {"code": code}
+                })).unwrap();
+            }
+            for malformed in [
+                "{\"v\":1,\"id\":null,\"ok\":false,\"result\":null,\"error\":{\"code\":\"busy\",\"code\":\"forbidden\"}}\n".to_owned(),
+                "{\"v\":1,\"ok\":false,\"id\":null,\"error\":{\"code\":\"busy\"}}\n".to_owned(),
+                "{\"v\":1,\"ok\":false,\"id\":null,\"result\":null,\"error\":{\"code\":\"busy\"},\"extra\":true}\n".to_owned(),
+                "{\"v\":1,\"ok\":false,\"id\":null,\"result\":null,\"error\":{\"code\":\"busy\"}}".to_owned(),
+                format!("{}\n", " ".repeat(16 * 1024)),
+            ] {
+                let (_, mut stream) = receive(&listener);
+                stream.get_mut().write_all(malformed.as_bytes()).unwrap();
+            }
+        });
+        for (n, (status, code)) in errors.iter().enumerate() {
+            assert_eq!(
+                web.post("/api/updates/check", &id(n as u64), "{}"),
+                error(*status, code)
+            );
+        }
+        for n in 100..105 {
+            assert_eq!(
+                web.post("/api/updates/check", &id(n), "{}"),
+                error(503, "unavailable")
+            );
+        }
+        peer.join().unwrap();
+    }
+
+    #[test]
+    fn update_api_refuses_unsafe_socket_permissions() {
+        let s = fresh("update-perms", REAL);
+        let (path, listener) = supervisor(&s);
+        let web = Web::start(&s, Some(&path));
+        let call = || web.request("GET", "/api/updates", None, &[SCOPE], "");
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o660)).unwrap();
+        assert_eq!(call(), error(503, "unavailable"));
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::set_permissions(path.parent().unwrap(), fs::Permissions::from_mode(0o750)).unwrap();
+        assert_eq!(call(), error(503, "unavailable"));
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
+    fn update_socket_setup_refuses_overlong_encoded_path() {
+        let output = Command::new(env!("CARGO_BIN_EXE_formalys-web"))
+            .args([
+                "serve-proxy",
+                "/unused",
+                REAL.instance,
+                REAL.env,
+                REAL.origin,
+            ])
+            .env("FORMALYS_UPDATE_SOCKET", format!("/{}", "é".repeat(54)))
+            .output()
+            .unwrap();
+        assert!(refused(&output).contains("FORMALYS_UPDATE_SOCKET exceeds the 107-byte"));
+    }
+
+    #[test]
+    fn update_api_upload_streams_after_admission_with_its_own_slot() {
+        let s = fresh("update-stream", REAL);
+        let (path, listener) = supervisor(&s);
+        let web = Web::start(&s, Some(&path));
+        let request_id = id(1);
+        let payload: Vec<_> = (0..=255u8).cycle().take(72 * 1024).collect();
+        let expected_bytes = payload.clone();
+        let expected_id = request_id.clone();
+        let (ready, wait_ready) = mpsc::channel();
+        let peer = thread::spawn(move || {
+            let (got, mut stream) = receive(&listener);
+            assert_eq!(
+                got,
+                expected(
+                    &json!(expected_id),
+                    "upload",
+                    json!({"size": expected_bytes.len()})
+                )
+            );
+            assert!(
+                stream.buffer().is_empty(),
+                "body reached the socket before admission"
+            );
+            writeln!(
+                stream.get_mut(),
+                r#"{{"ok":true,"result":{{"ready":true}}}}"#
+            )
+            .unwrap();
+            ready.send(()).unwrap();
+            let mut bytes = Vec::new();
+            stream.read_to_end(&mut bytes).unwrap();
+            assert_eq!(bytes, expected_bytes);
+            success(&mut stream, &got["id"], &receipt(&expected_id, "upload"));
+        });
+        let mut upload = connect_http(web.port);
+        upload
+            .write_all(
+                web.upload_headers(
+                    &request_id,
+                    "application/octet-stream",
+                    &format!("Content-Length: {}\r\n", payload.len()),
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        wait_ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            web.request("GET", "/api/my-sessions", None, &[SCOPE], "").0,
+            200
+        );
+        let mut second = connect_http(web.port);
+        second
+            .write_all(
+                web.upload_headers(&id(2), "application/octet-stream", "Content-Length: 0\r\n")
+                    .as_bytes(),
+            )
+            .unwrap();
+        assert_eq!(response(read_http(second).unwrap()), error(409, "busy"));
+        upload.write_all(&payload).unwrap();
+        assert_eq!(
+            response(read_http(upload).unwrap()),
+            (202, receipt(&request_id, "upload"))
+        );
+        peer.join().unwrap();
+    }
+
+    #[test]
+    fn update_api_rejects_missing_oversize_and_truncated_uploads() {
+        let s = fresh("update-truncation", REAL);
+        let (path, listener) = supervisor(&s);
+        let web = Web::start(&s, Some(&path));
+        for (media, length, refusal) in [
+            ("application/octet-stream", "", error(400, "bad_request")),
+            (
+                "application/octet-stream",
+                "Content-Length: 83886081\r\n",
+                error(413, "too_large"),
+            ),
+            (
+                "application/json",
+                "Content-Length: 0\r\n",
+                error(415, "unsupported_media"),
+            ),
+        ] {
+            let mut request = connect_http(web.port);
+            request
+                .write_all(web.upload_headers(&id(1), media, length).as_bytes())
+                .unwrap();
+            assert_eq!(response(read_http(request).unwrap()), refusal);
+        }
+
+        let request_id = id(2);
+        let expected_id = request_id.clone();
+        let (ready, wait_ready) = mpsc::channel();
+        let peer = thread::spawn(move || {
+            let (got, mut stream) = receive(&listener);
+            assert_eq!(
+                got,
+                expected(&json!(expected_id), "upload", json!({"size": 10}))
+            );
+            writeln!(
+                stream.get_mut(),
+                r#"{{"ok":true,"result":{{"ready":true}}}}"#
+            )
+            .unwrap();
+            ready.send(()).unwrap();
+            let mut bytes = Vec::new();
+            stream.read_to_end(&mut bytes).unwrap();
+            assert!(b"short".starts_with(&bytes));
+            assert!(bytes.len() < 10);
+        });
+        let mut upload = connect_http(web.port);
+        upload
+            .write_all(
+                web.upload_headers(
+                    &request_id,
+                    "application/octet-stream",
+                    "Content-Length: 10\r\n",
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        wait_ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        upload.write_all(b"short").unwrap();
+        upload.shutdown(Shutdown::Write).unwrap();
+        if let Some(reply) = read_http(upload) {
+            assert_eq!(response(reply), error(400, "bad_request"));
+        }
+        peer.join().unwrap();
+    }
 }

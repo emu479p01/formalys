@@ -528,6 +528,7 @@ async fn a_blocked_move_answers_200_over_http() {
         attempts: Mutex::new(Vec::new()),
         slots: tokio::sync::Semaphore::new(1),
         active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        update_client: None,
     });
     let mut headers = HeaderMap::new();
     headers.insert(header::COOKIE, format!("{COOKIE}={alice}").parse().unwrap());
