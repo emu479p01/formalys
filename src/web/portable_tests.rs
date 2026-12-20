@@ -667,6 +667,7 @@ async fn core_review_route_requires_the_matching_scope() {
         attempts: Mutex::new(Vec::new()),
         slots: tokio::sync::Semaphore::new(1),
         active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        update_client: None,
     });
     for (scope, expected) in [
         (Some("alice/inventory"), 200),
