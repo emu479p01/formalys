@@ -13,7 +13,7 @@ A portable Formalys core does not import an EMU application.
 
 The [original 0.1.0 study](parity-0.1.md) describes the legacy CLI. Its restrictions
 still matter when invoking that CLI. This comparison also covers the HTTPS studio,
-operator tools and installation kits for Formalys `0.25.0` (release commit SHA `TBD at 0.25.0 release`; builds on `0.24.0` release `48973fc`, merged into master by [PR #23](https://github.com/emu479p01/formalys/pull/23) at `c14e8fe`).
+operator tools and installation kits for Formalys `0.25.0` (tested code `05b1988`; builds on `0.24.0` release `48973fc`, merged into master by [PR #23](https://github.com/emu479p01/formalys/pull/23) at `c14e8fe`).
 The EMU reference is the same inspected source tree at `767906e`, version 1.4.8.
 The numbered sections in the original study give the corresponding EMU source
 paths and test references. Neither product was benchmarked for this update.
@@ -59,15 +59,12 @@ an override requires an authorized edit and a separate save.
 
 ## Evidence and migration gates
 
-- **Planned verification matrix for `0.25.0` on synthetic data (release commit SHA `TBD at 0.25.0 release`; final release SHA and exact verified test totals are recorded at `0.25.0` release, building on `0.24.0` verified at `df73133`).**
-  The `0.25.0` release candidate verification matrix targets `cargo test`
-  (library, web binary, CLI, transaction, upgrade and web integration tests),
-  the [Designer DOM suite](../scripts/designer-test.cjs), 18 HTTPS suites
-  (including [`my-access-smoke.py`](../scripts/my-access-smoke.py)),
-  stopped-instance recovery, Home installation, HTTPS smoke checks against the
-  static musl binary, and staged Compose configuration and entrypoint checks.
-  A live Docker Engine run and real-browser visual QA are not run and remain
-  open; SSO and AI workflows remain unscheduled. See the [release notes](../CHANGELOG.md).
+- **Verified on synthetic data at `05b1988` for 0.25.0.** All 215 Rust tests,
+  the [Designer DOM suite](../scripts/designer-test.cjs), 18 HTTPS suites including
+  [My access](../scripts/my-access-smoke.py), and six static musl HTTPS suites passed.
+  Offline recovery, Home installation, staged Compose configuration and entrypoint
+  checks passed. Live Docker Engine and real-browser visual QA remain open.
+  SSO and AI remain unscheduled. See the [release notes](../CHANGELOG.md).
 - **Before migrating an app**, map each required workflow to the table, rehearse
   import and recovery on a copy, and compare record counts, stable IDs, permission
   denials and report totals. Validate its scripts and integrations separately.
