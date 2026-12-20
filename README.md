@@ -49,18 +49,18 @@ Requirements: a stable Rust toolchain, a Linux x86_64 host, and the repository s
 # Install musl-tools and binutils on the Linux amd64 build host first.
 rustup target add x86_64-unknown-linux-musl
 CC_x86_64_unknown_linux_musl=musl-gcc cargo build --locked --release --target x86_64-unknown-linux-musl --bin formalys-web
-scripts/package-compose.sh "${CARGO_TARGET_DIR:-target}/x86_64-unknown-linux-musl/release/formalys-web" 0.26.0 dist
+scripts/package-compose.sh "${CARGO_TARGET_DIR:-target}/x86_64-unknown-linux-musl/release/formalys-web" 0.27.0 dist
 # Requires a local rootful Docker Engine with Compose v2 and port 18443 free.
-scripts/test-compose.sh dist/formalys-compose-0.26.0-linux-x86_64.tar.gz
+scripts/test-compose.sh dist/formalys-compose-0.27.0-linux-x86_64.tar.gz
 ```
 
-`package-compose.sh BINARY VERSION OUTPUT_DIR` assembles the flat folder `formalys-compose-0.26.0-linux-x86_64` from `formalys-web` and the Compose sources; `test-compose.sh ARCHIVE` checks the package. Do not commit built binaries or state to git.
+`package-compose.sh BINARY VERSION OUTPUT_DIR` assembles the flat folder `formalys-compose-0.27.0-linux-x86_64` from `formalys-web` and the Compose sources; `test-compose.sh ARCHIVE` checks the package. Do not commit built binaries or state to git.
 
 Then start the service from the packaged folder, always with the same project name:
 
 ```bash
-tar -xzf dist/formalys-compose-0.26.0-linux-x86_64.tar.gz -C dist
-cd dist/formalys-compose-0.26.0-linux-x86_64
+tar -xzf dist/formalys-compose-0.27.0-linux-x86_64.tar.gz -C dist
+cd dist/formalys-compose-0.27.0-linux-x86_64
 docker compose -p formalys-home up -d --build --wait
 ```
 
