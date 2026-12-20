@@ -483,7 +483,7 @@ ones already in the docs:
 - `UAT` and `PROD`: read-only. Users can still read forms and records, and run
   reports and exports. Designers cannot save form or catalog changes, and
   records cannot be created, changed, deleted or imported. See the capability
-  table in the [README](../README.md#web-studio-records-and-app-administration), the read-only notes in
+  table in [web guide roles and permissions](web.md#roles-and-permissions), the read-only notes in
   [shared form cores](shared-form-cores.md) and the contract in
   [records](records.md).
 

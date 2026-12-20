@@ -1,16 +1,19 @@
 # Changelog
 
+Older upgrade steps (schemas 5 to 7 and the 0.7 backup checks) are in [docs/upgrades.md](docs/upgrades.md). Each entry lists what changed in that version.
+
 ## 0.29.0 — 2026-12-20
 
 Formalys can now run on your own server and be reached through Cloudflare Tunnel, Tailscale Serve or Caddy under a real domain. It is still a sandbox for synthetic data; production hardening is not part of this release.
 
-- **Real-domain origins:** `ORIGIN` may be `https://HOST` or `https://HOST:PORT` with any TLD (`.test` still works). Port 443 is written without a port. The CLI deployment simulator keeps `.test` only.
+- **Real-domain origins:** `ORIGIN` may be `https://HOST` or `https://HOST:PORT` with any TLD (`.test` still works). Port 443 is refused, so write the origin without a port. The CLI deployment simulator keeps `.test` only.
 - **Listen address:** `serve CERT KEY --listen ADDR:PORT` chooses where HTTPS listens (default `127.0.0.1:<origin port>`).
 - **Proxy mode:** new `serve-proxy [--listen ADDR:PORT]` serves plain HTTP on loopback only, for a proxy on the same host. Host and Origin are still matched exactly; `X-Forwarded-*` is never trusted; the cookie stays `__Host-` and `Secure`.
 - **Move an instance:** new offline `origin-move NEW_ORIGIN` rebinds the database to a new origin and signs everyone out; access keys stay valid. No schema change (web schema 10).
 - **Home launcher:** `FORMALYS_ORIGIN`, `FORMALYS_MODE` (`tls`|`proxy`) and `FORMALYS_LISTEN` are read at `init` and stored in `$STATE/config`; new `move-origin NEW` and `health` commands. Existing state without a config keeps the old defaults. Backups taken before a move still verify, with a note.
 - **Compose kit:** `.env.example`, proxy mode, and an optional `cloudflared` service (`--profile tunnel`, pinned image, metrics on loopback). The healthcheck now runs `entrypoint.sh health` in both modes.
 - **Login limit:** a correct key always signs in; the 20-per-minute cap now only applies to failed attempts, so one noisy client cannot lock out real users.
+- **Exposure:** anyone who reaches a public URL reaches the sign-in page. Put Cloudflare Access or Tailscale ACLs in front of it, and keep to synthetic data.
 - **Docs:** new [Public access](docs/public-access.md) guide with Cloudflare Tunnel, Tailscale Serve and Caddy recipes.
 
 Not tested on the build machine: live Docker Compose, a real tunnel and real-browser QA.
@@ -28,7 +31,7 @@ Not tested on the build machine: live Docker Compose, a real tunnel and real-bro
 
 - Added `formalys-web sso-preflight` for operators to check planned SSO account mappings using synthetic data on a stopped rollback-journal database or a consistent offline backup.
 - The report identifies duplicate mappings, missing users or apps, and app or role mismatches by row number while keeping submitted identities and account details private.
-- Added synthetic mapping plans and a guide for running the check. The check leaves the database and login flow unchanged, and live SSO remains a separate step.
+- Added synthetic mapping plans and a guide for running the check. The check makes no network calls, never links accounts, leaves the database and login flow unchanged, and live SSO remains a separate step.
 
 ## 0.26.0 — 2026-12-20
 
@@ -63,7 +66,7 @@ Not tested on the build machine: live Docker Compose, a real tunnel and real-bro
 ## 0.23.0 — 2026-12-20
 
 - In Designer, open **Layer history** and choose **Use inherited label** to remove a local label override. Review the change in your draft and select **Save revision** to apply it. Typing a new label cancels the pending change.
-- Later label edits in lower layers now flow through the restored field. Choice options, field IDs, records and other overrides stay intact. Existing layer permissions and audit rules apply.
+- Later label edits in lower layers now flow through the restored field, and so do later core upgrades. Choice options, field IDs, records and other overrides stay intact. Existing layer permissions and audit rules apply.
 - **Keep draft for review** refreshes the latest revision after a conflict and preserves pending label changes and unrelated edits. A failed History refresh no longer makes a successful save appear to fail.
 - API clients can read `inherited_label` from field provenance and submit field IDs in `inherit_labels` on a layered form save. A non-empty list returns the form through the selected layer. Omitting the list preserves existing behavior.
 - Upgrade: the web schema stays 9 and 0.23 adds no migration, role, permission or grant, so a 0.19, 0.20, 0.21 or 0.22 database opens as is. Take a stopped backup with the 0.23 kit after upgrading. An installation still on 0.18 or older is upgraded to schema 9 on first open: stop Formalys and take an offline backup with the matching old kit first, and keep that kit. Verify or recover a schema 8 backup only with the 0.18 kit.
@@ -123,7 +126,7 @@ Not tested on the build machine: live Docker Compose, a real tunnel and real-bro
 
 ## 0.17.0 — 2026-12-19
 
-- Formalys Web upgrades to schema 7 and gives each form field a stable ID. Record values and saved views follow those IDs as the field order changes.
+- Formalys Web upgrades to schema 7 and gives each form field a stable ID. Record values, saved views and form history follow those IDs as the field order changes.
 - In Designer, you can reorder existing fields and insert optional fields anywhere, even when the form has records. Existing values stay with their fields, and the new fields are blank in existing records.
 - Before starting 0.17 on an existing database, stop every older server and make a private offline backup. Keep that backup until you have verified the upgrade. The database upgrades in one transaction on first start. To roll back to 0.16, restore the pre-upgrade backup before starting the older server.
 - Some legacy saved views may need to be recreated if earlier changes in field order or labels make their original field references ambiguous.
@@ -219,7 +222,7 @@ Not tested on the build machine: live Docker Compose, a real tunnel and real-bro
 
 ## 0.5.0 — 2026-12-19
 
-- Designers can browse saved form revisions and compare titles, fields and options. History starts from the current form when upgrading.
+- Designers can browse saved form revisions and compare titles, fields and options. History starts from the current form when upgrading, with no earlier history invented and no actor recorded for that first snapshot.
 - DEV designers can restore a previous form as a new revision. Stale requests and incompatible field changes are blocked. Records and catalog settings are preserved.
 - Stop the server and make a private backup before upgrading the web database to schema 5. Returning to 0.4 requires the pre-upgrade backup.
 

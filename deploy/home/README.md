@@ -109,7 +109,7 @@ Rules:
 - A config without `instance=` and `env=` lines, which is what 0.29 wrote, means
   `home` and `DEV`. A missing config file keeps the 0.28 and 0.29 defaults.
 - Environment rules are the ones described in the
-  [README](../../README.md#web-studio-records-and-app-administration):
+  [web guide roles and permissions](../../docs/web.md#roles-and-permissions):
   `UAT` and `PROD` are read-only for designers and record writes.
 
 ## State directory
@@ -288,7 +288,7 @@ If you decide to activate a recovered copy:
 - **Trusted stopped backups only**: intended only for trusted private offline
   backups of synthetic data. Do not pass untrusted SQLite files. Hot/online
   backups, backups whose schema does not match the sibling binary (see
-  [Schema 5 backups and the 0.13 kit](#schema-5-backups-and-the-013-kit)), and
+  [Schema 5 backups and the 0.13 kit](#schema-5-backups-and-the-013-or-014-kit)), and
   backups containing SQLite sidecars (`-wal`, `-shm`, `-journal`) are rejected.
 - **Database only**: `verify-backup` and `recover` do not check or recover TLS
   certificates, `server.key` or `alice-designer.key`.
