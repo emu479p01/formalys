@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Offline synthetic smoke for Formalys 0.27 sso-preflight.
+"""Offline synthetic smoke for Formalys 0.27/0.28 sso-preflight.
 
-Runs the real formalys-web binary against a temporary schema-9 database.
-Synthetic fixtures only. No network, no live identity provider, no real data.
-Never prints issued keys. Checks the documented valid and invalid example
-plans, strict redaction, and that the fixture database and SQLite sidecars
-stay unchanged.
+Runs the real formalys-web binary against a temporary schema-10 database
+created by init. Preflight also accepts schema 9. Synthetic fixtures only.
+No network, no live identity provider, no real data. Never prints issued
+keys. Checks the documented valid and invalid example plans, strict
+redaction, schema 9 acceptance, schema 10 link codes, and that the fixture
+database and SQLite sidecars stay unchanged.
 """
 
 from __future__ import annotations
@@ -44,6 +45,7 @@ SNAPSHOT_TABLES = (
     "principals",
     "sessions",
     "events",
+    "sso_links",
 )
 INVALID_ROW_CODES = (
     ("duplicate_identity",),
@@ -269,6 +271,8 @@ def seed_fixture(exe: str, db: Path, env: str) -> None:
         conn.commit()
         if conn.execute("PRAGMA journal_mode").fetchone() != ("delete",):
             die("expected a synthetic database in default rollback-journal mode")
+        if conn.execute("PRAGMA user_version").fetchone()[0] != 10:
+            die(f"init {env} did not create schema 10")
     finally:
         conn.close()
 
@@ -503,6 +507,109 @@ def check_readonly(
         os.chmod(db, original_file)
 
 
+def encode_plan(rows: list[dict[str, str]]) -> bytes:
+    return json.dumps(
+        {"format": "formalys.sso-mapping-plan.v1", "mappings": rows},
+        separators=(",", ":"),
+    ).encode("utf-8")
+
+
+def check_schema9(
+    exe: str,
+    db: Path,
+    env: str,
+    plan_bytes: bytes,
+    needles: list[str],
+    failures: list[str],
+) -> None:
+    label = f"{env} schema 9 preflight"
+    conn = sqlite3.connect(db)
+    try:
+        conn.execute("DROP TABLE sso_links")
+        conn.execute("PRAGMA user_version=9")
+        conn.commit()
+        if conn.execute("PRAGMA user_version").fetchone()[0] != 9:
+            die(f"{label}: could not set schema 9")
+    finally:
+        conn.close()
+    before = snapshot(db)
+    proc = preflight(exe, db, env, plan_bytes)
+    after = snapshot(db)
+    stdout = decode(proc.stdout)
+    stderr = decode(proc.stderr)
+    expect(proc.returncode == 0, f"{label}: exit was not 0", failures)
+    expect(stderr == "", f"{label}: stderr was not empty", failures)
+    report = parse_report(proc, label, failures)
+    check_report_shape(report, env, 4, 4, 0, label, failures)
+    expect(report.get("ok") is True, f"{label}: ok was not true", failures)
+    assert_redacted(stdout, stderr, needles, label, failures)
+    assert_unchanged(before, after, label, failures)
+
+
+def check_schema10_link_codes(
+    exe: str,
+    db: Path,
+    env: str,
+    needles: list[str],
+    failures: list[str],
+) -> None:
+    conn = sqlite3.connect(db)
+    try:
+        conn.execute(
+            "INSERT INTO sso_links(user,issuer,subject,app,role) VALUES(?,?,?,?,?)",
+            ("alice", "https://idp.example.test", "opaque-subject-0001", APP, "designer"),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    extra_needles = needles + ["opaque-subject-0001", "opaque-subject-0999"]
+    cases = (
+        (
+            encode_plan(
+                [
+                    {
+                        "issuer": "https://idp.example.test",
+                        "subject": "opaque-subject-0001",
+                        "user": "bob",
+                        "app": APP,
+                        "expected_role": "viewer",
+                    }
+                ]
+            ),
+            "identity_linked_elsewhere",
+            f"{env} identity_linked_elsewhere",
+        ),
+        (
+            encode_plan(
+                [
+                    {
+                        "issuer": "https://idp.example.test",
+                        "subject": "opaque-subject-0999",
+                        "user": "alice",
+                        "app": APP,
+                        "expected_role": "designer",
+                    }
+                ]
+            ),
+            "user_already_linked",
+            f"{env} user_already_linked",
+        ),
+    )
+    for plan_bytes, code, label in cases:
+        before = snapshot(db)
+        proc = preflight(exe, db, env, plan_bytes)
+        after = snapshot(db)
+        stdout = decode(proc.stdout)
+        stderr = decode(proc.stderr)
+        expect(proc.returncode == 1, f"{label}: exit was not 1", failures)
+        expect(stderr.strip() == "sso preflight failed", f"{label}: stderr was not the static failure line", failures)
+        report = parse_report(proc, label, failures)
+        expect(report.get("ok") is False, f"{label}: ok was not false", failures)
+        expect(issue_codes(report, 0) == [code], f"{label}: issue codes mismatch", failures)
+        assert_redacted(stdout, stderr, extra_needles, label, failures)
+        assert_unchanged(before, after, label, failures)
+
+
 def run_env(exe: str, root: Path, env: str, valid: tuple[bytes, dict[str, Any]], invalid: tuple[bytes, dict[str, Any]], failures: list[str]) -> None:
     work = root / env.lower()
     work.mkdir()
@@ -517,6 +624,10 @@ def run_env(exe: str, root: Path, env: str, valid: tuple[bytes, dict[str, Any]],
         check_existing_sidecar(exe, db, env, valid[0], valid_needles, failures)
         if os.geteuid() != 0:
             check_readonly(exe, db, env, valid[0], valid_needles, failures)
+    check_schema10_link_codes(exe, db, env, valid_needles, failures)
+    schema9 = work / "schema9.db"
+    seed_fixture(exe, schema9, env)
+    check_schema9(exe, schema9, env, valid[0], valid_needles, failures)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -542,8 +653,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  check: {redact(reason)}")
         return 1
     print("PASS sso-preflight: valid/invalid synthetic examples on DEV/UAT/PROD,")
-    print("        strict redaction, unchanged fixture DB and sidecars,")
-    print("        empty/unknown/trailing input, identity mismatch, sidecar refusal")
+    print("        schema 9 and 10, schema 10 link codes, strict redaction,")
+    print("        unchanged fixture DB and sidecars, empty/unknown/trailing input,")
+    print("        identity mismatch, sidecar refusal")
     if os.geteuid() == 0:
         print("SKIP permission check while running as root")
     else:
