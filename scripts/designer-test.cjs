@@ -5023,26 +5023,43 @@ function fill(el, value) {
     countBeforeZeroConfirm,
     "cannot send revoke POST after refresh drops count to 0",
   );
-  // Revoke started during a pending refresh clears loading indicator when POST settles.
+  // While a refresh is pending, revoke is disabled so the user cannot confirm with a stale count;
+  // once the refresh resolves, revoke re-enables with the refreshed count.
   mySessionsFixture = buildMySessionsResponse({ other_active_sessions: 2 });
   await click("btn-my-access-refresh");
   await flush(12);
   mySessionsDeferred = [];
+  mySessionsFixture = buildMySessionsResponse({ other_active_sessions: 3 });
   $("btn-my-access-refresh").click();
   await flush(4);
   assert(!$("my-sessions-status").hidden, "loading indicator shown during refresh");
+  assert($("btn-my-sessions-revoke").disabled, "revoke disabled while session refresh is pending");
+  const countDuringPendingGet = mySessionsSignOutRequests.length;
+  $("btn-my-sessions-revoke").click();
+  await flush(4);
+  assert($("my-sessions-confirm").hidden, "cannot open confirm while refresh is pending");
+  assert.equal(mySessionsSignOutRequests.length, countDuringPendingGet, "no POST while refresh pending");
   const resolveInterleavedGet = mySessionsDeferred.shift();
   mySessionsDeferred = null;
+  resolveInterleavedGet();
+  await flush(12);
+  assert($("my-sessions-status").hidden, "loading indicator cleared after refresh completes");
+  assert(!$("btn-my-sessions-revoke").disabled, "revoke re-enabled after refresh completes");
+  assert(
+    $("my-sessions-summary").textContent.includes("3 other active sessions"),
+    "summary updated to refreshed count 3",
+  );
   await click("btn-my-sessions-revoke");
   await flush(4);
+  assert(
+    $("my-sessions-confirm-text").textContent.includes("3 other active sessions"),
+    "confirm uses refreshed count 3",
+  );
   await click("btn-my-sessions-confirm-yes");
-  await flush(12);
-  assert($("my-sessions-status").hidden, "loading indicator cleared after revoke during refresh");
-  resolveInterleavedGet();
   await flush(12);
   assert(
     $("my-sessions-summary").textContent.includes("only this session"),
-    "interleaved GET ignored after revoke completed",
+    "revoke succeeds after refresh completes",
   );
   // Close + reopen while deferred POST is pending keeps revoke locked (no double POST),
   // and Escape during pending POST never focuses a disabled button.
@@ -5113,8 +5130,7 @@ function fill(el, value) {
   resolveStalePostErr();
   await flush(12);
   assert($("my-sessions-error").hidden, "stale POST error after close does not show error");
-  // Opening confirmation while a refresh is pending: when refresh completes with a new count,
-  // confirmation is dismissed so the user cannot act on the obsolete count.
+  // While a refresh is pending, revoke stays disabled until the new count arrives.
   mySessionsFixture = buildMySessionsResponse({ other_active_sessions: 1 });
   await openMyAccess();
   await flush(12);
@@ -5124,19 +5140,13 @@ function fill(el, value) {
   await flush(4);
   const resolveConfirmDuringRefresh = mySessionsDeferred.shift();
   mySessionsDeferred = null;
-  await click("btn-my-sessions-revoke");
+  assert($("btn-my-sessions-revoke").disabled, "revoke disabled while refresh pending");
+  $("btn-my-sessions-revoke").click();
   await flush(4);
-  assert(!$("my-sessions-confirm").hidden, "confirm opened while refresh pending");
-  assert(
-    $("my-sessions-confirm-text").textContent.includes("1 other active session"),
-    "confirm initially showed old count 1",
-  );
+  assert($("my-sessions-confirm").hidden, "confirm cannot open with stale count while refresh pending");
   resolveConfirmDuringRefresh();
   await flush(12);
-  assert(
-    $("my-sessions-confirm").hidden,
-    "refresh completion dismisses obsolete confirmation opened during refresh",
-  );
+  assert(!$("btn-my-sessions-revoke").disabled, "revoke re-enabled with new count 2");
   assert(
     $("my-sessions-summary").textContent.includes("2 other active sessions"),
     "summary updated to new count 2",

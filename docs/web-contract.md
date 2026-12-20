@@ -693,8 +693,11 @@ sessions (`POST /api/my-sessions/sign-out-others`) for all signed-in roles acros
     in `api`).
   - **Query string and body**: both forbidden. Any query string
     (`uri.query().is_some()`, including a bare `?`, `?user=alice` or
-    `?app=other`) returns `422 {"error": "invalid query"}`, and any non-empty
-    request body returns `422 {"error": "unexpected body"}`. Accepts no
+    `?app=other`) returns `422 {"error": "invalid query"}`. Any non-empty
+    request body within the 32 KiB `DefaultBodyLimit` returns
+    `422 {"error": "unexpected body"}` (with zero DB writes or audit rows),
+    while an oversized body exceeding 32 KiB returns
+    `413 {"error": "request too large"}` before route validation. Accepts no
     client-supplied `user`, `app`, `digest`, `token` or session identifier.
   - **Authentication and headers**:
     - Requires a valid `__Host-formalys` session cookie:

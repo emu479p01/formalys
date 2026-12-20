@@ -64,6 +64,7 @@ let mySessionsLoadSeq = 0;
 let mySessionsRevokeSeq = 0;
 let mySessionsRevokeScope = "";
 let mySessionsLastData = null;
+let mySessionsLoading = false;
 let mySessionsRevoking = false;
 let historyAccessKnown = null;
 let draftInheritLabels = new Set();
@@ -741,6 +742,7 @@ function resetMySessionsUi(nextScope = "") {
     mySessionsRevokeScope = "";
   }
   mySessionsLastData = null;
+  mySessionsLoading = false;
   show("my-sessions-confirm", false);
   show("my-sessions-notice", false);
   alertBox("my-sessions-error", "");
@@ -810,6 +812,7 @@ function syncMySessionsControls() {
   const canRevoke =
     mySessionsLastData &&
     mySessionsLastData.other_active_sessions > 0 &&
+    !mySessionsLoading &&
     !mySessionsRevoking &&
     !confirmOpen;
   $("btn-my-sessions-revoke").disabled = !canRevoke;
@@ -874,6 +877,7 @@ function cancelMySessionsConfirm() {
 }
 function openMySessionsConfirm() {
   if (
+    mySessionsLoading ||
     mySessionsRevoking ||
     !mySessionsLastData ||
     mySessionsLastData.other_active_sessions <= 0
@@ -892,19 +896,29 @@ async function loadMySessions() {
   if (!saved || mySessionsRevoking) return;
   const scope = myAccessScopeKey();
   const seq = ++mySessionsLoadSeq;
+  mySessionsLoading = true;
   hideMySessionsConfirm(false);
   alertBox("my-sessions-error", "");
   show("my-sessions-notice", false);
   text("my-sessions-status", "Loading active sessions…");
   show("my-sessions-status", true);
+  syncMySessionsControls();
   try {
     const data = await request("my-sessions");
-    if (mySessionsStale(seq, scope) || mySessionsRevoking) return;
+    if (seq === mySessionsLoadSeq) mySessionsLoading = false;
+    if (mySessionsStale(seq, scope) || mySessionsRevoking) {
+      syncMySessionsControls();
+      return;
+    }
     text("my-sessions-status", "");
     show("my-sessions-status", false);
     renderMySessions(data);
   } catch (e) {
-    if (mySessionsStale(seq, scope) || mySessionsRevoking) return;
+    if (seq === mySessionsLoadSeq) mySessionsLoading = false;
+    if (mySessionsStale(seq, scope) || mySessionsRevoking) {
+      syncMySessionsControls();
+      return;
+    }
     text("my-sessions-status", "");
     show("my-sessions-status", false);
     if ([401, 412].includes(e.status)) return failure(e);
@@ -918,6 +932,7 @@ async function loadMySessions() {
 async function revokeOtherSessions() {
   if (
     !saved ||
+    mySessionsLoading ||
     mySessionsRevoking ||
     !mySessionsLastData ||
     !(mySessionsLastData.other_active_sessions > 0) ||
@@ -1284,6 +1299,7 @@ async function loadMyAccess() {
 function closeMyAccess() {
   myAccessLoadSeq++;
   mySessionsLoadSeq++;
+  mySessionsLoading = false;
   show("my-sessions-confirm", false);
   text("my-sessions-confirm-text", "");
   syncMySessionsControls();
