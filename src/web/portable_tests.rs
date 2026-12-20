@@ -666,6 +666,7 @@ async fn core_review_route_requires_the_matching_scope() {
         db: Mutex::new(db::open(&lab.path, &lab.c, false).unwrap()),
         attempts: Mutex::new(Vec::new()),
         slots: tokio::sync::Semaphore::new(1),
+        active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
     });
     for (scope, expected) in [
         (Some("alice/inventory"), 200),
