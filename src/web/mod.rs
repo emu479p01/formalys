@@ -284,6 +284,8 @@ fn routes(state: Shared) -> Router {
         .route("/api/field-provenance", get(api))
         .route("/api/layer-label-overrides", get(api))
         .route("/api/my-access", axum::routing::any(api))
+        .route("/api/my-sessions", axum::routing::any(api))
+        .route("/api/my-sessions/sign-out-others", axum::routing::any(api))
         .route("/api/records", get(api).post(api))
         .route("/api/views", get(api).post(api))
         .route("/api/members", get(api).post(api))
@@ -314,6 +316,14 @@ fn method_not_allowed_get() -> Response {
     )
         .into_response()
 }
+fn method_not_allowed_post() -> Response {
+    (
+        StatusCode::METHOD_NOT_ALLOWED,
+        [(header::ALLOW, "POST")],
+        Json(json!({"error": "method not allowed"})),
+    )
+        .into_response()
+}
 async fn guard(State(s): State<Shared>, req: Request, next: Next) -> Response {
     let h = req.headers();
     let origin = &s.context.origin;
@@ -327,8 +337,13 @@ async fn guard(State(s): State<Shared>, req: Request, next: Next) -> Response {
         && single(h, header::ORIGIN) != Some(origin)
     {
         Error(403, "unexpected origin").into_response()
-    } else if req.uri().path() == "/api/my-access" && req.method() != Method::GET {
+    } else if matches!(req.uri().path(), "/api/my-access" | "/api/my-sessions")
+        && req.method() != Method::GET
+    {
         method_not_allowed_get()
+    } else if req.uri().path() == "/api/my-sessions/sign-out-others" && req.method() != Method::POST
+    {
+        method_not_allowed_post()
     } else if req.method() == Method::POST
         && single(h, header::CONTENT_TYPE).and_then(|v| v.split(';').next())
             != Some("application/json")
@@ -394,8 +409,11 @@ async fn api(
     body: std::result::Result<Bytes, axum::extract::rejection::BytesRejection>,
 ) -> Result<Response> {
     let bytes = body.map_err(|_| Error(413, "request too large"))?;
-    if uri.path() == "/api/my-access" && method != Method::GET {
+    if matches!(uri.path(), "/api/my-access" | "/api/my-sessions") && method != Method::GET {
         return Ok(method_not_allowed_get());
+    }
+    if uri.path() == "/api/my-sessions/sign-out-others" && method != Method::POST {
+        return Ok(method_not_allowed_post());
     }
     tokio::task::spawn_blocking(move || {
         let mut conn = s.db.lock().map_err(|_| Error(500, "storage unavailable"))?;
@@ -431,6 +449,14 @@ async fn api(
                 return Err(Error(422, "invalid query"));
             }
             "/api/my-access" => Action::MyAccess,
+            "/api/my-sessions" if uri.query().is_some() => {
+                return Err(Error(422, "invalid query"));
+            }
+            "/api/my-sessions" => Action::MySessions,
+            "/api/my-sessions/sign-out-others" if uri.query().is_some() => {
+                return Err(Error(422, "invalid query"));
+            }
+            "/api/my-sessions/sign-out-others" => Action::SignOutOtherSessions(bytes.to_vec()),
             "/api/records" if method == Method::POST => Action::Data(Data::Change(bytes.to_vec())),
             "/api/records" => Action::Data(Data::List(
                 axum::extract::Query::try_from_uri(&uri)
@@ -500,6 +526,8 @@ async fn api(
                     | "/api/field-provenance"
                     | "/api/layer-label-overrides"
                     | "/api/my-access"
+                    | "/api/my-sessions"
+                    | "/api/my-sessions/sign-out-others"
             )
         {
             return Err(Error(400, "scope required"));
@@ -1291,6 +1319,425 @@ mod tests {
         {
             let conn = state.db.lock().unwrap();
             assert_eq!(events(&conn), before);
+        }
+        server.abort();
+        std::fs::remove_file(path).unwrap();
+    }
+
+    fn sessions_secrets(text: &str, token: &str, key: &str) {
+        for secret in ["token", "digest", "cookie", "origin", "rowid", token, key] {
+            assert!(
+                !text.contains(secret),
+                "my-sessions response leaked sensitive content"
+            );
+        }
+        assert!(!text.contains("\"sessions\""), "{text}");
+    }
+
+    #[tokio::test]
+    async fn my_sessions_route_requires_session_scope_and_rejects_queries() {
+        let c = Context {
+            env: "DEV".into(),
+            origin: "https://demo.test:8443".into(),
+            instance: "demo".into(),
+        };
+        let path = std::env::temp_dir().join(format!("formalys-{}.db", db::random().unwrap()));
+        let mut conn = db::open(&path, &c, true).unwrap();
+        let key = db::issue(&mut conn, &c, "alice", "designer", "inventory").unwrap();
+        let token = db::login(&mut conn, &key).unwrap();
+        let other = db::login(&mut conn, &key).unwrap();
+        let state = Arc::new(Runtime {
+            context: c,
+            db: Mutex::new(conn),
+            attempts: Mutex::new(Vec::new()),
+            slots: tokio::sync::Semaphore::new(1),
+        });
+        let mut headers = HeaderMap::new();
+        headers.insert(header::COOKIE, format!("{COOKIE}={token}").parse().unwrap());
+        headers.insert("x-formalys-scope", "alice/inventory".parse().unwrap());
+        let call = |query: &'static str, headers: HeaderMap| {
+            api(
+                State(state.clone()),
+                Method::GET,
+                format!("/api/my-sessions{query}").parse().unwrap(),
+                headers,
+                Ok(Bytes::new()),
+            )
+        };
+        let before = {
+            let conn = state.db.lock().unwrap();
+            events(&conn)
+        };
+        let ok = call("", headers.clone()).await.unwrap();
+        assert_eq!(ok.status(), 200);
+        let body = axum::body::to_bytes(ok.into_body(), 1 << 20).await.unwrap();
+        let reply: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(reply["expires_at"].as_i64().unwrap() > 0);
+        assert!(reply["expires_in_seconds"].as_i64().unwrap() >= 1);
+        assert_eq!(reply["other_active_sessions"], 1);
+        sessions_secrets(&reply.to_string(), &token, &key);
+        assert!(reply.get("expires").is_none());
+        for query in ["?", "?user=alice", "?app=other", "?layer=DEV"] {
+            let refused = call(query, headers.clone()).await.unwrap_err();
+            assert_eq!((refused.0, refused.1), (422, "invalid query"), "{query}");
+        }
+        let no_session = api(
+            State(state.clone()),
+            Method::GET,
+            "/api/my-sessions".parse().unwrap(),
+            HeaderMap::new(),
+            Ok(Bytes::new()),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!((no_session.0, no_session.1), (401, "sign in required"));
+        let mut malformed = HeaderMap::new();
+        malformed.insert(header::COOKIE, format!("{COOKIE}=short").parse().unwrap());
+        malformed.insert("x-formalys-scope", "alice/inventory".parse().unwrap());
+        let refused = call("", malformed).await.unwrap_err();
+        assert_eq!((refused.0, refused.1), (401, "invalid session"));
+        let mut duplicate_cookie = headers.clone();
+        duplicate_cookie.append(header::COOKIE, format!("{COOKIE}={other}").parse().unwrap());
+        let refused = call("", duplicate_cookie).await.unwrap_err();
+        assert_eq!((refused.0, refused.1), (401, "invalid session"));
+        let mut missing_scope = HeaderMap::new();
+        missing_scope.insert(header::COOKIE, format!("{COOKIE}={token}").parse().unwrap());
+        let refused = call("", missing_scope).await.unwrap_err();
+        assert_eq!((refused.0, refused.1), (400, "scope required"));
+        let mut duplicate = headers.clone();
+        duplicate.append("x-formalys-scope", "alice/inventory".parse().unwrap());
+        let refused = call("", duplicate).await.unwrap_err();
+        assert_eq!((refused.0, refused.1), (400, "invalid scope"));
+        for bad_scope in [
+            "",
+            "alice",
+            "alice/",
+            "/inventory",
+            "alice/inventory/extra",
+            "ALICE/inventory",
+        ] {
+            let mut malformed = HeaderMap::new();
+            malformed.insert(header::COOKIE, format!("{COOKIE}={token}").parse().unwrap());
+            malformed.insert("x-formalys-scope", bad_scope.parse().unwrap());
+            let refused = call("", malformed).await.unwrap_err();
+            assert_eq!(
+                (refused.0, refused.1),
+                (400, "invalid scope"),
+                "{bad_scope}"
+            );
+        }
+        let mut mismatch = headers.clone();
+        mismatch.insert("x-formalys-scope", "bob/orders".parse().unwrap());
+        let refused = call("", mismatch).await.unwrap_err();
+        assert_eq!((refused.0, refused.1), (412, "session changed"));
+        let mut bad_revision = headers.clone();
+        bad_revision.insert("x-formalys-form-revision", "x".parse().unwrap());
+        let refused = call("", bad_revision).await.unwrap_err();
+        assert_eq!((refused.0, refused.1), (400, "invalid form revision"));
+        let mut stale_revision = headers.clone();
+        stale_revision.insert("x-formalys-form-revision", "999".parse().unwrap());
+        assert_eq!(call("", stale_revision).await.unwrap().status(), 200);
+        {
+            let conn = state.db.lock().unwrap();
+            conn.execute("UPDATE sessions SET expires=unixepoch()", [])
+                .unwrap();
+        }
+        let expired = call("", headers.clone()).await.unwrap_err();
+        assert_eq!((expired.0, expired.1), (401, "sign in required"));
+        {
+            let conn = state.db.lock().unwrap();
+            assert_eq!(events(&conn), before);
+        }
+        {
+            let mut conn = state.db.lock().unwrap();
+            let key =
+                db::issue(&mut conn, &state.context, "alice", "designer", "inventory").unwrap();
+            let fresh = db::login(&mut conn, &key).unwrap();
+            db::scoped(
+                &mut conn,
+                &state.context,
+                &fresh,
+                Action::Logout,
+                None,
+                None,
+            )
+            .unwrap();
+            headers.insert(header::COOKIE, format!("{COOKIE}={fresh}").parse().unwrap());
+        }
+        let logged_out = call("", headers).await.unwrap_err();
+        assert_eq!((logged_out.0, logged_out.1), (401, "sign in required"));
+        {
+            let conn = state.db.lock().unwrap();
+            let dump: String = conn
+                .prepare("SELECT group_concat(action, ',') FROM events")
+                .unwrap()
+                .query_row([], |r| r.get(0))
+                .unwrap();
+            assert!(!dump.contains("my-sessions") && !dump.contains("my_sessions"));
+            assert!(events(&conn) > before);
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn sign_out_others_route_requires_confirmation_scope_and_rejects_queries() {
+        let c = Context {
+            env: "DEV".into(),
+            origin: "https://demo.test:8443".into(),
+            instance: "demo".into(),
+        };
+        let path = std::env::temp_dir().join(format!("formalys-{}.db", db::random().unwrap()));
+        let mut conn = db::open(&path, &c, true).unwrap();
+        let key = db::issue(&mut conn, &c, "alice", "designer", "inventory").unwrap();
+        let token = db::login(&mut conn, &key).unwrap();
+        let other = db::login(&mut conn, &key).unwrap();
+        let state = Arc::new(Runtime {
+            context: c,
+            db: Mutex::new(conn),
+            attempts: Mutex::new(Vec::new()),
+            slots: tokio::sync::Semaphore::new(1),
+        });
+        let mut headers = HeaderMap::new();
+        headers.insert(header::COOKIE, format!("{COOKIE}={token}").parse().unwrap());
+        headers.insert("x-formalys-scope", "alice/inventory".parse().unwrap());
+        let call = |query: &'static str, headers: HeaderMap, body: &'static [u8]| {
+            api(
+                State(state.clone()),
+                Method::POST,
+                format!("/api/my-sessions/sign-out-others{query}")
+                    .parse()
+                    .unwrap(),
+                headers,
+                Ok(Bytes::from_static(body)),
+            )
+        };
+        let before = {
+            let conn = state.db.lock().unwrap();
+            events(&conn)
+        };
+        for query in ["?", "?user=alice", "?app=inventory"] {
+            let refused = call(query, headers.clone(), br#"{"confirm":true}"#)
+                .await
+                .unwrap_err();
+            assert_eq!((refused.0, refused.1), (422, "invalid query"), "{query}");
+        }
+        for body in [
+            b"{}" as &[u8],
+            br#"{"confirm":false}"#,
+            br#"{"confirm":true,"user":"alice"}"#,
+            br#"{"confirm":"yes"}"#,
+            b"{",
+            b"",
+        ] {
+            let refused = call("", headers.clone(), body).await.unwrap_err();
+            assert_eq!(
+                (refused.0, refused.1),
+                (422, "confirmation required"),
+                "{}",
+                String::from_utf8_lossy(body)
+            );
+        }
+        let no_session = api(
+            State(state.clone()),
+            Method::POST,
+            "/api/my-sessions/sign-out-others".parse().unwrap(),
+            HeaderMap::new(),
+            Ok(Bytes::from_static(br#"{"confirm":true}"#)),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!((no_session.0, no_session.1), (401, "sign in required"));
+        let mut missing_scope = HeaderMap::new();
+        missing_scope.insert(header::COOKIE, format!("{COOKIE}={token}").parse().unwrap());
+        let refused = call("", missing_scope, br#"{"confirm":true}"#)
+            .await
+            .unwrap_err();
+        assert_eq!((refused.0, refused.1), (400, "scope required"));
+        let mut mismatch = headers.clone();
+        mismatch.insert("x-formalys-scope", "bob/orders".parse().unwrap());
+        let refused = call("", mismatch, br#"{"confirm":true}"#)
+            .await
+            .unwrap_err();
+        assert_eq!((refused.0, refused.1), (412, "session changed"));
+        let mut bad_revision = headers.clone();
+        bad_revision.insert("x-formalys-form-revision", "x".parse().unwrap());
+        let refused = call("", bad_revision, br#"{"confirm":true}"#)
+            .await
+            .unwrap_err();
+        assert_eq!((refused.0, refused.1), (400, "invalid form revision"));
+        {
+            let mut conn = state.db.lock().unwrap();
+            assert_eq!(events(&conn), before);
+            assert_eq!(
+                db::scoped(&mut conn, &state.context, &other, Action::Read, None, None).unwrap()["user"],
+                "alice"
+            );
+        }
+        let mut stale_revision = headers.clone();
+        stale_revision.insert("x-formalys-form-revision", "999".parse().unwrap());
+        let ok = call("", stale_revision, br#"{"confirm":true}"#)
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), 200);
+        let body = axum::body::to_bytes(ok.into_body(), 1 << 20).await.unwrap();
+        let reply: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(reply["ok"], true);
+        assert_eq!(reply["revoked"], 1);
+        assert_eq!(reply["other_active_sessions"], 0);
+        sessions_secrets(&reply.to_string(), &token, &key);
+        {
+            let mut conn = state.db.lock().unwrap();
+            assert_eq!(events(&conn), before + 1);
+            let (action, target, ok): (String, Option<String>, bool) = conn
+                .query_row(
+                    "SELECT action,target,ok FROM events ORDER BY id DESC LIMIT 1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!(action, "sessions.revoke_others");
+            assert_eq!(target, None);
+            assert!(ok);
+            assert_eq!(
+                db::scoped(&mut conn, &state.context, &other, Action::Read, None, None)
+                    .unwrap_err()
+                    .0,
+                401
+            );
+            conn.execute("UPDATE sessions SET expires=unixepoch()", [])
+                .unwrap();
+        }
+        let expired = call("", headers, br#"{"confirm":true}"#).await.unwrap_err();
+        assert_eq!((expired.0, expired.1), (401, "sign in required"));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn my_sessions_router_enforces_methods_origin_and_guard_headers() {
+        let c = Context {
+            env: "DEV".into(),
+            origin: "https://demo.test:8443".into(),
+            instance: "demo".into(),
+        };
+        let path = std::env::temp_dir().join(format!("formalys-{}.db", db::random().unwrap()));
+        let mut conn = db::open(&path, &c, true).unwrap();
+        let key = db::issue(&mut conn, &c, "alice", "designer", "inventory").unwrap();
+        let token = db::login(&mut conn, &key).unwrap();
+        let other = db::login(&mut conn, &key).unwrap();
+        let before = events(&conn);
+        let state = Arc::new(Runtime {
+            context: c,
+            db: Mutex::new(conn),
+            attempts: Mutex::new(Vec::new()),
+            slots: tokio::sync::Semaphore::new(1),
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn({
+            let state = state.clone();
+            async move {
+                axum::serve(listener, routes(state)).await.unwrap();
+            }
+        });
+        async fn exchange(addr: std::net::SocketAddr, request: String) -> String {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut buf = Vec::new();
+            stream.read_to_end(&mut buf).await.unwrap();
+            String::from_utf8(buf).unwrap()
+        }
+        let get = format!(
+            "GET /api/my-sessions HTTP/1.1\r\nHost: demo.test:8443\r\nCookie: {COOKIE}={token}\r\nX-Formalys-Scope: alice/inventory\r\nConnection: close\r\n\r\n"
+        );
+        let response = exchange(addr, get).await;
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        let lower = response.to_ascii_lowercase();
+        for header in [
+            "cache-control: no-store",
+            "x-content-type-options: nosniff",
+            "referrer-policy: no-referrer",
+            "content-security-policy:",
+        ] {
+            assert!(lower.contains(header), "{header} missing in {response}");
+        }
+        assert!(response.contains("\"other_active_sessions\":1"));
+        sessions_secrets(&response, &token, &key);
+        let head = format!(
+            "HEAD /api/my-sessions HTTP/1.1\r\nHost: demo.test:8443\r\nCookie: {COOKIE}={token}\r\nX-Formalys-Scope: alice/inventory\r\nConnection: close\r\n\r\n"
+        );
+        let head_refused = exchange(addr, head).await;
+        assert!(head_refused.starts_with("HTTP/1.1 405"), "{head_refused}");
+        assert!(
+            head_refused.to_ascii_lowercase().contains("allow: get\r\n"),
+            "{head_refused}"
+        );
+        let post_json = "POST /api/my-sessions HTTP/1.1\r\nHost: demo.test:8443\r\nOrigin: https://demo.test:8443\r\nContent-Type: application/json\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let refused_json = exchange(addr, post_json.into()).await;
+        assert!(refused_json.starts_with("HTTP/1.1 405"), "{refused_json}");
+        assert!(
+            refused_json.to_ascii_lowercase().contains("allow: get\r\n"),
+            "{refused_json}"
+        );
+        let post_plain = "POST /api/my-sessions HTTP/1.1\r\nHost: demo.test:8443\r\nOrigin: https://demo.test:8443\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let refused_plain = exchange(addr, post_plain.into()).await;
+        assert!(refused_plain.starts_with("HTTP/1.1 405"), "{refused_plain}");
+        assert!(
+            refused_plain
+                .to_ascii_lowercase()
+                .contains("allow: get\r\n"),
+            "{refused_plain}"
+        );
+        let wrong_host = format!(
+            "GET /api/my-sessions HTTP/1.1\r\nHost: evil.test:8443\r\nCookie: {COOKIE}={token}\r\nX-Formalys-Scope: alice/inventory\r\nConnection: close\r\n\r\n"
+        );
+        let host_refused = exchange(addr, wrong_host).await;
+        assert!(host_refused.starts_with("HTTP/1.1 403"), "{host_refused}");
+        let get_revoke = format!(
+            "GET /api/my-sessions/sign-out-others HTTP/1.1\r\nHost: demo.test:8443\r\nCookie: {COOKIE}={token}\r\nX-Formalys-Scope: alice/inventory\r\nConnection: close\r\n\r\n"
+        );
+        let get_refused = exchange(addr, get_revoke).await;
+        assert!(get_refused.starts_with("HTTP/1.1 405"), "{get_refused}");
+        assert!(
+            get_refused.to_ascii_lowercase().contains("allow: post\r\n"),
+            "{get_refused}"
+        );
+        let bad_origin = format!(
+            "POST /api/my-sessions/sign-out-others HTTP/1.1\r\nHost: demo.test:8443\r\nOrigin: https://evil.test:8443\r\nContent-Type: application/json\r\nCookie: {COOKIE}={token}\r\nX-Formalys-Scope: alice/inventory\r\nContent-Length: 16\r\nConnection: close\r\n\r\n{{\"confirm\":true}}"
+        );
+        let origin_refused = exchange(addr, bad_origin).await;
+        assert!(
+            origin_refused.starts_with("HTTP/1.1 403"),
+            "{origin_refused}"
+        );
+        let missing_origin = format!(
+            "POST /api/my-sessions/sign-out-others HTTP/1.1\r\nHost: demo.test:8443\r\nContent-Type: application/json\r\nCookie: {COOKIE}={token}\r\nX-Formalys-Scope: alice/inventory\r\nContent-Length: 16\r\nConnection: close\r\n\r\n{{\"confirm\":true}}"
+        );
+        let origin_missing = exchange(addr, missing_origin).await;
+        assert!(
+            origin_missing.starts_with("HTTP/1.1 403"),
+            "{origin_missing}"
+        );
+        let bad_type = format!(
+            "POST /api/my-sessions/sign-out-others HTTP/1.1\r\nHost: demo.test:8443\r\nOrigin: https://demo.test:8443\r\nContent-Type: text/plain\r\nCookie: {COOKIE}={token}\r\nX-Formalys-Scope: alice/inventory\r\nContent-Length: 16\r\nConnection: close\r\n\r\n{{\"confirm\":true}}"
+        );
+        let type_refused = exchange(addr, bad_type).await;
+        assert!(type_refused.starts_with("HTTP/1.1 415"), "{type_refused}");
+        let post = format!(
+            "POST /api/my-sessions/sign-out-others HTTP/1.1\r\nHost: demo.test:8443\r\nOrigin: https://demo.test:8443\r\nContent-Type: application/json\r\nCookie: {COOKIE}={token}\r\nX-Formalys-Scope: alice/inventory\r\nContent-Length: 16\r\nConnection: close\r\n\r\n{{\"confirm\":true}}"
+        );
+        let revoked = exchange(addr, post).await;
+        assert!(revoked.starts_with("HTTP/1.1 200"), "{revoked}");
+        assert!(revoked.contains("\"revoked\":1"), "{revoked}");
+        sessions_secrets(&revoked, &token, &key);
+        let other_get = format!(
+            "GET /api/my-sessions HTTP/1.1\r\nHost: demo.test:8443\r\nCookie: {COOKIE}={other}\r\nX-Formalys-Scope: alice/inventory\r\nConnection: close\r\n\r\n"
+        );
+        let other_refused = exchange(addr, other_get).await;
+        assert!(other_refused.starts_with("HTTP/1.1 401"), "{other_refused}");
+        {
+            let conn = state.db.lock().unwrap();
+            assert_eq!(events(&conn), before + 1);
         }
         server.abort();
         std::fs::remove_file(path).unwrap();
