@@ -13,8 +13,21 @@
 
 pub mod package;
 
+mod changeset;
+mod locale;
+mod merge;
 mod registry;
+mod schema;
+mod store;
 mod types;
+mod validate;
 
+pub use changeset::{
+    ArtifactDiff, ChangeSet, ChangeSetPreview, SchemaEffect, metadata_revision, preview_change_set,
+};
+pub use locale::{LocaleResolver, locale_chain, normalize_locale, translation_diagnostics};
 pub use registry::{ApplyHook, Registry};
+pub use schema::{validate_artifact, validate_change_set};
+pub use store::{MetaStore, PreviewError, store_for};
 pub use types::*;
+pub use validate::{build_registry, preview_registry};

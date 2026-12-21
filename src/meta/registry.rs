@@ -27,10 +27,8 @@ pub struct Registry {
 }
 
 #[derive(Debug, Default)]
-#[allow(dead_code)]
 pub(crate) struct RegistryInner {
     revision: String,
-    artifacts: Vec<Value>,
     apps: HashMap<String, AppManifest>,
     tables: HashMap<String, TableMeta>,
     enums: HashMap<String, EnumMeta>,
@@ -249,7 +247,6 @@ impl Registry {
         layers
     }
 
-    #[allow(dead_code)]
     pub(crate) fn from_inner(inner: RegistryInner) -> Self {
         Self {
             inner: Arc::new(inner),
@@ -287,10 +284,8 @@ fn depends_on_transitively(
 }
 
 // Fields filled by the builder in this module's sibling.
-#[allow(dead_code)]
 pub(crate) struct RegistryParts {
     pub revision: String,
-    pub artifacts: Vec<Value>,
     pub apps: HashMap<String, AppManifest>,
     pub tables: HashMap<String, TableMeta>,
     pub enums: HashMap<String, EnumMeta>,
@@ -311,12 +306,10 @@ pub(crate) struct RegistryParts {
     pub warnings: Vec<String>,
 }
 
-#[allow(dead_code)]
 impl From<RegistryParts> for RegistryInner {
     fn from(parts: RegistryParts) -> Self {
         Self {
             revision: parts.revision,
-            artifacts: parts.artifacts,
             apps: parts.apps,
             tables: parts.tables,
             enums: parts.enums,
