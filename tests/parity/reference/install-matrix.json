@@ -1,0 +1,186 @@
+{
+  "count": 18,
+  "rows": [
+    {
+      "Kit": "Home",
+      "Env": "DEV",
+      "Mode": "local",
+      "Before sign-in": "one owner via password file; separate code flow starts pending",
+      "After setup and restart": "exactly one owner; setup closed",
+      "Business objects": "0 apps/forms/rows/demo keys",
+      "After provisioning": "permitted record write succeeds, denied write fails",
+      "Status": "pending"
+    },
+    {
+      "Kit": "Home",
+      "Env": "DEV",
+      "Mode": "access",
+      "Before sign-in": "pending; reject wrong email and race two claims",
+      "After setup and restart": "exactly one owner; setup closed",
+      "Business objects": "0 apps/forms/rows/demo keys",
+      "After provisioning": "permitted record write succeeds, denied write fails",
+      "Status": "pending"
+    },
+    {
+      "Kit": "Home",
+      "Env": "DEV",
+      "Mode": "oidc",
+      "Before sign-in": "pending; reject wrong email and race two claims",
+      "After setup and restart": "exactly one owner; setup closed",
+      "Business objects": "0 apps/forms/rows/demo keys",
+      "After provisioning": "permitted record write succeeds, denied write fails",
+      "Status": "pending"
+    },
+    {
+      "Kit": "Home",
+      "Env": "UAT",
+      "Mode": "local",
+      "Before sign-in": "one owner via password file; separate code flow starts pending",
+      "After setup and restart": "exactly one owner; setup closed",
+      "Business objects": "0 apps/forms/rows/demo keys",
+      "After provisioning": "permitted record write succeeds, denied write fails",
+      "Status": "pending"
+    },
+    {
+      "Kit": "Home",
+      "Env": "UAT",
+      "Mode": "access",
+      "Before sign-in": "pending; reject wrong email and race two claims",
+      "After setup and restart": "exactly one owner; setup closed",
+      "Business objects": "0 apps/forms/rows/demo keys",
+      "After provisioning": "permitted record write succeeds, denied write fails",
+      "Status": "pending"
+    },
+    {
+      "Kit": "Home",
+      "Env": "UAT",
+      "Mode": "oidc",
+      "Before sign-in": "pending; reject wrong email and race two claims",
+      "After setup and restart": "exactly one owner; setup closed",
+      "Business objects": "0 apps/forms/rows/demo keys",
+      "After provisioning": "permitted record write succeeds, denied write fails",
+      "Status": "pending"
+    },
+    {
+      "Kit": "Home",
+      "Env": "PROD",
+      "Mode": "local",
+      "Before sign-in": "one owner via password file; separate code flow starts pending",
+      "After setup and restart": "exactly one owner; setup closed",
+      "Business objects": "0 apps/forms/rows/demo keys",
+      "After provisioning": "permitted record write succeeds, denied write fails",
+      "Status": "pending"
+    },
+    {
+      "Kit": "Home",
+      "Env": "PROD",
+      "Mode": "access",
+      "Before sign-in": "pending; reject wrong email and race two claims",
+      "After setup and restart": "exactly one owner; setup closed",
+      "Business objects": "0 apps/forms/rows/demo keys",
+      "After provisioning": "permitted record write succeeds, denied write fails",
+      "Status": "pending"
+    },
+    {
+      "Kit": "Home",
+      "Env": "PROD",
+      "Mode": "oidc",
+      "Before sign-in": "pending; reject wrong email and race two claims",
+      "After setup and restart": "exactly one owner; setup closed",
+      "Business objects": "0 apps/forms/rows/demo keys",
+      "After provisioning": "permitted record write succeeds, denied write fails",
+      "Status": "pending"
+    },
+    {
+      "Kit": "Compose",
+      "Env": "DEV",
+      "Mode": "local",
+      "Before sign-in": "one owner via password file; separate code flow starts pending",
+      "After setup and restart": "exactly one owner; setup closed",
+      "Business objects": "0 apps/forms/rows/demo keys",
+      "After provisioning": "permitted record write succeeds, denied write fails",
+      "Status": "pending"
+    },
+    {
+      "Kit": "Compose",
+      "Env": "DEV",
+      "Mode": "access",
+      "Before sign-in": "pending; reject wrong email and race two claims",
+      "After setup and restart": "exactly one owner; setup closed",
+      "Business objects": "0 apps/forms/rows/demo keys",
+      "After provisioning": "permitted record write succeeds, denied write fails",
+      "Status": "pending"
+    },
+    {
+      "Kit": "Compose",
+      "Env": "DEV",
+      "Mode": "oidc",
+      "Before sign-in": "pending; reject wrong email and race two claims",
+      "After setup and restart": "exactly one owner; setup closed",
+      "Business objects": "0 apps/forms/rows/demo keys",
+      "After provisioning": "permitted record write succeeds, denied write fails",
+      "Status": "pending"
+    },
+    {
+      "Kit": "Compose",
+      "Env": "UAT",
+      "Mode": "local",
+      "Before sign-in": "one owner via password file; separate code flow starts pending",
+      "After setup and restart": "exactly one owner; setup closed",
+      "Business objects": "0 apps/forms/rows/demo keys",
+      "After provisioning": "permitted record write succeeds, denied write fails",
+      "Status": "pending"
+    },
+    {
+      "Kit": "Compose",
+      "Env": "UAT",
+      "Mode": "access",
+      "Before sign-in": "pending; reject wrong email and race two claims",
+      "After setup and restart": "exactly one owner; setup closed",
+      "Business objects": "0 apps/forms/rows/demo keys",
+      "After provisioning": "permitted record write succeeds, denied write fails",
+      "Status": "pending"
+    },
+    {
+      "Kit": "Compose",
+      "Env": "UAT",
+      "Mode": "oidc",
+      "Before sign-in": "pending; reject wrong email and race two claims",
+      "After setup and restart": "exactly one owner; setup closed",
+      "Business objects": "0 apps/forms/rows/demo keys",
+      "After provisioning": "permitted record write succeeds, denied write fails",
+      "Status": "pending"
+    },
+    {
+      "Kit": "Compose",
+      "Env": "PROD",
+      "Mode": "local",
+      "Before sign-in": "one owner via password file; separate code flow starts pending",
+      "After setup and restart": "exactly one owner; setup closed",
+      "Business objects": "0 apps/forms/rows/demo keys",
+      "After provisioning": "permitted record write succeeds, denied write fails",
+      "Status": "pending"
+    },
+    {
+      "Kit": "Compose",
+      "Env": "PROD",
+      "Mode": "access",
+      "Before sign-in": "pending; reject wrong email and race two claims",
+      "After setup and restart": "exactly one owner; setup closed",
+      "Business objects": "0 apps/forms/rows/demo keys",
+      "After provisioning": "permitted record write succeeds, denied write fails",
+      "Status": "pending"
+    },
+    {
+      "Kit": "Compose",
+      "Env": "PROD",
+      "Mode": "oidc",
+      "Before sign-in": "pending; reject wrong email and race two claims",
+      "After setup and restart": "exactly one owner; setup closed",
+      "Business objects": "0 apps/forms/rows/demo keys",
+      "After provisioning": "permitted record write succeeds, denied write fails",
+      "Status": "pending"
+    }
+  ],
+  "productStatus": "pending"
+}

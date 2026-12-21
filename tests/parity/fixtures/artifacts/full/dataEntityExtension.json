@@ -1,0 +1,33 @@
+{
+  "kind": "dataEntityExtension",
+  "name": "PAR_SalesOrderEntityCus",
+  "dataEntity": "PAR_SalesOrderEntity",
+  "app": "Sales",
+  "model": "SalesCus",
+  "layer": "CUS",
+  "label": "Customer entity fields",
+  "fields": [
+    "customerRef"
+  ],
+  "lines": [
+    {
+      "name": "notes",
+      "table": "PAR_SalesOrderNote",
+      "parentReference": "order",
+      "fields": [
+        "text"
+      ],
+      "lineKeys": [
+        "text"
+      ]
+    }
+  ],
+  "lineExtensions": [
+    {
+      "name": "lines",
+      "fields": [
+        "note"
+      ]
+    }
+  ]
+}

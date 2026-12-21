@@ -1,0 +1,11 @@
+{
+  "kind": "dataEntity",
+  "name": "PAR_CustomerEntity",
+  "rootTable": "PAR_Customer",
+  "businessKey": [
+    "name"
+  ],
+  "fields": [
+    "name"
+  ]
+}

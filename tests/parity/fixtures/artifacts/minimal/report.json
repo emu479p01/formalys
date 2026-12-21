@@ -1,0 +1,12 @@
+{
+  "kind": "report",
+  "name": "PAR_CustomerReport",
+  "dataSource": "PAR_Customer",
+  "bands": [
+    {
+      "kind": "detail",
+      "height": 20,
+      "elements": []
+    }
+  ]
+}

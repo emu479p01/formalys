@@ -1,0 +1,595 @@
+﻿EMU,Test file,Test case,Result
+core,core/test/booleanFields.test.ts,"boolean fields store false (0) when never set, in the row and in the record",passed
+core,core/test/booleanFields.test.ts,boolean fields accept JS booleans and null in Query.where,passed
+core,core/test/booleanFields.test.ts,"boolean fields backfill legacy NULLs on sync, and new columns start at the field default",passed
+core,core/test/booleanFields.test.ts,boolean fields keep NULL for a boolean inside a unique index,passed
+core,core/test/changeSet.test.ts,metadata schemas and change sets validates representative metadata and reports schema paths,passed
+core,core/test/changeSet.test.ts,metadata schemas and change sets validates the public change-set wire shape,passed
+core,core/test/changeSet.test.ts,metadata schemas and change sets previews atomically without changing the live registry or database,passed
+core,core/test/changeSet.test.ts,metadata schemas and change sets rejects stale revisions and AI-created scripts,passed
+core,core/test/changeSet.test.ts,metadata schemas and change sets marks table deletion as destructive metadata while preserving data policy,passed
+core,core/test/changeSet.test.ts,"metadata schemas and change sets identical upserts skips an unchanged upsert: no diff, no schema effects, same revision",passed
+core,core/test/changeSet.test.ts,metadata schemas and change sets identical upserts treats reordered object keys as identical but reordered arrays as a change,passed
+core,core/test/changeSet.test.ts,metadata schemas and change sets identical upserts keeps real changes and creates in a mixed change set and skips only the identical ones,passed
+core,core/test/changeSet.test.ts,metadata schemas and change sets identical upserts still reports diagnostics for an invalid or mismatched upsert even when the payload equals the existing artifact,passed
+core,core/test/changeSet.test.ts,metadata schemas and change sets identical upserts enforces the script policy before skipping an identical script upsert,passed
+core,core/test/changeSet.test.ts,metadata schemas and change sets identical upserts does not alias or mutate the caller inputs,passed
+core,core/test/dataApi.test.ts,DataContext CRUD searches safely across selected metadata fields,passed
+core,core/test/dataApi.test.ts,DataContext CRUD inserts with system columns and reads back,passed
+core,core/test/dataApi.test.ts,DataContext CRUD enforces mandatory fields,passed
+core,core/test/dataApi.test.ts,DataContext CRUD rejects unknown fields at runtime,passed
+core,core/test/dataApi.test.ts,DataContext CRUD updates and deletes,passed
+core,core/test/dataApi.test.ts,DataContext CRUD restricts deletion while referenced by default,passed
+core,core/test/dataApi.test.ts,DataContext CRUD supports cascade and setNull on reference deletion,passed
+core,core/test/dataApi.test.ts,DataContext CRUD preserves prefixed number sequences as strings,passed
+core,core/test/dataApi.test.ts,"DataContext CRUD supports iteration, ordering, whereEq and count",passed
+core,core/test/dataApi.test.ts,table hooks initValue runs on newRecord,passed
+core,core/test/dataApi.test.ts,table hooks validateWrite=false blocks insert and update,passed
+core,core/test/dataApi.test.ts,table hooks validateDelete=false blocks delete,passed
+core,core/test/dataApi.test.ts,data events fires pre and post events in order,passed
+core,core/test/dataApi.test.ts,data events pre-event cancel aborts the write,passed
+core,core/test/dataApi.test.ts,data events handlers can modify the record before write (extension use case),passed
+core,core/test/dataApi.test.ts,tts transactions commits on success,passed
+core,core/test/dataApi.test.ts,tts transactions rolls back everything on throw,passed
+core,core/test/dataApi.test.ts,tts transactions supports nested tts with partial rollback via savepoints,passed
+core,core/test/encryptedFields.test.ts,encrypted fields encrypts at rest while trusted DataContext reads plaintext,passed
+core,core/test/encryptedFields.test.ts,encrypted fields migrates plaintext to ciphertext and back transactionally and idempotently,passed
+core,core/test/encryptedFields.test.ts,encrypted fields rolls back and keeps encrypted metadata active when decryption migration fails,passed
+core,core/test/encryptedFields.test.ts,encrypted fields validates multiline and encrypted metadata constraints,passed
+core,core/test/existsBeyondPreflight147.test.ts,Query.existsBeyond(cap) preflight probe is true only when more than cap rows match (boundaries),passed
+core,core/test/existsBeyondPreflight147.test.ts,"Query.existsBeyond(cap) preflight probe treats a negative, fractional or non-finite cap like limit() does",passed
+core,core/test/existsBeyondPreflight147.test.ts,Query.existsBeyond(cap) preflight probe is false for an empty result set,passed
+core,core/test/existsBeyondPreflight147.test.ts,Query.existsBeyond(cap) preflight probe applies the caller filters,passed
+core,core/test/existsBeyondPreflight147.test.ts,Query.existsBeyond(cap) preflight probe applies the row scope from the security policy,passed
+core,core/test/existsBeyondPreflight147.test.ts,Query.existsBeyond(cap) preflight probe does not hydrate any rows,passed
+core,core/test/existsBeyondPreflight147.test.ts,Query.existsBeyond(cap) preflight probe checks read permission like every other query,passed
+core,core/test/existsBeyondPreflight147.test.ts,"Query.existsBeyond(cap) preflight probe leaves the query own limit, offset and ordering untouched",passed
+core,core/test/extensions.test.ts,extensions allows ISV to extend SYS,passed
+core,core/test/extensions.test.ts,extensions allows LOC to extend SYS,passed
+core,core/test/extensions.test.ts,extensions allows LOC to extend ISV,passed
+core,core/test/extensions.test.ts,extensions allows DEV to extend LOC,passed
+core,core/test/extensions.test.ts,extensions allows CUS to extend DEV,passed
+core,core/test/extensions.test.ts,extensions rejects CUS extending CUS,passed
+core,core/test/extensions.test.ts,extensions rejects LOC extending DEV,passed
+core,core/test/extensions.test.ts,extensions rejects SYS extending ISV,passed
+core,core/test/extensions.test.ts,extensions requires a dependency for cross-app extensions,passed
+core,core/test/extensions.test.ts,extensions table extension adds fields to the effective table,passed
+core,core/test/extensions.test.ts,extensions applies only safe field overrides and normalizes read-only fields,passed
+core,core/test/extensions.test.ts,extensions keeps enum numeric values stable while allowing label overrides,passed
+core,core/test/extensions.test.ts,extensions extended fields reach the DB schema,passed
+core,core/test/extensions.test.ts,extensions form extension appends groups and listFields,passed
+core,core/test/extensions.test.ts,extensions form extension adds new lines and overrides inherited line presentation without copying it,passed
+core,core/test/extensions.test.ts,extensions rejects line overrides that target a missing inherited line,passed
+core,core/test/extensions.test.ts,extensions menu extension appends items,passed
+core,core/test/extensions.test.ts,extensions menu extension supports nested sub-items,passed
+core,core/test/extensions.test.ts,extensions menu extension overrides target and visibility without copying inherited items,passed
+core,core/test/extensions.test.ts,extensions attaches extension root items to an inherited parentId,passed
+core,core/test/extensions.test.ts,extensions menu extension inserts items at an exact stable-id path,passed
+core,core/test/extensions.test.ts,"extensions rejects missing, ambiguous and leaf menu insertion paths",passed
+core,core/test/extensions.test.ts,extensions rejects extending unknown tables and duplicate fields,passed
+core,core/test/extensions.test.ts,extensions does not mutate caller-provided metadata objects,passed
+core,core/test/indexCleanup.test.ts,stale managed index cleanup drops a removed unique index despite an unrelated form error,passed
+core,core/test/indexCleanup.test.ts,stale managed index cleanup drops a removed unique index despite an unrelated script error,passed
+core,core/test/indexCleanup.test.ts,stale managed index cleanup keeps indexes across tables when the entire boot apply aborted,passed
+core,core/test/indexCleanup.test.ts,stale managed index cleanup retries a failed boot drop on an identical save,passed
+core,core/test/indexCleanup.test.ts,stale managed index cleanup retries cleanup on a later save that leaves the table unchanged,passed
+core,core/test/indexCleanup.test.ts,"stale managed index cleanup keeps indexes of a failed extension target, also through sync()",passed
+core,core/test/indexCleanup.test.ts,stale managed index cleanup keeps the stored extension index when a rejected replacement changes kind,passed
+core,core/test/indexCleanup.test.ts,stale managed index cleanup keeps the old target of an extension whose broken edit points elsewhere,passed
+core,core/test/indexCleanup.test.ts,stale managed index cleanup defers every drop for an extension without a target,passed
+core,core/test/indexCleanup.test.ts,stale managed index cleanup defers every drop for an extension without a model,passed
+core,core/test/indexCleanup.test.ts,stale managed index cleanup defers every drop for an unknown kind,passed
+core,core/test/indexCleanup.test.ts,"stale managed index cleanup preserves unmanaged, altered and orphan indexes",passed
+core,core/test/indexCleanup.test.ts,stale managed index cleanup keeps cleanup failures non-aborting and retries them on an identical re-apply,passed
+core,core/test/indexCleanup.test.ts,stale managed index cleanup does not treat an older successful artifact set as current after a partial apply,passed
+core,core/test/licensing.test.ts,"offline ISV licensing blocks writes and dependent apps while retaining reads, then renews without redeploy",passed
+core,core/test/licensing.test.ts,"offline ISV licensing rejects tampering, wrong installation, customer, model, vendor and expired files",passed
+core,core/test/licensing.test.ts,offline ISV licensing rechecks expiry before transaction commit and rolls back all writes,passed
+core,core/test/licensing.test.ts,offline ISV licensing guards action handlers registered by scripts and restores runtime on failed apply,passed
+core,core/test/lifecycle140.test.ts,audit aliases and synchronous lifecycle queries aliases against the original columns and protects audit history,passed
+core,core/test/lifecycle140.test.ts,audit aliases and synchronous lifecycle rejects async hooks and event handlers before executing them,passed
+core,core/test/lifecycle140.test.ts,audit aliases and synchronous lifecycle rolls back events in order and rejects promise-returning validators,passed
+core,core/test/lifecycle140.test.ts,audit aliases and synchronous lifecycle preflights alias collisions without modifying existing data,passed
+core,core/test/localization.test.ts,normalizeLocale canonicalizes case and structure,passed
+core,core/test/localization.test.ts,normalizeLocale rejects invalid tags with a field-pointing error,passed
+core,core/test/localization.test.ts,normalizeLocale exposes the base language subtag,passed
+core,core/test/localization.test.ts,normalizeLocale builds a deduplicated fallback chain,passed
+core,core/test/localization.test.ts,AppManifest defaultLocale stores a canonical defaultLocale,passed
+core,core/test/localization.test.ts,AppManifest defaultLocale falls back to en when not declared,passed
+core,core/test/localization.test.ts,AppManifest defaultLocale rejects an invalid tag naming the field,passed
+core,core/test/localization.test.ts,AppManifest defaultLocale fails schema validation with a path pointing at the field,passed
+core,core/test/localization.test.ts,"dataEntityExtension appends root fields, new lines, and fields on existing lines",passed
+core,core/test/localization.test.ts,"dataEntityExtension rejects duplicate root fields, duplicate line names, and unknown lines",passed
+core,core/test/localization.test.ts,dataEntityExtension validates merged fields against the root table,passed
+core,core/test/localization.test.ts,dataEntityExtension requires a higher layer than the base entity,passed
+core,core/test/localization.test.ts,dataEntityExtension rejects attempts to change root table or business key via the schema,passed
+core,core/test/localization.test.ts,LocaleResolver falls back per key: exact user locale → base → app default → base,passed
+core,core/test/localization.test.ts,LocaleResolver uses partial translations of another locale only for the keys they cover,passed
+core,core/test/localization.test.ts,LocaleResolver honours layer precedence and name order for the same key and locale,passed
+core,core/test/localization.test.ts,LocaleResolver reserves ui.* keys for the system app,passed
+core,core/test/localization.test.ts,LocaleResolver allows cross-app translations only through declared dependencies,passed
+core,core/test/localization.test.ts,LocaleResolver detects live and missing resource targets,passed
+core,core/test/localization.test.ts,LocaleResolver reports duplicate and missing-target diagnostics,passed
+core,core/test/localization.test.ts,LocaleResolver lists locales available for an app including its default,passed
+core,core/test/localization.test.ts,LocaleResolver keeps registry errors typed,passed
+core,core/test/metadata.test.ts,MetadataRegistry accepts optional safe icons and rejects unknown icon tokens,passed
+core,core/test/metadata.test.ts,"MetadataRegistry accepts v0.1.6 menu visibility, parent anchors and target overrides",passed
+core,core/test/metadata.test.ts,MetadataRegistry generates deterministic non-colliding IDs for legacy menu items,passed
+core,core/test/metadata.test.ts,MetadataRegistry loads and validates a well-formed app,passed
+core,core/test/metadata.test.ts,MetadataRegistry rejects duplicate artifact names across apps,passed
+core,core/test/metadata.test.ts,MetadataRegistry rejects unknown enum references,passed
+core,core/test/metadata.test.ts,MetadataRegistry rejects unknown reference tables,passed
+core,core/test/metadata.test.ts,MetadataRegistry rejects reserved system field names,passed
+core,core/test/metadata.test.ts,MetadataRegistry rejects missing app dependencies,passed
+core,core/test/metadata.test.ts,MetadataRegistry accepts a line grid with valid count/sum aggregates,passed
+core,core/test/metadata.test.ts,MetadataRegistry rejects a line grid that displays its own refField as an editable column,passed
+core,core/test/metadata.test.ts,MetadataRegistry rejects a sum/avg aggregate missing a field,passed
+core,core/test/metadata.test.ts,MetadataRegistry rejects an aggregate on an unknown or non-numeric field,passed
+core,core/test/metadata.test.ts,MetadataRegistry accepts a reference field with valid copyFields,passed
+core,core/test/metadata.test.ts,MetadataRegistry rejects copyFields with an unknown source or target field,passed
+core,core/test/metadata.test.ts,"MetadataRegistry validates View grouping, typed filters, App dependencies, and protected tables",passed
+core,core/test/metadata.test.ts,MetadataRegistry validates dynamic lookup filters and form filter columns,passed
+core,core/test/metadata.test.ts,syncSchema upgrades and removes managed indexes across file-backed restarts without dropping custom indexes,passed
+core,core/test/metadata.test.ts,syncSchema repairs a drifted 1.4.5 index on first sync and rolls back a conflicting unique change,passed
+core,core/test/metadata.test.ts,syncSchema does not replace an unowned index even when its name matches a declaration,passed
+core,core/test/metadata.test.ts,syncSchema creates tables with system columns and indexes,passed
+core,core/test/metadata.test.ts,syncSchema is idempotent and adds new columns additively,passed
+core,core/test/metadata.test.ts,MetadataRegistry — reports registers a well-formed report and exposes it via getReport/allReports,passed
+core,core/test/metadata.test.ts,MetadataRegistry — reports rejects a report with an unknown dataSource table,passed
+core,core/test/metadata.test.ts,MetadataRegistry — reports rejects a report with an unknown field binding,passed
+core,core/test/metadata.test.ts,MetadataRegistry — reports rejects a report with an invalid lineSource refField,passed
+core,core/test/metadata.test.ts,MetadataRegistry — reports normalizes legacy report page bands and validates tablix fields,passed
+core,core/test/metadata.test.ts,MetadataRegistry — reports validates reusable picker actions and dynamic record filters,passed
+core,core/test/metadata.test.ts,MetadataRegistry — reports rejects picker fields that do not exist on the source table,passed
+core,core/test/metadataPerformance.test.ts,"metadata performance corpus builds 5,000 mixed artifacts across 50 Apps without a per-artifact registry rebuild",passed
+core,core/test/pu145ValidationAndLike.test.ts,PU 1.4.5 field validation allows editing a different field on an existing row with a legacy invalid value,passed
+core,core/test/pu145ValidationAndLike.test.ts,PU 1.4.5 field validation rejects LIKE wildcards in literal search text,passed
+core,core/test/pu145ValidationAndLike.test.ts,PU 1.4.5 missing update target fails when a previously loaded record has been deleted,passed
+core,core/test/queryLimit145.test.ts,Query.limit clamps to non-negative whole numbers never lets a negative limit or offset reach SQL,passed
+core,core/test/reportLayout.test.ts,report layout v2 uses canonical points without unit conversion drift,passed
+core,core/test/reportLayout.test.ts,report layout v2 supports all paper sizes and custom orientation,passed
+core,core/test/reportLayout.test.ts,"report layout v2 checks asymmetric left/right margins, band height, and tablix width",passed
+core,core/test/reportLayout.test.ts,report layout v2 keeps legacy overflow previewable as warnings but makes v2 strict,passed
+core,core/test/security.test.ts,security policy read-only role can select but not write,passed
+core,core/test/security.test.ts,security policy role via duty gets full CRUD,passed
+core,core/test/security.test.ts,security policy denies unlisted tables entirely,passed
+core,core/test/security.test.ts,security policy ignores unknown roles and denies by default,passed
+core,core/test/security.test.ts,security policy validates security metadata references,passed
+core,core/test/smoke.test.ts,core exports a version,passed
+core,core/test/webArtifacts.test.ts,orderScriptsForExecution orders base scripts by layer/name and slots extensions after their base,passed
+core,core/test/webArtifacts.test.ts,Kernel.applyWebArtifacts reports App dependency cycles while retaining unrelated valid Artifacts,passed
+core,core/test/webArtifacts.test.ts,Kernel.applyWebArtifacts never injects Models based on an App name,passed
+core,core/test/webArtifacts.test.ts,Kernel.applyWebArtifacts adds new runtime artifacts and syncs schema — usable immediately,passed
+core,core/test/webArtifacts.test.ts,Kernel.applyWebArtifacts applies web extensions to file-based tables,passed
+core,core/test/webArtifacts.test.ts,Kernel.applyWebArtifacts rolls back runtime schema changes when a unique index cannot be created,passed
+core,core/test/webArtifacts.test.ts,Kernel.applyWebArtifacts preserves file-backed extension indexes across the early boot sync,passed
+core,core/test/webArtifacts.test.ts,"Kernel.applyWebArtifacts skips invalid artifacts with errors, keeps valid ones",passed
+core,core/test/webArtifacts.test.ts,Kernel.applyWebArtifacts re-apply replaces the web layer (edit + delete semantics),passed
+core,core/test/webArtifacts.test.ts,Kernel.applyWebArtifacts registers a manifest-only app so it appears in loadedApps (Designer dropdown),passed
+core,core/test/webArtifacts.test.ts,Kernel.applyWebArtifacts native logic (TS hooks) survives web-artifact rebuilds,passed
+core,core/test/webArtifacts.test.ts,"Kernel.applyWebArtifacts executes scripts ordered by layer, base before its extensions",passed
+core,core/test/webArtifacts.test.ts,Kernel.applyWebArtifacts registers function artifacts as kernel actions,passed
+core,core/test/webArtifacts.test.ts,Kernel.applyWebArtifacts wraps Functions with deterministic Chain of Command extensions,passed
+core,core/test/webArtifacts.test.ts,Kernel.applyWebArtifacts rejects Function extensions that do not call next exactly once,passed
+core,core/test/webArtifacts.test.ts,Kernel.applyWebArtifacts function in a higher layer overrides the same name in a lower layer,passed
+core,core/test/webArtifacts.test.ts,"Kernel.applyWebArtifacts function compile errors are reported, and previews never execute function code",passed
+core,core/test/webArtifacts.test.ts,Kernel.applyWebArtifacts a new user app has no models until the user creates one,passed
+core,core/test/webArtifacts.test.ts,Kernel.applyWebArtifacts cannot redefine an existing file-based artifact,passed
+server,server/test/aiApi.test.ts,AI proposal REST API scopes inspection and exposes schemas without business data access,passed
+server,server/test/aiApi.test.ts,AI proposal REST API accepts executable proposals but requires a scoped human approval,passed
+server,server/test/aiApi.test.ts,AI proposal REST API does not persist a proposed unique index when existing rows conflict,passed
+server,server/test/aiApi.test.ts,AI proposal REST API revokes tokens immediately,passed
+server,server/test/appAccess.test.ts,FW_AppAccess enforcement without an FW_AppAccess row the app is invisible and designer is denied,passed
+server,server/test/appAccess.test.ts,FW_AppAccess enforcement canOpen grants app visibility,passed
+server,server/test/appAccess.test.ts,"FW_AppAccess enforcement canCustomize opens the designer, scoped to the granted app only",passed
+server,server/test/appAccess.test.ts,FW_AppAccess enforcement admin still sees everything,passed
+server,server/test/appAccess.test.ts,FW_AppAccess enforcement uses the dedicated security API and does not expose generic security forms,passed
+server,server/test/appDataManagement.test.ts,app data management lists only business apps and their owned table counts,passed
+server,server/test/appDataManagement.test.ts,"app data management exports, deletes, previews, and atomically restores one app package",passed
+server,server/test/appDataManagement.test.ts,app data management requires typed confirmation and framework-admin authentication,passed
+server,server/test/archiveAtomicity.test.ts,"archive and restore are atomic and repeatable archives, restores and archives the same document again",passed
+server,server/test/archiveAtomicity.test.ts,archive and restore are atomic and repeatable a failing catalog write rolls the live deletes back and leaves no payload file,passed
+server,server/test/archiveAtomicity.test.ts,archive and restore are atomic and repeatable a failing live delete keeps the document live and writes no catalog row,passed
+server,server/test/archiveAtomicity.test.ts,archive and restore are atomic and repeatable a failing restore step leaves the document archived and the catalog unchanged,passed
+server,server/test/archiveAtomicity.test.ts,archive and restore are atomic and repeatable skips a document with a changed line during the archive,passed
+server,server/test/archiveAtomicity.test.ts,archive and restore are atomic and repeatable skips a document with a changed header during the archive,passed
+server,server/test/archiveAtomicity.test.ts,archive and restore are atomic and repeatable skips a document with a new line during the archive,passed
+server,server/test/archiveAtomicity.test.ts,archive and restore are atomic and repeatable refuses a second run of the same entity while one is in progress,passed
+server,server/test/archiveAtomicity.test.ts,archive and restore are atomic and repeatable repairs catalog writes left by interrupted live transactions exactly once,passed
+server,server/test/archiveSchedule.test.ts,archive scheduler reads lastRunAt in both stored formats reads the SQLite CURRENT_TIMESTAMP form (written before 1.4.5) as UTC,passed
+server,server/test/archiveSchedule.test.ts,archive scheduler reads lastRunAt in both stored formats reads the ISO-8601 form written from 1.4.5 on,passed
+server,server/test/archiveSchedule.test.ts,archive scheduler reads lastRunAt in both stored formats treats a missing or unreadable value as never run,passed
+server,server/test/archiveSchedule.test.ts,"archive scheduler reads lastRunAt in both stored formats runs a daily policy once per local day, whichever format lastRunAt has",passed
+server,server/test/archiveSchedule.test.ts,"archive scheduler reads lastRunAt in both stored formats compares old-format values in UTC, not in the server timezone",passed
+server,server/test/archiveSchedule.test.ts,archive scheduler reads lastRunAt in both stored formats runs a weekly policy only on its weekday,passed
+server,server/test/archiveSchedule.test.ts,archive scheduler reads lastRunAt in both stored formats treats an unreadable lastRunAt as never run instead of throwing,passed
+server,server/test/attachmentPreview.test.ts,image attachment preview streams PNG and JPEG inline with hardening headers,passed
+server,server/test/attachmentPreview.test.ts,image attachment preview previews header and line attachments alike,passed
+server,server/test/attachmentPreview.test.ts,image attachment preview rejects non-image attachments and mismatched signatures,passed
+server,server/test/attachmentPreview.test.ts,image attachment preview reports missing content with 410,passed
+server,server/test/attachmentPreview.test.ts,image attachment preview requires parent-record read permission,passed
+server,server/test/attachments.test.ts,record attachments streams an allowed file under an opaque key and downloads by parent permission,passed
+server,server/test/attachments.test.ts,record attachments supports note and URL but rejects executable content,passed
+server,server/test/attachments.test.ts,record attachments checks parent row scope for reads and writes,passed
+server,server/test/backupZipLimits.test.ts,backup zip limits extracts a backup that is within the limits,passed
+server,server/test/backupZipLimits.test.ts,backup zip limits refuses a zip with more entries than allowed,passed
+server,server/test/backupZipLimits.test.ts,backup zip limits refuses a zip whose entry expands beyond the uncompressed size limit,passed
+server,server/test/backupZipLimits.test.ts,backup zip limits adds the declared sizes of all entries against the limit,passed
+server,server/test/backupZipLimits.test.ts,backup zip limits ships a default limit that is finite and above a normal backup,passed
+server,server/test/customizeOrigin145.test.ts,"PU 1.4.5 Customize origin (S1) still revokes a migration grant after an administrator saved the user, and lists remaining non-admin Customize",passed
+server,server/test/dataEntitiesArchive.test.ts,"document Data Entities and archive exports Header/Line XLSX, stages it, and commits atomically per document",passed
+server,server/test/dataEntitiesArchive.test.ts,document Data Entities and archive archives only an explicitly eligible entity and restores without overwrite,passed
+server,server/test/dataEntitiesArchive.test.ts,document Data Entities and archive round trips escaped business keys once and removes completed and failed previews,passed
+server,server/test/dataEntitiesArchive.test.ts,document Data Entities and archive converts a spreadsheet date before staging text and rejects dates in numeric cells,passed
+server,server/test/dataEntitiesArchive.test.ts,document Data Entities and archive reports the export cap and truncation before generating the package,passed
+server,server/test/dataEntitiesArchive.test.ts,document Data Entities and archive uses the root business key type on both sheets even when the line foreign key is numeric,passed
+server,server/test/dataEntitiesArchive.test.ts,document Data Entities and archive returns client errors for malformed or oversized previews,passed
+server,server/test/dataEntitiesArchive.test.ts,"document Data Entities and archive recovers interrupted jobs, expires old previews and removes only old error files at startup",passed
+server,server/test/dataEntityExtension.test.ts,data entity extensions in the runtime saves a Data Entity and an additive extension through the Designer,passed
+server,server/test/dataEntityExtension.test.ts,data entity extensions in the runtime rejects extensions that duplicate fields or reuse line names,passed
+server,server/test/dataEntityExtension.test.ts,data entity extensions in the runtime exports the merged entity definition,passed
+server,server/test/dataEntityExtension.test.ts,data entity extensions in the runtime archives with the merged entity and restores archives made before later extensions,passed
+server,server/test/dataEntityExtension.test.ts,data entity extensions in the runtime rejects both create and upsert when an extension index cannot be applied,passed
+server,server/test/deploymentV130.test.ts,v1.3 selected-model deployments and licensing administration reads one stored snapshot when previewing an unchanged selection of models,passed
+server,server/test/deploymentV130.test.ts,"v1.3 selected-model deployments and licensing administration updates vendor models without changing customer models, app settings or rows",passed
+server,server/test/deploymentV130.test.ts,"v1.3 selected-model deployments and licensing administration promotes all layers, deleting omitted metadata but keeping physical data",passed
+server,server/test/deploymentV130.test.ts,"v1.3 selected-model deployments and licensing administration rejects incompatible base removal, cross-model ownership and vendor CUS selection",passed
+server,server/test/deploymentV130.test.ts,v1.3 selected-model deployments and licensing administration rejects stale previews and restores runtime and storage when persistence fails,passed
+server,server/test/deploymentV130.test.ts,v1.3 selected-model deployments and licensing administration exposes admin inventory and renews licenses without transferring them in packages,passed
+server,server/test/designer.test.ts,web designer API rejects non-admin users,passed
+server,server/test/designer.test.ts,web designer API creates a table + form at runtime and serves data immediately,passed
+server,server/test/designer.test.ts,web designer API creates metadata objects through the generic create-only API,passed
+server,server/test/designer.test.ts,web designer API paginates the Artifact list separately from the conditional catalog,passed
+server,server/test/designer.test.ts,web designer API creates Apps with zero Models and requires explicit placement for every new artifact,passed
+server,server/test/designer.test.ts,web designer API does not allow an existing artifact to be moved across Apps,passed
+server,server/test/designer.test.ts,web designer API rejects invalid artifacts with 422 and keeps the registry intact,passed
+server,server/test/designer.test.ts,web designer API extends a file-based table from the web layer,passed
+server,server/test/designer.test.ts,web designer API deletes an artifact and rebuilds,passed
+server,server/test/designer.test.ts,web designer API deleting an app cascades metadata but preserves its data tables,passed
+server,server/test/designer.test.ts,web designer API validates and applies an atomic change set with audit history,passed
+server,server/test/designer.test.ts,web designer API rejects stale previews and requires human confirmation,passed
+server,server/test/designer.test.ts,web designer API lists stored artifacts,passed
+server,server/test/designer.test.ts,web designer API creates a function artifact and invokes it as an action,passed
+server,server/test/designer.test.ts,web designer API blocks functions in AI change sets as high-risk executable code,passed
+server,server/test/designer.test.ts,web designer API validates report JSON without saving it,passed
+server,server/test/designerAbort147.test.ts,PU 1.4.7 designer apply abort rollback rolls back artifact deletion and keeps the stored artifact and registry on apply abort,passed
+server,server/test/designerAbort147.test.ts,PU 1.4.7 designer apply abort rollback rolls back app cascade deletion on apply abort,passed
+server,server/test/designerAbort147.test.ts,PU 1.4.7 designer apply abort rollback rolls back model PUT on apply abort,passed
+server,server/test/designerAbort147.test.ts,PU 1.4.7 designer apply abort rollback rolls back model DELETE on apply abort,passed
+server,server/test/designerAbort147.test.ts,PU 1.4.7 designer apply abort rollback commits a model when an unrelated diagnostic does not abort the apply,passed
+server,server/test/designerPersistence147.test.ts,keeps the previous model and table layer across restart after a real index failure,passed
+server,server/test/errorHandler.test.ts,error handler keeps valid HTTP error statuses from thrown errors,passed
+server,server/test/errorHandler.test.ts,error handler falls back to 500 with a generic message for a non-error status (999),passed
+server,server/test/errorHandler.test.ts,error handler falls back to 500 with a generic message for a non-error status (nan),passed
+server,server/test/errorHandler.test.ts,error handler falls back to 500 with a generic message for a non-error status (200),passed
+server,server/test/executableAdmin.test.ts,executable metadata requires FW_SystemAdminRole shares the three-preview limit across import and validate while isolating actors,passed
+server,server/test/executableAdmin.test.ts,executable metadata requires FW_SystemAdminRole expires unused previews even when the user stays signed in,passed
+server,server/test/executableAdmin.test.ts,executable metadata requires FW_SystemAdminRole reports whether the user may change executable metadata,passed
+server,server/test/executableAdmin.test.ts,executable metadata requires FW_SystemAdminRole denies a non-admin adding executables through PUT and POST,passed
+server,server/test/executableAdmin.test.ts,"executable metadata requires FW_SystemAdminRole denies a non-admin editing code, execution mode or target",passed
+server,server/test/executableAdmin.test.ts,"executable metadata requires FW_SystemAdminRole denies a non-admin deleting executables, even under another kind in the URL",passed
+server,server/test/executableAdmin.test.ts,executable metadata requires FW_SystemAdminRole lets a non-admin keep executables unchanged and edit other metadata,passed
+server,server/test/executableAdmin.test.ts,executable metadata requires FW_SystemAdminRole guards change sets,passed
+server,server/test/executableAdmin.test.ts,executable metadata requires FW_SystemAdminRole guards app package import,passed
+server,server/test/executableAdmin.test.ts,executable metadata requires FW_SystemAdminRole guards selected-model deployment that would delete executables,passed
+server,server/test/executableAdmin.test.ts,executable metadata requires FW_SystemAdminRole guards model and app removal or layer changes that affect executables,passed
+server,server/test/executableAdmin.test.ts,executable metadata requires FW_SystemAdminRole requires AI scope for both the original and proposed app,passed
+server,server/test/executableAdmin.test.ts,executable metadata requires FW_SystemAdminRole retains the original app scope after a pending deletion becomes stale,passed
+server,server/test/executableAdmin.test.ts,executable metadata requires FW_SystemAdminRole shows the code diff before AI approval and restricts approval and rejection,passed
+server,server/test/exportPreflight147.test.ts,"PU 1.4.7 export preflight probe data table export (cap 50,000) reports truncation exactly at the cap boundary",passed
+server,server/test/exportPreflight147.test.ts,"PU 1.4.7 export preflight probe data table export (cap 50,000) keeps the download capped with the truncation header",passed
+server,server/test/exportPreflight147.test.ts,"PU 1.4.7 export preflight probe data table export (cap 50,000) fetches no rows of the table for the probe",passed
+server,server/test/exportPreflight147.test.ts,"PU 1.4.7 export preflight probe data table export (cap 50,000) applies the filter before probing",passed
+server,server/test/exportPreflight147.test.ts,"PU 1.4.7 export preflight probe data table export (cap 50,000) refuses an unsupported filter operator the same way as the download",passed
+server,server/test/exportPreflight147.test.ts,"PU 1.4.7 export preflight probe data table export (cap 50,000) keeps the permission check on the probe",passed
+server,server/test/exportPreflight147.test.ts,"PU 1.4.7 export preflight probe data entity export (cap 50,000) reports truncation exactly at the root-table cap boundary",passed
+server,server/test/exportPreflight147.test.ts,"PU 1.4.7 export preflight probe data entity export (cap 50,000) keeps the download capped with the truncation header",passed
+server,server/test/exportPreflight147.test.ts,"PU 1.4.7 export preflight probe data entity export (cap 50,000) keeps the permission check on the probe",passed
+server,server/test/exportPreflight147.test.ts,PU 1.4.7 export preflight probe view CSV export (cap 3 in this app) reports truncation exactly at the cap boundary,passed
+server,server/test/exportPreflight147.test.ts,PU 1.4.7 export preflight probe view CSV export (cap 3 in this app) probes with one bounded SELECT and no full result fetch,passed
+server,server/test/exportPreflight147.test.ts,PU 1.4.7 export preflight probe view CSV export (cap 3 in this app) keeps the download capped with the truncation header,passed
+server,server/test/exportPreflight147.test.ts,PU 1.4.7 export preflight probe view CSV export (cap 3 in this app) keeps the permission check on the probe,passed
+server,server/test/exportPreflight147.test.ts,"PU 1.4.7 export preflight probe report PDF export (cap 1,000) reports truncation exactly at the cap boundary",passed
+server,server/test/exportPreflight147.test.ts,"PU 1.4.7 export preflight probe report PDF export (cap 1,000) applies declared parameters before probing",passed
+server,server/test/exportPreflight147.test.ts,"PU 1.4.7 export preflight probe report PDF export (cap 1,000) returns 404 for an unknown record id, with or without the probe",passed
+server,server/test/exportPreflight147.test.ts,"PU 1.4.7 export preflight probe report PDF export (cap 1,000) reports a single record id as not truncated through the probe",passed
+server,server/test/exportPreflight147.test.ts,"PU 1.4.7 export preflight probe report PDF export (cap 1,000) keeps the permission check on the probe",passed
+server,server/test/exportTruncation146.test.ts,PU 1.4.6 export truncation (#43) reports the View CSV cap through preflight without sending a file,passed
+server,server/test/exportTruncation146.test.ts,PU 1.4.6 export truncation (#43) caps a View CSV export and sends the truncation header with the cap,passed
+server,server/test/exportTruncation146.test.ts,PU 1.4.6 export truncation (#43) reports the PDF cap through preflight,passed
+server,server/test/exportTruncation146.test.ts,"PU 1.4.6 export truncation (#43) adds the 1,000-row notice and the truncation header to a capped report PDF",passed
+server,server/test/exportTruncation146.test.ts,PU 1.4.6 export truncation (#43) adds no notice and no header when the report is under the cap,passed
+server,server/test/importExport.test.ts,import/export round-trips apostrophe escaped CSV cells with legacy package compatibility,passed
+server,server/test/importExport.test.ts,import/export exports CSV with headers and rows,passed
+server,server/test/importExport.test.ts,"import/export searches the same fields in the list and CSV export, excluding date-only matches",passed
+server,server/test/importExport.test.ts,import/export reports an export preflight without returning a file,passed
+server,server/test/importExport.test.ts,import/export exports XLSX as a valid workbook,passed
+server,server/test/importExport.test.ts,import/export rejects export for unauthenticated requests,passed
+server,server/test/importExport.test.ts,import/export previews a CSV import with suggested field mapping,passed
+server,server/test/importExport.test.ts,import/export commits a CSV import in insert mode,passed
+server,server/test/importExport.test.ts,import/export commits an upsert import that updates an existing row by key field,passed
+server,server/test/importExport.test.ts,import/export reports failed rows without aborting the whole import (missing mandatory field),passed
+server,server/test/importExport.test.ts,import/export preserves gaps and date-only values in XLSX and reports legacy timestamps without rewriting them,passed
+server,server/test/importExport.test.ts,import/export exports formula-like text as literal CSV data,passed
+server,server/test/indexCleanupBoot.test.ts,boot index cleanup drops a removed index despite unrelated form and script errors,passed
+server,server/test/indexCleanupBoot.test.ts,boot index cleanup keeps the indexes of a table whose extension is broken,passed
+server,server/test/indexCleanupBoot.test.ts,boot index cleanup keeps every index while a stored artifact is not valid JSON,passed
+server,server/test/integrations.test.ts,Function integrations compiles async Functions with await and returns bounded HTTP responses including non-2xx,passed
+server,server/test/integrations.test.ts,Function integrations rejects oversized HTTP responses,passed
+server,server/test/integrations.test.ts,Function integrations reports network and timeout failures as a generic 500,passed
+server,server/test/integrations.test.ts,Function integrations stores SMTP password encrypted and exposes text/HTML email through services,passed
+server,server/test/integrations.test.ts,Function integrations reports SMTP not configured without leaking secrets,passed
+server,server/test/legacyBackup.test.ts,"legacy .emubackup compatibility boots, no-op saves and round-trips a supplied v0.1.5.0 backup",skipped
+server,server/test/limitAndErrors145.test.ts,"PU 1.4.5 list limits (L1) and error responses (M4) clamps negative, fractional and non-numeric limit and offset",passed
+server,server/test/limitAndErrors145.test.ts,PU 1.4.5 list limits (L1) and error responses (M4) returns a generic message for a 500 and keeps explicit 4xx messages,passed
+server,server/test/localizationNavigation.test.ts,localized metadata and navigation preferences uses exact locale then base language and preserves default labels,passed
+server,server/test/localizationNavigation.test.ts,localized metadata and navigation preferences stores favorites and only ten recent authorized stable menu items,passed
+server,server/test/localizationV120.test.ts,v1.2.0 localization contract canonicalizes and rejects user locales with field-pointing errors,passed
+server,server/test/localizationV120.test.ts,"v1.2.0 localization contract adds locale, availableLocales, uiMessages and per-app locale fields",passed
+server,server/test/localizationV120.test.ts,v1.2.0 localization contract resolves framework ui messages in Thai,passed
+server,server/test/localizationV120.test.ts,v1.2.0 localization contract picks translations per key: App-1 en/th + App-2 th-only,passed
+server,server/test/localizationV120.test.ts,v1.2.0 localization contract localizes archive Data Entity labels through the same resolver,passed
+server,server/test/localizationV120.test.ts,v1.2.0 localization contract reports duplicate and missing-target translation diagnostics to the Designer,passed
+server,server/test/localizationV120.test.ts,v1.2.0 localization contract saves and reloads Translation and Data Entity kinds through the Designer,passed
+server,server/test/localizationV120.test.ts,v1.2.0 localization contract rejects data entity extensions that change protected structure,passed
+server,server/test/loginLocks145.test.ts,"PU 1.4.5 sign-in (S2, #52, L2) lets an attacker from another IP fail without locking the real user out",passed
+server,server/test/loginLocks145.test.ts,"PU 1.4.5 sign-in (S2, #52, L2) lets an administrator unlock an account",passed
+server,server/test/loginLocks145.test.ts,"PU 1.4.5 sign-in (S2, #52, L2) keeps another address usable after failures across many addresses, below the account limit",passed
+server,server/test/loginLocks145.test.ts,"PU 1.4.5 sign-in (S2, #52, L2) does not make users behind one proxy share a limit when EMU_TRUST_PROXY is unset",passed
+server,server/test/loginLocks145.test.ts,"PU 1.4.5 sign-in (S2, #52, L2) spends password-hash time for an unknown user (dummy hash)",passed
+server,server/test/loginLocks145.test.ts,"PU 1.4.5 sign-in (S2, #52, L2) login() does the dummy verification for an unknown or disabled user",passed
+server,server/test/loginProtection.test.ts,parseTrustProxy (safe proxy defaults) trusts no proxy unless configured,passed
+server,server/test/loginProtection.test.ts,"parseTrustProxy (safe proxy defaults) refuses ""true"", which would trust any X-Forwarded-For value",passed
+server,server/test/loginProtection.test.ts,parseTrustProxy (safe proxy defaults) accepts a hop count or a list of trusted proxy addresses,passed
+server,server/test/loginProtection.test.ts,sign-in rate limit and lock limits each client IP and username to 10 sign-in requests a minute and ignores forged X-Forwarded-For by default,passed
+server,server/test/loginProtection.test.ts,sign-in rate limit and lock keys the rate limit on the forwarded client when a hop count is configured,passed
+server,server/test/loginProtection.test.ts,"sign-in rate limit and lock locks a username for the client that failed 5 times, refuses the correct password, and keeps the response identical",passed
+server,server/test/loginProtection.test.ts,sign-in rate limit and lock keeps the lock in the database across a restart and releases it when it expires,passed
+server,server/test/loginProtection.test.ts,sign-in rate limit and lock keeps sign-in counters separate for case-distinct names,passed
+server,server/test/loginProtection.test.ts,sign-in rate limit and lock resets the failure count on a successful sign-in and after a quiet 15-minute window,passed
+server,server/test/loginThrottle146.test.ts,"PU 1.4.6 sign-in throttles (S3, S4) normalises client addresses",passed
+server,server/test/loginThrottle146.test.ts,"PU 1.4.6 sign-in throttles (S3, S4) counts one IPv6 /64 as one client",passed
+server,server/test/loginThrottle146.test.ts,"PU 1.4.6 sign-in throttles (S3, S4) throttles an account after 50 failures from many addresses, without extending on refused attempts",passed
+server,server/test/loginThrottle146.test.ts,"PU 1.4.6 sign-in throttles (S3, S4) counts unknown usernames the same way",passed
+server,server/test/loginThrottle146.test.ts,"PU 1.4.6 sign-in throttles (S3, S4) lets a browser that signed in before through the throttle, but not others on its address",passed
+server,server/test/loginThrottle146.test.ts,"PU 1.4.6 sign-in throttles (S3, S4) withdraws the exemption from a browser that keeps failing",passed
+server,server/test/loginThrottle146.test.ts,"PU 1.4.6 sign-in throttles (S3, S4) is cleared by an administrator unlock",passed
+server,server/test/loginThrottle146.test.ts,"PU 1.4.6 sign-in throttles (S3, S4) lets only a remembered browser sign in through a busy shared proxy",passed
+server,server/test/loginThrottle146.test.ts,"PU 1.4.6 sign-in throttles (S3, S4) gives a shared untrusted proxy address a short throttle instead of a 15-minute lock, and warns once",passed
+server,server/test/metadataPackage.test.ts,metadata packages round-trips a checksummed package and rejects tampering,passed
+server,server/test/metadataPackage.test.ts,metadata packages does not normalize repeated dependencies when reimporting the same manifest,passed
+server,server/test/metadataPackage.test.ts,metadata packages merges model definitions without deleting local models,passed
+server,server/test/metadataPackage.test.ts,metadata package API round-trips a self-export without manufacturing a manifest update,passed
+server,server/test/metadataPackage.test.ts,"metadata package API exports, previews, and merges an app package",passed
+server,server/test/metadataPackage.test.ts,metadata package API accepts metadata packages larger than the old 1 MB default,passed
+server,server/test/metadataPackage.test.ts,metadata package API rejects metadata packages larger than 20 MB with a clear 413 response,passed
+server,server/test/migration.test.ts,manifest models boot migration migrates v0.1.3 extensions in place and preserves an audit copy,passed
+server,server/test/migration.test.ts,manifest models boot migration patches stored app manifests without models from their artifacts,passed
+server,server/test/migration.test.ts,"manifest models boot migration v0.1.1.0 no longer grants Customize, Open, or grants for future Apps to FW_FrameworkUser",passed
+server,server/test/migration.test.ts,"v1.4.4 revokes Customize granted by the v0.1.1.0 migration revokes only untouched non-admin migration grants, audits them, keeps Open, and allows regrant",passed
+server,server/test/nodemailer.test.ts,loads Nodemailer and sends mail through its local stream transport,passed
+server,server/test/recentNavigation.test.ts,recent navigation history keeps at most ten unique items per user and moves reopened items to the top,passed
+server,server/test/recentNavigation.test.ts,recent navigation history orders same-second opens deterministically with millisecond timestamps,passed
+server,server/test/recentNavigation.test.ts,recent navigation history keeps favorite rows alive outside the recent window,passed
+server,server/test/recentNavigation.test.ts,recent navigation history is isolated per user and only records permitted menu items,passed
+server,server/test/recentNavigation.test.ts,recent navigation history keeps ten recent items in each app independently and rejects a forged app,passed
+server,server/test/recentNavigation.test.ts,recent navigation history prunes history for menus that no longer exist,passed
+server,server/test/redirectMethod146.test.ts,PU 1.4.6 integration redirect methods (#56) keeps HEAD as HEAD across a 303 redirect,passed
+server,server/test/redirectMethod146.test.ts,PU 1.4.6 integration redirect methods (#56) turns POST into GET across a 303 redirect and drops the body,passed
+server,server/test/redirectMethod146.test.ts,"PU 1.4.6 integration redirect methods (#56) keeps the existing 302 behaviour: POST becomes GET, HEAD stays HEAD",passed
+server,server/test/redirectMethod146.test.ts,PU 1.4.6 integration redirect methods (#56) drops credentials on a cross-origin 303 hop and keeps them on a same-origin one,passed
+server,server/test/release140.test.ts,"1.4.0 record lifecycle and images shows initValue without inserting, preserves read-only values, retries validation and deduplicates saves",passed
+server,server/test/release140.test.ts,"1.4.0 record lifecycle and images keeps independent tabs, rejects expiry and changed metadata",passed
+server,server/test/release140.test.ts,1.4.0 record lifecycle and images rejects drafts belonging to another user and create permission changes,passed
+server,server/test/release140.test.ts,"1.4.0 record lifecycle and images rejects read-only tampering, preserves created audit and serializes datetimes in UTC",passed
+server,server/test/release140.test.ts,1.4.0 record lifecycle and images rolls back insert and keeps the draft usable when an event fails,passed
+server,server/test/release140.test.ts,1.4.0 record lifecycle and images publishes safe Function inputs and branding without executable code,passed
+server,server/test/release140.test.ts,"1.4.0 record lifecycle and images uploads and previews WebP, deduplicates retries, validates Function ownership and image signatures",passed
+server,server/test/reports.test.ts,report PDF rendering renders a list-style report to a valid PDF,passed
+server,server/test/reports.test.ts,report PDF rendering formats reference fields using the referenced table title field,passed
+server,server/test/reports.test.ts,report PDF rendering preserves copied ASCII and Unicode strings in the PDF document definition,passed
+server,server/test/reports.test.ts,report PDF rendering builds pre-paginated tablix groups with styles and formats,passed
+server,server/test/reports.test.ts,"report PDF rendering fits 20 atomic 11pt rows into 100pt body pages as 9, 9 and 2",passed
+server,server/test/reports.test.ts,report PDF rendering reserves first/last page bands only on pages where they display,passed
+server,server/test/reports.test.ts,report PDF rendering supports legacy every-page bands and compacts multiple visible footers,passed
+server,server/test/reports.test.ts,report PDF rendering regresses the ATOMY sales-order geometry at the 18/19 line boundary,passed
+server,server/test/reports.test.ts,report PDF rendering calculates A4 portrait body height from the physical page,passed
+server,server/test/reports.test.ts,report PDF rendering calculates A4 landscape body height from the physical page,passed
+server,server/test/reports.test.ts,report PDF rendering calculates Letter portrait body height from the physical page,passed
+server,server/test/reports.test.ts,report PDF rendering calculates Letter landscape body height from the physical page,passed
+server,server/test/reports.test.ts,report PDF rendering renders main details followed by each parent line source before the next main row,passed
+server,server/test/reports.test.ts,report PDF rendering uses tablix headerHeight and rowHeight and repeats the header after a page break,passed
+server,server/test/reports.test.ts,report PDF rendering rejects a body row that cannot fit in its printable page area,passed
+server,server/test/reports.test.ts,report PDF rendering formats supported report number and date tokens,passed
+server,server/test/reports.test.ts,report PDF rendering renders a line-source detail as a tablix for each parent record,passed
+server,server/test/reports.test.ts,report PDF rendering masks the stored Google Fonts API key and lists the offline default font,passed
+server,server/test/reports.test.ts,report PDF rendering rejects unauthenticated report requests,passed
+server,server/test/reports.test.ts,report PDF rendering accepts declared parameters and rejects undeclared parameters,passed
+server,server/test/reports.test.ts,report PDF rendering 404s for an unknown report name,passed
+server,server/test/server.test.ts,server rejects unauthenticated requests,passed
+server,server/test/server.test.ts,server rejects bad credentials,passed
+server,server/test/server.test.ts,server returns current user from /api/me,passed
+server,server/test/server.test.ts,server serves business metadata while security tables remain dedicated,passed
+server,server/test/server.test.ts,server does CRUD through the data API,passed
+server,server/test/server.test.ts,server maps validation errors to 422,passed
+server,server/test/server.test.ts,server coerces numeric filters (enum status),passed
+server,server/test/server.test.ts,server rejects read-only REST writes while trusted DataContext logic can update them,passed
+server,server/test/server.test.ts,server blocks security tables through the generic data API even for System Admin,passed
+server,server/test/server.test.ts,server enforces role security over REST (ERP_SalesClerk),passed
+server,server/test/server.test.ts,server requires explicit setup even when registerLogic creates users first,passed
+server,server/test/server.test.ts,server runs server actions atomically and rolls back on failure,passed
+server,server/test/server.test.ts,server logs out and invalidates the session,passed
+server,server/test/server.test.ts,encrypted business field API masks generic APIs and exports while trusted Functions can read plaintext,passed
+server,server/test/setupSecurity.test.ts,"first setup and role-only administration requires the one-time code, closes setup after success, and rejects reuse",passed
+server,server/test/setupSecurity.test.ts,first setup and role-only administration applies artifact visibility before privilege filtering without granting access,passed
+server,server/test/setupSecurity.test.ts,first setup and role-only administration omits unauthorized form and line actions while direct action calls remain forbidden,passed
+server,server/test/setupSecurity.test.ts,first setup and role-only administration expires setup codes after fifteen minutes,passed
+server,server/test/setupSecurity.test.ts,first setup and role-only administration does not grant special access to a user merely named admin and filters five business screens to one,passed
+server,server/test/setupSecurity.test.ts,first setup and role-only administration forces a legacy admin/admin installation through password reset without deleting the account,passed
+server,server/test/ssrfGuard145.test.ts,PU 1.4.5 integration URL checks (M1) blocks 127.0.0.1,passed
+server,server/test/ssrfGuard145.test.ts,PU 1.4.5 integration URL checks (M1) blocks 10.2.3.4,passed
+server,server/test/ssrfGuard145.test.ts,PU 1.4.5 integration URL checks (M1) blocks 169.254.169.254,passed
+server,server/test/ssrfGuard145.test.ts,PU 1.4.5 integration URL checks (M1) blocks 172.16.0.1,passed
+server,server/test/ssrfGuard145.test.ts,PU 1.4.5 integration URL checks (M1) blocks 192.168.1.1,passed
+server,server/test/ssrfGuard145.test.ts,PU 1.4.5 integration URL checks (M1) blocks 0.0.0.0,passed
+server,server/test/ssrfGuard145.test.ts,PU 1.4.5 integration URL checks (M1) blocks 100.64.0.1,passed
+server,server/test/ssrfGuard145.test.ts,PU 1.4.5 integration URL checks (M1) blocks ::1,passed
+server,server/test/ssrfGuard145.test.ts,PU 1.4.5 integration URL checks (M1) blocks fe80::1,passed
+server,server/test/ssrfGuard145.test.ts,PU 1.4.5 integration URL checks (M1) blocks fc00::1,passed
+server,server/test/ssrfGuard145.test.ts,PU 1.4.5 integration URL checks (M1) blocks ::ffff:127.0.0.1,passed
+server,server/test/ssrfGuard145.test.ts,PU 1.4.5 integration URL checks (M1) blocks ::ffff:7f00:1,passed
+server,server/test/ssrfGuard145.test.ts,PU 1.4.5 integration URL checks (M1) blocks 64:ff9b::a00:1,passed
+server,server/test/ssrfGuard145.test.ts,PU 1.4.5 integration URL checks (M1) allows 93.184.216.34,passed
+server,server/test/ssrfGuard145.test.ts,PU 1.4.5 integration URL checks (M1) allows 8.8.8.8,passed
+server,server/test/ssrfGuard145.test.ts,PU 1.4.5 integration URL checks (M1) allows 172.32.0.1,passed
+server,server/test/ssrfGuard145.test.ts,PU 1.4.5 integration URL checks (M1) allows 2606:4700:4700::1111,passed
+server,server/test/ssrfGuard145.test.ts,PU 1.4.5 integration URL checks (M1) refuses http://127.0.0.1/,passed
+server,server/test/ssrfGuard145.test.ts,PU 1.4.5 integration URL checks (M1) refuses http://169.254.169.254/latest/meta-data,passed
+server,server/test/ssrfGuard145.test.ts,PU 1.4.5 integration URL checks (M1) refuses http://10.0.0.5:8080/x,passed
+server,server/test/ssrfGuard145.test.ts,PU 1.4.5 integration URL checks (M1) refuses http://[::1]/,passed
+server,server/test/ssrfGuard145.test.ts,PU 1.4.5 integration URL checks (M1) refuses http://0x7f.1/,passed
+server,server/test/ssrfGuard145.test.ts,PU 1.4.5 integration URL checks (M1) refuses http://2130706433/,passed
+server,server/test/ssrfGuard145.test.ts,PU 1.4.5 integration URL checks (M1) refuses a public name that resolves to a private address,passed
+server,server/test/ssrfGuard145.test.ts,PU 1.4.5 integration URL checks (M1) checks every redirect hop,passed
+server,server/test/ssrfGuard145.test.ts,"PU 1.4.5 integration URL checks (M1) follows a public redirect, connects to the validated address, and limits hops",passed
+server,server/test/storagePaths.test.ts,persistent storage paths uses writable process-local paths outside Docker,passed
+server,server/test/storagePaths.test.ts,persistent storage paths preserves Docker fallbacks and explicit overrides,passed
+server,server/test/systemMaintenance.test.ts,system maintenance exports and validates a complete two-database backup,passed
+server,server/test/systemMaintenance.test.ts,system maintenance exports independent backup components and creates a restore preview,passed
+server,server/test/systemMaintenance.test.ts,system maintenance streams live attachment blobs and archive payloads into a verifiable backup,passed
+server,server/test/systemMaintenance.test.ts,system maintenance accepts legacy full manifests and rejects backups from newer frameworks,passed
+server,server/test/systemMaintenance.test.ts,system maintenance requires a framework administrator,passed
+server,server/test/systemMaintenance.test.ts,system maintenance reports the latest stable release without accepting a client-selected version,passed
+server,server/test/systemMaintenance.test.ts,system maintenance rejects release tags that are not exactly X.Y.Z,passed
+server,server/test/systemMaintenance.test.ts,system maintenance exposes an unauthenticated health check for container supervision,passed
+server,server/test/updaterState.test.ts,updater durable-state decisions only accepts stable X.Y.Z target versions,passed
+server,server/test/updaterState.test.ts,updater durable-state decisions orders stable versions and refuses unknown versions,passed
+server,server/test/updaterState.test.ts,updater durable-state decisions accepts only updater state with required fields and known enum values,passed
+server,server/test/updaterState.test.ts,updater durable-state decisions limits restore staging to the configured directory and UUID job id,passed
+server,server/test/updaterState.test.ts,updater durable-state decisions classifies interrupted update phase undefined safely,passed
+server,server/test/updaterState.test.ts,updater durable-state decisions classifies interrupted update phase preparing safely,passed
+server,server/test/updaterState.test.ts,updater durable-state decisions classifies interrupted update phase stopping safely,passed
+server,server/test/updaterState.test.ts,updater durable-state decisions classifies interrupted update phase snapshotting safely,passed
+server,server/test/updaterState.test.ts,updater durable-state decisions classifies interrupted update phase switching safely,passed
+server,server/test/updaterState.test.ts,updater durable-state decisions classifies interrupted update phase verifying safely,passed
+server,server/test/updaterState.test.ts,updater durable-state decisions classifies interrupted update phase rolling_back safely,passed
+server,server/test/updaterState.test.ts,updater durable-state decisions always compensates when a snapshot or rollback container exists,passed
+server,server/test/updaterState.test.ts,updater durable-state decisions chooses restore compensation for phase undefined and snapshot=false,passed
+server,server/test/updaterState.test.ts,updater durable-state decisions chooses restore compensation for phase stopping and snapshot=false,passed
+server,server/test/updaterState.test.ts,updater durable-state decisions chooses restore compensation for phase snapshotting and snapshot=false,passed
+server,server/test/updaterState.test.ts,updater durable-state decisions chooses restore compensation for phase restoring and snapshot=false,passed
+server,server/test/updaterState.test.ts,updater durable-state decisions chooses restore compensation for phase verifying and snapshot=false,passed
+server,server/test/updaterState.test.ts,updater durable-state decisions chooses restore compensation for phase restoring and snapshot=true,passed
+server,server/test/updaterState.test.ts,updater durable-state decisions uses candidate image defaults while carrying explicit runtime environment overrides,passed
+server,server/test/updaterState.test.ts,checks the staging directory and nested entries before restoring,passed
+server,server/test/userSecurity.test.ts,dedicated user and password administration creates deny-by-default users with a required initial password and never returns hashes,passed
+server,server/test/userSecurity.test.ts,dedicated user and password administration keeps Customize independent from Open and exposes a scoped metadata catalog,passed
+server,server/test/userSecurity.test.ts,dedicated user and password administration changes passwords with current-password verification and rotates only the active session,passed
+server,server/test/userSecurity.test.ts,"dedicated user and password administration admin reset works immediately, revokes sessions, and protects the last admin",passed
+server,server/test/validationReport146.test.ts,"PU 1.4.6 data validation report (#59) lets /api/me finish before a scan of 20,000 rows",passed
+server,server/test/validationReport146.test.ts,PU 1.4.6 data validation report (#59) reports the full count and serves later pages from the same scan,passed
+server,server/test/validationReport146.test.ts,"PU 1.4.6 data validation report (#59) rejects a later page once the cached scan has expired, and rescans on the first page",passed
+server,server/test/validationReport146.test.ts,PU 1.4.6 data validation report (#59) allows a client to detect a refresh by another administrator between pages,passed
+server,server/test/validationReport146.test.ts,"PU 1.4.6 data validation report (#59) ignores refresh=1 on later pages, so their offsets keep addressing the same list",passed
+server,server/test/validationReport146.test.ts,PU 1.4.6 data validation report (#59) uses the cached scan for a repeat request inside the five-minute window,passed
+server,server/test/validationReport146.test.ts,PU 1.4.6 data validation report (#59) forces a new scan with refresh=1,passed
+server,server/test/validationReport146.test.ts,PU 1.4.6 data validation report (#59) runs a refresh that arrives during a running scan again once that scan ends,passed
+server,server/test/validationReport146.test.ts,PU 1.4.6 data validation report (#59) flags an enum value that is not valid in the registry the scan uses,passed
+server,server/test/validationReport146.test.ts,PU 1.4.6 data validation report (#59) still refuses non-admin callers,passed
+server,server/test/viewFilterTypes.test.ts,View filters bind every field type stores an unset boolean as 0 on insert,passed
+server,server/test/viewFilterTypes.test.ts,"View filters bind every field type StringEq: t.code eq ""A""",passed
+server,server/test/viewFilterTypes.test.ts,"View filters bind every field type StringContains: t.code contains ""B""",passed
+server,server/test/viewFilterTypes.test.ts,View filters bind every field type IntGt: t.qty gt 1,passed
+server,server/test/viewFilterTypes.test.ts,View filters bind every field type RealLte: t.price lte 1.5,passed
+server,server/test/viewFilterTypes.test.ts,View filters bind every field type BoolFalse: t.flag eq false,passed
+server,server/test/viewFilterTypes.test.ts,View filters bind every field type BoolTrue: t.flag eq true,passed
+server,server/test/viewFilterTypes.test.ts,View filters bind every field type BoolNeTrue: t.flag ne true,passed
+server,server/test/viewFilterTypes.test.ts,View filters bind every field type BoolIn: t.flag in [false],passed
+server,server/test/viewFilterTypes.test.ts,"View filters bind every field type DateGte: t.day gte ""2027-02-01""",passed
+server,server/test/viewFilterTypes.test.ts,"View filters bind every field type DateTimeLt: t.at lt ""2027-01-02T00:00:00.000Z""",passed
+server,server/test/viewFilterTypes.test.ts,View filters bind every field type EnumEq: t.status eq 1,passed
+server,server/test/viewFilterTypes.test.ts,View filters bind every field type ReferenceIn: t.customer in [1],passed
+server,server/test/viewFilterTypes.test.ts,View filters bind every field type NullEq: t.qty eq null,passed
+server,server/test/viewFilterTypes.test.ts,"View filters bind every field type ParamBoolFalse: t.flag eq {""parameter"":""paid""}",passed
+server,server/test/viewFilterTypes.test.ts,"View filters bind every field type ParamBoolTrue: t.flag eq {""parameter"":""paid""}",passed
+server,server/test/viewFilterTypes.test.ts,"View filters bind every field type ParamInt: t.qty eq {""parameter"":""q""}",passed
+server,server/test/viewFilterTypes.test.ts,"View filters bind every field type ParamReal: t.price gt {""parameter"":""p""}",passed
+server,server/test/viewFilterTypes.test.ts,"View filters bind every field type ParamDate: t.day lt {""parameter"":""d""}",passed
+server,server/test/viewFilterTypes.test.ts,"View filters bind every field type ParamDateTime: t.at gte {""parameter"":""a""}",passed
+server,server/test/viewFilterTypes.test.ts,"View filters bind every field type ParamEnumIn: t.status in {""parameter"":""s""}",passed
+server,server/test/viewFilterTypes.test.ts,"View filters bind every field type ParamSharedInAndEq: t.flag eq {""parameter"":""f""}",passed
+server,server/test/viewFilterTypes.test.ts,"View filters bind every field type ParamDateTimeSharedIn: t.at gte {""parameter"":""a""}",passed
+server,server/test/viewFilterTypes.test.ts,View filters bind every field type BoolEqNull: t.flag eq null,passed
+server,server/test/viewFilterTypes.test.ts,View filters bind every field type BoolNeNull: t.flag ne null,passed
+server,server/test/viewFilterTypes.test.ts,"View filters bind every field type ParamString: t.code eq {""parameter"":""c""}",passed
+server,server/test/viewFilterTypes.test.ts,View filters bind every field type keeps LEFT JOIN rows without a match out of a boolean filter on the joined table,passed
+server,server/test/viewFilterTypes.test.ts,View filters bind every field type rejects a bad value for a parameter shared by an in filter and another filter,passed
+server,server/test/viewFilterTypes.test.ts,"View filters bind every field type lists filter booleans through the generic data API, treating legacy NULL as false",passed
+server,server/test/views.test.ts,"declarative Views and service tokens executes joins, aggregates, typed parameters and paging with bound values",passed
+server,server/test/views.test.ts,declarative Views and service tokens denies role-only and app-only interactive callers,passed
+server,server/test/views.test.ts,declarative Views and service tokens exports CSV and limits service tokens to their View scope,passed
+server,server/test/zipLimits146.test.ts,"bounds the manifest, entry count and combined output independently",passed
+server,server/test/zipLimits146.test.ts,reads a streaming ZIP whose raw deflate blocks hold nested ZIP signatures,passed
+server,server/test/zipLimits146.test.ts,counts real inflated bytes even when the declared size is forged,passed
+server,server/test/zipLimits146.test.ts,"refuses truncated, inconsistent and overlapping entries",passed
+server,server/test/zipLimits146.test.ts,still accepts what unzipSync accepts from the other fflate writer,passed
+client,client/test/aiProposalsPage.test.ts,AI Proposal Inbox management expands and collapses proposals and deletes only after confirmation,passed
+client,client/test/attachmentPreview.test.ts,AttachmentPanel image preview shows lazy thumbnails for images only and keeps other kinds as links,passed
+client,client/test/attachmentPreview.test.ts,"AttachmentPanel image preview opens a viewer with file name, download and close, and closes on Escape",passed
+client,client/test/attachmentPreview.test.ts,AttachmentPanel image preview falls back to a download link when the thumbnail fails to load,passed
+client,client/test/executableReadOnly.test.ts,executable code is read-only without FW_SystemAdminRole loads the capability from the server and defaults to read-only,passed
+client,client/test/executableReadOnly.test.ts,executable code is read-only without FW_SystemAdminRole blocks editing a function in the editor,passed
+client,client/test/executableReadOnly.test.ts,executable code is read-only without FW_SystemAdminRole hides executable create and delete actions in the list,passed
+client,client/test/executableReadOnly.test.ts,executable code is read-only without FW_SystemAdminRole shows the code diff and disables AI approval,passed
+client,client/test/executableReadOnly.test.ts,executable code is read-only without FW_SystemAdminRole allows editing a function in the editor,passed
+client,client/test/executableReadOnly.test.ts,executable code is read-only without FW_SystemAdminRole offers executable create and delete actions in the list,passed
+client,client/test/executableReadOnly.test.ts,executable code is read-only without FW_SystemAdminRole shows the code diff and enables AI approval,passed
+client,client/test/exportPreflight146.test.ts,"PU 1.4.6 export preflight (#43) asks the export URL for its cap with preflight=1, adding it to an existing query",passed
+client,client/test/exportPreflight146.test.ts,"PU 1.4.6 export preflight (#43) returns null when the server gives no usable JSON, so the plain download still runs",passed
+client,client/test/exportPreflight146.test.ts,PU 1.4.6 export preflight (#43) shows the cap dialog for a capped export and downloads only after Continue,passed
+client,client/test/exportPreflight146.test.ts,PU 1.4.6 export preflight (#43) passes the applied search and sort to both the preflight and the download,passed
+client,client/test/exportPreflight146.test.ts,PU 1.4.6 export preflight (#43) uses the same field-filter parameter as the list when a filter field is applied,passed
+client,client/test/exportPreflight146.test.ts,"PU 1.4.6 export preflight (#43) describes a capped entity export without offering a filter, since an entity export has none",passed
+client,client/test/formExtensionLines.test.ts,form extension line editor shows inherited and current lines while saving only the delta,passed
+client,client/test/formExtensionLines.test.ts,form extension line editor removes the override when an inherited line is reset to its baseline,passed
+client,client/test/formatValue.test.ts,business value formatting treats legacy timestamps as UTC and handles offsets and DST,passed
+client,client/test/formatValue.test.ts,business value formatting groups numbers without changing values or formatting IDs and strings,passed
+client,client/test/home.test.ts,Home onboarding gives a new business builder a clear next action,passed
+client,client/test/i18n.test.ts,reactive framework ui messages falls back to English before metadata loads,passed
+client,client/test/i18n.test.ts,reactive framework ui messages uses server-resolved messages once loaded and keeps fallbacks for gaps,passed
+client,client/test/i18n.test.ts,reactive framework ui messages returns unknown keys verbatim,passed
+client,client/test/lineGrid.test.ts,LineGrid responsive table renders one responsive table and keeps edit/create/delete actions available,passed
+client,client/test/listPage.test.ts,ListPage responsive pagination uses one table on mobile and can load records 26–34,passed
+client,client/test/menuExtensionTree.test.ts,menu extension effective tree editor shows inherited and current items in one tree while serializing only delta,passed
+client,client/test/menuExtensionTree.test.ts,menu extension effective tree editor creates and resets minimal inherited overrides,passed
+client,client/test/menuExtensionTree.test.ts,menu extension effective tree editor keeps editor-only state out of new item JSON,passed
+client,client/test/menuExtensionTree.test.ts,menu extension effective tree editor persists visible=true when overriding a legacy hidden item,passed
+client,client/test/menuItemsEditor.test.ts,MenuItemsEditor hides Stable IDs and distinguishes inherited actions in a deeply nested tree,passed
+client,client/test/naming.test.ts,appPrefix maps known apps and uppercases the rest,passed
+client,client/test/naming.test.ts,deriveExtensionName prefixes cross-app targets with the extending app prefix,passed
+client,client/test/naming.test.ts,deriveExtensionName does not repeat the prefix when extending an object of the same app,passed
+client,client/test/naming.test.ts,deriveExtensionName returns empty until a target is chosen,passed
+client,client/test/naming.test.ts,EXT_TARGET_FIELD covers all extension kinds,passed
+client,client/test/navigation.test.ts,sidebar navigation keeps Recent copies out of active selection and matches app and detail routes,passed
+client,client/test/navigation.test.ts,"sidebar navigation builds Recent, Settings and Apps as icon-bearing submenus, never collapsed groups",passed
+client,client/test/navigation.test.ts,sidebar navigation shows an app-local inert Recent hint without history,passed
+client,client/test/navigation.test.ts,sidebar navigation maps an action item to the server-action route,passed
+client,client/test/navigation.test.ts,"sidebar navigation maps typed Form, Function and Report targets",passed
+client,client/test/navigation.test.ts,sidebar navigation uses deterministic fallbacks when metadata has no icon,passed
+client,client/test/navigation.test.ts,sidebar navigation uses visible before legacy hidden and removes hidden descendants,passed
+client,client/test/release140.test.ts,1.4.0 UI workflows loads mandatory initValue into New and saves using its draft token,passed
+client,client/test/release140.test.ts,1.4.0 UI workflows passes UTC instants to the local datetime picker and emits UTC on changes,passed
+client,client/test/release140.test.ts,"1.4.0 UI workflows collapses deployments, preserves warnings and shows moved/deleted artifacts on expansion",passed
+client,client/test/release140.test.ts,"1.4.0 UI workflows keeps successful image uploads when a later upload fails, then retries only the failed file",passed
+client,client/test/reportGeometry.test.ts,reportCanvasWidth subtracts left and right margins when margins are asymmetric,passed
+client,client/test/reportGeometry.test.ts,reportCanvasWidth uses the oriented page width,passed
+client,client/test/securityUsersPage.test.ts,Users & Security: Customize removed during upgrade lists removed Customize grants with their current status and opens the user editor to regrant,passed
+client,client/test/securityUsersPage.test.ts,Users & Security: Customize removed during upgrade hides the removed-grants list when there is nothing to review,passed
+client,client/test/translationEditor.test.ts,TranslationEditor key list and save semantics derives resource keys from real metadata with the runtime key builders,passed
+client,client/test/translationEditor.test.ts,"TranslationEditor key list and save semantics treats an empty translation cell as ""do not override"" on save",passed
+client,client/test/translationEditor.test.ts,TranslationEditor key list and save semantics flags saved keys whose target disappeared,passed
+client,client/test/translationEditor.test.ts,TranslationEditor key list and save semantics validates the locale tag with a field-pointing message,passed
+client,client/test/v1Features.test.ts,v1 client features persists bounded column widths and removes stale field keys,passed
+client,client/test/v1Features.test.ts,v1 client features renders multiline strings as a textarea and preserves blank lines,passed
+client,client/test/v1Features.test.ts,v1 client features accepts only safe internal login redirects,passed
+client,client/test/v1Features.test.ts,v1 client features confirms before running a deeplink Function and sends only last arg.* values,passed

@@ -1,0 +1,1265 @@
+{
+  "count": 126,
+  "items": [
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/system/ai-tokens",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/system/ai-tokens",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/system/ai-tokens/:id/revoke",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/v1/ai/capabilities",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/v1/ai/schemas/artifact",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/v1/ai/schemas/change-set",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/v1/ai/workspace",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/v1/ai/change-sets/validate",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/v1/ai/proposals",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/designer/ai-proposals",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/designer/ai-proposals/:id/approve",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/designer/ai-proposals/:id/reject",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "DELETE",
+      "Emu and Formalys path": "/api/designer/ai-proposals/:id",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/system/app-data",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/system/app-data/:app/export",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/system/app-data/:app/import/preview",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/system/app-data/:app/import/replace",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "DELETE",
+      "Emu and Formalys path": "/api/system/app-data/:app",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/system/apps-models",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "PUT",
+      "Emu and Formalys path": "/api/system/licenses/customer",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/system/licenses/vendors",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/system/licenses/import",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/system/archive/policies",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/system/data-jobs",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "PUT",
+      "Emu and Formalys path": "/api/system/archive/policies/:entity",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "DELETE",
+      "Emu and Formalys path": "/api/system/archive/policies/:entity",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/system/archive/:entity/preview",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/system/archive/:entity/run",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/system/archive/documents",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/system/archive/documents/:archiveId",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/system/archive/documents/:archiveId/files/:attachmentId",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/system/archive/documents/:archiveId/restore",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/system/storage",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/attachments/:table/:id",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/attachments/:table/:id/file",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/attachments/:table/:id/note",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/attachments/:table/:id/url",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/attachments/:attachmentId/download",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/attachments/:attachmentId/preview",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "DELETE",
+      "Emu and Formalys path": "/api/attachments/:attachmentId",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/data-entities/:name/export",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/data-entities/:name/import/preview",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/data-entities/:name/import/commit",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/data-entities/jobs/:jobId/errors",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/designer/artifacts",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/designer/catalog",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/designer/customization/:kind/:name",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/designer/capabilities",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/designer/translations/diagnostics",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/designer/reports/validate",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/designer/snapshot",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/designer/packages/app/:app/export",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/designer/packages/model/:app/:model/export",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/designer/packages/models/:app/export",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/designer/packages/import/preview",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/designer/change-sets/validate",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/designer/change-sets/apply",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/designer/orphans/:table/purge",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/designer/artifacts",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "PUT",
+      "Emu and Formalys path": "/api/designer/artifacts/:kind/:name",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "DELETE",
+      "Emu and Formalys path": "/api/designer/artifacts/:kind/:name",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "PUT",
+      "Emu and Formalys path": "/api/designer/artifacts/model/:app/:model",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "DELETE",
+      "Emu and Formalys path": "/api/designer/artifacts/model/:app/:model",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/designer/reload",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/fonts",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/system/fonts/settings",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "PUT",
+      "Emu and Formalys path": "/api/system/fonts/settings",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/system/fonts/catalog",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/system/fonts/:family/install",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "DELETE",
+      "Emu and Formalys path": "/api/system/fonts/:family",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/fonts/:family/:variant",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/data/:table/export",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/data/:table/import/preview",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/data/:table/import/commit",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/system/integrations/smtp",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "PUT",
+      "Emu and Formalys path": "/api/system/integrations/smtp",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/system/integrations/smtp/verify",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/system/integrations/smtp/test",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/navigation/preferences",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/navigation/recent",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "PUT",
+      "Emu and Formalys path": "/api/navigation/favorites/:menuName/:itemId",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/report/:name/pdf",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/health",
+      "Proposed mapping": "Anonymous, no identity or credentials",
+      "Scope": "mode and setup state; Access assertion except health",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Unsupported method on public probe or invalid input; no writes",
+      "Negative": "No identity disclosure; wrong credentials or closed setup where applicable",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/setup/status",
+      "Proposed mapping": "Return mode and pending flag only. No owner details",
+      "Scope": "mode and setup state; Access assertion except health",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Unsupported method on public probe or invalid input; no writes",
+      "Negative": "No identity disclosure; wrong credentials or closed setup where applicable",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/setup/complete",
+      "Proposed mapping": "One-time local code + configured email + password only. Reject closed setup and SSO",
+      "Scope": "mode and setup state; Access assertion except health",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Unsupported method on public probe or invalid input; no writes",
+      "Negative": "No identity disclosure; wrong credentials or closed setup where applicable",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/login",
+      "Proposed mapping": "Local email replaces username. Reject key login and SSO mode",
+      "Scope": "mode and setup state; Access assertion except health",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Unsupported method on public probe or invalid input; no writes",
+      "Negative": "No identity disclosure; wrong credentials or closed setup where applicable",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/logout",
+      "Proposed mapping": "Clear local session and cookies. Access provider logout remains separate",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/me",
+      "Proposed mapping": "Bound account email, mode, owner flag and grants",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "PATCH",
+      "Emu and Formalys path": "/api/me/locale",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/metadata",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/action/:name",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/data/:table/drafts",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/data/:table/drafts/:token/save",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/data/:table",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/data/:table/:id",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/data/:table",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "PATCH",
+      "Emu and Formalys path": "/api/data/:table/:id",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "DELETE",
+      "Emu and Formalys path": "/api/data/:table/:id",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/system/database/diagnostics",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/system/info",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/system/update/latest",
+      "Proposed mapping": "Signed runner check",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/system/update/status",
+      "Proposed mapping": "Signed runner status and receipt",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/system/update",
+      "Proposed mapping": "Explicit signed bundle staging/apply. Require update grant and confirmation",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/system/backup/export",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/system/backup/validate",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/system/backup/restore/preview",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/system/backup/restore",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/system/backup/restore/status",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/system/security/catalog",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/system/security/users",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/system/security/access-revocations",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/system/security/customize-review",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/system/security/users/:id/unlock",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/system/security/users",
+      "Proposed mapping": "Email identity, separate grants, no owner mutation via user routes",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "PATCH",
+      "Emu and Formalys path": "/api/system/security/users/:id",
+      "Proposed mapping": "Email identity, separate grants, no owner mutation via user routes",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "DELETE",
+      "Emu and Formalys path": "/api/system/security/users/:id",
+      "Proposed mapping": "Email identity, separate grants, no owner mutation via user routes",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/system/security/users/:id/reset-password",
+      "Proposed mapping": "Local only, admin reset with session revocation",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/account/change-password",
+      "Proposed mapping": "Local only, verify current password, invalidate other sessions",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/views/:name/schema",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/views/:name/data",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/views/:name/export",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/system/data-validation-report",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/charts/:name",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "resolve referenced objects and check every owning app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "GET",
+      "Emu and Formalys path": "/api/system/view-tokens",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/system/view-tokens",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    },
+    {
+      "Method": "POST",
+      "Emu and Formalys path": "/api/system/view-tokens/:id/revoke",
+      "Proposed mapping": "Same contract as pinned Emu",
+      "Scope": "instance/account permission plus any targeted app",
+      "Positive": "Assert response and persisted effects against reference or mapping",
+      "Error": "Invalid input or absent target, no mutation",
+      "Negative": "No valid principal/token and insufficient grants, no leaked data or changes",
+      "Evidence": "pending"
+    }
+  ]
+}

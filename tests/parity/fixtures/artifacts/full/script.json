@@ -1,0 +1,9 @@
+{
+  "kind": "script",
+  "name": "PAR_SalesOrderScript",
+  "app": "Sales",
+  "model": "SalesCore",
+  "layer": "DEV",
+  "label": "Synthetic",
+  "code": "export function initValue(record) { record.paid = false; }\nexport function validateWrite() { return true; }"
+}

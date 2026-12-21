@@ -1,0 +1,100 @@
+[
+  {
+    "kind": "app",
+    "name": "Sales",
+    "label": "Sales",
+    "models": [
+      {
+        "name": "SysCore",
+        "layer": "SYS"
+      },
+      {
+        "name": "IsvCore",
+        "layer": "ISV"
+      },
+      {
+        "name": "LocCore",
+        "layer": "LOC"
+      },
+      {
+        "name": "DevCore",
+        "layer": "DEV"
+      },
+      {
+        "name": "CusCore",
+        "layer": "CUS"
+      }
+    ]
+  },
+  {
+    "kind": "table",
+    "name": "PAR_LayerCustomer",
+    "app": "Sales",
+    "model": "SysCore",
+    "layer": "SYS",
+    "fields": [
+      {
+        "name": "name",
+        "type": "string",
+        "mandatory": true
+      }
+    ]
+  },
+  {
+    "kind": "tableExtension",
+    "name": "PAR_LayerCustomerIsv",
+    "table": "PAR_LayerCustomer",
+    "app": "Sales",
+    "model": "IsvCore",
+    "layer": "ISV",
+    "fields": [
+      {
+        "name": "taxId",
+        "type": "string"
+      }
+    ]
+  },
+  {
+    "kind": "tableExtension",
+    "name": "PAR_LayerCustomerLoc",
+    "table": "PAR_LayerCustomer",
+    "app": "Sales",
+    "model": "LocCore",
+    "layer": "LOC",
+    "fields": [
+      {
+        "name": "branch",
+        "type": "string"
+      }
+    ]
+  },
+  {
+    "kind": "tableExtension",
+    "name": "PAR_LayerCustomerDev",
+    "table": "PAR_LayerCustomer",
+    "app": "Sales",
+    "model": "DevCore",
+    "layer": "DEV",
+    "fields": [
+      {
+        "name": "note",
+        "type": "string",
+        "multiline": true
+      }
+    ]
+  },
+  {
+    "kind": "tableExtension",
+    "name": "PAR_LayerCustomerCus",
+    "table": "PAR_LayerCustomer",
+    "app": "Sales",
+    "model": "CusCore",
+    "layer": "CUS",
+    "fields": [
+      {
+        "name": "customerRef",
+        "type": "string"
+      }
+    ]
+  }
+]

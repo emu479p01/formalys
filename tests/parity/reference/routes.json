@@ -1,0 +1,887 @@
+{
+  "count": 126,
+  "items": [
+    {
+      "method": "DELETE",
+      "path": "/api/attachments/:attachmentId",
+      "source": "packages/server/src/attachments.ts",
+      "line": 288,
+      "receiver": "app"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/data/:table/:id",
+      "source": "packages/server/src/server.ts",
+      "line": 1126,
+      "receiver": "app"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/designer/ai-proposals/:id",
+      "source": "packages/server/src/aiApi.ts",
+      "line": 204,
+      "receiver": "app"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/designer/artifacts/:kind/:name",
+      "source": "packages/server/src/designer.ts",
+      "line": 809,
+      "receiver": "app"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/designer/artifacts/model/:app/:model",
+      "source": "packages/server/src/designer.ts",
+      "line": 889,
+      "receiver": "app"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/system/app-data/:app",
+      "source": "packages/server/src/appDataManagement.ts",
+      "line": 306,
+      "receiver": "app"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/system/archive/policies/:entity",
+      "source": "packages/server/src/archive.ts",
+      "line": 228,
+      "receiver": "app"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/system/fonts/:family",
+      "source": "packages/server/src/fontManager.ts",
+      "line": 131,
+      "receiver": "app"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/system/security/users/:id",
+      "source": "packages/server/src/userSecurity.ts",
+      "line": 201,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/attachments/:attachmentId/download",
+      "source": "packages/server/src/attachments.ts",
+      "line": 243,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/attachments/:attachmentId/preview",
+      "source": "packages/server/src/attachments.ts",
+      "line": 256,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/attachments/:table/:id",
+      "source": "packages/server/src/attachments.ts",
+      "line": 158,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/charts/:name",
+      "source": "packages/server/src/views.ts",
+      "line": 393,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/data-entities/:name/export",
+      "source": "packages/server/src/dataEntities.ts",
+      "line": 170,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/data-entities/jobs/:jobId/errors",
+      "source": "packages/server/src/dataEntities.ts",
+      "line": 232,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/data/:table",
+      "source": "packages/server/src/server.ts",
+      "line": 1073,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/data/:table/:id",
+      "source": "packages/server/src/server.ts",
+      "line": 1091,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/data/:table/export",
+      "source": "packages/server/src/importExport.ts",
+      "line": 182,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/designer/ai-proposals",
+      "source": "packages/server/src/aiApi.ts",
+      "line": 175,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/designer/artifacts",
+      "source": "packages/server/src/designer.ts",
+      "line": 316,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/designer/capabilities",
+      "source": "packages/server/src/designer.ts",
+      "line": 433,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/designer/catalog",
+      "source": "packages/server/src/designer.ts",
+      "line": 381,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/designer/customization/:kind/:name",
+      "source": "packages/server/src/designer.ts",
+      "line": 396,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/designer/packages/app/:app/export",
+      "source": "packages/server/src/designer.ts",
+      "line": 515,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/designer/packages/model/:app/:model/export",
+      "source": "packages/server/src/designer.ts",
+      "line": 525,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/designer/snapshot",
+      "source": "packages/server/src/designer.ts",
+      "line": 477,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/designer/translations/diagnostics",
+      "source": "packages/server/src/designer.ts",
+      "line": 448,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/fonts",
+      "source": "packages/server/src/fontManager.ts",
+      "line": 126,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/fonts/:family/:variant",
+      "source": "packages/server/src/fontManager.ts",
+      "line": 132,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/health",
+      "source": "packages/server/src/server.ts",
+      "line": 511,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/me",
+      "source": "packages/server/src/server.ts",
+      "line": 806,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/metadata",
+      "source": "packages/server/src/server.ts",
+      "line": 823,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/navigation/preferences",
+      "source": "packages/server/src/navigationPreferences.ts",
+      "line": 68,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/report/:name/pdf",
+      "source": "packages/server/src/reports.ts",
+      "line": 457,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/setup/status",
+      "source": "packages/server/src/server.ts",
+      "line": 680,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/system/ai-tokens",
+      "source": "packages/server/src/aiApi.ts",
+      "line": 113,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/system/app-data",
+      "source": "packages/server/src/appDataManagement.ts",
+      "line": 255,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/system/app-data/:app/export",
+      "source": "packages/server/src/appDataManagement.ts",
+      "line": 266,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/system/apps-models",
+      "source": "packages/server/src/appModels.ts",
+      "line": 6,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/system/archive/:entity/preview",
+      "source": "packages/server/src/archive.ts",
+      "line": 229,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/system/archive/documents",
+      "source": "packages/server/src/archive.ts",
+      "line": 239,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/system/archive/documents/:archiveId",
+      "source": "packages/server/src/archive.ts",
+      "line": 242,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/system/archive/documents/:archiveId/files/:attachmentId",
+      "source": "packages/server/src/archive.ts",
+      "line": 245,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/system/archive/policies",
+      "source": "packages/server/src/archive.ts",
+      "line": 208,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/system/backup/export",
+      "source": "packages/server/src/systemMaintenance.ts",
+      "line": 373,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/system/backup/restore/status",
+      "source": "packages/server/src/systemMaintenance.ts",
+      "line": 431,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/system/data-jobs",
+      "source": "packages/server/src/archive.ts",
+      "line": 216,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/system/data-validation-report",
+      "source": "packages/server/src/views.ts",
+      "line": 374,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/system/database/diagnostics",
+      "source": "packages/server/src/systemMaintenance.ts",
+      "line": 309,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/system/fonts/catalog",
+      "source": "packages/server/src/fontManager.ts",
+      "line": 129,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/system/fonts/settings",
+      "source": "packages/server/src/fontManager.ts",
+      "line": 127,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/system/info",
+      "source": "packages/server/src/systemMaintenance.ts",
+      "line": 328,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/system/integrations/smtp",
+      "source": "packages/server/src/integrationServices.ts",
+      "line": 292,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/system/security/access-revocations",
+      "source": "packages/server/src/userSecurity.ts",
+      "line": 124,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/system/security/catalog",
+      "source": "packages/server/src/userSecurity.ts",
+      "line": 109,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/system/security/customize-review",
+      "source": "packages/server/src/userSecurity.ts",
+      "line": 134,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/system/security/users",
+      "source": "packages/server/src/userSecurity.ts",
+      "line": 117,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/system/storage",
+      "source": "packages/server/src/archive.ts",
+      "line": 285,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/system/update/latest",
+      "source": "packages/server/src/systemMaintenance.ts",
+      "line": 334,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/system/update/status",
+      "source": "packages/server/src/systemMaintenance.ts",
+      "line": 342,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/system/view-tokens",
+      "source": "packages/server/src/views.ts",
+      "line": 403,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/ai/capabilities",
+      "source": "packages/server/src/aiApi.ts",
+      "line": 142,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/ai/schemas/artifact",
+      "source": "packages/server/src/aiApi.ts",
+      "line": 146,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/ai/schemas/change-set",
+      "source": "packages/server/src/aiApi.ts",
+      "line": 147,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/ai/workspace",
+      "source": "packages/server/src/aiApi.ts",
+      "line": 148,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/views/:name/data",
+      "source": "packages/server/src/views.ts",
+      "line": 284,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/views/:name/export",
+      "source": "packages/server/src/views.ts",
+      "line": 295,
+      "receiver": "app"
+    },
+    {
+      "method": "GET",
+      "path": "/api/views/:name/schema",
+      "source": "packages/server/src/views.ts",
+      "line": 277,
+      "receiver": "app"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/data/:table/:id",
+      "source": "packages/server/src/server.ts",
+      "line": 1114,
+      "receiver": "app"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/me/locale",
+      "source": "packages/server/src/server.ts",
+      "line": 811,
+      "receiver": "app"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/system/security/users/:id",
+      "source": "packages/server/src/userSecurity.ts",
+      "line": 178,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/account/change-password",
+      "source": "packages/server/src/userSecurity.ts",
+      "line": 235,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/action/:name",
+      "source": "packages/server/src/server.ts",
+      "line": 1045,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/attachments/:table/:id/file",
+      "source": "packages/server/src/attachments.ts",
+      "line": 166,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/attachments/:table/:id/note",
+      "source": "packages/server/src/attachments.ts",
+      "line": 226,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/attachments/:table/:id/url",
+      "source": "packages/server/src/attachments.ts",
+      "line": 234,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/data-entities/:name/import/commit",
+      "source": "packages/server/src/dataEntities.ts",
+      "line": 206,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/data-entities/:name/import/preview",
+      "source": "packages/server/src/dataEntities.ts",
+      "line": 198,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/data/:table",
+      "source": "packages/server/src/server.ts",
+      "line": 1099,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/data/:table/drafts",
+      "source": "packages/server/src/server.ts",
+      "line": 1061,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/data/:table/drafts/:token/save",
+      "source": "packages/server/src/server.ts",
+      "line": 1066,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/data/:table/import/commit",
+      "source": "packages/server/src/importExport.ts",
+      "line": 239,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/data/:table/import/preview",
+      "source": "packages/server/src/importExport.ts",
+      "line": 217,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/designer/ai-proposals/:id/approve",
+      "source": "packages/server/src/aiApi.ts",
+      "line": 184,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/designer/ai-proposals/:id/reject",
+      "source": "packages/server/src/aiApi.ts",
+      "line": 197,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/designer/artifacts",
+      "source": "packages/server/src/designer.ts",
+      "line": 692,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/designer/change-sets/apply",
+      "source": "packages/server/src/designer.ts",
+      "line": 644,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/designer/change-sets/validate",
+      "source": "packages/server/src/designer.ts",
+      "line": 628,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/designer/orphans/:table/purge",
+      "source": "packages/server/src/designer.ts",
+      "line": 675,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/designer/packages/import/preview",
+      "source": "packages/server/src/designer.ts",
+      "line": 553,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/designer/packages/models/:app/export",
+      "source": "packages/server/src/designer.ts",
+      "line": 539,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/designer/reload",
+      "source": "packages/server/src/designer.ts",
+      "line": 907,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/designer/reports/validate",
+      "source": "packages/server/src/designer.ts",
+      "line": 453,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/login",
+      "source": "packages/server/src/server.ts",
+      "line": 748,
+      "receiver": "signInScope"
+    },
+    {
+      "method": "POST",
+      "path": "/api/logout",
+      "source": "packages/server/src/server.ts",
+      "line": 799,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/navigation/recent",
+      "source": "packages/server/src/navigationPreferences.ts",
+      "line": 85,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/setup/complete",
+      "source": "packages/server/src/server.ts",
+      "line": 688,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/system/ai-tokens",
+      "source": "packages/server/src/aiApi.ts",
+      "line": 118,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/system/ai-tokens/:id/revoke",
+      "source": "packages/server/src/aiApi.ts",
+      "line": 136,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/system/app-data/:app/import/preview",
+      "source": "packages/server/src/appDataManagement.ts",
+      "line": 277,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/system/app-data/:app/import/replace",
+      "source": "packages/server/src/appDataManagement.ts",
+      "line": 295,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/system/archive/:entity/run",
+      "source": "packages/server/src/archive.ts",
+      "line": 230,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/system/archive/documents/:archiveId/restore",
+      "source": "packages/server/src/archive.ts",
+      "line": 248,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/system/backup/restore",
+      "source": "packages/server/src/systemMaintenance.ts",
+      "line": 407,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/system/backup/restore/preview",
+      "source": "packages/server/src/systemMaintenance.ts",
+      "line": 392,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/system/backup/validate",
+      "source": "packages/server/src/systemMaintenance.ts",
+      "line": 384,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/system/fonts/:family/install",
+      "source": "packages/server/src/fontManager.ts",
+      "line": 130,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/system/integrations/smtp/test",
+      "source": "packages/server/src/integrationServices.ts",
+      "line": 295,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/system/integrations/smtp/verify",
+      "source": "packages/server/src/integrationServices.ts",
+      "line": 294,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/system/licenses/import",
+      "source": "packages/server/src/appModels.ts",
+      "line": 31,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/system/licenses/vendors",
+      "source": "packages/server/src/appModels.ts",
+      "line": 28,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/system/security/users",
+      "source": "packages/server/src/userSecurity.ts",
+      "line": 158,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/system/security/users/:id/reset-password",
+      "source": "packages/server/src/userSecurity.ts",
+      "line": 219,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/system/security/users/:id/unlock",
+      "source": "packages/server/src/userSecurity.ts",
+      "line": 150,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/system/update",
+      "source": "packages/server/src/systemMaintenance.ts",
+      "line": 347,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/system/view-tokens",
+      "source": "packages/server/src/views.ts",
+      "line": 409,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/system/view-tokens/:id/revoke",
+      "source": "packages/server/src/views.ts",
+      "line": 431,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/ai/change-sets/validate",
+      "source": "packages/server/src/aiApi.ts",
+      "line": 160,
+      "receiver": "app"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/ai/proposals",
+      "source": "packages/server/src/aiApi.ts",
+      "line": 166,
+      "receiver": "app"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/designer/artifacts/:kind/:name",
+      "source": "packages/server/src/designer.ts",
+      "line": 727,
+      "receiver": "app"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/designer/artifacts/model/:app/:model",
+      "source": "packages/server/src/designer.ts",
+      "line": 838,
+      "receiver": "app"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/navigation/favorites/:menuName/:itemId",
+      "source": "packages/server/src/navigationPreferences.ts",
+      "line": 113,
+      "receiver": "app"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/system/archive/policies/:entity",
+      "source": "packages/server/src/archive.ts",
+      "line": 217,
+      "receiver": "app"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/system/fonts/settings",
+      "source": "packages/server/src/fontManager.ts",
+      "line": 128,
+      "receiver": "app"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/system/integrations/smtp",
+      "source": "packages/server/src/integrationServices.ts",
+      "line": 293,
+      "receiver": "app"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/system/licenses/customer",
+      "source": "packages/server/src/appModels.ts",
+      "line": 25,
+      "receiver": "app"
+    }
+  ]
+}

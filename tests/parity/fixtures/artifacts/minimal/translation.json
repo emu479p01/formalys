@@ -1,0 +1,8 @@
+{
+  "kind": "translation",
+  "name": "PAR_SalesTh",
+  "locale": "th",
+  "resources": {
+    "table.PAR_Customer.label": "ลูกค้า"
+  }
+}

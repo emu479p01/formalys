@@ -1,0 +1,463 @@
+{
+  "count": 27,
+  "items": [
+    {
+      "kind": "app",
+      "required": [
+        "kind",
+        "name"
+      ],
+      "optional": [
+        "label",
+        "defaultLocale",
+        "icon",
+        "dependsOn",
+        "models"
+      ]
+    },
+    {
+      "kind": "table",
+      "required": [
+        "kind",
+        "name",
+        "fields"
+      ],
+      "optional": [
+        "app",
+        "model",
+        "layer",
+        "label",
+        "titleField",
+        "indexes"
+      ]
+    },
+    {
+      "kind": "translation",
+      "required": [
+        "kind",
+        "name",
+        "locale",
+        "resources"
+      ],
+      "optional": [
+        "app",
+        "model",
+        "layer",
+        "label"
+      ]
+    },
+    {
+      "kind": "dataEntity",
+      "required": [
+        "kind",
+        "name",
+        "rootTable",
+        "businessKey",
+        "fields"
+      ],
+      "optional": [
+        "app",
+        "model",
+        "layer",
+        "label",
+        "lines",
+        "archiveEligible",
+        "businessDateField"
+      ]
+    },
+    {
+      "kind": "dataEntityExtension",
+      "required": [
+        "kind",
+        "name",
+        "dataEntity"
+      ],
+      "optional": [
+        "app",
+        "model",
+        "layer",
+        "label",
+        "fields",
+        "lines",
+        "lineExtensions"
+      ]
+    },
+    {
+      "kind": "enum",
+      "required": [
+        "kind",
+        "name",
+        "values"
+      ],
+      "optional": [
+        "app",
+        "model",
+        "layer",
+        "label"
+      ]
+    },
+    {
+      "kind": "form",
+      "required": [
+        "kind",
+        "name",
+        "table"
+      ],
+      "optional": [
+        "app",
+        "model",
+        "layer",
+        "label",
+        "actions",
+        "listFields",
+        "filterFields",
+        "groups",
+        "charts",
+        "lines"
+      ]
+    },
+    {
+      "kind": "menu",
+      "required": [
+        "kind",
+        "name",
+        "items"
+      ],
+      "optional": [
+        "app",
+        "model",
+        "layer",
+        "label"
+      ]
+    },
+    {
+      "kind": "privilege",
+      "required": [
+        "kind",
+        "name"
+      ],
+      "optional": [
+        "app",
+        "model",
+        "layer",
+        "label",
+        "tablePermissions",
+        "forms",
+        "functions",
+        "reports",
+        "views"
+      ]
+    },
+    {
+      "kind": "duty",
+      "required": [
+        "kind",
+        "name",
+        "privileges"
+      ],
+      "optional": [
+        "app",
+        "model",
+        "layer",
+        "label"
+      ]
+    },
+    {
+      "kind": "role",
+      "required": [
+        "kind",
+        "name"
+      ],
+      "optional": [
+        "app",
+        "model",
+        "layer",
+        "label",
+        "duties",
+        "privileges"
+      ]
+    },
+    {
+      "kind": "tableExtension",
+      "required": [
+        "kind",
+        "name",
+        "table"
+      ],
+      "optional": [
+        "app",
+        "model",
+        "layer",
+        "label",
+        "fields",
+        "indexes",
+        "fieldOverrides"
+      ]
+    },
+    {
+      "kind": "formExtension",
+      "required": [
+        "kind",
+        "name",
+        "form"
+      ],
+      "optional": [
+        "app",
+        "model",
+        "layer",
+        "label",
+        "listFields",
+        "filterFields",
+        "groups",
+        "charts",
+        "actions",
+        "lines",
+        "lineOverrides",
+        "elementOverrides"
+      ]
+    },
+    {
+      "kind": "menuExtension",
+      "required": [
+        "kind",
+        "name",
+        "menu"
+      ],
+      "optional": [
+        "app",
+        "model",
+        "layer",
+        "label",
+        "items",
+        "insertions",
+        "itemOverrides"
+      ]
+    },
+    {
+      "kind": "enumExtension",
+      "required": [
+        "kind",
+        "name",
+        "enum",
+        "values"
+      ],
+      "optional": [
+        "app",
+        "model",
+        "layer",
+        "label",
+        "valueOverrides"
+      ]
+    },
+    {
+      "kind": "privilegeExtension",
+      "required": [
+        "kind",
+        "name",
+        "privilege"
+      ],
+      "optional": [
+        "app",
+        "model",
+        "layer",
+        "label",
+        "tablePermissions",
+        "forms",
+        "functions",
+        "reports",
+        "views"
+      ]
+    },
+    {
+      "kind": "dutyExtension",
+      "required": [
+        "kind",
+        "name",
+        "duty"
+      ],
+      "optional": [
+        "app",
+        "model",
+        "layer",
+        "label",
+        "privileges"
+      ]
+    },
+    {
+      "kind": "roleExtension",
+      "required": [
+        "kind",
+        "name",
+        "role"
+      ],
+      "optional": [
+        "app",
+        "model",
+        "layer",
+        "label",
+        "duties",
+        "privileges"
+      ]
+    },
+    {
+      "kind": "script",
+      "required": [
+        "kind",
+        "name",
+        "code"
+      ],
+      "optional": [
+        "app",
+        "model",
+        "layer",
+        "label"
+      ]
+    },
+    {
+      "kind": "scriptExtension",
+      "required": [
+        "kind",
+        "name",
+        "script",
+        "code"
+      ],
+      "optional": [
+        "app",
+        "model",
+        "layer",
+        "label"
+      ]
+    },
+    {
+      "kind": "function",
+      "required": [
+        "kind",
+        "name",
+        "code"
+      ],
+      "optional": [
+        "app",
+        "model",
+        "layer",
+        "label",
+        "imageInput",
+        "executionMode",
+        "privileges"
+      ]
+    },
+    {
+      "kind": "functionExtension",
+      "required": [
+        "kind",
+        "name",
+        "function",
+        "code"
+      ],
+      "optional": [
+        "app",
+        "model",
+        "layer",
+        "label"
+      ]
+    },
+    {
+      "kind": "report",
+      "required": [
+        "kind",
+        "name",
+        "dataSource",
+        "bands"
+      ],
+      "optional": [
+        "app",
+        "model",
+        "layer",
+        "label",
+        "defaultFont",
+        "privileges",
+        "layoutVersion",
+        "designUnit",
+        "assets",
+        "page",
+        "lineSources",
+        "parameters"
+      ]
+    },
+    {
+      "kind": "view",
+      "required": [
+        "kind",
+        "name",
+        "source",
+        "columns"
+      ],
+      "optional": [
+        "app",
+        "model",
+        "layer",
+        "label",
+        "joins",
+        "parameters",
+        "filters",
+        "groupBy",
+        "orderBy"
+      ]
+    },
+    {
+      "kind": "viewExtension",
+      "required": [
+        "kind",
+        "name",
+        "view"
+      ],
+      "optional": [
+        "app",
+        "model",
+        "layer",
+        "label",
+        "joins",
+        "columns",
+        "filters",
+        "orderBy",
+        "columnOverrides"
+      ]
+    },
+    {
+      "kind": "chart",
+      "required": [
+        "kind",
+        "name",
+        "type",
+        "view",
+        "measures"
+      ],
+      "optional": [
+        "app",
+        "model",
+        "layer",
+        "label",
+        "dimension",
+        "legend",
+        "stacked"
+      ]
+    },
+    {
+      "kind": "chartExtension",
+      "required": [
+        "kind",
+        "name",
+        "chart"
+      ],
+      "optional": [
+        "app",
+        "model",
+        "layer",
+        "label",
+        "measures",
+        "legend",
+        "stacked",
+        "measureOverrides"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "kind": "duty",
+  "name": "PAR_SalesDuty",
+  "privileges": [
+    "PAR_SalesRead"
+  ]
+}

@@ -1,0 +1,43 @@
+{
+  "kind": "menuExtension",
+  "name": "PAR_SalesMenuCus",
+  "menu": "PAR_SalesMenu",
+  "app": "Sales",
+  "model": "SalesCus",
+  "layer": "CUS",
+  "label": "Customer menu",
+  "items": [
+    {
+      "id": "customer-home",
+      "label": "Customer home",
+      "target": {
+        "type": "form",
+        "name": "PAR_SalesOrderForm"
+      }
+    }
+  ],
+  "insertions": [
+    {
+      "path": [
+        "sales-root"
+      ],
+      "items": [
+        {
+          "id": "posted",
+          "label": "Posted",
+          "target": {
+            "type": "form",
+            "name": "PAR_SalesOrderForm"
+          }
+        }
+      ]
+    }
+  ],
+  "itemOverrides": [
+    {
+      "targetId": "orders",
+      "label": "ใบขาย",
+      "visible": true
+    }
+  ]
+}

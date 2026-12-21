@@ -1,0 +1,13 @@
+{
+  "kind": "translation",
+  "name": "PAR_SalesThTH",
+  "app": "Sales",
+  "model": "SalesCore",
+  "layer": "DEV",
+  "label": "Synthetic",
+  "locale": "th-TH",
+  "resources": {
+    "table.PAR_SalesOrder.label": "ใบขาย",
+    "form.PAR_SalesOrderForm.label": "ใบขาย"
+  }
+}

@@ -1,0 +1,19 @@
+﻿Kit,Env,Mode,Before sign-in,After setup and restart,Business objects,After provisioning,Status
+Home,DEV,local,one owner via password file; separate code flow starts pending,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
+Home,DEV,access,pending; reject wrong email and race two claims,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
+Home,DEV,oidc,pending; reject wrong email and race two claims,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
+Home,UAT,local,one owner via password file; separate code flow starts pending,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
+Home,UAT,access,pending; reject wrong email and race two claims,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
+Home,UAT,oidc,pending; reject wrong email and race two claims,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
+Home,PROD,local,one owner via password file; separate code flow starts pending,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
+Home,PROD,access,pending; reject wrong email and race two claims,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
+Home,PROD,oidc,pending; reject wrong email and race two claims,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
+Compose,DEV,local,one owner via password file; separate code flow starts pending,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
+Compose,DEV,access,pending; reject wrong email and race two claims,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
+Compose,DEV,oidc,pending; reject wrong email and race two claims,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
+Compose,UAT,local,one owner via password file; separate code flow starts pending,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
+Compose,UAT,access,pending; reject wrong email and race two claims,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
+Compose,UAT,oidc,pending; reject wrong email and race two claims,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
+Compose,PROD,local,one owner via password file; separate code flow starts pending,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
+Compose,PROD,access,pending; reject wrong email and race two claims,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
+Compose,PROD,oidc,pending; reject wrong email and race two claims,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
