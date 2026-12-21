@@ -280,9 +280,20 @@ fn persist_artifacts(tx: &Transaction<'_>, artifacts: &[Value]) -> rusqlite::Res
 fn record_orphans(tx: &Transaction<'_>, preview: &ChangeSetPreview) -> rusqlite::Result<()> {
     for effect in &preview.schema_effects {
         if effect.effect_type == "orphan-table" {
+            let app = preview.diff.iter().find_map(|item| {
+                if item.op == "delete" && item.kind == "table" && item.name == effect.target {
+                    item.before
+                        .as_ref()
+                        .and_then(|before| before.get("app"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                } else {
+                    None
+                }
+            });
             tx.execute(
-                "INSERT OR IGNORE INTO FW_OrphanTable(name, app) VALUES(?1, NULL)",
-                params![effect.target],
+                "INSERT OR IGNORE INTO FW_OrphanTable(name, app) VALUES(?1, ?2)",
+                params![effect.target, app],
             )?;
         }
         if effect.effect_type == "create-table" {

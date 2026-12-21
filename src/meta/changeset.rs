@@ -200,7 +200,7 @@ pub fn preview_change_set(
                         && artifact.get("name").and_then(Value::as_str) == Some(name)
                 });
                 schema_effects.push(SchemaEffect {
-                    effect_type: if (kind == "table" && !table_still_present) || kind == "app" {
+                    effect_type: if kind == "table" && !table_still_present {
                         "orphan-table".into()
                     } else {
                         "metadata-only".into()

@@ -1012,17 +1012,34 @@ async fn purge_orphan(
             if !caller.is_owner {
                 return Err(ApiError::forbidden());
             }
-            if table.starts_with("FW_") {
+            if db_state.instance.environment != crate::access::Environment::Dev {
+                return Err(ApiError::forbidden());
+            }
+            if !is_table_ident(&table) || is_protected_table(&table) {
                 return Err(ApiError::invalid(
                     "framework",
                     "Framework tables cannot be purged",
                 ));
             }
-            let registry = load_registry(&db_state, db)?;
-            if registry.table(&table).is_some() {
+            let stored = store(&db_state).load(db)?;
+            if stored.iter().any(|artifact| {
+                artifact.get("kind").and_then(Value::as_str) == Some("table")
+                    && artifact.get("name").and_then(Value::as_str) == Some(table.as_str())
+            }) {
                 return Err(ApiError::conflict(
                     "active",
                     "The table is still active metadata and cannot be purged",
+                ));
+            }
+            let orphaned: i64 = db.query_row(
+                "SELECT count(*) FROM FW_OrphanTable WHERE name = ?1",
+                [&table],
+                |row| row.get(0),
+            )?;
+            if orphaned == 0 {
+                return Err(ApiError::invalid(
+                    "orphan",
+                    "Only recorded orphan tables can be purged",
                 ));
             }
             if body.confirmation.as_deref() != Some(table.as_str()) {
@@ -1031,12 +1048,34 @@ async fn purge_orphan(
                     format!("Type '{table}' to confirm permanent data deletion"),
                 ));
             }
-            let ident = table.replace('"', "");
-            let _ = db.execute(&format!("DROP TABLE IF EXISTS \"{ident}\""), []);
-            db.execute("DELETE FROM FW_OrphanTable WHERE name = ?1", [&table])?;
+            let tx = db.transaction()?;
+            let app: Option<String> = tx.query_row(
+                "SELECT app FROM FW_OrphanTable WHERE name = ?1",
+                [&table],
+                |row| row.get(0),
+            )?;
+            tx.execute(&format!("DROP TABLE IF EXISTS \"{table}\""), [])?;
+            tx.execute("DELETE FROM FW_OrphanTable WHERE name = ?1", [&table])?;
+            tx.execute(
+                "INSERT INTO FW_Audit(account_id, app, operation, revision, outcome) VALUES(?1, ?2, 'metadata.purge', (SELECT revision FROM FW_Revision WHERE id=1), 'success')",
+                rusqlite::params![caller.account_id, app],
+            )?;
+            tx.commit()?;
             Ok(Json(json!({ "ok": true, "droppedTables": [table] })))
         })
         .await
+}
+
+fn is_table_ident(name: &str) -> bool {
+    let mut chars = name.chars();
+    matches!(chars.next(), Some(first) if first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn is_protected_table(name: &str) -> bool {
+    name.starts_with("FW_")
+        || name.eq_ignore_ascii_case("web_identity")
+        || name.starts_with("sqlite_")
 }
 
 fn apply_candidate(
@@ -1072,7 +1111,7 @@ fn apply_candidate(
         diagnostics: vec![],
         registry_errors: vec![],
         warnings: vec![],
-        diff: vec![],
+        diff: artifact_diff(&before, &after),
         schema_effects: schema_effects(&before, &after),
         destructive: false,
         candidate_artifacts: after,
@@ -1081,6 +1120,44 @@ fn apply_candidate(
         .apply(db, caller.account_id, "designer", &change_set, &preview)
         .map_err(|_| ApiError::internal())?;
     Ok(())
+}
+
+fn artifact_diff(before: &[Value], after: &[Value]) -> Vec<meta::ArtifactDiff> {
+    let mut diff = Vec::new();
+    for artifact in before {
+        let Some(id) = ArtifactId::of(artifact) else {
+            continue;
+        };
+        if !after.iter().any(|item| ArtifactId::of(item).as_ref() == Some(&id)) {
+            diff.push(meta::ArtifactDiff {
+                op: "delete".into(),
+                kind: id.kind.clone(),
+                name: id.name.clone(),
+                high_risk: Some(id.kind == "table" || id.kind == "app" || is_executable_kind(&id.kind)),
+                before: Some(json!({ "app": id.app, "model": id.model })),
+                after: None,
+            });
+        }
+    }
+    for artifact in after {
+        let Some(id) = ArtifactId::of(artifact) else {
+            continue;
+        };
+        let existed = before
+            .iter()
+            .any(|item| ArtifactId::of(item).as_ref() == Some(&id));
+        if !existed {
+            diff.push(meta::ArtifactDiff {
+                op: "create".into(),
+                kind: id.kind.clone(),
+                name: id.name.clone(),
+                high_risk: Some(is_executable_kind(&id.kind)),
+                before: None,
+                after: Some(json!({ "app": id.app, "model": id.model })),
+            });
+        }
+    }
+    diff
 }
 
 fn schema_effects(before: &[Value], after: &[Value]) -> Vec<meta::SchemaEffect> {

@@ -538,6 +538,125 @@ async fn preview_cap_is_three_per_account() {
 }
 
 #[tokio::test]
+async fn purge_orphan_protects_system_tables_and_requires_dev_orphan_row() {
+    let h = harness("DEV");
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(sales_app()),
+    )
+    .await;
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(sales_table()),
+    )
+    .await;
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/designer/orphans/web_identity/purge",
+        Some(owner()),
+        Some(json!({"confirmation":"web_identity"})),
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK, "{body}");
+    let db = rusqlite::Connection::open(h.dir.join("web.db")).unwrap();
+    let identity: i64 = db
+        .query_row("SELECT count(*) FROM web_identity", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(identity, 1);
+
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/designer/orphans/SALES_Customer/purge",
+        Some(owner()),
+        Some(json!({"confirmation":"SALES_Customer"})),
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK, "{body}");
+
+    let (status, _) = send(
+        &h.app,
+        "DELETE",
+        "/api/designer/artifacts/table/SALES_Customer",
+        Some(owner()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let orphan_app: Option<String> = db
+        .query_row(
+            "SELECT app FROM FW_OrphanTable WHERE name = 'SALES_Customer'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(orphan_app.as_deref(), Some("sales"));
+
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/designer/orphans/SALES_Customer/purge",
+        Some(owner()),
+        Some(json!({"confirmation":"SALES_Customer"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let remaining: i64 = db
+        .query_row(
+            "SELECT count(*) FROM FW_OrphanTable WHERE name = 'SALES_Customer'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(remaining, 0);
+    let audit: i64 = db
+        .query_row(
+            "SELECT count(*) FROM FW_Audit WHERE operation = 'metadata.purge'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(audit, 1);
+}
+
+#[tokio::test]
+async fn purge_orphan_is_refused_outside_dev() {
+    let h = harness("UAT");
+    let db = rusqlite::Connection::open(h.dir.join("web.db")).unwrap();
+    db.execute(
+        "INSERT INTO FW_OrphanTable(name, app) VALUES('SALES_Gone', 'sales')",
+        [],
+    )
+    .unwrap();
+    db.execute("CREATE TABLE SALES_Gone (id INTEGER)", [])
+        .unwrap();
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/designer/orphans/SALES_Gone/purge",
+        Some(owner()),
+        Some(json!({"confirmation":"SALES_Gone"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let still: i64 = db
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='SALES_Gone'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(still, 1);
+}
+
+#[tokio::test]
 async fn model_put_and_artifact_move_rules() {
     let h = harness("DEV");
     send(
