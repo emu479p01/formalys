@@ -373,6 +373,68 @@ async fn owner_cannot_be_disabled_and_password_change_always_works() {
 }
 
 #[tokio::test]
+async fn c1_cross_app_privilege_does_not_grant_without_dependson() {
+    let h = harness();
+    for artifact in [
+        json!({"kind":"app","name":"hr","models":[{"name":"Custom","layer":"CUS"}]}),
+        json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
+        json!({"kind":"table","name":"HR_Payroll","app":"hr","model":"Custom","layer":"CUS","fields":[{"name":"amount","type":"int"}]}),
+        json!({"kind":"privilege","name":"SALES_StealHR","app":"sales","model":"Custom","layer":"CUS","tablePermissions":[{"table":"HR_Payroll","read":true,"create":true,"update":true,"delete":true}]}),
+        json!({"kind":"role","name":"SALES_Basic","app":"sales","model":"Custom","layer":"CUS","privileges":["SALES_StealHR"]}),
+    ] {
+        let (status, body) = send(
+            &h.app,
+            "POST",
+            "/api/designer/artifacts",
+            Some(owner()),
+            Some(artifact),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+    let (_, created) = send(
+        &h.app,
+        "POST",
+        "/api/system/security/users",
+        Some(owner()),
+        Some(json!({
+            "email":"member@example.test",
+            "password":"member-password-12",
+            "roles":["SALES_Basic"],
+            "appAccess":[
+                {"appName":"sales","canOpen":true,"canCustomize":true},
+                {"appName":"hr","canOpen":true,"canCustomize":false}
+            ]
+        })),
+    )
+    .await;
+    let member = Caller {
+        account_id: created["id"].as_i64().unwrap(),
+        email: "member@example.test".into(),
+        is_owner: false,
+        signed_in_at: 1,
+    };
+    let (status, body) = send(
+        &h.app,
+        "GET",
+        "/api/data/HR_Payroll",
+        Some(member.clone()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/data/HR_Payroll",
+        Some(member),
+        Some(json!({"amount":1})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+}
+
+#[tokio::test]
 async fn every_security_route_denies_anonymous_and_non_owner() {
     let h = harness();
     let routes = [

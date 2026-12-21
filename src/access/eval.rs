@@ -114,26 +114,44 @@ pub fn effective(registry: &Registry, role_names: &[String]) -> Effective {
         let Some(role) = registry.role(role_name) else {
             continue;
         };
+        let role_app = role.app.as_deref().unwrap_or("");
         for duty_name in role.duties.iter().flatten() {
             if let Some(duty) = registry.duty(duty_name) {
+                if !covers(registry, role_app, duty.app.as_deref().unwrap_or("")) {
+                    continue;
+                }
                 for priv_name in &duty.privileges {
-                    apply_privilege(registry, priv_name, &mut out);
+                    apply_privilege(registry, role_app, priv_name, &mut out);
                 }
             }
         }
         for priv_name in role.privileges.iter().flatten() {
-            apply_privilege(registry, priv_name, &mut out);
+            apply_privilege(registry, role_app, priv_name, &mut out);
         }
     }
     out
 }
 
-fn apply_privilege(registry: &Registry, name: &str, out: &mut Effective) {
+fn covers(registry: &Registry, grant_app: &str, object_app: &str) -> bool {
+    !grant_app.is_empty()
+        && !object_app.is_empty()
+        && registry.app_depends_on(grant_app, object_app)
+}
+
+fn apply_privilege(registry: &Registry, role_app: &str, name: &str, out: &mut Effective) {
     let Some(priv_) = registry.privilege(name) else {
         return;
     };
+    let priv_app = priv_.app.as_deref().unwrap_or("");
     out.privileges.insert(name.to_string());
     for perm in priv_.table_permissions.iter().flatten() {
+        let object_app = registry
+            .table(&perm.table)
+            .and_then(|table| table.app.as_deref())
+            .unwrap_or("");
+        if !covers(registry, priv_app, object_app) || !covers(registry, role_app, object_app) {
+            continue;
+        }
         let ops = out.tables.entry(perm.table.clone()).or_default();
         if perm.read == Some(true) {
             ops.insert("read");
@@ -149,16 +167,40 @@ fn apply_privilege(registry: &Registry, name: &str, out: &mut Effective) {
         }
     }
     for form in priv_.forms.iter().flatten() {
-        out.forms.insert(form.clone());
+        let object_app = registry
+            .form(form)
+            .and_then(|item| item.app.as_deref())
+            .unwrap_or("");
+        if covers(registry, priv_app, object_app) && covers(registry, role_app, object_app) {
+            out.forms.insert(form.clone());
+        }
     }
     for name in priv_.functions.iter().flatten() {
-        out.functions.insert(name.clone());
+        let object_app = registry
+            .function(name)
+            .and_then(|item| item.app.as_deref())
+            .unwrap_or("");
+        if covers(registry, priv_app, object_app) && covers(registry, role_app, object_app) {
+            out.functions.insert(name.clone());
+        }
     }
     for name in priv_.reports.iter().flatten() {
-        out.reports.insert(name.clone());
+        let object_app = registry
+            .report(name)
+            .and_then(|item| item.app.as_deref())
+            .unwrap_or("");
+        if covers(registry, priv_app, object_app) && covers(registry, role_app, object_app) {
+            out.reports.insert(name.clone());
+        }
     }
     for name in priv_.views.iter().flatten() {
-        out.views.insert(name.clone());
+        let object_app = registry
+            .view(name)
+            .and_then(|item| item.app.as_deref())
+            .unwrap_or("");
+        if covers(registry, priv_app, object_app) && covers(registry, role_app, object_app) {
+            out.views.insert(name.clone());
+        }
     }
 }
 
