@@ -360,6 +360,56 @@ async fn apply_requires_confirmation_and_preview_belongs_to_one_account() {
 }
 
 #[tokio::test]
+async fn change_set_validate_and_report_validate_keep_semantic_errors() {
+    let h = harness("DEV");
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(sales_app()),
+    )
+    .await;
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(sales_table()),
+    )
+    .await;
+    let (_, snapshot) = send(&h.app, "GET", "/api/designer/snapshot", Some(owner()), None).await;
+    let change = json!({
+        "version": 1,
+        "baseRevision": snapshot["revision"],
+        "source": "designer",
+        "operations": [{"op":"upsert","kind":"table","name":"SALES_Order","artifact":{"kind":"table","name":"SALES_Order","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"status","type":"enum","enumName":"SALES_Missing"}]}}]
+    });
+    let (status, preview) = send(
+        &h.app,
+        "POST",
+        "/api/designer/change-sets/validate",
+        Some(owner()),
+        Some(change),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{preview}");
+    assert_eq!(preview["valid"], false);
+    assert!(preview["previewId"].is_null());
+
+    let (status, report) = send(
+        &h.app,
+        "POST",
+        "/api/designer/reports/validate",
+        Some(owner()),
+        Some(json!({"artifact":{"kind":"report","name":"SALES_BadReport","app":"sales","model":"Custom","layer":"CUS","dataSource":"SALES_Missing","bands":[{"type":"body","elements":[]}]}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(report["valid"], false);
+}
+
+#[tokio::test]
 async fn invalid_artifact_returns_422_and_keeps_registry() {
     let h = harness("DEV");
     send(

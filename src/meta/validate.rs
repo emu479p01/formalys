@@ -49,27 +49,20 @@ fn parse<T: serde::de::DeserializeOwned>(value: &Value) -> Option<T> {
 
 /// Build an immutable registry from stored artifacts. Any semantic error fails the set.
 pub fn build_registry(artifacts: &[Value]) -> Result<Registry, Vec<RegistryError>> {
-    build_registry_inner(artifacts, true)
+    let (registry, errors) = build_registry_inner(artifacts);
+    if errors.is_empty() {
+        Ok(registry)
+    } else {
+        Err(errors)
+    }
 }
 
 /// Preview a candidate set, collecting per-artifact errors without requiring a live snapshot.
 pub fn preview_registry(artifacts: &[Value]) -> (Registry, Vec<RegistryError>) {
-    match build_registry_inner(artifacts, false) {
-        Ok(registry) => (registry, Vec::new()),
-        Err(errors) => {
-            let valid: Vec<Value> = artifacts
-                .iter()
-                .filter(|artifact| !errors.iter().any(|error| error.name == name_of(artifact)))
-                .cloned()
-                .collect();
-            let registry =
-                build_registry_inner(&valid, false).unwrap_or_else(|_| Registry::empty());
-            (registry, errors)
-        }
-    }
+    build_registry_inner(artifacts)
 }
 
-fn build_registry_inner(artifacts: &[Value], strict: bool) -> Result<Registry, Vec<RegistryError>> {
+fn build_registry_inner(artifacts: &[Value]) -> (Registry, Vec<RegistryError>) {
     let mut errors = Vec::new();
     let mut normalized = Vec::new();
     for artifact in artifacts {
@@ -307,13 +300,6 @@ fn build_registry_inner(artifacts: &[Value], strict: bool) -> Result<Registry, V
     reject_unrelated_table_collisions(&table_owners, &apps, &mut errors);
     validate_references(&bases, &artifact_app, &apps, &mut errors);
 
-    if strict && !errors.is_empty() {
-        return Err(errors);
-    }
-    if !strict && !errors.is_empty() && bases.is_empty() && apps.is_empty() {
-        return Err(errors);
-    }
-
     let mut tables = HashMap::new();
     let mut enums = HashMap::new();
     let mut forms = HashMap::new();
@@ -404,34 +390,33 @@ fn build_registry_inner(artifacts: &[Value], strict: bool) -> Result<Registry, V
         }
     }
 
-    if !errors.is_empty() && strict {
-        return Err(errors);
-    }
-
-    Ok(Registry::from_inner(
-        RegistryParts {
-            revision: metadata_revision(&sources),
-            apps,
-            tables,
-            enums,
-            forms,
-            menus,
-            privileges,
-            duties,
-            roles,
-            views,
-            charts,
-            reports,
-            data_entities,
-            scripts,
-            functions,
-            translations,
-            artifact_app,
-            sources,
-            warnings,
-        }
-        .into(),
-    ))
+    (
+        Registry::from_inner(
+            RegistryParts {
+                revision: metadata_revision(&sources),
+                apps,
+                tables,
+                enums,
+                forms,
+                menus,
+                privileges,
+                duties,
+                roles,
+                views,
+                charts,
+                reports,
+                data_entities,
+                scripts,
+                functions,
+                translations,
+                artifact_app,
+                sources,
+                warnings,
+            }
+            .into(),
+        ),
+        errors,
+    )
 }
 
 fn detect_app_graph(apps: &HashMap<String, AppManifest>, errors: &mut Vec<RegistryError>) {

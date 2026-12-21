@@ -1,5 +1,5 @@
 //! Registry merge, layers, prefixes, cycles, references and encrypted-field bans.
-use formalys::meta::{build_registry, canonical_extension_name};
+use formalys::meta::{build_registry, canonical_extension_name, preview_registry};
 use serde_json::{Value, json};
 
 fn app(name: &str, layer: &str) -> Value {
@@ -179,6 +179,22 @@ fn form_line_cannot_edit_its_ref_field() {
             .unwrap_err()
             .iter()
             .any(|error| error.error.contains("refField"))
+    );
+}
+
+#[test]
+fn preview_registry_keeps_semantic_errors_when_other_apps_are_valid() {
+    let artifacts = vec![
+        app("sales", "CUS"),
+        table("SALES_Customer", "sales", "Base", "CUS"),
+        json!({"kind":"table","name":"SALES_Order","app":"sales","model":"Base","layer":"CUS","fields":[{"name":"status","type":"enum","enumName":"SALES_Missing"}]}),
+    ];
+    let (_registry, errors) = preview_registry(&artifacts);
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.error.contains("unknown enum")),
+        "preview must keep semantic errors when a valid app is present: {errors:?}"
     );
 }
 

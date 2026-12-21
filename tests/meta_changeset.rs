@@ -125,6 +125,29 @@ fn reordered_keys_are_identical_but_reordered_arrays_are_not() {
 }
 
 #[test]
+fn preview_change_set_rejects_semantic_registry_errors() {
+    let current = vec![app(), table()];
+    let preview = preview_change_set(
+        &current,
+        &json!({
+            "version": 1,
+            "baseRevision": metadata_revision(&current),
+            "operations": [{"op":"upsert","kind":"table","name":"SALES_Order","artifact":{"kind":"table","name":"SALES_Order","app":"sales","model":"Customizations","layer":"CUS","fields":[{"name":"status","type":"enum","enumName":"SALES_Missing"}]}}]
+        }),
+        true,
+    );
+    assert!(!preview.valid, "semantic errors must fail the preview");
+    assert!(
+        preview
+            .registry_errors
+            .iter()
+            .any(|error| error.error.contains("unknown enum")),
+        "{:?}",
+        preview.registry_errors
+    );
+}
+
+#[test]
 fn identity_mismatch_is_reported() {
     let current = vec![app(), table()];
     let preview = preview_change_set(
