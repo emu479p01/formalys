@@ -1486,14 +1486,15 @@ fn validate_references(
         require_depends(name, root, artifact_app, apps, errors, kind);
         let mut fields: HashSet<String> = table_fields(table).into_iter().collect();
         fields.insert("id".into());
-        if let Some(date_field) = entity.get("businessDateField").and_then(Value::as_str) {
-            if !fields.contains(date_field) && !is_system_field(date_field) {
-                errors.push(err(
-                    kind,
-                    name,
-                    format!("Data entity '{name}': unknown business date field '{date_field}'"),
-                ));
-            }
+        if let Some(date_field) = entity.get("businessDateField").and_then(Value::as_str)
+            && !fields.contains(date_field)
+            && !is_system_field(date_field)
+        {
+            errors.push(err(
+                kind,
+                name,
+                format!("Data entity '{name}': unknown business date field '{date_field}'"),
+            ));
         }
         if entity.get("archiveEligible") == Some(&Value::Bool(true))
             && entity

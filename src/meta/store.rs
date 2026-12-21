@@ -13,7 +13,8 @@ use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static STORES: Mutex<Option<HashMap<PathBuf, Weak<MetaStore>>>> = Mutex::new(None);
-static TEST_CUSTOMIZE: Mutex<Option<HashMap<(PathBuf, i64, String), bool>>> = Mutex::new(None);
+type CustomizeGrantKey = (PathBuf, i64, String);
+static TEST_CUSTOMIZE: Mutex<Option<HashMap<CustomizeGrantKey, bool>>> = Mutex::new(None);
 
 /// Test-only Customize grant used until P5 persists Open/Customize.
 pub fn inject_customize_grant(state_dir: &Path, account_id: i64, app: &str) {
@@ -375,17 +376,14 @@ fn audit_app(change_set: &Value, preview: &ChangeSetPreview) -> Option<String> {
         .into_iter()
         .flatten()
         .find_map(|operation| {
-            operation
-                .get("artifact")
-                .map(|artifact| {
-                    if artifact.get("kind").and_then(Value::as_str) == Some("app") {
-                        artifact.get("name").and_then(Value::as_str)
-                    } else {
-                        artifact.get("app").and_then(Value::as_str)
-                    }
-                })
-                .flatten()
-                .map(str::to_string)
+            operation.get("artifact").and_then(|artifact| {
+                let app = if artifact.get("kind").and_then(Value::as_str) == Some("app") {
+                    artifact.get("name").and_then(Value::as_str)
+                } else {
+                    artifact.get("app").and_then(Value::as_str)
+                };
+                app.map(str::to_string)
+            })
         })
         .or_else(|| {
             preview.diff.iter().find_map(|item| {
@@ -405,29 +403,29 @@ fn redact_audit_payload(value: &Value) -> Value {
         Value::Object(map) => {
             let mut out = serde_json::Map::new();
             for (key, item) in map {
-                if key == "code" {
-                    if let Some(code) = item.as_str() {
-                        out.insert(
-                            "code".into(),
-                            serde_json::json!({
-                                "sha256": format!("{:x}", sha2::Sha256::digest(code.as_bytes())),
-                                "bytes": code.len(),
-                            }),
-                        );
-                        continue;
-                    }
+                if key == "code"
+                    && let Some(code) = item.as_str()
+                {
+                    out.insert(
+                        "code".into(),
+                        serde_json::json!({
+                            "sha256": format!("{:x}", sha2::Sha256::digest(code.as_bytes())),
+                            "bytes": code.len(),
+                        }),
+                    );
+                    continue;
                 }
-                if key == "dataBase64" {
-                    if let Some(data) = item.as_str() {
-                        out.insert(
-                            "dataBase64".into(),
-                            serde_json::json!({
-                                "sha256": format!("{:x}", sha2::Sha256::digest(data.as_bytes())),
-                                "bytes": data.len(),
-                            }),
-                        );
-                        continue;
-                    }
+                if key == "dataBase64"
+                    && let Some(data) = item.as_str()
+                {
+                    out.insert(
+                        "dataBase64".into(),
+                        serde_json::json!({
+                            "sha256": format!("{:x}", sha2::Sha256::digest(data.as_bytes())),
+                            "bytes": data.len(),
+                        }),
+                    );
+                    continue;
                 }
                 out.insert(key.clone(), redact_audit_payload(item));
             }

@@ -555,10 +555,10 @@ async fn validate_report(
             let errors = meta::preview_registry(&candidates).1;
             let error = errors.iter().find(|item| item.name == name);
             let mut reported = serde_json::to_value(&layout).unwrap_or(json!([]));
-            if let Some(item) = error {
-                if let Some(list) = reported.as_array_mut() {
-                    list.push(json!({ "path": "/", "code": "metadata", "message": item.error, "severity": "error" }));
-                }
+            if let Some(item) = error
+                && let Some(list) = reported.as_array_mut()
+            {
+                list.push(json!({ "path": "/", "code": "metadata", "message": item.error, "severity": "error" }));
             }
             let layout_invalid = layout.iter().any(|item| item.severity == "error");
             Ok(Json(json!({
