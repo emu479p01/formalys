@@ -597,6 +597,70 @@ async fn h1_metadata_hides_other_app_artifacts_and_system_customize() {
 }
 
 #[tokio::test]
+async fn h4_delete_invited_user_and_record_full_revocation() {
+    let h = harness();
+    seed_sales(&h).await;
+    let db = rusqlite::Connection::open(h.dir.join("web.db")).unwrap();
+    let (_, created) = send(
+        &h.app,
+        "POST",
+        "/api/system/security/users",
+        Some(owner()),
+        Some(json!({
+            "email":"invited@example.test",
+            "password":"member-password-12",
+            "roles":["SALES_Role"],
+            "appAccess":[{"appName":"sales","canOpen":true,"canCustomize":true}]
+        })),
+    )
+    .await;
+    let id = created["id"].as_i64().unwrap();
+    db.execute(
+        "INSERT INTO FW_Invite(email, token_hash, created_by, expires_at, accepted_at, accepted_account_id) VALUES('invited@example.test', X'00', 1, 9999999999, 1, ?1)",
+        [id],
+    )
+    .unwrap();
+    let (status, deleted) = send(
+        &h.app,
+        "DELETE",
+        &format!("/api/system/security/users/{id}"),
+        Some(owner()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{deleted}");
+    let (_, other) = send(
+        &h.app,
+        "POST",
+        "/api/system/security/users",
+        Some(owner()),
+        Some(json!({
+            "email":"builder@example.test",
+            "password":"builder-password",
+            "appAccess":[{"appName":"sales","canOpen":true,"canCustomize":true}]
+        })),
+    )
+    .await;
+    let builder_id = other["id"].as_i64().unwrap();
+    send(
+        &h.app,
+        "PATCH",
+        &format!("/api/system/security/users/{builder_id}"),
+        Some(owner()),
+        Some(json!({"appAccess":[]})),
+    )
+    .await;
+    let revoked: i64 = db
+        .query_row(
+            "SELECT count(*) FROM FW_AccessRevocation WHERE account_id=?1 AND app='sales'",
+            [builder_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(revoked, 1);
+}
+
+#[tokio::test]
 async fn every_security_route_denies_anonymous_and_non_owner() {
     let h = harness();
     let routes = [

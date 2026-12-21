@@ -9,7 +9,7 @@ pub mod users;
 pub use classes::{AccessClass, RouteDecl, RouteStatus, declared_routes};
 pub use eval::{account_enabled, app_grant, has_any_customize, roles_of, sso_linked};
 pub use grants::PolicyGrants;
-pub use metadata::runtime_metadata;
+pub use metadata::{runtime_metadata, runtime_metadata_in};
 
 /// How the actor reached the server. 1.0.0 records this; AI features are not built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

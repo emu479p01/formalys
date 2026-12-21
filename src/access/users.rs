@@ -276,6 +276,15 @@ pub fn delete_user(db: &mut Connection, id: i64) -> Result<(), UserError> {
         .ok();
     tx.execute("DELETE FROM FW_Identity WHERE account_id=?1", [id])
         .ok();
+    tx.execute(
+        "UPDATE FW_Invite SET accepted_account_id=NULL WHERE accepted_account_id=?1",
+        [id],
+    )
+    .ok();
+    tx.execute("DELETE FROM FW_RecordDraft WHERE account_id=?1", [id])
+        .ok();
+    tx.execute("DELETE FROM FW_SavedFilter WHERE account_id=?1", [id])
+        .ok();
     tx.execute("DELETE FROM FW_Account WHERE id=?1", [id])
         .map_err(|_| UserError::invalid("The account could not be deleted"))?;
     tx.commit()
@@ -446,10 +455,13 @@ fn replace_assignments(
     assignments: &Assignments,
     actor: &str,
 ) -> rusqlite::Result<()> {
-    let previous: Vec<String> = {
-        let mut stmt =
-            tx.prepare("SELECT app FROM FW_AppAccess WHERE account_id=?1 AND can_customize=1")?;
-        stmt.query_map([id], |row| row.get(0))?
+    let previous: Vec<(String, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT g.app, COALESCE(o.source, 'admin') FROM FW_AppAccess g
+             LEFT JOIN FW_AppAccessOrigin o ON o.account_id=g.account_id AND o.app=g.app
+             WHERE g.account_id=?1 AND g.can_customize=1",
+        )?;
+        stmt.query_map([id], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<Result<_, _>>()?
     };
     tx.execute("DELETE FROM FW_UserRole WHERE account_id=?1", [id])?;
@@ -473,14 +485,26 @@ fn replace_assignments(
             ],
         )?;
         if grant.customize {
+            let source = previous
+                .iter()
+                .find(|(app, _)| app == &grant.app)
+                .map(|(_, source)| source.as_str())
+                .unwrap_or("admin");
             tx.execute(
                 "INSERT INTO FW_AppAccessOrigin(account_id, app, source) VALUES(?1, ?2, ?3)",
-                params![id, grant.app, "admin"],
+                params![id, grant.app, source],
             )?;
-        } else if previous.iter().any(|app| app == &grant.app) {
+        }
+    }
+    for (app, _) in &previous {
+        let still = assignments
+            .app_access
+            .iter()
+            .any(|grant| grant.app == *app && grant.customize);
+        if !still {
             tx.execute(
                 "INSERT INTO FW_AccessRevocation(account_id, email, app) SELECT ?1, email, ?2 FROM FW_Account WHERE id=?1",
-                params![id, grant.app],
+                params![id, app],
             )?;
         }
     }

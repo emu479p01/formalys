@@ -13,6 +13,16 @@ pub fn runtime_metadata(
     account_id: i64,
     owner: bool,
 ) -> Result<Value, String> {
+    runtime_metadata_in(db, state_dir, account_id, owner, true)
+}
+
+pub fn runtime_metadata_in(
+    db: &Connection,
+    state_dir: &Path,
+    account_id: i64,
+    owner: bool,
+    design_allowed: bool,
+) -> Result<Value, String> {
     crate::data::ensure_installed(state_dir);
     let registry = store_for(state_dir)
         .rebuild(db)
@@ -200,7 +210,7 @@ pub fn runtime_metadata(
         "duties": if owner { registry.all_duties() } else { Vec::new() },
         "roles": if owner { registry.all_roles() } else { Vec::new() },
         "capabilities": {
-            "designer": owner || has_any_customize(db, account_id, owner),
+            "designer": design_allowed && (owner || has_any_customize(db, account_id, owner)),
             "securityAdmin": owner,
             "maintenance": owner,
             "myAccount": true,
