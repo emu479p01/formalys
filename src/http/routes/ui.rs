@@ -154,6 +154,56 @@ const ASSETS: &[Asset] = &[
         content_type: JS,
         body: include_bytes!("../../../web/settings/users.js"),
     },
+    Asset {
+        path: "designer/designer.css",
+        content_type: CSS,
+        body: include_bytes!("../../../web/designer/designer.css"),
+    },
+    Asset {
+        path: "designer/model.js",
+        content_type: JS,
+        body: include_bytes!("../../../web/designer/model.js"),
+    },
+    Asset {
+        path: "designer/store.js",
+        content_type: JS,
+        body: include_bytes!("../../../web/designer/store.js"),
+    },
+    Asset {
+        path: "designer/changeFlow.js",
+        content_type: JS,
+        body: include_bytes!("../../../web/designer/changeFlow.js"),
+    },
+    Asset {
+        path: "designer/schemaEditor.js",
+        content_type: JS,
+        body: include_bytes!("../../../web/designer/schemaEditor.js"),
+    },
+    Asset {
+        path: "designer/editorsCore.js",
+        content_type: JS,
+        body: include_bytes!("../../../web/designer/editorsCore.js"),
+    },
+    Asset {
+        path: "designer/editorsSecondary.js",
+        content_type: JS,
+        body: include_bytes!("../../../web/designer/editorsSecondary.js"),
+    },
+    Asset {
+        path: "designer/wizard.js",
+        content_type: JS,
+        body: include_bytes!("../../../web/designer/wizard.js"),
+    },
+    Asset {
+        path: "designer/packages.js",
+        content_type: JS,
+        body: include_bytes!("../../../web/designer/packages.js"),
+    },
+    Asset {
+        path: "designer/designer.js",
+        content_type: JS,
+        body: include_bytes!("../../../web/designer/designer.js"),
+    },
 ];
 
 pub fn router() -> Router<AppState> {
@@ -210,7 +260,24 @@ async fn asset(Path(path): Path<String>) -> Response {
     let trimmed = path.trim_start_matches('/');
     match ASSETS.iter().find(|a| a.path == trimmed) {
         Some(found) => with_security_headers(found.content_type, found.body),
-        None => ApiError::not_found().into_response(),
+        None => {
+            let mut res = ApiError::not_found().into_response();
+            let headers = res.headers_mut();
+            headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            headers.insert(
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            );
+            headers.insert(
+                header::REFERRER_POLICY,
+                HeaderValue::from_static("no-referrer"),
+            );
+            headers.insert(
+                header::CONTENT_SECURITY_POLICY,
+                HeaderValue::from_static(STRICT_CSP),
+            );
+            res
+        }
     }
 }
 
@@ -321,7 +388,11 @@ mod tests {
         assert_eq!(js_res.status(), StatusCode::OK);
         assert_eq!(js_res.headers()[header::CONTENT_TYPE], JS);
 
-        for img_path in ["/ui/assets/logo.png", "/ui/assets/favicon.png", "/favicon.ico"] {
+        for img_path in [
+            "/ui/assets/logo.png",
+            "/ui/assets/favicon.png",
+            "/favicon.ico",
+        ] {
             let img_res = router
                 .clone()
                 .oneshot(
@@ -332,7 +403,11 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(img_res.status(), StatusCode::OK, "expected 200 for {img_path}");
+            assert_eq!(
+                img_res.status(),
+                StatusCode::OK,
+                "expected 200 for {img_path}"
+            );
             assert_eq!(img_res.headers()[header::CONTENT_TYPE], PNG);
         }
 
