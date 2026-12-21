@@ -95,10 +95,8 @@ impl Registry {
         app: Option<&str>,
         model: Option<&str>,
     ) -> Option<&Value> {
-        match self.resolve_lookup(kind, name, app, model) {
-            Ok(found) => found,
-            Err(_) => None,
-        }
+        self.resolve_lookup(kind, name, app, model)
+            .unwrap_or_default()
     }
 
     /// Resolve a lookup. Ambiguous kind/name matches without app/model are errors.
