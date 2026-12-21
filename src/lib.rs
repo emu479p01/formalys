@@ -1,6 +1,7 @@
 //! Shared Formalys services and the legacy DEV simulator.
 pub mod access;
 pub mod auth;
+pub mod data;
 pub mod http;
 pub mod meta;
 #[path = "web/origin.rs"]
