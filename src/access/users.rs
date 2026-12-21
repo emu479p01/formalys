@@ -37,11 +37,17 @@ impl UserError {
 }
 
 pub fn identity_email(body: &Value) -> Result<String, UserError> {
-    let raw = body
-        .get("email")
-        .or_else(|| body.get("username"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    let email = body.get("email").and_then(Value::as_str);
+    let username = body.get("username").and_then(Value::as_str);
+    if let (Some(email), Some(username)) = (email, username)
+        && normalize_email(email) != normalize_email(username)
+        && email != username
+    {
+        return Err(UserError::invalid(
+            "email and username must name the same account",
+        ));
+    }
+    let raw = email.or(username).unwrap_or("");
     normalize_email(raw).ok_or_else(|| UserError::invalid("Enter a valid email"))
 }
 

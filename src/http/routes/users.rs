@@ -109,7 +109,7 @@ async fn create_user(
 async fn update_user(
     State(state): State<AppState>,
     caller: Caller,
-    Path(id): Path<i64>,
+    Path(id): Path<String>,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
     let db_state = state.clone();
@@ -117,6 +117,7 @@ async fn update_user(
     state
         .db(move |db| {
             require_owner(db, &caller)?;
+            let id = parse_user_id(&id)?;
             crate::data::ensure_installed(&db_state.instance.state_dir);
             let registry = store_for(&db_state.instance.state_dir)
                 .rebuild(db)
@@ -128,14 +129,19 @@ async fn update_user(
         .await
 }
 
+fn parse_user_id(raw: &str) -> ApiResult<i64> {
+    raw.parse().map_err(|_| ApiError::not_found())
+}
+
 async fn delete_user(
     State(state): State<AppState>,
     caller: Caller,
-    Path(id): Path<i64>,
+    Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     state
         .db(move |db| {
             require_owner(db, &caller)?;
+            let id = parse_user_id(&id)?;
             users::delete_user(db, id).map_err(map_user)?;
             Ok(Json(json!({ "ok": true })))
         })
@@ -145,11 +151,12 @@ async fn delete_user(
 async fn unlock_user(
     State(state): State<AppState>,
     caller: Caller,
-    Path(id): Path<i64>,
+    Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     state
         .db(move |db| {
             require_owner(db, &caller)?;
+            let id = parse_user_id(&id)?;
             users::unlock_user(db, id).map_err(map_user)?;
             Ok(Json(json!({ "ok": true })))
         })
@@ -159,7 +166,7 @@ async fn unlock_user(
 async fn reset_password(
     State(state): State<AppState>,
     caller: Caller,
-    Path(id): Path<i64>,
+    Path(id): Path<String>,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
     let password = body
@@ -170,6 +177,7 @@ async fn reset_password(
     state
         .db(move |db| {
             require_owner(db, &caller)?;
+            let id = parse_user_id(&id)?;
             users::reset_password(db, id, &password).map_err(map_user)?;
             Ok(Json(json!({ "ok": true })))
         })

@@ -786,6 +786,34 @@ async fn m4_session_revocation_t10_and_malformed_assignments() {
 }
 
 #[tokio::test]
+async fn l1_username_conflict_and_non_numeric_user_id() {
+    let h = harness();
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/system/security/users",
+        Some(owner()),
+        Some(json!({
+            "email":"one@example.test",
+            "username":"two@example.test",
+            "password":"member-password-12"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, body) = send(
+        &h.app,
+        "PATCH",
+        "/api/system/security/users/abc",
+        Some(owner()),
+        Some(json!({"displayName":"X"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["code"], "not_found");
+}
+
+#[tokio::test]
 async fn every_security_route_denies_anonymous_and_non_owner() {
     let h = harness();
     let routes = [
