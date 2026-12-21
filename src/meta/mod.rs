@@ -17,6 +17,7 @@ mod changeset;
 mod locale;
 mod merge;
 mod registry;
+mod report_layout;
 mod schema;
 mod store;
 mod types;
@@ -27,6 +28,7 @@ pub use changeset::{
 };
 pub use locale::{LocaleResolver, locale_chain, normalize_locale, translation_diagnostics};
 pub use registry::{ApplyHook, Registry};
+pub use report_layout::{ReportLayoutDiagnostic, validate_report_layout};
 pub use schema::{validate_artifact, validate_change_set};
 pub use store::{MetaStore, PreviewError, store_for};
 pub use types::*;

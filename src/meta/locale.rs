@@ -1,4 +1,11 @@
 //! Locale tags, translation fallback and designer diagnostics.
+//!
+//! Formalys difference from Emu: Emu canonicalizes with `Intl.getCanonicalLocales`,
+//! which applies ICU alias mapping (for example `iw` → `he`) and richer BCP-47
+//! rewriting. Formalys checks a structural BCP-47-style tag and canonicalizes
+//! case only (`th-th` → `th-TH`). Underscores and malformed tags are still
+//! rejected. Fallback order is otherwise the same: exact locale, base language,
+//! app default, app default base.
 use super::registry::Registry;
 use super::types::{DEFAULT_LOCALE, Layer, is_system_field};
 use serde::Serialize;
