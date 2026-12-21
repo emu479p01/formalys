@@ -319,6 +319,39 @@ async fn change_set_preview_apply_and_stale_preview() {
     )
     .await;
     assert_eq!(status, StatusCode::GONE);
+
+    let (_, snapshot) = send(&h.app, "GET", "/api/designer/snapshot", Some(owner()), None).await;
+    let change = json!({
+        "version": 1,
+        "baseRevision": snapshot["revision"],
+        "source": "designer",
+        "operations": [{"op":"upsert","kind":"table","name":"SALES_Order","artifact":{"kind":"table","name":"SALES_Order","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"}]}}]
+    });
+    let (_, preview) = send(
+        &h.app,
+        "POST",
+        "/api/designer/change-sets/validate",
+        Some(owner()),
+        Some(change),
+    )
+    .await;
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"table","name":"SALES_Note","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"}]})),
+    )
+    .await;
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/designer/change-sets/apply",
+        Some(owner()),
+        Some(json!({"previewId": preview["previewId"], "confirmation": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
 }
 
 #[tokio::test]
@@ -357,6 +390,15 @@ async fn apply_requires_confirmation_and_preview_belongs_to_one_account() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = send(
+        &h.app,
+        "POST",
+        "/api/designer/change-sets/apply",
+        Some(member()),
+        Some(json!({"previewId": preview_id, "confirmation": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]

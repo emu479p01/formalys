@@ -5,7 +5,7 @@ use crate::http::error::{ApiError, ApiResult};
 use crate::http::state::AppState;
 use crate::meta::{
     self, ArtifactId, MetaStore, PreviewError, Registry, executable_diff, is_executable_kind,
-    metadata_revision, preview_change_set, same_identity, store_for, translation_diagnostics,
+    metadata_revision, preview_change_set, same_identity, translation_diagnostics,
     validate_artifact,
 };
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
@@ -56,12 +56,12 @@ pub fn router() -> Router<AppState> {
 }
 
 fn store(state: &AppState) -> Arc<MetaStore> {
-    store_for(&state.instance.state_dir)
+    state.meta.clone()
 }
 
 fn load_registry(state: &AppState, db: &Connection) -> ApiResult<Arc<Registry>> {
     store(state)
-        .rebuild(db)
+        .ensure_loaded(db)
         .map_err(|errors| ApiError::invalid("metadata", errors[0].error.clone()))
 }
 
@@ -669,6 +669,10 @@ async fn apply_change_set(
                         "diff": preview.diff,
                     })))
                 }
+                Err(meta::ApplyError::StaleRevision) => Err(ApiError::conflict(
+                    "stale_revision",
+                    "Workspace changed; validate the change set again",
+                )),
                 Err(_) => Err(ApiError::internal()),
             }
         })
@@ -1158,7 +1162,13 @@ fn apply_candidate(
     };
     store(state)
         .apply(db, caller.account_id, "designer", &change_set, &preview)
-        .map_err(|_| ApiError::internal())?;
+        .map_err(|error| match error {
+            meta::ApplyError::StaleRevision => ApiError::conflict(
+                "stale_revision",
+                "Workspace changed; validate the change set again",
+            ),
+            _ => ApiError::internal(),
+        })?;
     Ok(())
 }
 

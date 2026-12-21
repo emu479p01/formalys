@@ -3,14 +3,15 @@ use super::changeset::ChangeSetPreview;
 use super::registry::{ApplyHook, Registry};
 use super::types::*;
 use super::validate::build_registry;
-use rusqlite::{Connection, Transaction, params};
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock, Weak};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-static STORES: Mutex<Option<HashMap<PathBuf, Arc<MetaStore>>>> = Mutex::new(None);
+static STORES: Mutex<Option<HashMap<PathBuf, Weak<MetaStore>>>> = Mutex::new(None);
 static TEST_CUSTOMIZE: Mutex<Option<HashMap<(PathBuf, i64, String), bool>>> = Mutex::new(None);
 
 /// Test-only Customize grant used until P5 persists Open/Customize.
@@ -29,14 +30,25 @@ pub fn has_injected_customize(state_dir: &Path, account_id: i64, app: &str) -> b
         .unwrap_or(false)
 }
 
-/// Per-instance metadata store. Keyed by the private state directory so tests
-/// that boot isolated servers do not share previews or snapshots.
+fn store_key(state_dir: &Path) -> PathBuf {
+    state_dir
+        .canonicalize()
+        .unwrap_or_else(|_| state_dir.to_path_buf())
+}
+
+/// Per-instance metadata store. Keyed by the canonical state directory so tests
+/// that boot isolated servers do not share previews or snapshots. Entries are
+/// weak so a dropped AppState releases the store.
 pub fn store_for(state_dir: &Path) -> Arc<MetaStore> {
     let mut guard = STORES.lock().unwrap_or_else(|err| err.into_inner());
     let map = guard.get_or_insert_with(HashMap::new);
-    map.entry(state_dir.to_path_buf())
-        .or_insert_with(|| Arc::new(MetaStore::new()))
-        .clone()
+    let key = store_key(state_dir);
+    if let Some(existing) = map.get(&key).and_then(Weak::upgrade) {
+        return existing;
+    }
+    let store = Arc::new(MetaStore::new());
+    map.insert(key, Arc::downgrade(&store));
+    store
 }
 
 const PREVIEW_TTL: Duration = Duration::from_secs(10 * 60);
@@ -45,7 +57,8 @@ const PREVIEW_LIMIT: usize = 3;
 struct StoredPreview {
     id: String,
     account_id: i64,
-    expires_at: u64,
+    expires_at: Instant,
+    expires_unix: u64,
     change_set: Value,
     preview: ChangeSetPreview,
 }
@@ -53,6 +66,7 @@ struct StoredPreview {
 /// Process-local metadata state for one instance.
 pub struct MetaStore {
     snapshot: RwLock<Arc<Registry>>,
+    loaded: AtomicBool,
     previews: Mutex<Vec<StoredPreview>>,
     hooks: Mutex<Vec<Arc<dyn ApplyHook>>>,
 }
@@ -67,6 +81,7 @@ impl MetaStore {
     pub fn new() -> Self {
         Self {
             snapshot: RwLock::new(Arc::new(Registry::empty())),
+            loaded: AtomicBool::new(false),
             previews: Mutex::new(Vec::new()),
             hooks: Mutex::new(Vec::new()),
         }
@@ -87,16 +102,7 @@ impl MetaStore {
     }
 
     pub fn load(&self, db: &Connection) -> rusqlite::Result<Vec<Value>> {
-        let mut stmt =
-            db.prepare("SELECT json FROM FW_Artifact ORDER BY kind, name, app, model")?;
-        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
-        let mut artifacts = Vec::new();
-        for row in rows {
-            if let Ok(value) = serde_json::from_str(&row?) {
-                artifacts.push(value);
-            }
-        }
-        Ok(artifacts)
+        load_artifacts(db)
     }
 
     pub fn rebuild(&self, db: &Connection) -> Result<Arc<Registry>, Vec<RegistryError>> {
@@ -114,7 +120,16 @@ impl MetaStore {
         };
         let snapshot = Arc::new(registry);
         *self.snapshot.write().unwrap_or_else(|err| err.into_inner()) = snapshot.clone();
+        self.loaded.store(true, Ordering::SeqCst);
         Ok(snapshot)
+    }
+
+    /// Load the snapshot once. Later reads reuse the committed snapshot.
+    pub fn ensure_loaded(&self, db: &Connection) -> Result<Arc<Registry>, Vec<RegistryError>> {
+        if self.loaded.load(Ordering::SeqCst) {
+            return Ok(self.snapshot());
+        }
+        self.rebuild(db)
     }
 
     fn now() -> u64 {
@@ -125,7 +140,7 @@ impl MetaStore {
     }
 
     fn prune(previews: &mut Vec<StoredPreview>) {
-        let now = Self::now();
+        let now = Instant::now();
         previews.retain(|item| item.expires_at > now);
     }
 
@@ -147,15 +162,16 @@ impl MetaStore {
             previews.remove(owned[0]);
         }
         let id = format!("{:032x}", getrandom_u128());
-        let expires_at = Self::now() + PREVIEW_TTL.as_secs();
+        let expires_unix = Self::now() + PREVIEW_TTL.as_secs();
         previews.push(StoredPreview {
             id: id.clone(),
             account_id,
-            expires_at,
+            expires_at: Instant::now() + PREVIEW_TTL,
+            expires_unix,
             change_set,
             preview,
         });
-        (id, expires_at)
+        (id, expires_unix)
     }
 
     pub fn take_preview(
@@ -206,9 +222,16 @@ impl MetaStore {
         change_set: &Value,
         preview: &ChangeSetPreview,
     ) -> Result<String, ApplyError> {
+        self.ensure_loaded(db).map_err(ApplyError::Registry)?;
         let before = self.snapshot();
         let after = build_registry(&preview.candidate_artifacts).map_err(ApplyError::Registry)?;
-        let tx = db.transaction().map_err(ApplyError::Database)?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(ApplyError::Database)?;
+        let stored = load_artifacts(&tx).map_err(ApplyError::Database)?;
+        if super::changeset::metadata_revision(&stored) != preview.base_revision {
+            return Err(ApplyError::StaleRevision);
+        }
         persist_artifacts(&tx, &preview.candidate_artifacts).map_err(ApplyError::Database)?;
         record_orphans(&tx, preview).map_err(ApplyError::Database)?;
         {
@@ -243,6 +266,7 @@ impl MetaStore {
         .map_err(ApplyError::Database)?;
         tx.commit().map_err(ApplyError::Database)?;
         *self.snapshot.write().unwrap_or_else(|err| err.into_inner()) = Arc::new(after);
+        self.loaded.store(true, Ordering::SeqCst);
         Ok(preview.next_revision.clone())
     }
 }
@@ -258,18 +282,34 @@ pub enum ApplyError {
     Database(rusqlite::Error),
     Registry(Vec<RegistryError>),
     Hook(String),
+    StaleRevision,
+}
+
+fn load_artifacts(db: &Connection) -> rusqlite::Result<Vec<Value>> {
+    let mut stmt = db.prepare("SELECT json FROM FW_Artifact ORDER BY kind, name, app, model")?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+    let mut artifacts = Vec::new();
+    for row in rows {
+        if let Ok(value) = serde_json::from_str(&row?) {
+            artifacts.push(value);
+        }
+    }
+    Ok(artifacts)
 }
 
 fn persist_artifacts(tx: &Transaction<'_>, artifacts: &[Value]) -> rusqlite::Result<()> {
-    let mut existing = tx.prepare("SELECT kind, name, app, model FROM FW_Artifact")?;
-    let stored: Vec<(String, String, String, String)> = existing
+    let mut existing = tx.prepare("SELECT kind, name, app, model, json FROM FW_Artifact")?;
+    let stored: Vec<(String, String, String, String, String)> = existing
         .query_map([], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
         })?
         .collect::<Result<_, _>>()?;
     drop(existing);
     let keep: Vec<ArtifactId> = artifacts.iter().filter_map(ArtifactId::of).collect();
-    for (kind, name, app, model) in stored {
+    for (kind, name, app, model, json) in stored {
+        if serde_json::from_str::<Value>(&json).is_err() {
+            continue;
+        }
         if !keep
             .iter()
             .any(|id| id.kind == kind && id.name == name && id.app == app && id.model == model)
