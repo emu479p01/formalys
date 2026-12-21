@@ -435,6 +435,64 @@ async fn c1_cross_app_privilege_does_not_grant_without_dependson() {
 }
 
 #[tokio::test]
+async fn h2_disabled_account_loses_roles_metadata_and_designer() {
+    let h = harness();
+    seed_sales(&h).await;
+    let (_, created) = send(
+        &h.app,
+        "POST",
+        "/api/system/security/users",
+        Some(owner()),
+        Some(json!({
+            "email":"member@example.test",
+            "password":"member-password-12",
+            "roles":["SALES_Role"],
+            "appAccess":[{"appName":"sales","canOpen":true,"canCustomize":true}]
+        })),
+    )
+    .await;
+    let id = created["id"].as_i64().unwrap();
+    send(
+        &h.app,
+        "PATCH",
+        &format!("/api/system/security/users/{id}"),
+        Some(owner()),
+        Some(json!({"enabled": false})),
+    )
+    .await;
+    let disabled = Caller {
+        account_id: id,
+        email: "member@example.test".into(),
+        is_owner: false,
+        signed_in_at: 1,
+    };
+    let (status, me) = send(&h.app, "GET", "/api/me", Some(disabled.clone()), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{me}");
+    let (status, meta) = send(&h.app, "GET", "/api/metadata", Some(disabled.clone()), None).await;
+    assert!(
+        status == StatusCode::UNAUTHORIZED || status == StatusCode::OK,
+        "{meta}"
+    );
+    if status == StatusCode::OK {
+        assert_eq!(meta["apps"], json!([]), "{meta}");
+        assert_eq!(meta["capabilities"]["designer"], false, "{meta}");
+        assert_eq!(meta["forms"], json!([]), "{meta}");
+    }
+    let (status, caps) = send(
+        &h.app,
+        "GET",
+        "/api/designer/capabilities",
+        Some(disabled),
+        None,
+    )
+    .await;
+    assert!(
+        status != StatusCode::OK || caps["designer"] == false,
+        "{caps}"
+    );
+}
+
+#[tokio::test]
 async fn every_security_route_denies_anonymous_and_non_owner() {
     let h = harness();
     let routes = [

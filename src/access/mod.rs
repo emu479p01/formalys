@@ -7,7 +7,7 @@ pub mod metadata;
 pub mod users;
 
 pub use classes::{AccessClass, RouteDecl, RouteStatus, declared_routes};
-pub use eval::{app_grant, has_any_customize, roles_of, sso_linked};
+pub use eval::{account_enabled, app_grant, has_any_customize, roles_of, sso_linked};
 pub use grants::PolicyGrants;
 pub use metadata::runtime_metadata;
 

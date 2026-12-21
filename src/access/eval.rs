@@ -11,7 +11,7 @@ pub fn roles_of(db: &Connection, account_id: i64) -> rusqlite::Result<Vec<String
     rows.collect()
 }
 
-fn account_enabled(db: &Connection, account_id: i64) -> bool {
+pub fn account_enabled(db: &Connection, account_id: i64) -> bool {
     db.query_row(
         "SELECT enabled FROM FW_Account WHERE id=?1",
         [account_id],
@@ -53,6 +53,9 @@ pub fn has_any_customize(db: &Connection, account_id: i64, owner: bool) -> bool 
     if owner {
         return true;
     }
+    if !account_enabled(db, account_id) {
+        return false;
+    }
     db.query_row(
         "SELECT 1 FROM FW_AppAccess WHERE account_id=?1 AND can_customize=1 LIMIT 1",
         [account_id],
@@ -66,6 +69,9 @@ pub fn has_any_customize(db: &Connection, account_id: i64, owner: bool) -> bool 
 
 pub fn open_apps(db: &Connection, account_id: i64, owner: bool) -> HashSet<String> {
     if owner {
+        return HashSet::new();
+    }
+    if !account_enabled(db, account_id) {
         return HashSet::new();
     }
     let mut stmt =
@@ -83,6 +89,9 @@ pub fn open_apps(db: &Connection, account_id: i64, owner: bool) -> HashSet<Strin
 
 pub fn customize_apps(db: &Connection, account_id: i64, owner: bool) -> HashSet<String> {
     if owner {
+        return HashSet::new();
+    }
+    if !account_enabled(db, account_id) {
         return HashSet::new();
     }
     let mut stmt =

@@ -17,6 +17,27 @@ pub fn runtime_metadata(
     let registry = store_for(state_dir)
         .rebuild(db)
         .map_err(|errors| errors[0].error.clone())?;
+    if !owner && !crate::access::eval::account_enabled(db, account_id) {
+        return Ok(json!({
+            "apps": [],
+            "tables": [],
+            "enums": [],
+            "forms": [],
+            "reports": [],
+            "views": [],
+            "charts": [],
+            "privileges": [],
+            "duties": [],
+            "roles": [],
+            "capabilities": {
+                "designer": false,
+                "securityAdmin": false,
+                "maintenance": false,
+                "myAccount": false,
+            },
+            "customizeApps": [],
+        }));
+    }
     let roles = roles_of(db, account_id).unwrap_or_default();
     let eval = effective(&registry, &roles);
     let open = open_apps(db, account_id, owner);
