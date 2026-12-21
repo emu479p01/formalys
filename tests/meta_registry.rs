@@ -275,8 +275,8 @@ fn stable_ids_collapse_punctuation_and_keep_fractional_order() {
             "kind":"form","name":"SALES_CustomerForm","app":"sales","model":"Vendor","layer":"DEV",
             "table":"SALES_Customer",
             "groups":[
-                {"label":"First","fields":["name"],"order":1},
-                {"label":"Customer & Details","fields":["name"],"order":0.5}
+                {"label":"Customer & Details","fields":["name"],"order":0.5},
+                {"label":"First","fields":["name"],"order":0}
             ]
         }),
         json!({
@@ -290,8 +290,9 @@ fn stable_ids_collapse_punctuation_and_keep_fractional_order() {
     .unwrap();
     let form = registry.form("SALES_CustomerForm").unwrap();
     let groups = form.groups.as_ref().unwrap();
-    assert_eq!(groups[0]["id"], "group-customer-details");
-    assert_eq!(groups[0]["label"], "Renamed");
+    assert_eq!(groups[0]["label"], "First");
+    assert_eq!(groups[1]["id"], "group-customer-details");
+    assert_eq!(groups[1]["label"], "Renamed");
 }
 
 #[test]

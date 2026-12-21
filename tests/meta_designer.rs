@@ -913,16 +913,14 @@ async fn preview_cap_is_three_per_account() {
     .await;
     assert_eq!(status, StatusCode::GONE);
     for preview_id in &ids[1..] {
-        let (status, body) = send(
-            &h.app,
-            "POST",
-            "/api/designer/change-sets/apply",
-            Some(owner()),
-            Some(json!({"previewId": preview_id, "confirmation": false})),
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        store_for(&h.dir)
+            .peek_preview(preview_id, 1)
+            .expect("remaining previews must still belong to the owner");
     }
+    assert!(
+        store_for(&h.dir).peek_preview(&ids[1], 2).is_err(),
+        "another account must not read the owner's preview"
+    );
 }
 
 #[tokio::test]
@@ -1264,6 +1262,11 @@ async fn apply_rebuilds_stale_before_snapshot_and_purge_is_case_insensitive() {
     store_for(&h.dir)
         .apply(&mut db, 1, "designer", &change, &preview)
         .expect("apply should rebuild before from stored artifacts");
+    let stale = store_for(&h.dir).apply(&mut db, 1, "designer", &change, &preview);
+    assert!(
+        matches!(stale, Err(formalys::meta::ApplyError::StaleRevision)),
+        "{stale:?}"
+    );
 
     send(
         &h.app,
