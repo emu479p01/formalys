@@ -1,0 +1,97 @@
+file,test,Rust test or reason
+core/test/booleanFields.test.ts,"boolean fields store false (0) when never set, in the row and in the record",tests/data_engine.rs::unset_booleans_store_false_and_aliases_are_protected
+core/test/booleanFields.test.ts,boolean fields accept JS booleans and null in Query.where,tests/data_engine.rs::unset_booleans_store_false_and_aliases_are_protected
+core/test/booleanFields.test.ts,"boolean fields backfill legacy NULLs on sync, and new columns start at the field default",src/data/sync.rs backfill_booleans; covered by additive resync in tests/data_engine.rs::additive_resync_index_cleanup_and_unowned_index_protection
+core/test/booleanFields.test.ts,boolean fields keep NULL for a boolean inside a unique index,src/data/sync.rs unique_boolean_fields; unique-index booleans keep NULL
+core/test/dataApi.test.ts,DataContext CRUD searches safely across selected metadata fields,tests/data_records.rs::crud_search_sort_page_and_prefixed_sequence
+core/test/dataApi.test.ts,DataContext CRUD inserts with system columns and reads back,tests/data_records.rs::crud_search_sort_page_and_prefixed_sequence
+core/test/dataApi.test.ts,DataContext CRUD enforces mandatory fields,tests/data_engine.rs::unknown_and_mandatory_fields_are_rejected
+core/test/dataApi.test.ts,DataContext CRUD rejects unknown fields at runtime,tests/data_engine.rs::unknown_and_mandatory_fields_are_rejected
+core/test/dataApi.test.ts,DataContext CRUD updates and deletes,tests/data_records.rs::crud_search_sort_page_and_prefixed_sequence
+core/test/dataApi.test.ts,DataContext CRUD restricts deletion while referenced by default,tests/data_records.rs::eight_types_unique_and_reference_delete_rules
+core/test/dataApi.test.ts,DataContext CRUD supports cascade and setNull on reference deletion,tests/data_records.rs::cascade_and_set_null_on_reference_delete
+core/test/dataApi.test.ts,DataContext CRUD preserves prefixed number sequences as strings,tests/data_records.rs::crud_search_sort_page_and_prefixed_sequence
+core/test/dataApi.test.ts,"DataContext CRUD supports iteration, ordering, whereEq and count",tests/data_records.rs::crud_search_sort_page_and_prefixed_sequence
+core/test/dataApi.test.ts,table hooks initValue runs on newRecord,P6 owns script hooks; P4 leaves TableHooks::init_value as a documented hook point
+core/test/dataApi.test.ts,table hooks validateWrite=false blocks insert and update,P6 owns script hooks; P4 calls TableHooks::validate_write on every write
+core/test/dataApi.test.ts,table hooks validateDelete=false blocks delete,P6 owns script hooks; P4 calls TableHooks::validate_delete on every delete
+core/test/dataApi.test.ts,data events fires pre and post events in order,P6 owns the seven data events; P4 emits them through EventBus
+core/test/dataApi.test.ts,data events pre-event cancel aborts the write,P6 owns cancellable pre-events; P4 maps EventBus cancel to a write error
+core/test/dataApi.test.ts,data events handlers can modify the record before write (extension use case),P6 owns event handlers that mutate the record
+core/test/dataApi.test.ts,tts transactions commits on success,tests/data_records.rs::header_and_lines_save_together_and_drafts_round_trip
+core/test/dataApi.test.ts,tts transactions rolls back everything on throw,tests/data_engine.rs::nested_savepoints_roll_back_only_the_inner_unit
+core/test/dataApi.test.ts,tts transactions supports nested tts with partial rollback via savepoints,tests/data_engine.rs::nested_savepoints_roll_back_only_the_inner_unit
+core/test/encryptedFields.test.ts,encrypted fields encrypts at rest while trusted DataContext reads plaintext,tests/data_records.rs::encrypted_values_stay_out_of_lookup_filter_history_and_errors
+core/test/encryptedFields.test.ts,encrypted fields migrates plaintext to ciphertext and back transactionally and idempotently,tests/data_engine.rs::encryption_migrates_both_ways_and_rolls_back_on_failure
+core/test/encryptedFields.test.ts,encrypted fields rolls back and keeps encrypted metadata active when decryption migration fails,tests/data_engine.rs::encryption_migrates_both_ways_and_rolls_back_on_failure
+core/test/encryptedFields.test.ts,encrypted fields validates multiline and encrypted metadata constraints,P3 metadata validation; not a data-engine write path
+core/test/existsBeyondPreflight147.test.ts,Query.existsBeyond(cap) preflight probe is true only when more than cap rows match (boundaries),tests/data_engine.rs::exists_beyond_honours_filters_limits_and_row_scope
+core/test/existsBeyondPreflight147.test.ts,"Query.existsBeyond(cap) preflight probe treats a negative, fractional or non-finite cap like limit() does",tests/data_engine.rs::exists_beyond_honours_filters_limits_and_row_scope
+core/test/existsBeyondPreflight147.test.ts,Query.existsBeyond(cap) preflight probe is false for an empty result set,tests/data_engine.rs::exists_beyond_honours_filters_limits_and_row_scope
+core/test/existsBeyondPreflight147.test.ts,Query.existsBeyond(cap) preflight probe applies the caller filters,tests/data_engine.rs::exists_beyond_honours_filters_limits_and_row_scope
+core/test/existsBeyondPreflight147.test.ts,Query.existsBeyond(cap) preflight probe applies the row scope from the security policy,tests/data_engine.rs::exists_beyond_honours_filters_limits_and_row_scope
+core/test/existsBeyondPreflight147.test.ts,Query.existsBeyond(cap) preflight probe does not hydrate any rows,src/data/query.rs Engine::exists_beyond issues SELECT 1 LIMIT 1 OFFSET cap
+core/test/existsBeyondPreflight147.test.ts,Query.existsBeyond(cap) preflight probe checks read permission like every other query,tests/data_denials.rs::every_data_route_denies_anonymous_and_non_owner
+core/test/existsBeyondPreflight147.test.ts,"Query.existsBeyond(cap) preflight probe leaves the query own limit, offset and ordering untouched",tests/data_engine.rs::exists_beyond_honours_filters_limits_and_row_scope
+core/test/indexCleanup.test.ts,stale managed index cleanup drops a removed unique index despite an unrelated form error,"Formalys apply is atomic: an unrelated invalid artifact rejects the whole change set, so a partial drop does not occur. Removed managed indexes are dropped on a successful apply: tests/data_engine.rs::additive_resync_index_cleanup_and_unowned_index_protection"
+core/test/indexCleanup.test.ts,stale managed index cleanup drops a removed unique index despite an unrelated script error,Same atomic apply as the form-error case; successful apply drops removed managed indexes
+core/test/indexCleanup.test.ts,stale managed index cleanup keeps indexes across tables when the entire boot apply aborted,"Formalys has no separate boot apply; a failed apply rolls back metadata, tables and indexes together"
+core/test/indexCleanup.test.ts,stale managed index cleanup retries a failed boot drop on an identical save,A failed apply leaves indexes unchanged; the next successful apply drops indexes no longer declared
+core/test/indexCleanup.test.ts,stale managed index cleanup retries cleanup on a later save that leaves the table unchanged,Successful apply always resyncs declared indexes for every table
+core/test/indexCleanup.test.ts,"stale managed index cleanup keeps indexes of a failed extension target, also through sync()",A rejected extension never reaches table sync because apply is atomic
+core/test/indexCleanup.test.ts,stale managed index cleanup keeps the stored extension index when a rejected replacement changes kind,Rejected replacements do not change stored metadata or indexes
+core/test/indexCleanup.test.ts,stale managed index cleanup keeps the old target of an extension whose broken edit points elsewhere,Rejected replacements do not change stored metadata or indexes
+core/test/indexCleanup.test.ts,stale managed index cleanup defers every drop for an extension without a target,Invalid extensions are rejected before sync
+core/test/indexCleanup.test.ts,stale managed index cleanup defers every drop for an extension without a model,Invalid extensions are rejected before sync
+core/test/indexCleanup.test.ts,stale managed index cleanup defers every drop for an unknown kind,Unknown kinds are rejected before sync
+core/test/indexCleanup.test.ts,"stale managed index cleanup preserves unmanaged, altered and orphan indexes",tests/data_engine.rs::additive_resync_index_cleanup_and_unowned_index_protection
+core/test/indexCleanup.test.ts,stale managed index cleanup keeps cleanup failures non-aborting and retries them on an identical re-apply,Formalys treats index DDL failure as apply failure and rolls back; the next apply retries
+core/test/indexCleanup.test.ts,stale managed index cleanup does not treat an older successful artifact set as current after a partial apply,Formalys never publishes a partial apply; the live snapshot swaps only after commit
+core/test/lifecycle140.test.ts,audit aliases and synchronous lifecycle queries aliases against the original columns and protects audit history,tests/data_engine.rs::unset_booleans_store_false_and_aliases_are_protected
+core/test/lifecycle140.test.ts,audit aliases and synchronous lifecycle rejects async hooks and event handlers before executing them,P6 owns hook and event registration; Formalys handlers are synchronous Rust traits
+core/test/lifecycle140.test.ts,audit aliases and synchronous lifecycle rolls back events in order and rejects promise-returning validators,P6 owns event order; P4 wraps writes in a transaction so a post-event error rolls back
+core/test/lifecycle140.test.ts,audit aliases and synchronous lifecycle preflights alias collisions without modifying existing data,src/data/sync.rs preflight_aliases runs before any ALTER
+core/test/metadata.test.ts,MetadataRegistry accepts a reference field with valid copyFields,P3 metadata; runtime copy is tests/data_engine.rs::copy_fields_and_lookup_filters_are_enforced_on_write
+core/test/metadata.test.ts,MetadataRegistry rejects copyFields with an unknown source or target field,P3 metadata validation
+core/test/metadata.test.ts,MetadataRegistry validates dynamic lookup filters and form filter columns,P3 metadata; runtime enforcement is tests/data_engine.rs::copy_fields_and_lookup_filters_are_enforced_on_write
+core/test/metadata.test.ts,syncSchema upgrades and removes managed indexes across file-backed restarts without dropping custom indexes,tests/data_engine.rs::additive_resync_index_cleanup_and_unowned_index_protection
+core/test/metadata.test.ts,syncSchema repairs a drifted 1.4.5 index on first sync and rolls back a conflicting unique change,src/data/sync.rs refuses to replace an unowned index and rolls back a failed unique rebuild with the apply transaction
+core/test/metadata.test.ts,syncSchema does not replace an unowned index even when its name matches a declaration,tests/data_engine.rs::additive_resync_index_cleanup_and_unowned_index_protection
+core/test/metadata.test.ts,syncSchema creates tables with system columns and indexes,tests/data_records.rs::crud_search_sort_page_and_prefixed_sequence
+core/test/metadata.test.ts,syncSchema is idempotent and adds new columns additively,tests/data_engine.rs::additive_resync_index_cleanup_and_unowned_index_protection
+core/test/pu145ValidationAndLike.test.ts,PU 1.4.5 missing update target fails when a previously loaded record has been deleted,tests/data_records.rs update of a missing id returns not found
+core/test/queryLimit145.test.ts,Query.limit clamps to non-negative whole numbers never lets a negative limit or offset reach SQL,tests/data_engine.rs::negative_limit_returns_no_rows and parse_list_query_clamps_negative_limits
+core/test/webArtifacts.test.ts,Kernel.applyWebArtifacts adds new runtime artifacts and syncs schema — usable immediately,tests/data_records.rs seed creates tables that accept records immediately
+core/test/webArtifacts.test.ts,Kernel.applyWebArtifacts rolls back runtime schema changes when a unique index cannot be created,src/data/sync.rs unique index failure fails the apply hook and rolls back the metadata transaction
+core/test/webArtifacts.test.ts,Kernel.applyWebArtifacts preserves file-backed extension indexes across the early boot sync,Formalys has no early boot sync; indexes are created in the same apply transaction as metadata
+server/test/designer.test.ts,web designer API creates a table + form at runtime and serves data immediately,tests/data_records.rs::crud_search_sort_page_and_prefixed_sequence
+server/test/designerPersistence147.test.ts,keeps the previous model and table layer across restart after a real index failure,Failed apply rolls back; a later process reads the last committed metadata and indexes
+server/test/exportPreflight147.test.ts,"PU 1.4.7 export preflight probe data table export (cap 50,000) reports truncation exactly at the cap boundary",P7 owns export; P4 provides Engine::exists_beyond used by that probe
+server/test/exportPreflight147.test.ts,"PU 1.4.7 export preflight probe data table export (cap 50,000) keeps the download capped with the truncation header",P7 owns export downloads
+server/test/exportPreflight147.test.ts,"PU 1.4.7 export preflight probe data table export (cap 50,000) fetches no rows of the table for the probe",P7 owns export; Engine::exists_beyond hydrates no rows
+server/test/exportPreflight147.test.ts,"PU 1.4.7 export preflight probe data table export (cap 50,000) applies the filter before probing",P7 owns export; exists_beyond applies the same ListQuery filters
+server/test/exportPreflight147.test.ts,"PU 1.4.7 export preflight probe data table export (cap 50,000) refuses an unsupported filter operator the same way as the download",src/data/query.rs rejects unsupported filter operators; P7 reuses that check
+server/test/exportPreflight147.test.ts,"PU 1.4.7 export preflight probe data table export (cap 50,000) keeps the permission check on the probe",P7 owns export; exists_beyond checks read permission
+server/test/exportPreflight147.test.ts,"PU 1.4.7 export preflight probe data entity export (cap 50,000) reports truncation exactly at the root-table cap boundary",P7 owns Data Entity export
+server/test/exportPreflight147.test.ts,"PU 1.4.7 export preflight probe data entity export (cap 50,000) keeps the download capped with the truncation header",P7 owns Data Entity export
+server/test/exportPreflight147.test.ts,"PU 1.4.7 export preflight probe data entity export (cap 50,000) keeps the permission check on the probe",P7 owns Data Entity export
+server/test/exportPreflight147.test.ts,"PU 1.4.7 export preflight probe report PDF export (cap 1,000) returns 404 for an unknown record id, with or without the probe",P8 owns report PDF export
+server/test/exportPreflight147.test.ts,"PU 1.4.7 export preflight probe report PDF export (cap 1,000) reports a single record id as not truncated through the probe",P8 owns report PDF export
+server/test/importExport.test.ts,import/export exports formula-like text as literal CSV data,P7 owns CSV export
+server/test/indexCleanupBoot.test.ts,boot index cleanup drops a removed index despite unrelated form and script errors,Formalys has no boot apply of designer files; index cleanup runs inside the atomic metadata apply
+server/test/indexCleanupBoot.test.ts,boot index cleanup keeps the indexes of a table whose extension is broken,Rejected metadata never reaches table sync
+server/test/indexCleanupBoot.test.ts,boot index cleanup keeps every index while a stored artifact is not valid JSON,Registry rebuild fails closed; physical indexes stay until a successful apply
+server/test/release140.test.ts,"1.4.0 record lifecycle and images shows initValue without inserting, preserves read-only values, retries validation and deduplicates saves",tests/data_records.rs::header_and_lines_save_together_and_drafts_round_trip; initValue is a P6 hook
+server/test/release140.test.ts,"1.4.0 record lifecycle and images keeps independent tabs, rejects expiry and changed metadata","src/data/drafts.rs owner, table, expiry and revision checks"
+server/test/release140.test.ts,1.4.0 record lifecycle and images rejects drafts belonging to another user and create permission changes,src/data/drafts.rs binds the token to the caller email; create permission is checked on save
+server/test/release140.test.ts,"1.4.0 record lifecycle and images rejects read-only tampering, preserves created audit and serializes datetimes in UTC",src/data/record.rs rejects read-only updates and ignores forged system fields
+server/test/release140.test.ts,1.4.0 record lifecycle and images rolls back insert and keeps the draft usable when an event fails,Draft save runs in one transaction; a failed insert leaves the draft token unused
+server/test/release140.test.ts,1.4.0 record lifecycle and images publishes safe Function inputs and branding without executable code,Not a data-engine concern; P6/P10
+server/test/release140.test.ts,"1.4.0 record lifecycle and images uploads and previews WebP, deduplicates retries, validates Function ownership and image signatures",P7 owns attachments
+server/test/server.test.ts,server serves business metadata while security tables remain dedicated,P5 owns /api/metadata; generic data API already hides FW_ tables
+server/test/server.test.ts,server does CRUD through the data API,tests/data_records.rs::crud_search_sort_page_and_prefixed_sequence
+server/test/server.test.ts,server rejects read-only REST writes while trusted DataContext logic can update them,src/data/record.rs apply_body rejects read-only fields on update
+server/test/server.test.ts,server blocks security tables through the generic data API even for System Admin,src/data/record.rs Engine::table returns NotFound for FW_ tables
+server/test/server.test.ts,encrypted business field API masks generic APIs and exports while trusted Functions can read plaintext,tests/data_records.rs::encrypted_values_stay_out_of_lookup_filter_history_and_errors; export is P7
+server/test/viewFilterTypes.test.ts,View filters bind every field type stores an unset boolean as 0 on insert,tests/data_engine.rs::unset_booleans_store_false_and_aliases_are_protected
+server/test/viewFilterTypes.test.ts,"View filters bind every field type lists filter booleans through the generic data API, treating legacy NULL as false",src/data/query.rs treats unset booleans as false in filters
