@@ -210,6 +210,62 @@ async fn finding1_cascade_and_set_null_require_child_permission() {
 }
 
 #[tokio::test]
+async fn finding1_set_null_requires_child_update() {
+    let h = harness();
+    seed(
+        &h,
+        &[
+            json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
+            json!({"kind":"table","name":"SALES_Parent","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"}]}),
+            json!({"kind":"table","name":"SALES_Child","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"parent","type":"reference","reference":{"table":"SALES_Parent","onDelete":"setNull"}}]}),
+        ],
+    )
+    .await;
+    let (_, parent) = send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Parent",
+        Some(owner()),
+        Some(json!({"name":"P"})),
+    )
+    .await;
+    send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Child",
+        Some(owner()),
+        Some(json!({"parent": parent["id"]})),
+    )
+    .await;
+    formalys::data::ensure_installed(&h.dir);
+    let db = Connection::open(h.dir.join("web.db")).unwrap();
+    let registry = store_for(&h.dir).rebuild(&db).unwrap();
+    let crypto = FieldEncryption::open(&h.dir, Some(&db)).unwrap();
+    let grants = TableGrant {
+        table: "SALES_Parent",
+        delete: true,
+        update: false,
+    };
+    let policy = DataPolicy {
+        environment: Environment::Dev,
+        owner: false,
+        account_id: 2,
+        email: "member@example.test",
+        via: formalys::access::ActorVia::Session,
+        grants: &grants,
+    };
+    nested(&db, |conn| {
+        Engine::new(conn, &registry, &policy, &crypto)
+            .delete("SALES_Parent", parent["id"].as_i64().unwrap())
+    })
+    .expect_err("setNull must check child update");
+    let kept: Option<i64> = db
+        .query_row("SELECT parent FROM SALES_Child", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(kept, parent["id"].as_i64());
+}
+
+#[tokio::test]
 async fn finding2_missing_key_does_not_create_a_replacement() {
     let h = harness();
     seed(
@@ -346,6 +402,15 @@ async fn finding5_saved_filters_reject_encrypted_fields() {
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert!(!body.to_string().contains("top-secret"));
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Flag/filters",
+        Some(owner()),
+        Some(json!({"name":"bad","query":"filter.secret.eq=top-secret"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
 }
 
 #[tokio::test]
@@ -604,6 +669,48 @@ async fn finding7_orphan_reattach_refuses_changed_column_types() {
 }
 
 #[tokio::test]
+async fn finding7_orphan_reattach_refuses_changed_encryption() {
+    let h = harness();
+    seed(
+        &h,
+        &[
+            json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
+            json!({"kind":"table","name":"SALES_Item","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"secret","type":"string","encrypted":true}]}),
+        ],
+    )
+    .await;
+    send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Item",
+        Some(owner()),
+        Some(json!({"secret":"keep"})),
+    )
+    .await;
+    let (status, _) = send(
+        &h.app,
+        "DELETE",
+        "/api/designer/artifacts/table/SALES_Item",
+        Some(owner()),
+        None,
+    )
+    .await;
+    assert!(
+        status == StatusCode::OK || status == StatusCode::NO_CONTENT,
+        "{status}"
+    );
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"table","name":"SALES_Item","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"secret","type":"string"}]})),
+    )
+    .await;
+    assert_ne!(status, StatusCode::CREATED, "{body}");
+}
+
+#[tokio::test]
 async fn finding10_mutating_engine_requires_a_transaction() {
     let h = harness();
     seed(
@@ -693,8 +800,60 @@ fn finding2_key_id_is_derived_from_the_key() {
     let dir = std::env::temp_dir().join(format!("formalys-key-{:032x}", getrandom::u64().unwrap()));
     std::fs::create_dir(&dir).unwrap();
     let first = FieldEncryption::open(&dir, None).unwrap();
+    std::fs::write(dir.join("field-encryption.key-id"), "deadbeefdeadbeef").unwrap();
     let second = FieldEncryption::open(&dir, None).unwrap();
     assert_eq!(first.key_id(), second.key_id());
+    assert_ne!(second.key_id(), "deadbeefdeadbeef");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn finding2_wrong_key_permissions_and_symlink_are_refused() {
+    let dir = std::env::temp_dir().join(format!("formalys-key2-{:032x}", getrandom::u64().unwrap()));
+    std::fs::create_dir(&dir).unwrap();
+    let crypto = FieldEncryption::open(&dir, None).unwrap();
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE FW_EncryptionKey (id INTEGER PRIMARY KEY, key_id TEXT NOT NULL);",
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO FW_EncryptionKey(id, key_id) VALUES(1, ?1)",
+        [crypto.key_id()],
+    )
+    .unwrap();
+    let key = dir.join("field-encryption.key");
+    std::fs::write(&key, "00".repeat(32)).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let mismatch = match FieldEncryption::open(&dir, Some(&db)) {
+        Ok(_) => panic!("wrong key must fail closed"),
+        Err(error) => error,
+    };
+    assert!(mismatch.contains("field-encryption.key"), "{mismatch}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(&key, "11".repeat(32)).unwrap();
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let mode_err = match FieldEncryption::open(&dir, None) {
+            Ok(_) => panic!("world-readable key must fail closed"),
+            Err(error) => error,
+        };
+        assert!(mode_err.contains("field-encryption.key"), "{mode_err}");
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let link = dir.join("stored.key");
+        std::fs::rename(&key, &link).unwrap();
+        std::os::unix::fs::symlink(&link, &key).unwrap();
+        let link_err = match FieldEncryption::open(&dir, None) {
+            Ok(_) => panic!("symlink key must fail closed"),
+            Err(error) => error,
+        };
+        assert!(link_err.contains("field-encryption.key"), "{link_err}");
+    }
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -1173,6 +1332,50 @@ async fn m3_rejects_impossible_dates_and_nonfinite_filters() {
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+}
+
+#[tokio::test]
+async fn finding14_unsupported_operator_is_bad_request_and_unique_bool_ne_keeps_null() {
+    let h = harness();
+    seed(
+        &h,
+        &[
+            json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
+            json!({"kind":"table","name":"SALES_Flag","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"paid","type":"boolean"}],"indexes":[{"name":"SALES_FlagPaid","fields":["paid"],"unique":true}]}),
+        ],
+    )
+    .await;
+    send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Flag",
+        Some(owner()),
+        Some(json!({"paid":true})),
+    )
+    .await;
+    Connection::open(h.dir.join("web.db"))
+        .unwrap()
+        .execute("INSERT INTO SALES_Flag(paid) VALUES(NULL)", [])
+        .unwrap();
+    let (status, body) = send(
+        &h.app,
+        "GET",
+        "/api/data/SALES_Flag?filter.paid.zz=true",
+        Some(owner()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, list) = send(
+        &h.app,
+        "GET",
+        "/api/data/SALES_Flag?filter.paid.ne=true",
+        Some(owner()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(list["total"], 1, "{list}");
 }
 
 #[test]

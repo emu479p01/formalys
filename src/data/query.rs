@@ -65,16 +65,23 @@ impl<'a> Engine<'a> {
         self.finish_audit_public(table, DataOp::Read)?;
         let mut stmt = self
             .db
-            .prepare("SELECT id, name, query FROM FW_SavedFilter WHERE account_id=?1 AND tableName=?2 ORDER BY name")
+            .prepare("SELECT id, name, query FROM FW_SavedFilter WHERE account_id=?1 AND tableName=?2 AND app=?3 ORDER BY name")
             .map_err(|_| DataError::Internal)?;
         let rows = stmt
-            .query_map(rusqlite::params![self.policy.account_id, table], |row| {
-                Ok(json!({
-                    "id": row.get::<_, i64>(0)?,
-                    "name": row.get::<_, String>(1)?,
-                    "query": row.get::<_, String>(2)?,
-                }))
-            })
+            .query_map(
+                rusqlite::params![
+                    self.policy.account_id,
+                    table,
+                    self.owning_app_public(table)
+                ],
+                |row| {
+                    Ok(json!({
+                        "id": row.get::<_, i64>(0)?,
+                        "name": row.get::<_, String>(1)?,
+                        "query": row.get::<_, String>(2)?,
+                    }))
+                },
+            )
             .map_err(|_| DataError::Internal)?;
         let _ = meta;
         Ok(rows.filter_map(Result::ok).collect())
@@ -85,23 +92,24 @@ impl<'a> Engine<'a> {
         if name.is_empty() {
             return Err(DataError::Invalid("Filter name is required".into()));
         }
-        if let Some(object) = query.as_object() {
-            let params: HashMap<String, String> = object
-                .iter()
-                .map(|(key, value)| {
-                    (
-                        key.clone(),
-                        value
-                            .as_str()
-                            .map(str::to_string)
-                            .unwrap_or_else(|| value.to_string()),
-                    )
-                })
-                .collect();
-            let parsed = parse_list_query(&params)?;
-            self.build_where(meta, &parsed)?;
-            let _ = order_sql(meta, parsed.sort.as_deref())?;
-        }
+        let Some(object) = query.as_object() else {
+            return Err(DataError::Invalid("Filter query must be an object".into()));
+        };
+        let params: HashMap<String, String> = object
+            .iter()
+            .map(|(key, value)| {
+                (
+                    key.clone(),
+                    value
+                        .as_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| value.to_string()),
+                )
+            })
+            .collect();
+        let parsed = parse_list_query(&params)?;
+        self.build_where(meta, &parsed)?;
+        let _ = order_sql(meta, parsed.sort.as_deref())?;
         self.finish_audit_public(table, DataOp::Read)?;
         self.db
             .execute(
@@ -212,23 +220,22 @@ impl<'a> Engine<'a> {
             };
             let boolean = is_boolean_field(table, field);
             let unique_boolean = boolean && unique_boolean(table, field);
-            if boolean
-                && (raw == "false" || raw == "0" || raw.is_empty() || raw == "null")
-                && (operator == "eq" || operator == "ne")
+            let falsy = raw == "false" || raw == "0" || raw.is_empty() || raw == "null";
+            let truthy = raw == "true" || raw == "1";
+            if unique_boolean
+                && ((operator == "eq" && falsy) || (operator == "ne" && truthy))
             {
-                let matched = if unique_boolean {
-                    format!("({} IS NULL OR {} = 0)", quote(&stored)?, quote(&stored)?)
-                } else {
-                    format!("{} = 0", quote(&stored)?)
-                };
+                clauses.push(format!(
+                    "({} IS NULL OR {} = 0)",
+                    quote(&stored)?,
+                    quote(&stored)?
+                ));
+                continue;
+            }
+            if boolean && falsy && (operator == "eq" || operator == "ne") {
+                let matched = format!("{} = 0", quote(&stored)?);
                 if operator == "eq" {
                     clauses.push(matched);
-                } else if unique_boolean {
-                    clauses.push(format!(
-                        "({} IS NULL OR {} != 0)",
-                        quote(&stored)?,
-                        quote(&stored)?
-                    ));
                 } else {
                     clauses.push(format!("NOT ({matched})"));
                 }
