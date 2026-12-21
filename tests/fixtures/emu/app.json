@@ -1,0 +1,49 @@
+{
+  "format": "emuframework-metadata",
+  "schemaVersion": 1,
+  "frameworkVersion": "1.4.8",
+  "exportedAt": "2026-12-21T00:00:00.000Z",
+  "scope": {
+    "type": "app",
+    "app": "sales"
+  },
+  "artifacts": [
+    {
+      "kind": "app",
+      "name": "sales",
+      "label": "ใบขาย 🧾",
+      "models": [
+        {
+          "name": "Core",
+          "layer": "ISV"
+        }
+      ]
+    },
+    {
+      "kind": "report",
+      "app": "sales",
+      "name": "SALES_Print",
+      "model": "Core",
+      "layer": "ISV",
+      "dataSource": "SALES_Header",
+      "bands": [
+        {
+          "kind": "detail",
+          "height": 1.125,
+          "elements": [
+            {
+              "id": "a",
+              "type": "text",
+              "x": 1e-7,
+              "y": 0.000001,
+              "width": 2.675,
+              "height": 1,
+              "text": "ภาษาไทย\n\"ราคา\""
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "checksum": "74ad6e9ec11042fa9efea7f4001b259b382ed2619bde50a143de1f984a090c31"
+}

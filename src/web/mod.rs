@@ -14,7 +14,7 @@ mod layer_tests;
 mod layers;
 mod members;
 mod operator;
-mod origin;
+use formalys::origin;
 mod portable;
 #[cfg(test)]
 mod portable_tests;
