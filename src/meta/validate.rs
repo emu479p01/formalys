@@ -1275,6 +1275,8 @@ fn validate_references(
             &forms,
             &reports,
             &functions,
+            artifact_app,
+            apps,
             errors,
             kind,
         );
@@ -1294,6 +1296,8 @@ fn validate_references(
                     name,
                     format!("Privilege '{name}': unknown table '{table}'"),
                 ));
+            } else {
+                require_depends(name, table, artifact_app, apps, errors, kind, "table");
             }
         }
         for form in privilege
@@ -1309,6 +1313,8 @@ fn validate_references(
                     name,
                     format!("Privilege '{name}': unknown form '{form}'"),
                 ));
+            } else {
+                require_depends(name, form, artifact_app, apps, errors, kind, "form");
             }
         }
         for function in privilege
@@ -1324,6 +1330,8 @@ fn validate_references(
                     name,
                     format!("Privilege '{name}': unknown function '{function}'"),
                 ));
+            } else {
+                require_depends(name, function, artifact_app, apps, errors, kind, "function");
             }
         }
         for report in privilege
@@ -1339,6 +1347,8 @@ fn validate_references(
                     name,
                     format!("Privilege '{name}': unknown report '{report}'"),
                 ));
+            } else {
+                require_depends(name, report, artifact_app, apps, errors, kind, "report");
             }
         }
         for view in privilege
@@ -1354,6 +1364,8 @@ fn validate_references(
                     name,
                     format!("Privilege '{name}': unknown view '{view}'"),
                 ));
+            } else {
+                require_depends(name, view, artifact_app, apps, errors, kind, "view");
             }
         }
     }
@@ -1372,6 +1384,16 @@ fn validate_references(
                     name,
                     format!("Duty '{name}': unknown privilege '{privilege}'"),
                 ));
+            } else {
+                require_depends(
+                    name,
+                    privilege,
+                    artifact_app,
+                    apps,
+                    errors,
+                    kind,
+                    "privilege",
+                );
             }
         }
     }
@@ -1389,6 +1411,8 @@ fn validate_references(
                     name,
                     format!("Role '{name}': unknown duty '{duty}'"),
                 ));
+            } else {
+                require_depends(name, duty, artifact_app, apps, errors, kind, "duty");
             }
         }
         for privilege in role
@@ -1404,6 +1428,16 @@ fn validate_references(
                     name,
                     format!("Role '{name}': unknown privilege '{privilege}'"),
                 ));
+            } else {
+                require_depends(
+                    name,
+                    privilege,
+                    artifact_app,
+                    apps,
+                    errors,
+                    kind,
+                    "privilege",
+                );
             }
         }
     }
@@ -1492,6 +1526,7 @@ fn validate_references(
                 ));
                 continue;
             };
+            require_depends(name, line_table, artifact_app, apps, errors, kind, "table");
             if !table_fields(line_meta).iter().any(|item| item == ref_field) {
                 errors.push(err(kind, name, format!("Report '{name}': lineSource table '{line_table}' has no refField '{ref_field}'")));
             }
@@ -1699,6 +1734,8 @@ fn validate_references(
                     name,
                     format!("{name}: image input requires a business table"),
                 ));
+            } else {
+                require_depends(name, table, artifact_app, apps, errors, kind, "table");
             }
             let argument = image
                 .get("recordIdArgument")
@@ -1896,6 +1933,8 @@ fn validate_menu_items(
     forms: &HashSet<&str>,
     reports: &HashSet<&str>,
     functions: &HashSet<&str>,
+    artifact_app: &OwnerMap,
+    apps: &HashMap<String, AppManifest>,
     errors: &mut Vec<RegistryError>,
     kind: &str,
 ) {
@@ -1909,14 +1948,16 @@ fn validate_menu_items(
                 format!("Menu '{menu}': unknown icon '{icon}'"),
             ));
         }
-        if let Some(form) = item.get("form").and_then(Value::as_str)
-            && !forms.contains(form)
-        {
-            errors.push(err(
-                kind,
-                menu,
-                format!("Menu '{menu}': unknown form '{form}'"),
-            ));
+        if let Some(form) = item.get("form").and_then(Value::as_str) {
+            if !forms.contains(form) {
+                errors.push(err(
+                    kind,
+                    menu,
+                    format!("Menu '{menu}': unknown form '{form}'"),
+                ));
+            } else {
+                require_depends(menu, form, artifact_app, apps, errors, kind, "form");
+            }
         }
         if let Some(target) = item.get("target") {
             match target.get("type").and_then(Value::as_str) {
@@ -1928,6 +1969,8 @@ fn validate_menu_items(
                             menu,
                             format!("Menu '{menu}': unknown target form '{name}'"),
                         ));
+                    } else {
+                        require_depends(menu, name, artifact_app, apps, errors, kind, "form");
                     }
                 }
                 Some("report") => {
@@ -1938,6 +1981,8 @@ fn validate_menu_items(
                             menu,
                             format!("Menu '{menu}': unknown target report '{name}'"),
                         ));
+                    } else {
+                        require_depends(menu, name, artifact_app, apps, errors, kind, "report");
                     }
                 }
                 Some("function") => {
@@ -1948,13 +1993,25 @@ fn validate_menu_items(
                             menu,
                             format!("Menu '{menu}': unknown target function '{name}'"),
                         ));
+                    } else {
+                        require_depends(menu, name, artifact_app, apps, errors, kind, "function");
                     }
                 }
                 _ => {}
             }
         }
         if let Some(nested) = item.get("items").and_then(Value::as_array) {
-            validate_menu_items(nested, menu, forms, reports, functions, errors, kind);
+            validate_menu_items(
+                nested,
+                menu,
+                forms,
+                reports,
+                functions,
+                artifact_app,
+                apps,
+                errors,
+                kind,
+            );
         }
     }
 }

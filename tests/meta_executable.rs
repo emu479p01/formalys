@@ -506,4 +506,128 @@ async fn form_cannot_bind_unknown_or_foreign_function_action() {
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        owner(),
+        Some(json!({"kind":"app","name":"stock","models":[{"name":"Base","layer":"DEV"}]})),
+    )
+    .await;
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        owner(),
+        Some(json!({"kind":"function","name":"STOCK_Run","app":"stock","model":"Base","layer":"DEV","code":"return 1;"})),
+    )
+    .await;
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        owner(),
+        Some(json!({"kind":"form","name":"SALES_CustomerForm","app":"sales","model":"Custom","layer":"CUS","table":"SALES_Customer","actions":[{"label":"Run","type":"function","target":"STOCK_Run"}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+}
+
+#[tokio::test]
+async fn customizer_can_submit_unchanged_executable_in_designer_change_set() {
+    let h = harness();
+    seed(&h).await;
+    let (_, snapshot) = send(&h.app, "GET", "/api/designer/snapshot", customizer(), None).await;
+    let change = json!({
+        "version": 1,
+        "baseRevision": snapshot["revision"],
+        "source": "designer",
+        "operations": [
+            {"op":"upsert","kind":"function","name":"SALES_Fn","artifact": sales_fn()},
+            {"op":"upsert","kind":"table","name":"SALES_Customer","artifact":{"kind":"table","name":"SALES_Customer","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"},{"name":"note","type":"string"}]}}
+        ]
+    });
+    let (status, preview) = send(
+        &h.app,
+        "POST",
+        "/api/designer/change-sets/validate",
+        customizer(),
+        Some(change),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+}
+
+#[tokio::test]
+async fn artifact_cannot_move_across_apps_with_the_same_prefix() {
+    let h = harness();
+    seed(&h).await;
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        owner(),
+        Some(json!({"kind":"app","name":"sales.v2","models":[{"name":"Custom","layer":"CUS"}]})),
+    )
+    .await;
+    let (status, body) = send(
+        &h.app,
+        "PUT",
+        "/api/designer/artifacts/table/SALES_Customer",
+        owner(),
+        Some(json!({"kind":"table","name":"SALES_Customer","app":"sales.v2","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(
+        body["error"].as_str().unwrap_or("").contains("cannot move") || body["code"] == "app",
+        "{body}"
+    );
+    let (_, snapshot) = send(&h.app, "GET", "/api/designer/snapshot", owner(), None).await;
+    assert!(
+        snapshot["artifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["name"] == "SALES_Customer" && item["app"] == "sales")
+    );
+    assert!(
+        snapshot["artifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["name"] != "SALES_Customer" || item["app"] == "sales")
+    );
+    let change = json!({
+        "version": 1,
+        "baseRevision": snapshot["revision"],
+        "source": "designer",
+        "operations": [{"op":"upsert","kind":"table","name":"SALES_Customer","artifact":{"kind":"table","name":"SALES_Customer","app":"sales.v2","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"}]}}]
+    });
+    let (status, preview) = send(
+        &h.app,
+        "POST",
+        "/api/designer/change-sets/validate",
+        owner(),
+        Some(change),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{preview}");
+    assert!(
+        preview["diagnostics"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|item| item["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("cannot move")
+                || item["code"] == "app")
+            || preview["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("cannot move"),
+        "{preview}"
+    );
 }

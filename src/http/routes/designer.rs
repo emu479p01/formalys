@@ -223,32 +223,46 @@ fn assert_change_operation(
 ) -> ApiResult<()> {
     let kind = operation.get("kind").and_then(Value::as_str).unwrap_or("");
     let name = operation.get("name").and_then(Value::as_str).unwrap_or("");
+    if stored.iter().any(|item| {
+        item.get("name").and_then(Value::as_str) == Some(name)
+            && item.get("kind").and_then(Value::as_str) != Some(kind)
+    }) {
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "kind",
+            format!("Artifact '{name}' cannot change kind"),
+        ));
+    }
     let existing = stored.iter().find(|item| {
         item.get("kind").and_then(Value::as_str) == Some(kind)
             && item.get("name").and_then(Value::as_str) == Some(name)
+            && operation.get("artifact").is_none_or(|artifact| {
+                artifact_app(item) == artifact_app(artifact)
+                    && (kind == "app"
+                        || artifact.get("model").and_then(Value::as_str)
+                            == item.get("model").and_then(Value::as_str)
+                        || artifact.get("model").is_none())
+            })
     });
     if operation.get("op").and_then(Value::as_str) == Some("upsert")
         && let Some(artifact) = operation.get("artifact")
     {
         assert_placement(artifact)?;
+        if stored.iter().any(|item| {
+            item.get("kind").and_then(Value::as_str) == Some(kind)
+                && item.get("name").and_then(Value::as_str) == Some(name)
+                && artifact_app(item) != artifact_app(artifact)
+        }) {
+            return Err(ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "app",
+                format!("Artifact '{name}' cannot move across apps"),
+            ));
+        }
         if kind == "app" && existing.is_none() && !caller.is_owner {
             return Err(ApiError::forbidden());
         }
         if let Some(stored_item) = existing {
-            if stored_item.get("kind").and_then(Value::as_str) != Some(kind) {
-                return Err(ApiError::new(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "kind",
-                    format!("Artifact '{name}' cannot change kind"),
-                ));
-            }
-            if artifact_app(stored_item) != artifact_app(artifact) {
-                return Err(ApiError::new(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "app",
-                    format!("Artifact '{name}' cannot move across apps"),
-                ));
-            }
             require_design(state, db, caller, &artifact_app(stored_item), false)?;
         }
         require_design(state, db, caller, &artifact_app(artifact), false)?;
@@ -260,7 +274,23 @@ fn assert_change_operation(
     if kind == "app" && !caller.is_owner {
         return Err(ApiError::forbidden());
     }
-    let app = existing.map(artifact_app).unwrap_or_default();
+    let matches: Vec<&Value> = stored
+        .iter()
+        .filter(|item| {
+            item.get("kind").and_then(Value::as_str) == Some(kind)
+                && item.get("name").and_then(Value::as_str) == Some(name)
+        })
+        .collect();
+    if matches.len() > 1 {
+        return Err(ApiError::conflict(
+            "ambiguous",
+            format!("Lookup of {kind} '{name}' is ambiguous; name the app and model"),
+        ));
+    }
+    let app = matches
+        .first()
+        .map(|item| artifact_app(item))
+        .unwrap_or_default();
     require_design(state, db, caller, &app, false)
 }
 
@@ -744,7 +774,7 @@ async fn validate_change_set(
                     assert_change_operation(&db_state, db, &caller, operation, &stored)?;
                 }
             }
-            let preview = preview_change_set(&stored, &body, allow_scripts && caller.is_owner);
+            let preview = preview_change_set(&stored, &body, allow_scripts);
             if executable_diff(&stored, &preview.candidate_artifacts) && !caller.is_owner {
                 return Err(ApiError::forbidden());
             }
@@ -959,6 +989,27 @@ async fn upsert_artifact(
                 ));
             }
             let stored = store(&db_state).load(db)?;
+            if stored.iter().any(|item| {
+                item.get("name").and_then(Value::as_str) == Some(name.as_str())
+                    && item.get("kind").and_then(Value::as_str) != Some(kind.as_str())
+            }) {
+                return Err(ApiError::new(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "kind",
+                    format!("Artifact '{name}' cannot change kind"),
+                ));
+            }
+            if stored.iter().any(|item| {
+                item.get("kind").and_then(Value::as_str) == Some(kind.as_str())
+                    && item.get("name").and_then(Value::as_str) == Some(name.as_str())
+                    && artifact_app(item) != artifact_app(&artifact)
+            }) {
+                return Err(ApiError::new(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "app",
+                    format!("Artifact '{name}' cannot move across apps"),
+                ));
+            }
             let matches: Vec<&Value> = stored
                 .iter()
                 .filter(|item| {
@@ -972,24 +1023,10 @@ async fn upsert_artifact(
                     format!("Lookup of {kind} '{name}' is ambiguous; name the app and model"),
                 ));
             }
-            if let Some(existing) = stored.iter().find(|item| same_identity(item, &artifact)) {
-                if existing.get("kind").and_then(Value::as_str) != Some(kind.as_str()) {
-                    return Err(ApiError::new(
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        "kind",
-                        format!("Artifact '{name}' cannot change kind"),
-                    ));
-                }
-                if artifact_app(existing) != artifact_app(&artifact) {
-                    return Err(ApiError::new(
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        "app",
-                        format!("Artifact '{name}' cannot move across apps"),
-                    ));
-                }
-                if kind == "app" {
-                    assert_licensed_models(Some(existing), &artifact)?;
-                }
+            if let Some(existing) = stored.iter().find(|item| same_identity(item, &artifact))
+                && kind == "app"
+            {
+                assert_licensed_models(Some(existing), &artifact)?;
             }
             let mut next: Vec<Value> = stored
                 .iter()
