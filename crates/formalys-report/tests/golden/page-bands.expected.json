@@ -1,0 +1,2014 @@
+{
+ "planned": [
+  {
+   "headerHeight": 52,
+   "footerHeight": 30,
+   "bodyHeight": 458,
+   "usedHeight": 445,
+   "units": 16
+  },
+  {
+   "headerHeight": 18,
+   "footerHeight": 14,
+   "bodyHeight": 508,
+   "usedHeight": 488,
+   "units": 18
+  },
+  {
+   "headerHeight": 18,
+   "footerHeight": 14,
+   "bodyHeight": 508,
+   "usedHeight": 507,
+   "units": 19
+  },
+  {
+   "headerHeight": 18,
+   "footerHeight": 14,
+   "bodyHeight": 508,
+   "usedHeight": 489,
+   "units": 18
+  },
+  {
+   "headerHeight": 18,
+   "footerHeight": 36,
+   "bodyHeight": 486,
+   "usedHeight": 183,
+   "units": 7
+  }
+ ],
+ "pages": [
+  {
+   "lines": [
+    {
+     "x": 54,
+     "baseline": 40.61,
+     "width": 104.594,
+     "height": 15.11,
+     "text": "หน้าแรกเท่านั้น First page"
+    },
+    {
+     "x": 54,
+     "baseline": 74.61,
+     "width": 78.931,
+     "height": 15.11,
+     "text": "ทุกหน้า Every page"
+    },
+    {
+     "x": 54,
+     "baseline": 93.277,
+     "width": 39.575,
+     "height": 11.719,
+     "text": "DOC-001"
+    },
+    {
+     "x": 174,
+     "baseline": 94.61,
+     "width": 65.411,
+     "height": 15.11,
+     "text": "เอกสารลำดับที่ 1"
+    },
+    {
+     "x": 99.359,
+     "baseline": 120.633,
+     "width": 18.141,
+     "height": 14.063,
+     "text": "Qty"
+    },
+    {
+     "x": 328.5,
+     "baseline": 120.633,
+     "width": 4.242,
+     "height": 14.063,
+     "text": "r"
+    },
+    {
+     "x": 123,
+     "baseline": 122.232,
+     "width": 27.948,
+     "height": 18.132,
+     "text": "สินค้า"
+    },
+    {
+     "x": 113.004,
+     "baseline": 152.422,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "1"
+    },
+    {
+     "x": 328.5,
+     "baseline": 152.422,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 153.488,
+     "width": 45.03,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 1.1"
+    },
+    {
+     "x": 113.004,
+     "baseline": 179.922,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "2"
+    },
+    {
+     "x": 328.5,
+     "baseline": 179.922,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 180.988,
+     "width": 45.03,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 1.2"
+    },
+    {
+     "x": 113.004,
+     "baseline": 207.422,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "3"
+    },
+    {
+     "x": 328.5,
+     "baseline": 207.422,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 208.488,
+     "width": 45.03,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 1.3"
+    },
+    {
+     "x": 113.004,
+     "baseline": 234.922,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "4"
+    },
+    {
+     "x": 328.5,
+     "baseline": 234.922,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 235.988,
+     "width": 45.03,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 1.4"
+    },
+    {
+     "x": 74,
+     "baseline": 265.549,
+     "width": 68.359,
+     "height": 13.599,
+     "text": "หมายเหตุ 1-1 note"
+    },
+    {
+     "x": 54,
+     "baseline": 285.277,
+     "width": 39.575,
+     "height": 11.719,
+     "text": "DOC-002"
+    },
+    {
+     "x": 174,
+     "baseline": 286.61,
+     "width": 65.411,
+     "height": 15.11,
+     "text": "เอกสารลำดับที่ 2"
+    },
+    {
+     "x": 99.359,
+     "baseline": 312.633,
+     "width": 18.141,
+     "height": 14.063,
+     "text": "Qty"
+    },
+    {
+     "x": 328.5,
+     "baseline": 312.633,
+     "width": 4.242,
+     "height": 14.063,
+     "text": "r"
+    },
+    {
+     "x": 123,
+     "baseline": 314.232,
+     "width": 27.948,
+     "height": 18.132,
+     "text": "สินค้า"
+    },
+    {
+     "x": 113.004,
+     "baseline": 344.422,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "1"
+    },
+    {
+     "x": 328.5,
+     "baseline": 344.422,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 345.488,
+     "width": 45.03,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 2.1"
+    },
+    {
+     "x": 113.004,
+     "baseline": 371.922,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "2"
+    },
+    {
+     "x": 328.5,
+     "baseline": 371.922,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 372.988,
+     "width": 45.03,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 2.2"
+    },
+    {
+     "x": 113.004,
+     "baseline": 399.422,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "3"
+    },
+    {
+     "x": 328.5,
+     "baseline": 399.422,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 400.488,
+     "width": 45.03,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 2.3"
+    },
+    {
+     "x": 113.004,
+     "baseline": 426.922,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "4"
+    },
+    {
+     "x": 328.5,
+     "baseline": 426.922,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 427.988,
+     "width": 45.03,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 2.4"
+    },
+    {
+     "x": 113.004,
+     "baseline": 454.422,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "5"
+    },
+    {
+     "x": 328.5,
+     "baseline": 454.422,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 455.488,
+     "width": 45.03,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 2.5"
+    },
+    {
+     "x": 74,
+     "baseline": 485.049,
+     "width": 68.359,
+     "height": 13.599,
+     "text": "หมายเหตุ 2-1 note"
+    },
+    {
+     "x": 74,
+     "baseline": 506.049,
+     "width": 68.359,
+     "height": 13.599,
+     "text": "หมายเหตุ 2-2 note"
+    },
+    {
+     "x": 54,
+     "baseline": 525.777,
+     "width": 39.575,
+     "height": 11.719,
+     "text": "DOC-003"
+    },
+    {
+     "x": 174,
+     "baseline": 527.11,
+     "width": 65.411,
+     "height": 15.11,
+     "text": "เอกสารลำดับที่ 3"
+    },
+    {
+     "x": 54,
+     "baseline": 550.61,
+     "width": 97.78,
+     "height": 15.11,
+     "text": "ท้ายหน้าแรก first footer"
+    },
+    {
+     "x": 619.234,
+     "baseline": 566.61,
+     "width": 107.532,
+     "height": 15.11,
+     "text": "legacy footer ท้ายกระดาษ"
+    }
+   ],
+   "horizontal": [
+    106.75,
+    142.25,
+    169.75,
+    197.25,
+    224.75,
+    252.25,
+    298.75,
+    334.25,
+    361.75,
+    389.25,
+    416.75,
+    444.25,
+    471.75
+   ],
+   "vertical": [
+    54.75,
+    120.25,
+    325.75,
+    421.25
+   ]
+  },
+  {
+   "lines": [
+    {
+     "x": 54,
+     "baseline": 40.61,
+     "width": 78.931,
+     "height": 15.11,
+     "text": "ทุกหน้า Every page"
+    },
+    {
+     "x": 99.359,
+     "baseline": 96.633,
+     "width": 18.141,
+     "height": 14.063,
+     "text": "Qty"
+    },
+    {
+     "x": 328.5,
+     "baseline": 96.633,
+     "width": 4.242,
+     "height": 14.063,
+     "text": "r"
+    },
+    {
+     "x": 123,
+     "baseline": 98.232,
+     "width": 27.948,
+     "height": 18.132,
+     "text": "สินค้า"
+    },
+    {
+     "x": 113.004,
+     "baseline": 128.422,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "1"
+    },
+    {
+     "x": 328.5,
+     "baseline": 128.422,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 129.488,
+     "width": 45.03,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 3.1"
+    },
+    {
+     "x": 619.234,
+     "baseline": 550.61,
+     "width": 107.532,
+     "height": 15.11,
+     "text": "legacy footer ท้ายกระดาษ"
+    }
+   ],
+   "horizontal": [
+    82.75,
+    118.25,
+    145.75
+   ],
+   "vertical": [
+    54.75,
+    120.25,
+    325.75,
+    421.25
+   ]
+  },
+  {
+   "lines": [
+    {
+     "x": 54,
+     "baseline": 40.61,
+     "width": 78.931,
+     "height": 15.11,
+     "text": "ทุกหน้า Every page"
+    },
+    {
+     "x": 99.359,
+     "baseline": 62.633,
+     "width": 18.141,
+     "height": 14.063,
+     "text": "Qty"
+    },
+    {
+     "x": 328.5,
+     "baseline": 62.633,
+     "width": 4.242,
+     "height": 14.063,
+     "text": "r"
+    },
+    {
+     "x": 123,
+     "baseline": 64.232,
+     "width": 27.948,
+     "height": 18.132,
+     "text": "สินค้า"
+    },
+    {
+     "x": 113.004,
+     "baseline": 94.422,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "2"
+    },
+    {
+     "x": 328.5,
+     "baseline": 94.422,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 95.488,
+     "width": 45.03,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 3.2"
+    },
+    {
+     "x": 113.004,
+     "baseline": 121.922,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "3"
+    },
+    {
+     "x": 328.5,
+     "baseline": 121.922,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 122.988,
+     "width": 45.03,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 3.3"
+    },
+    {
+     "x": 74,
+     "baseline": 152.549,
+     "width": 68.359,
+     "height": 13.599,
+     "text": "หมายเหตุ 3-1 note"
+    },
+    {
+     "x": 74,
+     "baseline": 173.549,
+     "width": 68.359,
+     "height": 13.599,
+     "text": "หมายเหตุ 3-2 note"
+    },
+    {
+     "x": 74,
+     "baseline": 194.549,
+     "width": 68.359,
+     "height": 13.599,
+     "text": "หมายเหตุ 3-3 note"
+    },
+    {
+     "x": 54,
+     "baseline": 214.277,
+     "width": 39.575,
+     "height": 11.719,
+     "text": "DOC-004"
+    },
+    {
+     "x": 174,
+     "baseline": 215.61,
+     "width": 65.411,
+     "height": 15.11,
+     "text": "เอกสารลำดับที่ 4"
+    },
+    {
+     "x": 99.359,
+     "baseline": 241.633,
+     "width": 18.141,
+     "height": 14.063,
+     "text": "Qty"
+    },
+    {
+     "x": 328.5,
+     "baseline": 241.633,
+     "width": 4.242,
+     "height": 14.063,
+     "text": "r"
+    },
+    {
+     "x": 123,
+     "baseline": 243.232,
+     "width": 27.948,
+     "height": 18.132,
+     "text": "สินค้า"
+    },
+    {
+     "x": 113.004,
+     "baseline": 273.422,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "1"
+    },
+    {
+     "x": 328.5,
+     "baseline": 273.422,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 274.488,
+     "width": 45.03,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 4.1"
+    },
+    {
+     "x": 113.004,
+     "baseline": 300.922,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "2"
+    },
+    {
+     "x": 328.5,
+     "baseline": 300.922,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 301.988,
+     "width": 45.03,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 4.2"
+    },
+    {
+     "x": 113.004,
+     "baseline": 328.422,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "3"
+    },
+    {
+     "x": 328.5,
+     "baseline": 328.422,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 329.488,
+     "width": 45.03,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 4.3"
+    },
+    {
+     "x": 113.004,
+     "baseline": 355.922,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "4"
+    },
+    {
+     "x": 328.5,
+     "baseline": 355.922,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 356.988,
+     "width": 45.03,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 4.4"
+    },
+    {
+     "x": 54,
+     "baseline": 385.277,
+     "width": 39.575,
+     "height": 11.719,
+     "text": "DOC-005"
+    },
+    {
+     "x": 174,
+     "baseline": 386.61,
+     "width": 65.411,
+     "height": 15.11,
+     "text": "เอกสารลำดับที่ 5"
+    },
+    {
+     "x": 99.359,
+     "baseline": 412.633,
+     "width": 18.141,
+     "height": 14.063,
+     "text": "Qty"
+    },
+    {
+     "x": 328.5,
+     "baseline": 412.633,
+     "width": 4.242,
+     "height": 14.063,
+     "text": "r"
+    },
+    {
+     "x": 123,
+     "baseline": 414.232,
+     "width": 27.948,
+     "height": 18.132,
+     "text": "สินค้า"
+    },
+    {
+     "x": 113.004,
+     "baseline": 444.422,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "1"
+    },
+    {
+     "x": 328.5,
+     "baseline": 444.422,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 445.488,
+     "width": 45.03,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 5.1"
+    },
+    {
+     "x": 113.004,
+     "baseline": 471.922,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "2"
+    },
+    {
+     "x": 328.5,
+     "baseline": 471.922,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 472.988,
+     "width": 45.03,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 5.2"
+    },
+    {
+     "x": 113.004,
+     "baseline": 499.422,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "3"
+    },
+    {
+     "x": 328.5,
+     "baseline": 499.422,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 500.488,
+     "width": 45.03,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 5.3"
+    },
+    {
+     "x": 113.004,
+     "baseline": 526.922,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "4"
+    },
+    {
+     "x": 328.5,
+     "baseline": 526.922,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 527.988,
+     "width": 45.03,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 5.4"
+    },
+    {
+     "x": 619.234,
+     "baseline": 566.61,
+     "width": 107.532,
+     "height": 15.11,
+     "text": "legacy footer ท้ายกระดาษ"
+    }
+   ],
+   "horizontal": [
+    48.75,
+    84.25,
+    111.75,
+    139.25,
+    227.75,
+    263.25,
+    290.75,
+    318.25,
+    345.75,
+    373.25,
+    398.75,
+    434.25,
+    461.75,
+    489.25,
+    516.75,
+    544.25
+   ],
+   "vertical": [
+    54.75,
+    120.25,
+    325.75,
+    421.25
+   ]
+  },
+  {
+   "lines": [
+    {
+     "x": 54,
+     "baseline": 40.61,
+     "width": 78.931,
+     "height": 15.11,
+     "text": "ทุกหน้า Every page"
+    },
+    {
+     "x": 99.359,
+     "baseline": 62.633,
+     "width": 18.141,
+     "height": 14.063,
+     "text": "Qty"
+    },
+    {
+     "x": 328.5,
+     "baseline": 62.633,
+     "width": 4.242,
+     "height": 14.063,
+     "text": "r"
+    },
+    {
+     "x": 123,
+     "baseline": 64.232,
+     "width": 27.948,
+     "height": 18.132,
+     "text": "สินค้า"
+    },
+    {
+     "x": 113.004,
+     "baseline": 94.422,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "5"
+    },
+    {
+     "x": 328.5,
+     "baseline": 94.422,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 95.488,
+     "width": 45.03,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 5.5"
+    },
+    {
+     "x": 74,
+     "baseline": 125.049,
+     "width": 68.359,
+     "height": 13.599,
+     "text": "หมายเหตุ 5-1 note"
+    },
+    {
+     "x": 54,
+     "baseline": 144.777,
+     "width": 39.575,
+     "height": 11.719,
+     "text": "DOC-006"
+    },
+    {
+     "x": 174,
+     "baseline": 146.11,
+     "width": 65.411,
+     "height": 15.11,
+     "text": "เอกสารลำดับที่ 6"
+    },
+    {
+     "x": 619.234,
+     "baseline": 566.61,
+     "width": 107.532,
+     "height": 15.11,
+     "text": "legacy footer ท้ายกระดาษ"
+    }
+   ],
+   "horizontal": [
+    48.75,
+    84.25,
+    111.75
+   ],
+   "vertical": [
+    54.75,
+    120.25,
+    325.75,
+    421.25
+   ]
+  },
+  {
+   "lines": [
+    {
+     "x": 54,
+     "baseline": 40.61,
+     "width": 78.931,
+     "height": 15.11,
+     "text": "ทุกหน้า Every page"
+    },
+    {
+     "x": 99.359,
+     "baseline": 62.633,
+     "width": 18.141,
+     "height": 14.063,
+     "text": "Qty"
+    },
+    {
+     "x": 328.5,
+     "baseline": 62.633,
+     "width": 4.242,
+     "height": 14.063,
+     "text": "r"
+    },
+    {
+     "x": 123,
+     "baseline": 64.232,
+     "width": 27.948,
+     "height": 18.132,
+     "text": "สินค้า"
+    },
+    {
+     "x": 113.004,
+     "baseline": 94.422,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "1"
+    },
+    {
+     "x": 328.5,
+     "baseline": 94.422,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 95.488,
+     "width": 45.03,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 6.1"
+    },
+    {
+     "x": 113.004,
+     "baseline": 121.922,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "2"
+    },
+    {
+     "x": 328.5,
+     "baseline": 121.922,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 122.988,
+     "width": 45.03,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 6.2"
+    },
+    {
+     "x": 113.004,
+     "baseline": 149.422,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "3"
+    },
+    {
+     "x": 328.5,
+     "baseline": 149.422,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 150.488,
+     "width": 45.03,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 6.3"
+    },
+    {
+     "x": 74,
+     "baseline": 180.049,
+     "width": 68.359,
+     "height": 13.599,
+     "text": "หมายเหตุ 6-1 note"
+    },
+    {
+     "x": 74,
+     "baseline": 201.049,
+     "width": 68.359,
+     "height": 13.599,
+     "text": "หมายเหตุ 6-2 note"
+    },
+    {
+     "x": 54,
+     "baseline": 220.777,
+     "width": 39.575,
+     "height": 11.719,
+     "text": "DOC-007"
+    },
+    {
+     "x": 174,
+     "baseline": 222.11,
+     "width": 65.411,
+     "height": 15.11,
+     "text": "เอกสารลำดับที่ 7"
+    },
+    {
+     "x": 99.359,
+     "baseline": 248.133,
+     "width": 18.141,
+     "height": 14.063,
+     "text": "Qty"
+    },
+    {
+     "x": 328.5,
+     "baseline": 248.133,
+     "width": 4.242,
+     "height": 14.063,
+     "text": "r"
+    },
+    {
+     "x": 123,
+     "baseline": 249.732,
+     "width": 27.948,
+     "height": 18.132,
+     "text": "สินค้า"
+    },
+    {
+     "x": 113.004,
+     "baseline": 279.922,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "1"
+    },
+    {
+     "x": 328.5,
+     "baseline": 279.922,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 280.988,
+     "width": 45.03,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 7.1"
+    },
+    {
+     "x": 113.004,
+     "baseline": 307.422,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "2"
+    },
+    {
+     "x": 328.5,
+     "baseline": 307.422,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 308.488,
+     "width": 45.03,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 7.2"
+    },
+    {
+     "x": 113.004,
+     "baseline": 334.922,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "3"
+    },
+    {
+     "x": 328.5,
+     "baseline": 334.922,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 335.988,
+     "width": 45.03,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 7.3"
+    },
+    {
+     "x": 113.004,
+     "baseline": 362.422,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "4"
+    },
+    {
+     "x": 328.5,
+     "baseline": 362.422,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 363.488,
+     "width": 45.03,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 7.4"
+    },
+    {
+     "x": 74,
+     "baseline": 393.049,
+     "width": 68.359,
+     "height": 13.599,
+     "text": "หมายเหตุ 7-1 note"
+    },
+    {
+     "x": 74,
+     "baseline": 414.049,
+     "width": 68.359,
+     "height": 13.599,
+     "text": "หมายเหตุ 7-2 note"
+    },
+    {
+     "x": 74,
+     "baseline": 435.049,
+     "width": 68.359,
+     "height": 13.599,
+     "text": "หมายเหตุ 7-3 note"
+    },
+    {
+     "x": 54,
+     "baseline": 454.777,
+     "width": 39.575,
+     "height": 11.719,
+     "text": "DOC-008"
+    },
+    {
+     "x": 174,
+     "baseline": 456.11,
+     "width": 65.411,
+     "height": 15.11,
+     "text": "เอกสารลำดับที่ 8"
+    },
+    {
+     "x": 99.359,
+     "baseline": 482.133,
+     "width": 18.141,
+     "height": 14.063,
+     "text": "Qty"
+    },
+    {
+     "x": 328.5,
+     "baseline": 482.133,
+     "width": 4.242,
+     "height": 14.063,
+     "text": "r"
+    },
+    {
+     "x": 123,
+     "baseline": 483.732,
+     "width": 27.948,
+     "height": 18.132,
+     "text": "สินค้า"
+    },
+    {
+     "x": 113.004,
+     "baseline": 513.922,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "1"
+    },
+    {
+     "x": 328.5,
+     "baseline": 513.922,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 514.988,
+     "width": 45.03,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 8.1"
+    },
+    {
+     "x": 619.234,
+     "baseline": 566.61,
+     "width": 107.532,
+     "height": 15.11,
+     "text": "legacy footer ท้ายกระดาษ"
+    }
+   ],
+   "horizontal": [
+    48.75,
+    84.25,
+    111.75,
+    139.25,
+    166.75,
+    234.25,
+    269.75,
+    297.25,
+    324.75,
+    352.25,
+    379.75,
+    468.25,
+    503.75,
+    531.25
+   ],
+   "vertical": [
+    54.75,
+    120.25,
+    325.75,
+    421.25
+   ]
+  },
+  {
+   "lines": [
+    {
+     "x": 54,
+     "baseline": 40.61,
+     "width": 78.931,
+     "height": 15.11,
+     "text": "ทุกหน้า Every page"
+    },
+    {
+     "x": 99.359,
+     "baseline": 62.633,
+     "width": 18.141,
+     "height": 14.063,
+     "text": "Qty"
+    },
+    {
+     "x": 328.5,
+     "baseline": 62.633,
+     "width": 4.242,
+     "height": 14.063,
+     "text": "r"
+    },
+    {
+     "x": 123,
+     "baseline": 64.232,
+     "width": 27.948,
+     "height": 18.132,
+     "text": "สินค้า"
+    },
+    {
+     "x": 113.004,
+     "baseline": 94.422,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "2"
+    },
+    {
+     "x": 328.5,
+     "baseline": 94.422,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 95.488,
+     "width": 45.03,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 8.2"
+    },
+    {
+     "x": 113.004,
+     "baseline": 121.922,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "3"
+    },
+    {
+     "x": 328.5,
+     "baseline": 121.922,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 122.988,
+     "width": 45.03,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 8.3"
+    },
+    {
+     "x": 113.004,
+     "baseline": 149.422,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "4"
+    },
+    {
+     "x": 328.5,
+     "baseline": 149.422,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 150.488,
+     "width": 45.03,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 8.4"
+    },
+    {
+     "x": 113.004,
+     "baseline": 176.922,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "5"
+    },
+    {
+     "x": 328.5,
+     "baseline": 176.922,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 177.988,
+     "width": 45.03,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 8.5"
+    },
+    {
+     "x": 619.234,
+     "baseline": 566.61,
+     "width": 107.532,
+     "height": 15.11,
+     "text": "legacy footer ท้ายกระดาษ"
+    }
+   ],
+   "horizontal": [
+    48.75,
+    84.25,
+    111.75,
+    139.25,
+    166.75,
+    194.25
+   ],
+   "vertical": [
+    54.75,
+    120.25,
+    325.75,
+    421.25
+   ]
+  },
+  {
+   "lines": [
+    {
+     "x": 54,
+     "baseline": 40.61,
+     "width": 78.931,
+     "height": 15.11,
+     "text": "ทุกหน้า Every page"
+    },
+    {
+     "x": 54,
+     "baseline": 59.277,
+     "width": 39.575,
+     "height": 11.719,
+     "text": "DOC-009"
+    },
+    {
+     "x": 174,
+     "baseline": 60.61,
+     "width": 65.411,
+     "height": 15.11,
+     "text": "เอกสารลำดับที่ 9"
+    },
+    {
+     "x": 99.359,
+     "baseline": 86.633,
+     "width": 18.141,
+     "height": 14.063,
+     "text": "Qty"
+    },
+    {
+     "x": 328.5,
+     "baseline": 86.633,
+     "width": 4.242,
+     "height": 14.063,
+     "text": "r"
+    },
+    {
+     "x": 123,
+     "baseline": 88.232,
+     "width": 27.948,
+     "height": 18.132,
+     "text": "สินค้า"
+    },
+    {
+     "x": 113.004,
+     "baseline": 118.422,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "1"
+    },
+    {
+     "x": 328.5,
+     "baseline": 118.422,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 119.488,
+     "width": 45.03,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 9.1"
+    },
+    {
+     "x": 113.004,
+     "baseline": 145.922,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "2"
+    },
+    {
+     "x": 328.5,
+     "baseline": 145.922,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 146.988,
+     "width": 45.03,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 9.2"
+    },
+    {
+     "x": 113.004,
+     "baseline": 173.422,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "3"
+    },
+    {
+     "x": 328.5,
+     "baseline": 173.422,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 174.488,
+     "width": 45.03,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 9.3"
+    },
+    {
+     "x": 74,
+     "baseline": 204.049,
+     "width": 68.359,
+     "height": 13.599,
+     "text": "หมายเหตุ 9-1 note"
+    },
+    {
+     "x": 54,
+     "baseline": 223.777,
+     "width": 39.575,
+     "height": 11.719,
+     "text": "DOC-010"
+    },
+    {
+     "x": 174,
+     "baseline": 225.11,
+     "width": 71.031,
+     "height": 15.11,
+     "text": "เอกสารลำดับที่ 10"
+    },
+    {
+     "x": 99.359,
+     "baseline": 251.133,
+     "width": 18.141,
+     "height": 14.063,
+     "text": "Qty"
+    },
+    {
+     "x": 328.5,
+     "baseline": 251.133,
+     "width": 4.242,
+     "height": 14.063,
+     "text": "r"
+    },
+    {
+     "x": 123,
+     "baseline": 252.732,
+     "width": 27.948,
+     "height": 18.132,
+     "text": "สินค้า"
+    },
+    {
+     "x": 113.004,
+     "baseline": 282.922,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "1"
+    },
+    {
+     "x": 328.5,
+     "baseline": 282.922,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 283.988,
+     "width": 49.526,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 10.1"
+    },
+    {
+     "x": 113.004,
+     "baseline": 310.422,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "2"
+    },
+    {
+     "x": 328.5,
+     "baseline": 310.422,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 311.488,
+     "width": 49.526,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 10.2"
+    },
+    {
+     "x": 113.004,
+     "baseline": 337.922,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "3"
+    },
+    {
+     "x": 328.5,
+     "baseline": 337.922,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 338.988,
+     "width": 49.526,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 10.3"
+    },
+    {
+     "x": 113.004,
+     "baseline": 365.422,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "4"
+    },
+    {
+     "x": 328.5,
+     "baseline": 365.422,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 366.488,
+     "width": 49.526,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 10.4"
+    },
+    {
+     "x": 74,
+     "baseline": 396.049,
+     "width": 73.417,
+     "height": 13.599,
+     "text": "หมายเหตุ 10-1 note"
+    },
+    {
+     "x": 74,
+     "baseline": 417.049,
+     "width": 73.417,
+     "height": 13.599,
+     "text": "หมายเหตุ 10-2 note"
+    },
+    {
+     "x": 54,
+     "baseline": 436.777,
+     "width": 39.575,
+     "height": 11.719,
+     "text": "DOC-011"
+    },
+    {
+     "x": 174,
+     "baseline": 438.11,
+     "width": 71.031,
+     "height": 15.11,
+     "text": "เอกสารลำดับที่ 11"
+    },
+    {
+     "x": 99.359,
+     "baseline": 464.133,
+     "width": 18.141,
+     "height": 14.063,
+     "text": "Qty"
+    },
+    {
+     "x": 328.5,
+     "baseline": 464.133,
+     "width": 4.242,
+     "height": 14.063,
+     "text": "r"
+    },
+    {
+     "x": 123,
+     "baseline": 465.732,
+     "width": 27.948,
+     "height": 18.132,
+     "text": "สินค้า"
+    },
+    {
+     "x": 113.004,
+     "baseline": 495.922,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "1"
+    },
+    {
+     "x": 328.5,
+     "baseline": 495.922,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 496.988,
+     "width": 49.526,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 11.1"
+    },
+    {
+     "x": 113.004,
+     "baseline": 523.422,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "2"
+    },
+    {
+     "x": 328.5,
+     "baseline": 523.422,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 524.488,
+     "width": 49.526,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 11.2"
+    },
+    {
+     "x": 619.234,
+     "baseline": 566.61,
+     "width": 107.532,
+     "height": 15.11,
+     "text": "legacy footer ท้ายกระดาษ"
+    }
+   ],
+   "horizontal": [
+    72.75,
+    108.25,
+    135.75,
+    163.25,
+    190.75,
+    237.25,
+    272.75,
+    300.25,
+    327.75,
+    355.25,
+    382.75,
+    450.25,
+    485.75,
+    513.25,
+    540.75
+   ],
+   "vertical": [
+    54.75,
+    120.25,
+    325.75,
+    421.25
+   ]
+  },
+  {
+   "lines": [
+    {
+     "x": 54,
+     "baseline": 40.61,
+     "width": 78.931,
+     "height": 15.11,
+     "text": "ทุกหน้า Every page"
+    },
+    {
+     "x": 99.359,
+     "baseline": 62.633,
+     "width": 18.141,
+     "height": 14.063,
+     "text": "Qty"
+    },
+    {
+     "x": 328.5,
+     "baseline": 62.633,
+     "width": 4.242,
+     "height": 14.063,
+     "text": "r"
+    },
+    {
+     "x": 123,
+     "baseline": 64.232,
+     "width": 27.948,
+     "height": 18.132,
+     "text": "สินค้า"
+    },
+    {
+     "x": 113.004,
+     "baseline": 94.422,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "3"
+    },
+    {
+     "x": 328.5,
+     "baseline": 94.422,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 95.488,
+     "width": 49.526,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 11.3"
+    },
+    {
+     "x": 113.004,
+     "baseline": 121.922,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "4"
+    },
+    {
+     "x": 328.5,
+     "baseline": 121.922,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 122.988,
+     "width": 49.526,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 11.4"
+    },
+    {
+     "x": 113.004,
+     "baseline": 149.422,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "5"
+    },
+    {
+     "x": 328.5,
+     "baseline": 149.422,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 150.488,
+     "width": 49.526,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 11.5"
+    },
+    {
+     "x": 619.234,
+     "baseline": 566.61,
+     "width": 107.532,
+     "height": 15.11,
+     "text": "legacy footer ท้ายกระดาษ"
+    }
+   ],
+   "horizontal": [
+    48.75,
+    84.25,
+    111.75,
+    139.25,
+    166.75
+   ],
+   "vertical": [
+    54.75,
+    120.25,
+    325.75,
+    421.25
+   ]
+  },
+  {
+   "lines": [
+    {
+     "x": 54,
+     "baseline": 40.61,
+     "width": 78.931,
+     "height": 15.11,
+     "text": "ทุกหน้า Every page"
+    },
+    {
+     "x": 74,
+     "baseline": 60.549,
+     "width": 73.417,
+     "height": 13.599,
+     "text": "หมายเหตุ 11-1 note"
+    },
+    {
+     "x": 74,
+     "baseline": 81.549,
+     "width": 73.417,
+     "height": 13.599,
+     "text": "หมายเหตุ 11-2 note"
+    },
+    {
+     "x": 74,
+     "baseline": 102.549,
+     "width": 73.417,
+     "height": 13.599,
+     "text": "หมายเหตุ 11-3 note"
+    },
+    {
+     "x": 54,
+     "baseline": 122.277,
+     "width": 39.575,
+     "height": 11.719,
+     "text": "DOC-012"
+    },
+    {
+     "x": 174,
+     "baseline": 123.61,
+     "width": 71.031,
+     "height": 15.11,
+     "text": "เอกสารลำดับที่ 12"
+    },
+    {
+     "x": 99.359,
+     "baseline": 149.633,
+     "width": 18.141,
+     "height": 14.063,
+     "text": "Qty"
+    },
+    {
+     "x": 328.5,
+     "baseline": 149.633,
+     "width": 4.242,
+     "height": 14.063,
+     "text": "r"
+    },
+    {
+     "x": 123,
+     "baseline": 151.232,
+     "width": 27.948,
+     "height": 18.132,
+     "text": "สินค้า"
+    },
+    {
+     "x": 113.004,
+     "baseline": 181.422,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "1"
+    },
+    {
+     "x": 328.5,
+     "baseline": 181.422,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 182.488,
+     "width": 49.526,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 12.1"
+    },
+    {
+     "x": 113.004,
+     "baseline": 208.922,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "2"
+    },
+    {
+     "x": 328.5,
+     "baseline": 208.922,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 209.988,
+     "width": 49.526,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 12.2"
+    },
+    {
+     "x": 113.004,
+     "baseline": 236.422,
+     "width": 4.496,
+     "height": 9.375,
+     "text": "3"
+    },
+    {
+     "x": 328.5,
+     "baseline": 236.422,
+     "width": 8.617,
+     "height": 9.375,
+     "text": "ok"
+    },
+    {
+     "x": 123,
+     "baseline": 237.488,
+     "width": 49.526,
+     "height": 12.088,
+     "text": "ผลิตภัณฑ์ 12.3"
+    },
+    {
+     "x": 619.234,
+     "baseline": 544.61,
+     "width": 107.532,
+     "height": 15.11,
+     "text": "legacy footer ท้ายกระดาษ"
+    },
+    {
+     "x": 54,
+     "baseline": 561.277,
+     "width": 39.575,
+     "height": 11.719,
+     "text": "DOC-012"
+    }
+   ],
+   "horizontal": [
+    135.75,
+    171.25,
+    198.75,
+    226.25,
+    253.75
+   ],
+   "vertical": [
+    54.75,
+    120.25,
+    325.75,
+    421.25
+   ]
+  }
+ ]
+}

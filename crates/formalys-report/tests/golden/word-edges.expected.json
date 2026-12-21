@@ -1,0 +1,142 @@
+{
+ "planned": [
+  {
+   "headerHeight": 0,
+   "footerHeight": 0,
+   "bodyHeight": 762,
+   "usedHeight": 122,
+   "units": 5
+  }
+ ],
+ "pages": [
+  {
+   "lines": [
+    {
+     "x": 283.385,
+     "baseline": 58.555,
+     "width": 271.895,
+     "height": 23.438,
+     "text": "A T V T ( T ( A ( Y ( T , W A. T. A"
+    },
+    {
+     "x": 44.5,
+     "baseline": 82.85,
+     "width": 7.923,
+     "height": 10.547,
+     "text": "W"
+    },
+    {
+     "x": 146.516,
+     "baseline": 82.85,
+     "width": 5.484,
+     "height": 10.547,
+     "text": "T"
+    },
+    {
+     "x": 44.5,
+     "baseline": 111.35,
+     "width": 37.982,
+     "height": 10.547,
+     "text": "Wrapping "
+    },
+    {
+     "x": 123.137,
+     "baseline": 111.35,
+     "width": 28.863,
+     "height": 10.547,
+     "text": "A T V T"
+    },
+    {
+     "x": 44.5,
+     "baseline": 121.896,
+     "width": 17.152,
+     "height": 10.547,
+     "text": "next"
+    },
+    {
+     "x": 44.5,
+     "baseline": 140.943,
+     "width": 4.465,
+     "height": 10.547,
+     "text": "x "
+    },
+    {
+     "x": 138.135,
+     "baseline": 140.943,
+     "width": 13.865,
+     "height": 10.547,
+     "text": "L T."
+    },
+    {
+     "x": 44.5,
+     "baseline": 151.49,
+     "width": 37.982,
+     "height": 10.547,
+     "text": "Wrapping "
+    },
+    {
+     "x": 44.5,
+     "baseline": 162.037,
+     "width": 4.258,
+     "height": 10.547,
+     "text": "y"
+    },
+    {
+     "x": 44.5,
+     "baseline": 181.084,
+     "width": 35.75,
+     "height": 10.547,
+     "text": "Wrapping"
+    },
+    {
+     "x": 141.317,
+     "baseline": 181.084,
+     "width": 10.683,
+     "height": 10.547,
+     "text": "( T"
+    },
+    {
+     "x": 44.5,
+     "baseline": 191.631,
+     "width": 0,
+     "height": 10.547,
+     "text": " "
+    },
+    {
+     "x": 44.5,
+     "baseline": 202.178,
+     "width": 17.152,
+     "height": 10.547,
+     "text": "next"
+    },
+    {
+     "x": 44.5,
+     "baseline": 221.225,
+     "width": 5.37,
+     "height": 10.547,
+     "text": "T​ "
+    },
+    {
+     "x": 132.567,
+     "baseline": 221.225,
+     "width": 19.433,
+     "height": 10.547,
+     "text": "x T​ o"
+    }
+   ],
+   "horizontal": [
+    70.25,
+    98.75,
+    128.344,
+    168.484,
+    208.625,
+    235.125
+   ],
+   "vertical": [
+    40.25,
+    87.75,
+    156.25
+   ]
+  }
+ ]
+}
