@@ -1,0 +1,303 @@
+//! List, filter, sort, paging and lookup. Encrypted fields cannot be queried.
+use super::grants::DataOp;
+use super::record::{DataError, Engine, Record};
+use crate::meta::TableMeta;
+use rusqlite::params_from_iter;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+
+#[derive(Debug, Default)]
+pub struct ListQuery {
+    pub limit: i64,
+    pub offset: i64,
+    pub sort: Option<String>,
+    pub search: Option<String>,
+    pub lookup: bool,
+    pub filters: Vec<(String, String, String)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LookupHit {
+    pub id: i64,
+    pub display: String,
+}
+
+impl<'a> Engine<'a> {
+    pub fn list(&self, table: &str, query: &ListQuery) -> Result<(Vec<Record>, i64), DataError> {
+        let meta = self.table_for_query(table)?;
+        self.authorize_read(table)?;
+        let (where_sql, values) = self.build_where(meta, query)?;
+        let ident = quote(table)?;
+        let count_sql = format!("SELECT count(*) FROM {ident}{where_sql}");
+        let total: i64 = self
+            .db
+            .query_row(&count_sql, params_from_iter(values.clone()), |row| {
+                row.get(0)
+            })
+            .map_err(|_| DataError::Internal)?;
+        let order = order_sql(meta, query.sort.as_deref())?;
+        let limit = query.limit.clamp(1, 500);
+        let offset = query.offset.max(0);
+        let sql = format!("SELECT * FROM {ident}{where_sql}{order} LIMIT {limit} OFFSET {offset}");
+        let mut stmt = self.db.prepare(&sql).map_err(|_| DataError::Internal)?;
+        let mut rows = stmt
+            .query(params_from_iter(values))
+            .map_err(|_| DataError::Internal)?;
+        let mut data = Vec::new();
+        while let Some(row) = rows.next().map_err(|_| DataError::Internal)? {
+            let record = super::record::hydrate_row(meta, row, self.crypto)?;
+            data.push(self.public(meta, record)?);
+        }
+        Ok((data, total))
+    }
+
+    pub fn lookup(&self, table: &str, query: &ListQuery) -> Result<Vec<Value>, DataError> {
+        let meta = self.table_for_query(table)?;
+        self.authorize_read(table)?;
+        let mut lookup_query = ListQuery {
+            limit: query.limit,
+            offset: query.offset,
+            sort: query.sort.clone(),
+            search: query.search.clone(),
+            lookup: true,
+            filters: query.filters.clone(),
+        };
+        if lookup_query.limit == 0 {
+            lookup_query.limit = 50;
+        }
+        let (rows, _) = self.list(table, &lookup_query)?;
+        let display_fields = display_fields(meta);
+        Ok(rows
+            .into_iter()
+            .map(|record| {
+                let display = display_fields
+                    .iter()
+                    .filter_map(|field| record.get(field).and_then(Value::as_str))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                json!({
+                    "id": record.get("id"),
+                    "display": display,
+                })
+            })
+            .collect())
+    }
+
+    fn table_for_query(&self, name: &str) -> Result<&TableMeta, DataError> {
+        if name.starts_with("FW_") {
+            return Err(DataError::NotFound);
+        }
+        self.registry.table(name).ok_or(DataError::NotFound)
+    }
+
+    fn authorize_read(&self, table: &str) -> Result<(), DataError> {
+        match self.policy.decide(
+            self.db,
+            self.registry.app_for_artifact(table).unwrap_or(""),
+            table,
+            DataOp::Read,
+        ) {
+            crate::access::Decision::Deny => Err(DataError::Forbidden),
+            crate::access::Decision::Permit => Ok(()),
+            crate::access::Decision::AuditOwner => {
+                self.db
+                    .execute(
+                        "INSERT INTO FW_Audit(account_id, app, operation, revision, outcome) VALUES(?1, ?2, ?3, (SELECT revision FROM FW_Revision WHERE id=1), 'success')",
+                        rusqlite::params![
+                            self.policy.account_id,
+                            self.registry.app_for_artifact(table).unwrap_or(""),
+                            format!("data.read:{table}")
+                        ],
+                    )
+                    .map_err(|_| DataError::Internal)?;
+                Ok(())
+            }
+        }
+    }
+
+    fn build_where(
+        &self,
+        table: &TableMeta,
+        query: &ListQuery,
+    ) -> Result<(String, Vec<rusqlite::types::Value>), DataError> {
+        let mut clauses = Vec::new();
+        let mut values = Vec::new();
+        for (field, operator, raw) in &query.filters {
+            assert_queryable(table, field)?;
+            let sql_op = match operator.as_str() {
+                "eq" => "=",
+                "ne" => "!=",
+                "gt" => ">",
+                "gte" => ">=",
+                "lt" => "<",
+                "lte" => "<=",
+                "contains" => "LIKE",
+                _ => {
+                    return Err(DataError::Invalid(format!(
+                        "Unsupported filter operator '{operator}'"
+                    )));
+                }
+            };
+            clauses.push(format!("{} {sql_op} ?", quote(field)?));
+            if operator == "contains" {
+                values.push(rusqlite::types::Value::Text(format!(
+                    "%{}%",
+                    raw.replace('\\', "\\\\")
+                        .replace('%', "\\%")
+                        .replace('_', "\\_")
+                )));
+            } else {
+                values.push(coerce_filter(table, field, raw)?);
+            }
+        }
+        if let Some(search) = query
+            .search
+            .as_ref()
+            .filter(|value| !value.trim().is_empty())
+        {
+            let fields: Vec<&str> = table
+                .fields
+                .iter()
+                .filter(|field| {
+                    !field.is_encrypted()
+                        && matches!(field.field_type.as_str(), "string" | "int" | "real")
+                })
+                .map(|field| field.name.as_str())
+                .collect();
+            if !fields.is_empty() {
+                let parts = fields
+                    .iter()
+                    .map(|field| quote(field).map(|name| format!("CAST({name} AS TEXT) LIKE ?")))
+                    .collect::<Result<Vec<_>, _>>()?;
+                clauses.push(format!("({})", parts.join(" OR ")));
+                let pattern = format!("%{}%", search.trim());
+                for _ in &fields {
+                    values.push(rusqlite::types::Value::Text(pattern.clone()));
+                }
+            }
+        }
+        if clauses.is_empty() {
+            Ok((String::new(), values))
+        } else {
+            Ok((format!(" WHERE {}", clauses.join(" AND ")), values))
+        }
+    }
+}
+
+pub fn parse_list_query(params: &HashMap<String, String>) -> Result<ListQuery, DataError> {
+    let mut query = ListQuery {
+        limit: params
+            .get("limit")
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(50),
+        offset: params
+            .get("offset")
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0),
+        sort: params.get("sort").cloned(),
+        search: params.get("search").or_else(|| params.get("q")).cloned(),
+        lookup: params
+            .get("lookup")
+            .is_some_and(|value| value == "1" || value == "true"),
+        filters: Vec::new(),
+    };
+    if query.limit <= 0 {
+        query.limit = 50;
+    }
+    for (key, value) in params {
+        if let Some(rest) = key.strip_prefix("filter.") {
+            let mut parts = rest.split('.');
+            let field = parts.next().unwrap_or("").to_string();
+            let operator = parts.next().unwrap_or("eq").to_string();
+            query.filters.push((field, operator, value.clone()));
+        }
+    }
+    Ok(query)
+}
+
+fn display_fields(table: &TableMeta) -> Vec<String> {
+    if let Some(title) = &table.title_field {
+        return vec![title.clone()];
+    }
+    table
+        .fields
+        .iter()
+        .filter(|field| !field.is_encrypted() && field.field_type == "string")
+        .map(|field| field.name.clone())
+        .take(2)
+        .collect()
+}
+
+fn assert_queryable(table: &TableMeta, field: &str) -> Result<(), DataError> {
+    if matches!(
+        field,
+        "id" | "createdAt" | "createdBy" | "modifiedAt" | "modifiedBy" | "version"
+    ) {
+        return Ok(());
+    }
+    let Some(meta) = table.fields.iter().find(|item| item.name == field) else {
+        return Err(DataError::Invalid(format!(
+            "Table '{}' has no field '{field}'",
+            table.name
+        )));
+    };
+    if meta.is_encrypted() {
+        return Err(DataError::Invalid(format!(
+            "{}.{field}: encrypted fields cannot be filtered, searched, or sorted",
+            table.name
+        )));
+    }
+    Ok(())
+}
+
+fn coerce_filter(
+    table: &TableMeta,
+    field: &str,
+    raw: &str,
+) -> Result<rusqlite::types::Value, DataError> {
+    let field_type = table
+        .fields
+        .iter()
+        .find(|item| item.name == field)
+        .map(|item| item.field_type.as_str())
+        .unwrap_or(if field == "id" || field == "version" {
+            "int"
+        } else {
+            "string"
+        });
+    Ok(match field_type {
+        "int" | "enum" | "reference" => rusqlite::types::Value::Integer(
+            raw.parse()
+                .map_err(|_| DataError::Invalid(format!("{field} expects a number")))?,
+        ),
+        "real" => rusqlite::types::Value::Real(
+            raw.parse()
+                .map_err(|_| DataError::Invalid(format!("{field} expects a number")))?,
+        ),
+        "boolean" => {
+            rusqlite::types::Value::Integer(if raw == "true" || raw == "1" { 1 } else { 0 })
+        }
+        _ => rusqlite::types::Value::Text(raw.to_string()),
+    })
+}
+
+fn order_sql(table: &TableMeta, sort: Option<&str>) -> Result<String, DataError> {
+    let Some(sort) = sort else {
+        return Ok(" ORDER BY id ASC".into());
+    };
+    let (field, dir) = sort.split_once(':').unwrap_or((sort, "asc"));
+    assert_queryable(table, field)?;
+    let direction = if dir.eq_ignore_ascii_case("desc") {
+        "DESC"
+    } else {
+        "ASC"
+    };
+    Ok(format!(" ORDER BY {} {direction}", quote(field)?))
+}
+
+fn quote(name: &str) -> Result<String, DataError> {
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err(DataError::Invalid("Invalid identifier".into()));
+    }
+    Ok(format!("\"{name}\""))
+}

@@ -1,0 +1,791 @@
+//! Record read and write path. Encrypted values never enter history or errors.
+use super::crypto::{ENCRYPTED_FIELD_MASK, FieldEncryption};
+use super::grants::{DataOp, DataPolicy};
+use super::hooks::{DataEvent, EventBus, NoEvents, NoHooks, TableHooks};
+use crate::access::Decision;
+use crate::meta::{FieldMeta, Registry, TableMeta, is_system_field};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::{Map, Value, json};
+use std::collections::HashSet;
+use std::path::Path;
+
+#[derive(Debug)]
+pub enum DataError {
+    Forbidden,
+    NotFound,
+    Conflict(String),
+    Invalid(String),
+    Internal,
+}
+
+impl DataError {
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Forbidden => "Access denied",
+            Self::NotFound => "Not found",
+            Self::Conflict(message) | Self::Invalid(message) => message,
+            Self::Internal => "The server could not complete the request",
+        }
+    }
+}
+
+pub type Record = Map<String, Value>;
+
+pub struct Engine<'a> {
+    pub db: &'a Connection,
+    pub registry: &'a Registry,
+    pub policy: &'a DataPolicy<'a>,
+    pub crypto: &'a FieldEncryption,
+    pub hooks: &'a dyn TableHooks,
+    pub events: &'a dyn EventBus,
+}
+
+impl<'a> Engine<'a> {
+    pub fn new(
+        db: &'a Connection,
+        registry: &'a Registry,
+        policy: &'a DataPolicy<'a>,
+        crypto: &'a FieldEncryption,
+    ) -> Self {
+        Self {
+            db,
+            registry,
+            policy,
+            crypto,
+            hooks: &NoHooks,
+            events: &NoEvents,
+        }
+    }
+
+    fn table(&self, name: &str) -> Result<&TableMeta, DataError> {
+        if name.starts_with("FW_") {
+            return Err(DataError::NotFound);
+        }
+        self.registry.table(name).ok_or(DataError::NotFound)
+    }
+
+    fn owning_app(&self, table: &str) -> &str {
+        self.registry.app_for_artifact(table).unwrap_or("")
+    }
+
+    fn authorize(&self, table: &str, op: DataOp) -> Result<(), DataError> {
+        match self
+            .policy
+            .decide(self.db, self.owning_app(table), table, op)
+        {
+            Decision::Deny => Err(DataError::Forbidden),
+            Decision::Permit => Ok(()),
+            Decision::AuditOwner => {
+                self.audit(table, op, "success")?;
+                Ok(())
+            }
+        }
+    }
+
+    fn audit(&self, table: &str, op: DataOp, outcome: &str) -> Result<(), DataError> {
+        let operation = match op {
+            DataOp::Read => "data.read",
+            DataOp::Create => "data.create",
+            DataOp::Update => "data.update",
+            DataOp::Delete => "data.delete",
+        };
+        self.db
+            .execute(
+                "INSERT INTO FW_Audit(account_id, app, operation, revision, outcome) VALUES(?1, ?2, ?3, (SELECT revision FROM FW_Revision WHERE id=1), ?4)",
+                params![
+                    self.policy.account_id,
+                    self.owning_app(table),
+                    format!("{operation}:{table}"),
+                    outcome
+                ],
+            )
+            .map_err(|_| DataError::Internal)?;
+        Ok(())
+    }
+
+    pub fn get(&self, table: &str, id: i64) -> Result<Record, DataError> {
+        let meta = self.table(table)?;
+        self.authorize(table, DataOp::Read)?;
+        self.load(meta, id)?.ok_or(DataError::NotFound)
+    }
+
+    pub fn create(&self, table: &str, body: &Value) -> Result<Record, DataError> {
+        let meta = self.table(table)?;
+        self.authorize(table, DataOp::Create)?;
+        let mut record = self.new_record(meta, body)?;
+        self.insert(meta, &mut record)?;
+        self.save_lines(meta, &record, body)?;
+        self.public(meta, record)
+    }
+
+    pub fn update(&self, table: &str, id: i64, body: &Value) -> Result<Record, DataError> {
+        let meta = self.table(table)?;
+        self.authorize(table, DataOp::Update)?;
+        let mut record = self.load_plain(meta, id)?.ok_or(DataError::NotFound)?;
+        let expected = body
+            .get("version")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| DataError::Conflict("Record version is required".into()))?;
+        let current = record.get("version").and_then(Value::as_i64).unwrap_or(1);
+        if expected != current {
+            return Err(DataError::Conflict(
+                "Record was changed by someone else".into(),
+            ));
+        }
+        self.apply_body(meta, &mut record, body, false)?;
+        self.write_update(meta, &mut record)?;
+        self.save_lines(meta, &record, body)?;
+        self.public(meta, record)
+    }
+
+    pub fn delete(&self, table: &str, id: i64) -> Result<(), DataError> {
+        let meta = self.table(table)?;
+        self.authorize(table, DataOp::Delete)?;
+        let record = self.load_plain(meta, id)?.ok_or(DataError::NotFound)?;
+        self.delete_record(meta, &record, &mut HashSet::new())
+    }
+
+    fn new_record(&self, table: &TableMeta, body: &Value) -> Result<Record, DataError> {
+        let mut record = Map::new();
+        for field in &table.fields {
+            if let Some(default) = &field.default {
+                record.insert(field.name.clone(), default.clone());
+            } else {
+                record.insert(field.name.clone(), Value::Null);
+            }
+        }
+        self.hooks.init_value(&table.name, &mut record);
+        self.apply_body(table, &mut record, body, true)?;
+        Ok(record)
+    }
+
+    fn apply_body(
+        &self,
+        table: &TableMeta,
+        record: &mut Record,
+        body: &Value,
+        creating: bool,
+    ) -> Result<(), DataError> {
+        let Some(object) = body.as_object() else {
+            return Err(DataError::Invalid("Record body must be an object".into()));
+        };
+        for (key, value) in object {
+            if key == "lines" || key == "version" || is_system_field(key) || key == "id" {
+                continue;
+            }
+            let Some(field) = table.fields.iter().find(|field| field.name == *key) else {
+                return Err(DataError::Invalid(format!(
+                    "Table '{}' has no field '{key}'",
+                    table.name
+                )));
+            };
+            if field.is_encrypted() && value.as_str() == Some(ENCRYPTED_FIELD_MASK) {
+                continue;
+            }
+            if !creating && field.is_read_only() {
+                return Err(DataError::Invalid(format!(
+                    "{}.{} is read-only",
+                    table.name, field.name
+                )));
+            }
+            record.insert(key.clone(), coerce(field, value)?);
+        }
+        Ok(())
+    }
+
+    fn insert(&self, table: &TableMeta, record: &mut Record) -> Result<(), DataError> {
+        self.validate_write(table, record)?;
+        self.emit(table, DataEvent::OnValidating, record)?;
+        self.emit(table, DataEvent::OnInserting, record)?;
+        default_booleans(table, record);
+        let now = now_iso();
+        record.insert("createdAt".into(), json!(now));
+        record.insert("createdBy".into(), json!(self.policy.email));
+        record.insert("modifiedAt".into(), json!(now));
+        record.insert("modifiedBy".into(), json!(self.policy.email));
+        record.insert("version".into(), json!(1));
+        let ident = quote(&table.name)?;
+        let mut columns = vec![
+            "createdAt",
+            "createdBy",
+            "modifiedAt",
+            "modifiedBy",
+            "version",
+        ];
+        let field_names: Vec<&str> = table
+            .fields
+            .iter()
+            .map(|field| field.name.as_str())
+            .collect();
+        columns.extend(field_names.iter().copied());
+        let placeholders = (1..=columns.len())
+            .map(|index| format!("?{index}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "INSERT INTO {ident} ({}) VALUES ({placeholders})",
+            columns
+                .iter()
+                .map(|name| quote(name))
+                .collect::<Result<Vec<_>, _>>()?
+                .join(", ")
+        );
+        let values = columns
+            .iter()
+            .map(|name| storage_value(table, name, record.get(*name), self.crypto))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.db
+            .execute(&sql, rusqlite::params_from_iter(values))
+            .map_err(map_db)?;
+        let id = self.db.last_insert_rowid();
+        record.insert("id".into(), json!(id));
+        self.emit(table, DataEvent::OnInserted, record)?;
+        self.history(table, record, "insert")?;
+        Ok(())
+    }
+
+    fn write_update(&self, table: &TableMeta, record: &mut Record) -> Result<(), DataError> {
+        self.validate_write(table, record)?;
+        self.emit(table, DataEvent::OnValidating, record)?;
+        self.emit(table, DataEvent::OnUpdating, record)?;
+        default_booleans(table, record);
+        let now = now_iso();
+        record.insert("modifiedAt".into(), json!(now));
+        record.insert("modifiedBy".into(), json!(self.policy.email));
+        let next_version = record.get("version").and_then(Value::as_i64).unwrap_or(1) + 1;
+        let current = next_version - 1;
+        record.insert("version".into(), json!(next_version));
+        let ident = quote(&table.name)?;
+        let mut assignments = vec![
+            "modifiedAt = ?1".into(),
+            "modifiedBy = ?2".into(),
+            "version = ?3".into(),
+        ];
+        let mut values: Vec<rusqlite::types::Value> = vec![
+            storage_value(table, "modifiedAt", record.get("modifiedAt"), self.crypto)?,
+            storage_value(table, "modifiedBy", record.get("modifiedBy"), self.crypto)?,
+            rusqlite::types::Value::Integer(next_version),
+        ];
+        for (index, field) in table.fields.iter().enumerate() {
+            assignments.push(format!("{} = ?{}", quote(&field.name)?, index + 4));
+            values.push(storage_value(
+                table,
+                &field.name,
+                record.get(&field.name),
+                self.crypto,
+            )?);
+        }
+        let id = record.get("id").and_then(Value::as_i64).unwrap_or(0);
+        values.push(rusqlite::types::Value::Integer(id));
+        values.push(rusqlite::types::Value::Integer(current));
+        let sql = format!(
+            "UPDATE {ident} SET {} WHERE id = ?{} AND version = ?{}",
+            assignments.join(", "),
+            values.len() - 1,
+            values.len()
+        );
+        let changed = self
+            .db
+            .execute(&sql, rusqlite::params_from_iter(values))
+            .map_err(map_db)?;
+        if changed == 0 {
+            return Err(DataError::Conflict(
+                "Record was changed by someone else".into(),
+            ));
+        }
+        self.emit(table, DataEvent::OnUpdated, record)?;
+        self.history(table, record, "update")?;
+        Ok(())
+    }
+
+    fn delete_record(
+        &self,
+        table: &TableMeta,
+        record: &Record,
+        seen: &mut HashSet<String>,
+    ) -> Result<(), DataError> {
+        let id = record.get("id").and_then(Value::as_i64).unwrap_or(0);
+        let key = format!("{}:{id}", table.name);
+        if !seen.insert(key) {
+            return Ok(());
+        }
+        for child in self.registry.all_tables() {
+            for field in &child.fields {
+                if field.field_type != "reference"
+                    || field.reference.as_ref().map(|item| item.table.as_str()) != Some(&table.name)
+                {
+                    continue;
+                }
+                let ident = quote(&child.name)?;
+                let column = quote(&field.name)?;
+                let mut stmt = self
+                    .db
+                    .prepare(&format!("SELECT id FROM {ident} WHERE {column} = ?1"))
+                    .map_err(|_| DataError::Internal)?;
+                let ids: Vec<i64> = stmt
+                    .query_map(params![id], |row| row.get(0))
+                    .map_err(|_| DataError::Internal)?
+                    .collect::<Result<_, _>>()
+                    .map_err(|_| DataError::Internal)?;
+                if ids.is_empty() {
+                    continue;
+                }
+                let behavior = field
+                    .reference
+                    .as_ref()
+                    .and_then(|item| item.on_delete.as_deref())
+                    .unwrap_or("restrict");
+                match behavior {
+                    "restrict" => {
+                        return Err(DataError::Invalid(format!(
+                            "Cannot delete {} {id}: {} record(s) in {}.{} still reference it",
+                            table.name,
+                            ids.len(),
+                            child.name,
+                            field.name
+                        )));
+                    }
+                    "setNull" => {
+                        if field.mandatory == Some(true) {
+                            return Err(DataError::Invalid(format!(
+                                "{}.{}: mandatory references cannot use onDelete 'setNull'",
+                                child.name, field.name
+                            )));
+                        }
+                        for child_id in ids {
+                            let mut child_record = self
+                                .load_plain(child, child_id)?
+                                .ok_or(DataError::NotFound)?;
+                            child_record.insert(field.name.clone(), Value::Null);
+                            self.write_update(child, &mut child_record)?;
+                        }
+                    }
+                    _ => {
+                        for child_id in ids {
+                            let child_record = self
+                                .load_plain(child, child_id)?
+                                .ok_or(DataError::NotFound)?;
+                            self.delete_record(child, &child_record, seen)?;
+                        }
+                    }
+                }
+            }
+        }
+        let mut working = record.clone();
+        self.hooks
+            .validate_delete(&table.name, &working)
+            .map_err(DataError::Invalid)?;
+        self.emit(table, DataEvent::OnDeleting, &mut working)?;
+        self.db
+            .execute(
+                &format!("DELETE FROM {} WHERE id = ?1", quote(&table.name)?),
+                params![id],
+            )
+            .map_err(|_| DataError::Internal)?;
+        self.emit(table, DataEvent::OnDeleted, &mut working)?;
+        self.history(table, record, "delete")?;
+        Ok(())
+    }
+
+    fn save_lines(
+        &self,
+        header: &TableMeta,
+        record: &Record,
+        body: &Value,
+    ) -> Result<(), DataError> {
+        let Some(lines) = body.get("lines").and_then(Value::as_object) else {
+            return Ok(());
+        };
+        let header_id = record.get("id").and_then(Value::as_i64).unwrap_or(0);
+        for (table_name, rows) in lines {
+            let line_table = self.table(table_name)?;
+            let ref_field = line_table
+                .fields
+                .iter()
+                .find(|field| {
+                    field.field_type == "reference"
+                        && field.reference.as_ref().map(|item| item.table.as_str())
+                            == Some(header.name.as_str())
+                })
+                .ok_or_else(|| {
+                    DataError::Invalid(format!(
+                        "Line table '{table_name}' has no reference to '{}'",
+                        header.name
+                    ))
+                })?;
+            let Some(items) = rows.as_array() else {
+                return Err(DataError::Invalid("lines must be arrays of records".into()));
+            };
+            for item in items {
+                let mut row = item.clone();
+                if let Some(object) = row.as_object_mut() {
+                    object.insert(ref_field.name.clone(), json!(header_id));
+                }
+                if let Some(id) = item.get("id").and_then(Value::as_i64) {
+                    if item.get("_delete") == Some(&Value::Bool(true)) {
+                        self.delete(table_name, id)?;
+                    } else {
+                        self.update(table_name, id, &row)?;
+                    }
+                } else {
+                    self.create(table_name, &row)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_write(&self, table: &TableMeta, record: &Record) -> Result<(), DataError> {
+        for field in &table.fields {
+            let value = record.get(&field.name).cloned().unwrap_or(Value::Null);
+            if field.mandatory == Some(true) && (value.is_null() || value.as_str() == Some("")) {
+                return Err(DataError::Invalid(format!(
+                    "{}.{} is mandatory",
+                    table.name, field.name
+                )));
+            }
+            if value.is_null() {
+                continue;
+            }
+            match field.field_type.as_str() {
+                "int" | "enum" | "reference" => {
+                    if value.as_i64().is_none() {
+                        return Err(DataError::Invalid(format!(
+                            "{}.{} expects a number",
+                            table.name, field.name
+                        )));
+                    }
+                }
+                "real" => {
+                    if value.as_f64().is_none() {
+                        return Err(DataError::Invalid(format!(
+                            "{}.{} expects a number",
+                            table.name, field.name
+                        )));
+                    }
+                }
+                "boolean" => {
+                    if !(value.is_boolean() || value.as_i64().is_some()) {
+                        return Err(DataError::Invalid(format!(
+                            "{}.{} expects a boolean",
+                            table.name, field.name
+                        )));
+                    }
+                }
+                _ => {
+                    if !value.is_string() {
+                        return Err(DataError::Invalid(format!(
+                            "{}.{} expects text",
+                            table.name, field.name
+                        )));
+                    }
+                    if let Some(max) = field.max_length
+                        && value.as_str().is_some_and(|text| text.len() as i64 > max)
+                    {
+                        return Err(DataError::Invalid(format!(
+                            "{}.{} exceeds maximum length {max}",
+                            table.name, field.name
+                        )));
+                    }
+                }
+            }
+            if field.field_type == "enum"
+                && let Some(enum_name) = &field.enum_name
+            {
+                let Some(entry) = self.registry.enum_def(enum_name) else {
+                    return Err(DataError::Invalid(format!(
+                        "{}.{} has an invalid enum value",
+                        table.name, field.name
+                    )));
+                };
+                let number = value.as_i64().unwrap_or(i64::MIN);
+                if !entry.values.iter().any(|item| item.value == number) {
+                    return Err(DataError::Invalid(format!(
+                        "{}.{} has an invalid enum value",
+                        table.name, field.name
+                    )));
+                }
+            }
+            if field.field_type == "reference"
+                && let Some(reference) = &field.reference
+            {
+                let id = value.as_i64().unwrap_or(0);
+                let exists: Option<i64> = self
+                    .db
+                    .query_row(
+                        &format!("SELECT id FROM {} WHERE id = ?1", quote(&reference.table)?),
+                        params![id],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(|_| DataError::Internal)?;
+                if exists.is_none() {
+                    return Err(DataError::Invalid(format!(
+                        "{}.{} references a missing record",
+                        table.name, field.name
+                    )));
+                }
+            }
+        }
+        self.hooks
+            .validate_write(&table.name, record)
+            .map_err(DataError::Invalid)?;
+        Ok(())
+    }
+
+    fn load(&self, table: &TableMeta, id: i64) -> Result<Option<Record>, DataError> {
+        Ok(self
+            .load_plain(table, id)?
+            .map(|record| self.public(table, record).unwrap_or_default()))
+    }
+
+    fn load_plain(&self, table: &TableMeta, id: i64) -> Result<Option<Record>, DataError> {
+        let ident = quote(&table.name)?;
+        let mut stmt = self
+            .db
+            .prepare(&format!("SELECT * FROM {ident} WHERE id = ?1"))
+            .map_err(|_| DataError::Internal)?;
+        let mut rows = stmt.query(params![id]).map_err(|_| DataError::Internal)?;
+        let Some(row) = rows.next().map_err(|_| DataError::Internal)? else {
+            return Ok(None);
+        };
+        hydrate(table, row, self.crypto).map(Some)
+    }
+
+    pub fn public(&self, table: &TableMeta, mut record: Record) -> Result<Record, DataError> {
+        for field in &table.fields {
+            if field.is_encrypted() {
+                let empty = record
+                    .get(&field.name)
+                    .is_none_or(|value| value.is_null() || value.as_str() == Some(""));
+                record.insert(
+                    field.name.clone(),
+                    if empty {
+                        Value::Null
+                    } else {
+                        json!(ENCRYPTED_FIELD_MASK)
+                    },
+                );
+            }
+        }
+        Ok(record)
+    }
+
+    fn history(
+        &self,
+        table: &TableMeta,
+        record: &Record,
+        operation: &str,
+    ) -> Result<(), DataError> {
+        let public = self.public(table, record.clone())?;
+        self.db
+            .execute(
+                "INSERT INTO FW_RecordHistory(tableName, recordId, version, operation, account_id, snapshot) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    table.name,
+                    record.get("id").and_then(Value::as_i64).unwrap_or(0),
+                    record.get("version").and_then(Value::as_i64).unwrap_or(1),
+                    operation,
+                    self.policy.account_id,
+                    Value::Object(public).to_string()
+                ],
+            )
+            .map_err(|_| DataError::Internal)?;
+        Ok(())
+    }
+
+    fn emit(
+        &self,
+        table: &TableMeta,
+        event: DataEvent,
+        record: &mut Record,
+    ) -> Result<(), DataError> {
+        self.events
+            .emit(&table.name, event, record)
+            .map_err(|cancel| DataError::Invalid(cancel.0))?;
+        Ok(())
+    }
+}
+
+pub fn open_crypto(state_dir: &Path) -> Result<FieldEncryption, DataError> {
+    FieldEncryption::open(state_dir).map_err(|_| DataError::Internal)
+}
+
+pub(crate) fn hydrate_row(
+    table: &TableMeta,
+    row: &rusqlite::Row<'_>,
+    crypto: &FieldEncryption,
+) -> Result<Record, DataError> {
+    hydrate(table, row, crypto)
+}
+
+fn hydrate(
+    table: &TableMeta,
+    row: &rusqlite::Row<'_>,
+    crypto: &FieldEncryption,
+) -> Result<Record, DataError> {
+    let mut record = Map::new();
+    record.insert("id".into(), json!(row.get::<_, i64>("id").unwrap_or(0)));
+    record.insert(
+        "version".into(),
+        json!(row.get::<_, i64>("version").unwrap_or(1)),
+    );
+    for name in ["createdAt", "createdBy", "modifiedAt", "modifiedBy"] {
+        record.insert(
+            name.into(),
+            row.get::<_, Option<String>>(name)
+                .ok()
+                .flatten()
+                .map(Value::String)
+                .unwrap_or(Value::Null),
+        );
+    }
+    for field in &table.fields {
+        let value = read_column(row, field, crypto)?;
+        record.insert(field.name.clone(), value);
+    }
+    Ok(record)
+}
+
+fn read_column(
+    row: &rusqlite::Row<'_>,
+    field: &FieldMeta,
+    crypto: &FieldEncryption,
+) -> Result<Value, DataError> {
+    match field.field_type.as_str() {
+        "int" | "enum" | "reference" | "boolean" => Ok(row
+            .get::<_, Option<i64>>(field.name.as_str())
+            .ok()
+            .flatten()
+            .map(|number| {
+                if field.field_type == "boolean" {
+                    json!(number != 0)
+                } else {
+                    json!(number)
+                }
+            })
+            .unwrap_or(Value::Null)),
+        "real" => Ok(row
+            .get::<_, Option<f64>>(field.name.as_str())
+            .ok()
+            .flatten()
+            .map(|number| json!(number))
+            .unwrap_or(Value::Null)),
+        _ => {
+            let text = row
+                .get::<_, Option<String>>(field.name.as_str())
+                .ok()
+                .flatten();
+            match text {
+                Some(value) if field.is_encrypted() && crypto.is_encrypted(&value) => crypto
+                    .decrypt(&value)
+                    .map(Value::String)
+                    .map_err(|_| DataError::Internal),
+                Some(value) => Ok(Value::String(value)),
+                None => Ok(Value::Null),
+            }
+        }
+    }
+}
+
+fn coerce(field: &FieldMeta, value: &Value) -> Result<Value, DataError> {
+    if value.is_null() {
+        return Ok(Value::Null);
+    }
+    match field.field_type.as_str() {
+        "boolean" => Ok(json!(
+            value.as_bool().unwrap_or(false) || value.as_i64() == Some(1)
+        )),
+        "int" | "enum" | "reference" => value
+            .as_i64()
+            .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+            .map(|number| json!(number))
+            .ok_or_else(|| DataError::Invalid(format!("{} expects a number", field.name))),
+        "real" => value
+            .as_f64()
+            .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+            .map(|number| json!(number))
+            .ok_or_else(|| DataError::Invalid(format!("{} expects a number", field.name))),
+        _ => value
+            .as_str()
+            .map(|text| json!(text))
+            .or_else(|| {
+                if value.is_number() || value.is_boolean() {
+                    Some(json!(value.to_string()))
+                } else {
+                    None
+                }
+            })
+            .ok_or_else(|| DataError::Invalid(format!("{} expects text", field.name))),
+    }
+}
+
+fn storage_value(
+    table: &TableMeta,
+    name: &str,
+    value: Option<&Value>,
+    crypto: &FieldEncryption,
+) -> Result<rusqlite::types::Value, DataError> {
+    let value = value.cloned().unwrap_or(Value::Null);
+    if value.is_null() {
+        return Ok(rusqlite::types::Value::Null);
+    }
+    if let Some(field) = table.fields.iter().find(|field| field.name == name)
+        && field.is_encrypted()
+        && let Some(text) = value.as_str()
+    {
+        let encrypted = crypto.encrypt(text).map_err(|_| DataError::Internal)?;
+        return Ok(rusqlite::types::Value::Text(encrypted));
+    }
+    Ok(match value {
+        Value::Bool(flag) => rusqlite::types::Value::Integer(if flag { 1 } else { 0 }),
+        Value::Number(number) if number.is_i64() => {
+            rusqlite::types::Value::Integer(number.as_i64().unwrap())
+        }
+        Value::Number(number) => rusqlite::types::Value::Real(number.as_f64().unwrap_or(0.0)),
+        Value::String(text) => rusqlite::types::Value::Text(text),
+        _ => rusqlite::types::Value::Null,
+    })
+}
+
+fn default_booleans(table: &TableMeta, record: &mut Record) {
+    let unique: HashSet<String> = table
+        .indexes
+        .iter()
+        .flatten()
+        .filter(|index| index.unique == Some(true))
+        .flat_map(|index| index.fields.clone())
+        .collect();
+    for field in &table.fields {
+        if field.field_type == "boolean"
+            && !unique.contains(&field.name)
+            && record.get(&field.name).is_none_or(Value::is_null)
+        {
+            record.insert(field.name.clone(), json!(false));
+        }
+    }
+}
+
+fn quote(name: &str) -> Result<String, DataError> {
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err(DataError::Invalid("Invalid identifier".into()));
+    }
+    Ok(format!("\"{name}\""))
+}
+
+fn now_iso() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    format!("{secs}")
+}
+
+fn map_db(err: rusqlite::Error) -> DataError {
+    let text = err.to_string();
+    if text.contains("UNIQUE") {
+        DataError::Conflict("A unique value already exists".into())
+    } else {
+        DataError::Internal
+    }
+}
