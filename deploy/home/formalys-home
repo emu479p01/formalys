@@ -1658,12 +1658,13 @@ cmd_key_export() {
   printf 'encryption key ID: %s\n' "$(tr -d '[:space:]' <"$KEY_ID_FILE")"
 }
 
-cmd_versions() { bind_state_paths; require_runner; with_lock; require_initialized; load_stored_runtime; run_runner versions "$@"; }
-cmd_update_check() { bind_state_paths; require_runner; with_lock; require_initialized; load_stored_runtime; run_runner update-check; }
-cmd_update_fetch() { bind_state_paths; require_runner; with_lock; require_initialized; load_stored_runtime; run_runner update-fetch "$@"; }
+# instance serve holds instance.lock, so online update commands use the runner lock.
+cmd_versions() { bind_state_paths; require_runner; require_initialized; load_stored_runtime; run_runner versions "$@"; }
+cmd_update_check() { bind_state_paths; require_runner; require_initialized; load_stored_runtime; run_runner update-check; }
+cmd_update_fetch() { bind_state_paths; require_runner; require_initialized; load_stored_runtime; run_runner update-fetch "$@"; }
 cmd_update_apply() { bind_state_paths; require_runner; with_lock; require_initialized; load_stored_runtime; require_stopped; with_service_lease; run_runner update-apply "$1"; }
 cmd_rollback() { bind_state_paths; require_runner; with_lock; require_initialized; load_stored_runtime; require_stopped; with_service_lease; run_runner rollback "$@"; }
-cmd_update_operator() { bind_state_paths; require_runner; with_lock; require_initialized; load_stored_runtime; run_runner update-operator "$@"; }
+cmd_update_operator() { bind_state_paths; require_runner; require_initialized; load_stored_runtime; run_runner update-operator "$@"; }
 
 usage() {
   cat <<EOF
