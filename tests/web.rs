@@ -661,7 +661,7 @@ fn about_reports_version_schema_and_gate() {
     assert!(out.status.success());
     let about: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(about["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(about["schema"], 10);
+    assert_eq!(about["schema"], formalys::schema::VERSION);
     assert_eq!(about["gate"], 1);
 }
 
