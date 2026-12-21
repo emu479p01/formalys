@@ -653,6 +653,52 @@ async fn invalid_artifact_returns_422_and_keeps_registry() {
     assert!(catalog["catalog"]["tables"].as_array().unwrap().is_empty());
 }
 
+#[tokio::test]
+async fn panicking_apply_hook_rolls_back_and_later_requests_succeed() {
+    let dir = std::env::temp_dir().join(format!("formalys-meta-{:032x}", getrandom::u64().unwrap()));
+    std::fs::create_dir(&dir).unwrap();
+    let instance = schema::Instance {
+        name: "test",
+        environment: "DEV",
+        origin: ORIGIN,
+    };
+    let db = schema::initialize(&dir.join("web.db"), instance, |_| Ok(())).unwrap();
+    let state = AppState::new(
+        InstanceInfo {
+            name: "test".into(),
+            environment: Environment::Dev,
+            origin: ORIGIN.into(),
+            state_dir: dir.clone(),
+        },
+        db,
+    );
+    let panicked: Result<(), _> = state
+        .db(|db| {
+            db.execute_batch("BEGIN IMMEDIATE")?;
+            db.execute(
+                "INSERT INTO FW_Artifact(kind, name, app, model, layer, json) VALUES('app','sales','sales','',NULL,'{}')",
+                [],
+            )?;
+            panic!("writer panic");
+            #[allow(unreachable_code)]
+            Ok(())
+        })
+        .await;
+    assert!(panicked.is_err());
+    let count = state
+        .db(|db| {
+            db.execute_batch("BEGIN IMMEDIATE")?;
+            let count: i64 =
+                db.query_row("SELECT count(*) FROM FW_Artifact", [], |row| row.get(0))?;
+            db.execute_batch("COMMIT")?;
+            Ok(count)
+        })
+        .await
+        .expect("later request should succeed");
+    assert_eq!(count, 0);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 struct FailHook;
 impl ApplyHook for FailHook {
     fn apply(
