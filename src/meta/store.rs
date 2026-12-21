@@ -13,24 +13,6 @@ use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static STORES: Mutex<Option<HashMap<PathBuf, Weak<MetaStore>>>> = Mutex::new(None);
-type CustomizeGrantKey = (PathBuf, i64, String);
-static TEST_CUSTOMIZE: Mutex<Option<HashMap<CustomizeGrantKey, bool>>> = Mutex::new(None);
-
-/// Test-only Customize grant used until P5 persists Open/Customize.
-pub fn inject_customize_grant(state_dir: &Path, account_id: i64, app: &str) {
-    let mut guard = TEST_CUSTOMIZE.lock().unwrap_or_else(|err| err.into_inner());
-    let map = guard.get_or_insert_with(HashMap::new);
-    map.insert((state_dir.to_path_buf(), account_id, app.to_string()), true);
-}
-
-pub fn has_injected_customize(state_dir: &Path, account_id: i64, app: &str) -> bool {
-    let guard = TEST_CUSTOMIZE.lock().unwrap_or_else(|err| err.into_inner());
-    guard
-        .as_ref()
-        .and_then(|map| map.get(&(state_dir.to_path_buf(), account_id, app.to_string())))
-        .copied()
-        .unwrap_or(false)
-}
 
 fn store_key(state_dir: &Path) -> PathBuf {
     state_dir

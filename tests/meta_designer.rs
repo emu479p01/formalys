@@ -249,6 +249,183 @@ async fn uat_refuses_direct_edits() {
 }
 
 #[tokio::test]
+async fn unauthorized_missing_and_present_artifacts_share_one_refusal() {
+    let h = harness("DEV");
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(sales_app()),
+    )
+    .await;
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(sales_table()),
+    )
+    .await;
+    let (present_get, _) = send(
+        &h.app,
+        "GET",
+        "/api/designer/customization/table/SALES_Customer",
+        Some(member()),
+        None,
+    )
+    .await;
+    let (missing_get, _) = send(
+        &h.app,
+        "GET",
+        "/api/designer/customization/table/SALES_Missing",
+        Some(member()),
+        None,
+    )
+    .await;
+    assert_eq!(present_get, StatusCode::FORBIDDEN);
+    assert_eq!(missing_get, present_get);
+
+    let (present_delete, _) = send(
+        &h.app,
+        "DELETE",
+        "/api/designer/artifacts/table/SALES_Customer",
+        Some(member()),
+        None,
+    )
+    .await;
+    let (missing_delete, _) = send(
+        &h.app,
+        "DELETE",
+        "/api/designer/artifacts/table/SALES_Missing",
+        Some(member()),
+        None,
+    )
+    .await;
+    assert_eq!(present_delete, StatusCode::FORBIDDEN);
+    assert_eq!(missing_delete, present_delete);
+}
+
+#[tokio::test]
+async fn owner_can_read_uat_metadata_and_reload_rebuilds() {
+    let h = harness("DEV");
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(sales_app()),
+    )
+    .await;
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(sales_table()),
+    )
+    .await;
+    let db = rusqlite::Connection::open(h.dir.join("web.db")).unwrap();
+    db.execute(
+        "INSERT INTO FW_Artifact(kind, name, app, model, layer, json) VALUES('table','SALES_Order','sales','Custom','CUS', ?1)",
+        [json!({"kind":"table","name":"SALES_Order","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"}]}).to_string()],
+    )
+    .unwrap();
+    let (_, before) = send(&h.app, "GET", "/api/designer/catalog", Some(owner()), None).await;
+    assert!(
+        before["catalog"]["tables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["name"] != "SALES_Order")
+    );
+    let (status, reload) = send(
+        &h.app,
+        "POST",
+        "/api/designer/reload",
+        Some(owner()),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reload}");
+    let (_, after) = send(&h.app, "GET", "/api/designer/catalog", Some(owner()), None).await;
+    assert!(
+        after["catalog"]["tables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["name"] == "SALES_Order"),
+        "{after}"
+    );
+
+    let uat = harness("UAT");
+    let db = rusqlite::Connection::open(uat.dir.join("web.db")).unwrap();
+    db.execute(
+        "INSERT INTO FW_Artifact(kind, name, app, model, layer, json) VALUES('app','sales','sales','',NULL, ?1)",
+        [sales_app().to_string()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO FW_Artifact(kind, name, app, model, layer, json) VALUES('table','SALES_Customer','sales','Custom','CUS', ?1)",
+        [sales_table().to_string()],
+    )
+    .unwrap();
+    let (status, _) = send(
+        &uat.app,
+        "POST",
+        "/api/designer/reload",
+        Some(owner()),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, listed) = send(
+        &uat.app,
+        "GET",
+        "/api/designer/artifacts",
+        Some(owner()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert!(
+        listed["artifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["name"] == "SALES_Customer"),
+        "{listed}"
+    );
+    let (status, catalog) = send(
+        &uat.app,
+        "GET",
+        "/api/designer/catalog?app=sales",
+        Some(owner()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{catalog}");
+    let (status, snapshot) = send(
+        &uat.app,
+        "GET",
+        "/api/designer/snapshot",
+        Some(owner()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{snapshot}");
+    let (status, _) = send(
+        &uat.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"table","name":"SALES_Note","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
 async fn non_owner_cannot_write_executable_code() {
     let h = harness("DEV");
     send(

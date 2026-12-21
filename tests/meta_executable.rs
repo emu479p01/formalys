@@ -4,7 +4,6 @@ use axum::http::{Request, StatusCode};
 use formalys::access::Environment;
 use formalys::auth::Caller;
 use formalys::http::{app, state::*};
-use formalys::meta::inject_customize_grant;
 use formalys::schema;
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -56,11 +55,39 @@ fn harness() -> Harness {
         origin: ORIGIN.into(),
         state_dir: dir.clone(),
     };
-    inject_customize_grant(&dir, 2, "sales");
+    grant_customize(&dir, 2, "sales");
     Harness {
         app: app::build(AppState::new(info, db)),
         dir,
     }
+}
+
+fn grant_customize(dir: &std::path::Path, account_id: i64, app: &str) {
+    let db = rusqlite::Connection::open(dir.join("web.db")).unwrap();
+    db.execute(
+        "INSERT OR IGNORE INTO FW_Account(id, email, display_name) VALUES(?1, ?2, ?3)",
+        rusqlite::params![
+            account_id,
+            format!("user{account_id}@example.test"),
+            "Customizer"
+        ],
+    )
+    .unwrap();
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS FW_AppAccess (
+            account_id INTEGER NOT NULL,
+            app TEXT NOT NULL,
+            can_open INTEGER NOT NULL,
+            can_customize INTEGER NOT NULL,
+            PRIMARY KEY (account_id, app)
+        )",
+    )
+    .unwrap();
+    db.execute(
+        "INSERT OR REPLACE INTO FW_AppAccess(account_id, app, can_open, can_customize) VALUES(?1, ?2, 1, 1)",
+        rusqlite::params![account_id, app],
+    )
+    .unwrap();
 }
 
 async fn send(

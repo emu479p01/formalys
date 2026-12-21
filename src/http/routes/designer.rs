@@ -66,31 +66,47 @@ fn load_registry(state: &AppState, db: &Connection) -> ApiResult<Arc<Registry>> 
         .map_err(|errors| ApiError::invalid("metadata", errors[0].error.clone()))
 }
 
-fn grant_for(
-    state: &AppState,
-    _db: &Connection,
-    account_id: i64,
-    app: &str,
-    owner: bool,
-) -> AppGrant {
-    // P5 owns persisted Open/Customize grants. Until that package lands, only
-    // the instance owner may design; Customize without data access stays denied.
-    // Tests may inject a non-owner Customize grant for one state directory.
-    let injected = meta::has_injected_customize(&state.instance.state_dir, account_id, app);
-    AppGrant {
-        open: owner || injected,
-        customize: owner || injected,
+fn grant_for(db: &Connection, account_id: i64, app: &str, owner: bool) -> AppGrant {
+    if owner {
+        return AppGrant {
+            open: true,
+            customize: true,
+        };
     }
+    db.query_row(
+        "SELECT can_open, can_customize FROM FW_AppAccess WHERE account_id = ?1 AND app = ?2",
+        rusqlite::params![account_id, app],
+        |row| {
+            Ok(AppGrant {
+                open: row.get::<_, i64>(0)? == 1,
+                customize: row.get::<_, i64>(1)? == 1,
+            })
+        },
+    )
+    .unwrap_or_default()
 }
 
 fn require_designer(state: &AppState, db: &Connection, caller: &Caller) -> ApiResult<()> {
+    require_designer_with(state, db, caller, DesignChange::Edit)
+}
+
+fn require_designer_read(state: &AppState, db: &Connection, caller: &Caller) -> ApiResult<()> {
+    require_designer_with(state, db, caller, DesignChange::ConfirmedPackage)
+}
+
+fn require_designer_with(
+    state: &AppState,
+    db: &Connection,
+    caller: &Caller,
+    change: DesignChange,
+) -> ApiResult<()> {
     if caller.is_owner {
         return Ok(());
     }
     let stored = store(state).load(db)?;
-    let allowed = stored
-        .iter()
-        .any(|artifact| require_design(state, db, caller, &artifact_app(artifact), false).is_ok());
+    let allowed = stored.iter().any(|artifact| {
+        require_design_change(state, db, caller, &artifact_app(artifact), false, change).is_ok()
+    });
     if allowed {
         Ok(())
     } else {
@@ -105,6 +121,33 @@ fn require_design(
     app: &str,
     executable: bool,
 ) -> ApiResult<()> {
+    require_design_change(state, db, caller, app, executable, DesignChange::Edit)
+}
+
+fn require_design_read(
+    state: &AppState,
+    db: &Connection,
+    caller: &Caller,
+    app: &str,
+) -> ApiResult<()> {
+    require_design_change(
+        state,
+        db,
+        caller,
+        app,
+        false,
+        DesignChange::ConfirmedPackage,
+    )
+}
+
+fn require_design_change(
+    state: &AppState,
+    db: &Connection,
+    caller: &Caller,
+    app: &str,
+    executable: bool,
+    change: DesignChange,
+) -> ApiResult<()> {
     if app.is_empty() {
         return Err(ApiError::forbidden());
     }
@@ -112,9 +155,9 @@ fn require_design(
         environment: state.instance.environment,
         owner: caller.is_owner,
         app,
-        grant: grant_for(state, db, caller.account_id, app, caller.is_owner),
+        grant: grant_for(db, caller.account_id, app, caller.is_owner),
     };
-    match policy.design(app, DesignChange::Edit, executable) {
+    match policy.design(app, change, executable) {
         Decision::Deny => Err(ApiError::forbidden()),
         Decision::Permit | Decision::AuditOwner => Ok(()),
     }
@@ -142,7 +185,7 @@ fn designer_read(
     caller: &Caller,
     registry: &Registry,
 ) -> ApiResult<DesignerRead> {
-    require_designer(state, db, caller)?;
+    require_designer_read(state, db, caller)?;
     if caller.is_owner {
         return Ok(DesignerRead {
             owner: true,
@@ -152,7 +195,7 @@ fn designer_read(
     }
     let mut customize = HashSet::new();
     for app in registry.loaded_apps() {
-        if require_design(state, db, caller, &app.name, false).is_ok() {
+        if require_design_read(state, db, caller, &app.name).is_ok() {
             customize.insert(app.name);
         }
     }
@@ -566,7 +609,13 @@ async fn customization(
             }
             let target_app = match lookup {
                 Ok(Some(artifact)) => artifact_app(artifact),
-                Ok(None) => return Err(ApiError::not_found()),
+                Ok(None) => {
+                    return Err(if caller.is_owner {
+                        ApiError::not_found()
+                    } else {
+                        ApiError::forbidden()
+                    });
+                }
                 Err(message) => {
                     return Err(ApiError::conflict("ambiguous", message));
                 }
@@ -639,7 +688,7 @@ async fn capabilities(State(state): State<AppState>, caller: Caller) -> ApiResul
     let db_state = state.clone();
     state
         .db(move |db| {
-            require_designer(&db_state, db, &caller)?;
+            require_designer_read(&db_state, db, &caller)?;
             let stored = store(&db_state).load(db)?;
             let schema: Value = serde_json::from_str(include_str!(
                 "../../../tests/parity/reference/inputs/EMU-schema.json"
@@ -1052,6 +1101,7 @@ async fn delete_artifact(
             if kind == "app" && name == "system" {
                 return Err(ApiError::invalid("system", "Cannot delete system app"));
             }
+            require_designer(&db_state, db, &caller)?;
             let stored = store(&db_state).load(db)?;
             let matches: Vec<&Value> = stored
                 .iter()
@@ -1073,7 +1123,11 @@ async fn delete_artifact(
                 ));
             }
             let Some(existing) = matches.first().copied() else {
-                return Err(ApiError::not_found());
+                return Err(if caller.is_owner {
+                    ApiError::not_found()
+                } else {
+                    ApiError::forbidden()
+                });
             };
             require_design(&db_state, db, &caller, &artifact_app(existing), false)?;
             if kind == "app" && !caller.is_owner {
@@ -1278,7 +1332,9 @@ async fn reload(State(state): State<AppState>, caller: Caller) -> ApiResult<Json
             if !caller.is_owner {
                 return Err(ApiError::forbidden());
             }
-            let registry = load_registry(&db_state, db)?;
+            let registry = store(&db_state)
+                .rebuild(db)
+                .map_err(|errors| ApiError::invalid("metadata", errors[0].error.clone()))?;
             Ok(Json(json!({
                 "ok": true,
                 "apps": registry.loaded_apps(),
