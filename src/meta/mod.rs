@@ -1,2 +1,33 @@
-//! Metadata exchange shared by the designer and package tooling.
+//! Metadata engine for all 27 artifact kinds.
+//!
+//! Public surface for other packages:
+//! - [`Registry`] — immutable snapshot with lookup by kind/name/app/model and
+//!   effective merged artifacts as typed structs (`table`, `enum_def`, `form`,
+//!   `menu`, `security`, `view`, `chart`, `report`, `data_entity`, `script`,
+//!   `function`).
+//! - [`ApplyHook`] — called inside the apply transaction so P4 can sync
+//!   physical tables with the same commit that writes metadata.
+//!
+//! Identity of an artifact is kind + name + app + model. A higher layer may
+//! replace a base of the same name. Snapshots swap only after commit.
+
 pub mod package;
+
+mod changeset;
+mod locale;
+mod merge;
+mod registry;
+mod schema;
+mod store;
+mod types;
+mod validate;
+
+pub use changeset::{
+    ArtifactDiff, ChangeSet, ChangeSetPreview, SchemaEffect, metadata_revision, preview_change_set,
+};
+pub use locale::{LocaleResolver, locale_chain, normalize_locale, translation_diagnostics};
+pub use registry::{ApplyHook, Registry};
+pub use schema::{validate_artifact, validate_change_set};
+pub use store::{MetaStore, PreviewError, store_for};
+pub use types::*;
+pub use validate::{build_registry, preview_registry};

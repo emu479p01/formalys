@@ -1,0 +1,310 @@
+//! Persistence, per-account previews and atomic apply.
+use super::changeset::ChangeSetPreview;
+use super::registry::{ApplyHook, Registry};
+use super::types::*;
+use super::validate::build_registry;
+use rusqlite::{Connection, Transaction, params};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+static STORES: Mutex<Option<HashMap<PathBuf, Arc<MetaStore>>>> = Mutex::new(None);
+
+/// Per-instance metadata store. Keyed by the private state directory so tests
+/// that boot isolated servers do not share previews or snapshots.
+pub fn store_for(state_dir: &Path) -> Arc<MetaStore> {
+    let mut guard = STORES.lock().unwrap_or_else(|err| err.into_inner());
+    let map = guard.get_or_insert_with(HashMap::new);
+    map.entry(state_dir.to_path_buf())
+        .or_insert_with(|| Arc::new(MetaStore::new()))
+        .clone()
+}
+
+const PREVIEW_TTL: Duration = Duration::from_secs(10 * 60);
+const PREVIEW_LIMIT: usize = 3;
+
+struct StoredPreview {
+    id: String,
+    account_id: i64,
+    expires_at: u64,
+    change_set: Value,
+    preview: ChangeSetPreview,
+}
+
+/// Process-local metadata state for one instance.
+pub struct MetaStore {
+    snapshot: RwLock<Arc<Registry>>,
+    previews: Mutex<Vec<StoredPreview>>,
+    hooks: Mutex<Vec<Arc<dyn ApplyHook>>>,
+}
+
+impl Default for MetaStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MetaStore {
+    pub fn new() -> Self {
+        Self {
+            snapshot: RwLock::new(Arc::new(Registry::empty())),
+            previews: Mutex::new(Vec::new()),
+            hooks: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub fn snapshot(&self) -> Arc<Registry> {
+        self.snapshot
+            .read()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone()
+    }
+
+    pub fn register_hook(&self, hook: Arc<dyn ApplyHook>) {
+        self.hooks
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .push(hook);
+    }
+
+    pub fn load(&self, db: &Connection) -> rusqlite::Result<Vec<Value>> {
+        let mut stmt = db.prepare("SELECT json FROM FW_Artifact ORDER BY name")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut artifacts = Vec::new();
+        for row in rows {
+            if let Ok(value) = serde_json::from_str(&row?) {
+                artifacts.push(value);
+            }
+        }
+        Ok(artifacts)
+    }
+
+    pub fn rebuild(&self, db: &Connection) -> Result<Arc<Registry>, Vec<RegistryError>> {
+        let artifacts = self.load(db).map_err(|error| {
+            vec![RegistryError {
+                kind: "store".into(),
+                name: "FW_Artifact".into(),
+                error: error.to_string(),
+            }]
+        })?;
+        let registry = if artifacts.is_empty() {
+            Registry::empty()
+        } else {
+            build_registry(&artifacts)?
+        };
+        let snapshot = Arc::new(registry);
+        *self.snapshot.write().unwrap_or_else(|err| err.into_inner()) = snapshot.clone();
+        Ok(snapshot)
+    }
+
+    fn now() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+    }
+
+    fn prune(previews: &mut Vec<StoredPreview>) {
+        let now = Self::now();
+        previews.retain(|item| item.expires_at > now);
+    }
+
+    pub fn remember_preview(
+        &self,
+        account_id: i64,
+        change_set: Value,
+        preview: ChangeSetPreview,
+    ) -> (String, u64) {
+        let mut previews = self.previews.lock().unwrap_or_else(|err| err.into_inner());
+        Self::prune(&mut previews);
+        let owned: Vec<usize> = previews
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.account_id == account_id)
+            .map(|(index, _)| index)
+            .collect();
+        if owned.len() >= PREVIEW_LIMIT {
+            previews.remove(owned[0]);
+        }
+        let id = format!("{:032x}", getrandom_u128());
+        let expires_at = Self::now() + PREVIEW_TTL.as_secs();
+        previews.push(StoredPreview {
+            id: id.clone(),
+            account_id,
+            expires_at,
+            change_set,
+            preview,
+        });
+        (id, expires_at)
+    }
+
+    pub fn take_preview(
+        &self,
+        preview_id: &str,
+        account_id: i64,
+    ) -> Result<(Value, ChangeSetPreview), PreviewError> {
+        let mut previews = self.previews.lock().unwrap_or_else(|err| err.into_inner());
+        Self::prune(&mut previews);
+        let Some(index) = previews.iter().position(|item| item.id == preview_id) else {
+            return Err(PreviewError::Expired);
+        };
+        if previews[index].account_id != account_id {
+            return Err(PreviewError::Foreign);
+        }
+        let item = previews.remove(index);
+        Ok((item.change_set, item.preview))
+    }
+
+    pub fn peek_preview(
+        &self,
+        preview_id: &str,
+        account_id: i64,
+    ) -> Result<(Value, ChangeSetPreview), PreviewError> {
+        let mut previews = self.previews.lock().unwrap_or_else(|err| err.into_inner());
+        Self::prune(&mut previews);
+        let Some(item) = previews.iter().find(|item| item.id == preview_id) else {
+            return Err(PreviewError::Expired);
+        };
+        if item.account_id != account_id {
+            return Err(PreviewError::Foreign);
+        }
+        Ok((item.change_set.clone(), item.preview.clone()))
+    }
+
+    pub fn drop_preview(&self, preview_id: &str) {
+        let mut previews = self.previews.lock().unwrap_or_else(|err| err.into_inner());
+        previews.retain(|item| item.id != preview_id);
+    }
+
+    /// Persist candidate artifacts, run hooks, write audit and bump revision.
+    /// On any failure the transaction rolls back and the live snapshot stays.
+    pub fn apply(
+        &self,
+        db: &mut Connection,
+        account_id: i64,
+        source: &str,
+        change_set: &Value,
+        preview: &ChangeSetPreview,
+    ) -> Result<String, ApplyError> {
+        let before = self.snapshot();
+        let after = build_registry(&preview.candidate_artifacts).map_err(ApplyError::Registry)?;
+        let tx = db.transaction().map_err(ApplyError::Database)?;
+        persist_artifacts(&tx, &preview.candidate_artifacts).map_err(ApplyError::Database)?;
+        record_orphans(&tx, preview).map_err(ApplyError::Database)?;
+        {
+            let hooks = self.hooks.lock().unwrap_or_else(|err| err.into_inner());
+            for hook in hooks.iter() {
+                hook.apply(&tx, &before, &after).map_err(ApplyError::Hook)?;
+            }
+        }
+        tx.execute(
+            "INSERT INTO FW_ChangeSetAudit(account_id, source, base_revision, next_revision, description, change_set_json, result_json)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                account_id,
+                source,
+                preview.base_revision,
+                preview.next_revision,
+                change_set.get("description").and_then(Value::as_str),
+                change_set.to_string(),
+                serde_json::json!({"diff": preview.diff, "schemaEffects": preview.schema_effects}).to_string(),
+            ],
+        )
+        .map_err(ApplyError::Database)?;
+        tx.execute(
+            "INSERT INTO FW_Audit(account_id, operation, revision, outcome) VALUES(?1, 'metadata.apply', (SELECT revision FROM FW_Revision WHERE id=1) + 1, 'success')",
+            params![account_id],
+        )
+        .map_err(ApplyError::Database)?;
+        tx.execute(
+            "UPDATE FW_Revision SET revision = revision + 1 WHERE id = 1",
+            [],
+        )
+        .map_err(ApplyError::Database)?;
+        tx.commit().map_err(ApplyError::Database)?;
+        *self.snapshot.write().unwrap_or_else(|err| err.into_inner()) = Arc::new(after);
+        Ok(preview.next_revision.clone())
+    }
+}
+
+#[derive(Debug)]
+pub enum PreviewError {
+    Expired,
+    Foreign,
+}
+
+#[derive(Debug)]
+pub enum ApplyError {
+    Database(rusqlite::Error),
+    Registry(Vec<RegistryError>),
+    Hook(String),
+}
+
+fn persist_artifacts(tx: &Transaction<'_>, artifacts: &[Value]) -> rusqlite::Result<()> {
+    let mut existing = tx.prepare("SELECT name FROM FW_Artifact")?;
+    let names: Vec<String> = existing
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    drop(existing);
+    let keep: Vec<String> = artifacts
+        .iter()
+        .filter_map(|artifact| {
+            artifact
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .collect();
+    for name in names {
+        if !keep.iter().any(|item| item == &name) {
+            tx.execute("DELETE FROM FW_Artifact WHERE name = ?1", params![name])?;
+        }
+    }
+    for artifact in artifacts {
+        let kind = artifact.get("kind").and_then(Value::as_str).unwrap_or("");
+        let name = artifact.get("name").and_then(Value::as_str).unwrap_or("");
+        let app = if kind == "app" {
+            name
+        } else {
+            artifact.get("app").and_then(Value::as_str).unwrap_or("")
+        };
+        let model = if kind == "app" {
+            ""
+        } else {
+            artifact.get("model").and_then(Value::as_str).unwrap_or("")
+        };
+        let layer = artifact.get("layer").and_then(Value::as_str);
+        tx.execute(
+            "INSERT INTO FW_Artifact(kind, name, app, model, layer, json) VALUES(?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(name) DO UPDATE SET kind=excluded.kind, app=excluded.app, model=excluded.model, layer=excluded.layer, json=excluded.json",
+            params![kind, name, app, model, layer, artifact.to_string()],
+        )?;
+    }
+    Ok(())
+}
+
+fn record_orphans(tx: &Transaction<'_>, preview: &ChangeSetPreview) -> rusqlite::Result<()> {
+    for effect in &preview.schema_effects {
+        if effect.effect_type == "orphan-table" {
+            tx.execute(
+                "INSERT OR IGNORE INTO FW_OrphanTable(name, app) VALUES(?1, NULL)",
+                params![effect.target],
+            )?;
+        }
+        if effect.effect_type == "create-table" {
+            tx.execute(
+                "DELETE FROM FW_OrphanTable WHERE name = ?1",
+                params![effect.target],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn getrandom_u128() -> u128 {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).expect("preview id");
+    u128::from_le_bytes(bytes)
+}
