@@ -1,7 +1,7 @@
 //! Generic record, lookup, draft and saved-filter routes.
-use crate::access::Environment;
+use crate::access::{ActorVia, Environment, PolicyGrants};
 use crate::auth::Caller;
-use crate::data::{DataError, DataPolicy, Engine, OwnerOnlyGrants, open_crypto, parse_list_query};
+use crate::data::{DataError, DataPolicy, Engine, open_crypto, parse_list_query};
 use crate::http::error::{ApiError, ApiResult};
 use crate::http::state::AppState;
 use axum::extract::{Path, Query, State};
@@ -32,7 +32,7 @@ fn parse_id(raw: &str) -> ApiResult<i64> {
 
 fn map_error(error: DataError) -> ApiError {
     match error {
-        DataError::Forbidden => ApiError::forbidden(),
+        DataError::Forbidden => ApiError::not_found(),
         DataError::NotFound => ApiError::not_found(),
         DataError::Conflict(message) => ApiError::conflict("conflict", message),
         DataError::Invalid(message) => {
@@ -45,13 +45,14 @@ fn map_error(error: DataError) -> ApiError {
 fn policy<'a>(
     state: &'a AppState,
     caller: &'a Caller,
-    grants: &'a OwnerOnlyGrants,
+    grants: &'a PolicyGrants<'a>,
 ) -> DataPolicy<'a> {
     DataPolicy {
         environment: state.instance.environment,
         owner: caller.is_owner,
         account_id: caller.account_id,
         email: &caller.email,
+        via: ActorVia::Session,
         grants,
     }
 }
@@ -68,7 +69,9 @@ async fn list_records(
             let registry = crate::data::live_registry(&db_state.instance.state_dir, db)
                 .map_err(|_| ApiError::internal())?;
             let crypto = open_crypto(&db_state.instance.state_dir, db).map_err(map_error)?;
-            let grants = OwnerOnlyGrants;
+            let grants = PolicyGrants {
+                registry: registry.as_ref(),
+            };
             let policy = policy(&db_state, &caller, &grants);
             let engine = Engine::new(db, &registry, &policy, &crypto);
             let query = parse_list_query(&params).map_err(map_error)?;
@@ -108,12 +111,15 @@ async fn create_record(
                 let registry = crate::data::live_registry(&db_state.instance.state_dir, conn)
                     .map_err(|_| DataError::Internal)?;
                 let crypto = open_crypto(&db_state.instance.state_dir, conn)?;
-                let grants = OwnerOnlyGrants;
+                let grants = PolicyGrants {
+                    registry: registry.as_ref(),
+                };
                 let policy = DataPolicy {
                     environment: db_state.instance.environment,
                     owner: caller.is_owner,
                     account_id: caller.account_id,
                     email: &caller.email,
+                    via: ActorVia::Session,
                     grants: &grants,
                 };
                 let engine = Engine::new(conn, &registry, &policy, &crypto);
@@ -139,12 +145,15 @@ async fn update_record(
                 let registry = crate::data::live_registry(&db_state.instance.state_dir, conn)
                     .map_err(|_| DataError::Internal)?;
                 let crypto = open_crypto(&db_state.instance.state_dir, conn)?;
-                let grants = OwnerOnlyGrants;
+                let grants = PolicyGrants {
+                    registry: registry.as_ref(),
+                };
                 let policy = DataPolicy {
                     environment: db_state.instance.environment,
                     owner: caller.is_owner,
                     account_id: caller.account_id,
                     email: &caller.email,
+                    via: ActorVia::Session,
                     grants: &grants,
                 };
                 Engine::new(conn, &registry, &policy, &crypto).update(&table, id, &body)
@@ -168,12 +177,15 @@ async fn delete_record(
                 let registry = crate::data::live_registry(&db_state.instance.state_dir, conn)
                     .map_err(|_| DataError::Internal)?;
                 let crypto = open_crypto(&db_state.instance.state_dir, conn)?;
-                let grants = OwnerOnlyGrants;
+                let grants = PolicyGrants {
+                    registry: registry.as_ref(),
+                };
                 let policy = DataPolicy {
                     environment: db_state.instance.environment,
                     owner: caller.is_owner,
                     account_id: caller.account_id,
                     email: &caller.email,
+                    via: ActorVia::Session,
                     grants: &grants,
                 };
                 Engine::new(conn, &registry, &policy, &crypto).delete(&table, id)
@@ -198,12 +210,15 @@ async fn create_draft(
                 let registry = crate::data::live_registry(&db_state.instance.state_dir, conn)
                     .map_err(|_| DataError::Internal)?;
                 let crypto = open_crypto(&db_state.instance.state_dir, conn)?;
-                let grants = OwnerOnlyGrants;
+                let grants = PolicyGrants {
+                    registry: registry.as_ref(),
+                };
                 let policy = DataPolicy {
                     environment: db_state.instance.environment,
                     owner: caller.is_owner,
                     account_id: caller.account_id,
                     email: &caller.email,
+                    via: ActorVia::Session,
                     grants: &grants,
                 };
                 Engine::new(conn, &registry, &policy, &crypto).create_draft(&table, &body)
@@ -227,12 +242,15 @@ async fn save_draft(
                 let registry = crate::data::live_registry(&db_state.instance.state_dir, conn)
                     .map_err(|_| DataError::Internal)?;
                 let crypto = open_crypto(&db_state.instance.state_dir, conn)?;
-                let grants = OwnerOnlyGrants;
+                let grants = PolicyGrants {
+                    registry: registry.as_ref(),
+                };
                 let policy = DataPolicy {
                     environment: db_state.instance.environment,
                     owner: caller.is_owner,
                     account_id: caller.account_id,
                     email: &caller.email,
+                    via: ActorVia::Session,
                     grants: &grants,
                 };
                 Engine::new(conn, &registry, &policy, &crypto).save_draft(&table, &token, &body)
@@ -254,7 +272,9 @@ async fn list_filters(
             let registry = crate::data::live_registry(&db_state.instance.state_dir, db)
                 .map_err(|_| ApiError::internal())?;
             let crypto = open_crypto(&db_state.instance.state_dir, db).map_err(map_error)?;
-            let grants = OwnerOnlyGrants;
+            let grants = PolicyGrants {
+                registry: registry.as_ref(),
+            };
             let policy = policy(&db_state, &caller, &grants);
             let engine = Engine::new(db, &registry, &policy, &crypto);
             let filters = engine.list_filters(&table).map_err(map_error)?;
@@ -275,7 +295,9 @@ async fn save_filter(
             let registry = crate::data::live_registry(&db_state.instance.state_dir, db)
                 .map_err(|_| ApiError::internal())?;
             let crypto = open_crypto(&db_state.instance.state_dir, db).map_err(map_error)?;
-            let grants = OwnerOnlyGrants;
+            let grants = PolicyGrants {
+                registry: registry.as_ref(),
+            };
             let policy = policy(&db_state, &caller, &grants);
             let name = body.get("name").and_then(Value::as_str).unwrap_or("");
             let query = body.get("query").cloned().unwrap_or(json!({}));
@@ -298,7 +320,9 @@ async fn with_engine<T: Send + 'static>(
             let registry = crate::data::live_registry(&db_state.instance.state_dir, db)
                 .map_err(|_| ApiError::internal())?;
             let crypto = open_crypto(&db_state.instance.state_dir, db).map_err(map_error)?;
-            let grants = OwnerOnlyGrants;
+            let grants = PolicyGrants {
+                registry: registry.as_ref(),
+            };
             let policy = policy(&db_state, &caller, &grants);
             let engine = Engine::new(db, &registry, &policy, &crypto);
             work(&engine)

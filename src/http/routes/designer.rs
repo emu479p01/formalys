@@ -65,12 +65,15 @@ fn load_registry(state: &AppState, db: &Connection) -> ApiResult<Arc<Registry>> 
         .map_err(|errors| ApiError::invalid("metadata", errors[0].error.clone()))
 }
 
-fn grant_for(_db: &Connection, _account_id: i64, _app: &str, owner: bool) -> AppGrant {
-    // P5 owns persisted Open/Customize grants. Until that package lands, only
-    // the instance owner may design; Customize without data access stays denied.
-    AppGrant {
-        open: owner,
-        customize: owner,
+fn grant_for(db: &Connection, account_id: i64, app: &str, owner: bool) -> AppGrant {
+    crate::access::app_grant(db, account_id, app, owner)
+}
+
+fn require_designer_entry(db: &Connection, caller: &Caller) -> ApiResult<()> {
+    if caller.is_owner || crate::access::has_any_customize(db, caller.account_id, caller.is_owner) {
+        Ok(())
+    } else {
+        Err(ApiError::forbidden())
     }
 }
 
@@ -178,9 +181,7 @@ async fn list_artifacts(
     state
         .db(move |db| {
             let registry = load_registry(&db_state, db)?;
-            if !caller.is_owner {
-                return Err(ApiError::forbidden());
-            }
+            require_designer_entry(db, &caller)?;
             let stored = store(&db_state).load(db)?;
             let mut rows: Vec<Value> = stored
                 .iter()
@@ -281,8 +282,8 @@ async fn catalog(
             let registry = load_registry(&db_state, db)?;
             if let Some(app) = &query.app {
                 require_design(&db_state, db, &caller, app, false)?;
-            } else if !caller.is_owner {
-                return Err(ApiError::forbidden());
+            } else {
+                require_designer_entry(db, &caller)?;
             }
             Ok(Json(json!({
                 "catalog": catalog_value(&registry),
@@ -368,9 +369,7 @@ async fn capabilities(State(state): State<AppState>, caller: Caller) -> ApiResul
     let db_state = state.clone();
     state
         .db(move |db| {
-            if !caller.is_owner {
-                return Err(ApiError::forbidden());
-            }
+            require_designer_entry(db, &caller)?;
             let stored = store(&db_state).load(db)?;
             let schema: Value = serde_json::from_str(include_str!(
                 "../../../tests/parity/reference/inputs/EMU-schema.json"
@@ -395,9 +394,7 @@ async fn translation_diag(State(state): State<AppState>, caller: Caller) -> ApiR
     let db_state = state.clone();
     state
         .db(move |db| {
-            if !caller.is_owner {
-                return Err(ApiError::forbidden());
-            }
+            require_designer_entry(db, &caller)?;
             let registry = load_registry(&db_state, db)?;
             Ok(Json(
                 json!({ "diagnostics": translation_diagnostics(&registry) }),
@@ -460,9 +457,7 @@ async fn snapshot(
     state
         .db(move |db| {
             let registry = load_registry(&db_state, db)?;
-            if !caller.is_owner {
-                return Err(ApiError::forbidden());
-            }
+            require_designer_entry(db, &caller)?;
             let stored = store(&db_state).load(db)?;
             let artifacts: Vec<Value> = stored
                 .iter()
@@ -983,9 +978,7 @@ async fn reload(State(state): State<AppState>, caller: Caller) -> ApiResult<Json
     let db_state = state.clone();
     state
         .db(move |db| {
-            if !caller.is_owner {
-                return Err(ApiError::forbidden());
-            }
+            require_designer_entry(db, &caller)?;
             let registry = load_registry(&db_state, db)?;
             Ok(Json(json!({
                 "ok": true,

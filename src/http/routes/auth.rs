@@ -34,7 +34,9 @@ pub fn router() -> Router<AppState> {
         .route("/api/auth/access/session", post(access_session))
         .route("/api/auth/oidc/start", get(oidc_start))
         .route("/api/auth/oidc/callback", get(oidc_callback))
-        .route("/api/invites", post(create_invite))
+        .route("/api/invites", get(list_invites).post(create_invite))
+        .route("/api/metadata", get(metadata))
+        .route("/api/account/change-password", post(change_password))
         .route("/api/invites/accept", post(accept_invite))
         .route("/api/owner/transfer", post(transfer_owner))
 }
@@ -238,16 +240,23 @@ async fn me(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Val
             let account =
                 store::account_by_id(db, account_id)?.ok_or_else(ApiError::unauthenticated)?;
             let owner = store::is_owner(db, account.id)?;
+            let roles = crate::access::roles_of(db, account.id).unwrap_or_default();
+            let designer = crate::access::has_any_customize(db, account.id, owner);
             Ok(Json(json!({
                 "id": account.id,
                 "email": account.email,
+                "username": account.email,
                 "displayName": account.display_name,
                 "locale": account.locale,
-                "roles": [],
+                "roles": roles,
                 "isMasterAdmin": owner,
+                "ssoLinked": crate::access::sso_linked(db, account.id),
                 "capabilities": {
                     "invite": owner,
-                    "transferOwner": owner
+                    "transferOwner": owner,
+                    "designer": designer,
+                    "securityAdmin": owner,
+                    "changePassword": true
                 }
             })))
         })
@@ -441,6 +450,79 @@ async fn oidc_callback(
 #[serde(deny_unknown_fields)]
 struct InviteBody {
     email: String,
+}
+
+async fn list_invites(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Value>> {
+    if !caller.is_owner {
+        return Err(ApiError::forbidden());
+    }
+    state
+        .db(move |db| {
+            let data = crate::access::users::list_invites(db).map_err(|_| ApiError::internal())?;
+            Ok(Json(json!({ "data": data })))
+        })
+        .await
+}
+
+async fn metadata(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Value>> {
+    let db_state = state.clone();
+    let account_id = caller.account_id;
+    let owner = caller.is_owner;
+    state
+        .db(move |db| {
+            crate::access::runtime_metadata(db, &db_state.instance.state_dir, account_id, owner)
+                .map(Json)
+                .map_err(|_| ApiError::internal())
+        })
+        .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChangePassword {
+    current_password: Option<String>,
+    #[serde(rename = "currentPassword")]
+    current_password_camel: Option<String>,
+    new_password: Option<String>,
+    #[serde(rename = "newPassword")]
+    new_password_camel: Option<String>,
+}
+
+async fn change_password(
+    State(state): State<AppState>,
+    caller: Caller,
+    headers: HeaderMap,
+    Json(body): Json<ChangePassword>,
+) -> ApiResult<Json<Value>> {
+    let current = body
+        .current_password_camel
+        .or(body.current_password)
+        .unwrap_or_default();
+    let next = body
+        .new_password_camel
+        .or(body.new_password)
+        .unwrap_or_default();
+    let token = cookie::read_cookie(&headers, cookie::SESSION_COOKIE).map(str::to_string);
+    let account_id = caller.account_id;
+    state
+        .db(move |db| {
+            crate::access::users::change_password(
+                db,
+                account_id,
+                &current,
+                &next,
+                token.as_deref(),
+            )
+            .map_err(|error| {
+                ApiError::new(
+                    StatusCode::from_u16(error.status).unwrap_or(StatusCode::BAD_REQUEST),
+                    error.code,
+                    error.message,
+                )
+            })?;
+            Ok(Json(json!({ "ok": true })))
+        })
+        .await
 }
 
 async fn create_invite(
