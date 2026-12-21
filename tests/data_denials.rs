@@ -120,7 +120,7 @@ async fn every_data_route_denies_anonymous_and_non_owner() {
         (
             "PATCH",
             "/api/data/SALES_Customer/1",
-            Some(json!({"version":1,"name":"C"})),
+            Some(json!({"sys_version":1,"name":"C"})),
         ),
         ("DELETE", "/api/data/SALES_Customer/1", None),
         (

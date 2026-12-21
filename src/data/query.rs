@@ -25,8 +25,9 @@ pub struct LookupHit {
 impl<'a> Engine<'a> {
     pub fn list(&self, table: &str, query: &ListQuery) -> Result<(Vec<Record>, i64), DataError> {
         let meta = self.table_for_query(table)?;
-        self.authorize_read(table)?;
         let (where_sql, values) = self.build_where(meta, query)?;
+        let _ = order_sql(meta, query.sort.as_deref())?;
+        self.authorize_read(table)?;
         let ident = quote(table)?;
         let count_sql = format!("SELECT count(*) FROM {ident}{where_sql}");
         let total: i64 = self
@@ -56,7 +57,6 @@ impl<'a> Engine<'a> {
 
     pub fn lookup(&self, table: &str, query: &ListQuery) -> Result<Vec<Value>, DataError> {
         let meta = self.table_for_query(table)?;
-        self.authorize_read(table)?;
         let mut lookup_query = ListQuery {
             limit: query.limit,
             offset: query.offset,
@@ -75,7 +75,8 @@ impl<'a> Engine<'a> {
             .map(|record| {
                 let display = display_fields
                     .iter()
-                    .filter_map(|field| record.get(field).and_then(Value::as_str))
+                    .map(|field| display_value(record.get(field)))
+                    .filter(|value| !value.is_empty())
                     .collect::<Vec<_>>()
                     .join(" ");
                 json!({
@@ -84,6 +85,65 @@ impl<'a> Engine<'a> {
                 })
             })
             .collect())
+    }
+
+    pub fn list_filters(&self, table: &str) -> Result<Vec<Value>, DataError> {
+        let meta = self.table_for_query(table)?;
+        self.authorize_read(table)?;
+        let mut stmt = self
+            .db
+            .prepare("SELECT id, name, query FROM FW_SavedFilter WHERE account_id=?1 AND tableName=?2 ORDER BY name")
+            .map_err(|_| DataError::Internal)?;
+        let rows = stmt
+            .query_map(rusqlite::params![self.policy.account_id, table], |row| {
+                Ok(json!({
+                    "id": row.get::<_, i64>(0)?,
+                    "name": row.get::<_, String>(1)?,
+                    "query": row.get::<_, String>(2)?,
+                }))
+            })
+            .map_err(|_| DataError::Internal)?;
+        let _ = meta;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    pub fn save_filter(&self, table: &str, name: &str, query: &Value) -> Result<(), DataError> {
+        let meta = self.table_for_query(table)?;
+        self.authorize_read(table)?;
+        if name.is_empty() {
+            return Err(DataError::Invalid("Filter name is required".into()));
+        }
+        if let Some(object) = query.as_object() {
+            let params: HashMap<String, String> = object
+                .iter()
+                .map(|(key, value)| {
+                    (
+                        key.clone(),
+                        value
+                            .as_str()
+                            .map(str::to_string)
+                            .unwrap_or_else(|| value.to_string()),
+                    )
+                })
+                .collect();
+            let parsed = parse_list_query(&params)?;
+            self.build_where(meta, &parsed)?;
+            let _ = order_sql(meta, parsed.sort.as_deref())?;
+        }
+        self.db
+            .execute(
+                "INSERT INTO FW_SavedFilter(account_id, app, tableName, name, query) VALUES(?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(account_id, tableName, name) DO UPDATE SET query=excluded.query, app=excluded.app",
+                rusqlite::params![
+                    self.policy.account_id,
+                    self.registry.app_for_artifact(table).unwrap_or(""),
+                    table,
+                    name,
+                    query.to_string()
+                ],
+            )
+            .map_err(|_| DataError::Internal)?;
+        Ok(())
     }
 
     fn table_for_query(&self, name: &str) -> Result<&TableMeta, DataError> {
@@ -127,13 +187,13 @@ impl<'a> Engine<'a> {
         cap: f64,
     ) -> Result<bool, DataError> {
         let meta = self.table_for_query(table)?;
-        self.authorize_read(table)?;
         let whole = if cap.is_finite() {
             cap.floor().max(0.0) as i64
         } else {
             0
         };
         let (where_sql, values) = self.build_where(meta, query)?;
+        self.authorize_read(table)?;
         let ident = quote(table)?;
         let sql = format!("SELECT 1 FROM {ident}{where_sql} LIMIT 1 OFFSET {whole}");
         let found: Option<i64> = self
@@ -190,15 +250,14 @@ impl<'a> Engine<'a> {
                     continue;
                 }
             }
-            clauses.push(format!("{} {sql_op} ?", quote(&stored)?));
             if operator == "contains" {
+                clauses.push(format!("{} {sql_op} ? ESCAPE '\\'", quote(&stored)?));
                 values.push(rusqlite::types::Value::Text(format!(
                     "%{}%",
-                    raw.replace('\\', "\\\\")
-                        .replace('%', "\\%")
-                        .replace('_', "\\_")
+                    escape_like(raw)
                 )));
             } else {
+                clauses.push(format!("{} {sql_op} ?", quote(&stored)?));
                 values.push(coerce_filter(table, field, raw)?);
             }
         }
@@ -221,11 +280,11 @@ impl<'a> Engine<'a> {
                     .iter()
                     .map(|field| {
                         quote(&storage_field(field))
-                            .map(|name| format!("CAST({name} AS TEXT) LIKE ?"))
+                            .map(|name| format!("CAST({name} AS TEXT) LIKE ? ESCAPE '\\'"))
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 clauses.push(format!("({})", parts.join(" OR ")));
-                let pattern = format!("%{}%", search.trim());
+                let pattern = format!("%{}%", escape_like(search.trim()));
                 for _ in &fields {
                     values.push(rusqlite::types::Value::Text(pattern.clone()));
                 }
@@ -299,6 +358,7 @@ pub fn storage_field(name: &str) -> String {
         "sys_createdAt" => "createdAt".into(),
         "sys_modifiedBy" => "modifiedBy".into(),
         "sys_modifiedAt" => "modifiedAt".into(),
+        "sys_version" => "FW_RowVersion".into(),
         other => other.to_string(),
     }
 }
@@ -326,6 +386,8 @@ fn assert_queryable(table: &TableMeta, field: &str) -> Result<(), DataError> {
             | "modifiedAt"
             | "modifiedBy"
             | "version"
+            | "sys_version"
+            | "FW_RowVersion"
             | "sys_createdBy"
             | "sys_createdAt"
             | "sys_modifiedBy"
@@ -358,11 +420,13 @@ fn coerce_filter(
         .iter()
         .find(|item| item.name == field)
         .map(|item| item.field_type.as_str())
-        .unwrap_or(if field == "id" || field == "version" {
-            "int"
-        } else {
-            "string"
-        });
+        .unwrap_or(
+            if field == "id" || field == "version" || field == "sys_version" {
+                "int"
+            } else {
+                "string"
+            },
+        );
     Ok(match field_type {
         "int" | "enum" | "reference" => rusqlite::types::Value::Integer(
             raw.parse()
@@ -394,6 +458,22 @@ fn order_sql(table: &TableMeta, sort: Option<&str>) -> Result<String, DataError>
         " ORDER BY {} {direction}",
         quote(&storage_field(field))?
     ))
+}
+
+fn escape_like(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
+fn display_value(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Number(number)) => number.to_string(),
+        Some(Value::Bool(flag)) => flag.to_string(),
+        _ => String::new(),
+    }
 }
 
 fn quote(name: &str) -> Result<String, DataError> {

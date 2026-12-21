@@ -22,6 +22,8 @@ BEGIN SELECT RAISE(ABORT, 'record history is immutable'); END;
 CREATE TABLE FW_RecordDraft (
     token TEXT PRIMARY KEY,
     owner TEXT NOT NULL,
+    account_id INTEGER NOT NULL DEFAULT 0,
+    app TEXT NOT NULL DEFAULT '',
     tableName TEXT NOT NULL,
     revision TEXT NOT NULL,
     expiresAt INTEGER NOT NULL,
@@ -31,6 +33,7 @@ CREATE TABLE FW_RecordDraft (
 CREATE TABLE FW_SavedFilter (
     id INTEGER PRIMARY KEY,
     account_id INTEGER NOT NULL,
+    app TEXT NOT NULL DEFAULT '',
     tableName TEXT NOT NULL,
     name TEXT NOT NULL,
     query TEXT NOT NULL,

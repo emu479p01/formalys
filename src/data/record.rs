@@ -65,7 +65,17 @@ impl<'a> Engine<'a> {
     }
 
     fn owning_app(&self, table: &str) -> &str {
-        self.registry.app_for_artifact(table).unwrap_or("")
+        self.registry
+            .table(table)
+            .and_then(|meta| meta.app.as_deref())
+            .unwrap_or("")
+    }
+
+    fn require_write_tx(&self) -> Result<(), DataError> {
+        if self.db.is_autocommit() {
+            return Err(DataError::Internal);
+        }
+        Ok(())
     }
 
     fn authorize(&self, table: &str, op: DataOp) -> Result<(), DataError> {
@@ -80,6 +90,23 @@ impl<'a> Engine<'a> {
                 Ok(())
             }
         }
+    }
+
+    fn authorize_pending(&self, table: &str, op: DataOp) -> Result<(), DataError> {
+        match self
+            .policy
+            .decide(self.db, self.owning_app(table), table, op)
+        {
+            Decision::Deny => Err(DataError::Forbidden),
+            Decision::Permit | Decision::AuditOwner => Ok(()),
+        }
+    }
+
+    fn finish_audit(&self, table: &str, op: DataOp) -> Result<(), DataError> {
+        if self.policy.owner {
+            self.audit(table, op, "success")?;
+        }
+        Ok(())
     }
 
     fn audit(&self, table: &str, op: DataOp, outcome: &str) -> Result<(), DataError> {
@@ -105,13 +132,15 @@ impl<'a> Engine<'a> {
 
     pub fn get(&self, table: &str, id: i64) -> Result<Record, DataError> {
         let meta = self.table(table)?;
-        self.authorize(table, DataOp::Read)?;
+        self.authorize_pending(table, DataOp::Read)?;
         let record = self.load(meta, id)?.ok_or(DataError::NotFound)?;
         self.assert_row_scope(meta, &record)?;
+        self.finish_audit(table, DataOp::Read)?;
         Ok(record)
     }
 
     pub fn create(&self, table: &str, body: &Value) -> Result<Record, DataError> {
+        self.require_write_tx()?;
         let meta = self.table(table)?;
         self.authorize(table, DataOp::Create)?;
         let mut record = self.new_record(meta, body)?;
@@ -121,27 +150,33 @@ impl<'a> Engine<'a> {
     }
 
     pub fn update(&self, table: &str, id: i64, body: &Value) -> Result<Record, DataError> {
+        self.require_write_tx()?;
         let meta = self.table(table)?;
         self.authorize(table, DataOp::Update)?;
         let mut record = self.load_plain(meta, id)?.ok_or(DataError::NotFound)?;
         let expected = body
-            .get("version")
+            .get("sys_version")
             .and_then(Value::as_i64)
             .ok_or_else(|| DataError::Conflict("Record version is required".into()))?;
-        let current = record.get("version").and_then(Value::as_i64).unwrap_or(1);
+        let current = record
+            .get("sys_version")
+            .and_then(Value::as_i64)
+            .unwrap_or(1);
         if expected != current {
             return Err(DataError::Conflict(
                 "Record was changed by someone else".into(),
             ));
         }
+        let original = record.clone();
         self.apply_body(meta, &mut record, body, false)?;
         self.apply_reference_rules(meta, &mut record)?;
-        self.write_update(meta, &mut record)?;
+        self.write_update(meta, &mut record, &original)?;
         self.save_lines(meta, &record, body)?;
         self.public(meta, record)
     }
 
     pub fn delete(&self, table: &str, id: i64) -> Result<(), DataError> {
+        self.require_write_tx()?;
         let meta = self.table(table)?;
         self.authorize(table, DataOp::Delete)?;
         let record = self.load_plain(meta, id)?.ok_or(DataError::NotFound)?;
@@ -157,8 +192,8 @@ impl<'a> Engine<'a> {
                 record.insert(field.name.clone(), Value::Null);
             }
         }
-        self.hooks.init_value(&table.name, &mut record);
         self.apply_body(table, &mut record, body, true)?;
+        self.hooks.init_value(&table.name, &mut record);
         self.apply_reference_rules(table, &mut record)?;
         Ok(record)
     }
@@ -174,7 +209,7 @@ impl<'a> Engine<'a> {
             return Err(DataError::Invalid("Record body must be an object".into()));
         };
         for (key, value) in object {
-            if key == "lines" || key == "version" || is_system_field(key) || key == "id" {
+            if key == LINES_KEY || key == "sys_version" || is_system_field(key) || key == "id" {
                 continue;
             }
             let Some(field) = table.fields.iter().find(|field| field.name == *key) else {
@@ -184,12 +219,30 @@ impl<'a> Engine<'a> {
                 )));
             };
             if field.is_encrypted() && value.as_str() == Some(ENCRYPTED_FIELD_MASK) {
+                if creating {
+                    return Err(DataError::Invalid(format!(
+                        "{}.{}: configured-value mask is not a valid new secret",
+                        table.name, field.name
+                    )));
+                }
                 continue;
             }
-            if !creating && field.is_read_only() {
+            if field.is_encrypted() && (value.is_null() || value.as_str() == Some("")) {
+                if creating {
+                    record.insert(key.clone(), Value::Null);
+                }
+                continue;
+            }
+            if !field_editable(field, creating) {
                 return Err(DataError::Invalid(format!(
-                    "{}.{} is read-only",
-                    table.name, field.name
+                    "{}.{} cannot be edited {}",
+                    table.name,
+                    field.name,
+                    if creating {
+                        "during creation"
+                    } else {
+                        "after creation"
+                    }
                 )));
             }
             record.insert(key.clone(), coerce(field, value)?);
@@ -324,8 +377,11 @@ impl<'a> Engine<'a> {
     }
 
     fn insert(&self, table: &TableMeta, record: &mut Record) -> Result<(), DataError> {
-        self.validate_write(table, record)?;
+        self.validate_write(table, record, None)?;
         self.emit(table, DataEvent::OnValidating, record)?;
+        self.hooks
+            .validate_write(&table.name, record)
+            .map_err(DataError::Invalid)?;
         self.emit(table, DataEvent::OnInserting, record)?;
         default_booleans(table, record);
         let now = now_iso();
@@ -333,14 +389,14 @@ impl<'a> Engine<'a> {
         record.insert("createdBy".into(), json!(self.policy.email));
         record.insert("modifiedAt".into(), json!(now));
         record.insert("modifiedBy".into(), json!(self.policy.email));
-        record.insert("version".into(), json!(1));
+        record.insert("sys_version".into(), json!(1));
         let ident = quote(&table.name)?;
         let mut columns = vec![
             "createdAt",
             "createdBy",
             "modifiedAt",
             "modifiedBy",
-            "version",
+            ROW_VERSION,
         ];
         let field_names: Vec<&str> = table
             .fields
@@ -362,7 +418,14 @@ impl<'a> Engine<'a> {
         );
         let values = columns
             .iter()
-            .map(|name| storage_value(table, name, record.get(*name), self.crypto))
+            .map(|name| {
+                let value = if *name == ROW_VERSION {
+                    record.get("sys_version")
+                } else {
+                    record.get(*name)
+                };
+                storage_value(table, name, value, self.crypto)
+            })
             .collect::<Result<Vec<_>, _>>()?;
         self.db
             .execute(&sql, rusqlite::params_from_iter(values))
@@ -374,22 +437,41 @@ impl<'a> Engine<'a> {
         Ok(())
     }
 
-    fn write_update(&self, table: &TableMeta, record: &mut Record) -> Result<(), DataError> {
-        self.validate_write(table, record)?;
+    fn write_update(
+        &self,
+        table: &TableMeta,
+        record: &mut Record,
+        original: &Record,
+    ) -> Result<(), DataError> {
+        let id = original.get("id").and_then(Value::as_i64).unwrap_or(0);
+        let current = original
+            .get("sys_version")
+            .and_then(Value::as_i64)
+            .unwrap_or(1);
+        self.validate_write(table, record, Some(original))?;
         self.emit(table, DataEvent::OnValidating, record)?;
+        self.hooks
+            .validate_write(&table.name, record)
+            .map_err(DataError::Invalid)?;
         self.emit(table, DataEvent::OnUpdating, record)?;
+        record.insert("id".into(), json!(id));
+        if let Some(value) = original.get("createdAt").cloned() {
+            record.insert("createdAt".into(), value);
+        }
+        if let Some(value) = original.get("createdBy").cloned() {
+            record.insert("createdBy".into(), value);
+        }
         default_booleans(table, record);
         let now = now_iso();
         record.insert("modifiedAt".into(), json!(now));
         record.insert("modifiedBy".into(), json!(self.policy.email));
-        let next_version = record.get("version").and_then(Value::as_i64).unwrap_or(1) + 1;
-        let current = next_version - 1;
-        record.insert("version".into(), json!(next_version));
+        let next_version = current + 1;
+        record.insert("sys_version".into(), json!(next_version));
         let ident = quote(&table.name)?;
         let mut assignments = vec![
             "modifiedAt = ?1".into(),
             "modifiedBy = ?2".into(),
-            "version = ?3".into(),
+            format!("{ROW_VERSION} = ?3"),
         ];
         let mut values: Vec<rusqlite::types::Value> = vec![
             storage_value(table, "modifiedAt", record.get("modifiedAt"), self.crypto)?,
@@ -409,7 +491,7 @@ impl<'a> Engine<'a> {
         values.push(rusqlite::types::Value::Integer(id));
         values.push(rusqlite::types::Value::Integer(current));
         let sql = format!(
-            "UPDATE {ident} SET {} WHERE id = ?{} AND version = ?{}",
+            "UPDATE {ident} SET {} WHERE id = ?{} AND {ROW_VERSION} = ?{}",
             assignments.join(", "),
             values.len() - 1,
             values.len()
@@ -482,21 +564,30 @@ impl<'a> Engine<'a> {
                                 child.name, field.name
                             )));
                         }
+                        self.authorize(&child.name, DataOp::Update)?;
                         for child_id in ids {
                             let mut child_record = self
                                 .load_plain(child, child_id)?
                                 .ok_or(DataError::NotFound)?;
+                            let original = child_record.clone();
                             child_record.insert(field.name.clone(), Value::Null);
-                            self.write_update(child, &mut child_record)?;
+                            self.write_update(child, &mut child_record, &original)?;
                         }
                     }
-                    _ => {
+                    "cascade" => {
+                        self.authorize(&child.name, DataOp::Delete)?;
                         for child_id in ids {
                             let child_record = self
                                 .load_plain(child, child_id)?
                                 .ok_or(DataError::NotFound)?;
                             self.delete_record(child, &child_record, seen)?;
                         }
+                    }
+                    other => {
+                        return Err(DataError::Invalid(format!(
+                            "{}.{} has an unsupported onDelete '{other}'",
+                            child.name, field.name
+                        )));
                     }
                 }
             }
@@ -523,7 +614,7 @@ impl<'a> Engine<'a> {
         record: &Record,
         body: &Value,
     ) -> Result<(), DataError> {
-        let Some(lines) = body.get("lines").and_then(Value::as_object) else {
+        let Some(lines) = body.get(LINES_KEY).and_then(Value::as_object) else {
             return Ok(());
         };
         let header_id = record.get("id").and_then(Value::as_i64).unwrap_or(0);
@@ -549,15 +640,32 @@ impl<'a> Engine<'a> {
             for item in items {
                 let mut row = item.clone();
                 if let Some(object) = row.as_object_mut() {
-                    object.insert(ref_field.name.clone(), json!(header_id));
+                    object.remove("_delete");
                 }
                 if let Some(id) = item.get("id").and_then(Value::as_i64) {
+                    let existing = self
+                        .load_plain(line_table, id)?
+                        .ok_or(DataError::NotFound)?;
+                    if existing.get(&ref_field.name).and_then(Value::as_i64) != Some(header_id) {
+                        return Err(DataError::NotFound);
+                    }
                     if item.get("_delete") == Some(&Value::Bool(true)) {
                         self.delete(table_name, id)?;
                     } else {
+                        if row.get("sys_version").is_none()
+                            && let Some(version) = existing.get("sys_version").cloned()
+                            && let Some(object) = row.as_object_mut()
+                        {
+                            object.insert("sys_version".into(), version);
+                        }
                         self.update(table_name, id, &row)?;
                     }
+                } else if item.get("_delete") == Some(&Value::Bool(true)) {
+                    continue;
                 } else {
+                    if let Some(object) = row.as_object_mut() {
+                        object.insert(ref_field.name.clone(), json!(header_id));
+                    }
                     self.create(table_name, &row)?;
                 }
             }
@@ -565,8 +673,18 @@ impl<'a> Engine<'a> {
         Ok(())
     }
 
-    fn validate_write(&self, table: &TableMeta, record: &Record) -> Result<(), DataError> {
+    fn validate_write(
+        &self,
+        table: &TableMeta,
+        record: &Record,
+        original: Option<&Record>,
+    ) -> Result<(), DataError> {
         for field in &table.fields {
+            if let Some(original) = original
+                && original.get(&field.name) == record.get(&field.name)
+            {
+                continue;
+            }
             let value = record.get(&field.name).cloned().unwrap_or(Value::Null);
             if field.mandatory == Some(true) && (value.is_null() || value.as_str() == Some("")) {
                 return Err(DataError::Invalid(format!(
@@ -610,10 +728,28 @@ impl<'a> Engine<'a> {
                         )));
                     }
                     if let Some(max) = field.max_length
-                        && value.as_str().is_some_and(|text| text.len() as i64 > max)
+                        && value
+                            .as_str()
+                            .is_some_and(|text| text.chars().count() as i64 > max)
                     {
                         return Err(DataError::Invalid(format!(
                             "{}.{} exceeds maximum length {max}",
+                            table.name, field.name
+                        )));
+                    }
+                    if field.field_type == "date"
+                        && value.as_str().is_some_and(|text| !valid_date(text))
+                    {
+                        return Err(DataError::Invalid(format!(
+                            "{}.{} expects a date",
+                            table.name, field.name
+                        )));
+                    }
+                    if field.field_type == "datetime"
+                        && value.as_str().is_some_and(|text| !valid_datetime(text))
+                    {
+                        return Err(DataError::Invalid(format!(
+                            "{}.{} expects a datetime",
                             table.name, field.name
                         )));
                     }
@@ -657,9 +793,6 @@ impl<'a> Engine<'a> {
                 }
             }
         }
-        self.hooks
-            .validate_write(&table.name, record)
-            .map_err(DataError::Invalid)?;
         Ok(())
     }
 
@@ -708,6 +841,9 @@ impl<'a> Engine<'a> {
                 record.insert(alias.into(), value);
             }
         }
+        if let Some(value) = record.get("sys_version").cloned() {
+            record.insert("sys_version".into(), value);
+        }
         Ok(record)
     }
 
@@ -724,7 +860,10 @@ impl<'a> Engine<'a> {
                 params![
                     table.name,
                     record.get("id").and_then(Value::as_i64).unwrap_or(0),
-                    record.get("version").and_then(Value::as_i64).unwrap_or(1),
+                    record
+                        .get("sys_version")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(1),
                     operation,
                     self.policy.account_id,
                     Value::Object(public).to_string()
@@ -732,6 +871,42 @@ impl<'a> Engine<'a> {
             )
             .map_err(|_| DataError::Internal)?;
         Ok(())
+    }
+
+    pub(crate) fn require_write_tx_public(&self) -> Result<(), DataError> {
+        self.require_write_tx()
+    }
+    pub(crate) fn owning_app_public(&self, table: &str) -> &str {
+        self.owning_app(table)
+    }
+    pub(crate) fn apply_body_public(
+        &self,
+        table: &TableMeta,
+        record: &mut Record,
+        body: &Value,
+        creating: bool,
+    ) -> Result<(), DataError> {
+        self.apply_body(table, record, body, creating)
+    }
+    pub(crate) fn init_value_public(&self, table: &str, record: &mut Record) {
+        self.hooks.init_value(table, record);
+    }
+    pub(crate) fn insert_public(
+        &self,
+        table: &TableMeta,
+        record: &mut Record,
+    ) -> Result<(), DataError> {
+        self.insert(table, record)
+    }
+    pub(crate) fn load_public(
+        &self,
+        table: &TableMeta,
+        id: i64,
+    ) -> Result<Option<Record>, DataError> {
+        self.load(table, id)
+    }
+    pub(crate) fn audit_public(&self, table: &str, op: DataOp) -> Result<(), DataError> {
+        self.audit(table, op, "success")
     }
 
     fn emit(
@@ -747,8 +922,8 @@ impl<'a> Engine<'a> {
     }
 }
 
-pub fn open_crypto(state_dir: &Path) -> Result<FieldEncryption, DataError> {
-    FieldEncryption::open(state_dir).map_err(|_| DataError::Internal)
+pub fn open_crypto(state_dir: &Path, db: &Connection) -> Result<FieldEncryption, DataError> {
+    FieldEncryption::open(state_dir, Some(db)).map_err(|message| DataError::Invalid(message))
 }
 
 pub(crate) fn hydrate_row(
@@ -767,8 +942,12 @@ fn hydrate(
     let mut record = Map::new();
     record.insert("id".into(), json!(row.get::<_, i64>("id").unwrap_or(0)));
     record.insert(
-        "version".into(),
-        json!(row.get::<_, i64>("version").unwrap_or(1)),
+        "sys_version".into(),
+        json!(
+            row.get::<_, i64>(ROW_VERSION)
+                .or_else(|_| row.get::<_, i64>("version"))
+                .unwrap_or(1)
+        ),
     );
     for name in ["createdAt", "createdBy", "modifiedAt", "modifiedBy"] {
         record.insert(
@@ -884,29 +1063,42 @@ fn coerce(field: &FieldMeta, value: &Value) -> Result<Value, DataError> {
         return Ok(Value::Null);
     }
     match field.field_type.as_str() {
-        "boolean" => Ok(json!(
-            value.as_bool().unwrap_or(false) || value.as_i64() == Some(1)
-        )),
+        "boolean" => match value {
+            Value::Bool(flag) => Ok(json!(flag)),
+            Value::Number(number) if number.as_i64() == Some(0) => Ok(json!(false)),
+            Value::Number(number) if number.as_i64() == Some(1) => Ok(json!(true)),
+            _ => Err(DataError::Invalid(format!(
+                "{} expects a boolean",
+                field.name
+            ))),
+        },
         "int" | "enum" | "reference" => value
             .as_i64()
             .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
             .map(|number| json!(number))
             .ok_or_else(|| DataError::Invalid(format!("{} expects a number", field.name))),
-        "real" => value
-            .as_f64()
-            .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
-            .map(|number| json!(number))
-            .ok_or_else(|| DataError::Invalid(format!("{} expects a number", field.name))),
+        "real" => {
+            let number = value
+                .as_f64()
+                .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+                .ok_or_else(|| DataError::Invalid(format!("{} expects a number", field.name)))?;
+            if !number.is_finite() {
+                return Err(DataError::Invalid(format!(
+                    "{} expects a number",
+                    field.name
+                )));
+            }
+            Ok(json!(number))
+        }
+        "datetime" => {
+            let text = value
+                .as_str()
+                .ok_or_else(|| DataError::Invalid(format!("{} expects text", field.name)))?;
+            Ok(json!(normalize_datetime(text)?))
+        }
         _ => value
             .as_str()
             .map(|text| json!(text))
-            .or_else(|| {
-                if value.is_number() || value.is_boolean() {
-                    Some(json!(value.to_string()))
-                } else {
-                    None
-                }
-            })
             .ok_or_else(|| DataError::Invalid(format!("{} expects text", field.name))),
     }
 }
@@ -965,12 +1157,90 @@ fn quote(name: &str) -> Result<String, DataError> {
 }
 
 fn now_iso() -> String {
-    let secs = std::time::SystemTime::now()
+    let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    format!("{secs}")
+        .unwrap_or_default();
+    let secs = now.as_secs() as i64;
+    let millis = now.subsec_millis();
+    format_utc(secs, millis)
 }
+
+pub(crate) fn format_utc_public(secs: i64, millis: u32) -> String {
+    format_utc(secs, millis)
+}
+
+fn format_utc(secs: i64, millis: u32) -> String {
+    let days = secs.div_euclid(86_400);
+    let tod = secs.rem_euclid(86_400) as u32;
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{millis:03}Z",
+        tod / 3600,
+        (tod % 3600) / 60,
+        tod % 60
+    )
+}
+
+fn civil_from_days(days: i64) -> (i32, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u32;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i32 + era as i32 * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    (y, m, d)
+}
+
+fn valid_date(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.len() == 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && text[..4].chars().all(|c| c.is_ascii_digit())
+        && text[5..7].chars().all(|c| c.is_ascii_digit())
+        && text[8..].chars().all(|c| c.is_ascii_digit())
+}
+
+fn valid_datetime(text: &str) -> bool {
+    normalize_datetime(text).is_ok()
+}
+
+fn normalize_datetime(text: &str) -> Result<String, DataError> {
+    let mut value = text.trim().replace(' ', "T");
+    if !value.contains('T') {
+        return Err(DataError::Invalid(
+            "datetime expects an ISO-8601 value".into(),
+        ));
+    }
+    if !(value.ends_with('Z') || value.contains('+') || value.rfind('-').is_some_and(|i| i > 10)) {
+        value.push('Z');
+    }
+    if value.ends_with('Z') {
+        if value.len() == 20 {
+            value.insert_str(19, ".000");
+        }
+        return Ok(value);
+    }
+    Ok(value)
+}
+
+fn field_editable(field: &FieldMeta, creating: bool) -> bool {
+    if field.is_read_only() {
+        return false;
+    }
+    if creating {
+        field.allow_edit_on_create != Some(false)
+    } else {
+        field.allow_edit != Some(false)
+    }
+}
+
+pub const ROW_VERSION: &str = "FW_RowVersion";
+pub const LINES_KEY: &str = "_fw_lines";
 
 fn map_db(err: rusqlite::Error) -> DataError {
     let text = err.to_string();

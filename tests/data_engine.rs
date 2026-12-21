@@ -118,7 +118,7 @@ fn open_engine(dir: &std::path::Path) -> (Connection, formalys::meta::Registry, 
     ensure_installed(dir);
     let db = Connection::open(dir.join("web.db")).unwrap();
     let registry = store_for(dir).rebuild(&db).unwrap();
-    let crypto = FieldEncryption::open(dir).unwrap();
+    let crypto = FieldEncryption::open(dir, None).unwrap();
     (db, (*registry).clone(), crypto)
 }
 
@@ -157,7 +157,7 @@ async fn copy_fields_and_lookup_filters_are_enforced_on_write() {
         Some(json!({"item": other["id"], "category":"Hardware", "qty": 1})),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{rejected}");
 
     let (status, mismatch) = send(
         &h.app,
@@ -166,7 +166,7 @@ async fn copy_fields_and_lookup_filters_are_enforced_on_write() {
         Some(json!({"item": item["id"], "category":"Office", "qty": 1})),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{mismatch}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{mismatch}");
 }
 
 #[tokio::test]
@@ -180,7 +180,7 @@ async fn unknown_and_mandatory_fields_are_rejected() {
         Some(json!({"name":"X","nope":1})),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{unknown}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{unknown}");
     let (status, missing) = send(
         &h.app,
         "POST",
@@ -188,7 +188,7 @@ async fn unknown_and_mandatory_fields_are_rejected() {
         Some(json!({"price":1})),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{missing}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{missing}");
 }
 
 #[tokio::test]

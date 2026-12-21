@@ -95,3 +95,5 @@ server/test/server.test.ts,server blocks security tables through the generic dat
 server/test/server.test.ts,encrypted business field API masks generic APIs and exports while trusted Functions can read plaintext,tests/data_records.rs::encrypted_values_stay_out_of_lookup_filter_history_and_errors; export is P7
 server/test/viewFilterTypes.test.ts,View filters bind every field type stores an unset boolean as 0 on insert,tests/data_engine.rs::unset_booleans_store_false_and_aliases_are_protected
 server/test/viewFilterTypes.test.ts,"View filters bind every field type lists filter booleans through the generic data API, treating legacy NULL as false",src/data/query.rs treats unset booleans as false in filters
+Formalys difference,Optimistic versions use sys_version and FW_RowVersion so a user field may be named version,tests/data_review.rs::finding12_user_fields_named_version_and_lines_are_allowed
+Formalys difference,Header and lines use the _fw_lines body key so a user field may be named lines,tests/data_review.rs::finding12_user_fields_named_version_and_lines_are_allowed

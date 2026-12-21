@@ -1,12 +1,9 @@
 //! Generic record, lookup, draft and saved-filter routes.
 use crate::access::Environment;
 use crate::auth::Caller;
-use crate::data::{
-    DataError, DataPolicy, Engine, OwnerOnlyGrants, ensure_installed, open_crypto, parse_list_query,
-};
+use crate::data::{DataError, DataPolicy, Engine, OwnerOnlyGrants, open_crypto, parse_list_query};
 use crate::http::error::{ApiError, ApiResult};
 use crate::http::state::AppState;
-use crate::meta::store_for;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
@@ -29,12 +26,18 @@ pub fn router() -> Router<AppState> {
         )
 }
 
+fn parse_id(raw: &str) -> ApiResult<i64> {
+    raw.parse().map_err(|_| ApiError::not_found())
+}
+
 fn map_error(error: DataError) -> ApiError {
     match error {
         DataError::Forbidden => ApiError::forbidden(),
         DataError::NotFound => ApiError::not_found(),
         DataError::Conflict(message) => ApiError::conflict("conflict", message),
-        DataError::Invalid(message) => ApiError::invalid("invalid", message),
+        DataError::Invalid(message) => {
+            ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "invalid", message)
+        }
         DataError::Internal => ApiError::internal(),
     }
 }
@@ -62,11 +65,9 @@ async fn list_records(
     let db_state = state.clone();
     state
         .db(move |db| {
-            ensure_installed(&db_state.instance.state_dir);
-            let registry = store_for(&db_state.instance.state_dir)
-                .rebuild(db)
+            let registry = crate::data::live_registry(&db_state.instance.state_dir, db)
                 .map_err(|_| ApiError::internal())?;
-            let crypto = open_crypto(&db_state.instance.state_dir).map_err(map_error)?;
+            let crypto = open_crypto(&db_state.instance.state_dir, db).map_err(map_error)?;
             let grants = OwnerOnlyGrants;
             let policy = policy(&db_state, &caller, &grants);
             let engine = Engine::new(db, &registry, &policy, &crypto);
@@ -84,8 +85,9 @@ async fn list_records(
 async fn get_record(
     State(state): State<AppState>,
     caller: Caller,
-    Path((table, id)): Path<(String, i64)>,
+    Path((table, id)): Path<(String, String)>,
 ) -> ApiResult<Json<Value>> {
+    let id = parse_id(&id)?;
     with_engine(state, caller, move |engine| {
         let record = engine.get(&table, id).map_err(map_error)?;
         Ok(Json(Value::Object(record)))
@@ -103,11 +105,9 @@ async fn create_record(
     state
         .db(move |db| {
             crate::data::tx::in_transaction(db, |conn| {
-                ensure_installed(&db_state.instance.state_dir);
-                let registry = store_for(&db_state.instance.state_dir)
-                    .rebuild(conn)
+                let registry = crate::data::live_registry(&db_state.instance.state_dir, conn)
                     .map_err(|_| DataError::Internal)?;
-                let crypto = open_crypto(&db_state.instance.state_dir)?;
+                let crypto = open_crypto(&db_state.instance.state_dir, conn)?;
                 let grants = OwnerOnlyGrants;
                 let policy = DataPolicy {
                     environment: db_state.instance.environment,
@@ -128,18 +128,17 @@ async fn create_record(
 async fn update_record(
     State(state): State<AppState>,
     caller: Caller,
-    Path((table, id)): Path<(String, i64)>,
+    Path((table, id)): Path<(String, String)>,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
+    let id = parse_id(&id)?;
     let db_state = state.clone();
     state
         .db(move |db| {
             crate::data::tx::in_transaction(db, |conn| {
-                ensure_installed(&db_state.instance.state_dir);
-                let registry = store_for(&db_state.instance.state_dir)
-                    .rebuild(conn)
+                let registry = crate::data::live_registry(&db_state.instance.state_dir, conn)
                     .map_err(|_| DataError::Internal)?;
-                let crypto = open_crypto(&db_state.instance.state_dir)?;
+                let crypto = open_crypto(&db_state.instance.state_dir, conn)?;
                 let grants = OwnerOnlyGrants;
                 let policy = DataPolicy {
                     environment: db_state.instance.environment,
@@ -159,17 +158,16 @@ async fn update_record(
 async fn delete_record(
     State(state): State<AppState>,
     caller: Caller,
-    Path((table, id)): Path<(String, i64)>,
+    Path((table, id)): Path<(String, String)>,
 ) -> ApiResult<Json<Value>> {
+    let id = parse_id(&id)?;
     let db_state = state.clone();
     state
         .db(move |db| {
             crate::data::tx::in_transaction(db, |conn| {
-                ensure_installed(&db_state.instance.state_dir);
-                let registry = store_for(&db_state.instance.state_dir)
-                    .rebuild(conn)
+                let registry = crate::data::live_registry(&db_state.instance.state_dir, conn)
                     .map_err(|_| DataError::Internal)?;
-                let crypto = open_crypto(&db_state.instance.state_dir)?;
+                let crypto = open_crypto(&db_state.instance.state_dir, conn)?;
                 let grants = OwnerOnlyGrants;
                 let policy = DataPolicy {
                     environment: db_state.instance.environment,
@@ -190,15 +188,30 @@ async fn create_draft(
     State(state): State<AppState>,
     caller: Caller,
     Path(table): Path<String>,
-    Json(body): Json<Value>,
+    body: Option<Json<Value>>,
 ) -> ApiResult<Json<Value>> {
-    with_engine(state, caller, move |engine| {
-        engine
-            .create_draft(&table, &body)
+    let body = body.map(|Json(value)| value).unwrap_or(json!({}));
+    let db_state = state.clone();
+    state
+        .db(move |db| {
+            crate::data::tx::in_transaction(db, |conn| {
+                let registry = crate::data::live_registry(&db_state.instance.state_dir, conn)
+                    .map_err(|_| DataError::Internal)?;
+                let crypto = open_crypto(&db_state.instance.state_dir, conn)?;
+                let grants = OwnerOnlyGrants;
+                let policy = DataPolicy {
+                    environment: db_state.instance.environment,
+                    owner: caller.is_owner,
+                    account_id: caller.account_id,
+                    email: &caller.email,
+                    grants: &grants,
+                };
+                Engine::new(conn, &registry, &policy, &crypto).create_draft(&table, &body)
+            })
             .map(Json)
             .map_err(map_error)
-    })
-    .await
+        })
+        .await
 }
 
 async fn save_draft(
@@ -211,11 +224,9 @@ async fn save_draft(
     state
         .db(move |db| {
             crate::data::tx::in_transaction(db, |conn| {
-                ensure_installed(&db_state.instance.state_dir);
-                let registry = store_for(&db_state.instance.state_dir)
-                    .rebuild(conn)
+                let registry = crate::data::live_registry(&db_state.instance.state_dir, conn)
                     .map_err(|_| DataError::Internal)?;
-                let crypto = open_crypto(&db_state.instance.state_dir)?;
+                let crypto = open_crypto(&db_state.instance.state_dir, conn)?;
                 let grants = OwnerOnlyGrants;
                 let policy = DataPolicy {
                     environment: db_state.instance.environment,
@@ -240,23 +251,13 @@ async fn list_filters(
     let db_state = state.clone();
     state
         .db(move |db| {
-            if !caller.is_owner {
-                return Err(ApiError::forbidden());
-            }
-            let mut stmt = db
-                .prepare("SELECT id, name, query FROM FW_SavedFilter WHERE account_id=?1 AND tableName=?2 ORDER BY name")
+            let registry = crate::data::live_registry(&db_state.instance.state_dir, db)
                 .map_err(|_| ApiError::internal())?;
-            let rows = stmt
-                .query_map(rusqlite::params![caller.account_id, table], |row| {
-                    Ok(json!({
-                        "id": row.get::<_, i64>(0)?,
-                        "name": row.get::<_, String>(1)?,
-                        "query": row.get::<_, String>(2)?,
-                    }))
-                })
-                .map_err(|_| ApiError::internal())?;
-            let filters: Vec<Value> = rows.filter_map(Result::ok).collect();
-            let _ = db_state;
+            let crypto = open_crypto(&db_state.instance.state_dir, db).map_err(map_error)?;
+            let grants = OwnerOnlyGrants;
+            let policy = policy(&db_state, &caller, &grants);
+            let engine = Engine::new(db, &registry, &policy, &crypto);
+            let filters = engine.list_filters(&table).map_err(map_error)?;
             Ok(Json(json!({ "filters": filters })))
         })
         .await
@@ -268,22 +269,19 @@ async fn save_filter(
     Path(table): Path<String>,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
+    let db_state = state.clone();
     state
         .db(move |db| {
-            if !caller.is_owner {
-                return Err(ApiError::forbidden());
-            }
+            let registry = crate::data::live_registry(&db_state.instance.state_dir, db)
+                .map_err(|_| ApiError::internal())?;
+            let crypto = open_crypto(&db_state.instance.state_dir, db).map_err(map_error)?;
+            let grants = OwnerOnlyGrants;
+            let policy = policy(&db_state, &caller, &grants);
             let name = body.get("name").and_then(Value::as_str).unwrap_or("");
             let query = body.get("query").cloned().unwrap_or(json!({}));
-            if name.is_empty() {
-                return Err(ApiError::invalid("name", "Filter name is required"));
-            }
-            db.execute(
-                "INSERT INTO FW_SavedFilter(account_id, tableName, name, query) VALUES(?1, ?2, ?3, ?4)
-                 ON CONFLICT(account_id, tableName, name) DO UPDATE SET query=excluded.query",
-                rusqlite::params![caller.account_id, table, name, query.to_string()],
-            )
-            .map_err(|_| ApiError::internal())?;
+            Engine::new(db, &registry, &policy, &crypto)
+                .save_filter(&table, name, &query)
+                .map_err(map_error)?;
             Ok(Json(json!({ "ok": true })))
         })
         .await
@@ -297,11 +295,9 @@ async fn with_engine<T: Send + 'static>(
     let db_state = state.clone();
     state
         .db(move |db| {
-            ensure_installed(&db_state.instance.state_dir);
-            let registry = store_for(&db_state.instance.state_dir)
-                .rebuild(db)
+            let registry = crate::data::live_registry(&db_state.instance.state_dir, db)
                 .map_err(|_| ApiError::internal())?;
-            let crypto = open_crypto(&db_state.instance.state_dir).map_err(map_error)?;
+            let crypto = open_crypto(&db_state.instance.state_dir, db).map_err(map_error)?;
             let grants = OwnerOnlyGrants;
             let policy = policy(&db_state, &caller, &grants);
             let engine = Engine::new(db, &registry, &policy, &crypto);

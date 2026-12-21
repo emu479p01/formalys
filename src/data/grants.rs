@@ -67,6 +67,9 @@ impl DataPolicy<'_> {
             self.grants.app_grant(db, self.account_id, owning_app)
         };
         let privilege = self.owner || self.grants.object_privilege(db, self.account_id, table, op);
+        if owning_app == "system" {
+            return Decision::Deny;
+        }
         let policy = Policy {
             environment: self.environment,
             owner: self.owner,

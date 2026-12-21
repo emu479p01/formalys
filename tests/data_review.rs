@@ -1,0 +1,691 @@
+//! P4 review corrections: authorization, keys, drafts, filters and API parity.
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use formalys::access::Environment;
+use formalys::auth::Caller;
+use formalys::data::{
+    DataOp, DataPolicy, Engine, FieldEncryption, Grants, OwnerOnlyGrants, nested,
+};
+use formalys::http::{app, state::*};
+use formalys::meta::store_for;
+use formalys::schema;
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+const ORIGIN: &str = "https://forms.example.test";
+
+fn owner() -> Caller {
+    Caller {
+        account_id: 1,
+        email: "owner@example.test".into(),
+        is_owner: true,
+        signed_in_at: 1,
+    }
+}
+
+struct Harness {
+    dir: std::path::PathBuf,
+    app: axum::Router,
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn harness() -> Harness {
+    let dir = std::env::temp_dir().join(format!(
+        "formalys-review-{:032x}",
+        getrandom::u64().unwrap()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let db = schema::initialize(
+        &dir.join("web.db"),
+        schema::Instance {
+            name: "test",
+            environment: "DEV",
+            origin: ORIGIN,
+        },
+        |_| Ok(()),
+    )
+    .unwrap();
+    Harness {
+        app: app::build(AppState::new(
+            InstanceInfo {
+                name: "test".into(),
+                environment: Environment::Dev,
+                origin: ORIGIN.into(),
+                state_dir: dir.clone(),
+            },
+            db,
+        )),
+        dir,
+    }
+}
+
+async fn send(
+    app: &axum::Router,
+    method: &str,
+    path: &str,
+    caller: Option<Caller>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("host", "forms.example.test");
+    if method != "GET" {
+        builder = builder
+            .header("origin", ORIGIN)
+            .header("content-type", "application/json");
+    }
+    let mut request = builder
+        .body(
+            body.map(|value| Body::from(value.to_string()))
+                .unwrap_or_else(Body::empty),
+        )
+        .unwrap();
+    if let Some(caller) = caller {
+        request.extensions_mut().insert(caller);
+    }
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let value = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    };
+    (status, value)
+}
+
+async fn seed(h: &Harness, artifacts: &[Value]) {
+    for artifact in artifacts {
+        let (status, body) = send(
+            &h.app,
+            "POST",
+            "/api/designer/artifacts",
+            Some(owner()),
+            Some(artifact.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+}
+
+struct TableGrant {
+    table: &'static str,
+    delete: bool,
+    update: bool,
+}
+
+impl Grants for TableGrant {
+    fn app_grant(
+        &self,
+        _db: &Connection,
+        _account_id: i64,
+        _app: &str,
+    ) -> formalys::access::AppGrant {
+        formalys::access::AppGrant {
+            open: true,
+            customize: false,
+        }
+    }
+    fn object_privilege(
+        &self,
+        _db: &Connection,
+        _account_id: i64,
+        table: &str,
+        op: DataOp,
+    ) -> bool {
+        if table != self.table {
+            return false;
+        }
+        match op {
+            DataOp::Delete => self.delete,
+            DataOp::Update => self.update,
+            DataOp::Read | DataOp::Create => true,
+        }
+    }
+}
+
+#[tokio::test]
+async fn finding1_cascade_and_set_null_require_child_permission() {
+    let h = harness();
+    seed(
+        &h,
+        &[
+            json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
+            json!({"kind":"table","name":"SALES_Parent","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"}]}),
+            json!({"kind":"table","name":"SALES_Child","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"parent","type":"reference","reference":{"table":"SALES_Parent","onDelete":"cascade"}}]}),
+        ],
+    )
+    .await;
+    let (_, parent) = send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Parent",
+        Some(owner()),
+        Some(json!({"name":"P"})),
+    )
+    .await;
+    send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Child",
+        Some(owner()),
+        Some(json!({"parent": parent["id"]})),
+    )
+    .await;
+    formalys::data::ensure_installed(&h.dir);
+    let db = Connection::open(h.dir.join("web.db")).unwrap();
+    let registry = store_for(&h.dir).rebuild(&db).unwrap();
+    let crypto = FieldEncryption::open(&h.dir, Some(&db)).unwrap();
+    let grants = TableGrant {
+        table: "SALES_Parent",
+        delete: true,
+        update: false,
+    };
+    let policy = DataPolicy {
+        environment: Environment::Dev,
+        owner: false,
+        account_id: 2,
+        email: "member@example.test",
+        grants: &grants,
+    };
+    nested(&db, |conn| {
+        Engine::new(conn, &registry, &policy, &crypto)
+            .delete("SALES_Parent", parent["id"].as_i64().unwrap())
+    })
+    .expect_err("cascade must check child delete");
+    let remaining: i64 = db
+        .query_row("SELECT count(*) FROM SALES_Child", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(remaining, 1);
+}
+
+#[tokio::test]
+async fn finding2_missing_key_does_not_create_a_replacement() {
+    let h = harness();
+    seed(
+        &h,
+        &[
+            json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
+            json!({"kind":"table","name":"SALES_Flag","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"secret","type":"string","encrypted":true}]}),
+        ],
+    )
+    .await;
+    let key = h.dir.join("field-encryption.key");
+    assert!(key.exists());
+    std::fs::remove_file(&key).unwrap();
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Flag",
+        Some(owner()),
+        Some(json!({"secret":"x"})),
+    )
+    .await;
+    assert_ne!(status, StatusCode::CREATED, "{body}");
+    assert!(!key.exists());
+    assert!(body.to_string().contains("field-encryption.key"));
+    assert!(!body.to_string().contains("secret-bytes"));
+}
+
+#[tokio::test]
+async fn finding3_save_lines_cannot_touch_another_header() {
+    let h = harness();
+    seed(
+        &h,
+        &[
+            json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
+            json!({"kind":"table","name":"SALES_Order","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"code","type":"string"}]}),
+            json!({"kind":"table","name":"SALES_OrderLine","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"order","type":"reference","reference":{"table":"SALES_Order","onDelete":"cascade"}},{"name":"item","type":"string"}]}),
+        ],
+    )
+    .await;
+    let (_, first) = send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Order",
+        Some(owner()),
+        Some(json!({"code":"A","_fw_lines":{"SALES_OrderLine":[{"item":"one"}]}})),
+    )
+    .await;
+    let (_, second) = send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Order",
+        Some(owner()),
+        Some(json!({"code":"B","_fw_lines":{"SALES_OrderLine":[{"item":"two"}]}})),
+    )
+    .await;
+    let (_, lines) = send(
+        &h.app,
+        "GET",
+        &format!("/api/data/SALES_OrderLine?filter.order.eq={}", second["id"]),
+        Some(owner()),
+        None,
+    )
+    .await;
+    let line_id = lines["data"][0]["id"].clone();
+    let (status, body) = send(
+        &h.app,
+        "PATCH",
+        &format!("/api/data/SALES_Order/{}", first["id"]),
+        Some(owner()),
+        Some(json!({"sys_version": first["sys_version"], "_fw_lines":{"SALES_OrderLine":[{"id": line_id, "_delete": true}]}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (_, kept) = send(
+        &h.app,
+        "GET",
+        &format!("/api/data/SALES_OrderLine?filter.order.eq={}", second["id"]),
+        Some(owner()),
+        None,
+    )
+    .await;
+    assert_eq!(kept["total"], 1);
+}
+
+#[tokio::test]
+async fn finding4_readonly_and_allow_edit_are_enforced() {
+    let h = harness();
+    seed(
+        &h,
+        &[
+            json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
+            json!({"kind":"table","name":"SALES_Doc","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"code","type":"string","readOnly":true},{"name":"note","type":"string","allowEdit":false},{"name":"title","type":"string","allowEditOnCreate":false}]}),
+        ],
+    )
+    .await;
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Doc",
+        Some(owner()),
+        Some(json!({"code":"FORGED"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Doc",
+        Some(owner()),
+        Some(json!({"title":"Nope"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+}
+
+#[tokio::test]
+async fn finding5_saved_filters_reject_encrypted_fields() {
+    let h = harness();
+    seed(
+        &h,
+        &[
+            json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
+            json!({"kind":"table","name":"SALES_Flag","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"secret","type":"string","encrypted":true}]}),
+        ],
+    )
+    .await;
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Flag/filters",
+        Some(owner()),
+        Some(json!({"name":"leak","query":{"filter.secret.eq":"top-secret"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(!body.to_string().contains("top-secret"));
+}
+
+#[tokio::test]
+async fn finding6_drafts_are_account_scoped_and_keep_secrets() {
+    let h = harness();
+    seed(
+        &h,
+        &[
+            json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
+            json!({"kind":"table","name":"SALES_Flag","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"label","type":"string"},{"name":"secret","type":"string","encrypted":true}]}),
+        ],
+    )
+    .await;
+    let (status, draft) = send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Flag/drafts",
+        Some(owner()),
+        Some(json!({"label":"A","secret":"keep-me"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{draft}");
+    assert!(draft["expiresAt"].as_str().unwrap().contains('T'));
+    let token = draft["token"].as_str().unwrap();
+    let other = Caller {
+        account_id: 9,
+        email: "other@example.test".into(),
+        is_owner: true,
+        signed_in_at: 1,
+    };
+    let (status, denied) = send(
+        &h.app,
+        "POST",
+        &format!("/api/data/SALES_Flag/drafts/{token}/save"),
+        Some(other),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{denied}");
+    let (status, saved) = send(
+        &h.app,
+        "POST",
+        &format!("/api/data/SALES_Flag/drafts/{token}/save"),
+        Some(owner()),
+        Some(json!({"secret":"••••••••"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{saved}");
+    let raw = Connection::open(h.dir.join("web.db")).unwrap();
+    let stored: String = raw
+        .query_row("SELECT secret FROM SALES_Flag", [], |row| row.get(0))
+        .unwrap();
+    let crypto = FieldEncryption::open(&h.dir, Some(&raw)).unwrap();
+    assert_eq!(crypto.decrypt(&stored).unwrap(), "keep-me");
+}
+
+#[tokio::test]
+async fn finding8_like_escape_matches_literal_percent() {
+    let h = harness();
+    seed(
+        &h,
+        &[
+            json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
+            json!({"kind":"table","name":"SALES_Item","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"}]}),
+        ],
+    )
+    .await;
+    send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Item",
+        Some(owner()),
+        Some(json!({"name":"100%"})),
+    )
+    .await;
+    send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Item",
+        Some(owner()),
+        Some(json!({"name":"100x"})),
+    )
+    .await;
+    let (status, list) = send(
+        &h.app,
+        "GET",
+        "/api/data/SALES_Item?filter.name.contains=100%25",
+        Some(owner()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(list["total"], 1);
+    assert_eq!(list["data"][0]["name"], "100%");
+}
+
+#[tokio::test]
+async fn finding9_envelope_plaintext_is_encrypted_and_mask_is_rejected_on_create() {
+    let h = harness();
+    seed(
+        &h,
+        &[
+            json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
+            json!({"kind":"table","name":"SALES_Flag","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"secret","type":"string","encrypted":true}]}),
+        ],
+    )
+    .await;
+    let fake = "v1:AAAAAAAAAAAAAAAA:AAAAAAAAAAAAAAAAAAAAAA==:YnJva2Vu";
+    let (status, created) = send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Flag",
+        Some(owner()),
+        Some(json!({"secret": fake})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let (status, got) = send(
+        &h.app,
+        "GET",
+        &format!("/api/data/SALES_Flag/{}", created["id"]),
+        Some(owner()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{got}");
+    let (status, masked) = send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Flag",
+        Some(owner()),
+        Some(json!({"secret":"••••••••"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{masked}");
+}
+
+#[tokio::test]
+async fn finding11_rejects_invalid_values_and_counts_characters() {
+    let h = harness();
+    seed(
+        &h,
+        &[
+            json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
+            json!({"kind":"table","name":"SALES_Item","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string","maxLength":2},{"name":"qty","type":"real"},{"name":"paid","type":"boolean"},{"name":"day","type":"date"}]}),
+        ],
+    )
+    .await;
+    let (status, thai) = send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Item",
+        Some(owner()),
+        Some(json!({"name":"กข"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{thai}");
+    for body in [
+        json!({"qty":"NaN"}),
+        json!({"paid":"true"}),
+        json!({"day":"not-a-date"}),
+        json!({"name": 12}),
+    ] {
+        let (status, err) = send(
+            &h.app,
+            "POST",
+            "/api/data/SALES_Item",
+            Some(owner()),
+            Some(body),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    }
+}
+
+#[tokio::test]
+async fn finding12_user_fields_named_version_and_lines_are_allowed() {
+    let h = harness();
+    seed(
+        &h,
+        &[
+            json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
+            json!({"kind":"table","name":"SALES_Item","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"version","type":"string"},{"name":"lines","type":"string"}]}),
+        ],
+    )
+    .await;
+    let (status, created) = send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Item",
+        Some(owner()),
+        Some(json!({"version":"v1","lines":"keep"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["version"], "v1");
+    assert_eq!(created["lines"], "keep");
+    assert_eq!(created["sys_version"], 1);
+}
+
+#[tokio::test]
+async fn finding14_non_numeric_id_is_json_not_found() {
+    let h = harness();
+    seed(
+        &h,
+        &[
+            json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
+            json!({"kind":"table","name":"SALES_Item","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"}]}),
+        ],
+    )
+    .await;
+    let (status, body) = send(
+        &h.app,
+        "GET",
+        "/api/data/SALES_Item/abc",
+        Some(owner()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["code"], "not_found");
+}
+
+#[tokio::test]
+async fn finding7_orphan_reattach_refuses_changed_column_types() {
+    let h = harness();
+    seed(
+        &h,
+        &[
+            json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
+            json!({"kind":"table","name":"SALES_Item","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"qty","type":"string"}]}),
+        ],
+    )
+    .await;
+    let (status, _) = send(
+        &h.app,
+        "DELETE",
+        "/api/designer/artifacts/table/SALES_Item",
+        Some(owner()),
+        None,
+    )
+    .await;
+    assert!(
+        status == StatusCode::OK || status == StatusCode::NO_CONTENT,
+        "{status}"
+    );
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"table","name":"SALES_Item","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"qty","type":"int"}]})),
+    )
+    .await;
+    assert_ne!(status, StatusCode::CREATED, "{body}");
+}
+
+#[tokio::test]
+async fn finding10_mutating_engine_requires_a_transaction() {
+    let h = harness();
+    seed(
+        &h,
+        &[
+            json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
+            json!({"kind":"table","name":"SALES_Item","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"}]}),
+        ],
+    )
+    .await;
+    formalys::data::ensure_installed(&h.dir);
+    let db = Connection::open(h.dir.join("web.db")).unwrap();
+    let registry = store_for(&h.dir).rebuild(&db).unwrap();
+    let crypto = FieldEncryption::open(&h.dir, Some(&db)).unwrap();
+    let grants = OwnerOnlyGrants;
+    let policy = DataPolicy {
+        environment: Environment::Dev,
+        owner: true,
+        account_id: 1,
+        email: "owner@example.test",
+        grants: &grants,
+    };
+    let err = Engine::new(&db, &registry, &policy, &crypto)
+        .create("SALES_Item", &json!({"name":"A"}))
+        .unwrap_err();
+    assert!(matches!(err, formalys::data::DataError::Internal));
+}
+
+#[tokio::test]
+async fn finding13_failed_list_is_not_audited_as_success() {
+    let h = harness();
+    seed(
+        &h,
+        &[
+            json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
+            json!({"kind":"table","name":"SALES_Flag","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"secret","type":"string","encrypted":true}]}),
+        ],
+    )
+    .await;
+    let before: i64 = Connection::open(h.dir.join("web.db"))
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM FW_Audit WHERE operation LIKE 'data.read:%' AND outcome='success'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let (status, _) = send(
+        &h.app,
+        "GET",
+        "/api/data/SALES_Flag?filter.secret.eq=x",
+        Some(owner()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let after: i64 = Connection::open(h.dir.join("web.db"))
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM FW_Audit WHERE operation LIKE 'data.read:%' AND outcome='success'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(before, after);
+}
+
+#[tokio::test]
+async fn finding15_system_tables_stay_hidden() {
+    let h = harness();
+    let (status, body) = send(&h.app, "GET", "/api/data/FW_Account", Some(owner()), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+}
+
+#[test]
+fn finding2_key_id_is_derived_from_the_key() {
+    let dir = std::env::temp_dir().join(format!("formalys-key-{:032x}", getrandom::u64().unwrap()));
+    std::fs::create_dir(&dir).unwrap();
+    let first = FieldEncryption::open(&dir, None).unwrap();
+    let second = FieldEncryption::open(&dir, None).unwrap();
+    assert_eq!(first.key_id(), second.key_id());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[allow(dead_code)]
+fn _keep(_: OwnerOnlyGrants) {}

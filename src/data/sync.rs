@@ -15,12 +15,30 @@ impl ApplyHook for TableSyncHook {
         before: &Registry,
         after: &Registry,
     ) -> Result<(), String> {
-        let crypto = FieldEncryption::open(&self.state_dir)?;
-        tx.execute(
-            "INSERT OR REPLACE INTO FW_EncryptionKey(id, key_id) VALUES(1, ?1)",
-            params![crypto.key_id()],
-        )
-        .map_err(|err| err.to_string())?;
+        let crypto = FieldEncryption::open(&self.state_dir, Some(tx))?;
+        let recorded: Option<String> = tx
+            .query_row(
+                "SELECT key_id FROM FW_EncryptionKey WHERE id=1",
+                [],
+                |row| row.get(0),
+            )
+            .ok();
+        match recorded {
+            Some(existing) if existing != crypto.key_id() => {
+                return Err(
+                    "The field encryption key file field-encryption.key does not match the key recorded for this instance"
+                        .into(),
+                );
+            }
+            Some(_) => {}
+            None => {
+                tx.execute(
+                    "INSERT INTO FW_EncryptionKey(id, key_id) VALUES(1, ?1)",
+                    params![crypto.key_id()],
+                )
+                .map_err(|err| err.to_string())?;
+            }
+        }
         for table in after.all_tables() {
             preflight_aliases(tx, &table.name)?;
         }
@@ -99,6 +117,54 @@ fn preflight_aliases(tx: &Transaction<'_>, table: &str) -> Result<(), String> {
     }
 }
 
+fn assert_reattachable(tx: &Transaction<'_>, table: &TableMeta) -> Result<(), String> {
+    let ident = quote(&table.name)?;
+    let mut stmt = tx
+        .prepare(&format!("PRAGMA table_info({ident})"))
+        .map_err(|err| err.to_string())?;
+    let columns: Vec<(String, String)> = stmt
+        .query_map([], |row| Ok((row.get(1)?, row.get(2)?)))
+        .map_err(|err| err.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|err| err.to_string())?;
+    for field in &table.fields {
+        let Some((_, sql_ty)) = columns.iter().find(|(name, _)| name == &field.name) else {
+            continue;
+        };
+        if !sql_ty.eq_ignore_ascii_case(sql_type(field)) {
+            return Err(format!(
+                "Table '{}' cannot be reattached because column types changed; purge the orphan first",
+                table.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn column_holds_ciphertext(
+    tx: &Transaction<'_>,
+    table: &str,
+    field: &str,
+    crypto: &FieldEncryption,
+) -> Result<bool, String> {
+    let ident = quote(table)?;
+    let column = quote(field)?;
+    let mut stmt = tx
+        .prepare(&format!("SELECT {column} FROM {ident}"))
+        .map_err(|err| err.to_string())?;
+    let rows = stmt
+        .query_map([], |row| row.get::<_, Option<String>>(0))
+        .map_err(|err| err.to_string())?;
+    for row in rows {
+        if let Some(value) = row.map_err(|err| err.to_string())?
+            && crypto.is_encrypted(&value)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn table_exists(tx: &Transaction<'_>, name: &str) -> Result<bool, String> {
     tx.query_row(
         "SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1",
@@ -133,7 +199,7 @@ fn sync_table(
     if !table_exists(tx, &table.name)? {
         let mut cols = vec![
             "id INTEGER PRIMARY KEY AUTOINCREMENT".into(),
-            "version INTEGER NOT NULL DEFAULT 1".into(),
+            "FW_RowVersion INTEGER NOT NULL DEFAULT 1".into(),
             "createdAt TEXT".into(),
             "createdBy TEXT".into(),
             "modifiedAt TEXT".into(),
@@ -150,16 +216,19 @@ fn sync_table(
         tx.execute_batch(&format!("CREATE TABLE {ident} ({})", cols.join(", ")))
             .map_err(|err| err.to_string())?;
     } else {
+        if before.is_none() {
+            assert_reattachable(tx, table)?;
+        }
         let existing = existing_columns(tx, &table.name)?;
         for column in [
-            "version",
+            "FW_RowVersion",
             "createdAt",
             "createdBy",
             "modifiedAt",
             "modifiedBy",
         ] {
             if !existing.iter().any(|name| name == column) {
-                let definition = if column == "version" {
+                let definition = if column == "FW_RowVersion" {
                     "INTEGER NOT NULL DEFAULT 1"
                 } else {
                     "TEXT"
@@ -181,8 +250,21 @@ fn sync_table(
                 .map_err(|err| err.to_string())?;
             }
         }
+        if existing.iter().any(|name| name == "version")
+            && !table.fields.iter().any(|field| field.name == "version")
+        {
+            tx.execute_batch(&format!(
+                "UPDATE {ident} SET FW_RowVersion = COALESCE(FW_RowVersion, version)"
+            ))
+            .ok();
+        }
         backfill_booleans(tx, table)?;
         migrate_encryption(tx, table, before, crypto)?;
+        tx.execute(
+            "DELETE FROM FW_OrphanTable WHERE name=?1",
+            params![table.name],
+        )
+        .ok();
     }
     sync_indexes(tx, table)?;
     Ok(())
@@ -224,9 +306,15 @@ fn migrate_encryption(
 ) -> Result<(), String> {
     let ident = quote(&table.name)?;
     for field in &table.fields {
-        let was = before
-            .and_then(|table| table.fields.iter().find(|item| item.name == field.name))
-            .is_some_and(FieldMeta::is_encrypted);
+        let was = if let Some(previous) = before {
+            previous
+                .fields
+                .iter()
+                .find(|item| item.name == field.name)
+                .is_some_and(FieldMeta::is_encrypted)
+        } else {
+            column_holds_ciphertext(tx, &table.name, &field.name, crypto)?
+        };
         if field.is_encrypted() == was {
             continue;
         }
@@ -243,7 +331,7 @@ fn migrate_encryption(
         for (id, value) in rows {
             let Some(value) = value else { continue };
             let next = if field.is_encrypted() {
-                crypto.encrypt(&value)?
+                crypto.encrypt_if_plain(&value)?
             } else if crypto.is_encrypted(&value) {
                 crypto.decrypt(&value)?
             } else {
@@ -282,8 +370,8 @@ fn sync_indexes(tx: &Transaction<'_>, table: &TableMeta) -> Result<(), String> {
         );
         let existing: Option<String> = tx
             .query_row(
-                "SELECT sql FROM sqlite_schema WHERE type='index' AND name=?1",
-                params![name],
+                "SELECT sql FROM sqlite_schema WHERE type='index' AND name=?1 AND tbl_name=?2",
+                params![name, table.name],
                 |row| row.get(0),
             )
             .ok();
@@ -335,8 +423,8 @@ fn sync_indexes(tx: &Transaction<'_>, table: &TableMeta) -> Result<(), String> {
         if !declared.iter().any(|name| name == &index_name) {
             let current: Option<String> = tx
                 .query_row(
-                    "SELECT sql FROM sqlite_schema WHERE type='index' AND name=?1",
-                    params![index_name],
+                    "SELECT sql FROM sqlite_schema WHERE type='index' AND name=?1 AND tbl_name=?2",
+                    params![index_name, table.name],
                     |row| row.get(0),
                 )
                 .ok();

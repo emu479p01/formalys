@@ -20,7 +20,23 @@ pub use crypto::{ENCRYPTED_FIELD_MASK, FieldEncryption};
 pub use grants::{DataOp, DataPolicy, Grants, OwnerOnlyGrants};
 pub use hooks::{Cancel, DataEvent, EventBus, FileRef, FileRefs, NoFiles, TableHooks};
 pub use query::{ListQuery, LookupHit, clamp_limit, parse_list_query};
-pub use record::{DataError, Engine, Record, open_crypto};
+pub use record::{DataError, Engine, LINES_KEY, Record, open_crypto};
+
+/// Read the live registry snapshot. Rebuild only when the snapshot is empty.
+pub fn live_registry(
+    state_dir: &Path,
+    db: &rusqlite::Connection,
+) -> Result<std::sync::Arc<crate::meta::Registry>, ()> {
+    ensure_installed(state_dir);
+    let _ = db.busy_timeout(std::time::Duration::from_millis(5000));
+    let store = store_for(state_dir);
+    let snapshot = store.snapshot();
+    if snapshot.revision().is_empty() {
+        store.rebuild(db).map_err(|_| ())
+    } else {
+        Ok(snapshot)
+    }
+}
 pub use tx::{in_transaction, nested};
 
 static INSTALLED: OnceLock<Mutex<HashSet<std::path::PathBuf>>> = OnceLock::new();

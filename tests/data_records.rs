@@ -156,7 +156,7 @@ async fn crud_search_sort_page_and_prefixed_sequence() {
         "PATCH",
         &format!("/api/data/SALES_Customer/{id}"),
         Some(owner()),
-        Some(json!({"version": created["version"], "name":"Northwind Traders"})),
+        Some(json!({"sys_version": created["sys_version"], "name":"Northwind Traders"})),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{updated}");
@@ -214,7 +214,7 @@ async fn eight_types_unique_and_reference_delete_rules() {
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{blocked}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{blocked}");
 }
 
 #[tokio::test]
@@ -340,7 +340,7 @@ async fn encrypted_values_stay_out_of_lookup_filter_history_and_errors() {
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{filtered}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{filtered}");
     assert!(!filtered.to_string().contains("top-secret"));
     let (status, lookup) = send(
         &h.app,
@@ -372,7 +372,7 @@ async fn concurrent_update_conflicts_on_version() {
         "PATCH",
         &format!("/api/data/SALES_Customer/{id}"),
         Some(owner()),
-        Some(json!({"version": created["version"], "name":"Two"})),
+        Some(json!({"sys_version": created["sys_version"], "name":"Two"})),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -381,7 +381,7 @@ async fn concurrent_update_conflicts_on_version() {
         "PATCH",
         &format!("/api/data/SALES_Customer/{id}"),
         Some(owner()),
-        Some(json!({"version": created["version"], "name":"Three"})),
+        Some(json!({"sys_version": created["sys_version"], "name":"Three"})),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT, "{conflict}");
@@ -406,7 +406,7 @@ async fn header_and_lines_save_together_and_drafts_round_trip() {
         Some(owner()),
         Some(json!({
             "code":"SO2","customer": customer["id"],
-            "lines": { "SALES_OrderLine": [ {"item":"Bolt","qty":4} ] }
+            "_fw_lines": { "SALES_OrderLine": [ {"item":"Bolt","qty":4} ] }
         })),
     )
     .await;
@@ -472,7 +472,7 @@ async fn owner_can_write_in_uat_and_prod() {
         // so record writes can be proven in UAT/PROD.
         let db = rusqlite::Connection::open(h.dir.join("web.db")).unwrap();
         db.execute_batch(
-            "CREATE TABLE SALES_Customer (id INTEGER PRIMARY KEY AUTOINCREMENT, version INTEGER NOT NULL DEFAULT 1, createdAt TEXT, createdBy TEXT, modifiedAt TEXT, modifiedBy TEXT, name TEXT)",
+            "CREATE TABLE SALES_Customer (id INTEGER PRIMARY KEY AUTOINCREMENT, FW_RowVersion INTEGER NOT NULL DEFAULT 1, createdAt TEXT, createdBy TEXT, modifiedAt TEXT, modifiedBy TEXT, name TEXT)",
         )
         .unwrap();
         drop(db);

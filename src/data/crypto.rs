@@ -2,12 +2,16 @@
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
 use base64::Engine;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use rusqlite::{Connection, OptionalExtension};
+use sha2::{Digest, Sha256};
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 pub const ENCRYPTED_FIELD_MASK: &str = "••••••••";
+pub const KEY_FILE_NAME: &str = "field-encryption.key";
 const ENVELOPE_VERSION: &str = "v1";
+const KEY_ID_DOMAIN: &[u8] = b"formalys-field-encryption-v1";
 
 pub struct FieldEncryption {
     key: [u8; 32],
@@ -15,26 +19,37 @@ pub struct FieldEncryption {
 }
 
 impl FieldEncryption {
-    pub fn open(state_dir: &Path) -> Result<Self, String> {
+    /// Open the instance key. A recorded key ID never causes a new key to be created.
+    pub fn open(state_dir: &Path, db: Option<&Connection>) -> Result<Self, String> {
+        let recorded = db.and_then(recorded_key_id);
         let key_path = key_path(state_dir);
-        let id_path = key_id_path(state_dir);
         if key_path.exists() {
-            let hex = fs::read_to_string(&key_path).map_err(|err| err.to_string())?;
-            let bytes = decode_hex(hex.trim())?;
-            let key_id = fs::read_to_string(&id_path)
-                .unwrap_or_else(|_| "unknown".into())
-                .trim()
-                .to_string();
-            return Ok(Self { key: bytes, key_id });
+            let key = read_key_file(&key_path)?;
+            let key_id = derive_key_id(&key);
+            if let Some(expected) = recorded.as_deref()
+                && expected != key_id
+            {
+                return Err(format!(
+                    "The field encryption key file {KEY_FILE_NAME} does not match the key recorded for this instance"
+                ));
+            }
+            return Ok(Self { key, key_id });
+        }
+        if recorded.is_some() {
+            return Err(format!(
+                "The field encryption key file {KEY_FILE_NAME} is missing"
+            ));
         }
         fs::create_dir_all(state_dir).map_err(|err| err.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(state_dir, fs::Permissions::from_mode(0o700));
+        }
         let mut key = [0u8; 32];
         getrandom::fill(&mut key).map_err(|err| err.to_string())?;
-        let mut id_bytes = [0u8; 8];
-        getrandom::fill(&mut id_bytes).map_err(|err| err.to_string())?;
-        let key_id = format!("{:016x}", u64::from_le_bytes(id_bytes));
         write_private(&key_path, &encode_hex(&key))?;
-        write_private(&id_path, &key_id)?;
+        let key_id = derive_key_id(&key);
         Ok(Self { key, key_id })
     }
 
@@ -50,10 +65,21 @@ impl FieldEncryption {
             && decode_b64(parts[2]).is_ok_and(|bytes| bytes.len() == 16)
     }
 
+    /// Encrypt user plaintext. Envelope-shaped text is still encrypted.
     pub fn encrypt(&self, value: &str) -> Result<String, String> {
+        self.encrypt_raw(value)
+    }
+
+    /// Used only by schema migration, which must stay idempotent.
+    pub fn encrypt_if_plain(&self, value: &str) -> Result<String, String> {
         if self.is_encrypted(value) {
-            return Ok(value.to_string());
+            Ok(value.to_string())
+        } else {
+            self.encrypt_raw(value)
         }
+    }
+
+    fn encrypt_raw(&self, value: &str) -> Result<String, String> {
         let mut iv = [0u8; 12];
         getrandom::fill(&mut iv).map_err(|err| err.to_string())?;
         let cipher = Aes256Gcm::new_from_slice(&self.key).map_err(|err| err.to_string())?;
@@ -105,24 +131,88 @@ impl FieldEncryption {
     }
 }
 
-fn key_path(state_dir: &Path) -> PathBuf {
-    state_dir.join("field-encryption.key")
+fn recorded_key_id(db: &Connection) -> Option<String> {
+    db.query_row(
+        "SELECT key_id FROM FW_EncryptionKey WHERE id=1",
+        [],
+        |row| row.get(0),
+    )
+    .optional()
+    .ok()
+    .flatten()
 }
-fn key_id_path(state_dir: &Path) -> PathBuf {
-    state_dir.join("field-encryption.key-id")
+
+fn derive_key_id(key: &[u8; 32]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(KEY_ID_DOMAIN);
+    hasher.update(key);
+    hasher
+        .finalize()
+        .iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn key_path(state_dir: &Path) -> PathBuf {
+    state_dir.join(KEY_FILE_NAME)
+}
+
+fn read_key_file(path: &Path) -> Result<[u8; 32], String> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc_nofollow());
+    }
+    let mut file = options
+        .open(path)
+        .map_err(|_| format!("The field encryption key file {KEY_FILE_NAME} cannot be opened"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = file
+            .metadata()
+            .map_err(|_| format!("The field encryption key file {KEY_FILE_NAME} cannot be opened"))?
+            .permissions()
+            .mode();
+        if mode & 0o077 != 0 {
+            return Err(format!(
+                "The field encryption key file {KEY_FILE_NAME} must not be readable by other users"
+            ));
+        }
+    }
+    let mut hex = String::new();
+    file.read_to_string(&mut hex)
+        .map_err(|_| format!("The field encryption key file {KEY_FILE_NAME} cannot be read"))?;
+    decode_hex(hex.trim())
+}
+
+#[cfg(unix)]
+fn libc_nofollow() -> i32 {
+    0x20000
 }
 
 fn write_private(path: &Path, contents: &str) -> Result<(), String> {
+    let tmp = path.with_extension("key.tmp");
     let mut options = OpenOptions::new();
-    options.create_new(true).write(true);
+    options.create(true).write(true).truncate(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut file = options.open(path).map_err(|err| err.to_string())?;
+    let mut file = options.open(&tmp).map_err(|err| err.to_string())?;
     file.write_all(contents.as_bytes())
         .map_err(|err| err.to_string())?;
+    file.sync_all().map_err(|err| err.to_string())?;
+    fs::rename(&tmp, path).map_err(|err| err.to_string())?;
+    if let Some(dir) = path.parent()
+        && let Ok(dir_file) = File::open(dir)
+    {
+        let _ = dir_file.sync_all();
+    }
     Ok(())
 }
 
