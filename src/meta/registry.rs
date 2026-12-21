@@ -44,7 +44,7 @@ pub(crate) struct RegistryInner {
     scripts: HashMap<String, ScriptMeta>,
     functions: HashMap<String, FunctionMeta>,
     translations: HashMap<String, TranslationMeta>,
-    artifact_app: HashMap<String, String>,
+    artifact_app: HashMap<(String, String), String>,
     sources: Vec<Value>,
     warnings: Vec<String>,
 }
@@ -222,8 +222,19 @@ impl Registry {
         }
     }
 
+    pub fn app_for(&self, kind: &str, name: &str) -> Option<&str> {
+        self.inner
+            .artifact_app
+            .get(&(kind.to_string(), name.to_string()))
+            .map(String::as_str)
+    }
+
     pub fn app_for_artifact(&self, name: &str) -> Option<&str> {
-        self.inner.artifact_app.get(name).map(String::as_str)
+        self.inner
+            .artifact_app
+            .iter()
+            .find(|((_, artifact_name), _)| artifact_name == name)
+            .map(|(_, app)| app.as_str())
     }
 
     pub fn default_locale_of(&self, app: &str) -> String {
@@ -327,7 +338,7 @@ pub(crate) struct RegistryParts {
     pub scripts: HashMap<String, ScriptMeta>,
     pub functions: HashMap<String, FunctionMeta>,
     pub translations: HashMap<String, TranslationMeta>,
-    pub artifact_app: HashMap<String, String>,
+    pub artifact_app: HashMap<(String, String), String>,
     pub sources: Vec<Value>,
     pub warnings: Vec<String>,
 }

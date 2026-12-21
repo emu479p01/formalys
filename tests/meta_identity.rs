@@ -53,6 +53,50 @@ fn higher_layer_replaces_same_report_name() {
 }
 
 #[test]
+fn cross_kind_and_duplicate_extension_names_are_rejected() {
+    let layered = build_registry(&[
+        sales_models(),
+        json!({"kind":"table","name":"SALES_Customer","app":"sales","model":"Vendor","layer":"DEV","fields":[{"name":"name","type":"string"}]}),
+        json!({"kind":"table","name":"SALES_Customer","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"},{"name":"note","type":"string"}]}),
+    ]);
+    assert!(
+        layered.is_ok(),
+        "same kind and name in several layers stays valid"
+    );
+
+    let cross_kind = build_registry(&[
+        json!({"kind":"app","name":"sales","models":[{"name":"Vendor","layer":"DEV"},{"name":"Custom","layer":"CUS"}]}),
+        json!({"kind":"function","name":"SALES_Run","app":"sales","model":"Vendor","layer":"DEV","code":"return 1;"}),
+        json!({"kind":"table","name":"SALES_Secret","app":"sales","model":"Vendor","layer":"DEV","fields":[{"name":"name","type":"string"}]}),
+        json!({"kind":"app","name":"sales.v2","models":[{"name":"Custom","layer":"CUS"}]}),
+        json!({"kind":"enum","name":"SALES_Run","app":"sales.v2","model":"Custom","layer":"CUS","values":[{"name":"Open","value":0}]}),
+        json!({"kind":"enum","name":"SALES_Secret","app":"sales.v2","model":"Custom","layer":"CUS","values":[{"name":"Open","value":0}]}),
+    ]);
+    assert!(
+        cross_kind
+            .unwrap_err()
+            .iter()
+            .any(|error| error.error.contains("already used")),
+        "a name used by two base kinds must be rejected"
+    );
+
+    let duplicate_extension = build_registry(&[
+        json!({"kind":"app","name":"sales","models":[{"name":"Vendor","layer":"DEV"},{"name":"Custom","layer":"CUS"}]}),
+        json!({"kind":"table","name":"SALES_Customer","app":"sales","model":"Vendor","layer":"DEV","fields":[{"name":"name","type":"string"}]}),
+        json!({"kind":"tableExtension","name":"SALES_Shared_Extension","app":"sales","model":"Custom","layer":"CUS","table":"SALES_Customer","fields":[{"name":"note","type":"string"}]}),
+        json!({"kind":"form","name":"SALES_CustomerForm","app":"sales","model":"Vendor","layer":"DEV","table":"SALES_Customer"}),
+        json!({"kind":"formExtension","name":"SALES_Shared_Extension","app":"sales","model":"Custom","layer":"CUS","form":"SALES_CustomerForm"}),
+    ]);
+    assert!(
+        duplicate_extension
+            .unwrap_err()
+            .iter()
+            .any(|error| error.error.contains("Duplicate extension")),
+        "extension names must be unique"
+    );
+}
+
+#[test]
 fn unrelated_apps_cannot_share_a_physical_table_name() {
     let result = build_registry(&[
         json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),

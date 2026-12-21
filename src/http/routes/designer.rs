@@ -378,7 +378,7 @@ fn catalog_value(registry: &Registry) -> Value {
 fn catalog_filtered(registry: &Registry, app: Option<&str>, kind: Option<&str>) -> Value {
     let keep = |name: &str, item_kind: &str| {
         kind.is_none_or(|wanted| wanted == item_kind)
-            && app.is_none_or(|wanted| registry.app_for_artifact(name) == Some(wanted))
+            && app.is_none_or(|wanted| registry.app_for(item_kind, name) == Some(wanted))
     };
     json!({
         "tables": registry.all_tables().into_iter().filter(|item| keep(&item.name, "table")).map(|item| safe_artifact(&serde_json::to_value(item).unwrap())).collect::<Vec<_>>(),

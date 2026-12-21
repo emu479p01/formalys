@@ -25,6 +25,18 @@ fn app_of(artifact: &Value) -> &str {
 fn model_of(artifact: &Value) -> &str {
     artifact.get("model").and_then(Value::as_str).unwrap_or("")
 }
+type OwnerMap = HashMap<(String, String), String>;
+
+fn owner_key(kind: &str, name: &str) -> (String, String) {
+    (kind.to_string(), name.to_string())
+}
+
+fn owner_app<'a>(map: &'a OwnerMap, kind: &str, name: &str) -> &'a str {
+    map.get(&owner_key(kind, name))
+        .map(String::as_str)
+        .unwrap_or("")
+}
+
 fn layer_of(artifact: &Value) -> Layer {
     Layer::parse(
         artifact
@@ -153,9 +165,11 @@ fn build_registry_inner(artifacts: &[Value]) -> (Registry, Vec<RegistryError>) {
     let mut sources = Vec::new();
     let mut warnings = Vec::new();
     let mut bases: HashMap<(String, String), Value> = HashMap::new();
-    let mut artifact_app = HashMap::new();
+    let mut artifact_app = OwnerMap::new();
     let mut identities = HashSet::new();
     let mut extension_targets = HashSet::new();
+    let mut extension_names = HashSet::new();
+    let mut base_names: HashMap<String, String> = HashMap::new();
     let mut table_owners: HashMap<String, Vec<(String, Layer)>> = HashMap::new();
 
     for artifact in ordered {
@@ -200,6 +214,39 @@ fn build_registry_inner(artifacts: &[Value]) -> (Registry, Vec<RegistryError>) {
                 .or_default()
                 .push((app.clone(), layer_of(&artifact)));
         }
+        if is_extension_kind(kind_of(&artifact)) {
+            if !extension_names.insert(name_of(&artifact).to_string()) {
+                errors.push(err(
+                    kind_of(&artifact),
+                    name_of(&artifact),
+                    format!(
+                        "Duplicate extension '{}' (app '{}')",
+                        name_of(&artifact),
+                        app
+                    ),
+                ));
+                continue;
+            }
+        } else if let Some(existing_kind) = base_names.get(name_of(&artifact)) {
+            if existing_kind != kind_of(&artifact) {
+                errors.push(err(
+                    kind_of(&artifact),
+                    name_of(&artifact),
+                    format!(
+                        "{} '{}' is already used by {}",
+                        kind_of(&artifact),
+                        name_of(&artifact),
+                        existing_kind
+                    ),
+                ));
+                continue;
+            }
+        } else {
+            base_names.insert(
+                name_of(&artifact).to_string(),
+                kind_of(&artifact).to_string(),
+            );
+        }
 
         if is_extension_kind(kind_of(&artifact)) {
             if !name_of(&artifact).ends_with("_Extension") {
@@ -238,7 +285,7 @@ fn build_registry_inner(artifacts: &[Value]) -> (Registry, Vec<RegistryError>) {
                 errors.push(err(kind_of(&artifact), name_of(&artifact), error));
                 continue;
             }
-            artifact_app.insert(name_of(&artifact).to_string(), app);
+            artifact_app.insert(owner_key(kind_of(&artifact), name_of(&artifact)), app);
             sources.push(artifact);
             continue;
         }
@@ -252,7 +299,7 @@ fn build_registry_inner(artifacts: &[Value]) -> (Registry, Vec<RegistryError>) {
             let old_layer = layer_of(existing);
             if new_layer.index() > old_layer.index() {
                 bases.insert(key, artifact.clone());
-                artifact_app.insert(name_of(&artifact).to_string(), app);
+                artifact_app.insert(owner_key(kind_of(&artifact), name_of(&artifact)), app);
             } else if new_layer.index() == old_layer.index() {
                 errors.push(err(
                     kind_of(&artifact),
@@ -268,7 +315,7 @@ fn build_registry_inner(artifacts: &[Value]) -> (Registry, Vec<RegistryError>) {
             }
         } else {
             bases.insert(key, artifact.clone());
-            artifact_app.insert(name_of(&artifact).to_string(), app);
+            artifact_app.insert(owner_key(kind_of(&artifact), name_of(&artifact)), app);
         }
         sources.push(artifact);
     }
@@ -577,7 +624,7 @@ fn register_extension(
     artifact: &Value,
     app: &str,
     bases: &HashMap<(String, String), Value>,
-    artifact_app: &HashMap<String, String>,
+    artifact_app: &OwnerMap,
     apps: &HashMap<String, AppManifest>,
     extension_targets: &mut HashSet<String>,
     warnings: &mut Vec<String>,
@@ -600,10 +647,7 @@ fn register_extension(
             layer_of(target).as_str()
         ));
     }
-    let target_app = artifact_app
-        .get(target_name)
-        .map(String::as_str)
-        .unwrap_or("");
+    let target_app = owner_app(artifact_app, base_kind, target_name);
     if target_app == "system" || target_name.starts_with("FW_") {
         return Err(format!(
             "Extension '{}': Framework metadata '{target_name}' is read-only",
@@ -727,7 +771,7 @@ fn table_fields(table: &Value) -> Vec<String> {
 
 fn validate_references(
     bases: &HashMap<(String, String), Value>,
-    artifact_app: &HashMap<String, String>,
+    artifact_app: &OwnerMap,
     apps: &HashMap<String, AppManifest>,
     errors: &mut Vec<RegistryError>,
 ) {
@@ -807,7 +851,7 @@ fn validate_references(
                         format!("{name}.{field_name}: unknown enum '{enum_name}'"),
                     ));
                 } else {
-                    require_depends(name, enum_name, artifact_app, apps, errors, kind);
+                    require_depends(name, enum_name, artifact_app, apps, errors, kind, "enum");
                 }
             }
             if field_type == "reference" {
@@ -823,7 +867,7 @@ fn validate_references(
                         format!("{name}.{field_name}: unknown reference table '{ref_table}'"),
                     ));
                 } else {
-                    require_depends(name, ref_table, artifact_app, apps, errors, kind);
+                    require_depends(name, ref_table, artifact_app, apps, errors, kind, "table");
                 }
             }
             if field.get("encrypted") == Some(&Value::Bool(true)) && field_type != "string" {
@@ -1005,7 +1049,7 @@ fn validate_references(
             ));
             continue;
         };
-        require_depends(name, table_name, artifact_app, apps, errors, kind);
+        require_depends(name, table_name, artifact_app, apps, errors, kind, "table");
         let mut field_names: HashSet<String> = table_fields(table).into_iter().collect();
         field_names.extend(SYSTEM_FIELDS.iter().map(|item| item.to_string()));
         let check = |fields: Option<&Vec<Value>>, where_: &str, errors: &mut Vec<RegistryError>| {
@@ -1102,7 +1146,7 @@ fn validate_references(
                     ),
                 ));
             }
-            require_depends(name, line_table, artifact_app, apps, errors, kind);
+            require_depends(name, line_table, artifact_app, apps, errors, kind, "table");
             for field in line
                 .get("fields")
                 .and_then(Value::as_array)
@@ -1193,11 +1237,8 @@ fn validate_references(
                 ));
                 continue;
             };
-            let form_app = artifact_app.get(name).map(String::as_str).unwrap_or("");
-            let chart_app = artifact_app
-                .get(chart_name)
-                .map(String::as_str)
-                .unwrap_or("");
+            let form_app = owner_app(artifact_app, "form", name);
+            let chart_app = owner_app(artifact_app, "chart", chart_name);
             if !form_app.is_empty()
                 && !chart_app.is_empty()
                 && form_app != chart_app
@@ -1398,7 +1439,7 @@ fn validate_references(
             ));
             continue;
         };
-        require_depends(name, source, artifact_app, apps, errors, kind);
+        require_depends(name, source, artifact_app, apps, errors, kind, "table");
         let mut fields: HashSet<String> = table_fields(table).into_iter().collect();
         fields.extend(SYSTEM_FIELDS.iter().map(|item| item.to_string()));
         for parameter in report
@@ -1483,7 +1524,7 @@ fn validate_references(
             ));
             continue;
         };
-        require_depends(name, root, artifact_app, apps, errors, kind);
+        require_depends(name, root, artifact_app, apps, errors, kind, "table");
         let mut fields: HashSet<String> = table_fields(table).into_iter().collect();
         fields.insert("id".into());
         if let Some(date_field) = entity.get("businessDateField").and_then(Value::as_str)
@@ -1523,7 +1564,7 @@ fn validate_references(
                 ));
                 continue;
             };
-            require_depends(name, line_table, artifact_app, apps, errors, kind);
+            require_depends(name, line_table, artifact_app, apps, errors, kind, "table");
             let parent = line
                 .get("parentReference")
                 .and_then(Value::as_str)
@@ -1599,7 +1640,7 @@ fn validate_references(
             ));
             continue;
         };
-        require_depends(name, view_name, artifact_app, apps, errors, kind);
+        require_depends(name, view_name, artifact_app, apps, errors, kind, "view");
         let columns: HashSet<&str> = view
             .get("columns")
             .and_then(Value::as_array)
@@ -1706,13 +1747,14 @@ fn validate_references(
 fn require_depends(
     artifact: &str,
     target: &str,
-    artifact_app: &HashMap<String, String>,
+    artifact_app: &OwnerMap,
     apps: &HashMap<String, AppManifest>,
     errors: &mut Vec<RegistryError>,
     kind: &str,
+    target_kind: &str,
 ) {
-    let source_app = artifact_app.get(artifact).map(String::as_str).unwrap_or("");
-    let target_app = artifact_app.get(target).map(String::as_str).unwrap_or("");
+    let source_app = owner_app(artifact_app, kind, artifact);
+    let target_app = owner_app(artifact_app, target_kind, target);
     if !source_app.is_empty()
         && !target_app.is_empty()
         && source_app != target_app
@@ -1736,7 +1778,7 @@ fn validate_form_action(
     functions: &HashSet<&str>,
     reports: &HashSet<&str>,
     tables: &HashMap<&str, &Value>,
-    artifact_app: &HashMap<String, String>,
+    artifact_app: &OwnerMap,
     apps: &HashMap<String, AppManifest>,
     errors: &mut Vec<RegistryError>,
     kind: &str,
@@ -1759,12 +1801,9 @@ fn validate_form_action(
         ));
         return;
     }
-    let form_app = artifact_app.get(form).map(String::as_str).unwrap_or("");
-    let check_dep = |target_name: &str, errors: &mut Vec<RegistryError>| {
-        let target_app = artifact_app
-            .get(target_name)
-            .map(String::as_str)
-            .unwrap_or("");
+    let form_app = owner_app(artifact_app, "form", form);
+    let check_dep = |target_kind: &str, target_name: &str, errors: &mut Vec<RegistryError>| {
+        let target_app = owner_app(artifact_app, target_kind, target_name);
         if !form_app.is_empty()
             && !target_app.is_empty()
             && form_app != target_app
@@ -1786,7 +1825,7 @@ fn validate_form_action(
                     format!("{context}: action '{label}' uses unknown report '{target}'"),
                 ));
             } else {
-                check_dep(target, errors);
+                check_dep("report", target, errors);
             }
         }
         "picker" => {
@@ -1807,7 +1846,7 @@ fn validate_form_action(
                 ));
                 return;
             };
-            check_dep(table_name, errors);
+            check_dep("table", table_name, errors);
             let known = |field: &str| {
                 field == "id" || table_fields(source).iter().any(|item| item == field)
             };
@@ -1845,7 +1884,7 @@ fn validate_form_action(
                     format!("{context}: action '{label}' uses unknown function '{target}'"),
                 ));
             } else {
-                check_dep(target, errors);
+                check_dep("function", target, errors);
             }
         }
     }
@@ -2146,7 +2185,7 @@ fn validate_view(
     name: &str,
     kind: &str,
     tables: &HashMap<&str, &Value>,
-    artifact_app: &HashMap<String, String>,
+    artifact_app: &OwnerMap,
     apps: &HashMap<String, AppManifest>,
     errors: &mut Vec<RegistryError>,
 ) {
@@ -2422,24 +2461,20 @@ fn check_view_table_access(
     name: &str,
     kind: &str,
     table_name: &str,
-    artifact_app: &HashMap<String, String>,
+    artifact_app: &OwnerMap,
     apps: &HashMap<String, AppManifest>,
     errors: &mut Vec<RegistryError>,
 ) {
-    if table_name.starts_with("FW_")
-        || artifact_app.get(table_name).map(String::as_str) == Some("system")
-    {
+    if table_name.starts_with("FW_") || owner_app(artifact_app, "table", table_name) == "system" {
         errors.push(err(
             kind,
             name,
             format!("View '{name}': protected table '{table_name}' cannot be queried"),
         ));
     }
-    let view_app = artifact_app.get(name).map(String::as_str).unwrap_or("");
-    if let Some(table_app) = artifact_app.get(table_name)
-        && table_app != view_app
-        && !app_depends(apps, view_app, table_app)
-    {
+    let view_app = owner_app(artifact_app, kind, name);
+    let table_app = owner_app(artifact_app, "table", table_name);
+    if !table_app.is_empty() && table_app != view_app && !app_depends(apps, view_app, table_app) {
         errors.push(err(
             kind,
             name,
