@@ -235,6 +235,7 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<
 
 async fn me(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Value>> {
     let account_id = caller.account_id;
+    let environment = state.instance.environment;
     state
         .db(move |db| {
             let account =
@@ -244,7 +245,8 @@ async fn me(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Val
             }
             let owner = store::is_owner(db, account.id)?;
             let roles = crate::access::roles_of(db, account.id).unwrap_or_default();
-            let designer = crate::access::has_any_customize(db, account.id, owner);
+            let designer = crate::access::has_any_customize(db, account.id, owner)
+                && environment == crate::access::Environment::Dev;
             Ok(Json(json!({
                 "id": account.id,
                 "email": account.email,
@@ -471,11 +473,18 @@ async fn metadata(State(state): State<AppState>, caller: Caller) -> ApiResult<Js
     let db_state = state.clone();
     let account_id = caller.account_id;
     let owner = caller.is_owner;
+    let design_allowed = state.instance.environment == crate::access::Environment::Dev;
     state
         .db(move |db| {
-            crate::access::runtime_metadata(db, &db_state.instance.state_dir, account_id, owner)
-                .map(Json)
-                .map_err(|_| ApiError::internal())
+            crate::access::metadata::runtime_metadata_in(
+                db,
+                &db_state.instance.state_dir,
+                account_id,
+                owner,
+                design_allowed,
+            )
+            .map(Json)
+            .map_err(|_| ApiError::internal())
         })
         .await
 }
