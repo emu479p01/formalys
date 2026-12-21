@@ -112,18 +112,39 @@ fn build_registry_inner(artifacts: &[Value]) -> (Registry, Vec<RegistryError>) {
         .map(|error| error.name.clone())
         .collect();
 
-    let mut ordered: Vec<Value> = normalized
+    let mut ordered: Vec<Value> = Vec::new();
+    for mut artifact in normalized
         .into_iter()
         .filter(|artifact| !invalid_apps.contains(app_of(artifact)))
-        .collect();
+    {
+        if kind_of(&artifact) == "app" {
+            ordered.push(artifact);
+            continue;
+        }
+        if resolve_placement(&mut artifact, &apps, &mut errors) {
+            ordered.push(artifact);
+        }
+    }
+    let app_rank = app_registration_order(&apps);
     ordered.sort_by(|a, b| {
         let ext = is_extension_kind(kind_of(a)) as i32 - is_extension_kind(kind_of(b)) as i32;
         if ext != 0 {
             return ext.cmp(&0);
         }
-        layer_of(a).index().cmp(&layer_of(b).index()).then_with(|| {
-            format!("{}:{}", kind_of(a), name_of(a)).cmp(&format!("{}:{}", kind_of(b), name_of(b)))
-        })
+        layer_of(a)
+            .index()
+            .cmp(&layer_of(b).index())
+            .then_with(|| {
+                app_rank
+                    .get(app_of(a))
+                    .copied()
+                    .unwrap_or(usize::MAX)
+                    .cmp(&app_rank.get(app_of(b)).copied().unwrap_or(usize::MAX))
+            })
+            .then_with(|| {
+                format!("{}:{}", kind_of(a), name_of(a))
+                    .cmp(&format!("{}:{}", kind_of(b), name_of(b)))
+            })
     });
 
     let mut sources = Vec::new();
@@ -134,60 +155,12 @@ fn build_registry_inner(artifacts: &[Value]) -> (Registry, Vec<RegistryError>) {
     let mut extension_targets = HashSet::new();
     let mut table_owners: HashMap<String, Vec<(String, Layer)>> = HashMap::new();
 
-    for mut artifact in ordered {
+    for artifact in ordered {
         if kind_of(&artifact) == "app" {
             sources.push(artifact);
             continue;
         }
         let app = app_of(&artifact).to_string();
-        let Some(manifest) = apps.get(&app) else {
-            errors.push(err(
-                kind_of(&artifact),
-                name_of(&artifact),
-                format!(
-                    "{} '{}': app is required",
-                    kind_of(&artifact),
-                    name_of(&artifact)
-                ),
-            ));
-            continue;
-        };
-        if model_of(&artifact).is_empty()
-            && let Some(first) = manifest.models.as_ref().and_then(|models| models.first())
-        {
-            artifact
-                .as_object_mut()
-                .unwrap()
-                .insert("model".into(), Value::String(first.name.clone()));
-        }
-        let model_name = model_of(&artifact).to_string();
-        let Some(model) = manifest
-            .models
-            .as_ref()
-            .and_then(|models| models.iter().find(|item| item.name == model_name))
-        else {
-            errors.push(err(
-                kind_of(&artifact),
-                name_of(&artifact),
-                format!(
-                    "{} '{}': unknown model '{}' for app '{}'",
-                    kind_of(&artifact),
-                    name_of(&artifact),
-                    model_name,
-                    app
-                ),
-            ));
-            continue;
-        };
-        artifact
-            .as_object_mut()
-            .unwrap()
-            .insert("layer".into(), Value::String(model.layer.as_str().into()));
-        artifact
-            .as_object_mut()
-            .unwrap()
-            .insert("app".into(), Value::String(app.clone()));
-
         let prefix = name_prefix(&app);
         if !name_of(&artifact).starts_with(&prefix) {
             errors.push(err(
@@ -417,6 +390,104 @@ fn build_registry_inner(artifacts: &[Value]) -> (Registry, Vec<RegistryError>) {
         ),
         errors,
     )
+}
+
+fn resolve_placement(
+    artifact: &mut Value,
+    apps: &HashMap<String, AppManifest>,
+    errors: &mut Vec<RegistryError>,
+) -> bool {
+    let app = app_of(artifact).to_string();
+    let Some(manifest) = apps.get(&app) else {
+        errors.push(err(
+            kind_of(artifact),
+            name_of(artifact),
+            format!(
+                "{} '{}': app is required",
+                kind_of(artifact),
+                name_of(artifact)
+            ),
+        ));
+        return false;
+    };
+    if model_of(artifact).is_empty()
+        && let Some(first) = manifest.models.as_ref().and_then(|models| models.first())
+    {
+        artifact
+            .as_object_mut()
+            .unwrap()
+            .insert("model".into(), Value::String(first.name.clone()));
+    }
+    let model_name = model_of(artifact).to_string();
+    let Some(model) = manifest
+        .models
+        .as_ref()
+        .and_then(|models| models.iter().find(|item| item.name == model_name))
+    else {
+        errors.push(err(
+            kind_of(artifact),
+            name_of(artifact),
+            format!(
+                "{} '{}': unknown model '{}' for app '{}'",
+                kind_of(artifact),
+                name_of(artifact),
+                model_name,
+                app
+            ),
+        ));
+        return false;
+    };
+    artifact
+        .as_object_mut()
+        .unwrap()
+        .insert("layer".into(), Value::String(model.layer.as_str().into()));
+    artifact
+        .as_object_mut()
+        .unwrap()
+        .insert("app".into(), Value::String(app));
+    true
+}
+
+fn app_registration_order(apps: &HashMap<String, AppManifest>) -> HashMap<String, usize> {
+    let mut names: Vec<String> = apps.keys().cloned().collect();
+    names.sort_by(|a, b| {
+        if a == "system" {
+            return std::cmp::Ordering::Less;
+        }
+        if b == "system" {
+            return std::cmp::Ordering::Greater;
+        }
+        a.cmp(b)
+    });
+    let mut ordered = Vec::new();
+    let mut visiting = HashSet::new();
+    fn visit(
+        name: &str,
+        apps: &HashMap<String, AppManifest>,
+        ordered: &mut Vec<String>,
+        visiting: &mut HashSet<String>,
+    ) {
+        if ordered.iter().any(|item| item == name) || !visiting.insert(name.to_string()) {
+            return;
+        }
+        if let Some(manifest) = apps.get(name) {
+            for dependency in manifest.depends_on.as_ref().into_iter().flatten() {
+                if apps.contains_key(dependency) {
+                    visit(dependency, apps, ordered, visiting);
+                }
+            }
+        }
+        visiting.remove(name);
+        ordered.push(name.to_string());
+    }
+    for name in &names {
+        visit(name, apps, &mut ordered, &mut visiting);
+    }
+    ordered
+        .into_iter()
+        .enumerate()
+        .map(|(index, name)| (name, index))
+        .collect()
 }
 
 fn detect_app_graph(apps: &HashMap<String, AppManifest>, errors: &mut Vec<RegistryError>) {

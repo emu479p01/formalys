@@ -183,6 +183,37 @@ fn form_line_cannot_edit_its_ref_field() {
 }
 
 #[test]
+fn extensions_without_layer_follow_model_layer_order() {
+    let registry = build_registry(&[
+        json!({"kind":"app","name":"sales","models":[{"name":"Vendor","layer":"ISV"},{"name":"Local","layer":"LOC"},{"name":"Custom","layer":"CUS"}]}),
+        table("SALES_Customer", "sales", "Vendor", "ISV"),
+        json!({
+            "kind":"tableExtension",
+            "name":"SALES_Local_SALES_Customer_Extension",
+            "app":"sales","model":"Local",
+            "table":"SALES_Customer",
+            "fields":[{"name":"note","type":"string","label":"Local note"}]
+        }),
+        json!({
+            "kind":"tableExtension",
+            "name":"SALES_Custom_SALES_Customer_Extension",
+            "app":"sales","model":"Custom",
+            "table":"SALES_Customer",
+            "fieldOverrides":[{"field":"note","label":"Custom note"}]
+        }),
+    ])
+    .unwrap();
+    let field = registry
+        .table("SALES_Customer")
+        .unwrap()
+        .fields
+        .iter()
+        .find(|field| field.name == "note")
+        .unwrap();
+    assert_eq!(field.label.as_deref(), Some("Custom note"));
+}
+
+#[test]
 fn preview_registry_keeps_semantic_errors_when_other_apps_are_valid() {
     let artifacts = vec![
         app("sales", "CUS"),
