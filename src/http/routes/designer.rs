@@ -277,12 +277,21 @@ fn artifact_app(artifact: &Value) -> String {
     }
 }
 
+fn change_kind(change_set: &Value) -> DesignChange {
+    if change_set.get("source").and_then(Value::as_str) == Some("package") {
+        DesignChange::ConfirmedPackage
+    } else {
+        DesignChange::Edit
+    }
+}
+
 fn assert_change_operation(
     state: &AppState,
     db: &Connection,
     caller: &Caller,
     operation: &Value,
     stored: &[Value],
+    change: DesignChange,
 ) -> ApiResult<()> {
     let kind = operation.get("kind").and_then(Value::as_str).unwrap_or("");
     let name = operation.get("name").and_then(Value::as_str).unwrap_or("");
@@ -326,9 +335,16 @@ fn assert_change_operation(
             return Err(ApiError::forbidden());
         }
         if let Some(stored_item) = existing {
-            require_design(state, db, caller, &artifact_app(stored_item), false)?;
+            require_design_change(
+                state,
+                db,
+                caller,
+                &artifact_app(stored_item),
+                false,
+                change,
+            )?;
         }
-        require_design(state, db, caller, &artifact_app(artifact), false)?;
+        require_design_change(state, db, caller, &artifact_app(artifact), false, change)?;
         if kind == "app" {
             assert_licensed_models(existing, artifact)?;
         }
@@ -354,7 +370,7 @@ fn assert_change_operation(
         .first()
         .map(|item| artifact_app(item))
         .unwrap_or_default();
-    require_design(state, db, caller, &app, false)
+    require_design_change(state, db, caller, &app, false, change)
 }
 
 fn assert_licensed_models(previous: Option<&Value>, next: &Value) -> ApiResult<()> {
@@ -899,10 +915,12 @@ async fn validate_change_set(
     state
         .db(move |db| {
             let stored = store(&db_state).load(db)?;
-            let allow_scripts = body.get("source").and_then(Value::as_str) == Some("designer");
+            let source = body.get("source").and_then(Value::as_str);
+            let allow_scripts = matches!(source, Some("designer" | "package"));
+            let change = change_kind(&body);
             if let Some(operations) = body.get("operations").and_then(Value::as_array) {
                 for operation in operations {
-                    assert_change_operation(&db_state, db, &caller, operation, &stored)?;
+                    assert_change_operation(&db_state, db, &caller, operation, &stored, change)?;
                 }
             }
             let preview = preview_change_set(&stored, &body, allow_scripts);
@@ -979,9 +997,10 @@ async fn apply_change_set(
             if owner_only_diff(&stored, &preview.candidate_artifacts) && !caller.is_owner {
                 return Err(ApiError::forbidden());
             }
+            let change = change_kind(&change_set);
             if let Some(operations) = change_set.get("operations").and_then(Value::as_array) {
                 for operation in operations {
-                    assert_change_operation(&db_state, db, &caller, operation, &stored)?;
+                    assert_change_operation(&db_state, db, &caller, operation, &stored, change)?;
                 }
             }
             let source = change_set

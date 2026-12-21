@@ -133,6 +133,389 @@ pub fn pack(payload: Value) -> Result<String, &'static str> {
     Ok(out)
 }
 
+/// Parse a checksummed package and apply Emu's selected-model rules.
+pub fn parse_package(input: &[u8]) -> Result<Value, String> {
+    let mut payload = unpack(input).map_err(|error| match error {
+        "metadata package too large" => "Package is too large (maximum 20 MB)".to_string(),
+        "invalid JSON" => "Package is not valid JSON".to_string(),
+        "missing checksum" => "Package checksum is missing".to_string(),
+        "metadata checksum mismatch" => "Package checksum does not match its contents".to_string(),
+        "invalid metadata envelope" | "invalid scope or schema version" => {
+            "Unsupported metadata package format or schema version".to_string()
+        }
+        other => other.to_string(),
+    })?;
+    if payload
+        .get("frameworkVersion")
+        .and_then(Value::as_str)
+        .is_none()
+        || payload.get("exportedAt").and_then(Value::as_str).is_none()
+    {
+        return Err("Invalid metadata package".into());
+    }
+    if payload.pointer("/scope/type").and_then(Value::as_str) == Some("models") {
+        validate_model_package(&payload)?;
+    } else if payload.get("schemaVersion").and_then(Value::as_u64) == Some(2) {
+        return Err("Package schema version does not match its scope".into());
+    }
+    if let Some(object) = payload.as_object_mut() {
+        object.remove("checksum");
+    }
+    Ok(payload)
+}
+
+fn validate_model_package(pkg: &Value) -> Result<(), String> {
+    let scope = &pkg["scope"];
+    if !matches!(scope.get("mode").and_then(Value::as_str), Some("vendor" | "promotion"))
+        || !scope
+            .get("models")
+            .and_then(Value::as_array)
+            .is_some_and(|models| !models.is_empty())
+    {
+        return Err("Select at least one model and a valid deployment mode".into());
+    }
+    let models = scope["models"].as_array().unwrap();
+    let mut seen = std::collections::HashSet::new();
+    for model in models {
+        let name = model.get("name").and_then(Value::as_str).unwrap_or("");
+        if !seen.insert(name.to_string()) {
+            return Err("Duplicate model selection".into());
+        }
+        let layer = model.get("layer").and_then(Value::as_str).unwrap_or("");
+        if name.is_empty() || !matches!(layer, "SYS" | "ISV" | "LOC" | "DEV" | "CUS") {
+            return Err("Invalid model definition".into());
+        }
+        if scope.get("mode").and_then(Value::as_str) == Some("vendor")
+            && !matches!(layer, "SYS" | "ISV" | "LOC")
+        {
+            return Err("Vendor deployments cannot contain DEV/CUS".into());
+        }
+    }
+    let artifacts = pkg["artifacts"].as_array().cloned().unwrap_or_default();
+    let manifests: Vec<&Value> = artifacts
+        .iter()
+        .filter(|artifact| artifact.get("kind").and_then(Value::as_str) == Some("app"))
+        .collect();
+    if manifests.len() != 1 || manifests[0].get("name") != scope.get("app") {
+        return Err("Package requires exactly one matching app manifest".into());
+    }
+    if manifests[0].get("models") != scope.get("models") {
+        return Err("Package models do not match manifest".into());
+    }
+    let model_map: std::collections::HashMap<&str, &Value> = models
+        .iter()
+        .filter_map(|model| model.get("name").and_then(Value::as_str).map(|name| (name, model)))
+        .collect();
+    let mut names = std::collections::HashSet::new();
+    for artifact in &artifacts {
+        let name = artifact.get("name").and_then(Value::as_str).unwrap_or("");
+        if !names.insert(name.to_string()) {
+            return Err(format!("Duplicate artifact '{name}'"));
+        }
+        if artifact.get("kind").and_then(Value::as_str) == Some("app") {
+            continue;
+        }
+        let model_name = artifact.get("model").and_then(Value::as_str).unwrap_or("");
+        let Some(model) = model_map.get(model_name) else {
+            return Err(format!(
+                "Artifact '{name}' is outside the selected models"
+            ));
+        };
+        if artifact.get("app") != scope.get("app")
+            || artifact
+                .get("layer")
+                .and_then(Value::as_str)
+                .is_some_and(|layer| Some(layer) != model.get("layer").and_then(Value::as_str))
+        {
+            return Err(format!(
+                "Artifact '{name}' is outside the selected models"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Build an unsigned envelope ready for [`pack`].
+pub fn unsigned_package(
+    framework_version: &str,
+    scope: Value,
+    artifacts: Vec<Value>,
+    exported_at: &str,
+) -> Value {
+    let schema_version = if scope.get("type").and_then(Value::as_str) == Some("models") {
+        2
+    } else {
+        1
+    };
+    json_object(framework_version, schema_version, scope, artifacts, exported_at)
+}
+
+fn json_object(
+    framework_version: &str,
+    schema_version: i64,
+    scope: Value,
+    artifacts: Vec<Value>,
+    exported_at: &str,
+) -> Value {
+    serde_json::json!({
+        "format": FORMAT,
+        "schemaVersion": schema_version,
+        "frameworkVersion": framework_version,
+        "exportedAt": exported_at,
+        "scope": scope,
+        "artifacts": artifacts,
+    })
+}
+
+fn deep_equal(left: &Value, right: &Value) -> bool {
+    left == right
+}
+
+/// Merge an incoming app manifest with the stored one. A self-export keeps
+/// repeated dependencies; otherwise models and dependsOn are unioned.
+pub fn merge_app_manifest(existing: Option<&Value>, incoming: &Value) -> Value {
+    if incoming.get("kind").and_then(Value::as_str) != Some("app") {
+        return incoming.clone();
+    }
+    let Some(existing) = existing.filter(|item| item.get("kind").and_then(Value::as_str) == Some("app"))
+    else {
+        return incoming.clone();
+    };
+    if deep_equal(existing, incoming) {
+        return incoming.clone();
+    }
+    let mut merged = existing.clone();
+    if let (Some(target), Some(source)) = (merged.as_object_mut(), incoming.as_object()) {
+        for (key, value) in source {
+            target.insert(key.clone(), value.clone());
+        }
+        if existing.get("dependsOn").is_some() || incoming.get("dependsOn").is_some() {
+            let mut depends = Vec::new();
+            for item in existing
+                .get("dependsOn")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .chain(
+                    incoming
+                        .get("dependsOn")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten(),
+                )
+            {
+                if !depends.iter().any(|seen| seen == item) {
+                    depends.push(item.clone());
+                }
+            }
+            target.insert("dependsOn".into(), Value::Array(depends));
+        } else {
+            target.remove("dependsOn");
+        }
+        if existing.get("models").is_some() || incoming.get("models").is_some() {
+            let mut models = indexmap::IndexMap::new();
+            for model in existing
+                .get("models")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(name) = model.get("name").and_then(Value::as_str) {
+                    models.insert(name.to_string(), model.clone());
+                }
+            }
+            for model in incoming
+                .get("models")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(name) = model.get("name").and_then(Value::as_str) {
+                    models.insert(name.to_string(), model.clone());
+                }
+            }
+            target.insert(
+                "models".into(),
+                Value::Array(models.into_values().collect()),
+            );
+        } else {
+            target.remove("models");
+        }
+    }
+    merged
+}
+
+fn artifact_key(artifact: &Value) -> String {
+    crate::meta::ArtifactId::of(artifact)
+        .map(|id| id.key())
+        .unwrap_or_default()
+}
+
+/// Complete snapshots replace only selected model metadata.
+pub fn model_package_operations(pkg: &Value, current: &[Value]) -> Result<Vec<Value>, String> {
+    validate_model_package(pkg)?;
+    let scope = &pkg["scope"];
+    let app = scope.get("app").and_then(Value::as_str).unwrap_or("");
+    if app == "system" {
+        return Err("System metadata cannot be deployed".into());
+    }
+    let selected: std::collections::HashSet<String> = scope["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|model| model.get("name").and_then(Value::as_str).map(str::to_string))
+        .collect();
+    let existing = current.iter().find(|artifact| {
+        artifact.get("kind").and_then(Value::as_str) == Some("app")
+            && artifact.get("name").and_then(Value::as_str) == Some(app)
+    });
+    let incoming = pkg["artifacts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|artifact| artifact.get("kind").and_then(Value::as_str) == Some("app"))
+        .ok_or_else(|| "Package requires exactly one matching app manifest".to_string())?;
+    if let Some(existing) = existing {
+        for model in scope["models"].as_array().into_iter().flatten() {
+            let name = model.get("name").and_then(Value::as_str).unwrap_or("");
+            let old = existing
+                .get("models")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .find(|item| item.get("name").and_then(Value::as_str) == Some(name));
+            if let Some(old) = old {
+                if old.get("layer") != model.get("layer") {
+                    return Err(format!(
+                        "Model '{name}' cannot change layer during deployment"
+                    ));
+                }
+                if old.get("license").is_some()
+                    && old.pointer("/license/vendor") != model.pointer("/license/vendor")
+                {
+                    return Err(format!(
+                        "Cannot remove or change license requirement for '{name}'"
+                    ));
+                }
+            }
+        }
+    }
+    let merged = merge_app_manifest(existing, incoming);
+    let manifest = if let Some(existing) = existing.filter(|item| item.get("kind").and_then(Value::as_str) == Some("app"))
+        && merged.get("kind").and_then(Value::as_str) == Some("app")
+    {
+        let mut kept = existing.clone();
+        kept["models"] = merged.get("models").cloned().unwrap_or(Value::Null);
+        if let Some(depends) = merged.get("dependsOn") {
+            kept["dependsOn"] = depends.clone();
+        }
+        kept
+    } else {
+        merged
+    };
+    let mut operations = vec![serde_json::json!({
+        "op": "upsert",
+        "kind": "app",
+        "name": app,
+        "artifact": manifest,
+    })];
+    let incoming_keys: std::collections::HashSet<String> = pkg["artifacts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(artifact_key)
+        .collect();
+    for artifact in pkg["artifacts"].as_array().into_iter().flatten() {
+        if artifact.get("kind").and_then(Value::as_str) == Some("app") {
+            continue;
+        }
+        let name = artifact.get("name").and_then(Value::as_str).unwrap_or("");
+        if current.iter().any(|item| {
+            item.get("name").and_then(Value::as_str) == Some(name)
+                && !crate::meta::same_identity(item, artifact)
+        }) {
+            return Err(format!("Ownership conflict for '{name}'"));
+        }
+        operations.push(serde_json::json!({
+            "op": "upsert",
+            "kind": artifact.get("kind"),
+            "name": name,
+            "artifact": artifact,
+        }));
+    }
+    for artifact in current {
+        if artifact.get("kind").and_then(Value::as_str) == Some("app") {
+            continue;
+        }
+        if artifact.get("app").and_then(Value::as_str) != Some(app) {
+            continue;
+        }
+        let model = artifact.get("model").and_then(Value::as_str).unwrap_or("");
+        if !selected.contains(model) {
+            continue;
+        }
+        if !incoming_keys.contains(&artifact_key(artifact)) {
+            operations.push(serde_json::json!({
+                "op": "delete",
+                "kind": artifact.get("kind"),
+                "name": artifact.get("name"),
+            }));
+        }
+    }
+    Ok(operations)
+}
+
+pub fn export_artifacts(stored: &[Value], app: &str, model: Option<&str>) -> Result<Vec<Value>, String> {
+    let Some(manifest) = stored.iter().find(|artifact| {
+        artifact.get("kind").and_then(Value::as_str) == Some("app")
+            && artifact.get("name").and_then(Value::as_str) == Some(app)
+    }) else {
+        return Err(format!(
+            "App '{app}' is file-based and must be moved using its apps/ folder"
+        ));
+    };
+    if let Some(model) = model {
+        let definition = manifest
+            .get("models")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .find(|item| item.get("name").and_then(Value::as_str) == Some(model))
+            .cloned()
+            .ok_or_else(|| format!("Unknown model '{model}' in app '{app}'"))?;
+        let mut scoped = manifest.clone();
+        scoped["models"] = Value::Array(vec![definition]);
+        let mut artifacts = vec![scoped];
+        artifacts.extend(stored.iter().filter(|artifact| {
+            artifact.get("kind").and_then(Value::as_str) != Some("app")
+                && artifact.get("app").and_then(Value::as_str) == Some(app)
+                && artifact.get("model").and_then(Value::as_str) == Some(model)
+        }).cloned());
+        return Ok(artifacts);
+    }
+    Ok(stored
+        .iter()
+        .filter(|artifact| {
+            (artifact.get("kind").and_then(Value::as_str) == Some("app")
+                && artifact.get("name").and_then(Value::as_str) == Some(app))
+                || artifact.get("app").and_then(Value::as_str) == Some(app)
+        })
+        .cloned()
+        .collect())
+}
+
+pub fn package_checksum(packed: &str) -> String {
+    serde_json::from_str::<Value>(packed)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("checksum")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,5 +548,39 @@ mod tests {
             wrong["schemaVersion"] = 3.into();
             assert!(pack(wrong).is_err());
         }
+    }
+    #[test]
+    fn merge_keeps_local_models_and_repeated_dependencies() {
+        let manifest = serde_json::json!({
+            "kind": "app",
+            "name": "sales",
+            "dependsOn": ["base", "base"],
+            "models": []
+        });
+        assert_eq!(
+            merge_app_manifest(Some(&manifest), &manifest),
+            manifest
+        );
+        let existing = serde_json::json!({
+            "kind": "app",
+            "name": "sales",
+            "dependsOn": ["base"],
+            "models": [{"name": "Local", "layer": "CUS"}]
+        });
+        let incoming = serde_json::json!({
+            "kind": "app",
+            "name": "sales",
+            "dependsOn": ["shared"],
+            "models": [{"name": "Core", "layer": "ISV"}]
+        });
+        let merged = merge_app_manifest(Some(&existing), &incoming);
+        let names: Vec<_> = merged["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|model| model["name"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(names, ["Local", "Core"]);
+        assert_eq!(merged["dependsOn"], serde_json::json!(["base", "shared"]));
     }
 }

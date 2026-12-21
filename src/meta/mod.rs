@@ -11,6 +11,7 @@
 //! Identity of an artifact is kind + name + app + model. A higher layer may
 //! replace a base of the same name. Snapshots swap only after commit.
 
+pub mod license;
 pub mod package;
 
 mod changeset;
@@ -32,6 +33,7 @@ pub use locale::{LocaleResolver, locale_chain, normalize_locale, translation_dia
 pub use registry::{ApplyHook, Registry};
 pub use report_layout::{ReportLayoutDiagnostic, validate_report_layout};
 pub use schema::{validate_artifact, validate_change_set};
+pub use license::{assert_app_writable, blocked_apps};
 pub use store::{ApplyError, MetaStore, PreviewError, store_for};
 pub use types::*;
 pub use validate::{build_registry, preview_registry};

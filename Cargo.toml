@@ -25,6 +25,7 @@ url = "2"
 aes-gcm = "0.10"
 ureq = { version = "3", features = ["json"] }
 jsonschema = { version = "0.67.0", default-features = false }
+ring = "0.17.14"
 
 [workspace]
 members = ["crates/formalys-js", "crates/formalys-report"]

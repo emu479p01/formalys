@@ -186,7 +186,10 @@ pub fn preview_change_set(
                 };
                 let identity = ArtifactId::of(&existing);
                 working.retain(|artifact| ArtifactId::of(artifact) != identity);
-                let high_risk = kind == "table" || kind == "app" || is_executable_kind(kind);
+                let high_risk = kind == "table"
+                    || kind == "app"
+                    || is_executable_kind(kind)
+                    || is_security_kind(kind);
                 diff.push(ArtifactDiff {
                     op: "delete".into(),
                     kind: kind.clone(),
@@ -234,7 +237,9 @@ pub fn preview_change_set(
                             kind: child_kind.clone(),
                             name: child_name.clone(),
                             high_risk: Some(
-                                child_kind == "table" || is_executable_kind(&child_kind),
+                                child_kind == "table"
+                                    || is_executable_kind(&child_kind)
+                                    || is_security_kind(&child_kind),
                             ),
                             before: Some(placement(&child)),
                             after: None,
@@ -294,7 +299,7 @@ pub fn preview_change_set(
                     },
                     kind: kind.clone(),
                     name: name.clone(),
-                    high_risk: Some(is_executable_kind(kind)),
+                    high_risk: Some(is_executable_kind(kind) || is_security_kind(kind)),
                     before: existing.as_ref().map(placement),
                     after: Some(placement(artifact)),
                 });
