@@ -1,0 +1,592 @@
+{
+ "emuCommit": "767906e96bc5d60b5a7220867aa6c78f474c66ba",
+ "node": "v24.23.0",
+ "scenarios": [
+  {
+   "name": "chain: base and extension",
+   "steps": [
+    {
+     "ok": 10
+    }
+   ]
+  },
+  {
+   "name": "chain: next not called",
+   "steps": [
+    {
+     "error": "Function extension 'TESTAPP_Cus_TESTAPP_Answer_Extension' must call next() exactly once"
+    }
+   ]
+  },
+  {
+   "name": "chain: next twice rolls back",
+   "steps": [
+    {
+     "error": "Function extension 'TESTAPP_Cus_TESTAPP_Answer_Extension' called next() more than once"
+    },
+    {
+     "ok": 0
+    }
+   ]
+  },
+  {
+   "name": "chain: three layers order, default args, shared transaction",
+   "steps": [
+    {
+     "ok": "in>dev>isv|base|isv|dev|cus"
+    },
+    {
+     "ok": [
+      "cus-before",
+      "dev-before",
+      "isv-before",
+      "base:in>dev>isv",
+      "isv-after",
+      "dev-after",
+      "cus-after"
+     ]
+    },
+    {
+     "ok": 1
+    }
+   ]
+  },
+  {
+   "name": "chain: failure after next rolls back the whole chain",
+   "steps": [
+    {
+     "error": "post failed"
+    },
+    {
+     "ok": 0
+    }
+   ]
+  },
+  {
+   "name": "chain: designer template extension",
+   "steps": [
+    {
+     "ok": {
+      "b": 1,
+      "a": [
+       1,
+       "สวัสดี",
+       null,
+       true
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "function: higher layer replaces lower",
+   "steps": [
+    {
+     "ok": "cus"
+    }
+   ]
+  },
+  {
+   "name": "function: count and arguments",
+   "steps": [
+    {
+     "ok": {
+      "count": 0,
+      "got": 42
+     }
+    },
+    {
+     "ok": {
+      "id": 1,
+      "createdBy": "tester",
+      "modifiedBy": "tester",
+      "sys_createdBy": "tester",
+      "sys_modifiedBy": "tester",
+      "accountNum": "A1",
+      "name": "Test",
+      "creditMax": 0
+     }
+    },
+    {
+     "ok": {
+      "count": 1,
+      "got": "y"
+     }
+    }
+   ]
+  },
+  {
+   "name": "function: find with optional chaining",
+   "steps": [
+    {
+     "ok": {
+      "id": 1,
+      "createdBy": "tester",
+      "modifiedBy": "tester",
+      "sys_createdBy": "tester",
+      "sys_modifiedBy": "tester",
+      "apiKey": "private-key"
+     }
+    },
+    {
+     "ok": "private-key"
+    },
+    {
+     "ok": null
+    }
+   ]
+  },
+  {
+   "name": "function: thenable result is refused and rolled back",
+   "steps": [
+    {
+     "error": "Transaction: async lifecycle handlers are not supported"
+    },
+    {
+     "ok": 0
+    }
+   ]
+  },
+  {
+   "name": "function: context API",
+   "steps": [
+    {
+     "ok": {
+      "rows": [
+       "c",
+       "a"
+      ],
+      "iterated": [
+       "N-a",
+       "N-b",
+       "N-c"
+      ],
+      "first": "b",
+      "paged": [
+       "b"
+      ],
+      "beyond": [
+       true,
+       false
+      ],
+      "user": "tester",
+      "defaulted": 0,
+      "keys": [
+       "id",
+       "createdAt",
+       "createdBy",
+       "modifiedAt",
+       "modifiedBy",
+       "sys_createdBy",
+       "sys_createdAt",
+       "sys_modifiedBy",
+       "sys_modifiedAt",
+       "accountNum",
+       "name",
+       "creditMax"
+      ],
+      "has": [
+       true,
+       false
+      ],
+      "unknownField": [
+       true,
+       "Table 'TESTAPP_CustTable' has no field 'nope'"
+      ],
+      "unknownWhere": "Table 'TESTAPP_CustTable' has no field 'nope'"
+     }
+    }
+   ]
+  },
+  {
+   "name": "function: nested transaction rolls back only the inner part",
+   "steps": [
+    {
+     "ok": {
+      "caught": "inner failed",
+      "value": 7
+     }
+    },
+    {
+     "ok": 1
+    }
+   ]
+  },
+  {
+   "name": "script: execution order and extension placement",
+   "steps": [
+    {
+     "ok": [
+      "A",
+      "a_z",
+      "A-y",
+      "a.x",
+      "a1",
+      "b",
+      "B",
+      "sys",
+      "sysExt",
+      "dev",
+      "cus"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "lifecycle: three hooks and seven events in order",
+   "steps": [
+    {
+     "ok": {
+      "id": 1,
+      "createdBy": "tester",
+      "modifiedBy": "tester",
+      "sys_createdBy": "tester",
+      "sys_modifiedBy": "tester",
+      "accountNum": "A1-X",
+      "name": "Test",
+      "creditMax": 5
+     }
+    },
+    {
+     "ok": [
+      "initValue:tester",
+      "onValidating:TESTAPP_CustTable:onValidating:null",
+      "validateWrite:null",
+      "extValidate",
+      "onInserting:TESTAPP_CustTable:onInserting:null",
+      "ext",
+      "onInserted:TESTAPP_CustTable:onInserted:1"
+     ]
+    },
+    {
+     "ok": {
+      "id": 1,
+      "createdBy": "tester",
+      "modifiedBy": "tester",
+      "sys_createdBy": "tester",
+      "sys_modifiedBy": "tester",
+      "accountNum": "A1-X",
+      "name": "Changed",
+      "creditMax": 5
+     }
+    },
+    {
+     "ok": [
+      "onValidating:TESTAPP_CustTable:onValidating:1",
+      "validateWrite:1",
+      "extValidate",
+      "onUpdating:TESTAPP_CustTable:onUpdating:1",
+      "onUpdated:TESTAPP_CustTable:onUpdated:1"
+     ]
+    },
+    {
+     "ok": null
+    },
+    {
+     "ok": [
+      "validateDelete",
+      "onDeleting:TESTAPP_CustTable:onDeleting:1",
+      "onDeleted:TESTAPP_CustTable:onDeleted:1"
+     ]
+    },
+    {
+     "ok": 0
+    }
+   ]
+  },
+  {
+   "name": "lifecycle: cancellation and failing validators",
+   "steps": [
+    {
+     "ok": {
+      "id": 1,
+      "createdBy": "tester",
+      "modifiedBy": "tester",
+      "sys_createdBy": "tester",
+      "sys_modifiedBy": "tester",
+      "accountNum": "K",
+      "name": "keep",
+      "creditMax": 5
+     }
+    },
+    {
+     "error": "TESTAPP_CustTable.onValidating cancelled: because"
+    },
+    {
+     "ok": 1
+    },
+    {
+     "error": "TESTAPP_CustTable.onInserting cancelled: because"
+    },
+    {
+     "ok": 1
+    },
+    {
+     "error": "Cannot cancel post-event TESTAPP_CustTable.onInserted"
+    },
+    {
+     "ok": 1
+    },
+    {
+     "error": "TESTAPP_CustTable.onUpdating cancelled: because"
+    },
+    {
+     "ok": 1
+    },
+    {
+     "error": "Cannot cancel post-event TESTAPP_CustTable.onUpdated"
+    },
+    {
+     "ok": 1
+    },
+    {
+     "ok": {
+      "id": 2,
+      "createdBy": "tester",
+      "modifiedBy": "tester",
+      "sys_createdBy": "tester",
+      "sys_modifiedBy": "tester",
+      "accountNum": "D",
+      "name": "cancel-onDeleting",
+      "creditMax": 5
+     }
+    },
+    {
+     "error": "TESTAPP_CustTable.onDeleting cancelled: because"
+    },
+    {
+     "ok": 2
+    },
+    {
+     "ok": {
+      "id": 3,
+      "createdBy": "tester",
+      "modifiedBy": "tester",
+      "sys_createdBy": "tester",
+      "sys_modifiedBy": "tester",
+      "accountNum": "D",
+      "name": "cancel-onDeleted",
+      "creditMax": 5
+     }
+    },
+    {
+     "error": "Cannot cancel post-event TESTAPP_CustTable.onDeleted"
+    },
+    {
+     "ok": 3
+    },
+    {
+     "error": "TESTAPP_CustTable: validateWrite failed"
+    },
+    {
+     "error": "TESTAPP_CustTable: validateDelete failed"
+    },
+    {
+     "ok": 3
+    }
+   ]
+  },
+  {
+   "name": "lifecycle: post-event failure rolls back",
+   "steps": [
+    {
+     "error": "post failed"
+    },
+    {
+     "ok": 0
+    }
+   ]
+  },
+  {
+   "name": "lifecycle: script errors keep class and data across nested writes",
+   "steps": [
+    {
+     "ok": [
+      [
+       true,
+       "TESTAPP_Log.onInserting cancelled: blocked"
+      ],
+      [
+       true,
+       "custom",
+       42
+      ],
+      [
+       1,
+       [
+        "audit 1 1"
+       ]
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "lifecycle: recursion between tables stops on the same error",
+   "steps": [
+    {
+     "ok": {
+      "id": 1,
+      "createdBy": "tester",
+      "modifiedBy": "tester",
+      "sys_createdBy": "tester",
+      "sys_modifiedBy": "tester",
+      "text": "."
+     }
+    },
+    {
+     "ok": 5
+    }
+   ]
+  },
+  {
+   "name": "load: async handlers and promises are refused",
+   "steps": [
+    {
+     "ok": [
+      {
+       "kind": "script",
+       "name": "TESTAPP_AsyncEvent"
+      },
+      {
+       "kind": "script",
+       "name": "TESTAPP_AsyncHook"
+      }
+     ]
+    },
+    {
+     "error": "TESTAPP_CustTable.validateWrite: async lifecycle handlers are not supported"
+    },
+    {
+     "ok": 0
+    }
+   ]
+  },
+  {
+   "name": "load: broken artifacts are reported and the rest runs",
+   "steps": [
+    {
+     "ok": [
+      {
+       "kind": "script",
+       "name": "TESTAPP_Boom"
+      },
+      {
+       "kind": "script",
+       "name": "TESTAPP_Partial"
+      },
+      {
+       "kind": "function",
+       "name": "TESTAPP_Broken"
+      }
+     ]
+    },
+    {
+     "ok": {
+      "ok": true
+     }
+    },
+    {
+     "ok": 1
+    }
+   ]
+  },
+  {
+   "name": "actions: registered by script, overridden by function",
+   "steps": [
+    {
+     "ok": {
+      "from": "script",
+      "args": {
+       "n": 1
+      }
+     }
+    },
+    {
+     "ok": "function"
+    }
+   ]
+  },
+  {
+   "name": "async: await http inside an extended chain",
+   "steps": [
+    {
+     "ok": {
+      "status": 200,
+      "url": "https://example.test/api?ext",
+      "id": "message-1"
+     }
+    },
+    {
+     "ok": 1
+    }
+   ]
+  },
+  {
+   "name": "async: rejection, exactly-once and no surrounding transaction",
+   "steps": [
+    {
+     "error": "late"
+    },
+    {
+     "ok": 1
+    },
+    {
+     "error": "Function extension 'TESTAPP_Cus_TESTAPP_Skip_Extension' must call next() exactly once"
+    },
+    {
+     "error": "Function extension 'TESTAPP_Cus_TESTAPP_Twice_Extension' called next() more than once"
+    }
+   ]
+  },
+  {
+   "name": "function: ValidationError is a script binding only",
+   "steps": [
+    {
+     "ok": [
+      "undefined",
+      "undefined",
+      "undefined",
+      "object"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "records: handlers see and change the caller's object",
+   "steps": [
+    {
+     "ok": [
+      1,
+      true,
+      "mine!",
+      9,
+      "mine!",
+      9
+     ]
+    },
+    {
+     "ok": "later"
+    }
+   ]
+  },
+  {
+   "name": "records: values that are not field values are refused",
+   "steps": [
+    {
+     "ok": [
+      "TESTAPP_CustTable.creditMax expects a valid real",
+      "TESTAPP_CustTable.creditMax expects a valid real",
+      "TESTAPP_CustTable.creditMax expects a number; received ?",
+      "TESTAPP_CustTable.name expects text; received object",
+      "TESTAPP_CustTable.name expects text; received object",
+      "TypeError"
+     ]
+    },
+    {
+     "ok": 0
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,2943 @@
+{
+ "verbatim": [
+  {
+   "file": "packages/core/test/webArtifacts.test.ts",
+   "code": "return args.value;"
+  },
+  {
+   "file": "packages/core/test/webArtifacts.test.ts",
+   "code": "return next({ ...args, value: args.value + 1 }) * 2;"
+  },
+  {
+   "file": "packages/core/test/webArtifacts.test.ts",
+   "code": "return 2;"
+  },
+  {
+   "file": "packages/client/src/views/designer/DesignerEditPage.vue",
+   "code": "return next(args);"
+  },
+  {
+   "file": "packages/core/test/webArtifacts.test.ts",
+   "code": "return \"sys\";"
+  },
+  {
+   "file": "packages/core/test/webArtifacts.test.ts",
+   "code": "return \"cus\";"
+  },
+  {
+   "file": "packages/core/test/webArtifacts.test.ts",
+   "code": "return { count: ctx.select(\"TESTAPP_CustTable\").count(), got: args.x };"
+  },
+  {
+   "file": "packages/server/test/server.test.ts",
+   "code": "return ctx.find(\"VAULT_Config\", Number(args.id))?.f.apiKey;"
+  },
+  {
+   "file": "packages/core/test/webArtifacts.test.ts",
+   "code": "(globalThis.__scriptOrder ??= []).push('${marker}')"
+  },
+  {
+   "file": "packages/core/test/webArtifacts.test.ts",
+   "code": "this is not javascript (("
+  },
+  {
+   "file": "packages/server/test/indexCleanupBoot.test.ts",
+   "code": "throw new Error(\"boom\")"
+  },
+  {
+   "file": "packages/core/test/licensing.test.ts",
+   "code": "kernel.actions.set(\"partial\", () => 1); throw new Error(\"failure\");"
+  },
+  {
+   "file": "packages/server/test/executableAdmin.test.ts",
+   "code": "// base"
+  },
+  {
+   "file": "packages/server/test/integrations.test.ts",
+   "code": "return await services.http.request({ url: args.url, timeoutMs: 1000 });"
+  }
+ ],
+ "scenarios": [
+  {
+   "name": "chain: base and extension",
+   "artifacts": [
+    {
+     "kind": "app",
+     "name": "testapp",
+     "models": [
+      {
+       "name": "Base",
+       "layer": "SYS"
+      },
+      {
+       "name": "Isv",
+       "layer": "ISV"
+      },
+      {
+       "name": "Dev",
+       "layer": "DEV"
+      },
+      {
+       "name": "ClientCustom",
+       "layer": "CUS"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_CustTable",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "accountNum",
+       "type": "string",
+       "mandatory": true,
+       "maxLength": 20
+      },
+      {
+       "name": "name",
+       "type": "string",
+       "mandatory": true
+      },
+      {
+       "name": "creditMax",
+       "type": "real",
+       "default": 0
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Log",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "text",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Vault",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "apiKey",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "function",
+     "name": "TESTAPP_Answer",
+     "app": "testapp",
+     "model": "Base",
+     "code": "return args.value;"
+    },
+    {
+     "kind": "functionExtension",
+     "name": "TESTAPP_Cus_TESTAPP_Answer_Extension",
+     "app": "testapp",
+     "model": "ClientCustom",
+     "function": "TESTAPP_Answer",
+     "code": "return next({ ...args, value: args.value + 1 }) * 2;"
+    }
+   ],
+   "steps": [
+    {
+     "op": "invoke",
+     "name": "TESTAPP_Answer",
+     "args": {
+      "value": 4
+     }
+    }
+   ]
+  },
+  {
+   "name": "chain: next not called",
+   "artifacts": [
+    {
+     "kind": "app",
+     "name": "testapp",
+     "models": [
+      {
+       "name": "Base",
+       "layer": "SYS"
+      },
+      {
+       "name": "Isv",
+       "layer": "ISV"
+      },
+      {
+       "name": "Dev",
+       "layer": "DEV"
+      },
+      {
+       "name": "ClientCustom",
+       "layer": "CUS"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_CustTable",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "accountNum",
+       "type": "string",
+       "mandatory": true,
+       "maxLength": 20
+      },
+      {
+       "name": "name",
+       "type": "string",
+       "mandatory": true
+      },
+      {
+       "name": "creditMax",
+       "type": "real",
+       "default": 0
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Log",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "text",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Vault",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "apiKey",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "function",
+     "name": "TESTAPP_Answer",
+     "app": "testapp",
+     "model": "Base",
+     "code": "return 1;"
+    },
+    {
+     "kind": "functionExtension",
+     "name": "TESTAPP_Cus_TESTAPP_Answer_Extension",
+     "app": "testapp",
+     "model": "ClientCustom",
+     "function": "TESTAPP_Answer",
+     "code": "return 2;"
+    }
+   ],
+   "steps": [
+    {
+     "op": "invoke",
+     "name": "TESTAPP_Answer",
+     "args": {}
+    }
+   ]
+  },
+  {
+   "name": "chain: next twice rolls back",
+   "artifacts": [
+    {
+     "kind": "app",
+     "name": "testapp",
+     "models": [
+      {
+       "name": "Base",
+       "layer": "SYS"
+      },
+      {
+       "name": "Isv",
+       "layer": "ISV"
+      },
+      {
+       "name": "Dev",
+       "layer": "DEV"
+      },
+      {
+       "name": "ClientCustom",
+       "layer": "CUS"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_CustTable",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "accountNum",
+       "type": "string",
+       "mandatory": true,
+       "maxLength": 20
+      },
+      {
+       "name": "name",
+       "type": "string",
+       "mandatory": true
+      },
+      {
+       "name": "creditMax",
+       "type": "real",
+       "default": 0
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Log",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "text",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Vault",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "apiKey",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "function",
+     "name": "TESTAPP_Answer",
+     "app": "testapp",
+     "model": "Base",
+     "code": "ctx.newRecord(\"TESTAPP_Log\", { text: \"base\" }).insert(); return 1;"
+    },
+    {
+     "kind": "functionExtension",
+     "name": "TESTAPP_Cus_TESTAPP_Answer_Extension",
+     "app": "testapp",
+     "model": "ClientCustom",
+     "function": "TESTAPP_Answer",
+     "code": "next(); return next();"
+    }
+   ],
+   "steps": [
+    {
+     "op": "invoke",
+     "name": "TESTAPP_Answer",
+     "args": {}
+    },
+    {
+     "op": "count",
+     "table": "TESTAPP_Log"
+    }
+   ]
+  },
+  {
+   "name": "chain: three layers order, default args, shared transaction",
+   "artifacts": [
+    {
+     "kind": "app",
+     "name": "testapp",
+     "models": [
+      {
+       "name": "Base",
+       "layer": "SYS"
+      },
+      {
+       "name": "Isv",
+       "layer": "ISV"
+      },
+      {
+       "name": "Dev",
+       "layer": "DEV"
+      },
+      {
+       "name": "ClientCustom",
+       "layer": "CUS"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_CustTable",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "accountNum",
+       "type": "string",
+       "mandatory": true,
+       "maxLength": 20
+      },
+      {
+       "name": "name",
+       "type": "string",
+       "mandatory": true
+      },
+      {
+       "name": "creditMax",
+       "type": "real",
+       "default": 0
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Log",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "text",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Vault",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "apiKey",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "function",
+     "name": "TESTAPP_Chain",
+     "app": "testapp",
+     "model": "Base",
+     "code": "(globalThis.__trace ??= []).push(\"base:\" + args.path); ctx.newRecord(\"TESTAPP_Log\", { text: \"base\" }).insert(); return args.path + \"|base\";"
+    },
+    {
+     "kind": "functionExtension",
+     "name": "TESTAPP_Z_Extension",
+     "app": "testapp",
+     "model": "ClientCustom",
+     "function": "TESTAPP_Chain",
+     "code": "(globalThis.__trace ??= []).push(\"cus-before\"); const r = next(); (globalThis.__trace).push(\"cus-after\"); return r + \"|cus\";"
+    },
+    {
+     "kind": "functionExtension",
+     "name": "TESTAPP_A_Extension",
+     "app": "testapp",
+     "model": "Isv",
+     "function": "TESTAPP_Chain",
+     "code": "(globalThis.__trace ??= []).push(\"isv-before\"); const r = next({ path: args.path + \">isv\" }); (globalThis.__trace).push(\"isv-after\"); return r + \"|isv\";"
+    },
+    {
+     "kind": "functionExtension",
+     "name": "TESTAPP_M_Extension",
+     "app": "testapp",
+     "model": "Dev",
+     "function": "TESTAPP_Chain",
+     "code": "(globalThis.__trace ??= []).push(\"dev-before\"); const r = next({ path: args.path + \">dev\" }); (globalThis.__trace).push(\"dev-after\"); return r + \"|dev\";"
+    },
+    {
+     "kind": "function",
+     "name": "TESTAPP_Trace",
+     "app": "testapp",
+     "model": "Base",
+     "code": "const t = globalThis.__trace ?? []; globalThis.__trace = []; return t;"
+    }
+   ],
+   "steps": [
+    {
+     "op": "invoke",
+     "name": "TESTAPP_Chain",
+     "args": {
+      "path": "in"
+     }
+    },
+    {
+     "op": "invoke",
+     "name": "TESTAPP_Trace",
+     "args": {}
+    },
+    {
+     "op": "count",
+     "table": "TESTAPP_Log"
+    }
+   ]
+  },
+  {
+   "name": "chain: failure after next rolls back the whole chain",
+   "artifacts": [
+    {
+     "kind": "app",
+     "name": "testapp",
+     "models": [
+      {
+       "name": "Base",
+       "layer": "SYS"
+      },
+      {
+       "name": "Isv",
+       "layer": "ISV"
+      },
+      {
+       "name": "Dev",
+       "layer": "DEV"
+      },
+      {
+       "name": "ClientCustom",
+       "layer": "CUS"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_CustTable",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "accountNum",
+       "type": "string",
+       "mandatory": true,
+       "maxLength": 20
+      },
+      {
+       "name": "name",
+       "type": "string",
+       "mandatory": true
+      },
+      {
+       "name": "creditMax",
+       "type": "real",
+       "default": 0
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Log",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "text",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Vault",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "apiKey",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "function",
+     "name": "TESTAPP_Post",
+     "app": "testapp",
+     "model": "Base",
+     "code": "ctx.newRecord(\"TESTAPP_Log\", { text: \"base\" }).insert(); return { ok: true };"
+    },
+    {
+     "kind": "functionExtension",
+     "name": "TESTAPP_Cus_TESTAPP_Post_Extension",
+     "app": "testapp",
+     "model": "ClientCustom",
+     "function": "TESTAPP_Post",
+     "code": "ctx.newRecord(\"TESTAPP_Log\", { text: \"ext\" }).insert(); next(args); throw new Error(\"post failed\");"
+    }
+   ],
+   "steps": [
+    {
+     "op": "invoke",
+     "name": "TESTAPP_Post",
+     "args": {}
+    },
+    {
+     "op": "count",
+     "table": "TESTAPP_Log"
+    }
+   ]
+  },
+  {
+   "name": "chain: designer template extension",
+   "artifacts": [
+    {
+     "kind": "app",
+     "name": "testapp",
+     "models": [
+      {
+       "name": "Base",
+       "layer": "SYS"
+      },
+      {
+       "name": "Isv",
+       "layer": "ISV"
+      },
+      {
+       "name": "Dev",
+       "layer": "DEV"
+      },
+      {
+       "name": "ClientCustom",
+       "layer": "CUS"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_CustTable",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "accountNum",
+       "type": "string",
+       "mandatory": true,
+       "maxLength": 20
+      },
+      {
+       "name": "name",
+       "type": "string",
+       "mandatory": true
+      },
+      {
+       "name": "creditMax",
+       "type": "real",
+       "default": 0
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Log",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "text",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Vault",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "apiKey",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "function",
+     "name": "TESTAPP_Id",
+     "app": "testapp",
+     "model": "Base",
+     "code": "return args;"
+    },
+    {
+     "kind": "functionExtension",
+     "name": "TESTAPP_Cus_TESTAPP_Id_Extension",
+     "app": "testapp",
+     "model": "ClientCustom",
+     "function": "TESTAPP_Id",
+     "code": "return next(args);"
+    }
+   ],
+   "steps": [
+    {
+     "op": "invoke",
+     "name": "TESTAPP_Id",
+     "args": {
+      "b": 1,
+      "a": [
+       1,
+       "สวัสดี",
+       null,
+       true
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "function: higher layer replaces lower",
+   "artifacts": [
+    {
+     "kind": "app",
+     "name": "testapp",
+     "models": [
+      {
+       "name": "Base",
+       "layer": "SYS"
+      },
+      {
+       "name": "Isv",
+       "layer": "ISV"
+      },
+      {
+       "name": "Dev",
+       "layer": "DEV"
+      },
+      {
+       "name": "ClientCustom",
+       "layer": "CUS"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_CustTable",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "accountNum",
+       "type": "string",
+       "mandatory": true,
+       "maxLength": 20
+      },
+      {
+       "name": "name",
+       "type": "string",
+       "mandatory": true
+      },
+      {
+       "name": "creditMax",
+       "type": "real",
+       "default": 0
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Log",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "text",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Vault",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "apiKey",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "function",
+     "name": "TESTAPP_Answer",
+     "app": "testapp",
+     "model": "Base",
+     "code": "return \"sys\";"
+    },
+    {
+     "kind": "function",
+     "name": "TESTAPP_Answer",
+     "app": "testapp",
+     "model": "ClientCustom",
+     "code": "return \"cus\";"
+    }
+   ],
+   "steps": [
+    {
+     "op": "invoke",
+     "name": "TESTAPP_Answer",
+     "args": {}
+    }
+   ]
+  },
+  {
+   "name": "function: count and arguments",
+   "artifacts": [
+    {
+     "kind": "app",
+     "name": "testapp",
+     "models": [
+      {
+       "name": "Base",
+       "layer": "SYS"
+      },
+      {
+       "name": "Isv",
+       "layer": "ISV"
+      },
+      {
+       "name": "Dev",
+       "layer": "DEV"
+      },
+      {
+       "name": "ClientCustom",
+       "layer": "CUS"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_CustTable",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "accountNum",
+       "type": "string",
+       "mandatory": true,
+       "maxLength": 20
+      },
+      {
+       "name": "name",
+       "type": "string",
+       "mandatory": true
+      },
+      {
+       "name": "creditMax",
+       "type": "real",
+       "default": 0
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Log",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "text",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Vault",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "apiKey",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "function",
+     "name": "TESTAPP_CountCustomers",
+     "app": "testapp",
+     "model": "Base",
+     "code": "return { count: ctx.select(\"TESTAPP_CustTable\").count(), got: args.x };"
+    }
+   ],
+   "steps": [
+    {
+     "op": "invoke",
+     "name": "TESTAPP_CountCustomers",
+     "args": {
+      "x": 42
+     }
+    },
+    {
+     "op": "insert",
+     "table": "TESTAPP_CustTable",
+     "values": {
+      "accountNum": "A1",
+      "name": "Test"
+     }
+    },
+    {
+     "op": "invoke",
+     "name": "TESTAPP_CountCustomers",
+     "args": {
+      "x": "y"
+     }
+    }
+   ]
+  },
+  {
+   "name": "function: find with optional chaining",
+   "artifacts": [
+    {
+     "kind": "app",
+     "name": "testapp",
+     "models": [
+      {
+       "name": "Base",
+       "layer": "SYS"
+      },
+      {
+       "name": "Isv",
+       "layer": "ISV"
+      },
+      {
+       "name": "Dev",
+       "layer": "DEV"
+      },
+      {
+       "name": "ClientCustom",
+       "layer": "CUS"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_CustTable",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "accountNum",
+       "type": "string",
+       "mandatory": true,
+       "maxLength": 20
+      },
+      {
+       "name": "name",
+       "type": "string",
+       "mandatory": true
+      },
+      {
+       "name": "creditMax",
+       "type": "real",
+       "default": 0
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Log",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "text",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Vault",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "apiKey",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "function",
+     "name": "TESTAPP_ReadInternally",
+     "app": "testapp",
+     "model": "Base",
+     "code": "return ctx.find(\"TESTAPP_Vault\", Number(args.id))?.f.apiKey;"
+    }
+   ],
+   "steps": [
+    {
+     "op": "insert",
+     "table": "TESTAPP_Vault",
+     "values": {
+      "apiKey": "private-key"
+     }
+    },
+    {
+     "op": "invoke",
+     "name": "TESTAPP_ReadInternally",
+     "args": {
+      "id": 1
+     }
+    },
+    {
+     "op": "invoke",
+     "name": "TESTAPP_ReadInternally",
+     "args": {
+      "id": 99
+     }
+    }
+   ]
+  },
+  {
+   "name": "function: thenable result is refused and rolled back",
+   "artifacts": [
+    {
+     "kind": "app",
+     "name": "testapp",
+     "models": [
+      {
+       "name": "Base",
+       "layer": "SYS"
+      },
+      {
+       "name": "Isv",
+       "layer": "ISV"
+      },
+      {
+       "name": "Dev",
+       "layer": "DEV"
+      },
+      {
+       "name": "ClientCustom",
+       "layer": "CUS"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_CustTable",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "accountNum",
+       "type": "string",
+       "mandatory": true,
+       "maxLength": 20
+      },
+      {
+       "name": "name",
+       "type": "string",
+       "mandatory": true
+      },
+      {
+       "name": "creditMax",
+       "type": "real",
+       "default": 0
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Log",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "text",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Vault",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "apiKey",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "function",
+     "name": "TESTAPP_Bad",
+     "app": "testapp",
+     "model": "Base",
+     "code": "ctx.newRecord(\"TESTAPP_Log\", { text: \"x\" }).insert(); return Promise.resolve(1);"
+    }
+   ],
+   "steps": [
+    {
+     "op": "invoke",
+     "name": "TESTAPP_Bad",
+     "args": {}
+    },
+    {
+     "op": "count",
+     "table": "TESTAPP_Log"
+    }
+   ]
+  },
+  {
+   "name": "function: context API",
+   "artifacts": [
+    {
+     "kind": "app",
+     "name": "testapp",
+     "models": [
+      {
+       "name": "Base",
+       "layer": "SYS"
+      },
+      {
+       "name": "Isv",
+       "layer": "ISV"
+      },
+      {
+       "name": "Dev",
+       "layer": "DEV"
+      },
+      {
+       "name": "ClientCustom",
+       "layer": "CUS"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_CustTable",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "accountNum",
+       "type": "string",
+       "mandatory": true,
+       "maxLength": 20
+      },
+      {
+       "name": "name",
+       "type": "string",
+       "mandatory": true
+      },
+      {
+       "name": "creditMax",
+       "type": "real",
+       "default": 0
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Log",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "text",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Vault",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "apiKey",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "function",
+     "name": "TESTAPP_Api",
+     "app": "testapp",
+     "model": "Base",
+     "code": "\n    const out = {};\n    for (const n of [\"b\", \"a\", \"c\"]) ctx.newRecord(\"TESTAPP_CustTable\", { accountNum: n, name: \"N-\" + n }).insert();\n    const q = ctx.select(\"TESTAPP_CustTable\").where(\"accountNum\", \"IN\", [\"a\", \"c\"]).orderBy(\"accountNum\", \"desc\");\n    out.rows = q.toArray().map((r) => r.f.accountNum);\n    out.iterated = [...ctx.select(\"TESTAPP_CustTable\").orderBy(\"accountNum\")].map((r) => r.get(\"name\"));\n    out.first = ctx.select(\"TESTAPP_CustTable\").whereEq({ name: \"N-b\" }).firstOnly().f.accountNum;\n    out.paged = ctx.select(\"TESTAPP_CustTable\").orderBy(\"accountNum\").limit(1, 1).toArray().map((r) => r.f.accountNum);\n    out.beyond = [ctx.select(\"TESTAPP_CustTable\").existsBeyond(2), ctx.select(\"TESTAPP_CustTable\").existsBeyond(3)];\n    out.user = ctx.session.user;\n    const r = ctx.newRecord(\"TESTAPP_CustTable\");\n    out.defaulted = r.f.creditMax;\n    out.keys = Object.keys(r.f);\n    out.has = [\"name\" in r.f, \"nope\" in r.f];\n    try { r.f.nope = 1; } catch (e) { out.unknownField = [e instanceof Error, e.message]; }\n    try { ctx.select(\"TESTAPP_CustTable\").where(\"nope\", \"=\", 1); } catch (e) { out.unknownWhere = e.message; }\n    return out;\n  "
+    }
+   ],
+   "steps": [
+    {
+     "op": "invoke",
+     "name": "TESTAPP_Api",
+     "args": {}
+    }
+   ]
+  },
+  {
+   "name": "function: nested transaction rolls back only the inner part",
+   "artifacts": [
+    {
+     "kind": "app",
+     "name": "testapp",
+     "models": [
+      {
+       "name": "Base",
+       "layer": "SYS"
+      },
+      {
+       "name": "Isv",
+       "layer": "ISV"
+      },
+      {
+       "name": "Dev",
+       "layer": "DEV"
+      },
+      {
+       "name": "ClientCustom",
+       "layer": "CUS"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_CustTable",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "accountNum",
+       "type": "string",
+       "mandatory": true,
+       "maxLength": 20
+      },
+      {
+       "name": "name",
+       "type": "string",
+       "mandatory": true
+      },
+      {
+       "name": "creditMax",
+       "type": "real",
+       "default": 0
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Log",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "text",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Vault",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "apiKey",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "function",
+     "name": "TESTAPP_Nested",
+     "app": "testapp",
+     "model": "Base",
+     "code": "\n    ctx.newRecord(\"TESTAPP_Log\", { text: \"outer\" }).insert();\n    let caught;\n    try { ctx.tts(() => { ctx.newRecord(\"TESTAPP_Log\", { text: \"inner\" }).insert(); throw new Error(\"inner failed\"); }); }\n    catch (e) { caught = e.message; }\n    return { caught, value: ctx.tts(() => 7) };\n  "
+    }
+   ],
+   "steps": [
+    {
+     "op": "invoke",
+     "name": "TESTAPP_Nested",
+     "args": {}
+    },
+    {
+     "op": "count",
+     "table": "TESTAPP_Log"
+    }
+   ]
+  },
+  {
+   "name": "script: execution order and extension placement",
+   "artifacts": [
+    {
+     "kind": "app",
+     "name": "testapp",
+     "models": [
+      {
+       "name": "Base",
+       "layer": "SYS"
+      },
+      {
+       "name": "Isv",
+       "layer": "ISV"
+      },
+      {
+       "name": "Dev",
+       "layer": "DEV"
+      },
+      {
+       "name": "ClientCustom",
+       "layer": "CUS"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_CustTable",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "accountNum",
+       "type": "string",
+       "mandatory": true,
+       "maxLength": 20
+      },
+      {
+       "name": "name",
+       "type": "string",
+       "mandatory": true
+      },
+      {
+       "name": "creditMax",
+       "type": "real",
+       "default": 0
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Log",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "text",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Vault",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "apiKey",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "script",
+     "name": "TESTAPP_Cus",
+     "app": "testapp",
+     "model": "ClientCustom",
+     "code": "(globalThis.__scriptOrder ??= []).push('cus')"
+    },
+    {
+     "kind": "script",
+     "name": "TESTAPP_Dev",
+     "app": "testapp",
+     "model": "Dev",
+     "code": "(globalThis.__scriptOrder ??= []).push('dev')"
+    },
+    {
+     "kind": "scriptExtension",
+     "name": "TESTAPP_Sys_Extension",
+     "app": "testapp",
+     "model": "ClientCustom",
+     "script": "TESTAPP_Sys",
+     "code": "(globalThis.__scriptOrder ??= []).push('sysExt')"
+    },
+    {
+     "kind": "script",
+     "name": "TESTAPP_Sys",
+     "app": "testapp",
+     "model": "Base",
+     "code": "(globalThis.__scriptOrder ??= []).push('sys')"
+    },
+    {
+     "kind": "script",
+     "name": "TESTAPP_b",
+     "app": "testapp",
+     "model": "Base",
+     "code": "(globalThis.__scriptOrder ??= []).push('b')"
+    },
+    {
+     "kind": "script",
+     "name": "TESTAPP_a.x",
+     "app": "testapp",
+     "model": "Base",
+     "code": "(globalThis.__scriptOrder ??= []).push('a.x')"
+    },
+    {
+     "kind": "script",
+     "name": "TESTAPP_A-y",
+     "app": "testapp",
+     "model": "Base",
+     "code": "(globalThis.__scriptOrder ??= []).push('A-y')"
+    },
+    {
+     "kind": "script",
+     "name": "TESTAPP_a_z",
+     "app": "testapp",
+     "model": "Base",
+     "code": "(globalThis.__scriptOrder ??= []).push('a_z')"
+    },
+    {
+     "kind": "script",
+     "name": "TESTAPP_a1",
+     "app": "testapp",
+     "model": "Base",
+     "code": "(globalThis.__scriptOrder ??= []).push('a1')"
+    },
+    {
+     "kind": "script",
+     "name": "TESTAPP_A",
+     "app": "testapp",
+     "model": "Base",
+     "code": "(globalThis.__scriptOrder ??= []).push('A')"
+    },
+    {
+     "kind": "script",
+     "name": "TESTAPP_B",
+     "app": "testapp",
+     "model": "Base",
+     "code": "(globalThis.__scriptOrder ??= []).push('B')"
+    },
+    {
+     "kind": "function",
+     "name": "TESTAPP_Order",
+     "app": "testapp",
+     "model": "Base",
+     "code": "const o = globalThis.__scriptOrder; globalThis.__scriptOrder = undefined; return o;"
+    }
+   ],
+   "steps": [
+    {
+     "op": "invoke",
+     "name": "TESTAPP_Order",
+     "args": {}
+    }
+   ]
+  },
+  {
+   "name": "lifecycle: three hooks and seven events in order",
+   "artifacts": [
+    {
+     "kind": "app",
+     "name": "testapp",
+     "models": [
+      {
+       "name": "Base",
+       "layer": "SYS"
+      },
+      {
+       "name": "Isv",
+       "layer": "ISV"
+      },
+      {
+       "name": "Dev",
+       "layer": "DEV"
+      },
+      {
+       "name": "ClientCustom",
+       "layer": "CUS"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_CustTable",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "accountNum",
+       "type": "string",
+       "mandatory": true,
+       "maxLength": 20
+      },
+      {
+       "name": "name",
+       "type": "string",
+       "mandatory": true
+      },
+      {
+       "name": "creditMax",
+       "type": "real",
+       "default": 0
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Log",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "text",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Vault",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "apiKey",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "script",
+     "name": "TESTAPP_Life",
+     "app": "testapp",
+     "model": "Base",
+     "code": "\n  const log = (x) => (globalThis.__trace ??= []).push(x);\n  const T = \"TESTAPP_CustTable\";\n  kernel.hooks.register(T, {\n    initValue(rec, ctx) { log(\"initValue:\" + ctx.session.user); rec.f.creditMax = 5; },\n    validateWrite(rec) { log(\"validateWrite:\" + rec.id); if (rec.f.name === \"reject\") return false; },\n    validateDelete(rec) { log(\"validateDelete\"); if (rec.f.name === \"keep\") return false; },\n  });\n  for (const event of [\"onValidating\", \"onInserting\", \"onInserted\", \"onUpdating\", \"onUpdated\", \"onDeleting\", \"onDeleted\"]) {\n    kernel.events.on(T, event, (e) => {\n      log(event + \":\" + e.table + \":\" + e.event + \":\" + e.record.id);\n      if (e.record.f.name === \"cancel-\" + event) e.cancel(\"because\");\n    });\n  }\n"
+    },
+    {
+     "kind": "scriptExtension",
+     "name": "TESTAPP_Cus_TESTAPP_Life_Extension",
+     "app": "testapp",
+     "model": "ClientCustom",
+     "script": "TESTAPP_Life",
+     "code": "\n    kernel.events.on(\"TESTAPP_CustTable\", \"onInserting\", (e) => { (globalThis.__trace ??= []).push(\"ext\"); e.record.f.accountNum = e.record.f.accountNum + \"-X\"; });\n    kernel.hooks.register(\"TESTAPP_CustTable\", { validateWrite() { (globalThis.__trace ??= []).push(\"extValidate\"); } });\n  "
+    },
+    {
+     "kind": "function",
+     "name": "TESTAPP_Trace",
+     "app": "testapp",
+     "model": "Base",
+     "code": "const t = globalThis.__trace ?? []; globalThis.__trace = []; return t;"
+    }
+   ],
+   "steps": [
+    {
+     "op": "insert",
+     "table": "TESTAPP_CustTable",
+     "values": {
+      "accountNum": "A1",
+      "name": "Test"
+     }
+    },
+    {
+     "op": "invoke",
+     "name": "TESTAPP_Trace",
+     "args": {}
+    },
+    {
+     "op": "update",
+     "table": "TESTAPP_CustTable",
+     "id": 1,
+     "values": {
+      "name": "Changed"
+     }
+    },
+    {
+     "op": "invoke",
+     "name": "TESTAPP_Trace",
+     "args": {}
+    },
+    {
+     "op": "delete",
+     "table": "TESTAPP_CustTable",
+     "id": 1
+    },
+    {
+     "op": "invoke",
+     "name": "TESTAPP_Trace",
+     "args": {}
+    },
+    {
+     "op": "count",
+     "table": "TESTAPP_CustTable"
+    }
+   ]
+  },
+  {
+   "name": "lifecycle: cancellation and failing validators",
+   "artifacts": [
+    {
+     "kind": "app",
+     "name": "testapp",
+     "models": [
+      {
+       "name": "Base",
+       "layer": "SYS"
+      },
+      {
+       "name": "Isv",
+       "layer": "ISV"
+      },
+      {
+       "name": "Dev",
+       "layer": "DEV"
+      },
+      {
+       "name": "ClientCustom",
+       "layer": "CUS"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_CustTable",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "accountNum",
+       "type": "string",
+       "mandatory": true,
+       "maxLength": 20
+      },
+      {
+       "name": "name",
+       "type": "string",
+       "mandatory": true
+      },
+      {
+       "name": "creditMax",
+       "type": "real",
+       "default": 0
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Log",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "text",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Vault",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "apiKey",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "script",
+     "name": "TESTAPP_Life",
+     "app": "testapp",
+     "model": "Base",
+     "code": "\n  const log = (x) => (globalThis.__trace ??= []).push(x);\n  const T = \"TESTAPP_CustTable\";\n  kernel.hooks.register(T, {\n    initValue(rec, ctx) { log(\"initValue:\" + ctx.session.user); rec.f.creditMax = 5; },\n    validateWrite(rec) { log(\"validateWrite:\" + rec.id); if (rec.f.name === \"reject\") return false; },\n    validateDelete(rec) { log(\"validateDelete\"); if (rec.f.name === \"keep\") return false; },\n  });\n  for (const event of [\"onValidating\", \"onInserting\", \"onInserted\", \"onUpdating\", \"onUpdated\", \"onDeleting\", \"onDeleted\"]) {\n    kernel.events.on(T, event, (e) => {\n      log(event + \":\" + e.table + \":\" + e.event + \":\" + e.record.id);\n      if (e.record.f.name === \"cancel-\" + event) e.cancel(\"because\");\n    });\n  }\n"
+    }
+   ],
+   "steps": [
+    {
+     "op": "insert",
+     "table": "TESTAPP_CustTable",
+     "values": {
+      "accountNum": "K",
+      "name": "keep"
+     }
+    },
+    {
+     "op": "insert",
+     "table": "TESTAPP_CustTable",
+     "values": {
+      "accountNum": "C",
+      "name": "cancel-onValidating"
+     }
+    },
+    {
+     "op": "count",
+     "table": "TESTAPP_CustTable"
+    },
+    {
+     "op": "insert",
+     "table": "TESTAPP_CustTable",
+     "values": {
+      "accountNum": "C",
+      "name": "cancel-onInserting"
+     }
+    },
+    {
+     "op": "count",
+     "table": "TESTAPP_CustTable"
+    },
+    {
+     "op": "insert",
+     "table": "TESTAPP_CustTable",
+     "values": {
+      "accountNum": "C",
+      "name": "cancel-onInserted"
+     }
+    },
+    {
+     "op": "count",
+     "table": "TESTAPP_CustTable"
+    },
+    {
+     "op": "update",
+     "table": "TESTAPP_CustTable",
+     "id": 1,
+     "values": {
+      "name": "cancel-onUpdating"
+     }
+    },
+    {
+     "op": "count",
+     "table": "TESTAPP_CustTable"
+    },
+    {
+     "op": "update",
+     "table": "TESTAPP_CustTable",
+     "id": 1,
+     "values": {
+      "name": "cancel-onUpdated"
+     }
+    },
+    {
+     "op": "count",
+     "table": "TESTAPP_CustTable"
+    },
+    {
+     "op": "insert",
+     "table": "TESTAPP_CustTable",
+     "values": {
+      "accountNum": "D",
+      "name": "cancel-onDeleting"
+     }
+    },
+    {
+     "op": "deleteLast",
+     "table": "TESTAPP_CustTable"
+    },
+    {
+     "op": "count",
+     "table": "TESTAPP_CustTable"
+    },
+    {
+     "op": "insert",
+     "table": "TESTAPP_CustTable",
+     "values": {
+      "accountNum": "D",
+      "name": "cancel-onDeleted"
+     }
+    },
+    {
+     "op": "deleteLast",
+     "table": "TESTAPP_CustTable"
+    },
+    {
+     "op": "count",
+     "table": "TESTAPP_CustTable"
+    },
+    {
+     "op": "insert",
+     "table": "TESTAPP_CustTable",
+     "values": {
+      "accountNum": "R",
+      "name": "reject"
+     }
+    },
+    {
+     "op": "delete",
+     "table": "TESTAPP_CustTable",
+     "id": 1
+    },
+    {
+     "op": "count",
+     "table": "TESTAPP_CustTable"
+    }
+   ]
+  },
+  {
+   "name": "lifecycle: post-event failure rolls back",
+   "artifacts": [
+    {
+     "kind": "app",
+     "name": "testapp",
+     "models": [
+      {
+       "name": "Base",
+       "layer": "SYS"
+      },
+      {
+       "name": "Isv",
+       "layer": "ISV"
+      },
+      {
+       "name": "Dev",
+       "layer": "DEV"
+      },
+      {
+       "name": "ClientCustom",
+       "layer": "CUS"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_CustTable",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "accountNum",
+       "type": "string",
+       "mandatory": true,
+       "maxLength": 20
+      },
+      {
+       "name": "name",
+       "type": "string",
+       "mandatory": true
+      },
+      {
+       "name": "creditMax",
+       "type": "real",
+       "default": 0
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Log",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "text",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Vault",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "apiKey",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "script",
+     "name": "TESTAPP_Post",
+     "app": "testapp",
+     "model": "Base",
+     "code": "kernel.events.on(\"TESTAPP_CustTable\", \"onInserted\", () => { throw new Error(\"post failed\"); });"
+    }
+   ],
+   "steps": [
+    {
+     "op": "insert",
+     "table": "TESTAPP_CustTable",
+     "values": {
+      "accountNum": "A1",
+      "name": "Test"
+     }
+    },
+    {
+     "op": "count",
+     "table": "TESTAPP_CustTable"
+    }
+   ]
+  },
+  {
+   "name": "lifecycle: script errors keep class and data across nested writes",
+   "artifacts": [
+    {
+     "kind": "app",
+     "name": "testapp",
+     "models": [
+      {
+       "name": "Base",
+       "layer": "SYS"
+      },
+      {
+       "name": "Isv",
+       "layer": "ISV"
+      },
+      {
+       "name": "Dev",
+       "layer": "DEV"
+      },
+      {
+       "name": "ClientCustom",
+       "layer": "CUS"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_CustTable",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "accountNum",
+       "type": "string",
+       "mandatory": true,
+       "maxLength": 20
+      },
+      {
+       "name": "name",
+       "type": "string",
+       "mandatory": true
+      },
+      {
+       "name": "creditMax",
+       "type": "real",
+       "default": 0
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Log",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "text",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Vault",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "apiKey",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "script",
+     "name": "TESTAPP_Guard",
+     "app": "testapp",
+     "model": "Base",
+     "code": "\n    kernel.events.on(\"TESTAPP_Log\", \"onInserting\", (e) => { if (e.record.f.text === \"no\") e.cancel(\"blocked\"); });\n    kernel.events.on(\"TESTAPP_Log\", \"onValidating\", (e) => {\n      if (e.record.f.text === \"custom\") { const err = new ValidationError(\"custom\"); err.detail = 42; throw err; }\n    });\n    kernel.events.on(\"TESTAPP_CustTable\", \"onInserted\", (e) => {\n      e.ctx.newRecord(\"TESTAPP_Log\", { text: \"audit \" + e.record.id + \" \" + e.ctx.select(\"TESTAPP_CustTable\").count() }).insert();\n    });\n  "
+    },
+    {
+     "kind": "function",
+     "name": "TESTAPP_Catch",
+     "app": "testapp",
+     "model": "Base",
+     "code": "\n    const out = [];\n    try { ctx.newRecord(\"TESTAPP_Log\", { text: \"no\" }).insert(); } catch (e) { out.push([String(e.message).includes('cancelled'), e.message]); }\n    try { ctx.newRecord(\"TESTAPP_Log\", { text: \"custom\" }).insert(); } catch (e) { out.push([e instanceof Error, e.message, e.detail]); }\n    const rec = ctx.newRecord(\"TESTAPP_CustTable\", { accountNum: \"n\", name: \"n\" }).insert();\n    out.push([rec.id, ctx.select(\"TESTAPP_Log\").toArray().map((r) => r.f.text)]);\n    return out;\n  "
+    }
+   ],
+   "steps": [
+    {
+     "op": "invoke",
+     "name": "TESTAPP_Catch",
+     "args": {}
+    }
+   ]
+  },
+  {
+   "name": "lifecycle: recursion between tables stops on the same error",
+   "artifacts": [
+    {
+     "kind": "app",
+     "name": "testapp",
+     "models": [
+      {
+       "name": "Base",
+       "layer": "SYS"
+      },
+      {
+       "name": "Isv",
+       "layer": "ISV"
+      },
+      {
+       "name": "Dev",
+       "layer": "DEV"
+      },
+      {
+       "name": "ClientCustom",
+       "layer": "CUS"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_CustTable",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "accountNum",
+       "type": "string",
+       "mandatory": true,
+       "maxLength": 20
+      },
+      {
+       "name": "name",
+       "type": "string",
+       "mandatory": true
+      },
+      {
+       "name": "creditMax",
+       "type": "real",
+       "default": 0
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Log",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "text",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Vault",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "apiKey",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "script",
+     "name": "TESTAPP_Loop",
+     "app": "testapp",
+     "model": "Base",
+     "code": "kernel.events.on(\"TESTAPP_Log\", \"onInserted\", (e) => { if (e.record.f.text.length < 5) e.ctx.newRecord(\"TESTAPP_Log\", { text: e.record.f.text + \".\" }).insert(); });"
+    }
+   ],
+   "steps": [
+    {
+     "op": "insert",
+     "table": "TESTAPP_Log",
+     "values": {
+      "text": "."
+     }
+    },
+    {
+     "op": "count",
+     "table": "TESTAPP_Log"
+    }
+   ]
+  },
+  {
+   "name": "load: async handlers and promises are refused",
+   "artifacts": [
+    {
+     "kind": "app",
+     "name": "testapp",
+     "models": [
+      {
+       "name": "Base",
+       "layer": "SYS"
+      },
+      {
+       "name": "Isv",
+       "layer": "ISV"
+      },
+      {
+       "name": "Dev",
+       "layer": "DEV"
+      },
+      {
+       "name": "ClientCustom",
+       "layer": "CUS"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_CustTable",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "accountNum",
+       "type": "string",
+       "mandatory": true,
+       "maxLength": 20
+      },
+      {
+       "name": "name",
+       "type": "string",
+       "mandatory": true
+      },
+      {
+       "name": "creditMax",
+       "type": "real",
+       "default": 0
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Log",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "text",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Vault",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "apiKey",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "script",
+     "name": "TESTAPP_AsyncHook",
+     "app": "testapp",
+     "model": "Base",
+     "code": "kernel.hooks.register(\"TESTAPP_CustTable\", { async initValue() {} });"
+    },
+    {
+     "kind": "script",
+     "name": "TESTAPP_AsyncEvent",
+     "app": "testapp",
+     "model": "Base",
+     "code": "kernel.events.on(\"TESTAPP_CustTable\", \"onInserted\", async () => {});"
+    },
+    {
+     "kind": "script",
+     "name": "TESTAPP_Thenable",
+     "app": "testapp",
+     "model": "Base",
+     "code": "kernel.hooks.register(\"TESTAPP_CustTable\", { validateWrite: () => Promise.resolve(false) });"
+    }
+   ],
+   "steps": [
+    {
+     "op": "load"
+    },
+    {
+     "op": "insert",
+     "table": "TESTAPP_CustTable",
+     "values": {
+      "accountNum": "A1",
+      "name": "Test"
+     }
+    },
+    {
+     "op": "count",
+     "table": "TESTAPP_CustTable"
+    }
+   ]
+  },
+  {
+   "name": "load: broken artifacts are reported and the rest runs",
+   "artifacts": [
+    {
+     "kind": "app",
+     "name": "testapp",
+     "models": [
+      {
+       "name": "Base",
+       "layer": "SYS"
+      },
+      {
+       "name": "Isv",
+       "layer": "ISV"
+      },
+      {
+       "name": "Dev",
+       "layer": "DEV"
+      },
+      {
+       "name": "ClientCustom",
+       "layer": "CUS"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_CustTable",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "accountNum",
+       "type": "string",
+       "mandatory": true,
+       "maxLength": 20
+      },
+      {
+       "name": "name",
+       "type": "string",
+       "mandatory": true
+      },
+      {
+       "name": "creditMax",
+       "type": "real",
+       "default": 0
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Log",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "text",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Vault",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "apiKey",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "function",
+     "name": "TESTAPP_Broken",
+     "app": "testapp",
+     "model": "Base",
+     "code": "this is not javascript (("
+    },
+    {
+     "kind": "script",
+     "name": "TESTAPP_Boom",
+     "app": "testapp",
+     "model": "Base",
+     "code": "throw new Error(\"boom\")"
+    },
+    {
+     "kind": "script",
+     "name": "TESTAPP_Partial",
+     "app": "testapp",
+     "model": "Base",
+     "code": "kernel.actions.set(\"partial\", () => 1); throw new Error(\"failure\");"
+    },
+    {
+     "kind": "script",
+     "name": "TESTAPP_Comment",
+     "app": "testapp",
+     "model": "Base",
+     "code": "// base"
+    },
+    {
+     "kind": "function",
+     "name": "TESTAPP_Fine",
+     "app": "testapp",
+     "model": "Base",
+     "code": "return { ok: true };"
+    }
+   ],
+   "steps": [
+    {
+     "op": "load"
+    },
+    {
+     "op": "invoke",
+     "name": "TESTAPP_Fine",
+     "args": {}
+    },
+    {
+     "op": "invoke",
+     "name": "partial",
+     "args": {}
+    }
+   ]
+  },
+  {
+   "name": "actions: registered by script, overridden by function",
+   "artifacts": [
+    {
+     "kind": "app",
+     "name": "testapp",
+     "models": [
+      {
+       "name": "Base",
+       "layer": "SYS"
+      },
+      {
+       "name": "Isv",
+       "layer": "ISV"
+      },
+      {
+       "name": "Dev",
+       "layer": "DEV"
+      },
+      {
+       "name": "ClientCustom",
+       "layer": "CUS"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_CustTable",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "accountNum",
+       "type": "string",
+       "mandatory": true,
+       "maxLength": 20
+      },
+      {
+       "name": "name",
+       "type": "string",
+       "mandatory": true
+      },
+      {
+       "name": "creditMax",
+       "type": "real",
+       "default": 0
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Log",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "text",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Vault",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "apiKey",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "script",
+     "name": "TESTAPP_Actions",
+     "app": "testapp",
+     "model": "Base",
+     "code": "kernel.actions.set(\"TESTAPP_Mine\", (ctx, args) => ({ from: \"script\", args })); kernel.actions.set(\"TESTAPP_Both\", () => \"script\");"
+    },
+    {
+     "kind": "function",
+     "name": "TESTAPP_Both",
+     "app": "testapp",
+     "model": "Base",
+     "code": "return \"function\";"
+    }
+   ],
+   "steps": [
+    {
+     "op": "invoke",
+     "name": "TESTAPP_Mine",
+     "args": {
+      "n": 1
+     }
+    },
+    {
+     "op": "invoke",
+     "name": "TESTAPP_Both",
+     "args": {}
+    }
+   ]
+  },
+  {
+   "name": "async: await http inside an extended chain",
+   "artifacts": [
+    {
+     "kind": "app",
+     "name": "testapp",
+     "models": [
+      {
+       "name": "Base",
+       "layer": "SYS"
+      },
+      {
+       "name": "Isv",
+       "layer": "ISV"
+      },
+      {
+       "name": "Dev",
+       "layer": "DEV"
+      },
+      {
+       "name": "ClientCustom",
+       "layer": "CUS"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_CustTable",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "accountNum",
+       "type": "string",
+       "mandatory": true,
+       "maxLength": 20
+      },
+      {
+       "name": "name",
+       "type": "string",
+       "mandatory": true
+      },
+      {
+       "name": "creditMax",
+       "type": "real",
+       "default": 0
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Log",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "text",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Vault",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "apiKey",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "function",
+     "name": "TESTAPP_Http",
+     "app": "testapp",
+     "model": "Base",
+     "code": "return await services.http.request({ url: args.url, timeoutMs: 1000 });",
+     "executionMode": "async"
+    },
+    {
+     "kind": "functionExtension",
+     "name": "TESTAPP_Cus_TESTAPP_Http_Extension",
+     "app": "testapp",
+     "model": "ClientCustom",
+     "function": "TESTAPP_Http",
+     "code": "const r = await next({ url: args.url + \"?ext\" }); ctx.newRecord(\"TESTAPP_Log\", { text: r.json.url }).insert(); const m = await services.email.send({ to: \"a@example.test\", subject: \"s\" }); return { status: r.status, url: r.json.url, id: m.messageId };"
+    }
+   ],
+   "steps": [
+    {
+     "op": "invoke",
+     "name": "TESTAPP_Http",
+     "args": {
+      "url": "https://example.test/api"
+     }
+    },
+    {
+     "op": "count",
+     "table": "TESTAPP_Log"
+    }
+   ]
+  },
+  {
+   "name": "async: rejection, exactly-once and no surrounding transaction",
+   "artifacts": [
+    {
+     "kind": "app",
+     "name": "testapp",
+     "models": [
+      {
+       "name": "Base",
+       "layer": "SYS"
+      },
+      {
+       "name": "Isv",
+       "layer": "ISV"
+      },
+      {
+       "name": "Dev",
+       "layer": "DEV"
+      },
+      {
+       "name": "ClientCustom",
+       "layer": "CUS"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_CustTable",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "accountNum",
+       "type": "string",
+       "mandatory": true,
+       "maxLength": 20
+      },
+      {
+       "name": "name",
+       "type": "string",
+       "mandatory": true
+      },
+      {
+       "name": "creditMax",
+       "type": "real",
+       "default": 0
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Log",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "text",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Vault",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "apiKey",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "function",
+     "name": "TESTAPP_Partial",
+     "app": "testapp",
+     "model": "Base",
+     "code": "ctx.newRecord(\"TESTAPP_Log\", { text: \"kept\" }).insert(); await null; throw new Error(\"late\");",
+     "executionMode": "async"
+    },
+    {
+     "kind": "function",
+     "name": "TESTAPP_Skip",
+     "app": "testapp",
+     "model": "Base",
+     "code": "return 1;",
+     "executionMode": "async"
+    },
+    {
+     "kind": "functionExtension",
+     "name": "TESTAPP_Cus_TESTAPP_Skip_Extension",
+     "app": "testapp",
+     "model": "ClientCustom",
+     "function": "TESTAPP_Skip",
+     "code": "return 2;"
+    },
+    {
+     "kind": "function",
+     "name": "TESTAPP_Twice",
+     "app": "testapp",
+     "model": "Base",
+     "code": "return 1;",
+     "executionMode": "async"
+    },
+    {
+     "kind": "functionExtension",
+     "name": "TESTAPP_Cus_TESTAPP_Twice_Extension",
+     "app": "testapp",
+     "model": "ClientCustom",
+     "function": "TESTAPP_Twice",
+     "code": "await next(); return await next();"
+    }
+   ],
+   "steps": [
+    {
+     "op": "invoke",
+     "name": "TESTAPP_Partial",
+     "args": {}
+    },
+    {
+     "op": "count",
+     "table": "TESTAPP_Log"
+    },
+    {
+     "op": "invoke",
+     "name": "TESTAPP_Skip",
+     "args": {}
+    },
+    {
+     "op": "invoke",
+     "name": "TESTAPP_Twice",
+     "args": {}
+    }
+   ]
+  },
+  {
+   "name": "function: ValidationError is a script binding only",
+   "artifacts": [
+    {
+     "kind": "app",
+     "name": "testapp",
+     "models": [
+      {
+       "name": "Base",
+       "layer": "SYS"
+      },
+      {
+       "name": "Isv",
+       "layer": "ISV"
+      },
+      {
+       "name": "Dev",
+       "layer": "DEV"
+      },
+      {
+       "name": "ClientCustom",
+       "layer": "CUS"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_CustTable",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "accountNum",
+       "type": "string",
+       "mandatory": true,
+       "maxLength": 20
+      },
+      {
+       "name": "name",
+       "type": "string",
+       "mandatory": true
+      },
+      {
+       "name": "creditMax",
+       "type": "real",
+       "default": 0
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Log",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "text",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Vault",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "apiKey",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "function",
+     "name": "TESTAPP_NoBinding",
+     "app": "testapp",
+     "model": "Base",
+     "code": "return [typeof ValidationError, typeof DataEventCancelled, typeof require, typeof kernel.actions];"
+    }
+   ],
+   "steps": [
+    {
+     "op": "invoke",
+     "name": "TESTAPP_NoBinding",
+     "args": {}
+    }
+   ]
+  },
+  {
+   "name": "records: handlers see and change the caller's object",
+   "artifacts": [
+    {
+     "kind": "app",
+     "name": "testapp",
+     "models": [
+      {
+       "name": "Base",
+       "layer": "SYS"
+      },
+      {
+       "name": "Isv",
+       "layer": "ISV"
+      },
+      {
+       "name": "Dev",
+       "layer": "DEV"
+      },
+      {
+       "name": "ClientCustom",
+       "layer": "CUS"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_CustTable",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "accountNum",
+       "type": "string",
+       "mandatory": true,
+       "maxLength": 20
+      },
+      {
+       "name": "name",
+       "type": "string",
+       "mandatory": true
+      },
+      {
+       "name": "creditMax",
+       "type": "real",
+       "default": 0
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Log",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "text",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Vault",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "apiKey",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "script",
+     "name": "TESTAPP_Same",
+     "app": "testapp",
+     "model": "Base",
+     "code": "\n    kernel.events.on(\"TESTAPP_CustTable\", \"onInserting\", (e) => { e.record.f.name = e.record.marker + \"!\"; e.record.seen = true; });\n    kernel.events.on(\"TESTAPP_CustTable\", \"onInserted\", (e) => { e.record.f.creditMax = 9; e.record.update(); });\n  "
+    },
+    {
+     "kind": "function",
+     "name": "TESTAPP_Make",
+     "app": "testapp",
+     "model": "Base",
+     "code": "\n    const rec = ctx.newRecord(\"TESTAPP_CustTable\", { accountNum: \"a\", name: \"n\" });\n    rec.marker = \"mine\";\n    rec.insert();\n    const stored = ctx.find(\"TESTAPP_CustTable\", rec.id);\n    globalThis.__kept = rec;\n    return [rec.id, rec.seen, rec.f.name, rec.f.creditMax, stored.f.name, stored.f.creditMax];\n  "
+    },
+    {
+     "kind": "function",
+     "name": "TESTAPP_Again",
+     "app": "testapp",
+     "model": "Base",
+     "code": "const rec = globalThis.__kept; rec.f.name = \"later\"; rec.update(); return ctx.find(\"TESTAPP_CustTable\", rec.id).f.name;"
+    }
+   ],
+   "steps": [
+    {
+     "op": "invoke",
+     "name": "TESTAPP_Make",
+     "args": {}
+    },
+    {
+     "op": "invoke",
+     "name": "TESTAPP_Again",
+     "args": {}
+    }
+   ]
+  },
+  {
+   "name": "records: values that are not field values are refused",
+   "artifacts": [
+    {
+     "kind": "app",
+     "name": "testapp",
+     "models": [
+      {
+       "name": "Base",
+       "layer": "SYS"
+      },
+      {
+       "name": "Isv",
+       "layer": "ISV"
+      },
+      {
+       "name": "Dev",
+       "layer": "DEV"
+      },
+      {
+       "name": "ClientCustom",
+       "layer": "CUS"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_CustTable",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "accountNum",
+       "type": "string",
+       "mandatory": true,
+       "maxLength": 20
+      },
+      {
+       "name": "name",
+       "type": "string",
+       "mandatory": true
+      },
+      {
+       "name": "creditMax",
+       "type": "real",
+       "default": 0
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Log",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "text",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "name": "TESTAPP_Vault",
+     "app": "testapp",
+     "model": "Base",
+     "fields": [
+      {
+       "name": "apiKey",
+       "type": "string"
+      }
+     ]
+    },
+    {
+     "kind": "function",
+     "name": "TESTAPP_Odd",
+     "app": "testapp",
+     "model": "Base",
+     "code": "\n    const out = [];\n    for (const [field, value] of [[\"creditMax\", NaN], [\"creditMax\", Infinity], [\"creditMax\", new Date(0)], [\"name\", new Date(0)], [\"name\", { a: 1 }]]) {\n      try {\n        ctx.newRecord(\"TESTAPP_CustTable\", { accountNum: \"a\", name: \"n\" }).set(field, value).insert();\n        out.push(\"stored\");\n      } catch (e) { out.push(e.message.replace(/received '.*'/, \"received ?\")); }\n    }\n    try { ctx.select(\"TESTAPP_CustTable\").where(\"name\", \"=\", new Date(0)).count(); out.push(\"ran\"); }\n    catch (e) { out.push(e.constructor.name); }\n    return out;\n  "
+    }
+   ],
+   "steps": [
+    {
+     "op": "invoke",
+     "name": "TESTAPP_Odd",
+     "args": {}
+    },
+    {
+     "op": "count",
+     "table": "TESTAPP_CustTable"
+    }
+   ]
+  }
+ ]
+}
