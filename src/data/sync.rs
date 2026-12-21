@@ -22,6 +22,9 @@ impl ApplyHook for TableSyncHook {
         )
         .map_err(|err| err.to_string())?;
         for table in after.all_tables() {
+            preflight_aliases(tx, &table.name)?;
+        }
+        for table in after.all_tables() {
             sync_table(tx, table, before.table(&table.name), &crypto)?;
         }
         Ok(())
@@ -70,6 +73,30 @@ fn boolean_default(table: &TableMeta, field: &FieldMeta) -> String {
         _ => 0,
     };
     format!(" DEFAULT {value}")
+}
+
+fn preflight_aliases(tx: &Transaction<'_>, table: &str) -> Result<(), String> {
+    if !table_exists(tx, table)? {
+        return Ok(());
+    }
+    let columns = existing_columns(tx, table)?;
+    let collisions: Vec<String> = columns
+        .into_iter()
+        .filter(|column| {
+            matches!(
+                column.to_ascii_lowercase().as_str(),
+                "sys_createdby" | "sys_createdat" | "sys_modifiedby" | "sys_modifiedat"
+            )
+        })
+        .collect();
+    if collisions.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{table}: reserved audit aliases collide with stored columns: {}",
+            collisions.join(", ")
+        ))
+    }
 }
 
 fn table_exists(tx: &Transaction<'_>, name: &str) -> Result<bool, String> {
@@ -260,6 +287,13 @@ fn sync_indexes(tx: &Transaction<'_>, table: &TableMeta) -> Result<(), String> {
                 |row| row.get(0),
             )
             .ok();
+        let owned: Option<String> = tx
+            .query_row(
+                "SELECT definition FROM FW_ManagedIndex WHERE tableName=?1 AND indexName=?2",
+                params![table.name, name],
+                |row| row.get(0),
+            )
+            .ok();
         if existing.as_deref() == Some(definition.as_str()) {
             tx.execute(
                 "INSERT OR REPLACE INTO FW_ManagedIndex(tableName, indexName, definition) VALUES(?1, ?2, ?3)",
@@ -268,7 +302,15 @@ fn sync_indexes(tx: &Transaction<'_>, table: &TableMeta) -> Result<(), String> {
             .map_err(|err| err.to_string())?;
             continue;
         }
-        if existing.is_some() {
+        if let Some(sql) = existing.as_deref() {
+            let managed = owned.as_deref() == Some(sql) || owned.is_none() && sql == definition;
+            if owned.is_some() && owned.as_deref() != Some(sql) {
+                return Err(format!("index {name} exists but is not framework-managed"));
+            }
+            if owned.is_none() && sql != definition {
+                return Err(format!("index {name} exists but is not framework-managed"));
+            }
+            let _ = managed;
             tx.execute_batch(&format!("DROP INDEX {}", quote(&name)?))
                 .map_err(|err| err.to_string())?;
         }
@@ -289,9 +331,19 @@ fn sync_indexes(tx: &Transaction<'_>, table: &TableMeta) -> Result<(), String> {
         .collect::<Result<_, _>>()
         .map_err(|err| err.to_string())?;
     drop(stmt);
-    for (index_name, _) in managed {
+    for (index_name, definition) in managed {
         if !declared.iter().any(|name| name == &index_name) {
-            let _ = tx.execute_batch(&format!("DROP INDEX IF EXISTS {}", quote(&index_name)?));
+            let current: Option<String> = tx
+                .query_row(
+                    "SELECT sql FROM sqlite_schema WHERE type='index' AND name=?1",
+                    params![index_name],
+                    |row| row.get(0),
+                )
+                .ok();
+            if current.as_deref() == Some(definition.as_str()) {
+                tx.execute_batch(&format!("DROP INDEX IF EXISTS {}", quote(&index_name)?))
+                    .map_err(|err| err.to_string())?;
+            }
             tx.execute(
                 "DELETE FROM FW_ManagedIndex WHERE tableName=?1 AND indexName=?2",
                 params![table.name, index_name],

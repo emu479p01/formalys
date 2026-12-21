@@ -14,6 +14,15 @@ pub enum DataOp {
 pub trait Grants: Send + Sync {
     fn app_grant(&self, db: &Connection, account_id: i64, app: &str) -> AppGrant;
     fn object_privilege(&self, db: &Connection, account_id: i64, table: &str, op: DataOp) -> bool;
+    /// Optional equality scope applied to every query on `table`.
+    fn row_scope(
+        &self,
+        _db: &Connection,
+        _account_id: i64,
+        _table: &str,
+    ) -> Option<(String, String)> {
+        None
+    }
 }
 
 /// Until P5 lands, only the instance owner may read or write records.
@@ -65,5 +74,13 @@ impl DataPolicy<'_> {
             grant,
         };
         policy.data(owning_app, privilege)
+    }
+
+    pub fn row_scope(&self, db: &Connection, table: &str) -> Option<(String, String)> {
+        if self.owner {
+            None
+        } else {
+            self.grants.row_scope(db, self.account_id, table)
+        }
     }
 }

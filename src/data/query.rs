@@ -2,7 +2,7 @@
 use super::grants::DataOp;
 use super::record::{DataError, Engine, Record};
 use crate::meta::TableMeta;
-use rusqlite::params_from_iter;
+use rusqlite::{OptionalExtension, params_from_iter};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
@@ -36,8 +36,11 @@ impl<'a> Engine<'a> {
             })
             .map_err(|_| DataError::Internal)?;
         let order = order_sql(meta, query.sort.as_deref())?;
-        let limit = query.limit.clamp(1, 500);
-        let offset = query.offset.max(0);
+        let limit = clamp_limit(query.limit, 500);
+        let offset = clamp_limit(query.offset, i64::MAX);
+        if limit == 0 {
+            return Ok((Vec::new(), total));
+        }
         let sql = format!("SELECT * FROM {ident}{where_sql}{order} LIMIT {limit} OFFSET {offset}");
         let mut stmt = self.db.prepare(&sql).map_err(|_| DataError::Internal)?;
         let mut rows = stmt
@@ -62,7 +65,7 @@ impl<'a> Engine<'a> {
             lookup: true,
             filters: query.filters.clone(),
         };
-        if lookup_query.limit == 0 {
+        if lookup_query.limit <= 0 {
             lookup_query.limit = 50;
         }
         let (rows, _) = self.list(table, &lookup_query)?;
@@ -115,6 +118,32 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// True when more than `cap` rows match. Does not hydrate rows or change
+    /// the query's own limit, offset or ordering.
+    pub fn exists_beyond(
+        &self,
+        table: &str,
+        query: &ListQuery,
+        cap: f64,
+    ) -> Result<bool, DataError> {
+        let meta = self.table_for_query(table)?;
+        self.authorize_read(table)?;
+        let whole = if cap.is_finite() {
+            cap.floor().max(0.0) as i64
+        } else {
+            0
+        };
+        let (where_sql, values) = self.build_where(meta, query)?;
+        let ident = quote(table)?;
+        let sql = format!("SELECT 1 FROM {ident}{where_sql} LIMIT 1 OFFSET {whole}");
+        let found: Option<i64> = self
+            .db
+            .query_row(&sql, params_from_iter(values), |row| row.get(0))
+            .optional()
+            .map_err(|_| DataError::Internal)?;
+        Ok(found.is_some())
+    }
+
     fn build_where(
         &self,
         table: &TableMeta,
@@ -122,8 +151,14 @@ impl<'a> Engine<'a> {
     ) -> Result<(String, Vec<rusqlite::types::Value>), DataError> {
         let mut clauses = Vec::new();
         let mut values = Vec::new();
+        if let Some((field, value)) = self.policy.row_scope(self.db, &table.name) {
+            assert_queryable(table, &field)?;
+            clauses.push(format!("{} = ?", quote(&storage_field(&field))?));
+            values.push(coerce_filter(table, &field, &value)?);
+        }
         for (field, operator, raw) in &query.filters {
             assert_queryable(table, field)?;
+            let stored = storage_field(field);
             let sql_op = match operator.as_str() {
                 "eq" => "=",
                 "ne" => "!=",
@@ -138,7 +173,24 @@ impl<'a> Engine<'a> {
                     )));
                 }
             };
-            clauses.push(format!("{} {sql_op} ?", quote(field)?));
+            let boolean = is_boolean_field(table, field);
+            let unique_boolean = boolean && unique_boolean(table, field);
+            if boolean && (raw == "false" || raw == "0" || raw.is_empty() || raw == "null") {
+                if operator == "eq" || operator == "ne" {
+                    let matched = if unique_boolean {
+                        format!("({} IS NULL OR {} = 0)", quote(&stored)?, quote(&stored)?)
+                    } else {
+                        format!("{} = 0", quote(&stored)?)
+                    };
+                    if operator == "eq" {
+                        clauses.push(matched);
+                    } else {
+                        clauses.push(format!("NOT ({matched})"));
+                    }
+                    continue;
+                }
+            }
+            clauses.push(format!("{} {sql_op} ?", quote(&stored)?));
             if operator == "contains" {
                 values.push(rusqlite::types::Value::Text(format!(
                     "%{}%",
@@ -167,7 +219,10 @@ impl<'a> Engine<'a> {
             if !fields.is_empty() {
                 let parts = fields
                     .iter()
-                    .map(|field| quote(field).map(|name| format!("CAST({name} AS TEXT) LIKE ?")))
+                    .map(|field| {
+                        quote(&storage_field(field))
+                            .map(|name| format!("CAST({name} AS TEXT) LIKE ?"))
+                    })
                     .collect::<Result<Vec<_>, _>>()?;
                 clauses.push(format!("({})", parts.join(" OR ")));
                 let pattern = format!("%{}%", search.trim());
@@ -184,16 +239,29 @@ impl<'a> Engine<'a> {
     }
 }
 
+/// Clamp a limit or offset the way Emu's Query.limit and REST wholeNumber do:
+/// non-finite values become 0, negatives become 0, fractions are floored.
+pub fn clamp_limit(value: i64, max: i64) -> i64 {
+    value.clamp(0, max)
+}
+
+pub fn parse_whole(raw: Option<&str>, fallback: i64, max: i64) -> i64 {
+    let Some(raw) = raw.filter(|value| !value.is_empty()) else {
+        return fallback;
+    };
+    let Ok(parsed) = raw.parse::<f64>() else {
+        return fallback;
+    };
+    if !parsed.is_finite() {
+        return fallback;
+    }
+    clamp_limit(parsed.floor() as i64, max)
+}
+
 pub fn parse_list_query(params: &HashMap<String, String>) -> Result<ListQuery, DataError> {
     let mut query = ListQuery {
-        limit: params
-            .get("limit")
-            .and_then(|value| value.parse().ok())
-            .unwrap_or(50),
-        offset: params
-            .get("offset")
-            .and_then(|value| value.parse().ok())
-            .unwrap_or(0),
+        limit: parse_whole(params.get("limit").map(String::as_str), 50, 500),
+        offset: parse_whole(params.get("offset").map(String::as_str), 0, i64::MAX),
         sort: params.get("sort").cloned(),
         search: params.get("search").or_else(|| params.get("q")).cloned(),
         lookup: params
@@ -201,9 +269,6 @@ pub fn parse_list_query(params: &HashMap<String, String>) -> Result<ListQuery, D
             .is_some_and(|value| value == "1" || value == "true"),
         filters: Vec::new(),
     };
-    if query.limit <= 0 {
-        query.limit = 50;
-    }
     for (key, value) in params {
         if let Some(rest) = key.strip_prefix("filter.") {
             let mut parts = rest.split('.');
@@ -228,10 +293,43 @@ fn display_fields(table: &TableMeta) -> Vec<String> {
         .collect()
 }
 
+pub fn storage_field(name: &str) -> String {
+    match name {
+        "sys_createdBy" => "createdBy".into(),
+        "sys_createdAt" => "createdAt".into(),
+        "sys_modifiedBy" => "modifiedBy".into(),
+        "sys_modifiedAt" => "modifiedAt".into(),
+        other => other.to_string(),
+    }
+}
+
+fn is_boolean_field(table: &TableMeta, field: &str) -> bool {
+    table
+        .fields
+        .iter()
+        .any(|item| item.name == field && item.field_type == "boolean")
+}
+
+fn unique_boolean(table: &TableMeta, field: &str) -> bool {
+    table
+        .indexes
+        .iter()
+        .flatten()
+        .any(|index| index.unique == Some(true) && index.fields.iter().any(|name| name == field))
+}
+
 fn assert_queryable(table: &TableMeta, field: &str) -> Result<(), DataError> {
     if matches!(
         field,
-        "id" | "createdAt" | "createdBy" | "modifiedAt" | "modifiedBy" | "version"
+        "id" | "createdAt"
+            | "createdBy"
+            | "modifiedAt"
+            | "modifiedBy"
+            | "version"
+            | "sys_createdBy"
+            | "sys_createdAt"
+            | "sys_modifiedBy"
+            | "sys_modifiedAt"
     ) {
         return Ok(());
     }
@@ -292,7 +390,10 @@ fn order_sql(table: &TableMeta, sort: Option<&str>) -> Result<String, DataError>
     } else {
         "ASC"
     };
-    Ok(format!(" ORDER BY {} {direction}", quote(field)?))
+    Ok(format!(
+        " ORDER BY {} {direction}",
+        quote(&storage_field(field))?
+    ))
 }
 
 fn quote(name: &str) -> Result<String, DataError> {

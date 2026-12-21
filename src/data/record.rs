@@ -106,7 +106,9 @@ impl<'a> Engine<'a> {
     pub fn get(&self, table: &str, id: i64) -> Result<Record, DataError> {
         let meta = self.table(table)?;
         self.authorize(table, DataOp::Read)?;
-        self.load(meta, id)?.ok_or(DataError::NotFound)
+        let record = self.load(meta, id)?.ok_or(DataError::NotFound)?;
+        self.assert_row_scope(meta, &record)?;
+        Ok(record)
     }
 
     pub fn create(&self, table: &str, body: &Value) -> Result<Record, DataError> {
@@ -133,6 +135,7 @@ impl<'a> Engine<'a> {
             ));
         }
         self.apply_body(meta, &mut record, body, false)?;
+        self.apply_reference_rules(meta, &mut record)?;
         self.write_update(meta, &mut record)?;
         self.save_lines(meta, &record, body)?;
         self.public(meta, record)
@@ -156,6 +159,7 @@ impl<'a> Engine<'a> {
         }
         self.hooks.init_value(&table.name, &mut record);
         self.apply_body(table, &mut record, body, true)?;
+        self.apply_reference_rules(table, &mut record)?;
         Ok(record)
     }
 
@@ -189,6 +193,132 @@ impl<'a> Engine<'a> {
                 )));
             }
             record.insert(key.clone(), coerce(field, value)?);
+        }
+        Ok(())
+    }
+
+    fn apply_reference_rules(
+        &self,
+        table: &TableMeta,
+        record: &mut Record,
+    ) -> Result<(), DataError> {
+        for field in &table.fields {
+            if field.field_type != "reference" {
+                continue;
+            }
+            let Some(reference) = &field.reference else {
+                continue;
+            };
+            let Some(id) = record.get(&field.name).and_then(Value::as_i64) else {
+                continue;
+            };
+            let Some(target_meta) = self.registry.table(&reference.table) else {
+                return Err(DataError::Invalid(format!(
+                    "{}.{} references a missing record",
+                    table.name, field.name
+                )));
+            };
+            let Some(target) = self.load_plain(target_meta, id)? else {
+                return Err(DataError::Invalid(format!(
+                    "{}.{} references a missing record",
+                    table.name, field.name
+                )));
+            };
+            if let Some(filters) = &reference.filters {
+                for filter in filters {
+                    if !self.filter_matches(table, record, target_meta, &target, filter)? {
+                        return Err(DataError::Invalid(format!(
+                            "{}.{} does not match the lookup filter",
+                            table.name, field.name
+                        )));
+                    }
+                }
+            }
+            if let Some(copies) = &reference.copy_fields {
+                for copy in copies {
+                    let value = target.get(&copy.from).cloned().unwrap_or(Value::Null);
+                    record.insert(copy.to.clone(), value);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn filter_matches(
+        &self,
+        table: &TableMeta,
+        record: &Record,
+        _target_meta: &TableMeta,
+        target: &Record,
+        filter: &Value,
+    ) -> Result<bool, DataError> {
+        let field = filter.get("field").and_then(Value::as_str).unwrap_or("");
+        let operator = filter
+            .get("operator")
+            .and_then(Value::as_str)
+            .unwrap_or("eq");
+        let expected = self.resolve_filter_value(table, record, filter.get("value"))?;
+        let actual = if field == "id" {
+            target.get("id").cloned().unwrap_or(Value::Null)
+        } else {
+            target.get(field).cloned().unwrap_or(Value::Null)
+        };
+        Ok(compare_filter(&actual, operator, &expected))
+    }
+
+    fn resolve_filter_value(
+        &self,
+        table: &TableMeta,
+        record: &Record,
+        value: Option<&Value>,
+    ) -> Result<Value, DataError> {
+        let Some(value) = value else {
+            return Ok(Value::Null);
+        };
+        let Some(object) = value.as_object() else {
+            return Ok(value.clone());
+        };
+        let source = object.get("source").and_then(Value::as_str).unwrap_or("");
+        let field = object.get("field").and_then(Value::as_str).unwrap_or("");
+        match source {
+            "record" => Ok(record.get(field).cloned().unwrap_or(Value::Null)),
+            "lookup" => {
+                let lookup_field = object
+                    .get("lookupField")
+                    .and_then(Value::as_str)
+                    .unwrap_or("id");
+                let Some(source_field) = table.fields.iter().find(|item| item.name == field) else {
+                    return Ok(Value::Null);
+                };
+                let Some(reference) = &source_field.reference else {
+                    return Ok(Value::Null);
+                };
+                let Some(id) = record.get(field).and_then(Value::as_i64) else {
+                    return Ok(Value::Null);
+                };
+                let Some(meta) = self.registry.table(&reference.table) else {
+                    return Ok(Value::Null);
+                };
+                let Some(source_record) = self.load_plain(meta, id)? else {
+                    return Ok(Value::Null);
+                };
+                Ok(source_record
+                    .get(lookup_field)
+                    .cloned()
+                    .unwrap_or(Value::Null))
+            }
+            _ => Ok(value.clone()),
+        }
+    }
+
+    fn assert_row_scope(&self, table: &TableMeta, record: &Record) -> Result<(), DataError> {
+        if let Some((field, value)) = self.policy.row_scope(self.db, &table.name) {
+            let actual = record.get(&field).cloned().unwrap_or(Value::Null);
+            if actual.as_str() != Some(value.as_str())
+                && actual.to_string().trim_matches('"') != value
+            {
+                return Err(DataError::NotFound);
+            }
         }
         Ok(())
     }
@@ -568,6 +698,16 @@ impl<'a> Engine<'a> {
                 );
             }
         }
+        for (alias, column) in [
+            ("sys_createdBy", "createdBy"),
+            ("sys_createdAt", "createdAt"),
+            ("sys_modifiedBy", "modifiedBy"),
+            ("sys_modifiedAt", "modifiedAt"),
+        ] {
+            if let Some(value) = record.get(column).cloned() {
+                record.insert(alias.into(), value);
+            }
+        }
         Ok(record)
     }
 
@@ -641,10 +781,61 @@ fn hydrate(
         );
     }
     for field in &table.fields {
-        let value = read_column(row, field, crypto)?;
+        let mut value = read_column(row, field, crypto)?;
+        if field.field_type == "boolean"
+            && value.is_null()
+            && !unique_boolean_field(table, &field.name)
+        {
+            value = json!(false);
+        }
         record.insert(field.name.clone(), value);
     }
     Ok(record)
+}
+
+fn unique_boolean_field(table: &TableMeta, name: &str) -> bool {
+    table
+        .indexes
+        .iter()
+        .flatten()
+        .any(|index| index.unique == Some(true) && index.fields.iter().any(|field| field == name))
+}
+
+fn compare_filter(actual: &Value, operator: &str, expected: &Value) -> bool {
+    let left = normalize_cmp(actual);
+    let right = normalize_cmp(expected);
+    match operator {
+        "eq" => left == right,
+        "ne" => left != right,
+        "contains" => left.contains(&right),
+        "gt" | "gte" | "lt" | "lte" => {
+            let ordering = left.partial_cmp(&right);
+            match (operator, ordering) {
+                ("gt", Some(std::cmp::Ordering::Greater)) => true,
+                ("gte", Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)) => true,
+                ("lt", Some(std::cmp::Ordering::Less)) => true,
+                ("lte", Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)) => true,
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+fn normalize_cmp(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::Bool(flag) => {
+            if *flag {
+                "1".into()
+            } else {
+                "0".into()
+            }
+        }
+        Value::Number(number) => number.to_string(),
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
 }
 
 fn read_column(

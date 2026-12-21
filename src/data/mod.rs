@@ -19,8 +19,9 @@ use std::sync::{Mutex, OnceLock};
 pub use crypto::{ENCRYPTED_FIELD_MASK, FieldEncryption};
 pub use grants::{DataOp, DataPolicy, Grants, OwnerOnlyGrants};
 pub use hooks::{Cancel, DataEvent, EventBus, FileRef, FileRefs, NoFiles, TableHooks};
-pub use query::{ListQuery, LookupHit, parse_list_query};
+pub use query::{ListQuery, LookupHit, clamp_limit, parse_list_query};
 pub use record::{DataError, Engine, Record, open_crypto};
+pub use tx::{in_transaction, nested};
 
 static INSTALLED: OnceLock<Mutex<HashSet<std::path::PathBuf>>> = OnceLock::new();
 
