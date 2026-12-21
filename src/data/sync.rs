@@ -137,8 +137,39 @@ fn assert_reattachable(tx: &Transaction<'_>, table: &TableMeta) -> Result<(), St
                 table.name
             ));
         }
+        let encrypted_now = field.is_encrypted();
+        let held = column_holds_ciphertext_flag(tx, &table.name, &field.name)?;
+        if encrypted_now != held && held {
+            return Err(format!(
+                "Table '{}' cannot be reattached because encryption changed; purge the orphan first",
+                table.name
+            ));
+        }
     }
     Ok(())
+}
+
+fn column_holds_ciphertext_flag(
+    tx: &Transaction<'_>,
+    table: &str,
+    field: &str,
+) -> Result<bool, String> {
+    let ident = quote(table)?;
+    let column = quote(field)?;
+    let mut stmt = tx
+        .prepare(&format!("SELECT {column} FROM {ident}"))
+        .map_err(|err| err.to_string())?;
+    let rows = stmt
+        .query_map([], |row| row.get::<_, Option<String>>(0))
+        .map_err(|err| err.to_string())?;
+    for row in rows {
+        if let Some(value) = row.map_err(|err| err.to_string())?
+            && value.starts_with("v1:")
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn column_holds_ciphertext(

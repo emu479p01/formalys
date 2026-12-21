@@ -205,7 +205,7 @@ impl<'a> Engine<'a> {
                 "lte" => "<=",
                 "contains" => "LIKE",
                 _ => {
-                    return Err(DataError::Invalid(format!(
+                    return Err(DataError::BadRequest(format!(
                         "Unsupported filter operator '{operator}'"
                     )));
                 }

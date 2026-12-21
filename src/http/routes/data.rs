@@ -45,6 +45,7 @@ fn map_error(error: DataError) -> ApiError {
         DataError::Invalid(message) => {
             ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "invalid", message)
         }
+        DataError::BadRequest(message) => ApiError::invalid("invalid", message),
         DataError::Internal => ApiError::internal(),
         DataError::Key(message) => ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,

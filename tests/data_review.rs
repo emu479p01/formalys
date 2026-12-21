@@ -675,8 +675,17 @@ async fn finding13_failed_list_is_not_audited_as_success() {
 #[tokio::test]
 async fn finding15_system_tables_stay_hidden() {
     let h = harness();
-    let (status, body) = send(&h.app, "GET", "/api/data/FW_Account", Some(owner()), None).await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    for table in ["FW_Account", "FW_Audit", "FW_Revision"] {
+        let (status, body) = send(
+            &h.app,
+            "GET",
+            &format!("/api/data/{table}"),
+            Some(owner()),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{table} {body}");
+    }
 }
 
 #[test]

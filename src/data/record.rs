@@ -17,6 +17,7 @@ pub enum DataError {
     Invalid(String),
     Internal,
     Key(String),
+    BadRequest(String),
 }
 
 impl DataError {
@@ -26,7 +27,7 @@ impl DataError {
             Self::NotFound => "Not found",
             Self::Conflict(message) | Self::Invalid(message) => message,
             Self::Internal => "The server could not complete the request",
-            Self::Key(message) => message,
+            Self::Key(message) | Self::BadRequest(message) => message,
         }
     }
 }
