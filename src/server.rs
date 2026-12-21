@@ -393,6 +393,7 @@ fn recover_owner(args: &[String]) -> Result<String, (u8, String)> {
         .transaction()
         .map_err(|_| (1, "could not recover owner".into()))?;
     store::clear_all_login_locks(&tx).map_err(|_| (1, "could not recover owner".into()))?;
+    store::clear_all_pending_auth(&tx).map_err(|_| (1, "could not recover owner".into()))?;
     tx.execute(
         "UPDATE FW_AuthConfig SET owner_email=? WHERE id=1",
         [&email],

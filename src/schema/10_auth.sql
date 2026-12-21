@@ -107,6 +107,8 @@ CREATE TABLE FW_SsoLinkAllow (
     expires_at INTEGER NOT NULL,
     used_at INTEGER
 ) STRICT;
+CREATE UNIQUE INDEX FW_SsoLinkAllow_expected_active
+    ON FW_SsoLinkAllow(expected_email) WHERE used_at IS NULL;
 CREATE TABLE FW_LinkIntent (
     account_id INTEGER PRIMARY KEY REFERENCES FW_Account(id),
     provider TEXT NOT NULL CHECK(provider IN ('access', 'oidc')),

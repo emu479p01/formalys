@@ -322,6 +322,7 @@ pub fn lookup_session(db: &Connection, token: &str) -> rusqlite::Result<Option<S
     };
     if !account.enabled {
         delete_session(db, token)?;
+        clear_pending_auth(db, account_id)?;
         return Ok(None);
     }
     let Some(via) = SessionVia::parse(&via) else {
@@ -659,6 +660,46 @@ pub fn link_allow(db: &Connection, account_id: i64) -> rusqlite::Result<Option<(
         |r| Ok((r.get(0)?, r.get(1)?)),
     )
     .optional()
+}
+
+pub fn link_allow_by_email(db: &Connection, email: &str) -> rusqlite::Result<Option<i64>> {
+    let now = now();
+    db.query_row(
+        "SELECT a.account_id FROM FW_SsoLinkAllow a
+         JOIN FW_Account acc ON acc.id=a.account_id
+         WHERE a.expected_email=? AND a.used_at IS NULL AND a.expires_at>? AND acc.enabled=1",
+        params![email, now],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+pub fn active_allow_email_taken(
+    db: &Connection,
+    email: &str,
+    account_id: i64,
+) -> rusqlite::Result<bool> {
+    let now = now();
+    let found: Option<i64> = db
+        .query_row(
+            "SELECT account_id FROM FW_SsoLinkAllow WHERE expected_email=? AND used_at IS NULL AND expires_at>? AND account_id!=?",
+            params![email, now, account_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(found.is_some())
+}
+
+pub fn clear_pending_auth(db: &Connection, account_id: i64) -> rusqlite::Result<()> {
+    db.execute("DELETE FROM FW_LinkIntent WHERE account_id=?", [account_id])?;
+    db.execute("DELETE FROM FW_OidcLogin WHERE account_id=?", [account_id])?;
+    Ok(())
+}
+
+pub fn clear_all_pending_auth(db: &Connection) -> rusqlite::Result<()> {
+    db.execute("DELETE FROM FW_LinkIntent", [])?;
+    db.execute("DELETE FROM FW_OidcLogin", [])?;
+    Ok(())
 }
 
 pub fn link_intent(db: &Connection, account_id: i64) -> rusqlite::Result<Option<String>> {

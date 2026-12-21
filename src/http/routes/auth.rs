@@ -366,6 +366,9 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<
             .db(move |db| {
                 let account_id = store::lookup_session(db, &token)?.map(|s| s.account.id);
                 store::delete_session(db, &token)?;
+                if let Some(account_id) = account_id {
+                    store::clear_pending_auth(db, account_id)?;
+                }
                 store::audit(db, account_id, "logout", "success");
                 Ok(())
             })
@@ -505,7 +508,7 @@ struct StartQuery {
 async fn oidc_start(
     State(state): State<AppState>,
     MaybeCaller(caller): MaybeCaller,
-    via: RequestVia,
+    _via: RequestVia,
     Query(query): Query<StartQuery>,
 ) -> ApiResult<Response> {
     let config = load_config(&state).await?;
@@ -515,7 +518,17 @@ async fn oidc_start(
         let Some(caller) = caller.as_ref() else {
             return Err(ApiError::unauthenticated());
         };
-        auth::fresh_sign_in(caller, via.0)?;
+        let account_id = caller.account_id;
+        let intent = state
+            .db(move |db| Ok(store::link_intent(db, account_id)?))
+            .await?;
+        if intent.as_deref() != Some("oidc") {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "reauth_required",
+                "Sign in again to continue",
+            ));
+        }
     }
     let state_token = crypto::random_token().map_err(|_| ApiError::internal())?;
     let nonce = crypto::random_token().map_err(|_| ApiError::internal())?;
@@ -655,12 +668,25 @@ async fn oidc_callback(
         iat: identity.auth_time,
     };
     let caller = if purpose == "link" {
-        account_id.map(|id| Caller {
-            account_id: id,
-            email: String::new(),
-            is_owner: false,
-            signed_in_at: crypto::now(),
-        })
+        let Some(id) = account_id else {
+            return Ok(fail(ApiError::unauthenticated()));
+        };
+        let enabled = state
+            .db(move |db| {
+                Ok(store::account_by_id(db, id)?
+                    .filter(|account| account.enabled)
+                    .map(|account| Caller {
+                        account_id: account.id,
+                        email: account.email,
+                        is_owner: false,
+                        signed_in_at: crypto::now(),
+                    }))
+            })
+            .await?;
+        match enabled {
+            Some(caller) => Some(caller),
+            None => return Ok(fail(ApiError::unauthenticated())),
+        }
     } else {
         None
     };
@@ -701,8 +727,42 @@ fn bind_sso(
     incoming: Option<&str>,
 ) -> ApiResult<String> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if let Some(old) = incoming {
-        store::delete_session(&tx, old)?;
+    let via = if provider == "access" {
+        SessionVia::Access
+    } else {
+        SessionVia::Oidc
+    };
+    if let Some(caller) = caller
+        && store::link_intent(&tx, caller.account_id)?.as_deref() == Some(provider)
+    {
+        let account = store::account_by_id(&tx, caller.account_id)?
+            .filter(|account| account.enabled)
+            .ok_or_else(ApiError::unauthenticated)?;
+        if store::identity_account(&tx, &identity.issuer, &identity.subject)?.is_some() {
+            store::audit(&tx, Some(account.id), "sso.link", "denied");
+            tx.commit()?;
+            return Err(ApiError::conflict(
+                "identity_taken",
+                "That identity is already linked",
+            ));
+        }
+        attach_identity(&tx, account.id, identity, provider)?;
+        tx.execute(
+            "DELETE FROM FW_LinkIntent WHERE account_id=?",
+            [account.id],
+        )?;
+        if let Some(old) = incoming {
+            store::delete_session(&tx, old)?;
+        }
+        let token = store::create_session(
+            &tx,
+            account.id,
+            via,
+            Some(&identity.issuer),
+            Some(&identity.subject),
+        )?;
+        tx.commit()?;
+        return Ok(token);
     }
     if let Some(account_id) = store::identity_account(&tx, &identity.issuer, &identity.subject)? {
         let account =
@@ -716,11 +776,9 @@ fn bind_sso(
             "UPDATE FW_Identity SET email=? WHERE issuer=? AND subject=?",
             params![identity.email, identity.issuer, identity.subject],
         )?;
-        let via = if provider == "access" {
-            SessionVia::Access
-        } else {
-            SessionVia::Oidc
-        };
+        if let Some(old) = incoming {
+            store::delete_session(&tx, old)?;
+        }
         let token = store::create_session(
             &tx,
             account_id,
@@ -738,48 +796,18 @@ fn bind_sso(
         tx.commit()?;
         return Ok(token);
     }
-    if let Some(caller) = caller
-        && (store::link_intent(&tx, caller.account_id)?.as_deref() == Some(provider)
-            || purpose_link_ok(&tx, caller.account_id, provider)?)
-    {
-        attach_identity(&tx, caller.account_id, identity, provider)?;
-        tx.execute(
-            "DELETE FROM FW_LinkIntent WHERE account_id=?",
-            [caller.account_id],
-        )?;
-        let via = if provider == "access" {
-            SessionVia::Access
-        } else {
-            SessionVia::Oidc
-        };
-        let token = store::create_session(
-            &tx,
-            caller.account_id,
-            via,
-            Some(&identity.issuer),
-            Some(&identity.subject),
-        )?;
-        tx.commit()?;
-        return Ok(token);
-    }
-    if let Some(account) = store::account_by_email(&tx, &identity.email)?
-        && let Some((expected, _)) = store::link_allow(&tx, account.id)?
-        && expected == identity.email
-        && account.enabled
-    {
-        attach_identity(&tx, account.id, identity, provider)?;
+    if let Some(account_id) = store::link_allow_by_email(&tx, &identity.email)? {
+        attach_identity(&tx, account_id, identity, provider)?;
         tx.execute(
             "UPDATE FW_SsoLinkAllow SET used_at=? WHERE account_id=?",
-            params![crypto::now(), account.id],
+            params![crypto::now(), account_id],
         )?;
-        let via = if provider == "access" {
-            SessionVia::Access
-        } else {
-            SessionVia::Oidc
-        };
+        if let Some(old) = incoming {
+            store::delete_session(&tx, old)?;
+        }
         let token = store::create_session(
             &tx,
-            account.id,
+            account_id,
             via,
             Some(&identity.issuer),
             Some(&identity.subject),
@@ -790,14 +818,6 @@ fn bind_sso(
     store::audit(&tx, None, "sso.unlinked", "denied");
     tx.commit()?;
     Err(unlinked())
-}
-
-fn purpose_link_ok(
-    db: &rusqlite::Connection,
-    account_id: i64,
-    provider: &str,
-) -> rusqlite::Result<bool> {
-    Ok(store::link_intent(db, account_id)?.as_deref() == Some(provider))
 }
 
 fn attach_identity(
@@ -1101,6 +1121,7 @@ async fn change_password(
                 params![password_hash, account_id],
             )?;
             store::delete_account_sessions(&tx, account_id)?;
+            store::clear_pending_auth(&tx, account_id)?;
             let token = store::create_session(&tx, account_id, SessionVia::Password, None, None)?;
             store::audit_via(
                 &tx,
@@ -1164,6 +1185,8 @@ async fn transfer_owner(
             )?;
             store::delete_account_sessions(&tx, owner_id)?;
             store::delete_account_sessions(&tx, target.id)?;
+            store::clear_pending_auth(&tx, owner_id)?;
+            store::clear_pending_auth(&tx, target.id)?;
             store::audit(&tx, Some(owner_id), "owner.transfer", "success");
             tx.commit()?;
             Ok(())
@@ -1275,6 +1298,7 @@ async fn put_sign_in_policy(
                         }
                     } else if config.access_enabled {
                         store::delete_sso_sessions(&tx)?;
+                        store::clear_all_pending_auth(&tx)?;
                     }
                     config.access_enabled = enabled;
                 }
@@ -1308,6 +1332,7 @@ async fn put_sign_in_policy(
                         }
                     } else if config.oidc_enabled {
                         store::delete_sso_sessions(&tx)?;
+                        store::clear_all_pending_auth(&tx)?;
                     }
                     config.oidc_enabled = enabled;
                 }
@@ -1581,6 +1606,12 @@ async fn allow_sso_link(
             };
             if !account.enabled {
                 return Err(ApiError::not_found());
+            }
+            if store::active_allow_email_taken(db, &email, id)? {
+                return Err(ApiError::conflict(
+                    "link_email_taken",
+                    "That expected email is already allowed for another account",
+                ));
             }
             db.execute(
                 "INSERT INTO FW_SsoLinkAllow(account_id, expected_email, expires_at, used_at) VALUES(?,?,?,NULL)

@@ -754,3 +754,212 @@ async fn switching_sso_off_ends_sso_sessions_and_keeps_password_sessions() {
     let pw_me = send(&app, "GET", "/api/me", None, Some(&password), None).await;
     assert_eq!(pw_me.status, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn link_intent_runs_before_sign_in_and_failed_link_keeps_the_session() {
+    let (issuer, dir, app, cookie) = ready_access("link-intent").await;
+    let owner_token = issuer.issue(access_claims(&issuer.issuer, AUD, OWNER, "access-owner"));
+    link_provider(&app, &cookie, "access").await;
+    let linked = send(
+        &app,
+        "POST",
+        "/api/auth/access/session",
+        Some(json!({})),
+        Some(&cookie),
+        Some(&owner_token),
+    )
+    .await;
+    assert_eq!(
+        linked.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&linked.body)
+    );
+    let cookie = login_owner(&app).await;
+
+    let invite = send(
+        &app,
+        "POST",
+        "/api/invites",
+        Some(json!({"email": "peer@example.test"})),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(
+        invite.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&invite.body)
+    );
+    let invite_token = invite.json()["token"].as_str().unwrap().to_string();
+    let accepted = send(
+        &app,
+        "POST",
+        "/api/invites/accept",
+        Some(json!({"token": invite_token, "email": "peer@example.test", "password": "peer-password-12"})),
+        None,
+        None,
+    )
+    .await;
+    let peer = accepted.cookie().unwrap();
+    let allow = send(
+        &app,
+        "POST",
+        "/api/system/security/users/2/allow-sso-link",
+        Some(json!({"email": "sso-peer@example.test"})),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(
+        allow.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&allow.body)
+    );
+    let peer_sso = issuer.issue(access_claims(
+        &issuer.issuer,
+        AUD,
+        "sso-peer@example.test",
+        "access-peer",
+    ));
+    let allowed = send(
+        &app,
+        "POST",
+        "/api/auth/access/session",
+        Some(json!({})),
+        None,
+        Some(&peer_sso),
+    )
+    .await;
+    assert_eq!(
+        allowed.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&allowed.body)
+    );
+    let peer_session = allowed.cookie().unwrap();
+    let peer_me = send(
+        &app,
+        "GET",
+        "/api/me",
+        None,
+        Some(&peer_session),
+        Some(&peer_sso),
+    )
+    .await;
+    assert_eq!(peer_me.status, StatusCode::OK);
+    assert_eq!(peer_me.json()["email"], "peer@example.test");
+
+    let started = send(
+        &app,
+        "POST",
+        "/api/account/identities/link",
+        Some(json!({"password": "peer-password-12", "provider": "access"})),
+        Some(&peer),
+        None,
+    )
+    .await;
+    assert_eq!(started.status, StatusCode::OK);
+    let taken = send(
+        &app,
+        "POST",
+        "/api/auth/access/session",
+        Some(json!({})),
+        Some(&peer),
+        Some(&owner_token),
+    )
+    .await;
+    assert_eq!(taken.status, StatusCode::CONFLICT);
+    assert_eq!(taken.json()["code"], "identity_taken");
+    let still = send(&app, "GET", "/api/me", None, Some(&peer), None).await;
+    assert_eq!(still.status, StatusCode::OK);
+    assert_eq!(still.json()["email"], "peer@example.test");
+
+    let failed = send(
+        &app,
+        "POST",
+        "/api/auth/access/session",
+        Some(json!({})),
+        Some(&cookie),
+        Some(&issuer.issue(access_claims(
+            &issuer.issuer,
+            AUD,
+            "nobody@example.test",
+            "access-nobody",
+        ))),
+    )
+    .await;
+    assert_eq!(failed.status, StatusCode::FORBIDDEN);
+    let owner_still = send(&app, "GET", "/api/me", None, Some(&cookie), None).await;
+    assert_eq!(owner_still.status, StatusCode::OK);
+
+    let db = dir.path().join("web.db");
+    let status = std::process::Command::new("python3")
+        .args([
+            "-c",
+            "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('update FW_Session set signed_in_at=1'); c.commit()",
+            db.to_str().unwrap(),
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[tokio::test]
+async fn oidc_link_uses_intent_after_a_stale_password_session() {
+    let issuer = Loopback::start();
+    let dir = Dir::new("oidc-stale-link");
+    init_local_password(dir.path());
+    install_loopback_client(dir.path());
+    let app = app(dir.path());
+    let cookie = login_owner(&app).await;
+    enable_oidc(&app, &cookie, &issuer.issuer).await;
+    let db = dir.path().join("web.db");
+    let status = std::process::Command::new("python3")
+        .args([
+            "-c",
+            "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('update FW_Session set signed_in_at=1'); c.commit()",
+            db.to_str().unwrap(),
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    link_provider(&app, &cookie, "oidc").await;
+    let start = send(
+        &app,
+        "GET",
+        "/api/auth/oidc/start?link=1",
+        None,
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(
+        start.status,
+        StatusCode::TEMPORARY_REDIRECT,
+        "{}",
+        String::from_utf8_lossy(&start.body)
+    );
+    send(
+        &app,
+        "POST",
+        "/api/logout",
+        Some(json!({})),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    let leftover = std::process::Command::new("python3")
+        .args([
+            "-c",
+            "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute('select count(*) from FW_LinkIntent').fetchone()[0]); print(c.execute('select count(*) from FW_OidcLogin').fetchone()[0])",
+            db.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&leftover.stdout);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines, ["0", "0"], "{text}");
+}
