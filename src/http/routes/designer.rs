@@ -76,6 +76,21 @@ fn grant_for(state: &AppState, _db: &Connection, account_id: i64, app: &str, own
     }
 }
 
+fn require_designer(state: &AppState, db: &Connection, caller: &Caller) -> ApiResult<()> {
+    if caller.is_owner {
+        return Ok(());
+    }
+    let stored = store(state).load(db)?;
+    let allowed = stored.iter().any(|artifact| {
+        require_design(state, db, caller, &artifact_app(artifact), false).is_ok()
+    });
+    if allowed {
+        Ok(())
+    } else {
+        Err(ApiError::forbidden())
+    }
+}
+
 fn require_design(
     state: &AppState,
     db: &Connection,
@@ -248,9 +263,7 @@ async fn list_artifacts(
     state
         .db(move |db| {
             let registry = load_registry(&db_state, db)?;
-            if !caller.is_owner {
-                return Err(ApiError::forbidden());
-            }
+            require_designer(&db_state, db, &caller)?;
             let stored = store(&db_state).load(db)?;
             let mut rows: Vec<Value> = stored
                 .iter()
@@ -351,8 +364,8 @@ async fn catalog(
             let registry = load_registry(&db_state, db)?;
             if let Some(app) = &query.app {
                 require_design(&db_state, db, &caller, app, false)?;
-            } else if !caller.is_owner {
-                return Err(ApiError::forbidden());
+            } else {
+                require_designer(&db_state, db, &caller)?;
             }
             Ok(Json(json!({
                 "catalog": catalog_value(&registry),
@@ -438,9 +451,7 @@ async fn capabilities(State(state): State<AppState>, caller: Caller) -> ApiResul
     let db_state = state.clone();
     state
         .db(move |db| {
-            if !caller.is_owner {
-                return Err(ApiError::forbidden());
-            }
+            require_designer(&db_state, db, &caller)?;
             let stored = store(&db_state).load(db)?;
             let schema: Value = serde_json::from_str(include_str!(
                 "../../../tests/parity/reference/inputs/EMU-schema.json"
@@ -465,9 +476,7 @@ async fn translation_diag(State(state): State<AppState>, caller: Caller) -> ApiR
     let db_state = state.clone();
     state
         .db(move |db| {
-            if !caller.is_owner {
-                return Err(ApiError::forbidden());
-            }
+            require_designer(&db_state, db, &caller)?;
             let registry = load_registry(&db_state, db)?;
             Ok(Json(
                 json!({ "diagnostics": translation_diagnostics(&registry) }),
@@ -530,9 +539,7 @@ async fn snapshot(
     state
         .db(move |db| {
             let registry = load_registry(&db_state, db)?;
-            if !caller.is_owner {
-                return Err(ApiError::forbidden());
-            }
+            require_designer(&db_state, db, &caller)?;
             let stored = store(&db_state).load(db)?;
             let artifacts: Vec<Value> = stored
                 .iter()
@@ -644,14 +651,10 @@ async fn apply_change_set(
             if executable_diff(&stored, &preview.candidate_artifacts) && !caller.is_owner {
                 return Err(ApiError::forbidden());
             }
-            for artifact in &preview.candidate_artifacts {
-                require_design(
-                    &db_state,
-                    db,
-                    &caller,
-                    &artifact_app(artifact),
-                    is_executable_kind(artifact.get("kind").and_then(Value::as_str).unwrap_or("")),
-                )?;
+            if let Some(operations) = change_set.get("operations").and_then(Value::as_array) {
+                for operation in operations {
+                    assert_change_operation(&db_state, db, &caller, operation, &stored)?;
+                }
             }
             let source = change_set
                 .get("source")

@@ -197,6 +197,72 @@ async fn delete_under_another_kind_does_not_remove_executable() {
 }
 
 #[tokio::test]
+async fn customizer_can_apply_plain_change_set_when_executables_exist() {
+    let h = harness();
+    seed(&h).await;
+    let (status, snapshot) = send(&h.app, "GET", "/api/designer/snapshot", customizer(), None).await;
+    assert_eq!(status, StatusCode::OK, "{snapshot}");
+    let change = json!({
+        "version": 1,
+        "baseRevision": snapshot["revision"],
+        "source": "designer",
+        "operations": [{"op":"upsert","kind":"table","name":"SALES_Customer","artifact":{"kind":"table","name":"SALES_Customer","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"},{"name":"note","type":"string"}]}}]
+    });
+    let (status, preview) = send(
+        &h.app,
+        "POST",
+        "/api/designer/change-sets/validate",
+        customizer(),
+        Some(change),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    let (status, applied) = send(
+        &h.app,
+        "POST",
+        "/api/designer/change-sets/apply",
+        customizer(),
+        Some(json!({"previewId": preview["previewId"], "confirmation": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{applied}");
+}
+
+#[tokio::test]
+async fn customizer_capabilities_and_empty_model_delete_are_allowed() {
+    let h = harness();
+    seed(&h).await;
+    let (status, body) = send(
+        &h.app,
+        "PUT",
+        "/api/designer/artifacts/model/sales/Extra",
+        owner(),
+        Some(json!({"layer":"CUS","label":"Extra"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, caps) = send(
+        &h.app,
+        "GET",
+        "/api/designer/capabilities",
+        customizer(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{caps}");
+    assert_eq!(caps["executableChanges"], false);
+    let (status, body) = send(
+        &h.app,
+        "DELETE",
+        "/api/designer/artifacts/model/sales/Extra",
+        customizer(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
 async fn form_cannot_bind_unknown_or_foreign_function_action() {
     let h = harness();
     seed(&h).await;
