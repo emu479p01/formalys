@@ -1,1 +1,80 @@
 -- auth tables. Every system table uses the FW_ prefix and STRICT.
+CREATE TABLE FW_AuthConfig (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    mode TEXT NOT NULL CHECK(mode IN ('local', 'access', 'oidc')),
+    owner_email TEXT NOT NULL CHECK(length(owner_email) > 2),
+    access_issuer TEXT,
+    access_aud TEXT,
+    oidc_issuer TEXT,
+    oidc_client_id TEXT,
+    oidc_secret TEXT,
+    branding_title TEXT NOT NULL DEFAULT 'Formalys'
+) STRICT;
+CREATE TABLE FW_Account (
+    id INTEGER PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE,
+    display_name TEXT NOT NULL,
+    locale TEXT NOT NULL DEFAULT 'en',
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
+    created_at INTEGER NOT NULL DEFAULT(unixepoch())
+) STRICT;
+CREATE TABLE FW_Identity (
+    id INTEGER PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES FW_Account(id),
+    issuer TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    email TEXT NOT NULL,
+    UNIQUE(issuer, subject)
+) STRICT;
+CREATE TABLE FW_Credential (
+    account_id INTEGER PRIMARY KEY REFERENCES FW_Account(id),
+    password_hash TEXT NOT NULL
+) STRICT;
+CREATE TABLE FW_PendingClaim (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    email TEXT NOT NULL,
+    setup_hash BLOB,
+    setup_expires_at INTEGER,
+    setup_failures INTEGER NOT NULL DEFAULT 0 CHECK(setup_failures >= 0)
+) STRICT;
+CREATE TABLE FW_InstanceOwner (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    account_id INTEGER NOT NULL UNIQUE REFERENCES FW_Account(id)
+) STRICT;
+CREATE TABLE FW_Session (
+    id INTEGER PRIMARY KEY,
+    token_hash BLOB NOT NULL UNIQUE,
+    account_id INTEGER NOT NULL REFERENCES FW_Account(id),
+    signed_in_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    identity_issuer TEXT,
+    identity_subject TEXT
+) STRICT;
+CREATE TABLE FW_Invite (
+    id INTEGER PRIMARY KEY,
+    email TEXT NOT NULL,
+    token_hash BLOB NOT NULL UNIQUE,
+    created_by INTEGER NOT NULL REFERENCES FW_Account(id),
+    expires_at INTEGER NOT NULL,
+    accepted_at INTEGER,
+    accepted_account_id INTEGER REFERENCES FW_Account(id)
+) STRICT;
+CREATE TABLE FW_LoginLock (
+    email TEXT PRIMARY KEY,
+    failures INTEGER NOT NULL,
+    last_failure_at INTEGER NOT NULL,
+    locked_until INTEGER
+) STRICT;
+CREATE TABLE FW_OidcLogin (
+    state TEXT PRIMARY KEY,
+    nonce TEXT NOT NULL,
+    verifier TEXT NOT NULL,
+    expires_at INTEGER NOT NULL
+) STRICT;
+CREATE TABLE FW_AuthAudit (
+    id INTEGER PRIMARY KEY,
+    recorded_at INTEGER NOT NULL DEFAULT(unixepoch()),
+    account_id INTEGER,
+    operation TEXT NOT NULL,
+    outcome TEXT NOT NULL CHECK(outcome IN ('success', 'denied', 'failed'))
+) STRICT;
