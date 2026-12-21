@@ -67,7 +67,7 @@ fn fixture() -> Fixture {
         },
         |tx| {
             tx.execute(
-                "INSERT INTO FW_AuthConfig(id, mode, owner_email) VALUES(1,'local','owner@example.test')",
+                "INSERT INTO FW_AuthConfig(id, owner_email) VALUES(1,'owner@example.test')",
                 [],
             )?;
             tx.execute(
@@ -84,8 +84,8 @@ fn fixture() -> Fixture {
         },
     )
     .unwrap();
-    let owner_token = store::create_session(&db, 1, None, None).unwrap();
-    let other_token = store::create_session(&db, 2, None, None).unwrap();
+    let owner_token = store::create_session(&db, 1, store::SessionVia::Password, None, None).unwrap();
+    let other_token = store::create_session(&db, 2, store::SessionVia::Password, None, None).unwrap();
     let info = InstanceInfo {
         name: "test".into(),
         environment: Environment::Dev,

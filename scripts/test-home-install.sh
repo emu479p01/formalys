@@ -14,7 +14,12 @@ umask 077
 work=$(mktemp -d /tmp/formalys-install-test.XXXXXX)
 chmod 700 "$work"
 started_home=""
+serve_pid=""
 cleanup() {
+  if [[ -n ${serve_pid:-} ]]; then
+    kill -TERM "$serve_pid" >/dev/null 2>&1 || true
+    wait "$serve_pid" >/dev/null 2>&1 || true
+  fi
   if [[ -n ${started_home:-} && -x $started_home/formalys-home ]]; then
     (cd -- "$started_home" && ./formalys-home stop) >/dev/null 2>&1 || true
   fi
@@ -39,6 +44,11 @@ password_file="$work/owner-password-test"
 printf 'owner-password-test\n' >"$password_file"
 chmod 600 "$password_file"
 
+have_docker=0
+if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+  have_docker=1
+fi
+
 row_no=0
 for kit in Home Compose; do
   for env in DEV UAT PROD; do
@@ -54,8 +64,11 @@ for kit in Home Compose; do
       export FORMALYS_LISTEN="$listen"
       export FORMALYS_INSTANCE="test${row_no}"
       export FORMALYS_ENV="$env"
+      export FORMALYS_OWNER_EMAIL=owner@example.test
+      unset FORMALYS_PASSWORD_FILE FORMALYS_SETUP_CODE || true
       if [[ $kit == Compose ]]; then
         export FORMALYS_VOLUME="$work/volume-${row_no}-test"
+        mkdir -p -- "$FORMALYS_VOLUME"
       else
         unset FORMALYS_VOLUME || true
       fi
@@ -85,13 +98,37 @@ for kit in Home Compose; do
         [[ $(sha256sum "$legacy/formalys.db") == "$before_sum" ]] || p2_die "row $row_no changed 0.32 folder"
       fi
 
-      init_args=(init --unattended --instance "test${row_no}" --env "$env" --origin "$origin" --owner-email owner@example.test)
-      if [[ $cred == password ]]; then
-        init_args+=(--password-file "$password_file")
+      if [[ $kit == Compose ]]; then
+        if [[ $cred == password ]]; then
+          export FORMALYS_PASSWORD_FILE="$password_file"
+        else
+          export FORMALYS_SETUP_CODE=1
+        fi
+        (cd -- "$pkg" && ./entrypoint.sh serve) >"$work/init.out" 2>"$work/init.err" &
+        serve_pid=$!
+        started_home=$pkg
+        ready=0
+        for _ in $(seq 1 80); do
+          if p2_curl "$origin" "$state/tls/ca.crt" -o /dev/null "$origin/api/health" 2>/dev/null; then
+            ready=1
+            break
+          fi
+          sleep 0.25
+        done
+        [[ $ready == 1 ]] || p2_die "row $row_no entrypoint serve did not become ready"
+        init_out=$(cat "$work/init.out")
       else
-        init_args+=(--setup-code)
+        init_args=(init --unattended --instance "test${row_no}" --env "$env" --origin "$origin" --owner-email owner@example.test)
+        if [[ $cred == password ]]; then
+          init_args+=(--password-file "$password_file")
+        else
+          init_args+=(--setup-code)
+        fi
+        init_out=$("$pkg/formalys-home" "${init_args[@]}")
+        started_home=$pkg
+        "$pkg/formalys-home" start >/dev/null
       fi
-      init_out=$("$pkg/formalys-home" "${init_args[@]}")
+
       p2_no_demo "$state/web.db" >/dev/null
       "$pkg/formalys-web" instance check --state-dir "$state" >/dev/null
       read -r owners pending <<<"$(p2_owner_state "$state/web.db")"
@@ -102,8 +139,6 @@ for kit in Home Compose; do
         [[ $owners == 0 && $pending == owner@example.test ]] || p2_die "row $row_no setup-code claim is not pending"
       fi
 
-      started_home=$pkg
-      "$pkg/formalys-home" start >/dev/null
       if [[ $cred == password ]]; then
         code=$(p2_curl "$origin" "$state/tls/ca.crt" \
           -o "$work/login.json" -w '%{http_code}' \
@@ -111,6 +146,7 @@ for kit in Home Compose; do
           --data '{"email":"owner@example.test","password":"owner-password-test"}' \
           "$origin/api/login")
         [[ $code == 200 ]] || p2_die "row $row_no password login failed ($code)"
+        p2_secret_scan "owner-password-test" "$state/log/serve.log" "$work/login.json"
       else
         setup_code=$(printf '%s\n' "$init_out" | awk '/setup code:/{print $3}')
         code=$(p2_curl "$origin" "$state/tls/ca.crt" \
@@ -119,9 +155,17 @@ for kit in Home Compose; do
           --data "{\"code\":\"$setup_code\",\"email\":\"owner@example.test\",\"password\":\"owner-password-test\"}" \
           "$origin/api/setup/complete")
         [[ $code == 200 ]] || p2_die "row $row_no setup complete failed ($code)"
+        p2_secret_scan "$setup_code" "$state/log/serve.log"
       fi
 
-      "$pkg/formalys-home" stop >/dev/null
+      if [[ $kit == Compose ]]; then
+        kill -TERM "$serve_pid" >/dev/null 2>&1 || true
+        wait "$serve_pid" >/dev/null 2>&1 || true
+        serve_pid=""
+        (cd -- "$pkg" && ./formalys-home stop) >/dev/null 2>&1 || true
+      else
+        "$pkg/formalys-home" stop >/dev/null
+      fi
       started_home=""
       "$pkg/formalys-home" start >/dev/null
       started_home=$pkg
@@ -134,6 +178,8 @@ for kit in Home Compose; do
 import json,sys
 d=json.load(open(sys.argv[1]))
 assert d.get("required") is False
+assert "mode" not in d
+assert d.get("signIn",{}).get("password") is True
 PY
 
       p2_curl "$origin" "$state/tls/ca.crt" \
@@ -151,10 +197,18 @@ PY
 
       "$pkg/formalys-home" stop >/dev/null
       started_home=""
-      p2_pass "install row $row_no $kit $env $cred"
+      if [[ $kit == Compose && $have_docker -eq 0 ]]; then
+        p2_pass "install row $row_no $kit $env $cred (entrypoint only; no Docker engine)"
+      else
+        p2_pass "install row $row_no $kit $env $cred"
+      fi
     done
   done
 done
 [[ $row_no -eq 12 ]] || p2_die "expected 12 install rows, ran $row_no"
 
-echo "test-install: 12 rows ok"
+if (( have_docker )); then
+  echo "test-install: 12 rows ok"
+else
+  echo "test-install: 12 rows ok (Compose rows ran only against the entrypoint; no Docker engine)"
+fi

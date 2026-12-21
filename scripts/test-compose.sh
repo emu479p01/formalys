@@ -24,7 +24,17 @@ p2_pass "archive checksum"
 umask 077
 work=$(mktemp -d /tmp/formalys-compose-test.XXXXXX)
 chmod 700 "$work"
-cleanup() { rm -rf -- "$work"; }
+serve_pid=""
+cleanup() {
+  if [[ -n ${serve_pid:-} ]]; then
+    kill -TERM "$serve_pid" >/dev/null 2>&1 || true
+    wait "$serve_pid" >/dev/null 2>&1 || true
+  fi
+  if [[ -n ${pkg:-} && -x $pkg/formalys-home ]]; then
+    (cd -- "$pkg" && ./formalys-home stop) >/dev/null 2>&1 || true
+  fi
+  rm -rf -- "$work"
+}
 trap cleanup EXIT
 
 mkdir -- "$work/extract"
@@ -65,18 +75,40 @@ grep -F -q "$volume" "$work/legacy.err" || p2_die "refusal did not name the volu
 p2_pass "0.32 volume refused before write"
 rm -f -- "$FORMALYS_HOME/formalys.db"
 
-(cd -- "$pkg" && ./formalys-home init --unattended \
-  --instance "$FORMALYS_INSTANCE" --env "$FORMALYS_ENV" --origin "$FORMALYS_ORIGIN" \
-  --owner-email "$FORMALYS_OWNER_EMAIL" --password-file "$password_file") >/dev/null
+(cd -- "$pkg" && ./entrypoint.sh serve) >"$work/serve.out" 2>"$work/serve.err" &
+serve_pid=$!
+ready=0
+for _ in $(seq 1 80); do
+  if p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" \
+    -o "$work/context.json" "$FORMALYS_ORIGIN/api/context" 2>/dev/null; then
+    ready=1
+    break
+  fi
+  sleep 0.25
+done
+[[ $ready == 1 ]] || p2_die "entrypoint serve did not become ready"
 [[ -f $FORMALYS_HOME/instance.json && -f $FORMALYS_HOME/web.db ]] || p2_die "compose init did not publish ready state"
 [[ ! -e $FORMALYS_HOME/alice-designer.key ]] || p2_die "compose issued an access key"
 p2_no_demo "$FORMALYS_HOME/web.db" >/dev/null
-p2_pass "compose-layout fresh init"
+p2_pass "compose-layout fresh init through the entrypoint"
 
-(cd -- "$pkg" && ./formalys-home start) >/dev/null
-(cd -- "$pkg" && ./formalys-home status) >/dev/null
-(cd -- "$pkg" && ./formalys-home stop) >/dev/null
-(cd -- "$pkg" && ./formalys-home backup) >/dev/null
-p2_pass "compose-layout start, backup and stop"
+code=$(p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" \
+  -c "$work/cookies" -o "$work/login.json" -w '%{http_code}' \
+  -H 'Content-Type: application/json' -H "Origin: $FORMALYS_ORIGIN" \
+  --data '{"email":"owner@example.test","password":"owner-password-test"}' \
+  "$FORMALYS_ORIGIN/api/login")
+[[ $code == 200 ]] || p2_die "compose owner login failed ($code)"
+p2_secret_scan "owner-password-test" "$work/serve.out" "$work/serve.err" "$FORMALYS_HOME/log/serve.log"
 
-echo "test-compose: ok (live Docker was not used)"
+kill -TERM "$serve_pid" >/dev/null 2>&1 || true
+wait "$serve_pid" >/dev/null 2>&1 || true
+serve_pid=""
+(cd -- "$pkg" && ./formalys-home stop) >/dev/null 2>&1 || true
+(cd -- "$pkg" && ./entrypoint.sh backup) >/dev/null
+p2_pass "compose-layout start, login, backup and stop"
+
+if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+  echo "test-compose: ok"
+else
+  echo "test-compose: ok (Compose rows ran only against the entrypoint; no Docker engine)"
+fi

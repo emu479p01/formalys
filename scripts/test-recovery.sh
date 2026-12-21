@@ -16,7 +16,14 @@ source "$script_dir/test-home-common.sh"
 umask 077
 work=$(mktemp -d /tmp/formalys-recovery-test.XXXXXX)
 chmod 700 "$work"
-cleanup() { rm -rf -- "$work"; }
+started=0
+pkg=""
+cleanup() {
+  if (( started )) && [[ -n $pkg ]]; then
+    (cd -- "$pkg" && ./formalys-home stop) >/dev/null 2>&1 || true
+  fi
+  rm -rf -- "$work"
+}
 trap cleanup EXIT
 
 pkg="$work/kit-test"
@@ -39,9 +46,18 @@ chmod 600 "$password_file"
 "$pkg/formalys-home" init --unattended \
   --instance test --env DEV --origin "$FORMALYS_ORIGIN" \
   --owner-email alice.owner@example.test --password-file "$password_file" >/dev/null
+p2_no_demo "$FORMALYS_HOME/web.db" >/dev/null
 
 printf 'payload-test' >"$FORMALYS_HOME/files/note-test"
 chmod 600 "$FORMALYS_HOME/files/note-test"
+printf 'provider-secret-test\n' >"$FORMALYS_HOME/oidc-secret"
+chmod 600 "$FORMALYS_HOME/oidc-secret"
+python3 - "$FORMALYS_HOME/web.db" <<'PY'
+import sqlite3,sys
+db=sqlite3.connect(sys.argv[1])
+db.execute("UPDATE FW_AuthConfig SET oidc_enabled=1, oidc_issuer='https://idp.example.test', oidc_client_id='formalys-test'")
+db.commit()
+PY
 live_before=$(sha256sum "$FORMALYS_HOME/web.db")
 "$pkg/formalys-home" backup >"$work/backup.out"
 backup=$(awk '/^backup:/{print $2}' "$work/backup.out")
@@ -49,15 +65,13 @@ name=$(basename -- "$backup")
 [[ -f $backup/files/note-test ]] || p2_die "backup omitted files/"
 [[ ! -e $backup/encryption.key ]] || p2_die "backup contained the encryption key"
 grep -q provider_secret_files "$backup/manifest.json" || p2_die "manifest omitted provider secret exclusion"
-printf 'provider-secret-test\n' >"$FORMALYS_HOME/oidc.secret"
-chmod 600 "$FORMALYS_HOME/oidc.secret"
-"$pkg/formalys-home" backup >"$work/backup-secret.out"
-secret_backup=$(awk '/^backup:/{print $2}' "$work/backup-secret.out")
-[[ ! -e $secret_backup/oidc.secret ]] || p2_die "backup contained a provider secret file"
+[[ ! -e $backup/oidc-secret ]] || p2_die "backup contained a provider secret file"
+p2_secret_scan "owner-password-test" "$backup/manifest.json" "$backup/web.db" "$work/backup.out"
+p2_secret_scan "provider-secret-test" "$backup/manifest.json" "$backup/web.db" "$backup/config"
 p2_pass "backup set includes files and key ID only"
 
 "$pkg/formalys-home" verify-backup "$name" >/dev/null
-p2_pass "verify-backup"
+p2_pass "verify-backup accepts an owner email containing alice"
 
 cp -- "$backup/web.db" "$work/web.db.bak"
 printf 'x' >>"$backup/web.db"
@@ -75,7 +89,8 @@ fi
 mv -- "$work/encryption.key.saved" "$FORMALYS_HOME/encryption.key"
 p2_pass "missing key refused"
 
-"$pkg/formalys-home" recover "$name" >/dev/null
+"$pkg/formalys-home" recover "$name" >"$work/recover.out"
+grep -q 'SSO is off after recovery' "$work/recover.out" || p2_die "recovery did not explain that SSO is off"
 [[ -f $FORMALYS_HOME/recovered/$name/web.db ]] || p2_die "recover did not publish a copy"
 [[ $(sha256sum "$FORMALYS_HOME/web.db") == "$live_before" ]] || p2_die "recover changed the live database"
 python3 - "$FORMALYS_HOME/recovered/$name/web.db" <<'PY'
@@ -84,8 +99,46 @@ db=sqlite3.connect(sys.argv[1])
 tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
 assert "FW_Session" in tables
 assert db.execute("SELECT count(*) FROM FW_Session").fetchone()[0]==0
+row=db.execute("SELECT access_enabled, oidc_enabled FROM FW_AuthConfig WHERE id=1").fetchone()
+assert row==(0,0)
 PY
 p2_pass "recover leaves live database unchanged"
+
+# Restore the recovered set onto a second machine directory and sign in.
+machine_b="$work/machine-b-test"
+mkdir -p -- "$machine_b"
+cp -a -- "$FORMALYS_HOME/recovered/$name/." "$machine_b/"
+install -m 0600 "$FORMALYS_HOME/encryption.key" "$machine_b/encryption.key"
+install -m 0600 "$FORMALYS_HOME/encryption.key-id" "$machine_b/encryption.key-id"
+mkdir -p -- "$machine_b/tls" "$machine_b/files" "$machine_b/run" "$machine_b/log" "$machine_b/backups"
+cp -a -- "$FORMALYS_HOME/tls/." "$machine_b/tls/"
+[[ ! -e $machine_b/oidc-secret ]] || p2_die "restored machine still has a provider secret"
+export FORMALYS_HOME="$machine_b"
+started=1
+"$pkg/formalys-home" start >/dev/null
+code=$(p2_curl "$FORMALYS_ORIGIN" "$machine_b/tls/ca.crt" \
+  -c "$work/cookies" -o "$work/login.json" -w '%{http_code}' \
+  -H 'Content-Type: application/json' -H "Origin: $FORMALYS_ORIGIN" \
+  --data '{"email":"alice.owner@example.test","password":"owner-password-test"}' \
+  "$FORMALYS_ORIGIN/api/login")
+[[ $code == 200 ]] || p2_die "restored owner login failed ($code)"
+code=$(p2_curl "$FORMALYS_ORIGIN" "$machine_b/tls/ca.crt" \
+  -b "$work/cookies" -o "$work/me.json" -w '%{http_code}' \
+  "$FORMALYS_ORIGIN/api/me")
+[[ $code == 200 ]] || p2_die "restored owner session failed ($code)"
+code=$(p2_curl "$FORMALYS_ORIGIN" "$machine_b/tls/ca.crt" \
+  -o "$work/oidc.json" -w '%{http_code}' \
+  "$FORMALYS_ORIGIN/api/auth/oidc/start")
+[[ $code == 409 ]] || p2_die "SSO was not refused after recovery ($code)"
+python3 - "$work/oidc.json" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1]))
+assert d.get("code")=="sso_disabled"
+assert "not enabled" in d.get("error","")
+PY
+"$pkg/formalys-home" stop >/dev/null
+started=0
+p2_pass "backup restored on a second machine signs in with the same owner"
 
 [[ ! -e $FORMALYS_HOME/alice-designer.key ]] || p2_die "designer key exists"
 p2_pass "no alice-designer.key"

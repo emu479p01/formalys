@@ -23,6 +23,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
+p2_refuse_build_override "$repo/scripts/package-home.sh"
+p2_refuse_build_override "$repo/scripts/package-compose.sh"
+p2_refuse_build_override "$repo/scripts/release-sign.sh"
+p2_pass "packaging and signing refuse a build-time override"
+
 if [[ $# -eq 0 ]]; then
   openssl genpkey -algorithm ED25519 -out "$work/private.pem"
   chmod 600 "$work/private.pem"
@@ -136,12 +141,8 @@ import json,sys
 p=json.load(open(sys.argv[1])); assert p["current"] != sys.argv[2] and p["pending"] is None
 PY
 p2_pass "rollback"
-"$pkg/formalys-home" stop >/dev/null
-"$pkg/formalys-home" update-apply "$b" >/dev/null
-"$pkg/formalys-home" start >/dev/null
-p2_pass "reapplied $b"
 
-# Browser-initiated update and rollback (T18).
+# Browser-initiated update and rollback (T18). Current version is 1.0.0.
 p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" \
   -c "$work/cookies" -o /dev/null \
   -H 'Content-Type: application/json' -H "Origin: $FORMALYS_ORIGIN" \
@@ -159,6 +160,62 @@ code=$(p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" \
   --data-binary @"$bundle" "$FORMALYS_ORIGIN/api/updates/upload")
 [[ $code == 202 ]] || p2_die "browser upload failed ($code)"
 p2_pass "browser upload"
+
+uid=$(python3 -c 'import time,secrets; print("%d-%s"%(int(time.time()), secrets.token_hex(16)))')
+code=$(p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" \
+  -b "$work/cookies" -o "$work/apply.json" -w '%{http_code}' \
+  -H "Origin: $FORMALYS_ORIGIN" -H "X-Formalys-Update-Id: $uid" \
+  -H 'Content-Type: application/json' \
+  --data "{\"version\":\"$b\",\"if_current\":\"1.0.0\",\"confirm\":true}" \
+  "$FORMALYS_ORIGIN/api/updates/apply")
+[[ $code == 202 ]] || p2_die "browser apply failed ($code)"
+ready=0
+for _ in $(seq 1 80); do
+  if p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" -o /dev/null "$FORMALYS_ORIGIN/api/health" 2>/dev/null; then
+    ready=1
+    break
+  fi
+  sleep 0.25
+done
+[[ $ready == 1 ]] || p2_die "browser apply did not bring the service back"
+python3 - "$FORMALYS_HOME/current.json" "$b" <<'PY'
+import json,sys
+p=json.load(open(sys.argv[1])); assert p['current']==sys.argv[2] and p['pending'] is None
+PY
+p2_pass "browser apply to $b"
+
+p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" \
+  -c "$work/cookies" -o /dev/null \
+  -H 'Content-Type: application/json' -H "Origin: $FORMALYS_ORIGIN" \
+  --data '{"email":"owner@example.test","password":"owner-password-test"}' \
+  "$FORMALYS_ORIGIN/api/login"
+uid=$(python3 -c 'import time,secrets; print("%d-%s"%(int(time.time()), secrets.token_hex(16)))')
+code=$(p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" \
+  -b "$work/cookies" -o "$work/rollback.json" -w '%{http_code}' \
+  -H "Origin: $FORMALYS_ORIGIN" -H "X-Formalys-Update-Id: $uid" \
+  -H 'Content-Type: application/json' \
+  --data "{\"version\":\"1.0.0\",\"if_current\":\"$b\",\"confirm\":true}" \
+  "$FORMALYS_ORIGIN/api/updates/rollback")
+[[ $code == 202 ]] || p2_die "browser rollback failed ($code)"
+ready=0
+for _ in $(seq 1 80); do
+  if p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" -o /dev/null "$FORMALYS_ORIGIN/api/health" 2>/dev/null; then
+    ready=1
+    break
+  fi
+  sleep 0.25
+done
+[[ $ready == 1 ]] || p2_die "browser rollback did not bring the service back"
+python3 - "$FORMALYS_HOME/current.json" "$b" <<'PY'
+import json,sys
+p=json.load(open(sys.argv[1])); assert p["current"] != sys.argv[2] and p["pending"] is None
+PY
+p2_pass "browser rollback"
+
+"$pkg/formalys-home" stop >/dev/null
+"$pkg/formalys-home" update-apply "$b" >/dev/null
+"$pkg/formalys-home" start >/dev/null
+p2_pass "reapplied $b"
 
 "$pkg/formalys-home" update-fetch --file "$bad" >/dev/null
 "$pkg/formalys-home" stop >/dev/null

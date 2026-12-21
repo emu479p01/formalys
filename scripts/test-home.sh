@@ -84,6 +84,19 @@ grep -q 'initialized' "$work/init.out" || p2_die "init did not report initialize
 [[ ! -e $FORMALYS_HOME/alice-designer.key ]] || p2_die "access key was issued"
 p2_no_demo "$FORMALYS_HOME/web.db" >/dev/null
 "$pkg/formalys-web" instance check --state-dir "$FORMALYS_HOME" >/dev/null
+python3 - "$FORMALYS_HOME" <<'PY'
+import os,sys
+root=sys.argv[1]
+for dirpath, _, filenames in os.walk(root):
+    for name in filenames:
+        path=os.path.join(dirpath, name)
+        if name in ("alice-designer.key",) or "inventory" in name.lower():
+            raise SystemExit("fresh install contains %s" % path)
+        if name.endswith((".db", ".json", ".log", "config")):
+            data=open(path, "rb").read().lower()
+            if b"inventory" in data or b"alice-designer" in data:
+                raise SystemExit("fresh install file contains demo data: %s" % path)
+PY
 p2_pass "fresh local init"
 
 started=1
@@ -101,6 +114,31 @@ assert d=={"instance":"test","env":"DEV","origin":sys.argv[2]}
 PY
 p2_pass "public context"
 
+code=$(p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" \
+  -c "$work/cookies" -o "$work/login.json" -w '%{http_code}' \
+  -H 'Content-Type: application/json' -H "Origin: $FORMALYS_ORIGIN" \
+  --data '{"email":"owner@example.test","password":"owner-password-test"}' \
+  "$FORMALYS_ORIGIN/api/login")
+[[ $code == 200 ]] || p2_die "owner login failed ($code)"
+code=$(p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" \
+  -b "$work/cookies" -o "$work/me.json" -w '%{http_code}' \
+  "$FORMALYS_ORIGIN/api/me")
+[[ $code == 200 ]] || p2_die "owner session failed ($code)"
+python3 - "$work/me.json" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1]))
+assert d.get("email")=="owner@example.test"
+assert d.get("isMasterAdmin") is True
+PY
+p2_pass "owner password login"
+
+pid=$("$pkg/formalys-home" status | awk '/^running pid /{print $3}')
+if [[ -n $pid && -r /proc/$pid/cmdline ]]; then
+  tr '\0' ' ' <"/proc/$pid/cmdline" >"$work/cmdline"
+  p2_secret_scan "owner-password-test" "$work/cmdline" "$FORMALYS_HOME/log/serve.log" "$work/init.out"
+fi
+p2_pass "password absent from process arguments and logs"
+
 "$pkg/formalys-home" stop >/dev/null
 started=0
 "$pkg/formalys-home" backup >"$work/backup.out"
@@ -108,8 +146,10 @@ backup=$(awk '/^backup:/{print $2}' "$work/backup.out")
 name=$(basename -- "$backup")
 [[ -f $backup/manifest.json && -f $backup/web.db && -f $backup/config ]] || p2_die "backup set incomplete"
 [[ ! -e $backup/encryption.key ]] || p2_die "backup contained the encryption key"
+[[ ! -e $backup/oidc-secret ]] || p2_die "backup contained a provider secret"
 grep -q key_id "$backup/manifest.json" || p2_die "backup manifest has no key ID"
 grep -q provider_secret_files "$backup/manifest.json" || p2_die "backup manifest does not state provider secret exclusion"
+p2_secret_scan "owner-password-test" "$backup/manifest.json" "$backup/config" "$work/backup.out"
 "$pkg/formalys-home" verify-backup "$name" >/dev/null
 "$pkg/formalys-home" recover "$name" >/dev/null
 p2_pass "backup set, verify and recover"
@@ -125,6 +165,18 @@ export FORMALYS_LISTEN="127.0.0.1:${port2}"
 grep -q 'setup code:' "$work/code.out" || p2_die "setup code was not printed"
 read -r owners pending <<<"$(p2_owner_state "$FORMALYS_HOME/web.db")"
 [[ $owners == 0 && $pending == owner@example.test ]] || p2_die "setup-code claim is not pending"
-p2_pass "local setup-code starts pending"
+setup_code=$(awk '/setup code:/{print $3}' "$work/code.out")
+started=1
+"$pkg/formalys-home" start >/dev/null
+code=$(p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" \
+  -o "$work/setup-complete.json" -w '%{http_code}' \
+  -H 'Content-Type: application/json' -H "Origin: $FORMALYS_ORIGIN" \
+  --data "{\"code\":\"$setup_code\",\"email\":\"owner@example.test\",\"password\":\"owner-password-test\"}" \
+  "$FORMALYS_ORIGIN/api/setup/complete")
+[[ $code == 200 ]] || p2_die "setup complete failed ($code)"
+p2_secret_scan "$setup_code" "$FORMALYS_HOME/log/serve.log"
+"$pkg/formalys-home" stop >/dev/null
+started=0
+p2_pass "local setup-code starts pending and completes"
 
 echo "test-home: ok"
