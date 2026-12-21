@@ -41,10 +41,8 @@ pub fn discover(
     http::validate_discovered_url(&url, loopback_ok).map_err(|_| OidcError)?;
     let body = http.get(&url).map_err(|_| OidcError)?;
     let doc: Discovery = serde_json::from_slice(&body).map_err(|_| OidcError)?;
-    if doc.issuer.trim_end_matches('/') != issuer && doc.issuer != issuer {
-        if doc.issuer.trim_end_matches('/') != issuer {
-            return Err(OidcError);
-        }
+    if doc.issuer.trim_end_matches('/') != issuer {
+        return Err(OidcError);
     }
     http::validate_discovered_url(&doc.authorization_endpoint, loopback_ok)
         .map_err(|_| OidcError)?;
@@ -62,6 +60,7 @@ pub fn discover(
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn authorization_url(
     http: &dyn HttpClient,
     config: &AuthConfig,
@@ -97,6 +96,7 @@ pub fn authorization_url(
     Ok(url.to_string())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn exchange_code(
     http: &dyn HttpClient,
     config: &AuthConfig,

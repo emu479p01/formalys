@@ -148,6 +148,179 @@ async fn expired_setup_code_is_rejected() {
 }
 
 #[tokio::test]
+async fn setup_code_exhaustion_and_reissue_and_short_password() {
+    let dir = Dir::new("setup-exhaust");
+    let code = init_local_code(dir.path());
+    let app = app(dir.path());
+    for _ in 0..10 {
+        let guessed = send(
+            &app,
+            "POST",
+            "/api/setup/complete",
+            Some(json!({"code": "AAAAA-BBBBB", "email": OWNER, "password": PASSWORD})),
+            None,
+            None,
+        )
+        .await;
+        assert!(
+            guessed.status == StatusCode::FORBIDDEN || guessed.status == StatusCode::GONE,
+            "{}",
+            guessed.status
+        );
+    }
+    let exhausted = send(
+        &app,
+        "POST",
+        "/api/setup/complete",
+        Some(json!({"code": code, "email": OWNER, "password": PASSWORD})),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(exhausted.status, StatusCode::GONE);
+    let reissued = run_cmd(&["setup-code", "--state-dir", dir.path().to_str().unwrap()]).unwrap();
+    assert!(!reissued.is_empty());
+    let short = send(
+        &app,
+        "POST",
+        "/api/setup/complete",
+        Some(json!({"code": reissued, "email": OWNER, "password": "short"})),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(short.status, StatusCode::BAD_REQUEST);
+    let done = send(
+        &app,
+        "POST",
+        "/api/setup/complete",
+        Some(json!({"code": reissued, "email": OWNER, "password": PASSWORD})),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        done.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&done.body)
+    );
+}
+
+#[tokio::test]
+async fn change_password_rotates_the_session_and_is_audited() {
+    let dir = Dir::new("change-password");
+    init_local_password(dir.path());
+    let app = app(dir.path());
+    let first = login_owner(&app).await;
+    let second = send(
+        &app,
+        "POST",
+        "/api/login",
+        Some(json!({"email": OWNER, "password": PASSWORD})),
+        None,
+        None,
+    )
+    .await
+    .cookie()
+    .unwrap();
+    let denied = send(
+        &app,
+        "POST",
+        "/api/account/change-password",
+        Some(
+            json!({"currentPassword": "wrong-password-value", "newPassword": "new-correct-horse"}),
+        ),
+        Some(&first),
+        None,
+    )
+    .await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN);
+    let changed = send(
+        &app,
+        "POST",
+        "/api/account/change-password",
+        Some(json!({"currentPassword": PASSWORD, "newPassword": "new-correct-horse"})),
+        Some(&first),
+        None,
+    )
+    .await;
+    assert_eq!(
+        changed.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&changed.body)
+    );
+    let rotated = changed.cookie().expect("rotated session");
+    assert_ne!(rotated, first);
+    let old = send(&app, "GET", "/api/me", None, Some(&first), None).await;
+    assert_eq!(old.status, StatusCode::UNAUTHORIZED);
+    let other = send(&app, "GET", "/api/me", None, Some(&second), None).await;
+    assert_eq!(other.status, StatusCode::UNAUTHORIZED);
+    let me = send(&app, "GET", "/api/me", None, Some(&rotated), None).await;
+    assert_eq!(me.status, StatusCode::OK);
+    assert_eq!(me.json()["capabilities"]["changePassword"], true);
+    let old_login = send(
+        &app,
+        "POST",
+        "/api/login",
+        Some(json!({"email": OWNER, "password": PASSWORD})),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(old_login.status, StatusCode::UNAUTHORIZED);
+    let new_login = send(
+        &app,
+        "POST",
+        "/api/login",
+        Some(json!({"email": OWNER, "password": "new-correct-horse"})),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(new_login.status, StatusCode::OK);
+    let db = dir.path().join("web.db");
+    let out = std::process::Command::new("python3")
+        .args([
+            "-c",
+            "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute(\"select count(*) from FW_AuthAudit where operation='password.change' and outcome='success'\").fetchone()[0]); print(c.execute(\"select count(*) from FW_AuthAudit where operation='password.change' and outcome='denied'\").fetchone()[0])",
+            db.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines, ["1", "1"], "{text}");
+}
+
+#[tokio::test]
+async fn change_password_stays_available_when_sso_is_enabled() {
+    let issuer = Loopback::start();
+    let dir = Dir::new("change-password-sso");
+    init_local_password(dir.path());
+    install_loopback_client(dir.path());
+    let app = app(dir.path());
+    let cookie = login_owner(&app).await;
+    enable_access(&app, &cookie, &issuer.issuer, "formalys-parity-aud").await;
+    let changed = send(
+        &app,
+        "POST",
+        "/api/account/change-password",
+        Some(json!({"currentPassword": PASSWORD, "newPassword": "sso-still-has-password"})),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(
+        changed.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&changed.body)
+    );
+}
+
+#[tokio::test]
 async fn key_login_is_rejected() {
     let dir = Dir::new("key-login");
     init_local_password(dir.path());

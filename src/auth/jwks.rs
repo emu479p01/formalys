@@ -17,7 +17,7 @@ pub struct JwksError;
 #[derive(Clone)]
 struct Cached {
     fetched_at: Instant,
-    last_refresh: Instant,
+    last_unknown_refresh: Option<Instant>,
     keys: HashMap<String, DecodingKey>,
 }
 
@@ -72,10 +72,11 @@ pub fn decoding_key(
         return Ok(key);
     }
     if cache_fresh(jwks_url) {
-        if cooldown_active(jwks_url) {
+        if unknown_cooldown_active(jwks_url) {
             return cached_key(jwks_url, kid, true).ok_or(JwksError);
         }
         refresh(http, jwks_url)?;
+        mark_unknown_refresh(jwks_url);
         return cached_key(jwks_url, kid, true).ok_or(JwksError);
     }
     match refresh(http, jwks_url) {
@@ -95,15 +96,25 @@ fn cache_fresh(jwks_url: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn cooldown_active(jwks_url: &str) -> bool {
+fn unknown_cooldown_active(jwks_url: &str) -> bool {
     cache()
         .lock()
         .ok()
         .and_then(|map| {
-            map.get(jwks_url)
-                .map(|e| e.last_refresh.elapsed() < REFETCH_COOLDOWN)
+            map.get(jwks_url).and_then(|e| {
+                e.last_unknown_refresh
+                    .map(|t| t.elapsed() < REFETCH_COOLDOWN)
+            })
         })
         .unwrap_or(false)
+}
+
+fn mark_unknown_refresh(jwks_url: &str) {
+    if let Ok(mut map) = cache().lock()
+        && let Some(entry) = map.get_mut(jwks_url)
+    {
+        entry.last_unknown_refresh = Some(Instant::now());
+    }
 }
 
 fn cached_key(jwks_url: &str, kid: &str, allow_stale: bool) -> Option<DecodingKey> {
@@ -164,11 +175,12 @@ fn refresh(http: &dyn HttpClient, jwks_url: &str) -> Result<(), JwksError> {
         return Err(JwksError);
     }
     if let Ok(mut map) = cache().lock() {
+        let last_unknown_refresh = map.get(jwks_url).and_then(|prev| prev.last_unknown_refresh);
         map.insert(
             jwks_url.to_string(),
             Cached {
                 fetched_at: Instant::now(),
-                last_refresh: Instant::now(),
+                last_unknown_refresh,
                 keys,
             },
         );

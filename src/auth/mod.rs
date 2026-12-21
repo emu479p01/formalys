@@ -29,7 +29,6 @@ pub struct Caller {
     pub is_owner: bool,
     /// Unix time of the last interactive sign-in, for sensitive operations.
     pub signed_in_at: i64,
-    pub via: SessionVia,
 }
 
 impl<S: Send + Sync> FromRequestParts<S> for Caller {
@@ -47,22 +46,8 @@ fn public_path(path: &str) -> bool {
     matches!(path, "/api/health" | "/api/context")
 }
 
-fn setup_public(path: &str) -> bool {
-    matches!(
-        path,
-        "/api/setup/status"
-            | "/api/setup/complete"
-            | "/api/login"
-            | "/api/logout"
-            | "/api/invites/accept"
-            | "/api/auth/access/session"
-            | "/api/auth/oidc/start"
-            | "/api/auth/oidc/callback"
-    )
-}
-
 enum Resolved {
-    Caller(Caller),
+    Caller(Caller, SessionVia),
     None,
     Cleared,
 }
@@ -74,17 +59,29 @@ pub async fn identify(State(state): State<AppState>, mut req: Request, next: Nex
         return next.run(req).await;
     }
     let headers = req.headers().clone();
-    let config = match state.db(|db| Ok(store::load_config(db)?)).await {
-        Ok(config) => config,
+    let loaded = match state
+        .db(|db| {
+            let config = store::load_config(db)?;
+            let provisioned =
+                store::owner_account_id(db)?.is_some() || store::pending_setup(db)?.is_some();
+            Ok((config, provisioned))
+        })
+        .await
+    {
+        Ok(loaded) => loaded,
         Err(_) => return ApiError::internal().into_response(),
     };
+    let (config, provisioned) = loaded;
     let Some(config) = config else {
-        return ApiError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "not_ready",
-            "Identity is not configured",
-        )
-        .into_response();
+        if provisioned {
+            return ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "not_ready",
+                "Identity is not configured",
+            )
+            .into_response();
+        }
+        return next.run(req).await;
     };
 
     let token = cookie::read_cookie(&headers, cookie::SESSION_COOKIE).map(str::to_string);
@@ -109,16 +106,9 @@ pub async fn identify(State(state): State<AppState>, mut req: Request, next: Nex
             access::verify_assertion(http.as_ref(), &config_clone, &assertion, loopback)
         })
         .await;
-        match verified {
-            Ok(Ok(identity)) => {
-                req.extensions_mut().insert(identity.clone());
-                access_identity = Some(identity);
-            }
-            _ => {
-                if !setup_public(&path) {
-                    return clear_unauth();
-                }
-            }
+        if let Ok(Ok(identity)) = verified {
+            req.extensions_mut().insert(identity.clone());
+            access_identity = Some(identity);
         }
     }
 
@@ -131,8 +121,9 @@ pub async fn identify(State(state): State<AppState>, mut req: Request, next: Nex
             })
             .await;
         match resolved {
-            Ok(Resolved::Caller(caller)) => {
+            Ok(Resolved::Caller(caller, via)) => {
                 req.extensions_mut().insert(caller);
+                req.extensions_mut().insert(via);
             }
             Ok(Resolved::None) => {}
             Ok(Resolved::Cleared) => {
@@ -196,13 +187,15 @@ fn resolve_caller(
             return Ok(Resolved::Cleared);
         }
     }
-    Ok(Resolved::Caller(Caller {
-        account_id: session.account.id,
-        email: session.account.email,
-        is_owner: store::is_owner(db, session.account.id)?,
-        signed_in_at: session.signed_in_at,
-        via: session.via,
-    }))
+    Ok(Resolved::Caller(
+        Caller {
+            account_id: session.account.id,
+            email: session.account.email,
+            is_owner: store::is_owner(db, session.account.id)?,
+            signed_in_at: session.signed_in_at,
+        },
+        session.via,
+    ))
 }
 
 fn clear_unauth() -> Response {
@@ -228,8 +221,8 @@ pub fn require_sso(enabled: bool) -> ApiResult<()> {
     }
 }
 
-pub fn fresh_sign_in(caller: &Caller) -> ApiResult<()> {
-    if caller.via != SessionVia::Password {
+pub fn fresh_sign_in(caller: &Caller, via: SessionVia) -> ApiResult<()> {
+    if via != SessionVia::Password {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "reauth_required",
@@ -245,6 +238,10 @@ pub fn fresh_sign_in(caller: &Caller) -> ApiResult<()> {
             "Sign in again to continue",
         ))
     }
+}
+
+pub fn request_via(parts_via: Option<&SessionVia>) -> SessionVia {
+    parts_via.copied().unwrap_or(SessionVia::Password)
 }
 
 pub fn require_owner(caller: &Caller) -> ApiResult<()> {

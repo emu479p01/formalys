@@ -81,6 +81,13 @@ async fn protected_routes_deny_anonymous_callers() {
     assert_eq!(oidc.status, StatusCode::CONFLICT);
     unauthenticated(&app, "GET", "/api/system/sign-in-policy", None).await;
     unauthenticated(&app, "GET", "/api/account/identities", None).await;
+    unauthenticated(
+        &app,
+        "POST",
+        "/api/account/change-password",
+        Some(json!({"currentPassword": PASSWORD, "newPassword": "new-correct-horse"})),
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -148,4 +155,5 @@ async fn anonymous_logout_clears_the_cookie_without_a_session() {
     let app = app(dir.path());
     let out = send(&app, "POST", "/api/logout", Some(json!({})), None, None).await;
     assert_eq!(out.status, StatusCode::OK);
+    assert!(out.cleared_session());
 }

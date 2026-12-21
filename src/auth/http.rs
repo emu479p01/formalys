@@ -141,10 +141,8 @@ pub fn parse_https_url(url: &str) -> Result<Url, HttpError> {
 }
 
 pub fn validate_discovered_url(url: &str, loopback_ok: bool) -> Result<(), HttpError> {
-    if loopback_ok {
-        if validate_loopback_http(url).is_ok() {
-            return Ok(());
-        }
+    if loopback_ok && validate_loopback_http(url).is_ok() {
+        return Ok(());
     }
     validate_public_https(url)
 }
@@ -193,7 +191,7 @@ fn is_public_ip(ip: IpAddr) -> bool {
 
 fn is_public_v4(ip: Ipv4Addr) -> bool {
     let o = ip.octets();
-    if ip.is_loopback()
+    !(ip.is_loopback()
         || ip.is_private()
         || ip.is_link_local()
         || ip.is_broadcast()
@@ -207,11 +205,7 @@ fn is_public_v4(ip: Ipv4Addr) -> bool {
         || (o[0] == 192 && o[1] == 0 && o[2] == 2)
         || (o[0] == 198 && (o[1] == 18 || o[1] == 19))
         || (o[0] == 198 && o[1] == 51 && o[2] == 100)
-        || (o[0] == 203 && o[1] == 0 && o[2] == 113)
-    {
-        return false;
-    }
-    true
+        || (o[0] == 203 && o[1] == 0 && o[2] == 113))
 }
 
 fn is_public_v6(ip: Ipv6Addr) -> bool {

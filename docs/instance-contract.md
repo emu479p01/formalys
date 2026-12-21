@@ -56,7 +56,8 @@ An error response has a stable code and a user-safe error string.
 | POST /api/auth/access/session | empty JSON object. Access must be enabled. Linked issuer+subject signs in. An unlinked verified identity is told to sign in with a password and link, without revealing whether an account exists |
 | GET /api/auth/oidc/start | OIDC must be enabled. Redirect using state, nonce and PKCE |
 | GET /api/auth/oidc/callback | exchange a valid code once, verify claims, issue a session only for a linked identity, return to the fixed home route |
-| GET /api/me | id, email, displayName, locale, roles, isMasterAdmin and capabilities |
+| GET /api/me | id, email, displayName, locale, roles, isMasterAdmin and capabilities. `capabilities.changePassword` is true because password sign-in stays available |
+| POST /api/account/change-password | signed-in person. Verify `currentPassword`, store `newPassword`, end every session for that account, issue a new password session, audit the change |
 | POST /api/logout | revoke the server session and expire its cookie |
 | GET /api/metadata | app list and runtime metadata filtered by Open and effective object privileges |
 | GET /api/system/sign-in-policy | Master Admin. Current Access and OIDC settings. Secrets are never returned |

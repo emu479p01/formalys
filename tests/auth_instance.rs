@@ -148,6 +148,104 @@ fn nonempty_unrecognized_directory_is_refused() {
 }
 
 #[test]
+fn symlink_and_legacy_database_are_refused() {
+    let dir = Dir::new("symlink");
+    let target = dir.path().join("real");
+    fs::create_dir(&target).unwrap();
+    let link = dir.path().join("state-link");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let pw = dir.path().with_extension("password");
+    write_secret(&pw, PASSWORD);
+    let err = run_cmd(&[
+        "init",
+        "--state-dir",
+        link.to_str().unwrap(),
+        "--instance",
+        "test",
+        "--env",
+        "DEV",
+        "--origin",
+        ORIGIN,
+        "--owner-email",
+        OWNER,
+        "--password-file",
+        pw.to_str().unwrap(),
+    ])
+    .unwrap_err();
+    assert!(err.contains("symlink") || err.contains("refusing"), "{err}");
+
+    let legacy = Dir::new("legacy-db");
+    fs::write(legacy.path().join("web.db"), b"legacy-db").unwrap();
+    let err = run_cmd(&[
+        "init",
+        "--state-dir",
+        legacy.path().to_str().unwrap(),
+        "--instance",
+        "test",
+        "--env",
+        "DEV",
+        "--origin",
+        ORIGIN,
+        "--owner-email",
+        OWNER,
+        "--password-file",
+        pw.to_str().unwrap(),
+    ])
+    .unwrap_err();
+    assert!(err.contains("legacy") || err.contains("refusing"), "{err}");
+    assert_eq!(
+        fs::read(legacy.path().join("web.db")).unwrap(),
+        b"legacy-db"
+    );
+}
+
+#[test]
+fn invalid_email_and_short_password_do_not_create_state() {
+    let dir = Dir::new("validate-first");
+    let pw = dir.path().with_extension("password");
+    write_secret(&pw, "short");
+    let err = run_cmd(&[
+        "init",
+        "--state-dir",
+        dir.path().to_str().unwrap(),
+        "--instance",
+        "test",
+        "--env",
+        "DEV",
+        "--origin",
+        ORIGIN,
+        "--owner-email",
+        OWNER,
+        "--password-file",
+        pw.to_str().unwrap(),
+    ])
+    .unwrap_err();
+    assert!(err.contains("12"), "{err}");
+    assert!(!dir.path().join("web.db").exists());
+    assert!(!dir.path().join("instance.lock").exists());
+}
+
+#[tokio::test]
+async fn missing_auth_config_fails_closed_on_a_provisioned_instance() {
+    let dir = Dir::new("not-ready");
+    init_local_password(dir.path());
+    let app = app(dir.path());
+    let db = dir.path().join("web.db");
+    let status = std::process::Command::new("python3")
+        .args([
+            "-c",
+            "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('delete from FW_AuthConfig'); c.commit()",
+            db.to_str().unwrap(),
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let reply = send(&app, "GET", "/api/me", None, None, None).await;
+    assert_eq!(reply.status, axum::http::StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(reply.json()["code"], "not_ready");
+}
+
+#[test]
 fn setup_code_install_reports_pending_owner() {
     let dir = Dir::new("pending-check");
     let code = init_local_code(dir.path());

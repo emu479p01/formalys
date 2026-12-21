@@ -32,6 +32,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/logout", post(logout))
         .route("/api/me", get(me))
         .route("/api/me/locale", axum::routing::patch(set_locale))
+        .route("/api/account/change-password", post(change_password))
         .route("/api/auth/access/session", post(access_session))
         .route("/api/auth/oidc/start", get(oidc_start))
         .route("/api/auth/oidc/callback", get(oidc_callback))
@@ -105,6 +106,16 @@ impl<S: Send + Sync> FromRequestParts<S> for MaybeAccess {
     }
 }
 
+struct RequestVia(store::SessionVia);
+impl<S: Send + Sync> FromRequestParts<S> for RequestVia {
+    type Rejection = std::convert::Infallible;
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
+        Ok(Self(auth::request_via(
+            parts.extensions.get::<store::SessionVia>(),
+        )))
+    }
+}
+
 fn unlinked() -> ApiError {
     ApiError::new(
         StatusCode::FORBIDDEN,
@@ -121,18 +132,22 @@ async fn setup_status(
     let required = state
         .db(|db| Ok(store::pending_email(db)?.is_some()))
         .await?;
-    let assertion_present = config.access_enabled
+    let mut access_ready = false;
+    if config.access_enabled
         && crate::http::guard::single(
             &req_headers,
             axum::http::HeaderName::from_static("cf-access-jwt-assertion"),
         )
-        .is_some();
+        .is_some()
+    {
+        access_ready = verified_access(&state, &config, &req_headers).await.is_ok();
+    }
     Ok(Json(json!({
         "required": required,
         "branding": {"title": config.branding_title},
         "signIn": {
             "password": true,
-            "access": config.access_enabled && assertion_present,
+            "access": access_ready,
             "oidc": config.oidc_enabled
         }
     })))
@@ -332,7 +347,6 @@ async fn login(
             if let Some(old) = incoming.as_deref() {
                 store::delete_session(db, old)?;
             }
-            store::delete_account_sessions(db, account.id)?;
             let token = store::create_session(db, account.id, SessionVia::Password, None, None)?;
             store::audit_via(db, Some(account.id), Some("password"), "login", "success");
             Ok(token)
@@ -375,7 +389,8 @@ async fn me(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Val
                 "isMasterAdmin": owner,
                 "capabilities": {
                     "invite": owner,
-                    "transferOwner": owner
+                    "transferOwner": owner,
+                    "changePassword": true
                 }
             })))
         })
@@ -485,6 +500,7 @@ struct StartQuery {
 async fn oidc_start(
     State(state): State<AppState>,
     MaybeCaller(caller): MaybeCaller,
+    via: RequestVia,
     Query(query): Query<StartQuery>,
 ) -> ApiResult<Response> {
     let config = load_config(&state).await?;
@@ -494,7 +510,7 @@ async fn oidc_start(
         let Some(caller) = caller.as_ref() else {
             return Err(ApiError::unauthenticated());
         };
-        auth::fresh_sign_in(caller)?;
+        auth::fresh_sign_in(caller, via.0)?;
     }
     let state_token = crypto::random_token().map_err(|_| ApiError::internal())?;
     let nonce = crypto::random_token().map_err(|_| ApiError::internal())?;
@@ -639,7 +655,6 @@ async fn oidc_callback(
             email: String::new(),
             is_owner: false,
             signed_in_at: crypto::now(),
-            via: SessionVia::Password,
         })
     } else {
         None
@@ -718,30 +733,29 @@ fn bind_sso(
         tx.commit()?;
         return Ok(token);
     }
-    if let Some(caller) = caller {
-        if store::link_intent(&tx, caller.account_id)?.as_deref() == Some(provider)
-            || purpose_link_ok(&tx, caller.account_id, provider)?
-        {
-            attach_identity(&tx, caller.account_id, identity, provider)?;
-            tx.execute(
-                "DELETE FROM FW_LinkIntent WHERE account_id=?",
-                [caller.account_id],
-            )?;
-            let via = if provider == "access" {
-                SessionVia::Access
-            } else {
-                SessionVia::Oidc
-            };
-            let token = store::create_session(
-                &tx,
-                caller.account_id,
-                via,
-                Some(&identity.issuer),
-                Some(&identity.subject),
-            )?;
-            tx.commit()?;
-            return Ok(token);
-        }
+    if let Some(caller) = caller
+        && (store::link_intent(&tx, caller.account_id)?.as_deref() == Some(provider)
+            || purpose_link_ok(&tx, caller.account_id, provider)?)
+    {
+        attach_identity(&tx, caller.account_id, identity, provider)?;
+        tx.execute(
+            "DELETE FROM FW_LinkIntent WHERE account_id=?",
+            [caller.account_id],
+        )?;
+        let via = if provider == "access" {
+            SessionVia::Access
+        } else {
+            SessionVia::Oidc
+        };
+        let token = store::create_session(
+            &tx,
+            caller.account_id,
+            via,
+            Some(&identity.issuer),
+            Some(&identity.subject),
+        )?;
+        tx.commit()?;
+        return Ok(token);
     }
     if let Some(account) = store::account_by_email(&tx, &identity.email)?
         && let Some((expected, _)) = store::link_allow(&tx, account.id)?
@@ -972,6 +986,95 @@ async fn accept_invite(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ChangePassword {
+    #[serde(rename = "currentPassword")]
+    current_password: String,
+    #[serde(rename = "newPassword")]
+    new_password: String,
+}
+
+async fn change_password(
+    State(state): State<AppState>,
+    caller: Caller,
+    Json(body): Json<ChangePassword>,
+) -> ApiResult<Response> {
+    if !crypto::password_ok(&body.new_password) {
+        return Err(ApiError::invalid(
+            "password_short",
+            "Password must be at least 12 characters",
+        ));
+    }
+    let account_id = caller.account_id;
+    let stored = state
+        .db(move |db| Ok(store::credential_hash(db, account_id)?))
+        .await?;
+    let Some(stored) = stored else {
+        crypto::dummy_verify_async(body.current_password).await;
+        state
+            .db(move |db| {
+                store::audit_via(
+                    db,
+                    Some(account_id),
+                    Some("password"),
+                    "password.change",
+                    "denied",
+                );
+                Ok(())
+            })
+            .await?;
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "wrong_password",
+            "Current password is incorrect",
+        ));
+    };
+    if !crypto::verify_password_async(body.current_password, stored).await {
+        state
+            .db(move |db| {
+                store::audit_via(
+                    db,
+                    Some(account_id),
+                    Some("password"),
+                    "password.change",
+                    "denied",
+                );
+                Ok(())
+            })
+            .await?;
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "wrong_password",
+            "Current password is incorrect",
+        ));
+    }
+    let password_hash = crypto::hash_password_async(body.new_password)
+        .await
+        .map_err(|_| ApiError::internal())?;
+    let token = state
+        .db(move |db| {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute(
+                "UPDATE FW_Credential SET password_hash=? WHERE account_id=?",
+                params![password_hash, account_id],
+            )?;
+            store::delete_account_sessions(&tx, account_id)?;
+            let token = store::create_session(&tx, account_id, SessionVia::Password, None, None)?;
+            store::audit_via(
+                &tx,
+                Some(account_id),
+                Some("password"),
+                "password.change",
+                "success",
+            );
+            tx.commit()?;
+            Ok(token)
+        })
+        .await?;
+    Ok(session_ok(&token))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct TransferBody {
     email: String,
 }
@@ -979,10 +1082,11 @@ struct TransferBody {
 async fn transfer_owner(
     State(state): State<AppState>,
     caller: Caller,
+    via: RequestVia,
     Json(body): Json<TransferBody>,
 ) -> ApiResult<Response> {
     auth::require_owner(&caller)?;
-    auth::fresh_sign_in(&caller)?;
+    auth::fresh_sign_in(&caller, via.0)?;
     let email = crypto::normalize_email(&body.email)
         .ok_or_else(|| ApiError::invalid("invalid_email", "Enter a valid email"))?;
     let owner_id = caller.account_id;
@@ -1083,10 +1187,11 @@ struct OidcPolicy {
 async fn put_sign_in_policy(
     State(state): State<AppState>,
     caller: Caller,
+    via: RequestVia,
     Json(body): Json<PolicyBody>,
 ) -> ApiResult<Json<Value>> {
     auth::require_owner(&caller)?;
-    auth::fresh_sign_in(&caller)?;
+    auth::fresh_sign_in(&caller, via.0)?;
     let owner_id = caller.account_id;
     if let Some(secret) = body.oidc.as_ref().and_then(|o| o.client_secret.as_deref()) {
         if secret.is_empty() {
@@ -1096,13 +1201,14 @@ async fn put_sign_in_policy(
     }
     let access = body.access;
     let oidc_body = body.oidc;
+    let loopback = crate::auth::http::loopback_allowed(&state.instance.state_dir);
     state
         .db(move |db| {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let mut config = store::load_config(&tx)?.ok_or_else(ApiError::internal)?;
             if let Some(access) = access {
                 if let Some(issuer) = access.issuer {
-                    validate_issuer(&issuer)?;
+                    validate_issuer(&issuer, loopback)?;
                     config.access_issuer = Some(issuer);
                     config.access_tested_at = None;
                 }
@@ -1132,7 +1238,7 @@ async fn put_sign_in_policy(
             }
             if let Some(oidc_body) = oidc_body {
                 if let Some(issuer) = oidc_body.issuer {
-                    validate_issuer(&issuer)?;
+                    validate_issuer(&issuer, loopback)?;
                     config.oidc_issuer = Some(issuer);
                     config.oidc_tested_at = None;
                 }
@@ -1184,10 +1290,14 @@ async fn put_sign_in_policy(
     get_sign_in_policy(State(state), caller).await
 }
 
-fn validate_issuer(issuer: &str) -> ApiResult<()> {
+fn validate_issuer(issuer: &str, loopback_ok: bool) -> ApiResult<()> {
     let url = url::Url::parse(issuer)
         .map_err(|_| ApiError::invalid("invalid_issuer", "Enter an HTTPS issuer URL"))?;
-    if url.scheme() != "https" && url.scheme() != "http" {
+    let scheme_ok = url.scheme() == "https"
+        || (loopback_ok
+            && url.scheme() == "http"
+            && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "::1")));
+    if !scheme_ok {
         return Err(ApiError::invalid(
             "invalid_issuer",
             "Enter an HTTPS issuer URL",
@@ -1211,10 +1321,11 @@ struct TestBody {
 async fn test_sign_in_policy(
     State(state): State<AppState>,
     caller: Caller,
+    via: RequestVia,
     Json(body): Json<TestBody>,
 ) -> ApiResult<Json<Value>> {
     auth::require_owner(&caller)?;
-    auth::fresh_sign_in(&caller)?;
+    auth::fresh_sign_in(&caller, via.0)?;
     let config = load_config(&state).await?;
     let http = crate::auth::http::client_for(&state.instance.state_dir);
     let loopback = crate::auth::http::loopback_allowed(&state.instance.state_dir);
@@ -1223,9 +1334,9 @@ async fn test_sign_in_policy(
     tokio::task::spawn_blocking(move || match provider.as_str() {
         "access" => {
             let issuer = config_clone.access_issuer.as_deref().ok_or(())?;
-            crate::auth::jwks::resolve_jwks_url(http.as_ref(), issuer, true, loopback)
-                .map(|_| ())
-                .map_err(|_| ())
+            let url = crate::auth::jwks::resolve_jwks_url(http.as_ref(), issuer, true, loopback)
+                .map_err(|_| ())?;
+            http.get(&url).map(|_| ()).map_err(|_| ())
         }
         "oidc" => {
             let issuer = config_clone.oidc_issuer.as_deref().ok_or(())?;
@@ -1379,11 +1490,12 @@ struct AllowLinkBody {
 async fn allow_sso_link(
     State(state): State<AppState>,
     caller: Caller,
+    via: RequestVia,
     Path(id): Path<i64>,
     Json(body): Json<AllowLinkBody>,
 ) -> ApiResult<Json<Value>> {
     auth::require_owner(&caller)?;
-    auth::fresh_sign_in(&caller)?;
+    auth::fresh_sign_in(&caller, via.0)?;
     let email = crypto::normalize_email(&body.email)
         .ok_or_else(|| ApiError::invalid("invalid_email", "Enter a valid email"))?;
     let owner_id = caller.account_id;
@@ -1409,10 +1521,11 @@ async fn allow_sso_link(
 async fn admin_unlink_identity(
     State(state): State<AppState>,
     caller: Caller,
+    via: RequestVia,
     Path((id, identity_id)): Path<(i64, i64)>,
 ) -> ApiResult<Json<Value>> {
     auth::require_owner(&caller)?;
-    auth::fresh_sign_in(&caller)?;
+    auth::fresh_sign_in(&caller, via.0)?;
     let owner_id = caller.account_id;
     state
         .db(move |db| {
