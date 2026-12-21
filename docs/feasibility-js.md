@@ -11,7 +11,8 @@ every scenario tried, and builds as a static musl binary. Node is not needed at
 run time. No finding forces a change to D7.
 
 This proves the runtime, not the feature. The data layer in the tests is an
-in-memory stand-in, and the product does not call the crate yet.
+in-memory stand-in. The web binary can start its own worker. Business routes
+still need the real data host and policy checks.
 
 ## Shape
 
@@ -143,11 +144,8 @@ Quiet, so P6 and the import check must account for them:
 
 ## Integration notes
 
-- The root `Cargo.toml` needs `members = ["crates/formalys-js"]`, and
-  `Cargo.lock` then gains `rquickjs` and `seccompiler`. Until then the crate
-  cannot build in place.
-- CI needs `--workspace` (or `-p formalys-js`); plain `cargo test` at the root
-  runs only the root package.
+- The web binary dispatches the private worker command before starting Tokio.
+- The workspace CI includes the JavaScript contracts and a musl test run.
 - The crate builds C code (QuickJS), so the musl job needs its C compiler set,
   as it already does for SQLite.
 
@@ -159,6 +157,7 @@ cargo test -p formalys-js --release --target x86_64-unknown-linux-musl
 
 # Development only: refresh the reference answers (Node 24, Emu checkout).
 cd crates/formalys-js
-EMU=/path/to/emu-framework "$EMU/node_modules/.bin/tsx" tests/oracle/emu.mts
+export EMU=/path/to/emu-framework
+"$EMU/node_modules/.bin/tsx" tests/oracle/emu.mts
 node tests/oracle/names.mjs
 ```

@@ -14,8 +14,8 @@ REFERENCE_DIR = PARITY_DIR / "reference"
 FIXTURES_DIR = PARITY_DIR / "fixtures"
 INPUTS_DIR = REFERENCE_DIR / "inputs"
 
-DEFAULT_EMU_ROOT = Path("/home/dbvadmin/doxbev/development/emu-framework")
-DEFAULT_INPUT_ROOT = Path("/home/dbvadmin/Documents/Formalys-EMU-20261221")
+DEFAULT_EMU_ROOT = REPO_ROOT.parent / "emu-framework"
+DEFAULT_INPUT_ROOT = INPUTS_DIR
 PINNED_COMMIT = "767906e96bc5d60b5a7220867aa6c78f474c66ba"
 PINNED_VERSION = "1.4.8"
 KIND_COUNT = 27

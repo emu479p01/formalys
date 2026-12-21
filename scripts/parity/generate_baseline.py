@@ -20,8 +20,8 @@ ROOT = Path(__file__).resolve().parents[2]
 PARITY = ROOT / "tests" / "parity"
 REFERENCE = PARITY / "reference"
 FIXTURES = PARITY / "fixtures"
-EMU_ROOT = Path(os.environ.get("PARITY_EMU_ROOT", "/home/dbvadmin/doxbev/development/emu-framework"))
-INPUT_ROOT = Path(os.environ.get("PARITY_INPUT_ROOT", "/home/dbvadmin/Documents/Formalys-EMU-20261221"))
+EMU_ROOT = Path(os.environ.get("PARITY_EMU_ROOT", ROOT.parent / "emu-framework"))
+INPUT_ROOT = Path(os.environ.get("PARITY_INPUT_ROOT", REFERENCE / "inputs"))
 PINNED_COMMIT = "767906e96bc5d60b5a7220867aa6c78f474c66ba"
 PINNED_VERSION = "1.4.8"
 
@@ -907,7 +907,8 @@ def main() -> int:
     for name in copied:
         src = INPUT_ROOT / name
         dst = inputs / name
-        shutil.copy2(src, dst)
+        if src.resolve() != dst.resolve():
+            shutil.copy2(src, dst)
         hashes[name] = sha256(dst)
 
     schema = json.loads((inputs / "EMU-schema.json").read_text(encoding="utf-8"))

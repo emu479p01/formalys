@@ -1,8 +1,19 @@
 #[path = "../web/mod.rs"]
 mod web;
 
+fn main() -> std::process::ExitCode {
+    // Enter the isolated worker before Tokio creates any runtime threads.
+    if std::env::args_os()
+        .skip(1)
+        .eq([std::ffi::OsStr::new("--js-worker")])
+    {
+        return formalys_js::worker_main();
+    }
+    run_server()
+}
+
 #[tokio::main(worker_threads = 2)]
-async fn main() -> std::process::ExitCode {
+async fn run_server() -> std::process::ExitCode {
     let args = std::env::args_os()
         .skip(1)
         .map(|s| s.into_string().ok())
