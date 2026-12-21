@@ -223,6 +223,12 @@ impl<'a> Engine<'a> {
                 };
                 if operator == "eq" {
                     clauses.push(matched);
+                } else if unique_boolean {
+                    clauses.push(format!(
+                        "({} IS NULL OR {} != 0)",
+                        quote(&stored)?,
+                        quote(&stored)?
+                    ));
                 } else {
                     clauses.push(format!("NOT ({matched})"));
                 }
@@ -363,9 +369,7 @@ fn assert_queryable(table: &TableMeta, field: &str) -> Result<(), DataError> {
             | "createdBy"
             | "modifiedAt"
             | "modifiedBy"
-            | "version"
             | "sys_version"
-            | "FW_RowVersion"
             | "sys_createdBy"
             | "sys_createdAt"
             | "sys_modifiedBy"
@@ -399,7 +403,7 @@ fn coerce_filter(
         .find(|item| item.name == field)
         .map(|item| item.field_type.as_str())
         .unwrap_or(
-            if field == "id" || field == "version" || field == "sys_version" {
+            if field == "id" || field == "sys_version" {
                 "int"
             } else {
                 "string"
@@ -410,10 +414,15 @@ fn coerce_filter(
             raw.parse()
                 .map_err(|_| DataError::Invalid(format!("{field} expects a number")))?,
         ),
-        "real" => rusqlite::types::Value::Real(
-            raw.parse()
-                .map_err(|_| DataError::Invalid(format!("{field} expects a number")))?,
-        ),
+        "real" => {
+            let value: f64 = raw
+                .parse()
+                .map_err(|_| DataError::Invalid(format!("{field} expects a number")))?;
+            if !value.is_finite() {
+                return Err(DataError::Invalid(format!("{field} expects a number")));
+            }
+            rusqlite::types::Value::Real(value)
+        }
         "boolean" => {
             rusqlite::types::Value::Integer(if raw == "true" || raw == "1" { 1 } else { 0 })
         }

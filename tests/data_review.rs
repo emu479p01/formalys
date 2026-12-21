@@ -1113,6 +1113,59 @@ async fn h5_row_scope_and_line_updates_are_enforced() {
     assert_eq!(remaining, order_a["id"].as_i64().unwrap());
 }
 
+#[tokio::test]
+async fn m1_encrypted_user_field_named_version_cannot_be_queried() {
+    let h = harness();
+    seed(
+        &h,
+        &[
+            json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
+            json!({"kind":"table","name":"SALES_Flag","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"version","type":"string","encrypted":true}]}),
+        ],
+    )
+    .await;
+    let (status, body) = send(
+        &h.app,
+        "GET",
+        "/api/data/SALES_Flag?filter.version.eq=x",
+        Some(owner()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+}
+
+#[tokio::test]
+async fn m3_rejects_impossible_dates_and_nonfinite_filters() {
+    let h = harness();
+    seed(
+        &h,
+        &[
+            json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
+            json!({"kind":"table","name":"SALES_When","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"day","type":"date"},{"name":"at","type":"datetime"},{"name":"qty","type":"real"}]}),
+        ],
+    )
+    .await;
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_When",
+        Some(owner()),
+        Some(json!({"day":"2026-02-30"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, body) = send(
+        &h.app,
+        "GET",
+        "/api/data/SALES_When?filter.qty.eq=NaN",
+        Some(owner()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+}
+
 #[test]
 fn h7_initialize_sets_busy_timeout() {
     let dir = std::env::temp_dir().join(format!(
