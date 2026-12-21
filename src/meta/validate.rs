@@ -3,6 +3,7 @@ use super::changeset::metadata_revision;
 use super::locale::normalize_locale;
 use super::merge::{apply_extension, normalize_legacy};
 use super::registry::{Registry, RegistryParts};
+use super::report_layout::validate_report_layout;
 use super::schema::validate_artifact;
 use super::types::*;
 use serde_json::Value;
@@ -48,27 +49,20 @@ fn parse<T: serde::de::DeserializeOwned>(value: &Value) -> Option<T> {
 
 /// Build an immutable registry from stored artifacts. Any semantic error fails the set.
 pub fn build_registry(artifacts: &[Value]) -> Result<Registry, Vec<RegistryError>> {
-    build_registry_inner(artifacts, true)
+    let (registry, errors) = build_registry_inner(artifacts);
+    if errors.is_empty() {
+        Ok(registry)
+    } else {
+        Err(errors)
+    }
 }
 
 /// Preview a candidate set, collecting per-artifact errors without requiring a live snapshot.
 pub fn preview_registry(artifacts: &[Value]) -> (Registry, Vec<RegistryError>) {
-    match build_registry_inner(artifacts, false) {
-        Ok(registry) => (registry, Vec::new()),
-        Err(errors) => {
-            let valid: Vec<Value> = artifacts
-                .iter()
-                .filter(|artifact| !errors.iter().any(|error| error.name == name_of(artifact)))
-                .cloned()
-                .collect();
-            let registry =
-                build_registry_inner(&valid, false).unwrap_or_else(|_| Registry::empty());
-            (registry, errors)
-        }
-    }
+    build_registry_inner(artifacts)
 }
 
-fn build_registry_inner(artifacts: &[Value], strict: bool) -> Result<Registry, Vec<RegistryError>> {
+fn build_registry_inner(artifacts: &[Value]) -> (Registry, Vec<RegistryError>) {
     let mut errors = Vec::new();
     let mut normalized = Vec::new();
     for artifact in artifacts {
@@ -118,81 +112,58 @@ fn build_registry_inner(artifacts: &[Value], strict: bool) -> Result<Registry, V
         .map(|error| error.name.clone())
         .collect();
 
-    let mut ordered: Vec<Value> = normalized
+    let mut ordered: Vec<Value> = Vec::new();
+    for mut artifact in normalized
         .into_iter()
         .filter(|artifact| !invalid_apps.contains(app_of(artifact)))
-        .collect();
+    {
+        if kind_of(&artifact) == "app" {
+            ordered.push(artifact);
+            continue;
+        }
+        if resolve_placement(&mut artifact, &apps, &mut errors) {
+            ordered.push(artifact);
+        }
+    }
+    let app_rank = app_registration_order(&apps);
     ordered.sort_by(|a, b| {
         let ext = is_extension_kind(kind_of(a)) as i32 - is_extension_kind(kind_of(b)) as i32;
         if ext != 0 {
             return ext.cmp(&0);
         }
-        layer_of(a).index().cmp(&layer_of(b).index()).then_with(|| {
-            format!("{}:{}", kind_of(a), name_of(a)).cmp(&format!("{}:{}", kind_of(b), name_of(b)))
-        })
+        layer_of(a)
+            .index()
+            .cmp(&layer_of(b).index())
+            .then_with(|| {
+                app_rank
+                    .get(app_of(a))
+                    .copied()
+                    .unwrap_or(usize::MAX)
+                    .cmp(&app_rank.get(app_of(b)).copied().unwrap_or(usize::MAX))
+            })
+            .then_with(|| {
+                format!("{}:{}", kind_of(a), name_of(a)).cmp(&format!(
+                    "{}:{}",
+                    kind_of(b),
+                    name_of(b)
+                ))
+            })
     });
 
     let mut sources = Vec::new();
     let mut warnings = Vec::new();
     let mut bases: HashMap<(String, String), Value> = HashMap::new();
     let mut artifact_app = HashMap::new();
-    let mut names = HashSet::new();
+    let mut identities = HashSet::new();
     let mut extension_targets = HashSet::new();
+    let mut table_owners: HashMap<String, Vec<(String, Layer)>> = HashMap::new();
 
-    for mut artifact in ordered {
+    for artifact in ordered {
         if kind_of(&artifact) == "app" {
             sources.push(artifact);
             continue;
         }
         let app = app_of(&artifact).to_string();
-        let Some(manifest) = apps.get(&app) else {
-            errors.push(err(
-                kind_of(&artifact),
-                name_of(&artifact),
-                format!(
-                    "{} '{}': app is required",
-                    kind_of(&artifact),
-                    name_of(&artifact)
-                ),
-            ));
-            continue;
-        };
-        if model_of(&artifact).is_empty()
-            && let Some(first) = manifest.models.as_ref().and_then(|models| models.first())
-        {
-            artifact
-                .as_object_mut()
-                .unwrap()
-                .insert("model".into(), Value::String(first.name.clone()));
-        }
-        let model_name = model_of(&artifact).to_string();
-        let Some(model) = manifest
-            .models
-            .as_ref()
-            .and_then(|models| models.iter().find(|item| item.name == model_name))
-        else {
-            errors.push(err(
-                kind_of(&artifact),
-                name_of(&artifact),
-                format!(
-                    "{} '{}': unknown model '{}' for app '{}'",
-                    kind_of(&artifact),
-                    name_of(&artifact),
-                    model_name,
-                    app
-                ),
-            ));
-            continue;
-        };
-        artifact
-            .as_object_mut()
-            .unwrap()
-            .insert("layer".into(), Value::String(model.layer.as_str().into()));
-        artifact
-            .as_object_mut()
-            .unwrap()
-            .insert("app".into(), Value::String(app.clone()));
-
         let prefix = name_prefix(&app);
         if !name_of(&artifact).starts_with(&prefix) {
             errors.push(err(
@@ -206,13 +177,28 @@ fn build_registry_inner(artifacts: &[Value], strict: bool) -> Result<Registry, V
             ));
             continue;
         }
-        if !names.insert(name_of(&artifact).to_string()) {
+        let identity = ArtifactId::of(&artifact)
+            .map(|id| id.key())
+            .unwrap_or_else(|| format!("{}:{}", kind_of(&artifact), name_of(&artifact)));
+        if !identities.insert(identity) {
             errors.push(err(
                 kind_of(&artifact),
                 name_of(&artifact),
-                format!("Duplicate artifact name '{}'", name_of(&artifact)),
+                format!(
+                    "Duplicate artifact identity '{}:{}' in app '{}' model '{}'",
+                    kind_of(&artifact),
+                    name_of(&artifact),
+                    app,
+                    model_of(&artifact)
+                ),
             ));
             continue;
+        }
+        if kind_of(&artifact) == "table" {
+            table_owners
+                .entry(name_of(&artifact).to_string())
+                .or_default()
+                .push((app.clone(), layer_of(&artifact)));
         }
 
         if is_extension_kind(kind_of(&artifact)) {
@@ -287,14 +273,8 @@ fn build_registry_inner(artifacts: &[Value], strict: bool) -> Result<Registry, V
         sources.push(artifact);
     }
 
+    reject_unrelated_table_collisions(&table_owners, &apps, &mut errors);
     validate_references(&bases, &artifact_app, &apps, &mut errors);
-
-    if strict && !errors.is_empty() {
-        return Err(errors);
-    }
-    if !strict && !errors.is_empty() && bases.is_empty() && apps.is_empty() {
-        return Err(errors);
-    }
 
     let mut tables = HashMap::new();
     let mut enums = HashMap::new();
@@ -386,34 +366,131 @@ fn build_registry_inner(artifacts: &[Value], strict: bool) -> Result<Registry, V
         }
     }
 
-    if !errors.is_empty() && strict {
-        return Err(errors);
-    }
+    (
+        Registry::from_inner(
+            RegistryParts {
+                revision: metadata_revision(&sources),
+                apps,
+                tables,
+                enums,
+                forms,
+                menus,
+                privileges,
+                duties,
+                roles,
+                views,
+                charts,
+                reports,
+                data_entities,
+                scripts,
+                functions,
+                translations,
+                artifact_app,
+                sources,
+                warnings,
+            }
+            .into(),
+        ),
+        errors,
+    )
+}
 
-    Ok(Registry::from_inner(
-        RegistryParts {
-            revision: metadata_revision(&sources),
-            apps,
-            tables,
-            enums,
-            forms,
-            menus,
-            privileges,
-            duties,
-            roles,
-            views,
-            charts,
-            reports,
-            data_entities,
-            scripts,
-            functions,
-            translations,
-            artifact_app,
-            sources,
-            warnings,
+fn resolve_placement(
+    artifact: &mut Value,
+    apps: &HashMap<String, AppManifest>,
+    errors: &mut Vec<RegistryError>,
+) -> bool {
+    let app = app_of(artifact).to_string();
+    let Some(manifest) = apps.get(&app) else {
+        errors.push(err(
+            kind_of(artifact),
+            name_of(artifact),
+            format!(
+                "{} '{}': app is required",
+                kind_of(artifact),
+                name_of(artifact)
+            ),
+        ));
+        return false;
+    };
+    if model_of(artifact).is_empty()
+        && let Some(first) = manifest.models.as_ref().and_then(|models| models.first())
+    {
+        artifact
+            .as_object_mut()
+            .unwrap()
+            .insert("model".into(), Value::String(first.name.clone()));
+    }
+    let model_name = model_of(artifact).to_string();
+    let Some(model) = manifest
+        .models
+        .as_ref()
+        .and_then(|models| models.iter().find(|item| item.name == model_name))
+    else {
+        errors.push(err(
+            kind_of(artifact),
+            name_of(artifact),
+            format!(
+                "{} '{}': unknown model '{}' for app '{}'",
+                kind_of(artifact),
+                name_of(artifact),
+                model_name,
+                app
+            ),
+        ));
+        return false;
+    };
+    artifact
+        .as_object_mut()
+        .unwrap()
+        .insert("layer".into(), Value::String(model.layer.as_str().into()));
+    artifact
+        .as_object_mut()
+        .unwrap()
+        .insert("app".into(), Value::String(app));
+    true
+}
+
+fn app_registration_order(apps: &HashMap<String, AppManifest>) -> HashMap<String, usize> {
+    let mut names: Vec<String> = apps.keys().cloned().collect();
+    names.sort_by(|a, b| {
+        if a == "system" {
+            return std::cmp::Ordering::Less;
         }
-        .into(),
-    ))
+        if b == "system" {
+            return std::cmp::Ordering::Greater;
+        }
+        a.cmp(b)
+    });
+    let mut ordered = Vec::new();
+    let mut visiting = HashSet::new();
+    fn visit(
+        name: &str,
+        apps: &HashMap<String, AppManifest>,
+        ordered: &mut Vec<String>,
+        visiting: &mut HashSet<String>,
+    ) {
+        if ordered.iter().any(|item| item == name) || !visiting.insert(name.to_string()) {
+            return;
+        }
+        if let Some(manifest) = apps.get(name) {
+            for dependency in manifest.depends_on.as_ref().into_iter().flatten() {
+                if apps.contains_key(dependency) {
+                    visit(dependency, apps, ordered, visiting);
+                }
+            }
+        }
+        visiting.remove(name);
+        ordered.push(name.to_string());
+    }
+    for name in &names {
+        visit(name, apps, &mut ordered, &mut visiting);
+    }
+    ordered
+        .into_iter()
+        .enumerate()
+        .map(|(index, name)| (name, index))
+        .collect()
 }
 
 fn detect_app_graph(apps: &HashMap<String, AppManifest>, errors: &mut Vec<RegistryError>) {
@@ -442,9 +519,11 @@ fn detect_app_graph(apps: &HashMap<String, AppManifest>, errors: &mut Vec<Regist
                 .iter()
                 .cloned()
                 .chain(std::iter::once(name.to_string()))
-                .collect::<Vec<_>>()
-                .join(" -> ");
-            errors.push(err("app", name, format!("App dependency cycle: {cycle}")));
+                .collect::<Vec<_>>();
+            let label = cycle.join(" -> ");
+            for member in cycle.iter().take(cycle.len().saturating_sub(1)) {
+                errors.push(err("app", member, format!("App dependency cycle: {label}")));
+            }
             return;
         }
         if !visited.insert(name.to_string()) {
@@ -462,6 +541,35 @@ fn detect_app_graph(apps: &HashMap<String, AppManifest>, errors: &mut Vec<Regist
     }
     for name in apps.keys() {
         visit(name, apps, &mut visiting, &mut visited, errors);
+    }
+    let mut invalid: HashSet<String> = errors
+        .iter()
+        .filter(|error| error.kind == "app")
+        .map(|error| error.name.clone())
+        .collect();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (name, manifest) in apps {
+            if invalid.contains(name) {
+                continue;
+            }
+            if manifest
+                .depends_on
+                .as_ref()
+                .into_iter()
+                .flatten()
+                .any(|dependency| invalid.contains(dependency))
+            {
+                invalid.insert(name.clone());
+                errors.push(err(
+                    "app",
+                    name,
+                    format!("App '{name}' depends on an invalid App"),
+                ));
+                changed = true;
+            }
+        }
     }
 }
 
@@ -523,6 +631,52 @@ fn register_extension(
         ));
     }
     Ok(())
+}
+
+fn reject_unrelated_table_collisions(
+    table_owners: &HashMap<String, Vec<(String, Layer)>>,
+    apps: &HashMap<String, AppManifest>,
+    errors: &mut Vec<RegistryError>,
+) {
+    for (name, owners) in table_owners {
+        for (index, (app, layer)) in owners.iter().enumerate() {
+            for (other_app, other_layer) in owners.iter().skip(index + 1) {
+                if app == other_app {
+                    if layer == other_layer {
+                        errors.push(err(
+                            "table",
+                            name,
+                            format!(
+                                "Duplicate table '{name}' in layer '{}' for app '{app}'",
+                                layer.as_str()
+                            ),
+                        ));
+                    }
+                    continue;
+                }
+                let related =
+                    app_depends(apps, app, other_app) || app_depends(apps, other_app, app);
+                if !related {
+                    errors.push(err(
+                        "table",
+                        name,
+                        format!(
+                            "Physical table '{name}' collides between unrelated apps '{app}' and '{other_app}'"
+                        ),
+                    ));
+                } else if layer == other_layer {
+                    errors.push(err(
+                        "table",
+                        name,
+                        format!(
+                            "Physical table '{name}' is defined twice in layer '{}'",
+                            layer.as_str()
+                        ),
+                    ));
+                }
+            }
+        }
+    }
 }
 
 fn app_depends(apps: &HashMap<String, AppManifest>, app: &str, target: &str) -> bool {
@@ -637,6 +791,13 @@ fn validate_references(
                 ));
             }
             let field_type = field.get("type").and_then(Value::as_str).unwrap_or("");
+            if field.get("multiline") == Some(&Value::Bool(true)) && field_type != "string" {
+                errors.push(err(
+                    kind,
+                    name,
+                    format!("{name}.{field_name}: multiline is supported only on string fields"),
+                ));
+            }
             if field_type == "enum" {
                 let enum_name = field.get("enumName").and_then(Value::as_str).unwrap_or("");
                 if !enums.contains(enum_name) {
@@ -645,6 +806,8 @@ fn validate_references(
                         name,
                         format!("{name}.{field_name}: unknown enum '{enum_name}'"),
                     ));
+                } else {
+                    require_depends(name, enum_name, artifact_app, apps, errors, kind);
                 }
             }
             if field_type == "reference" {
@@ -659,6 +822,8 @@ fn validate_references(
                         name,
                         format!("{name}.{field_name}: unknown reference table '{ref_table}'"),
                     ));
+                } else {
+                    require_depends(name, ref_table, artifact_app, apps, errors, kind);
                 }
             }
             if field.get("encrypted") == Some(&Value::Bool(true)) && field_type != "string" {
@@ -739,6 +904,51 @@ fn validate_references(
             let Some(ref_table) = tables.get(ref_table_name) else {
                 continue;
             };
+            for display in reference
+                .get("displayFields")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .chain(reference.get("displayField").and_then(Value::as_str))
+            {
+                if display != "id" && !table_fields(ref_table).iter().any(|item| item == display) {
+                    errors.push(err(kind, name, format!("{name}.{field_name}: unknown lookup display field '{display}' on '{ref_table_name}'")));
+                }
+                if field_encrypted(ref_table, display) {
+                    errors.push(err(
+                        kind,
+                        name,
+                        format!(
+                            "{name}.{field_name}: encrypted field '{display}' cannot be a lookup display field"
+                        ),
+                    ));
+                }
+            }
+            for filter in reference
+                .get("filters")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let filter_field = filter.get("field").and_then(Value::as_str).unwrap_or("");
+                if filter_field != "id"
+                    && !table_fields(ref_table)
+                        .iter()
+                        .any(|item| item == filter_field)
+                {
+                    errors.push(err(kind, name, format!("{name}.{field_name}: lookup filter uses unknown field '{filter_field}' on '{ref_table_name}'")));
+                }
+                if field_encrypted(ref_table, filter_field) {
+                    errors.push(err(
+                        kind,
+                        name,
+                        format!(
+                            "{name}.{field_name}: lookup filters cannot use encrypted field '{filter_field}'"
+                        ),
+                    ));
+                }
+            }
             for copy in reference
                 .get("copyFields")
                 .and_then(Value::as_array)
@@ -795,6 +1005,7 @@ fn validate_references(
             ));
             continue;
         };
+        require_depends(name, table_name, artifact_app, apps, errors, kind);
         let mut field_names: HashSet<String> = table_fields(table).into_iter().collect();
         field_names.extend(SYSTEM_FIELDS.iter().map(|item| item.to_string()));
         let check = |fields: Option<&Vec<Value>>, where_: &str, errors: &mut Vec<RegistryError>| {
@@ -808,6 +1019,27 @@ fn validate_references(
                 }
             }
         };
+        for action in form
+            .get("actions")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            validate_form_action(
+                action,
+                name,
+                table,
+                None,
+                &format!("Form '{name}'"),
+                &functions,
+                &reports,
+                &tables,
+                artifact_app,
+                apps,
+                errors,
+                kind,
+            );
+        }
         check(
             form.get("listFields").and_then(Value::as_array),
             "listFields",
@@ -870,6 +1102,24 @@ fn validate_references(
                     ),
                 ));
             }
+            require_depends(name, line_table, artifact_app, apps, errors, kind);
+            for field in line
+                .get("fields")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                if !table_fields(line_meta).iter().any(|item| item == field)
+                    && !is_system_field(field)
+                {
+                    errors.push(err(
+                        kind,
+                        name,
+                        format!("Form '{name}' line '{line_table}': unknown field '{field}'"),
+                    ));
+                }
+            }
             if line
                 .get("fields")
                 .and_then(Value::as_array)
@@ -878,6 +1128,27 @@ fn validate_references(
                 .any(|field| field.as_str() == Some(ref_field))
             {
                 errors.push(err(kind, name, format!("Form '{name}': line '{line_table}' cannot display its own refField '{ref_field}' as an editable column")));
+            }
+            for action in line
+                .get("actions")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                validate_form_action(
+                    action,
+                    name,
+                    table,
+                    Some(line_meta),
+                    &format!("Form '{name}' line '{line_table}'"),
+                    &functions,
+                    &reports,
+                    &tables,
+                    artifact_app,
+                    apps,
+                    errors,
+                    kind,
+                );
             }
             for agg in line
                 .get("aggregates")
@@ -914,13 +1185,42 @@ fn validate_references(
             .flatten()
         {
             let chart_name = embedded.get("chart").and_then(Value::as_str).unwrap_or("");
-            if !charts.contains_key(chart_name) {
+            let Some(chart) = charts.get(chart_name) else {
                 errors.push(err(
                     kind,
                     name,
                     format!("Form '{name}': unknown chart '{chart_name}'"),
                 ));
+                continue;
+            };
+            let form_app = artifact_app.get(name).map(String::as_str).unwrap_or("");
+            let chart_app = artifact_app
+                .get(chart_name)
+                .map(String::as_str)
+                .unwrap_or("");
+            if !form_app.is_empty()
+                && !chart_app.is_empty()
+                && form_app != chart_app
+                && !app_depends(apps, form_app, chart_app)
+            {
+                errors.push(err(
+                    kind,
+                    name,
+                    format!(
+                        "Form '{name}': app '{form_app}' must depend on '{chart_app}' to embed '{chart_name}'"
+                    ),
+                ));
             }
+            validate_form_chart_bindings(
+                name,
+                chart,
+                embedded,
+                table,
+                &field_names,
+                &views,
+                errors,
+                kind,
+            );
         }
     }
 
@@ -967,6 +1267,51 @@ fn validate_references(
                     kind,
                     name,
                     format!("Privilege '{name}': unknown form '{form}'"),
+                ));
+            }
+        }
+        for function in privilege
+            .get("functions")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            if !functions.contains(function) {
+                errors.push(err(
+                    kind,
+                    name,
+                    format!("Privilege '{name}': unknown function '{function}'"),
+                ));
+            }
+        }
+        for report in privilege
+            .get("reports")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            if !reports.contains(report) {
+                errors.push(err(
+                    kind,
+                    name,
+                    format!("Privilege '{name}': unknown report '{report}'"),
+                ));
+            }
+        }
+        for view in privilege
+            .get("views")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            if !views.contains_key(view) {
+                errors.push(err(
+                    kind,
+                    name,
+                    format!("Privilege '{name}': unknown view '{view}'"),
                 ));
             }
         }
@@ -1023,6 +1368,24 @@ fn validate_references(
     }
 
     for ((kind, name), report) in bases.iter().filter(|((kind, _), _)| kind == "report") {
+        let layout_errors: Vec<_> = validate_report_layout(report)
+            .into_iter()
+            .filter(|item| item.severity == "error")
+            .collect();
+        if !layout_errors.is_empty() {
+            errors.push(err(
+                kind,
+                name,
+                format!(
+                    "Report '{name}': {}",
+                    layout_errors
+                        .iter()
+                        .map(|item| format!("{} {}", item.path, item.message))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                ),
+            ));
+        }
         let source = report
             .get("dataSource")
             .and_then(Value::as_str)
@@ -1035,8 +1398,31 @@ fn validate_references(
             ));
             continue;
         };
+        require_depends(name, source, artifact_app, apps, errors, kind);
         let mut fields: HashSet<String> = table_fields(table).into_iter().collect();
         fields.extend(SYSTEM_FIELDS.iter().map(|item| item.to_string()));
+        for parameter in report
+            .get("parameters")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let field = parameter.get("field").and_then(Value::as_str).unwrap_or("");
+            if !fields.contains(field) {
+                errors.push(err(
+                    kind,
+                    name,
+                    format!("Report '{name}': parameter uses unknown field '{field}'"),
+                ));
+            }
+            if field_encrypted(table, field) {
+                errors.push(err(
+                    kind,
+                    name,
+                    format!("Report '{name}': parameter cannot use encrypted field '{field}'"),
+                ));
+            }
+        }
         validate_report_bands(
             report
                 .get("bands")
@@ -1068,6 +1454,19 @@ fn validate_references(
             if !table_fields(line_meta).iter().any(|item| item == ref_field) {
                 errors.push(err(kind, name, format!("Report '{name}': lineSource table '{line_table}' has no refField '{ref_field}'")));
             }
+            let mut line_fields: HashSet<String> = table_fields(line_meta).into_iter().collect();
+            line_fields.extend(SYSTEM_FIELDS.iter().map(|item| item.to_string()));
+            validate_report_bands(
+                line.get("bands")
+                    .and_then(Value::as_array)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]),
+                &line_fields,
+                line_meta,
+                name,
+                errors,
+                kind,
+            );
         }
     }
 
@@ -1084,8 +1483,61 @@ fn validate_references(
             ));
             continue;
         };
+        require_depends(name, root, artifact_app, apps, errors, kind);
         let mut fields: HashSet<String> = table_fields(table).into_iter().collect();
         fields.insert("id".into());
+        if let Some(date_field) = entity.get("businessDateField").and_then(Value::as_str)
+            && !fields.contains(date_field)
+            && !is_system_field(date_field)
+        {
+            errors.push(err(
+                kind,
+                name,
+                format!("Data entity '{name}': unknown business date field '{date_field}'"),
+            ));
+        }
+        if entity.get("archiveEligible") == Some(&Value::Bool(true))
+            && entity
+                .get("businessDateField")
+                .and_then(Value::as_str)
+                .is_none()
+        {
+            errors.push(err(
+                kind,
+                name,
+                format!("Data entity '{name}': archiveEligible requires businessDateField"),
+            ));
+        }
+        for line in entity
+            .get("lines")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let line_table = line.get("table").and_then(Value::as_str).unwrap_or("");
+            let Some(line_meta) = tables.get(line_table) else {
+                errors.push(err(
+                    kind,
+                    name,
+                    format!("Data entity '{name}': unknown line table '{line_table}'"),
+                ));
+                continue;
+            };
+            require_depends(name, line_table, artifact_app, apps, errors, kind);
+            let parent = line
+                .get("parentReference")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if parent != "id" && !table_fields(line_meta).iter().any(|item| item == parent) {
+                errors.push(err(
+                    kind,
+                    name,
+                    format!(
+                        "Data entity '{name}': unknown parent reference '{parent}' on '{line_table}'"
+                    ),
+                ));
+            }
+        }
         for field in entity
             .get("businessKey")
             .and_then(Value::as_array)
@@ -1134,56 +1586,7 @@ fn validate_references(
     }
 
     for ((kind, name), view) in bases.iter().filter(|((kind, _), _)| kind == "view") {
-        let source = view
-            .get("source")
-            .and_then(|source| source.get("table"))
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if source.starts_with("FW_")
-            || artifact_app.get(source).map(String::as_str) == Some("system")
-        {
-            errors.push(err(
-                kind,
-                name,
-                format!("View '{name}': protected table '{source}' cannot be queried"),
-            ));
-        }
-        if !tables.contains_key(source) {
-            errors.push(err(
-                kind,
-                name,
-                format!("View '{name}': unknown source table '{source}'"),
-            ));
-        }
-        let view_app = artifact_app.get(name).map(String::as_str).unwrap_or("");
-        if let Some(table_app) = artifact_app.get(source)
-            && table_app != view_app
-            && !app_depends(apps, view_app, table_app)
-        {
-            errors.push(err(kind, name, format!("View '{name}': app '{view_app}' must depend on '{table_app}' to query '{source}'")));
-        }
-        for join in view
-            .get("joins")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            let table = join.get("table").and_then(Value::as_str).unwrap_or("");
-            if table.starts_with("FW_") {
-                errors.push(err(
-                    kind,
-                    name,
-                    format!("View '{name}': protected table '{table}' cannot be queried"),
-                ));
-            }
-            if !tables.contains_key(table) {
-                errors.push(err(
-                    kind,
-                    name,
-                    format!("View '{name}': unknown join table '{table}'"),
-                ));
-            }
-        }
+        validate_view(view, name, kind, &tables, artifact_app, apps, errors);
     }
 
     for ((kind, name), chart) in bases.iter().filter(|((kind, _), _)| kind == "chart") {
@@ -1196,6 +1599,7 @@ fn validate_references(
             ));
             continue;
         };
+        require_depends(name, view_name, artifact_app, apps, errors, kind);
         let columns: HashSet<&str> = view
             .get("columns")
             .and_then(Value::as_array)
@@ -1254,6 +1658,194 @@ fn validate_references(
                     name,
                     format!("{name}: image input requires a business table"),
                 ));
+            }
+            let argument = image
+                .get("recordIdArgument")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if ["attachmentIds", "__proto__", "constructor", "prototype"].contains(&argument) {
+                errors.push(err(
+                    kind,
+                    name,
+                    format!("{name}: invalid image record ID argument"),
+                ));
+            }
+        }
+    }
+
+    for ((kind, name), enum_def) in bases.iter().filter(|((kind, _), _)| kind == "enum") {
+        let mut names = HashSet::new();
+        let mut values = HashSet::new();
+        for value in enum_def
+            .get("values")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let value_name = value.get("name").and_then(Value::as_str).unwrap_or("");
+            if !names.insert(value_name.to_string()) {
+                errors.push(err(
+                    kind,
+                    name,
+                    format!("Enum '{name}': duplicate value name '{value_name}'"),
+                ));
+            }
+            if let Some(number) = value.get("value").and_then(Value::as_i64)
+                && !values.insert(number)
+            {
+                errors.push(err(
+                    kind,
+                    name,
+                    format!("Enum '{name}': colliding numeric value '{number}'"),
+                ));
+            }
+        }
+    }
+}
+
+fn require_depends(
+    artifact: &str,
+    target: &str,
+    artifact_app: &HashMap<String, String>,
+    apps: &HashMap<String, AppManifest>,
+    errors: &mut Vec<RegistryError>,
+    kind: &str,
+) {
+    let source_app = artifact_app.get(artifact).map(String::as_str).unwrap_or("");
+    let target_app = artifact_app.get(target).map(String::as_str).unwrap_or("");
+    if !source_app.is_empty()
+        && !target_app.is_empty()
+        && source_app != target_app
+        && !app_depends(apps, source_app, target_app)
+    {
+        errors.push(err(
+            kind,
+            artifact,
+            format!("App '{source_app}' must depend on '{target_app}' to use '{target}'"),
+        ));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_form_action(
+    action: &Value,
+    form: &str,
+    record_table: &Value,
+    line_table: Option<&Value>,
+    context: &str,
+    functions: &HashSet<&str>,
+    reports: &HashSet<&str>,
+    tables: &HashMap<&str, &Value>,
+    artifact_app: &HashMap<String, String>,
+    apps: &HashMap<String, AppManifest>,
+    errors: &mut Vec<RegistryError>,
+    kind: &str,
+) {
+    let action_type = action
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("function");
+    let target = action
+        .get("target")
+        .and_then(Value::as_str)
+        .or_else(|| action.get("action").and_then(Value::as_str))
+        .unwrap_or("");
+    let label = action.get("label").and_then(Value::as_str).unwrap_or("");
+    if target.is_empty() {
+        errors.push(err(
+            kind,
+            form,
+            format!("{context}: action '{label}' requires a target"),
+        ));
+        return;
+    }
+    let form_app = artifact_app.get(form).map(String::as_str).unwrap_or("");
+    let check_dep = |target_name: &str, errors: &mut Vec<RegistryError>| {
+        let target_app = artifact_app
+            .get(target_name)
+            .map(String::as_str)
+            .unwrap_or("");
+        if !form_app.is_empty()
+            && !target_app.is_empty()
+            && form_app != target_app
+            && !app_depends(apps, form_app, target_app)
+        {
+            errors.push(err(
+                kind,
+                form,
+                format!("{context}: app '{form_app}' must depend on '{target_app}' to use '{target_name}'"),
+            ));
+        }
+    };
+    match action_type {
+        "report" => {
+            if !reports.contains(target) {
+                errors.push(err(
+                    kind,
+                    form,
+                    format!("{context}: action '{label}' uses unknown report '{target}'"),
+                ));
+            } else {
+                check_dep(target, errors);
+            }
+        }
+        "picker" => {
+            let Some(picker) = action.get("picker") else {
+                errors.push(err(
+                    kind,
+                    form,
+                    format!("{context}: picker action '{label}' requires picker settings"),
+                ));
+                return;
+            };
+            let table_name = picker.get("table").and_then(Value::as_str).unwrap_or("");
+            let Some(source) = tables.get(table_name) else {
+                errors.push(err(
+                    kind,
+                    form,
+                    format!("{context}: picker action '{label}' uses unknown table '{table_name}'"),
+                ));
+                return;
+            };
+            check_dep(table_name, errors);
+            let known = |field: &str| {
+                field == "id" || table_fields(source).iter().any(|item| item == field)
+            };
+            for field in picker
+                .get("columns")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .chain(
+                    picker
+                        .get("searchFields")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten(),
+                )
+                .filter_map(Value::as_str)
+            {
+                if !known(field) {
+                    errors.push(err(
+                        kind,
+                        form,
+                        format!(
+                            "{context}: picker action '{label}' uses unknown source field '{field}'"
+                        ),
+                    ));
+                }
+            }
+            let _ = (record_table, line_table);
+        }
+        _ => {
+            if !functions.contains(target) {
+                errors.push(err(
+                    kind,
+                    form,
+                    format!("{context}: action '{label}' uses unknown function '{target}'"),
+                ));
+            } else {
+                check_dep(target, errors);
             }
         }
     }
@@ -1375,6 +1967,534 @@ fn validate_report_bands(
                     errors.push(err(kind, report, format!("Report '{report}': encrypted field '{field}' cannot be rendered in a report")));
                 }
             }
+        }
+    }
+}
+
+fn comparable_type(field_type: &str) -> &str {
+    if field_type == "reference" || field_type == "enum" {
+        "int"
+    } else {
+        field_type
+    }
+}
+
+fn system_field_type(name: &str) -> Option<&'static str> {
+    match name {
+        "id" => Some("int"),
+        "createdAt" | "modifiedAt" | "sys_createdAt" | "sys_modifiedAt" => Some("datetime"),
+        "createdBy" | "modifiedBy" | "sys_createdBy" | "sys_modifiedBy" => Some("string"),
+        _ => None,
+    }
+}
+
+fn field_type_of(table: &Value, name: &str) -> Option<String> {
+    if name == "id" {
+        return Some("int".into());
+    }
+    table
+        .get("fields")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .find(|field| field.get("name").and_then(Value::as_str) == Some(name))
+        .and_then(|field| {
+            field
+                .get("type")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .or_else(|| system_field_type(name).map(str::to_string))
+}
+
+fn literal_type(value: &Value) -> Option<&'static str> {
+    match value {
+        Value::Null => None,
+        Value::Bool(_) => Some("boolean"),
+        Value::Number(number) if number.is_i64() || number.is_u64() => Some("int"),
+        Value::Number(_) => Some("real"),
+        Value::String(_) => Some("string"),
+        _ => Some("object"),
+    }
+}
+
+fn types_compatible(literal: &str, field_type: &str) -> bool {
+    literal == field_type
+        || (literal == "int" && field_type == "real")
+        || ((field_type == "date" || field_type == "datetime") && literal == "string")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_form_chart_bindings(
+    form: &str,
+    chart: &Value,
+    embedded: &Value,
+    table: &Value,
+    field_names: &HashSet<String>,
+    views: &HashMap<&str, &Value>,
+    errors: &mut Vec<RegistryError>,
+    kind: &str,
+) {
+    let chart_name = chart.get("name").and_then(Value::as_str).unwrap_or("");
+    let view_name = chart.get("view").and_then(Value::as_str).unwrap_or("");
+    let Some(view) = views.get(view_name) else {
+        return;
+    };
+    let parameters: HashMap<&str, &Value> = view
+        .get("parameters")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|parameter| {
+            parameter
+                .get("name")
+                .and_then(Value::as_str)
+                .map(|name| (name, parameter))
+        })
+        .collect();
+    let mut bound = HashSet::new();
+    for binding in embedded
+        .get("parameterBindings")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let parameter_name = binding
+            .get("parameter")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let Some(parameter) = parameters.get(parameter_name) else {
+            errors.push(err(
+                kind,
+                form,
+                format!(
+                    "Form '{form}' chart '{chart_name}': unknown View parameter '{parameter_name}'"
+                ),
+            ));
+            continue;
+        };
+        if !bound.insert(parameter_name.to_string()) {
+            errors.push(err(
+                kind,
+                form,
+                format!("Form '{form}' chart '{chart_name}': duplicate binding '{parameter_name}'"),
+            ));
+            continue;
+        }
+        let parameter_type = parameter.get("type").and_then(Value::as_str).unwrap_or("");
+        if binding.get("source").and_then(Value::as_str) == Some("record") {
+            let field = binding.get("field").and_then(Value::as_str).unwrap_or("");
+            if field.is_empty() || !field_names.contains(field) {
+                errors.push(err(
+                    kind,
+                    form,
+                    format!("Form '{form}' chart '{chart_name}': unknown record field '{field}'"),
+                ));
+                continue;
+            }
+            let record_type = field_type_of(table, field).unwrap_or_default();
+            let normalized = comparable_type(&record_type);
+            let compatible =
+                normalized == parameter_type || (normalized == "int" && parameter_type == "real");
+            if !compatible {
+                errors.push(err(
+                    kind,
+                    form,
+                    format!(
+                        "Form '{form}' chart '{chart_name}': field '{field}' is incompatible with parameter '{parameter_name}' ({parameter_type})"
+                    ),
+                ));
+            }
+        } else if binding.get("value").is_none() {
+            errors.push(err(
+                kind,
+                form,
+                format!(
+                    "Form '{form}' chart '{chart_name}': literal binding '{parameter_name}' requires a value"
+                ),
+            ));
+        } else if !binding.get("value").is_some_and(Value::is_null) {
+            let value = binding.get("value").unwrap();
+            let literal = literal_type(value).unwrap_or("object");
+            if !types_compatible(literal, parameter_type) {
+                errors.push(err(
+                    kind,
+                    form,
+                    format!(
+                        "Form '{form}' chart '{chart_name}': literal binding '{parameter_name}' is incompatible with parameter type '{parameter_type}'"
+                    ),
+                ));
+            }
+        }
+    }
+    for (parameter_name, parameter) in parameters {
+        if parameter.get("required") == Some(&Value::Bool(true)) && !bound.contains(parameter_name)
+        {
+            errors.push(err(
+                kind,
+                form,
+                format!(
+                    "Form '{form}' chart '{chart_name}': required View parameter '{parameter_name}' must be bound"
+                ),
+            ));
+        }
+    }
+}
+
+fn validate_view(
+    view: &Value,
+    name: &str,
+    kind: &str,
+    tables: &HashMap<&str, &Value>,
+    artifact_app: &HashMap<String, String>,
+    apps: &HashMap<String, AppManifest>,
+    errors: &mut Vec<RegistryError>,
+) {
+    let source = view
+        .get("source")
+        .and_then(|source| source.get("table"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let source_alias = view
+        .get("source")
+        .and_then(|source| source.get("alias"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let Some(source_table) = tables.get(source).copied() else {
+        errors.push(err(
+            kind,
+            name,
+            format!("View '{name}': unknown source table '{source}'"),
+        ));
+        return;
+    };
+    let mut aliases: HashMap<String, &Value> = HashMap::new();
+    aliases.insert(source_alias.to_string(), source_table);
+    check_view_table_access(view, name, kind, source, artifact_app, apps, errors);
+
+    for join in view
+        .get("joins")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let alias = join.get("alias").and_then(Value::as_str).unwrap_or("");
+        if aliases.contains_key(alias) {
+            errors.push(err(
+                kind,
+                name,
+                format!("View '{name}': duplicate alias '{alias}'"),
+            ));
+        }
+        let table_name = join.get("table").and_then(Value::as_str).unwrap_or("");
+        let Some(table) = tables.get(table_name).copied() else {
+            errors.push(err(
+                kind,
+                name,
+                format!("View '{name}': unknown join table '{table_name}'"),
+            ));
+            continue;
+        };
+        aliases.insert(alias.to_string(), table);
+        check_view_table_access(view, name, kind, table_name, artifact_app, apps, errors);
+        for condition in join
+            .get("on")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let left = condition.get("left").and_then(Value::as_str).unwrap_or("");
+            let right = condition.get("right").and_then(Value::as_str).unwrap_or("");
+            let left_type = view_field(name, left, &aliases, errors, kind);
+            let right_type = view_field(name, right, &aliases, errors, kind);
+            if let (Some(left_type), Some(right_type)) = (left_type, right_type) {
+                let numeric = ["int", "real", "reference", "enum", "boolean"];
+                if left_type != right_type
+                    && !(numeric.contains(&left_type.as_str())
+                        && numeric.contains(&right_type.as_str()))
+                {
+                    errors.push(err(
+                        kind,
+                        name,
+                        format!(
+                            "View '{name}': join fields '{left}' and '{right}' have incompatible types"
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+
+    let mut parameters = HashMap::new();
+    for parameter in view
+        .get("parameters")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let parameter_name = parameter.get("name").and_then(Value::as_str).unwrap_or("");
+        if parameters
+            .insert(parameter_name.to_string(), parameter)
+            .is_some()
+        {
+            errors.push(err(
+                kind,
+                name,
+                format!("View '{name}': duplicate parameter '{parameter_name}'"),
+            ));
+        }
+    }
+
+    for filter in view
+        .get("filters")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let reference = filter.get("ref").and_then(Value::as_str).unwrap_or("");
+        let Some(field_type) = view_field(name, reference, &aliases, errors, kind) else {
+            continue;
+        };
+        let field_cmp = comparable_type(&field_type);
+        let parameter_ref = filter
+            .get("value")
+            .and_then(|value| value.get("parameter"))
+            .and_then(Value::as_str);
+        if let Some(parameter_ref) = parameter_ref {
+            let Some(parameter) = parameters.get(parameter_ref) else {
+                errors.push(err(
+                    kind,
+                    name,
+                    format!("View '{name}': unknown parameter '{parameter_ref}'"),
+                ));
+                continue;
+            };
+            let parameter_type = parameter.get("type").and_then(Value::as_str).unwrap_or("");
+            if comparable_type(parameter_type) != field_cmp
+                && !(parameter_type == "int" && field_cmp == "real")
+            {
+                errors.push(err(
+                    kind,
+                    name,
+                    format!(
+                        "View '{name}': parameter '{parameter_ref}' type '{parameter_type}' is incompatible with '{reference}' ({field_type})"
+                    ),
+                ));
+            }
+        } else {
+            let literals: Vec<&Value> = match filter.get("value") {
+                Some(Value::Array(items)) => items.iter().collect(),
+                Some(value) => vec![value],
+                None => Vec::new(),
+            };
+            for literal in literals {
+                if literal.is_null() {
+                    continue;
+                }
+                let Some(literal_kind) = literal_type(literal) else {
+                    continue;
+                };
+                if !types_compatible(literal_kind, field_cmp) {
+                    errors.push(err(
+                        kind,
+                        name,
+                        format!(
+                            "View '{name}': filter value type '{literal_kind}' is incompatible with '{reference}' ({field_type})"
+                        ),
+                    ));
+                }
+            }
+        }
+        if filter.get("operator").and_then(Value::as_str) == Some("contains")
+            && field_cmp != "string"
+        {
+            errors.push(err(
+                kind,
+                name,
+                format!("View '{name}': 'contains' requires a string field"),
+            ));
+        }
+        if filter.get("operator").and_then(Value::as_str) == Some("in") {
+            let value = filter.get("value");
+            let ok = value.is_some_and(Value::is_array)
+                || value.is_some_and(|item| item.get("parameter").is_some());
+            if !ok {
+                errors.push(err(
+                    kind,
+                    name,
+                    format!("View '{name}': 'in' filter requires an array or parameter"),
+                ));
+            }
+        }
+    }
+
+    let grouping: HashSet<&str> = view
+        .get("groupBy")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    for reference in &grouping {
+        let _ = view_field(name, reference, &aliases, errors, kind);
+    }
+    let has_aggregate = view
+        .get("columns")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .any(|column| {
+            column
+                .get("expression")
+                .and_then(|expression| expression.get("type"))
+                .and_then(Value::as_str)
+                == Some("aggregate")
+        });
+    let mut output_names = HashSet::new();
+    for column in view
+        .get("columns")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let column_name = column.get("name").and_then(Value::as_str).unwrap_or("");
+        if !output_names.insert(column_name.to_string()) {
+            errors.push(err(
+                kind,
+                name,
+                format!("View '{name}': duplicate output column '{column_name}'"),
+            ));
+        }
+        let expression = column.get("expression").unwrap_or(&Value::Null);
+        if expression.get("type").and_then(Value::as_str) == Some("field") {
+            let reference = expression.get("ref").and_then(Value::as_str).unwrap_or("");
+            let _ = view_field(name, reference, &aliases, errors, kind);
+            if has_aggregate && !grouping.contains(reference) {
+                errors.push(err(
+                    kind,
+                    name,
+                    format!("View '{name}': non-aggregate field '{reference}' must be in groupBy"),
+                ));
+            }
+        } else {
+            let func = expression.get("fn").and_then(Value::as_str).unwrap_or("");
+            let reference = expression.get("ref").and_then(Value::as_str);
+            if func != "count" && reference.is_none() {
+                errors.push(err(
+                    kind,
+                    name,
+                    format!("View '{name}': aggregate '{func}' requires a field"),
+                ));
+            }
+            if let Some(reference) = reference
+                && let Some(field_type) = view_field(name, reference, &aliases, errors, kind)
+                && matches!(func, "sum" | "avg")
+                && field_type != "int"
+                && field_type != "real"
+            {
+                errors.push(err(
+                    kind,
+                    name,
+                    format!("View '{name}': aggregate '{func}' requires a numeric field"),
+                ));
+            }
+        }
+    }
+    for order in view
+        .get("orderBy")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let column = order.get("column").and_then(Value::as_str).unwrap_or("");
+        if !output_names.contains(column) {
+            errors.push(err(
+                kind,
+                name,
+                format!("View '{name}': unknown sort column '{column}'"),
+            ));
+        }
+    }
+}
+
+fn check_view_table_access(
+    view: &Value,
+    name: &str,
+    kind: &str,
+    table_name: &str,
+    artifact_app: &HashMap<String, String>,
+    apps: &HashMap<String, AppManifest>,
+    errors: &mut Vec<RegistryError>,
+) {
+    if table_name.starts_with("FW_")
+        || artifact_app.get(table_name).map(String::as_str) == Some("system")
+    {
+        errors.push(err(
+            kind,
+            name,
+            format!("View '{name}': protected table '{table_name}' cannot be queried"),
+        ));
+    }
+    let view_app = artifact_app.get(name).map(String::as_str).unwrap_or("");
+    if let Some(table_app) = artifact_app.get(table_name)
+        && table_app != view_app
+        && !app_depends(apps, view_app, table_app)
+    {
+        errors.push(err(
+            kind,
+            name,
+            format!(
+                "View '{name}': app '{view_app}' must depend on '{table_app}' to query '{table_name}'"
+            ),
+        ));
+    }
+    let _ = view;
+}
+
+fn view_field(
+    view: &str,
+    reference: &str,
+    aliases: &HashMap<String, &Value>,
+    errors: &mut Vec<RegistryError>,
+    kind: &str,
+) -> Option<String> {
+    let parts: Vec<&str> = reference.split('.').collect();
+    if parts.len() != 2 || parts[0].is_empty() || parts[1].is_empty() {
+        errors.push(err(
+            kind,
+            view,
+            format!("View '{view}': invalid field reference '{reference}'"),
+        ));
+        return None;
+    }
+    let Some(table) = aliases.get(parts[0]) else {
+        errors.push(err(
+            kind,
+            view,
+            format!("View '{view}': unknown alias '{}'", parts[0]),
+        ));
+        return None;
+    };
+    if parts[1] == "id" {
+        return Some("int".into());
+    }
+    if field_encrypted(table, parts[1]) {
+        errors.push(err(
+            kind,
+            view,
+            format!("View '{view}': encrypted field '{reference}' cannot be used in a View"),
+        ));
+        return None;
+    }
+    match field_type_of(table, parts[1]) {
+        Some(field_type) => Some(field_type),
+        None => {
+            errors.push(err(
+                kind,
+                view,
+                format!("View '{view}': unknown field '{reference}'"),
+            ));
+            None
         }
     }
 }

@@ -231,6 +231,36 @@ impl ArtifactId {
                 .to_string(),
         })
     }
+
+    pub fn key(&self) -> String {
+        format!("{}:{}:{}:{}", self.kind, self.name, self.app, self.model)
+    }
+
+    pub fn matches_filter(
+        &self,
+        kind: &str,
+        name: &str,
+        app: Option<&str>,
+        model: Option<&str>,
+    ) -> bool {
+        self.kind == kind
+            && self.name == name
+            && app.is_none_or(|wanted| self.app == wanted)
+            && model.is_none_or(|wanted| self.kind == "app" || self.model == wanted)
+    }
+}
+
+/// True when two stored artifacts share kind + name + app + model.
+pub fn same_identity(left: &Value, right: &Value) -> bool {
+    ArtifactId::of(left) == ArtifactId::of(right) && ArtifactId::of(left).is_some()
+}
+
+pub fn artifact_app_name(artifact: &Value) -> &str {
+    if artifact.get("kind").and_then(Value::as_str) == Some("app") {
+        artifact.get("name").and_then(Value::as_str).unwrap_or("")
+    } else {
+        artifact.get("app").and_then(Value::as_str).unwrap_or("")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

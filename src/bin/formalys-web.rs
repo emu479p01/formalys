@@ -27,6 +27,15 @@ async fn run_server() -> std::process::ExitCode {
         println!("{{\"v\":1}}");
         return std::process::ExitCode::SUCCESS;
     }
+    if args.first().map(String::as_str) == Some("instance") {
+        return match formalys::server::instance(&args[1..]).await {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{}", e.1);
+                std::process::ExitCode::from(e.0)
+            }
+        };
+    }
     match web::run(&args).await {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {

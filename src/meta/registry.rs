@@ -68,7 +68,26 @@ impl Registry {
         &self.inner.sources
     }
 
+    /// Stored artifacts matching kind/name, optionally narrowed by app/model.
+    pub fn lookup_matches(
+        &self,
+        kind: &str,
+        name: &str,
+        app: Option<&str>,
+        model: Option<&str>,
+    ) -> Vec<&Value> {
+        self.inner
+            .sources
+            .iter()
+            .filter(|artifact| {
+                ArtifactId::of(artifact).is_some_and(|id| id.matches_filter(kind, name, app, model))
+            })
+            .collect()
+    }
+
     /// Lookup a stored artifact by identity. `app` and `model` narrow the match.
+    /// When more than one stored artifact matches and the caller did not name
+    /// app/model, this returns `None` rather than picking one silently.
     pub fn lookup(
         &self,
         kind: &str,
@@ -76,20 +95,27 @@ impl Registry {
         app: Option<&str>,
         model: Option<&str>,
     ) -> Option<&Value> {
-        self.inner.sources.iter().find(|artifact| {
-            artifact.get("kind").and_then(Value::as_str) == Some(kind)
-                && artifact.get("name").and_then(Value::as_str) == Some(name)
-                && app.is_none_or(|wanted| {
-                    if kind == "app" {
-                        artifact.get("name").and_then(Value::as_str) == Some(wanted)
-                    } else {
-                        artifact.get("app").and_then(Value::as_str) == Some(wanted)
-                    }
-                })
-                && model.is_none_or(|wanted| {
-                    kind == "app" || artifact.get("model").and_then(Value::as_str) == Some(wanted)
-                })
-        })
+        self.resolve_lookup(kind, name, app, model)
+            .unwrap_or_default()
+    }
+
+    /// Resolve a lookup. Ambiguous kind/name matches without app/model are errors.
+    pub fn resolve_lookup(
+        &self,
+        kind: &str,
+        name: &str,
+        app: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<Option<&Value>, String> {
+        let matches = self.lookup_matches(kind, name, app, model);
+        match matches.len() {
+            0 => Ok(None),
+            1 => Ok(Some(matches[0])),
+            _ if app.is_some() && (kind == "app" || model.is_some()) => Ok(Some(matches[0])),
+            _ => Err(format!(
+                "Lookup of {kind} '{name}' is ambiguous; name the app and model"
+            )),
+        }
     }
 
     pub fn loaded_apps(&self) -> Vec<AppManifest> {

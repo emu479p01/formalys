@@ -171,6 +171,56 @@ async fn owner_creates_app_table_and_lists_them() {
 }
 
 #[tokio::test]
+async fn higher_layer_can_store_the_same_table_name() {
+    let h = harness("DEV");
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"app","name":"sales","models":[{"name":"Vendor","layer":"DEV"},{"name":"Custom","layer":"CUS"}]})),
+    )
+    .await;
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"table","name":"SALES_Customer","app":"sales","model":"Vendor","layer":"DEV","fields":[{"name":"name","type":"string"}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"table","name":"SALES_Customer","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"},{"name":"note","type":"string"}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (status, body) = send(
+        &h.app,
+        "GET",
+        "/api/designer/customization/table/SALES_Customer",
+        Some(owner()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let (status, body) = send(
+        &h.app,
+        "GET",
+        "/api/designer/customization/table/SALES_Customer?app=sales&model=Custom",
+        Some(owner()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["effective"]["model"], "Custom");
+}
+
+#[tokio::test]
 async fn creating_an_app_is_owner_only() {
     let h = harness("DEV");
     let (status, _) = send(
@@ -269,6 +319,39 @@ async fn change_set_preview_apply_and_stale_preview() {
     )
     .await;
     assert_eq!(status, StatusCode::GONE);
+
+    let (_, snapshot) = send(&h.app, "GET", "/api/designer/snapshot", Some(owner()), None).await;
+    let change = json!({
+        "version": 1,
+        "baseRevision": snapshot["revision"],
+        "source": "designer",
+        "operations": [{"op":"upsert","kind":"table","name":"SALES_Order","artifact":{"kind":"table","name":"SALES_Order","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"}]}}]
+    });
+    let (_, preview) = send(
+        &h.app,
+        "POST",
+        "/api/designer/change-sets/validate",
+        Some(owner()),
+        Some(change),
+    )
+    .await;
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"table","name":"SALES_Note","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"}]})),
+    )
+    .await;
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/designer/change-sets/apply",
+        Some(owner()),
+        Some(json!({"previewId": preview["previewId"], "confirmation": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
 }
 
 #[tokio::test]
@@ -307,6 +390,65 @@ async fn apply_requires_confirmation_and_preview_belongs_to_one_account() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = send(
+        &h.app,
+        "POST",
+        "/api/designer/change-sets/apply",
+        Some(member()),
+        Some(json!({"previewId": preview_id, "confirmation": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn change_set_validate_and_report_validate_keep_semantic_errors() {
+    let h = harness("DEV");
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(sales_app()),
+    )
+    .await;
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(sales_table()),
+    )
+    .await;
+    let (_, snapshot) = send(&h.app, "GET", "/api/designer/snapshot", Some(owner()), None).await;
+    let change = json!({
+        "version": 1,
+        "baseRevision": snapshot["revision"],
+        "source": "designer",
+        "operations": [{"op":"upsert","kind":"table","name":"SALES_Order","artifact":{"kind":"table","name":"SALES_Order","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"status","type":"enum","enumName":"SALES_Missing"}]}}]
+    });
+    let (status, preview) = send(
+        &h.app,
+        "POST",
+        "/api/designer/change-sets/validate",
+        Some(owner()),
+        Some(change),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{preview}");
+    assert_eq!(preview["valid"], false);
+    assert!(preview["previewId"].is_null());
+
+    let (status, report) = send(
+        &h.app,
+        "POST",
+        "/api/designer/reports/validate",
+        Some(owner()),
+        Some(json!({"artifact":{"kind":"report","name":"SALES_BadReport","app":"sales","model":"Custom","layer":"CUS","dataSource":"SALES_Missing","bands":[{"type":"body","elements":[]}]}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(report["valid"], false);
 }
 
 #[tokio::test]
@@ -369,6 +511,12 @@ async fn interrupted_apply_leaves_metadata_revision_and_audit_unchanged() {
     let audit_before: i64 = before
         .query_row("SELECT count(*) FROM FW_Audit", [], |row| row.get(0))
         .unwrap();
+    let change_audit_before: i64 = before
+        .query_row("SELECT count(*) FROM FW_ChangeSetAudit", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let snapshot_before = store_for(&h.dir).snapshot().revision().to_string();
     drop(before);
     let (status, _) = send(
         &h.app,
@@ -389,9 +537,16 @@ async fn interrupted_apply_leaves_metadata_revision_and_audit_unchanged() {
     let audit_after: i64 = after
         .query_row("SELECT count(*) FROM FW_Audit", [], |row| row.get(0))
         .unwrap();
+    let change_audit_after: i64 = after
+        .query_row("SELECT count(*) FROM FW_ChangeSetAudit", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
     assert_eq!(revision_before, revision_after);
     assert_eq!(artifacts_before, artifacts_after);
     assert_eq!(audit_before, audit_after);
+    assert_eq!(change_audit_before, change_audit_after);
+    assert_eq!(snapshot_before, store_for(&h.dir).snapshot().revision());
 }
 
 #[tokio::test]
@@ -435,6 +590,136 @@ async fn preview_cap_is_three_per_account() {
     )
     .await;
     assert_eq!(status, StatusCode::GONE);
+    for preview_id in &ids[1..] {
+        let (status, body) = send(
+            &h.app,
+            "POST",
+            "/api/designer/change-sets/apply",
+            Some(owner()),
+            Some(json!({"previewId": preview_id, "confirmation": false})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+}
+
+#[tokio::test]
+async fn purge_orphan_protects_system_tables_and_requires_dev_orphan_row() {
+    let h = harness("DEV");
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(sales_app()),
+    )
+    .await;
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(sales_table()),
+    )
+    .await;
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/designer/orphans/web_identity/purge",
+        Some(owner()),
+        Some(json!({"confirmation":"web_identity"})),
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK, "{body}");
+    let db = rusqlite::Connection::open(h.dir.join("web.db")).unwrap();
+    let identity: i64 = db
+        .query_row("SELECT count(*) FROM web_identity", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(identity, 1);
+
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/designer/orphans/SALES_Customer/purge",
+        Some(owner()),
+        Some(json!({"confirmation":"SALES_Customer"})),
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK, "{body}");
+
+    let (status, _) = send(
+        &h.app,
+        "DELETE",
+        "/api/designer/artifacts/table/SALES_Customer",
+        Some(owner()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let orphan_app: Option<String> = db
+        .query_row(
+            "SELECT app FROM FW_OrphanTable WHERE name = 'SALES_Customer'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(orphan_app.as_deref(), Some("sales"));
+
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/designer/orphans/SALES_Customer/purge",
+        Some(owner()),
+        Some(json!({"confirmation":"SALES_Customer"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let remaining: i64 = db
+        .query_row(
+            "SELECT count(*) FROM FW_OrphanTable WHERE name = 'SALES_Customer'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(remaining, 0);
+    let audit: i64 = db
+        .query_row(
+            "SELECT count(*) FROM FW_Audit WHERE operation = 'metadata.purge'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(audit, 1);
+}
+
+#[tokio::test]
+async fn purge_orphan_is_refused_outside_dev() {
+    let h = harness("UAT");
+    let db = rusqlite::Connection::open(h.dir.join("web.db")).unwrap();
+    db.execute(
+        "INSERT INTO FW_OrphanTable(name, app) VALUES('SALES_Gone', 'sales')",
+        [],
+    )
+    .unwrap();
+    db.execute("CREATE TABLE SALES_Gone (id INTEGER)", [])
+        .unwrap();
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/designer/orphans/SALES_Gone/purge",
+        Some(owner()),
+        Some(json!({"confirmation":"SALES_Gone"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let still: i64 = db
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='SALES_Gone'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(still, 1);
 }
 
 #[tokio::test]

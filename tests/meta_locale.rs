@@ -18,6 +18,9 @@ fn normalize_locale_canonicalizes_and_rejects() {
             .contains("required")
     );
     assert!(normalize_locale("not a locale!", "locale").is_err());
+    // Formalys canonicalizes case only. Emu's Intl mapping of `iw` to `he` is
+    // a documented difference; the structural tag `iw` stays `iw`.
+    assert_eq!(normalize_locale("iw", "locale").unwrap(), "iw");
 }
 
 #[test]

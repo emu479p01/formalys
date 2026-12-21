@@ -1,5 +1,5 @@
 //! Registry merge, layers, prefixes, cycles, references and encrypted-field bans.
-use formalys::meta::{build_registry, canonical_extension_name};
+use formalys::meta::{build_registry, canonical_extension_name, preview_registry};
 use serde_json::{Value, json};
 
 fn app(name: &str, layer: &str) -> Value {
@@ -164,6 +164,43 @@ fn encrypted_fields_cannot_be_title_index_or_filter() {
             .iter()
             .any(|error| error.error.contains("encrypted"))
     );
+
+    let filter = build_registry(&[
+        app("sales", "CUS"),
+        json!({"kind":"table","name":"SALES_Secret","app":"sales","model":"Base","layer":"CUS","fields":[{"name":"token","type":"string","encrypted":true}]}),
+        json!({"kind":"form","name":"SALES_SecretForm","app":"sales","model":"Base","layer":"CUS","table":"SALES_Secret","filterFields":["token"]}),
+    ]);
+    assert!(
+        filter
+            .unwrap_err()
+            .iter()
+            .any(|error| error.error.contains("filterFields"))
+    );
+}
+
+#[test]
+fn colliding_enum_values_and_dangling_privilege_refs_are_rejected() {
+    let colliding = build_registry(&[
+        app("sales", "CUS"),
+        json!({"kind":"enum","name":"SALES_Status","app":"sales","model":"Base","layer":"CUS","values":[{"name":"Open","value":0},{"name":"Dup","value":0}]}),
+    ]);
+    assert!(
+        colliding
+            .unwrap_err()
+            .iter()
+            .any(|error| error.error.contains("colliding"))
+    );
+
+    let dangling = build_registry(&[
+        app("sales", "CUS"),
+        json!({"kind":"privilege","name":"SALES_Read","app":"sales","model":"Base","layer":"CUS","functions":["SALES_Missing"]}),
+    ]);
+    assert!(
+        dangling
+            .unwrap_err()
+            .iter()
+            .any(|error| error.error.contains("unknown function"))
+    );
 }
 
 #[test]
@@ -180,6 +217,81 @@ fn form_line_cannot_edit_its_ref_field() {
             .iter()
             .any(|error| error.error.contains("refField"))
     );
+}
+
+#[test]
+fn extensions_without_layer_follow_model_layer_order() {
+    let registry = build_registry(&[
+        json!({"kind":"app","name":"sales","models":[{"name":"Vendor","layer":"ISV"},{"name":"Local","layer":"LOC"},{"name":"Custom","layer":"CUS"}]}),
+        table("SALES_Customer", "sales", "Vendor", "ISV"),
+        json!({
+            "kind":"tableExtension",
+            "name":"SALES_Local_SALES_Customer_Extension",
+            "app":"sales","model":"Local",
+            "table":"SALES_Customer",
+            "fields":[{"name":"note","type":"string","label":"Local note"}]
+        }),
+        json!({
+            "kind":"tableExtension",
+            "name":"SALES_Custom_SALES_Customer_Extension",
+            "app":"sales","model":"Custom",
+            "table":"SALES_Customer",
+            "fieldOverrides":[{"field":"note","label":"Custom note"}]
+        }),
+    ])
+    .unwrap();
+    let field = registry
+        .table("SALES_Customer")
+        .unwrap()
+        .fields
+        .iter()
+        .find(|field| field.name == "note")
+        .unwrap();
+    assert_eq!(field.label.as_deref(), Some("Custom note"));
+}
+
+#[test]
+fn preview_registry_keeps_semantic_errors_when_other_apps_are_valid() {
+    let artifacts = vec![
+        app("sales", "CUS"),
+        table("SALES_Customer", "sales", "Base", "CUS"),
+        json!({"kind":"table","name":"SALES_Order","app":"sales","model":"Base","layer":"CUS","fields":[{"name":"status","type":"enum","enumName":"SALES_Missing"}]}),
+    ];
+    let (_registry, errors) = preview_registry(&artifacts);
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.error.contains("unknown enum")),
+        "preview must keep semantic errors when a valid app is present: {errors:?}"
+    );
+}
+
+#[test]
+fn stable_ids_collapse_punctuation_and_keep_fractional_order() {
+    let registry = build_registry(&[
+        json!({"kind":"app","name":"sales","models":[{"name":"Vendor","layer":"DEV"},{"name":"Custom","layer":"CUS"}]}),
+        table("SALES_Customer", "sales", "Vendor", "DEV"),
+        json!({
+            "kind":"form","name":"SALES_CustomerForm","app":"sales","model":"Vendor","layer":"DEV",
+            "table":"SALES_Customer",
+            "groups":[
+                {"label":"First","fields":["name"],"order":1},
+                {"label":"Customer & Details","fields":["name"],"order":0.5}
+            ]
+        }),
+        json!({
+            "kind":"formExtension",
+            "name":"SALES_Custom_SALES_CustomerForm_Extension",
+            "app":"sales","model":"Custom","layer":"CUS",
+            "form":"SALES_CustomerForm",
+            "elementOverrides":[{"targetId":"group-customer-details","label":"Renamed"}]
+        }),
+    ])
+    .unwrap();
+    let form = registry.form("SALES_CustomerForm").unwrap();
+    let groups = form.groups.as_ref().unwrap();
+    assert_eq!(groups[0]["id"], "group-customer-details");
+    assert_eq!(groups[0]["label"], "Renamed");
 }
 
 #[test]

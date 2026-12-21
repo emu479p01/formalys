@@ -2,6 +2,7 @@
 use crate::{
     access::Environment,
     http::error::{ApiError, ApiResult},
+    meta::{MetaStore, store_for},
 };
 use rusqlite::Connection;
 use std::{
@@ -22,13 +23,17 @@ pub struct InstanceInfo {
 #[derive(Clone)]
 pub struct AppState {
     pub instance: Arc<InstanceInfo>,
+    pub meta: Arc<MetaStore>,
     writer: Arc<Mutex<Connection>>,
 }
 
 impl AppState {
     pub fn new(instance: InstanceInfo, db: Connection) -> Self {
+        let meta = store_for(&instance.state_dir);
+        let _ = meta.rebuild(&db);
         Self {
             instance: Arc::new(instance),
+            meta,
             writer: Arc::new(Mutex::new(db)),
         }
     }
@@ -39,7 +44,7 @@ impl AppState {
     ) -> ApiResult<T> {
         let writer = self.writer.clone();
         tokio::task::spawn_blocking(move || {
-            let mut db = writer.lock().map_err(|_| ApiError::internal())?;
+            let mut db = writer.lock().unwrap_or_else(|err| err.into_inner());
             work(&mut db)
         })
         .await
