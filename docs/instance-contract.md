@@ -76,6 +76,13 @@ is off, the assertion header is ignored. Provider client secrets live in a
 0600 file in the state directory, never in the database, API responses or
 backups.
 
+Password lockout is keyed by the pair of email and connecting address. A
+source has its own progressive delay. Failures on one address never refuse a
+correct password from an address that has not failed. Behind a reverse proxy
+or Cloudflare Tunnel the connecting address is the proxy, so every client
+shares one source; that is a documented limit, and forwarded headers are not
+trusted.
+
 Treat a 401 as unauthenticated, 403 as forbidden and 409 as a state conflict.
 An expired or rejected login cannot display the previous user's workspace.
 

@@ -67,16 +67,31 @@ CREATE TABLE FW_Invite (
     accepted_account_id INTEGER REFERENCES FW_Account(id)
 ) STRICT;
 CREATE TABLE FW_LoginLock (
-    email TEXT PRIMARY KEY,
+    email TEXT NOT NULL,
+    source TEXT NOT NULL,
     failures INTEGER NOT NULL,
     last_failure_at INTEGER NOT NULL,
-    locked_until INTEGER
+    locked_until INTEGER,
+    PRIMARY KEY (email, source)
+) STRICT;
+CREATE TABLE FW_AccountBackoff (
+    email TEXT PRIMARY KEY,
+    failures INTEGER NOT NULL,
+    last_failure_at INTEGER NOT NULL
 ) STRICT;
 CREATE TABLE FW_SourceBackoff (
     source TEXT PRIMARY KEY,
     failures INTEGER NOT NULL,
     last_failure_at INTEGER NOT NULL,
     locked_until INTEGER
+) STRICT;
+CREATE TABLE FW_ConfirmLock (
+    account_id INTEGER NOT NULL REFERENCES FW_Account(id),
+    session_key TEXT NOT NULL,
+    failures INTEGER NOT NULL,
+    last_failure_at INTEGER NOT NULL,
+    locked_until INTEGER,
+    PRIMARY KEY (account_id, session_key)
 ) STRICT;
 CREATE TABLE FW_OidcLogin (
     state TEXT PRIMARY KEY,

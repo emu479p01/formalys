@@ -321,6 +321,137 @@ async fn change_password_stays_available_when_sso_is_enabled() {
 }
 
 #[tokio::test]
+async fn remote_failures_do_not_lock_the_owner_from_another_source() {
+    let dir = Dir::new("pair-lock");
+    init_local_password(dir.path());
+    let app = app(dir.path());
+    for _ in 0..50 {
+        let denied = send_from(
+            &app,
+            "POST",
+            "/api/login",
+            Some(json!({"email": OWNER, "password": "wrong-password-value"})),
+            None,
+            None,
+            Some("203.0.113.10"),
+        )
+        .await;
+        assert_eq!(denied.status, StatusCode::UNAUTHORIZED);
+    }
+    let owner_other = send_from(
+        &app,
+        "POST",
+        "/api/login",
+        Some(json!({"email": OWNER, "password": PASSWORD})),
+        None,
+        None,
+        Some("198.51.100.20"),
+    )
+    .await;
+    assert_eq!(
+        owner_other.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&owner_other.body)
+    );
+    let owner_same = send_from(
+        &app,
+        "POST",
+        "/api/login",
+        Some(json!({"email": OWNER, "password": PASSWORD})),
+        None,
+        None,
+        Some("203.0.113.10"),
+    )
+    .await;
+    assert_eq!(owner_same.status, StatusCode::UNAUTHORIZED);
+    let db = dir.path().join("web.db");
+    let status = std::process::Command::new("python3")
+        .args([
+            "-c",
+            "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('update FW_LoginLock set locked_until=1'); c.execute('update FW_SourceBackoff set locked_until=1'); c.commit()",
+            db.to_str().unwrap(),
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let after_wait = send_from(
+        &app,
+        "POST",
+        "/api/login",
+        Some(json!({"email": OWNER, "password": PASSWORD})),
+        None,
+        None,
+        Some("203.0.113.10"),
+    )
+    .await;
+    assert_eq!(
+        after_wait.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&after_wait.body)
+    );
+    let sprayed = std::process::Command::new("python3")
+        .args([
+            "-c",
+            "import sqlite3,sys,time; c=sqlite3.connect(sys.argv[1]); now=int(time.time()); c.execute('insert into FW_LoginLock(email,source,failures,last_failure_at,locked_until) values(?,?,?,?,NULL)', ('spray@example.test','203.0.113.10',1, now-1000)); c.commit(); print(c.execute('select count(*) from FW_LoginLock where email=?', ('spray@example.test',)).fetchone()[0])",
+            db.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&sprayed.stdout).trim(), "1");
+    let _ = send_from(
+        &app,
+        "POST",
+        "/api/login",
+        Some(json!({"email": "nobody@example.test", "password": "wrong-password-value"})),
+        None,
+        None,
+        Some("198.51.100.20"),
+    )
+    .await;
+    let pruned = std::process::Command::new("python3")
+        .args([
+            "-c",
+            "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute('select count(*) from FW_LoginLock where email=?', ('spray@example.test',)).fetchone()[0])",
+            db.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&pruned.stdout).trim(), "0");
+}
+
+#[tokio::test]
+async fn change_password_and_link_confirm_lock_per_session() {
+    let dir = Dir::new("confirm-lock");
+    init_local_password(dir.path());
+    let app = app(dir.path());
+    let cookie = login_owner(&app).await;
+    for _ in 0..5 {
+        let denied = send(
+            &app,
+            "POST",
+            "/api/account/change-password",
+            Some(json!({"currentPassword": "wrong-password-value", "newPassword": "new-correct-horse"})),
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert_eq!(denied.status, StatusCode::FORBIDDEN);
+    }
+    let locked = send(
+        &app,
+        "POST",
+        "/api/account/change-password",
+        Some(json!({"currentPassword": PASSWORD, "newPassword": "new-correct-horse"})),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(locked.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
 async fn key_login_is_rejected() {
     let dir = Dir::new("key-login");
     init_local_password(dir.path());

@@ -297,18 +297,21 @@ async fn login(
                         "Administrator setup is required",
                     ));
                 }
-                let locked = store::login_locked(db, &email)? || store::source_locked(db, &source)?;
+                store::prune_expired(db)?;
+                let locked = store::login_locked(db, &email, &source)?;
+                let source_wait = store::source_delay_secs(db, &source)? > 0;
+                let slow = store::account_slow(db, &email)?;
                 let account = store::account_by_email(db, &email)?;
                 let hash = match &account {
                     Some(account) if account.enabled => store::credential_hash(db, account.id)?,
                     _ => None,
                 };
-                Ok((locked, account, hash))
+                Ok((locked, source_wait, slow, account, hash))
             }
         })
         .await?;
-    let (locked, account, hash) = lookup;
-    if locked {
+    let (locked, source_wait, slow, account, hash) = lookup;
+    if locked || source_wait {
         crypto::dummy_verify_async(password).await;
         state
             .db({
@@ -322,6 +325,9 @@ async fn login(
             .await?;
         return Err(ApiError::unauthenticated());
     }
+    if slow {
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
     let verified = if let Some(stored) = hash {
         crypto::verify_password_async(password.clone(), stored).await
     } else {
@@ -332,8 +338,7 @@ async fn login(
     if !verified {
         state
             .db(move |db| {
-                store::record_login_failure(db, &email)?;
-                store::record_source_failure(db, &source)?;
+                store::record_login_failure(db, &email, &source)?;
                 store::audit(db, account.as_ref().map(|a| a.id), "login", "denied");
                 Ok(())
             })
@@ -343,7 +348,7 @@ async fn login(
     let account = account.ok_or_else(ApiError::unauthenticated)?;
     let token = state
         .db(move |db| {
-            store::clear_login_failures(db, &email)?;
+            store::clear_login_failures(db, &email, &source)?;
             if let Some(old) = incoming.as_deref() {
                 store::delete_session(db, old)?;
             }
@@ -996,6 +1001,7 @@ struct ChangePassword {
 async fn change_password(
     State(state): State<AppState>,
     caller: Caller,
+    headers: HeaderMap,
     Json(body): Json<ChangePassword>,
 ) -> ApiResult<Response> {
     if !crypto::password_ok(&body.new_password) {
@@ -1005,21 +1011,45 @@ async fn change_password(
         ));
     }
     let account_id = caller.account_id;
-    let stored = state
-        .db(move |db| Ok(store::credential_hash(db, account_id)?))
+    let session_key = cookie::read_cookie(&headers, cookie::SESSION_COOKIE)
+        .map(store::session_key)
+        .unwrap_or_else(|| "none".into());
+    let lookup = state
+        .db({
+            let session_key = session_key.clone();
+            move |db| {
+                store::prune_expired(db)?;
+                let locked = store::confirm_locked(db, account_id, &session_key)?;
+                let stored = store::credential_hash(db, account_id)?;
+                Ok((locked, stored))
+            }
+        })
         .await?;
+    let (locked, stored) = lookup;
+    if locked {
+        crypto::dummy_verify_async(body.current_password).await;
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "wrong_password",
+            "Current password is incorrect",
+        ));
+    }
     let Some(stored) = stored else {
         crypto::dummy_verify_async(body.current_password).await;
         state
-            .db(move |db| {
-                store::audit_via(
-                    db,
-                    Some(account_id),
-                    Some("password"),
-                    "password.change",
-                    "denied",
-                );
-                Ok(())
+            .db({
+                let session_key = session_key.clone();
+                move |db| {
+                    store::record_confirm_failure(db, account_id, &session_key)?;
+                    store::audit_via(
+                        db,
+                        Some(account_id),
+                        Some("password"),
+                        "password.change",
+                        "denied",
+                    );
+                    Ok(())
+                }
             })
             .await?;
         return Err(ApiError::new(
@@ -1030,15 +1060,19 @@ async fn change_password(
     };
     if !crypto::verify_password_async(body.current_password, stored).await {
         state
-            .db(move |db| {
-                store::audit_via(
-                    db,
-                    Some(account_id),
-                    Some("password"),
-                    "password.change",
-                    "denied",
-                );
-                Ok(())
+            .db({
+                let session_key = session_key.clone();
+                move |db| {
+                    store::record_confirm_failure(db, account_id, &session_key)?;
+                    store::audit_via(
+                        db,
+                        Some(account_id),
+                        Some("password"),
+                        "password.change",
+                        "denied",
+                    );
+                    Ok(())
+                }
             })
             .await?;
         return Err(ApiError::new(
@@ -1047,6 +1081,15 @@ async fn change_password(
             "Current password is incorrect",
         ));
     }
+    state
+        .db({
+            let session_key = session_key.clone();
+            move |db| {
+                store::clear_confirm_failures(db, account_id, &session_key)?;
+                Ok(())
+            }
+        })
+        .await?;
     let password_hash = crypto::hash_password_async(body.new_password)
         .await
         .map_err(|_| ApiError::internal())?;
@@ -1411,6 +1454,7 @@ struct LinkBody {
 async fn start_link(
     State(state): State<AppState>,
     caller: Caller,
+    headers: HeaderMap,
     Json(body): Json<LinkBody>,
 ) -> ApiResult<Json<Value>> {
     if body.provider != "access" && body.provider != "oidc" {
@@ -1422,16 +1466,47 @@ async fn start_link(
     } else {
         auth::require_sso(config.oidc_enabled)?;
     }
-    let hash = state
+    let session_key = cookie::read_cookie(&headers, cookie::SESSION_COOKIE)
+        .map(store::session_key)
+        .unwrap_or_else(|| "none".into());
+    let lookup = state
         .db({
             let id = caller.account_id;
-            move |db| Ok(store::credential_hash(db, id)?)
+            let session_key = session_key.clone();
+            move |db| {
+                store::prune_expired(db)?;
+                let locked = store::confirm_locked(db, id, &session_key)?;
+                let hash = store::credential_hash(db, id)?;
+                Ok((locked, hash))
+            }
         })
-        .await?
-        .ok_or_else(ApiError::unauthenticated)?;
-    if !crypto::verify_password_async(body.password, hash).await {
+        .await?;
+    let (locked, hash) = lookup;
+    if locked {
+        crypto::dummy_verify_async(body.password).await;
         return Err(ApiError::unauthenticated());
     }
+    let hash = hash.ok_or_else(ApiError::unauthenticated)?;
+    if !crypto::verify_password_async(body.password.clone(), hash).await {
+        let id = caller.account_id;
+        state
+            .db(move |db| {
+                store::record_confirm_failure(db, id, &session_key)?;
+                Ok(())
+            })
+            .await?;
+        return Err(ApiError::unauthenticated());
+    }
+    let id = caller.account_id;
+    state
+        .db({
+            let session_key = session_key.clone();
+            move |db| {
+                store::clear_confirm_failures(db, id, &session_key)?;
+                Ok(())
+            }
+        })
+        .await?;
     let provider = body.provider.clone();
     let account_id = caller.account_id;
     state
