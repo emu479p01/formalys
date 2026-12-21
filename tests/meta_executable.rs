@@ -345,6 +345,154 @@ async fn customizer_cannot_delete_or_demote_a_layered_executable() {
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
 }
 
+async fn seed_two_apps(h: &Harness) {
+    let artifacts = [
+        json!({"kind":"app","name":"hr","models":[{"name":"Base","layer":"DEV"}]}),
+        json!({"kind":"table","name":"HR_Salary","app":"hr","model":"Base","layer":"DEV","label":"Salary","fields":[{"name":"amount","type":"int","label":"Amount"}]}),
+        json!({"kind":"function","name":"HR_Pay","app":"hr","model":"Base","layer":"DEV","label":"Pay","code":"return secret;"}),
+        json!({"kind":"translation","name":"HR_En","app":"hr","model":"Base","layer":"DEV","locale":"en","resources":{"table.HR_Missing.label":"Missing"}}),
+        json!({"kind":"app","name":"sales","dependsOn":["hr"],"models":[{"name":"Custom","layer":"CUS"}]}),
+        json!({"kind":"table","name":"SALES_Customer","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"}]}),
+        json!({"kind":"function","name":"SALES_Fn","app":"sales","model":"Custom","layer":"CUS","label":"Fn","code":"return 1;"}),
+    ];
+    for artifact in artifacts {
+        let (status, body) = send(
+            &h.app,
+            "POST",
+            "/api/designer/artifacts",
+            owner(),
+            Some(artifact),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+}
+
+fn catalog_names(catalog: &Value, key: &str) -> Vec<String> {
+    catalog[key]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["name"].as_str().map(str::to_string))
+        .collect()
+}
+
+#[tokio::test]
+async fn customizer_reads_are_scoped_to_customize_and_depends_on() {
+    let h = harness();
+    seed_two_apps(&h).await;
+
+    let (status, catalog) = send(&h.app, "GET", "/api/designer/catalog", customizer(), None).await;
+    assert_eq!(status, StatusCode::OK, "{catalog}");
+    let tables = catalog_names(&catalog["catalog"], "tables");
+    assert!(tables.contains(&"SALES_Customer".into()), "{catalog}");
+    assert!(tables.contains(&"HR_Salary".into()), "{catalog}");
+    let functions = catalog["catalog"]["functions"].as_array().unwrap();
+    let sales_fn = functions
+        .iter()
+        .find(|item| item["name"] == "SALES_Fn")
+        .unwrap();
+    assert_eq!(sales_fn["code"], "return 1;");
+    let hr_fn = functions
+        .iter()
+        .find(|item| item["name"] == "HR_Pay")
+        .unwrap();
+    assert!(
+        hr_fn.get("code").is_none() || hr_fn["code"] == "",
+        "{hr_fn}"
+    );
+    assert_eq!(hr_fn["label"], "Pay");
+
+    let (status, listed) = send(&h.app, "GET", "/api/designer/artifacts", customizer(), None).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let apps: Vec<_> = listed["apps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|app| app["name"].as_str())
+        .collect();
+    assert_eq!(apps, vec!["sales"]);
+    assert!(
+        listed["artifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["artifact"]["app"] == "sales"
+                || row["kind"] == "app" && row["name"] == "sales")
+    );
+    let listed_hr = listed["catalog"]["functions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["name"] == "HR_Pay");
+    if let Some(hr_fn) = listed_hr {
+        assert!(
+            hr_fn.get("code").is_none() || hr_fn["code"] == "",
+            "{hr_fn}"
+        );
+    }
+
+    let (status, snapshot) =
+        send(&h.app, "GET", "/api/designer/snapshot", customizer(), None).await;
+    assert_eq!(status, StatusCode::OK, "{snapshot}");
+    assert!(
+        snapshot["artifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["app"] == "sales" || item["name"] == "sales")
+    );
+    assert!(
+        snapshot["apps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|app| app["name"] == "sales")
+    );
+
+    let (status, diagnostics) = send(
+        &h.app,
+        "GET",
+        "/api/designer/translations/diagnostics",
+        customizer(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{diagnostics}");
+    assert!(
+        diagnostics["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| !item["message"].as_str().unwrap_or("").contains("HR_")),
+        "{diagnostics}"
+    );
+
+    let (status, body) = send(
+        &h.app,
+        "GET",
+        "/api/designer/customization/function/HR_Pay?app=sales",
+        customizer(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body["effective"].get("code").is_none() || body["effective"]["code"] == "",
+        "{body}"
+    );
+
+    let (status, body) = send(
+        &h.app,
+        "GET",
+        "/api/designer/catalog?app=hr",
+        customizer(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+}
+
 #[tokio::test]
 async fn form_cannot_bind_unknown_or_foreign_function_action() {
     let h = harness();

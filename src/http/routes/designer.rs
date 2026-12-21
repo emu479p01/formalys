@@ -15,6 +15,7 @@ use axum::{Json, Router};
 use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 const DESIGNER_BODY: usize = 20 * 1024 * 1024;
@@ -116,6 +117,84 @@ fn require_design(
     match policy.design(app, DesignChange::Edit, executable) {
         Decision::Deny => Err(ApiError::forbidden()),
         Decision::Permit | Decision::AuditOwner => Ok(()),
+    }
+}
+
+struct DesignerRead {
+    owner: bool,
+    customize: HashSet<String>,
+    references: HashSet<String>,
+}
+
+impl DesignerRead {
+    fn can_customize(&self, app: &str) -> bool {
+        self.owner || self.customize.contains(app)
+    }
+
+    fn can_reference(&self, app: &str) -> bool {
+        self.can_customize(app) || self.references.contains(app)
+    }
+}
+
+fn designer_read(
+    state: &AppState,
+    db: &Connection,
+    caller: &Caller,
+    registry: &Registry,
+) -> ApiResult<DesignerRead> {
+    require_designer(state, db, caller)?;
+    if caller.is_owner {
+        return Ok(DesignerRead {
+            owner: true,
+            customize: HashSet::new(),
+            references: HashSet::new(),
+        });
+    }
+    let mut customize = HashSet::new();
+    for app in registry.loaded_apps() {
+        if require_design(state, db, caller, &app.name, false).is_ok() {
+            customize.insert(app.name);
+        }
+    }
+    let mut references = HashSet::new();
+    for source in &customize {
+        for target in registry.loaded_apps() {
+            if !customize.contains(&target.name) && registry.app_depends_on(source, &target.name) {
+                references.insert(target.name);
+            }
+        }
+    }
+    Ok(DesignerRead {
+        owner: false,
+        customize,
+        references,
+    })
+}
+
+fn reference_artifact(artifact: &Value) -> Value {
+    let mut item = safe_artifact(artifact);
+    if let Some(object) = item.as_object_mut() {
+        object.remove("code");
+    }
+    item
+}
+
+fn scoped_catalog_item(
+    read: &DesignerRead,
+    kind: &str,
+    name: &str,
+    registry: &Registry,
+) -> Option<bool> {
+    let app = registry
+        .app_for(kind, name)
+        .or_else(|| registry.app_for_artifact(name))
+        .unwrap_or("");
+    if read.can_customize(app) {
+        Some(true)
+    } else if read.can_reference(app) {
+        Some(false)
+    } else {
+        None
     }
 }
 
@@ -273,13 +352,13 @@ async fn list_artifacts(
     state
         .db(move |db| {
             let registry = load_registry(&db_state, db)?;
-            require_designer(&db_state, db, &caller)?;
+            let read = designer_read(&db_state, db, &caller, &registry)?;
             let stored = store(&db_state).load(db)?;
             let mut rows: Vec<Value> = stored
                 .iter()
                 .filter(|artifact| {
                     let app = artifact_app(artifact);
-                    require_design(&db_state, db, &caller, &app, false).is_ok()
+                    read.can_customize(&app)
                         && query.app.as_ref().is_none_or(|wanted| {
                             artifact.get("app").and_then(Value::as_str) == Some(wanted)
                                 || (artifact.get("kind").and_then(Value::as_str) == Some("app")
@@ -329,7 +408,7 @@ async fn list_artifacts(
             let page: Vec<Value> = rows.into_iter().skip(cursor).take(limit).collect();
             let mut body = json!({
                 "artifacts": page,
-                "apps": registry.loaded_apps(),
+                "apps": registry.loaded_apps().into_iter().filter(|app| read.can_customize(&app.name)).collect::<Vec<_>>(),
                 "revision": revision,
                 "total": total,
             });
@@ -337,7 +416,7 @@ async fn list_artifacts(
                 body["nextCursor"] = json!((cursor + limit).to_string());
             }
             if query.include_catalog.as_deref() != Some("false") {
-                body["catalog"] = catalog_value(&registry);
+                body["catalog"] = catalog_for_read(&registry, &read, None, None);
             }
             Ok(Json(body))
         })
@@ -371,30 +450,44 @@ fn safe_artifact(artifact: &Value) -> Value {
     table
 }
 
-fn catalog_value(registry: &Registry) -> Value {
-    catalog_filtered(registry, None, None)
-}
-
-fn catalog_filtered(registry: &Registry, app: Option<&str>, kind: Option<&str>) -> Value {
-    let keep = |name: &str, item_kind: &str| {
-        kind.is_none_or(|wanted| wanted == item_kind)
-            && app.is_none_or(|wanted| registry.app_for(item_kind, name) == Some(wanted))
+fn catalog_for_read(
+    registry: &Registry,
+    read: &DesignerRead,
+    app: Option<&str>,
+    kind: Option<&str>,
+) -> Value {
+    let emit = |item_kind: &str, name: &str, value: Value| -> Option<Value> {
+        if kind.is_some_and(|wanted| wanted != item_kind) {
+            return None;
+        }
+        if app.is_some_and(|wanted| registry.app_for(item_kind, name) != Some(wanted)) {
+            return None;
+        }
+        match scoped_catalog_item(read, item_kind, name, registry) {
+            Some(true) => Some(if item_kind == "table" {
+                safe_artifact(&value)
+            } else {
+                value
+            }),
+            Some(false) => Some(reference_artifact(&value)),
+            None => None,
+        }
     };
     json!({
-        "tables": registry.all_tables().into_iter().filter(|item| keep(&item.name, "table")).map(|item| safe_artifact(&serde_json::to_value(item).unwrap())).collect::<Vec<_>>(),
-        "enums": registry.all_enums().into_iter().filter(|item| keep(&item.name, "enum")).collect::<Vec<_>>(),
-        "forms": registry.all_forms().into_iter().filter(|item| keep(&item.name, "form")).collect::<Vec<_>>(),
-        "menus": registry.all_menus().into_iter().filter(|item| keep(&item.name, "menu")).collect::<Vec<_>>(),
-        "privileges": registry.all_privileges().into_iter().filter(|item| keep(&item.name, "privilege")).collect::<Vec<_>>(),
-        "duties": registry.all_duties().into_iter().filter(|item| keep(&item.name, "duty")).collect::<Vec<_>>(),
-        "roles": registry.all_roles().into_iter().filter(|item| keep(&item.name, "role")).collect::<Vec<_>>(),
-        "scripts": registry.all_scripts().into_iter().filter(|item| keep(&item.name, "script")).collect::<Vec<_>>(),
-        "functions": registry.all_functions().into_iter().filter(|item| keep(&item.name, "function")).collect::<Vec<_>>(),
-        "reports": registry.all_reports().into_iter().filter(|item| keep(&item.name, "report")).collect::<Vec<_>>(),
-        "views": registry.all_views().into_iter().filter(|item| keep(&item.name, "view")).collect::<Vec<_>>(),
-        "charts": registry.all_charts().into_iter().filter(|item| keep(&item.name, "chart")).collect::<Vec<_>>(),
-        "dataEntities": registry.all_data_entities().into_iter().filter(|item| keep(&item.name, "dataEntity")).collect::<Vec<_>>(),
-        "translations": registry.all_translations().into_iter().filter(|item| keep(&item.name, "translation")).collect::<Vec<_>>(),
+        "tables": registry.all_tables().into_iter().filter_map(|item| emit("table", &item.name, serde_json::to_value(item).unwrap())).collect::<Vec<_>>(),
+        "enums": registry.all_enums().into_iter().filter_map(|item| emit("enum", &item.name, serde_json::to_value(item).unwrap())).collect::<Vec<_>>(),
+        "forms": registry.all_forms().into_iter().filter_map(|item| emit("form", &item.name, serde_json::to_value(item).unwrap())).collect::<Vec<_>>(),
+        "menus": registry.all_menus().into_iter().filter_map(|item| emit("menu", &item.name, serde_json::to_value(item).unwrap())).collect::<Vec<_>>(),
+        "privileges": registry.all_privileges().into_iter().filter_map(|item| emit("privilege", &item.name, serde_json::to_value(item).unwrap())).collect::<Vec<_>>(),
+        "duties": registry.all_duties().into_iter().filter_map(|item| emit("duty", &item.name, serde_json::to_value(item).unwrap())).collect::<Vec<_>>(),
+        "roles": registry.all_roles().into_iter().filter_map(|item| emit("role", &item.name, serde_json::to_value(item).unwrap())).collect::<Vec<_>>(),
+        "scripts": registry.all_scripts().into_iter().filter_map(|item| emit("script", &item.name, serde_json::to_value(item).unwrap())).collect::<Vec<_>>(),
+        "functions": registry.all_functions().into_iter().filter_map(|item| emit("function", &item.name, serde_json::to_value(item).unwrap())).collect::<Vec<_>>(),
+        "reports": registry.all_reports().into_iter().filter_map(|item| emit("report", &item.name, serde_json::to_value(item).unwrap())).collect::<Vec<_>>(),
+        "views": registry.all_views().into_iter().filter_map(|item| emit("view", &item.name, serde_json::to_value(item).unwrap())).collect::<Vec<_>>(),
+        "charts": registry.all_charts().into_iter().filter_map(|item| emit("chart", &item.name, serde_json::to_value(item).unwrap())).collect::<Vec<_>>(),
+        "dataEntities": registry.all_data_entities().into_iter().filter_map(|item| emit("dataEntity", &item.name, serde_json::to_value(item).unwrap())).collect::<Vec<_>>(),
+        "translations": registry.all_translations().into_iter().filter_map(|item| emit("translation", &item.name, serde_json::to_value(item).unwrap())).collect::<Vec<_>>(),
     })
 }
 
@@ -407,13 +500,14 @@ async fn catalog(
     state
         .db(move |db| {
             let registry = load_registry(&db_state, db)?;
-            if let Some(app) = &query.app {
-                require_design(&db_state, db, &caller, app, false)?;
-            } else {
-                require_designer(&db_state, db, &caller)?;
+            let read = designer_read(&db_state, db, &caller, &registry)?;
+            if let Some(app) = &query.app
+                && !read.can_customize(app)
+            {
+                return Err(ApiError::forbidden());
             }
             Ok(Json(json!({
-                "catalog": catalog_filtered(&registry, query.app.as_deref(), query.kind.as_deref()),
+                "catalog": catalog_for_read(&registry, &read, query.app.as_deref(), query.kind.as_deref()),
                 "revision": registry.revision(),
             })))
         })
@@ -430,12 +524,17 @@ async fn customization(
     state
         .db(move |db| {
             let registry = load_registry(&db_state, db)?;
-            let target_app = match registry.resolve_lookup(
+            let read = designer_read(&db_state, db, &caller, &registry)?;
+            let mut lookup = registry.resolve_lookup(
                 &kind,
                 &name,
                 query.app.as_deref(),
                 query.model.as_deref(),
-            ) {
+            );
+            if matches!(lookup, Ok(None)) && query.app.is_some() {
+                lookup = registry.resolve_lookup(&kind, &name, None, query.model.as_deref());
+            }
+            let target_app = match lookup {
                 Ok(Some(artifact)) => artifact_app(artifact),
                 Ok(None) => return Err(ApiError::not_found()),
                 Err(message) => {
@@ -443,13 +542,16 @@ async fn customization(
                 }
             };
             if let Some(source) = &query.app {
-                require_design(&db_state, db, &caller, source, false)?;
+                if !read.can_customize(source) {
+                    return Err(ApiError::forbidden());
+                }
                 if source != &target_app && !registry.app_depends_on(source, &target_app) {
                     return Err(ApiError::forbidden());
                 }
-            } else {
-                require_design(&db_state, db, &caller, &target_app, false)?;
+            } else if !read.can_customize(&target_app) {
+                return Err(ApiError::forbidden());
             }
+            let reference_only = !read.can_customize(&target_app);
             let effective = match kind.as_str() {
                 "table" => registry.table(&name).map(|item| serde_json::to_value(item).unwrap()),
                 "enum" => registry.enum_def(&name).map(|item| serde_json::to_value(item).unwrap()),
@@ -467,17 +569,28 @@ async fn customization(
                 _ => None,
             }
             .ok_or_else(ApiError::not_found)?;
+            let effective = if reference_only {
+                reference_artifact(&effective)
+            } else {
+                safe_artifact(&effective)
+            };
             let layers: Vec<Value> = registry
                 .customization_layers(&kind, &name)
                 .into_iter()
                 .map(|artifact| {
+                    let artifact = if reference_only {
+                        reference_artifact(&artifact)
+                    } else {
+                        safe_artifact(&artifact)
+                    };
                     json!({
                         "artifact": artifact,
                         "artifactName": artifact.get("name"),
                         "app": artifact.get("app"),
                         "model": artifact.get("model"),
                         "layer": artifact.get("layer").cloned().unwrap_or(json!("SYS")),
-                        "editable": artifact.get("app").and_then(Value::as_str) == query.app.as_deref()
+                        "editable": !reference_only
+                            && artifact.get("app").and_then(Value::as_str) == query.app.as_deref()
                             && query.model.as_ref().is_none_or(|model| artifact.get("model").and_then(Value::as_str) == Some(model)),
                     })
                 })
@@ -521,11 +634,21 @@ async fn translation_diag(State(state): State<AppState>, caller: Caller) -> ApiR
     let db_state = state.clone();
     state
         .db(move |db| {
-            require_designer(&db_state, db, &caller)?;
             let registry = load_registry(&db_state, db)?;
-            Ok(Json(
-                json!({ "diagnostics": translation_diagnostics(&registry) }),
-            ))
+            let read = designer_read(&db_state, db, &caller, &registry)?;
+            let diagnostics: Vec<_> = translation_diagnostics(&registry)
+                .into_iter()
+                .filter(|item| {
+                    registry.all_translations().iter().any(|translation| {
+                        translation.resources.contains_key(&item.key)
+                            && translation
+                                .app
+                                .as_deref()
+                                .is_some_and(|app| read.can_customize(app))
+                    })
+                })
+                .collect();
+            Ok(Json(json!({ "diagnostics": diagnostics })))
         })
         .await
 }
@@ -584,7 +707,7 @@ async fn snapshot(
     state
         .db(move |db| {
             let registry = load_registry(&db_state, db)?;
-            require_designer(&db_state, db, &caller)?;
+            let read = designer_read(&db_state, db, &caller, &registry)?;
             let stored = store(&db_state).load(db)?;
             let artifacts: Vec<Value> = stored
                 .iter()
@@ -593,13 +716,13 @@ async fn snapshot(
                     if query.app.as_ref().is_some_and(|wanted| &app != wanted) {
                         return false;
                     }
-                    require_design(&db_state, db, &caller, &app, false).is_ok()
+                    read.can_customize(&app)
                 })
-                .cloned()
+                .map(safe_artifact)
                 .collect();
             Ok(Json(json!({
                 "revision": metadata_revision(&stored),
-                "apps": registry.loaded_apps().into_iter().filter(|app| query.app.as_ref().is_none_or(|wanted| &app.name == wanted) && require_design(&db_state, db, &caller, &app.name, false).is_ok()).collect::<Vec<_>>(),
+                "apps": registry.loaded_apps().into_iter().filter(|app| query.app.as_ref().is_none_or(|wanted| &app.name == wanted) && read.can_customize(&app.name)).collect::<Vec<_>>(),
                 "artifacts": artifacts,
             })))
         })
