@@ -1,6 +1,6 @@
 /**
  * Safe DOM helpers for strict-CSP native ES modules.
- * Never uses innerHTML or inline style attributes.
+ * Builds elements exclusively via createElement and textContent, with no inline style attributes.
  */
 
 export function el(tag, attrs = null, children = null) {

@@ -1,6 +1,377 @@
-use crate::http::state::AppState;
-use axum::Router;
+//! Embedded 1.0 frontend shell and native ES module assets.
+//! Serves the SPA shell for page URLs and static assets under `/ui/`
+//! with a strict Content-Security-Policy (no inline scripts or styles).
+
+use crate::http::{error::ApiError, state::AppState};
+use axum::{
+    Router,
+    extract::Path,
+    http::{HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+
+const STRICT_CSP: &str =
+    "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'";
+
+const SHELL_HTML: &str = include_str!("../../../web/shell.html");
+
+struct Asset {
+    path: &'static str,
+    content_type: &'static str,
+    body: &'static str,
+}
+
+const JS: &str = "text/javascript; charset=utf-8";
+const CSS: &str = "text/css; charset=utf-8";
+
+const ASSETS: &[Asset] = &[
+    Asset {
+        path: "shell.css",
+        content_type: CSS,
+        body: include_str!("../../../web/shell.css"),
+    },
+    Asset {
+        path: "core/api.js",
+        content_type: JS,
+        body: include_str!("../../../web/core/api.js"),
+    },
+    Asset {
+        path: "core/app.js",
+        content_type: JS,
+        body: include_str!("../../../web/core/app.js"),
+    },
+    Asset {
+        path: "core/dom.js",
+        content_type: JS,
+        body: include_str!("../../../web/core/dom.js"),
+    },
+    Asset {
+        path: "core/i18n.js",
+        content_type: JS,
+        body: include_str!("../../../web/core/i18n.js"),
+    },
+    Asset {
+        path: "core/nav.js",
+        content_type: JS,
+        body: include_str!("../../../web/core/nav.js"),
+    },
+    Asset {
+        path: "core/registry.js",
+        content_type: JS,
+        body: include_str!("../../../web/core/registry.js"),
+    },
+    Asset {
+        path: "core/router.js",
+        content_type: JS,
+        body: include_str!("../../../web/core/router.js"),
+    },
+    Asset {
+        path: "core/state.js",
+        content_type: JS,
+        body: include_str!("../../../web/core/state.js"),
+    },
+    Asset {
+        path: "core/locales/en.js",
+        content_type: JS,
+        body: include_str!("../../../web/core/locales/en.js"),
+    },
+    Asset {
+        path: "core/locales/th.js",
+        content_type: JS,
+        body: include_str!("../../../web/core/locales/th.js"),
+    },
+    Asset {
+        path: "auth/chrome.js",
+        content_type: JS,
+        body: include_str!("../../../web/auth/chrome.js"),
+    },
+    Asset {
+        path: "auth/invite.js",
+        content_type: JS,
+        body: include_str!("../../../web/auth/invite.js"),
+    },
+    Asset {
+        path: "auth/login.js",
+        content_type: JS,
+        body: include_str!("../../../web/auth/login.js"),
+    },
+    Asset {
+        path: "auth/setup.js",
+        content_type: JS,
+        body: include_str!("../../../web/auth/setup.js"),
+    },
+    Asset {
+        path: "home/home.js",
+        content_type: JS,
+        body: include_str!("../../../web/home/home.js"),
+    },
+    Asset {
+        path: "settings/applications.js",
+        content_type: JS,
+        body: include_str!("../../../web/settings/applications.js"),
+    },
+    Asset {
+        path: "settings/instance.js",
+        content_type: JS,
+        body: include_str!("../../../web/settings/instance.js"),
+    },
+    Asset {
+        path: "settings/invites.js",
+        content_type: JS,
+        body: include_str!("../../../web/settings/invites.js"),
+    },
+    Asset {
+        path: "settings/roles.js",
+        content_type: JS,
+        body: include_str!("../../../web/settings/roles.js"),
+    },
+    Asset {
+        path: "settings/settings.js",
+        content_type: JS,
+        body: include_str!("../../../web/settings/settings.js"),
+    },
+    Asset {
+        path: "settings/updates.js",
+        content_type: JS,
+        body: include_str!("../../../web/settings/updates.js"),
+    },
+    Asset {
+        path: "settings/users.js",
+        content_type: JS,
+        body: include_str!("../../../web/settings/users.js"),
+    },
+];
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/", get(shell))
+        .route("/setup", get(shell))
+        .route("/login", get(shell))
+        .route("/invite", get(shell))
+        .route("/signed-out", get(shell))
+        .route("/expired", get(shell))
+        .route("/app/{app}", get(shell))
+        .route("/app/{app}/{*rest}", get(shell))
+        .route("/designer", get(shell))
+        .route("/designer/{*rest}", get(shell))
+        .route("/settings", get(shell))
+        .route("/settings/{*rest}", get(shell))
+        .route("/system/{*rest}", get(shell))
+        .route("/account/{*rest}", get(shell))
+        .route("/action/{name}", get(shell))
+        .route("/report/{name}", get(shell))
+        .route("/ui/{*path}", get(asset))
+}
+
+fn with_security_headers(content_type: &'static str, body: &'static str) -> Response {
+    let mut res = (StatusCode::OK, body).into_response();
+    let headers = res.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(STRICT_CSP),
+    );
+    res
+}
+
+async fn shell() -> Response {
+    with_security_headers("text/html; charset=utf-8", SHELL_HTML)
+}
+
+async fn asset(Path(path): Path<String>) -> Response {
+    let trimmed = path.trim_start_matches('/');
+    match ASSETS.iter().find(|a| a.path == trimmed) {
+        Some(found) => with_security_headers(found.content_type, found.body),
+        None => ApiError::not_found().into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        access::Environment,
+        http::{app, state::InstanceInfo},
+        schema,
+    };
+    use axum::{body::Body, http::Request};
+    use std::collections::HashSet;
+    use tower::ServiceExt;
+
+    const ORIGIN: &str = "https://forms.example.test";
+
+    fn test_app(dir: &std::path::Path) -> Router {
+        let instance = schema::Instance {
+            name: "test-ui",
+            environment: "DEV",
+            origin: ORIGIN,
+        };
+        let db = schema::initialize(&dir.join("web.db"), instance, |_| Ok(())).unwrap();
+        let info = InstanceInfo {
+            name: "test-ui".into(),
+            environment: Environment::Dev,
+            origin: ORIGIN.into(),
+            state_dir: dir.into(),
+        };
+        app::build(AppState::new(info, db))
+    }
+
+    #[tokio::test]
+    async fn serves_shell_for_page_urls_with_strict_csp_and_leaves_api_404() {
+        let dir = std::env::temp_dir().join(format!("formalys-ui-{:016x}", getrandom::u64().unwrap()));
+        std::fs::create_dir(&dir).unwrap();
+        let router = test_app(&dir);
+
+        let page_paths = [
+            "/",
+            "/setup",
+            "/login",
+            "/invite",
+            "/signed-out",
+            "/expired",
+            "/app/billing",
+            "/app/billing/form/invoice",
+            "/app/billing/form/invoice/42",
+            "/designer",
+            "/designer/app/billing/model/core",
+            "/settings",
+            "/settings/users",
+            "/settings/updates",
+            "/account/password",
+            "/action/approve",
+            "/report/summary",
+        ];
+
+        for path in page_paths {
+            let req = Request::get(path)
+                .header("host", "forms.example.test")
+                .body(Body::empty())
+                .unwrap();
+            let res = router.clone().oneshot(req).await.unwrap();
+            assert_eq!(res.status(), StatusCode::OK, "expected 200 for {path}");
+            assert_eq!(res.headers()[header::CONTENT_TYPE], "text/html; charset=utf-8");
+            assert_eq!(res.headers()[header::CONTENT_SECURITY_POLICY], STRICT_CSP);
+            assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
+            assert_eq!(res.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+            assert_eq!(res.headers()[header::REFERRER_POLICY], "no-referrer");
+            let body = axum::body::to_bytes(res.into_body(), 16_384).await.unwrap();
+            let html = std::str::from_utf8(&body).unwrap();
+            assert!(html.contains("/ui/core/app.js"), "shell missing entrypoint for {path}");
+        }
+
+        // Static assets resolve cleanly
+        let css_res = router
+            .clone()
+            .oneshot(
+                Request::get("/ui/shell.css")
+                    .header("host", "forms.example.test")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(css_res.status(), StatusCode::OK);
+        assert_eq!(css_res.headers()[header::CONTENT_TYPE], CSS);
+
+        let js_res = router
+            .clone()
+            .oneshot(
+                Request::get("/ui/core/app.js")
+                    .header("host", "forms.example.test")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(js_res.status(), StatusCode::OK);
+        assert_eq!(js_res.headers()[header::CONTENT_TYPE], JS);
+
+        // Missing assets and missing API routes return 404 JSON
+        for missing in ["/ui/does-not-exist.js", "/api/does-not-exist"] {
+            let res = router
+                .clone()
+                .oneshot(
+                    Request::get(missing)
+                        .header("host", "forms.example.test")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::NOT_FOUND, "expected 404 for {missing}");
+        }
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn shell_and_assets_have_no_inline_code_or_external_cdns_and_all_imports_exist() {
+        // Strict CSP checks on shell HTML
+        assert!(!SHELL_HTML.contains("<style"), "inline <style> is forbidden");
+        assert!(!SHELL_HTML.contains("style="), "inline style attribute is forbidden");
+        assert!(!SHELL_HTML.contains("http://"), "external HTTP reference is forbidden");
+        assert!(!SHELL_HTML.contains("https://"), "external HTTPS CDN reference is forbidden");
+        assert!(
+            SHELL_HTML.contains(r#"<script type="module" src="/ui/core/app.js"></script>"#),
+            "shell must load native ES module entrypoint"
+        );
+
+        let asset_paths: HashSet<&str> = ASSETS.iter().map(|a| a.path).collect();
+        for asset in ASSETS {
+            if asset.content_type == JS {
+                assert!(
+                    !asset.body.contains("innerHTML"),
+                    "{} must not use innerHTML",
+                    asset.path
+                );
+                // Verify every relative static import resolves to an embedded asset
+                let base_dir = asset.path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+                for line in asset.body.lines() {
+                    let trimmed = line.trim();
+                    if let Some(idx) = trimmed.find(" from '") {
+                        let rest = &trimmed[idx + 7..];
+                        if let Some(end) = rest.find('\'') {
+                            let spec = &rest[..end];
+                            if spec.starts_with('.') {
+                                let resolved = resolve_relative(base_dir, spec);
+                                assert!(
+                                    asset_paths.contains(resolved.as_str()),
+                                    "import '{spec}' in {} resolved to '{resolved}' which is not embedded in ASSETS",
+                                    asset.path
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn resolve_relative(base_dir: &str, spec: &str) -> String {
+        let mut parts: Vec<&str> = if base_dir.is_empty() {
+            Vec::new()
+        } else {
+            base_dir.split('/').collect()
+        };
+        for seg in spec.split('/') {
+            match seg {
+                "" | "." => {}
+                ".." => {
+                    parts.pop();
+                }
+                other => parts.push(other),
+            }
+        }
+        parts.join("/")
+    }
 }
