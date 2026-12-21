@@ -64,6 +64,37 @@ impl<'a> Engine<'a> {
         self.registry.table(name).ok_or(DataError::NotFound)
     }
 
+    /// One gate for every data entry. Unknown tables and refused tables both
+    /// become Forbidden so the HTTP layer cannot tell them apart. Query text
+    /// is not inspected until this returns.
+    pub(crate) fn enter(&self, table: &str, op: DataOp) -> Result<&TableMeta, DataError> {
+        let Some(meta) = self
+            .registry
+            .table(table)
+            .filter(|_| !table.starts_with("FW_"))
+        else {
+            let _ = crate::access::record_audit(
+                self.db,
+                Some(self.policy.account_id),
+                self.policy.via,
+                "",
+                &format!(
+                    "{}:{table}",
+                    match op {
+                        DataOp::Read => "data.read",
+                        DataOp::Create => "data.create",
+                        DataOp::Update => "data.update",
+                        DataOp::Delete => "data.delete",
+                    }
+                ),
+                "denied",
+            );
+            return Err(DataError::Forbidden);
+        };
+        self.authorize_pending(table, op)?;
+        Ok(meta)
+    }
+
     fn owning_app(&self, table: &str) -> &str {
         self.registry
             .table(table)
@@ -135,8 +166,7 @@ impl<'a> Engine<'a> {
     }
 
     pub fn get(&self, table: &str, id: i64) -> Result<Record, DataError> {
-        let meta = self.table(table)?;
-        self.authorize_pending(table, DataOp::Read)?;
+        let meta = self.enter(table, DataOp::Read)?;
         let record = self.load(meta, id)?.ok_or(DataError::NotFound)?;
         self.assert_row_scope(meta, &record)?;
         self.finish_audit(table, DataOp::Read)?;
@@ -145,8 +175,10 @@ impl<'a> Engine<'a> {
 
     pub fn create(&self, table: &str, body: &Value) -> Result<Record, DataError> {
         self.require_write_tx()?;
-        let meta = self.table(table)?;
-        self.authorize(table, DataOp::Create)?;
+        let meta = self.enter(table, DataOp::Create)?;
+        if self.policy.owner {
+            self.audit(table, DataOp::Create, "success")?;
+        }
         let mut record = self.new_record(meta, body)?;
         self.insert(meta, &mut record)?;
         self.save_lines(meta, &record, body)?;
@@ -155,8 +187,10 @@ impl<'a> Engine<'a> {
 
     pub fn update(&self, table: &str, id: i64, body: &Value) -> Result<Record, DataError> {
         self.require_write_tx()?;
-        let meta = self.table(table)?;
-        self.authorize(table, DataOp::Update)?;
+        let meta = self.enter(table, DataOp::Update)?;
+        if self.policy.owner {
+            self.audit(table, DataOp::Update, "success")?;
+        }
         let mut record = self.load_plain(meta, id)?.ok_or(DataError::NotFound)?;
         let expected = body
             .get("sys_version")
@@ -181,8 +215,10 @@ impl<'a> Engine<'a> {
 
     pub fn delete(&self, table: &str, id: i64) -> Result<(), DataError> {
         self.require_write_tx()?;
-        let meta = self.table(table)?;
-        self.authorize(table, DataOp::Delete)?;
+        let meta = self.enter(table, DataOp::Delete)?;
+        if self.policy.owner {
+            self.audit(table, DataOp::Delete, "success")?;
+        }
         let record = self.load_plain(meta, id)?.ok_or(DataError::NotFound)?;
         self.delete_record(meta, &record, &mut HashSet::new())
     }
@@ -912,8 +948,8 @@ impl<'a> Engine<'a> {
     pub(crate) fn audit_public(&self, table: &str, op: DataOp) -> Result<(), DataError> {
         self.audit(table, op, "success")
     }
-    pub(crate) fn audit_denied_public(&self, table: &str, op: DataOp) -> Result<(), DataError> {
-        self.audit(table, op, "denied")
+    pub(crate) fn finish_audit_public(&self, table: &str, op: DataOp) -> Result<(), DataError> {
+        self.finish_audit(table, op)
     }
 
     fn emit(

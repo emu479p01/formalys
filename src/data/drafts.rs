@@ -47,7 +47,7 @@ impl<'a> Engine<'a> {
 
     pub fn save_draft(&self, table: &str, token: &str, body: &Value) -> Result<Record, DataError> {
         self.require_write_tx_public()?;
-        self.authorize_create(table)?;
+        self.enter(table, super::grants::DataOp::Create)?;
         let draft = self
             .db
             .query_row(
@@ -113,6 +113,9 @@ impl<'a> Engine<'a> {
         let mut record = merged.as_object().cloned().unwrap_or_default();
         self.insert_public(meta, &mut record)?;
         let public = self.public(meta, record)?;
+        if self.policy.owner {
+            self.audit_public(table, super::grants::DataOp::Create)?;
+        }
         let id = public.get("id").and_then(Value::as_i64);
         self.db
             .execute(
@@ -124,8 +127,10 @@ impl<'a> Engine<'a> {
     }
 
     fn create_preview(&self, table: &str, body: &Value) -> Result<Record, DataError> {
-        let meta = self.registry.table(table).ok_or(DataError::NotFound)?;
-        self.authorize_create(table)?;
+        let meta = self.enter(table, super::grants::DataOp::Create)?;
+        if self.policy.owner {
+            self.audit_public(table, super::grants::DataOp::Create)?;
+        }
         let mut record = serde_json::Map::new();
         for field in &meta.fields {
             record.insert(
@@ -143,25 +148,6 @@ impl<'a> Engine<'a> {
         self.load_public(meta, id)?.ok_or_else(|| {
             DataError::Conflict("The saved draft record is no longer available.".into())
         })
-    }
-
-    fn authorize_create(&self, table: &str) -> Result<(), DataError> {
-        match self.policy.decide(
-            self.db,
-            self.owning_app_public(table),
-            table,
-            super::grants::DataOp::Create,
-        ) {
-            crate::access::Decision::Deny => {
-                let _ = self.audit_denied_public(table, super::grants::DataOp::Create);
-                Err(DataError::Forbidden)
-            }
-            crate::access::Decision::AuditOwner => {
-                self.audit_public(table, super::grants::DataOp::Create)?;
-                Ok(())
-            }
-            crate::access::Decision::Permit => Ok(()),
-        }
     }
 }
 

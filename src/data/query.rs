@@ -24,10 +24,110 @@ pub struct LookupHit {
 
 impl<'a> Engine<'a> {
     pub fn list(&self, table: &str, query: &ListQuery) -> Result<(Vec<Record>, i64), DataError> {
-        let meta = self.table_for_query(table)?;
+        let meta = self.enter(table, DataOp::Read)?;
+        self.list_after_enter(table, meta, query)
+    }
+
+    pub fn lookup(&self, table: &str, query: &ListQuery) -> Result<Vec<Value>, DataError> {
+        let meta = self.enter(table, DataOp::Read)?;
+        let mut lookup_query = ListQuery {
+            limit: query.limit,
+            offset: query.offset,
+            sort: query.sort.clone(),
+            search: query.search.clone(),
+            lookup: true,
+            filters: query.filters.clone(),
+        };
+        if lookup_query.limit <= 0 {
+            lookup_query.limit = 50;
+        }
+        let (rows, _) = self.list_after_enter(table, meta, &lookup_query)?;
+        let display_fields = display_fields(meta);
+        Ok(rows
+            .into_iter()
+            .map(|record| {
+                let display = display_fields
+                    .iter()
+                    .map(|field| display_value(record.get(field)))
+                    .filter(|value| !value.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                json!({
+                    "id": record.get("id"),
+                    "display": display,
+                })
+            })
+            .collect())
+    }
+
+    pub fn list_filters(&self, table: &str) -> Result<Vec<Value>, DataError> {
+        let meta = self.enter(table, DataOp::Read)?;
+        self.finish_audit_public(table, DataOp::Read)?;
+        let mut stmt = self
+            .db
+            .prepare("SELECT id, name, query FROM FW_SavedFilter WHERE account_id=?1 AND tableName=?2 ORDER BY name")
+            .map_err(|_| DataError::Internal)?;
+        let rows = stmt
+            .query_map(rusqlite::params![self.policy.account_id, table], |row| {
+                Ok(json!({
+                    "id": row.get::<_, i64>(0)?,
+                    "name": row.get::<_, String>(1)?,
+                    "query": row.get::<_, String>(2)?,
+                }))
+            })
+            .map_err(|_| DataError::Internal)?;
+        let _ = meta;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    pub fn save_filter(&self, table: &str, name: &str, query: &Value) -> Result<(), DataError> {
+        let meta = self.enter(table, DataOp::Read)?;
+        if name.is_empty() {
+            return Err(DataError::Invalid("Filter name is required".into()));
+        }
+        if let Some(object) = query.as_object() {
+            let params: HashMap<String, String> = object
+                .iter()
+                .map(|(key, value)| {
+                    (
+                        key.clone(),
+                        value
+                            .as_str()
+                            .map(str::to_string)
+                            .unwrap_or_else(|| value.to_string()),
+                    )
+                })
+                .collect();
+            let parsed = parse_list_query(&params)?;
+            self.build_where(meta, &parsed)?;
+            let _ = order_sql(meta, parsed.sort.as_deref())?;
+        }
+        self.finish_audit_public(table, DataOp::Read)?;
+        self.db
+            .execute(
+                "INSERT INTO FW_SavedFilter(account_id, app, tableName, name, query) VALUES(?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(account_id, tableName, name) DO UPDATE SET query=excluded.query, app=excluded.app",
+                rusqlite::params![
+                    self.policy.account_id,
+                    self.registry.app_for_artifact(table).unwrap_or(""),
+                    table,
+                    name,
+                    query.to_string()
+                ],
+            )
+            .map_err(|_| DataError::Internal)?;
+        Ok(())
+    }
+
+    fn list_after_enter(
+        &self,
+        table: &str,
+        meta: &TableMeta,
+        query: &ListQuery,
+    ) -> Result<(Vec<Record>, i64), DataError> {
         let (where_sql, values) = self.build_where(meta, query)?;
         let _ = order_sql(meta, query.sort.as_deref())?;
-        self.authorize_read(table)?;
+        self.finish_audit_public(table, DataOp::Read)?;
         let ident = quote(table)?;
         let count_sql = format!("SELECT count(*) FROM {ident}{where_sql}");
         let total: i64 = self
@@ -55,138 +155,6 @@ impl<'a> Engine<'a> {
         Ok((data, total))
     }
 
-    pub fn lookup(&self, table: &str, query: &ListQuery) -> Result<Vec<Value>, DataError> {
-        let meta = self.table_for_query(table)?;
-        let mut lookup_query = ListQuery {
-            limit: query.limit,
-            offset: query.offset,
-            sort: query.sort.clone(),
-            search: query.search.clone(),
-            lookup: true,
-            filters: query.filters.clone(),
-        };
-        if lookup_query.limit <= 0 {
-            lookup_query.limit = 50;
-        }
-        let (rows, _) = self.list(table, &lookup_query)?;
-        let display_fields = display_fields(meta);
-        Ok(rows
-            .into_iter()
-            .map(|record| {
-                let display = display_fields
-                    .iter()
-                    .map(|field| display_value(record.get(field)))
-                    .filter(|value| !value.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                json!({
-                    "id": record.get("id"),
-                    "display": display,
-                })
-            })
-            .collect())
-    }
-
-    pub fn list_filters(&self, table: &str) -> Result<Vec<Value>, DataError> {
-        let meta = self.table_for_query(table)?;
-        self.authorize_read(table)?;
-        let mut stmt = self
-            .db
-            .prepare("SELECT id, name, query FROM FW_SavedFilter WHERE account_id=?1 AND tableName=?2 ORDER BY name")
-            .map_err(|_| DataError::Internal)?;
-        let rows = stmt
-            .query_map(rusqlite::params![self.policy.account_id, table], |row| {
-                Ok(json!({
-                    "id": row.get::<_, i64>(0)?,
-                    "name": row.get::<_, String>(1)?,
-                    "query": row.get::<_, String>(2)?,
-                }))
-            })
-            .map_err(|_| DataError::Internal)?;
-        let _ = meta;
-        Ok(rows.filter_map(Result::ok).collect())
-    }
-
-    pub fn save_filter(&self, table: &str, name: &str, query: &Value) -> Result<(), DataError> {
-        let meta = self.table_for_query(table)?;
-        self.authorize_read(table)?;
-        if name.is_empty() {
-            return Err(DataError::Invalid("Filter name is required".into()));
-        }
-        if let Some(object) = query.as_object() {
-            let params: HashMap<String, String> = object
-                .iter()
-                .map(|(key, value)| {
-                    (
-                        key.clone(),
-                        value
-                            .as_str()
-                            .map(str::to_string)
-                            .unwrap_or_else(|| value.to_string()),
-                    )
-                })
-                .collect();
-            let parsed = parse_list_query(&params)?;
-            self.build_where(meta, &parsed)?;
-            let _ = order_sql(meta, parsed.sort.as_deref())?;
-        }
-        self.db
-            .execute(
-                "INSERT INTO FW_SavedFilter(account_id, app, tableName, name, query) VALUES(?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT(account_id, tableName, name) DO UPDATE SET query=excluded.query, app=excluded.app",
-                rusqlite::params![
-                    self.policy.account_id,
-                    self.registry.app_for_artifact(table).unwrap_or(""),
-                    table,
-                    name,
-                    query.to_string()
-                ],
-            )
-            .map_err(|_| DataError::Internal)?;
-        Ok(())
-    }
-
-    fn table_for_query(&self, name: &str) -> Result<&TableMeta, DataError> {
-        if name.starts_with("FW_") {
-            return Err(DataError::NotFound);
-        }
-        self.registry.table(name).ok_or(DataError::NotFound)
-    }
-
-    fn authorize_read(&self, table: &str) -> Result<(), DataError> {
-        match self.policy.decide(
-            self.db,
-            self.registry.app_for_artifact(table).unwrap_or(""),
-            table,
-            DataOp::Read,
-        ) {
-            crate::access::Decision::Deny => {
-                let _ = crate::access::record_audit(
-                    self.db,
-                    Some(self.policy.account_id),
-                    self.policy.via,
-                    self.registry.app_for_artifact(table).unwrap_or(""),
-                    &format!("data.read:{table}"),
-                    "denied",
-                );
-                Err(DataError::Forbidden)
-            }
-            crate::access::Decision::Permit => Ok(()),
-            crate::access::Decision::AuditOwner => {
-                crate::access::record_audit(
-                    self.db,
-                    Some(self.policy.account_id),
-                    self.policy.via,
-                    self.registry.app_for_artifact(table).unwrap_or(""),
-                    &format!("data.read:{table}"),
-                    "success",
-                )
-                .map_err(|_| DataError::Internal)?;
-                Ok(())
-            }
-        }
-    }
-
     /// True when more than `cap` rows match. Does not hydrate rows or change
     /// the query's own limit, offset or ordering.
     pub fn exists_beyond(
@@ -195,14 +163,14 @@ impl<'a> Engine<'a> {
         query: &ListQuery,
         cap: f64,
     ) -> Result<bool, DataError> {
-        let meta = self.table_for_query(table)?;
+        let meta = self.enter(table, DataOp::Read)?;
         let whole = if cap.is_finite() {
             cap.floor().max(0.0) as i64
         } else {
             0
         };
         let (where_sql, values) = self.build_where(meta, query)?;
-        self.authorize_read(table)?;
+        self.finish_audit_public(table, DataOp::Read)?;
         let ident = quote(table)?;
         let sql = format!("SELECT 1 FROM {ident}{where_sql} LIMIT 1 OFFSET {whole}");
         let found: Option<i64> = self

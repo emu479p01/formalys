@@ -689,5 +689,69 @@ fn finding2_key_id_is_derived_from_the_key() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+fn member() -> Caller {
+    Caller {
+        account_id: 2,
+        email: "member@example.test".into(),
+        is_owner: false,
+        signed_in_at: 1,
+    }
+}
+
+fn audit_rows(dir: &std::path::Path, operation: &str) -> Vec<(String, String)> {
+    let db = Connection::open(dir.join("web.db")).unwrap();
+    let mut stmt = db
+        .prepare("SELECT operation, outcome FROM FW_Audit WHERE operation=?1 ORDER BY id")
+        .unwrap();
+    stmt.query_map([operation], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+#[tokio::test]
+async fn c2_unknown_and_refused_tables_look_the_same() {
+    let h = harness();
+    seed(
+        &h,
+        &[
+            json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
+            json!({"kind":"table","name":"SALES_Secret","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"},{"name":"secret","type":"string","encrypted":true},{"name":"qty","type":"int"}]}),
+        ],
+    )
+    .await;
+    Connection::open(h.dir.join("web.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO FW_Account(id, email, display_name) VALUES(2,'member@example.test','Member')",
+            [],
+        )
+        .unwrap();
+    let probes = [
+        "/api/data/NO_SUCH_TABLE?filter.__probe.eq=1",
+        "/api/data/SALES_Secret?filter.__probe.eq=1",
+        "/api/data/SALES_Secret?filter.secret.eq=x",
+        "/api/data/SALES_Secret?filter.qty.eq=abc",
+        "/api/data/SALES_Secret?sort=secret",
+    ];
+    let mut seen = Vec::new();
+    for path in probes {
+        let (status, body) = send(&h.app, "GET", path, Some(member()), None).await;
+        seen.push((path, status, body));
+    }
+    let (first_status, first_body) = (seen[0].1, seen[0].2.clone());
+    assert_eq!(first_status, StatusCode::NOT_FOUND, "{}", seen[0].2);
+    for (path, status, body) in &seen {
+        assert_eq!(*status, first_status, "{path} {body}");
+        assert_eq!(body, &first_body, "{path}");
+    }
+    let unknown = audit_rows(&h.dir, "data.read:NO_SUCH_TABLE");
+    let refused = audit_rows(&h.dir, "data.read:SALES_Secret");
+    assert_eq!(unknown.len(), 1, "{unknown:?}");
+    assert_eq!(unknown[0].1, "denied");
+    assert_eq!(refused.len(), 4, "{refused:?}");
+    assert!(refused.iter().all(|row| row.1 == "denied"));
+}
+
 #[allow(dead_code)]
 fn _keep(_: OwnerOnlyGrants) {}
