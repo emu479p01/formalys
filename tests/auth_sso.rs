@@ -7,88 +7,29 @@ use serde_json::json;
 
 const AUD: &str = "formalys-parity-aud";
 
-#[tokio::test]
-async fn access_claim_and_refusals() {
+async fn ready_access(label: &str) -> (Loopback, Dir, axum::Router, String) {
     let issuer = Loopback::start();
-    let dir = Dir::new("access");
-    init_access(dir.path(), &issuer.issuer, AUD);
+    let dir = Dir::new(label);
+    init_local_password(dir.path());
     install_loopback_client(dir.path());
     let app = app(dir.path());
+    let cookie = login_owner(&app).await;
+    enable_access(&app, &cookie, &issuer.issuer, AUD).await;
+    (issuer, dir, app, cookie)
+}
 
-    let no_assert = send(&app, "GET", "/api/setup/status", None, None, None).await;
-    assert_eq!(no_assert.status, StatusCode::UNAUTHORIZED);
-
-    let wrong_email = issuer.issue(access_claims(
-        &issuer.issuer,
-        AUD,
-        "other@example.test",
-        "access-other",
-    ));
-    let refused = send(
-        &app,
-        "POST",
-        "/api/auth/access/session",
-        Some(json!({})),
-        None,
-        Some(&wrong_email),
-    )
-    .await;
-    assert_eq!(refused.status, StatusCode::FORBIDDEN);
-
-    let expired = issuer.issue({
-        let mut c = access_claims(&issuer.issuer, AUD, OWNER, "access-owner");
-        c["exp"] = json!(now() - 120);
-        c
-    });
-    let expired_res = send(
-        &app,
-        "POST",
-        "/api/auth/access/session",
-        Some(json!({})),
-        None,
-        Some(&expired),
-    )
-    .await;
-    assert_eq!(expired_res.status, StatusCode::UNAUTHORIZED);
-
-    let bad_aud = issuer.issue(access_claims(
-        &issuer.issuer,
-        "other-aud",
-        OWNER,
-        "access-owner",
-    ));
-    let bad_aud_res = send(
-        &app,
-        "POST",
-        "/api/auth/access/session",
-        Some(json!({})),
-        None,
-        Some(&bad_aud),
-    )
-    .await;
-    assert_eq!(bad_aud_res.status, StatusCode::UNAUTHORIZED);
-
-    let service = issuer.issue(json!({
-        "iss": issuer.issuer,
-        "aud": [AUD],
-        "common_name": "parity-service.example.test",
-        "sub": "service",
-        "iat": now(),
-        "exp": now() + 300
-    }));
-    let service_res = send(
-        &app,
-        "POST",
-        "/api/auth/access/session",
-        Some(json!({})),
-        None,
-        Some(&service),
-    )
-    .await;
-    assert_eq!(service_res.status, StatusCode::UNAUTHORIZED);
-
+#[tokio::test]
+async fn sso_off_refuses_provider_routes_and_ignores_assertion() {
+    let issuer = Loopback::start();
+    let dir = Dir::new("sso-off");
+    init_local_password(dir.path());
+    install_loopback_client(dir.path());
+    let app = app(dir.path());
     let token = issuer.issue(access_claims(&issuer.issuer, AUD, OWNER, "access-owner"));
-    let ok = send(
+    let status = send(&app, "GET", "/api/setup/status", None, None, Some(&token)).await;
+    assert_eq!(status.status, StatusCode::OK);
+    assert_eq!(status.json()["signIn"]["access"], false);
+    let access = send(
         &app,
         "POST",
         "/api/auth/access/session",
@@ -97,43 +38,254 @@ async fn access_claim_and_refusals() {
         Some(&token),
     )
     .await;
-    assert_eq!(
-        ok.status,
-        StatusCode::OK,
-        "{}",
-        String::from_utf8_lossy(&ok.body)
-    );
-    let cookie = ok.cookie().unwrap();
-    let me = send(&app, "GET", "/api/me", None, Some(&cookie), Some(&token)).await;
-    assert_eq!(me.status, StatusCode::OK);
-    assert_eq!(me.json()["email"], OWNER);
+    assert_eq!(access.status, StatusCode::CONFLICT);
+    let oidc = send(&app, "GET", "/api/auth/oidc/start", None, None, None).await;
+    assert_eq!(oidc.status, StatusCode::CONFLICT);
 }
 
 #[tokio::test]
-async fn access_identity_switch_drops_the_previous_session() {
-    let issuer = Loopback::start();
-    let dir = Dir::new("switch");
-    init_access(dir.path(), &issuer.issuer, AUD);
-    install_loopback_client(dir.path());
-    let app = app(dir.path());
+async fn unlinked_access_identity_asks_for_password_without_account_disclosure() {
+    let (issuer, _dir, app, cookie) = ready_access("unlinked").await;
+    let token = issuer.issue(access_claims(&issuer.issuer, AUD, OWNER, "access-owner"));
+    let refused = send(
+        &app,
+        "POST",
+        "/api/auth/access/session",
+        Some(json!({})),
+        None,
+        Some(&token),
+    )
+    .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    assert_eq!(refused.json()["code"], "sso_unlinked");
+    let other = issuer.issue(access_claims(
+        &issuer.issuer,
+        AUD,
+        "nobody@example.test",
+        "access-nobody",
+    ));
+    let refused_other = send(
+        &app,
+        "POST",
+        "/api/auth/access/session",
+        Some(json!({})),
+        None,
+        Some(&other),
+    )
+    .await;
+    assert_eq!(refused_other.status, StatusCode::FORBIDDEN);
+    assert_eq!(refused_other.json()["code"], refused.json()["code"]);
+    assert_eq!(refused_other.json()["error"], refused.json()["error"]);
+    let _ = cookie;
+}
+
+#[tokio::test]
+async fn linked_access_signs_in_and_email_change_keeps_the_subject() {
+    let (issuer, _dir, app, cookie) = ready_access("linked").await;
+    link_provider(&app, &cookie, "access").await;
+    let token = issuer.issue(access_claims(&issuer.issuer, AUD, OWNER, "access-owner"));
+    let linked = send(
+        &app,
+        "POST",
+        "/api/auth/access/session",
+        Some(json!({})),
+        Some(&cookie),
+        Some(&token),
+    )
+    .await;
+    assert_eq!(
+        linked.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&linked.body)
+    );
+    let session = linked.cookie().unwrap();
+    let me = send(&app, "GET", "/api/me", None, Some(&session), Some(&token)).await;
+    assert_eq!(me.status, StatusCode::OK);
+    let changed = issuer.issue(access_claims(
+        &issuer.issuer,
+        AUD,
+        "renamed@example.test",
+        "access-owner",
+    ));
+    let again = send(
+        &app,
+        "POST",
+        "/api/auth/access/session",
+        Some(json!({})),
+        None,
+        Some(&changed),
+    )
+    .await;
+    assert_eq!(
+        again.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&again.body)
+    );
+    let next = again.cookie().unwrap();
+    let me = send(&app, "GET", "/api/me", None, Some(&next), Some(&changed)).await;
+    assert_eq!(me.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn access_refusals_cover_issuer_audience_signature_service_nbf_and_kid() {
+    let (issuer, _dir, app, cookie) = ready_access("negatives").await;
+    link_provider(&app, &cookie, "access").await;
+    let good = issuer.issue(access_claims(&issuer.issuer, AUD, OWNER, "access-owner"));
+    let linked = send(
+        &app,
+        "POST",
+        "/api/auth/access/session",
+        Some(json!({})),
+        Some(&cookie),
+        Some(&good),
+    )
+    .await;
+    assert_eq!(linked.status, StatusCode::OK);
+
+    let expired = issuer.issue({
+        let mut c = access_claims(&issuer.issuer, AUD, OWNER, "access-owner");
+        c["exp"] = json!(now() - 120);
+        c
+    });
+    assert_eq!(
+        send(
+            &app,
+            "POST",
+            "/api/auth/access/session",
+            Some(json!({})),
+            None,
+            Some(&expired)
+        )
+        .await
+        .status,
+        StatusCode::UNAUTHORIZED
+    );
+
+    let bad_aud = issuer.issue(access_claims(
+        &issuer.issuer,
+        "other-aud",
+        OWNER,
+        "access-owner",
+    ));
+    assert_eq!(
+        send(
+            &app,
+            "POST",
+            "/api/auth/access/session",
+            Some(json!({})),
+            None,
+            Some(&bad_aud)
+        )
+        .await
+        .status,
+        StatusCode::UNAUTHORIZED
+    );
+
+    let wrong_iss = issuer.issue(access_claims(
+        "https://other.example.test",
+        AUD,
+        OWNER,
+        "access-owner",
+    ));
+    assert_eq!(
+        send(
+            &app,
+            "POST",
+            "/api/auth/access/session",
+            Some(json!({})),
+            None,
+            Some(&wrong_iss)
+        )
+        .await
+        .status,
+        StatusCode::UNAUTHORIZED
+    );
+
+    let service = issuer.issue(json!({
+        "iss": issuer.issuer,
+        "aud": [AUD],
+        "email": OWNER,
+        "common_name": "parity-service.example.test",
+        "sub": "service",
+        "iat": now(),
+        "exp": now() + 300,
+        "type": "app"
+    }));
+    assert_eq!(
+        send(
+            &app,
+            "POST",
+            "/api/auth/access/session",
+            Some(json!({})),
+            None,
+            Some(&service)
+        )
+        .await
+        .status,
+        StatusCode::UNAUTHORIZED
+    );
+
+    let future_nbf = issuer.issue({
+        let mut c = access_claims(&issuer.issuer, AUD, OWNER, "access-owner");
+        c["nbf"] = json!(now() + 3600);
+        c
+    });
+    assert_eq!(
+        send(
+            &app,
+            "POST",
+            "/api/auth/access/session",
+            Some(json!({})),
+            None,
+            Some(&future_nbf)
+        )
+        .await
+        .status,
+        StatusCode::UNAUTHORIZED
+    );
+
+    let mut bad_sig = good.clone();
+    bad_sig.push('x');
+    assert_eq!(
+        send(
+            &app,
+            "POST",
+            "/api/auth/access/session",
+            Some(json!({})),
+            None,
+            Some(&bad_sig)
+        )
+        .await
+        .status,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn access_identity_switch_drops_the_previous_session_and_cookie() {
+    let (issuer, dir, app, cookie) = ready_access("switch").await;
+    link_provider(&app, &cookie, "access").await;
     let owner = issuer.issue(access_claims(&issuer.issuer, AUD, OWNER, "access-owner"));
     let session = send(
         &app,
         "POST",
         "/api/auth/access/session",
         Some(json!({})),
-        None,
+        Some(&cookie),
         Some(&owner),
     )
     .await;
-    let cookie = session.cookie().unwrap();
+    let owner_cookie = session.cookie().unwrap();
+    let owner_password = login_owner(&app).await;
     let invite = send(
         &app,
         "POST",
         "/api/invites",
         Some(json!({"email": "other@example.test"})),
-        Some(&cookie),
-        Some(&owner),
+        Some(&owner_password),
+        None,
     )
     .await;
     assert_eq!(
@@ -142,53 +294,180 @@ async fn access_identity_switch_drops_the_previous_session() {
         "{}",
         String::from_utf8_lossy(&invite.body)
     );
+    let token = invite.json()["token"].as_str().unwrap().to_string();
+    let accepted = send(
+        &app,
+        "POST",
+        "/api/invites/accept",
+        Some(
+            json!({"token": token, "email": "other@example.test", "password": "peer-password-12"}),
+        ),
+        None,
+        None,
+    )
+    .await;
+    let peer_cookie = accepted.cookie().unwrap();
+    let allow = send(
+        &app,
+        "POST",
+        "/api/system/security/users/2/allow-sso-link",
+        Some(json!({"email": "other@example.test"})),
+        Some(&owner_password),
+        None,
+    )
+    .await;
+    assert_eq!(
+        allow.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&allow.body)
+    );
     let other = issuer.issue(access_claims(
         &issuer.issuer,
         AUD,
         "other@example.test",
         "access-other",
     ));
-    let switched = send(&app, "GET", "/api/me", None, Some(&cookie), Some(&other)).await;
+    let peer_sso = send(
+        &app,
+        "POST",
+        "/api/auth/access/session",
+        Some(json!({})),
+        Some(&peer_cookie),
+        Some(&other),
+    )
+    .await;
+    assert_eq!(
+        peer_sso.status,
+        StatusCode::OK,
+        "allow={} peer={}",
+        String::from_utf8_lossy(&allow.body),
+        String::from_utf8_lossy(&peer_sso.body)
+    );
+    let switched = send(
+        &app,
+        "GET",
+        "/api/me",
+        None,
+        Some(&owner_cookie),
+        Some(&other),
+    )
+    .await;
     assert_eq!(switched.status, StatusCode::UNAUTHORIZED);
+    assert!(switched.cleared_session());
+    let replay = send(
+        &app,
+        "GET",
+        "/api/me",
+        None,
+        Some(&owner_cookie),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(replay.status, StatusCode::UNAUTHORIZED);
+    let _ = dir;
 }
 
 #[tokio::test]
-async fn concurrent_first_sign_ins_create_one_owner() {
+async fn access_key_rotation_and_cached_outage() {
+    let (issuer, _dir, app, cookie) = ready_access("rotate").await;
+    link_provider(&app, &cookie, "access").await;
+    let first = issuer.issue(access_claims(&issuer.issuer, AUD, OWNER, "access-owner"));
+    let ok = send(
+        &app,
+        "POST",
+        "/api/auth/access/session",
+        Some(json!({})),
+        Some(&cookie),
+        Some(&first),
+    )
+    .await;
+    assert_eq!(ok.status, StatusCode::OK);
+    let session = ok.cookie().unwrap();
+    issuer.post("/test/rotate", &json!({"kid": "test-2"}));
+    let rotated = issuer.issue(access_claims(&issuer.issuer, AUD, OWNER, "access-owner"));
+    let rotated_ok = send(
+        &app,
+        "POST",
+        "/api/auth/access/session",
+        Some(json!({})),
+        None,
+        Some(&rotated),
+    )
+    .await;
+    assert_eq!(
+        rotated_ok.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&rotated_ok.body)
+    );
+    issuer.post("/test/down", &json!({"down": true}));
+    let cached = send(&app, "GET", "/api/me", None, Some(&session), Some(&first)).await;
+    assert_eq!(
+        cached.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&cached.body)
+    );
+}
+
+#[tokio::test]
+async fn access_provider_outage_fails_closed_before_keys_are_cached() {
     let issuer = Loopback::start();
-    let dir = Dir::new("race");
-    init_access(dir.path(), &issuer.issuer, AUD);
+    let dir = Dir::new("outage");
+    init_local_password(dir.path());
     install_loopback_client(dir.path());
     let app = app(dir.path());
+    let cookie = login_owner(&app).await;
+    enable_access(&app, &cookie, &issuer.issuer, AUD).await;
+    issuer.post("/test/down", &json!({"down": true}));
     let token = issuer.issue(access_claims(&issuer.issuer, AUD, OWNER, "access-owner"));
-    let a = send(
+    let denied = send(
         &app,
         "POST",
         "/api/auth/access/session",
         Some(json!({})),
         None,
         Some(&token),
-    );
-    let b = send(
-        &app,
-        "POST",
-        "/api/auth/access/session",
-        Some(json!({})),
-        None,
-        Some(&token),
-    );
-    let (ra, rb) = tokio::join!(a, b);
-    assert!(ra.status.is_success() || rb.status.is_success());
-    run_cmd(&["check", "--state-dir", dir.path().to_str().unwrap()]).unwrap();
+    )
+    .await;
+    assert_eq!(denied.status, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
-async fn oidc_callback_establishes_a_session() {
+async fn password_session_does_not_depend_on_the_assertion() {
+    let (issuer, _dir, app, cookie) = ready_access("password-session").await;
+    let me = send(&app, "GET", "/api/me", None, Some(&cookie), None).await;
+    assert_eq!(me.status, StatusCode::OK);
+    let token = issuer.issue(access_claims(
+        &issuer.issuer,
+        AUD,
+        "other@example.test",
+        "other",
+    ));
+    let still = send(&app, "GET", "/api/me", None, Some(&cookie), Some(&token)).await;
+    assert_eq!(still.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn oidc_callback_establishes_a_session_after_link() {
     let issuer = Loopback::start();
     let dir = Dir::new("oidc");
-    init_oidc(dir.path(), &issuer.issuer);
+    init_local_password(dir.path());
     install_loopback_client(dir.path());
     let app = app(dir.path());
-    let start = send(&app, "GET", "/api/auth/oidc/start", None, None, None).await;
+    let cookie = login_owner(&app).await;
+    enable_oidc(&app, &cookie, &issuer.issuer).await;
+    link_provider(&app, &cookie, "oidc").await;
+    let start = send(
+        &app,
+        "GET",
+        "/api/auth/oidc/start?link=1",
+        None,
+        Some(&cookie),
+        None,
+    )
+    .await;
     assert_eq!(
         start.status,
         StatusCode::TEMPORARY_REDIRECT,
@@ -231,7 +510,7 @@ async fn oidc_callback_establishes_a_session() {
         &app,
         "GET",
         &format!("/api/auth/oidc/callback?code={code}&state={state}"),
-        &format!("__Host-formalys-oidc={oidc_cookie}"),
+        &format!("__Host-formalys={cookie}; __Host-formalys-oidc={oidc_cookie}"),
     )
     .await;
     assert_eq!(
@@ -240,63 +519,117 @@ async fn oidc_callback_establishes_a_session() {
         "{}",
         String::from_utf8_lossy(&callback.body)
     );
-    let cookie = callback.cookie().expect("session");
-    let me = send(&app, "GET", "/api/me", None, Some(&cookie), None).await;
+    assert!(
+        String::from_utf8_lossy(&callback.body).contains("http-equiv=\"refresh\""),
+        "{}",
+        String::from_utf8_lossy(&callback.body)
+    );
+    let session = callback.cookie().expect("session");
+    let me = send(&app, "GET", "/api/me", None, Some(&session), None).await;
     assert_eq!(me.status, StatusCode::OK);
     assert_eq!(me.json()["email"], OWNER);
+
+    let start = send(&app, "GET", "/api/auth/oidc/start", None, None, None).await;
+    assert_eq!(start.status, StatusCode::TEMPORARY_REDIRECT);
+    let location = start.headers.get("location").unwrap().to_str().unwrap();
+    let query = location.split_once('?').unwrap().1;
+    let mut nonce = "";
+    let mut state = "";
+    let mut challenge = "";
+    for pair in query.split('&') {
+        let (k, v) = pair.split_once('=').unwrap();
+        match k {
+            "nonce" => nonce = v,
+            "state" => state = v,
+            "code_challenge" => challenge = v,
+            _ => {}
+        }
+    }
+    let code = issuer.post(
+        "/test/authorize",
+        &json!({
+            "nonce": nonce,
+            "code_challenge": challenge,
+            "redirect_uri": format!("{ORIGIN}/api/auth/oidc/callback"),
+            "client_id": "formalys-parity-client"
+        }),
+    )["code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let oidc_cookie = start.oidc_cookie().unwrap();
+    let login = send_cookies(
+        &app,
+        "GET",
+        &format!("/api/auth/oidc/callback?code={code}&state={state}"),
+        &format!("__Host-formalys-oidc={oidc_cookie}"),
+    )
+    .await;
+    assert_eq!(
+        login.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&login.body)
+    );
 }
 
 #[tokio::test]
-async fn access_key_rotation_and_provider_outage_fail_closed() {
+async fn oidc_negative_cases_are_refused() {
     let issuer = Loopback::start();
-    let dir = Dir::new("rotate");
-    init_access(dir.path(), &issuer.issuer, AUD);
+    let dir = Dir::new("oidc-neg");
+    init_local_password(dir.path());
     install_loopback_client(dir.path());
     let app = app(dir.path());
-    let first = issuer.issue(access_claims(&issuer.issuer, AUD, OWNER, "access-owner"));
-    let ok = send(
+    let cookie = login_owner(&app).await;
+    enable_oidc(&app, &cookie, &issuer.issuer).await;
+    let bad_state = send(
         &app,
-        "POST",
-        "/api/auth/access/session",
-        Some(json!({})),
+        "GET",
+        "/api/auth/oidc/callback?code=x&state=y",
         None,
-        Some(&first),
+        None,
+        None,
     )
     .await;
-    assert_eq!(ok.status, StatusCode::OK);
-    issuer.post("/test/rotate", &json!({"kid": "test-2"}));
-    let rotated = issuer.issue(access_claims(&issuer.issuer, AUD, OWNER, "access-owner"));
-    let rotated_ok = send(
-        &app,
-        "POST",
-        "/api/auth/access/session",
-        Some(json!({})),
-        None,
-        Some(&rotated),
-    )
-    .await;
-    assert_eq!(rotated_ok.status, StatusCode::OK);
-    issuer.post("/test/down", &json!({"down": true}));
-    let missing = send(&app, "GET", "/api/me", None, None, None).await;
-    assert_eq!(missing.status, StatusCode::UNAUTHORIZED);
-}
+    assert_eq!(bad_state.status, StatusCode::UNAUTHORIZED);
 
-#[tokio::test]
-async fn access_provider_outage_fails_closed_before_keys_are_cached() {
-    let issuer = Loopback::start();
-    let dir = Dir::new("outage");
-    init_access(dir.path(), &issuer.issuer, AUD);
-    install_loopback_client(dir.path());
-    issuer.post("/test/down", &json!({"down": true}));
-    let app = app(dir.path());
-    let token = issuer.issue(access_claims(&issuer.issuer, AUD, OWNER, "access-owner"));
-    let denied = send(
+    issuer.post(
+        "/test/claims",
+        &json!({"email_verified": false, "email": OWNER}),
+    );
+    let start = send(&app, "GET", "/api/auth/oidc/start", None, None, None).await;
+    let location = start.headers.get("location").unwrap().to_str().unwrap();
+    let query = location.split_once('?').unwrap().1;
+    let mut nonce = "";
+    let mut state = "";
+    let mut challenge = "";
+    for pair in query.split('&') {
+        let (k, v) = pair.split_once('=').unwrap();
+        match k {
+            "nonce" => nonce = v,
+            "state" => state = v,
+            "code_challenge" => challenge = v,
+            _ => {}
+        }
+    }
+    let code = issuer.post(
+        "/test/authorize",
+        &json!({
+            "nonce": nonce,
+            "code_challenge": challenge,
+            "redirect_uri": format!("{ORIGIN}/api/auth/oidc/callback"),
+            "client_id": "formalys-parity-client"
+        }),
+    )["code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let oidc_cookie = start.oidc_cookie().unwrap();
+    let denied = send_cookies(
         &app,
-        "POST",
-        "/api/auth/access/session",
-        Some(json!({})),
-        None,
-        Some(&token),
+        "GET",
+        &format!("/api/auth/oidc/callback?code={code}&state={state}"),
+        &format!("__Host-formalys-oidc={oidc_cookie}"),
     )
     .await;
     assert_eq!(denied.status, StatusCode::UNAUTHORIZED);
@@ -309,4 +642,115 @@ async fn oidc_wrong_mode_and_bad_state_are_refused() {
     let app = app(dir.path());
     let start = send(&app, "GET", "/api/auth/oidc/start", None, None, None).await;
     assert_eq!(start.status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn concurrent_setup_completions_create_one_owner() {
+    let dir = Dir::new("race-setup");
+    let code = init_local_code(dir.path());
+    let app_a = app(dir.path());
+    let app_b = app(dir.path());
+    let body = json!({"code": code, "email": OWNER, "password": PASSWORD});
+    let a = send(
+        &app_a,
+        "POST",
+        "/api/setup/complete",
+        Some(body.clone()),
+        None,
+        None,
+    );
+    let b = send(
+        &app_b,
+        "POST",
+        "/api/setup/complete",
+        Some(body),
+        None,
+        None,
+    );
+    let (ra, rb) = tokio::join!(a, b);
+    let wins = [ra.status.is_success(), rb.status.is_success()]
+        .into_iter()
+        .filter(|ok| *ok)
+        .count();
+    assert_eq!(wins, 1, "{} {}", ra.status, rb.status);
+    let checked = run_cmd(&["check", "--state-dir", dir.path().to_str().unwrap()]).unwrap();
+    assert!(checked.contains("owner: present"), "{checked}");
+}
+
+#[tokio::test]
+async fn enabling_sso_requires_a_successful_test() {
+    let issuer = Loopback::start();
+    let dir = Dir::new("test-required");
+    init_local_password(dir.path());
+    install_loopback_client(dir.path());
+    let app = app(dir.path());
+    let cookie = login_owner(&app).await;
+    let saved = send(
+        &app,
+        "PUT",
+        "/api/system/sign-in-policy",
+        Some(json!({"access": {"issuer": issuer.issuer, "aud": AUD}})),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(saved.status, StatusCode::OK);
+    let enable = send(
+        &app,
+        "PUT",
+        "/api/system/sign-in-policy",
+        Some(json!({"access": {"enabled": true}})),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(enable.status, StatusCode::CONFLICT);
+    assert_eq!(enable.json()["code"], "test_required");
+}
+
+#[tokio::test]
+async fn switching_sso_off_ends_sso_sessions_and_keeps_password_sessions() {
+    let (issuer, _dir, app, cookie) = ready_access("sso-off-sessions").await;
+    link_provider(&app, &cookie, "access").await;
+    let token = issuer.issue(access_claims(&issuer.issuer, AUD, OWNER, "access-owner"));
+    let sso = send(
+        &app,
+        "POST",
+        "/api/auth/access/session",
+        Some(json!({})),
+        Some(&cookie),
+        Some(&token),
+    )
+    .await;
+    let sso_cookie = sso.cookie().unwrap();
+    let password = login_owner(&app).await;
+    let still_sso = send(
+        &app,
+        "GET",
+        "/api/me",
+        None,
+        Some(&sso_cookie),
+        Some(&token),
+    )
+    .await;
+    assert_eq!(still_sso.status, StatusCode::OK);
+    let off = send(
+        &app,
+        "PUT",
+        "/api/system/sign-in-policy",
+        Some(json!({"access": {"enabled": false}})),
+        Some(&password),
+        None,
+    )
+    .await;
+    assert_eq!(
+        off.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&off.body)
+    );
+    let sso_me = send(&app, "GET", "/api/me", None, Some(&sso_cookie), None).await;
+    assert_eq!(sso_me.status, StatusCode::UNAUTHORIZED);
+    let pw_me = send(&app, "GET", "/api/me", None, Some(&password), None).await;
+    assert_eq!(pw_me.status, StatusCode::OK);
 }

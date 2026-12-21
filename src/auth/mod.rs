@@ -14,11 +14,11 @@ use crate::http::{
 };
 use axum::{
     extract::{FromRequestParts, Request, State},
-    http::{StatusCode, request::Parts},
+    http::{StatusCode, header, request::Parts},
     middleware::Next,
     response::{IntoResponse, Response},
 };
-use store::Mode;
+use store::{AuthConfig, SessionVia};
 
 /// The verified account for this request. Only `identify` inserts it.
 /// Grants are read from the database per request, never from here.
@@ -46,6 +46,12 @@ fn public_path(path: &str) -> bool {
     matches!(path, "/api/health" | "/api/context")
 }
 
+enum Resolved {
+    Caller(Caller, SessionVia),
+    None,
+    Cleared,
+}
+
 /// Resolve the caller before routing.
 pub async fn identify(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
     let path = req.uri().path().to_string();
@@ -53,127 +59,176 @@ pub async fn identify(State(state): State<AppState>, mut req: Request, next: Nex
         return next.run(req).await;
     }
     let headers = req.headers().clone();
-    let config = match state.db(|db| Ok(store::load_config(db)?)).await {
-        Ok(config) => config,
+    let loaded = match state
+        .db(|db| {
+            let config = store::load_config(db)?;
+            let provisioned =
+                store::owner_account_id(db)?.is_some() || store::pending_setup(db)?.is_some();
+            Ok((config, provisioned))
+        })
+        .await
+    {
+        Ok(loaded) => loaded,
         Err(_) => return ApiError::internal().into_response(),
     };
+    let (config, provisioned) = loaded;
     let Some(config) = config else {
+        if provisioned {
+            return ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "not_ready",
+                "Identity is not configured",
+            )
+            .into_response();
+        }
         return next.run(req).await;
     };
 
-    if config.mode == Mode::Access {
-        let Some(assertion) = guard::single(
+    let token = cookie::read_cookie(&headers, cookie::SESSION_COOKIE).map(str::to_string);
+    let assertion = if config.access_enabled {
+        guard::single(
             &headers,
             axum::http::HeaderName::from_static("cf-access-jwt-assertion"),
-        ) else {
-            return ApiError::unauthenticated().into_response();
-        };
-        let assertion = assertion.to_string();
+        )
+        .map(str::to_string)
+    } else {
+        None
+    };
+
+    let mut access_identity = None;
+    if config.access_enabled
+        && let Some(assertion) = assertion.clone()
+    {
         let http = http::client_for(&state.instance.state_dir);
+        let loopback = http::loopback_allowed(&state.instance.state_dir);
         let config_clone = config.clone();
         let verified = tokio::task::spawn_blocking(move || {
-            access::verify_assertion(http.as_ref(), &config_clone, &assertion)
+            access::verify_assertion(http.as_ref(), &config_clone, &assertion, loopback)
         })
         .await;
-        let identity = match verified {
-            Ok(Ok(identity)) => identity,
-            _ => return ApiError::unauthenticated().into_response(),
-        };
-        req.extensions_mut().insert(identity.clone());
-        let token = cookie::read_cookie(&headers, cookie::SESSION_COOKIE).map(str::to_string);
+        if let Ok(Ok(identity)) = verified {
+            req.extensions_mut().insert(identity.clone());
+            access_identity = Some(identity);
+        }
+    }
+
+    if let Some(token) = token {
+        let identity = access_identity.clone();
+        let config_clone = config.clone();
         let resolved = state
             .db(move |db| {
-                resolve_access_caller(db, &identity, token.as_deref()).map_err(ApiError::from)
+                resolve_caller(db, &config_clone, &token, identity.as_ref()).map_err(ApiError::from)
             })
             .await;
         match resolved {
-            Ok(Some(caller)) => {
+            Ok(Resolved::Caller(caller, via)) => {
                 req.extensions_mut().insert(caller);
+                req.extensions_mut().insert(via);
             }
-            Ok(None) => {}
-            Err(_) => return ApiError::internal().into_response(),
-        }
-        return next.run(req).await;
-    }
-
-    if let Some(token) = cookie::read_cookie(&headers, cookie::SESSION_COOKIE).map(str::to_string) {
-        let resolved = state
-            .db(move |db| resolve_session_caller(db, &token).map_err(ApiError::from))
-            .await;
-        match resolved {
-            Ok(Some(caller)) => {
-                req.extensions_mut().insert(caller);
+            Ok(Resolved::None) => {}
+            Ok(Resolved::Cleared) => {
+                if path != "/api/logout" && path != "/api/auth/access/session" {
+                    return clear_unauth();
+                }
             }
-            Ok(None) => {}
             Err(_) => return ApiError::internal().into_response(),
         }
     }
     next.run(req).await
 }
 
-fn resolve_session_caller(
+fn resolve_caller(
     db: &rusqlite::Connection,
+    config: &AuthConfig,
     token: &str,
-) -> rusqlite::Result<Option<Caller>> {
+    identity: Option<&access::AccessIdentity>,
+) -> rusqlite::Result<Resolved> {
     let Some(session) = store::lookup_session(db, token)? else {
-        return Ok(None);
+        return Ok(Resolved::None);
     };
-    Ok(Some(Caller {
-        account_id: session.account.id,
-        email: session.account.email,
-        is_owner: store::is_owner(db, session.account.id)?,
-        signed_in_at: session.signed_in_at,
-    }))
+    if session.via.is_sso() {
+        let enabled = match session.via {
+            SessionVia::Access => config.access_enabled,
+            SessionVia::Oidc => config.oidc_enabled,
+            SessionVia::Password => true,
+        };
+        if !enabled {
+            store::delete_session(db, token)?;
+            store::audit(
+                db,
+                Some(session.account.id),
+                "session.sso_disabled",
+                "denied",
+            );
+            return Ok(Resolved::Cleared);
+        }
+    }
+    if session.via == SessionVia::Access {
+        let Some(identity) = identity else {
+            store::delete_session(db, token)?;
+            store::audit(
+                db,
+                Some(session.account.id),
+                "session.identity_change",
+                "denied",
+            );
+            return Ok(Resolved::Cleared);
+        };
+        let same = session.issuer.as_deref() == Some(identity.issuer.as_str())
+            && session.subject.as_deref() == Some(identity.subject.as_str());
+        if !same {
+            store::delete_session(db, token)?;
+            store::audit(
+                db,
+                Some(session.account.id),
+                "session.identity_change",
+                "denied",
+            );
+            return Ok(Resolved::Cleared);
+        }
+    }
+    Ok(Resolved::Caller(
+        Caller {
+            account_id: session.account.id,
+            email: session.account.email,
+            is_owner: store::is_owner(db, session.account.id)?,
+            signed_in_at: session.signed_in_at,
+        },
+        session.via,
+    ))
 }
 
-fn resolve_access_caller(
-    db: &rusqlite::Connection,
-    identity: &access::AccessIdentity,
-    token: Option<&str>,
-) -> rusqlite::Result<Option<Caller>> {
-    let Some(token) = token else {
-        return Ok(None);
-    };
-    let Some(session) = store::lookup_session(db, token)? else {
-        return Ok(None);
-    };
-    let same = session.issuer.as_deref() == Some(identity.issuer.as_str())
-        && session.subject.as_deref() == Some(identity.subject.as_str())
-        && session.account.email == identity.email;
-    if !same {
-        store::delete_session(db, token)?;
-        store::audit(
-            db,
-            Some(session.account.id),
-            "session.identity_change",
-            "denied",
-        );
-        return Ok(None);
-    }
-    Ok(Some(Caller {
-        account_id: session.account.id,
-        email: session.account.email,
-        is_owner: store::is_owner(db, session.account.id)?,
-        signed_in_at: session.signed_in_at,
-    }))
+fn clear_unauth() -> Response {
+    let mut response = ApiError::unauthenticated().into_response();
+    response
+        .headers_mut()
+        .append(header::SET_COOKIE, cookie::clear_session());
+    response
 }
 
 pub fn json_error(status: StatusCode, code: &'static str, message: &'static str) -> ApiError {
     ApiError::new(status, code, message)
 }
 
-pub fn require_mode(config: &store::AuthConfig, mode: Mode) -> ApiResult<()> {
-    if config.mode == mode {
+pub fn require_sso(enabled: bool) -> ApiResult<()> {
+    if enabled {
         Ok(())
     } else {
         Err(ApiError::conflict(
-            "wrong_mode",
-            "This sign-in mode is not enabled",
+            "sso_disabled",
+            "This sign-in method is not enabled",
         ))
     }
 }
 
-pub fn fresh_sign_in(caller: &Caller) -> ApiResult<()> {
+pub fn fresh_sign_in(caller: &Caller, via: SessionVia) -> ApiResult<()> {
+    if via != SessionVia::Password {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "reauth_required",
+            "Sign in again to continue",
+        ));
+    }
     if crypto::now() - caller.signed_in_at <= crypto::FRESH_SIGNIN_SECS {
         Ok(())
     } else {
@@ -182,5 +237,17 @@ pub fn fresh_sign_in(caller: &Caller) -> ApiResult<()> {
             "reauth_required",
             "Sign in again to continue",
         ))
+    }
+}
+
+pub fn request_via(parts_via: Option<&SessionVia>) -> SessionVia {
+    parts_via.copied().unwrap_or(SessionVia::Password)
+}
+
+pub fn require_owner(caller: &Caller) -> ApiResult<()> {
+    if caller.is_owner {
+        Ok(())
+    } else {
+        Err(ApiError::forbidden())
     }
 }
