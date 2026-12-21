@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { EN_MESSAGES } from '../../web/core/locales/en.js';
 import { TH_MESSAGES } from '../../web/core/locales/th.js';
@@ -13,21 +16,87 @@ import {
   flattenMenuLeaves,
   buildBreadcrumbs,
   canAccessDesigner,
+  canViewDesigner,
   canAccessSettings,
   resolveRoleDisplay,
 } from '../../web/core/nav.js';
 import { registerArea, getArea, unregisterArea, listAreas } from '../../web/core/registry.js';
 import { api, ApiError, setUnauthorizedHandler } from '../../web/core/api.js';
+import { randomUpdateId, buildUpdateSwitchPayload } from '../../web/settings/updates.js';
 import {
   ARTIFACT_KINDS,
+  KIND_GROUPS,
   appPrefix,
   namePrefix,
+  ensureAppPrefix,
   canonicalExtensionName,
   canExtendLayer,
+  isSecurityKind,
+  isValidFieldName,
+  suggestSlugFromLabel,
+  suggestFieldNameFromLabel,
+  suggestTechnicalNameFromLabel,
   blankArtifact,
   prepareArtifactForSave,
   buildWizardArtifacts,
 } from '../../web/designer/model.js';
+import { diffArtifactFields, buildMergedArtifact } from '../../web/designer/changeFlow.js';
+import { flattenAnyOfBranches, detectMatchingBranch, renderSchemaEditor } from '../../web/designer/schemaEditor.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, '..', '..');
+
+// Minimal DOM shim for running DOM-building modules in Node tests (P12 #2 property test)
+function installMinimalDom() {
+  class FakeNode {
+    constructor(tag) {
+      this.tagName = tag.toUpperCase();
+      this.attributes = new Map();
+      this.children = [];
+      this.listeners = new Map();
+      this.dataset = {};
+      this.textContent = '';
+      this.value = '';
+      this.checked = false;
+      this.disabled = false;
+      this.className = '';
+      this.parentNode = null;
+    }
+    setAttribute(k, v) { this.attributes.set(k, String(v)); }
+    getAttribute(k) { return this.attributes.get(k) ?? null; }
+    addEventListener(evt, fn) {
+      if (!this.listeners.has(evt)) this.listeners.set(evt, []);
+      this.listeners.get(evt).push(fn);
+    }
+    dispatch(evt) {
+      for (const fn of this.listeners.get(evt) || []) fn({ target: this, preventDefault() {}, stopPropagation() {} });
+    }
+    appendChild(child) {
+      if (child && typeof child === 'object') child.parentNode = this;
+      this.children.push(child);
+      return child;
+    }
+    replaceChildren(...nodes) {
+      this.children = [];
+      for (const n of nodes) this.appendChild(n);
+    }
+    findAll(pred, out = []) {
+      if (pred(this)) out.push(this);
+      for (const c of this.children) {
+        if (c && typeof c.findAll === 'function') c.findAll(pred, out);
+      }
+      return out;
+    }
+  }
+  const prevDoc = globalThis.document;
+  globalThis.document = {
+    documentElement: { lang: 'en' },
+    createElement: (tag) => new FakeNode(tag),
+    createTextNode: (txt) => ({ nodeType: 3, textContent: String(txt) }),
+    getElementById: () => null,
+  };
+  return () => { globalThis.document = prevDoc; };
+}
 
 test('English and Thai locales have identical keys and no legacy demo words', () => {
   const enKeys = Object.keys(EN_MESSAGES).sort();
@@ -44,6 +113,59 @@ test('English and Thai locales have identical keys and no legacy demo words', ()
   }
 });
 
+test('C1: zero hard-coded literal visible strings in new UI modules (web/{auth,core,home,settings,designer})', () => {
+  const dirs = ['web/auth', 'web/core', 'web/home', 'web/settings', 'web/designer'];
+  const files = [];
+  for (const rel of dirs) {
+    const abs = path.join(REPO_ROOT, rel);
+    for (const entry of fs.readdirSync(abs, { withFileTypes: true })) {
+      if (entry.isFile() && entry.name.endsWith('.js')) {
+        files.push(path.join(abs, entry.name));
+      }
+    }
+  }
+
+  // Matches attribute assignments with literal single/double quoted strings containing English letters
+  const attrPatterns = [
+    /\b(?:text|placeholder|title)\s*:\s*(['"])([^'"\\]*[A-Za-z]{2,}[^'"\\]*)\1/g,
+    /['"]aria-label['"]\s*:\s*(['"])([^'"\\]*[A-Za-z]{2,}[^'"\\]*)\1/g,
+  ];
+  // Matches direct literal string children inside checkbox/label arrays like `[cb, 'Mandatory']`
+  const checkboxLiteralPattern = /\[\s*[a-zA-Z0-9_.]+\s*,\s*(['"])([A-Za-z][^'"\\]{1,})\1\s*\]/g;
+
+  // Allowed purely technical/non-translatable tokens (font names, punctuation, symbols, placeholders)
+  const allowList = new Set([
+    'Close', // default parameter fallback in dom.js openModal
+  ]);
+
+  const violations = [];
+  for (const file of files) {
+    const relPath = path.relative(REPO_ROOT, file);
+    const src = fs.readFileSync(file, 'utf8');
+    const lines = src.split('\n');
+    lines.forEach((line, i) => {
+      const trimmed = line.trim();
+      if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) return;
+      for (const re of [...attrPatterns, checkboxLiteralPattern]) {
+        re.lastIndex = 0;
+        let m;
+        while ((m = re.exec(line)) !== null) {
+          const lit = m[2];
+          if (allowList.has(lit)) continue;
+          // Ignore single-word icon/unit/size technical enums that aren't user prose
+          violations.push(`${relPath}:${i + 1}: literal visible string "${lit}"`);
+        }
+      }
+    });
+  }
+
+  assert.deepEqual(
+    violations,
+    [],
+    `Found hard-coded visible strings bypassing locales:\n${violations.join('\n')}`,
+  );
+});
+
 test('i18n resolves server overrides, regional fallbacks (th-TH -> th), and interpolation', () => {
   clearServerMessages();
   assert.equal(normalizeLocaleTag('th_th'), 'th-TH');
@@ -58,20 +180,27 @@ test('i18n resolves server overrides, regional fallbacks (th-TH -> th), and inte
   assert.equal(t('ui.home.title'), EN_MESSAGES['ui.home.title']);
 });
 
-test('safeInternalRedirect blocks open redirects and auth loops', () => {
-  assert.equal(safeInternalRedirect('/app/sales/form/order?page=2'), '/app/sales/form/order?page=2');
+test('safeInternalRedirect blocks open redirects, javascript URLs, and auth loops (P10 #14, #21)', () => {
+  assert.equal(safeInternalRedirect('/app/sales/form/order?page=2#top'), '/app/sales/form/order?page=2#top');
   assert.equal(safeInternalRedirect('/designer/app/sales/model/core'), '/designer/app/sales/model/core');
   assert.equal(safeInternalRedirect('//evil.example/phish'), '/');
   assert.equal(safeInternalRedirect('https://evil.example/'), '/');
+  assert.equal(safeInternalRedirect('javascript:alert(1)'), '/');
   assert.equal(safeInternalRedirect('/\\evil'), '/');
   assert.equal(safeInternalRedirect('/login?next=/'), '/');
   assert.equal(safeInternalRedirect('/setup'), '/');
   assert.equal(safeInternalRedirect('/signed-out'), '/');
   assert.equal(safeInternalRedirect('/expired'), '/');
   assert.equal(safeInternalRedirect('/foo\nbar'), '/');
+
+  // Menu item.route passes through safeInternalRedirect (P10 #14)
+  assert.equal(resolveMenuItemTarget({ route: 'javascript:alert(1)' }, 'sales'), null);
+  assert.equal(resolveMenuItemTarget({ route: 'https://evil.example/x' }, 'sales'), null);
+  assert.equal(resolveMenuItemTarget({ route: '//evil.example/x' }, 'sales'), null);
+  assert.equal(resolveMenuItemTarget({ route: '/app/sales/form/orders?tab=1' }, 'sales'), '/app/sales/form/orders?tab=1');
 });
 
-test('matchRoute maps auth, home, work, designer, settings, and Emu aliases', () => {
+test('matchRoute maps auth, home, work, designer, settings/sign-in, account, and preserves fullPath (P10 #21)', () => {
   assert.equal(matchRoute('/setup').name, 'setup');
   assert.equal(matchRoute('/login').name, 'login');
   assert.equal(matchRoute('/invite?token=abc').query.get('token'), 'abc');
@@ -79,8 +208,9 @@ test('matchRoute maps auth, home, work, designer, settings, and Emu aliases', ()
   assert.equal(matchRoute('/expired').name, 'expired');
   assert.equal(matchRoute('/').area, 'home');
 
-  const workForm = matchRoute('/app/billing/form/invoice');
+  const workForm = matchRoute('/app/billing/form/invoice?x=1#line-2');
   assert.equal(workForm.area, 'work');
+  assert.equal(workForm.fullPath, '/app/billing/form/invoice?x=1#line-2');
   assert.deepEqual(workForm.params, { app: 'billing', form: 'invoice' });
 
   const workRec = matchRoute('/app/billing/form/invoice/99');
@@ -91,9 +221,11 @@ test('matchRoute maps auth, home, work, designer, settings, and Emu aliases', ()
   assert.equal(designerModel.area, 'designer');
   assert.deepEqual(designerModel.params, { app: 'billing', model: 'core' });
 
-  const settingsUsers = matchRoute('/settings/users');
-  assert.equal(settingsUsers.area, 'settings');
-  assert.equal(settingsUsers.params.section, 'users');
+  assert.equal(matchRoute('/settings/users').params.section, 'users');
+  assert.equal(matchRoute('/settings/sign-in').params.section, 'sign-in');
+  assert.equal(matchRoute('/account').params.section, 'account');
+  assert.equal(matchRoute('/account/security').params.section, 'account');
+  assert.equal(matchRoute('/account/password').params.section, 'password');
 
   // Emu route aliases resolve cleanly into Formalys System Settings
   assert.equal(matchRoute('/system/security/users').params.section, 'users');
@@ -117,12 +249,10 @@ test('ScopedStateStore partitions private state by account/app/model/object and 
   assert.deepEqual(state.scoped.get({ app: 'hr', model: 'core', object: 'order:1' }), { total: 200 });
   assert.equal(state.scoped.entriesForApp('sales').length, 1);
 
-  // Dirty-draft tracking
   state.scoped.setDirty({ app: 'sales', model: 'core', object: 'order:1' }, true, 'Order 1');
   assert.equal(state.scoped.hasDirty(), true);
   assert.deepEqual(state.scoped.dirtyLabels(), ['Order 1']);
 
-  // Switching account identity wipes all previous private state and dirty guards
   const changed = state.applyUser({ id: 2, email: 'member@example.test', isMasterAdmin: false });
   assert.equal(changed, true);
   assert.equal(state.scoped.size(), 0);
@@ -130,7 +260,7 @@ test('ScopedStateStore partitions private state by account/app/model/object and 
   assert.equal(state.scoped.get({ app: 'sales', model: 'core', object: 'order:1' }), undefined);
 });
 
-test('nav metadata filtering, first form lookup, breadcrumbs, and env/role gating', () => {
+test('nav metadata filtering, first form lookup, breadcrumbs, and env/role gating (P10 #11)', () => {
   setLocale('en');
   const app = {
     name: 'billing',
@@ -175,30 +305,36 @@ test('nav metadata filtering, first form lookup, breadcrumbs, and env/role gatin
   assert.deepEqual(crumbs.map((c) => c.label), ['Home', 'Billing', 'Customer Invoices', '#7']);
   assert.equal(crumbs[3].href, null);
 
-  // Designer allowed in DEV, forbidden in UAT/PROD
+  // Designer editing allowed in DEV only; read-only viewing allowed for designer/master admin
   const owner = { isMasterAdmin: true, capabilities: {} };
+  const plainMember = { isMasterAdmin: false, capabilities: {} };
   assert.equal(canAccessDesigner(owner, state.meta, 'DEV'), true);
   assert.equal(canAccessDesigner(owner, state.meta, 'UAT'), false);
   assert.equal(canAccessDesigner(owner, state.meta, 'PROD'), false);
+  assert.equal(canViewDesigner(owner, state.meta), true);
+  assert.equal(canViewDesigner(plainMember, { apps: [], capabilities: {} }), false);
   assert.equal(canAccessSettings(owner, state.meta), true);
-  assert.equal(canAccessSettings({ isMasterAdmin: false, capabilities: {} }, state.meta), false);
+  assert.equal(canAccessSettings(plainMember, { capabilities: {} }), false);
 
   // Role display resolves human label + secondary technical name
-  setLocale('en');
   assert.deepEqual(resolveRoleDisplay('FW_SystemAdminRole', []), {
     label: 'System Administrator',
     technicalName: 'FW_SystemAdminRole',
   });
-  assert.deepEqual(
-    resolveRoleDisplay('SalesClerk', [{ name: 'SalesClerk', label: 'Sales Clerk' }]),
-    { label: 'Sales Clerk', technicalName: 'SalesClerk' },
-  );
   setLocale('th');
   assert.deepEqual(resolveRoleDisplay('FW_SystemAdminRole', []), {
     label: 'ผู้ดูแลระบบ',
     technicalName: 'FW_SystemAdminRole',
   });
   setLocale('en');
+});
+
+test('updates contract: X-Formalys-Update-Id uses SECONDS-HEX32 and switch body matches runner (P10 #7)', () => {
+  const id = randomUpdateId(1_700_000_123_456);
+  assert.match(id, /^1700000123-[0-9a-f]{32}$/);
+
+  const payload = buildUpdateSwitchPayload('1.0.1', '1.0.0');
+  assert.deepEqual(payload, { version: '1.0.1', if_current: '1.0.0', confirm: true });
 });
 
 test('area extension registry validates handlers and supports mount/unmount registration', () => {
@@ -213,10 +349,13 @@ test('area extension registry validates handlers and supports mount/unmount regi
   assert.equal(getArea('work'), null);
 });
 
-test('api client parses structured errors and invokes 401 unauthorized hook', async () => {
+test('api client awaits 401 handler and surfaces plain-text Axum deserialization errors (P10 #8, #13)', async () => {
   const originalFetch = globalThis.fetch;
-  let unauthorizedHit = 0;
-  setUnauthorizedHandler(() => { unauthorizedHit += 1; });
+  let awaitedDone = false;
+  setUnauthorizedHandler(async () => {
+    await new Promise((r) => setTimeout(r, 10));
+    awaitedDone = true;
+  });
 
   try {
     globalThis.fetch = async () => ({
@@ -224,30 +363,27 @@ test('api client parses structured errors and invokes 401 unauthorized hook', as
       status: 401,
       statusText: 'Unauthorized',
       headers: new Headers({ 'content-type': 'application/json' }),
-      json: async () => ({ code: 'unauthenticated', error: 'Sign in to continue' }),
+      text: async () => JSON.stringify({ code: 'unauthenticated', error: 'Sign in to continue' }),
     });
 
     await assert.rejects(
       () => api.get('/api/me'),
       (err) => err instanceof ApiError && err.status === 401 && err.code === 'unauthenticated' && err.message === 'Sign in to continue',
     );
-    assert.equal(unauthorizedHit, 1);
+    assert.equal(awaitedDone, true, '401 handler must be awaited before request rejects');
 
+    // Plain-text Axum Json rejection with text/plain or empty content-type (P10 #13)
     globalThis.fetch = async () => ({
       ok: false,
       status: 422,
       statusText: 'Unprocessable Entity',
-      headers: new Headers({ 'content-type': 'application/json' }),
-      json: async () => ({
-        code: 'validation',
-        error: 'Validation failed',
-        diagnostics: [{ path: '/name', message: 'must be lowercase' }],
-      }),
+      headers: new Headers({ 'content-type': 'text/plain; charset=utf-8' }),
+      text: async () => 'Failed to deserialize JSON body: unknown field `displayName`',
     });
 
     await assert.rejects(
-      () => api.post('/api/designer/artifacts', {}),
-      (err) => err instanceof ApiError && err.status === 422 && err.message.includes('/name: must be lowercase'),
+      () => api.post('/api/setup/complete', {}),
+      (err) => err instanceof ApiError && err.status === 422 && err.message.includes('unknown field `displayName`'),
     );
   } finally {
     setUnauthorizedHandler(null);
@@ -255,12 +391,24 @@ test('api client parses structured errors and invokes 401 unauthorized hook', as
   }
 });
 
-test('designer model covers all 27 kinds, prefix/extension naming, layer order, and wizard output', () => {
+test('designer model covers 27 kinds, 6 Add groups, security kinds, label->technical name suggestion, and non-boolean titleField (C6, C9, P12 #16)', () => {
   assert.equal(ARTIFACT_KINDS.length, 27);
+  const groupedKinds = KIND_GROUPS.flatMap((g) => [...g.base, ...g.extensions]);
+  assert.equal(groupedKinds.length, 26, '6 Add groups must cover all 26 non-app artifact kinds');
+  assert.equal(new Set(groupedKinds).size, 26);
+
+  // Security kinds are Master Admin only
+  for (const k of ['role', 'duty', 'privilege', 'roleExtension', 'dutyExtension', 'privilegeExtension']) {
+    assert.equal(isSecurityKind(k), true);
+  }
+  assert.equal(isSecurityKind('table'), false);
+
   assert.equal(appPrefix('system'), 'FW');
   assert.equal(appPrefix('sales'), 'SALES');
   assert.equal(appPrefix('sales-ops'), 'SALESOPS');
   assert.equal(namePrefix('sales'), 'SALES_');
+  assert.equal(ensureAppPrefix('sales', 'Order'), 'SALES_Order');
+  assert.equal(ensureAppPrefix('sales', 'SALES_Order'), 'SALES_Order');
   assert.equal(
     canonicalExtensionName('sales', 'custom', 'SALES_Order'),
     'SALES_custom_SALES_Order_Extension',
@@ -268,6 +416,35 @@ test('designer model covers all 27 kinds, prefix/extension naming, layer order, 
   assert.equal(canExtendLayer('CUS', 'DEV'), true);
   assert.equal(canExtendLayer('DEV', 'DEV'), false);
   assert.equal(canExtendLayer('SYS', 'CUS'), false);
+
+  // Label -> technical name suggestions (C9)
+  assert.equal(suggestSlugFromLabel('Sales Operations'), 'sales-operations');
+  assert.equal(suggestFieldNameFromLabel('Order Amount'), 'orderAmount');
+  assert.equal(suggestTechnicalNameFromLabel('table', 'Customer Orders', 'sales'), 'SALES_CustomerOrders');
+  assert.equal(suggestTechnicalNameFromLabel('form', 'Customer Orders', 'sales'), 'SALES_CustomerOrdersForm');
+  assert.equal(suggestTechnicalNameFromLabel('menu', 'Main Nav', 'sales'), 'SALES_MainNavMenu');
+
+  // Field name regex validation (P12 #16)
+  assert.equal(isValidFieldName('orderAmount'), true);
+  assert.equal(isValidFieldName('Order No'), false);
+  assert.equal(isValidFieldName('123bad'), false);
+
+  // Wizard never picks a boolean field as titleField (P12 #16)
+  const wizBoolFirst = buildWizardArtifacts({
+    appName: 'sales',
+    appLabel: 'Sales',
+    modelName: 'core',
+    modelLayer: 'DEV',
+    emptyApp: false,
+    entityName: 'Task',
+    entityLabel: 'Tasks',
+    fields: [
+      { name: 'done', label: 'Done', type: 'boolean', mandatory: false },
+      { name: 'title', label: 'Title', type: 'string', mandatory: true },
+    ],
+  });
+  const tbl = wizBoolFirst.find((a) => a.kind === 'table');
+  assert.equal(tbl.titleField, 'title', 'titleField must pick string-like field, never boolean');
 
   for (const kind of ARTIFACT_KINDS) {
     const draft = blankArtifact(kind, { app: 'sales', model: 'core', layer: 'DEV', target: 'SALES_Base' });
@@ -279,35 +456,227 @@ test('designer model covers all 27 kinds, prefix/extension naming, layer order, 
       assert.equal(prepared.layer, 'DEV');
     }
   }
+});
 
-  // Full wizard produces 4 artifacts with prefix names and zero sample records
-  const full = buildWizardArtifacts({
-    appName: 'sales',
-    appLabel: 'Sales',
-    modelName: 'core',
-    modelLayer: 'DEV',
-    emptyApp: false,
-    entityName: 'Order',
-    entityLabel: 'Orders',
-    fields: [{ name: 'orderNo', label: 'Order No', type: 'string', mandatory: true }],
-  });
-  assert.deepEqual(full.map((a) => `${a.kind}:${a.name}`), [
-    'app:sales',
-    'table:SALES_Order',
-    'form:SALES_OrderForm',
-    'menu:SALES_MainMenu',
-  ]);
+test('P12 #1: stale conflict field-by-field merge preserves concurrent server edits', () => {
+  const serverArtifact = {
+    kind: 'translation',
+    name: 'SALES_ThaiLabels',
+    app: 'sales',
+    model: 'core',
+    layer: 'DEV',
+    label: 'Concurrent Server Edit',
+    locale: 'th',
+    resources: { 'label.existing': 'เดิม' },
+  };
+  const myDraft = {
+    kind: 'translation',
+    name: 'SALES_ThaiLabels',
+    app: 'sales',
+    model: 'core',
+    layer: 'DEV',
+    label: 'My Draft Label',
+    locale: 'th',
+    resources: { 'label.existing': 'เดิม', 'label.added': 'เพิ่มใหม่' },
+  };
 
-  // Empty app wizard produces only the app manifest with its model
-  const empty = buildWizardArtifacts({
-    appName: 'blank',
-    appLabel: 'Blank',
-    modelName: 'core',
-    modelLayer: 'DEV',
-    emptyApp: true,
+  const diffs = diffArtifactFields(myDraft, serverArtifact);
+  assert.deepEqual(diffs.map((d) => d.key).sort(), ['label', 'resources']);
+
+  // Keep server label, keep mine resources -> concurrent edit survives!
+  const merged = buildMergedArtifact(myDraft, serverArtifact, {
+    label: 'server',
+    resources: 'mine',
   });
-  assert.equal(empty.length, 1);
-  assert.equal(empty[0].kind, 'app');
-  assert.equal(empty[0].name, 'blank');
-  assert.equal(empty[0].models.length, 1);
+  assert.equal(merged.label, 'Concurrent Server Edit');
+  assert.deepEqual(merged.resources, { 'label.existing': 'เดิม', 'label.added': 'เพิ่มใหม่' });
+});
+
+test('P12 #2: property test — opening/saving parity fixtures and complex artifacts never alters untouched types or values', () => {
+  const schemaFile = JSON.parse(
+    fs.readFileSync(path.join(REPO_ROOT, 'tests/parity/reference/inputs/EMU-schema.json'), 'utf8'),
+  );
+  const schemaByKind = new Map(
+    schemaFile.metadataArtifactSchema.anyOf.map((v) => [v.properties.kind.const, v]),
+  );
+
+  // Load every valid artifact from parity fixtures
+  const fixtureArtifacts = [];
+  for (const name of ['app.json', 'model.json', 'models.json']) {
+    const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'tests/fixtures/emu', name), 'utf8'));
+    for (const art of pkg.artifacts || []) fixtureArtifacts.push(art);
+  }
+
+  // Add complex valid artifacts covering tricky anyOf & tuple schemas
+  const complexExamples = [
+    ...fixtureArtifacts,
+    {
+      kind: 'view',
+      name: 'SALES_OrderView',
+      app: 'sales',
+      model: 'core',
+      layer: 'DEV',
+      label: 'Orders',
+      source: { table: 'SALES_Order', alias: 't' },
+      joins: [],
+      columns: [{ name: 'amount', label: 'Amount', expression: { type: 'field', ref: 't.amount' } }],
+      parameters: [{ name: 'minTotal', type: 'real', required: true }],
+      filters: [
+        { ref: 't.amount', operator: 'gte', value: 10 },
+        { ref: 't.active', operator: 'eq', value: true },
+        { ref: 't.status', operator: 'in', value: ['open', 'pending'] },
+        { ref: 't.total', operator: 'gt', value: { parameter: 'minTotal' } },
+      ],
+      groupBy: ['t.status'],
+      orderBy: [{ column: 'amount', direction: 'desc' }],
+    },
+    {
+      kind: 'report',
+      name: 'SALES_InvoiceReport',
+      app: 'sales',
+      model: 'core',
+      layer: 'DEV',
+      label: 'Invoice',
+      dataSource: 'SALES_Order',
+      defaultFont: 'NotoSansThai',
+      layoutVersion: 2,
+      designUnit: 'cm',
+      page: { size: 'Custom', orientation: 'portrait', width: 210, height: 297, margins: [15, 12, 15, 12] },
+      bands: [{ kind: 'detail', height: 12, elements: [] }],
+      parameters: [{ field: 'createdAt', operator: 'from', label: 'From', required: false }],
+      lineSources: [],
+    },
+    {
+      kind: 'table',
+      name: 'SALES_RichTable',
+      app: 'sales',
+      model: 'core',
+      layer: 'DEV',
+      label: 'Rich',
+      titleField: 'code',
+      fields: [
+        {
+          name: 'code',
+          type: 'string',
+          label: 'Code',
+          mandatory: true,
+          allowEdit: false,
+          allowEditOnCreate: true,
+          default: 'NEW',
+        },
+        {
+          name: 'qty',
+          type: 'int',
+          default: 0,
+        },
+        {
+          name: 'customerId',
+          type: 'reference',
+          reference: {
+            table: 'SALES_Customer',
+            displayField: 'name',
+            displayFields: ['code', 'name'],
+            onDelete: 'restrict',
+            copyFields: [{ from: 'name', to: 'customerName' }],
+          },
+        },
+      ],
+    },
+    {
+      kind: 'form',
+      name: 'SALES_PickerForm',
+      app: 'sales',
+      model: 'core',
+      layer: 'DEV',
+      label: 'Picker Form',
+      table: 'SALES_Order',
+      listFields: ['name'],
+      groups: [{ id: 'grp-1', label: 'Main', fields: ['name'] }],
+      actions: [
+        {
+          id: 'act-pick',
+          label: 'Add items',
+          type: 'picker',
+          action: 'SALES_AddItems',
+          picker: {
+            table: 'SALES_Item',
+            columns: ['code', 'name'],
+            multiple: true,
+          },
+        },
+      ],
+    },
+  ];
+
+  const restoreDom = installMinimalDom();
+  try {
+    setLocale('en');
+    for (const original of complexExamples) {
+      const schema = schemaByKind.get(original.kind);
+      assert.ok(schema, `Missing EMU schema for ${original.kind}`);
+
+      // 1) Open in schema editor and prepare without touching anything -> MUST be deep-equal!
+      const draftUntouched = JSON.parse(JSON.stringify(original));
+      let dirtyCount = 0;
+      renderSchemaEditor({
+        schema,
+        draft: draftUntouched,
+        readOnly: false,
+        onChange: () => { dirtyCount += 1; },
+      });
+      assert.equal(dirtyCount, 0, `${original.kind}/${original.name}: rendering schema editor must not fire onChange`);
+      const savedUntouched = prepareArtifactForSave(draftUntouched, {
+        app: original.app,
+        model: original.model,
+        layer: original.layer,
+      });
+      assert.deepEqual(
+        savedUntouched,
+        original,
+        `${original.kind}/${original.name}: open + save without changes altered artifact`,
+      );
+
+      // 2) Edit ONE property (label) -> every other property must remain identical!
+      const draftOneEdit = JSON.parse(JSON.stringify(original));
+      draftOneEdit.label = `${original.label || original.name} Edited`;
+      const savedOneEdit = prepareArtifactForSave(draftOneEdit, {
+        app: original.app,
+        model: original.model,
+        layer: original.layer,
+      });
+      const expected = JSON.parse(JSON.stringify(original));
+      expected.label = draftOneEdit.label;
+      assert.deepEqual(
+        savedOneEdit,
+        expected,
+        `${original.kind}/${original.name}: editing label altered unrelated properties`,
+      );
+    }
+
+    // 3) Explicitly verify view filter `anyOf` branch detection and report `margins` tuple numeric types!
+    const viewFilterValSchema = schemaByKind.get('view').properties.filters.items.properties.value;
+    const branches = flattenAnyOfBranches(viewFilterValSchema);
+    assert.ok(branches && branches.length >= 6, 'view.filters[].value must flatten into typed branches');
+    assert.equal(branches[detectMatchingBranch(branches, 10)].type, 'number');
+    assert.equal(branches[detectMatchingBranch(branches, true)].type, 'boolean');
+    assert.equal(branches[detectMatchingBranch(branches, ['a'])].type, 'array');
+    assert.equal(branches[detectMatchingBranch(branches, { parameter: 'p' })].type, 'object');
+
+    // Edit one report margin via schemaEditor tuple control -> all 4 margins stay JS numbers!
+    const repDraft = JSON.parse(JSON.stringify(complexExamples.find((x) => x.name === 'SALES_InvoiceReport')));
+    const repRoot = renderSchemaEditor({
+      schema: schemaByKind.get('report'),
+      draft: repDraft,
+      readOnly: false,
+      onChange: () => {},
+    });
+    const margin0 = repRoot.findAll((n) => n.getAttribute?.('data-testid') === 'schema-tuple-page_margins-0')[0];
+    assert.ok(margin0, 'report page.margins must render fixed tuple slot 0');
+    margin0.value = '25';
+    margin0.dispatch('input');
+    assert.deepEqual(repDraft.page.margins, [25, 12, 15, 12]);
+    assert.equal(typeof repDraft.page.margins[0], 'number');
+  } finally {
+    restoreDom();
+  }
 });

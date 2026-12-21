@@ -41,7 +41,8 @@ function tagBadge(kind, layer) {
 
 function getInheritedLayers(chain, currentName) {
   if (!chain || !Array.isArray(chain.layers)) return [];
-  return chain.layers.filter((l) => l.artifactName !== currentName && !l.editable);
+  const idx = currentName ? chain.layers.findIndex((l) => l.artifactName === currentName) : -1;
+  return idx >= 0 ? chain.layers.slice(0, idx) : chain.layers;
 }
 
 function renderChainSummary(chain) {

@@ -10,10 +10,10 @@ use axum::{
     Json, Router,
     body::Body,
     extract::{Request, State},
-    http::{HeaderValue, StatusCode, header},
+    http::{HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
-    response::Response,
-    routing::{get, patch, post},
+    response::{IntoResponse, Response},
+    routing::{get, post},
 };
 use formalys::{
     access::Environment,
@@ -82,10 +82,9 @@ fn build_harness(dir: &std::path::Path, env: Environment) -> (Router, HarnessSta
 
     // Minimal shell bootstrap routes not owned by P3/P12, plus test control endpoints.
     // ZERO designer routes are mocked here; every /api/designer/* route comes from routes::all().
+    // /api/setup/status, /api/me, and /api/me/locale are intercepted in inject_caller_and_headers
+    // so routes::all() merges cleanly without overlapping auth::router().
     let bootstrap_routes = Router::new()
-        .route("/api/setup/status", get(setup_status))
-        .route("/api/me", get(me))
-        .route("/api/me/locale", patch(set_locale))
         .route("/api/metadata", get(metadata))
         .route("/api/navigation/preferences", get(nav_prefs))
         .route("/__test/caller", post(set_caller))
@@ -113,8 +112,27 @@ async fn inject_caller_and_headers(
 ) -> Response {
     let caller = harness.caller.lock().unwrap().clone();
     req.extensions_mut().insert(caller);
-    let is_api = req.uri().path().starts_with("/api/");
-    let mut res = next.run(req).await;
+    let path = req.uri().path().to_string();
+    let method = req.method().clone();
+    let is_api = path.starts_with("/api/");
+
+    let mut res = match (method, path.as_str()) {
+        (Method::GET, "/api/setup/status") => setup_status().await.into_response(),
+        (Method::GET, "/api/me") => me(State(harness.clone())).await.into_response(),
+        (Method::PATCH, "/api/me/locale") => {
+            let bytes = axum::body::to_bytes(req.into_body(), 16 * 1024)
+                .await
+                .unwrap_or_default();
+            match serde_json::from_slice::<LocaleBody>(&bytes) {
+                Ok(body) => set_locale(State(harness.clone()), Json(body))
+                    .await
+                    .into_response(),
+                Err(_) => ApiError::invalid("locale", "invalid locale body").into_response(),
+            }
+        }
+        _ => next.run(req).await,
+    };
+
     if is_api {
         res.headers_mut()
             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -124,9 +142,13 @@ async fn inject_caller_and_headers(
 
 async fn setup_status() -> Json<Value> {
     Json(json!({
-        "mode": "local",
         "required": false,
-        "branding": { "title": "Formalys" }
+        "branding": { "title": "Formalys" },
+        "signIn": {
+            "password": true,
+            "access": false,
+            "oidc": false
+        }
     }))
 }
 
@@ -168,7 +190,9 @@ async fn nav_prefs() -> Json<Value> {
 
 async fn metadata(State(harness): State<HarnessState>) -> Json<Value> {
     let locale = harness.locale.lock().unwrap().clone();
-    let is_owner = harness.caller.lock().unwrap().is_owner;
+    let caller = harness.caller.lock().unwrap().clone();
+    let is_owner = caller.is_owner;
+    let account_id = caller.account_id;
     let state_dir = harness.app_state.instance.state_dir.clone();
     let (apps, forms) = harness
         .app_state
@@ -187,12 +211,14 @@ async fn metadata(State(harness): State<HarnessState>) -> Json<Value> {
                         .filter(|m| m.app.as_deref() == Some(app.name.as_str()))
                         .map(|m| serde_json::to_value(m).unwrap())
                         .collect();
+                    let can_customize =
+                        is_owner || meta::has_injected_customize(&state_dir, account_id, &app.name);
                     json!({
                         "name": app.name,
                         "label": app.label.unwrap_or_else(|| app.name.clone()),
                         "models": app.models.unwrap_or_default(),
                         "menus": menus,
-                        "canCustomize": true,
+                        "canCustomize": can_customize,
                     })
                 })
                 .collect();
@@ -224,9 +250,13 @@ async fn metadata(State(harness): State<HarnessState>) -> Json<Value> {
 
 #[derive(Deserialize)]
 struct CallerBody {
+    #[serde(rename = "accountId")]
+    account_id: Option<i64>,
     email: Option<String>,
     #[serde(rename = "isOwner")]
     is_owner: bool,
+    #[serde(rename = "customizeApps", default)]
+    customize_apps: Vec<String>,
 }
 
 async fn set_caller(
@@ -234,9 +264,17 @@ async fn set_caller(
     Json(body): Json<CallerBody>,
 ) -> Json<Value> {
     let mut c = harness.caller.lock().unwrap();
+    if let Some(id) = body.account_id {
+        c.account_id = id;
+    }
     c.is_owner = body.is_owner;
     if let Some(email) = body.email {
         c.email = email;
+    }
+    let account_id = c.account_id;
+    drop(c);
+    for app in body.customize_apps {
+        meta::inject_customize_grant(&harness.app_state.instance.state_dir, account_id, &app);
     }
     Json(json!({ "ok": true }))
 }

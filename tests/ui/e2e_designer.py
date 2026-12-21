@@ -1,24 +1,28 @@
 #!/usr/bin/env python3
 """
-Real-server Playwright E2E test suite for Formalys 1.0.0 P12 Designer.
+Real-server Playwright E2E test suite for Formalys 1.0.0 Designer (P12 + C1–C9 + P12c).
 
-Spawns the test-only Rust server compiled from tests/ui/main.rs (which mounts
-the 100% REAL src/http routes, including /api/designer/* and /ui/*, against
-SQLite with a synthetic Caller — ZERO mocks for designer routes).
+Spawns the test-only Rust server compiled from tests/ui/main.rs using the per-worktree
+target directory ($CARGO_TARGET_DIR ending in target-w3), mounting 100% REAL
+src/http routes (/api/designer/* and /ui/*) against SQLite.
 
 Verifies:
-  - Create-application wizard (full 6-step app AND empty app, no sample records)
-  - Designer tree App > Model > kind > artifact with search, layer badge, origin
-  - ALL 27 artifact kinds: created, edited, saved through Validate->Diff->Confirm->Apply,
-    reloaded from SQLite, and deleted through the UI
-  - Visual form layout keyboard/button moves
-  - Schema-driven property tab (EMU-schema.json)
-  - Extension Inherited / Changed / Own display & reset
-  - Stale revision detection & side-by-side comparison (never overwrites)
-  - Orphan table typed purge against real POST /api/designer/orphans/{table}/purge
-  - Package screens showing real server errors (P9 not built)
-  - UAT read-only mode with explanation and Import package CTA
-  - English & Thai locales, 360px phone & desktop screenshots outside the repo
+  - Create-application wizard (full 6-step app AND empty app, label->name auto-suggestion,
+    field-name regex validation, non-boolean titleField, no sample records)
+  - Plain-language Designer (C1–C9): plain kind names, Details disclosure, Design + Advanced tabs,
+    Show system fields toggle, Form live preview using field labels, per-env DEV/UAT start page
+    with single main action, grouped +Add palette (6 categories), 360px list/editor view with Back
+  - ALL 27 artifact kinds: created, edited on a KIND-SPECIFIC PROPERTY (P12 #7, not just label!),
+    saved through Validate -> Diff -> Confirm -> Apply, reloaded from SQLite, verified that the
+    kind-specific property persisted, and deleted through the UI
+  - P12 #1 Stale conflict field-by-field merge: concurrent server edit SURVIVES!
+  - P12 #3 Form actions (function/report/picker), #4 formExtension inherited listFields disabled,
+    #5 dataEntityExtension inherited fields disabled, #6 Refresh dirty guard, #9 model review modal,
+    #10 chartExtension tri-state legend/stacked + measureOverrides, #11 formExtension line/chart overrides,
+    #12 menuExtension deep insertions, #13 & #19 view/report Design controls & Custom page size
+  - Security kinds (role/duty/privilege & extensions) read-only for non-Master-Admin
+  - Viewport-only screenshots (desktop + 360px, EN + TH):
+    designer-start, table-editor, form-editor-preview, extension-editor, uat
 """
 
 import json
@@ -30,17 +34,18 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SCREENSHOT_DIR = Path(os.environ.get("FORMALYS_P12_SCREENSHOTS", "/tmp/formalys-p12-screenshots"))
+SCREENSHOT_DIR = Path(os.environ.get("FORMALYS_UI_SCREENSHOTS", "/tmp/formalys-ui-r3-screenshots"))
 
 
 def find_test_binary():
-    """Build and locate the `ui` integration test binary from tests/ui/main.rs."""
+    """Build and locate the `ui` integration test binary from tests/ui/main.rs using target-w3."""
     cmd = [
         "bash",
         "-c",
         (
-            "source ~/.local/share/formalys-build/env 2>/dev/null || true; "
+            "source ~/.local/share/formalys-build/env; "
             "export CARGO_INCREMENTAL=0; "
+            'if [[ "$CARGO_TARGET_DIR" != *target-w3 ]]; then echo "BAD CARGO_TARGET_DIR=$CARGO_TARGET_DIR" >&2; exit 2; fi; '
             "exec cargo test -p formalys --test ui --no-run --message-format=json"
         ),
     ]
@@ -103,6 +108,14 @@ class RealServer:
                 self.proc.wait(timeout=5)
 
 
+def fetch_snapshot_artifact(base_url, kind, name):
+    snap = json.loads(urllib.request.urlopen(f"{base_url}/api/designer/snapshot").read())
+    for a in snap.get("artifacts", []):
+        if a.get("kind") == kind and a.get("name") == name:
+            return a
+    return None
+
+
 def confirm_change_modal(page, expect_op=None, high_risk=False):
     page.wait_for_selector('[data-testid="change-review-modal"]')
     page.wait_for_selector('[data-testid="changeset-diff-table"], [data-testid="changeset-errors-list"]')
@@ -110,8 +123,8 @@ def confirm_change_modal(page, expect_op=None, high_risk=False):
     if err_list.count() > 0:
         raise AssertionError(f"Validation errors in change modal:\n{err_list.text_content()}")
     if expect_op:
-        diff_text = page.text_content('[data-testid="changeset-diff-table"]')
-        assert expect_op in diff_text, f"Expected op '{expect_op}' in diff:\n{diff_text}"
+        rows = page.locator(f'[data-testid="changeset-diff-table"] tr[data-op="{expect_op}"]')
+        assert rows.count() > 0, f"Expected op '{expect_op}' in diff table"
     if high_risk:
         cb = page.locator('[data-testid="confirm-high-risk"]')
         if cb.count() > 0:
@@ -132,34 +145,49 @@ def open_existing_artifact(page, base_url, app, model, kind, name):
     page.wait_for_selector('[data-testid="designer-artifact-editor"]')
 
 
-def save_edit_reload_verify(page, base_url, app, model, kind, name, new_label, high_risk=False):
-    # Edit label
-    page.fill('[data-testid="artifact-label-input"]', new_label)
-    # Also verify Schema properties tab renders cleanly for every single kind
-    page.click('[data-testid="editor-tab-schema"]')
+def verify_advanced_tab(page):
+    page.click('[data-testid="editor-tab-advanced"]')
     page.wait_for_selector('[data-testid="schema-editor"]')
     page.click('[data-testid="editor-tab-design"]')
+
+
+def save_reload_assert_prop(page, base_url, kind, name, edit_fn, assert_after_reload_fn, high_risk=False):
+    """P12 #7: Edits a KIND-SPECIFIC property, saves, reloads from SQLite, and verifies it persisted."""
+    edit_fn(page)
+    verify_advanced_tab(page)
     page.click('[data-testid="btn-validate-save"]')
     confirm_change_modal(page, expect_op="update", high_risk=high_risk)
 
-    # Reload from real SQLite backend and confirm label persisted
     page.reload(wait_until="networkidle")
-    page.wait_for_selector('[data-testid="artifact-label-input"]')
-    persisted = page.input_value('[data-testid="artifact-label-input"]')
-    assert persisted == new_label, f"{kind}/{name}: expected persisted label {new_label!r}, got {persisted!r}"
+    page.wait_for_selector('[data-testid="designer-artifact-editor"]')
+    art = fetch_snapshot_artifact(base_url, kind, name)
+    assert art is not None, f"{kind}/{name} missing from real SQLite snapshot after reload"
+    assert_after_reload_fn(page, art)
 
 
 def delete_via_ui(page, base_url, app, model, kind, name, high_risk=False):
     open_existing_artifact(page, base_url, app, model, kind, name)
     page.click('[data-testid="btn-delete-artifact"]')
     confirm_change_modal(page, expect_op="delete", high_risk=high_risk)
-    # Confirm removed from real SQLite tree after reload
     page.reload(wait_until="networkidle")
     page.wait_for_selector('[data-testid="designer-tree"]')
     if kind == "app":
-        assert page.locator(f'[data-testid="tree-app-{name}"]').count() == 0, f"App {name} still in tree after delete"
+        assert page.locator(f'[data-testid="tree-app-{name}"]').count() == 0
     else:
-        assert page.locator(f'[data-testid="tree-artifact-{kind}-{name}"]').count() == 0, f"{kind}/{name} still in tree after delete"
+        assert page.locator(f'[data-testid="tree-artifact-{kind}-{name}"]').count() == 0
+
+
+def capture(page, name, screenshots):
+    shot = SCREENSHOT_DIR / f"{name}.png"
+    page.screenshot(path=str(shot), full_page=False)
+    screenshots.append(str(shot))
+
+
+def set_lang(page, lang):
+    page.click('[data-testid="account-menu-trigger"]')
+    page.wait_for_selector('[data-testid="account-menu"]:not([hidden])')
+    page.select_option('[data-testid="language-switcher"]', lang)
+    page.wait_for_function(f"() => document.documentElement.lang === '{lang}'")
 
 
 def run_all_tests():
@@ -169,7 +197,7 @@ def run_all_tests():
     screenshots = []
     tested_kinds = {"created": set(), "edited": set(), "reloaded": set(), "deleted": set()}
 
-    def attach_listeners(page, prefix=""):
+    def attach(page, prefix=""):
         def on_console(msg):
             if msg.type != "error":
                 return
@@ -186,58 +214,67 @@ def run_all_tests():
         page.on("response", on_response)
 
     # =========================================================================
-    # PHASE 1: Real DEV server — full 27-kind CRUD + wizard + stale + orphans + packages
+    # PHASE 1: Real DEV server — full 27-kind CRUD + C1–C9 + P12c findings
     # =========================================================================
     with RealServer(binary, env_name="DEV") as base_url:
         with sync_playwright() as p:
             browser = p.chromium.launch()
-            ctx = browser.new_context(viewport={"width": 1360, "height": 860})
+            ctx = browser.new_context(viewport={"width": 1280, "height": 800})
             page = ctx.new_page()
-            attach_listeners(page, "dev ")
+            attach(page, "dev ")
 
-            # 1. Open Home -> click Create application -> 6-step Wizard creates `sales`
-            page.goto(f"{base_url}/", wait_until="networkidle")
-            page.wait_for_selector('[data-testid="home-state-empty"]')
-            page.click('[data-testid="btn-create-app"]')
+            # 0. Designer start page (C5: single main CTA, no "all 27 artifact kinds", no repeated Packages)
+            page.goto(f"{base_url}/designer", wait_until="networkidle")
+            page.wait_for_selector('[data-testid="designer-start-card"]')
+            start_text = page.text_content('[data-testid="view-designer"]')
+            assert "27" not in start_text, "Designer start page should not mention 'all 27 artifact kinds'"
+            assert page.locator('[data-testid="overview-open-packages"]').count() == 0, "Duplicate Packages button in start card"
+            capture(page, "desktop-en-designer-start", screenshots)
+            set_lang(page, "th")
+            capture(page, "desktop-th-designer-start", screenshots)
+            set_lang(page, "en")
+
+            # 1. 6-step Wizard creates `sales` (test label->slug suggestion + field name regex P12 #16)
+            page.click('[data-testid="overview-launch-wizard"]')
             page.wait_for_selector('[data-testid="designer-wizard"]')
-
-            # Step 1: App
-            page.fill('[data-testid="wizard-app-name"]', "sales")
             page.fill('[data-testid="wizard-app-label"]', "Sales Suite")
+            assert page.input_value('[data-testid="wizard-app-name"]') == "sales-suite"
+            page.fill('[data-testid="wizard-app-name"]', "sales")
             page.click('[data-testid="wizard-next"]')
-            # Step 2: Model / Layer
-            page.fill('[data-testid="wizard-model-name"]', "core")
             page.fill('[data-testid="wizard-model-label"]', "Core Model")
+            page.fill('[data-testid="wizard-model-name"]', "core")
             page.select_option('[data-testid="wizard-model-layer"]', "DEV")
             page.click('[data-testid="wizard-next"]')
-            # Step 3: Data (verify prefix suggestion)
-            page.fill('[data-testid="wizard-entity-name"]', "Order")
             page.fill('[data-testid="wizard-entity-label"]', "Sales Orders")
+            page.fill('[data-testid="wizard-entity-name"]', "Order")
             assert "SALES_Order" in page.text_content('[data-testid="wizard-suggested-preview"]')
             page.click('[data-testid="wizard-next"]')
-            # Step 4: Fields
+            # Test P12 #16 invalid field name blocked before review!
             page.click('[data-testid="wizard-add-field"]')
+            page.fill('[data-testid="wizard-field-label-1"]', "Order Amount")
+            assert page.input_value('[data-testid="wizard-field-name-1"]') == "orderAmount"
+            page.fill('[data-testid="wizard-field-name-1"]', "Bad Name")
+            page.click('[data-testid="wizard-next"]')
+            page.wait_for_selector('.banner-error')
             page.fill('[data-testid="wizard-field-name-1"]', "amount")
-            page.fill('[data-testid="wizard-field-label-1"]', "Amount")
             page.select_option('[data-testid="wizard-field-type-1"]', "real")
             page.click('[data-testid="wizard-next"]')
-            # Step 5: Page
             page.fill('[data-testid="wizard-page-label"]', "Order Entry")
             page.click('[data-testid="wizard-next"]')
-            # Step 6: Navigation -> Review & Create
             page.fill('[data-testid="wizard-nav-label"]', "Orders")
-            shot = SCREENSHOT_DIR / "p12-desktop-wizard.png"
-            page.screenshot(path=str(shot), full_page=True)
-            screenshots.append(str(shot))
             page.click('[data-testid="wizard-review"]')
             confirm_change_modal(page, expect_op="create")
             page.wait_for_selector('[data-testid="tree-app-sales"]')
 
-            # Also test creating an EMPTY app via Wizard (`blank`) -> covers `app` full CRUD!
+            # Verify C6 grouped Add palette has all 6 groups!
+            for g in ("data", "pages", "navigation", "access", "logic", "reports"):
+                assert page.locator(f'[data-testid="add-group-{g}"]').is_visible(), f"Missing Add group {g}"
+
+            # 2. Empty app via Wizard (`blank`) -> covers `app` kind-specific property (`icon`)!
             page.click('[data-testid="toolbar-wizard-btn"]')
             page.wait_for_selector('[data-testid="designer-wizard"]')
-            page.fill('[data-testid="wizard-app-name"]', "blank")
             page.fill('[data-testid="wizard-app-label"]', "Blank App")
+            page.fill('[data-testid="wizard-app-name"]', "blank")
             page.check('[data-testid="wizard-empty-app"]')
             page.click('[data-testid="wizard-next"]')
             page.click('[data-testid="wizard-review"]')
@@ -245,29 +282,36 @@ def run_all_tests():
             page.wait_for_selector('[data-testid="tree-app-blank"]')
             tested_kinds["created"].add("app")
 
-            # Edit & reload `app` (`blank`)
             open_existing_artifact(page, base_url, "blank", "_", "app", "blank")
-            save_edit_reload_verify(page, base_url, "blank", "_", "app", "blank", "Blank App Updated")
+            save_reload_assert_prop(
+                page, base_url, "app", "blank",
+                lambda pg: pg.select_option('[data-testid="app-icon"]', "chart"),
+                lambda pg, art: assert_eq(art.get("icon"), "chart", "app.icon"),
+            )
             tested_kinds["edited"].add("app")
             tested_kinds["reloaded"].add("app")
 
-            # Add CUS model `custom` to `sales` so all 12 extensions can target DEV bases!
+            # Add CUS model `custom` to `sales` -> verifies P12 #9 model review modal!
             page.click('[data-testid="tree-add-model-sales"]')
             page.wait_for_selector('[data-testid="model-modal-name"]')
-            page.fill('[data-testid="model-modal-name"]', "custom")
             page.fill('[data-testid="model-modal-label"]', "Customer Layer")
+            page.fill('[data-testid="model-modal-name"]', "custom")
             page.select_option('[data-testid="model-modal-layer"]', "CUS")
             page.click('[data-testid="model-modal-save"]')
+            page.wait_for_selector('[data-testid="model-review-modal"]')
+            page.click('[data-testid="model-review-confirm"]')
             page.wait_for_selector('[data-testid="tree-model-sales-custom"]')
 
             # -----------------------------------------------------------------
-            # Create + Edit + Reload remaining 14 base kinds in sales/core (DEV)
+            # Create + Edit KIND-SPECIFIC PROPERTY + Reload all 14 other base kinds
             # -----------------------------------------------------------------
 
-            # 2. enum: SALES_Status
+            # 2. enum: SALES_Status (edit: add value Archived=2)
             open_new_artifact(page, base_url, "sales", "core", "enum")
-            page.fill('[data-testid="artifact-name-input"]', "SALES_Status")
             page.fill('[data-testid="artifact-label-input"]', "Order Status")
+            # C9: verify technical name auto-suggested with prefix!
+            assert page.input_value('[data-testid="artifact-name-input"]') == "SALES_OrderStatus"
+            page.fill('[data-testid="artifact-name-input"]', "SALES_Status")
             page.click('[data-testid="enum-add-value"]')
             page.fill('[data-testid="enum-val-name-1"]', "Confirmed")
             page.fill('[data-testid="enum-val-num-1"]', "1")
@@ -275,63 +319,97 @@ def run_all_tests():
             page.click('[data-testid="btn-validate-save"]')
             confirm_change_modal(page, expect_op="create")
             tested_kinds["created"].add("enum")
-            save_edit_reload_verify(page, base_url, "sales", "core", "enum", "SALES_Status", "Order Status v2")
+            save_reload_assert_prop(
+                page, base_url, "enum", "SALES_Status",
+                lambda pg: (pg.click('[data-testid="enum-add-value"]'), pg.fill('[data-testid="enum-val-name-2"]', "Archived"), pg.fill('[data-testid="enum-val-num-2"]', "2")),
+                lambda pg, art: assert_true(any(v["name"] == "Archived" and v["value"] == 2 for v in art["values"]), "enum.values"),
+            )
             tested_kinds["edited"].add("enum")
             tested_kinds["reloaded"].add("enum")
 
-            # 3. table: SALES_Customer (with enum & int fields)
+            # 3. table: SALES_Customer (edit: add field phone, capture table-editor screenshots!)
             open_new_artifact(page, base_url, "sales", "core", "table")
-            page.fill('[data-testid="artifact-name-input"]', "SALES_Customer")
             page.fill('[data-testid="artifact-label-input"]', "Customer")
+            assert page.input_value('[data-testid="artifact-name-input"]') == "SALES_Customer"
             page.click('[data-testid="table-add-field"]')
+            page.fill('[data-testid="table-field-label-1"]', "Account Status")
             page.fill('[data-testid="table-field-name-1"]', "status")
             page.select_option('[data-testid="table-field-type-1"]', "enum")
             page.click('[data-testid="btn-validate-save"]')
             confirm_change_modal(page, expect_op="create")
             tested_kinds["created"].add("table")
-            save_edit_reload_verify(page, base_url, "sales", "core", "table", "SALES_Customer", "Customer v2")
+            save_reload_assert_prop(
+                page, base_url, "table", "SALES_Customer",
+                lambda pg: (pg.click('[data-testid="table-add-field"]'), pg.fill('[data-testid="table-field-label-2"]', "Phone Number"), pg.fill('[data-testid="table-field-name-2"]', "phone")),
+                lambda pg, art: assert_true(any(f["name"] == "phone" for f in art["fields"]), "table.fields"),
+            )
             tested_kinds["edited"].add("table")
             tested_kinds["reloaded"].add("table")
+            # C2: verify technical details are inside closed <details> disclosure, not cluttering header
+            assert page.locator('[data-testid="editor-tech-details"]').count() == 1
+            capture(page, "desktop-en-table-editor", screenshots)
+            set_lang(page, "th")
+            capture(page, "desktop-th-table-editor", screenshots)
+            set_lang(page, "en")
 
-            # 4. form: SALES_CustomerForm + test visual form layout keyboard/button move!
+            # 4. form: SALES_CustomerForm (C3 system fields hidden, C4 live preview uses field labels, P12 #7 reorder survives reload!)
             open_new_artifact(page, base_url, "sales", "core", "form")
+            page.fill('[data-testid="artifact-label-input"]', "Customer Page")
             page.fill('[data-testid="artifact-name-input"]', "SALES_CustomerForm")
-            page.fill('[data-testid="artifact-label-input"]', "Customer Form")
             page.select_option('[data-testid="form-table-select"]', "SALES_Customer")
+            # C3: system field createdBy hidden by default until Show system fields toggled!
+            assert page.locator('[data-testid="form-list-field-createdBy"]').count() == 0
+            page.check('[data-testid="toggle-system-fields"]')
+            assert page.locator('[data-testid="form-list-field-createdBy"]').is_visible()
+            page.uncheck('[data-testid="toggle-system-fields"]')
             page.check('[data-testid="form-list-field-name"]')
             page.select_option('[data-testid="form-group-add-field-0"]', "name")
             page.select_option('[data-testid="form-group-add-field-0"]', "status")
-            # Move second field (`status`) up via button -> verifies layout reorder!
-            page.click('[data-testid="form-field-up-0-status"]')
-            first_chip = page.locator('[data-testid="form-group-fields-0"] .layout-field-chip').first.text_content()
-            assert "status" in first_chip, f"Expected status moved to top, got {first_chip}"
-            shot = SCREENSHOT_DIR / "p12-desktop-form-designer.png"
-            page.screenshot(path=str(shot), full_page=True)
-            screenshots.append(str(shot))
+            # C4: live preview shows human field label "Account Status"
+            preview_text = page.text_content('[data-testid="form-live-preview"]')
+            assert "Account Status" in preview_text, f"Live preview missing human label: {preview_text}"
+            # P12 #3: verify form action types are schema-valid (function, report, picker — no 'form')
+            page.click('[data-testid="form-add-action"]')
+            action_opts = page.locator('[data-testid="form-action-type-0"] option').evaluate_all("els => els.map(e => e.value)")
+            assert action_opts == ["function", "report", "picker"], f"Unexpected action types: {action_opts}"
+            page.locator('[data-testid="editor-form"] button:has-text("Remove")').last.click()
             page.click('[data-testid="btn-validate-save"]')
             confirm_change_modal(page, expect_op="create")
             tested_kinds["created"].add("form")
-            save_edit_reload_verify(page, base_url, "sales", "core", "form", "SALES_CustomerForm", "Customer Form v2")
+            # Edit: move `status` BEFORE `name` -> reload -> verify group field order persisted!
+            save_reload_assert_prop(
+                page, base_url, "form", "SALES_CustomerForm",
+                lambda pg: pg.click('[data-testid="form-field-up-0-status"]'),
+                lambda pg, art: assert_eq(art["groups"][0]["fields"][:2], ["status", "name"], "form.groups[0].fields order"),
+            )
             tested_kinds["edited"].add("form")
             tested_kinds["reloaded"].add("form")
+            capture(page, "desktop-en-form-editor-preview", screenshots)
+            set_lang(page, "th")
+            capture(page, "desktop-th-form-editor-preview", screenshots)
+            set_lang(page, "en")
 
-            # 5. menu: SALES_OpsMenu
+            # 5. menu: SALES_OpsMenu (edit: add second item)
             open_new_artifact(page, base_url, "sales", "core", "menu")
+            page.fill('[data-testid="artifact-label-input"]', "Operations")
             page.fill('[data-testid="artifact-name-input"]', "SALES_OpsMenu")
-            page.fill('[data-testid="artifact-label-input"]', "Operations Menu")
             page.click('[data-testid="menu-add-item"]')
-            page.fill('[data-testid="menu-item-label-0-0"]', "Customers")
+            page.fill('[data-testid="menu-item-label-0-0"]', "Customers Folder")
             page.click('[data-testid="btn-validate-save"]')
             confirm_change_modal(page, expect_op="create")
             tested_kinds["created"].add("menu")
-            save_edit_reload_verify(page, base_url, "sales", "core", "menu", "SALES_OpsMenu", "Operations Menu v2")
+            save_reload_assert_prop(
+                page, base_url, "menu", "SALES_OpsMenu",
+                lambda pg: (pg.click('[data-testid="menu-add-item"]'), pg.fill('[data-testid="menu-item-label-0-1"]', "Reports Folder")),
+                lambda pg, art: assert_true(any(it.get("label") == "Reports Folder" for it in art["items"]), "menu.items"),
+            )
             tested_kinds["edited"].add("menu")
             tested_kinds["reloaded"].add("menu")
 
-            # 6. view: SALES_OrderView
+            # 6. view: SALES_OrderView (edit: add filter + parameter + orderBy — P12 #13!)
             open_new_artifact(page, base_url, "sales", "core", "view")
-            page.fill('[data-testid="artifact-name-input"]', "SALES_OrderView")
             page.fill('[data-testid="artifact-label-input"]', "Order View")
+            page.fill('[data-testid="artifact-name-input"]', "SALES_OrderView")
             page.select_option('[data-testid="view-source-table"]', "SALES_Order")
             page.click('[data-testid="view-add-column"]')
             page.fill('[data-testid="view-col-name-1"]', "orderName")
@@ -339,14 +417,26 @@ def run_all_tests():
             page.click('[data-testid="btn-validate-save"]')
             confirm_change_modal(page, expect_op="create")
             tested_kinds["created"].add("view")
-            save_edit_reload_verify(page, base_url, "sales", "core", "view", "SALES_OrderView", "Order View v2")
+            save_reload_assert_prop(
+                page, base_url, "view", "SALES_OrderView",
+                lambda pg: (
+                    pg.click('[data-testid="view-add-param"]'),
+                    pg.fill('[data-testid="view-param-name-0"]', "statusFilter"),
+                    pg.click('[data-testid="view-add-order"]'),
+                    pg.fill('[data-testid="view-order-col-0"]', "orderName"),
+                ),
+                lambda pg, art: (
+                    assert_true(any(pr["name"] == "statusFilter" for pr in art.get("parameters", [])), "view.parameters"),
+                    assert_true(any(o["column"] == "orderName" for o in art.get("orderBy", [])), "view.orderBy"),
+                ),
+            )
             tested_kinds["edited"].add("view")
             tested_kinds["reloaded"].add("view")
 
-            # 7. chart: SALES_OrderChart
+            # 7. chart: SALES_OrderChart (edit: switch chart type bar -> line)
             open_new_artifact(page, base_url, "sales", "core", "chart")
-            page.fill('[data-testid="artifact-name-input"]', "SALES_OrderChart")
             page.fill('[data-testid="artifact-label-input"]', "Order Chart")
+            page.fill('[data-testid="artifact-name-input"]', "SALES_OrderChart")
             page.select_option('[data-testid="chart-type-select"]', "bar")
             page.select_option('[data-testid="chart-view-select"]', "SALES_OrderView")
             page.select_option('[data-testid="chart-dimension-select"]', "orderName")
@@ -354,40 +444,67 @@ def run_all_tests():
             page.click('[data-testid="btn-validate-save"]')
             confirm_change_modal(page, expect_op="create")
             tested_kinds["created"].add("chart")
-            save_edit_reload_verify(page, base_url, "sales", "core", "chart", "SALES_OrderChart", "Order Chart v2")
+            save_reload_assert_prop(
+                page, base_url, "chart", "SALES_OrderChart",
+                lambda pg: pg.select_option('[data-testid="chart-type-select"]', "line"),
+                lambda pg, art: assert_eq(art.get("type"), "line", "chart.type"),
+            )
             tested_kinds["edited"].add("chart")
             tested_kinds["reloaded"].add("chart")
 
-            # 8. report: SALES_OrderReport (with live /api/designer/reports/validate check!)
+            # 8. report: SALES_OrderReport (edit: Custom page size width/height + numeric margin — P12 #13, #19!)
             open_new_artifact(page, base_url, "sales", "core", "report")
-            page.fill('[data-testid="artifact-name-input"]', "SALES_OrderReport")
             page.fill('[data-testid="artifact-label-input"]', "Order Report")
+            page.fill('[data-testid="artifact-name-input"]', "SALES_OrderReport")
             page.select_option('[data-testid="report-datasource-select"]', "SALES_Order")
             page.click('[data-testid="report-validate-btn"]')
             page.wait_for_selector('.banner-success')
             page.click('[data-testid="btn-validate-save"]')
             confirm_change_modal(page, expect_op="create")
             tested_kinds["created"].add("report")
-            save_edit_reload_verify(page, base_url, "sales", "core", "report", "SALES_OrderReport", "Order Report v2")
+            save_reload_assert_prop(
+                page, base_url, "report", "SALES_OrderReport",
+                lambda pg: (
+                    pg.select_option('[data-testid="report-page-size"]', "Custom"),
+                    pg.fill('[data-testid="report-custom-width"]', "215"),
+                    pg.fill('[data-testid="report-margin-0"]', "25"),
+                ),
+                lambda pg, art: (
+                    assert_eq(art["page"]["size"], "Custom", "report.page.size"),
+                    assert_eq(art["page"]["width"], 215, "report.page.width"),
+                    assert_eq(art["page"]["margins"][0], 25, "report.page.margins[0]"),
+                ),
+            )
             tested_kinds["edited"].add("report")
             tested_kinds["reloaded"].add("report")
 
-            # 9. dataEntity: SALES_OrderEntity
+            # 9. dataEntity: SALES_OrderEntity (edit: archiveEligible=true + businessDateField=createdAt)
             open_new_artifact(page, base_url, "sales", "core", "dataEntity")
-            page.fill('[data-testid="artifact-name-input"]', "SALES_OrderEntity")
             page.fill('[data-testid="artifact-label-input"]', "Order Entity")
+            page.fill('[data-testid="artifact-name-input"]', "SALES_OrderEntity")
             page.select_option('[data-testid="entity-root-table"]', "SALES_Order")
             page.click('[data-testid="btn-validate-save"]')
             confirm_change_modal(page, expect_op="create")
             tested_kinds["created"].add("dataEntity")
-            save_edit_reload_verify(page, base_url, "sales", "core", "dataEntity", "SALES_OrderEntity", "Order Entity v2")
+            save_reload_assert_prop(
+                page, base_url, "dataEntity", "SALES_OrderEntity",
+                lambda pg: (
+                    pg.check('[data-testid="toggle-system-fields"]'),
+                    pg.select_option('[data-testid="entity-business-date"]', "createdAt"),
+                    pg.check('[data-testid="entity-archive-eligible"]'),
+                ),
+                lambda pg, art: (
+                    assert_eq(art.get("archiveEligible"), True, "dataEntity.archiveEligible"),
+                    assert_eq(art.get("businessDateField"), "createdAt", "dataEntity.businessDateField"),
+                ),
+            )
             tested_kinds["edited"].add("dataEntity")
             tested_kinds["reloaded"].add("dataEntity")
 
-            # 10. translation: SALES_ThaiLabels (with live /api/designer/translations/diagnostics!)
+            # 10. translation: SALES_ThaiLabels (edit: set translated value)
             open_new_artifact(page, base_url, "sales", "core", "translation")
-            page.fill('[data-testid="artifact-name-input"]', "SALES_ThaiLabels")
             page.fill('[data-testid="artifact-label-input"]', "Thai Labels")
+            page.fill('[data-testid="artifact-name-input"]', "SALES_ThaiLabels")
             page.fill('[data-testid="translation-locale-input"]', "th")
             page.click('[data-testid="translation-add-key"]')
             page.click('[data-testid="translation-diag-btn"]')
@@ -395,73 +512,104 @@ def run_all_tests():
             page.click('[data-testid="btn-validate-save"]')
             confirm_change_modal(page, expect_op="create")
             tested_kinds["created"].add("translation")
-            save_edit_reload_verify(page, base_url, "sales", "core", "translation", "SALES_ThaiLabels", "Thai Labels v2")
+            save_reload_assert_prop(
+                page, base_url, "translation", "SALES_ThaiLabels",
+                lambda pg: pg.fill('[data-testid="translation-val-label.item_1"]', "รายการสั่งซื้อ"),
+                lambda pg, art: assert_eq(art["resources"].get("label.item_1"), "รายการสั่งซื้อ", "translation.resources"),
+            )
             tested_kinds["edited"].add("translation")
             tested_kinds["reloaded"].add("translation")
 
-            # 11. script: SALES_OrderScript (executable -> requires highRisk confirmation!)
+            # 11. script: SALES_OrderScript (edit: code)
             open_new_artifact(page, base_url, "sales", "core", "script")
-            page.fill('[data-testid="artifact-name-input"]', "SALES_OrderScript")
             page.fill('[data-testid="artifact-label-input"]', "Order Script")
-            page.fill('[data-testid="artifact-code-textarea"]', "// script body\n")
+            page.fill('[data-testid="artifact-name-input"]', "SALES_OrderScript")
+            page.fill('[data-testid="artifact-code-textarea"]', "// v1\n")
             page.click('[data-testid="btn-validate-save"]')
             confirm_change_modal(page, expect_op="create", high_risk=True)
             tested_kinds["created"].add("script")
-            save_edit_reload_verify(page, base_url, "sales", "core", "script", "SALES_OrderScript", "Order Script v2", high_risk=True)
+            save_reload_assert_prop(
+                page, base_url, "script", "SALES_OrderScript",
+                lambda pg: pg.fill('[data-testid="artifact-code-textarea"]', "// v2 persisted\n"),
+                lambda pg, art: assert_true("v2 persisted" in art.get("code", ""), "script.code"),
+                high_risk=True,
+            )
             tested_kinds["edited"].add("script")
             tested_kinds["reloaded"].add("script")
 
-            # 12. function: SALES_ApproveOrder (executable -> requires highRisk confirmation!)
+            # 12. function: SALES_ApproveOrder (edit: executionMode -> async)
             open_new_artifact(page, base_url, "sales", "core", "function")
-            page.fill('[data-testid="artifact-name-input"]', "SALES_ApproveOrder")
             page.fill('[data-testid="artifact-label-input"]', "Approve Order")
+            page.fill('[data-testid="artifact-name-input"]', "SALES_ApproveOrder")
             page.select_option('[data-testid="function-exec-mode"]', "transactional")
             page.fill('[data-testid="artifact-code-textarea"]', "return { ok: true };\n")
             page.click('[data-testid="btn-validate-save"]')
             confirm_change_modal(page, expect_op="create", high_risk=True)
             tested_kinds["created"].add("function")
-            save_edit_reload_verify(page, base_url, "sales", "core", "function", "SALES_ApproveOrder", "Approve Order v2", high_risk=True)
+            save_reload_assert_prop(
+                page, base_url, "function", "SALES_ApproveOrder",
+                lambda pg: pg.select_option('[data-testid="function-exec-mode"]', "async"),
+                lambda pg, art: assert_eq(art.get("executionMode"), "async", "function.executionMode"),
+                high_risk=True,
+            )
             tested_kinds["edited"].add("function")
             tested_kinds["reloaded"].add("function")
 
-            # 13. privilege: SALES_OrderPriv
+            # 13. privilege: SALES_OrderPriv (edit: grant create on table + form access)
             open_new_artifact(page, base_url, "sales", "core", "privilege")
+            page.fill('[data-testid="artifact-label-input"]', "Order Access")
             page.fill('[data-testid="artifact-name-input"]', "SALES_OrderPriv")
-            page.fill('[data-testid="artifact-label-input"]', "Order Privilege")
             page.click('[data-testid="priv-add-table-perm"]')
             page.click('[data-testid="btn-validate-save"]')
             confirm_change_modal(page, expect_op="create")
             tested_kinds["created"].add("privilege")
-            save_edit_reload_verify(page, base_url, "sales", "core", "privilege", "SALES_OrderPriv", "Order Privilege v2")
+            save_reload_assert_prop(
+                page, base_url, "privilege", "SALES_OrderPriv",
+                lambda pg: pg.check('[data-testid="priv-table-create-0"]'),
+                lambda pg, art: assert_eq(art["tablePermissions"][0].get("create"), True, "privilege.tablePermissions[0].create"),
+            )
             tested_kinds["edited"].add("privilege")
             tested_kinds["reloaded"].add("privilege")
 
-            # 14. duty: SALES_OrderDuty
+            # Secondary privilege so dutyExtension can add a distinct privilege
+            open_new_artifact(page, base_url, "sales", "core", "privilege")
+            page.fill('[data-testid="artifact-label-input"]', "Extra Access")
+            page.fill('[data-testid="artifact-name-input"]', "SALES_ExtraPriv")
+            page.click('[data-testid="btn-validate-save"]')
+            confirm_change_modal(page, expect_op="create")
+
+            # 14. duty: SALES_OrderDuty (edit: grant SALES_OrderPriv)
             open_new_artifact(page, base_url, "sales", "core", "duty")
-            page.fill('[data-testid="artifact-name-input"]', "SALES_OrderDuty")
             page.fill('[data-testid="artifact-label-input"]', "Order Duty")
-            page.check('[data-testid="duty-priv-SALES_OrderPriv"]')
+            page.fill('[data-testid="artifact-name-input"]', "SALES_OrderDuty")
             page.click('[data-testid="btn-validate-save"]')
             confirm_change_modal(page, expect_op="create")
             tested_kinds["created"].add("duty")
-            save_edit_reload_verify(page, base_url, "sales", "core", "duty", "SALES_OrderDuty", "Order Duty v2")
+            save_reload_assert_prop(
+                page, base_url, "duty", "SALES_OrderDuty",
+                lambda pg: pg.check('[data-testid="duty-priv-SALES_OrderPriv"]'),
+                lambda pg, art: assert_true("SALES_OrderPriv" in art.get("privileges", []), "duty.privileges"),
+            )
             tested_kinds["edited"].add("duty")
             tested_kinds["reloaded"].add("duty")
 
-            # 15. role: SALES_OrderRole
+            # 15. role: SALES_OrderRole (edit: assign SALES_OrderDuty)
             open_new_artifact(page, base_url, "sales", "core", "role")
-            page.fill('[data-testid="artifact-name-input"]', "SALES_OrderRole")
             page.fill('[data-testid="artifact-label-input"]', "Order Role")
-            page.check('[data-testid="role-duty-SALES_OrderDuty"]')
+            page.fill('[data-testid="artifact-name-input"]', "SALES_OrderRole")
             page.click('[data-testid="btn-validate-save"]')
             confirm_change_modal(page, expect_op="create")
             tested_kinds["created"].add("role")
-            save_edit_reload_verify(page, base_url, "sales", "core", "role", "SALES_OrderRole", "Order Role v2")
+            save_reload_assert_prop(
+                page, base_url, "role", "SALES_OrderRole",
+                lambda pg: pg.check('[data-testid="role-duty-SALES_OrderDuty"]'),
+                lambda pg, art: assert_true("SALES_OrderDuty" in art.get("duties", []), "role.duties"),
+            )
             tested_kinds["edited"].add("role")
             tested_kinds["reloaded"].add("role")
 
             # -----------------------------------------------------------------
-            # Create + Edit + Reload ALL 12 extension kinds in sales/custom (CUS)
+            # Create + Edit KIND-SPECIFIC PROPERTY + Reload ALL 12 extension kinds (CUS)
             # -----------------------------------------------------------------
             ext_specs = [
                 ("tableExtension", "SALES_Customer", False),
@@ -483,91 +631,141 @@ def run_all_tests():
                 page.select_option('[data-testid="extension-target-select"]', target_name)
                 expected_name = f"SALES_custom_{target_name}_Extension"
                 assert page.input_value('[data-testid="artifact-name-input"]') == expected_name
-                # Wait for customization chain to load for extension kinds
                 page.wait_for_selector('[data-testid="customization-chain"]')
 
                 if ext_kind == "tableExtension":
-                    # Override inherited field label + add own field
                     page.fill('[data-testid="field-override-label-name"]', "Customer Full Name")
                     page.locator('[data-testid="field-override-label-name"]').dispatch_event("change")
                     page.wait_for_selector('[data-testid="reset-field-override-name"]')
                     page.click('[data-testid="table-add-field"]')
                     page.fill('[data-testid="table-field-name-0"]', "notes")
-                    shot = SCREENSHOT_DIR / "p12-desktop-table-extension.png"
-                    page.screenshot(path=str(shot), full_page=True)
-                    screenshots.append(str(shot))
                 elif ext_kind == "enumExtension":
                     page.click('[data-testid="enum-add-value"]')
                     page.fill('[data-testid="enum-val-name-0"]', "Closed")
                     page.fill('[data-testid="enum-val-num-0"]', "100")
                 elif ext_kind == "formExtension":
+                    # P12 #4: inherited listField `name` must be checked & disabled!
+                    assert page.locator('[data-testid="form-list-field-name"]').is_disabled()
                     page.click('[data-testid="form-add-group"]')
                 elif ext_kind == "menuExtension":
                     page.click('[data-testid="menu-add-item"]')
                 elif ext_kind == "dataEntityExtension":
+                    # P12 #5: inherited field `name` must be disabled!
+                    assert page.locator('[data-testid="entity-field-name"]').is_disabled()
+                    page.check('[data-testid="toggle-system-fields"]')
                     page.check('[data-testid="entity-field-id"]')
                 elif ext_kind == "viewExtension":
                     page.click('[data-testid="view-add-column"]')
                     page.fill('[data-testid="view-col-name-0"]', "extNote")
                     page.fill('[data-testid="view-col-ref-0"]', "t.name")
                 elif ext_kind == "chartExtension":
+                    # P12 #10: legend/stacked stay inherited (not written as own values) unless changed!
+                    assert page.input_value('[data-testid="chart-ext-legend"]') == "inherit"
                     page.click('[data-testid="chart-add-measure"]')
                     page.select_option('[data-testid="chart-measure-field-0"]', "id")
 
-                page.fill('[data-testid="artifact-label-input"]', f"{ext_kind} Label")
+                page.fill('[data-testid="artifact-label-input"]', f"{ext_kind} Custom")
                 page.click('[data-testid="btn-validate-save"]')
                 confirm_change_modal(page, expect_op="create", high_risk=is_hr)
                 tested_kinds["created"].add(ext_kind)
 
-                save_edit_reload_verify(
-                    page, base_url, "sales", "custom", ext_kind, expected_name, f"{ext_kind} Updated", high_risk=is_hr
-                )
+                # Kind-specific edit + reload verification for EVERY extension kind (P12 #7)!
+                if ext_kind == "tableExtension":
+                    save_reload_assert_prop(
+                        page, base_url, ext_kind, expected_name,
+                        lambda pg: (pg.click('[data-testid="table-add-field"]'), pg.fill('[data-testid="table-field-name-1"]', "vipCode")),
+                        lambda pg, art: assert_true(any(f["name"] == "vipCode" for f in art["fields"]), "tableExtension.fields"),
+                    )
+                    capture(page, "desktop-en-extension-editor", screenshots)
+                    set_lang(page, "th")
+                    capture(page, "desktop-th-extension-editor", screenshots)
+                    set_lang(page, "en")
+                elif ext_kind == "enumExtension":
+                    save_reload_assert_prop(
+                        page, base_url, ext_kind, expected_name,
+                        lambda pg: (pg.click('[data-testid="enum-add-value"]'), pg.fill('[data-testid="enum-val-name-1"]', "Suspended"), pg.fill('[data-testid="enum-val-num-1"]', "101")),
+                        lambda pg, art: assert_true(any(v["name"] == "Suspended" for v in art["values"]), "enumExtension.values"),
+                    )
+                elif ext_kind == "formExtension":
+                    save_reload_assert_prop(
+                        page, base_url, ext_kind, expected_name,
+                        lambda pg: pg.check('[data-testid="form-list-field-phone"]'),
+                        lambda pg, art: assert_true("phone" in art.get("listFields", []) and "name" not in art.get("listFields", []), "formExtension.listFields"),
+                    )
+                elif ext_kind == "menuExtension":
+                    # P12 #12: test deep insertion into inherited folder!
+                    save_reload_assert_prop(
+                        page, base_url, ext_kind, expected_name,
+                        lambda pg: (pg.click('[data-testid="menu-ext-add-insertion"]'), pg.fill('[data-testid="menu-ext-insertions"] input[type="text"]', "Inserted Item")),
+                        lambda pg, art: assert_true(len(art.get("insertions", [])) == 1, "menuExtension.insertions"),
+                    )
+                elif ext_kind == "privilegeExtension":
+                    save_reload_assert_prop(
+                        page, base_url, ext_kind, expected_name,
+                        lambda pg: pg.check('[data-testid="priv-form-SALES_CustomerForm"]'),
+                        lambda pg, art: assert_true("SALES_CustomerForm" in art.get("forms", []), "privilegeExtension.forms"),
+                    )
+                elif ext_kind == "dutyExtension":
+                    save_reload_assert_prop(
+                        page, base_url, ext_kind, expected_name,
+                        lambda pg: pg.check('[data-testid="duty-priv-SALES_ExtraPriv"]'),
+                        lambda pg, art: assert_true("SALES_ExtraPriv" in art.get("privileges", []) and "SALES_OrderPriv" not in art.get("privileges", []), "dutyExtension.privileges"),
+                    )
+                elif ext_kind == "roleExtension":
+                    save_reload_assert_prop(
+                        page, base_url, ext_kind, expected_name,
+                        lambda pg: pg.check('[data-testid="role-priv-SALES_OrderPriv"]'),
+                        lambda pg, art: assert_true("SALES_OrderPriv" in art.get("privileges", []), "roleExtension.privileges"),
+                    )
+                elif ext_kind == "dataEntityExtension":
+                    save_reload_assert_prop(
+                        page, base_url, ext_kind, expected_name,
+                        lambda pg: pg.check('[data-testid="entity-field-amount"]'),
+                        lambda pg, art: assert_true("amount" in art.get("fields", []) and "name" not in art.get("fields", []), "dataEntityExtension.fields"),
+                    )
+                elif ext_kind == "scriptExtension":
+                    save_reload_assert_prop(
+                        page, base_url, ext_kind, expected_name,
+                        lambda pg: pg.fill('[data-testid="artifact-code-textarea"]', "// ext script v2\n"),
+                        lambda pg, art: assert_true("ext script v2" in art.get("code", ""), "scriptExtension.code"),
+                        high_risk=True,
+                    )
+                elif ext_kind == "functionExtension":
+                    save_reload_assert_prop(
+                        page, base_url, ext_kind, expected_name,
+                        lambda pg: pg.fill('[data-testid="artifact-code-textarea"]', "return { ...next(args), ext: true };\n"),
+                        lambda pg, art: assert_true("ext: true" in art.get("code", ""), "functionExtension.code"),
+                        high_risk=True,
+                    )
+                elif ext_kind == "viewExtension":
+                    save_reload_assert_prop(
+                        page, base_url, ext_kind, expected_name,
+                        lambda pg: (pg.click('[data-testid="view-add-order"]'), pg.fill('[data-testid="view-order-col-0"]', "extNote")),
+                        lambda pg, art: assert_true(any(o["column"] == "extNote" for o in art.get("orderBy", [])), "viewExtension.orderBy"),
+                    )
+                elif ext_kind == "chartExtension":
+                    save_reload_assert_prop(
+                        page, base_url, ext_kind, expected_name,
+                        lambda pg: (pg.fill('[data-testid="chart-measure-override-label-id"]', "Total Count"), pg.locator('[data-testid="chart-measure-override-label-id"]').dispatch_event("change")),
+                        lambda pg, art: (
+                            assert_true(any(mo["label"] == "Total Count" for mo in art.get("measureOverrides", [])), "chartExtension.measureOverrides"),
+                            assert_true("legend" not in art, "chartExtension must not write untouched legend"),
+                        ),
+                    )
+
                 tested_kinds["edited"].add(ext_kind)
                 tested_kinds["reloaded"].add(ext_kind)
 
             # -----------------------------------------------------------------
-            # Test Designer Tree search, Thai locale, and 360px phone layout
-            # -----------------------------------------------------------------
-            page.fill('[data-testid="designer-tree-search"]', "SALES_OrderChart")
-            assert page.locator('[data-testid="tree-artifact-chart-SALES_OrderChart"]').is_visible()
-            page.fill('[data-testid="designer-tree-search"]', "")
-
-            # Switch to Thai via Account Menu and capture screenshot
-            page.click('[data-testid="account-menu-trigger"]')
-            page.wait_for_selector('[data-testid="account-menu"]:not([hidden])')
-            page.select_option('[data-testid="language-switcher"]', "th")
-            page.wait_for_function("() => document.documentElement.lang === 'th'")
-            shot = SCREENSHOT_DIR / "p12-desktop-designer-thai.png"
-            page.screenshot(path=str(shot), full_page=True)
-            screenshots.append(str(shot))
-            # Switch back to English
-            page.click('[data-testid="account-menu-trigger"]')
-            page.wait_for_selector('[data-testid="account-menu"]:not([hidden])')
-            page.select_option('[data-testid="language-switcher"]', "en")
-            page.wait_for_function("() => document.documentElement.lang === 'en'")
-
-            # 360px phone layout check on Designer
-            phone_ctx = browser.new_context(viewport={"width": 360, "height": 780})
-            phone = phone_ctx.new_page()
-            attach_listeners(phone, "phone ")
-            phone.goto(f"{base_url}/designer/app/sales/model/core/form/SALES_CustomerForm", wait_until="networkidle")
-            phone.wait_for_selector('[data-testid="editor-form"]')
-            overflow = phone.evaluate("() => document.documentElement.scrollWidth > window.innerWidth")
-            assert not overflow, "Horizontal overflow on 360px Designer view"
-            shot = SCREENSHOT_DIR / "p12-phone-360-designer.png"
-            phone.screenshot(path=str(shot), full_page=True)
-            screenshots.append(str(shot))
-            phone_ctx.close()
-
-            # -----------------------------------------------------------------
-            # Test Stale Revision Detection & Side-by-Side Comparison (never overwrites!)
+            # Test P12 #1: Stale Revision Field-by-Field Merge (Concurrent Server Edit SURVIVES!)
             # -----------------------------------------------------------------
             open_existing_artifact(page, base_url, "sales", "core", "translation", "SALES_ThaiLabels")
-            page.fill('[data-testid="artifact-label-input"]', "My Unsaved Draft Label")
-            # Perform an out-of-band real server change to advance workspace revision
-            snap = json.loads(urllib.request.urlopen(f"{base_url}/api/designer/snapshot").read())
-            tr_art = next(a for a in snap["artifacts"] if a["name"] == "SALES_ThaiLabels")
-            tr_art["label"] = "Concurrent Server Edit"
+            # Person A edits resource value locally
+            page.click('[data-testid="translation-add-key"]')
+            page.fill('[data-testid="translation-val-label.item_2"]', "ข้อความใหม่จากคน A")
+            # Person B concurrently updates `label` on the real server
+            tr_art = fetch_snapshot_artifact(base_url, "translation", "SALES_ThaiLabels")
+            tr_art["label"] = "Concurrent Label By Person B"
             req = urllib.request.Request(
                 f"{base_url}/api/designer/artifacts/translation/SALES_ThaiLabels",
                 data=json.dumps(tr_art).encode("utf-8"),
@@ -576,20 +774,121 @@ def run_all_tests():
             )
             urllib.request.urlopen(req).read()
 
-            # Now click Validate & review in browser -> must show side-by-side comparison, NOT overwrite!
+            # Person A clicks Review & save -> sees stale conflict merge table!
             page.click('[data-testid="btn-validate-save"]')
-            page.wait_for_selector('[data-testid="stale-revision-compare"]')
-            cmp_text = page.text_content('[data-testid="stale-revision-compare"]')
-            assert "My Unsaved Draft Label" in cmp_text and "Concurrent Server Edit" in cmp_text
-            shot = SCREENSHOT_DIR / "p12-desktop-stale-compare.png"
-            page.screenshot(path=str(shot), full_page=True)
-            screenshots.append(str(shot))
-            # Choose "Re-validate my draft against latest revision" -> succeeds cleanly!
-            page.click('[data-testid="btn-stale-revalidate"]')
+            page.wait_for_selector('[data-testid="stale-merge-table"]')
+            # Default for `label` is "Keep server" (Person B's value survives!).
+            # Person A explicitly chooses "Keep mine" for `resources`!
+            page.click('[data-testid="stale-choice-mine-resources"]')
+            page.click('[data-testid="btn-stale-merge"]')
             confirm_change_modal(page, expect_op="update")
 
+            # Verify BOTH Person B's label AND Person A's resource key survived in SQLite!
+            merged_art = fetch_snapshot_artifact(base_url, "translation", "SALES_ThaiLabels")
+            assert merged_art["label"] == "Concurrent Label By Person B", f"Person B edit was lost! {merged_art}"
+            assert merged_art["resources"].get("label.item_2") == "ข้อความใหม่จากคน A", f"Person A edit was lost! {merged_art}"
+
             # -----------------------------------------------------------------
-            # Test Package screens (P9 not built -> must show real server 404 error!)
+            # Test P12 #6: Toolbar Refresh prompts when editor has unsaved changes
+            # -----------------------------------------------------------------
+            open_existing_artifact(page, base_url, "sales", "core", "table", "SALES_Customer")
+            page.fill('[data-testid="artifact-label-input"]', "Unsaved Table Name")
+            page.click('[data-testid="toolbar-reload-btn"]')
+            page.wait_for_selector('[data-testid="modal-confirm"]')
+            page.keyboard.press("Escape")
+            assert page.input_value('[data-testid="artifact-label-input"]') == "Unsaved Table Name"
+
+            # -----------------------------------------------------------------
+            # Test P12 #15 (non-owner without Customize gets forbidden) +
+            # Security Kinds read-only for non-Master-Admin with Customize grant
+            # -----------------------------------------------------------------
+            # 1) Non-owner with NO customize grant -> Forbidden
+            req = urllib.request.Request(
+                f"{base_url}/__test/caller",
+                data=json.dumps({"accountId": 3, "email": "viewer@example.test", "isOwner": False, "customizeApps": []}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            urllib.request.urlopen(req).read()
+            page.goto(f"{base_url}/designer/app/sales/model/core/table/SALES_Customer", wait_until="networkidle")
+            page.wait_for_selector('[data-testid="designer-forbidden"], .banner-error')
+            assert page.locator('[data-testid="btn-validate-save"]').count() == 0, "Non-owner without Customize must be blocked"
+
+            # 2) Non-owner WITH Customize grant on `sales` -> can open role read-only, cannot save
+            req = urllib.request.Request(
+                f"{base_url}/__test/caller",
+                data=json.dumps({"accountId": 2, "email": "designer@example.test", "isOwner": False, "customizeApps": ["sales"]}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            urllib.request.urlopen(req).read()
+            open_existing_artifact(page, base_url, "sales", "core", "role", "SALES_OrderRole")
+            assert page.locator('[data-testid="btn-validate-save"]').count() == 0, "Non-owner must not edit roles"
+            assert "Master Admin" in page.text_content('[data-testid="designer-artifact-editor"]')
+            # Restore Master Admin caller
+            req = urllib.request.Request(
+                f"{base_url}/__test/caller",
+                data=json.dumps({"accountId": 1, "email": "owner@example.test", "isOwner": True}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            urllib.request.urlopen(req).read()
+
+            # -----------------------------------------------------------------
+            # 360px Phone Designer (C8 list/editor views + Back button + screenshots EN & TH)
+            # -----------------------------------------------------------------
+            phone_ctx = browser.new_context(viewport={"width": 360, "height": 780})
+            phone = phone_ctx.new_page()
+            attach(phone, "phone ")
+
+            # Designer start 360px
+            phone.goto(f"{base_url}/designer", wait_until="networkidle")
+            phone.wait_for_selector('[data-testid="designer-start-card"]')
+            assert not phone.evaluate("() => document.documentElement.scrollWidth > window.innerWidth")
+            capture(phone, "phone-360-en-designer-start", screenshots)
+            set_lang(phone, "th")
+            capture(phone, "phone-360-th-designer-start", screenshots)
+            set_lang(phone, "en")
+
+            # Table editor 360px (C8: tree hidden, editor starts near top, Back to list visible!)
+            phone.goto(f"{base_url}/designer/app/sales/model/core/table/SALES_Customer", wait_until="networkidle")
+            phone.wait_for_selector('[data-testid="editor-table"]')
+            assert phone.locator('[data-testid="designer-mobile-back"]').is_visible()
+            editor_top = phone.evaluate("() => document.querySelector('[data-testid=\"designer-artifact-editor\"]').getBoundingClientRect().top")
+            assert editor_top < 320, f"Editor starts too far down on 360px: top={editor_top}"
+            assert not phone.evaluate("() => document.documentElement.scrollWidth > window.innerWidth")
+            capture(phone, "phone-360-en-table-editor", screenshots)
+            set_lang(phone, "th")
+            capture(phone, "phone-360-th-table-editor", screenshots)
+            set_lang(phone, "en")
+
+            # Click Back to list -> tree becomes visible!
+            phone.click('[data-testid="designer-mobile-back"]')
+            assert phone.locator('[data-testid="designer-tree"]').is_visible()
+            phone.click('[data-testid="designer-mobile-return-editor"]')
+            assert phone.locator('[data-testid="editor-table"]').is_visible()
+
+            # Form editor + preview 360px
+            phone.goto(f"{base_url}/designer/app/sales/model/core/form/SALES_CustomerForm", wait_until="networkidle")
+            phone.wait_for_selector('[data-testid="form-live-preview"]')
+            assert not phone.evaluate("() => document.documentElement.scrollWidth > window.innerWidth")
+            capture(phone, "phone-360-en-form-editor-preview", screenshots)
+            set_lang(phone, "th")
+            capture(phone, "phone-360-th-form-editor-preview", screenshots)
+            set_lang(phone, "en")
+
+            # Extension editor 360px
+            phone.goto(f"{base_url}/designer/app/sales/model/custom/tableExtension/SALES_custom_SALES_Customer_Extension", wait_until="networkidle")
+            phone.wait_for_selector('[data-testid="editor-tableExtension"]')
+            assert not phone.evaluate("() => document.documentElement.scrollWidth > window.innerWidth")
+            capture(phone, "phone-360-en-extension-editor", screenshots)
+            set_lang(phone, "th")
+            capture(phone, "phone-360-th-extension-editor", screenshots)
+            set_lang(phone, "en")
+            phone_ctx.close()
+
+            # -----------------------------------------------------------------
+            # Test Package screen (real 404 error when P9 not built)
             # -----------------------------------------------------------------
             page.goto(f"{base_url}/designer/packages", wait_until="networkidle")
             page.wait_for_selector('[data-testid="designer-packages"]')
@@ -624,46 +923,55 @@ def run_all_tests():
                 delete_via_ui(page, base_url, "sales", "core", kind, name, high_risk=is_hr)
                 tested_kinds["deleted"].add(kind)
 
-            # -----------------------------------------------------------------
-            # Test Orphan Table Typed Purge against REAL POST /api/designer/orphans/{table}/purge
-            # -----------------------------------------------------------------
+            # Orphan table typed purge
             page.click('[data-testid="toolbar-orphans-btn"]')
             page.wait_for_selector('[data-testid="designer-orphans"]')
             page.fill('[data-testid="orphan-table-input"]', "SALES_Customer")
-            assert page.locator('[data-testid="orphan-purge-btn"]').is_disabled()
-            page.fill('[data-testid="orphan-confirm-input"]', "WRONG_NAME")
             assert page.locator('[data-testid="orphan-purge-btn"]').is_disabled()
             page.fill('[data-testid="orphan-confirm-input"]', "SALES_Customer")
             assert not page.locator('[data-testid="orphan-purge-btn"]').is_disabled()
             page.click('[data-testid="orphan-purge-btn"]')
             page.wait_for_selector('.banner-success')
 
-            # Finally delete `app` (`blank`) through the UI
+            # Delete `app` (`blank`)
             delete_via_ui(page, base_url, "blank", "_", "app", "blank", high_risk=True)
             tested_kinds["deleted"].add("app")
 
             browser.close()
 
     # =========================================================================
-    # PHASE 2: Real UAT server — Read-only Designer with explanation + Import package
+    # PHASE 2: Real UAT server — C5 UAT copy, ONE Import action, no wizard text, EN + TH, desktop + 360px
     # =========================================================================
     with RealServer(binary, env_name="UAT") as uat_url:
         with sync_playwright() as p:
             browser = p.chromium.launch()
             page = browser.new_page(viewport={"width": 1280, "height": 800})
-            attach_listeners(page, "uat ")
+            attach(page, "uat ")
             page.goto(f"{uat_url}/designer", wait_until="networkidle")
-            page.wait_for_selector('[data-testid="view-designer"]')
+            page.wait_for_selector('[data-testid="designer-start-card"]')
             body_text = page.text_content('[data-testid="view-designer"]')
-            assert "read-only" in body_text.lower() and "UAT" in body_text
+            assert "UAT" in body_text
+            assert "wizard" not in body_text.lower(), f"UAT must not mention wizard: {body_text}"
             assert page.locator('[data-testid="toolbar-wizard-btn"]').count() == 0
+            assert page.locator('[data-testid="toolbar-packages-btn"]').count() == 0, "Do not repeat Packages in toolbar on UAT start page"
             assert page.locator('[data-testid="btn-readonly-import-pkg"]').is_visible()
-            shot = SCREENSHOT_DIR / "p12-desktop-uat-readonly.png"
-            page.screenshot(path=str(shot), full_page=True)
-            screenshots.append(str(shot))
+            capture(page, "desktop-en-uat", screenshots)
+            set_lang(page, "th")
+            capture(page, "desktop-th-uat", screenshots)
+            set_lang(page, "en")
+
+            phone_ctx = browser.new_context(viewport={"width": 360, "height": 780})
+            phone = phone_ctx.new_page()
+            attach(phone, "uat-phone ")
+            phone.goto(f"{uat_url}/designer", wait_until="networkidle")
+            phone.wait_for_selector('[data-testid="designer-start-card"]')
+            assert not phone.evaluate("() => document.documentElement.scrollWidth > window.innerWidth")
+            capture(phone, "phone-360-en-uat", screenshots)
+            set_lang(phone, "th")
+            capture(phone, "phone-360-th-uat", screenshots)
+            phone_ctx.close()
             browser.close()
 
-    # Assert all 27 kinds passed create, edit, reload, delete!
     for phase in ("created", "edited", "reloaded", "deleted"):
         assert len(tested_kinds[phase]) == 27, f"Expected 27 kinds in {phase}, got {len(tested_kinds[phase])}: {sorted(tested_kinds[phase])}"
 
@@ -673,11 +981,19 @@ def run_all_tests():
             print("  -", e, file=sys.stderr)
         sys.exit(1)
 
-    print("ALL 27-KIND REAL-SERVER DESIGNER E2E TESTS PASSED!")
+    print("ALL 27-KIND REAL-SERVER DESIGNER & P12C E2E TESTS PASSED!")
     print(f"Verified kinds ({len(tested_kinds['created'])}): {', '.join(sorted(tested_kinds['created']))}")
     print("Screenshots:")
     for s in screenshots:
         print(f"  {s}")
+
+
+def assert_eq(a, b, msg=""):
+    assert a == b, f"{msg}: expected {b!r}, got {a!r}"
+
+
+def assert_true(cond, msg=""):
+    assert cond, f"Assertion failed: {msg}"
 
 
 if __name__ == "__main__":

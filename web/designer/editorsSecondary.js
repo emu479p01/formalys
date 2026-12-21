@@ -42,7 +42,8 @@ function buildTableFieldOptions(catalog, tableName, { showSystem = false, always
 
 function getInheritedLayers(chain, currentName) {
   if (!chain || !Array.isArray(chain.layers)) return [];
-  return chain.layers.filter((l) => l.artifactName !== currentName && !l.editable);
+  const idx = currentName ? chain.layers.findIndex((l) => l.artifactName === currentName) : -1;
+  return idx >= 0 ? chain.layers.slice(0, idx) : chain.layers;
 }
 
 function renderChainPills(chain) {
@@ -701,6 +702,7 @@ export function renderDataEntityEditor({ draft, store, chain, isExtension, readO
       const dateSel = el('select', {
         className: 'select',
         disabled: readOnly,
+        'data-testid': 'entity-business-date',
         onChange: () => { draft.businessDateField = dateSel.value || undefined; onChange(); },
       }, [
         el('option', { value: '', text: t('ui.common.none') }),

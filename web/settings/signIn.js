@@ -38,14 +38,6 @@ export function mountSignInSection(container, { state, notify, refreshSetupStatu
     clearNode(contentHost);
     if (!policy) return;
 
-    // Prominent permanent notice: password sign-in stays available
-    contentHost.appendChild(
-      renderBanner({
-        type: 'info',
-        text: t('ui.settings.signIn.passwordAlwaysOn'),
-      }),
-    );
-
     // ---- Cloudflare Access Card ----
     const acc = policy.access || { enabled: false, issuer: '', aud: '', tested: false };
     const accErr = el('div');
@@ -430,6 +422,10 @@ export function mountSignInSection(container, { state, notify, refreshSetupStatu
         ]),
         el('button', { type: 'button', className: 'btn btn-sm', text: t('ui.common.refresh'), onClick: load }),
       ]),
+      renderBanner({
+        type: 'info',
+        text: t('ui.settings.signIn.passwordAlwaysOn'),
+      }),
       statusHost,
     ]),
   );

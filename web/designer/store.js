@@ -65,12 +65,12 @@ export function createDesignerStore() {
       return api.get(`/api/designer/snapshot${qs}`);
     },
 
-    async customization(baseKind, targetName, app, model) {
+    async customization(baseKind, targetName, app) {
       const params = new URLSearchParams();
       if (app) params.set('app', app);
-      if (model) params.set('model', model);
+      const qs = params.toString() ? `?${params.toString()}` : '';
       return api.get(
-        `/api/designer/customization/${encodeURIComponent(baseKind)}/${encodeURIComponent(targetName)}?${params.toString()}`,
+        `/api/designer/customization/${encodeURIComponent(baseKind)}/${encodeURIComponent(targetName)}${qs}`,
       );
     },
 

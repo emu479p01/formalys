@@ -4,6 +4,8 @@
  * implemented in src/meta/types.rs and EMU-schema.json.
  */
 
+import { t } from '../core/i18n.js';
+
 export const LAYERS = ['SYS', 'ISV', 'LOC', 'DEV', 'CUS'];
 
 export const LAYER_ORDER = Object.fromEntries(LAYERS.map((l, i) => [l, i]));
@@ -541,7 +543,7 @@ export function blankArtifact(kind, { app = '', model = '', layer = 'DEV', targe
         designUnit: 'cm',
         page: { size: 'A4', orientation: 'portrait', margins: [20, 20, 20, 20] },
         bands: [
-          { kind: 'header', height: 24, elements: [{ id: stableId('el'), type: 'text', text: 'Report Title', x: 0, y: 0, width: 120, height: 10 }] },
+          { kind: 'header', height: 24, elements: [{ id: stableId('el'), type: 'text', text: t('ui.designer.kind.report'), x: 0, y: 0, width: 120, height: 10 }] },
           { kind: 'detail', height: 12, elements: [] },
         ],
         lineSources: [],

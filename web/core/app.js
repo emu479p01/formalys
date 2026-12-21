@@ -189,6 +189,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
     const normalized = normalizeLocaleTag(nextLocale);
     const prev = getLocale();
     state.localeReloadFailed = false;
+    state.banner = null;
     setLocale(normalized);
     updateSkipLink();
 
