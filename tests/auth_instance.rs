@@ -12,8 +12,8 @@ fn missing_init_flags_name_the_setting() {
 }
 
 #[test]
-fn local_mode_requires_password_or_setup_code() {
-    let dir = Dir::new("local-flag");
+fn removed_sso_init_flags_are_refused() {
+    let dir = Dir::new("removed-mode");
     let err = run_cmd(&[
         "init",
         "--state-dir",
@@ -28,6 +28,27 @@ fn local_mode_requires_password_or_setup_code() {
         OWNER,
         "--mode",
         "local",
+        "--setup-code",
+    ])
+    .unwrap_err();
+    assert!(err.contains("removed setting --mode"), "{err}");
+}
+
+#[test]
+fn local_mode_requires_password_or_setup_code() {
+    let dir = Dir::new("local-flag");
+    let err = run_cmd(&[
+        "init",
+        "--state-dir",
+        dir.path().to_str().unwrap(),
+        "--instance",
+        "test",
+        "--env",
+        "DEV",
+        "--origin",
+        ORIGIN,
+        "--owner-email",
+        OWNER,
     ])
     .unwrap_err();
     assert!(
@@ -40,14 +61,21 @@ fn local_mode_requires_password_or_setup_code() {
 fn fresh_local_install_has_one_owner_and_no_demo_data() {
     let dir = Dir::new("t1");
     init_local_password(dir.path());
-    run_cmd(&["check", "--state-dir", dir.path().to_str().unwrap()]).unwrap();
+    let checked = run_cmd(&["check", "--state-dir", dir.path().to_str().unwrap()]).unwrap();
+    assert!(checked.contains("owner: present"), "{checked}");
     let db = dir.path().join("web.db");
     let dump = CommandDump::tables(&db);
     assert!(!dump.contains("alice"), "{dump}");
     assert!(!dump.contains("inventory"), "{dump}");
     let marker = fs::read_to_string(dir.path().join("instance.json")).unwrap();
-    assert!(marker.contains("\"mode\":\"local\"") || marker.contains("\"mode\": \"local\""));
+    assert!(
+        marker.contains("\"signIn\":\"password\"") || marker.contains("\"signIn\": \"password\"")
+    );
     assert!(dir.path().join("instance.lock").is_file());
+    let owners = dump.lines().rev().nth(1).unwrap_or("");
+    let accounts = dump.lines().last().unwrap_or("");
+    assert_eq!(owners, "1", "{dump}");
+    assert_eq!(accounts, "1", "{dump}");
 }
 
 #[test]
@@ -71,8 +99,6 @@ fn legacy_state_is_refused_and_left_byte_identical() {
         ORIGIN,
         "--owner-email",
         OWNER,
-        "--mode",
-        "local",
         "--password-file",
         pw.to_str().unwrap(),
     ])
@@ -108,8 +134,6 @@ fn nonempty_unrecognized_directory_is_refused() {
         ORIGIN,
         "--owner-email",
         OWNER,
-        "--mode",
-        "local",
         "--password-file",
         pw.to_str().unwrap(),
     ])
@@ -121,6 +145,16 @@ fn nonempty_unrecognized_directory_is_refused() {
     );
     assert_eq!(fs::read(dir.path().join("notes.txt")).unwrap(), b"keep-me");
     assert!(!dir.path().join("web.db").exists());
+}
+
+#[test]
+fn setup_code_install_reports_pending_owner() {
+    let dir = Dir::new("pending-check");
+    let code = init_local_code(dir.path());
+    assert!(!code.is_empty());
+    let checked = run_cmd(&["check", "--state-dir", dir.path().to_str().unwrap()]).unwrap();
+    assert!(checked.contains("owner: pending"), "{checked}");
+    assert!(checked.contains("setup-code: pending"), "{checked}");
 }
 
 struct CommandDump;

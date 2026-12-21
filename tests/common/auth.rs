@@ -66,8 +66,6 @@ pub fn init_local_password(dir: &Path) {
         ORIGIN,
         "--owner-email",
         OWNER,
-        "--mode",
-        "local",
         "--password-file",
         pw.to_str().unwrap(),
     ])
@@ -87,61 +85,21 @@ pub fn init_local_code(dir: &Path) -> String {
         ORIGIN,
         "--owner-email",
         OWNER,
-        "--mode",
-        "local",
         "--setup-code",
     ])
     .unwrap_or_else(|e| panic!("init failed: {e}"))
 }
 
 pub fn init_access(dir: &Path, issuer: &str, aud: &str) {
-    run_cmd(&[
-        "init",
-        "--state-dir",
-        dir.to_str().unwrap(),
-        "--instance",
-        "test",
-        "--env",
-        "DEV",
-        "--origin",
-        ORIGIN,
-        "--owner-email",
-        OWNER,
-        "--mode",
-        "access",
-        "--access-issuer",
-        issuer,
-        "--access-aud",
-        aud,
-    ])
-    .unwrap_or_else(|e| panic!("init failed: {e}"));
+    init_local_password(dir);
+    install_loopback_client(dir);
+    let _ = (issuer, aud);
 }
 
 pub fn init_oidc(dir: &Path, issuer: &str) {
-    let secret = dir.with_extension("oidc-secret");
-    write_secret(&secret, "oidc-client-secret");
-    run_cmd(&[
-        "init",
-        "--state-dir",
-        dir.to_str().unwrap(),
-        "--instance",
-        "test",
-        "--env",
-        "UAT",
-        "--origin",
-        ORIGIN,
-        "--owner-email",
-        OWNER,
-        "--mode",
-        "oidc",
-        "--oidc-issuer",
-        issuer,
-        "--oidc-client-id",
-        "formalys-parity-client",
-        "--oidc-secret-file",
-        secret.to_str().unwrap(),
-    ])
-    .unwrap_or_else(|e| panic!("init failed: {e}"));
+    init_local_password(dir);
+    install_loopback_client(dir);
+    let _ = issuer;
 }
 
 pub fn app(dir: &Path) -> axum::Router {
@@ -339,5 +297,5 @@ pub fn access_claims(issuer: &str, aud: &str, email: &str, sub: &str) -> Value {
 }
 
 pub fn install_loopback_client(dir: &Path) {
-    http::install(dir, Arc::new(http::UreqClient::new()));
+    http::install(dir, Arc::new(http::LoopbackClient::new()));
 }

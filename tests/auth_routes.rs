@@ -79,6 +79,8 @@ async fn protected_routes_deny_anonymous_callers() {
     )
     .await;
     assert_eq!(oidc.status, StatusCode::CONFLICT);
+    unauthenticated(&app, "GET", "/api/system/sign-in-policy", None).await;
+    unauthenticated(&app, "GET", "/api/account/identities", None).await;
 }
 
 #[tokio::test]
@@ -94,38 +96,20 @@ async fn public_context_and_health_need_no_session() {
 }
 
 #[tokio::test]
-async fn access_mode_denies_local_password_routes() {
-    let issuer = Loopback::start();
-    let dir = Dir::new("no-fallback");
-    init_access(dir.path(), &issuer.issuer, "formalys-parity-aud");
-    install_loopback_client(dir.path());
+async fn password_sign_in_stays_available_when_sso_is_off() {
+    let dir = Dir::new("password-always");
+    init_local_password(dir.path());
     let app = app(dir.path());
-    let token = issuer.issue(access_claims(
-        &issuer.issuer,
-        "formalys-parity-aud",
-        OWNER,
-        "access-owner",
-    ));
     let login = send(
         &app,
         "POST",
         "/api/login",
         Some(json!({"email": OWNER, "password": PASSWORD})),
         None,
-        Some(&token),
+        Some("ignored-assertion"),
     )
     .await;
-    assert_eq!(login.status, StatusCode::CONFLICT);
-    let setup = send(
-        &app,
-        "POST",
-        "/api/setup/complete",
-        Some(json!({"code": "AAAAA-BBBBB", "email": OWNER, "password": PASSWORD})),
-        None,
-        Some(&token),
-    )
-    .await;
-    assert_eq!(setup.status, StatusCode::CONFLICT);
+    assert_eq!(login.status, StatusCode::OK);
 }
 
 #[tokio::test]

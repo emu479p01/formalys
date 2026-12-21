@@ -12,8 +12,10 @@ async fn local_password_owner_signs_in_and_setup_is_closed() {
     let app = app(dir.path());
     let status = send(&app, "GET", "/api/setup/status", None, None, None).await;
     assert_eq!(status.status, StatusCode::OK);
-    assert_eq!(status.json()["mode"], "local");
+    assert_eq!(status.json()["signIn"]["password"], true);
+    assert_eq!(status.json()["signIn"]["access"], false);
     assert_eq!(status.json()["required"], false);
+    assert!(status.json().get("mode").is_none());
     let denied = send(
         &app,
         "POST",
@@ -126,7 +128,7 @@ async fn expired_setup_code_is_rejected() {
     let status = std::process::Command::new("python3")
         .args([
             "-c",
-            "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('update FW_PendingClaim set setup_expires_at=1'); c.commit()",
+            "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('update FW_PendingSetup set setup_expires_at=1'); c.commit()",
             db.to_str().unwrap(),
         ])
         .status()

@@ -4,16 +4,16 @@ use crate::http::error::{ApiError, ApiResult};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mode {
-    Local,
+pub enum SessionVia {
+    Password,
     Access,
     Oidc,
 }
 
-impl Mode {
+impl SessionVia {
     pub fn parse(value: &str) -> Option<Self> {
         match value {
-            "local" => Some(Self::Local),
+            "password" => Some(Self::Password),
             "access" => Some(Self::Access),
             "oidc" => Some(Self::Oidc),
             _ => None,
@@ -21,23 +21,28 @@ impl Mode {
     }
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Local => "local",
+            Self::Password => "password",
             Self::Access => "access",
             Self::Oidc => "oidc",
         }
+    }
+    pub fn is_sso(self) -> bool {
+        !matches!(self, Self::Password)
     }
 }
 
 #[derive(Debug, Clone)]
 pub struct AuthConfig {
-    pub mode: Mode,
     pub owner_email: String,
+    pub branding_title: String,
+    pub access_enabled: bool,
+    pub oidc_enabled: bool,
     pub access_issuer: Option<String>,
     pub access_aud: Option<String>,
     pub oidc_issuer: Option<String>,
     pub oidc_client_id: Option<String>,
-    pub oidc_secret: Option<String>,
-    pub branding_title: String,
+    pub access_tested_at: Option<i64>,
+    pub oidc_tested_at: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -47,6 +52,16 @@ pub struct Account {
     pub display_name: String,
     pub locale: String,
     pub enabled: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct IdentityRow {
+    pub id: i64,
+    pub account_id: i64,
+    pub issuer: String,
+    pub subject: String,
+    pub email: String,
+    pub provider: String,
 }
 
 pub fn tables_ready(db: &Connection) -> bool {
@@ -66,18 +81,20 @@ pub fn load_config(db: &Connection) -> rusqlite::Result<Option<AuthConfig>> {
         return Ok(None);
     }
     db.query_row(
-        "SELECT mode, owner_email, access_issuer, access_aud, oidc_issuer, oidc_client_id, oidc_secret, branding_title FROM FW_AuthConfig WHERE id=1",
+        "SELECT owner_email, branding_title, access_enabled, oidc_enabled, access_issuer, access_aud, oidc_issuer, oidc_client_id, access_tested_at, oidc_tested_at FROM FW_AuthConfig WHERE id=1",
         [],
         |r| {
             Ok(AuthConfig {
-                mode: Mode::parse(&r.get::<_, String>(0)?).unwrap_or(Mode::Local),
-                owner_email: r.get(1)?,
-                access_issuer: r.get(2)?,
-                access_aud: r.get(3)?,
-                oidc_issuer: r.get(4)?,
-                oidc_client_id: r.get(5)?,
-                oidc_secret: r.get(6)?,
-                branding_title: r.get(7)?,
+                owner_email: r.get(0)?,
+                branding_title: r.get(1)?,
+                access_enabled: r.get::<_, i64>(2)? == 1,
+                oidc_enabled: r.get::<_, i64>(3)? == 1,
+                access_issuer: r.get(4)?,
+                access_aud: r.get(5)?,
+                oidc_issuer: r.get(6)?,
+                oidc_client_id: r.get(7)?,
+                access_tested_at: r.get(8)?,
+                oidc_tested_at: r.get(9)?,
             })
         },
     )
@@ -85,14 +102,24 @@ pub fn load_config(db: &Connection) -> rusqlite::Result<Option<AuthConfig>> {
 }
 
 pub fn audit(db: &Connection, account_id: Option<i64>, operation: &str, outcome: &str) {
+    audit_via(db, account_id, None, operation, outcome);
+}
+
+pub fn audit_via(
+    db: &Connection,
+    account_id: Option<i64>,
+    via: Option<&str>,
+    operation: &str,
+    outcome: &str,
+) {
     let _ = db.execute(
-        "INSERT INTO FW_AuthAudit(account_id, operation, outcome) VALUES(?,?,?)",
-        params![account_id, operation, outcome],
+        "INSERT INTO FW_AuthAudit(account_id, via, operation, outcome) VALUES(?,?,?,?)",
+        params![account_id, via, operation, outcome],
     );
 }
 
 pub fn pending_email(db: &Connection) -> rusqlite::Result<Option<String>> {
-    db.query_row("SELECT email FROM FW_PendingClaim WHERE id=1", [], |r| {
+    db.query_row("SELECT email FROM FW_PendingSetup WHERE id=1", [], |r| {
         r.get(0)
     })
     .optional()
@@ -154,6 +181,41 @@ pub fn identity_account(
     .optional()
 }
 
+pub fn identity_by_id(db: &Connection, id: i64) -> rusqlite::Result<Option<IdentityRow>> {
+    db.query_row(
+        "SELECT id, account_id, issuer, subject, email, provider FROM FW_Identity WHERE id=?",
+        [id],
+        |r| {
+            Ok(IdentityRow {
+                id: r.get(0)?,
+                account_id: r.get(1)?,
+                issuer: r.get(2)?,
+                subject: r.get(3)?,
+                email: r.get(4)?,
+                provider: r.get(5)?,
+            })
+        },
+    )
+    .optional()
+}
+
+pub fn identities_for(db: &Connection, account_id: i64) -> rusqlite::Result<Vec<IdentityRow>> {
+    let mut stmt = db.prepare(
+        "SELECT id, account_id, issuer, subject, email, provider FROM FW_Identity WHERE account_id=? ORDER BY id",
+    )?;
+    let rows = stmt.query_map([account_id], |r| {
+        Ok(IdentityRow {
+            id: r.get(0)?,
+            account_id: r.get(1)?,
+            issuer: r.get(2)?,
+            subject: r.get(3)?,
+            email: r.get(4)?,
+            provider: r.get(5)?,
+        })
+    })?;
+    rows.collect()
+}
+
 pub fn is_owner(db: &Connection, account_id: i64) -> rusqlite::Result<bool> {
     Ok(owner_account_id(db)? == Some(account_id))
 }
@@ -176,93 +238,52 @@ pub fn bind_identity(
     issuer: &str,
     subject: &str,
     email: &str,
+    provider: &str,
 ) -> rusqlite::Result<()> {
     tx.execute(
-        "INSERT INTO FW_Identity(account_id, issuer, subject, email) VALUES(?,?,?,?)",
-        params![account_id, issuer, subject, email],
+        "INSERT INTO FW_Identity(account_id, issuer, subject, email, provider) VALUES(?,?,?,?,?)",
+        params![account_id, issuer, subject, email, provider],
     )?;
     Ok(())
-}
-
-/// Claim ownership in the current transaction. Returns the owner account id.
-pub fn claim_owner(
-    tx: &Transaction<'_>,
-    email: &str,
-    issuer: Option<(&str, &str)>,
-) -> Result<i64, ClaimError> {
-    if owner_account_id(tx)
-        .map_err(|_| ClaimError::Storage)?
-        .is_some()
-    {
-        return Err(ClaimError::Closed);
-    }
-    let pending = pending_email(tx).map_err(|_| ClaimError::Storage)?;
-    let Some(pending) = pending else {
-        return Err(ClaimError::Closed);
-    };
-    if pending != email {
-        return Err(ClaimError::WrongEmail);
-    }
-    let display = email.split('@').next().unwrap_or(email);
-    let account_id =
-        if let Some(existing) = account_by_email(tx, email).map_err(|_| ClaimError::Storage)? {
-            existing.id
-        } else {
-            insert_account(tx, email, display).map_err(|_| ClaimError::Storage)?
-        };
-    if let Some((issuer, subject)) = issuer {
-        if identity_account(tx, issuer, subject)
-            .map_err(|_| ClaimError::Storage)?
-            .is_some()
-        {
-            return Err(ClaimError::Closed);
-        }
-        bind_identity(tx, account_id, issuer, subject, email).map_err(|_| ClaimError::Storage)?;
-    }
-    tx.execute(
-        "INSERT INTO FW_InstanceOwner(id, account_id) VALUES(1,?)",
-        [account_id],
-    )
-    .map_err(|_| ClaimError::Closed)?;
-    tx.execute("DELETE FROM FW_PendingClaim WHERE id=1", [])
-        .map_err(|_| ClaimError::Storage)?;
-    audit(tx, Some(account_id), "owner.claim", "success");
-    Ok(account_id)
-}
-
-#[derive(Debug)]
-pub enum ClaimError {
-    Closed,
-    WrongEmail,
-    Storage,
 }
 
 pub fn create_session(
     db: &Connection,
     account_id: i64,
+    via: SessionVia,
     issuer: Option<&str>,
     subject: Option<&str>,
 ) -> ApiResult<String> {
+    prune_expired(db)?;
+    enforce_session_cap(db, account_id)?;
     let token = crypto::random_token().map_err(|_| ApiError::internal())?;
     let now = now();
     db.execute(
-        "INSERT INTO FW_Session(token_hash, account_id, signed_in_at, expires_at, identity_issuer, identity_subject) VALUES(?,?,?,?,?,?)",
+        "INSERT INTO FW_Session(token_hash, account_id, signed_in_at, expires_at, via, identity_issuer, identity_subject) VALUES(?,?,?,?,?,?,?)",
         params![
             digest_token(&token),
             account_id,
             now,
             now + crypto::SESSION_TTL_SECS,
+            via.as_str(),
             issuer,
             subject
         ],
     )?;
-    audit(db, Some(account_id), "session.create", "success");
+    audit_via(
+        db,
+        Some(account_id),
+        Some(via.as_str()),
+        "session.create",
+        "success",
+    );
     Ok(token)
 }
 
 pub struct SessionRow {
     pub account: Account,
     pub signed_in_at: i64,
+    pub via: SessionVia,
     pub issuer: Option<String>,
     pub subject: Option<String>,
 }
@@ -271,20 +292,21 @@ pub fn lookup_session(db: &Connection, token: &str) -> rusqlite::Result<Option<S
     let now = now();
     let row = db
         .query_row(
-            "SELECT account_id, signed_in_at, identity_issuer, identity_subject, expires_at FROM FW_Session WHERE token_hash=?",
+            "SELECT account_id, signed_in_at, via, identity_issuer, identity_subject, expires_at FROM FW_Session WHERE token_hash=?",
             [digest_token(token)],
             |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, i64>(1)?,
-                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, String>(2)?,
                     r.get::<_, Option<String>>(3)?,
-                    r.get::<_, i64>(4)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, i64>(5)?,
                 ))
             },
         )
         .optional()?;
-    let Some((account_id, signed_in_at, issuer, subject, expires)) = row else {
+    let Some((account_id, signed_in_at, via, issuer, subject, expires)) = row else {
         return Ok(None);
     };
     if expires <= now {
@@ -295,14 +317,21 @@ pub fn lookup_session(db: &Connection, token: &str) -> rusqlite::Result<Option<S
         return Ok(None);
     }
     let Some(account) = account_by_id(db, account_id)? else {
+        delete_session(db, token)?;
         return Ok(None);
     };
     if !account.enabled {
+        delete_session(db, token)?;
         return Ok(None);
     }
+    let Some(via) = SessionVia::parse(&via) else {
+        delete_session(db, token)?;
+        return Ok(None);
+    };
     Ok(Some(SessionRow {
         account,
         signed_in_at,
+        via,
         issuer,
         subject,
     }))
@@ -321,44 +350,118 @@ pub fn delete_account_sessions(db: &Connection, account_id: i64) -> rusqlite::Re
     Ok(())
 }
 
-pub fn login_locked(db: &Connection, email: &str) -> rusqlite::Result<bool> {
+pub fn delete_sso_sessions(db: &Connection) -> rusqlite::Result<()> {
+    db.execute("DELETE FROM FW_Session WHERE via IN ('access', 'oidc')", [])?;
+    Ok(())
+}
+
+pub fn prune_expired(db: &Connection) -> rusqlite::Result<()> {
     let now = now();
-    let until: Option<i64> = db
-        .query_row(
-            "SELECT locked_until FROM FW_LoginLock WHERE email=?",
-            [email],
-            |r| r.get(0),
-        )
-        .optional()?
-        .flatten();
+    db.execute("DELETE FROM FW_Session WHERE expires_at<=?", [now])?;
+    db.execute("DELETE FROM FW_OidcLogin WHERE expires_at<=?", [now])?;
+    db.execute(
+        "DELETE FROM FW_LoginLock WHERE locked_until IS NOT NULL AND locked_until<=? AND last_failure_at<?",
+        params![now, now - crypto::LOGIN_LOCK_SECS],
+    )?;
+    db.execute(
+        "DELETE FROM FW_SourceBackoff WHERE locked_until IS NOT NULL AND locked_until<=? AND last_failure_at<?",
+        params![now, now - crypto::LOGIN_LOCK_SECS],
+    )?;
+    db.execute(
+        "DELETE FROM FW_SsoLinkAllow WHERE expires_at<=? OR used_at IS NOT NULL",
+        [now],
+    )?;
+    db.execute("DELETE FROM FW_LinkIntent WHERE expires_at<=?", [now])?;
+    Ok(())
+}
+
+fn enforce_session_cap(db: &Connection, account_id: i64) -> rusqlite::Result<()> {
+    let count: i64 = db.query_row(
+        "SELECT count(*) FROM FW_Session WHERE account_id=?",
+        [account_id],
+        |r| r.get(0),
+    )?;
+    if count >= crypto::SESSION_MAX_PER_ACCOUNT {
+        db.execute(
+            "DELETE FROM FW_Session WHERE id IN (SELECT id FROM FW_Session WHERE account_id=? ORDER BY signed_in_at ASC, id ASC LIMIT ?)",
+            params![account_id, count - crypto::SESSION_MAX_PER_ACCOUNT + 1],
+        )?;
+    }
+    Ok(())
+}
+
+pub fn login_locked(db: &Connection, email: &str) -> rusqlite::Result<bool> {
+    locked_until(
+        db,
+        "SELECT locked_until FROM FW_LoginLock WHERE email=?",
+        email,
+    )
+}
+
+pub fn source_locked(db: &Connection, source: &str) -> rusqlite::Result<bool> {
+    locked_until(
+        db,
+        "SELECT locked_until FROM FW_SourceBackoff WHERE source=?",
+        source,
+    )
+}
+
+fn locked_until(db: &Connection, sql: &str, key: &str) -> rusqlite::Result<bool> {
+    let now = now();
+    let until: Option<i64> = db.query_row(sql, [key], |r| r.get(0)).optional()?.flatten();
     Ok(until.is_some_and(|t| t > now))
 }
 
 pub fn record_login_failure(db: &Connection, email: &str) -> rusqlite::Result<()> {
+    record_failure(
+        db,
+        "SELECT failures, last_failure_at FROM FW_LoginLock WHERE email=?",
+        "INSERT INTO FW_LoginLock(email, failures, last_failure_at, locked_until) VALUES(?,?,?,?)
+         ON CONFLICT(email) DO UPDATE SET failures=excluded.failures, last_failure_at=excluded.last_failure_at, locked_until=excluded.locked_until",
+        email,
+        crypto::LOGIN_MAX_FAILURES,
+    )
+}
+
+pub fn record_source_failure(db: &Connection, source: &str) -> rusqlite::Result<()> {
+    record_failure(
+        db,
+        "SELECT failures, last_failure_at FROM FW_SourceBackoff WHERE source=?",
+        "INSERT INTO FW_SourceBackoff(source, failures, last_failure_at, locked_until) VALUES(?,?,?,?)
+         ON CONFLICT(source) DO UPDATE SET failures=excluded.failures, last_failure_at=excluded.last_failure_at, locked_until=excluded.locked_until",
+        source,
+        crypto::SOURCE_MAX_FAILURES,
+    )
+}
+
+fn record_failure(
+    db: &Connection,
+    select: &str,
+    upsert: &str,
+    key: &str,
+    max: i64,
+) -> rusqlite::Result<()> {
     let now = now();
     let row: Option<(i64, i64)> = db
-        .query_row(
-            "SELECT failures, last_failure_at FROM FW_LoginLock WHERE email=?",
-            [email],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
+        .query_row(select, [key], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?;
     let failures = match row {
         Some((failures, last)) if now - last <= crypto::LOGIN_LOCK_SECS => failures + 1,
         _ => 1,
     };
-    let locked_until =
-        (failures >= crypto::LOGIN_MAX_FAILURES).then_some(now + crypto::LOGIN_LOCK_SECS);
-    db.execute(
-        "INSERT INTO FW_LoginLock(email, failures, last_failure_at, locked_until) VALUES(?,?,?,?)
-         ON CONFLICT(email) DO UPDATE SET failures=excluded.failures, last_failure_at=excluded.last_failure_at, locked_until=excluded.locked_until",
-        params![email, failures, now, locked_until],
-    )?;
+    let locked_until = (failures >= max).then_some(now + crypto::LOGIN_LOCK_SECS);
+    db.execute(upsert, params![key, failures, now, locked_until])?;
     Ok(())
 }
 
 pub fn clear_login_failures(db: &Connection, email: &str) -> rusqlite::Result<()> {
     db.execute("DELETE FROM FW_LoginLock WHERE email=?", [email])?;
+    Ok(())
+}
+
+pub fn clear_all_login_locks(db: &Connection) -> rusqlite::Result<()> {
+    db.execute("DELETE FROM FW_LoginLock", [])?;
+    db.execute("DELETE FROM FW_SourceBackoff", [])?;
     Ok(())
 }
 
@@ -380,7 +483,7 @@ pub struct PendingSetup {
 
 pub fn pending_setup(db: &Connection) -> rusqlite::Result<Option<PendingSetup>> {
     db.query_row(
-        "SELECT email, setup_hash, setup_expires_at, setup_failures FROM FW_PendingClaim WHERE id=1",
+        "SELECT email, setup_hash, setup_expires_at, setup_failures FROM FW_PendingSetup WHERE id=1",
         [],
         |r| {
             Ok(PendingSetup {
@@ -396,7 +499,7 @@ pub fn pending_setup(db: &Connection) -> rusqlite::Result<Option<PendingSetup>> 
 
 pub fn bump_setup_failure(db: &Connection) -> rusqlite::Result<()> {
     db.execute(
-        "UPDATE FW_PendingClaim SET setup_failures=setup_failures+1 WHERE id=1",
+        "UPDATE FW_PendingSetup SET setup_failures=setup_failures+1 WHERE id=1",
         [],
     )?;
     Ok(())
@@ -420,4 +523,24 @@ pub fn mark_invite_accepted(db: &Connection, email: &str, account_id: i64) -> ru
         params![now(), account_id, email],
     )?;
     Ok(())
+}
+
+pub fn link_allow(db: &Connection, account_id: i64) -> rusqlite::Result<Option<(String, i64)>> {
+    let now = now();
+    db.query_row(
+        "SELECT expected_email, expires_at FROM FW_SsoLinkAllow WHERE account_id=? AND used_at IS NULL AND expires_at>?",
+        params![account_id, now],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+}
+
+pub fn link_intent(db: &Connection, account_id: i64) -> rusqlite::Result<Option<String>> {
+    let now = now();
+    db.query_row(
+        "SELECT provider FROM FW_LinkIntent WHERE account_id=? AND expires_at>?",
+        params![account_id, now],
+        |r| r.get(0),
+    )
+    .optional()
 }

@@ -7,10 +7,15 @@ pub const SESSION_TTL_SECS: i64 = 12 * 60 * 60;
 pub const SETUP_TTL_SECS: i64 = 15 * 60;
 pub const SETUP_MAX_FAILURES: i64 = 10;
 pub const LOGIN_MAX_FAILURES: i64 = 5;
+pub const SOURCE_MAX_FAILURES: i64 = 20;
 pub const LOGIN_LOCK_SECS: i64 = 15 * 60;
 pub const INVITE_TTL_SECS: i64 = 7 * 24 * 60 * 60;
 pub const OIDC_TTL_SECS: i64 = 10 * 60;
 pub const FRESH_SIGNIN_SECS: i64 = 5 * 60;
+pub const LINK_ALLOW_SECS: i64 = 7 * 24 * 60 * 60;
+pub const LINK_INTENT_SECS: i64 = 10 * 60;
+pub const SESSION_MAX_PER_ACCOUNT: i64 = 10;
+pub const HASH_CONCURRENCY: usize = 2;
 
 pub fn now() -> i64 {
     std::time::SystemTime::now()
@@ -52,13 +57,47 @@ pub fn constant_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 pub fn normalize_email(email: &str) -> Option<String> {
-    let email = email.trim().to_ascii_lowercase();
-    if email.len() < 3 || email.len() > 254 || email.contains(char::is_whitespace) {
+    let email = email.trim();
+    if email.len() < 3 || email.len() > 254 {
         return None;
     }
-    let (local, domain) = email.split_once('@')?;
-    if local.is_empty() || domain.is_empty() || !domain.contains('.') || domain.starts_with('.') {
+    if !email.is_ascii() {
         return None;
+    }
+    if email.bytes().any(|b| b < 0x21 || b == 0x7f) {
+        return None;
+    }
+    let email = email.to_ascii_lowercase();
+    let (local, domain) = email.split_once('@')?;
+    if local.is_empty() || domain.is_empty() || local.contains('@') || domain.contains('@') {
+        return None;
+    }
+    if local.starts_with('.') || local.ends_with('.') || local.contains("..") {
+        return None;
+    }
+    if !local
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
+    {
+        return None;
+    }
+    let labels: Vec<&str> = domain.split('.').collect();
+    if labels.len() < 2 {
+        return None;
+    }
+    for label in labels {
+        if label.is_empty() || label.len() > 63 {
+            return None;
+        }
+        if label.starts_with('-') || label.ends_with('-') {
+            return None;
+        }
+        if !label
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return None;
+        }
     }
     Some(email)
 }
@@ -159,4 +198,65 @@ pub fn dummy_verify(password: &str) {
         password,
         "argon2id$00000000000000000000000000000000$0000000000000000000000000000000000000000000000000000000000000000",
     );
+}
+
+struct HashPool {
+    free: std::sync::Mutex<usize>,
+    cv: std::sync::Condvar,
+}
+
+fn hash_pool() -> &'static HashPool {
+    static POOL: std::sync::OnceLock<HashPool> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| HashPool {
+        free: std::sync::Mutex::new(HASH_CONCURRENCY),
+        cv: std::sync::Condvar::new(),
+    })
+}
+
+struct HashPermit;
+impl Drop for HashPermit {
+    fn drop(&mut self) {
+        let pool = hash_pool();
+        if let Ok(mut free) = pool.free.lock() {
+            *free += 1;
+            pool.cv.notify_one();
+        }
+    }
+}
+
+fn acquire_hash_permit() -> HashPermit {
+    let pool = hash_pool();
+    let mut free = pool.free.lock().unwrap_or_else(|e| e.into_inner());
+    while *free == 0 {
+        free = pool.cv.wait(free).unwrap_or_else(|e| e.into_inner());
+    }
+    *free -= 1;
+    HashPermit
+}
+
+/// Argon2id on a bounded blocking pool. Never call this while holding the database lock.
+pub async fn hash_password_async(password: String) -> Result<String, CryptoError> {
+    tokio::task::spawn_blocking(move || {
+        let _permit = acquire_hash_permit();
+        hash_password(&password)
+    })
+    .await
+    .map_err(|_| CryptoError)?
+}
+
+pub async fn verify_password_async(password: String, stored: String) -> bool {
+    tokio::task::spawn_blocking(move || {
+        let _permit = acquire_hash_permit();
+        verify_password(&password, &stored)
+    })
+    .await
+    .unwrap_or(false)
+}
+
+pub async fn dummy_verify_async(password: String) {
+    let _ = tokio::task::spawn_blocking(move || {
+        let _permit = acquire_hash_permit();
+        dummy_verify(&password);
+    })
+    .await;
 }

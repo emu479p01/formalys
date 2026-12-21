@@ -1,5 +1,5 @@
-//! JWKS cache. Unknown key IDs refetch once, then fail closed.
-use super::http::HttpClient;
+//! JWKS cache. Unknown key IDs refetch once per issuer within a cooldown, then fail closed.
+use super::http::{self, HttpClient};
 use jsonwebtoken::{Algorithm, DecodingKey};
 use serde::Deserialize;
 use std::{
@@ -9,6 +9,7 @@ use std::{
 };
 
 const CACHE_TTL: Duration = Duration::from_secs(300);
+const REFETCH_COOLDOWN: Duration = Duration::from_secs(15);
 
 #[derive(Debug)]
 pub struct JwksError;
@@ -16,7 +17,14 @@ pub struct JwksError;
 #[derive(Clone)]
 struct Cached {
     fetched_at: Instant,
+    last_refresh: Instant,
     keys: HashMap<String, DecodingKey>,
+}
+
+#[derive(Clone)]
+struct DiscoveryCache {
+    fetched_at: Instant,
+    jwks_uri: String,
 }
 
 #[derive(Deserialize)]
@@ -47,21 +55,55 @@ fn cache() -> &'static Mutex<HashMap<String, Cached>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn discovery_cache() -> &'static Mutex<HashMap<String, DiscoveryCache>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, DiscoveryCache>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 pub fn decoding_key(
     http: &dyn HttpClient,
     jwks_url: &str,
     kid: &str,
 ) -> Result<DecodingKey, JwksError> {
+    if kid.is_empty() {
+        return Err(JwksError);
+    }
     if let Some(key) = cached_key(jwks_url, kid, false) {
         return Ok(key);
     }
-    refresh(http, jwks_url)?;
-    if let Some(key) = cached_key(jwks_url, kid, true) {
-        return Ok(key);
+    if cache_fresh(jwks_url) {
+        if cooldown_active(jwks_url) {
+            return cached_key(jwks_url, kid, true).ok_or(JwksError);
+        }
+        refresh(http, jwks_url)?;
+        return cached_key(jwks_url, kid, true).ok_or(JwksError);
     }
-    // Unknown kid: one forced refetch, then fail closed.
-    refresh(http, jwks_url)?;
-    cached_key(jwks_url, kid, true).ok_or(JwksError)
+    match refresh(http, jwks_url) {
+        Ok(()) => cached_key(jwks_url, kid, true).ok_or(JwksError),
+        Err(_) => cached_key(jwks_url, kid, false).ok_or(JwksError),
+    }
+}
+
+fn cache_fresh(jwks_url: &str) -> bool {
+    cache()
+        .lock()
+        .ok()
+        .and_then(|map| {
+            map.get(jwks_url)
+                .map(|e| e.fetched_at.elapsed() <= CACHE_TTL)
+        })
+        .unwrap_or(false)
+}
+
+fn cooldown_active(jwks_url: &str) -> bool {
+    cache()
+        .lock()
+        .ok()
+        .and_then(|map| {
+            map.get(jwks_url)
+                .map(|e| e.last_refresh.elapsed() < REFETCH_COOLDOWN)
+        })
+        .unwrap_or(false)
 }
 
 fn cached_key(jwks_url: &str, kid: &str, allow_stale: bool) -> Option<DecodingKey> {
@@ -95,6 +137,9 @@ fn refresh(http: &dyn HttpClient, jwks_url: &str) -> Result<(), JwksError> {
             let (Some(kid), Some(n), Some(e)) = (jwk.kid, jwk.n, jwk.e) else {
                 continue;
             };
+            if kid.is_empty() {
+                continue;
+            }
             if let Ok(key) = DecodingKey::from_rsa_components(&n, &e) {
                 keys.insert(kid, key);
             }
@@ -107,7 +152,10 @@ fn refresh(http: &dyn HttpClient, jwks_url: &str) -> Result<(), JwksError> {
             let (Some(kid), Some(pem)) = (cert.kid, cert.cert) else {
                 continue;
             };
-            if let Ok(key) = DecodingKey::from_rsa_pem(pem.as_bytes()) {
+            if kid.is_empty() {
+                continue;
+            }
+            if let Some(key) = rsa_key_from_cert_pem(&pem) {
                 keys.insert(kid, key);
             }
         }
@@ -120,6 +168,7 @@ fn refresh(http: &dyn HttpClient, jwks_url: &str) -> Result<(), JwksError> {
             jwks_url.to_string(),
             Cached {
                 fetched_at: Instant::now(),
+                last_refresh: Instant::now(),
                 keys,
             },
         );
@@ -131,19 +180,43 @@ pub fn resolve_jwks_url(
     http: &dyn HttpClient,
     issuer: &str,
     mode_access: bool,
+    loopback_ok: bool,
 ) -> Result<String, JwksError> {
     let issuer = issuer.trim_end_matches('/');
-    if mode_access {
-        let cloudflare = format!("{issuer}/cdn-cgi/access/certs");
-        if http.get(&cloudflare).is_ok() {
-            return Ok(cloudflare);
-        }
-        let jwks = format!("{issuer}/jwks");
-        if http.get(&jwks).is_ok() {
-            return Ok(jwks);
-        }
+    if let Some(cached) = cached_discovery(issuer) {
+        return Ok(cached);
     }
+    let jwks_uri = if mode_access {
+        format!("{issuer}/cdn-cgi/access/certs")
+    } else {
+        discover_jwks_uri(http, issuer, loopback_ok)?
+    };
+    http::validate_discovered_url(&jwks_uri, loopback_ok).map_err(|_| JwksError)?;
+    if let Ok(mut map) = discovery_cache().lock() {
+        map.insert(
+            issuer.to_string(),
+            DiscoveryCache {
+                fetched_at: Instant::now(),
+                jwks_uri: jwks_uri.clone(),
+            },
+        );
+    }
+    Ok(jwks_uri)
+}
+
+fn cached_discovery(issuer: &str) -> Option<String> {
+    let map = discovery_cache().lock().ok()?;
+    let entry = map.get(issuer)?;
+    (entry.fetched_at.elapsed() <= CACHE_TTL).then(|| entry.jwks_uri.clone())
+}
+
+fn discover_jwks_uri(
+    http: &dyn HttpClient,
+    issuer: &str,
+    loopback_ok: bool,
+) -> Result<String, JwksError> {
     let discovery = format!("{issuer}/.well-known/openid-configuration");
+    http::validate_discovered_url(&discovery, loopback_ok).map_err(|_| JwksError)?;
     let body = http.get(&discovery).map_err(|_| JwksError)?;
     let value: serde_json::Value = serde_json::from_slice(&body).map_err(|_| JwksError)?;
     value
@@ -165,6 +238,7 @@ pub fn verify_rs256(
     validation.set_required_spec_claims(&["exp", "iss", "aud"]);
     validation.algorithms = vec![Algorithm::RS256];
     validation.leeway = 0;
+    validation.validate_nbf = true;
     jsonwebtoken::decode::<serde_json::Value>(token, key, &validation)
         .map(|data| data.claims)
         .map_err(|_| JwksError)
@@ -175,5 +249,90 @@ pub fn jwt_kid(token: &str) -> Result<String, JwksError> {
     if header.alg != Algorithm::RS256 {
         return Err(JwksError);
     }
-    header.kid.ok_or(JwksError)
+    header.kid.filter(|k| !k.is_empty()).ok_or(JwksError)
+}
+
+/// Extract an RSA public key from an X.509 certificate PEM. Used only when the
+/// JWKS `keys` array is empty and Cloudflare supplies `public_certs`.
+fn rsa_key_from_cert_pem(pem: &str) -> Option<DecodingKey> {
+    let der = pem_to_der(pem)?;
+    let spki = x509_spki(&der)?;
+    let (n, e) = rsa_ne_from_spki(spki)?;
+    Some(DecodingKey::from_rsa_raw_components(&n, &e))
+}
+
+fn pem_to_der(pem: &str) -> Option<Vec<u8>> {
+    let body: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
+    base64::Engine::decode(&base64::engine::general_purpose::STANDARD, body).ok()
+}
+
+fn x509_spki(der: &[u8]) -> Option<&[u8]> {
+    let cert = der_expect(der, 0x30)?;
+    let tbs = der_expect(cert, 0x30)?;
+    let mut rest = tbs;
+    if rest.first() == Some(&0xa0) {
+        rest = der_skip(rest)?;
+    }
+    // serial, signature, issuer, validity, subject
+    for _ in 0..5 {
+        rest = der_skip(rest)?;
+    }
+    der_expect(rest, 0x30)
+}
+
+fn rsa_ne_from_spki(spki: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    let mut rest = spki;
+    rest = der_skip(rest)?; // algorithm
+    let bit_string = der_expect(rest, 0x03)?;
+    if bit_string.first() != Some(&0) {
+        return None;
+    }
+    let rsa = der_expect(&bit_string[1..], 0x30)?;
+    let n = der_expect(rsa, 0x02)?;
+    let after_n = der_skip(rsa)?;
+    let e = der_expect(after_n, 0x02)?;
+    Some((trim_int(n).to_vec(), trim_int(e).to_vec()))
+}
+
+fn trim_int(bytes: &[u8]) -> &[u8] {
+    if bytes.first() == Some(&0) {
+        &bytes[1..]
+    } else {
+        bytes
+    }
+}
+
+fn der_expect(data: &[u8], tag: u8) -> Option<&[u8]> {
+    if data.first() != Some(&tag) {
+        return None;
+    }
+    let (len, hdr) = der_len(&data[1..])?;
+    let start = 1 + hdr;
+    data.get(start..start + len)
+}
+
+fn der_skip(data: &[u8]) -> Option<&[u8]> {
+    let (_, hdr) = der_len(data.get(1..)?)?;
+    let len = {
+        let (len, _) = der_len(&data[1..])?;
+        len
+    };
+    let start = 1 + hdr;
+    data.get(start + len..)
+}
+
+fn der_len(data: &[u8]) -> Option<(usize, usize)> {
+    let first = *data.first()?;
+    if first < 0x80 {
+        return Some((first as usize, 1));
+    }
+    let n = (first & 0x7f) as usize;
+    if n == 0 || n > 3 || data.len() < 1 + n {
+        return None;
+    }
+    let mut len = 0usize;
+    for b in &data[1..1 + n] {
+        len = (len << 8) | (*b as usize);
+    }
+    Some((len, 1 + n))
 }
