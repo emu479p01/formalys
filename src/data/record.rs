@@ -4,7 +4,7 @@ use super::grants::{DataOp, DataPolicy};
 use super::hooks::{DataEvent, EventBus, NoEvents, NoHooks, TableHooks};
 use crate::access::Decision;
 use crate::meta::{FieldMeta, Registry, TableMeta, is_system_field};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 use std::path::Path;
@@ -311,12 +311,14 @@ impl<'a> Engine<'a> {
                     table.name, field.name
                 )));
             };
+            self.authorize_reference_read(target_meta)?;
             let Some(target) = self.load_plain(target_meta, id)? else {
                 return Err(DataError::Invalid(format!(
                     "{}.{} references a missing record",
                     table.name, field.name
                 )));
             };
+            self.assert_row_scope(target_meta, &target)?;
             if let Some(filters) = &reference.filters {
                 for filter in filters {
                     if !self.filter_matches(table, record, target_meta, &target, filter)? {
@@ -329,6 +331,16 @@ impl<'a> Engine<'a> {
             }
             if let Some(copies) = &reference.copy_fields {
                 for copy in copies {
+                    if target_meta
+                        .fields
+                        .iter()
+                        .any(|item| item.name == copy.from && item.is_encrypted())
+                    {
+                        return Err(DataError::Invalid(format!(
+                            "{}.{} cannot copy an encrypted field",
+                            table.name, field.name
+                        )));
+                    }
                     let value = target.get(&copy.from).cloned().unwrap_or(Value::Null);
                     record.insert(copy.to.clone(), value);
                 }
@@ -392,9 +404,11 @@ impl<'a> Engine<'a> {
                 let Some(meta) = self.registry.table(&reference.table) else {
                     return Ok(Value::Null);
                 };
+                self.authorize_reference_read(meta)?;
                 let Some(source_record) = self.load_plain(meta, id)? else {
                     return Ok(Value::Null);
                 };
+                self.assert_row_scope(meta, &source_record)?;
                 Ok(source_record
                     .get(lookup_field)
                     .cloned()
@@ -402,6 +416,14 @@ impl<'a> Engine<'a> {
             }
             _ => Ok(value.clone()),
         }
+    }
+
+    fn authorize_reference_read(&self, target: &TableMeta) -> Result<(), DataError> {
+        self.enter(&target.name, DataOp::Read)?;
+        if self.policy.owner {
+            self.finish_audit(&target.name, DataOp::Read)?;
+        }
+        Ok(())
     }
 
     fn assert_row_scope(&self, table: &TableMeta, record: &Record) -> Result<(), DataError> {
@@ -589,6 +611,9 @@ impl<'a> Engine<'a> {
                     .unwrap_or("restrict");
                 match behavior {
                     "restrict" => {
+                        if self.authorize_pending(&child.name, DataOp::Read).is_err() {
+                            return Err(DataError::Forbidden);
+                        }
                         return Err(DataError::Invalid(format!(
                             "Cannot delete {} {id}: {} record(s) in {}.{} still reference it",
                             table.name,
@@ -609,6 +634,7 @@ impl<'a> Engine<'a> {
                             let mut child_record = self
                                 .load_plain(child, child_id)?
                                 .ok_or(DataError::NotFound)?;
+                            self.assert_row_scope(child, &child_record)?;
                             let original = child_record.clone();
                             child_record.insert(field.name.clone(), Value::Null);
                             self.write_update(child, &mut child_record, &original)?;
@@ -620,6 +646,7 @@ impl<'a> Engine<'a> {
                             let child_record = self
                                 .load_plain(child, child_id)?
                                 .ok_or(DataError::NotFound)?;
+                            self.assert_row_scope(child, &child_record)?;
                             self.delete_record(child, &child_record, seen)?;
                         }
                     }
@@ -816,21 +843,20 @@ impl<'a> Engine<'a> {
                 && let Some(reference) = &field.reference
             {
                 let id = value.as_i64().unwrap_or(0);
-                let exists: Option<i64> = self
-                    .db
-                    .query_row(
-                        &format!("SELECT id FROM {} WHERE id = ?1", quote(&reference.table)?),
-                        params![id],
-                        |row| row.get(0),
-                    )
-                    .optional()
-                    .map_err(|_| DataError::Internal)?;
-                if exists.is_none() {
+                let Some(target_meta) = self.registry.table(&reference.table) else {
                     return Err(DataError::Invalid(format!(
                         "{}.{} references a missing record",
                         table.name, field.name
                     )));
-                }
+                };
+                self.authorize_reference_read(target_meta)?;
+                let Some(target) = self.load_plain(target_meta, id)? else {
+                    return Err(DataError::Invalid(format!(
+                        "{}.{} references a missing record",
+                        table.name, field.name
+                    )));
+                };
+                self.assert_row_scope(target_meta, &target)?;
             }
         }
         Ok(())

@@ -753,5 +753,126 @@ async fn c2_unknown_and_refused_tables_look_the_same() {
     assert!(refused.iter().all(|row| row.1 == "denied"));
 }
 
+#[tokio::test]
+async fn c4_copy_fields_and_restrict_follow_target_policy() {
+    let h = harness();
+    seed(
+        &h,
+        &[
+            json!({"kind":"app","name":"hr","models":[{"name":"Custom","layer":"CUS"}]}),
+            json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
+            json!({"kind":"table","name":"HR_Employee","app":"hr","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"},{"name":"secret","type":"string","encrypted":true},{"name":"dept","type":"string"}]}),
+            json!({"kind":"table","name":"SALES_Order","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"title","type":"string"},{"name":"employee","type":"reference","reference":{"table":"HR_Employee","copyFields":[{"from":"name","to":"title"}],"filters":[{"field":"dept","operator":"eq","value":"Sales"}]}},{"name":"note","type":"string"}]}),
+            json!({"kind":"table","name":"HR_Note","app":"hr","model":"Custom","layer":"CUS","fields":[{"name":"employee","type":"reference","reference":{"table":"HR_Employee","onDelete":"restrict"}}]}),
+            json!({"kind":"privilege","name":"SALES_Write","app":"sales","model":"Custom","layer":"CUS","tablePermissions":[{"table":"SALES_Order","read":true,"create":true,"update":true,"delete":true}]}),
+            json!({"kind":"role","name":"SALES_Writer","app":"sales","model":"Custom","layer":"CUS","privileges":["SALES_Write"]}),
+            json!({"kind":"privilege","name":"HR_DeleteEmp","app":"hr","model":"Custom","layer":"CUS","tablePermissions":[{"table":"HR_Employee","read":true,"delete":true}]}),
+            json!({"kind":"role","name":"HR_Deleter","app":"hr","model":"Custom","layer":"CUS","privileges":["HR_DeleteEmp"]}),
+        ],
+    )
+    .await;
+    let (_, employee) = send(
+        &h.app,
+        "POST",
+        "/api/data/HR_Employee",
+        Some(owner()),
+        Some(json!({"name":"Pat","secret":"ssn","dept":"Sales"})),
+    )
+    .await;
+    send(
+        &h.app,
+        "POST",
+        "/api/data/HR_Note",
+        Some(owner()),
+        Some(json!({"employee": employee["id"]})),
+    )
+    .await;
+    let db = Connection::open(h.dir.join("web.db")).unwrap();
+    db.execute(
+        "INSERT INTO FW_Account(id, email, display_name) VALUES(2,'member@example.test','Member')",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO FW_UserRole(account_id, role) VALUES(2,'SALES_Writer')",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO FW_AppAccess(account_id, app, can_open, can_customize) VALUES(2,'sales',1,0)",
+        [],
+    )
+    .unwrap();
+    let (status, created) = send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Order",
+        Some(member()),
+        Some(json!({"employee": employee["id"]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{created}");
+    assert!(!created.to_string().contains("Pat"));
+    assert!(!created.to_string().contains("ssn"));
+    let (status, missing) = send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Order",
+        Some(member()),
+        Some(json!({"employee": 999})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{missing}");
+    assert_eq!(missing, created);
+    let (_, order) = send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Order",
+        Some(owner()),
+        Some(json!({"employee": employee["id"]})),
+    )
+    .await;
+    db.execute(
+        "INSERT INTO FW_UserRole(account_id, role) VALUES(1,'SALES_Writer')",
+        [],
+    )
+    .ok();
+    let hr_writer = {
+        db.execute(
+            "INSERT INTO FW_Account(id, email, display_name) VALUES(3,'hr@example.test','HR')",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO FW_AppAccess(account_id, app, can_open, can_customize) VALUES(3,'hr',1,0)",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO FW_UserRole(account_id, role) VALUES(3,'HR_Deleter')",
+            [],
+        )
+        .unwrap();
+        Caller {
+            account_id: 3,
+            email: "hr@example.test".into(),
+            is_owner: false,
+            signed_in_at: 1,
+        }
+    };
+    let _ = order;
+    let (status, restricted) = send(
+        &h.app,
+        "DELETE",
+        &format!("/api/data/HR_Employee/{}", employee["id"]),
+        Some(hr_writer),
+        None,
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK, "{restricted}");
+    assert!(!restricted.to_string().contains("HR_Note"));
+    assert!(!restricted.to_string().contains("record(s)"));
+}
+
 #[allow(dead_code)]
 fn _keep(_: OwnerOnlyGrants) {}
