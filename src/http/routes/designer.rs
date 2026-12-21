@@ -4,8 +4,8 @@ use crate::auth::Caller;
 use crate::http::error::{ApiError, ApiResult};
 use crate::http::state::AppState;
 use crate::meta::{
-    self, ArtifactId, MetaStore, PreviewError, Registry, executable_diff, is_executable_kind,
-    metadata_revision, preview_change_set, same_identity, translation_diagnostics,
+    self, ArtifactId, MetaStore, PreviewError, Registry, is_executable_kind, is_security_kind,
+    metadata_revision, owner_only_diff, preview_change_set, same_identity, translation_diagnostics,
     validate_artifact,
 };
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
@@ -824,7 +824,7 @@ async fn validate_change_set(
                 }
             }
             let preview = preview_change_set(&stored, &body, allow_scripts);
-            if executable_diff(&stored, &preview.candidate_artifacts) && !caller.is_owner {
+            if owner_only_diff(&stored, &preview.candidate_artifacts) && !caller.is_owner {
                 return Err(ApiError::forbidden());
             }
             if !preview.valid {
@@ -894,7 +894,7 @@ async fn apply_change_set(
                     "Workspace changed; validate the change set again",
                 ));
             }
-            if executable_diff(&stored, &preview.candidate_artifacts) && !caller.is_owner {
+            if owner_only_diff(&stored, &preview.candidate_artifacts) && !caller.is_owner {
                 return Err(ApiError::forbidden());
             }
             if let Some(operations) = change_set.get("operations").and_then(Value::as_array) {
@@ -1434,7 +1434,7 @@ fn apply_candidate(
     before: Vec<Value>,
     after: Vec<Value>,
 ) -> ApiResult<()> {
-    if executable_diff(&before, &after) && !caller.is_owner {
+    if owner_only_diff(&before, &after) && !caller.is_owner {
         return Err(ApiError::forbidden());
     }
     meta::build_registry(&after).map_err(|errors| {
@@ -1492,7 +1492,10 @@ fn artifact_diff(before: &[Value], after: &[Value]) -> Vec<meta::ArtifactDiff> {
                 kind: id.kind.clone(),
                 name: id.name.clone(),
                 high_risk: Some(
-                    id.kind == "table" || id.kind == "app" || is_executable_kind(&id.kind),
+                    id.kind == "table"
+                        || id.kind == "app"
+                        || is_executable_kind(&id.kind)
+                        || is_security_kind(&id.kind),
                 ),
                 before: Some(json!({ "app": id.app, "model": id.model })),
                 after: None,
@@ -1511,7 +1514,7 @@ fn artifact_diff(before: &[Value], after: &[Value]) -> Vec<meta::ArtifactDiff> {
                 op: "create".into(),
                 kind: id.kind.clone(),
                 name: id.name.clone(),
-                high_risk: Some(is_executable_kind(&id.kind)),
+                high_risk: Some(is_executable_kind(&id.kind) || is_security_kind(&id.kind)),
                 before: None,
                 after: Some(json!({ "app": id.app, "model": id.model })),
             });

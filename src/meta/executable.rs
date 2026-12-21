@@ -4,7 +4,7 @@
 //! instance owner may add, change or delete them. Comparison uses the effective
 //! model layer from the app manifest and defaults omitted executionMode to
 //! transactional, so label-only edits are not treated as code changes.
-use super::types::{ArtifactId, is_executable_kind};
+use super::types::{ArtifactId, is_executable_kind, is_security_kind};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
@@ -161,4 +161,33 @@ pub fn executable_diff(before: &[Value], after: &[Value]) -> bool {
     let next = executable_states(after);
     let keys: HashSet<_> = previous.keys().chain(next.keys()).cloned().collect();
     keys.iter().any(|key| previous.get(key) != next.get(key))
+}
+
+fn security_states(artifacts: &[Value]) -> HashMap<String, (String, String)> {
+    let manifests = manifests(artifacts);
+    let mut states = HashMap::new();
+    for artifact in artifacts {
+        let kind = artifact.get("kind").and_then(Value::as_str).unwrap_or("");
+        if !is_security_kind(kind) {
+            continue;
+        }
+        states.insert(
+            executable_key(artifact),
+            (artifact.to_string(), resolved_layer(artifact, &manifests)),
+        );
+    }
+    states
+}
+
+/// True when a role, duty, privilege or one of their extensions changed.
+pub fn security_diff(before: &[Value], after: &[Value]) -> bool {
+    let previous = security_states(before);
+    let next = security_states(after);
+    let keys: HashSet<_> = previous.keys().chain(next.keys()).cloned().collect();
+    keys.iter().any(|key| previous.get(key) != next.get(key))
+}
+
+/// Executable or security metadata may be changed only by the Master Admin.
+pub fn owner_only_diff(before: &[Value], after: &[Value]) -> bool {
+    executable_diff(before, after) || security_diff(before, after)
 }

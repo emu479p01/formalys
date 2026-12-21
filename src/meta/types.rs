@@ -113,12 +113,23 @@ pub const EXTENSION_KINDS: &[&str] = &[
 ];
 pub const EXECUTABLE_KINDS: &[&str] =
     &["script", "scriptExtension", "function", "functionExtension"];
+pub const SECURITY_KINDS: &[&str] = &[
+    "privilege",
+    "privilegeExtension",
+    "duty",
+    "dutyExtension",
+    "role",
+    "roleExtension",
+];
 
 pub fn is_extension_kind(kind: &str) -> bool {
     EXTENSION_KINDS.contains(&kind)
 }
 pub fn is_executable_kind(kind: &str) -> bool {
     EXECUTABLE_KINDS.contains(&kind)
+}
+pub fn is_security_kind(kind: &str) -> bool {
+    SECURITY_KINDS.contains(&kind)
 }
 pub fn is_icon_name(value: &str) -> bool {
     ICON_NAMES.contains(&value)

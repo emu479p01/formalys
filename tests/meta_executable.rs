@@ -521,6 +521,89 @@ async fn customizer_reads_are_scoped_to_customize_and_depends_on() {
 }
 
 #[tokio::test]
+async fn customizer_cannot_change_security_metadata_or_reload() {
+    let h = harness();
+    seed(&h).await;
+    let privilege = json!({"kind":"privilege","name":"SALES_Read","app":"sales","model":"Custom","layer":"CUS","tablePermissions":[{"table":"SALES_Customer","read":true}]});
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        owner(),
+        Some(privilege.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        customizer(),
+        Some(json!({"kind":"privilege","name":"SALES_Write","app":"sales","model":"Custom","layer":"CUS","tablePermissions":[{"table":"SALES_Customer","read":true,"update":true}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    let (status, body) = send(
+        &h.app,
+        "PUT",
+        "/api/designer/artifacts/privilege/SALES_Read",
+        customizer(),
+        Some(json!({"kind":"privilege","name":"SALES_Read","app":"sales","model":"Custom","layer":"CUS","tablePermissions":[{"table":"SALES_Customer","read":true,"delete":true}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    let (_, snapshot) = send(&h.app, "GET", "/api/designer/snapshot", customizer(), None).await;
+    let change = json!({
+        "version": 1,
+        "baseRevision": snapshot["revision"],
+        "source": "designer",
+        "operations": [{"op":"upsert","kind":"role","name":"SALES_Admin","artifact":{"kind":"role","name":"SALES_Admin","app":"sales","model":"Custom","layer":"CUS","privileges":["SALES_Read"]}}]
+    });
+    let (status, preview) = send(
+        &h.app,
+        "POST",
+        "/api/designer/change-sets/validate",
+        customizer(),
+        Some(change),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{preview}");
+
+    let (status, body) = send(
+        &h.app,
+        "PUT",
+        "/api/designer/artifacts/model/sales/Custom",
+        customizer(),
+        Some(json!({"layer":"DEV","label":"Custom"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    let (status, body) = send(
+        &h.app,
+        "DELETE",
+        "/api/designer/artifacts/model/sales/Custom",
+        customizer(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/designer/reload",
+        customizer(),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+}
+
+#[tokio::test]
 async fn form_cannot_bind_unknown_or_foreign_function_action() {
     let h = harness();
     seed(&h).await;
