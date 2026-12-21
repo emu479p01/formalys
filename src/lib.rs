@@ -8,6 +8,7 @@ pub mod meta;
 pub mod origin;
 mod package;
 pub mod schema;
+pub mod server;
 mod store;
 pub use store::Store;
 
