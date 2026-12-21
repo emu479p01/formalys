@@ -1,0 +1,463 @@
+//! Persistence, per-account previews and atomic apply.
+use super::changeset::ChangeSetPreview;
+use super::registry::{ApplyHook, Registry};
+use super::types::*;
+use super::validate::build_registry;
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
+use serde_json::Value;
+use sha2::Digest;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock, Weak};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+static STORES: Mutex<Option<HashMap<PathBuf, Weak<MetaStore>>>> = Mutex::new(None);
+type CustomizeGrantKey = (PathBuf, i64, String);
+static TEST_CUSTOMIZE: Mutex<Option<HashMap<CustomizeGrantKey, bool>>> = Mutex::new(None);
+
+/// Test-only Customize grant used until P5 persists Open/Customize.
+pub fn inject_customize_grant(state_dir: &Path, account_id: i64, app: &str) {
+    let mut guard = TEST_CUSTOMIZE.lock().unwrap_or_else(|err| err.into_inner());
+    let map = guard.get_or_insert_with(HashMap::new);
+    map.insert((state_dir.to_path_buf(), account_id, app.to_string()), true);
+}
+
+pub fn has_injected_customize(state_dir: &Path, account_id: i64, app: &str) -> bool {
+    let guard = TEST_CUSTOMIZE.lock().unwrap_or_else(|err| err.into_inner());
+    guard
+        .as_ref()
+        .and_then(|map| map.get(&(state_dir.to_path_buf(), account_id, app.to_string())))
+        .copied()
+        .unwrap_or(false)
+}
+
+fn store_key(state_dir: &Path) -> PathBuf {
+    state_dir
+        .canonicalize()
+        .unwrap_or_else(|_| state_dir.to_path_buf())
+}
+
+/// Per-instance metadata store. Keyed by the canonical state directory so tests
+/// that boot isolated servers do not share previews or snapshots. Entries are
+/// weak so a dropped AppState releases the store.
+pub fn store_for(state_dir: &Path) -> Arc<MetaStore> {
+    let mut guard = STORES.lock().unwrap_or_else(|err| err.into_inner());
+    let map = guard.get_or_insert_with(HashMap::new);
+    let key = store_key(state_dir);
+    if let Some(existing) = map.get(&key).and_then(Weak::upgrade) {
+        return existing;
+    }
+    let store = Arc::new(MetaStore::new());
+    map.insert(key, Arc::downgrade(&store));
+    store
+}
+
+const PREVIEW_TTL: Duration = Duration::from_secs(10 * 60);
+const PREVIEW_LIMIT: usize = 3;
+
+struct StoredPreview {
+    id: String,
+    account_id: i64,
+    expires_at: Instant,
+    change_set: Value,
+    preview: ChangeSetPreview,
+}
+
+/// Process-local metadata state for one instance.
+pub struct MetaStore {
+    snapshot: RwLock<Arc<Registry>>,
+    loaded: AtomicBool,
+    previews: Mutex<Vec<StoredPreview>>,
+    hooks: Mutex<Vec<Arc<dyn ApplyHook>>>,
+}
+
+impl Default for MetaStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MetaStore {
+    pub fn new() -> Self {
+        Self {
+            snapshot: RwLock::new(Arc::new(Registry::empty())),
+            loaded: AtomicBool::new(false),
+            previews: Mutex::new(Vec::new()),
+            hooks: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub fn snapshot(&self) -> Arc<Registry> {
+        self.snapshot
+            .read()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone()
+    }
+
+    pub fn register_hook(&self, hook: Arc<dyn ApplyHook>) {
+        self.hooks
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .push(hook);
+    }
+
+    pub fn load(&self, db: &Connection) -> rusqlite::Result<Vec<Value>> {
+        load_artifacts(db)
+    }
+
+    pub fn rebuild(&self, db: &Connection) -> Result<Arc<Registry>, Vec<RegistryError>> {
+        let artifacts = self.load(db).map_err(|error| {
+            vec![RegistryError {
+                kind: "store".into(),
+                name: "FW_Artifact".into(),
+                error: error.to_string(),
+            }]
+        })?;
+        let registry = if artifacts.is_empty() {
+            Registry::empty()
+        } else {
+            build_registry(&artifacts)?
+        };
+        let snapshot = Arc::new(registry);
+        *self.snapshot.write().unwrap_or_else(|err| err.into_inner()) = snapshot.clone();
+        self.loaded.store(true, Ordering::SeqCst);
+        Ok(snapshot)
+    }
+
+    /// Load the snapshot once. Later reads reuse the committed snapshot.
+    pub fn ensure_loaded(&self, db: &Connection) -> Result<Arc<Registry>, Vec<RegistryError>> {
+        if self.loaded.load(Ordering::SeqCst) {
+            return Ok(self.snapshot());
+        }
+        self.rebuild(db)
+    }
+
+    fn now() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+    }
+
+    fn prune(previews: &mut Vec<StoredPreview>) {
+        let now = Instant::now();
+        previews.retain(|item| item.expires_at > now);
+    }
+
+    pub fn remember_preview(
+        &self,
+        account_id: i64,
+        change_set: Value,
+        preview: ChangeSetPreview,
+    ) -> (String, String) {
+        let mut previews = self.previews.lock().unwrap_or_else(|err| err.into_inner());
+        Self::prune(&mut previews);
+        let owned: Vec<usize> = previews
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.account_id == account_id)
+            .map(|(index, _)| index)
+            .collect();
+        if owned.len() >= PREVIEW_LIMIT {
+            previews.remove(owned[0]);
+        }
+        let id = format!("{:032x}", getrandom_u128());
+        let expires_unix = Self::now() + PREVIEW_TTL.as_secs();
+        previews.push(StoredPreview {
+            id: id.clone(),
+            account_id,
+            expires_at: Instant::now() + PREVIEW_TTL,
+            change_set,
+            preview,
+        });
+        (id, iso8601(expires_unix))
+    }
+
+    pub fn take_preview(
+        &self,
+        preview_id: &str,
+        account_id: i64,
+    ) -> Result<(Value, ChangeSetPreview), PreviewError> {
+        let mut previews = self.previews.lock().unwrap_or_else(|err| err.into_inner());
+        Self::prune(&mut previews);
+        let Some(index) = previews.iter().position(|item| item.id == preview_id) else {
+            return Err(PreviewError::Expired);
+        };
+        if previews[index].account_id != account_id {
+            return Err(PreviewError::Foreign);
+        }
+        let item = previews.remove(index);
+        Ok((item.change_set, item.preview))
+    }
+
+    pub fn peek_preview(
+        &self,
+        preview_id: &str,
+        account_id: i64,
+    ) -> Result<(Value, ChangeSetPreview), PreviewError> {
+        let mut previews = self.previews.lock().unwrap_or_else(|err| err.into_inner());
+        Self::prune(&mut previews);
+        let Some(item) = previews.iter().find(|item| item.id == preview_id) else {
+            return Err(PreviewError::Expired);
+        };
+        if item.account_id != account_id {
+            return Err(PreviewError::Foreign);
+        }
+        Ok((item.change_set.clone(), item.preview.clone()))
+    }
+
+    pub fn drop_preview(&self, preview_id: &str) {
+        let mut previews = self.previews.lock().unwrap_or_else(|err| err.into_inner());
+        previews.retain(|item| item.id != preview_id);
+    }
+
+    /// Persist candidate artifacts, run hooks, write audit and bump revision.
+    /// On any failure the transaction rolls back and the live snapshot stays.
+    pub fn apply(
+        &self,
+        db: &mut Connection,
+        account_id: i64,
+        source: &str,
+        change_set: &Value,
+        preview: &ChangeSetPreview,
+    ) -> Result<String, ApplyError> {
+        self.ensure_loaded(db).map_err(ApplyError::Registry)?;
+        let before = self.snapshot();
+        let after = build_registry(&preview.candidate_artifacts).map_err(ApplyError::Registry)?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(ApplyError::Database)?;
+        let stored = load_artifacts(&tx).map_err(ApplyError::Database)?;
+        if super::changeset::metadata_revision(&stored) != preview.base_revision {
+            return Err(ApplyError::StaleRevision);
+        }
+        persist_artifacts(&tx, &preview.candidate_artifacts).map_err(ApplyError::Database)?;
+        record_orphans(&tx, preview).map_err(ApplyError::Database)?;
+        {
+            let hooks = self.hooks.lock().unwrap_or_else(|err| err.into_inner());
+            for hook in hooks.iter() {
+                hook.apply(&tx, &before, &after).map_err(ApplyError::Hook)?;
+            }
+        }
+        tx.execute(
+            "INSERT INTO FW_ChangeSetAudit(account_id, source, base_revision, next_revision, description, change_set_json, result_json)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                account_id,
+                source,
+                preview.base_revision,
+                preview.next_revision,
+                change_set.get("description").and_then(Value::as_str),
+                redact_audit_payload(change_set).to_string(),
+                serde_json::json!({"diff": preview.diff, "schemaEffects": preview.schema_effects}).to_string(),
+            ],
+        )
+        .map_err(ApplyError::Database)?;
+        tx.execute(
+            "INSERT INTO FW_Audit(account_id, app, operation, revision, outcome) VALUES(?1, ?2, 'metadata.apply', (SELECT revision FROM FW_Revision WHERE id=1) + 1, 'success')",
+            params![account_id, audit_app(change_set, preview)],
+        )
+        .map_err(ApplyError::Database)?;
+        tx.execute(
+            "UPDATE FW_Revision SET revision = revision + 1 WHERE id = 1",
+            [],
+        )
+        .map_err(ApplyError::Database)?;
+        tx.commit().map_err(ApplyError::Database)?;
+        *self.snapshot.write().unwrap_or_else(|err| err.into_inner()) = Arc::new(after);
+        self.loaded.store(true, Ordering::SeqCst);
+        Ok(preview.next_revision.clone())
+    }
+}
+
+#[derive(Debug)]
+pub enum PreviewError {
+    Expired,
+    Foreign,
+}
+
+#[derive(Debug)]
+pub enum ApplyError {
+    Database(rusqlite::Error),
+    Registry(Vec<RegistryError>),
+    Hook(String),
+    StaleRevision,
+}
+
+fn load_artifacts(db: &Connection) -> rusqlite::Result<Vec<Value>> {
+    let mut stmt = db.prepare("SELECT json FROM FW_Artifact ORDER BY kind, name, app, model")?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+    let mut artifacts = Vec::new();
+    for row in rows {
+        if let Ok(value) = serde_json::from_str(&row?) {
+            artifacts.push(value);
+        }
+    }
+    Ok(artifacts)
+}
+
+fn persist_artifacts(tx: &Transaction<'_>, artifacts: &[Value]) -> rusqlite::Result<()> {
+    let mut existing = tx.prepare("SELECT kind, name, app, model, json FROM FW_Artifact")?;
+    let stored: Vec<(String, String, String, String, String)> = existing
+        .query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        })?
+        .collect::<Result<_, _>>()?;
+    drop(existing);
+    let keep: Vec<ArtifactId> = artifacts.iter().filter_map(ArtifactId::of).collect();
+    for (kind, name, app, model, json) in stored {
+        if serde_json::from_str::<Value>(&json).is_err() {
+            continue;
+        }
+        if !keep
+            .iter()
+            .any(|id| id.kind == kind && id.name == name && id.app == app && id.model == model)
+        {
+            tx.execute(
+                "DELETE FROM FW_Artifact WHERE kind = ?1 AND name = ?2 AND app = ?3 AND model = ?4",
+                params![kind, name, app, model],
+            )?;
+        }
+    }
+    for artifact in artifacts {
+        let Some(id) = ArtifactId::of(artifact) else {
+            continue;
+        };
+        let layer = artifact.get("layer").and_then(Value::as_str);
+        tx.execute(
+            "INSERT INTO FW_Artifact(kind, name, app, model, layer, json) VALUES(?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(kind, name, app, model) DO UPDATE SET layer=excluded.layer, json=excluded.json",
+            params![id.kind, id.name, id.app, id.model, layer, artifact.to_string()],
+        )?;
+    }
+    Ok(())
+}
+
+fn record_orphans(tx: &Transaction<'_>, preview: &ChangeSetPreview) -> rusqlite::Result<()> {
+    for effect in &preview.schema_effects {
+        if effect.effect_type == "orphan-table" {
+            let app = preview.diff.iter().find_map(|item| {
+                if item.op == "delete" && item.kind == "table" && item.name == effect.target {
+                    item.before
+                        .as_ref()
+                        .and_then(|before| before.get("app"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                } else {
+                    None
+                }
+            });
+            tx.execute(
+                "INSERT OR IGNORE INTO FW_OrphanTable(name, app) VALUES(?1, ?2)",
+                params![effect.target, app],
+            )?;
+        }
+        if effect.effect_type == "create-table" {
+            tx.execute(
+                "DELETE FROM FW_OrphanTable WHERE name = ?1",
+                params![effect.target],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn audit_app(change_set: &Value, preview: &ChangeSetPreview) -> Option<String> {
+    change_set
+        .get("operations")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .find_map(|operation| {
+            operation.get("artifact").and_then(|artifact| {
+                let app = if artifact.get("kind").and_then(Value::as_str) == Some("app") {
+                    artifact.get("name").and_then(Value::as_str)
+                } else {
+                    artifact.get("app").and_then(Value::as_str)
+                };
+                app.map(str::to_string)
+            })
+        })
+        .or_else(|| {
+            preview.diff.iter().find_map(|item| {
+                item.before
+                    .as_ref()
+                    .or(item.after.as_ref())
+                    .and_then(|placement| placement.get("app"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+        })
+}
+
+fn redact_audit_payload(value: &Value) -> Value {
+    match value {
+        Value::Array(items) => Value::Array(items.iter().map(redact_audit_payload).collect()),
+        Value::Object(map) => {
+            let mut out = serde_json::Map::new();
+            for (key, item) in map {
+                if key == "code"
+                    && let Some(code) = item.as_str()
+                {
+                    out.insert(
+                        "code".into(),
+                        serde_json::json!({
+                            "sha256": format!("{:x}", sha2::Sha256::digest(code.as_bytes())),
+                            "bytes": code.len(),
+                        }),
+                    );
+                    continue;
+                }
+                if key == "dataBase64"
+                    && let Some(data) = item.as_str()
+                {
+                    out.insert(
+                        "dataBase64".into(),
+                        serde_json::json!({
+                            "sha256": format!("{:x}", sha2::Sha256::digest(data.as_bytes())),
+                            "bytes": data.len(),
+                        }),
+                    );
+                    continue;
+                }
+                out.insert(key.clone(), redact_audit_payload(item));
+            }
+            Value::Object(out)
+        }
+        other => other.clone(),
+    }
+}
+
+fn iso8601(secs: u64) -> String {
+    let days = (secs / 86400) as i64;
+    let tod = secs % 86400;
+    let z = days + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = (z - era * 146097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.000Z",
+        tod / 3600,
+        (tod % 3600) / 60,
+        tod % 60
+    )
+}
+
+fn getrandom_u128() -> u128 {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).expect("preview id");
+    u128::from_le_bytes(bytes)
+}

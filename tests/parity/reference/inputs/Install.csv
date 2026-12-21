@@ -1,19 +1,15 @@
 ﻿Kit,Env,Mode,Before sign-in,After setup and restart,Business objects,After provisioning,Status
-Home,DEV,local,one owner via password file; separate code flow starts pending,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
-Home,DEV,access,pending; reject wrong email and race two claims,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
-Home,DEV,oidc,pending; reject wrong email and race two claims,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
-Home,UAT,local,one owner via password file; separate code flow starts pending,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
-Home,UAT,access,pending; reject wrong email and race two claims,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
-Home,UAT,oidc,pending; reject wrong email and race two claims,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
-Home,PROD,local,one owner via password file; separate code flow starts pending,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
-Home,PROD,access,pending; reject wrong email and race two claims,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
-Home,PROD,oidc,pending; reject wrong email and race two claims,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
-Compose,DEV,local,one owner via password file; separate code flow starts pending,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
-Compose,DEV,access,pending; reject wrong email and race two claims,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
-Compose,DEV,oidc,pending; reject wrong email and race two claims,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
-Compose,UAT,local,one owner via password file; separate code flow starts pending,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
-Compose,UAT,access,pending; reject wrong email and race two claims,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
-Compose,UAT,oidc,pending; reject wrong email and race two claims,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
-Compose,PROD,local,one owner via password file; separate code flow starts pending,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
-Compose,PROD,access,pending; reject wrong email and race two claims,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
-Compose,PROD,oidc,pending; reject wrong email and race two claims,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
+Home,DEV,password-file,one owner via password file,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
+Home,DEV,setup-code,pending setup code; reused expired and guessed codes fail,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
+Home,UAT,password-file,one owner via password file,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
+Home,UAT,setup-code,pending setup code; reused expired and guessed codes fail,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
+Home,PROD,password-file,one owner via password file,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
+Home,PROD,setup-code,pending setup code; reused expired and guessed codes fail,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
+Compose,DEV,password-file,one owner via password file,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
+Compose,DEV,setup-code,pending setup code; reused expired and guessed codes fail,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
+Compose,UAT,password-file,one owner via password file,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
+Compose,UAT,setup-code,pending setup code; reused expired and guessed codes fail,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
+Compose,PROD,password-file,one owner via password file,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
+Compose,PROD,setup-code,pending setup code; reused expired and guessed codes fail,exactly one owner; setup closed,0 apps/forms/rows/demo keys,"permitted record write succeeds, denied write fails",pending
+Home,DEV,sso-policy,after install owner tests and enables Access or OIDC against a loopback issuer,password sign-in still works; SSO sessions end when policy is off,0 apps/forms/rows/demo keys,linked identity signs in; unlinked identity is refused without account disclosure,pending
+Home,DEV,sso-link,after install owner allows one link or the person links after password confirm,issuer+subject identifies the person; email equality alone never links,0 apps/forms/rows/demo keys,unlink ends SSO sessions,pending

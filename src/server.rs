@@ -3,13 +3,13 @@ use crate::{
     access::Environment,
     auth::{
         crypto::{self, hash_password, hash_setup_code, normalize_email, password_ok},
-        store::{self, Mode},
+        store::{self},
     },
     http::{app, state::*},
     origin,
     schema::{self, Instance},
 };
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use serde_json::json;
 use std::{
     fs::{self, File, OpenOptions},
@@ -19,6 +19,8 @@ use std::{
 };
 
 const USAGE: &str = "formalys-web instance init|check|serve|setup-code|recover-owner ...";
+#[cfg(unix)]
+const O_NOFOLLOW: i32 = 0x20000;
 
 pub async fn instance(args: &[String]) -> Result<(), (u8, String)> {
     let Some(cmd) = args.first().map(String::as_str) else {
@@ -43,9 +45,9 @@ pub fn command(args: &[String]) -> Result<String, (u8, String)> {
     };
     match cmd {
         "init" => init(&args[1..]),
-        "check" => check_cmd(&args[1..]).map(|()| String::new()),
+        "check" => check_cmd(&args[1..]),
         "setup-code" => setup_code(&args[1..]),
-        "recover-owner" => recover_owner(&args[1..]).map(|()| String::new()),
+        "recover-owner" => recover_owner(&args[1..]),
         "serve" => Err((2, "serve is not a synchronous command".into())),
         _ => Err((2, USAGE.into())),
     }
@@ -57,20 +59,14 @@ struct InitArgs {
     env: String,
     origin: String,
     owner_email: String,
-    mode: Mode,
     password_file: Option<PathBuf>,
     setup_code: bool,
-    access_issuer: Option<String>,
-    access_aud: Option<String>,
-    oidc_issuer: Option<String>,
-    oidc_client_id: Option<String>,
-    oidc_secret_file: Option<PathBuf>,
 }
 
 fn init(args: &[String]) -> Result<String, (u8, String)> {
     let parsed = parse_init(args)?;
     refuse_unrecognized(&parsed.state_dir)?;
-    if parsed.state_dir.exists()
+    if path_exists(&parsed.state_dir)?
         && parsed
             .state_dir
             .read_dir()
@@ -85,41 +81,28 @@ fn init(args: &[String]) -> Result<String, (u8, String)> {
             ),
         ));
     }
-    fs::create_dir_all(&parsed.state_dir)
-        .map_err(|_| (1, "could not create state directory".into()))?;
-    set_private_dir(&parsed.state_dir)?;
-    let lock = acquire_lock(&parsed.state_dir, true)?;
-    let db_path = parsed.state_dir.join("web.db");
-    let password_hash = if parsed.mode == Mode::Local {
-        if let Some(path) = &parsed.password_file {
-            let password = read_secret_file(path)?;
-            if !password_ok(&password) {
-                return Err((1, "password must be at least 12 characters".into()));
-            }
-            Some(hash_password(&password).map_err(|_| (1, "could not hash password".into()))?)
-        } else {
-            None
+    let password_hash = if let Some(path) = &parsed.password_file {
+        let password = read_secret_file(path)?;
+        if !password_ok(&password) {
+            return Err((1, "password must be at least 12 characters".into()));
         }
+        Some(hash_password(&password).map_err(|_| (1, "could not hash password".into()))?)
     } else {
         None
     };
-    let setup_plain = if parsed.mode == Mode::Local && parsed.setup_code {
+    let setup_plain = if parsed.setup_code {
         Some(crypto::generate_setup_code().map_err(|_| (1, "entropy unavailable".into()))?)
     } else {
         None
     };
     let setup_hash = setup_plain.as_ref().map(|c| hash_setup_code(c));
-    let oidc_secret = if let Some(path) = &parsed.oidc_secret_file {
-        Some(read_secret_file(path)?)
-    } else {
-        None
-    };
+    fs::create_dir_all(&parsed.state_dir)
+        .map_err(|_| (1, "could not create state directory".into()))?;
+    refuse_symlink(&parsed.state_dir)?;
+    set_private_dir(&parsed.state_dir)?;
+    let lock = acquire_lock(&parsed.state_dir, true)?;
+    let db_path = parsed.state_dir.join("web.db");
     let owner_email = parsed.owner_email.clone();
-    let mode = parsed.mode;
-    let access_issuer = parsed.access_issuer.clone();
-    let access_aud = parsed.access_aud.clone();
-    let oidc_issuer = parsed.oidc_issuer.clone();
-    let oidc_client_id = parsed.oidc_client_id.clone();
     let instance = parsed.instance.clone();
     let env = parsed.env.clone();
     let origin = parsed.origin.clone();
@@ -132,21 +115,16 @@ fn init(args: &[String]) -> Result<String, (u8, String)> {
         },
         |tx| {
             tx.execute(
-                "INSERT INTO FW_AuthConfig(id, mode, owner_email, access_issuer, access_aud, oidc_issuer, oidc_client_id, oidc_secret) VALUES(1,?,?,?,?,?,?,?)",
-                params![
-                    mode.as_str(),
-                    owner_email,
-                    access_issuer,
-                    access_aud,
-                    oidc_issuer,
-                    oidc_client_id,
-                    oidc_secret
-                ],
+                "INSERT INTO FW_AuthConfig(id, owner_email) VALUES(1,?)",
+                params![owner_email],
             )?;
             if let Some(hash) = &password_hash {
                 tx.execute(
                     "INSERT INTO FW_Account(email, display_name) VALUES(?,?)",
-                    params![owner_email, owner_email.split('@').next().unwrap_or(&owner_email)],
+                    params![
+                        owner_email,
+                        owner_email.split('@').next().unwrap_or(&owner_email)
+                    ],
                 )?;
                 let account_id = tx.last_insert_rowid();
                 tx.execute(
@@ -162,12 +140,12 @@ fn init(args: &[String]) -> Result<String, (u8, String)> {
                     .as_ref()
                     .map(|_| crypto::now() + crypto::SETUP_TTL_SECS);
                 tx.execute(
-                    "INSERT INTO FW_PendingClaim(id, email, setup_hash, setup_expires_at, setup_failures) VALUES(1,?,?,?,0)",
+                    "INSERT INTO FW_PendingSetup(id, email, setup_hash, setup_expires_at, setup_failures) VALUES(1,?,?,?,0)",
                     params![owner_email, setup_hash, expires],
                 )?;
             }
             tx.execute(
-                "INSERT INTO FW_AuthAudit(account_id, operation, outcome) VALUES(NULL, 'instance.init', 'success')",
+                "INSERT INTO FW_AuthAudit(account_id, via, operation, outcome) VALUES(NULL, NULL, 'instance.init', 'success')",
                 [],
             )?;
             tx.execute(
@@ -183,12 +161,9 @@ fn init(args: &[String]) -> Result<String, (u8, String)> {
         "instance": parsed.instance,
         "env": parsed.env,
         "origin": parsed.origin,
-        "mode": parsed.mode.as_str()
+        "signIn": "password"
     });
-    write_private(
-        &parsed.state_dir.join("instance.json"),
-        marker.to_string().as_bytes(),
-    )?;
+    write_ready_marker(&parsed.state_dir, marker.to_string().as_bytes())?;
     drop(lock);
     Ok(setup_plain.unwrap_or_default())
 }
@@ -199,14 +174,8 @@ fn parse_init(args: &[String]) -> Result<InitArgs, (u8, String)> {
     let mut env = None;
     let mut origin = None;
     let mut owner_email = None;
-    let mut mode = None;
     let mut password_file = None;
     let mut setup_code = false;
-    let mut access_issuer = None;
-    let mut access_aud = None;
-    let mut oidc_issuer = None;
-    let mut oidc_client_id = None;
-    let mut oidc_secret_file = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -215,7 +184,6 @@ fn parse_init(args: &[String]) -> Result<InitArgs, (u8, String)> {
             "--env" => env = Some(need(args, i, "--env")?.to_string()),
             "--origin" => origin = Some(need(args, i, "--origin")?.to_string()),
             "--owner-email" => owner_email = Some(need(args, i, "--owner-email")?.to_string()),
-            "--mode" => mode = Some(need(args, i, "--mode")?.to_string()),
             "--password-file" => {
                 password_file = Some(PathBuf::from(need(args, i, "--password-file")?))
             }
@@ -224,16 +192,15 @@ fn parse_init(args: &[String]) -> Result<InitArgs, (u8, String)> {
                 i += 1;
                 continue;
             }
-            "--access-issuer" => {
-                access_issuer = Some(need(args, i, "--access-issuer")?.to_string())
-            }
-            "--access-aud" => access_aud = Some(need(args, i, "--access-aud")?.to_string()),
-            "--oidc-issuer" => oidc_issuer = Some(need(args, i, "--oidc-issuer")?.to_string()),
-            "--oidc-client-id" => {
-                oidc_client_id = Some(need(args, i, "--oidc-client-id")?.to_string())
-            }
-            "--oidc-secret-file" => {
-                oidc_secret_file = Some(PathBuf::from(need(args, i, "--oidc-secret-file")?))
+            "--mode" | "--access-issuer" | "--access-aud" | "--oidc-issuer"
+            | "--oidc-client-id" | "--oidc-secret-file" => {
+                return Err((
+                    2,
+                    format!(
+                        "removed setting {}; installation uses email and password only",
+                        args[i]
+                    ),
+                ));
             }
             other => return Err((2, format!("unknown setting {other}"))),
         }
@@ -244,7 +211,6 @@ fn parse_init(args: &[String]) -> Result<InitArgs, (u8, String)> {
     let env = env.ok_or((2, "missing setting --env".into()))?;
     let origin = origin.ok_or((2, "missing setting --origin".into()))?;
     let owner_email = owner_email.ok_or((2, "missing setting --owner-email".into()))?;
-    let mode_text = mode.ok_or((2, "missing setting --mode".into()))?;
     if crate::validate_identifier(&instance).is_err() {
         return Err((2, "invalid setting --instance".into()));
     }
@@ -256,32 +222,8 @@ fn parse_init(args: &[String]) -> Result<InitArgs, (u8, String)> {
     }
     let owner_email =
         normalize_email(&owner_email).ok_or((2, "invalid setting --owner-email".into()))?;
-    let mode = Mode::parse(&mode_text).ok_or((2, "invalid setting --mode".into()))?;
-    match mode {
-        Mode::Local => {
-            if password_file.is_some() == setup_code {
-                return Err((2, "missing setting --password-file or --setup-code".into()));
-            }
-        }
-        Mode::Access => {
-            if access_issuer.as_deref().unwrap_or("").is_empty() {
-                return Err((2, "missing setting --access-issuer".into()));
-            }
-            if access_aud.as_deref().unwrap_or("").is_empty() {
-                return Err((2, "missing setting --access-aud".into()));
-            }
-        }
-        Mode::Oidc => {
-            if oidc_issuer.as_deref().unwrap_or("").is_empty() {
-                return Err((2, "missing setting --oidc-issuer".into()));
-            }
-            if oidc_client_id.as_deref().unwrap_or("").is_empty() {
-                return Err((2, "missing setting --oidc-client-id".into()));
-            }
-            if oidc_secret_file.is_none() {
-                return Err((2, "missing setting --oidc-secret-file".into()));
-            }
-        }
+    if password_file.is_some() == setup_code {
+        return Err((2, "missing setting --password-file or --setup-code".into()));
     }
     Ok(InitArgs {
         state_dir,
@@ -289,14 +231,8 @@ fn parse_init(args: &[String]) -> Result<InitArgs, (u8, String)> {
         env,
         origin,
         owner_email,
-        mode,
         password_file,
         setup_code,
-        access_issuer,
-        access_aud,
-        oidc_issuer,
-        oidc_client_id,
-        oidc_secret_file,
     })
 }
 
@@ -307,18 +243,35 @@ fn need<'a>(args: &'a [String], i: usize, flag: &str) -> Result<&'a str, (u8, St
         .ok_or((2, format!("missing setting {flag}")))
 }
 
-fn check_cmd(args: &[String]) -> Result<(), (u8, String)> {
+fn check_cmd(args: &[String]) -> Result<String, (u8, String)> {
     let dir = flag_dir(args)?;
-    check_state(&dir).map_err(|e| (1, e))
+    check_state(&dir).map_err(|e| (1, e))?;
+    let db = open_db(&dir.join("web.db")).map_err(|_| (1, "could not open database".into()))?;
+    let owners: i64 = db
+        .query_row("SELECT count(*) FROM FW_InstanceOwner", [], |r| r.get(0))
+        .map_err(|_| (1, "state is not a valid 1.0 instance".into()))?;
+    let pending =
+        store::pending_setup(&db).map_err(|_| (1, "state is not a valid 1.0 instance".into()))?;
+    if owners == 1 {
+        Ok("owner: present".into())
+    } else if pending.as_ref().is_some_and(|p| p.setup_hash.is_some()) {
+        Ok("owner: pending\nsetup-code: pending".into())
+    } else {
+        Ok("owner: pending".into())
+    }
 }
 
 pub fn check_state(dir: &Path) -> Result<(), String> {
     refuse_unrecognized(dir).map_err(|e| e.1)?;
+    refuse_symlink(dir).map_err(|e| e.1)?;
     let marker = dir.join("instance.json");
     let db_path = dir.join("web.db");
-    if !marker.is_file() || !db_path.is_file() {
+    refuse_symlink(&marker).map_err(|e| e.1)?;
+    refuse_symlink(&db_path).map_err(|e| e.1)?;
+    if !is_regular_file(&marker) || !is_regular_file(&db_path) {
         return Err("state is not a valid 1.0 instance".into());
     }
+    validate_marker(&marker)?;
     let db = open_db(&db_path).map_err(|_| "state is not a valid 1.0 instance".to_string())?;
     let version: i64 = db
         .query_row("PRAGMA user_version", [], |r| r.get(0))
@@ -330,12 +283,31 @@ pub fn check_state(dir: &Path) -> Result<(), String> {
         .query_row("SELECT count(*) FROM FW_InstanceOwner", [], |r| r.get(0))
         .map_err(|_| "state is not a valid 1.0 instance".to_string())?;
     let pending: i64 = db
-        .query_row("SELECT count(*) FROM FW_PendingClaim", [], |r| r.get(0))
+        .query_row("SELECT count(*) FROM FW_PendingSetup", [], |r| r.get(0))
         .map_err(|_| "state is not a valid 1.0 instance".to_string())?;
     if !((owners == 1 && pending == 0) || (owners == 0 && pending == 1)) {
-        return Err("instance must have exactly one owner or a pending claim".into());
+        return Err("instance must have exactly one owner or a pending setup".into());
     }
     if store::load_config(&db).ok().flatten().is_none() {
+        return Err("state is not a valid 1.0 instance".into());
+    }
+    Ok(())
+}
+
+fn validate_marker(path: &Path) -> Result<(), String> {
+    let text =
+        fs::read_to_string(path).map_err(|_| "state is not a valid 1.0 instance".to_string())?;
+    let value: serde_json::Value =
+        serde_json::from_str(&text).map_err(|_| "state is not a valid 1.0 instance".to_string())?;
+    let schema = value.get("schema").and_then(|v| v.as_i64());
+    let instance = value.get("instance").and_then(|v| v.as_str());
+    let env = value.get("env").and_then(|v| v.as_str());
+    let origin = value.get("origin").and_then(|v| v.as_str());
+    if schema != Some(schema::VERSION)
+        || instance.is_none_or(|s| s.is_empty())
+        || !matches!(env, Some("DEV" | "UAT" | "PROD"))
+        || origin.is_none_or(|s| crate::origin::parse_origin(s).is_none())
+    {
         return Err("state is not a valid 1.0 instance".into());
     }
     Ok(())
@@ -344,55 +316,83 @@ pub fn check_state(dir: &Path) -> Result<(), String> {
 fn setup_code(args: &[String]) -> Result<String, (u8, String)> {
     let dir = flag_dir(args)?;
     check_state(&dir).map_err(|e| (1, e))?;
-    let db = open_db(&dir.join("web.db")).map_err(|_| (1, "could not open database".into()))?;
-    let config = store::load_config(&db)
-        .map_err(|_| (1, "could not read identity settings".into()))?
-        .ok_or((1, "state is not a valid 1.0 instance".into()))?;
-    if config.mode != Mode::Local {
-        return Err((1, "setup codes apply only in local mode".into()));
-    }
+    let mut db = open_db(&dir.join("web.db")).map_err(|_| (1, "could not open database".into()))?;
     let pending =
-        store::pending_setup(&db).map_err(|_| (1, "could not read pending claim".into()))?;
+        store::pending_setup(&db).map_err(|_| (1, "could not read pending setup".into()))?;
     if pending.is_none() {
-        return Err((1, "the owner claim is not pending".into()));
+        return Err((1, "the owner setup is not pending".into()));
     }
     let code = crypto::generate_setup_code().map_err(|_| (1, "entropy unavailable".into()))?;
-    db.execute(
-        "UPDATE FW_PendingClaim SET setup_hash=?, setup_expires_at=?, setup_failures=0 WHERE id=1",
-        params![
-            hash_setup_code(&code),
-            crypto::now() + crypto::SETUP_TTL_SECS
-        ],
-    )
-    .map_err(|_| (1, "could not store setup code".into()))?;
-    store::audit(&db, None, "setup.code", "success");
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| (1, "could not store setup code".into()))?;
+    let updated = tx
+        .execute(
+            "UPDATE FW_PendingSetup SET setup_hash=?, setup_expires_at=?, setup_failures=0 WHERE id=1",
+            params![
+                hash_setup_code(&code),
+                crypto::now() + crypto::SETUP_TTL_SECS
+            ],
+        )
+        .map_err(|_| (1, "could not store setup code".into()))?;
+    if updated != 1 {
+        return Err((1, "the owner setup is not pending".into()));
+    }
+    store::audit(&tx, None, "setup.code", "success");
+    tx.commit()
+        .map_err(|_| (1, "could not store setup code".into()))?;
     Ok(code)
 }
 
-fn recover_owner(args: &[String]) -> Result<(), (u8, String)> {
+fn recover_owner(args: &[String]) -> Result<String, (u8, String)> {
     let mut state_dir = None;
     let mut owner_email = None;
+    let mut password_file = None;
+    let mut setup_code = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--state-dir" => state_dir = Some(PathBuf::from(need(args, i, "--state-dir")?)),
             "--owner-email" => owner_email = Some(need(args, i, "--owner-email")?.to_string()),
+            "--password-file" => {
+                password_file = Some(PathBuf::from(need(args, i, "--password-file")?))
+            }
+            "--setup-code" => {
+                setup_code = true;
+                i += 1;
+                continue;
+            }
             other => return Err((2, format!("unknown setting {other}"))),
         }
         i += 2;
     }
+    if password_file.is_some() && setup_code {
+        return Err((2, "use either --password-file or --setup-code".into()));
+    }
     let dir = state_dir.ok_or((2, "missing setting --state-dir".into()))?;
     let email = owner_email.ok_or((2, "missing setting --owner-email".into()))?;
     let email = normalize_email(&email).ok_or((2, "invalid setting --owner-email".into()))?;
+    let password_hash = if let Some(path) = &password_file {
+        let password = read_secret_file(path)?;
+        if !password_ok(&password) {
+            return Err((1, "password must be at least 12 characters".into()));
+        }
+        Some(hash_password(&password).map_err(|_| (1, "could not hash password".into()))?)
+    } else {
+        None
+    };
     check_state(&dir).map_err(|e| (1, e))?;
     let _lock = acquire_lock(&dir, false)?;
     let mut db = open_db(&dir.join("web.db")).map_err(|_| (1, "could not open database".into()))?;
-    let config = store::load_config(&db)
-        .map_err(|_| (1, "could not read identity settings".into()))?
-        .ok_or((1, "state is not a valid 1.0 instance".into()))?;
+    let setup_plain = if setup_code {
+        Some(crypto::generate_setup_code().map_err(|_| (1, "entropy unavailable".into()))?)
+    } else {
+        None
+    };
     let tx = db
         .transaction()
         .map_err(|_| (1, "could not recover owner".into()))?;
+    store::clear_all_login_locks(&tx).map_err(|_| (1, "could not recover owner".into()))?;
     tx.execute(
         "UPDATE FW_AuthConfig SET owner_email=? WHERE id=1",
         [&email],
@@ -402,51 +402,70 @@ fn recover_owner(args: &[String]) -> Result<(), (u8, String)> {
         .map_err(|_| (1, "could not recover owner".into()))?
         .is_some()
     {
-        tx.execute("UPDATE FW_PendingClaim SET email=? WHERE id=1", [&email])
+        tx.execute("UPDATE FW_PendingSetup SET email=? WHERE id=1", [&email])
             .map_err(|_| (1, "could not recover owner".into()))?;
-    } else if let Some(owner_id) =
-        store::owner_account_id(&tx).map_err(|_| (1, "could not recover owner".into()))?
-    {
-        if config.mode == Mode::Local {
-            if let Some(existing) = store::account_by_email(&tx, &email)
-                .map_err(|_| (1, "could not recover owner".into()))?
-            {
-                tx.execute(
-                    "UPDATE FW_InstanceOwner SET account_id=? WHERE id=1",
-                    [existing.id],
-                )
-                .map_err(|_| (1, "could not recover owner".into()))?;
-                store::delete_account_sessions(&tx, owner_id)
-                    .map_err(|_| (1, "could not recover owner".into()))?;
-                store::delete_account_sessions(&tx, existing.id)
-                    .map_err(|_| (1, "could not recover owner".into()))?;
-            } else {
-                tx.execute(
-                    "UPDATE FW_Account SET email=? WHERE id=?",
-                    params![email, owner_id],
-                )
-                .map_err(|_| (1, "could not recover owner".into()))?;
-                store::delete_account_sessions(&tx, owner_id)
-                    .map_err(|_| (1, "could not recover owner".into()))?;
-            }
-        } else {
-            tx.execute("DELETE FROM FW_Session", [])
-                .map_err(|_| (1, "could not recover owner".into()))?;
-            tx.execute("DELETE FROM FW_Identity WHERE account_id=?", [owner_id])
-                .map_err(|_| (1, "could not recover owner".into()))?;
-            tx.execute("DELETE FROM FW_InstanceOwner WHERE id=1", [])
-                .map_err(|_| (1, "could not recover owner".into()))?;
+        if let Some(code) = &setup_plain {
             tx.execute(
-                "INSERT INTO FW_PendingClaim(id, email, setup_hash, setup_expires_at, setup_failures) VALUES(1,?,NULL,NULL,0)",
-                [&email],
+                "UPDATE FW_PendingSetup SET setup_hash=?, setup_expires_at=?, setup_failures=0 WHERE id=1",
+                params![hash_setup_code(code), crypto::now() + crypto::SETUP_TTL_SECS],
             )
             .map_err(|_| (1, "could not recover owner".into()))?;
         }
+    } else if let Some(owner_id) =
+        store::owner_account_id(&tx).map_err(|_| (1, "could not recover owner".into()))?
+    {
+        if setup_plain.is_some() {
+            return Err((
+                1,
+                "setup codes apply only while owner setup is pending".into(),
+            ));
+        }
+        let target_id = if let Some(existing) = store::account_by_email(&tx, &email)
+            .map_err(|_| (1, "could not recover owner".into()))?
+        {
+            tx.execute("UPDATE FW_Account SET enabled=1 WHERE id=?", [existing.id])
+                .map_err(|_| (1, "could not recover owner".into()))?;
+            tx.execute(
+                "UPDATE FW_InstanceOwner SET account_id=? WHERE id=1",
+                [existing.id],
+            )
+            .map_err(|_| (1, "could not recover owner".into()))?;
+            existing.id
+        } else {
+            tx.execute(
+                "UPDATE FW_Account SET email=?, enabled=1 WHERE id=?",
+                params![email, owner_id],
+            )
+            .map_err(|_| (1, "could not recover owner".into()))?;
+            owner_id
+        };
+        if let Some(hash) = &password_hash {
+            tx.execute(
+                "INSERT INTO FW_Credential(account_id, password_hash) VALUES(?,?)
+                 ON CONFLICT(account_id) DO UPDATE SET password_hash=excluded.password_hash",
+                params![target_id, hash],
+            )
+            .map_err(|_| (1, "could not recover owner".into()))?;
+        } else if store::credential_hash(&tx, target_id)
+            .map_err(|_| (1, "could not recover owner".into()))?
+            .is_none()
+        {
+            return Err((
+                1,
+                "recovered owner has no password; pass --password-file".into(),
+            ));
+        }
+        store::delete_account_sessions(&tx, owner_id)
+            .map_err(|_| (1, "could not recover owner".into()))?;
+        store::delete_account_sessions(&tx, target_id)
+            .map_err(|_| (1, "could not recover owner".into()))?;
+        tx.execute("DELETE FROM FW_Session", [])
+            .map_err(|_| (1, "could not recover owner".into()))?;
     }
     store::audit(&tx, None, "owner.recover", "success");
     tx.commit()
         .map_err(|_| (1, "could not recover owner".into()))?;
-    Ok(())
+    Ok(setup_plain.unwrap_or_default())
 }
 
 async fn serve(args: &[String]) -> Result<(), (u8, String)> {
@@ -487,7 +506,7 @@ async fn serve(args: &[String]) -> Result<(), (u8, String)> {
     );
     axum_server::tls_rustls::bind_rustls(addr, config)
         .first_request_timeout(Duration::from_secs(10))
-        .serve(app::build(state).into_make_service())
+        .serve(app::build(state).into_make_service_with_connect_info::<std::net::SocketAddr>())
         .await
         .map_err(|_| (1, "HTTPS server failed".into()))?;
     Ok(())
@@ -528,16 +547,45 @@ fn flag_dir(args: &[String]) -> Result<PathBuf, (u8, String)> {
     }
 }
 
+fn path_exists(path: &Path) -> Result<bool, (u8, String)> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err((1, format!("could not inspect {}", path.display()))),
+    }
+}
+
+fn refuse_symlink(path: &Path) -> Result<(), (u8, String)> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            Err((1, format!("refusing symlink at {}", path.display())))
+        }
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err((1, format!("could not inspect {}", path.display()))),
+    }
+}
+
+fn is_regular_file(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|m| m.file_type().is_file())
+        .unwrap_or(false)
+}
+
 fn refuse_unrecognized(dir: &Path) -> Result<(), (u8, String)> {
-    if !dir.exists() {
+    if !path_exists(dir)? {
         return Ok(());
     }
-    if !dir.is_dir() {
+    refuse_symlink(dir)?;
+    let meta = fs::symlink_metadata(dir)
+        .map_err(|_| (1, format!("{} is not a state directory", dir.display())))?;
+    if !meta.is_dir() {
         return Err((1, format!("{} is not a state directory", dir.display())));
     }
     let legacy = ["current.json", "alice-designer.key"];
     for name in legacy {
-        if dir.join(name).exists() {
+        let path = dir.join(name);
+        if path_exists(&path)? {
             return Err((
                 1,
                 format!("refusing legacy state in {}: found {name}", dir.display()),
@@ -545,17 +593,17 @@ fn refuse_unrecognized(dir: &Path) -> Result<(), (u8, String)> {
         }
     }
     let db = dir.join("web.db");
-    if db.exists() && !dir.join("instance.json").exists() {
+    if path_exists(&db)? && !path_exists(&dir.join("instance.json"))? {
         return Err((1, format!("refusing legacy database in {}", dir.display())));
     }
-    if dir.join("instance.json").exists() {
+    if path_exists(&dir.join("instance.json"))? {
         return Ok(());
     }
     let nonempty = dir
         .read_dir()
         .map(|mut d| d.next().is_some())
         .unwrap_or(true);
-    if nonempty && !db.exists() {
+    if nonempty && !path_exists(&db)? {
         return Err((
             1,
             format!(
@@ -569,6 +617,7 @@ fn refuse_unrecognized(dir: &Path) -> Result<(), (u8, String)> {
 
 fn acquire_lock(dir: &Path, create: bool) -> Result<File, (u8, String)> {
     let path = dir.join("instance.lock");
+    refuse_symlink(&path)?;
     let mut options = OpenOptions::new();
     options.read(true).write(true);
     if create {
@@ -578,6 +627,7 @@ fn acquire_lock(dir: &Path, create: bool) -> Result<File, (u8, String)> {
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
+        options.custom_flags(O_NOFOLLOW);
     }
     let file = options
         .open(&path)
@@ -592,12 +642,24 @@ fn open_db(path: &Path) -> rusqlite::Result<Connection> {
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
-    db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;")?;
+    db.execute_batch(
+        "PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=5000;",
+    )?;
     Ok(db)
 }
 
 fn read_secret_file(path: &Path) -> Result<String, (u8, String)> {
-    let file = File::open(path).map_err(|_| (1, "could not read secret file".into()))?;
+    refuse_symlink(path)?;
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(O_NOFOLLOW);
+    }
+    let file = options
+        .open(path)
+        .map_err(|_| (1, "could not read secret file".into()))?;
     let mut buf = String::new();
     file.take(4096)
         .read_to_string(&mut buf)
@@ -609,24 +671,36 @@ fn read_secret_file(path: &Path) -> Result<String, (u8, String)> {
     Ok(value)
 }
 
-fn write_private(path: &Path, bytes: &[u8]) -> Result<(), (u8, String)> {
+fn write_ready_marker(dir: &Path, bytes: &[u8]) -> Result<(), (u8, String)> {
+    let tmp = dir.join("instance.json.tmp");
+    let dest = dir.join("instance.json");
+    refuse_symlink(&tmp)?;
+    refuse_symlink(&dest)?;
+    let _ = fs::remove_file(&tmp);
     let mut options = OpenOptions::new();
     options.create_new(true).write(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
+        options.custom_flags(O_NOFOLLOW);
     }
     let mut file = options
-        .open(path)
+        .open(&tmp)
         .map_err(|_| (1, "could not write ready marker".into()))?;
     file.write_all(bytes)
         .and_then(|_| file.sync_all())
+        .map_err(|_| (1, "could not write ready marker".into()))?;
+    drop(file);
+    fs::rename(&tmp, &dest).map_err(|_| (1, "could not write ready marker".into()))?;
+    File::open(dir)
+        .and_then(|d| d.sync_all())
         .map_err(|_| (1, "could not write ready marker".into()))?;
     Ok(())
 }
 
 fn set_private_dir(path: &Path) -> Result<(), (u8, String)> {
+    refuse_symlink(path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
