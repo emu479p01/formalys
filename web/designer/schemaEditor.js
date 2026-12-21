@@ -2,8 +2,14 @@
  * Schema-driven artifact property editor powered directly by EMU-schema.json
  * (loaded from GET /api/designer/capabilities -> schemas.artifact).
  *
- * Guarantees that EVERY property of ALL 27 kinds in EMU-schema.json can be
- * inspected and edited with structured controls (never JSON-only).
+ * P12 #2 & #17 fixes:
+ *  - Mixed `anyOf` schemas (e.g. view filter `value`: scalar | array | {parameter})
+ *    render a branch-type selector and preserve the exact JSON type of untouched values.
+ *  - Tuple `items: [...]` schemas (e.g. report `page.margins: [n, n, n, n]`)
+ *    render fixed typed slots (numbers stay numbers, never coerced to strings).
+ *  - Required enum selects include an explicit empty choice when the draft value is
+ *    unset, so the UI never pretends an option is selected while draft is undefined.
+ *  - Zero hardcoded English strings (all UI chrome goes through locales).
  */
 
 import { el, clearNode } from '../core/dom.js';
@@ -25,6 +31,74 @@ function resolveEnumValues(schema) {
   return null;
 }
 
+/**
+ * Flattens nested `anyOf` branches (e.g. view.filters[].value has anyOf[anyOf[string,number,boolean,null], array, {parameter}]).
+ */
+export function flattenAnyOfBranches(schema) {
+  if (!schema || !Array.isArray(schema.anyOf)) return null;
+  if (resolveEnumValues(schema)) return null;
+  const out = [];
+  for (const branch of schema.anyOf) {
+    if (branch && Array.isArray(branch.anyOf) && !resolveEnumValues(branch)) {
+      out.push(...flattenAnyOfBranches(branch));
+    } else if (branch && typeof branch === 'object') {
+      out.push(branch);
+    }
+  }
+  return out.length > 1 ? out : null;
+}
+
+export function detectMatchingBranch(branches, value) {
+  if (value === undefined) return 0;
+  if (value === null) {
+    const idx = branches.findIndex((b) => b.type === 'null');
+    if (idx >= 0) return idx;
+  }
+  if (typeof value === 'boolean') {
+    const idx = branches.findIndex((b) => b.type === 'boolean');
+    if (idx >= 0) return idx;
+  }
+  if (typeof value === 'number') {
+    const idx = branches.findIndex((b) => b.type === 'number' || b.type === 'integer');
+    if (idx >= 0) return idx;
+  }
+  if (typeof value === 'string') {
+    const idx = branches.findIndex((b) => b.type === 'string' && (!b.const || b.const === value));
+    if (idx >= 0) return idx;
+  }
+  if (Array.isArray(value)) {
+    const idx = branches.findIndex((b) => b.type === 'array');
+    if (idx >= 0) return idx;
+  }
+  if (value && typeof value === 'object') {
+    const keys = Object.keys(value);
+    // Prefer object branch whose required keys are all present
+    const exact = branches.findIndex((b) => {
+      if (b.type !== 'object' && !b.properties) return false;
+      const req = b.required || [];
+      return req.every((r) => keys.includes(r));
+    });
+    if (exact >= 0) return exact;
+    const anyObj = branches.findIndex((b) => b.type === 'object' || b.properties);
+    if (anyObj >= 0) return anyObj;
+  }
+  return 0;
+}
+
+function branchLabel(branch, idx) {
+  if (branch.type === 'string') return t('ui.designer.editor.valueKind.text');
+  if (branch.type === 'number' || branch.type === 'integer') return t('ui.designer.editor.valueKind.number');
+  if (branch.type === 'boolean') return t('ui.designer.editor.valueKind.boolean');
+  if (branch.type === 'null') return t('ui.designer.editor.valueKind.null');
+  if (branch.type === 'array') return t('ui.designer.editor.valueKind.list');
+  if (branch.type === 'object' || branch.properties) {
+    if (branch.properties?.parameter) return t('ui.designer.editor.valueKind.parameter');
+    const req = (branch.required || []).join(', ');
+    return req ? `{ ${req} }` : t('ui.designer.editor.slotLabel', { num: idx + 1 });
+  }
+  return t('ui.designer.editor.slotLabel', { num: idx + 1 });
+}
+
 function primaryType(schema) {
   if (!schema || typeof schema !== 'object') return 'string';
   if (Array.isArray(schema.type)) {
@@ -33,20 +107,24 @@ function primaryType(schema) {
   if (typeof schema.type === 'string') return schema.type;
   if (schema.properties || schema.additionalProperties) return 'object';
   if (schema.items) return 'array';
-  if (Array.isArray(schema.anyOf)) {
-    const nonNull = schema.anyOf.find((b) => b && b.type && b.type !== 'null');
-    if (nonNull) return primaryType(nonNull);
-  }
   return 'string';
 }
 
 function defaultForSchema(schema) {
   const enums = resolveEnumValues(schema);
   if (enums && enums.length) return enums[0];
+  const branches = flattenAnyOfBranches(schema);
+  if (branches) return defaultForSchema(branches[0]);
   const kind = primaryType(schema);
+  if (kind === 'null') return null;
   if (kind === 'boolean') return false;
   if (kind === 'integer' || kind === 'number') return 0;
-  if (kind === 'array') return [];
+  if (kind === 'array') {
+    if (Array.isArray(schema.items)) {
+      return schema.items.map((itemSchema) => defaultForSchema(itemSchema));
+    }
+    return [];
+  }
   if (kind === 'object') {
     const obj = {};
     if (schema?.properties) {
@@ -76,7 +154,7 @@ export function renderSchemaEditor({ schema, draft, readOnly = false, onChange }
     root.appendChild(
       el('p', {
         className: 'muted-text',
-        text: 'Schema metadata unavailable for this kind. Use the Design or Advanced JSON tab.',
+        text: t('ui.designer.schemaUnavailable'),
       }),
     );
     return root;
@@ -109,12 +187,18 @@ export function renderSchemaEditor({ schema, draft, readOnly = false, onChange }
 
 function renderPropertyField({ propName, propSchema, value, required, readOnly, pathPrefix, onUpdate }) {
   const enumVals = resolveEnumValues(propSchema);
-  const type = primaryType(propSchema);
+  const branches = flattenAnyOfBranches(propSchema);
   const labelText = `${humanizeProp(propName)}${required ? ' *' : ''}`;
   const testId = `schema-prop-${pathPrefix.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
 
-  // Enum / const dropdown
+  // Mixed `anyOf` branch picker (P12 #2)
+  if (branches) {
+    return renderAnyOfField({ propName, branches, value, labelText, required, readOnly, pathPrefix, onUpdate });
+  }
+
+  // Enum / const dropdown (P12 #17: explicit empty choice when unset so UI never fakes a selection)
   if (enumVals) {
+    const isUnset = value === undefined || value === null || !enumVals.some((v) => String(v) === String(value));
     const sel = el('select', {
       className: 'select',
       disabled: readOnly,
@@ -129,19 +213,35 @@ function renderPropertyField({ propName, propSchema, value, required, readOnly, 
         onUpdate(matched !== undefined ? matched : raw);
       },
     }, [
-      !required ? el('option', { value: '', text: '—' }) : null,
+      !required || isUnset
+        ? el('option', {
+            value: '',
+            text: required ? t('ui.designer.editor.selectRequired') : '—',
+            selected: isUnset,
+          })
+        : null,
       ...enumVals.map((opt) =>
         el('option', {
           value: String(opt),
           text: String(opt),
-          selected: value !== undefined && String(value) === String(opt),
+          selected: !isUnset && String(value) === String(opt),
         }),
       ),
     ]);
-    sel.value = value !== undefined && value !== null ? String(value) : '';
+    sel.value = isUnset ? '' : String(value);
     return el('div', { className: 'field' }, [
       el('label', { text: labelText }),
       sel,
+    ]);
+  }
+
+  const type = primaryType(propSchema);
+
+  // Null branch
+  if (type === 'null') {
+    return el('div', { className: 'field' }, [
+      el('label', { text: labelText }),
+      el('span', { className: 'muted-text mono', text: t('ui.designer.editor.valueKind.null') }),
     ]);
   }
 
@@ -207,39 +307,129 @@ function renderPropertyField({ propName, propSchema, value, required, readOnly, 
     ]);
   }
 
-  // Array
+  // Array (tuple items OR homogeneous list)
   if (type === 'array') {
+    if (Array.isArray(propSchema.items)) {
+      return renderTupleField({ propSchema, value, labelText, readOnly, pathPrefix, onUpdate });
+    }
     return renderArrayField({ propName, propSchema, value, labelText, readOnly, pathPrefix, onUpdate });
   }
 
-  // Object (known properties OR key-value map via additionalProperties)
+  // Object
   if (type === 'object') {
     return renderObjectField({ propName, propSchema, value, labelText, readOnly, pathPrefix, onUpdate });
   }
 
-  // Fallback structured string input
-  const fallback = el('input', {
-    type: 'text',
-    className: 'input mono',
-    disabled: readOnly,
-    value: value !== undefined ? JSON.stringify(value) : '',
-    onChange: () => {
-      try {
-        onUpdate(fallback.value ? JSON.parse(fallback.value) : undefined);
-      } catch {
-        onUpdate(fallback.value);
-      }
-    },
-  });
   return el('div', { className: 'field' }, [
     el('label', { text: labelText }),
-    fallback,
+    el('span', { className: 'muted-text mono', text: value !== undefined ? JSON.stringify(value) : '—' }),
+  ]);
+}
+
+function renderAnyOfField({ propName, branches, value, labelText, required, readOnly, pathPrefix, onUpdate }) {
+  let activeIdx = detectMatchingBranch(branches, value);
+  let curValue = value;
+  const host = el('div', { className: 'schema-object-box', 'data-testid': `schema-anyof-${pathPrefix.replace(/[^a-zA-Z0-9_-]/g, '_')}` });
+
+  const redraw = () => {
+    clearNode(host);
+    const branchSel = el('select', {
+      className: 'select',
+      disabled: readOnly,
+      'aria-label': `${labelText} — ${t('ui.designer.editor.anyOfType')}`,
+      'data-testid': `schema-anyof-select-${pathPrefix.replace(/[^a-zA-Z0-9_-]/g, '_')}`,
+      onChange: () => {
+        activeIdx = Number(branchSel.value);
+        curValue = defaultForSchema(branches[activeIdx]);
+        onUpdate(curValue);
+        redraw();
+      },
+    }, branches.map((b, i) => el('option', { value: String(i), text: branchLabel(b, i), selected: i === activeIdx })));
+    branchSel.value = String(activeIdx);
+
+    const activeBranch = branches[activeIdx];
+    const editorNode = renderPropertyField({
+      propName,
+      propSchema: activeBranch,
+      value: curValue,
+      required,
+      readOnly,
+      pathPrefix: `${pathPrefix}_b${activeIdx}`,
+      onUpdate: (nv) => {
+        curValue = nv;
+        onUpdate(nv);
+      },
+    });
+
+    host.appendChild(
+      el('div', { className: 'form-stack-tight' }, [
+        el('div', { className: 'field' }, [
+          el('label', { text: `${labelText} (${t('ui.designer.editor.anyOfType')})` }),
+          branchSel,
+        ]),
+        editorNode,
+      ]),
+    );
+  };
+
+  redraw();
+  return host;
+}
+
+/**
+ * Fixed-slot tuple editor (e.g. report `page.margins: [number, number, number, number]`).
+ * Preserves exact slot types (numbers stay numbers, P12 #2).
+ */
+function renderTupleField({ propSchema, value, labelText, readOnly, pathPrefix, onUpdate }) {
+  const slotSchemas = propSchema.items;
+  let tuple = Array.isArray(value)
+    ? [...value]
+    : slotSchemas.map((s) => defaultForSchema(s));
+  while (tuple.length < slotSchemas.length) {
+    tuple.push(defaultForSchema(slotSchemas[tuple.length]));
+  }
+
+  const grid = el('div', { className: 'form-grid' });
+  slotSchemas.forEach((slotSchema, idx) => {
+    const slotType = primaryType(slotSchema);
+    const input = el('input', {
+      type: slotType === 'number' || slotType === 'integer' ? 'number' : 'text',
+      step: slotType === 'integer' ? '1' : 'any',
+      className: 'input',
+      disabled: readOnly,
+      value: tuple[idx] !== undefined && tuple[idx] !== null ? String(tuple[idx]) : '',
+      'data-testid': `schema-tuple-${pathPrefix.replace(/[^a-zA-Z0-9_-]/g, '_')}-${idx}`,
+      onInput: () => {
+        const next = [...tuple];
+        if (slotType === 'number' || slotType === 'integer') {
+          const n = Number(input.value);
+          if (Number.isNaN(n)) return;
+          next[idx] = n;
+        } else {
+          next[idx] = input.value;
+        }
+        tuple = next;
+        onUpdate(next);
+      },
+    });
+    grid.appendChild(
+      el('div', { className: 'field' }, [
+        el('label', { text: t('ui.designer.editor.slotLabel', { num: idx + 1 }) }),
+        input,
+      ]),
+    );
+  });
+
+  return el('div', { className: 'schema-object-box' }, [
+    el('strong', { className: 'schema-obj-title', text: labelText }),
+    grid,
   ]);
 }
 
 function renderArrayField({ propSchema, value, labelText, readOnly, pathPrefix, onUpdate }) {
   const items = Array.isArray(value) ? value : [];
   const itemSchema = propSchema.items || { type: 'string' };
+  const itemBranches = flattenAnyOfBranches(itemSchema);
   const itemType = primaryType(itemSchema);
   const host = el('div', { className: 'schema-array-box' });
 
@@ -318,7 +508,31 @@ function renderArrayField({ propSchema, value, labelText, readOnly, pathPrefix, 
           ])
         : null;
 
-      if (itemType === 'object' && itemSchema.properties) {
+      if (itemBranches) {
+        host.appendChild(
+          el('div', { className: 'schema-item-card' }, [
+            el('div', { className: 'schema-item-head' }, [
+              el('span', { className: 'muted-text mono', text: `#${idx + 1}` }),
+              rowActions,
+            ]),
+            renderAnyOfField({
+              propName: String(idx + 1),
+              branches: itemBranches,
+              value: entry,
+              labelText: `#${idx + 1}`,
+              required: false,
+              readOnly,
+              pathPrefix: `${pathPrefix}_${idx}`,
+              onUpdate: (nv) => {
+                const next = [...list];
+                next[idx] = nv;
+                value = next;
+                onUpdate(next);
+              },
+            }),
+          ]),
+        );
+      } else if (itemType === 'object' && itemSchema.properties) {
         const cardBody = el('div', { className: 'form-grid' });
         const reqSet = new Set(itemSchema.required || []);
         for (const [k, subSchema] of Object.entries(itemSchema.properties)) {
@@ -354,12 +568,19 @@ function renderArrayField({ propSchema, value, labelText, readOnly, pathPrefix, 
       } else {
         const input = el('input', {
           type: itemType === 'number' || itemType === 'integer' ? 'number' : 'text',
+          step: itemType === 'integer' ? '1' : 'any',
           className: 'input',
           disabled: readOnly,
           value: entry !== undefined && entry !== null ? String(entry) : '',
           onInput: () => {
             const next = [...list];
-            next[idx] = itemType === 'number' || itemType === 'integer' ? Number(input.value) : input.value;
+            if (itemType === 'number' || itemType === 'integer') {
+              const n = Number(input.value);
+              if (Number.isNaN(n)) return;
+              next[idx] = n;
+            } else {
+              next[idx] = input.value;
+            }
             value = next;
             onUpdate(next);
           },

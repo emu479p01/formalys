@@ -8,6 +8,8 @@ export const LAYERS = ['SYS', 'ISV', 'LOC', 'DEV', 'CUS'];
 
 export const LAYER_ORDER = Object.fromEntries(LAYERS.map((l, i) => [l, i]));
 
+export const VALID_FIELD_NAME_RE = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
+
 export const ICON_NAMES = [
   'app',
   'grid',
@@ -89,11 +91,62 @@ export const EXTENSION_KINDS = [
 
 export const ARTIFACT_KINDS = [...BASE_KINDS, ...EXTENSION_KINDS];
 
+/**
+ * 6 plain-language categories for creating any of the 26 non-app artifact kinds.
+ */
+export const KIND_GROUPS = [
+  {
+    id: 'data',
+    labelKey: 'ui.designer.kindGroup.data',
+    base: ['table', 'enum', 'view', 'dataEntity'],
+    extensions: ['tableExtension', 'enumExtension', 'viewExtension', 'dataEntityExtension'],
+  },
+  {
+    id: 'pages',
+    labelKey: 'ui.designer.kindGroup.pages',
+    base: ['form'],
+    extensions: ['formExtension'],
+  },
+  {
+    id: 'navigation',
+    labelKey: 'ui.designer.kindGroup.navigation',
+    base: ['menu'],
+    extensions: ['menuExtension'],
+  },
+  {
+    id: 'access',
+    labelKey: 'ui.designer.kindGroup.access',
+    base: ['role', 'duty', 'privilege'],
+    extensions: ['roleExtension', 'dutyExtension', 'privilegeExtension'],
+  },
+  {
+    id: 'logic',
+    labelKey: 'ui.designer.kindGroup.logic',
+    base: ['function', 'script', 'translation'],
+    extensions: ['functionExtension', 'scriptExtension'],
+  },
+  {
+    id: 'reports',
+    labelKey: 'ui.designer.kindGroup.reports',
+    base: ['report', 'chart'],
+    extensions: ['chartExtension'],
+  },
+];
+
 export const EXECUTABLE_KINDS = new Set([
   'script',
   'scriptExtension',
   'function',
   'functionExtension',
+]);
+
+export const SECURITY_KINDS = new Set([
+  'role',
+  'duty',
+  'privilege',
+  'roleExtension',
+  'dutyExtension',
+  'privilegeExtension',
 ]);
 
 export const EXT_TARGET_FIELD = {
@@ -173,12 +226,26 @@ export const KIND_BADGE_MAP = {
   chartExtension: '+CHT',
 };
 
+export function kindLabel(kind, translateFn) {
+  const key = `ui.designer.kind.${kind}`;
+  const resolved = translateFn(key);
+  return resolved === key ? String(kind || '') : resolved;
+}
+
 export function isExtensionKind(kind) {
   return Object.prototype.hasOwnProperty.call(EXT_TARGET_FIELD, kind);
 }
 
 export function isExecutableKind(kind) {
   return EXECUTABLE_KINDS.has(kind);
+}
+
+export function isSecurityKind(kind) {
+  return SECURITY_KINDS.has(kind);
+}
+
+export function isValidFieldName(name) {
+  return VALID_FIELD_NAME_RE.test(String(name || '').trim());
 }
 
 export function metadataNamePart(value) {
@@ -200,6 +267,17 @@ export function namePrefix(app) {
 }
 
 /**
+ * Ensures a technical artifact name carries the app prefix without ever double-prefixing.
+ */
+export function ensureAppPrefix(app, rawName) {
+  const trimmed = String(rawName || '').trim();
+  const prefix = namePrefix(app);
+  if (!trimmed || !prefix) return trimmed;
+  if (trimmed.startsWith(prefix)) return trimmed;
+  return `${prefix}${trimmed}`;
+}
+
+/**
  * Canonical extension name: `{APP}_{cleanModel}_{target}_Extension`.
  */
 export function canonicalExtensionName(app, model, target) {
@@ -211,6 +289,79 @@ export function canExtendLayer(sourceLayer, targetLayer) {
   const src = LAYER_ORDER[sourceLayer] ?? 0;
   const tgt = LAYER_ORDER[targetLayer || 'SYS'] ?? 0;
   return src > tgt;
+}
+
+/**
+ * Converts a human label into a PascalCase ASCII identifier stem.
+ */
+export function labelToPascal(label) {
+  const words = String(label || '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .split(/[^a-zA-Z0-9]+/)
+    .filter(Boolean);
+  if (words.length === 0) return '';
+  const joined = words
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join('');
+  return /^[0-9]/.test(joined) ? `Item${joined}` : joined;
+}
+
+/**
+ * Suggests a valid lowercase app slug from a human display name.
+ */
+export function suggestSlugFromLabel(label) {
+  const slug = String(label || '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40);
+  if (!slug) return '';
+  return /^[a-z]/.test(slug) ? slug : `app-${slug}`;
+}
+
+/**
+ * Suggests a valid camelCase technical field name from a human field label.
+ */
+export function suggestFieldNameFromLabel(label) {
+  const pascal = labelToPascal(label);
+  if (!pascal) return '';
+  const camel = pascal.charAt(0).toLowerCase() + pascal.slice(1);
+  return VALID_FIELD_NAME_RE.test(camel) ? camel : '';
+}
+
+const KIND_DEFAULT_SUFFIX = {
+  form: 'Form',
+  menu: 'Menu',
+  view: 'View',
+  chart: 'Chart',
+  report: 'Report',
+  dataEntity: 'Entity',
+  privilege: 'Privilege',
+  duty: 'Duty',
+  role: 'Role',
+  script: 'Script',
+};
+
+/**
+ * Suggests a valid prefixed technical name from a business label (C9).
+ * Never requires the user to type the app prefix manually.
+ */
+export function suggestTechnicalNameFromLabel(kind, label, app, model = '', target = '') {
+  if (kind === 'app') return suggestSlugFromLabel(label);
+  if (isExtensionKind(kind)) {
+    return target ? canonicalExtensionName(app, model, target) : namePrefix(app);
+  }
+  const stem = labelToPascal(label);
+  const prefix = namePrefix(app);
+  if (!stem) return '';
+  const suffix = KIND_DEFAULT_SUFFIX[kind] || '';
+  const withSuffix = suffix && !stem.toLowerCase().endsWith(suffix.toLowerCase())
+    ? `${stem}${suffix}`
+    : stem;
+  return `${prefix}${withSuffix}`;
 }
 
 export function suggestArtifactName(kind, app, model = '', target = '') {
@@ -229,9 +380,8 @@ export function stableId(prefix = 'el') {
  * Creates a schema-valid starter draft for any of the 27 artifact kinds.
  */
 export function blankArtifact(kind, { app = '', model = '', layer = 'DEV', target = '' } = {}) {
-  const prefix = namePrefix(app);
   const placement = kind === 'app' ? {} : { app, model, layer };
-  const extName = isExtensionKind(kind) && target ? canonicalExtensionName(app, model, target) : prefix;
+  const extName = isExtensionKind(kind) && target ? canonicalExtensionName(app, model, target) : '';
 
   switch (kind) {
     case 'app':
@@ -247,7 +397,7 @@ export function blankArtifact(kind, { app = '', model = '', layer = 'DEV', targe
     case 'table':
       return {
         kind: 'table',
-        name: prefix,
+        name: '',
         ...placement,
         label: '',
         titleField: 'name',
@@ -257,7 +407,7 @@ export function blankArtifact(kind, { app = '', model = '', layer = 'DEV', targe
     case 'enum':
       return {
         kind: 'enum',
-        name: prefix,
+        name: '',
         ...placement,
         label: '',
         values: [{ name: 'Draft', value: 0, label: 'Draft' }],
@@ -265,7 +415,7 @@ export function blankArtifact(kind, { app = '', model = '', layer = 'DEV', targe
     case 'form':
       return {
         kind: 'form',
-        name: prefix,
+        name: '',
         ...placement,
         label: '',
         table: '',
@@ -279,7 +429,7 @@ export function blankArtifact(kind, { app = '', model = '', layer = 'DEV', targe
     case 'menu':
       return {
         kind: 'menu',
-        name: prefix,
+        name: '',
         ...placement,
         label: '',
         items: [],
@@ -287,7 +437,7 @@ export function blankArtifact(kind, { app = '', model = '', layer = 'DEV', targe
     case 'privilege':
       return {
         kind: 'privilege',
-        name: prefix,
+        name: '',
         ...placement,
         label: '',
         tablePermissions: [],
@@ -299,7 +449,7 @@ export function blankArtifact(kind, { app = '', model = '', layer = 'DEV', targe
     case 'duty':
       return {
         kind: 'duty',
-        name: prefix,
+        name: '',
         ...placement,
         label: '',
         privileges: [],
@@ -307,7 +457,7 @@ export function blankArtifact(kind, { app = '', model = '', layer = 'DEV', targe
     case 'role':
       return {
         kind: 'role',
-        name: prefix,
+        name: '',
         ...placement,
         label: '',
         duties: [],
@@ -316,7 +466,7 @@ export function blankArtifact(kind, { app = '', model = '', layer = 'DEV', targe
     case 'translation':
       return {
         kind: 'translation',
-        name: prefix,
+        name: '',
         ...placement,
         label: '',
         locale: 'en',
@@ -325,7 +475,7 @@ export function blankArtifact(kind, { app = '', model = '', layer = 'DEV', targe
     case 'dataEntity':
       return {
         kind: 'dataEntity',
-        name: prefix,
+        name: '',
         ...placement,
         label: '',
         rootTable: '',
@@ -337,7 +487,7 @@ export function blankArtifact(kind, { app = '', model = '', layer = 'DEV', targe
     case 'script':
       return {
         kind: 'script',
-        name: prefix,
+        name: '',
         ...placement,
         label: '',
         code: '// Register table hooks and events\n// kernel.events.on("TABLE", "onInserting", (e) => {});\n',
@@ -345,7 +495,7 @@ export function blankArtifact(kind, { app = '', model = '', layer = 'DEV', targe
     case 'function':
       return {
         kind: 'function',
-        name: prefix,
+        name: '',
         ...placement,
         label: '',
         executionMode: 'transactional',
@@ -355,7 +505,7 @@ export function blankArtifact(kind, { app = '', model = '', layer = 'DEV', targe
     case 'view':
       return {
         kind: 'view',
-        name: prefix,
+        name: '',
         ...placement,
         label: '',
         source: { table: '', alias: 't' },
@@ -369,7 +519,7 @@ export function blankArtifact(kind, { app = '', model = '', layer = 'DEV', targe
     case 'chart':
       return {
         kind: 'chart',
-        name: prefix,
+        name: '',
         ...placement,
         label: '',
         type: 'bar',
@@ -382,7 +532,7 @@ export function blankArtifact(kind, { app = '', model = '', layer = 'DEV', targe
     case 'report':
       return {
         kind: 'report',
-        name: prefix,
+        name: '',
         ...placement,
         label: '',
         dataSource: '',
@@ -413,7 +563,7 @@ export function blankArtifact(kind, { app = '', model = '', layer = 'DEV', targe
     case 'roleExtension':
       return { kind, name: extName, ...placement, label: '', role: target, duties: [], privileges: [] };
     case 'dataEntityExtension':
-      return { kind, name: extName, ...placement, label: '', dataEntity: target, fields: [], lines: [], lineExtensions: [] };
+      return { kind, name: extName, ...placement, label: '', dataEntity: target };
     case 'scriptExtension':
       return { kind, name: extName, ...placement, label: '', script: target, code: '// Extension script\n' };
     case 'functionExtension':
@@ -423,16 +573,17 @@ export function blankArtifact(kind, { app = '', model = '', layer = 'DEV', targe
     case 'chartExtension':
       return { kind, name: extName, ...placement, label: '', chart: target, measures: [], measureOverrides: [] };
     default:
-      return { kind, name: prefix, ...placement };
+      return { kind, name: '', ...placement };
   }
 }
 
 /**
- * Cleans empty optional fields and guarantees explicit app/model/layer placement
- * before submitting to /api/designer/change-sets/validate.
+ * Prepares a draft for `/api/designer/change-sets/validate` WITHOUT stripping or
+ * altering any untouched valid properties (P12 #2 invariant).
  */
-export function prepareArtifactForSave(raw, { app, model, layer }) {
+export function prepareArtifactForSave(raw, { app, model, layer, isNew = false } = {}) {
   const copy = JSON.parse(JSON.stringify(raw));
+
   if (copy.kind === 'app') {
     delete copy.app;
     delete copy.model;
@@ -440,12 +591,18 @@ export function prepareArtifactForSave(raw, { app, model, layer }) {
     if (!Array.isArray(copy.models)) copy.models = [];
     if (copy.defaultLocale === '') delete copy.defaultLocale;
     if (copy.icon === '') delete copy.icon;
-    if (Array.isArray(copy.dependsOn) && copy.dependsOn.length === 0) delete copy.dependsOn;
+    if (Array.isArray(copy.dependsOn) && copy.dependsOn.length === 0 && !('dependsOn' in raw && raw.dependsOn.length > 0)) {
+      delete copy.dependsOn;
+    }
   } else {
-    copy.app = app || copy.app || '';
-    copy.model = model || copy.model || '';
-    copy.layer = layer || copy.layer || 'DEV';
+    if (!copy.app && app) copy.app = app;
+    if (!copy.model && model) copy.model = model;
+    if (!copy.layer && layer) copy.layer = layer;
+    if (isNew && copy.name && !isExtensionKind(copy.kind) && copy.app) {
+      copy.name = ensureAppPrefix(copy.app, copy.name);
+    }
   }
+
   if (copy.label === '') delete copy.label;
   if (copy.titleField === '') delete copy.titleField;
   if (copy.businessDateField === '') delete copy.businessDateField;
@@ -454,56 +611,47 @@ export function prepareArtifactForSave(raw, { app, model, layer }) {
     delete copy.dimension;
   }
 
-  // Strip undefined/empty optional keys on table fields so JSON schema validation is strict and clean
+  // Clean only empty-string optional keys on nested items while preserving ALL other properties intact
   if ((copy.kind === 'table' || copy.kind === 'tableExtension') && Array.isArray(copy.fields)) {
     copy.fields = copy.fields.map((f) => {
-      const clean = { name: f.name, type: f.type };
-      if (f.label) clean.label = f.label;
-      if (f.mandatory === true) clean.mandatory = true;
-      if (f.readOnly === true) clean.readOnly = true;
-      if (f.allowEdit === false) clean.allowEdit = false;
-      if (f.allowEditOnCreate === false) clean.allowEditOnCreate = false;
-      if (f.maxLength !== undefined && f.maxLength !== '' && f.maxLength !== null) {
-        clean.maxLength = Number(f.maxLength);
-      }
-      if (f.multiline === true) clean.multiline = true;
-      if (f.encrypted === true) clean.encrypted = true;
-      if (f.type === 'enum' && f.enumName) clean.enumName = f.enumName;
-      if (f.type === 'reference' && f.reference && f.reference.table) {
-        const ref = { table: f.reference.table };
-        if (f.reference.displayField) ref.displayField = f.reference.displayField;
-        if (Array.isArray(f.reference.displayFields) && f.reference.displayFields.length) {
-          ref.displayFields = f.reference.displayFields;
-        }
-        if (f.reference.onDelete) ref.onDelete = f.reference.onDelete;
-        if (Array.isArray(f.reference.copyFields) && f.reference.copyFields.length) {
-          ref.copyFields = f.reference.copyFields;
-        }
-        if (Array.isArray(f.reference.filters) && f.reference.filters.length) {
-          ref.filters = f.reference.filters;
-        }
+      const clean = { ...f };
+      if (clean.label === '') delete clean.label;
+      if (clean.maxLength === '' || clean.maxLength === null) delete clean.maxLength;
+      else if (clean.maxLength !== undefined) clean.maxLength = Number(clean.maxLength);
+      if (clean.default === '') delete clean.default;
+      if (clean.type !== 'enum') delete clean.enumName;
+      if (clean.type !== 'reference') {
+        delete clean.reference;
+      } else if (clean.reference && typeof clean.reference === 'object') {
+        const ref = { ...clean.reference };
+        if (ref.displayField === '') delete ref.displayField;
         clean.reference = ref;
       }
-      if (f.default !== undefined && f.default !== '') clean.default = f.default;
       return clean;
     });
   }
 
-  if (copy.kind === 'enum' || copy.kind === 'enumExtension') {
-    if (Array.isArray(copy.values)) {
-      copy.values = copy.values.map((v) => {
-        const out = { name: v.name, value: Number(v.value) };
-        if (v.label) out.label = v.label;
-        return out;
-      });
-    }
+  if ((copy.kind === 'enum' || copy.kind === 'enumExtension') && Array.isArray(copy.values)) {
+    copy.values = copy.values.map((v) => {
+      const out = { ...v, value: Number(v.value) };
+      if (out.label === '') delete out.label;
+      return out;
+    });
   }
 
   if ((copy.kind === 'chart' || copy.kind === 'chartExtension') && Array.isArray(copy.measures)) {
     copy.measures = copy.measures.map((m) => {
-      const out = { field: m.field };
-      if (m.label) out.label = m.label;
-      if (m.color) out.color = m.color;
+      const out = { ...m };
+      if (out.label === '') delete out.label;
+      if (out.color === '') delete out.color;
+      return out;
+    });
+  }
+
+  if ((copy.kind === 'view' || copy.kind === 'viewExtension') && Array.isArray(copy.columns)) {
+    copy.columns = copy.columns.map((c) => {
+      const out = { ...c };
+      if (out.label === '') delete out.label;
       return out;
     });
   }
@@ -515,16 +663,7 @@ export function prepareArtifactForSave(raw, { app, model, layer }) {
   }
 
   if (copy.kind === 'function') {
-    if (!copy.imageInput || !copy.imageInput.table) delete copy.imageInput;
-    if (Array.isArray(copy.privileges) && copy.privileges.length === 0) delete copy.privileges;
-  }
-
-  if ((copy.kind === 'view' || copy.kind === 'viewExtension') && Array.isArray(copy.columns)) {
-    copy.columns = copy.columns.map((c) => {
-      const out = { name: c.name, expression: c.expression };
-      if (c.label) out.label = c.label;
-      return out;
-    });
+    if (copy.imageInput && !copy.imageInput.table) delete copy.imageInput;
   }
 
   return copy;
@@ -533,7 +672,7 @@ export function prepareArtifactForSave(raw, { app, model, layer }) {
 /**
  * Builds the 1–4 artifacts for the Create-Application Wizard.
  * Supports both full starter apps (App + Table + Form + Menu) and empty apps (App + Model only).
- * Never generates sample records.
+ * Never generates sample records. Picks a string-like field for titleField (never boolean, P12 #16).
  */
 export function buildWizardArtifacts(wizard) {
   const appName = String(wizard.appName || '').trim().toLowerCase();
@@ -576,17 +715,24 @@ export function buildWizardArtifacts(wizard) {
     });
 
   const fieldNames = fields.map((f) => f.name);
+  const titleCandidate =
+    fields.find((f) => f.type === 'string') ||
+    fields.find((f) => f.type !== 'boolean');
+
+  const tableArtifact = {
+    kind: 'table',
+    name: tableName,
+    ...common,
+    label: entityLabel,
+    fields,
+  };
+  if (titleCandidate) {
+    tableArtifact.titleField = titleCandidate.name;
+  }
 
   return [
     appArtifact,
-    {
-      kind: 'table',
-      name: tableName,
-      ...common,
-      label: entityLabel,
-      titleField: fieldNames[0] || undefined,
-      fields,
-    },
+    tableArtifact,
     {
       kind: 'form',
       name: formName,

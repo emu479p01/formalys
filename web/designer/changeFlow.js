@@ -1,23 +1,20 @@
 /**
- * Unified Change-Set Review & Apply modal for the Designer.
+ * Unified Change-Set Review & Apply modal for the Designer (P12 #1, #9, #14 + C1).
  *
- * Every mutation (wizard, artifact create/edit/delete, package import) runs through:
- *   validate -> readable diff + schema effects + expiry + risk warnings -> confirm -> apply.
+ * Every mutation (wizard, artifact create/edit/delete, model create/edit, package import)
+ * runs through: validate -> readable diff + schema effects + expiry + risk warnings -> confirm -> apply.
  *
- * Handles:
- *  - Validation diagnostics & registry errors (422)
- *  - Stale revision (409 or 422 stale_revision): NEVER overwrites; loads latest server
- *    artifact and renders a side-by-side comparison with Re-validate or Reload choices.
- *  - Preview expiry (410 preview_expired): explains 10-minute TTL / max 3 previews
- *    and offers one-click Re-validate.
- *  - Destructive changes & executable code: explains impact and requires explicit
- *    high-risk confirmation checkbox (`confirmHighRisk: true`).
+ * Stale revision handling (P12 #1):
+ *  - NEVER overwrites another person's concurrent edit automatically!
+ *  - Computes field-by-field differences between the user's draft and the current server copy.
+ *  - Defaults conflicting fields to "Keep server" so concurrent work is preserved unless
+ *    the user explicitly chooses "Keep mine" per field OR explicitly confirms "Replace server version".
  */
 
-import { el, clearNode, renderBanner, openModal } from '../core/dom.js';
+import { el, clearNode, renderBanner, openModal, confirmDialog } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import { ApiError } from '../core/api.js';
-import { isExecutableKind } from './model.js';
+import { isExecutableKind, kindLabel } from './model.js';
 
 function isStaleRevisionError(err) {
   if (!(err instanceof ApiError)) return false;
@@ -31,12 +28,69 @@ function isExpiredPreviewError(err) {
 }
 
 function formatExpiry(expiresAt) {
-  if (!expiresAt) return '10 min';
+  if (!expiresAt) return '10m';
   const ms = typeof expiresAt === 'number'
     ? (expiresAt > 1e12 ? expiresAt : expiresAt * 1000)
     : Date.parse(expiresAt);
   if (Number.isNaN(ms)) return String(expiresAt);
   return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+
+function opLabel(op) {
+  if (op === 'create') return t('ui.designer.review.opCreate');
+  if (op === 'delete') return t('ui.designer.review.opDelete');
+  return t('ui.designer.review.opUpdate');
+}
+
+function stableJson(val) {
+  if (val === undefined) return 'undefined';
+  return JSON.stringify(val);
+}
+
+function summarizeVal(val) {
+  if (val === undefined) return t('ui.common.none');
+  if (typeof val === 'string') return val;
+  if (typeof val === 'number' || typeof val === 'boolean' || val === null) return String(val);
+  const text = JSON.stringify(val, null, 2);
+  return text.length > 180 ? `${text.slice(0, 177)}…` : text;
+}
+
+/**
+ * Pure helper: computes top-level differing keys between user draft and server artifact,
+ * and produces a merged artifact given a map of `{ [key]: 'mine' | 'server' }`.
+ */
+export function diffArtifactFields(draftArt, serverArt) {
+  const skip = new Set(['kind', 'name', 'app', 'model', 'layer']);
+  const keys = new Set([
+    ...Object.keys(draftArt || {}),
+    ...Object.keys(serverArt || {}),
+  ]);
+  const diffs = [];
+  for (const k of keys) {
+    if (skip.has(k)) continue;
+    if (stableJson(draftArt?.[k]) !== stableJson(serverArt?.[k])) {
+      diffs.push({
+        key: k,
+        mine: draftArt?.[k],
+        server: serverArt?.[k],
+      });
+    }
+  }
+  return diffs;
+}
+
+export function buildMergedArtifact(draftArt, serverArt, choices) {
+  const base = JSON.parse(JSON.stringify(serverArt || {}));
+  for (const [key, choice] of Object.entries(choices || {})) {
+    if (choice === 'mine') {
+      if (draftArt && Object.prototype.hasOwnProperty.call(draftArt, key) && draftArt[key] !== undefined) {
+        base[key] = JSON.parse(JSON.stringify(draftArt[key]));
+      } else {
+        delete base[key];
+      }
+    }
+  }
+  return base;
 }
 
 function renderDiffTable(diff = []) {
@@ -57,13 +111,13 @@ function renderDiffTable(diff = []) {
           : item.op === 'create'
             ? 'badge badge-success'
             : 'badge badge-owner';
-        return el('tr', null, [
-          el('td', null, el('span', { className: opClass, text: item.op })),
-          el('td', { className: 'mono', text: item.kind }),
+        return el('tr', { 'data-op': item.op, 'data-kind': item.kind }, [
+          el('td', null, el('span', { className: opClass, text: opLabel(item.op) })),
+          el('td', { text: kindLabel(item.kind, t) }),
           el('td', { className: 'mono', text: item.name }),
           el('td', null, item.highRisk
-            ? el('span', { className: 'badge badge-warning', text: 'High risk' })
-            : el('span', { className: 'badge badge-neutral', text: 'Standard' })),
+            ? el('span', { className: 'badge badge-warning', text: t('ui.designer.review.riskHigh') })
+            : el('span', { className: 'badge badge-neutral', text: t('ui.designer.review.riskStandard') })),
         ]);
       })),
     ]),
@@ -91,7 +145,7 @@ function renderEffects(effects = []) {
 function renderErrorsList(diagnostics = [], registryErrors = []) {
   const items = [
     ...diagnostics.map((d) => `${d.path || '/'}: ${d.message || d.code}`),
-    ...registryErrors.map((e) => `${e.kind ? `${e.kind} ` : ''}${e.name || ''}: ${e.error}`),
+    ...registryErrors.map((e) => `${e.kind ? `${kindLabel(e.kind, t)} ` : ''}${e.name || ''}: ${e.error}`),
   ];
   if (!items.length) return null;
   return el('ul', { className: 'review-error-list', 'data-testid': 'changeset-errors-list' }, items.map((line) =>
@@ -111,14 +165,6 @@ function renderWarningsList(warnings = []) {
 
 /**
  * Opens the unified Validate -> Diff -> Confirm -> Apply workflow modal.
- *
- * Options:
- *  - store: DesignerStore
- *  - baseRevision: string (revision loaded when user started editing)
- *  - description: string
- *  - operations: [{ op: 'upsert'|'delete', kind, name, artifact? }]
- *  - onApplied: async (result) => void
- *  - onReloadServer: async (latestArtifacts) => void (optional, used on stale revision)
  */
 export async function openChangeReviewModal({
   store,
@@ -127,11 +173,14 @@ export async function openChangeReviewModal({
   operations,
   onApplied,
   onReloadServer = null,
+  onClosed = null,
 }) {
   let currentBaseRevision = baseRevision || store.revision;
+  let activeOperations = JSON.parse(JSON.stringify(operations));
   let preview = null;
   let validationErr = null;
   let staleServerArtifacts = null;
+  let mergeChoicesByOp = new Map(); // opIdx -> { [fieldKey]: 'mine' | 'server' }
   let expiredError = false;
   let highRiskConfirmed = false;
   let busy = false;
@@ -140,7 +189,24 @@ export async function openChangeReviewModal({
   const bodyHost = el('div', { className: 'form-stack', 'data-testid': 'change-review-modal' });
   const footerHost = el('div', { className: 'modal-footer-inline' });
 
-  async function runValidate(overrideRevision = null) {
+  function initMergeChoices(snap) {
+    mergeChoicesByOp = new Map();
+    const serverList = snap?.artifacts || [];
+    activeOperations.forEach((op, idx) => {
+      if (op.op !== 'upsert') return;
+      const serverArt = serverList.find((a) => a.name === op.name && a.kind === op.kind);
+      if (!serverArt) return;
+      const diffs = diffArtifactFields(op.artifact, serverArt);
+      const map = {};
+      for (const d of diffs) {
+        // Default to 'server' so another person's concurrent edit is NEVER overwritten by default (P12 #1)
+        map[d.key] = 'server';
+      }
+      mergeChoicesByOp.set(idx, map);
+    });
+  }
+
+  async function runValidate(overrideRevision = null, overrideOperations = null) {
     busy = true;
     validationErr = null;
     staleServerArtifacts = null;
@@ -148,6 +214,7 @@ export async function openChangeReviewModal({
     preview = null;
     highRiskConfirmed = false;
     if (overrideRevision) currentBaseRevision = overrideRevision;
+    if (overrideOperations) activeOperations = overrideOperations;
     renderBody();
 
     try {
@@ -155,19 +222,19 @@ export async function openChangeReviewModal({
         version: 1,
         baseRevision: currentBaseRevision,
         source: 'designer',
-        description: description || 'Designer change set',
-        operations,
+        description: description || t('ui.designer.review.title'),
+        operations: activeOperations,
       };
       preview = await store.validateChangeSet(payload);
     } catch (err) {
       if (isStaleRevisionError(err)) {
         validationErr = err;
         try {
-          const snap = await store.snapshot();
-          staleServerArtifacts = snap;
+          staleServerArtifacts = await store.snapshot();
         } catch {
           staleServerArtifacts = { revision: '', artifacts: [] };
         }
+        initMergeChoices(staleServerArtifacts);
       } else if (err instanceof ApiError && err.status === 422 && err.payload) {
         preview = err.payload;
       } else {
@@ -207,6 +274,7 @@ export async function openChangeReviewModal({
         } catch {
           staleServerArtifacts = { revision: '', artifacts: [] };
         }
+        initMergeChoices(staleServerArtifacts);
       } else {
         validationErr = err;
       }
@@ -217,25 +285,6 @@ export async function openChangeReviewModal({
 
   function renderStaleComparison() {
     const serverList = staleServerArtifacts?.artifacts || [];
-    const blocks = operations.map((op) => {
-      const serverArt = serverList.find((a) => a.name === op.name && a.kind === op.kind) || null;
-      const draftText = op.op === 'delete'
-        ? `DELETE ${op.kind} ${op.name}`
-        : JSON.stringify(op.artifact, null, 2);
-      const serverText = serverArt
-        ? JSON.stringify(serverArt, null, 2)
-        : '(not present on server)';
-      return el('div', { className: 'stale-compare-grid', 'data-testid': 'stale-revision-compare' }, [
-        el('div', { className: 'stale-col' }, [
-          el('h4', { className: 'review-subheading', text: `${t('ui.designer.review.yourDraft')} (${op.name})` }),
-          el('pre', { className: 'code-compare', text: draftText }),
-        ]),
-        el('div', { className: 'stale-col' }, [
-          el('h4', { className: 'review-subheading', text: `${t('ui.designer.review.serverCurrent')} (${op.name})` }),
-          el('pre', { className: 'code-compare', text: serverText }),
-        ]),
-      ]);
-    });
 
     bodyHost.appendChild(
       renderBanner({
@@ -243,7 +292,89 @@ export async function openChangeReviewModal({
         text: `${t('ui.designer.review.staleTitle')}: ${t('ui.designer.review.staleDesc')}`,
       }),
     );
-    for (const b of blocks) bodyHost.appendChild(b);
+
+    let hasMergeableDiffs = false;
+
+    activeOperations.forEach((op, opIdx) => {
+      const serverArt = serverList.find((a) => a.name === op.name && a.kind === op.kind) || null;
+      const draftText = op.op === 'delete'
+        ? `${opLabel('delete')} ${kindLabel(op.kind, t)} ${op.name}`
+        : JSON.stringify(op.artifact, null, 2);
+      const serverText = serverArt
+        ? JSON.stringify(serverArt, null, 2)
+        : t('ui.designer.review.notOnServer');
+
+      // Field-by-field conflict resolution table when both draft and server exist
+      if (op.op === 'upsert' && serverArt) {
+        const diffs = diffArtifactFields(op.artifact, serverArt);
+        const choices = mergeChoicesByOp.get(opIdx) || {};
+        if (diffs.length > 0) {
+          hasMergeableDiffs = true;
+          bodyHost.appendChild(
+            el('div', { className: 'review-section', 'data-testid': 'stale-merge-table' }, [
+              el('h4', { className: 'review-subheading', text: `${t('ui.designer.review.mergeHeading')} — ${op.name}` }),
+              el('div', { className: 'table-scroll' }, [
+                el('table', { className: 'data-table' }, [
+                  el('thead', null, el('tr', null, [
+                    el('th', { text: t('ui.designer.review.colField') }),
+                    el('th', { text: t('ui.designer.review.colMine') }),
+                    el('th', { text: t('ui.designer.review.colServer') }),
+                    el('th', { text: t('ui.designer.review.colChoice') }),
+                  ])),
+                  el('tbody', null, diffs.map((d) => {
+                    const currentChoice = choices[d.key] || 'server';
+                    const mineBtn = el('button', {
+                      type: 'button',
+                      className: currentChoice === 'mine' ? 'btn btn-primary btn-sm' : 'btn btn-sm',
+                      'aria-pressed': String(currentChoice === 'mine'),
+                      'data-testid': `stale-choice-mine-${d.key}`,
+                      text: t('ui.designer.review.keepMine'),
+                      onClick: () => {
+                        choices[d.key] = 'mine';
+                        mergeChoicesByOp.set(opIdx, choices);
+                        renderBody();
+                      },
+                    });
+                    const serverBtn = el('button', {
+                      type: 'button',
+                      className: currentChoice === 'server' ? 'btn btn-primary btn-sm' : 'btn btn-sm',
+                      'aria-pressed': String(currentChoice === 'server'),
+                      'data-testid': `stale-choice-server-${d.key}`,
+                      text: t('ui.designer.review.keepServer'),
+                      onClick: () => {
+                        choices[d.key] = 'server';
+                        mergeChoicesByOp.set(opIdx, choices);
+                        renderBody();
+                      },
+                    });
+                    return el('tr', { 'data-testid': `stale-diff-row-${d.key}` }, [
+                      el('td', { className: 'mono', text: d.key }),
+                      el('td', { className: 'mono', text: summarizeVal(d.mine) }),
+                      el('td', { className: 'mono', text: summarizeVal(d.server) }),
+                      el('td', null, el('div', { className: 'row-actions' }, [mineBtn, serverBtn])),
+                    ]);
+                  })),
+                ]),
+              ]),
+            ]),
+          );
+        }
+      }
+
+      // Full side-by-side comparison disclosure
+      bodyHost.appendChild(
+        el('div', { className: 'stale-compare-grid', 'data-testid': 'stale-revision-compare' }, [
+          el('div', { className: 'stale-col' }, [
+            el('h4', { className: 'review-subheading', text: `${t('ui.designer.review.yourDraft')} (${op.name})` }),
+            el('pre', { className: 'code-compare', text: draftText }),
+          ]),
+          el('div', { className: 'stale-col' }, [
+            el('h4', { className: 'review-subheading', text: `${t('ui.designer.review.serverCurrent')} (${op.name})` }),
+            el('pre', { className: 'code-compare', text: serverText }),
+          ]),
+        ]),
+      );
+    });
 
     footerHost.appendChild(
       el('button', {
@@ -269,13 +400,48 @@ export async function openChangeReviewModal({
       );
     }
     if (staleServerArtifacts?.revision) {
+      if (hasMergeableDiffs) {
+        footerHost.appendChild(
+          el('button', {
+            type: 'button',
+            className: 'btn btn-primary',
+            'data-testid': 'btn-stale-merge',
+            text: t('ui.designer.review.applyMergedBtn'),
+            onClick: () => {
+              const mergedOps = activeOperations.map((op, idx) => {
+                if (op.op !== 'upsert') return op;
+                const serverArt = serverList.find((a) => a.name === op.name && a.kind === op.kind);
+                if (!serverArt) return op;
+                const choices = mergeChoicesByOp.get(idx) || {};
+                return {
+                  ...op,
+                  artifact: buildMergedArtifact(op.artifact, serverArt, choices),
+                };
+              });
+              void runValidate(staleServerArtifacts.revision, mergedOps);
+            },
+          }),
+        );
+      }
+
+      // Explicit opt-in "Replace server version" button with confirmation (never silent overwrite!)
       footerHost.appendChild(
         el('button', {
           type: 'button',
-          className: 'btn btn-primary',
-          'data-testid': 'btn-stale-revalidate',
-          text: t('ui.designer.review.rebaseBtn'),
-          onClick: () => void runValidate(staleServerArtifacts.revision),
+          className: 'btn btn-danger',
+          'data-testid': 'btn-stale-replace',
+          text: t('ui.designer.review.replaceServerBtn'),
+          onClick: async () => {
+            const ok = await confirmDialog({
+              title: t('ui.designer.review.replaceServerBtn'),
+              message: t('ui.designer.review.replaceServerConfirm'),
+              confirmLabel: t('ui.designer.review.replaceServerBtn'),
+              cancelLabel: t('ui.common.cancel'),
+              danger: true,
+            });
+            if (!ok) return;
+            void runValidate(staleServerArtifacts.revision, activeOperations);
+          },
         }),
       );
     }
@@ -450,33 +616,37 @@ export async function openChangeReviewModal({
     closeLabel: t('ui.common.close'),
     body: bodyHost,
     footer: [footerHost],
+    onClose: () => {
+      if (onClosed) onClosed();
+    },
   });
 
   await runValidate();
 }
 
 /**
- * Renders a pre-validated package preview (from /api/designer/packages/import/preview)
- * in the exact same Confirm & Apply modal flow.
+ * Review & confirm modal for model create/update mutations (P12 #9).
  */
-export function openPackagePreviewModal({ store, preview, onApplied }) {
-  let highRiskConfirmed = false;
+export function openModelReviewModal({ store, appName, modelName, existing = null, body, onApplied }) {
   let busy = false;
   let closeModal = () => {};
   const errHost = el('div');
 
-  const diff = Array.isArray(preview?.diff) ? preview.diff : [];
-  const effects = Array.isArray(preview?.schemaEffects) ? preview.schemaEffects : [];
-  const valid = preview?.valid !== false;
-  const hasExec = diff.some((d) => isExecutableKind(d.kind));
-  const hasDestructive = Boolean(preview?.destructive || diff.some((d) => d.op === 'delete' && d.highRisk));
-  const needsHighRisk = Boolean(hasDestructive || hasExec || diff.some((d) => d.highRisk === true));
+  const summary = existing
+    ? t('ui.designer.review.modelUpdateDesc', { name: modelName, layer: body.layer, app: appName })
+    : t('ui.designer.review.modelCreateDesc', { name: modelName, layer: body.layer, app: appName });
+
+  const diffRows = [
+    [t('ui.designer.modelName'), existing?.name || '—', modelName],
+    [t('ui.designer.modelLabel'), existing?.label || '—', body.label || modelName],
+    [t('ui.designer.layer'), existing?.layer || '—', body.layer],
+    [t('ui.designer.vendor'), existing?.license?.vendor || t('ui.common.none'), body.license?.vendor || t('ui.common.none')],
+  ];
 
   const applyBtn = el('button', {
     type: 'button',
-    className: hasDestructive ? 'btn btn-danger' : 'btn btn-primary',
-    'data-testid': 'pkg-confirm-apply',
-    disabled: !valid || !preview?.previewId || (needsHighRisk && !highRiskConfirmed),
+    className: 'btn btn-primary',
+    'data-testid': 'model-review-confirm',
     text: t('ui.designer.review.applyBtn'),
     onClick: async () => {
       if (busy) return;
@@ -484,12 +654,9 @@ export function openPackagePreviewModal({ store, preview, onApplied }) {
       applyBtn.disabled = true;
       clearNode(errHost);
       try {
-        const res = await store.applyChangeSet(preview.previewId, {
-          confirmHighRisk: needsHighRisk && highRiskConfirmed,
-        });
-        store.rememberOrphansFromEffects(effects);
+        await store.saveModel(appName, modelName, body);
         closeModal('applied');
-        if (onApplied) await onApplied(res);
+        if (onApplied) await onApplied(modelName);
       } catch (err) {
         errHost.appendChild(
           renderBanner({ type: 'error', text: err instanceof ApiError ? err.message : String(err) }),
@@ -500,49 +667,187 @@ export function openPackagePreviewModal({ store, preview, onApplied }) {
     },
   });
 
-  const body = el('div', { className: 'form-stack' }, [
-    renderBanner({
-      type: valid ? 'success' : 'error',
-      text: valid ? t('ui.designer.review.validBanner') : t('ui.designer.review.invalidBanner'),
-    }),
-    errHost,
-    renderErrorsList(preview?.diagnostics || [], preview?.registryErrors || []),
-    hasDestructive ? renderBanner({ type: 'warning', text: t('ui.designer.review.destructiveBanner') }) : null,
-    hasExec ? renderBanner({ type: 'warning', text: t('ui.designer.review.execBanner') }) : null,
-    renderDiffTable(diff),
-    renderEffects(effects),
-    valid && preview?.expiresAt
-      ? el('p', {
-          className: 'field-hint',
-          text: t('ui.designer.review.expiryNotice', { time: formatExpiry(preview.expiresAt) }),
-        })
-      : null,
-  ]);
-
-  if (valid && needsHighRisk) {
-    const cb = el('input', {
-      type: 'checkbox',
-      'data-testid': 'pkg-confirm-high-risk',
-      onChange: () => {
-        highRiskConfirmed = cb.checked;
-        applyBtn.disabled = !valid || !preview?.previewId || !highRiskConfirmed;
-      },
-    });
-    body.appendChild(
-      el('label', { className: 'checkbox-row high-risk-confirm-box' }, [
-        cb,
-        t('ui.designer.review.highRiskCheck'),
-      ]),
-    );
-  }
-
   closeModal = openModal({
-    title: t('ui.designer.packages.importTitle'),
+    title: t('ui.designer.review.modelReviewTitle'),
     closeLabel: t('ui.common.close'),
-    body,
+    body: el('div', { className: 'form-stack', 'data-testid': 'model-review-modal' }, [
+      renderBanner({ type: 'info', text: summary }),
+      errHost,
+      el('div', { className: 'table-scroll' }, [
+        el('table', { className: 'data-table' }, [
+          el('thead', null, el('tr', null, [
+            el('th', { text: t('ui.designer.review.colField') }),
+            el('th', { text: t('ui.designer.review.serverCurrent') }),
+            el('th', { text: t('ui.designer.review.yourDraft') }),
+          ])),
+          el('tbody', null, diffRows.map(([k, prev, next]) => el('tr', null, [
+            el('td', { text: k }),
+            el('td', { className: 'mono', text: String(prev) }),
+            el('td', { className: 'mono', text: String(next) }),
+          ]))),
+        ]),
+      ]),
+    ]),
     footer: [
       el('button', { type: 'button', className: 'btn', text: t('ui.common.cancel'), onClick: () => closeModal('cancel') }),
       applyBtn,
     ],
   });
+}
+
+/**
+ * Renders a pre-validated package preview (from /api/designer/packages/import/preview)
+ * in the exact same Confirm & Apply modal flow, including expiry & stale-revision handling (P12 #14).
+ */
+export function openPackagePreviewModal({ store, preview, onApplied, onRevalidate = null }) {
+  let currentPreview = preview;
+  let highRiskConfirmed = false;
+  let busy = false;
+  let expiredOrStale = null; // 'expired' | 'stale' | null
+  let errorText = '';
+  let closeModal = () => {};
+
+  const bodyHost = el('div', { className: 'form-stack', 'data-testid': 'pkg-review-modal' });
+  const footerHost = el('div', { className: 'modal-footer-inline' });
+
+  function render() {
+    clearNode(bodyHost);
+    clearNode(footerHost);
+
+    const diff = Array.isArray(currentPreview?.diff) ? currentPreview.diff : [];
+    const effects = Array.isArray(currentPreview?.schemaEffects) ? currentPreview.schemaEffects : [];
+    const valid = currentPreview?.valid !== false;
+    const hasExec = diff.some((d) => isExecutableKind(d.kind));
+    const hasDestructive = Boolean(currentPreview?.destructive || diff.some((d) => d.op === 'delete' && d.highRisk));
+    const needsHighRisk = Boolean(hasDestructive || hasExec || diff.some((d) => d.highRisk === true));
+
+    if (expiredOrStale) {
+      bodyHost.appendChild(
+        renderBanner({
+          type: 'warning',
+          text: expiredOrStale === 'expired'
+            ? t('ui.designer.review.expiredBanner')
+            : `${t('ui.designer.review.staleTitle')}: ${t('ui.designer.review.staleDesc')}`,
+        }),
+      );
+      footerHost.appendChild(
+        el('button', { type: 'button', className: 'btn', text: t('ui.common.cancel'), onClick: () => closeModal('cancel') }),
+      );
+      if (onRevalidate) {
+        footerHost.appendChild(
+          el('button', {
+            type: 'button',
+            className: 'btn btn-primary',
+            'data-testid': 'pkg-revalidate-btn',
+            text: t('ui.designer.review.revalidateBtn'),
+            onClick: async () => {
+              busy = true;
+              render();
+              try {
+                currentPreview = await onRevalidate();
+                expiredOrStale = null;
+                errorText = '';
+                highRiskConfirmed = false;
+              } catch (err) {
+                errorText = err instanceof ApiError ? err.message : String(err);
+              } finally {
+                busy = false;
+                render();
+              }
+            },
+          }),
+        );
+      }
+      return;
+    }
+
+    bodyHost.appendChild(
+      renderBanner({
+        type: valid ? 'success' : 'error',
+        text: valid ? t('ui.designer.review.validBanner') : t('ui.designer.review.invalidBanner'),
+      }),
+    );
+    if (errorText) bodyHost.appendChild(renderBanner({ type: 'error', text: errorText }));
+
+    const errs = renderErrorsList(currentPreview?.diagnostics || [], currentPreview?.registryErrors || []);
+    if (errs) bodyHost.appendChild(errs);
+    if (hasDestructive) bodyHost.appendChild(renderBanner({ type: 'warning', text: t('ui.designer.review.destructiveBanner') }));
+    if (hasExec) bodyHost.appendChild(renderBanner({ type: 'warning', text: t('ui.designer.review.execBanner') }));
+    bodyHost.appendChild(renderDiffTable(diff));
+    const eff = renderEffects(effects);
+    if (eff) bodyHost.appendChild(eff);
+
+    if (valid && currentPreview?.expiresAt) {
+      bodyHost.appendChild(
+        el('p', {
+          className: 'field-hint',
+          text: t('ui.designer.review.expiryNotice', { time: formatExpiry(currentPreview.expiresAt) }),
+        }),
+      );
+    }
+
+    const applyBtn = el('button', {
+      type: 'button',
+      className: hasDestructive ? 'btn btn-danger' : 'btn btn-primary',
+      'data-testid': 'pkg-confirm-apply',
+      disabled: busy || !valid || !currentPreview?.previewId || (needsHighRisk && !highRiskConfirmed),
+      text: t('ui.designer.review.applyBtn'),
+      onClick: async () => {
+        if (busy) return;
+        busy = true;
+        errorText = '';
+        render();
+        try {
+          const res = await store.applyChangeSet(currentPreview.previewId, {
+            confirmHighRisk: needsHighRisk && highRiskConfirmed,
+          });
+          store.rememberOrphansFromEffects(effects);
+          closeModal('applied');
+          if (onApplied) await onApplied(res);
+        } catch (err) {
+          if (isExpiredPreviewError(err)) {
+            expiredOrStale = 'expired';
+          } else if (isStaleRevisionError(err)) {
+            expiredOrStale = 'stale';
+          } else {
+            errorText = err instanceof ApiError ? err.message : String(err);
+          }
+          busy = false;
+          render();
+        }
+      },
+    });
+
+    if (valid && needsHighRisk) {
+      const cb = el('input', {
+        type: 'checkbox',
+        checked: highRiskConfirmed,
+        'data-testid': 'pkg-confirm-high-risk',
+        onChange: () => {
+          highRiskConfirmed = cb.checked;
+          applyBtn.disabled = busy || !valid || !currentPreview?.previewId || !highRiskConfirmed;
+        },
+      });
+      bodyHost.appendChild(
+        el('label', { className: 'checkbox-row high-risk-confirm-box' }, [
+          cb,
+          t('ui.designer.review.highRiskCheck'),
+        ]),
+      );
+    }
+
+    footerHost.appendChild(
+      el('button', { type: 'button', className: 'btn', text: t('ui.common.cancel'), onClick: () => closeModal('cancel') }),
+    );
+    footerHost.appendChild(applyBtn);
+  }
+
+  closeModal = openModal({
+    title: t('ui.designer.packages.importTitle'),
+    closeLabel: t('ui.common.close'),
+    body: bodyHost,
+    footer: [footerHost],
+  });
+
+  render();
 }

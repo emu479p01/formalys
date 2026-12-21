@@ -67,14 +67,18 @@ export function renderPackagesView({ store, notify, reloadMetadata, readOnly, en
         setImportErr(t('ui.home.importFile'));
         return;
       }
-      previewBtn.disabled = true;
-      try {
+      const runPreview = async () => {
         const form = new FormData();
         form.append('file', file);
-        const preview = await api.postForm('/api/designer/packages/import/preview', form);
+        return api.postForm('/api/designer/packages/import/preview', form);
+      };
+      previewBtn.disabled = true;
+      try {
+        const preview = await runPreview();
         openPackagePreviewModal({
           store,
           preview,
+          onRevalidate: runPreview,
           onApplied: async () => {
             notify('success', t('ui.home.importApplied'));
             await reloadMetadata();
@@ -310,7 +314,7 @@ export function renderOrphansView({ store, notify, readOnly }) {
       type: 'text',
       className: 'input mono',
       disabled: readOnly,
-      placeholder: 'SALES_OldTable',
+      placeholder: t('ui.designer.orphans.tablePlaceholder'),
       value: selectedTable,
       'data-testid': 'orphan-table-input',
       onInput: () => {
@@ -323,7 +327,7 @@ export function renderOrphansView({ store, notify, readOnly }) {
       type: 'text',
       className: 'input mono',
       disabled: readOnly,
-      placeholder: selectedTable || 'SALES_OldTable',
+      placeholder: selectedTable || t('ui.designer.orphans.tablePlaceholder'),
       value: typedConfirm,
       'data-testid': 'orphan-confirm-input',
       onInput: () => {

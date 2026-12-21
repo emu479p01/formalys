@@ -1,9 +1,11 @@
 /**
- * Create-Application Wizard:
- *   App -> Model/Layer -> Data -> Fields -> Page -> Navigation -> Readable Diff & Confirm.
+ * Create-Application Wizard (C1, C9, P12 #16):
+ *   App -> Model -> Table -> Fields -> Page -> Menu -> Review & Create.
  *
- * Also supports creating an empty app (App + Model only).
- * Never creates sample records. Suggested artifact names follow Emu prefix rules.
+ * - Label-first inputs auto-suggest valid technical names (slug, table name, field names).
+ * - Validates field names against schema regex `^[A-Za-z_][A-Za-z0-9_.-]*$` (P12 #16).
+ * - Registers dirty guard on `state.scoped` so unsaved wizard edits warn before leaving.
+ * - Supports full starter apps and empty apps. Never generates sample records.
  */
 
 import { el, clearNode, renderBanner } from '../core/dom.js';
@@ -14,17 +16,23 @@ import {
   FIELD_TYPES,
   namePrefix,
   metadataNamePart,
+  isValidFieldName,
+  suggestSlugFromLabel,
+  suggestFieldNameFromLabel,
+  labelToPascal,
   buildWizardArtifacts,
 } from './model.js';
 import { openChangeReviewModal } from './changeFlow.js';
 
 const WIZARD_FIELD_TYPES = FIELD_TYPES.filter((ft) => ft !== 'enum' && ft !== 'reference');
 
-export function renderAppWizard({ store, router, notify, reloadMetadata, readOnly }) {
+export function renderAppWizard({ store, state, router, notify, reloadMetadata, readOnly, env = 'UAT' }) {
+  const scopeKey = { app: '_designer', model: '_wizard', object: 'create-app' };
   const wizard = {
     step: 1,
     appName: '',
     appLabel: '',
+    manualAppName: false,
     defaultLocale: 'en',
     appIcon: 'app',
     modelName: 'core',
@@ -33,7 +41,8 @@ export function renderAppWizard({ store, router, notify, reloadMetadata, readOnl
     emptyApp: false,
     entityName: '',
     entityLabel: '',
-    fields: [{ name: 'name', label: 'Name', type: 'string', mandatory: true }],
+    manualEntityName: false,
+    fields: [{ name: 'name', label: 'Name', type: 'string', mandatory: true, manualName: true }],
     pageLabel: '',
     navigationLabel: '',
     navigationIcon: 'table',
@@ -41,6 +50,15 @@ export function renderAppWizard({ store, router, notify, reloadMetadata, readOnl
 
   let errorMsg = '';
   const root = el('div', { className: 'designer-wizard', 'data-testid': 'designer-wizard' });
+
+  const markDirty = () => {
+    const hasInput = Boolean(wizard.appLabel.trim() || wizard.appName.trim() || wizard.entityLabel.trim());
+    state?.scoped?.setDirty(scopeKey, hasInput, t('ui.designer.wizard.title'));
+  };
+
+  const clearDirty = () => {
+    state?.scoped?.clearDirtyFor(scopeKey);
+  };
 
   const stepsMeta = [
     { num: 1, key: 'ui.designer.wizard.stepApp' },
@@ -67,8 +85,11 @@ export function renderAppWizard({ store, router, notify, reloadMetadata, readOnl
       if (!metadataNamePart(wizard.entityName)) return t('ui.designer.wizard.entityName');
     }
     if (!wizard.emptyApp && stepNum === 4) {
-      if (wizard.fields.length === 0 || wizard.fields.some((f) => !String(f.name || '').trim())) {
-        return t('ui.designer.editor.fields');
+      if (wizard.fields.length === 0) return t('ui.designer.editor.fields');
+      for (const f of wizard.fields) {
+        if (!isValidFieldName(f.name)) {
+          return t('ui.designer.wizard.invalidFieldName');
+        }
       }
     }
     return '';
@@ -98,7 +119,7 @@ export function renderAppWizard({ store, router, notify, reloadMetadata, readOnl
     await openChangeReviewModal({
       store,
       baseRevision: snap.revision,
-      description: `Create application ${wizard.appLabel || wizard.appName}`,
+      description: `${t('ui.designer.wizard.title')}: ${wizard.appLabel || wizard.appName}`,
       operations: artifacts.map((artifact) => ({
         op: 'upsert',
         kind: artifact.kind,
@@ -106,6 +127,7 @@ export function renderAppWizard({ store, router, notify, reloadMetadata, readOnl
         artifact,
       })),
       onApplied: async () => {
+        clearDirty();
         notify('success', t('ui.designer.wizard.created'));
         await reloadMetadata();
         await router.navigate(
@@ -138,12 +160,11 @@ export function renderAppWizard({ store, router, notify, reloadMetadata, readOnl
 
     if (readOnly) {
       root.appendChild(
-        renderBanner({ type: 'warning', text: t('ui.designer.readOnlyBanner', { env: 'UAT/PROD' }) }),
+        renderBanner({ type: 'warning', text: t('ui.designer.readOnlyBanner', { env }) }),
       );
       return;
     }
 
-    // Step bar
     const visibleSteps = wizard.emptyApp ? stepsMeta.slice(0, 2) : stepsMeta;
     const stepBar = el('ol', { className: 'wizard-steps', 'data-testid': 'wizard-steps' }, visibleSteps.map((s) => {
       const cls = s.num === wizard.step
@@ -180,22 +201,34 @@ export function renderAppWizard({ store, router, notify, reloadMetadata, readOnl
         id: 'wiz-app-name',
         type: 'text',
         className: 'input mono',
-        placeholder: 'sales',
+        placeholder: t('ui.designer.wizard.appNamePlaceholder'),
         value: wizard.appName,
         'data-testid': 'wizard-app-name',
         onInput: () => {
+          wizard.manualAppName = true;
           wizard.appName = nameInput.value.toLowerCase().replace(/[^a-z0-9-]/g, '');
           if (nameInput.value !== wizard.appName) nameInput.value = wizard.appName;
+          markDirty();
         },
       });
       const labelInput = el('input', {
         id: 'wiz-app-label',
         type: 'text',
         className: 'input',
-        placeholder: 'Sales Management',
+        placeholder: t('ui.designer.wizard.appLabelPlaceholder'),
         value: wizard.appLabel,
         'data-testid': 'wizard-app-label',
-        onInput: () => { wizard.appLabel = labelInput.value; },
+        onInput: () => {
+          wizard.appLabel = labelInput.value;
+          if (!wizard.manualAppName) {
+            const slug = suggestSlugFromLabel(labelInput.value);
+            if (slug) {
+              wizard.appName = slug;
+              nameInput.value = slug;
+            }
+          }
+          markDirty();
+        },
       });
       const localeSel = el('select', {
         id: 'wiz-app-locale',
@@ -227,20 +260,20 @@ export function renderAppWizard({ store, router, notify, reloadMetadata, readOnl
       body.appendChild(
         el('div', { className: 'form-grid' }, [
           el('div', { className: 'field' }, [
+            el('label', { for: 'wiz-app-label', text: t('ui.home.appLabel') }),
+            labelInput,
+          ]),
+          el('div', { className: 'field' }, [
             el('label', { for: 'wiz-app-name', text: t('ui.home.appName') }),
             nameInput,
             el('p', { className: 'field-hint', text: t('ui.home.appNameHint') }),
-          ]),
-          el('div', { className: 'field' }, [
-            el('label', { for: 'wiz-app-label', text: t('ui.home.appLabel') }),
-            labelInput,
           ]),
           el('div', { className: 'field' }, [
             el('label', { for: 'wiz-app-locale', text: t('ui.home.appLocale') }),
             localeSel,
           ]),
           el('div', { className: 'field' }, [
-            el('label', { for: 'wiz-app-icon', text: 'Icon' }),
+            el('label', { for: 'wiz-app-icon', text: t('ui.designer.editor.icon') }),
             iconSel,
           ]),
         ]),
@@ -252,14 +285,6 @@ export function renderAppWizard({ store, router, notify, reloadMetadata, readOnl
         ]),
       );
     } else if (wizard.step === 2) {
-      const mName = el('input', {
-        id: 'wiz-model-name',
-        type: 'text',
-        className: 'input mono',
-        value: wizard.modelName,
-        'data-testid': 'wizard-model-name',
-        onInput: () => { wizard.modelName = mName.value; },
-      });
       const mLabel = el('input', {
         id: 'wiz-model-label',
         type: 'text',
@@ -267,6 +292,14 @@ export function renderAppWizard({ store, router, notify, reloadMetadata, readOnl
         value: wizard.modelLabel,
         'data-testid': 'wizard-model-label',
         onInput: () => { wizard.modelLabel = mLabel.value; },
+      });
+      const mName = el('input', {
+        id: 'wiz-model-name',
+        type: 'text',
+        className: 'input mono',
+        value: wizard.modelName,
+        'data-testid': 'wizard-model-name',
+        onInput: () => { wizard.modelName = mName.value; },
       });
       const mLayer = el('select', {
         id: 'wiz-model-layer',
@@ -289,12 +322,12 @@ export function renderAppWizard({ store, router, notify, reloadMetadata, readOnl
       body.appendChild(
         el('div', { className: 'form-grid' }, [
           el('div', { className: 'field' }, [
-            el('label', { for: 'wiz-model-name', text: t('ui.designer.modelName') }),
-            mName,
-          ]),
-          el('div', { className: 'field' }, [
             el('label', { for: 'wiz-model-label', text: t('ui.designer.modelLabel') }),
             mLabel,
+          ]),
+          el('div', { className: 'field' }, [
+            el('label', { for: 'wiz-model-name', text: t('ui.designer.modelName') }),
+            mName,
           ]),
           el('div', { className: 'field' }, [
             el('label', { for: 'wiz-model-layer', text: t('ui.designer.layer') }),
@@ -309,40 +342,57 @@ export function renderAppWizard({ store, router, notify, reloadMetadata, readOnl
         ]),
       );
     } else if (wizard.step === 3) {
+      const updatePreviewText = () => {
+        const prevEl = root.querySelector('[data-testid="wizard-suggested-preview"]');
+        if (prevEl) {
+          const c = metadataNamePart(wizard.entityName || 'Item') || 'Item';
+          prevEl.textContent = `${prefix}${c} · ${prefix}${c}Form · ${prefix}MainMenu`;
+        }
+      };
+
       const eName = el('input', {
         id: 'wiz-entity-name',
         type: 'text',
         className: 'input mono',
-        placeholder: 'WorkOrder',
+        placeholder: t('ui.designer.wizard.entityNamePlaceholder'),
         value: wizard.entityName,
         'data-testid': 'wizard-entity-name',
         onInput: () => {
+          wizard.manualEntityName = true;
           wizard.entityName = eName.value;
-          const prevEl = root.querySelector('[data-testid="wizard-suggested-preview"]');
-          if (prevEl) {
-            const c = metadataNamePart(wizard.entityName || 'Item') || 'Item';
-            prevEl.textContent = `${prefix}${c} · ${prefix}${c}Form · ${prefix}MainMenu`;
-          }
+          updatePreviewText();
+          markDirty();
         },
       });
       const eLabel = el('input', {
         id: 'wiz-entity-label',
         type: 'text',
         className: 'input',
-        placeholder: 'Work Orders',
+        placeholder: t('ui.designer.wizard.entityLabelPlaceholder'),
         value: wizard.entityLabel,
         'data-testid': 'wizard-entity-label',
-        onInput: () => { wizard.entityLabel = eLabel.value; },
+        onInput: () => {
+          wizard.entityLabel = eLabel.value;
+          if (!wizard.manualEntityName) {
+            const suggested = labelToPascal(eLabel.value);
+            if (suggested) {
+              wizard.entityName = suggested;
+              eName.value = suggested;
+            }
+          }
+          updatePreviewText();
+          markDirty();
+        },
       });
       body.appendChild(
         el('div', { className: 'form-grid' }, [
           el('div', { className: 'field' }, [
-            el('label', { for: 'wiz-entity-name', text: t('ui.designer.wizard.entityName') }),
-            eName,
-          ]),
-          el('div', { className: 'field' }, [
             el('label', { for: 'wiz-entity-label', text: t('ui.designer.wizard.entityLabel') }),
             eLabel,
+          ]),
+          el('div', { className: 'field' }, [
+            el('label', { for: 'wiz-entity-name', text: t('ui.designer.wizard.entityName') }),
+            eName,
           ]),
         ]),
       );
@@ -361,25 +411,37 @@ export function renderAppWizard({ store, router, notify, reloadMetadata, readOnl
         const fName = el('input', {
           type: 'text',
           className: 'input mono',
-          placeholder: 'fieldName',
+          placeholder: t('ui.designer.wizard.fieldNamePlaceholder'),
+          'aria-label': t('ui.designer.wizard.fieldNamePlaceholder'),
           value: f.name,
           'data-testid': `wizard-field-name-${idx}`,
-          onInput: () => { f.name = fName.value; },
+          onInput: () => { f.manualName = true; f.name = fName.value.trim(); },
         });
         const fLabel = el('input', {
           type: 'text',
           className: 'input',
-          placeholder: 'Label',
+          placeholder: t('ui.designer.wizard.fieldLabelPlaceholder'),
+          'aria-label': t('ui.designer.wizard.fieldLabelPlaceholder'),
           value: f.label,
           'data-testid': `wizard-field-label-${idx}`,
-          onInput: () => { f.label = fLabel.value; },
+          onInput: () => {
+            f.label = fLabel.value;
+            if (!f.manualName) {
+              const suggested = suggestFieldNameFromLabel(fLabel.value);
+              if (suggested) {
+                f.name = suggested;
+                fName.value = suggested;
+              }
+            }
+          },
         });
         const fType = el('select', {
           className: 'select',
+          'aria-label': t('ui.designer.editor.fieldType'),
           'data-testid': `wizard-field-type-${idx}`,
           onChange: () => { f.type = fType.value; },
         }, WIZARD_FIELD_TYPES.map((ft) =>
-          el('option', { value: ft, text: ft, selected: ft === f.type }),
+          el('option', { value: ft, text: t(`ui.designer.editor.type.${ft}`), selected: ft === f.type }),
         ));
         const fReq = el('input', {
           type: 'checkbox',
@@ -388,10 +450,10 @@ export function renderAppWizard({ store, router, notify, reloadMetadata, readOnl
         });
         body.appendChild(
           el('div', { className: 'wizard-field-row' }, [
-            fName,
             fLabel,
+            fName,
             fType,
-            el('label', { className: 'checkbox-row' }, [fReq, 'Req']),
+            el('label', { className: 'checkbox-row' }, [fReq, t('ui.common.required')]),
             el('button', {
               type: 'button',
               className: 'btn btn-quiet btn-sm',
@@ -414,7 +476,7 @@ export function renderAppWizard({ store, router, notify, reloadMetadata, readOnl
             'data-testid': 'wizard-add-field',
             text: `+ ${t('ui.designer.wizard.addField')}`,
             onClick: () => {
-              wizard.fields.push({ name: '', label: '', type: 'string', mandatory: false });
+              wizard.fields.push({ name: '', label: '', type: 'string', mandatory: false, manualName: false });
               render();
             },
           }),
@@ -519,5 +581,8 @@ export function renderAppWizard({ store, router, notify, reloadMetadata, readOnl
   }
 
   render();
-  return root;
+  return {
+    element: root,
+    cleanup: () => { clearDirty(); },
+  };
 }

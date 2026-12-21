@@ -1,14 +1,23 @@
 /**
- * Purpose-built Designer editors for:
+ * Purpose-built plain-language Designer editors for:
  *   app, table, tableExtension, enum, enumExtension, form, formExtension
- *   (with visual layout drag-and-drop + keyboard moves), menu, menuExtension,
+ *   (with live page preview + visual layout drag-and-drop & keyboard moves),
+ *   menu, menuExtension (with inherited tree + deep folder insertions),
  *   privilege, duty, role, privilegeExtension, dutyExtension, roleExtension.
  *
- * Extension editors clearly show Inherited (from lower layers), Changed (overrides
- * with reset), and Own (added in this extension) values.
+ * Implements:
+ *  - C1: 100% localized (zero hardcoded visible strings)
+ *  - C2: Human labels first, technical names secondary in small text, no raw grp-... IDs
+ *  - C3: "Show system fields" toggle hiding id/createdAt/createdBy/modifiedAt/modifiedBy by default
+ *  - C4: Live Form preview rendering page sections, field labels, list view, actions & lines
+ *  - C9: Label-first field editing with automatic camelCase technical name suggestion
+ *  - P12 #3: Form actions match schema (`function` | `report` | `picker` with picker table/columns)
+ *  - P12 #4: Form-extension list/filter fields mark inherited fields disabled & never duplicate them
+ *  - P12 #11: Form-extension overrides cover groups, actions, lines, AND charts
+ *  - P12 #12: Menu-extension shows inherited tree, honors `hidden`, and edits deep `insertions`
  */
 
-import { el, clearNode, renderBanner } from '../core/dom.js';
+import { el, clearNode } from '../core/dom.js';
 import { t, supportedLocales, localeDisplayName } from '../core/i18n.js';
 import {
   LAYERS,
@@ -17,16 +26,17 @@ import {
   ON_DELETE_ACTIONS,
   SYSTEM_FIELDS,
   stableId,
+  suggestFieldNameFromLabel,
 } from './model.js';
 
 function tagBadge(kind, layer) {
   if (kind === 'inherited') {
-    return el('span', { className: 'badge badge-info', text: t('ui.designer.inheritedTag', { layer: layer || 'BASE' }) });
+    return el('span', { className: 'badge badge-info', text: t('ui.designer.inheritedTag', { layer: layer || 'SYS' }) });
   }
   if (kind === 'changed') {
     return el('span', { className: 'badge badge-warning', text: t('ui.designer.changedTag') });
   }
-  return el('span', { className: 'badge badge-success', text: t('ui.designer.ownTag', { layer: layer || 'OWN' }) });
+  return el('span', { className: 'badge badge-success', text: t('ui.designer.ownTag', { layer: layer || 'DEV' }) });
 }
 
 function getInheritedLayers(chain, currentName) {
@@ -40,15 +50,57 @@ function renderChainSummary(chain) {
     el('span', { className: 'muted-text', text: `${t('ui.designer.customizationChain')}: ` }),
     ...chain.layers.map((l) =>
       el('span', {
-        className: l.editable ? 'badge badge-success mono' : 'badge badge-info mono',
-        text: `${l.layer}: ${l.artifactName}`,
+        className: l.editable ? 'badge badge-success' : 'badge badge-info',
+        text: `${l.layer}: ${l.artifact?.label || l.artifactName}`,
       }),
     ),
   ]);
 }
 
+function fieldTypeLabel(ft) {
+  return t(`ui.designer.editor.type.${ft}`);
+}
+
+function onDeleteLabel(action) {
+  return t(`ui.designer.editor.onDelete.${action}`);
+}
+
+/**
+ * Returns rich field metadata for a table, with human labels first.
+ * System fields are hidden unless `showSystem` is true OR already referenced in `alwaysInclude`.
+ */
+function buildTableFieldOptions(catalog, tableName, { showSystem = false, alwaysInclude = [] } = {}) {
+  const tbl = (catalog.tables || []).find((x) => x.name === tableName);
+  const keepSet = new Set(alwaysInclude || []);
+  const custom = Array.isArray(tbl?.fields)
+    ? tbl.fields.map((f) => ({
+        value: f.name,
+        label: f.label || f.name,
+        technicalName: f.name,
+        field: f,
+        isSystem: false,
+      }))
+    : [];
+  const customNames = new Set(custom.map((c) => c.value));
+  const sys = SYSTEM_FIELDS
+    .filter((sf) => !customNames.has(sf) && (showSystem || keepSet.has(sf)))
+    .map((sf) => ({
+      value: sf,
+      label: sf,
+      technicalName: sf,
+      field: { name: sf, label: sf, type: sf === 'id' ? 'int' : 'string', readOnly: true },
+      isSystem: true,
+    }));
+  return [...custom, ...sys];
+}
+
+function fieldDisplayLabel(fieldMap, fieldName) {
+  const info = fieldMap.get(fieldName);
+  return info?.label || fieldName;
+}
+
 function multiCheckGroup({ title, options, selected, inheritedSet = new Set(), readOnly, testIdPrefix, onChange }) {
-  const selSet = new Set(selected || []);
+  const selSet = new Set((selected || []).filter((v) => !inheritedSet.has(v)));
   const box = el('div', { className: 'multi-check-box' });
   box.appendChild(el('strong', { className: 'section-mini-title', text: title }));
 
@@ -61,6 +113,7 @@ function multiCheckGroup({ title, options, selected, inheritedSet = new Set(), r
   for (const opt of options) {
     const val = typeof opt === 'string' ? opt : opt.value;
     const lbl = typeof opt === 'string' ? opt : opt.label;
+    const tech = typeof opt === 'object' && opt.technicalName && opt.technicalName !== lbl ? opt.technicalName : '';
     const isInherited = inheritedSet.has(val);
     const cb = el('input', {
       type: 'checkbox',
@@ -68,6 +121,7 @@ function multiCheckGroup({ title, options, selected, inheritedSet = new Set(), r
       disabled: readOnly || isInherited,
       'data-testid': testIdPrefix ? `${testIdPrefix}-${val}` : null,
       onChange: () => {
+        if (isInherited) return;
         if (cb.checked) selSet.add(val);
         else selSet.delete(val);
         onChange([...selSet]);
@@ -76,19 +130,16 @@ function multiCheckGroup({ title, options, selected, inheritedSet = new Set(), r
     list.appendChild(
       el('label', { className: isInherited ? 'checkbox-pill is-inherited' : 'checkbox-pill' }, [
         cb,
-        el('span', { text: lbl }),
-        isInherited ? el('span', { className: 'badge badge-info', text: 'base' }) : null,
+        el('span', { className: 'pill-label-stack' }, [
+          el('span', { text: lbl }),
+          tech ? el('span', { className: 'tech-sub mono', text: tech }) : null,
+        ]),
+        isInherited ? el('span', { className: 'badge badge-info', text: t('ui.designer.baseTag') }) : null,
       ]),
     );
   }
   box.appendChild(list);
   return box;
-}
-
-function tableFieldsFor(catalog, tableName) {
-  const tbl = (catalog.tables || []).find((x) => x.name === tableName);
-  const custom = Array.isArray(tbl?.fields) ? tbl.fields.map((f) => f.name) : [];
-  return [...custom, ...SYSTEM_FIELDS.filter((sf) => !custom.includes(sf))];
 }
 
 // ============================================================================
@@ -124,14 +175,14 @@ export function renderAppEditor({ draft, store, readOnly, onChange }) {
   root.appendChild(
     el('div', { className: 'form-grid' }, [
       el('div', { className: 'field' }, [el('label', { text: t('ui.home.appLocale') }), localeSel]),
-      el('div', { className: 'field' }, [el('label', { text: 'Icon' }), iconSel]),
+      el('div', { className: 'field' }, [el('label', { text: t('ui.designer.editor.icon') }), iconSel]),
     ]),
   );
 
   // Dependencies on other apps
   const otherApps = store.apps
     .filter((a) => a.name !== draft.name && a.name !== 'system')
-    .map((a) => ({ value: a.name, label: `${a.label || a.name} (${a.name})` }));
+    .map((a) => ({ value: a.name, label: a.label || a.name, technicalName: a.name }));
   root.appendChild(
     multiCheckGroup({
       title: t('ui.settings.apps.dependencies'),
@@ -152,7 +203,7 @@ export function renderAppEditor({ draft, store, readOnly, onChange }) {
     clearNode(modelsHost);
     modelsHost.appendChild(
       el('div', { className: 'schema-section-head' }, [
-        el('strong', { text: `Models (${draft.models.length})` }),
+        el('strong', { text: t('ui.designer.modelsHeading', { count: draft.models.length }) }),
         !readOnly
           ? el('button', {
               type: 'button',
@@ -169,21 +220,21 @@ export function renderAppEditor({ draft, store, readOnly, onChange }) {
       ]),
     );
     draft.models.forEach((m, idx) => {
-      const mName = el('input', {
-        type: 'text',
-        className: 'input mono',
-        disabled: readOnly,
-        placeholder: 'core',
-        value: m.name || '',
-        onInput: () => { m.name = mName.value.trim(); onChange(); },
-      });
       const mLabel = el('input', {
         type: 'text',
         className: 'input',
         disabled: readOnly,
-        placeholder: 'Core',
+        placeholder: t('ui.designer.modelLabelPlaceholder'),
         value: m.label || '',
         onInput: () => { m.label = mLabel.value; onChange(); },
+      });
+      const mName = el('input', {
+        type: 'text',
+        className: 'input mono',
+        disabled: readOnly,
+        placeholder: t('ui.designer.modelNamePlaceholder'),
+        value: m.name || '',
+        onInput: () => { m.name = mName.value.trim(); onChange(); },
       });
       const mLayer = el('select', {
         className: 'select',
@@ -196,28 +247,29 @@ export function renderAppEditor({ draft, store, readOnly, onChange }) {
         },
       }, LAYERS.map((l) => el('option', { value: l, text: l, selected: l === (m.layer || 'DEV') })));
 
-      const row = el('div', { className: 'editor-row-card' }, [
-        el('div', { className: 'form-grid' }, [
-          el('div', { className: 'field' }, [el('label', { text: t('ui.designer.modelName') }), mName]),
-          el('div', { className: 'field' }, [el('label', { text: t('ui.designer.modelLabel') }), mLabel]),
-          el('div', { className: 'field' }, [el('label', { text: t('ui.designer.layer') }), mLayer]),
+      modelsHost.appendChild(
+        el('div', { className: 'editor-row-card' }, [
+          el('div', { className: 'form-grid' }, [
+            el('div', { className: 'field' }, [el('label', { text: t('ui.designer.modelLabel') }), mLabel]),
+            el('div', { className: 'field' }, [el('label', { text: t('ui.designer.modelName') }), mName]),
+            el('div', { className: 'field' }, [el('label', { text: t('ui.designer.layer') }), mLayer]),
+          ]),
+          !readOnly
+            ? el('div', { className: 'row-actions' }, [
+                el('button', {
+                  type: 'button',
+                  className: 'btn btn-quiet btn-sm',
+                  text: t('ui.designer.editor.remove'),
+                  onClick: () => {
+                    draft.models.splice(idx, 1);
+                    onChange();
+                    redrawModels();
+                  },
+                }),
+              ])
+            : null,
         ]),
-        !readOnly
-          ? el('div', { className: 'row-actions' }, [
-              el('button', {
-                type: 'button',
-                className: 'btn btn-quiet btn-sm',
-                text: t('ui.designer.editor.remove'),
-                onClick: () => {
-                  draft.models.splice(idx, 1);
-                  onChange();
-                  redrawModels();
-                },
-              }),
-            ])
-          : null,
-      ]);
-      modelsHost.appendChild(row);
+      );
     });
   };
   redrawModels();
@@ -239,27 +291,32 @@ export function renderTableEditor({ draft, store, chain, isExtension, readOnly, 
   }
 
   // Title field (base table only)
+  const titleHost = el('div', { className: 'field' });
+  const redrawTitle = () => {
+    if (isExtension) return;
+    clearNode(titleHost);
+    const sel = el('select', {
+      className: 'select',
+      disabled: readOnly,
+      'data-testid': 'table-title-field',
+      onChange: () => {
+        draft.titleField = sel.value || undefined;
+        onChange();
+      },
+    }, [
+      el('option', { value: '', text: '—' }),
+      ...draft.fields.filter((f) => f.name).map((f) =>
+        el('option', {
+          value: f.name,
+          text: f.label ? `${f.label} (${f.name})` : f.name,
+          selected: f.name === draft.titleField,
+        }),
+      ),
+    ]);
+    titleHost.appendChild(el('label', { text: t('ui.designer.editor.titleField') }));
+    titleHost.appendChild(sel);
+  };
   if (!isExtension) {
-    const titleHost = el('div', { className: 'field' });
-    const redrawTitle = () => {
-      clearNode(titleHost);
-      const sel = el('select', {
-        className: 'select',
-        disabled: readOnly,
-        'data-testid': 'table-title-field',
-        onChange: () => {
-          draft.titleField = sel.value || undefined;
-          onChange();
-        },
-      }, [
-        el('option', { value: '', text: '—' }),
-        ...draft.fields.filter((f) => f.name).map((f) =>
-          el('option', { value: f.name, text: f.name, selected: f.name === draft.titleField }),
-        ),
-      ]);
-      titleHost.appendChild(el('label', { text: 'Title field' }));
-      titleHost.appendChild(sel);
-    };
     redrawTitle();
     root.appendChild(titleHost);
   }
@@ -279,7 +336,7 @@ export function renderTableEditor({ draft, store, chain, isExtension, readOnly, 
       }
       if (inheritedFields.length === 0) return;
 
-      inheritedHost.appendChild(el('h3', { className: 'review-subheading', text: 'Inherited fields & overrides' }));
+      inheritedHost.appendChild(el('h3', { className: 'review-subheading', text: t('ui.designer.editor.inheritedFields') }));
       for (const { field, layer } of inheritedFields) {
         const overrideIdx = draft.fieldOverrides.findIndex((o) => o.field === field.name);
         const override = overrideIdx >= 0 ? draft.fieldOverrides[overrideIdx] : null;
@@ -312,7 +369,10 @@ export function renderTableEditor({ draft, store, chain, isExtension, readOnly, 
         inheritedHost.appendChild(
           el('div', { className: override ? 'editor-row-card is-changed' : 'editor-row-card is-inherited' }, [
             el('div', { className: 'editor-row-head' }, [
-              el('strong', { className: 'mono', text: `${field.name} (${field.type})` }),
+              el('div', { className: 'item-heading-stack' }, [
+                el('strong', { text: field.label || field.name }),
+                el('span', { className: 'tech-sub mono', text: `${field.name} · ${fieldTypeLabel(field.type)}` }),
+              ]),
               el('div', { className: 'tag-list' }, [
                 tagBadge('inherited', layer),
                 override ? tagBadge('changed') : null,
@@ -332,8 +392,8 @@ export function renderTableEditor({ draft, store, chain, isExtension, readOnly, 
               ]),
             ]),
             el('div', { className: 'form-grid' }, [
-              el('div', { className: 'field' }, [el('label', { text: 'Label override' }), lblInput]),
-              el('label', { className: 'checkbox-row' }, [roCb, 'Read-only override']),
+              el('div', { className: 'field' }, [el('label', { text: t('ui.designer.editor.labelOverride') }), lblInput]),
+              el('label', { className: 'checkbox-row' }, [roCb, t('ui.designer.editor.readOnlyOverride')]),
             ]),
           ]),
         );
@@ -343,10 +403,11 @@ export function renderTableEditor({ draft, store, chain, isExtension, readOnly, 
     root.appendChild(inheritedHost);
   }
 
-  // Own fields
+  // Own fields (label first + auto-suggest technical name, C9)
   const fieldsHost = el('div', { className: 'form-stack', 'data-testid': 'table-fields-editor' });
-  const enumNames = (store.catalog.enums || []).map((e) => e.name);
-  const tableNames = (store.catalog.tables || []).map((tb) => tb.name);
+  const enums = store.catalog.enums || [];
+  const tables = store.catalog.tables || [];
+  const manualFieldNames = new WeakSet();
 
   const redrawFields = () => {
     clearNode(fieldsHost);
@@ -363,6 +424,7 @@ export function renderTableEditor({ draft, store, chain, isExtension, readOnly, 
                 draft.fields.push({ name: `field${draft.fields.length + 1}`, type: 'string', label: '' });
                 onChange();
                 redrawFields();
+                redrawTitle();
               },
             })
           : null,
@@ -374,19 +436,35 @@ export function renderTableEditor({ draft, store, chain, isExtension, readOnly, 
         type: 'text',
         className: 'input mono',
         disabled: readOnly,
-        placeholder: 'fieldName',
+        placeholder: t('ui.designer.wizard.fieldNamePlaceholder'),
         value: field.name || '',
         'data-testid': `table-field-name-${idx}`,
-        onInput: () => { field.name = fName.value.trim(); onChange(); },
+        onInput: () => {
+          manualFieldNames.add(field);
+          field.name = fName.value.trim();
+          onChange();
+          redrawTitle();
+        },
       });
       const fLabel = el('input', {
         type: 'text',
         className: 'input',
         disabled: readOnly,
-        placeholder: 'Display label',
+        placeholder: t('ui.designer.wizard.fieldLabelPlaceholder'),
         value: field.label || '',
         'data-testid': `table-field-label-${idx}`,
-        onInput: () => { field.label = fLabel.value; onChange(); },
+        onInput: () => {
+          field.label = fLabel.value;
+          if (!manualFieldNames.has(field) && /^field\d+$/.test(field.name || '')) {
+            const suggested = suggestFieldNameFromLabel(fLabel.value);
+            if (suggested) {
+              field.name = suggested;
+              fName.value = suggested;
+            }
+          }
+          onChange();
+          redrawTitle();
+        },
       });
       const fType = el('select', {
         className: 'select',
@@ -396,12 +474,12 @@ export function renderTableEditor({ draft, store, chain, isExtension, readOnly, 
           field.type = fType.value;
           if (field.type === 'enum') {
             field.mandatory = false;
-            field.enumName = field.enumName || enumNames[0] || '';
+            field.enumName = field.enumName || enums[0]?.name || '';
           } else {
             delete field.enumName;
           }
           if (field.type === 'reference') {
-            field.reference = field.reference || { table: tableNames[0] || '', onDelete: 'restrict' };
+            field.reference = field.reference || { table: tables[0]?.name || '', onDelete: 'restrict' };
           } else {
             delete field.reference;
           }
@@ -413,7 +491,7 @@ export function renderTableEditor({ draft, store, chain, isExtension, readOnly, 
           onChange();
           redrawFields();
         },
-      }, FIELD_TYPES.map((ft) => el('option', { value: ft, text: ft, selected: ft === field.type })));
+      }, FIELD_TYPES.map((ft) => el('option', { value: ft, text: fieldTypeLabel(ft), selected: ft === field.type })));
 
       const mandCb = el('input', {
         type: 'checkbox',
@@ -461,10 +539,10 @@ export function renderTableEditor({ draft, store, chain, isExtension, readOnly, 
           disabled: readOnly,
           onChange: () => { field.enumName = enumSel.value; onChange(); },
         }, [
-          el('option', { value: '', text: '— Select enum —' }),
-          ...enumNames.map((en) => el('option', { value: en, text: en, selected: en === field.enumName })),
+          el('option', { value: '', text: t('ui.designer.editor.selectChoiceList') }),
+          ...enums.map((en) => el('option', { value: en.name, text: en.label ? `${en.label} (${en.name})` : en.name, selected: en.name === field.enumName })),
         ]);
-        extraNodes.push(el('div', { className: 'field' }, [el('label', { text: 'Enum' }), enumSel]));
+        extraNodes.push(el('div', { className: 'field' }, [el('label', { text: t('ui.designer.editor.choiceList') }), enumSel]));
       }
       if (field.type === 'reference') {
         field.reference = field.reference || { table: '', onDelete: 'restrict' };
@@ -473,19 +551,19 @@ export function renderTableEditor({ draft, store, chain, isExtension, readOnly, 
           disabled: readOnly,
           onChange: () => { field.reference.table = refTbl.value; onChange(); },
         }, [
-          el('option', { value: '', text: '— Select table —' }),
-          ...tableNames.map((tn) => el('option', { value: tn, text: tn, selected: tn === field.reference.table })),
+          el('option', { value: '', text: t('ui.designer.editor.selectTable') }),
+          ...tables.map((tb) => el('option', { value: tb.name, text: tb.label ? `${tb.label} (${tb.name})` : tb.name, selected: tb.name === field.reference.table })),
         ]);
         const onDel = el('select', {
           className: 'select',
           disabled: readOnly,
           onChange: () => { field.reference.onDelete = onDel.value; onChange(); },
         }, ON_DELETE_ACTIONS.map((a) =>
-          el('option', { value: a, text: a, selected: a === (field.reference.onDelete || 'restrict') }),
+          el('option', { value: a, text: onDeleteLabel(a), selected: a === (field.reference.onDelete || 'restrict') }),
         ));
         extraNodes.push(
-          el('div', { className: 'field' }, [el('label', { text: 'Reference table' }), refTbl]),
-          el('div', { className: 'field' }, [el('label', { text: 'On delete' }), onDel]),
+          el('div', { className: 'field' }, [el('label', { text: t('ui.designer.editor.refTable') }), refTbl]),
+          el('div', { className: 'field' }, [el('label', { text: t('ui.designer.editor.onDelete') }), onDel]),
         );
       }
       if (field.type === 'string') {
@@ -493,17 +571,20 @@ export function renderTableEditor({ draft, store, chain, isExtension, readOnly, 
           type: 'number',
           className: 'input',
           disabled: readOnly,
-          placeholder: 'Max length',
+          placeholder: t('ui.designer.editor.maxLength'),
           value: field.maxLength ?? '',
           onInput: () => { field.maxLength = maxLen.value ? Number(maxLen.value) : undefined; onChange(); },
         });
-        extraNodes.push(el('div', { className: 'field' }, [el('label', { text: 'Max length' }), maxLen]));
+        extraNodes.push(el('div', { className: 'field' }, [el('label', { text: t('ui.designer.editor.maxLength') }), maxLen]));
       }
 
       fieldsHost.appendChild(
         el('div', { className: 'editor-row-card' }, [
           el('div', { className: 'editor-row-head' }, [
-            el('span', { className: 'muted-text mono', text: `#${idx + 1}` }),
+            el('div', { className: 'item-heading-stack' }, [
+              el('strong', { text: field.label || field.name || `#${idx + 1}` }),
+              field.name ? el('span', { className: 'tech-sub mono', text: field.name }) : null,
+            ]),
             el('div', { className: 'row-actions' }, [
               isExtension ? tagBadge('own', draft.layer) : null,
               !readOnly
@@ -516,22 +597,23 @@ export function renderTableEditor({ draft, store, chain, isExtension, readOnly, 
                       draft.fields.splice(idx, 1);
                       onChange();
                       redrawFields();
+                      redrawTitle();
                     },
                   })
                 : null,
             ]),
           ]),
           el('div', { className: 'form-grid' }, [
-            el('div', { className: 'field' }, [el('label', { text: 'Name' }), fName]),
-            el('div', { className: 'field' }, [el('label', { text: 'Label' }), fLabel]),
-            el('div', { className: 'field' }, [el('label', { text: 'Type' }), fType]),
+            el('div', { className: 'field' }, [el('label', { text: t('ui.designer.editor.fieldLabel') }), fLabel]),
+            el('div', { className: 'field' }, [el('label', { text: t('ui.designer.editor.fieldName') }), fName]),
+            el('div', { className: 'field' }, [el('label', { text: t('ui.designer.editor.fieldType') }), fType]),
             ...extraNodes,
           ]),
-          el('div', { className: 'tag-list' }, [
-            el('label', { className: 'checkbox-row' }, [mandCb, 'Mandatory']),
-            el('label', { className: 'checkbox-row' }, [roCb, 'Read-only']),
-            multiCb ? el('label', { className: 'checkbox-row' }, [multiCb, 'Multiline']) : null,
-            encCb ? el('label', { className: 'checkbox-row' }, [encCb, 'Encrypted']) : null,
+          el('div', { className: 'checkbox-group' }, [
+            el('label', { className: 'checkbox-row' }, [mandCb, t('ui.designer.editor.mandatory')]),
+            el('label', { className: 'checkbox-row' }, [roCb, t('ui.designer.editor.readOnly')]),
+            multiCb ? el('label', { className: 'checkbox-row' }, [multiCb, t('ui.designer.editor.multiline')]) : null,
+            encCb ? el('label', { className: 'checkbox-row' }, [encCb, t('ui.designer.editor.encrypted')]) : null,
           ]),
         ]),
       );
@@ -574,7 +656,7 @@ export function renderTableEditor({ draft, store, chain, isExtension, readOnly, 
         type: 'text',
         className: 'input mono',
         disabled: readOnly,
-        placeholder: 'field1, field2',
+        placeholder: t('ui.designer.editor.indexFieldsPlaceholder'),
         value: (indexObj.fields || []).join(', '),
         onInput: () => {
           indexObj.fields = iFields.value.split(',').map((s) => s.trim()).filter(Boolean);
@@ -590,11 +672,11 @@ export function renderTableEditor({ draft, store, chain, isExtension, readOnly, 
       idxHost.appendChild(
         el('div', { className: 'editor-row-card' }, [
           el('div', { className: 'form-grid' }, [
-            el('div', { className: 'field' }, [el('label', { text: 'Index name' }), iName]),
-            el('div', { className: 'field' }, [el('label', { text: 'Fields (comma separated)' }), iFields]),
+            el('div', { className: 'field' }, [el('label', { text: t('ui.designer.editor.indexName') }), iName]),
+            el('div', { className: 'field' }, [el('label', { text: t('ui.designer.editor.indexFields') }), iFields]),
           ]),
           el('div', { className: 'row-actions' }, [
-            el('label', { className: 'checkbox-row' }, [iUnique, 'Unique']),
+            el('label', { className: 'checkbox-row' }, [iUnique, t('ui.designer.editor.unique')]),
             !readOnly
               ? el('button', {
                   type: 'button',
@@ -633,7 +715,7 @@ export function renderEnumEditor({ draft, chain, isExtension, readOnly, onChange
         }
       }
       if (!inhVals.length) return;
-      inhHost.appendChild(el('h3', { className: 'review-subheading', text: 'Inherited values & label overrides' }));
+      inhHost.appendChild(el('h3', { className: 'review-subheading', text: t('ui.designer.editor.inheritedValues') }));
       for (const { val, layer } of inhVals) {
         const ovIdx = draft.valueOverrides.findIndex((o) => o.name === val.name);
         const ov = ovIdx >= 0 ? draft.valueOverrides[ovIdx] : null;
@@ -653,7 +735,10 @@ export function renderEnumEditor({ draft, chain, isExtension, readOnly, onChange
         inhHost.appendChild(
           el('div', { className: ov ? 'editor-row-card is-changed' : 'editor-row-card is-inherited' }, [
             el('div', { className: 'editor-row-head' }, [
-              el('strong', { className: 'mono', text: `${val.name} = ${val.value}` }),
+              el('div', { className: 'item-heading-stack' }, [
+                el('strong', { text: val.label || val.name }),
+                el('span', { className: 'tech-sub mono', text: `${val.name} = ${val.value}` }),
+              ]),
               el('div', { className: 'tag-list' }, [
                 tagBadge('inherited', layer),
                 ov ? tagBadge('changed') : null,
@@ -667,7 +752,7 @@ export function renderEnumEditor({ draft, chain, isExtension, readOnly, onChange
                   : null,
               ]),
             ]),
-            el('div', { className: 'field' }, [el('label', { text: 'Label override' }), lbl]),
+            el('div', { className: 'field' }, [el('label', { text: t('ui.designer.editor.labelOverride') }), lbl]),
           ]),
         );
       }
@@ -727,9 +812,9 @@ export function renderEnumEditor({ draft, chain, isExtension, readOnly, onChange
       host.appendChild(
         el('div', { className: 'editor-row-card' }, [
           el('div', { className: 'form-grid' }, [
-            el('div', { className: 'field' }, [el('label', { text: 'Name' }), nIn]),
-            el('div', { className: 'field' }, [el('label', { text: 'Numeric value' }), vIn]),
-            el('div', { className: 'field' }, [el('label', { text: 'Label' }), lIn]),
+            el('div', { className: 'field' }, [el('label', { text: t('ui.designer.displayName') }), lIn]),
+            el('div', { className: 'field' }, [el('label', { text: t('ui.designer.technicalName') }), nIn]),
+            el('div', { className: 'field' }, [el('label', { text: t('ui.designer.editor.numericValue') }), vIn]),
           ]),
           !readOnly
             ? el('div', { className: 'row-actions' }, [
@@ -753,8 +838,173 @@ export function renderEnumEditor({ draft, chain, isExtension, readOnly, onChange
 }
 
 // ============================================================================
-// 4. FORM & FORM EXTENSION EDITOR (with visual layout drag + keyboard moves)
+// 4. FORM & FORM EXTENSION EDITOR (with Live Preview C4 + P12 #3, #4, #11)
 // ============================================================================
+function renderFormPreviewPanel({ draft, tableName, fieldMap, catalog, previewMode, onChangeMode }) {
+  const panel = el('aside', {
+    className: 'form-live-preview',
+    'data-testid': 'form-live-preview',
+    'aria-label': t('ui.designer.preview.title'),
+  });
+
+  const modeTabs = el('div', { className: 'preview-mode-bar' }, [
+    el('button', {
+      type: 'button',
+      className: previewMode === 'record' ? 'btn btn-primary btn-sm' : 'btn btn-sm',
+      'data-testid': 'preview-mode-record',
+      text: t('ui.designer.preview.recordTab'),
+      onClick: () => onChangeMode('record'),
+    }),
+    el('button', {
+      type: 'button',
+      className: previewMode === 'list' ? 'btn btn-primary btn-sm' : 'btn btn-sm',
+      'data-testid': 'preview-mode-list',
+      text: t('ui.designer.preview.listTab'),
+      onClick: () => onChangeMode('list'),
+    }),
+  ]);
+
+  panel.appendChild(
+    el('div', { className: 'preview-header' }, [
+      el('div', null, [
+        el('h3', { className: 'preview-title', text: t('ui.designer.preview.title') }),
+        el('p', { className: 'field-hint', text: t('ui.designer.preview.subtitle') }),
+      ]),
+      modeTabs,
+    ]),
+  );
+
+  if (!tableName) {
+    panel.appendChild(el('p', { className: 'muted-text', text: t('ui.designer.preview.noTable') }));
+    return panel;
+  }
+
+  const screen = el('div', { className: 'preview-screen' });
+  const pageTitle = draft.label || draft.name || t('ui.designer.kind.form');
+
+  // Action bar
+  const actionButtons = [
+    el('span', { className: 'preview-btn preview-btn-primary', text: previewMode === 'list' ? t('ui.designer.preview.newRecordBtn') : t('ui.designer.preview.saveRecordBtn') }),
+    ...(draft.actions || []).filter((a) => !a.hidden).map((a) =>
+      el('span', { className: 'preview-btn', text: a.label || a.action || a.target || t('ui.designer.editor.elementKind.action') }),
+    ),
+  ];
+
+  screen.appendChild(
+    el('div', { className: 'preview-screen-head' }, [
+      el('strong', { className: 'preview-page-heading', text: pageTitle }),
+      el('div', { className: 'preview-btn-row' }, actionButtons),
+    ]),
+  );
+
+  if (previewMode === 'list') {
+    const filterFields = draft.filterFields || [];
+    if (filterFields.length > 0) {
+      screen.appendChild(
+        el('div', { className: 'preview-filter-bar' }, filterFields.map((fn) =>
+          el('span', {
+            className: 'preview-filter-chip',
+            text: t('ui.designer.preview.filterPlaceholder', { label: fieldDisplayLabel(fieldMap, fn) }),
+          }),
+        )),
+      );
+    }
+
+    const listCols = (draft.listFields || []).length > 0
+      ? draft.listFields
+      : (draft.groups || []).flatMap((g) => g.fields || []).slice(0, 4);
+
+    if (listCols.length === 0) {
+      screen.appendChild(el('p', { className: 'muted-text', text: t('ui.designer.preview.noFields') }));
+    } else {
+      screen.appendChild(
+        el('div', { className: 'table-scroll' }, [
+          el('table', { className: 'data-table preview-table' }, [
+            el('thead', null, el('tr', null, listCols.map((fn) =>
+              el('th', { text: fieldDisplayLabel(fieldMap, fn) }),
+            ))),
+            el('tbody', null, el('tr', null, listCols.map(() =>
+              el('td', { className: 'muted-text', text: t('ui.designer.preview.sampleValue') }),
+            ))),
+          ]),
+        ]),
+      );
+    }
+  } else {
+    const groups = draft.groups || [];
+    const totalFields = groups.reduce((acc, g) => acc + (g.fields || []).length, 0);
+    if (totalFields === 0) {
+      screen.appendChild(el('p', { className: 'muted-text', text: t('ui.designer.preview.noFields') }));
+    } else {
+      groups.forEach((grp, idx) => {
+        if (grp.hidden) return;
+        const secFields = grp.fields || [];
+        const grid = el('div', { className: 'preview-field-grid' }, secFields.map((fn) => {
+          const info = fieldMap.get(fn)?.field || { name: fn, label: fn, type: 'string' };
+          const label = info.label || fn;
+          const labelNode = el('span', {
+            className: 'preview-field-label',
+            text: info.mandatory ? `${label} *` : label,
+          });
+          let controlNode;
+          if (info.type === 'boolean') {
+            controlNode = el('div', { className: 'preview-check-mock' }, [
+              el('span', { className: 'preview-checkbox-box', 'aria-hidden': 'true' }),
+              el('span', { className: 'muted-text', text: label }),
+            ]);
+          } else if (info.type === 'enum' || info.type === 'reference') {
+            controlNode = el('div', { className: 'preview-input-mock' }, [
+              el('span', { className: 'muted-text', text: t('ui.designer.preview.sampleValue') }),
+              el('span', { 'aria-hidden': 'true', text: '▾' }),
+            ]);
+          } else if (info.multiline) {
+            controlNode = el('div', { className: 'preview-textarea-mock', text: t('ui.designer.preview.sampleValue') });
+          } else {
+            controlNode = el('div', { className: 'preview-input-mock', text: t('ui.designer.preview.sampleValue') });
+          }
+          return el('div', { className: 'preview-field-box', 'data-testid': `preview-field-${fn}` }, [
+            labelNode,
+            controlNode,
+          ]);
+        }));
+
+        screen.appendChild(
+          el('div', { className: 'preview-section-card' }, [
+            el('div', {
+              className: 'preview-section-title',
+              text: grp.label || t('ui.designer.editor.sectionNumber', { num: idx + 1 }),
+            }),
+            grid,
+          ]),
+        );
+      });
+    }
+
+    // Line grids preview
+    for (const ln of draft.lines || []) {
+      const lnOpts = buildTableFieldOptions(catalog, ln.table, { showSystem: false });
+      const lnMap = new Map(lnOpts.map((o) => [o.value, o]));
+      const cols = (ln.fields || []).length ? ln.fields : lnOpts.slice(0, 3).map((o) => o.value);
+      screen.appendChild(
+        el('div', { className: 'preview-section-card' }, [
+          el('div', { className: 'preview-section-title', text: ln.label || ln.table || t('ui.designer.editor.elementKind.line') }),
+          cols.length
+            ? el('div', { className: 'table-scroll' }, [
+                el('table', { className: 'data-table preview-table' }, [
+                  el('thead', null, el('tr', null, cols.map((c) => el('th', { text: fieldDisplayLabel(lnMap, c) })))),
+                  el('tbody', null, el('tr', null, cols.map(() => el('td', { className: 'muted-text', text: '—' })))),
+                ]),
+              ])
+            : el('p', { className: 'muted-text', text: t('ui.common.none') }),
+        ]),
+      );
+    }
+  }
+
+  panel.appendChild(screen);
+  return panel;
+}
+
 export function renderFormEditor({ draft, store, chain, isExtension, readOnly, onChange }) {
   const root = el('div', { className: 'form-stack', 'data-testid': isExtension ? 'editor-formExtension' : 'editor-form' });
   draft.listFields = Array.isArray(draft.listFields) ? draft.listFields : [];
@@ -769,6 +1019,14 @@ export function renderFormEditor({ draft, store, chain, isExtension, readOnly, o
   }
 
   const tables = store.catalog.tables || [];
+  const functions = store.catalog.functions || [];
+  const reports = store.catalog.reports || [];
+  const chartsCatalog = store.catalog.charts || [];
+  const privilegesCatalog = store.catalog.privileges || [];
+
+  let showSystemFields = false;
+  let previewMode = 'record';
+
   const resolveBaseTable = () => {
     if (!isExtension) return draft.table || '';
     const baseForm = (store.catalog.forms || []).find((f) => f.name === draft.form);
@@ -780,6 +1038,7 @@ export function renderFormEditor({ draft, store, chain, isExtension, readOnly, o
   }
 
   const dynamicHost = el('div', { className: 'form-stack' });
+  const previewHost = el('div', { className: 'form-preview-col' });
 
   if (!isExtension) {
     const tblSel = el('select', {
@@ -792,67 +1051,125 @@ export function renderFormEditor({ draft, store, chain, isExtension, readOnly, o
         redrawDynamic();
       },
     }, [
-      el('option', { value: '', text: '— Select table —' }),
-      ...tables.map((tb) => el('option', { value: tb.name, text: `${tb.label || tb.name} (${tb.name})`, selected: tb.name === draft.table })),
+      el('option', { value: '', text: t('ui.designer.editor.selectTable') }),
+      ...tables.map((tb) => el('option', { value: tb.name, text: tb.label ? `${tb.label} (${tb.name})` : tb.name, selected: tb.name === draft.table })),
     ]);
-    root.appendChild(el('div', { className: 'field' }, [el('label', { text: 'Table *' }), tblSel]));
+    root.appendChild(el('div', { className: 'field' }, [el('label', { text: t('ui.designer.editor.tableRequired') }), tblSel]));
   }
 
   let dragPayload = null;
 
+  function redrawPreview() {
+    clearNode(previewHost);
+    const tableName = resolveBaseTable();
+    const allOpts = buildTableFieldOptions(store.catalog, tableName, { showSystem: true });
+    const fieldMap = new Map(allOpts.map((o) => [o.value, o]));
+    previewHost.appendChild(
+      renderFormPreviewPanel({
+        draft,
+        tableName,
+        fieldMap,
+        catalog: store.catalog,
+        previewMode,
+        onChangeMode: (m) => {
+          previewMode = m;
+          redrawPreview();
+        },
+      }),
+    );
+  }
+
   function redrawDynamic() {
     clearNode(dynamicHost);
     const tableName = resolveBaseTable();
-    const fieldChoices = tableFieldsFor(store.catalog, tableName);
+    const usedFields = [
+      ...(draft.listFields || []),
+      ...(draft.filterFields || []),
+      ...(draft.groups || []).flatMap((g) => g.fields || []),
+    ];
+    const fieldOptions = buildTableFieldOptions(store.catalog, tableName, {
+      showSystem: showSystemFields,
+      alwaysInclude: usedFields,
+    });
+    const fieldMap = new Map(
+      buildTableFieldOptions(store.catalog, tableName, { showSystem: true }).map((o) => [o.value, o]),
+    );
 
-    // List fields & filter fields
+    // P12 #4: Inherited list & filter fields on formExtension are marked inherited & disabled
+    const inhListFields = new Set();
+    const inhFilterFields = new Set();
+    if (isExtension && chain) {
+      for (const l of getInheritedLayers(chain, draft.name)) {
+        (l.artifact?.listFields || []).forEach((f) => inhListFields.add(f));
+        (l.artifact?.filterFields || []).forEach((f) => inhFilterFields.add(f));
+      }
+    }
+
+    // C3: Show system fields toggle
+    const sysCb = el('input', {
+      type: 'checkbox',
+      checked: showSystemFields,
+      'data-testid': 'toggle-system-fields',
+      onChange: () => {
+        showSystemFields = sysCb.checked;
+        redrawDynamic();
+      },
+    });
+    dynamicHost.appendChild(
+      el('label', { className: 'checkbox-row' }, [sysCb, t('ui.designer.showSystemFields')]),
+    );
+
+    // List fields & filter fields (human labels first)
     dynamicHost.appendChild(
       multiCheckGroup({
         title: t('ui.designer.editor.listFields'),
-        options: fieldChoices,
+        options: fieldOptions,
         selected: draft.listFields,
+        inheritedSet: inhListFields,
         readOnly,
         testIdPrefix: 'form-list-field',
-        onChange: (vals) => { draft.listFields = vals; onChange(); },
+        onChange: (vals) => { draft.listFields = vals; onChange(); redrawPreview(); },
       }),
     );
     dynamicHost.appendChild(
       multiCheckGroup({
         title: t('ui.designer.editor.filterFields'),
-        options: fieldChoices,
+        options: fieldOptions,
         selected: draft.filterFields,
+        inheritedSet: inhFilterFields,
         readOnly,
         testIdPrefix: 'form-filter-field',
-        onChange: (vals) => { draft.filterFields = vals; onChange(); },
+        onChange: (vals) => { draft.filterFields = vals; onChange(); redrawPreview(); },
       }),
     );
 
-    // Extension: Inherited elements & elementOverrides
+    // Extension: Inherited elements & overrides covering groups, actions, lines, AND charts (P12 #11)
     if (isExtension && chain) {
       const inhElements = [];
+      const pushUnique = (id, label, kind, layer) => {
+        if (id && !inhElements.some((x) => x.id === id && x.kind === kind)) {
+          inhElements.push({ id, label: label || id, kind, layer });
+        }
+      };
       for (const l of getInheritedLayers(chain, draft.name)) {
-        for (const grp of l.artifact?.groups || []) {
-          if (grp.id && !inhElements.some((x) => x.id === grp.id)) {
-            inhElements.push({ id: grp.id, label: grp.label || grp.id, kind: 'group', layer: l.layer });
-          }
-        }
-        for (const act of l.artifact?.actions || []) {
-          if (act.id && !inhElements.some((x) => x.id === act.id)) {
-            inhElements.push({ id: act.id, label: act.label || act.id, kind: 'action', layer: l.layer });
-          }
-        }
+        for (const grp of l.artifact?.groups || []) pushUnique(grp.id, grp.label, 'group', l.layer);
+        for (const act of l.artifact?.actions || []) pushUnique(act.id, act.label, 'action', l.layer);
+        for (const ln of l.artifact?.lines || []) pushUnique(ln.id, ln.label || ln.table, 'line', l.layer);
+        for (const ch of l.artifact?.charts || []) pushUnique(ch.id, ch.label || ch.chart, 'chart', l.layer);
       }
       if (inhElements.length > 0) {
         const ovBox = el('div', { className: 'form-stack', 'data-testid': 'form-ext-overrides' }, [
-          el('h3', { className: 'review-subheading', text: 'Inherited elements & overrides (by stable ID)' }),
+          el('h3', { className: 'review-subheading', text: t('ui.designer.editor.inheritedElements') }),
         ]);
         for (const item of inhElements) {
-          const ovIdx = draft.elementOverrides.findIndex((o) => o.targetId === item.id);
-          const ov = ovIdx >= 0 ? draft.elementOverrides[ovIdx] : null;
+          const isLine = item.kind === 'line';
+          const listRef = isLine ? draft.lineOverrides : draft.elementOverrides;
+          const ovIdx = listRef.findIndex((o) => o.targetId === item.id);
+          const ov = ovIdx >= 0 ? listRef[ovIdx] : null;
           const upsertOv = (patch) => {
-            const idx = draft.elementOverrides.findIndex((o) => o.targetId === item.id);
-            if (idx >= 0) Object.assign(draft.elementOverrides[idx], patch);
-            else draft.elementOverrides.push({ targetId: item.id, ...patch });
+            const idx = listRef.findIndex((o) => o.targetId === item.id);
+            if (idx >= 0) Object.assign(listRef[idx], patch);
+            else listRef.push({ targetId: item.id, ...patch });
             onChange();
             redrawDynamic();
           };
@@ -874,7 +1191,9 @@ export function renderFormEditor({ draft, store, chain, isExtension, readOnly, o
           ovBox.appendChild(
             el('div', { className: ov ? 'editor-row-card is-changed' : 'editor-row-card is-inherited' }, [
               el('div', { className: 'editor-row-head' }, [
-                el('strong', { className: 'mono', text: `${item.kind}: ${item.id}` }),
+                el('div', { className: 'item-heading-stack' }, [
+                  el('strong', { text: `${t(`ui.designer.editor.elementKind.${item.kind}`)}: ${item.label}` }),
+                ]),
                 el('div', { className: 'tag-list' }, [
                   tagBadge('inherited', item.layer),
                   ov ? tagBadge('changed') : null,
@@ -883,14 +1202,14 @@ export function renderFormEditor({ draft, store, chain, isExtension, readOnly, o
                         type: 'button',
                         className: 'btn btn-quiet btn-sm',
                         text: t('ui.designer.resetOverride'),
-                        onClick: () => { draft.elementOverrides.splice(ovIdx, 1); onChange(); redrawDynamic(); },
+                        onClick: () => { listRef.splice(ovIdx, 1); onChange(); redrawDynamic(); },
                       })
                     : null,
                 ]),
               ]),
               el('div', { className: 'form-grid' }, [
-                el('div', { className: 'field' }, [el('label', { text: 'Label' }), lbl]),
-                el('label', { className: 'checkbox-row' }, [hid, 'Hidden']),
+                el('div', { className: 'field' }, [el('label', { text: t('ui.designer.editor.labelOverride') }), lbl]),
+                el('label', { className: 'checkbox-row' }, [hid, t('ui.designer.editor.hidden')]),
               ]),
             ]),
           );
@@ -899,7 +1218,7 @@ export function renderFormEditor({ draft, store, chain, isExtension, readOnly, o
       }
     }
 
-    // Visual Form Layout Editor (Groups + Fields with Drag-and-Drop & Keyboard moves!)
+    // Visual Form Layout Editor (Groups + Fields with Drag-and-Drop & Keyboard moves)
     const layoutSection = el('div', { className: 'form-layout-canvas', 'data-testid': 'form-visual-layout' });
     layoutSection.appendChild(
       el('div', { className: 'schema-section-head' }, [
@@ -911,7 +1230,11 @@ export function renderFormEditor({ draft, store, chain, isExtension, readOnly, o
               'data-testid': 'form-add-group',
               text: `+ ${t('ui.designer.editor.addGroup')}`,
               onClick: () => {
-                draft.groups.push({ id: stableId('grp'), label: `Section ${draft.groups.length + 1}`, fields: [] });
+                draft.groups.push({
+                  id: stableId('grp'),
+                  label: t('ui.designer.editor.sectionNumber', { num: draft.groups.length + 1 }),
+                  fields: [],
+                });
                 onChange();
                 redrawDynamic();
               },
@@ -949,7 +1272,7 @@ export function renderFormEditor({ draft, store, chain, isExtension, readOnly, o
         disabled: readOnly,
         value: grp.label || '',
         'data-testid': `form-group-label-${gIdx}`,
-        onInput: () => { grp.label = gLabel.value; onChange(); },
+        onInput: () => { grp.label = gLabel.value; onChange(); redrawPreview(); },
       });
 
       const addFieldSel = el('select', {
@@ -964,12 +1287,18 @@ export function renderFormEditor({ draft, store, chain, isExtension, readOnly, o
           }
         },
       }, [
-        el('option', { value: '', text: '+ Add field to group…' }),
-        ...fieldChoices.filter((f) => !grp.fields.includes(f)).map((f) => el('option', { value: f, text: f })),
+        el('option', { value: '', text: t('ui.designer.editor.chooseFieldToAdd') }),
+        ...fieldOptions
+          .filter((opt) => !grp.fields.includes(opt.value))
+          .map((opt) => el('option', {
+            value: opt.value,
+            text: opt.label !== opt.value ? `${opt.label} (${opt.value})` : opt.label,
+          })),
       ]);
 
       const chips = el('div', { className: 'layout-field-list', 'data-testid': `form-group-fields-${gIdx}` });
       grp.fields.forEach((fname, fIdx) => {
+        const displayLbl = fieldDisplayLabel(fieldMap, fname);
         const chip = el('div', {
           className: 'layout-field-chip',
           draggable: readOnly ? 'false' : 'true',
@@ -1003,14 +1332,17 @@ export function renderFormEditor({ draft, store, chain, isExtension, readOnly, o
           },
         }, [
           el('span', { className: 'drag-handle', 'aria-hidden': 'true', text: '⠿' }),
-          el('span', { className: 'mono', text: fname }),
+          el('span', { className: 'layout-field-text' }, [
+            el('span', { className: 'layout-field-label', text: displayLbl }),
+            displayLbl !== fname ? el('span', { className: 'tech-sub mono', text: fname }) : null,
+          ]),
           !readOnly
             ? el('span', { className: 'chip-btns' }, [
                 el('button', {
                   type: 'button',
                   className: 'btn btn-quiet btn-sm',
                   disabled: fIdx === 0,
-                  'aria-label': `Move ${fname} up`,
+                  'aria-label': t('ui.designer.editor.moveFieldUp', { field: displayLbl }),
                   'data-testid': `form-field-up-${gIdx}-${fname}`,
                   text: '↑',
                   onClick: () => moveField(gIdx, fIdx, gIdx, fIdx - 1),
@@ -1019,7 +1351,7 @@ export function renderFormEditor({ draft, store, chain, isExtension, readOnly, o
                   type: 'button',
                   className: 'btn btn-quiet btn-sm',
                   disabled: fIdx === grp.fields.length - 1,
-                  'aria-label': `Move ${fname} down`,
+                  'aria-label': t('ui.designer.editor.moveFieldDown', { field: displayLbl }),
                   'data-testid': `form-field-down-${gIdx}-${fname}`,
                   text: '↓',
                   onClick: () => moveField(gIdx, fIdx, gIdx, fIdx + 1),
@@ -1027,7 +1359,7 @@ export function renderFormEditor({ draft, store, chain, isExtension, readOnly, o
                 el('button', {
                   type: 'button',
                   className: 'btn btn-quiet btn-sm',
-                  'aria-label': `Remove ${fname}`,
+                  'aria-label': t('ui.designer.editor.removeField', { field: displayLbl }),
                   text: '×',
                   onClick: () => { grp.fields.splice(fIdx, 1); onChange(); redrawDynamic(); },
                 }),
@@ -1072,23 +1404,25 @@ export function renderFormEditor({ draft, store, chain, isExtension, readOnly, o
         },
       }, [
         el('div', { className: 'editor-row-head' }, [
-          el('span', { className: 'muted-text mono', text: `Group ${gIdx + 1} · ${grp.id}` }),
+          el('strong', { text: grp.label || t('ui.designer.editor.sectionNumber', { num: gIdx + 1 }) }),
           !readOnly
             ? el('div', { className: 'row-actions' }, [
                 el('button', {
                   type: 'button',
                   className: 'btn btn-sm',
                   disabled: gIdx === 0,
+                  'aria-label': t('ui.designer.editor.moveUp'),
                   'data-testid': `form-group-up-${gIdx}`,
-                  text: `↑ ${t('ui.designer.editor.moveUp')}`,
+                  text: '↑',
                   onClick: () => moveGroup(gIdx, gIdx - 1),
                 }),
                 el('button', {
                   type: 'button',
                   className: 'btn btn-sm',
                   disabled: gIdx === draft.groups.length - 1,
+                  'aria-label': t('ui.designer.editor.moveDown'),
                   'data-testid': `form-group-down-${gIdx}`,
-                  text: `↓ ${t('ui.designer.editor.moveDown')}`,
+                  text: '↓',
                   onClick: () => moveGroup(gIdx, gIdx + 1),
                 }),
                 el('button', {
@@ -1101,8 +1435,8 @@ export function renderFormEditor({ draft, store, chain, isExtension, readOnly, o
             : null,
         ]),
         el('div', { className: 'form-grid' }, [
-          el('div', { className: 'field' }, [el('label', { text: 'Group label' }), gLabel]),
-          el('div', { className: 'field' }, [el('label', { text: 'Add field' }), addFieldSel]),
+          el('div', { className: 'field' }, [el('label', { text: t('ui.designer.editor.groupLabel') }), gLabel]),
+          el('div', { className: 'field' }, [el('label', { text: t('ui.designer.editor.addFieldToGroup') }), addFieldSel]),
         ]),
         chips,
       ]);
@@ -1122,7 +1456,7 @@ export function renderFormEditor({ draft, store, chain, isExtension, readOnly, o
               'data-testid': 'form-add-line',
               text: `+ ${t('ui.designer.editor.addLine')}`,
               onClick: () => {
-                draft.lines.push({ id: stableId('line'), label: 'Lines', table: '', refField: '', fields: [] });
+                draft.lines.push({ id: stableId('line'), label: t('ui.designer.editor.elementKind.line'), table: '', refField: '', fields: [] });
                 onChange();
                 redrawDynamic();
               },
@@ -1131,37 +1465,37 @@ export function renderFormEditor({ draft, store, chain, isExtension, readOnly, o
       ]),
     ]);
     draft.lines.forEach((ln, li) => {
-      const lLbl = el('input', { type: 'text', className: 'input', disabled: readOnly, value: ln.label || '', onInput: () => { ln.label = lLbl.value; onChange(); } });
+      const lLbl = el('input', { type: 'text', className: 'input', disabled: readOnly, value: ln.label || '', onInput: () => { ln.label = lLbl.value; onChange(); redrawPreview(); } });
       const lTbl = el('select', {
         className: 'select',
         disabled: readOnly,
         onChange: () => { ln.table = lTbl.value; onChange(); redrawDynamic(); },
       }, [
-        el('option', { value: '', text: '— Line table —' }),
-        ...tables.map((tb) => el('option', { value: tb.name, text: tb.name, selected: tb.name === ln.table })),
+        el('option', { value: '', text: t('ui.designer.editor.selectTable') }),
+        ...tables.map((tb) => el('option', { value: tb.name, text: tb.label ? `${tb.label} (${tb.name})` : tb.name, selected: tb.name === ln.table })),
       ]);
-      const lineFields = tableFieldsFor(store.catalog, ln.table);
+      const lineOpts = buildTableFieldOptions(store.catalog, ln.table, { showSystem: showSystemFields });
       const lRef = el('select', {
         className: 'select',
         disabled: readOnly,
         onChange: () => { ln.refField = lRef.value; onChange(); },
       }, [
-        el('option', { value: '', text: '— Reference field —' }),
-        ...lineFields.map((fn) => el('option', { value: fn, text: fn, selected: fn === ln.refField })),
+        el('option', { value: '', text: t('ui.designer.editor.selectRefField') }),
+        ...lineOpts.map((opt) => el('option', { value: opt.value, text: opt.label !== opt.value ? `${opt.label} (${opt.value})` : opt.label, selected: opt.value === ln.refField })),
       ]);
       linesHost.appendChild(
         el('div', { className: 'editor-row-card' }, [
           el('div', { className: 'form-grid' }, [
-            el('div', { className: 'field' }, [el('label', { text: 'Label' }), lLbl]),
-            el('div', { className: 'field' }, [el('label', { text: 'Line table' }), lTbl]),
-            el('div', { className: 'field' }, [el('label', { text: 'Ref field' }), lRef]),
+            el('div', { className: 'field' }, [el('label', { text: t('ui.designer.displayName') }), lLbl]),
+            el('div', { className: 'field' }, [el('label', { text: t('ui.designer.editor.lineTable') }), lTbl]),
+            el('div', { className: 'field' }, [el('label', { text: t('ui.designer.editor.refField') }), lRef]),
           ]),
           multiCheckGroup({
-            title: 'Visible line columns',
-            options: lineFields.filter((fn) => fn !== ln.refField),
+            title: t('ui.designer.editor.visibleLineColumns'),
+            options: lineOpts.filter((o) => o.value !== ln.refField),
             selected: ln.fields,
             readOnly,
-            onChange: (vals) => { ln.fields = vals; onChange(); },
+            onChange: (vals) => { ln.fields = vals; onChange(); redrawPreview(); },
           }),
           !readOnly
             ? el('button', {
@@ -1176,7 +1510,61 @@ export function renderFormEditor({ draft, store, chain, isExtension, readOnly, o
     });
     dynamicHost.appendChild(linesHost);
 
-    // Actions
+    // Embedded charts
+    const chartsHost = el('div', { className: 'form-stack' }, [
+      el('div', { className: 'schema-section-head' }, [
+        el('strong', { text: `${t('ui.designer.editor.charts')} (${draft.charts.length})` }),
+        !readOnly
+          ? el('button', {
+              type: 'button',
+              className: 'btn btn-sm',
+              'data-testid': 'form-add-chart',
+              text: `+ ${t('ui.designer.editor.addChart')}`,
+              onClick: () => {
+                draft.charts.push({ id: stableId('cht'), chart: chartsCatalog[0]?.name || '', label: '' });
+                onChange();
+                redrawDynamic();
+              },
+            })
+          : null,
+      ]),
+    ]);
+    draft.charts.forEach((ch, ci) => {
+      const cSel = el('select', {
+        className: 'select',
+        disabled: readOnly,
+        onChange: () => { ch.chart = cSel.value; onChange(); },
+      }, [
+        el('option', { value: '', text: t('ui.designer.editor.selectChart') }),
+        ...chartsCatalog.map((item) => el('option', { value: item.name, text: item.label ? `${item.label} (${item.name})` : item.name, selected: item.name === ch.chart })),
+      ]);
+      const cLbl = el('input', {
+        type: 'text',
+        className: 'input',
+        disabled: readOnly,
+        value: ch.label || '',
+        onInput: () => { ch.label = cLbl.value; onChange(); },
+      });
+      chartsHost.appendChild(
+        el('div', { className: 'editor-row-card' }, [
+          el('div', { className: 'form-grid' }, [
+            el('div', { className: 'field' }, [el('label', { text: t('ui.designer.kind.chart') }), cSel]),
+            el('div', { className: 'field' }, [el('label', { text: t('ui.designer.displayName') }), cLbl]),
+          ]),
+          !readOnly
+            ? el('button', {
+                type: 'button',
+                className: 'btn btn-quiet btn-sm',
+                text: t('ui.designer.editor.remove'),
+                onClick: () => { draft.charts.splice(ci, 1); onChange(); redrawDynamic(); },
+              })
+            : null,
+        ]),
+      );
+    });
+    dynamicHost.appendChild(chartsHost);
+
+    // Actions (P12 #3: exact schema types `function` | `report` | `picker`)
     const actionsHost = el('div', { className: 'form-stack' }, [
       el('div', { className: 'schema-section-head' }, [
         el('strong', { text: `${t('ui.designer.editor.actions')} (${draft.actions.length})` }),
@@ -1187,7 +1575,7 @@ export function renderFormEditor({ draft, store, chain, isExtension, readOnly, o
               'data-testid': 'form-add-action',
               text: `+ ${t('ui.designer.editor.addAction')}`,
               onClick: () => {
-                draft.actions.push({ id: stableId('act'), label: 'Action', type: 'function', action: '' });
+                draft.actions.push({ id: stableId('act'), label: t('ui.designer.editor.elementKind.action'), type: 'function', action: '' });
                 onChange();
                 redrawDynamic();
               },
@@ -1196,27 +1584,126 @@ export function renderFormEditor({ draft, store, chain, isExtension, readOnly, o
       ]),
     ]);
     draft.actions.forEach((act, ai) => {
-      const aLbl = el('input', { type: 'text', className: 'input', disabled: readOnly, value: act.label || '', onInput: () => { act.label = aLbl.value; onChange(); } });
+      const actType = act.type || (act.picker ? 'picker' : act.target && !act.action ? 'report' : 'function');
+      const aLbl = el('input', {
+        type: 'text',
+        className: 'input',
+        disabled: readOnly,
+        value: act.label || '',
+        'data-testid': `form-action-label-${ai}`,
+        onInput: () => { act.label = aLbl.value; onChange(); redrawPreview(); },
+      });
       const aType = el('select', {
         className: 'select',
         disabled: readOnly,
-        onChange: () => { act.type = aType.value; onChange(); },
-      }, ['function', 'report', 'form'].map((tp) => el('option', { value: tp, text: tp, selected: tp === (act.type || 'function') })));
-      const aTarget = el('input', {
-        type: 'text',
-        className: 'input mono',
+        'data-testid': `form-action-type-${ai}`,
+        onChange: () => {
+          act.type = aType.value;
+          if (act.type === 'function') {
+            delete act.target;
+            delete act.picker;
+            act.action = act.action || '';
+          } else if (act.type === 'report') {
+            delete act.action;
+            delete act.picker;
+            act.target = act.target || '';
+          } else if (act.type === 'picker') {
+            delete act.target;
+            act.action = act.action || '';
+            act.picker = act.picker || { table: tables[0]?.name || '', columns: ['name'] };
+          }
+          onChange();
+          redrawDynamic();
+        },
+      }, ['function', 'report', 'picker'].map((tp) =>
+        el('option', { value: tp, text: t(`ui.designer.editor.actionType.${tp}`), selected: tp === actType }),
+      ));
+
+      const extraActionFields = [];
+      if (actType === 'report') {
+        const repSel = el('select', {
+          className: 'select',
+          disabled: readOnly,
+          'data-testid': `form-action-target-${ai}`,
+          onChange: () => { act.target = repSel.value; onChange(); },
+        }, [
+          el('option', { value: '', text: t('ui.designer.editor.selectActionTarget') }),
+          ...reports.map((r) => el('option', { value: r.name, text: r.label ? `${r.label} (${r.name})` : r.name, selected: r.name === act.target })),
+        ]);
+        extraActionFields.push(el('div', { className: 'field' }, [el('label', { text: t('ui.designer.kind.report') }), repSel]));
+      } else {
+        const fnSel = el('select', {
+          className: 'select',
+          disabled: readOnly,
+          'data-testid': `form-action-target-${ai}`,
+          onChange: () => { act.action = fnSel.value; onChange(); },
+        }, [
+          el('option', { value: '', text: t('ui.designer.editor.selectActionTarget') }),
+          ...functions.map((f) => el('option', { value: f.name, text: f.label ? `${f.label} (${f.name})` : f.name, selected: f.name === act.action })),
+        ]);
+        extraActionFields.push(el('div', { className: 'field' }, [el('label', { text: t('ui.designer.kind.function') }), fnSel]));
+      }
+
+      const privSel = el('select', {
+        className: 'select',
         disabled: readOnly,
-        placeholder: 'Target name',
-        value: act.action || act.target || '',
-        onInput: () => { act.action = aTarget.value.trim(); onChange(); },
-      });
+        onChange: () => {
+          if (privSel.value) act.privilege = privSel.value;
+          else delete act.privilege;
+          onChange();
+        },
+      }, [
+        el('option', { value: '', text: t('ui.common.none') }),
+        ...privilegesCatalog.map((p) => el('option', { value: p.name, text: p.label ? `${p.label} (${p.name})` : p.name, selected: p.name === act.privilege })),
+      ]);
+      extraActionFields.push(el('div', { className: 'field' }, [el('label', { text: t('ui.designer.editor.actionPrivilege') }), privSel]));
+
+      let pickerBox = null;
+      if (actType === 'picker') {
+        act.picker = act.picker || { table: '', columns: [] };
+        const pTblSel = el('select', {
+          className: 'select',
+          disabled: readOnly,
+          'data-testid': `form-action-picker-table-${ai}`,
+          onChange: () => {
+            act.picker.table = pTblSel.value;
+            onChange();
+            redrawDynamic();
+          },
+        }, [
+          el('option', { value: '', text: t('ui.designer.editor.selectTable') }),
+          ...tables.map((tb) => el('option', { value: tb.name, text: tb.label ? `${tb.label} (${tb.name})` : tb.name, selected: tb.name === act.picker.table })),
+        ]);
+        const pOpts = buildTableFieldOptions(store.catalog, act.picker.table, { showSystem: showSystemFields });
+        const pMultCb = el('input', {
+          type: 'checkbox',
+          disabled: readOnly,
+          checked: Boolean(act.picker.multiple),
+          onChange: () => { act.picker.multiple = pMultCb.checked; onChange(); },
+        });
+        pickerBox = el('div', { className: 'form-stack' }, [
+          el('div', { className: 'form-grid' }, [
+            el('div', { className: 'field' }, [el('label', { text: t('ui.designer.editor.pickerTable') }), pTblSel]),
+            el('label', { className: 'checkbox-row' }, [pMultCb, t('ui.designer.editor.pickerMultiple')]),
+          ]),
+          multiCheckGroup({
+            title: t('ui.designer.editor.pickerColumns'),
+            options: pOpts,
+            selected: act.picker.columns || [],
+            readOnly,
+            onChange: (vals) => { act.picker.columns = vals; onChange(); },
+          }),
+        ]);
+      }
+
       actionsHost.appendChild(
         el('div', { className: 'editor-row-card' }, [
           el('div', { className: 'form-grid' }, [
-            el('div', { className: 'field' }, [el('label', { text: 'Label' }), aLbl]),
-            el('div', { className: 'field' }, [el('label', { text: 'Type' }), aType]),
-            el('div', { className: 'field' }, [el('label', { text: 'Action / Target' }), aTarget]),
+            el('div', { className: 'field' }, [el('label', { text: t('ui.designer.displayName') }), aLbl]),
+            el('div', { className: 'field' }, [el('label', { text: t('ui.designer.editor.actionType') }), aType]),
+            ...extraActionFields,
           ]),
+          pickerBox,
           !readOnly
             ? el('button', {
                 type: 'button',
@@ -1229,15 +1716,22 @@ export function renderFormEditor({ draft, store, chain, isExtension, readOnly, o
       );
     });
     dynamicHost.appendChild(actionsHost);
+
+    redrawPreview();
   }
 
   redrawDynamic();
-  root.appendChild(dynamicHost);
+  root.appendChild(
+    el('div', { className: 'form-editor-split' }, [
+      el('div', { className: 'form-builder-col' }, [dynamicHost]),
+      previewHost,
+    ]),
+  );
   return root;
 }
 
 // ============================================================================
-// 5. MENU & MENU EXTENSION EDITOR
+// 5. MENU & MENU EXTENSION EDITOR (P12 #12: inherited tree + deep insertions)
 // ============================================================================
 export function renderMenuEditor({ draft, store, chain, isExtension, readOnly, onChange }) {
   const root = el('div', { className: 'form-stack', 'data-testid': isExtension ? 'editor-menuExtension' : 'editor-menu' });
@@ -1247,24 +1741,39 @@ export function renderMenuEditor({ draft, store, chain, isExtension, readOnly, o
     draft.insertions = Array.isArray(draft.insertions) ? draft.insertions : [];
   }
 
+  const forms = store.catalog.forms || [];
+  const reports = store.catalog.reports || [];
+  const functions = store.catalog.functions || [];
+
+  const inheritedFolderPaths = [];
+
   if (isExtension && chain) {
     root.appendChild(renderChainSummary(chain));
     const inhHost = el('div', { className: 'form-stack', 'data-testid': 'menu-ext-inherited' });
-    const collectItems = (list, layer, acc) => {
+    const collectItems = (list, layer, pathIds, pathLabels, acc) => {
       for (const it of list || []) {
-        if (it.id && !acc.some((x) => x.item.id === it.id)) acc.push({ item: it, layer });
-        if (Array.isArray(it.items)) collectItems(it.items, layer, acc);
+        const nextIds = it.id ? [...pathIds, it.id] : pathIds;
+        const nextLabels = [...pathLabels, it.label || it.id || '—'];
+        if (it.id && !acc.some((x) => x.item.id === it.id)) {
+          acc.push({ item: it, layer, depth: pathIds.length, pathIds: nextIds, pathLabel: nextLabels.join(' / ') });
+          const isGroup = it.target?.type === 'group' || (!it.target && !it.form && !it.action) || Array.isArray(it.items);
+          if (isGroup && !inheritedFolderPaths.some((p) => p.key === nextIds.join('/'))) {
+            inheritedFolderPaths.push({ key: nextIds.join('/'), path: nextIds, label: nextLabels.join(' / ') });
+          }
+        }
+        if (Array.isArray(it.items)) collectItems(it.items, layer, nextIds, nextLabels, acc);
       }
     };
     const redrawInh = () => {
       clearNode(inhHost);
+      inheritedFolderPaths.length = 0;
       const inhItems = [];
       for (const l of getInheritedLayers(chain, draft.name)) {
-        collectItems(l.artifact?.items, l.layer, inhItems);
+        collectItems(l.artifact?.items, l.layer, [], [], inhItems);
       }
       if (!inhItems.length) return;
-      inhHost.appendChild(el('h3', { className: 'review-subheading', text: 'Inherited menu items & overrides' }));
-      for (const { item, layer } of inhItems) {
+      inhHost.appendChild(el('h3', { className: 'review-subheading', text: t('ui.designer.editor.inheritedMenuItems') }));
+      for (const { item, layer, depth } of inhItems) {
         const ovIdx = draft.itemOverrides.findIndex((o) => o.targetId === item.id);
         const ov = ovIdx >= 0 ? draft.itemOverrides[ovIdx] : null;
         const upsertOv = (patch) => {
@@ -1279,18 +1788,25 @@ export function renderMenuEditor({ draft, store, chain, isExtension, readOnly, o
           className: 'input',
           disabled: readOnly,
           value: ov?.label ?? item.label ?? '',
+          'data-testid': `menu-override-label-${item.id}`,
           onChange: () => upsertOv({ label: lbl.value }),
         });
+        // Honor both `visible` and `hidden` like base menu editor (P12 #12)
+        const baseVisible = item.visible !== false && item.hidden !== true;
+        const effVisible = ov?.visible !== undefined ? Boolean(ov.visible) : (ov?.hidden !== undefined ? !ov.hidden : baseVisible);
         const vis = el('input', {
           type: 'checkbox',
           disabled: readOnly,
-          checked: ov?.visible !== undefined ? Boolean(ov.visible) : item.visible !== false,
+          checked: effVisible,
+          'data-testid': `menu-override-visible-${item.id}`,
           onChange: () => upsertOv({ visible: vis.checked }),
         });
         inhHost.appendChild(
-          el('div', { className: ov ? 'editor-row-card is-changed' : 'editor-row-card is-inherited' }, [
+          el('div', {
+            className: `${ov ? 'editor-row-card is-changed' : 'editor-row-card is-inherited'}${depth > 0 ? ' is-nested-card' : ''}`,
+          }, [
             el('div', { className: 'editor-row-head' }, [
-              el('strong', { className: 'mono', text: item.id }),
+              el('strong', { text: item.label || item.id }),
               el('div', { className: 'tag-list' }, [
                 tagBadge('inherited', layer),
                 ov ? tagBadge('changed') : null,
@@ -1305,8 +1821,8 @@ export function renderMenuEditor({ draft, store, chain, isExtension, readOnly, o
               ]),
             ]),
             el('div', { className: 'form-grid' }, [
-              el('div', { className: 'field' }, [el('label', { text: 'Label override' }), lbl]),
-              el('label', { className: 'checkbox-row' }, [vis, 'Visible']),
+              el('div', { className: 'field' }, [el('label', { text: t('ui.designer.editor.labelOverride') }), lbl]),
+              el('label', { className: 'checkbox-row' }, [vis, t('ui.designer.editor.visible')]),
             ]),
           ]),
         );
@@ -1314,15 +1830,72 @@ export function renderMenuEditor({ draft, store, chain, isExtension, readOnly, o
     };
     redrawInh();
     root.appendChild(inhHost);
-  }
 
-  const formNames = (store.catalog.forms || []).map((f) => f.name);
-  const reportNames = (store.catalog.reports || []).map((r) => r.name);
-  const funcNames = (store.catalog.functions || []).map((fn) => fn.name);
+    // Deep insertions into inherited folders (P12 #12)
+    const insHost = el('div', { className: 'form-stack', 'data-testid': 'menu-ext-insertions' });
+    const redrawInsertions = () => {
+      clearNode(insHost);
+      insHost.appendChild(
+        el('div', { className: 'schema-section-head' }, [
+          el('strong', { text: `${t('ui.designer.editor.menuInsertions')} (${draft.insertions.length})` }),
+          !readOnly && inheritedFolderPaths.length > 0
+            ? el('button', {
+                type: 'button',
+                className: 'btn btn-sm',
+                'data-testid': 'menu-ext-add-insertion',
+                text: `+ ${t('ui.designer.editor.addInsertion')}`,
+                onClick: () => {
+                  draft.insertions.push({
+                    path: [...inheritedFolderPaths[0].path],
+                    items: [{ id: stableId('menu'), label: '', icon: 'table', visible: true, target: { type: 'group' } }],
+                  });
+                  onChange();
+                  redrawInsertions();
+                },
+              })
+            : null,
+        ]),
+      );
+      draft.insertions.forEach((ins, ii) => {
+        const curKey = (ins.path || []).join('/');
+        const folderSel = el('select', {
+          className: 'select',
+          disabled: readOnly,
+          'data-testid': `menu-ins-folder-${ii}`,
+          onChange: () => {
+            const match = inheritedFolderPaths.find((p) => p.key === folderSel.value);
+            if (match) ins.path = [...match.path];
+            onChange();
+          },
+        }, [
+          el('option', { value: '', text: t('ui.designer.editor.selectFolder') }),
+          ...inheritedFolderPaths.map((p) => el('option', { value: p.key, text: p.label, selected: p.key === curKey })),
+        ]);
+        insHost.appendChild(
+          el('div', { className: 'editor-row-card' }, [
+            el('div', { className: 'editor-row-head' }, [
+              el('div', { className: 'field' }, [el('label', { text: t('ui.designer.editor.insertFolder') }), folderSel]),
+              !readOnly
+                ? el('button', {
+                    type: 'button',
+                    className: 'btn btn-quiet btn-sm',
+                    text: t('ui.designer.editor.remove'),
+                    onClick: () => { draft.insertions.splice(ii, 1); onChange(); redrawInsertions(); },
+                  })
+                : null,
+            ]),
+            renderLevel(ins.items, 1, redrawInsertions),
+          ]),
+        );
+      });
+    };
+    redrawInsertions();
+    root.appendChild(insHost);
+  }
 
   const treeHost = el('div', { className: 'form-stack', 'data-testid': 'menu-items-editor' });
 
-  function renderLevel(list, depth = 0) {
+  function renderLevel(list, depth = 0, redrawCb = redrawTree) {
     const wrap = el('div', { className: depth > 0 ? 'menu-level is-nested' : 'menu-level' });
     list.forEach((item, idx) => {
       if (!item.id) item.id = stableId('menu');
@@ -1333,7 +1906,7 @@ export function renderMenuEditor({ draft, store, chain, isExtension, readOnly, o
         type: 'text',
         className: 'input',
         disabled: readOnly,
-        placeholder: 'Menu label',
+        placeholder: t('ui.designer.editor.menuLabelPlaceholder'),
         value: item.label || '',
         'data-testid': `menu-item-label-${depth}-${idx}`,
         onInput: () => { item.label = lblIn.value; onChange(); },
@@ -1355,15 +1928,15 @@ export function renderMenuEditor({ draft, store, chain, isExtension, readOnly, o
           const nt = typeSel.value;
           item.target = nt === 'group' ? { type: 'group' } : { type: nt, name: '' };
           onChange();
-          redrawTree();
+          redrawCb();
         },
       }, ['group', 'form', 'function', 'report'].map((tp) =>
-        el('option', { value: tp, text: tp, selected: tp === curType }),
+        el('option', { value: tp, text: t(`ui.designer.editor.targetType.${tp}`), selected: tp === curType }),
       ));
 
       let targetField = null;
       if (curType !== 'group') {
-        const pool = curType === 'form' ? formNames : curType === 'report' ? reportNames : funcNames;
+        const pool = curType === 'form' ? forms : curType === 'report' ? reports : functions;
         const tgtSel = el('select', {
           className: 'select',
           disabled: readOnly,
@@ -1372,10 +1945,10 @@ export function renderMenuEditor({ draft, store, chain, isExtension, readOnly, o
             onChange();
           },
         }, [
-          el('option', { value: '', text: `— Select ${curType} —` }),
-          ...pool.map((n) => el('option', { value: n, text: n, selected: n === curTarget })),
+          el('option', { value: '', text: t('ui.designer.editor.selectTargetItem') }),
+          ...pool.map((x) => el('option', { value: x.name, text: x.label ? `${x.label} (${x.name})` : x.name, selected: x.name === curTarget })),
         ]);
-        targetField = el('div', { className: 'field' }, [el('label', { text: `Target ${curType}` }), tgtSel]);
+        targetField = el('div', { className: 'field' }, [el('label', { text: t('ui.designer.editor.targetItem') }), tgtSel]);
       }
 
       const visCb = el('input', {
@@ -1385,58 +1958,61 @@ export function renderMenuEditor({ draft, store, chain, isExtension, readOnly, o
         onChange: () => { item.visible = visCb.checked; delete item.hidden; onChange(); },
       });
 
-      const card = el('div', { className: 'editor-row-card' }, [
-        el('div', { className: 'form-grid' }, [
-          el('div', { className: 'field' }, [el('label', { text: 'Label' }), lblIn]),
-          el('div', { className: 'field' }, [el('label', { text: 'Icon' }), iconSel]),
-          el('div', { className: 'field' }, [el('label', { text: 'Target type' }), typeSel]),
-          targetField,
+      wrap.appendChild(
+        el('div', { className: 'editor-row-card' }, [
+          el('div', { className: 'form-grid' }, [
+            el('div', { className: 'field' }, [el('label', { text: t('ui.designer.displayName') }), lblIn]),
+            el('div', { className: 'field' }, [el('label', { text: t('ui.designer.editor.icon') }), iconSel]),
+            el('div', { className: 'field' }, [el('label', { text: t('ui.designer.editor.targetType') }), typeSel]),
+            targetField,
+          ]),
+          el('div', { className: 'row-actions' }, [
+            el('label', { className: 'checkbox-row' }, [visCb, t('ui.designer.editor.visible')]),
+            !readOnly
+              ? el('button', {
+                  type: 'button',
+                  className: 'btn btn-sm',
+                  text: `+ ${t('ui.designer.editor.addSubItem')}`,
+                  onClick: () => {
+                    item.items = Array.isArray(item.items) ? item.items : [];
+                    item.items.push({ id: stableId('menu'), label: '', icon: 'grid', visible: true, target: { type: 'group' } });
+                    onChange();
+                    redrawCb();
+                  },
+                })
+              : null,
+            !readOnly
+              ? el('button', {
+                  type: 'button',
+                  className: 'btn btn-sm',
+                  disabled: idx === 0,
+                  'aria-label': t('ui.designer.editor.moveUp'),
+                  text: '↑',
+                  onClick: () => { [list[idx - 1], list[idx]] = [list[idx], list[idx - 1]]; onChange(); redrawCb(); },
+                })
+              : null,
+            !readOnly
+              ? el('button', {
+                  type: 'button',
+                  className: 'btn btn-sm',
+                  disabled: idx === list.length - 1,
+                  'aria-label': t('ui.designer.editor.moveDown'),
+                  text: '↓',
+                  onClick: () => { [list[idx + 1], list[idx]] = [list[idx], list[idx + 1]]; onChange(); redrawCb(); },
+                })
+              : null,
+            !readOnly
+              ? el('button', {
+                  type: 'button',
+                  className: 'btn btn-quiet btn-sm',
+                  text: t('ui.designer.editor.remove'),
+                  onClick: () => { list.splice(idx, 1); onChange(); redrawCb(); },
+                })
+              : null,
+          ]),
+          Array.isArray(item.items) && item.items.length > 0 ? renderLevel(item.items, depth + 1, redrawCb) : null,
         ]),
-        el('div', { className: 'row-actions' }, [
-          el('label', { className: 'checkbox-row' }, [visCb, 'Visible']),
-          !readOnly
-            ? el('button', {
-                type: 'button',
-                className: 'btn btn-sm',
-                text: `+ ${t('ui.designer.editor.addSubItem')}`,
-                onClick: () => {
-                  item.items = Array.isArray(item.items) ? item.items : [];
-                  item.items.push({ id: stableId('menu'), label: 'Sub-item', icon: 'grid', visible: true, target: { type: 'group' } });
-                  onChange();
-                  redrawTree();
-                },
-              })
-            : null,
-          !readOnly
-            ? el('button', {
-                type: 'button',
-                className: 'btn btn-sm',
-                disabled: idx === 0,
-                text: '↑',
-                onClick: () => { [list[idx - 1], list[idx]] = [list[idx], list[idx - 1]]; onChange(); redrawTree(); },
-              })
-            : null,
-          !readOnly
-            ? el('button', {
-                type: 'button',
-                className: 'btn btn-sm',
-                disabled: idx === list.length - 1,
-                text: '↓',
-                onClick: () => { [list[idx + 1], list[idx]] = [list[idx], list[idx + 1]]; onChange(); redrawTree(); },
-              })
-            : null,
-          !readOnly
-            ? el('button', {
-                type: 'button',
-                className: 'btn btn-quiet btn-sm',
-                text: t('ui.designer.editor.remove'),
-                onClick: () => { list.splice(idx, 1); onChange(); redrawTree(); },
-              })
-            : null,
-        ]),
-        Array.isArray(item.items) && item.items.length > 0 ? renderLevel(item.items, depth + 1) : null,
-      ]);
-      wrap.appendChild(card);
+      );
     });
 
     if (!readOnly) {
@@ -1447,9 +2023,9 @@ export function renderMenuEditor({ draft, store, chain, isExtension, readOnly, o
           'data-testid': depth === 0 ? 'menu-add-item' : null,
           text: `+ ${t('ui.designer.editor.addMenuItem')}`,
           onClick: () => {
-            list.push({ id: stableId('menu'), label: 'New Item', icon: 'table', visible: true, target: { type: 'group' } });
+            list.push({ id: stableId('menu'), label: '', icon: 'table', visible: true, target: { type: 'group' } });
             onChange();
-            redrawTree();
+            redrawCb();
           },
         }),
       );
@@ -1460,7 +2036,7 @@ export function renderMenuEditor({ draft, store, chain, isExtension, readOnly, o
   function redrawTree() {
     clearNode(treeHost);
     treeHost.appendChild(el('strong', { text: t('ui.designer.editor.menuItems') }));
-    treeHost.appendChild(renderLevel(draft.items, 0));
+    treeHost.appendChild(renderLevel(draft.items, 0, redrawTree));
   }
   redrawTree();
   root.appendChild(treeHost);
@@ -1497,11 +2073,11 @@ export function renderPrivilegeEditor({ draft, store, chain, isExtension, readOn
     if (inhPerms.length > 0) {
       root.appendChild(
         el('div', { className: 'editor-row-card is-inherited' }, [
-          el('strong', { text: 'Inherited table permissions' }),
+          el('strong', { text: t('ui.designer.editor.inheritedTablePerms') }),
           el('div', { className: 'tag-list' }, inhPerms.map(({ perm, layer }) =>
             el('span', {
-              className: 'badge badge-info mono',
-              text: `${layer}: ${perm.table} [${[perm.read ? 'R' : '', perm.create ? 'C' : '', perm.update ? 'U' : '', perm.delete ? 'D' : ''].filter(Boolean).join('') || 'none'}]`,
+              className: 'badge badge-info',
+              text: `${layer}: ${perm.table} [${[perm.read ? t('ui.designer.editor.permRead') : '', perm.create ? t('ui.designer.editor.permCreate') : '', perm.update ? t('ui.designer.editor.permUpdate') : '', perm.delete ? t('ui.designer.editor.permDelete') : ''].filter(Boolean).join(', ') || t('ui.common.none')}]`,
             }),
           )),
         ]),
@@ -1509,7 +2085,7 @@ export function renderPrivilegeEditor({ draft, store, chain, isExtension, readOn
     }
   }
 
-  const tables = (store.catalog.tables || []).map((tb) => tb.name);
+  const tables = store.catalog.tables || [];
   const permHost = el('div', { className: 'form-stack' });
   const redrawPerms = () => {
     clearNode(permHost);
@@ -1523,7 +2099,7 @@ export function renderPrivilegeEditor({ draft, store, chain, isExtension, readOn
               'data-testid': 'priv-add-table-perm',
               text: `+ ${t('ui.designer.editor.addTablePerm')}`,
               onClick: () => {
-                draft.tablePermissions.push({ table: tables[0] || '', read: true, create: false, update: false, delete: false });
+                draft.tablePermissions.push({ table: tables[0]?.name || '', read: true, create: false, update: false, delete: false });
                 onChange();
                 redrawPerms();
               },
@@ -1535,29 +2111,31 @@ export function renderPrivilegeEditor({ draft, store, chain, isExtension, readOn
       const tSel = el('select', {
         className: 'select',
         disabled: readOnly,
+        'data-testid': `priv-table-select-${idx}`,
         onChange: () => { tp.table = tSel.value; onChange(); },
       }, [
-        el('option', { value: '', text: '— Select table —' }),
-        ...tables.map((n) => el('option', { value: n, text: n, selected: n === tp.table })),
+        el('option', { value: '', text: t('ui.designer.editor.selectTable') }),
+        ...tables.map((tb) => el('option', { value: tb.name, text: tb.label ? `${tb.label} (${tb.name})` : tb.name, selected: tb.name === tp.table })),
       ]);
-      const mkCb = (prop, lbl) => {
+      const mkCb = (prop, labelKey) => {
         const cb = el('input', {
           type: 'checkbox',
           disabled: readOnly,
           checked: Boolean(tp[prop]),
+          'data-testid': `priv-table-${prop}-${idx}`,
           onChange: () => { tp[prop] = cb.checked; onChange(); },
         });
-        return el('label', { className: 'checkbox-row' }, [cb, lbl]);
+        return el('label', { className: 'checkbox-row' }, [cb, t(labelKey)]);
       };
       permHost.appendChild(
         el('div', { className: 'editor-row-card' }, [
           el('div', { className: 'form-grid' }, [
-            el('div', { className: 'field' }, [el('label', { text: 'Table' }), tSel]),
-            el('div', { className: 'tag-list' }, [
-              mkCb('read', 'Read'),
-              mkCb('create', 'Create'),
-              mkCb('update', 'Update'),
-              mkCb('delete', 'Delete'),
+            el('div', { className: 'field' }, [el('label', { text: t('ui.designer.kind.table') }), tSel]),
+            el('div', { className: 'checkbox-group' }, [
+              mkCb('read', 'ui.designer.editor.permRead'),
+              mkCb('create', 'ui.designer.editor.permCreate'),
+              mkCb('update', 'ui.designer.editor.permUpdate'),
+              mkCb('delete', 'ui.designer.editor.permDelete'),
             ]),
           ]),
           !readOnly
@@ -1575,43 +2153,49 @@ export function renderPrivilegeEditor({ draft, store, chain, isExtension, readOn
   redrawPerms();
   root.appendChild(permHost);
 
+  const namedOpts = (arr) => (arr || []).map((x) => ({ value: x.name, label: x.label || x.name, technicalName: x.name }));
+
   root.appendChild(
     multiCheckGroup({
-      title: 'Forms',
-      options: (store.catalog.forms || []).map((f) => f.name),
+      title: t('ui.designer.editor.formsAccess'),
+      options: namedOpts(store.catalog.forms),
       selected: draft.forms,
       inheritedSet: inhForms,
       readOnly,
+      testIdPrefix: 'priv-form',
       onChange: (vals) => { draft.forms = vals; onChange(); },
     }),
   );
   root.appendChild(
     multiCheckGroup({
-      title: 'Functions',
-      options: (store.catalog.functions || []).map((f) => f.name),
+      title: t('ui.designer.editor.functionsAccess'),
+      options: namedOpts(store.catalog.functions),
       selected: draft.functions,
       inheritedSet: inhFuncs,
       readOnly,
+      testIdPrefix: 'priv-fn',
       onChange: (vals) => { draft.functions = vals; onChange(); },
     }),
   );
   root.appendChild(
     multiCheckGroup({
-      title: 'Reports',
-      options: (store.catalog.reports || []).map((r) => r.name),
+      title: t('ui.designer.editor.reportsAccess'),
+      options: namedOpts(store.catalog.reports),
       selected: draft.reports,
       inheritedSet: inhReports,
       readOnly,
+      testIdPrefix: 'priv-report',
       onChange: (vals) => { draft.reports = vals; onChange(); },
     }),
   );
   root.appendChild(
     multiCheckGroup({
-      title: 'Views',
-      options: (store.catalog.views || []).map((v) => v.name),
+      title: t('ui.designer.editor.viewsAccess'),
+      options: namedOpts(store.catalog.views),
       selected: draft.views,
       inheritedSet: inhViews,
       readOnly,
+      testIdPrefix: 'priv-view',
       onChange: (vals) => { draft.views = vals; onChange(); },
     }),
   );
@@ -1631,8 +2215,8 @@ export function renderDutyEditor({ draft, store, chain, isExtension, readOnly, o
   }
   root.appendChild(
     multiCheckGroup({
-      title: 'Privileges',
-      options: (store.catalog.privileges || []).map((p) => ({ value: p.name, label: `${p.label || p.name} (${p.name})` })),
+      title: t('ui.designer.editor.privilegesAccess'),
+      options: (store.catalog.privileges || []).map((p) => ({ value: p.name, label: p.label || p.name, technicalName: p.name })),
       selected: draft.privileges,
       inheritedSet: inhPrivs,
       readOnly,
@@ -1658,8 +2242,8 @@ export function renderRoleEditor({ draft, store, chain, isExtension, readOnly, o
   }
   root.appendChild(
     multiCheckGroup({
-      title: 'Duties',
-      options: (store.catalog.duties || []).map((d) => ({ value: d.name, label: `${d.label || d.name} (${d.name})` })),
+      title: t('ui.designer.editor.dutiesAccess'),
+      options: (store.catalog.duties || []).map((d) => ({ value: d.name, label: d.label || d.name, technicalName: d.name })),
       selected: draft.duties,
       inheritedSet: inhDuties,
       readOnly,
@@ -1669,8 +2253,8 @@ export function renderRoleEditor({ draft, store, chain, isExtension, readOnly, o
   );
   root.appendChild(
     multiCheckGroup({
-      title: 'Direct privileges',
-      options: (store.catalog.privileges || []).map((p) => ({ value: p.name, label: `${p.label || p.name} (${p.name})` })),
+      title: t('ui.designer.editor.directPrivileges'),
+      options: (store.catalog.privileges || []).map((p) => ({ value: p.name, label: p.label || p.name, technicalName: p.name })),
       selected: draft.privileges,
       inheritedSet: inhPrivs,
       readOnly,

@@ -1,40 +1,50 @@
 /**
- * Formalys 1.0.0 Application Designer (P12).
+ * Formalys 1.0.0 Application Designer (P12 + C1–C9 + P12c).
  *
- * Registers as the 'designer' area in the shell registry.
- * Provides:
- *  - Designer tree: App -> Model -> kind -> artifact with search, layer badge, and origin
- *  - Create-application wizard (full or empty app, prefix-suggested names, no sample records)
- *  - Purpose-built editors + EMU-schema.json property editor + Advanced JSON tab for all 27 kinds
- *  - One unified change flow (draft -> validate -> diff -> confirm -> apply) with stale-revision
- *    comparison, preview expiry handling, destructive/executable warnings, and orphan table purge
- *  - UAT/PROD read-only mode with explanation and Import package
- *  - Package export/import screens showing real server errors
+ * Plain-language business Designer:
+ *  - C1: 100% localized strings (en & th)
+ *  - C2: Human labels first, plain kind names (Table, Page, Menu, Customization of ...),
+ *        technical details (revision hash, origin, layer, IDs) tucked in a Details disclosure
+ *  - C3: Clean 2-tab layout (Design | Advanced containing All properties + Raw JSON)
+ *  - C5: Distinct DEV/UAT/PROD start pages with ONE main action and no repeated Packages buttons
+ *  - C6: Obvious "+ Add" action grouped into Data, Pages, Navigation, Access, Logic, Reports
+ *  - C8: 360px phone list view / editor view with clear "<- Back to list" navigation
+ *  - C9: Label-first naming that auto-suggests valid prefixed technical names
+ *  - P12 #6: Confirm before discarding dirty edits on refresh/model update
+ *  - P12 #8: In-flight lock on Review & Save / Delete buttons
+ *  - P12 #9: Model create/edit goes through the review modal
+ *  - P12 #15: Non-owner forbidden gate for apps without Customize access
+ *  - P12 #18: Accessible names on icon buttons + arrow-key roving tabs
+ *  - Master Admin only for executable kinds AND security kinds (role/duty/privilege & extensions)
+ *  - Principles #8: Plain-language "Who can access this?" summary card
  */
 
-import { el, clearNode, renderBanner, openModal } from '../core/dom.js';
+import { el, clearNode, renderBanner, openModal, confirmDialog } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import { ApiError } from '../core/api.js';
 import { registerArea } from '../core/registry.js';
 import {
   ARTIFACT_KINDS,
-  BASE_KINDS,
-  EXTENSION_KINDS,
+  KIND_GROUPS,
   LAYERS,
   EXT_TARGET_FIELD,
   BASE_KIND_FOR_EXT,
   CATALOG_KEY_FOR_KIND,
   KIND_BADGE_MAP,
+  kindLabel,
   isExtensionKind,
   isExecutableKind,
+  isSecurityKind,
   namePrefix,
+  ensureAppPrefix,
   canonicalExtensionName,
   canExtendLayer,
+  suggestTechnicalNameFromLabel,
   blankArtifact,
   prepareArtifactForSave,
 } from './model.js';
 import { createDesignerStore } from './store.js';
-import { openChangeReviewModal } from './changeFlow.js';
+import { openChangeReviewModal, openModelReviewModal } from './changeFlow.js';
 import { renderSchemaEditor } from './schemaEditor.js';
 import {
   renderAppEditor,
@@ -77,7 +87,173 @@ function layerBadgeClass(layer) {
   return 'badge badge-neutral';
 }
 
-function openModelModal({ store, appName, existing = null, notify, reloadMetadata, onSaved }) {
+function canEditApp(state, appName) {
+  if (state.user?.isMasterAdmin) return true;
+  if (!appName) return true;
+  const appMeta = (state.meta?.apps || []).find((a) => a.name === appName);
+  if (!appMeta) return false;
+  return Boolean(appMeta.canCustomize);
+}
+
+/**
+ * Plain-language access explanation card (principles.md #8):
+ * explains who can see/use this artifact, warns if nobody except Master Admin can reach it,
+ * and warns if a privilege/role references items outside the current app.
+ */
+function renderAccessSummaryCard({ kind, draft, store, appName }) {
+  const explainable = new Set(['table', 'form', 'view', 'report', 'function', 'privilege', 'duty', 'role']);
+  if (!explainable.has(kind) || !draft.name) return null;
+
+  const privileges = store.artifacts.filter((a) => a.kind === 'privilege').map((a) => a.artifact);
+  const duties = store.artifacts.filter((a) => a.kind === 'duty').map((a) => a.artifact);
+  const roles = store.artifacts.filter((a) => a.kind === 'role').map((a) => a.artifact);
+
+  const notes = [el('p', { className: 'muted-text', text: t('ui.designer.access.masterAdminAlways') })];
+
+  if (kind === 'privilege' || kind === 'duty' || kind === 'role') {
+    // Check for cross-app references (wider than this app)
+    const appArtifacts = new Set(
+      store.artifacts.filter((a) => a.artifact?.app === appName).map((a) => a.name),
+    );
+    const foreign = [];
+    if (kind === 'privilege') {
+      const refs = [
+        ...(draft.tablePermissions || []).map((tp) => tp.table),
+        ...(draft.forms || []),
+        ...(draft.functions || []),
+        ...(draft.reports || []),
+        ...(draft.views || []),
+      ];
+      for (const r of refs) {
+        if (r && !appArtifacts.has(r) && !r.startsWith('FW_')) foreign.push(r);
+      }
+    } else if (kind === 'duty') {
+      for (const p of draft.privileges || []) {
+        if (p && !appArtifacts.has(p) && !p.startsWith('FW_')) foreign.push(p);
+      }
+    } else if (kind === 'role') {
+      for (const r of [...(draft.duties || []), ...(draft.privileges || [])]) {
+        if (r && !appArtifacts.has(r) && !r.startsWith('FW_')) foreign.push(r);
+      }
+    }
+    if (foreign.length > 0) {
+      notes.push(
+        renderBanner({
+          type: 'warning',
+          text: t('ui.designer.access.crossAppWarning', { targets: [...new Set(foreign)].join(', ') }),
+        }),
+      );
+    }
+  } else {
+    // Find privileges granting access to this object
+    const matchingPrivs = privileges.filter((p) => {
+      if (kind === 'table') return (p.tablePermissions || []).some((tp) => tp.table === draft.name);
+      if (kind === 'form') return (p.forms || []).includes(draft.name);
+      if (kind === 'view') return (p.views || []).includes(draft.name);
+      if (kind === 'report') return (p.reports || []).includes(draft.name);
+      if (kind === 'function') return (p.functions || []).includes(draft.name);
+      return false;
+    });
+    const privNames = new Set(matchingPrivs.map((p) => p.name));
+    const matchingDuties = duties.filter((d) => (d.privileges || []).some((p) => privNames.has(p)));
+    const dutyNames = new Set(matchingDuties.map((d) => d.name));
+    const matchingRoles = roles.filter(
+      (r) =>
+        (r.privileges || []).some((p) => privNames.has(p)) ||
+        (r.duties || []).some((d) => dutyNames.has(d)),
+    );
+
+    const grantedLabels = [
+      ...matchingRoles.map((r) => `${kindLabel('role', t)}: ${r.label || r.name}`),
+      ...matchingPrivs.map((p) => `${kindLabel('privilege', t)}: ${p.label || p.name}`),
+    ];
+
+    if (grantedLabels.length > 0) {
+      notes.push(el('p', { text: t('ui.designer.access.grantedVia', { names: grantedLabels.join(', ') }) }));
+    } else {
+      notes.push(renderBanner({ type: 'warning', text: t('ui.designer.access.nobodyWarning') }));
+    }
+  }
+
+  return el('div', { className: 'access-summary-card', 'data-testid': 'designer-access-summary' }, [
+    el('strong', { className: 'section-mini-title', text: t('ui.designer.access.title') }),
+    ...notes,
+  ]);
+}
+
+function renderGroupedAddPalette({ appName, modelName, canExec, isOwner, onSelectHref }) {
+  const groupsWrap = el('div', { className: 'add-groups-grid', 'data-testid': 'kind-create-grid' });
+
+  for (const grp of KIND_GROUPS) {
+    const allowedBase = grp.base.filter((k) => {
+      if (isExecutableKind(k) && !canExec) return false;
+      if (isSecurityKind(k) && !isOwner) return false;
+      return true;
+    });
+    const allowedExt = grp.extensions.filter((k) => {
+      if (isExecutableKind(k) && !canExec) return false;
+      if (isSecurityKind(k) && !isOwner) return false;
+      return true;
+    });
+    if (allowedBase.length === 0 && allowedExt.length === 0) continue;
+
+    const mkBtn = (kind) => {
+      const href = `/designer/app/${encodeURIComponent(appName)}/model/${encodeURIComponent(modelName)}/new/${encodeURIComponent(kind)}`;
+      return el('a', {
+        href,
+        className: 'kind-create-btn',
+        'data-nav': 'true',
+        'data-testid': `new-artifact-${kind}`,
+        onClick: onSelectHref ? () => onSelectHref(href) : null,
+      }, [
+        el('span', { className: 'kind-chip', text: KIND_BADGE_MAP[kind] || kind }),
+        el('span', { text: kindLabel(kind, t) }),
+      ]);
+    };
+
+    const cardChildren = [
+      el('h3', { className: 'add-group-title', text: t(grp.labelKey) }),
+      el('div', { className: 'add-group-list' }, allowedBase.map(mkBtn)),
+    ];
+
+    if (allowedExt.length > 0) {
+      cardChildren.push(
+        el('details', { className: 'add-ext-disclosure', 'data-testid': `add-ext-group-${grp.id}` }, [
+          el('summary', { className: 'details-summary', text: `${t('ui.designer.customizationsSubgroup')} (${allowedExt.length})` }),
+          el('div', { className: 'add-group-list add-ext-list' }, allowedExt.map(mkBtn)),
+        ]),
+      );
+    }
+
+    groupsWrap.appendChild(el('div', { className: 'add-group-card', 'data-testid': `add-group-${grp.id}` }, cardChildren));
+  }
+
+  return groupsWrap;
+}
+
+function openAddArtifactModal({ appObj, modelObj, canExec, isOwner }) {
+  let closeModal = () => {};
+  const body = el('div', { className: 'form-stack', 'data-testid': 'add-artifact-modal' }, [
+    el('p', { className: 'card-desc', text: t('ui.designer.addDialogDesc') }),
+    renderGroupedAddPalette({
+      appName: appObj.name,
+      modelName: modelObj.name,
+      canExec,
+      isOwner,
+      onSelectHref: () => closeModal('picked'),
+    }),
+  ]);
+  closeModal = openModal({
+    title: t('ui.designer.addDialogTitle', { model: modelObj.label || modelObj.name }),
+    closeLabel: t('ui.common.close'),
+    body,
+    footer: [
+      el('button', { type: 'button', className: 'btn', text: t('ui.common.close'), onClick: () => closeModal('cancel') }),
+    ],
+  });
+}
+
+function openModelModal({ store, appName, existing = null, state, notify, reloadMetadata, onSaved }) {
   const errHost = el('div');
   const setErr = (err) => {
     clearNode(errHost);
@@ -85,22 +261,22 @@ function openModelModal({ store, appName, existing = null, notify, reloadMetadat
     errHost.appendChild(renderBanner({ type: 'error', text: err instanceof ApiError ? err.message : String(err) }));
   };
 
+  const labelInput = el('input', {
+    id: 'model-modal-label',
+    type: 'text',
+    className: 'input',
+    placeholder: t('ui.designer.modelLabelPlaceholder'),
+    value: existing?.label || '',
+    'data-testid': 'model-modal-label',
+  });
   const nameInput = el('input', {
     id: 'model-modal-name',
     type: 'text',
     className: 'input mono',
     disabled: Boolean(existing),
-    placeholder: 'custom',
+    placeholder: t('ui.designer.modelNamePlaceholder'),
     value: existing?.name || '',
     'data-testid': 'model-modal-name',
-  });
-  const labelInput = el('input', {
-    id: 'model-modal-label',
-    type: 'text',
-    className: 'input',
-    placeholder: 'Custom Layer',
-    value: existing?.label || '',
-    'data-testid': 'model-modal-label',
   });
   const layerSel = el('select', {
     id: 'model-modal-layer',
@@ -111,7 +287,7 @@ function openModelModal({ store, appName, existing = null, notify, reloadMetadat
     id: 'model-modal-vendor',
     type: 'text',
     className: 'input',
-    placeholder: 'vendor-id',
+    placeholder: t('ui.settings.apps.vendorPlaceholder'),
     value: existing?.license?.vendor || '',
     'data-testid': 'model-modal-vendor',
   });
@@ -121,7 +297,7 @@ function openModelModal({ store, appName, existing = null, notify, reloadMetadat
     type: 'button',
     className: 'btn btn-primary',
     'data-testid': 'model-modal-save',
-    text: t('ui.common.save'),
+    text: t('ui.designer.validateAndSave'),
     onClick: async () => {
       setErr(null);
       const modelName = existing ? existing.name : nameInput.value.trim();
@@ -129,25 +305,38 @@ function openModelModal({ store, appName, existing = null, notify, reloadMetadat
         setErr(t('ui.designer.modelName'));
         return;
       }
-      saveBtn.disabled = true;
-      try {
-        const body = {
-          label: labelInput.value.trim() || modelName,
-          layer: layerSel.value,
-        };
-        if (body.layer === 'ISV' && vendorInput.value.trim()) {
-          body.license = { vendor: vendorInput.value.trim() };
-        }
-        await store.saveModel(appName, modelName, body);
-        close('saved');
-        notify('success', t('ui.designer.savedOk'));
-        await reloadMetadata();
-        if (onSaved) await onSaved(modelName);
-      } catch (err) {
-        setErr(err);
-      } finally {
-        saveBtn.disabled = false;
+      if (state.scoped.hasDirty()) {
+        const proceed = await confirmDialog({
+          title: t('ui.dirty.title'),
+          message: t('ui.designer.discardConfirm'),
+          confirmLabel: t('ui.dirty.leave'),
+          cancelLabel: t('ui.dirty.stay'),
+          danger: true,
+        });
+        if (!proceed) return;
+        state.scoped._dirtyGuards.clear();
       }
+      const body = {
+        label: labelInput.value.trim() || modelName,
+        layer: layerSel.value,
+      };
+      if (body.layer === 'ISV' && vendorInput.value.trim()) {
+        body.license = { vendor: vendorInput.value.trim() };
+      }
+      close('review');
+      // P12 #9: Model create/edit goes through the same review & confirm step!
+      openModelReviewModal({
+        store,
+        appName,
+        modelName,
+        existing,
+        body,
+        onApplied: async (savedModelName) => {
+          notify('success', t('ui.designer.savedOk'));
+          await reloadMetadata();
+          if (onSaved) await onSaved(savedModelName);
+        },
+      });
     },
   });
 
@@ -156,8 +345,8 @@ function openModelModal({ store, appName, existing = null, notify, reloadMetadat
     closeLabel: t('ui.common.close'),
     body: el('div', { className: 'form-stack' }, [
       errHost,
-      el('div', { className: 'field' }, [el('label', { for: 'model-modal-name', text: t('ui.designer.modelName') }), nameInput]),
       el('div', { className: 'field' }, [el('label', { for: 'model-modal-label', text: t('ui.designer.modelLabel') }), labelInput]),
+      el('div', { className: 'field' }, [el('label', { for: 'model-modal-name', text: t('ui.designer.modelName') }), nameInput]),
       el('div', { className: 'field' }, [el('label', { for: 'model-modal-layer', text: t('ui.designer.layer') }), layerSel]),
       el('div', { className: 'field' }, [el('label', { for: 'model-modal-vendor', text: t('ui.designer.vendor') }), vendorInput]),
     ]),
@@ -168,9 +357,10 @@ function openModelModal({ store, appName, existing = null, notify, reloadMetadat
   });
 }
 
-function renderDesignerTree({ store, route, searchQuery, onSearch, readOnly, router, notify, reloadMetadata, onRefresh }) {
+function renderDesignerTree({ store, state, route, searchQuery, onSearch, readOnly, env, router, notify, reloadMetadata, onRefresh, onPickMobileItem }) {
   const q = searchQuery.trim().toLowerCase();
   const canExec = store.canChangeExecutables();
+  const isOwner = Boolean(state.user?.isMasterAdmin);
   const pane = el('aside', { className: 'designer-tree-pane', 'data-testid': 'designer-tree' });
 
   const searchInput = el('input', {
@@ -188,7 +378,12 @@ function renderDesignerTree({ store, route, searchQuery, onSearch, readOnly, rou
   const apps = store.apps || [];
 
   if (apps.length === 0) {
-    listWrap.appendChild(el('p', { className: 'muted-text tree-empty', text: t('ui.designer.treeEmpty') }));
+    listWrap.appendChild(
+      el('p', {
+        className: 'muted-text tree-empty',
+        text: readOnly ? t('ui.designer.treeEmptyReadOnly', { env }) : t('ui.designer.treeEmptyDev'),
+      }),
+    );
     pane.appendChild(listWrap);
     return pane;
   }
@@ -211,6 +406,7 @@ function renderDesignerTree({ store, route, searchQuery, onSearch, readOnly, rou
       return (
         entry.name.toLowerCase().includes(q) ||
         entry.kind.toLowerCase().includes(q) ||
+        kindLabel(entry.kind, t).toLowerCase().includes(q) ||
         String(entry.artifact?.label || '').toLowerCase().includes(q) ||
         String(entry.artifact?.model || '').toLowerCase().includes(q)
       );
@@ -220,6 +416,7 @@ function renderDesignerTree({ store, route, searchQuery, onSearch, readOnly, rou
     matchedAny = true;
 
     const appActive = route.params?.app === app.name && !route.params?.model;
+    const appEditable = !readOnly && !isSystemApp && canEditApp(state, app.name);
     const appNode = el('div', { className: 'tree-app-node', 'data-testid': `tree-app-${app.name}` });
 
     appNode.appendChild(
@@ -229,31 +426,39 @@ function renderDesignerTree({ store, route, searchQuery, onSearch, readOnly, rou
           className: 'tree-link',
           'data-nav': 'true',
           'data-testid': `tree-app-link-${app.name}`,
+          onClick: onPickMobileItem,
         }, [
-          el('span', { className: 'kind-chip', text: 'APP' }),
-          el('span', { className: 'tree-label', text: app.label || app.name }),
-          el('span', { className: 'tree-slug mono', text: app.name }),
+          el('span', { className: 'tree-label-col' }, [
+            el('span', { className: 'tree-label', text: app.label || app.name }),
+            app.label && app.label !== app.name
+              ? el('span', { className: 'tree-slug mono', text: app.name })
+              : null,
+          ]),
         ]),
-        !readOnly && !isSystemApp
+        appEditable
           ? el('div', { className: 'tree-row-actions' }, [
               el('a', {
                 href: `/designer/app/${encodeURIComponent(app.name)}/model/_/app/${encodeURIComponent(app.name)}`,
                 className: 'btn btn-quiet btn-xs',
                 'data-nav': 'true',
                 'data-testid': `tree-edit-app-${app.name}`,
-                title: t('ui.common.edit'),
+                'aria-label': `${t('ui.designer.editApp')}: ${app.label || app.name}`,
+                title: t('ui.designer.editApp'),
                 text: '✎',
+                onClick: onPickMobileItem,
               }),
               el('button', {
                 type: 'button',
                 className: 'btn btn-quiet btn-xs',
                 'data-testid': `tree-add-model-${app.name}`,
+                'aria-label': `${t('ui.designer.newModel')}: ${app.label || app.name}`,
                 title: t('ui.designer.newModel'),
-                text: '+M',
+                text: '+',
                 onClick: () =>
                   openModelModal({
                     store,
                     appName: app.name,
+                    state,
                     notify,
                     reloadMetadata,
                     onSaved: async (mName) => {
@@ -288,31 +493,45 @@ function renderDesignerTree({ store, route, searchQuery, onSearch, readOnly, rou
             className: 'tree-link',
             'data-nav': 'true',
             'data-testid': `tree-model-link-${app.name}-${model.name}`,
+            onClick: onPickMobileItem,
           }, [
             el('span', { className: 'tree-label', text: model.label || model.name }),
             el('span', { className: `${layerBadgeClass(model.layer)} tree-layer-badge`, text: model.layer }),
           ]),
-          !readOnly && !isSystemApp
-            ? el('button', {
-                type: 'button',
-                className: 'btn btn-quiet btn-xs',
-                title: t('ui.designer.editModel'),
-                text: '✎',
-                onClick: () =>
-                  openModelModal({
-                    store,
-                    appName: app.name,
-                    existing: model,
-                    notify,
-                    reloadMetadata,
-                    onSaved: onRefresh,
-                  }),
-              })
+          appEditable
+            ? el('div', { className: 'tree-row-actions' }, [
+                el('button', {
+                  type: 'button',
+                  className: 'btn btn-quiet btn-xs',
+                  'data-testid': `tree-add-item-${app.name}-${model.name}`,
+                  'aria-label': `${t('ui.designer.addItemBtn')}: ${model.label || model.name}`,
+                  title: t('ui.designer.addItemBtn'),
+                  text: '+',
+                  onClick: () => openAddArtifactModal({ appObj: app, modelObj: model, canExec, isOwner }),
+                }),
+                el('button', {
+                  type: 'button',
+                  className: 'btn btn-quiet btn-xs',
+                  'aria-label': `${t('ui.designer.editModel')}: ${model.label || model.name}`,
+                  title: t('ui.designer.editModel'),
+                  text: '✎',
+                  onClick: () =>
+                    openModelModal({
+                      store,
+                      appName: app.name,
+                      existing: model,
+                      state,
+                      notify,
+                      reloadMetadata,
+                      onSaved: onRefresh,
+                    }),
+                }),
+              ])
             : null,
         ]),
       );
 
-      // Kinds -> Artifacts under Model
+      // Kinds -> Artifacts under Model (plain kind headings, human label first, no raw `db` pill!)
       const byKind = new Map();
       for (const art of modelArtifacts) {
         if (!byKind.has(art.kind)) byKind.set(art.kind, []);
@@ -325,29 +544,30 @@ function renderDesignerTree({ store, route, searchQuery, onSearch, readOnly, rou
         if (!list || list.length === 0) continue;
         const kindGroup = el('div', { className: 'tree-kind-group' }, [
           el('div', { className: 'tree-kind-heading' }, [
-            el('span', { className: 'kind-chip', text: KIND_BADGE_MAP[kind] || kind.slice(0, 3).toUpperCase() }),
-            el('span', { text: `${kind} (${list.length})` }),
+            el('span', { text: `${kindLabel(kind, t)} (${list.length})` }),
           ]),
         ]);
         for (const item of list) {
           const isCur = route.params?.kind === item.kind && route.params?.name === item.name;
-          const layer = item.artifact?.layer || model.layer || 'SYS';
-          const origin = isSystemApp ? 'system' : 'db';
-          const execBlocked = isExecutableKind(item.kind) && !canExec;
+          const displayLabel = item.artifact?.label || item.name;
+          const restricted =
+            (isExecutableKind(item.kind) && !canExec) ||
+            (isSecurityKind(item.kind) && !isOwner);
           kindGroup.appendChild(
             el('a', {
               href: `/designer/app/${encodeURIComponent(app.name)}/model/${encodeURIComponent(model.name)}/${encodeURIComponent(item.kind)}/${encodeURIComponent(item.name)}`,
               className: isCur ? 'tree-artifact-link is-active' : 'tree-artifact-link',
               'data-nav': 'true',
               'data-testid': `tree-artifact-${item.kind}-${item.name}`,
-              title: `${item.kind}: ${item.name} (${layer}, ${origin})`,
+              onClick: onPickMobileItem,
             }, [
-              el('span', { className: 'tree-art-name mono', text: item.name }),
-              el('span', { className: 'tree-art-meta' }, [
-                el('span', { className: `${layerBadgeClass(layer)} tree-layer-badge`, text: layer }),
-                el('span', { className: 'origin-pill', text: origin }),
-                execBlocked ? el('span', { className: 'origin-pill', text: 'RO' }) : null,
+              el('span', { className: 'tree-art-stack' }, [
+                el('span', { className: 'tree-art-label', text: displayLabel }),
+                displayLabel !== item.name
+                  ? el('span', { className: 'tree-slug mono', text: item.name })
+                  : null,
               ]),
+              restricted ? el('span', { className: 'origin-pill', text: t('ui.designer.readOnlyTag') }) : null,
             ]),
           );
         }
@@ -390,9 +610,13 @@ function renderArtifactEditorView({
   const layer = modelObj?.layer || 'DEV';
   const isExt = isExtensionKind(kind);
   const isExec = isExecutableKind(kind);
+  const isSec = isSecurityKind(kind);
+  const isOwner = Boolean(state.user?.isMasterAdmin);
   const execBlocked = isExec && !store.canChangeExecutables();
+  const secBlocked = isSec && !isOwner;
   const isSystemTarget = appName === 'system' || artifactName.startsWith('FW_');
-  const readOnly = isReadOnlyEnv || execBlocked || isSystemTarget;
+  const appAllowed = canEditApp(state, appName);
+  const readOnly = isReadOnlyEnv || execBlocked || secBlocked || isSystemTarget || !appAllowed;
 
   const existingEntry = isNew ? null : store.getArtifact(kind, artifactName, appName, modelName);
   const scopeKey = {
@@ -410,11 +634,14 @@ function renderArtifactEditorView({
         target: route.query?.get('target') || '',
       });
   let baseRevision = store.revision;
-  let activeTab = 'design';
+  let activeTab = 'design'; // 'design' | 'advanced'
+  let advancedSubTab = 'schema'; // 'schema' | 'json'
   let chain = null;
   let jsonText = JSON.stringify(draft, null, 2);
   let jsonError = '';
   let dirty = false;
+  let manualTechName = !isNew;
+  let reviewInFlight = false;
 
   const root = el('div', { className: 'form-stack', 'data-testid': 'designer-artifact-editor' });
   const tabBodyHost = el('div', { className: 'editor-tab-body' });
@@ -423,7 +650,7 @@ function renderArtifactEditorView({
   const markDirty = () => {
     dirty = true;
     jsonText = JSON.stringify(draft, null, 2);
-    state.scoped.setDirty(scopeKey, true, `${kind}: ${draft.name || 'new'}`);
+    state.scoped.setDirty(scopeKey, true, `${kindLabel(kind, t)}: ${draft.label || draft.name || t('ui.designer.newItemPrefix')}`);
   };
 
   const clearDirty = () => {
@@ -497,9 +724,40 @@ function renderArtifactEditorView({
     clearNode(tabBodyHost);
     if (activeTab === 'design') {
       tabBodyHost.appendChild(renderPurposeBuiltEditor());
+      const accessCard = renderAccessSummaryCard({ kind, draft, store, appName });
+      if (accessCard) tabBodyHost.appendChild(accessCard);
       return;
     }
-    if (activeTab === 'schema') {
+
+    // Single "Advanced" tab containing both "All properties" (schema) and "Raw JSON" (C3)
+    const subSwitcher = el('div', { className: 'row-actions advanced-subtabs' }, [
+      el('button', {
+        type: 'button',
+        className: advancedSubTab === 'schema' ? 'btn btn-primary btn-sm' : 'btn btn-sm',
+        'data-testid': 'editor-tab-schema',
+        text: t('ui.designer.subTabSchema'),
+        onClick: () => {
+          if (advancedSubTab === 'json' && jsonError) return;
+          advancedSubTab = 'schema';
+          renderTabBody();
+        },
+      }),
+      el('button', {
+        type: 'button',
+        className: advancedSubTab === 'json' ? 'btn btn-primary btn-sm' : 'btn btn-sm',
+        'data-testid': 'editor-tab-json',
+        text: t('ui.designer.subTabJson'),
+        onClick: () => {
+          advancedSubTab = 'json';
+          jsonText = JSON.stringify(draft, null, 2);
+          renderTabBody();
+        },
+      }),
+    ]);
+
+    tabBodyHost.appendChild(subSwitcher);
+
+    if (advancedSubTab === 'schema') {
       tabBodyHost.appendChild(
         renderSchemaEditor({
           schema: store.getSchemaForKind(kind),
@@ -510,13 +768,14 @@ function renderArtifactEditorView({
       );
       return;
     }
-    // Advanced JSON tab (always an extra, never the only way)
+
     const errHost = el('div');
     if (jsonError) errHost.appendChild(renderBanner({ type: 'error', text: jsonError }));
     const area = el('textarea', {
       className: 'textarea mono json-textarea',
       rows: '18',
       disabled: readOnly,
+      'aria-label': t('ui.designer.subTabJson'),
       'data-testid': 'editor-json-textarea',
       onInput: () => {
         jsonText = area.value;
@@ -527,7 +786,7 @@ function renderArtifactEditorView({
             jsonError = '';
             clearNode(errHost);
             dirty = true;
-            state.scoped.setDirty(scopeKey, true, `${kind}: ${draft.name || 'new'}`);
+            state.scoped.setDirty(scopeKey, true, `${kindLabel(kind, t)}: ${draft.label || draft.name || t('ui.designer.newItemPrefix')}`);
           }
         } catch (e) {
           jsonError = t('ui.designer.invalidJson', { error: e.message });
@@ -541,67 +800,99 @@ function renderArtifactEditorView({
   }
 
   async function handleValidateAndSave() {
-    if (readOnly) return;
-    if (activeTab === 'json' && jsonError) {
+    if (readOnly || reviewInFlight) return;
+    if (activeTab === 'advanced' && advancedSubTab === 'json' && jsonError) {
       notify('error', jsonError);
       return;
     }
-    const prepared = prepareArtifactForSave(draft, { app: appName, model: modelName, layer });
-    await openChangeReviewModal({
-      store,
-      baseRevision,
-      description: `${isNew ? 'Create' : 'Update'} ${kind} ${prepared.name}`,
-      operations: [{ op: 'upsert', kind: prepared.kind, name: prepared.name, artifact: prepared }],
-      onApplied: async () => {
-        clearDirty();
-        baseRevision = store.revision;
-        notify('success', t('ui.designer.savedOk'));
-        await reloadMetadata();
-        await onTreeRefresh();
-        if (prepared.kind === 'app') {
-          await router.navigate(
-            `/designer/app/${encodeURIComponent(prepared.name)}/model/_/app/${encodeURIComponent(prepared.name)}`,
-          );
-        } else {
-          await router.navigate(
-            `/designer/app/${encodeURIComponent(prepared.app)}/model/${encodeURIComponent(prepared.model)}/${encodeURIComponent(prepared.kind)}/${encodeURIComponent(prepared.name)}`,
-          );
-        }
-      },
-      onReloadServer: async () => {
-        clearDirty();
-        baseRevision = store.revision;
-        const latest = store.getArtifact(kind, artifactName, appName, modelName);
-        if (latest) {
-          draft = JSON.parse(JSON.stringify(latest.artifact));
-          jsonText = JSON.stringify(draft, null, 2);
-          await fetchChainIfExtension();
-          renderFull();
-        }
-      },
-    });
+    reviewInFlight = true;
+    const saveBtnEl = root.querySelector('[data-testid="btn-validate-save"]');
+    if (saveBtnEl) saveBtnEl.disabled = true;
+
+    const prepared = prepareArtifactForSave(draft, { app: appName, model: modelName, layer, isNew });
+    if (isNew && prepared.name && prepared.name !== draft.name) {
+      draft.name = prepared.name;
+    }
+
+    try {
+      await openChangeReviewModal({
+        store,
+        baseRevision,
+        description: `${isNew ? t('ui.designer.review.opCreate') : t('ui.designer.review.opUpdate')} ${kindLabel(kind, t)} ${prepared.label || prepared.name}`,
+        operations: [{ op: 'upsert', kind: prepared.kind, name: prepared.name, artifact: prepared }],
+        onApplied: async () => {
+          clearDirty();
+          baseRevision = store.revision;
+          notify('success', t('ui.designer.savedOk'));
+          await reloadMetadata();
+          await onTreeRefresh();
+          if (prepared.kind === 'app') {
+            await router.navigate(
+              `/designer/app/${encodeURIComponent(prepared.name)}/model/_/app/${encodeURIComponent(prepared.name)}`,
+            );
+          } else {
+            await router.navigate(
+              `/designer/app/${encodeURIComponent(prepared.app)}/model/${encodeURIComponent(prepared.model)}/${encodeURIComponent(prepared.kind)}/${encodeURIComponent(prepared.name)}`,
+            );
+          }
+        },
+        onReloadServer: async () => {
+          clearDirty();
+          baseRevision = store.revision;
+          const latest = store.getArtifact(kind, artifactName, appName, modelName);
+          if (latest) {
+            draft = JSON.parse(JSON.stringify(latest.artifact));
+            jsonText = JSON.stringify(draft, null, 2);
+            await fetchChainIfExtension();
+            renderFull();
+          }
+        },
+        onClosed: () => {
+          reviewInFlight = false;
+          const btn = root.querySelector('[data-testid="btn-validate-save"]');
+          if (btn) btn.disabled = false;
+        },
+      });
+    } catch {
+      reviewInFlight = false;
+      if (saveBtnEl) saveBtnEl.disabled = false;
+    }
   }
 
   async function handleDelete() {
-    if (readOnly || isNew) return;
-    await openChangeReviewModal({
-      store,
-      baseRevision,
-      description: `Delete ${kind} ${artifactName}`,
-      operations: [{ op: 'delete', kind, name: artifactName }],
-      onApplied: async () => {
-        clearDirty();
-        baseRevision = store.revision;
-        notify('success', t('ui.designer.deletedOk'));
-        await reloadMetadata();
-        await onTreeRefresh();
-        if (kind === 'app') {
-          await router.navigate('/designer');
-        } else {
-          await router.navigate(`/designer/app/${encodeURIComponent(appName)}/model/${encodeURIComponent(modelName)}`);
-        }
-      },
-    });
+    if (readOnly || isNew || reviewInFlight) return;
+    reviewInFlight = true;
+    const delBtnEl = root.querySelector('[data-testid="btn-delete-artifact"]');
+    if (delBtnEl) delBtnEl.disabled = true;
+
+    try {
+      await openChangeReviewModal({
+        store,
+        baseRevision,
+        description: `${t('ui.designer.review.opDelete')} ${kindLabel(kind, t)} ${draft.label || artifactName}`,
+        operations: [{ op: 'delete', kind, name: artifactName }],
+        onApplied: async () => {
+          clearDirty();
+          baseRevision = store.revision;
+          notify('success', t('ui.designer.deletedOk'));
+          await reloadMetadata();
+          await onTreeRefresh();
+          if (kind === 'app') {
+            await router.navigate('/designer');
+          } else {
+            await router.navigate(`/designer/app/${encodeURIComponent(appName)}/model/${encodeURIComponent(modelName)}`);
+          }
+        },
+        onClosed: () => {
+          reviewInFlight = false;
+          const btn = root.querySelector('[data-testid="btn-delete-artifact"]');
+          if (btn) btn.disabled = false;
+        },
+      });
+    } catch {
+      reviewInFlight = false;
+      if (delBtnEl) delBtnEl.disabled = false;
+    }
   }
 
   function renderIdentityStrip() {
@@ -616,23 +907,38 @@ function renderArtifactEditorView({
       value: draft.name || '',
       'data-testid': 'artifact-name-input',
       onInput: () => {
+        manualTechName = true;
         draft.name = kind === 'app'
           ? nameIn.value.toLowerCase().replace(/[^a-z0-9-]/g, '')
           : nameIn.value.trim();
         markDirty();
       },
+      onBlur: () => {
+        if (isNew && !isExt && kind !== 'app' && draft.name) {
+          draft.name = ensureAppPrefix(appName, draft.name);
+          nameIn.value = draft.name;
+        }
+      },
     });
 
+    // Label FIRST — automatically suggests valid prefixed technical name (C9)
     const labelIn = el('input', {
       id: 'artifact-label-input',
       type: 'text',
       className: 'input',
       disabled: readOnly,
-      placeholder: draft.name || 'Display label',
+      placeholder: t('ui.designer.displayNamePlaceholder'),
       value: draft.label || '',
       'data-testid': 'artifact-label-input',
       onInput: () => {
         draft.label = labelIn.value;
+        if (isNew && !isExt && !manualTechName) {
+          const suggested = suggestTechnicalNameFromLabel(kind, labelIn.value, appName, modelName);
+          if (suggested) {
+            draft.name = suggested;
+            nameIn.value = suggested;
+          }
+        }
         markDirty();
       },
     });
@@ -666,18 +972,18 @@ function renderArtifactEditorView({
           renderTabBody();
         },
       }, [
-        el('option', { value: '', text: `— Select ${baseKind} —` }),
+        el('option', { value: '', text: t('ui.designer.selectTarget', { kind: kindLabel(baseKind, t) }) }),
         ...pool.map((item) =>
           el('option', {
             value: item.name,
-            text: `${item.label || item.name} (${item.name} · ${item.layer || 'SYS'})`,
+            text: item.label ? `${item.label} (${item.name} · ${item.layer || 'SYS'})` : `${item.name} (${item.layer || 'SYS'})`,
             selected: item.name === draft[targetKey],
           }),
         ),
       ]);
 
       targetFieldNode = el('div', { className: 'field' }, [
-        el('label', { for: 'extension-target-select', text: `${t('ui.designer.extensionTarget')} (${baseKind}) *` }),
+        el('label', { for: 'extension-target-select', text: `${t('ui.designer.extensionTarget')} (${kindLabel(baseKind, t)}) *` }),
         tgtSel,
         pool.length === 0
           ? el('p', { className: 'field-hint', text: t('ui.designer.noExtendableTargets', { layer }) })
@@ -705,15 +1011,15 @@ function renderArtifactEditorView({
         legacyWarnNode,
         el('div', { className: 'form-grid' }, [
           el('div', { className: 'field' }, [
-            el('label', { for: 'artifact-name-input', text: `${t('ui.designer.artifactName')} *` }),
-            nameIn,
-            kind !== 'app' && isNew && !isExt
-              ? el('p', { className: 'field-hint mono', text: t('ui.designer.prefixHint', { prefix }) })
-              : null,
+            el('label', { for: 'artifact-label-input', text: t('ui.designer.displayName') }),
+            labelIn,
           ]),
           el('div', { className: 'field' }, [
-            el('label', { for: 'artifact-label-input', text: t('ui.designer.artifactLabel') }),
-            labelIn,
+            el('label', { for: 'artifact-name-input', text: `${t('ui.designer.technicalName')} *` }),
+            nameIn,
+            kind !== 'app' && isNew && !isExt
+              ? el('p', { className: 'field-hint', text: t('ui.designer.technicalNameHint', { prefix }) })
+              : null,
           ]),
           targetFieldNode,
         ]),
@@ -724,10 +1030,14 @@ function renderArtifactEditorView({
   function renderFull() {
     clearNode(root);
 
+    // P12 #15: Non-owner without Customize access to this app gets forbidden
+    if (!appAllowed) {
+      root.appendChild(renderBanner({ type: 'error', text: t('ui.designer.forbiddenApp') }));
+      return;
+    }
+
     if (!isNew && !existingEntry) {
-      root.appendChild(
-        renderBanner({ type: 'error', text: `Artifact ${kind} '${artifactName}' was not found in the loaded workspace.` }),
-      );
+      root.appendChild(renderBanner({ type: 'error', text: t('ui.designer.notFound') }));
       return;
     }
 
@@ -735,14 +1045,9 @@ function renderArtifactEditorView({
       root.appendChild(renderBanner({ type: 'warning', text: t('ui.designer.readOnlyBanner', { env }) }));
     } else if (execBlocked) {
       root.appendChild(renderBanner({ type: 'warning', text: t('ui.designer.execReadOnly') }));
+    } else if (secBlocked) {
+      root.appendChild(renderBanner({ type: 'warning', text: t('ui.designer.securityReadOnly') }));
     }
-
-    const headerBadges = [
-      el('span', { className: 'kind-chip', text: KIND_BADGE_MAP[kind] || kind }),
-      kind !== 'app' ? el('span', { className: layerBadgeClass(layer), text: layer }) : null,
-      el('span', { className: 'origin-pill', text: isSystemTarget ? 'system' : 'db' }),
-      kind !== 'app' ? el('span', { className: 'muted-text mono', text: `${appName} / ${modelName}` }) : null,
-    ];
 
     const actions = [];
     if (!readOnly) {
@@ -750,6 +1055,7 @@ function renderArtifactEditorView({
         el('button', {
           type: 'button',
           className: 'btn btn-primary btn-sm',
+          disabled: reviewInFlight,
           'data-testid': 'btn-validate-save',
           text: t('ui.designer.validateAndSave'),
           onClick: () => void handleValidateAndSave(),
@@ -760,6 +1066,7 @@ function renderArtifactEditorView({
           el('button', {
             type: 'button',
             className: 'btn btn-danger btn-sm',
+            disabled: reviewInFlight,
             'data-testid': 'btn-delete-artifact',
             text: t('ui.designer.deleteArtifact'),
             onClick: () => void handleDelete(),
@@ -786,15 +1093,43 @@ function renderArtifactEditorView({
       }
     }
 
+    const primaryTitle = isNew
+      ? `${t('ui.designer.newItemPrefix')} ${kindLabel(kind, t)}`
+      : (draft.label || draft.name);
+
+    // C2: Technical metadata (revision, origin, layer, technical name) tucked into a Details disclosure
+    const techDetails = el('details', { className: 'tech-details', 'data-testid': 'editor-tech-details' }, [
+      el('summary', { className: 'details-summary', text: t('ui.designer.detailsDisclosure') }),
+      el('dl', { className: 'kv-list tech-details-kv' }, [
+        el('dt', { text: t('ui.designer.technicalName') }),
+        el('dd', { className: 'mono', text: draft.name || '—' }),
+        el('dt', { text: t('ui.designer.review.colKind') }),
+        el('dd', { text: `${kindLabel(kind, t)} (${kind})` }),
+        kind !== 'app' ? el('dt', { text: t('ui.designer.appPlacement') }) : null,
+        kind !== 'app' ? el('dd', { className: 'mono', text: `${appName} / ${modelName}` }) : null,
+        kind !== 'app' ? el('dt', { text: t('ui.designer.layer') }) : null,
+        kind !== 'app' ? el('dd', null, el('span', { className: layerBadgeClass(layer), text: layer })) : null,
+        el('dt', { text: t('ui.designer.origin') }),
+        el('dd', { text: isSystemTarget ? t('ui.designer.originSystem') : t('ui.designer.originDb') }),
+        store.revision ? el('dt', { text: t('ui.designer.revision') }) : null,
+        store.revision ? el('dd', { className: 'mono', 'data-testid': 'designer-revision', text: store.revision.slice(0, 12) }) : null,
+      ]),
+    ]);
+
     root.appendChild(
       el('div', { className: 'editor-header-bar' }, [
         el('div', { className: 'editor-title-group' }, [
-          el('h2', {
-            className: 'editor-title',
-            'data-testid': 'editor-heading',
-            text: isNew ? `${t('ui.designer.newArtifact')}: ${kind}` : `${draft.label || draft.name}`,
-          }),
-          el('div', { className: 'tag-list' }, headerBadges),
+          el('div', { className: 'editor-title-line' }, [
+            el('h2', {
+              className: 'editor-title',
+              'data-testid': 'editor-heading',
+              text: primaryTitle,
+            }),
+            el('span', { className: 'badge badge-neutral', text: kindLabel(kind, t) }),
+          ]),
+          !isNew && draft.label && draft.label !== draft.name
+            ? el('span', { className: 'tech-sub mono', text: draft.name })
+            : null,
         ]),
         el('div', { className: 'row-actions' }, actions),
       ]),
@@ -802,27 +1137,45 @@ function renderArtifactEditorView({
 
     renderIdentityStrip();
 
-    // Tabs: Design | All schema properties | Advanced JSON
-    const tabsBar = el('div', { className: 'settings-tabs designer-editor-tabs', role: 'tablist' }, [
+    // C3 + P12 #18: Clean 2-tab bar (Design | Advanced) with keyboard arrow-key roving
+    const tabSpecs = [
       ['design', 'ui.designer.tabDesign'],
-      ['schema', 'ui.designer.tabSchema'],
-      ['json', 'ui.designer.tabJson'],
-    ].map(([tabId, labelKey]) =>
-      el('button', {
+      ['advanced', 'ui.designer.tabAdvanced'],
+    ];
+    const tabButtons = [];
+    const tabsBar = el('div', { className: 'settings-tabs designer-editor-tabs', role: 'tablist' }, tabSpecs.map(([tabId, labelKey], idx) => {
+      const btn = el('button', {
         type: 'button',
         role: 'tab',
         className: activeTab === tabId ? 'settings-tab active' : 'settings-tab',
         'aria-selected': String(activeTab === tabId),
+        tabindex: activeTab === tabId ? '0' : '-1',
         'data-testid': `editor-tab-${tabId}`,
         text: t(labelKey),
         onClick: () => {
-          if (activeTab === 'json' && jsonError) return;
+          if (activeTab === 'advanced' && advancedSubTab === 'json' && jsonError) return;
           activeTab = tabId;
-          if (tabId === 'json') jsonText = JSON.stringify(draft, null, 2);
+          if (tabId === 'advanced' && advancedSubTab === 'json') jsonText = JSON.stringify(draft, null, 2);
           renderFull();
         },
-      }),
-    ));
+        onKeydown: (event) => {
+          let nextIdx = -1;
+          if (event.key === 'ArrowRight') nextIdx = (idx + 1) % tabSpecs.length;
+          else if (event.key === 'ArrowLeft') nextIdx = (idx - 1 + tabSpecs.length) % tabSpecs.length;
+          else if (event.key === 'Home') nextIdx = 0;
+          else if (event.key === 'End') nextIdx = tabSpecs.length - 1;
+          if (nextIdx >= 0) {
+            event.preventDefault();
+            activeTab = tabSpecs[nextIdx][0];
+            renderFull();
+            const nextEl = root.querySelector(`[data-testid="editor-tab-${activeTab}"]`);
+            nextEl?.focus();
+          }
+        },
+      });
+      tabButtons.push(btn);
+      return btn;
+    }));
 
     renderTabBody();
 
@@ -831,6 +1184,7 @@ function renderArtifactEditorView({
         metaHeaderHost,
         tabsBar,
         tabBodyHost,
+        techDetails,
       ]),
     );
   }
@@ -847,96 +1201,99 @@ function renderArtifactEditorView({
   };
 }
 
-function renderOverviewView({ store, route, router, isReadOnlyEnv, env, notify, reloadMetadata, onRefresh }) {
+function renderOverviewView({ store, state, route, router, isReadOnlyEnv, env, notify, reloadMetadata, onRefresh }) {
   const root = el('div', { className: 'form-stack', 'data-testid': 'designer-overview' });
   const appName = route.params?.app || '';
   const modelName = route.params?.model || '';
   const appObj = appName ? store.apps.find((a) => a.name === appName) : null;
   const modelObj = appObj && modelName ? (appObj.models || []).find((m) => m.name === modelName) : null;
   const canExec = store.canChangeExecutables();
+  const isOwner = Boolean(state.user?.isMasterAdmin);
 
-  if (isReadOnlyEnv) {
-    root.appendChild(
-      renderBanner({
-        type: 'warning',
-        text: t('ui.designer.readOnlyBanner', { env }),
-        actions: [
-          el('a', {
-            href: '/designer/packages',
-            className: 'btn btn-primary btn-sm',
-            'data-nav': 'true',
-            'data-testid': 'btn-readonly-import-pkg',
-            text: t('ui.home.importPackage'),
-          }),
-        ],
-      }),
-    );
-  }
-
+  // C5: Start page (no app selected) — distinct copy & ONE main action per environment!
   if (!appObj) {
+    const startSubtitle = env === 'PROD'
+      ? t('ui.designer.subtitleProd')
+      : env === 'UAT'
+        ? t('ui.designer.subtitleUat')
+        : t('ui.designer.subtitleDev');
+
+    const primaryAction = isReadOnlyEnv
+      ? el('a', {
+          href: '/designer/packages',
+          className: 'btn btn-primary',
+          'data-nav': 'true',
+          'data-testid': 'btn-readonly-import-pkg',
+          text: t('ui.home.importPackage'),
+        })
+      : el('a', {
+          href: '/designer/wizard',
+          className: 'btn btn-primary',
+          'data-nav': 'true',
+          'data-testid': 'overview-launch-wizard',
+          text: t('ui.designer.wizardBtn'),
+        });
+
     root.appendChild(
-      el('section', { className: 'card form-stack' }, [
-        el('h2', { className: 'card-title', text: t('ui.designer.title') }),
-        el('p', { className: 'card-desc', text: t('ui.designer.subtitle') }),
-        el('div', { className: 'row-actions' }, [
-          !isReadOnlyEnv
-            ? el('a', {
-                href: '/designer/wizard',
-                className: 'btn btn-primary',
-                'data-nav': 'true',
-                'data-testid': 'overview-launch-wizard',
-                text: t('ui.designer.wizardBtn'),
-              })
-            : null,
-          el('a', {
-            href: '/designer/packages',
-            className: isReadOnlyEnv ? 'btn btn-primary' : 'btn',
-            'data-nav': 'true',
-            'data-testid': 'overview-open-packages',
-            text: t('ui.designer.packagesBtn'),
-          }),
-          !isReadOnlyEnv
-            ? el('a', {
-                href: '/designer/orphans',
-                className: 'btn',
-                'data-nav': 'true',
-                'data-testid': 'overview-open-orphans',
-                text: t('ui.designer.orphansBtn'),
-              })
-            : null,
-        ]),
+      el('section', { className: 'card form-stack', 'data-testid': 'designer-start-card' }, [
+        el('h1', { className: 'page-title', text: t('ui.designer.title') }),
+        el('p', { className: 'card-desc', text: startSubtitle }),
+        el('div', { className: 'row-actions' }, [primaryAction]),
       ]),
     );
     return root;
   }
 
-  // App or Model selected
+  // P12 #15: Non-owner without Customize access to this app
+  if (!canEditApp(state, appObj.name)) {
+    root.appendChild(renderBanner({ type: 'error', text: t('ui.designer.forbiddenApp') }));
+    return root;
+  }
+
+  if (isReadOnlyEnv) {
+    root.appendChild(renderBanner({ type: 'warning', text: t('ui.designer.readOnlyBanner', { env }) }));
+  }
+
+  // App selected (no model yet)
   if (!modelObj) {
     const models = appObj.models || [];
+    const firstModel = models[0] || null;
+    const appEditable = !isReadOnlyEnv && appObj.name !== 'system';
+
     root.appendChild(
       el('section', { className: 'card form-stack' }, [
         el('div', { className: 'page-header' }, [
           el('div', null, [
-            el('h2', { className: 'card-title', text: `${appObj.label || appObj.name} (${appObj.name})` }),
-            el('p', { className: 'card-desc', text: `${models.length} model(s)` }),
+            el('h2', { className: 'card-title', text: appObj.label || appObj.name }),
+            el('p', { className: 'card-desc', text: t('ui.designer.modelsCount', { count: models.length }) }),
           ]),
-          !isReadOnlyEnv && appObj.name !== 'system'
+          appEditable
             ? el('div', { className: 'row-actions' }, [
+                firstModel
+                  ? el('button', {
+                      type: 'button',
+                      className: 'btn btn-primary btn-sm',
+                      'data-testid': 'btn-add-artifact',
+                      text: t('ui.designer.addItemBtn'),
+                      onClick: () => openAddArtifactModal({ appObj, modelObj: firstModel, canExec, isOwner }),
+                    })
+                  : null,
                 el('a', {
                   href: `/designer/app/${encodeURIComponent(appObj.name)}/model/_/app/${encodeURIComponent(appObj.name)}`,
                   className: 'btn btn-sm',
                   'data-nav': 'true',
-                  text: t('ui.common.edit'),
+                  text: t('ui.designer.editApp'),
                 }),
                 el('button', {
                   type: 'button',
-                  className: 'btn btn-primary btn-sm',
+                  className: 'btn btn-sm',
                   'data-testid': 'overview-add-model',
                   text: `+ ${t('ui.designer.newModel')}`,
                   onClick: () =>
                     openModelModal({
                       store,
                       appName: appObj.name,
+                      state,
                       notify,
                       reloadMetadata,
                       onSaved: async (mName) => {
@@ -963,46 +1320,45 @@ function renderOverviewView({ store, route, router, isReadOnlyEnv, env, notify, 
     return root;
   }
 
-  // Model selected: quick-create palette for all non-app kinds (26 kinds; app is via Wizard/New App)
-  const createKinds = [...BASE_KINDS.filter((k) => k !== 'app'), ...EXTENSION_KINDS].filter(
-    (k) => canExec || !isExecutableKind(k),
-  );
+  // Model selected: C6 obvious "+ Add" button + 6 plain categories
+  const modelEditable = !isReadOnlyEnv && appObj.name !== 'system';
 
   root.appendChild(
     el('section', { className: 'card form-stack', 'data-testid': 'designer-model-overview' }, [
       el('div', { className: 'page-header' }, [
         el('div', null, [
-          el('h2', { className: 'card-title', text: `${appObj.label || appObj.name} / ${modelObj.label || modelObj.name}` }),
+          el('h2', { className: 'card-title', text: `${appObj.label || appObj.name} — ${modelObj.label || modelObj.name}` }),
           el('div', { className: 'tag-list' }, [
             el('span', { className: layerBadgeClass(modelObj.layer), text: modelObj.layer }),
-            el('span', { className: 'muted-text mono', text: `${t('ui.designer.prefixHint', { prefix: namePrefix(appObj.name) })}` }),
           ]),
         ]),
-        !isReadOnlyEnv && appObj.name !== 'system'
+        modelEditable
           ? el('div', { className: 'row-actions' }, [
+              el('button', {
+                type: 'button',
+                className: 'btn btn-primary btn-sm',
+                'data-testid': 'btn-add-artifact',
+                text: t('ui.designer.addItemBtn'),
+                onClick: () => openAddArtifactModal({ appObj, modelObj, canExec, isOwner }),
+              }),
               el('button', {
                 type: 'button',
                 className: 'btn btn-sm',
                 text: t('ui.designer.editModel'),
-                onClick: () => openModelModal({ store, appName: appObj.name, existing: modelObj, notify, reloadMetadata, onSaved: onRefresh }),
+                onClick: () => openModelModal({ store, appName: appObj.name, existing: modelObj, state, notify, reloadMetadata, onSaved: onRefresh }),
               }),
             ])
           : null,
       ]),
-      !isReadOnlyEnv && appObj.name !== 'system'
+      modelEditable
         ? el('div', { className: 'form-stack' }, [
             el('strong', { text: t('ui.designer.newArtifact') }),
-            el('div', { className: 'kind-create-grid', 'data-testid': 'kind-create-grid' }, createKinds.map((kind) =>
-              el('a', {
-                href: `/designer/app/${encodeURIComponent(appObj.name)}/model/${encodeURIComponent(modelObj.name)}/new/${encodeURIComponent(kind)}`,
-                className: 'kind-create-btn',
-                'data-nav': 'true',
-                'data-testid': `new-artifact-${kind}`,
-              }, [
-                el('span', { className: 'kind-chip', text: KIND_BADGE_MAP[kind] || kind }),
-                el('span', { text: kind }),
-              ]),
-            )),
+            renderGroupedAddPalette({
+              appName: appObj.name,
+              modelName: modelObj.name,
+              canExec,
+              isOwner,
+            }),
           ])
         : null,
     ]),
@@ -1021,6 +1377,10 @@ function mountDesignerArea(container, context) {
   let searchQuery = '';
   let childCleanup = null;
 
+  // C8: Mobile view mode ('list' vs 'editor')
+  const isSubView = route.name !== 'designer-root';
+  let mobileView = isSubView ? 'editor' : 'list';
+
   const wrapper = el('div', { className: 'designer-workspace', 'data-testid': 'view-designer' });
   container.appendChild(wrapper);
 
@@ -1032,65 +1392,79 @@ function mountDesignerArea(container, context) {
     }
     clearNode(wrapper);
 
-    // Top designer toolbar
-    const toolbar = el('div', { className: 'designer-toolbar', 'data-testid': 'designer-toolbar' }, [
-      el('div', { className: 'designer-toolbar-left' }, [
-        el('span', { className: 'page-eyebrow', text: t('ui.designer.eyebrow') }),
-        store.revision
-          ? el('span', {
-              className: 'badge badge-neutral mono',
-              'data-testid': 'designer-revision',
-              title: store.revision,
-              text: `${t('ui.designer.revision')}: ${store.revision.slice(0, 8)}`,
-            })
-          : null,
-      ]),
-      el('div', { className: 'row-actions' }, [
-        !isReadOnlyEnv
-          ? el('a', {
-              href: '/designer/wizard',
-              className: route.name === 'designer-wizard' ? 'btn btn-primary btn-sm' : 'btn btn-sm',
-              'data-nav': 'true',
-              'data-testid': 'toolbar-wizard-btn',
-              text: t('ui.designer.wizardBtn'),
-            })
-          : null,
+    // C2 & C5: Clean toolbar with NO raw revision hash and NO repeated Packages button on start page
+    const toolbarActions = [];
+    if (!isReadOnlyEnv) {
+      toolbarActions.push(
+        el('a', {
+          href: '/designer/wizard',
+          className: route.name === 'designer-wizard' ? 'btn btn-primary btn-sm' : 'btn btn-sm',
+          'data-nav': 'true',
+          'data-testid': 'toolbar-wizard-btn',
+          text: t('ui.designer.wizardBtn'),
+        }),
         el('a', {
           href: '/designer/packages',
-          className: route.name === 'designer-packages' || isReadOnlyEnv ? 'btn btn-primary btn-sm' : 'btn btn-sm',
+          className: route.name === 'designer-packages' ? 'btn btn-primary btn-sm' : 'btn btn-sm',
           'data-nav': 'true',
           'data-testid': 'toolbar-packages-btn',
           text: t('ui.designer.packagesBtn'),
         }),
-        !isReadOnlyEnv
-          ? el('a', {
-              href: '/designer/orphans',
-              className: route.name === 'designer-orphans' ? 'btn btn-primary btn-sm' : 'btn btn-sm',
-              'data-nav': 'true',
-              'data-testid': 'toolbar-orphans-btn',
-              text: store.orphanTables.length
-                ? `${t('ui.designer.orphansBtn')} (${store.orphanTables.length})`
-                : t('ui.designer.orphansBtn'),
-            })
-          : null,
-        !isReadOnlyEnv
-          ? el('button', {
-              type: 'button',
-              className: 'btn btn-sm',
-              'data-testid': 'toolbar-reload-btn',
-              text: t('ui.designer.reloadBtn'),
-              onClick: async () => {
-                try {
-                  await store.reload();
-                  notify('success', t('ui.designer.reloadedOk'));
-                  renderWorkspace();
-                } catch (err) {
-                  notify('error', err instanceof ApiError ? err.message : String(err));
-                }
-              },
-            })
-          : null,
+        el('a', {
+          href: '/designer/orphans',
+          className: route.name === 'designer-orphans' ? 'btn btn-primary btn-sm' : 'btn btn-sm',
+          'data-nav': 'true',
+          'data-testid': 'toolbar-orphans-btn',
+          text: store.orphanTables.length
+            ? `${t('ui.designer.orphansBtn')} (${store.orphanTables.length})`
+            : t('ui.designer.orphansBtn'),
+        }),
+        el('button', {
+          type: 'button',
+          className: 'btn btn-sm',
+          'data-testid': 'toolbar-reload-btn',
+          text: t('ui.designer.reloadBtn'),
+          onClick: async () => {
+            // P12 #6: Confirm before discarding unsaved editor work on refresh!
+            if (state.scoped.hasDirty()) {
+              const ok = await confirmDialog({
+                title: t('ui.dirty.title'),
+                message: t('ui.designer.discardConfirm'),
+                confirmLabel: t('ui.dirty.leave'),
+                cancelLabel: t('ui.dirty.stay'),
+                danger: true,
+              });
+              if (!ok) return;
+              state.scoped._dirtyGuards.clear();
+            }
+            try {
+              await store.reload();
+              notify('success', t('ui.designer.reloadedOk'));
+              renderWorkspace();
+            } catch (err) {
+              notify('error', err instanceof ApiError ? err.message : String(err));
+            }
+          },
+        }),
+      );
+    } else if (route.name !== 'designer-root' && route.name !== 'designer-packages') {
+      // In UAT/PROD, show Packages button in toolbar ONLY when not already on the start/packages page
+      toolbarActions.push(
+        el('a', {
+          href: '/designer/packages',
+          className: 'btn btn-primary btn-sm',
+          'data-nav': 'true',
+          'data-testid': 'toolbar-packages-btn',
+          text: t('ui.home.importPackage'),
+        }),
+      );
+    }
+
+    const toolbar = el('div', { className: 'designer-toolbar', 'data-testid': 'designer-toolbar' }, [
+      el('div', { className: 'designer-toolbar-left' }, [
+        el('span', { className: 'page-eyebrow', text: t('ui.designer.eyebrow') }),
       ]),
+      el('div', { className: 'row-actions' }, toolbarActions),
     ]);
 
     wrapper.appendChild(toolbar);
@@ -1127,14 +1501,17 @@ function mountDesignerArea(container, context) {
       const existingTree = wrapper.querySelector('[data-testid="designer-tree"]');
       const nextTree = renderDesignerTree({
         store,
+        state,
         route,
         searchQuery,
         onSearch: handleTreeSearch,
         readOnly: isReadOnlyEnv,
+        env,
         router,
         notify,
         reloadMetadata,
         onRefresh: async () => { renderWorkspace(); },
+        onPickMobileItem: () => { mobileView = 'editor'; },
       });
       if (existingTree) existingTree.replaceWith(nextTree);
       const nextInput = nextTree.querySelector('[data-testid="designer-tree-search"]');
@@ -1146,21 +1523,66 @@ function mountDesignerArea(container, context) {
 
     const treePane = renderDesignerTree({
       store,
+      state,
       route,
       searchQuery,
       onSearch: handleTreeSearch,
       readOnly: isReadOnlyEnv,
+      env,
       router,
       notify,
       reloadMetadata,
       onRefresh: async () => { renderWorkspace(); },
+      onPickMobileItem: () => { mobileView = 'editor'; },
     });
 
     const contentPane = el('div', { className: 'designer-content-pane' });
-    if (route.name === 'designer-wizard') {
+
+    // C8: On 360px phone, show clear "<- Back to list" bar when viewing an editor/sub-view
+    if (isSubView) {
       contentPane.appendChild(
-        renderAppWizard({ store, router, notify, reloadMetadata, readOnly: isReadOnlyEnv }),
+        el('div', { className: 'designer-mobile-bar' }, [
+          el('button', {
+            type: 'button',
+            className: 'btn btn-sm',
+            'data-testid': 'designer-mobile-back',
+            text: t('ui.designer.backToList'),
+            onClick: () => {
+              mobileView = 'list';
+              const splitEl = wrapper.querySelector('.designer-split');
+              if (splitEl) {
+                splitEl.classList.remove('mobile-show-content');
+                splitEl.classList.add('mobile-show-tree');
+              }
+            },
+          }),
+        ]),
       );
+      treePane.insertBefore(
+        el('div', { className: 'designer-mobile-bar designer-mobile-tree-bar' }, [
+          el('button', {
+            type: 'button',
+            className: 'btn btn-primary btn-sm',
+            'data-testid': 'designer-mobile-return-editor',
+            text: t('ui.designer.showItem'),
+            onClick: () => {
+              mobileView = 'editor';
+              const splitEl = wrapper.querySelector('.designer-split');
+              if (splitEl) {
+                splitEl.classList.remove('mobile-show-tree');
+                splitEl.classList.add('mobile-show-content');
+              }
+            },
+          }),
+        ]),
+        treePane.firstChild,
+      );
+    }
+
+    if (route.name === 'designer-wizard') {
+      const wiz = renderAppWizard({ store, state, router, notify, reloadMetadata, readOnly: isReadOnlyEnv, env });
+      contentPane.appendChild(wiz.element);
+      childCleanup = wiz.cleanup;
     } else if (route.name === 'designer-packages') {
       contentPane.appendChild(
         renderPackagesView({ store, notify, reloadMetadata, readOnly: isReadOnlyEnv, env }),
@@ -1187,6 +1609,7 @@ function mountDesignerArea(container, context) {
       contentPane.appendChild(
         renderOverviewView({
           store,
+          state,
           route,
           router,
           isReadOnlyEnv,
@@ -1198,7 +1621,13 @@ function mountDesignerArea(container, context) {
       );
     }
 
-    wrapper.appendChild(el('div', { className: 'designer-split' }, [treePane, contentPane]));
+    const splitClass = !isSubView
+      ? 'designer-split mobile-start-view'
+      : mobileView === 'editor'
+        ? 'designer-split mobile-show-content'
+        : 'designer-split mobile-show-tree';
+
+    wrapper.appendChild(el('div', { className: splitClass }, [treePane, contentPane]));
   }
 
   async function init() {
