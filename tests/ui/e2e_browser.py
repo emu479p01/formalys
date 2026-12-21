@@ -610,9 +610,9 @@ def run_tests():
             page.wait_for_selector('[data-testid="view-home"]')
             page.evaluate("() => window.FormalysShell.unregisterArea('work')")
 
-            # 7. Designer area unavailable (honest message, no fake studio)
+            # 7. Designer area mounts cleanly (shows real server error on unmocked designer API, never fakes success)
             page.click('[data-testid="design-app-billing"]')
-            page.wait_for_selector('[data-testid="area-unavailable-designer"]')
+            page.wait_for_selector('[data-testid="view-designer"]')
             assert "/designer/app/billing/model/core" in page.url
 
             # 8. System Settings: Users, Invites, Roles, Applications, Instance, Updates
@@ -705,7 +705,7 @@ def run_tests():
             page.wait_for_selector('[data-testid="view-login"]')
             assert "notice=invite-accepted" in page.url
 
-            # 13. Cloudflare Access mode (no local password fallback, no Change password in account menu!)
+            # 13. Cloudflare Access mode (Change password stays in account menu per identity-v2)
             STATE.mode = "access"
             page.goto(f"{base_url}/login", wait_until="networkidle")
             page.wait_for_selector('[data-testid="btn-login-access"]')
@@ -715,7 +715,7 @@ def run_tests():
             assert page.text_content('[data-testid="home-email"]') == "owner@example.test"
             page.click('[data-testid="account-menu-trigger"]')
             page.wait_for_selector('[data-testid="account-menu"]:not([hidden])')
-            assert page.locator('[data-testid="account-menu-change-password"]').count() == 0
+            assert page.locator('[data-testid="account-menu-change-password"]').is_visible()
             page.keyboard.press("Escape")
 
             # 14. OIDC mode (no local password fallback!)

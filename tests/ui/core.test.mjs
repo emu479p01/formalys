@@ -18,6 +18,16 @@ import {
 } from '../../web/core/nav.js';
 import { registerArea, getArea, unregisterArea, listAreas } from '../../web/core/registry.js';
 import { api, ApiError, setUnauthorizedHandler } from '../../web/core/api.js';
+import {
+  ARTIFACT_KINDS,
+  appPrefix,
+  namePrefix,
+  canonicalExtensionName,
+  canExtendLayer,
+  blankArtifact,
+  prepareArtifactForSave,
+  buildWizardArtifacts,
+} from '../../web/designer/model.js';
 
 test('English and Thai locales have identical keys and no legacy demo words', () => {
   const enKeys = Object.keys(EN_MESSAGES).sort();
@@ -243,4 +253,61 @@ test('api client parses structured errors and invokes 401 unauthorized hook', as
     setUnauthorizedHandler(null);
     globalThis.fetch = originalFetch;
   }
+});
+
+test('designer model covers all 27 kinds, prefix/extension naming, layer order, and wizard output', () => {
+  assert.equal(ARTIFACT_KINDS.length, 27);
+  assert.equal(appPrefix('system'), 'FW');
+  assert.equal(appPrefix('sales'), 'SALES');
+  assert.equal(appPrefix('sales-ops'), 'SALESOPS');
+  assert.equal(namePrefix('sales'), 'SALES_');
+  assert.equal(
+    canonicalExtensionName('sales', 'custom', 'SALES_Order'),
+    'SALES_custom_SALES_Order_Extension',
+  );
+  assert.equal(canExtendLayer('CUS', 'DEV'), true);
+  assert.equal(canExtendLayer('DEV', 'DEV'), false);
+  assert.equal(canExtendLayer('SYS', 'CUS'), false);
+
+  for (const kind of ARTIFACT_KINDS) {
+    const draft = blankArtifact(kind, { app: 'sales', model: 'core', layer: 'DEV', target: 'SALES_Base' });
+    assert.equal(draft.kind, kind);
+    const prepared = prepareArtifactForSave(draft, { app: 'sales', model: 'core', layer: 'DEV' });
+    if (kind !== 'app') {
+      assert.equal(prepared.app, 'sales');
+      assert.equal(prepared.model, 'core');
+      assert.equal(prepared.layer, 'DEV');
+    }
+  }
+
+  // Full wizard produces 4 artifacts with prefix names and zero sample records
+  const full = buildWizardArtifacts({
+    appName: 'sales',
+    appLabel: 'Sales',
+    modelName: 'core',
+    modelLayer: 'DEV',
+    emptyApp: false,
+    entityName: 'Order',
+    entityLabel: 'Orders',
+    fields: [{ name: 'orderNo', label: 'Order No', type: 'string', mandatory: true }],
+  });
+  assert.deepEqual(full.map((a) => `${a.kind}:${a.name}`), [
+    'app:sales',
+    'table:SALES_Order',
+    'form:SALES_OrderForm',
+    'menu:SALES_MainMenu',
+  ]);
+
+  // Empty app wizard produces only the app manifest with its model
+  const empty = buildWizardArtifacts({
+    appName: 'blank',
+    appLabel: 'Blank',
+    modelName: 'core',
+    modelLayer: 'DEV',
+    emptyApp: true,
+  });
+  assert.equal(empty.length, 1);
+  assert.equal(empty[0].kind, 'app');
+  assert.equal(empty[0].name, 'blank');
+  assert.equal(empty[0].models.length, 1);
 });
