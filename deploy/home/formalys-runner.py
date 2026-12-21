@@ -1345,7 +1345,7 @@ def probe_root(st):
             "%{http_code}",
             "-H",
             "Host: %s" % st.authority,
-            "http://%s/" % st.listen_http,
+            "http://%s/api/health" % st.listen_http,
         ]
     else:
         resolve_port = st.origin_port or "443"
@@ -1378,7 +1378,7 @@ def probe_root(st):
                     "%s:%s:%s:%s" % (st.host, resolve_port, st.listen_host, st.listen_port),
                 ]
             )
-        cmd.append("%s/" % st.origin)
+        cmd.append("%s/api/health" % st.origin)
     proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if proc.returncode != 0:
         return False
@@ -2436,10 +2436,10 @@ def owner_account_id(st):
     try:
         conn.execute("PRAGMA trusted_schema=OFF")
         row = conn.execute(
-            "SELECT account_id FROM instance_owner WHERE id=1"
+            "SELECT account_id FROM FW_InstanceOwner WHERE id=1"
         ).fetchone()
-    except sqlite3.Error:
-        return None
+    except sqlite3.Error as exc:
+        die("owner account lookup failed: %s" % exc)
     finally:
         conn.close()
     if row is None or row[0] is None:

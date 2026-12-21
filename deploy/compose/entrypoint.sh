@@ -38,46 +38,23 @@ init_args() {
   [[ -n ${FORMALYS_INSTANCE:-} ]] || { echo "missing setting: instance name" >&2; exit 1; }
   [[ -n ${FORMALYS_ENV:-} ]] || { echo "missing setting: environment" >&2; exit 1; }
   [[ -n ${FORMALYS_ORIGIN:-} ]] || { echo "missing setting: origin" >&2; exit 1; }
-  [[ -n ${FORMALYS_SIGNIN_MODE:-} ]] || { echo "missing setting: sign-in mode" >&2; exit 1; }
   [[ -n ${FORMALYS_OWNER_EMAIL:-} ]] || { echo "missing setting: owner email" >&2; exit 1; }
   args+=(--instance "$FORMALYS_INSTANCE" --env "$FORMALYS_ENV" --origin "$FORMALYS_ORIGIN")
-  args+=(--mode "$FORMALYS_SIGNIN_MODE" --owner-email "$FORMALYS_OWNER_EMAIL")
+  args+=(--owner-email "$FORMALYS_OWNER_EMAIL")
   if [[ -n ${FORMALYS_LISTEN:-} ]]; then
     args+=(--listen "$FORMALYS_LISTEN")
   fi
   if [[ -n ${FORMALYS_MODE:-} ]]; then
     args+=(--listen-mode "$FORMALYS_MODE")
   fi
-  case $FORMALYS_SIGNIN_MODE in
-    local)
-      if [[ -n ${FORMALYS_PASSWORD_FILE:-} ]]; then
-        args+=(--password-file "$FORMALYS_PASSWORD_FILE")
-      elif [[ ${FORMALYS_SETUP_CODE:-} == 1 ]]; then
-        args+=(--setup-code)
-      else
-        echo "missing setting: password file or setup code" >&2
-        exit 1
-      fi
-      ;;
-    access)
-      [[ -n ${FORMALYS_ACCESS_ISSUER:-} && -n ${FORMALYS_ACCESS_AUD:-} ]] || {
-        echo "missing setting: Access issuer and AUD" >&2
-        exit 1
-      }
-      args+=(--access-issuer "$FORMALYS_ACCESS_ISSUER" --access-aud "$FORMALYS_ACCESS_AUD")
-      ;;
-    oidc)
-      [[ -n ${FORMALYS_OIDC_ISSUER:-} && -n ${FORMALYS_OIDC_CLIENT_ID:-} && -n ${FORMALYS_OIDC_SECRET_FILE:-} ]] || {
-        echo "missing setting: OIDC issuer, client ID and secret file" >&2
-        exit 1
-      }
-      args+=(--oidc-issuer "$FORMALYS_OIDC_ISSUER" --oidc-client-id "$FORMALYS_OIDC_CLIENT_ID" --oidc-secret-file "$FORMALYS_OIDC_SECRET_FILE")
-      ;;
-    *)
-      echo "sign-in mode must be local, access or oidc" >&2
-      exit 1
-      ;;
-  esac
+  if [[ -n ${FORMALYS_PASSWORD_FILE:-} ]]; then
+    args+=(--password-file "$FORMALYS_PASSWORD_FILE")
+  elif [[ ${FORMALYS_SETUP_CODE:-} == 1 ]]; then
+    args+=(--setup-code)
+  else
+    echo "missing setting: password file or setup code" >&2
+    exit 1
+  fi
   printf '%s\0' "${args[@]}"
 }
 

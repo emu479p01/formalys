@@ -7,18 +7,15 @@ write and names the volume.
 ## Settings
 
 Copy `.env.example` to `.env` and set every identity value. There is no default
-instance name, owner email or password.
+instance name, owner email or password. Installation never asks for SSO.
 
 | Variable | Meaning |
 |---|---|
 | `FORMALYS_INSTANCE` | Instance name |
 | `FORMALYS_ENV` | `DEV`, `UAT` or `PROD` |
 | `FORMALYS_ORIGIN` | HTTPS origin |
-| `FORMALYS_SIGNIN_MODE` | `local`, `access` or `oidc` |
-| `FORMALYS_OWNER_EMAIL` | Owner email |
-| `FORMALYS_PASSWORD_FILE` | Local password file, or use `FORMALYS_SETUP_CODE=1` |
-| `FORMALYS_ACCESS_ISSUER` / `FORMALYS_ACCESS_AUD` | Access mode |
-| `FORMALYS_OIDC_ISSUER` / `FORMALYS_OIDC_CLIENT_ID` / `FORMALYS_OIDC_SECRET_FILE` | OIDC mode |
+| `FORMALYS_OWNER_EMAIL` | Master Admin email |
+| `FORMALYS_PASSWORD_FILE` | Master Admin password file, or use `FORMALYS_SETUP_CODE=1` |
 
 The Compose project and volume default to `formalys-<instance>`, so a new
 instance does not reuse another volume.
@@ -32,3 +29,7 @@ docker compose up -d --build --wait
 Backup, verify-backup, recover and signed updates use the same entrypoint
 commands as the Home launcher. Stop the service before backup, recover or
 `update-apply`.
+
+A backup set contains `web.db`, `files/`, configuration and the encryption key
+ID. It never contains `encryption.key` or provider secret files. The backup
+manifest states both exclusions.

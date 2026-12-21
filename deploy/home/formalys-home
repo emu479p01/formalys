@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Formalys 1.0 fresh-install launcher for Linux x86-64.
-# Init asks for instance, environment, origin, sign-in mode and owner email.
+# Init asks for instance, environment, origin and owner email.
+# The Master Admin is created with a password or a one-time setup code.
 # There is no default name, email or password, and no access key is issued.
+# Installation never asks for SSO.
 set -euo pipefail
 
 umask 077
@@ -50,13 +52,6 @@ require_env_name() {
   esac
 }
 
-require_mode() {
-  case $1 in
-    local|access|oidc) ;;
-    *) die "sign-in mode must be local, access or oidc" ;;
-  esac
-}
-
 require_email() {
   python3 -c '
 import sys
@@ -95,15 +90,9 @@ ENV_NAME=""
 ORIGIN=""
 MODE="tls"
 LISTEN=""
-SIGNIN_MODE=""
 OWNER_EMAIL=""
 PASSWORD_FILE=""
 SETUP_CODE=0
-ACCESS_ISSUER=""
-ACCESS_AUD=""
-OIDC_ISSUER=""
-OIDC_CLIENT_ID=""
-OIDC_SECRET_FILE=""
 HOST=""
 PORT=""
 AUTHORITY=""
@@ -114,6 +103,7 @@ LISTEN_HTTP=""
 MOVE_ORIGIN_TO=""
 INIT_LOCK=""
 UNATTENDED=0
+INIT_TEMP_PASSWORD=0
 
 STATE=""
 DB=""
@@ -275,7 +265,7 @@ is_complete_init() {
   [[ -f $READY_FILE && -f $DB && -f $CONFIG_FILE && -f $CA_CRT && -f $SERVER_CRT && -f $SERVER_KEY && -f $KEY_FILE && -f $KEY_ID_FILE ]]
 }
 
-with_lock() {
+open_lock() {
   [[ -d $STATE || ${INIT_LOCK-} == 1 ]] || die "not initialized: $STATE does not exist"
   ensure_private_dir "$STATE"
   if [[ -L $LOCK_FILE ]] || { [[ -e $LOCK_FILE ]] && [[ ! -f $LOCK_FILE ]]; }; then
@@ -283,7 +273,16 @@ with_lock() {
   fi
   exec 9>"$LOCK_FILE"
   chmod 600 "$LOCK_FILE"
-  flock -x 9 || die "could not lock state directory"
+}
+
+with_lock() {
+  open_lock
+  flock -n -x 9 || die "state directory is locked; stop the service first"
+}
+
+try_lock() {
+  open_lock
+  flock -n -x 9
 }
 
 file_mode() {
@@ -443,15 +442,9 @@ parse_init_args() {
       --instance) INSTANCE=${2:-}; shift 2 ;;
       --env) ENV_NAME=${2:-}; shift 2 ;;
       --origin) ORIGIN=${2:-}; shift 2 ;;
-      --mode) SIGNIN_MODE=${2:-}; shift 2 ;;
       --owner-email) OWNER_EMAIL=${2:-}; shift 2 ;;
       --password-file) PASSWORD_FILE=${2:-}; shift 2 ;;
       --setup-code) SETUP_CODE=1; shift ;;
-      --access-issuer) ACCESS_ISSUER=${2:-}; shift 2 ;;
-      --access-aud) ACCESS_AUD=${2:-}; shift 2 ;;
-      --oidc-issuer) OIDC_ISSUER=${2:-}; shift 2 ;;
-      --oidc-client-id) OIDC_CLIENT_ID=${2:-}; shift 2 ;;
-      --oidc-secret-file) OIDC_SECRET_FILE=${2:-}; shift 2 ;;
       --listen) LISTEN=${2:-}; shift 2 ;;
       --listen-mode) MODE=${2:-}; shift 2 ;;
       *) die "unknown init argument: $1" ;;
@@ -463,14 +456,8 @@ collect_init_settings() {
   INSTANCE=${INSTANCE:-$(flag_or_env "" FORMALYS_INSTANCE)}
   ENV_NAME=${ENV_NAME:-$(flag_or_env "" FORMALYS_ENV)}
   ORIGIN=${ORIGIN:-$(flag_or_env "" FORMALYS_ORIGIN)}
-  SIGNIN_MODE=${SIGNIN_MODE:-$(flag_or_env "" FORMALYS_SIGNIN_MODE)}
   OWNER_EMAIL=${OWNER_EMAIL:-$(flag_or_env "" FORMALYS_OWNER_EMAIL)}
   PASSWORD_FILE=${PASSWORD_FILE:-$(flag_or_env "" FORMALYS_PASSWORD_FILE)}
-  ACCESS_ISSUER=${ACCESS_ISSUER:-$(flag_or_env "" FORMALYS_ACCESS_ISSUER)}
-  ACCESS_AUD=${ACCESS_AUD:-$(flag_or_env "" FORMALYS_ACCESS_AUD)}
-  OIDC_ISSUER=${OIDC_ISSUER:-$(flag_or_env "" FORMALYS_OIDC_ISSUER)}
-  OIDC_CLIENT_ID=${OIDC_CLIENT_ID:-$(flag_or_env "" FORMALYS_OIDC_CLIENT_ID)}
-  OIDC_SECRET_FILE=${OIDC_SECRET_FILE:-$(flag_or_env "" FORMALYS_OIDC_SECRET_FILE)}
   if [[ -z $LISTEN ]]; then
     LISTEN=$(flag_or_env "" FORMALYS_LISTEN)
   fi
@@ -485,18 +472,15 @@ collect_init_settings() {
     [[ -n $INSTANCE ]] || prompt "Instance name: " INSTANCE
     [[ -n $ENV_NAME ]] || prompt "Environment (DEV/UAT/PROD): " ENV_NAME
     [[ -n $ORIGIN ]] || prompt "HTTPS origin: " ORIGIN
-    [[ -n $SIGNIN_MODE ]] || prompt "Sign-in mode (local/access/oidc): " SIGNIN_MODE
     [[ -n $OWNER_EMAIL ]] || prompt "Owner email: " OWNER_EMAIL
   fi
 
   [[ -n $INSTANCE ]] || die "missing setting: instance name"
   [[ -n $ENV_NAME ]] || die "missing setting: environment"
   [[ -n $ORIGIN ]] || die "missing setting: origin"
-  [[ -n $SIGNIN_MODE ]] || die "missing setting: sign-in mode"
   [[ -n $OWNER_EMAIL ]] || die "missing setting: owner email"
   require_ident "$INSTANCE"
   require_env_name "$ENV_NAME"
-  require_mode "$SIGNIN_MODE"
   require_email "$OWNER_EMAIL"
   bind_state_paths
 
@@ -511,52 +495,36 @@ collect_init_settings() {
   fi
   apply_origin_listen
 
-  case $SIGNIN_MODE in
-    local)
-      if [[ -z $PASSWORD_FILE && $SETUP_CODE -eq 0 ]]; then
-        if (( UNATTENDED )); then
-          die "missing setting: password file or setup code"
-        fi
-        local choice="" password="" confirm=""
-        prompt "Local setup (password/code): " choice
-        case $choice in
-          code|setup-code)
-            SETUP_CODE=1
-            ;;
-          password|"")
-            prompt_secret "Owner password: " password
-            prompt_secret "Confirm password: " confirm
-            [[ $password == "$confirm" ]] || die "passwords do not match"
-            [[ ${#password} -ge 12 ]] || die "password must be at least 12 characters"
-            PASSWORD_FILE="${STATE}/.password-init"
-            ;;
-          *) die "local setup must be password or code" ;;
-        esac
-        if [[ -n ${password:-} ]]; then
-          INIT_PASSWORD=$password
-        fi
-      fi
-      ;;
-    access)
-      if (( UNATTENDED == 0 )); then
-        [[ -n $ACCESS_ISSUER ]] || prompt "Access issuer URL: " ACCESS_ISSUER
-        [[ -n $ACCESS_AUD ]] || prompt "Access application AUD: " ACCESS_AUD
-      fi
-      [[ -n $ACCESS_ISSUER ]] || die "missing setting: Access issuer"
-      [[ -n $ACCESS_AUD ]] || die "missing setting: Access AUD"
-      ;;
-    oidc)
-      if (( UNATTENDED == 0 )); then
-        [[ -n $OIDC_ISSUER ]] || prompt "OIDC issuer URL: " OIDC_ISSUER
-        [[ -n $OIDC_CLIENT_ID ]] || prompt "OIDC client ID: " OIDC_CLIENT_ID
-        [[ -n $OIDC_SECRET_FILE ]] || prompt "OIDC client secret file: " OIDC_SECRET_FILE
-      fi
-      [[ -n $OIDC_ISSUER ]] || die "missing setting: OIDC issuer"
-      [[ -n $OIDC_CLIENT_ID ]] || die "missing setting: OIDC client ID"
-      [[ -n $OIDC_SECRET_FILE ]] || die "missing setting: OIDC client secret file"
-      [[ -f $OIDC_SECRET_FILE ]] || die "OIDC client secret file is missing"
-      ;;
-  esac
+  if [[ -n $PASSWORD_FILE && $SETUP_CODE -eq 1 ]]; then
+    die "choose a password file or a setup code, not both"
+  fi
+  if [[ -z $PASSWORD_FILE && $SETUP_CODE -eq 0 ]]; then
+    if (( UNATTENDED )); then
+      die "missing setting: password file or setup code"
+    fi
+    local choice="" password="" confirm=""
+    prompt "Master Admin setup (password/code): " choice
+    case $choice in
+      code|setup-code)
+        SETUP_CODE=1
+        ;;
+      password|"")
+        prompt_secret "Owner password: " password
+        prompt_secret "Confirm password: " confirm
+        [[ $password == "$confirm" ]] || die "passwords do not match"
+        [[ ${#password} -ge 12 ]] || die "password must be at least 12 characters"
+        PASSWORD_FILE=$(python3 -c 'import os,tempfile; fd,path=tempfile.mkstemp(prefix="formalys-password-"); os.close(fd); print(path)')
+        INIT_TEMP_PASSWORD=1
+        ;;
+      *) die "Master Admin setup must be password or code" ;;
+    esac
+    if [[ -n ${password:-} ]]; then
+      INIT_PASSWORD=$password
+    fi
+  fi
+  if [[ -n $PASSWORD_FILE && ! -f $PASSWORD_FILE && $INIT_TEMP_PASSWORD -eq 0 ]]; then
+    die "password file is missing"
+  fi
 }
 
 read_config_file() {
@@ -574,12 +542,12 @@ try:
             if "=" not in line:
                 sys.exit(1)
             key, value = line.split("=", 1)
-            if key not in ("origin", "mode", "listen", "instance", "env", "signin", "owner_email") or key in vals or not value:
+            if key not in ("origin", "mode", "listen", "instance", "env", "owner_email") or key in vals or not value:
                 sys.exit(1)
             vals[key] = value
 except OSError:
     sys.exit(1)
-need = {"origin", "mode", "listen", "instance", "env", "signin", "owner_email"}
+need = {"origin", "mode", "listen", "instance", "env", "owner_email"}
 if set(vals) != need:
     sys.exit(1)
 print(vals["origin"])
@@ -587,7 +555,6 @@ print(vals["mode"])
 print(vals["listen"])
 print(vals["instance"])
 print(vals["env"])
-print(vals["signin"])
 print(vals["owner_email"])
 PY
   ) || die "state config is missing or invalid: $CONFIG_FILE"
@@ -596,15 +563,14 @@ PY
   LISTEN=$(printf '%s\n' "$parsed" | sed -n '3p')
   INSTANCE=$(printf '%s\n' "$parsed" | sed -n '4p')
   ENV_NAME=$(printf '%s\n' "$parsed" | sed -n '5p')
-  SIGNIN_MODE=$(printf '%s\n' "$parsed" | sed -n '6p')
-  OWNER_EMAIL=$(printf '%s\n' "$parsed" | sed -n '7p')
+  OWNER_EMAIL=$(printf '%s\n' "$parsed" | sed -n '6p')
 }
 
 write_config() {
   local target=${1:-$CONFIG_FILE}
   local tmp="${STATE}/config.tmp"
-  printf 'origin=%s\nmode=%s\nlisten=%s\ninstance=%s\nenv=%s\nsignin=%s\nowner_email=%s\n' \
-    "$ORIGIN" "$MODE" "$LISTEN" "$INSTANCE" "$ENV_NAME" "$SIGNIN_MODE" "$OWNER_EMAIL" >"$tmp"
+  printf 'origin=%s\nmode=%s\nlisten=%s\ninstance=%s\nenv=%s\nowner_email=%s\n' \
+    "$ORIGIN" "$MODE" "$LISTEN" "$INSTANCE" "$ENV_NAME" "$OWNER_EMAIL" >"$tmp"
   chmod 600 "$tmp"
   mv "$tmp" "$target"
   chmod 600 "$target"
@@ -742,7 +708,7 @@ print_init_summary() {
   printf 'instance: %s\n' "$INSTANCE"
   printf 'environment: %s\n' "$ENV_NAME"
   printf 'origin: %s\n' "$ORIGIN"
-  printf 'sign-in: %s\n' "$SIGNIN_MODE"
+  printf 'sign-in: password\n'
   printf 'public CA: %s\n' "$CA_CRT"
   printf 'encryption key ID: %s\n' "$(tr -d '[:space:]' <"$KEY_ID_FILE")"
 }
@@ -754,23 +720,14 @@ run_instance_init() {
     --instance "$INSTANCE"
     --env "$ENV_NAME"
     --origin "$ORIGIN"
-    --owner-email "$OWNER_EMAIL"
-    --mode "$SIGNIN_MODE")
-  case $SIGNIN_MODE in
-    local)
-      if (( SETUP_CODE )); then
-        cmd+=(--setup-code)
-      else
-        cmd+=(--password-file "$PASSWORD_FILE")
-      fi
-      ;;
-    access)
-      cmd+=(--access-issuer "$ACCESS_ISSUER" --access-aud "$ACCESS_AUD")
-      ;;
-    oidc)
-      cmd+=(--oidc-issuer "$OIDC_ISSUER" --oidc-client-id "$OIDC_CLIENT_ID" --oidc-secret-file "$OIDC_SECRET_FILE")
-      ;;
-  esac
+    --owner-email "$OWNER_EMAIL")
+  # TEMPORARY: P1 instance init still requires --mode. Remove this one line when P1 drops it.
+  cmd+=(--mode local)
+  if (( SETUP_CODE )); then
+    cmd+=(--setup-code)
+  else
+    cmd+=(--password-file "$PASSWORD_FILE")
+  fi
   "${cmd[@]}"
 }
 
@@ -785,26 +742,44 @@ cmd_init() {
   fi
   collect_init_settings
   refuse_legacy_before_write
-  if [[ -d $STATE ]] && ! is_complete_init && foreign_state_dir; then
-    die "refusing init: $STATE is not empty and is not a 1.0 instance; choose a new folder"
-  fi
-  INIT_LOCK=1
-  with_lock
-  refuse_legacy_before_write
-
   if is_complete_init; then
+    INIT_LOCK=1
+    with_lock
     load_stored_runtime
     "$BIN" instance check --state-dir "$STATE" || die "existing instance failed the ready check"
     printf 'already initialized\n'
     printf 'state: %s\n' "$STATE"
     return 0
   fi
-
+  if [[ -d $STATE ]] && foreign_state_dir; then
+    die "refusing init: $STATE is not empty and is not a 1.0 instance; choose a new folder"
+  fi
   if [[ -e $READY_FILE || -e $DB || -e $CONFIG_FILE ]]; then
     die "refusing reinit: incomplete or existing state would be overwritten; inspect $STATE"
   fi
 
-  ensure_private_dir "$STATE"
+  # P1 instance init refuses a nonempty directory and takes instance.lock itself.
+  # Create TLS, keys and config only after that command succeeds.
+  if [[ -n ${INIT_PASSWORD:-} ]]; then
+    printf '%s\n' "$INIT_PASSWORD" >"$PASSWORD_FILE"
+    chmod 600 "$PASSWORD_FILE"
+    unset INIT_PASSWORD
+  fi
+
+  local init_out=""
+  if ! init_out=$(run_instance_init); then
+    if (( INIT_TEMP_PASSWORD )); then
+      discard_secret_file "$PASSWORD_FILE"
+    fi
+    die "formalys-web instance init failed"
+  fi
+  if (( INIT_TEMP_PASSWORD )); then
+    discard_secret_file "$PASSWORD_FILE"
+  fi
+
+  INIT_LOCK=1
+  with_lock
+  refuse_legacy_before_write
   ensure_private_dir "$TLS_DIR"
   ensure_private_dir "$RUN_DIR"
   ensure_private_dir "$LOG_DIR"
@@ -814,19 +789,6 @@ cmd_init() {
   generate_tls
   write_encryption_key
   write_config
-
-  if [[ -n ${INIT_PASSWORD:-} ]]; then
-    printf '%s\n' "$INIT_PASSWORD" >"$PASSWORD_FILE"
-    chmod 600 "$PASSWORD_FILE"
-    unset INIT_PASSWORD
-  fi
-
-  local init_out=""
-  if ! init_out=$(run_instance_init); then
-    discard_secret_file "${STATE}/.password-init"
-    die "formalys-web instance init failed"
-  fi
-  discard_secret_file "${STATE}/.password-init"
   "$BIN" instance check --state-dir "$STATE" || die "instance check failed after init"
 
   if runner_present; then
@@ -1128,7 +1090,16 @@ cmd_start() {
   require_linux_x86_64
   require_tools
   bind_state_paths
-  with_lock
+  if ! try_lock; then
+    require_initialized
+    load_stored_runtime
+    if pid=$(verified_running_pid) && server_context 2>/dev/null | context_matches; then
+      printf 'already running pid %s\n' "$pid"
+      printf 'origin: %s\n' "$ORIGIN"
+      return 0
+    fi
+    die "state directory is locked"
+  fi
   require_initialized
   load_stored_runtime
   ensure_private_dir "$RUN_DIR"
@@ -1161,6 +1132,9 @@ cmd_start() {
   if port_listener; then
     die "${LISTEN_HTTP} is already in use; another instance may use it"
   fi
+
+  # P1 instance serve takes instance.lock in the child process.
+  exec 9>&-
 
   : >>"$LOG_FILE"
   chmod 600 "$LOG_FILE"
@@ -1239,7 +1213,23 @@ cmd_status() {
     printf 'not initialized\n'
     return 1
   fi
-  with_lock
+  if ! try_lock; then
+    if ! is_complete_init; then
+      printf 'stopped\n'
+      printf 'not initialized\n'
+      return 1
+    fi
+    load_stored_runtime
+    local pid body
+    if pid=$(verified_running_pid); then
+      body=$(server_context) || die "running pid ${pid} but /api/context failed"
+      printf '%s\n' "$body" | context_matches || die "/api/context did not match this instance"
+      printf 'running pid %s\n' "$pid"
+      printf '%s\n' "$body"
+      return 0
+    fi
+    die "state directory is locked"
+  fi
   if ! is_complete_init; then
     printf 'stopped\n'
     printf 'not initialized\n'
@@ -1279,7 +1269,7 @@ cmd_stop() {
     printf 'already stopped\n'
     return 0
   fi
-  with_lock
+  try_lock || true
   if is_complete_init; then
     load_stored_runtime
   else
@@ -1357,7 +1347,7 @@ cmd_backup() {
   require_linux_x86_64
   require_tools
   bind_state_paths
-  with_lock
+  try_lock || die "refusing while the server is running; stop it first"
   require_initialized
   load_stored_runtime
   require_stopped
@@ -1382,9 +1372,29 @@ def sha256(path):
             digest.update(chunk)
     return digest.hexdigest()
 
+SECRET_NAMES = {
+    "encryption.key",
+    "oidc.secret",
+    "oidc-secret",
+    "oidc_client_secret",
+    "oidc-client-secret",
+    "access.secret",
+    "provider.secret",
+    "provider-secret",
+}
+
+def is_provider_secret(rel, name):
+    lowered = name.lower()
+    if name in SECRET_NAMES or lowered in SECRET_NAMES:
+        return True
+    if lowered.endswith(".secret") or "client-secret" in lowered or "client_secret" in lowered:
+        return True
+    parts = rel.replace("\\", "/").split("/")
+    return "secrets" in parts
+
 def copy_file(src, rel):
     target = os.path.join(dest, rel)
-    os.makedirs(os.path.dirname(target), exist_ok=True)
+    os.makedirs(os.path.dirname(target) or dest, exist_ok=True)
     shutil.copy2(src, target)
     os.chmod(target, 0o600)
     return {"path": rel, "sha256": sha256(target)}
@@ -1397,13 +1407,16 @@ ready = os.path.join(state, "instance.json")
 if os.path.isfile(ready):
     entries.append(copy_file(ready, "instance.json"))
 kid = open(os.path.join(state, "encryption.key-id"), encoding="utf-8").read().strip()
-files_root = os.path.join(state, "files")
-if os.path.isdir(files_root):
-    for dirpath, dirnames, filenames in os.walk(files_root):
-        dirnames.sort()
-        for name in sorted(filenames):
-            src = os.path.join(dirpath, name)
-            rel = os.path.relpath(src, state)
+for dirpath, dirnames, filenames in os.walk(state):
+    dirnames[:] = [d for d in sorted(dirnames) if d not in ("backups", "run", "log", "tls", "recovered")]
+    for name in sorted(filenames):
+        src = os.path.join(dirpath, name)
+        rel = os.path.relpath(src, state)
+        if rel in ("web.db", "config", "instance.json", "encryption.key-id", "encryption.key"):
+            continue
+        if is_provider_secret(rel, name):
+            continue
+        if rel.startswith("files" + os.sep) or rel == "files":
             entries.append(copy_file(src, rel))
 manifest = {
     "format": 1,
@@ -1412,6 +1425,8 @@ manifest = {
     "origin": origin,
     "schema": 11,
     "key_id": kid,
+    "encryption_key": "excluded",
+    "provider_secret_files": "excluded",
     "files": entries,
 }
 path = os.path.join(dest, "manifest.json")
@@ -1432,10 +1447,10 @@ require_backup_name() {
 }
 
 recovery() {
-  python3 -I - "$1" "$2" "$STATE" "$INSTANCE" "$ENV_NAME" "$ORIGIN" <<'PY'
-import hashlib, json, os, shutil, sqlite3, stat, sys, tempfile
+  python3 -I - "$1" "$2" "$STATE" "$INSTANCE" "$ENV_NAME" "$ORIGIN" "$BIN" <<'PY'
+import hashlib, json, os, shutil, sqlite3, subprocess, sys, tempfile
 
-mode, name, state, instance, env, origin = sys.argv[1:]
+mode, name, state, instance, env, origin, binary = sys.argv[1:]
 
 class Refused(Exception):
     pass
@@ -1446,6 +1461,17 @@ def sha256(path):
         for chunk in iter(lambda: fh.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+def instance_check(copy_dir):
+    proc = subprocess.run(
+        [binary, "instance", "check", "--state-dir", copy_dir],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=30,
+    )
+    if proc.returncode != 0:
+        raise Refused("instance check refused this backup")
 
 def verify(copy_dir):
     manifest_path = os.path.join(copy_dir, "manifest.json")
@@ -1484,31 +1510,21 @@ def verify(copy_dir):
         if ident is None or ident[0] != instance or ident[1] != env:
             raise Refused("database belongs to a different instance")
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if "instance_owner" not in tables:
-            raise Refused("database has no owner record")
-        row = db.execute("SELECT account_id, pending_email FROM instance_owner WHERE id=1").fetchone()
-        if row is None or (row[0] is None and not row[1]):
-            raise Refused("database has neither an owner nor a pending claim")
-        owners = db.execute("SELECT count(*) FROM instance_owner WHERE account_id IS NOT NULL").fetchone()[0]
-        if owners > 1:
-            raise Refused("database has more than one owner")
-        if "accounts" in tables:
-            alice = db.execute("SELECT count(*) FROM accounts WHERE email LIKE '%alice%'").fetchone()[0]
-            if alice:
-                raise Refused("database contains a demo account")
-        if "apps" in tables:
-            if db.execute("SELECT count(*) FROM apps").fetchone()[0] and mode == "verify-backup":
-                pass
+        for required in ("FW_InstanceOwner", "FW_PendingClaim", "FW_Account", "FW_Session", "FW_AuthConfig"):
+            if required not in tables:
+                raise Refused("database is missing table %s" % required)
     finally:
         db.close()
+    instance_check(copy_dir)
 
 def publish(scratch, copy_dir):
     db_path = os.path.join(copy_dir, "web.db")
     db = sqlite3.connect(db_path)
     try:
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if "sessions" in tables:
-            db.execute("DELETE FROM sessions")
+        if "FW_Session" not in tables:
+            raise Refused("database is missing table FW_Session")
+        db.execute("DELETE FROM FW_Session")
         db.commit()
         db.execute("VACUUM")
     finally:
@@ -1623,6 +1639,8 @@ cmd_recover_owner() {
   load_stored_runtime
   require_stopped
   require_email "$email"
+  # P1 recover-owner takes instance.lock itself.
+  exec 9>&-
   "$BIN" instance recover-owner --state-dir "$STATE" --owner-email "$email"
 }
 
@@ -1659,7 +1677,8 @@ Usage: $(basename "$0") init [flags]
        $(basename "$0") rollback [--restore-backup]
        $(basename "$0") update-operator grant|revoke|list
 
-init asks for instance, environment, origin, sign-in mode and owner email.
+init asks for instance, environment, origin and owner email, then a password
+or a one-time setup code. Installation never asks for SSO.
 Unattended init uses flags or FORMALYS_* variables and files. There is no
 default name, email or password, and no access key is issued.
 0.32 state is refused before any write.

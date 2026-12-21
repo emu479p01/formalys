@@ -76,11 +76,13 @@ const COOKIE: &str = "__Host-formalys";
 const MAX_BODY: usize = formalys::http::limits::SMALL_JSON;
 pub const WEB_SCHEMA_VERSION: u32 = 10;
 pub fn about_json() -> String {
-    format!(
-        r#"{{"version":"{}","schema":{},"gate":1}}"#,
-        env!("CARGO_PKG_VERSION"),
-        WEB_SCHEMA_VERSION
-    )
+    // Kit tests set these compile-time inputs so a 1.0 binary can report
+    // schema 11 and a distinct test version. Release builds leave them unset.
+    let version = option_env!("FORMALYS_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
+    let schema = option_env!("FORMALYS_BUILD_SCHEMA")
+        .and_then(|value| value.parse::<u32>().ok())
+        .unwrap_or(WEB_SCHEMA_VERSION);
+    format!(r#"{{"version":"{version}","schema":{schema},"gate":1}}"#)
 }
 const USAGE: &str = "formalys-web COMMAND DB INSTANCE DEV|UAT|PROD https://HOST[:PORT] [ARGS...]
   init

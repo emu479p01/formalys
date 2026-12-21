@@ -24,11 +24,7 @@ mkdir -- "$pkg"
 install -m 0755 "$repo/deploy/home/formalys-home" "$pkg/formalys-home"
 install -m 0755 "$binary_arg" "$pkg/formalys-web"
 install -m 0755 "$repo/deploy/home/formalys-runner.py" "$pkg/formalys-runner.py"
-kind=$(p2_maybe_fake "$pkg/formalys-web" "$repo")
-echo "binary: $kind"
-if [[ $kind == fake ]]; then
-  echo "NOTE: recovery was tested with the fake binary in tests/deploy"
-fi
+p2_require_real "$pkg/formalys-web"
 
 export HOME="$work/home-test"
 mkdir -p -- "$HOME"
@@ -42,9 +38,8 @@ chmod 600 "$password_file"
 
 "$pkg/formalys-home" init --unattended \
   --instance test --env DEV --origin "$FORMALYS_ORIGIN" \
-  --owner-email owner@example.test --mode local --password-file "$password_file" >/dev/null
+  --owner-email alice.owner@example.test --password-file "$password_file" >/dev/null
 
-# Put a synthetic file in the backup set.
 printf 'payload-test' >"$FORMALYS_HOME/files/note-test"
 chmod 600 "$FORMALYS_HOME/files/note-test"
 live_before=$(sha256sum "$FORMALYS_HOME/web.db")
@@ -53,12 +48,17 @@ backup=$(awk '/^backup:/{print $2}' "$work/backup.out")
 name=$(basename -- "$backup")
 [[ -f $backup/files/note-test ]] || p2_die "backup omitted files/"
 [[ ! -e $backup/encryption.key ]] || p2_die "backup contained the encryption key"
+grep -q provider_secret_files "$backup/manifest.json" || p2_die "manifest omitted provider secret exclusion"
+printf 'provider-secret-test\n' >"$FORMALYS_HOME/oidc.secret"
+chmod 600 "$FORMALYS_HOME/oidc.secret"
+"$pkg/formalys-home" backup >"$work/backup-secret.out"
+secret_backup=$(awk '/^backup:/{print $2}' "$work/backup-secret.out")
+[[ ! -e $secret_backup/oidc.secret ]] || p2_die "backup contained a provider secret file"
 p2_pass "backup set includes files and key ID only"
 
 "$pkg/formalys-home" verify-backup "$name" >/dev/null
 p2_pass "verify-backup"
 
-# Tamper checksum.
 cp -- "$backup/web.db" "$work/web.db.bak"
 printf 'x' >>"$backup/web.db"
 if "$pkg/formalys-home" verify-backup "$name" >"$work/bad.out" 2>"$work/bad.err"; then
@@ -68,7 +68,6 @@ cp -- "$work/web.db.bak" "$backup/web.db"
 chmod 600 "$backup/web.db"
 p2_pass "tampered backup refused"
 
-# Missing live key fails verify.
 mv -- "$FORMALYS_HOME/encryption.key" "$work/encryption.key.saved"
 if "$pkg/formalys-home" verify-backup "$name" >"$work/nokey.out" 2>"$work/nokey.err"; then
   p2_die "verify succeeded without the encryption key"
@@ -79,9 +78,15 @@ p2_pass "missing key refused"
 "$pkg/formalys-home" recover "$name" >/dev/null
 [[ -f $FORMALYS_HOME/recovered/$name/web.db ]] || p2_die "recover did not publish a copy"
 [[ $(sha256sum "$FORMALYS_HOME/web.db") == "$live_before" ]] || p2_die "recover changed the live database"
+python3 - "$FORMALYS_HOME/recovered/$name/web.db" <<'PY'
+import sqlite3,sys
+db=sqlite3.connect(sys.argv[1])
+tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+assert "FW_Session" in tables
+assert db.execute("SELECT count(*) FROM FW_Session").fetchone()[0]==0
+PY
 p2_pass "recover leaves live database unchanged"
 
-# alice-designer.key is not required.
 [[ ! -e $FORMALYS_HOME/alice-designer.key ]] || p2_die "designer key exists"
 p2_pass "no alice-designer.key"
 

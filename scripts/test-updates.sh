@@ -23,32 +23,21 @@ cleanup() {
 }
 trap cleanup EXIT
 
-build_static_fake() {
-  local out=$1 version=$2
-  p2_cc_static "$out" "$repo/tests/deploy/fake-formalys-web.c"
-  export FORMALYS_FAKE_PY
-  FORMALYS_FAKE_PY=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$repo/tests/deploy/fake-formalys-web.py")
-  export FORMALYS_FAKE_VERSION="$version"
-}
-
 if [[ $# -eq 0 ]]; then
-  echo "NOTE: update fixtures were built from the fake binary in tests/deploy"
   openssl genpkey -algorithm ED25519 -out "$work/private.pem"
   chmod 600 "$work/private.pem"
   openssl pkey -in "$work/private.pem" -pubout -out "$work/public.pem"
-  build_static_fake "$work/formalys-web" "1.0.0"
+  p2_build_web "$work/formalys-web" "1.0.0" "$repo"
   "$repo/scripts/package-home.sh" "$work/formalys-web" "1.0.0" "$work/kits" --test-key "$work/public.pem"
   "$repo/scripts/package-compose.sh" "$work/formalys-web" "1.0.0" "$work/kits" --test-key "$work/public.pem"
   kit="$work/kits/formalys-home-1.0.0-linux-x86_64-test.tar.gz"
-  # Healthy 1.0.1
   mkdir -p "$work/healthy" "$work/failing"
-  build_static_fake "$work/healthy/formalys-web-1.0.1-linux-x86_64" "1.0.1"
+  p2_build_web "$work/healthy/formalys-web-1.0.1-linux-x86_64" "1.0.1" "$repo"
   "$repo/scripts/package-home.sh" "$work/healthy/formalys-web-1.0.1-linux-x86_64" "1.0.1" "$work/healthy" --test-key "$work/public.pem"
   "$repo/scripts/package-compose.sh" "$work/healthy/formalys-web-1.0.1-linux-x86_64" "1.0.1" "$work/healthy" --test-key "$work/public.pem"
   commit=$(git -C "$repo" rev-parse HEAD)
   "$repo/scripts/release-sign.sh" "1.0.1" "$work/healthy" "$commit" "$work/private.pem" --test-key "$work/public.pem"
   bundle="$work/healthy/formalys-update-1.0.1-linux-x86_64.tar.gz"
-  # Failing 1.0.2: valid metadata, exits on serve.
   cat >"$work/fail.c" <<'EOF'
 #include <stdio.h>
 #include <string.h>
@@ -64,7 +53,13 @@ int main(int argc, char **argv) {
     return 1;
 }
 EOF
-  p2_cc_static "$work/failing/formalys-web-1.0.2-linux-x86_64" "$work/fail.c"
+  zig=$(python3 -c 'import os,pwd; print(os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".local/share/formalys-build/ziglang/zig"))')
+  if [[ -x $zig ]]; then
+    "$zig" cc -target x86_64-linux-musl -static -o "$work/failing/formalys-web-1.0.2-linux-x86_64" "$work/fail.c"
+  else
+    cc -static -o "$work/failing/formalys-web-1.0.2-linux-x86_64" "$work/fail.c"
+  fi
+  chmod 0755 "$work/failing/formalys-web-1.0.2-linux-x86_64"
   "$repo/scripts/package-home.sh" "$work/failing/formalys-web-1.0.2-linux-x86_64" "1.0.2" "$work/failing" --test-key "$work/public.pem"
   "$repo/scripts/package-compose.sh" "$work/failing/formalys-web-1.0.2-linux-x86_64" "1.0.2" "$work/failing" --test-key "$work/public.pem"
   "$repo/scripts/release-sign.sh" "1.0.2" "$work/failing" "$commit" "$work/private.pem" --test-key "$work/public.pem"
@@ -87,15 +82,14 @@ tar -xzf "$kit" -C "$work/extract"
 mapfile -t launchers < <(find "$work/extract" -name formalys-home -type f)
 [[ ${#launchers[@]} == 1 ]] || p2_die 'kit must contain one launcher'
 pkg=$(dirname "${launchers[0]}")
-kind=$(p2_maybe_fake "$pkg/formalys-web" "$repo")
-echo "binary: $kind"
+p2_require_real "$pkg/formalys-web"
 
 password_file="$work/owner-password-test"
 printf 'owner-password-test\n' >"$password_file"
 chmod 600 "$password_file"
 "$pkg/formalys-home" init --unattended \
   --instance test --env DEV --origin "$FORMALYS_ORIGIN" \
-  --owner-email owner@example.test --mode local --password-file "$password_file" >/dev/null
+  --owner-email owner@example.test --password-file "$password_file" >/dev/null
 "$pkg/formalys-home" update-operator grant >/dev/null
 "$pkg/formalys-home" start >/dev/null
 p2_pass "fresh init and start"
@@ -147,11 +141,29 @@ p2_pass "rollback"
 "$pkg/formalys-home" start >/dev/null
 p2_pass "reapplied $b"
 
+# Browser-initiated update and rollback (T18).
+p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" \
+  -c "$work/cookies" -o /dev/null \
+  -H 'Content-Type: application/json' -H "Origin: $FORMALYS_ORIGIN" \
+  --data '{"email":"owner@example.test","password":"owner-password-test"}' \
+  "$FORMALYS_ORIGIN/api/login"
+code=$(p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" \
+  -b "$work/cookies" -o "$work/updates.json" -w '%{http_code}' \
+  "$FORMALYS_ORIGIN/api/updates")
+[[ $code == 200 ]] || p2_die "browser update status failed ($code)"
+uid=$(python3 -c 'import time,secrets; print("%d-%s"%(int(time.time()), secrets.token_hex(16)))')
+code=$(p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" \
+  -b "$work/cookies" -o "$work/upload.json" -w '%{http_code}' \
+  -H "Origin: $FORMALYS_ORIGIN" -H "X-Formalys-Update-Id: $uid" \
+  -H 'Content-Type: application/octet-stream' \
+  --data-binary @"$bundle" "$FORMALYS_ORIGIN/api/updates/upload")
+[[ $code == 202 ]] || p2_die "browser upload failed ($code)"
+p2_pass "browser upload"
+
 "$pkg/formalys-home" update-fetch --file "$bad" >/dev/null
 "$pkg/formalys-home" stop >/dev/null
 "$pkg/formalys-home" update-apply "$c" >/dev/null
 if "$pkg/formalys-home" start >"$work/failure" 2>&1; then
-  # start may restore and still return 3
   :
 fi
 python3 - "$FORMALYS_HOME/current.json" "$b" <<'PY'
@@ -163,13 +175,11 @@ PY
 p2_pass "failed candidate restored previous version"
 "$pkg/formalys-home" stop >/dev/null
 
-# Schema 10 manifests are refused by the 1.0 runner range check at sign/fetch.
 python3 - "$bundle" "$work" "$keyfile" <<'PY'
 import json,os,subprocess,sys,tarfile,io
 bundle, work, key = sys.argv[1:]
 with tarfile.open(bundle,'r:gz') as t:
     raw=t.extractfile('manifest.json').read()
-    sig=t.extractfile('manifest.sig').read()
     binary=t.extractfile([m.name for m in t.getmembers() if m.name.startswith('formalys-web-')][0]).read()
     binname=[m.name for m in t.getmembers() if m.name.startswith('formalys-web-')][0]
 man=json.loads(raw)

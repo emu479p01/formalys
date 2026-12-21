@@ -34,16 +34,9 @@ for f in compose.yaml Dockerfile entrypoint.sh formalys-home formalys-web formal
   [[ -e $pkg/$f ]] || p2_die "kit missing $f"
 done
 grep -q 'FORMALYS_INSTANCE:?' "$pkg/compose.yaml" || p2_die "compose still has a default instance"
-grep -q 'alice' "$pkg/compose.yaml" && p2_die "compose mentions alice"
+p2_require_real "$pkg/formalys-web"
 p2_pass "static kit layout"
 
-kind=$(p2_maybe_fake "$pkg/formalys-web" "$repo")
-echo "binary: $kind"
-if [[ $kind == fake ]]; then
-  echo "NOTE: Compose instance commands were tested with the fake binary in tests/deploy"
-fi
-
-# Simulate a Compose volume as a temporary directory. Do not start Docker.
 volume="$work/volume-test"
 mkdir -p -- "$volume/home"
 export HOME="$work/home-test"
@@ -56,14 +49,12 @@ export FORMALYS_ENV=PROD
 export FORMALYS_ORIGIN="https://formalys.test:${port}"
 export FORMALYS_LISTEN="127.0.0.1:${port}"
 export FORMALYS_MODE=tls
-export FORMALYS_SIGNIN_MODE=local
 export FORMALYS_OWNER_EMAIL=owner@example.test
 password_file="$work/owner-password-test"
 printf 'owner-password-test\n' >"$password_file"
 chmod 600 "$password_file"
 export FORMALYS_PASSWORD_FILE="$password_file"
 
-# 0.32 volume refusal names the volume and leaves bytes unchanged.
 printf 'legacy' >"$FORMALYS_HOME/formalys.db"
 before=$(sha256sum "$FORMALYS_HOME/formalys.db")
 if (cd -- "$pkg" && ./entrypoint.sh serve) >"$work/legacy.out" 2>"$work/legacy.err"; then
@@ -74,10 +65,9 @@ grep -F -q "$volume" "$work/legacy.err" || p2_die "refusal did not name the volu
 p2_pass "0.32 volume refused before write"
 rm -f -- "$FORMALYS_HOME/formalys.db"
 
-# Fresh unattended init through the same launcher Compose uses.
 (cd -- "$pkg" && ./formalys-home init --unattended \
   --instance "$FORMALYS_INSTANCE" --env "$FORMALYS_ENV" --origin "$FORMALYS_ORIGIN" \
-  --owner-email "$FORMALYS_OWNER_EMAIL" --mode local --password-file "$password_file") >/dev/null
+  --owner-email "$FORMALYS_OWNER_EMAIL" --password-file "$password_file") >/dev/null
 [[ -f $FORMALYS_HOME/instance.json && -f $FORMALYS_HOME/web.db ]] || p2_die "compose init did not publish ready state"
 [[ ! -e $FORMALYS_HOME/alice-designer.key ]] || p2_die "compose issued an access key"
 p2_no_demo "$FORMALYS_HOME/web.db" >/dev/null

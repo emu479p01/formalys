@@ -11,12 +11,11 @@ write, names the folder, and leaves the old files unchanged.
 - instance name
 - environment (`DEV`, `UAT` or `PROD`)
 - HTTPS origin
-- sign-in mode (`local`, `access` or `oidc`)
 - owner email
 
-Local mode then asks for a password or a one-time setup code. Access mode asks
-for the team issuer and application AUD. OIDC mode asks for the issuer, client
-ID and a client secret file.
+It then asks for a Master Admin password or a one-time setup code.
+Installation never asks for SSO. Provider settings are configured later by the
+Master Admin.
 
 There is no default name, email or password. Init does not issue an access key.
 
@@ -25,17 +24,21 @@ Unattended init uses flags or `FORMALYS_*` variables:
 ```bash
 ./formalys-home init --unattended \
   --instance records --env DEV --origin https://formalys.test:18443 \
-  --owner-email owner@example.test --mode local --password-file ./owner-password
+  --owner-email owner@example.test --password-file ./owner-password
 ```
 
-`--setup-code` prints a one-time code once. Keep password and secret files
-outside logs.
+`--setup-code` prints a one-time code once. Keep password files outside logs.
 
 ## State
 
 Set `FORMALYS_HOME` to the private state directory. The ready marker is
 `instance.json`. The database is `web.db`. The encryption key stays in
 `encryption.key`; backups record only `encryption.key-id`.
+
+Provider client secrets live in 0600 files in the state directory. They are
+never stored in the database. A backup copies `web.db`, `files/` and
+configuration, records the encryption key ID, and excludes `encryption.key`
+and every provider secret file. The backup manifest states both exclusions.
 
 ## Commands
 
