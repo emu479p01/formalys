@@ -159,6 +159,25 @@ code=$(p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" \
   -H 'Content-Type: application/octet-stream' \
   --data-binary @"$bundle" "$FORMALYS_ORIGIN/api/updates/upload")
 [[ $code == 202 ]] || p2_die "browser upload failed ($code)"
+upload_id=$uid
+ready=0
+for _ in $(seq 1 80); do
+  code=$(p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" \
+    -b "$work/cookies" -o "$work/upload-status.json" -w '%{http_code}' \
+    "$FORMALYS_ORIGIN/api/updates?id=$upload_id")
+  if [[ $code == 200 ]] && python3 - "$work/upload-status.json" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1]))
+job=d.get("job") or {}
+sys.exit(0 if job.get("state")=="succeeded" else 1)
+PY
+  then
+    ready=1
+    break
+  fi
+  sleep 0.25
+done
+[[ $ready == 1 ]] || p2_die "browser upload did not finish"
 p2_pass "browser upload"
 
 uid=$(python3 -c 'import time,secrets; print("%d-%s"%(int(time.time()), secrets.token_hex(16)))')
@@ -168,7 +187,8 @@ code=$(p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" \
   -H 'Content-Type: application/json' \
   --data "{\"version\":\"$b\",\"if_current\":\"1.0.0\",\"confirm\":true}" \
   "$FORMALYS_ORIGIN/api/updates/apply")
-[[ $code == 202 ]] || p2_die "browser apply failed ($code)"
+[[ $code == 202 ]] || { cat "$work/apply.json" >&2; p2_die "browser apply failed ($code)"; }
+apply_id=$uid
 ready=0
 for _ in $(seq 1 80); do
   if p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" -o /dev/null "$FORMALYS_ORIGIN/api/health" 2>/dev/null; then
