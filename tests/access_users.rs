@@ -493,6 +493,110 @@ async fn h2_disabled_account_loses_roles_metadata_and_designer() {
 }
 
 #[tokio::test]
+async fn h1_metadata_hides_other_app_artifacts_and_system_customize() {
+    let h = harness();
+    seed_sales(&h).await;
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"app","name":"stock","models":[{"name":"Custom","layer":"CUS"}]})),
+    )
+    .await;
+    let (status, created_fn) = send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"function","name":"SALES_Secret","app":"sales","model":"Custom","layer":"CUS","code":"return 1;"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created_fn}");
+    let (_, created) = send(
+        &h.app,
+        "POST",
+        "/api/system/security/users",
+        Some(owner()),
+        Some(json!({
+            "email":"member@example.test",
+            "password":"member-password-12",
+            "roles":["SALES_Role"],
+            "appAccess":[{"appName":"sales","canOpen":true,"canCustomize":false}]
+        })),
+    )
+    .await;
+    let (status, form_put) = send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"form","name":"SALES_ActionForm","app":"sales","model":"Custom","layer":"CUS","table":"SALES_Customer","actions":[{"id":"secret","label":"Secret","type":"function","target":"SALES_Secret"}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{form_put}");
+    let (status, priv_put) = send(
+        &h.app,
+        "PUT",
+        "/api/designer/artifacts/privilege/SALES_Read",
+        Some(owner()),
+        Some(json!({"kind":"privilege","name":"SALES_Read","app":"sales","model":"Custom","layer":"CUS","tablePermissions":[{"table":"SALES_Customer","read":true,"create":true,"update":true,"delete":true}],"forms":["SALES_CustomerForm","SALES_ActionForm"]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{priv_put}");
+    let member = Caller {
+        account_id: created["id"].as_i64().unwrap(),
+        email: "member@example.test".into(),
+        is_owner: false,
+        signed_in_at: 1,
+    };
+    let (status, meta) = send(&h.app, "GET", "/api/metadata", Some(member), None).await;
+    assert_eq!(status, StatusCode::OK, "{meta}");
+    let names: Vec<_> = meta["forms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|form| form["name"].as_str())
+        .collect();
+    assert!(
+        names.contains(&"SALES_CustomerForm"),
+        "expected sales form missing: {meta}"
+    );
+    let sales_form = meta["forms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|form| form["name"] == "SALES_ActionForm")
+        .cloned()
+        .expect("action form");
+    let actions = sales_form["actions"].as_array().cloned().unwrap_or_default();
+    assert!(
+        actions.is_empty(),
+        "privileged form action leaked: {sales_form}"
+    );
+    let (status, owner_meta) = send(&h.app, "GET", "/api/metadata", Some(owner()), None).await;
+    assert_eq!(status, StatusCode::OK, "{owner_meta}");
+    let owner_form = owner_meta["forms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|form| form["name"] == "SALES_ActionForm")
+        .cloned()
+        .expect("owner action form");
+    assert!(
+        owner_form["actions"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty()),
+        "owner should still see form actions: {owner_form}"
+    );
+    let customize = owner_meta["customizeApps"].as_array().cloned().unwrap_or_default();
+    assert!(
+        !customize.iter().any(|app| app == "system"),
+        "{owner_meta}"
+    );
+}
+
+#[tokio::test]
 async fn every_security_route_denies_anonymous_and_non_owner() {
     let h = harness();
     let routes = [

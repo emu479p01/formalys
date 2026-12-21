@@ -47,7 +47,10 @@ pub fn runtime_metadata(
         if table.starts_with("FW_") {
             return false;
         }
-        let owning = registry.app_for_artifact(table).unwrap_or("");
+        let owning = registry
+            .table(table)
+            .and_then(|meta| meta.app.as_deref())
+            .unwrap_or("");
         owner || (can_open_app(owning) && can_table(&eval, table, DataOp::Read))
     };
     let can_form = |name: &str| {
@@ -59,6 +62,7 @@ pub fn runtime_metadata(
         }
         let listed = owner || eval.forms.contains(name);
         listed
+            && can_open_app(form.app.as_deref().unwrap_or(""))
             && can_read(&form.table)
             && form.lines.iter().flatten().all(|line| {
                 line.get("table")
@@ -70,14 +74,24 @@ pub fn runtime_metadata(
         let Some(report) = registry.report(name) else {
             return false;
         };
-        (owner || eval.reports.contains(name)) && can_read(report_source(report))
+        (owner || eval.reports.contains(name))
+            && can_open_app(report.app.as_deref().unwrap_or(""))
+            && can_read(report_source(report))
     };
-    let can_function = |name: &str| owner || eval.functions.contains(name);
+    let can_function = |name: &str| {
+        let Some(function) = registry.function(name) else {
+            return false;
+        };
+        (owner || eval.functions.contains(name))
+            && can_open_app(function.app.as_deref().unwrap_or(""))
+    };
     let can_view = |name: &str| {
         let Some(view) = registry.view(name) else {
             return false;
         };
-        if !(owner || eval.views.contains(name)) {
+        if !(owner || eval.views.contains(name))
+            || !can_open_app(view.app.as_deref().unwrap_or(""))
+        {
             return false;
         }
         let source = view
@@ -97,7 +111,11 @@ pub fn runtime_metadata(
         .all_forms()
         .into_iter()
         .filter(|form| can_form(&form.name))
-        .map(|form| serde_json::to_value(form).unwrap_or(Value::Null))
+        .map(|form| {
+            let mut value = serde_json::to_value(form).unwrap_or(Value::Null);
+            filter_form_actions(&mut value, owner, &eval, &can_function, &can_report, &can_read);
+            value
+        })
         .collect();
     let used_tables: HashSet<String> = registry
         .all_forms()
@@ -146,7 +164,7 @@ pub fn runtime_metadata(
         let menus: Vec<Value> = registry
             .all_menus()
             .into_iter()
-            .filter(|menu| registry.app_for_artifact(&menu.name) == Some(app.name.as_str()))
+            .filter(|menu| menu.app.as_deref() == Some(app.name.as_str()))
             .filter_map(|menu| {
                 let items = filter_items(&menu.items, &can_form, &can_report, &can_function);
                 if items.is_empty() && !owner {
@@ -177,7 +195,7 @@ pub fn runtime_metadata(
         "forms": forms,
         "reports": registry.all_reports().into_iter().filter(|report| can_report(&report.name)).collect::<Vec<_>>(),
         "views": registry.all_views().into_iter().filter(|view| can_view(&view.name)).collect::<Vec<_>>(),
-        "charts": registry.all_charts().into_iter().filter(|chart| (owner || eval.views.contains(&chart.view)) && can_view(&chart.view)).collect::<Vec<_>>(),
+        "charts": registry.all_charts().into_iter().filter(|chart| (owner || eval.views.contains(&chart.view)) && can_view(&chart.view) && can_open_app(chart.app.as_deref().unwrap_or(""))).collect::<Vec<_>>(),
         "privileges": if owner { registry.all_privileges() } else { Vec::new() },
         "duties": if owner { registry.all_duties() } else { Vec::new() },
         "roles": if owner { registry.all_roles() } else { Vec::new() },
@@ -188,15 +206,68 @@ pub fn runtime_metadata(
             "myAccount": true,
         },
         "customizeApps": if owner {
-            registry.loaded_apps().into_iter().map(|app| app.name).collect::<Vec<_>>()
+            registry.loaded_apps().into_iter().map(|app| app.name).filter(|name| name != "system").collect::<Vec<_>>()
         } else {
-            customize.into_iter().collect::<Vec<_>>()
+            customize.into_iter().filter(|name| name != "system").collect::<Vec<_>>()
         },
     }))
 }
 
 fn report_source(report: &crate::meta::ReportMeta) -> &str {
     report.data_source.as_str()
+}
+
+fn filter_form_actions(
+    form: &mut Value,
+    owner: bool,
+    eval: &super::eval::Effective,
+    can_function: &dyn Fn(&str) -> bool,
+    can_report: &dyn Fn(&str) -> bool,
+    can_read: &dyn Fn(&str) -> bool,
+) {
+    let keep = |action: &Value| {
+        if owner {
+            return true;
+        }
+        if let Some(privilege) = action.get("privilege").and_then(Value::as_str)
+            && !eval.privileges.contains(privilege)
+        {
+            return false;
+        }
+        let target = action
+            .get("target")
+            .or_else(|| action.get("action"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        match action.get("type").and_then(Value::as_str).unwrap_or("function") {
+            "report" => can_report(target),
+            "picker" => action
+                .get("picker")
+                .and_then(|picker| picker.get("table"))
+                .and_then(Value::as_str)
+                .is_some_and(can_read),
+            _ => can_function(target),
+        }
+    };
+    if let Some(actions) = form.get_mut("actions").and_then(Value::as_array_mut) {
+        actions.retain(keep);
+    }
+    if let Some(charts) = form.get_mut("charts").and_then(Value::as_array_mut) {
+        charts.retain(|chart| {
+            owner
+                || chart
+                    .get("chart")
+                    .and_then(Value::as_str)
+                    .is_some_and(|name| eval.views.contains(name) || can_function(name))
+        });
+    }
+    if let Some(lines) = form.get_mut("lines").and_then(Value::as_array_mut) {
+        for line in lines {
+            if let Some(actions) = line.get_mut("actions").and_then(Value::as_array_mut) {
+                actions.retain(keep);
+            }
+        }
+    }
 }
 
 fn filter_items(

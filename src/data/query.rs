@@ -109,7 +109,7 @@ impl<'a> Engine<'a> {
                  ON CONFLICT(account_id, tableName, name) DO UPDATE SET query=excluded.query, app=excluded.app",
                 rusqlite::params![
                     self.policy.account_id,
-                    self.registry.app_for_artifact(table).unwrap_or(""),
+                    self.owning_app_public(table),
                     table,
                     name,
                     query.to_string()
