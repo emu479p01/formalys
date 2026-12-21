@@ -127,7 +127,7 @@ p2_pass "apply while running refused"
 "$pkg/formalys-home" stop >/dev/null
 "$pkg/formalys-home" update-apply "$b" >/dev/null
 "$pkg/formalys-home" start >/dev/null
-python3 - "$FORMALYS_HOME/current.json" "$b" <<'PY'
+python3 - "$FORMALYS_HOME/releases/current.json" "$b" <<'PY'
 import json,sys
 p=json.load(open(sys.argv[1])); assert p['current']==sys.argv[2] and p['pending'] is None
 PY
@@ -136,7 +136,7 @@ p2_pass "updated to $b"
 "$pkg/formalys-home" stop >/dev/null
 "$pkg/formalys-home" rollback >/dev/null
 "$pkg/formalys-home" start >/dev/null
-python3 - "$FORMALYS_HOME/current.json" "$b" <<'PY'
+python3 - "$FORMALYS_HOME/releases/current.json" "$b" <<'PY'
 import json,sys
 p=json.load(open(sys.argv[1])); assert p["current"] != sys.argv[2] and p["pending"] is None
 PY
@@ -178,7 +178,7 @@ for _ in $(seq 1 80); do
   sleep 0.25
 done
 [[ $ready == 1 ]] || p2_die "browser apply did not bring the service back"
-python3 - "$FORMALYS_HOME/current.json" "$b" <<'PY'
+python3 - "$FORMALYS_HOME/releases/current.json" "$b" <<'PY'
 import json,sys
 p=json.load(open(sys.argv[1])); assert p['current']==sys.argv[2] and p['pending'] is None
 PY
@@ -206,7 +206,7 @@ for _ in $(seq 1 80); do
   sleep 0.25
 done
 [[ $ready == 1 ]] || p2_die "browser rollback did not bring the service back"
-python3 - "$FORMALYS_HOME/current.json" "$b" <<'PY'
+python3 - "$FORMALYS_HOME/releases/current.json" "$b" <<'PY'
 import json,sys
 p=json.load(open(sys.argv[1])); assert p["current"] != sys.argv[2] and p["pending"] is None
 PY
@@ -223,7 +223,7 @@ p2_pass "reapplied $b"
 if "$pkg/formalys-home" start >"$work/failure" 2>&1; then
   :
 fi
-python3 - "$FORMALYS_HOME/current.json" "$b" <<'PY'
+python3 - "$FORMALYS_HOME/releases/current.json" "$b" <<'PY'
 import json,sys
 p=json.load(open(sys.argv[1]))
 assert p['pending'] is None

@@ -1336,7 +1336,7 @@ with_service_lease() {
 }
 
 require_idle_update() {
-  if runner_present && [[ -f ${STATE}/current.json ]]; then
+  if runner_present && [[ -f ${STATE}/releases/current.json ]]; then
     run_runner require-idle || exit 1
   fi
 }

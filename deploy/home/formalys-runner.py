@@ -811,7 +811,9 @@ class State(object):
         self.log = args.log
         self.bundled = os.path.abspath(args.bundled)
         self.releases = os.path.join(self.state, "releases")
-        self.current_path = os.path.join(self.state, "current.json")
+        # Keep the 1.0 update pointer out of the state root. P1 refuses a
+        # root current.json as 0.32 legacy state, even after instance.json exists.
+        self.current_path = os.path.join(self.state, "releases", "current.json")
         self.backup_updates = os.path.join(self.state, "backups", "updates")
         self.log_dir = os.path.join(self.state, "log")
         self.update_log = os.path.join(self.log_dir, "update.log")
@@ -882,6 +884,7 @@ def load_current(st):
 
 
 def save_current(st, obj):
+    ensure_dir(st.releases)
     payload = json.dumps(obj, separators=(",", ":"), sort_keys=True).encode("utf-8") + b"\n"
     write_regular(st.current_path, payload, 0o600)
 
