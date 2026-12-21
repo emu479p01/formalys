@@ -10,6 +10,12 @@ die() {
 }
 
 package_kit() {
+  if [[ -n ${FORMALYS_BUILD_VERSION+x} ]]; then
+    die "refusing to run while FORMALYS_BUILD_VERSION is set"
+  fi
+  if [[ -n ${FORMALYS_BUILD_SCHEMA+x} ]]; then
+    die "refusing to run while FORMALYS_BUILD_SCHEMA is set"
+  fi
   local component='(0|[1-9][0-9]{0,8})'
   local test_key='' suffix='' binary version out_dir repo pkg name archive
   local commit runner pin pem hash id relative listed expected

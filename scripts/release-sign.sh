@@ -11,6 +11,13 @@ die() {
   exit 1
 }
 
+if [[ -n ${FORMALYS_BUILD_VERSION+x} ]]; then
+  die "refusing to run while FORMALYS_BUILD_VERSION is set"
+fi
+if [[ -n ${FORMALYS_BUILD_SCHEMA+x} ]]; then
+  die "refusing to run while FORMALYS_BUILD_SCHEMA is set"
+fi
+
 usage() {
   echo "usage: $0 VERSION DIST_DIR COMMIT [OCI_DIGEST] PRIVATE.pem [--test-key PUB.pem]" >&2
   exit 2
