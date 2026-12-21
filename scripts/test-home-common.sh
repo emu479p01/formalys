@@ -29,7 +29,9 @@ p2_musl_env() {
   if [[ -x $musl_ar ]]; then
     export AR_x86_64_unknown_linux_musl=$musl_ar
   fi
-  if command -v rust-lld >/dev/null 2>&1; then
+  # rust-lld lives in the toolchain, not on PATH. Use it whenever the local
+  # musl wrapper exists; CI keeps musl-gcc and the default linker.
+  if [[ -x $musl_cc ]]; then
     export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
     export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C link-self-contained=yes"
   fi
