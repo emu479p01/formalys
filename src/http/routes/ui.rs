@@ -18,133 +18,148 @@ const SHELL_HTML: &str = include_str!("../../../web/shell.html");
 struct Asset {
     path: &'static str,
     content_type: &'static str,
-    body: &'static str,
+    body: &'static [u8],
 }
 
 const JS: &str = "text/javascript; charset=utf-8";
 const CSS: &str = "text/css; charset=utf-8";
+const PNG: &str = "image/png";
+
+const LOGO_PNG: &[u8] = include_bytes!("../../../web/assets/logo.png");
+const FAVICON_PNG: &[u8] = include_bytes!("../../../web/assets/favicon.png");
 
 const ASSETS: &[Asset] = &[
     Asset {
+        path: "assets/logo.png",
+        content_type: PNG,
+        body: LOGO_PNG,
+    },
+    Asset {
+        path: "assets/favicon.png",
+        content_type: PNG,
+        body: FAVICON_PNG,
+    },
+    Asset {
         path: "shell.css",
         content_type: CSS,
-        body: include_str!("../../../web/shell.css"),
+        body: include_bytes!("../../../web/shell.css"),
     },
     Asset {
         path: "core/api.js",
         content_type: JS,
-        body: include_str!("../../../web/core/api.js"),
+        body: include_bytes!("../../../web/core/api.js"),
     },
     Asset {
         path: "core/app.js",
         content_type: JS,
-        body: include_str!("../../../web/core/app.js"),
+        body: include_bytes!("../../../web/core/app.js"),
     },
     Asset {
         path: "core/dom.js",
         content_type: JS,
-        body: include_str!("../../../web/core/dom.js"),
+        body: include_bytes!("../../../web/core/dom.js"),
     },
     Asset {
         path: "core/i18n.js",
         content_type: JS,
-        body: include_str!("../../../web/core/i18n.js"),
+        body: include_bytes!("../../../web/core/i18n.js"),
     },
     Asset {
         path: "core/nav.js",
         content_type: JS,
-        body: include_str!("../../../web/core/nav.js"),
+        body: include_bytes!("../../../web/core/nav.js"),
     },
     Asset {
         path: "core/registry.js",
         content_type: JS,
-        body: include_str!("../../../web/core/registry.js"),
+        body: include_bytes!("../../../web/core/registry.js"),
     },
     Asset {
         path: "core/router.js",
         content_type: JS,
-        body: include_str!("../../../web/core/router.js"),
+        body: include_bytes!("../../../web/core/router.js"),
     },
     Asset {
         path: "core/state.js",
         content_type: JS,
-        body: include_str!("../../../web/core/state.js"),
+        body: include_bytes!("../../../web/core/state.js"),
     },
     Asset {
         path: "core/locales/en.js",
         content_type: JS,
-        body: include_str!("../../../web/core/locales/en.js"),
+        body: include_bytes!("../../../web/core/locales/en.js"),
     },
     Asset {
         path: "core/locales/th.js",
         content_type: JS,
-        body: include_str!("../../../web/core/locales/th.js"),
+        body: include_bytes!("../../../web/core/locales/th.js"),
     },
     Asset {
         path: "auth/chrome.js",
         content_type: JS,
-        body: include_str!("../../../web/auth/chrome.js"),
+        body: include_bytes!("../../../web/auth/chrome.js"),
     },
     Asset {
         path: "auth/invite.js",
         content_type: JS,
-        body: include_str!("../../../web/auth/invite.js"),
+        body: include_bytes!("../../../web/auth/invite.js"),
     },
     Asset {
         path: "auth/login.js",
         content_type: JS,
-        body: include_str!("../../../web/auth/login.js"),
+        body: include_bytes!("../../../web/auth/login.js"),
     },
     Asset {
         path: "auth/setup.js",
         content_type: JS,
-        body: include_str!("../../../web/auth/setup.js"),
+        body: include_bytes!("../../../web/auth/setup.js"),
     },
     Asset {
         path: "home/home.js",
         content_type: JS,
-        body: include_str!("../../../web/home/home.js"),
+        body: include_bytes!("../../../web/home/home.js"),
     },
     Asset {
         path: "settings/applications.js",
         content_type: JS,
-        body: include_str!("../../../web/settings/applications.js"),
+        body: include_bytes!("../../../web/settings/applications.js"),
     },
     Asset {
         path: "settings/instance.js",
         content_type: JS,
-        body: include_str!("../../../web/settings/instance.js"),
+        body: include_bytes!("../../../web/settings/instance.js"),
     },
     Asset {
         path: "settings/invites.js",
         content_type: JS,
-        body: include_str!("../../../web/settings/invites.js"),
+        body: include_bytes!("../../../web/settings/invites.js"),
     },
     Asset {
         path: "settings/roles.js",
         content_type: JS,
-        body: include_str!("../../../web/settings/roles.js"),
+        body: include_bytes!("../../../web/settings/roles.js"),
     },
     Asset {
         path: "settings/settings.js",
         content_type: JS,
-        body: include_str!("../../../web/settings/settings.js"),
+        body: include_bytes!("../../../web/settings/settings.js"),
     },
     Asset {
         path: "settings/updates.js",
         content_type: JS,
-        body: include_str!("../../../web/settings/updates.js"),
+        body: include_bytes!("../../../web/settings/updates.js"),
     },
     Asset {
         path: "settings/users.js",
         content_type: JS,
-        body: include_str!("../../../web/settings/users.js"),
+        body: include_bytes!("../../../web/settings/users.js"),
     },
 ];
 
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/", get(shell))
+        .route("/favicon.ico", get(favicon))
         .route("/setup", get(shell))
         .route("/login", get(shell))
         .route("/invite", get(shell))
@@ -163,7 +178,7 @@ pub fn router() -> Router<AppState> {
         .route("/ui/{*path}", get(asset))
 }
 
-fn with_security_headers(content_type: &'static str, body: &'static str) -> Response {
+fn with_security_headers(content_type: &'static str, body: &'static [u8]) -> Response {
     let mut res = (StatusCode::OK, body).into_response();
     let headers = res.headers_mut();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
@@ -184,7 +199,11 @@ fn with_security_headers(content_type: &'static str, body: &'static str) -> Resp
 }
 
 async fn shell() -> Response {
-    with_security_headers("text/html; charset=utf-8", SHELL_HTML)
+    with_security_headers("text/html; charset=utf-8", SHELL_HTML.as_bytes())
+}
+
+async fn favicon() -> Response {
+    with_security_headers(PNG, FAVICON_PNG)
 }
 
 async fn asset(Path(path): Path<String>) -> Response {
@@ -302,6 +321,21 @@ mod tests {
         assert_eq!(js_res.status(), StatusCode::OK);
         assert_eq!(js_res.headers()[header::CONTENT_TYPE], JS);
 
+        for img_path in ["/ui/assets/logo.png", "/ui/assets/favicon.png", "/favicon.ico"] {
+            let img_res = router
+                .clone()
+                .oneshot(
+                    Request::get(img_path)
+                        .header("host", "forms.example.test")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(img_res.status(), StatusCode::OK, "expected 200 for {img_path}");
+            assert_eq!(img_res.headers()[header::CONTENT_TYPE], PNG);
+        }
+
         // Missing assets and missing API routes return 404 JSON
         for missing in ["/ui/does-not-exist.js", "/api/does-not-exist"] {
             let res = router
@@ -351,14 +385,15 @@ mod tests {
         let asset_paths: HashSet<&str> = ASSETS.iter().map(|a| a.path).collect();
         for asset in ASSETS {
             if asset.content_type == JS {
+                let text = std::str::from_utf8(asset.body).expect("JS asset must be UTF-8");
                 assert!(
-                    !asset.body.contains("innerHTML"),
+                    !text.contains("innerHTML"),
                     "{} must not use innerHTML",
                     asset.path
                 );
                 // Verify every relative static import resolves to an embedded asset
                 let base_dir = asset.path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
-                for line in asset.body.lines() {
+                for line in text.lines() {
                     let trimmed = line.trim();
                     if let Some(idx) = trimmed.find(" from '") {
                         let rest = &trimmed[idx + 7..];

@@ -30,7 +30,14 @@ export function renderAuthShell({ state, onChangeLocale, cardChildren, testId })
   }, [
     el('div', { className: 'auth-topbar' }, [
       el('div', { className: 'brand-link' }, [
-        el('span', { className: 'brand-mark', 'aria-hidden': 'true', text: 'F' }),
+        el('img', {
+          src: '/ui/assets/logo.png',
+          className: 'brand-logo',
+          alt: '',
+          width: '28',
+          height: '28',
+          'data-testid': 'brand-logo',
+        }),
         el('span', { text: title }),
       ]),
       langSelect,

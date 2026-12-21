@@ -14,6 +14,7 @@ import {
   buildBreadcrumbs,
   canAccessDesigner,
   canAccessSettings,
+  resolveRoleDisplay,
 } from '../../web/core/nav.js';
 import { registerArea, getArea, unregisterArea, listAreas } from '../../web/core/registry.js';
 import { api, ApiError, setUnauthorizedHandler } from '../../web/core/api.js';
@@ -171,6 +172,23 @@ test('nav metadata filtering, first form lookup, breadcrumbs, and env/role gatin
   assert.equal(canAccessDesigner(owner, state.meta, 'PROD'), false);
   assert.equal(canAccessSettings(owner, state.meta), true);
   assert.equal(canAccessSettings({ isMasterAdmin: false, capabilities: {} }, state.meta), false);
+
+  // Role display resolves human label + secondary technical name
+  setLocale('en');
+  assert.deepEqual(resolveRoleDisplay('FW_SystemAdminRole', []), {
+    label: 'System Administrator',
+    technicalName: 'FW_SystemAdminRole',
+  });
+  assert.deepEqual(
+    resolveRoleDisplay('SalesClerk', [{ name: 'SalesClerk', label: 'Sales Clerk' }]),
+    { label: 'Sales Clerk', technicalName: 'SalesClerk' },
+  );
+  setLocale('th');
+  assert.deepEqual(resolveRoleDisplay('FW_SystemAdminRole', []), {
+    label: 'ผู้ดูแลระบบ',
+    technicalName: 'FW_SystemAdminRole',
+  });
+  setLocale('en');
 });
 
 test('area extension registry validates handlers and supports mount/unmount registration', () => {

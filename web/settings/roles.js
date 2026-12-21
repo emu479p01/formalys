@@ -7,6 +7,7 @@
 import { el, clearNode, renderBanner } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
+import { resolveRoleDisplay } from '../core/nav.js';
 
 export function mountRolesSection(container) {
   let cancelled = false;
@@ -38,9 +39,15 @@ export function mountRolesSection(container) {
         rolesCard.appendChild(el('p', { className: 'muted-text', text: t('ui.settings.roles.noRoles') }));
       } else {
         rolesCard.appendChild(
-          el('div', { className: 'tag-list' }, roles.map((r) =>
-            el('span', { className: 'badge badge-neutral', text: r.label || r.name }),
-          )),
+          el('div', { className: 'tag-list' }, roles.map((r) => {
+            const info = resolveRoleDisplay(r.name, roles);
+            return el('span', { className: 'role-pill' }, [
+              el('span', { className: 'role-label', text: r.label || info.label }),
+              (r.label && r.label !== r.name) || info.technicalName
+                ? el('span', { className: 'role-tech mono', text: r.name })
+                : null,
+            ]);
+          })),
         );
       }
     }
@@ -66,15 +73,30 @@ export function mountRolesSection(container) {
                 el('th', { text: t('ui.settings.users.colRoles') }),
                 el('th', { text: t('ui.settings.users.colApps') }),
               ])),
-              el('tbody', null, users.map((u) => el('tr', null, [
-                el('td', { text: u.email || u.username || String(u.id) }),
-                el('td', { text: (u.roles || []).join(', ') || t('ui.common.none') }),
-                el('td', {
-                  text: (u.appAccess || [])
-                    .map((g) => `${g.appName} (${[g.canOpen ? 'Open' : '', g.canCustomize ? 'Customize' : ''].filter(Boolean).join('+')})`)
-                    .join(', ') || t('ui.common.none'),
-                }),
-              ]))),
+              el('tbody', null, users.map((u) => {
+                const catalogRoles = catRes.status === 'fulfilled' && Array.isArray(catRes.value?.roles)
+                  ? catRes.value.roles
+                  : [];
+                return el('tr', null, [
+                  el('td', { text: u.email || u.username || String(u.id) }),
+                  el('td', null, (u.roles && u.roles.length)
+                    ? el('div', { className: 'tag-list' }, u.roles.map((r) => {
+                        const info = resolveRoleDisplay(r, catalogRoles);
+                        return el('span', { className: 'role-pill' }, [
+                          el('span', { className: 'role-label', text: info.label }),
+                          info.technicalName
+                            ? el('span', { className: 'role-tech mono', text: info.technicalName })
+                            : null,
+                        ]);
+                      }))
+                    : el('span', { className: 'muted-text', text: t('ui.common.none') })),
+                  el('td', {
+                    text: (u.appAccess || [])
+                      .map((g) => `${g.appName} (${[g.canOpen ? 'Open' : '', g.canCustomize ? 'Customize' : ''].filter(Boolean).join('+')})`)
+                      .join(', ') || t('ui.common.none'),
+                  }),
+                ]);
+              })),
             ]),
           ]),
         );

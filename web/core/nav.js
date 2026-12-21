@@ -1,9 +1,42 @@
 /**
- * Shell header, app switcher, navigation from menu metadata, recent/favorites, and breadcrumbs.
+ * Shell header (single-row with searchable app switcher & unified account menu),
+ * sidebar navigation from menu metadata, recent/favorites, breadcrumbs, and role display helpers.
  */
 
-import { el, envBadgeClass } from './dom.js';
+import { el, clearNode, envBadgeClass } from './dom.js';
 import { t, getLocale, localeDisplayName, supportedLocales } from './i18n.js';
+
+const BUILTIN_ROLE_LABEL_KEYS = {
+  FW_SystemAdminRole: 'ui.settings.roles.systemAdminRole',
+  FW_DesignerRole: 'ui.settings.roles.designerRole',
+};
+
+/**
+ * Resolves a technical role identifier (e.g. FW_SystemAdminRole) into a human-readable
+ * label plus its technical name for secondary display.
+ */
+export function resolveRoleDisplay(roleName, catalogRoles = []) {
+  const raw = String(roleName || '').trim();
+  if (!raw) return { label: t('ui.common.unknown'), technicalName: '' };
+  const match = Array.isArray(catalogRoles)
+    ? catalogRoles.find((r) => r && r.name === raw)
+    : null;
+  if (match && match.label && match.label !== raw) {
+    return { label: match.label, technicalName: raw };
+  }
+  const builtInKey = BUILTIN_ROLE_LABEL_KEYS[raw];
+  if (builtInKey) {
+    return { label: t(builtInKey), technicalName: raw };
+  }
+  // Convert technical PascalCase / FW_ prefixed names into a readable fallback label
+  const stripped = raw.replace(/^FW_/, '').replace(/Role$/, '');
+  const spaced = stripped
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/[_-]+/g, ' ')
+    .trim();
+  const label = spaced || raw;
+  return { label, technicalName: label !== raw ? raw : '' };
+}
 
 export function isMenuItemVisible(item) {
   if (!item || typeof item !== 'object') return false;
@@ -181,67 +214,272 @@ export function buildBreadcrumbs(route, state) {
   return crumbs;
 }
 
-export function renderHeader({ state, route, onNavigate, onChangeLocale, onSignOut, onToggleNav }) {
-  const ctx = state.context ?? { instance: '—', env: '' };
-  const user = state.user;
-  const apps = state.meta?.apps ?? [];
-  const brandTitle = state.meta?.branding?.title || state.setup?.branding?.title || t('ui.brand.name');
+function appHrefForRoute(app, route) {
+  if (route.area === 'designer') {
+    const firstModel = app.models?.[0]?.name;
+    return firstModel
+      ? `/designer/app/${encodeURIComponent(app.name)}/model/${encodeURIComponent(firstModel)}`
+      : `/designer/app/${encodeURIComponent(app.name)}`;
+  }
+  const firstForm = firstAccessibleFormInApp(app);
+  return firstForm
+    ? `/app/${encodeURIComponent(app.name)}/form/${encodeURIComponent(firstForm)}`
+    : `/app/${encodeURIComponent(app.name)}`;
+}
 
-  const switcher = el('select', {
+function userInitials(user) {
+  const source = (user?.displayName || user?.email || user?.username || '?').trim();
+  const parts = source.split(/[\s@._-]+/).filter(Boolean);
+  if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  return source.slice(0, 2).toUpperCase();
+}
+
+/**
+ * Searchable, keyboard-usable Apps-only switcher popover.
+ */
+function buildAppSwitcher({ apps, route, onNavigate }) {
+  const currentAppName = route.params?.app || null;
+  const currentApp = currentAppName ? apps.find((a) => a.name === currentAppName) : null;
+  const currentLabel = currentApp ? (currentApp.label || currentApp.name) : t('ui.header.switchApp');
+
+  let open = false;
+  let activeIndex = -1;
+  let filtered = [...apps];
+
+  const wrap = el('div', { className: 'header-popover-wrap app-switcher-wrap' });
+  const listId = 'app-switcher-listbox';
+
+  const trigger = el('button', {
+    type: 'button',
     id: 'app-switcher',
-    className: 'header-select',
+    className: 'header-trigger app-switcher-trigger',
     'aria-label': t('ui.a11y.appSwitcher'),
+    'aria-haspopup': 'listbox',
+    'aria-expanded': 'false',
+    'aria-controls': listId,
     'data-testid': 'app-switcher',
-    onChange: (event) => {
-      const target = event.target.value;
-      if (target) onNavigate(target);
-    },
+  }, [
+    el('span', { className: 'trigger-label', 'data-testid': 'app-switcher-current', text: currentLabel }),
+    el('span', { className: 'trigger-caret', 'aria-hidden': 'true', text: '▾' }),
+  ]);
+
+  const searchInput = el('input', {
+    type: 'search',
+    className: 'input popover-search',
+    placeholder: t('ui.header.searchApps'),
+    'aria-label': t('ui.header.searchApps'),
+    'aria-controls': listId,
+    'data-testid': 'app-switcher-search',
   });
 
-  const areasGroup = el('optgroup', { label: t('ui.header.areasGroup') });
-  areasGroup.appendChild(el('option', { value: '/', text: t('ui.header.home') }));
-  if (canAccessDesigner(user, state.meta, ctx.env)) {
-    areasGroup.appendChild(el('option', { value: '/designer', text: t('ui.header.designer') }));
-  }
-  if (canAccessSettings(user, state.meta)) {
-    areasGroup.appendChild(el('option', { value: '/settings/users', text: t('ui.header.settings') }));
-  }
-  switcher.appendChild(areasGroup);
+  const listbox = el('ul', {
+    id: listId,
+    className: 'switcher-list',
+    role: 'listbox',
+    'aria-label': t('ui.header.appsGroup'),
+    'data-testid': 'app-switcher-list',
+  });
 
-  if (apps.length > 0) {
-    const appsGroup = el('optgroup', { label: t('ui.header.appsGroup') });
-    for (const app of apps) {
-      const firstForm = firstAccessibleFormInApp(app);
-      const href = firstForm
-        ? `/app/${encodeURIComponent(app.name)}/form/${encodeURIComponent(firstForm)}`
-        : `/app/${encodeURIComponent(app.name)}`;
-      appsGroup.appendChild(el('option', { value: href, text: app.label || app.name }));
-    }
-    switcher.appendChild(appsGroup);
-  }
+  const panel = el('div', {
+    className: 'header-popover app-switcher-popover',
+    hidden: true,
+    'data-testid': 'app-switcher-panel',
+  }, [
+    el('div', { className: 'popover-search-wrap' }, [searchInput]),
+    listbox,
+  ]);
 
-  // Keep switcher reflecting the current URL area/app
-  let selectedValue = '/';
-  if (route.area === 'settings') selectedValue = '/settings/users';
-  else if (route.area === 'designer') selectedValue = '/designer';
-  else if (route.area === 'work' && route.params.app) {
-    const app = apps.find((a) => a.name === route.params.app);
-    if (app) {
-      const firstForm = firstAccessibleFormInApp(app);
-      selectedValue = firstForm
-        ? `/app/${encodeURIComponent(app.name)}/form/${encodeURIComponent(firstForm)}`
-        : `/app/${encodeURIComponent(app.name)}`;
+  const setActive = (idx) => {
+    const items = listbox.querySelectorAll('[role="option"]');
+    if (items.length === 0) {
+      activeIndex = -1;
+      searchInput.removeAttribute('aria-activedescendant');
+      return;
     }
-  }
-  switcher.value = selectedValue;
+    activeIndex = ((idx % items.length) + items.length) % items.length;
+    items.forEach((node, i) => {
+      node.classList.toggle('is-active', i === activeIndex);
+    });
+    const activeNode = items[activeIndex];
+    if (activeNode) {
+      searchInput.setAttribute('aria-activedescendant', activeNode.id);
+      activeNode.scrollIntoView?.({ block: 'nearest' });
+    }
+  };
+
+  const selectApp = (app) => {
+    closePanel(false);
+    onNavigate(appHrefForRoute(app, route));
+  };
+
+  const renderOptions = () => {
+    clearNode(listbox);
+    const q = searchInput.value.trim().toLowerCase();
+    filtered = apps.filter((app) => {
+      if (!q) return true;
+      const label = String(app.label || '').toLowerCase();
+      const name = String(app.name || '').toLowerCase();
+      return label.includes(q) || name.includes(q);
+    });
+
+    if (apps.length === 0) {
+      listbox.appendChild(el('li', { className: 'switcher-empty', text: t('ui.header.noApps') }));
+      activeIndex = -1;
+      return;
+    }
+    if (filtered.length === 0) {
+      listbox.appendChild(el('li', { className: 'switcher-empty', text: t('ui.header.noMatchingApps') }));
+      activeIndex = -1;
+      return;
+    }
+
+    let initialIdx = 0;
+    filtered.forEach((app, i) => {
+      const isCurrent = app.name === currentAppName;
+      if (isCurrent) initialIdx = i;
+      const option = el('li', {
+        id: `app-opt-${i}`,
+        role: 'option',
+        className: isCurrent ? 'switcher-option is-current' : 'switcher-option',
+        'aria-selected': String(isCurrent),
+        'data-testid': `app-switcher-option-${app.name}`,
+        onClick: () => selectApp(app),
+        onMouseenter: () => setActive(i),
+      }, [
+        el('span', { className: 'switcher-option-main' }, [
+          el('span', { className: 'switcher-option-label', text: app.label || app.name }),
+          el('span', { className: 'switcher-option-slug mono', text: app.name }),
+        ]),
+        isCurrent ? el('span', { className: 'switcher-check', 'aria-hidden': 'true', text: '✓' }) : null,
+      ]);
+      listbox.appendChild(option);
+    });
+    setActive(initialIdx);
+  };
+
+  const onOutsideClick = (event) => {
+    if (!wrap.isConnected) {
+      document.removeEventListener('click', onOutsideClick);
+      return;
+    }
+    if (open && !wrap.contains(event.target)) {
+      closePanel(false);
+    }
+  };
+
+  const onDocKey = (event) => {
+    if (!wrap.isConnected) {
+      document.removeEventListener('keydown', onDocKey);
+      return;
+    }
+    if (open && event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      closePanel(true);
+    }
+  };
+
+  const openPanel = () => {
+    if (open) return;
+    open = true;
+    panel.hidden = false;
+    trigger.setAttribute('aria-expanded', 'true');
+    searchInput.value = '';
+    renderOptions();
+    document.addEventListener('click', onOutsideClick);
+    document.addEventListener('keydown', onDocKey);
+    searchInput.focus();
+  };
+
+  const closePanel = (returnFocus = false) => {
+    if (!open) return;
+    open = false;
+    panel.hidden = true;
+    trigger.setAttribute('aria-expanded', 'false');
+    document.removeEventListener('click', onOutsideClick);
+    document.removeEventListener('keydown', onDocKey);
+    if (returnFocus) trigger.focus();
+  };
+
+  trigger.addEventListener('click', (event) => {
+    event.stopPropagation();
+    if (open) closePanel(false);
+    else openPanel();
+  });
+
+  trigger.addEventListener('keydown', (event) => {
+    if (event.key === 'ArrowDown' || event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      openPanel();
+    }
+  });
+
+  searchInput.addEventListener('input', () => renderOptions());
+  searchInput.addEventListener('keydown', (event) => {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      setActive(activeIndex + 1);
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      setActive(activeIndex - 1);
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      setActive(0);
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      setActive(filtered.length - 1);
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      if (activeIndex >= 0 && filtered[activeIndex]) {
+        selectApp(filtered[activeIndex]);
+      }
+    } else if (event.key === 'Tab') {
+      closePanel(false);
+    }
+  });
+
+  wrap.appendChild(trigger);
+  wrap.appendChild(panel);
+  return wrap;
+}
+
+/**
+ * Unified Account Menu holding email, role, change password (local mode only),
+ * display language selector, and sign out.
+ */
+function buildAccountMenu({ state, onNavigate, onChangeLocale, onSignOut }) {
+  const user = state.user;
+  const isLocal = state.setup?.mode === 'local';
+  const email = user?.email || user?.username || '';
+  const catalogRoles = state.meta?.roles ?? [];
+
+  let open = false;
+  const wrap = el('div', { className: 'header-popover-wrap account-menu-wrap' });
+  const menuId = 'account-menu-popover';
+
+  const trigger = el('button', {
+    type: 'button',
+    className: 'header-trigger account-menu-trigger',
+    'aria-label': `${t('ui.a11y.accountMenu')}${email ? `: ${email}` : ''}`,
+    'aria-haspopup': 'true',
+    'aria-expanded': 'false',
+    'aria-controls': menuId,
+    'data-testid': 'account-menu-trigger',
+  }, [
+    el('span', { className: 'account-avatar', 'aria-hidden': 'true', text: userInitials(user) }),
+    el('span', { className: 'trigger-caret', 'aria-hidden': 'true', text: '▾' }),
+  ]);
 
   const locales = supportedLocales(state.meta?.availableLocales);
   const langSelect = el('select', {
     id: 'language-switcher',
-    className: 'header-select',
+    className: 'select account-lang-select',
     'aria-label': t('ui.a11y.languageSwitcher'),
     'data-testid': 'language-switcher',
-    onChange: (event) => onChangeLocale(event.target.value),
+    onChange: (event) => {
+      closeMenu(false);
+      onChangeLocale(event.target.value);
+    },
   }, locales.map((code) => el('option', {
     value: code,
     text: localeDisplayName(code),
@@ -249,11 +487,149 @@ export function renderHeader({ state, route, onNavigate, onChangeLocale, onSignO
   })));
   langSelect.value = locales.includes(getLocale()) ? getLocale() : getLocale().split('-')[0];
 
-  return el('header', { className: 'shell-header' }, [
+  // Role display inside account menu
+  const roleNodes = [];
+  if (user?.isMasterAdmin) {
+    roleNodes.push(
+      el('span', {
+        className: 'badge badge-owner',
+        'data-testid': 'account-menu-master-admin',
+        text: t('ui.header.masterAdmin'),
+      }),
+    );
+  }
+  const userRoles = Array.isArray(user?.roles) ? user.roles : [];
+  for (const r of userRoles) {
+    const info = resolveRoleDisplay(r, catalogRoles);
+    roleNodes.push(
+      el('span', { className: 'badge badge-neutral' }, [
+        info.label,
+      ]),
+    );
+  }
+  if (roleNodes.length === 0) {
+    roleNodes.push(el('span', { className: 'badge badge-neutral', text: t('ui.header.memberRole') }));
+  }
+
+  const panel = el('div', {
+    id: menuId,
+    className: 'header-popover account-menu-popover',
+    hidden: true,
+    'data-testid': 'account-menu',
+  }, [
+    el('div', { className: 'account-menu-identity' }, [
+      user?.displayName ? el('div', { className: 'account-menu-name', text: user.displayName }) : null,
+      el('div', {
+        className: 'account-menu-email',
+        'data-testid': 'account-menu-email',
+        text: email,
+      }),
+      el('div', { className: 'account-menu-roles', 'data-testid': 'account-menu-role' }, roleNodes),
+    ]),
+    el('div', { className: 'account-menu-section' }, [
+      el('label', {
+        for: 'language-switcher',
+        className: 'account-menu-label',
+        text: t('ui.header.language'),
+      }),
+      langSelect,
+    ]),
+    el('div', { className: 'account-menu-actions' }, [
+      isLocal
+        ? el('button', {
+            type: 'button',
+            className: 'account-menu-item',
+            'data-testid': 'account-menu-change-password',
+            text: t('ui.nav.accountPassword'),
+            onClick: () => {
+              closeMenu(false);
+              onNavigate('/account/password');
+            },
+          })
+        : null,
+      el('button', {
+        type: 'button',
+        className: 'account-menu-item account-menu-item-danger',
+        'data-testid': 'btn-sign-out',
+        text: t('ui.header.signOut'),
+        onClick: () => {
+          closeMenu(false);
+          onSignOut();
+        },
+      }),
+    ]),
+  ]);
+
+  const onOutsideClick = (event) => {
+    if (!wrap.isConnected) {
+      document.removeEventListener('click', onOutsideClick);
+      return;
+    }
+    if (open && !wrap.contains(event.target)) {
+      closeMenu(false);
+    }
+  };
+
+  const onDocKey = (event) => {
+    if (!wrap.isConnected) {
+      document.removeEventListener('keydown', onDocKey);
+      return;
+    }
+    if (open && event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      closeMenu(true);
+    }
+  };
+
+  const openMenu = () => {
+    if (open) return;
+    open = true;
+    panel.hidden = false;
+    trigger.setAttribute('aria-expanded', 'true');
+    document.addEventListener('click', onOutsideClick);
+    document.addEventListener('keydown', onDocKey);
+  };
+
+  const closeMenu = (returnFocus = false) => {
+    if (!open) return;
+    open = false;
+    panel.hidden = true;
+    trigger.setAttribute('aria-expanded', 'false');
+    document.removeEventListener('click', onOutsideClick);
+    document.removeEventListener('keydown', onDocKey);
+    if (returnFocus) trigger.focus();
+  };
+
+  trigger.addEventListener('click', (event) => {
+    event.stopPropagation();
+    if (open) closeMenu(false);
+    else openMenu();
+  });
+
+  trigger.addEventListener('keydown', (event) => {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      openMenu();
+      langSelect.focus();
+    }
+  });
+
+  wrap.appendChild(trigger);
+  wrap.appendChild(panel);
+  return wrap;
+}
+
+export function renderHeader({ state, route, onNavigate, onChangeLocale, onSignOut, onToggleNav }) {
+  const ctx = state.context ?? { instance: '—', env: '' };
+  const apps = state.meta?.apps ?? [];
+  const brandTitle = state.meta?.branding?.title || state.setup?.branding?.title || t('ui.brand.name');
+
+  return el('header', { className: 'shell-header', 'data-testid': 'shell-header' }, [
     el('div', { className: 'header-left' }, [
       el('button', {
         type: 'button',
-        className: 'btn btn-quiet btn-sm',
+        className: 'btn btn-quiet btn-sm header-nav-toggle',
         'aria-label': t('ui.a11y.toggleSidebar'),
         'aria-expanded': String(state.mobileDrawerOpen || !state.sidebarCollapsed),
         'data-testid': 'nav-toggle',
@@ -265,8 +641,15 @@ export function renderHeader({ state, route, onNavigate, onChangeLocale, onSignO
         className: 'brand-link',
         'data-nav': 'true',
       }, [
-        el('span', { className: 'brand-mark', 'aria-hidden': 'true', text: 'F' }),
-        el('span', { text: brandTitle }),
+        el('img', {
+          src: '/ui/assets/logo.png',
+          className: 'brand-logo',
+          alt: '',
+          width: '26',
+          height: '26',
+          'data-testid': 'brand-logo',
+        }),
+        el('span', { className: 'brand-title', text: brandTitle }),
       ]),
       el('span', { className: 'header-sep', 'aria-hidden': 'true', text: '/' }),
       el('span', {
@@ -281,32 +664,10 @@ export function renderHeader({ state, route, onNavigate, onChangeLocale, onSignO
         'aria-label': `${t('ui.header.environment')}: ${ctx.env || 'UNKNOWN'}`,
         text: ctx.env || 'ENV',
       }),
-      el('div', { className: 'header-select-wrap' }, [switcher]),
     ]),
     el('div', { className: 'header-right' }, [
-      el('div', { className: 'account-chip', 'data-testid': 'header-account' }, [
-        el('span', {
-          className: 'account-email',
-          'data-testid': 'header-email',
-          title: user?.email || user?.username || '',
-          text: user?.email || user?.username || '',
-        }),
-        user?.isMasterAdmin
-          ? el('span', {
-              className: 'badge badge-owner',
-              'data-testid': 'master-admin-badge',
-              text: t('ui.header.masterAdmin'),
-            })
-          : null,
-      ]),
-      langSelect,
-      el('button', {
-        type: 'button',
-        className: 'btn btn-sm',
-        'data-testid': 'btn-sign-out',
-        text: t('ui.header.signOut'),
-        onClick: onSignOut,
-      }),
+      buildAppSwitcher({ apps, route, onNavigate }),
+      buildAccountMenu({ state, onNavigate, onChangeLocale, onSignOut }),
     ]),
   ]);
 }
@@ -380,7 +741,7 @@ export function renderSidebar({ state, route, onItemOpen, onToggleFavorite }) {
     'data-testid': 'shell-sidebar',
   });
 
-  // Top-level areas
+  // Top-level areas (Change password lives in the account menu, not here)
   const areasList = el('ul', { className: 'nav-list' }, [
     el('li', null, el('a', {
       href: '/',
@@ -389,7 +750,7 @@ export function renderSidebar({ state, route, onItemOpen, onToggleFavorite }) {
       'data-nav': 'true',
       text: t('ui.nav.home'),
     })),
-    canAccessDesigner(user, state.meta, ctx.env)
+    canAccessDesigner(user, state.meta, ctx.env) || user?.isMasterAdmin || user?.capabilities?.designer || state.meta?.capabilities?.designer
       ? el('li', null, el('a', {
           href: '/designer',
           className: route.area === 'designer' ? 'nav-link active' : 'nav-link',
@@ -405,15 +766,6 @@ export function renderSidebar({ state, route, onItemOpen, onToggleFavorite }) {
           'aria-current': route.area === 'settings' && route.name !== 'account-password' ? 'page' : null,
           'data-nav': 'true',
           text: t('ui.nav.settings'),
-        }))
-      : null,
-    state.setup?.mode === 'local'
-      ? el('li', null, el('a', {
-          href: '/account/password',
-          className: route.name === 'account-password' ? 'nav-link active' : 'nav-link',
-          'aria-current': route.name === 'account-password' ? 'page' : null,
-          'data-nav': 'true',
-          text: t('ui.nav.accountPassword'),
         }))
       : null,
   ]);

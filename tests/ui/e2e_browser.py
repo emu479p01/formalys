@@ -92,6 +92,11 @@ class MockServerHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
 
+        # Favicon
+        if path == "/favicon.ico":
+            self._send(200, (WEB_DIR / "assets/favicon.png").read_bytes(), "image/png")
+            return
+
         # Static assets under /ui/
         if path.startswith("/ui/"):
             rel = path[len("/ui/"):]
@@ -99,14 +104,21 @@ class MockServerHandler(BaseHTTPRequestHandler):
             if not str(target).startswith(str(WEB_DIR.resolve())) or not target.is_file():
                 self._send_json(404, {"code": "not_found", "error": "Not found"})
                 return
-            ct = "text/css; charset=utf-8" if rel.endswith(".css") else "text/javascript; charset=utf-8"
+            if rel.endswith(".css"):
+                ct = "text/css; charset=utf-8"
+            elif rel.endswith(".png"):
+                ct = "image/png"
+            else:
+                ct = "text/javascript; charset=utf-8"
             self._send(200, target.read_bytes(), ct)
             return
 
         # API routes
         if path == "/api/context":
-            origin = f"http://{self.headers.get('Host', '127.0.0.1')}"
-            self._send_json(200, {"instance": STATE.instance, "env": STATE.env, "origin": origin})
+            self._send_json(
+                200,
+                {"instance": STATE.instance, "env": STATE.env, "origin": "https://forms.example.test"},
+            )
             return
 
         if path == "/api/health":
@@ -346,7 +358,7 @@ class MockServerHandler(BaseHTTPRequestHandler):
             email = body.get("email", "")
             token = "one-time-invite-xyz"
             STATE.invites.append({"email": email, "expiresAt": "2026-12-22T00:00:00Z", "status": "pending"})
-            self._send_json(201, {"token": token, "url": f"http://{self.headers.get('Host')}/invite?token={token}"})
+            self._send_json(201, {"token": token, "url": f"https://forms.example.test/invite?token={token}"})
             return
 
         if path == "/api/system/security/users":
@@ -453,6 +465,12 @@ def run_tests():
             page.click('[data-testid="setup-submit"]')
             page.wait_for_selector('[data-testid="view-login"]')
             assert "/login" in page.url
+            # Part A #6 & #8: Real logo + https origin on login screen
+            assert page.locator('[data-testid="brand-logo"]').is_visible()
+            logo_loaded = page.evaluate("() => document.querySelector('[data-testid=\"brand-logo\"]')?.naturalWidth > 0")
+            assert logo_loaded, "Brand logo image did not load"
+            assert "https://forms.example.test" in page.text_content('[data-testid="auth-context-strip"]')
+            assert "http://" not in page.text_content('[data-testid="auth-context-strip"]')
             shot = SCREENSHOT_DIR / "desktop-login.png"
             page.screenshot(path=str(shot), full_page=True)
             screenshots.append(str(shot))
@@ -462,9 +480,33 @@ def run_tests():
             page.fill('[data-testid="login-password"]', "CorrectHorseBattery123!")
             page.click('[data-testid="login-submit"]')
             page.wait_for_selector('[data-testid="home-state-empty"]')
-            assert page.text_content('[data-testid="header-email"]') == "owner@example.test"
+            # Part A #1: No duplication between header and Home
+            assert page.text_content('[data-testid="home-email"]') == "owner@example.test"
             assert page.locator('[data-testid="master-admin-badge"]').is_visible()
+            assert page.text_content('[data-testid="header-instance"]') == "acme-core"
             assert page.text_content('[data-testid="header-env-badge"]') == "DEV"
+            visible_counts = page.evaluate("""() => {
+                const bodyText = document.body.innerText;
+                const count = (needle) => bodyText.split(needle).length - 1;
+                return {
+                    email: count('owner@example.test'),
+                    master: count('Master Admin'),
+                    instance: count('acme-core'),
+                };
+            }""")
+            assert visible_counts["email"] == 1, f"Expected email once on Home, got {visible_counts}"
+            assert visible_counts["master"] == 1, f"Expected Master Admin once on Home, got {visible_counts}"
+            assert visible_counts["instance"] == 1, f"Expected instance once on Home, got {visible_counts}"
+            # Part A #2 & #3: Single-row header, account menu has email/role/change-password/language/sign-out, sidebar has no Change password
+            assert "Change password" not in page.text_content('[data-testid="shell-sidebar"]')
+            page.click('[data-testid="account-menu-trigger"]')
+            page.wait_for_selector('[data-testid="account-menu"]:not([hidden])')
+            assert page.text_content('[data-testid="account-menu-email"]') == "owner@example.test"
+            assert page.locator('[data-testid="account-menu-change-password"]').is_visible()
+            assert page.locator('[data-testid="language-switcher"]').is_visible()
+            assert page.locator('[data-testid="btn-sign-out"]').is_visible()
+            page.keyboard.press("Escape")
+            page.wait_for_selector('[data-testid="account-menu"]', state="hidden")
             assert page.locator('[data-testid="btn-create-app"]').is_visible()
             assert page.locator('[data-testid="btn-import-package"]').is_visible()
             shot = SCREENSHOT_DIR / "desktop-home-empty-dev.png"
@@ -527,10 +569,19 @@ def run_tests():
             page.screenshot(path=str(shot), full_page=True)
             screenshots.append(str(shot))
 
-            # 5. Open app workspace -> menu metadata, hidden item filtered, breadcrumbs, honest unavailable area
-            page.click('[data-testid="open-app-billing"]')
+            # 5. Open app workspace via searchable App Switcher (apps only, keyboard usable)
+            page.click('[data-testid="app-switcher"]')
+            page.wait_for_selector('[data-testid="app-switcher-panel"]:not([hidden])')
+            switcher_text = page.text_content('[data-testid="app-switcher-list"]')
+            assert "Billing & Invoicing" in switcher_text and "Customer Relations" in switcher_text
+            assert "System Settings" not in switcher_text and "Designer" not in switcher_text
+            page.fill('[data-testid="app-switcher-search"]', "billing")
+            assert page.locator('[data-testid="app-switcher-option-billing"]').is_visible()
+            assert page.locator('[data-testid="app-switcher-option-crm"]').count() == 0
+            page.keyboard.press("Enter")
             page.wait_for_selector('[data-testid="area-unavailable-work"]')
             assert "/app/billing/form/invoices" in page.url
+            assert page.text_content('[data-testid="app-switcher-current"]') == "Billing & Invoicing"
             sidebar_text = page.text_content('[data-testid="shell-sidebar"]')
             assert "Invoices" in sidebar_text and "Customers" in sidebar_text
             assert "Hidden Item" not in sidebar_text
@@ -565,9 +616,14 @@ def run_tests():
             assert "/designer/app/billing/model/core" in page.url
 
             # 8. System Settings: Users, Invites, Roles, Applications, Instance, Updates
-            page.select_option('[data-testid="app-switcher"]', "/settings/users")
+            page.click('[data-testid="shell-sidebar"] a[href="/settings/users"]')
             page.wait_for_selector('[data-testid="users-table"]')
-            assert "Protected owner" in page.text_content('[data-testid="users-table"]')
+            users_text = page.text_content('[data-testid="users-table"]')
+            assert "Protected owner" in users_text
+            # Part A #7: Role label primary, technical name secondary
+            role_cell = page.locator('[data-testid="user-role-FW_SystemAdminRole"]')
+            assert role_cell.locator('.role-label').text_content() == "System Administrator"
+            assert role_cell.locator('.role-tech').text_content() == "FW_SystemAdminRole"
             shot = SCREENSHOT_DIR / "desktop-settings-users.png"
             page.screenshot(path=str(shot), full_page=True)
             screenshots.append(str(shot))
@@ -595,24 +651,27 @@ def run_tests():
             assert "Runner update socket not configured" in page.text_content('.banner-error')
             STATE.updates_missing = False
 
-            # 9. Language switch to Thai
+            # 9. Language switch to Thai (via Account Menu)
+            page.click('[data-testid="account-menu-trigger"]')
+            page.wait_for_selector('[data-testid="account-menu"]:not([hidden])')
             page.select_option('[data-testid="language-switcher"]', "th")
-            page.wait_for_function("() => document.querySelector('[data-testid=\"master-admin-badge\"]')?.textContent?.includes('ผู้ดูแลระบบหลัก')")
-            assert page.evaluate("() => document.documentElement.lang") == "th"
-            assert "ออกจากระบบ" in page.text_content('[data-testid="btn-sign-out"]')
+            page.wait_for_function("() => document.documentElement.lang === 'th'")
             page.click('header a.brand-link')
             page.wait_for_selector('[data-testid="view-home"]')
+            assert "ผู้ดูแลระบบหลัก" in page.text_content('[data-testid="master-admin-badge"]')
             assert "แอปพลิเคชัน" in page.text_content('h1.page-title')
             shot = SCREENSHOT_DIR / "desktop-home-thai.png"
             page.screenshot(path=str(shot), full_page=True)
             screenshots.append(str(shot))
             # Switch back to English and wait for re-render to settle
+            page.click('[data-testid="account-menu-trigger"]')
+            page.wait_for_selector('[data-testid="account-menu"]:not([hidden])')
             page.select_option('[data-testid="language-switcher"]', "en")
             page.wait_for_function("() => document.querySelector('h1.page-title')?.textContent === 'Applications'")
 
             # 10. Session expired (401) wipes previous user's workspace
             STATE.user = None
-            page.select_option('[data-testid="app-switcher"]', "/settings/users")
+            page.click('[data-testid="shell-sidebar"] a[href="/settings/users"]')
             page.wait_for_selector('[data-testid="view-expired"]')
             assert "/expired" in page.url
             assert page.locator('[data-testid="authenticated-shell"]').count() == 0
@@ -628,7 +687,9 @@ def run_tests():
             assert "viewer@example.test" in page.text_content('[data-testid="home-state-no-permission"]')
             assert page.locator('[data-testid="master-admin-badge"]').count() == 0
 
-            # Sign out -> dedicated signed-out screen
+            # Sign out via Account Menu -> dedicated signed-out screen
+            page.click('[data-testid="account-menu-trigger"]')
+            page.wait_for_selector('[data-testid="account-menu"]:not([hidden])')
             page.click('[data-testid="btn-sign-out"]')
             page.wait_for_selector('[data-testid="view-signed-out"]')
             assert "/signed-out" in page.url
@@ -644,14 +705,18 @@ def run_tests():
             page.wait_for_selector('[data-testid="view-login"]')
             assert "notice=invite-accepted" in page.url
 
-            # 13. Cloudflare Access mode (no local password fallback!)
+            # 13. Cloudflare Access mode (no local password fallback, no Change password in account menu!)
             STATE.mode = "access"
             page.goto(f"{base_url}/login", wait_until="networkidle")
             page.wait_for_selector('[data-testid="btn-login-access"]')
             assert page.locator('[data-testid="login-password"]').count() == 0
             page.click('[data-testid="btn-login-access"]')
             page.wait_for_selector('[data-testid="authenticated-shell"]')
-            assert page.text_content('[data-testid="header-email"]') == "owner@example.test"
+            assert page.text_content('[data-testid="home-email"]') == "owner@example.test"
+            page.click('[data-testid="account-menu-trigger"]')
+            page.wait_for_selector('[data-testid="account-menu"]:not([hidden])')
+            assert page.locator('[data-testid="account-menu-change-password"]').count() == 0
+            page.keyboard.press("Escape")
 
             # 14. OIDC mode (no local password fallback!)
             STATE.user = None
@@ -698,6 +763,19 @@ def run_tests():
             phone.wait_for_selector('[data-testid="home-app-grid"]')
             overflow_home = phone.evaluate("() => document.documentElement.scrollWidth > window.innerWidth")
             assert not overflow_home, "Horizontal overflow on 360px home page"
+            # Part A #2: Single-row header on 360px (<= 64px tall)
+            header_h = phone.evaluate("() => document.querySelector('[data-testid=\"shell-header\"]').getBoundingClientRect().height")
+            assert header_h <= 64, f"Expected single-row header <= 64px on 360px, got {header_h}px"
+            # Part A #5: App card meta aligned with title & equal-width buttons on phone
+            card_geom = phone.evaluate("""() => {
+                const card = document.querySelector('[data-testid="app-card-billing"]');
+                const titleX = card.querySelector('.app-card-title').getBoundingClientRect().left;
+                const metaX = card.querySelector('.app-card-meta').getBoundingClientRect().left;
+                const btns = [...card.querySelectorAll('.app-card-actions .btn')].map((b) => b.getBoundingClientRect().width);
+                return { titleX, metaX, btns };
+            }""")
+            assert abs(card_geom["titleX"] - card_geom["metaX"]) <= 1.5, f"App card meta out of alignment: {card_geom}"
+            assert len(card_geom["btns"]) == 2 and abs(card_geom["btns"][0] - card_geom["btns"][1]) <= 1.5, f"Phone app card buttons not equal width: {card_geom}"
             shot = SCREENSHOT_DIR / "phone-360-home.png"
             phone.screenshot(path=str(shot), full_page=True)
             screenshots.append(str(shot))
@@ -708,10 +786,7 @@ def run_tests():
             shot = SCREENSHOT_DIR / "phone-360-drawer.png"
             phone.screenshot(path=str(shot), full_page=True)
             screenshots.append(str(shot))
-            phone.keyboard.press("Escape")
-            phone.wait_for_function("() => !document.querySelector('[data-testid=\"shell-sidebar\"]').classList.contains('drawer-open')")
-
-            phone.select_option('[data-testid="app-switcher"]', "/settings/users")
+            phone.click('[data-testid="shell-sidebar"] a[href="/settings/users"]')
             phone.wait_for_selector('[data-testid="users-table"]')
             overflow_settings = phone.evaluate("() => document.documentElement.scrollWidth > window.innerWidth")
             assert not overflow_settings, "Horizontal overflow on 360px settings page"

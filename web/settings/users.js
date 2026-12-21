@@ -7,6 +7,7 @@
 import { el, clearNode, renderBanner, openModal, confirmDialog } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
+import { resolveRoleDisplay } from '../core/nav.js';
 
 function accountLabel(u) {
   return u.email || u.username || String(u.id);
@@ -131,7 +132,15 @@ export function mountUsersSection(container, { state, notify }) {
                 else selectedRoles.delete(role.name);
               },
             });
-            return el('label', { className: 'checkbox-row' }, [cb, role.label || role.name]);
+            return el('label', { className: 'checkbox-row' }, [
+              cb,
+              el('span', { className: 'role-pill' }, [
+                el('span', { className: 'role-label', text: role.label || resolveRoleDisplay(role.name, catalog.roles).label }),
+                role.label && role.label !== role.name
+                  ? el('span', { className: 'role-tech mono', text: role.name })
+                  : null,
+              ]),
+            ]);
           }))
         : el('p', { className: 'field-hint', text: t('ui.settings.roles.noRoles') }),
     ]);
@@ -324,7 +333,15 @@ export function mountUsersSection(container, { state, notify }) {
           text: u.enabled ? t('ui.common.enabled') : t('ui.common.disabled'),
         })),
         el('td', null, (u.roles && u.roles.length)
-          ? el('div', { className: 'tag-list' }, u.roles.map((r) => el('span', { className: 'badge badge-neutral', text: r })))
+          ? el('div', { className: 'tag-list' }, u.roles.map((r) => {
+              const info = resolveRoleDisplay(r, catalog.roles);
+              return el('span', { className: 'role-pill', 'data-testid': `user-role-${r}` }, [
+                el('span', { className: 'role-label', text: info.label }),
+                info.technicalName
+                  ? el('span', { className: 'role-tech mono', text: info.technicalName })
+                  : null,
+              ]);
+            }))
           : el('span', { className: 'muted-text', text: t('ui.common.none') })),
         el('td', null, (u.appAccess && u.appAccess.length)
           ? el('div', null, u.appAccess.map((g) => {

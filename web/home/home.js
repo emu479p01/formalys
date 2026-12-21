@@ -6,7 +6,7 @@
  *   3) No apps yet
  */
 
-import { el, envBadgeClass, renderBanner, openModal, clearNode } from '../core/dom.js';
+import { el, renderBanner, openModal, clearNode } from '../core/dom.js';
 import { t, supportedLocales, localeDisplayName } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 import { firstAccessibleFormInApp, canAccessDesigner } from '../core/nav.js';
@@ -243,25 +243,8 @@ export function renderHomeView({ state, onRetryMetadata, onReloadMetadata, notif
 
   const root = el('div', { 'data-testid': 'view-home' });
 
-  // Identity summary bar (D12: email, Master Admin badge, instance, environment)
-  root.appendChild(
-    el('div', { className: 'identity-summary', 'data-testid': 'home-identity-summary' }, [
-      el('div', { className: 'identity-summary-meta' }, [
-        el('span', { className: 'muted-text', text: t('ui.home.signedInAs') }),
-        el('strong', { 'data-testid': 'home-email', text: user?.email || user?.username || '' }),
-        user?.isMasterAdmin
-          ? el('span', { className: 'badge badge-owner', text: t('ui.header.masterAdmin') })
-          : null,
-      ]),
-      el('div', { className: 'identity-summary-meta' }, [
-        el('span', { className: 'muted-text', text: `${t('ui.header.instance')}:` }),
-        el('strong', { text: ctx.instance || '—' }),
-        el('span', { className: envBadgeClass(env), text: env || 'ENV' }),
-      ]),
-    ]),
-  );
-
-  // Page header with Create / Import buttons when apps exist
+  // Page header with Create / Import buttons when apps exist, plus a single
+  // non-repeating identity line (instance & environment already live in the header).
   const apps = state.meta?.apps ?? [];
   const headerActions = [];
   if (!state.metaError && apps.length > 0) {
@@ -294,7 +277,17 @@ export function renderHomeView({ state, onRetryMetadata, onReloadMetadata, notif
       el('div', null, [
         el('p', { className: 'page-eyebrow', text: t('ui.home.eyebrow') }),
         el('h1', { className: 'page-title', text: t('ui.home.title') }),
-        el('p', { className: 'page-subtitle', text: t('ui.home.subtitle') }),
+        el('p', { className: 'home-identity-line', 'data-testid': 'home-identity-summary' }, [
+          el('span', { className: 'muted-text', text: t('ui.home.signedInAs') }),
+          el('strong', { 'data-testid': 'home-email', text: user?.email || user?.username || '' }),
+          user?.isMasterAdmin
+            ? el('span', {
+                className: 'badge badge-owner',
+                'data-testid': 'master-admin-badge',
+                text: t('ui.header.masterAdmin'),
+              })
+            : null,
+        ]),
       ]),
       headerActions.length ? el('div', { className: 'page-actions' }, headerActions) : null,
     ]),
@@ -438,15 +431,13 @@ export function renderHomeView({ state, onRetryMetadata, onReloadMetadata, notif
 
     grid.appendChild(
       el('article', { className: 'app-card', 'data-testid': `app-card-${app.name}` }, [
-        el('div', null, [
-          el('div', { className: 'app-card-head' }, [
-            el('div', { className: 'app-monogram', 'aria-hidden': 'true', text: monogram }),
-            el('div', null, [
-              el('h2', { className: 'app-card-title', text: label }),
-              el('p', { className: 'app-card-slug', text: app.name }),
-            ]),
+        el('div', { className: 'app-card-head' }, [
+          el('div', { className: 'app-monogram', 'aria-hidden': 'true', text: monogram }),
+          el('div', { className: 'app-card-info' }, [
+            el('h2', { className: 'app-card-title', text: label }),
+            el('p', { className: 'app-card-slug', text: app.name }),
+            el('p', { className: 'app-card-meta', text: metaText }),
           ]),
-          el('p', { className: 'app-card-meta', text: metaText }),
         ]),
         el('div', { className: 'app-card-actions' }, cardActions),
       ]),
