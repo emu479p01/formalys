@@ -263,6 +263,88 @@ async fn customizer_capabilities_and_empty_model_delete_are_allowed() {
     assert_eq!(status, StatusCode::OK, "{body}");
 }
 
+async fn seed_layered_executables(h: &Harness, lower: &str, higher: &str) {
+    let app = json!({"kind":"app","name":"sales","models":[{"name":lower,"layer":"DEV"},{"name":higher,"layer":"CUS"}]});
+    let lower_fn = json!({"kind":"function","name":"SALES_Fn","app":"sales","model":lower,"layer":"DEV","label":"Fn","code":"return 1;"});
+    let higher_fn = json!({"kind":"function","name":"SALES_Fn","app":"sales","model":higher,"layer":"CUS","label":"Fn","code":"return 9;"});
+    for artifact in [app, lower_fn, higher_fn, sales_table()] {
+        let (status, body) = send(
+            &h.app,
+            "POST",
+            "/api/designer/artifacts",
+            owner(),
+            Some(artifact),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+}
+
+#[tokio::test]
+async fn customizer_cannot_delete_or_demote_a_layered_executable() {
+    let h = harness();
+    seed_layered_executables(&h, "Vendor", "Custom").await;
+
+    let (status, body) = send(
+        &h.app,
+        "DELETE",
+        "/api/designer/artifacts/function/SALES_Fn?app=sales&model=Custom",
+        customizer(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    let (status, body) = send(
+        &h.app,
+        "PUT",
+        "/api/designer/artifacts/model/sales/Custom",
+        customizer(),
+        Some(json!({"layer":"LOC","label":"Custom"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    let (status, body) = send(
+        &h.app,
+        "DELETE",
+        "/api/designer/artifacts/model/sales/Custom",
+        customizer(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    let (_, snapshot) = send(&h.app, "GET", "/api/designer/snapshot", customizer(), None).await;
+    let change = json!({
+        "version": 1,
+        "baseRevision": snapshot["revision"],
+        "source": "designer",
+        "operations": [{"op":"upsert","kind":"function","name":"SALES_Fn","artifact":{"kind":"function","name":"SALES_Fn","app":"sales","model":"Custom","layer":"CUS","label":"Fn","code":"return 3;"}}]
+    });
+    let (status, preview) = send(
+        &h.app,
+        "POST",
+        "/api/designer/change-sets/validate",
+        customizer(),
+        Some(change),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{preview}");
+
+    let h = harness();
+    seed_layered_executables(&h, "Base", "Custom").await;
+    let (status, body) = send(
+        &h.app,
+        "DELETE",
+        "/api/designer/artifacts/function/SALES_Fn?app=sales&model=Base",
+        customizer(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+}
+
 #[tokio::test]
 async fn form_cannot_bind_unknown_or_foreign_function_action() {
     let h = harness();

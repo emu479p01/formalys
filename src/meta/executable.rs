@@ -4,7 +4,7 @@
 //! instance owner may add, change or delete them. Comparison uses the effective
 //! model layer from the app manifest and defaults omitted executionMode to
 //! transactional, so label-only edits are not treated as code changes.
-use super::types::is_executable_kind;
+use super::types::{ArtifactId, is_executable_kind};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
@@ -64,6 +64,20 @@ fn resolved_layer(artifact: &Value, manifests: &HashMap<String, Value>) -> Strin
         .to_string()
 }
 
+fn executable_key(artifact: &Value) -> String {
+    ArtifactId::of(artifact)
+        .map(|id| id.key())
+        .unwrap_or_else(|| {
+            format!(
+                "{}:{}:{}:{}",
+                artifact.get("kind").and_then(Value::as_str).unwrap_or(""),
+                artifact.get("name").and_then(Value::as_str).unwrap_or(""),
+                artifact.get("app").and_then(Value::as_str).unwrap_or(""),
+                artifact.get("model").and_then(Value::as_str).unwrap_or("")
+            )
+        })
+}
+
 fn executable_states(artifacts: &[Value]) -> HashMap<String, ExecutableState> {
     let manifests = manifests(artifacts);
     let mut states = HashMap::new();
@@ -72,11 +86,6 @@ fn executable_states(artifacts: &[Value]) -> HashMap<String, ExecutableState> {
         if !is_executable_kind(kind) {
             continue;
         }
-        let name = artifact
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
         let privileges = if kind == "function" {
             artifact
                 .get("privileges")
@@ -97,7 +106,7 @@ fn executable_states(artifacts: &[Value]) -> HashMap<String, ExecutableState> {
             None
         };
         states.insert(
-            name,
+            executable_key(artifact),
             ExecutableState {
                 kind: kind.to_string(),
                 app: artifact
@@ -150,8 +159,6 @@ fn executable_states(artifacts: &[Value]) -> HashMap<String, ExecutableState> {
 pub fn executable_diff(before: &[Value], after: &[Value]) -> bool {
     let previous = executable_states(before);
     let next = executable_states(after);
-    let names: HashSet<_> = previous.keys().chain(next.keys()).cloned().collect();
-    names
-        .iter()
-        .any(|name| previous.get(name) != next.get(name))
+    let keys: HashSet<_> = previous.keys().chain(next.keys()).cloned().collect();
+    keys.iter().any(|key| previous.get(key) != next.get(key))
 }
