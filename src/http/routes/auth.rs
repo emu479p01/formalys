@@ -239,6 +239,9 @@ async fn me(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Val
         .db(move |db| {
             let account =
                 store::account_by_id(db, account_id)?.ok_or_else(ApiError::unauthenticated)?;
+            if !account.enabled {
+                return Err(ApiError::unauthenticated());
+            }
             let owner = store::is_owner(db, account.id)?;
             let roles = crate::access::roles_of(db, account.id).unwrap_or_default();
             let designer = crate::access::has_any_customize(db, account.id, owner);
