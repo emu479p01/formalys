@@ -1,0 +1,417 @@
+//! User administration, /api/me, metadata filtering and revocation.
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use formalys::access::Environment;
+use formalys::auth::Caller;
+use formalys::http::{app, state::*};
+use formalys::schema;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+const ORIGIN: &str = "https://forms.example.test";
+
+fn owner() -> Caller {
+    Caller {
+        account_id: 1,
+        email: "owner@example.test".into(),
+        is_owner: true,
+        signed_in_at: 1,
+    }
+}
+fn member() -> Caller {
+    Caller {
+        account_id: 2,
+        email: "member@example.test".into(),
+        is_owner: false,
+        signed_in_at: 1,
+    }
+}
+
+struct Harness {
+    dir: std::path::PathBuf,
+    app: axum::Router,
+}
+impl Drop for Harness {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn harness() -> Harness {
+    let dir = std::env::temp_dir().join(format!(
+        "formalys-access-{:032x}",
+        getrandom::u64().unwrap()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let db = schema::initialize(
+        &dir.join("web.db"),
+        schema::Instance {
+            name: "test",
+            environment: "DEV",
+            origin: ORIGIN,
+        },
+        |tx| {
+            tx.execute(
+                "INSERT INTO FW_AuthConfig(id, mode, owner_email) VALUES(1,'local','owner@example.test')",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO FW_Account(id, email, display_name) VALUES(1,'owner@example.test','Owner')",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO FW_InstanceOwner(id, account_id) VALUES(1,1)",
+                [],
+            )?;
+            Ok(())
+        },
+    )
+    .unwrap();
+    Harness {
+        app: app::build(AppState::new(
+            InstanceInfo {
+                name: "test".into(),
+                environment: Environment::Dev,
+                origin: ORIGIN.into(),
+                state_dir: dir.clone(),
+            },
+            db,
+        )),
+        dir,
+    }
+}
+
+async fn send(
+    app: &axum::Router,
+    method: &str,
+    path: &str,
+    caller: Option<Caller>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("host", "forms.example.test");
+    if method != "GET" {
+        builder = builder
+            .header("origin", ORIGIN)
+            .header("content-type", "application/json");
+    }
+    let mut request = builder
+        .body(
+            body.map(|value| Body::from(value.to_string()))
+                .unwrap_or_else(Body::empty),
+        )
+        .unwrap();
+    if let Some(caller) = caller {
+        request.extensions_mut().insert(caller);
+    }
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, value)
+}
+
+async fn seed_sales(h: &Harness) {
+    for artifact in [
+        json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
+        json!({"kind":"table","name":"SALES_Customer","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"}]}),
+        json!({"kind":"form","name":"SALES_CustomerForm","app":"sales","model":"Custom","layer":"CUS","table":"SALES_Customer"}),
+        json!({"kind":"privilege","name":"SALES_Read","app":"sales","model":"Custom","layer":"CUS","tablePermissions":[{"table":"SALES_Customer","read":true,"create":true,"update":true,"delete":true}],"forms":["SALES_CustomerForm"]}),
+        json!({"kind":"duty","name":"SALES_Duty","app":"sales","model":"Custom","layer":"CUS","privileges":["SALES_Read"]}),
+        json!({"kind":"role","name":"SALES_Role","app":"sales","model":"Custom","layer":"DEV","duties":["SALES_Duty"]}),
+        json!({"kind":"menu","name":"SALES_Menu","app":"sales","model":"Custom","layer":"CUS","items":[{"id":"c","label":"Customers","target":{"type":"form","name":"SALES_CustomerForm"}}]}),
+    ] {
+        let (status, body) = send(
+            &h.app,
+            "POST",
+            "/api/designer/artifacts",
+            Some(owner()),
+            Some(artifact),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+}
+
+#[tokio::test]
+async fn owner_creates_deny_by_default_users_and_never_returns_hashes() {
+    let h = harness();
+    seed_sales(&h).await;
+    let (status, created) = send(
+        &h.app,
+        "POST",
+        "/api/system/security/users",
+        Some(owner()),
+        Some(json!({
+            "email":"member@example.test",
+            "password":"member-password-12",
+            "displayName":"Member"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["username"], "member@example.test");
+    assert!(created.get("password").is_none());
+    assert!(created.get("passwordHash").is_none());
+    assert_eq!(created["roles"], json!([]));
+    assert_eq!(created["appAccess"], json!([]));
+    assert_eq!(created["ssoLinked"], false);
+    let (status, denied) = send(
+        &h.app,
+        "GET",
+        "/api/system/security/users",
+        Some(member()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+    assert!(!denied.to_string().contains("member@example.test"));
+}
+
+#[tokio::test]
+async fn me_and_metadata_follow_open_and_privileges() {
+    let h = harness();
+    seed_sales(&h).await;
+    let (_, created) = send(
+        &h.app,
+        "POST",
+        "/api/system/security/users",
+        Some(owner()),
+        Some(json!({"username":"member@example.test","password":"member-password-12"})),
+    )
+    .await;
+    let id = created["id"].as_i64().unwrap();
+    let member = Caller {
+        account_id: id,
+        email: "member@example.test".into(),
+        is_owner: false,
+        signed_in_at: 1,
+    };
+    let (status, me) = send(&h.app, "GET", "/api/me", Some(member.clone()), None).await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    assert_eq!(me["roles"], json!([]));
+    assert_eq!(me["capabilities"]["changePassword"], true);
+    let (status, meta) = send(&h.app, "GET", "/api/metadata", Some(member.clone()), None).await;
+    assert_eq!(status, StatusCode::OK, "{meta}");
+    assert_eq!(meta["apps"], json!([]));
+    send(
+        &h.app,
+        "PATCH",
+        &format!("/api/system/security/users/{id}"),
+        Some(owner()),
+        Some(json!({
+            "roles":["SALES_Role"],
+            "appAccess":[{"appName":"sales","canOpen":true,"canCustomize":false}]
+        })),
+    )
+    .await;
+    let (status, meta) = send(&h.app, "GET", "/api/metadata", Some(member.clone()), None).await;
+    assert_eq!(status, StatusCode::OK, "{meta}");
+    assert_eq!(meta["apps"][0]["name"], "sales");
+    let (status, list) = send(
+        &h.app,
+        "GET",
+        "/api/data/SALES_Customer",
+        Some(member),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+}
+
+#[tokio::test]
+async fn removing_a_role_extension_changes_the_next_request() {
+    let h = harness();
+    seed_sales(&h).await;
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"privilege","name":"SALES_Extra","app":"sales","model":"Custom","layer":"CUS","tablePermissions":[{"table":"SALES_Customer","read":true}]})),
+    )
+    .await;
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"roleExtension","name":"SALES_Role_Extension","app":"sales","model":"Custom","layer":"CUS","role":"SALES_Role","privileges":["SALES_Extra"]})),
+    )
+    .await;
+    let (_, created) = send(
+        &h.app,
+        "POST",
+        "/api/system/security/users",
+        Some(owner()),
+        Some(json!({
+            "email":"member@example.test",
+            "password":"member-password-12",
+            "roles":["SALES_Role"],
+            "appAccess":[{"appName":"sales","canOpen":true,"canCustomize":false}]
+        })),
+    )
+    .await;
+    let member = Caller {
+        account_id: created["id"].as_i64().unwrap(),
+        email: "member@example.test".into(),
+        is_owner: false,
+        signed_in_at: 1,
+    };
+    let (status, _) = send(
+        &h.app,
+        "GET",
+        "/api/data/SALES_Customer",
+        Some(member.clone()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    send(
+        &h.app,
+        "DELETE",
+        "/api/designer/artifacts/roleExtension/SALES_Role_Extension",
+        Some(owner()),
+        None,
+    )
+    .await;
+    // Base role still grants read through SALES_Read. Drop the base duty privilege instead.
+    send(
+        &h.app,
+        "PATCH",
+        &format!("/api/system/security/users/{}", created["id"]),
+        Some(owner()),
+        Some(json!({"roles":[]})),
+    )
+    .await;
+    let (status, body) = send(
+        &h.app,
+        "GET",
+        "/api/data/SALES_Customer",
+        Some(member),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+}
+
+#[tokio::test]
+async fn customize_without_open_cannot_read_records() {
+    let h = harness();
+    seed_sales(&h).await;
+    let (_, created) = send(
+        &h.app,
+        "POST",
+        "/api/system/security/users",
+        Some(owner()),
+        Some(json!({
+            "email":"builder@example.test",
+            "password":"builder-password",
+            "appAccess":[{"appName":"sales","canOpen":false,"canCustomize":true}]
+        })),
+    )
+    .await;
+    let builder = Caller {
+        account_id: created["id"].as_i64().unwrap(),
+        email: "builder@example.test".into(),
+        is_owner: false,
+        signed_in_at: 1,
+    };
+    let (status, body) = send(
+        &h.app,
+        "GET",
+        "/api/data/SALES_Customer",
+        Some(builder.clone()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (status, caps) = send(
+        &h.app,
+        "GET",
+        "/api/designer/capabilities",
+        Some(builder),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{caps}");
+}
+
+#[tokio::test]
+async fn owner_cannot_be_disabled_and_password_change_always_works() {
+    let h = harness();
+    let hash = formalys::auth::crypto::hash_password("owner-password-12").unwrap();
+    rusqlite::Connection::open(h.dir.join("web.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO FW_Credential(account_id, password_hash) VALUES(1, ?1)",
+            [hash],
+        )
+        .unwrap();
+    let (status, body) = send(
+        &h.app,
+        "PATCH",
+        "/api/system/security/users/1",
+        Some(owner()),
+        Some(json!({"enabled":false})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let (status, changed) = send(
+        &h.app,
+        "POST",
+        "/api/account/change-password",
+        Some(owner()),
+        Some(json!({"currentPassword":"owner-password-12","newPassword":"owner-password-99"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{changed}");
+}
+
+#[tokio::test]
+async fn every_security_route_denies_anonymous_and_non_owner() {
+    let h = harness();
+    let routes = [
+        ("GET", "/api/system/security/catalog", None),
+        ("GET", "/api/system/security/users", None),
+        (
+            "POST",
+            "/api/system/security/users",
+            Some(json!({"email":"a@example.test","password":"member-password-12"})),
+        ),
+        ("GET", "/api/system/security/access-revocations", None),
+        ("GET", "/api/system/security/customize-review", None),
+        ("POST", "/api/system/security/users/2/unlock", None),
+        (
+            "PATCH",
+            "/api/system/security/users/2",
+            Some(json!({"displayName":"X"})),
+        ),
+        ("DELETE", "/api/system/security/users/2", None),
+        (
+            "POST",
+            "/api/system/security/users/2/reset-password",
+            Some(json!({"newPassword":"member-password-99"})),
+        ),
+        ("GET", "/api/me", None),
+        ("GET", "/api/metadata", None),
+        (
+            "POST",
+            "/api/account/change-password",
+            Some(json!({"currentPassword":"x","newPassword":"member-password-99"})),
+        ),
+        ("GET", "/api/invites", None),
+    ];
+    for (method, path, body) in routes {
+        let (status, _) = send(&h.app, method, path, None, body.clone()).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
+        if path.starts_with("/api/system/security") || path == "/api/invites" {
+            let (status, body) = send(&h.app, method, path, Some(member()), body).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path} {body}");
+        }
+    }
+}

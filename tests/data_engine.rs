@@ -262,6 +262,7 @@ async fn nested_savepoints_roll_back_only_the_inner_unit() {
         owner: true,
         account_id: 1,
         email: "owner@example.test",
+        via: formalys::access::ActorVia::Session,
         grants: &grants,
     };
     nested(&db, |conn| {
@@ -302,6 +303,7 @@ async fn exists_beyond_honours_filters_limits_and_row_scope() {
         owner: true,
         account_id: 1,
         email: "owner@example.test",
+        via: formalys::access::ActorVia::Session,
         grants: &grants,
     };
     let engine = Engine::new(&db, &registry, &policy, &crypto);
@@ -366,6 +368,7 @@ async fn exists_beyond_honours_filters_limits_and_row_scope() {
         owner: false,
         account_id: 2,
         email: "member@example.test",
+        via: formalys::access::ActorVia::Session,
         grants: &scoped,
     };
     let engine = Engine::new(&db, &registry, &member, &crypto);

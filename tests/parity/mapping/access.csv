@@ -1,0 +1,19 @@
+file,test,rust
+core/test/security.test.ts,security policy read-only role can select but not write,tests/access_matrix.rs::permission_matrix_matches_the_expected_table
+core/test/security.test.ts,security policy role via duty gets full CRUD,tests/access_users.rs::me_and_metadata_follow_open_and_privileges
+core/test/security.test.ts,security policy denies unlisted tables entirely,tests/access_matrix.rs::permission_matrix_matches_the_expected_table
+core/test/security.test.ts,security policy ignores unknown roles and denies by default,tests/access_users.rs::owner_creates_deny_by_default_users_and_never_returns_hashes
+core/test/security.test.ts,security policy validates security metadata references,P3 metadata validation
+server/test/appAccess.test.ts,FW_AppAccess enforcement without an FW_AppAccess row the app is invisible and designer is denied,tests/access_users.rs::me_and_metadata_follow_open_and_privileges
+server/test/appAccess.test.ts,FW_AppAccess enforcement canOpen grants app visibility,tests/access_users.rs::me_and_metadata_follow_open_and_privileges
+server/test/appAccess.test.ts,FW_AppAccess enforcement canCustomize opens the designer scoped to the granted app only,tests/access_users.rs::customize_without_open_cannot_read_records
+server/test/appAccess.test.ts,FW_AppAccess enforcement admin still sees everything,tests/access_matrix.rs::permission_matrix_matches_the_expected_table
+server/test/appAccess.test.ts,FW_AppAccess enforcement uses the dedicated security API and does not expose generic security forms,tests/access_users.rs::every_security_route_denies_anonymous_and_non_owner
+server/test/userSecurity.test.ts,dedicated user and password administration creates deny-by-default users with a required initial password and never returns hashes,tests/access_users.rs::owner_creates_deny_by_default_users_and_never_returns_hashes
+server/test/userSecurity.test.ts,dedicated user and password administration keeps Customize independent from Open and exposes a scoped metadata catalog,tests/access_users.rs::customize_without_open_cannot_read_records
+server/test/userSecurity.test.ts,dedicated user and password administration changes passwords with current-password verification and rotates only the active session,tests/access_users.rs::owner_cannot_be_disabled_and_password_change_always_works
+server/test/userSecurity.test.ts,dedicated user and password administration admin reset works immediately revokes sessions and protects the last admin,tests/access_users.rs::owner_cannot_be_disabled_and_password_change_always_works
+Formalys principle,default deny and one gate,tests/access_source.rs::business_sql_stays_in_the_data_engine
+Formalys principle,access class per route,tests/access_routes.rs::every_registered_route_has_an_access_class
+Formalys principle,pending unbuilt routes,tests/access_matrix.rs::permission_matrix_matches_the_expected_table
+Formalys principle,revocation on the next request,tests/access_users.rs::removing_a_role_extension_changes_the_next_request

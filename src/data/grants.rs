@@ -53,6 +53,7 @@ pub struct DataPolicy<'a> {
     pub owner: bool,
     pub account_id: i64,
     pub email: &'a str,
+    pub via: crate::access::ActorVia,
     pub grants: &'a dyn Grants,
 }
 

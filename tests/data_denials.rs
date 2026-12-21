@@ -149,7 +149,7 @@ async fn every_data_route_denies_anonymous_and_non_owner() {
         );
         assert_eq!(
             send(&app, method, path, Some(member()), body).await,
-            StatusCode::FORBIDDEN,
+            StatusCode::NOT_FOUND,
             "{method} {path}"
         );
     }

@@ -26,13 +26,15 @@ pub use record::{DataError, Engine, LINES_KEY, Record, open_crypto};
 pub fn live_registry(
     state_dir: &Path,
     db: &rusqlite::Connection,
-) -> Result<std::sync::Arc<crate::meta::Registry>, ()> {
+) -> Result<std::sync::Arc<crate::meta::Registry>, String> {
     ensure_installed(state_dir);
     let _ = db.busy_timeout(std::time::Duration::from_millis(5000));
     let store = store_for(state_dir);
     let snapshot = store.snapshot();
     if snapshot.revision().is_empty() {
-        store.rebuild(db).map_err(|_| ())
+        store
+            .rebuild(db)
+            .map_err(|_| "The metadata registry could not be loaded".into())
     } else {
         Ok(snapshot)
     }

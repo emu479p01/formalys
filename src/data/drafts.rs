@@ -152,7 +152,10 @@ impl<'a> Engine<'a> {
             table,
             super::grants::DataOp::Create,
         ) {
-            crate::access::Decision::Deny => Err(DataError::Forbidden),
+            crate::access::Decision::Deny => {
+                let _ = self.audit_denied_public(table, super::grants::DataOp::Create);
+                Err(DataError::Forbidden)
+            }
             crate::access::Decision::AuditOwner => {
                 self.audit_public(table, super::grants::DataOp::Create)?;
                 Ok(())

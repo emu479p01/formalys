@@ -195,6 +195,7 @@ async fn finding1_cascade_and_set_null_require_child_permission() {
         owner: false,
         account_id: 2,
         email: "member@example.test",
+        via: formalys::access::ActorVia::Session,
         grants: &grants,
     };
     nested(&db, |conn| {
@@ -623,6 +624,7 @@ async fn finding10_mutating_engine_requires_a_transaction() {
         owner: true,
         account_id: 1,
         email: "owner@example.test",
+        via: formalys::access::ActorVia::Session,
         grants: &grants,
     };
     let err = Engine::new(&db, &registry, &policy, &crypto)

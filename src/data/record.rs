@@ -83,7 +83,10 @@ impl<'a> Engine<'a> {
             .policy
             .decide(self.db, self.owning_app(table), table, op)
         {
-            Decision::Deny => Err(DataError::Forbidden),
+            Decision::Deny => {
+                let _ = self.audit(table, op, "denied");
+                Err(DataError::Forbidden)
+            }
             Decision::Permit => Ok(()),
             Decision::AuditOwner => {
                 self.audit(table, op, "success")?;
@@ -97,7 +100,10 @@ impl<'a> Engine<'a> {
             .policy
             .decide(self.db, self.owning_app(table), table, op)
         {
-            Decision::Deny => Err(DataError::Forbidden),
+            Decision::Deny => {
+                let _ = self.audit(table, op, "denied");
+                Err(DataError::Forbidden)
+            }
             Decision::Permit | Decision::AuditOwner => Ok(()),
         }
     }
@@ -116,17 +122,15 @@ impl<'a> Engine<'a> {
             DataOp::Update => "data.update",
             DataOp::Delete => "data.delete",
         };
-        self.db
-            .execute(
-                "INSERT INTO FW_Audit(account_id, app, operation, revision, outcome) VALUES(?1, ?2, ?3, (SELECT revision FROM FW_Revision WHERE id=1), ?4)",
-                params![
-                    self.policy.account_id,
-                    self.owning_app(table),
-                    format!("{operation}:{table}"),
-                    outcome
-                ],
-            )
-            .map_err(|_| DataError::Internal)?;
+        crate::access::record_audit(
+            self.db,
+            Some(self.policy.account_id),
+            self.policy.via,
+            self.owning_app(table),
+            &format!("{operation}:{table}"),
+            outcome,
+        )
+        .map_err(|_| DataError::Internal)?;
         Ok(())
     }
 
@@ -908,6 +912,9 @@ impl<'a> Engine<'a> {
     pub(crate) fn audit_public(&self, table: &str, op: DataOp) -> Result<(), DataError> {
         self.audit(table, op, "success")
     }
+    pub(crate) fn audit_denied_public(&self, table: &str, op: DataOp) -> Result<(), DataError> {
+        self.audit(table, op, "denied")
+    }
 
     fn emit(
         &self,
@@ -923,7 +930,7 @@ impl<'a> Engine<'a> {
 }
 
 pub fn open_crypto(state_dir: &Path, db: &Connection) -> Result<FieldEncryption, DataError> {
-    FieldEncryption::open(state_dir, Some(db)).map_err(|message| DataError::Invalid(message))
+    FieldEncryption::open(state_dir, Some(db)).map_err(DataError::Invalid)
 }
 
 pub(crate) fn hydrate_row(
@@ -989,13 +996,19 @@ fn compare_filter(actual: &Value, operator: &str, expected: &Value) -> bool {
         "contains" => left.contains(&right),
         "gt" | "gte" | "lt" | "lte" => {
             let ordering = left.partial_cmp(&right);
-            match (operator, ordering) {
-                ("gt", Some(std::cmp::Ordering::Greater)) => true,
-                ("gte", Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)) => true,
-                ("lt", Some(std::cmp::Ordering::Less)) => true,
-                ("lte", Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)) => true,
-                _ => false,
-            }
+            matches!(
+                (operator, ordering),
+                ("gt", Some(std::cmp::Ordering::Greater))
+                    | (
+                        "gte",
+                        Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)
+                    )
+                    | ("lt", Some(std::cmp::Ordering::Less))
+                    | (
+                        "lte",
+                        Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+                    )
+            )
         }
         _ => false,
     }

@@ -160,19 +160,28 @@ impl<'a> Engine<'a> {
             table,
             DataOp::Read,
         ) {
-            crate::access::Decision::Deny => Err(DataError::Forbidden),
+            crate::access::Decision::Deny => {
+                let _ = crate::access::record_audit(
+                    self.db,
+                    Some(self.policy.account_id),
+                    self.policy.via,
+                    self.registry.app_for_artifact(table).unwrap_or(""),
+                    &format!("data.read:{table}"),
+                    "denied",
+                );
+                Err(DataError::Forbidden)
+            }
             crate::access::Decision::Permit => Ok(()),
             crate::access::Decision::AuditOwner => {
-                self.db
-                    .execute(
-                        "INSERT INTO FW_Audit(account_id, app, operation, revision, outcome) VALUES(?1, ?2, ?3, (SELECT revision FROM FW_Revision WHERE id=1), 'success')",
-                        rusqlite::params![
-                            self.policy.account_id,
-                            self.registry.app_for_artifact(table).unwrap_or(""),
-                            format!("data.read:{table}")
-                        ],
-                    )
-                    .map_err(|_| DataError::Internal)?;
+                crate::access::record_audit(
+                    self.db,
+                    Some(self.policy.account_id),
+                    self.policy.via,
+                    self.registry.app_for_artifact(table).unwrap_or(""),
+                    &format!("data.read:{table}"),
+                    "success",
+                )
+                .map_err(|_| DataError::Internal)?;
                 Ok(())
             }
         }
@@ -235,20 +244,21 @@ impl<'a> Engine<'a> {
             };
             let boolean = is_boolean_field(table, field);
             let unique_boolean = boolean && unique_boolean(table, field);
-            if boolean && (raw == "false" || raw == "0" || raw.is_empty() || raw == "null") {
-                if operator == "eq" || operator == "ne" {
-                    let matched = if unique_boolean {
-                        format!("({} IS NULL OR {} = 0)", quote(&stored)?, quote(&stored)?)
-                    } else {
-                        format!("{} = 0", quote(&stored)?)
-                    };
-                    if operator == "eq" {
-                        clauses.push(matched);
-                    } else {
-                        clauses.push(format!("NOT ({matched})"));
-                    }
-                    continue;
+            if boolean
+                && (raw == "false" || raw == "0" || raw.is_empty() || raw == "null")
+                && (operator == "eq" || operator == "ne")
+            {
+                let matched = if unique_boolean {
+                    format!("({} IS NULL OR {} = 0)", quote(&stored)?, quote(&stored)?)
+                } else {
+                    format!("{} = 0", quote(&stored)?)
+                };
+                if operator == "eq" {
+                    clauses.push(matched);
+                } else {
+                    clauses.push(format!("NOT ({matched})"));
                 }
+                continue;
             }
             if operator == "contains" {
                 clauses.push(format!("{} {sql_op} ? ESCAPE '\\'", quote(&stored)?));
