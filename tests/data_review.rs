@@ -953,5 +953,165 @@ async fn c3_draft_save_uses_the_create_path() {
     assert_eq!(crypto.decrypt(&stored).unwrap(), "keep-me");
 }
 
+struct ScopedGrant;
+impl Grants for ScopedGrant {
+    fn app_grant(
+        &self,
+        _db: &Connection,
+        _account_id: i64,
+        _app: &str,
+    ) -> formalys::access::AppGrant {
+        formalys::access::AppGrant {
+            open: true,
+            customize: false,
+        }
+    }
+    fn object_privilege(
+        &self,
+        _db: &Connection,
+        _account_id: i64,
+        _table: &str,
+        _op: DataOp,
+    ) -> bool {
+        true
+    }
+    fn row_scope(
+        &self,
+        _db: &Connection,
+        _account_id: i64,
+        table: &str,
+    ) -> Option<(String, String)> {
+        match table {
+            "SALES_Item" => Some(("qty".into(), "1".into())),
+            "SALES_Order" | "SALES_OrderLine" => Some(("region".into(), "A".into())),
+            _ => None,
+        }
+    }
+}
+
+#[tokio::test]
+async fn h5_row_scope_and_line_updates_are_enforced() {
+    let h = harness();
+    seed(
+        &h,
+        &[
+            json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
+            json!({"kind":"table","name":"SALES_Item","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"},{"name":"qty","type":"int"}]}),
+            json!({"kind":"table","name":"SALES_Order","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"region","type":"string"}]}),
+            json!({"kind":"table","name":"SALES_OrderLine","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"order","type":"reference","reference":{"table":"SALES_Order"}},{"name":"region","type":"string"},{"name":"sku","type":"string"}]}),
+        ],
+    )
+    .await;
+    let (_, in_scope) = send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Item",
+        Some(owner()),
+        Some(json!({"name":"in","qty":1})),
+    )
+    .await;
+    let (_, out_scope) = send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Item",
+        Some(owner()),
+        Some(json!({"name":"out","qty":2})),
+    )
+    .await;
+    let (_, order_a) = send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Order",
+        Some(owner()),
+        Some(json!({"region":"A"})),
+    )
+    .await;
+    let (_, order_b) = send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Order",
+        Some(owner()),
+        Some(json!({"region":"B"})),
+    )
+    .await;
+    let (_, line) = send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_OrderLine",
+        Some(owner()),
+        Some(json!({"order": order_a["id"], "region":"A", "sku":"X"})),
+    )
+    .await;
+    formalys::data::ensure_installed(&h.dir);
+    let db = Connection::open(h.dir.join("web.db")).unwrap();
+    let registry = store_for(&h.dir).rebuild(&db).unwrap();
+    let crypto = FieldEncryption::open(&h.dir, Some(&db)).unwrap();
+    let grants = ScopedGrant;
+    let policy = DataPolicy {
+        environment: Environment::Dev,
+        owner: false,
+        account_id: 2,
+        email: "member@example.test",
+        via: formalys::access::ActorVia::Session,
+        grants: &grants,
+    };
+    nested(&db, |conn| {
+        Engine::new(conn, &registry, &policy, &crypto).update(
+            "SALES_Item",
+            out_scope["id"].as_i64().unwrap(),
+            &json!({"sys_version":1,"name":"stolen"}),
+        )
+    })
+    .expect_err("update outside row scope");
+    nested(&db, |conn| {
+        Engine::new(conn, &registry, &policy, &crypto)
+            .delete("SALES_Item", out_scope["id"].as_i64().unwrap())
+    })
+    .expect_err("delete outside row scope");
+    nested(&db, |conn| {
+        Engine::new(conn, &registry, &policy, &crypto)
+            .create("SALES_Item", &json!({"name":"nope","qty":9}))
+    })
+    .expect_err("create outside row scope");
+    nested(&db, |conn| {
+        Engine::new(conn, &registry, &policy, &crypto).update(
+            "SALES_Item",
+            in_scope["id"].as_i64().unwrap(),
+            &json!({"sys_version":1,"name":"ok"}),
+        )
+    })
+    .expect("in-scope update");
+    nested(&db, |conn| {
+        Engine::new(conn, &registry, &policy, &crypto).update(
+            "SALES_Order",
+            order_a["id"].as_i64().unwrap(),
+            &json!({
+                "sys_version":1,
+                "_fw_lines": {"SALES_OrderLine":[{"id": line["id"], "order": order_b["id"], "sku":"Y"}]}
+            }),
+        )
+    })
+    .expect_err("line re-parent or missing sys_version");
+    nested(&db, |conn| {
+        Engine::new(conn, &registry, &policy, &crypto).update(
+            "SALES_Order",
+            order_a["id"].as_i64().unwrap(),
+            &json!({
+                "sys_version":1,
+                "_fw_lines": {"SALES_OrderLine":[{"id": line["id"], "sys_version":1, "order": order_b["id"], "sku":"Y"}]}
+            }),
+        )
+    })
+    .expect("re-parent field is stripped");
+    let remaining: i64 = db
+        .query_row(
+            "SELECT \"order\" FROM SALES_OrderLine WHERE id=?1",
+            [line["id"].as_i64().unwrap()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(remaining, order_a["id"].as_i64().unwrap());
+}
+
 #[allow(dead_code)]
 fn _keep(_: OwnerOnlyGrants) {}

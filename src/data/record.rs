@@ -180,6 +180,7 @@ impl<'a> Engine<'a> {
             self.audit(table, DataOp::Create, "success")?;
         }
         let mut record = self.new_record(meta, body)?;
+        self.assert_row_scope(meta, &record)?;
         self.insert(meta, &mut record)?;
         self.save_lines(meta, &record, body)?;
         self.public(meta, record)
@@ -192,6 +193,7 @@ impl<'a> Engine<'a> {
             self.audit(table, DataOp::Update, "success")?;
         }
         let mut record = self.load_plain(meta, id)?.ok_or(DataError::NotFound)?;
+        self.assert_row_scope(meta, &record)?;
         let expected = body
             .get("sys_version")
             .and_then(Value::as_i64)
@@ -208,6 +210,7 @@ impl<'a> Engine<'a> {
         let original = record.clone();
         self.apply_body(meta, &mut record, body, false)?;
         self.apply_reference_rules(meta, &mut record)?;
+        self.assert_row_scope(meta, &record)?;
         self.write_update(meta, &mut record, &original)?;
         self.save_lines(meta, &record, body)?;
         self.public(meta, record)
@@ -220,6 +223,7 @@ impl<'a> Engine<'a> {
             self.audit(table, DataOp::Delete, "success")?;
         }
         let record = self.load_plain(meta, id)?.ok_or(DataError::NotFound)?;
+        self.assert_row_scope(meta, &record)?;
         self.delete_record(meta, &record, &mut HashSet::new())
     }
 
@@ -427,13 +431,10 @@ impl<'a> Engine<'a> {
     }
 
     fn assert_row_scope(&self, table: &TableMeta, record: &Record) -> Result<(), DataError> {
-        if let Some((field, value)) = self.policy.row_scope(self.db, &table.name) {
-            let actual = record.get(&field).cloned().unwrap_or(Value::Null);
-            if actual.as_str() != Some(value.as_str())
-                && actual.to_string().trim_matches('"') != value
-            {
-                return Err(DataError::NotFound);
-            }
+        if let Some((field, value)) = self.policy.row_scope(self.db, &table.name)
+            && !scope_matches(record.get(&field).unwrap_or(&Value::Null), &value)
+        {
+            return Err(DataError::NotFound);
         }
         Ok(())
     }
@@ -686,6 +687,32 @@ impl<'a> Engine<'a> {
         };
         let header_id = record.get("id").and_then(Value::as_i64).unwrap_or(0);
         for (table_name, rows) in lines {
+            let deleting = rows.as_array().is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|item| item.get("_delete") == Some(&Value::Bool(true)))
+            });
+            let updating = rows.as_array().is_some_and(|items| {
+                items.iter().any(|item| {
+                    item.get("id").and_then(Value::as_i64).is_some()
+                        && item.get("_delete") != Some(&Value::Bool(true))
+                })
+            });
+            let creating = rows.as_array().is_some_and(|items| {
+                items.iter().any(|item| {
+                    item.get("id").and_then(Value::as_i64).is_none()
+                        && item.get("_delete") != Some(&Value::Bool(true))
+                })
+            });
+            if deleting {
+                self.enter(table_name, DataOp::Delete)?;
+            }
+            if updating {
+                self.enter(table_name, DataOp::Update)?;
+            }
+            if creating {
+                self.enter(table_name, DataOp::Create)?;
+            }
             let line_table = self.table(table_name)?;
             let ref_field = line_table
                 .fields
@@ -713,17 +740,20 @@ impl<'a> Engine<'a> {
                     let existing = self
                         .load_plain(line_table, id)?
                         .ok_or(DataError::NotFound)?;
+                    self.assert_row_scope(line_table, &existing)?;
                     if existing.get(&ref_field.name).and_then(Value::as_i64) != Some(header_id) {
                         return Err(DataError::NotFound);
                     }
                     if item.get("_delete") == Some(&Value::Bool(true)) {
                         self.delete(table_name, id)?;
                     } else {
-                        if row.get("sys_version").is_none()
-                            && let Some(version) = existing.get("sys_version").cloned()
-                            && let Some(object) = row.as_object_mut()
-                        {
-                            object.insert("sys_version".into(), version);
+                        if row.get("sys_version").and_then(Value::as_i64).is_none() {
+                            return Err(DataError::Conflict(
+                                "Record version is required".into(),
+                            ));
+                        }
+                        if let Some(object) = row.as_object_mut() {
+                            object.remove(&ref_field.name);
                         }
                         self.update(table_name, id, &row)?;
                     }
@@ -983,6 +1013,13 @@ impl<'a> Engine<'a> {
     }
     pub(crate) fn finish_audit_public(&self, table: &str, op: DataOp) -> Result<(), DataError> {
         self.finish_audit(table, op)
+    }
+    pub(crate) fn assert_row_scope_public(
+        &self,
+        table: &TableMeta,
+        record: &Record,
+    ) -> Result<(), DataError> {
+        self.assert_row_scope(table, record)
     }
 
     fn emit(
@@ -1308,6 +1345,19 @@ fn normalize_datetime(text: &str) -> Result<String, DataError> {
         return Ok(value);
     }
     Ok(value)
+}
+
+fn scope_matches(actual: &Value, expected: &str) -> bool {
+    match actual {
+        Value::Bool(flag) => {
+            (*flag && (expected == "true" || expected == "1"))
+                || (!*flag && (expected == "false" || expected == "0"))
+        }
+        Value::Number(number) => number.to_string() == expected,
+        Value::String(text) => text == expected,
+        Value::Null => expected.is_empty() || expected == "null",
+        other => other.to_string() == expected,
+    }
 }
 
 fn field_editable(field: &FieldMeta, creating: bool) -> bool {

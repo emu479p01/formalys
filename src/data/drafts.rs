@@ -154,9 +154,11 @@ impl<'a> Engine<'a> {
 
     fn load_saved_draft(&self, table: &str, id: i64) -> Result<Record, DataError> {
         let meta = self.registry.table(table).ok_or(DataError::NotFound)?;
-        self.load_public(meta, id)?.ok_or_else(|| {
+        let record = self.load_public(meta, id)?.ok_or_else(|| {
             DataError::Conflict("The saved draft record is no longer available.".into())
-        })
+        })?;
+        self.assert_row_scope_public(meta, &record)?;
+        Ok(record)
     }
 }
 
