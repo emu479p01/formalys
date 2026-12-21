@@ -1,10 +1,14 @@
 # Formalys
 
+![Formalys — Form and records studio built with Rust](docs/brand/cover.png)
+
 Formalys is a Rust form and records studio. Each app has a saved form that you design in an HTTPS web studio, and its records can be searched, reported on and transferred as CSV or JSON. Apps can share versioned ISV form cores with their own LOC, DEV and CUS layers, and app admins manage viewer access.
 
 Formalys is a sandbox for synthetic data. It is not production hosting yet, and it does not connect to EMU. Design changes happen only in `DEV`; `UAT` and `PROD` instances are read-only for designers. [Formalys vs EMU Framework](docs/parity.md) lists coverage, gaps and verification.
 
 ## What it does
+
+![Design forms, manage records, and share data through reports or CSV and JSON exports](docs/brand/how-it-works.png)
 
 - **Form designer:** design fields, choices and references per app, with form history and restore. See the [web guide](docs/web.md).
 - **Records:** create, edit, search, sort and filter records, then print a report or download it as CSV. See the [web guide](docs/web.md) and [records contract](docs/records.md).
@@ -101,3 +105,7 @@ Every version, from 0.1.0 to the current release, is in [CHANGELOG.md](CHANGELOG
 ## License
 
 Formalys is licensed under the [MIT License](LICENSE).
+
+## Brand assets
+
+[Logo](docs/brand/logo.png) · [Cover](docs/brand/cover.png) · [How Formalys works](docs/brand/how-it-works.png)
