@@ -1,0 +1,270 @@
+{
+ "planned": [
+  {
+   "headerHeight": 0,
+   "footerHeight": 0,
+   "bodyHeight": 762,
+   "usedHeight": 330,
+   "units": 9
+  }
+ ],
+ "pages": [
+  {
+   "lines": [
+    {
+     "x": 240,
+     "baseline": 50.61,
+     "width": 512.34,
+     "height": 15.11,
+     "text": "บริษัททดสอบระบบรายงานภาษาไทยจำกัดบริษัททดสอบระบบรายงานภาษาไทยจำกัดบริษัททดสอบระบบรายงานภาษาไทยจำกัด จำนวน "
+    },
+    {
+     "x": 240,
+     "baseline": 65.72,
+     "width": 111.337,
+     "height": 15.11,
+     "text": "12,345.50 บาท น้ำดื่ม ญี่ปุ่น"
+    },
+    {
+     "x": 40,
+     "baseline": 114.854,
+     "width": 118.815,
+     "height": 21.154,
+     "text": "บรรทัดแรก line one"
+    },
+    {
+     "x": 40,
+     "baseline": 136.008,
+     "width": 118.38,
+     "height": 21.154,
+     "text": "บรรทัดสอง line two"
+    },
+    {
+     "x": 459.071,
+     "baseline": 160.61,
+     "width": 96.209,
+     "height": 15.11,
+     "text": "ชิดขวา right aligned ก้ำ"
+    },
+    {
+     "x": 259.095,
+     "baseline": 174.61,
+     "width": 77.09,
+     "height": 15.11,
+     "text": "กึ่งกลาง centred ปุ๊"
+    },
+    {
+     "x": 40,
+     "baseline": 191.671,
+     "width": 486.932,
+     "height": 16.621,
+     "text": "สวัสดีชาวโลก hello world, e-mail (VAT 7%) 15/08/2026 INV-2026-0001 ฟ้า​ใส ฿1,200 ๆ สวัสดีชาวโลก hello "
+    },
+    {
+     "x": 40,
+     "baseline": 208.292,
+     "width": 512.552,
+     "height": 16.621,
+     "text": "world, e-mail (VAT 7%) 15/08/2026 INV-2026-0001 ฟ้า​ใส ฿1,200 ๆ สวัสดีชาวโลก hello world, e-mail (VAT 7%) "
+    },
+    {
+     "x": 40,
+     "baseline": 224.913,
+     "width": 462.364,
+     "height": 16.621,
+     "text": "15/08/2026 INV-2026-0001 ฟ้า​ใส ฿1,200 ๆ สวัสดีชาวโลก hello world, e-mail (VAT 7%) 15/08/2026 "
+    },
+    {
+     "x": 40,
+     "baseline": 241.534,
+     "width": 142.558,
+     "height": 16.621,
+     "text": "INV-2026-0001 ฟ้า​ใส ฿1,200 ๆ "
+    },
+    {
+     "x": 44.5,
+     "baseline": 274.049,
+     "width": 48.811,
+     "height": 13.599,
+     "text": "รายการ Item"
+    },
+    {
+     "x": 177.8,
+     "baseline": 274.049,
+     "width": 25.2,
+     "height": 13.599,
+     "text": "จำนวน"
+    },
+    {
+     "x": 217.261,
+     "baseline": 274.049,
+     "width": 35.478,
+     "height": 13.599,
+     "text": "หมายเหตุ"
+    },
+    {
+     "x": 180.997,
+     "baseline": 301.35,
+     "width": 22.003,
+     "height": 10.547,
+     "text": "1,200"
+    },
+    {
+     "x": 44.5,
+     "baseline": 302.549,
+     "width": 89.406,
+     "height": 13.599,
+     "text": "น้ำดื่มตราช้างขนาดใหญ่พิ"
+    },
+    {
+     "x": 227.256,
+     "baseline": 302.549,
+     "width": 15.489,
+     "height": 13.599,
+     "text": "ด่วน"
+    },
+    {
+     "x": 44.5,
+     "baseline": 316.148,
+     "width": 86.175,
+     "height": 13.599,
+     "text": "เศษบรรจุหกขวดต่อแพ็ค"
+    },
+    {
+     "x": 44.5,
+     "baseline": 329.747,
+     "width": 70.65,
+     "height": 13.599,
+     "text": "ผู้จำหน่ายทั่วประเทศ"
+    },
+    {
+     "x": 197.942,
+     "baseline": 350.647,
+     "width": 5.058,
+     "height": 10.547,
+     "text": "2"
+    },
+    {
+     "x": 44.5,
+     "baseline": 351.846,
+     "width": 53.678,
+     "height": 13.599,
+     "text": "short item ชิ้น"
+    },
+    {
+     "x": 44.5,
+     "baseline": 377.147,
+     "width": 84.164,
+     "height": 10.547,
+     "text": "AAAAAAAAAAAAA B"
+    },
+    {
+     "x": 147.361,
+     "baseline": 377.147,
+     "width": 55.639,
+     "height": 10.547,
+     "text": "12345678901"
+    },
+    {
+     "x": 213.37,
+     "baseline": 377.147,
+     "width": 43.26,
+     "height": 10.547,
+     "text": "Supercalifr"
+    },
+    {
+     "x": 157.477,
+     "baseline": 387.693,
+     "width": 45.523,
+     "height": 10.547,
+     "text": "234567890"
+    },
+    {
+     "x": 219.498,
+     "baseline": 387.693,
+     "width": 31.003,
+     "height": 10.547,
+     "text": "agilistic"
+    },
+    {
+     "x": 44.5,
+     "baseline": 406.74,
+     "width": 78.069,
+     "height": 10.547,
+     "text": "ABCDEFGHIJKLMN "
+    },
+    {
+     "x": 197.942,
+     "baseline": 406.74,
+     "width": 5.058,
+     "height": 10.547,
+     "text": "3"
+    },
+    {
+     "x": 213.13,
+     "baseline": 407.94,
+     "width": 43.74,
+     "height": 13.599,
+     "text": "mixedไทยA"
+    },
+    {
+     "x": 44.5,
+     "baseline": 417.287,
+     "width": 17.152,
+     "height": 10.547,
+     "text": "next"
+    },
+    {
+     "x": 215.892,
+     "baseline": 421.539,
+     "width": 38.216,
+     "height": 13.599,
+     "text": "BCไทยxyz"
+    },
+    {
+     "x": 44.5,
+     "baseline": 442.438,
+     "width": 75.854,
+     "height": 10.547,
+     "text": "  leading and trailing   "
+    },
+    {
+     "x": 197.942,
+     "baseline": 442.438,
+     "width": 5.058,
+     "height": 10.547,
+     "text": "4"
+    },
+    {
+     "x": 213.719,
+     "baseline": 442.438,
+     "width": 42.561,
+     "height": 10.547,
+     "text": "a-b-c-d-e-f-"
+    },
+    {
+     "x": 224.093,
+     "baseline": 452.985,
+     "width": 21.814,
+     "height": 10.547,
+     "text": "g-h-i-j"
+    }
+   ],
+   "horizontal": [
+    260.25,
+    288.75,
+    338.047,
+    364.547,
+    394.141,
+    429.839,
+    459.432
+   ],
+   "vertical": [
+    40.25,
+    138.75,
+    207.25,
+    262.75
+   ]
+  }
+ ]
+}
