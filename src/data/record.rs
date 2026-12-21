@@ -16,6 +16,7 @@ pub enum DataError {
     Conflict(String),
     Invalid(String),
     Internal,
+    Key(String),
 }
 
 impl DataError {
@@ -25,6 +26,7 @@ impl DataError {
             Self::NotFound => "Not found",
             Self::Conflict(message) | Self::Invalid(message) => message,
             Self::Internal => "The server could not complete the request",
+            Self::Key(message) => message,
         }
     }
 }
@@ -1036,7 +1038,7 @@ impl<'a> Engine<'a> {
 }
 
 pub fn open_crypto(state_dir: &Path, db: &Connection) -> Result<FieldEncryption, DataError> {
-    FieldEncryption::open(state_dir, Some(db)).map_err(DataError::Invalid)
+    FieldEncryption::open(state_dir, Some(db)).map_err(DataError::Key)
 }
 
 pub(crate) fn hydrate_row(
@@ -1316,12 +1318,27 @@ fn civil_from_days(days: i64) -> (i32, u32, u32) {
 
 fn valid_date(text: &str) -> bool {
     let bytes = text.as_bytes();
-    bytes.len() == 10
+    if !(bytes.len() == 10
         && bytes[4] == b'-'
         && bytes[7] == b'-'
         && text[..4].chars().all(|c| c.is_ascii_digit())
         && text[5..7].chars().all(|c| c.is_ascii_digit())
-        && text[8..].chars().all(|c| c.is_ascii_digit())
+        && text[8..].chars().all(|c| c.is_ascii_digit()))
+    {
+        return false;
+    }
+    let year: i32 = text[..4].parse().unwrap_or(0);
+    let month: u32 = text[5..7].parse().unwrap_or(0);
+    let day: u32 = text[8..].parse().unwrap_or(0);
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let dim = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => 0,
+    };
+    day >= 1 && day <= dim
 }
 
 fn valid_datetime(text: &str) -> bool {
@@ -1329,22 +1346,80 @@ fn valid_datetime(text: &str) -> bool {
 }
 
 fn normalize_datetime(text: &str) -> Result<String, DataError> {
-    let mut value = text.trim().replace(' ', "T");
-    if !value.contains('T') {
+    let value = text.trim().replace(' ', "T");
+    let (date, rest) = value.split_once('T').ok_or_else(|| {
+        DataError::Invalid("datetime expects an ISO-8601 value".into())
+    })?;
+    if !valid_date(date) {
         return Err(DataError::Invalid(
             "datetime expects an ISO-8601 value".into(),
         ));
     }
-    if !(value.ends_with('Z') || value.contains('+') || value.rfind('-').is_some_and(|i| i > 10)) {
-        value.push('Z');
+    let (time, offset_secs) = if let Some(time) = rest.strip_suffix('Z') {
+        (time, 0)
+    } else if let Some(index) = rest.rfind(['+', '-']) {
+        let (time, offset) = rest.split_at(index);
+        (time, parse_offset(offset)?)
+    } else {
+        (rest, 0)
+    };
+    let (hms, millis) = if let Some((hms, frac)) = time.split_once('.') {
+        let digits: String = frac.chars().take(3).collect();
+        let millis = format!("{digits:0<3}").parse::<u32>().unwrap_or(0);
+        (hms, millis)
+    } else {
+        (time, 0)
+    };
+    let parts: Vec<_> = hms.split(':').collect();
+    if parts.len() != 3 {
+        return Err(DataError::Invalid(
+            "datetime expects an ISO-8601 value".into(),
+        ));
     }
-    if value.ends_with('Z') {
-        if value.len() == 20 {
-            value.insert_str(19, ".000");
-        }
-        return Ok(value);
+    let hour: i64 = parts[0]
+        .parse()
+        .map_err(|_| DataError::Invalid("datetime expects an ISO-8601 value".into()))?;
+    let minute: i64 = parts[1]
+        .parse()
+        .map_err(|_| DataError::Invalid("datetime expects an ISO-8601 value".into()))?;
+    let second: i64 = parts[2]
+        .parse()
+        .map_err(|_| DataError::Invalid("datetime expects an ISO-8601 value".into()))?;
+    if hour > 23 || minute > 59 || second > 60 {
+        return Err(DataError::Invalid(
+            "datetime expects an ISO-8601 value".into(),
+        ));
     }
-    Ok(value)
+    let days = days_from_civil(
+        date[..4].parse().unwrap_or(0),
+        date[5..7].parse().unwrap_or(1),
+        date[8..].parse().unwrap_or(1),
+    );
+    let secs = days * 86_400 + hour * 3600 + minute * 60 + second - offset_secs;
+    Ok(format_utc(secs, millis))
+}
+
+fn parse_offset(text: &str) -> Result<i64, DataError> {
+    let sign = if text.starts_with('-') { -1 } else { 1 };
+    let body = text.trim_start_matches(['+', '-']);
+    let (hour, minute) = body.split_once(':').unwrap_or((body, "0"));
+    let hour: i64 = hour
+        .parse()
+        .map_err(|_| DataError::Invalid("datetime expects an ISO-8601 value".into()))?;
+    let minute: i64 = minute
+        .parse()
+        .map_err(|_| DataError::Invalid("datetime expects an ISO-8601 value".into()))?;
+    Ok(sign * (hour * 3600 + minute * 60))
+}
+
+fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u32;
+    let mp = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    (era as i64) * 146097 + doe as i64 - 719468
 }
 
 fn scope_matches(actual: &Value, expected: &str) -> bool {

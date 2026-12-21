@@ -21,7 +21,10 @@ pub struct FieldEncryption {
 impl FieldEncryption {
     /// Open the instance key. A recorded key ID never causes a new key to be created.
     pub fn open(state_dir: &Path, db: Option<&Connection>) -> Result<Self, String> {
-        let recorded = db.and_then(recorded_key_id);
+        let recorded = match db {
+            Some(db) => recorded_key_id(db)?,
+            None => None,
+        };
         let key_path = key_path(state_dir);
         if key_path.exists() {
             let key = read_key_file(&key_path)?;
@@ -131,15 +134,14 @@ impl FieldEncryption {
     }
 }
 
-fn recorded_key_id(db: &Connection) -> Option<String> {
+fn recorded_key_id(db: &Connection) -> Result<Option<String>, String> {
     db.query_row(
         "SELECT key_id FROM FW_EncryptionKey WHERE id=1",
         [],
         |row| row.get(0),
     )
     .optional()
-    .ok()
-    .flatten()
+    .map_err(|err| err.to_string())
 }
 
 fn derive_key_id(key: &[u8; 32]) -> String {
@@ -191,17 +193,31 @@ fn read_key_file(path: &Path) -> Result<[u8; 32], String> {
 
 #[cfg(unix)]
 fn libc_nofollow() -> i32 {
-    0x20000
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        0x8000
+    }
+    #[cfg(all(target_os = "linux", not(target_arch = "aarch64")))]
+    {
+        0x20000
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        0x100
+    }
 }
 
 fn write_private(path: &Path, contents: &str) -> Result<(), String> {
-    let tmp = path.with_extension("key.tmp");
+    let tmp = path.with_file_name(format!(
+        ".key.{:016x}.tmp",
+        getrandom::u64().unwrap_or(1)
+    ));
     let mut options = OpenOptions::new();
-    options.create(true).write(true).truncate(true);
+    options.create_new(true).write(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+        options.mode(0o600).custom_flags(libc_nofollow());
     }
     let mut file = options.open(&tmp).map_err(|err| err.to_string())?;
     file.write_all(contents.as_bytes())
