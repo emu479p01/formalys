@@ -34,6 +34,21 @@ fn higher_layer_replaces_same_table_name() {
 }
 
 #[test]
+fn higher_layer_replaces_same_report_name() {
+    let registry = build_registry(&[
+        sales_models(),
+        json!({"kind":"table","name":"SALES_Customer","app":"sales","model":"Vendor","layer":"DEV","fields":[{"name":"name","type":"string"}]}),
+        json!({"kind":"report","name":"SALES_CustomerReport","app":"sales","model":"Vendor","layer":"DEV","dataSource":"SALES_Customer","bands":[{"kind":"detail","height":20,"elements":[]}]}),
+        json!({"kind":"report","name":"SALES_CustomerReport","app":"sales","model":"Custom","layer":"CUS","dataSource":"SALES_Customer","label":"Custom report","bands":[{"kind":"detail","height":20,"elements":[]}]}),
+    ]);
+    let registry = registry.expect("higher layer report should replace the lower layer");
+    assert_eq!(
+        registry.report("SALES_CustomerReport").unwrap().label.as_deref(),
+        Some("Custom report")
+    );
+}
+
+#[test]
 fn unrelated_apps_cannot_share_a_physical_table_name() {
     let result = build_registry(&[
         json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),

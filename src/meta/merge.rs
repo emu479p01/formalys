@@ -3,16 +3,17 @@ use super::types::*;
 use serde_json::{Value, json};
 
 fn stable_part(value: &str) -> String {
-    let cleaned: String = value
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c.to_ascii_lowercase()
-            } else {
-                '-'
-            }
-        })
-        .collect();
+    let mut cleaned = String::new();
+    let mut dash = false;
+    for c in value.chars() {
+        if c.is_ascii_alphanumeric() {
+            cleaned.push(c.to_ascii_lowercase());
+            dash = false;
+        } else if !cleaned.is_empty() && !dash {
+            cleaned.push('-');
+            dash = true;
+        }
+    }
     let trimmed = cleaned.trim_matches('-');
     if trimmed.is_empty() {
         "item".into()
@@ -252,10 +253,16 @@ fn merge_table_permissions(base: &[Value], additions: &[Value]) -> Vec<Value> {
 
 fn sort_presented(items: &mut Vec<Value>) {
     let mut indexed: Vec<(usize, Value)> = items.drain(..).enumerate().collect();
-    indexed.sort_by_key(|(index, item)| {
-        item.get("order")
+    indexed.sort_by(|(left_index, left), (right_index, right)| {
+        let left_order = left
+            .get("order")
             .and_then(Value::as_f64)
-            .unwrap_or(*index as f64) as i64
+            .unwrap_or(*left_index as f64);
+        let right_order = right
+            .get("order")
+            .and_then(Value::as_f64)
+            .unwrap_or(*right_index as f64);
+        left_order.total_cmp(&right_order)
     });
     items.extend(indexed.into_iter().map(|(_, item)| item));
 }
@@ -554,19 +561,22 @@ pub fn apply_extension(base: &mut Value, ext: &Value) -> Result<(), String> {
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
+            let parent_id_of = |item: &Value| {
+                item.get("parentId")
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string)
+            };
             let roots: Vec<Value> = additions
                 .iter()
-                .filter(|item| item.get("parentId").is_none())
+                .filter(|item| parent_id_of(item).is_none())
                 .cloned()
                 .collect();
             append_menu_items(items, &roots, name, "<root>")?;
-            for item in additions
-                .iter()
-                .filter(|item| item.get("parentId").is_some())
-            {
-                let parent_id = item.get("parentId").and_then(Value::as_str).unwrap_or("");
+            for item in additions.iter().filter(|item| parent_id_of(item).is_some()) {
+                let parent_id = parent_id_of(item).unwrap_or_default();
                 let items = array_mut(base, "items");
-                let Some(parent) = find_menu_item(items, parent_id) else {
+                let Some(parent) = find_menu_item(items, &parent_id) else {
                     return Err(format!(
                         "Extension '{name}': unknown menu parent '{parent_id}'"
                     ));
@@ -592,7 +602,7 @@ pub fn apply_extension(base: &mut Value, ext: &Value) -> Result<(), String> {
                     parent.get_mut("items").unwrap().as_array_mut().unwrap(),
                     std::slice::from_ref(item),
                     name,
-                    parent_id,
+                    &parent_id,
                 )?;
             }
             for insertion in ext
