@@ -1927,6 +1927,7 @@ fn validate_form_action(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn validate_menu_items(
     items: &[Value],
     menu: &str,
