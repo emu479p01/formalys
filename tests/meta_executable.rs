@@ -1,0 +1,212 @@
+//! Executable-code guards, including indirect paths, with an injected Customize grant.
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use formalys::access::Environment;
+use formalys::auth::Caller;
+use formalys::http::{app, state::*};
+use formalys::meta::inject_customize_grant;
+use formalys::schema;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+const ORIGIN: &str = "https://forms.example.test";
+
+fn owner() -> Caller {
+    Caller {
+        account_id: 1,
+        email: "owner@example.test".into(),
+        is_owner: true,
+        signed_in_at: 1,
+    }
+}
+
+fn customizer() -> Caller {
+    Caller {
+        account_id: 2,
+        email: "customizer@example.test".into(),
+        is_owner: false,
+        signed_in_at: 1,
+    }
+}
+
+struct Harness {
+    dir: std::path::PathBuf,
+    app: axum::Router,
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn harness() -> Harness {
+    let dir =
+        std::env::temp_dir().join(format!("formalys-exec-{:032x}", getrandom::u64().unwrap()));
+    std::fs::create_dir(&dir).unwrap();
+    let instance = schema::Instance {
+        name: "test",
+        environment: "DEV",
+        origin: ORIGIN,
+    };
+    let db = schema::initialize(&dir.join("web.db"), instance, |_| Ok(())).unwrap();
+    let info = InstanceInfo {
+        name: "test".into(),
+        environment: Environment::Dev,
+        origin: ORIGIN.into(),
+        state_dir: dir.clone(),
+    };
+    inject_customize_grant(&dir, 2, "sales");
+    Harness {
+        app: app::build(AppState::new(info, db)),
+        dir,
+    }
+}
+
+async fn send(
+    app: &axum::Router,
+    method: &str,
+    path: &str,
+    caller: Caller,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("host", "forms.example.test");
+    if method != "GET" {
+        builder = builder
+            .header("origin", ORIGIN)
+            .header("content-type", "application/json");
+    }
+    let request_body = body
+        .map(|value| Body::from(value.to_string()))
+        .unwrap_or_else(Body::empty);
+    let mut request = builder.body(request_body).unwrap();
+    request.extensions_mut().insert(caller);
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let value = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    };
+    (status, value)
+}
+
+fn sales_app() -> Value {
+    json!({"kind":"app","name":"sales","models":[{"name":"Base","layer":"DEV"},{"name":"Custom","layer":"CUS"}]})
+}
+
+fn sales_fn() -> Value {
+    json!({"kind":"function","name":"SALES_Fn","app":"sales","model":"Base","layer":"DEV","label":"Fn","code":"return 1;"})
+}
+
+fn sales_table() -> Value {
+    json!({"kind":"table","name":"SALES_Customer","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"}]})
+}
+
+async fn seed(h: &Harness) {
+    for artifact in [sales_app(), sales_fn(), sales_table()] {
+        let (status, body) = send(
+            &h.app,
+            "POST",
+            "/api/designer/artifacts",
+            owner(),
+            Some(artifact),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+}
+
+#[tokio::test]
+async fn customizer_cannot_change_executable_code_or_model_layer() {
+    let h = harness();
+    seed(&h).await;
+    let (status, body) = send(
+        &h.app,
+        "PUT",
+        "/api/designer/artifacts/function/SALES_Fn",
+        customizer(),
+        Some(json!({"kind":"function","name":"SALES_Fn","app":"sales","model":"Base","layer":"DEV","label":"Fn","code":"return 2;"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    let (status, body) = send(
+        &h.app,
+        "PUT",
+        "/api/designer/artifacts/app/sales",
+        customizer(),
+        Some(json!({"kind":"app","name":"sales","models":[{"name":"Base","layer":"CUS"},{"name":"Custom","layer":"CUS"}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+}
+
+#[tokio::test]
+async fn customizer_can_relabel_function_and_edit_plain_table() {
+    let h = harness();
+    seed(&h).await;
+    let (status, body) = send(
+        &h.app,
+        "PUT",
+        "/api/designer/artifacts/function/SALES_Fn",
+        customizer(),
+        Some(json!({"kind":"function","name":"SALES_Fn","app":"sales","model":"Base","label":"Renamed","code":"return 1;","executionMode":"transactional"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, body) = send(
+        &h.app,
+        "PUT",
+        "/api/designer/artifacts/table/SALES_Customer",
+        customizer(),
+        Some(json!({"kind":"table","name":"SALES_Customer","app":"sales","model":"Custom","layer":"CUS","label":"Edited","fields":[{"name":"name","type":"string"}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn delete_under_another_kind_does_not_remove_executable() {
+    let h = harness();
+    seed(&h).await;
+    let (status, body) = send(
+        &h.app,
+        "DELETE",
+        "/api/designer/artifacts/table/SALES_Fn",
+        customizer(),
+        None,
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK, "{body}");
+    let (_, snapshot) = send(&h.app, "GET", "/api/designer/snapshot", owner(), None).await;
+    assert!(
+        snapshot["artifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["name"] == "SALES_Fn")
+    );
+}
+
+#[tokio::test]
+async fn form_cannot_bind_unknown_or_foreign_function_action() {
+    let h = harness();
+    seed(&h).await;
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        owner(),
+        Some(json!({"kind":"form","name":"SALES_CustomerForm","app":"sales","model":"Custom","layer":"CUS","table":"SALES_Customer","actions":[{"label":"Run","type":"function","target":"SALES_Missing"}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+}

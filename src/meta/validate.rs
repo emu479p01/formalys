@@ -857,6 +857,27 @@ fn validate_references(
                 }
             }
         };
+        for action in form
+            .get("actions")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            validate_form_action(
+                action,
+                name,
+                table,
+                None,
+                &format!("Form '{name}'"),
+                &functions,
+                &reports,
+                &tables,
+                artifact_app,
+                apps,
+                errors,
+                kind,
+            );
+        }
         check(
             form.get("listFields").and_then(Value::as_array),
             "listFields",
@@ -927,6 +948,27 @@ fn validate_references(
                 .any(|field| field.as_str() == Some(ref_field))
             {
                 errors.push(err(kind, name, format!("Form '{name}': line '{line_table}' cannot display its own refField '{ref_field}' as an editable column")));
+            }
+            for action in line
+                .get("actions")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                validate_form_action(
+                    action,
+                    name,
+                    table,
+                    Some(line_meta),
+                    &format!("Form '{name}' line '{line_table}'"),
+                    &functions,
+                    &reports,
+                    &tables,
+                    artifact_app,
+                    apps,
+                    errors,
+                    kind,
+                );
             }
             for agg in line
                 .get("aggregates")
@@ -1301,6 +1343,129 @@ fn validate_references(
                     name,
                     format!("{name}: image input requires a business table"),
                 ));
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_form_action(
+    action: &Value,
+    form: &str,
+    record_table: &Value,
+    line_table: Option<&Value>,
+    context: &str,
+    functions: &HashSet<&str>,
+    reports: &HashSet<&str>,
+    tables: &HashMap<&str, &Value>,
+    artifact_app: &HashMap<String, String>,
+    apps: &HashMap<String, AppManifest>,
+    errors: &mut Vec<RegistryError>,
+    kind: &str,
+) {
+    let action_type = action
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("function");
+    let target = action
+        .get("target")
+        .and_then(Value::as_str)
+        .or_else(|| action.get("action").and_then(Value::as_str))
+        .unwrap_or("");
+    let label = action.get("label").and_then(Value::as_str).unwrap_or("");
+    if target.is_empty() {
+        errors.push(err(
+            kind,
+            form,
+            format!("{context}: action '{label}' requires a target"),
+        ));
+        return;
+    }
+    let form_app = artifact_app.get(form).map(String::as_str).unwrap_or("");
+    let check_dep = |target_name: &str, errors: &mut Vec<RegistryError>| {
+        let target_app = artifact_app
+            .get(target_name)
+            .map(String::as_str)
+            .unwrap_or("");
+        if !form_app.is_empty()
+            && !target_app.is_empty()
+            && form_app != target_app
+            && !app_depends(apps, form_app, target_app)
+        {
+            errors.push(err(
+                kind,
+                form,
+                format!("{context}: app '{form_app}' must depend on '{target_app}' to use '{target_name}'"),
+            ));
+        }
+    };
+    match action_type {
+        "report" => {
+            if !reports.contains(target) {
+                errors.push(err(
+                    kind,
+                    form,
+                    format!("{context}: action '{label}' uses unknown report '{target}'"),
+                ));
+            } else {
+                check_dep(target, errors);
+            }
+        }
+        "picker" => {
+            let Some(picker) = action.get("picker") else {
+                errors.push(err(
+                    kind,
+                    form,
+                    format!("{context}: picker action '{label}' requires picker settings"),
+                ));
+                return;
+            };
+            let table_name = picker.get("table").and_then(Value::as_str).unwrap_or("");
+            let Some(source) = tables.get(table_name) else {
+                errors.push(err(
+                    kind,
+                    form,
+                    format!("{context}: picker action '{label}' uses unknown table '{table_name}'"),
+                ));
+                return;
+            };
+            check_dep(table_name, errors);
+            let known = |field: &str| {
+                field == "id" || table_fields(source).iter().any(|item| item == field)
+            };
+            for field in picker
+                .get("columns")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .chain(
+                    picker
+                        .get("searchFields")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten(),
+                )
+                .filter_map(Value::as_str)
+            {
+                if !known(field) {
+                    errors.push(err(
+                        kind,
+                        form,
+                        format!("{context}: picker action '{label}' uses unknown source field '{field}'"),
+                    ));
+                }
+            }
+            let _ = (record_table, line_table);
+        }
+        _ => {
+            if !functions.contains(target) {
+                errors.push(err(
+                    kind,
+                    form,
+                    format!("{context}: action '{label}' uses unknown function '{target}'"),
+                ));
+            } else {
+                check_dep(target, errors);
             }
         }
     }

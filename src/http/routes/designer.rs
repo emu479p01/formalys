@@ -4,8 +4,9 @@ use crate::auth::Caller;
 use crate::http::error::{ApiError, ApiResult};
 use crate::http::state::AppState;
 use crate::meta::{
-    self, ArtifactId, MetaStore, PreviewError, Registry, is_executable_kind, metadata_revision,
-    preview_change_set, same_identity, store_for, translation_diagnostics, validate_artifact,
+    self, ArtifactId, MetaStore, PreviewError, Registry, executable_diff, is_executable_kind,
+    metadata_revision, preview_change_set, same_identity, store_for, translation_diagnostics,
+    validate_artifact,
 };
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::StatusCode;
@@ -64,12 +65,14 @@ fn load_registry(state: &AppState, db: &Connection) -> ApiResult<Arc<Registry>> 
         .map_err(|errors| ApiError::invalid("metadata", errors[0].error.clone()))
 }
 
-fn grant_for(_db: &Connection, _account_id: i64, _app: &str, owner: bool) -> AppGrant {
+fn grant_for(state: &AppState, _db: &Connection, account_id: i64, app: &str, owner: bool) -> AppGrant {
     // P5 owns persisted Open/Customize grants. Until that package lands, only
     // the instance owner may design; Customize without data access stays denied.
+    // Tests may inject a non-owner Customize grant for one state directory.
+    let injected = meta::has_injected_customize(&state.instance.state_dir, account_id, app);
     AppGrant {
-        open: owner,
-        customize: owner,
+        open: owner || injected,
+        customize: owner || injected,
     }
 }
 
@@ -87,7 +90,7 @@ fn require_design(
         environment: state.instance.environment,
         owner: caller.is_owner,
         app,
-        grant: grant_for(db, caller.account_id, app, caller.is_owner),
+        grant: grant_for(state, db, caller.account_id, app, caller.is_owner),
     };
     match policy.design(app, DesignChange::Edit, executable) {
         Decision::Deny => Err(ApiError::forbidden()),
@@ -111,22 +114,90 @@ fn artifact_app(artifact: &Value) -> String {
     }
 }
 
-fn executable_diff(before: &[Value], after: &[Value]) -> bool {
-    let exec = |items: &[Value]| {
-        items
-            .iter()
-            .filter(|item| {
-                is_executable_kind(item.get("kind").and_then(Value::as_str).unwrap_or(""))
-            })
-            .map(|item| {
-                (
-                    ArtifactId::of(item).map(|id| id.key()).unwrap_or_default(),
-                    item.to_string(),
-                )
-            })
-            .collect::<Vec<_>>()
+fn assert_change_operation(
+    state: &AppState,
+    db: &Connection,
+    caller: &Caller,
+    operation: &Value,
+    stored: &[Value],
+) -> ApiResult<()> {
+    let kind = operation.get("kind").and_then(Value::as_str).unwrap_or("");
+    let name = operation.get("name").and_then(Value::as_str).unwrap_or("");
+    let existing = stored.iter().find(|item| {
+        item.get("kind").and_then(Value::as_str) == Some(kind)
+            && item.get("name").and_then(Value::as_str) == Some(name)
+    });
+    if operation.get("op").and_then(Value::as_str) == Some("upsert")
+        && let Some(artifact) = operation.get("artifact")
+    {
+        assert_placement(artifact)?;
+        if kind == "app" && existing.is_none() && !caller.is_owner {
+            return Err(ApiError::forbidden());
+        }
+        if let Some(stored_item) = existing {
+            if stored_item.get("kind").and_then(Value::as_str) != Some(kind) {
+                return Err(ApiError::new(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "kind",
+                    format!("Artifact '{name}' cannot change kind"),
+                ));
+            }
+            if artifact_app(stored_item) != artifact_app(artifact) {
+                return Err(ApiError::new(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "app",
+                    format!("Artifact '{name}' cannot move across apps"),
+                ));
+            }
+            require_design(state, db, caller, &artifact_app(stored_item), false)?;
+        }
+        require_design(state, db, caller, &artifact_app(artifact), false)?;
+        if kind == "app" {
+            assert_licensed_models(existing, artifact)?;
+        }
+        return Ok(());
+    }
+    if kind == "app" && !caller.is_owner {
+        return Err(ApiError::forbidden());
+    }
+    let app = existing.map(artifact_app).unwrap_or_default();
+    require_design(state, db, caller, &app, false)
+}
+
+fn assert_licensed_models(previous: Option<&Value>, next: &Value) -> ApiResult<()> {
+    let Some(previous) = previous else {
+        return Ok(());
     };
-    exec(before) != exec(after)
+    for model in previous
+        .get("models")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if model.get("license").is_none() {
+            continue;
+        }
+        let name = model.get("name").and_then(Value::as_str).unwrap_or("");
+        let next_model = next
+            .get("models")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .find(|item| item.get("name").and_then(Value::as_str) == Some(name));
+        let same_vendor = next_model.is_some_and(|item| {
+            item.get("layer").and_then(Value::as_str) == Some("ISV")
+                && item.get("license").and_then(|license| license.get("vendor"))
+                    == model.get("license").and_then(|license| license.get("vendor"))
+        });
+        if !same_vendor {
+            return Err(ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "license",
+                format!("Cannot remove or change license requirement for '{name}'"),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn assert_placement(artifact: &Value) -> ApiResult<()> {
@@ -496,31 +567,7 @@ async fn validate_change_set(
                 || body.get("source").is_none();
             if let Some(operations) = body.get("operations").and_then(Value::as_array) {
                 for operation in operations {
-                    let app = operation
-                        .get("artifact")
-                        .map(artifact_app)
-                        .or_else(|| {
-                            let matches: Vec<_> = stored
-                                .iter()
-                                .filter(|item| item.get("name") == operation.get("name"))
-                                .collect();
-                            if matches.len() == 1 {
-                                Some(artifact_app(matches[0]))
-                            } else {
-                                None
-                            }
-                        })
-                        .unwrap_or_default();
-                    let executable = operation
-                        .get("kind")
-                        .and_then(Value::as_str)
-                        .is_some_and(is_executable_kind);
-                    require_design(&db_state, db, &caller, &app, executable)?;
-                    if operation.get("op").and_then(Value::as_str) == Some("upsert")
-                        && let Some(artifact) = operation.get("artifact")
-                    {
-                        assert_placement(artifact)?;
-                    }
+                    assert_change_operation(&db_state, db, &caller, operation, &stored)?;
                 }
             }
             let preview = preview_change_set(&stored, &body, allow_scripts && caller.is_owner);
@@ -647,13 +694,7 @@ async fn create_artifact(
             if kind == "app" && !caller.is_owner {
                 return Err(ApiError::forbidden());
             }
-            require_design(
-                &db_state,
-                db,
-                &caller,
-                &artifact_app(&artifact),
-                is_executable_kind(kind),
-            )?;
+            require_design(&db_state, db, &caller, &artifact_app(&artifact), false)?;
             if !meta::ARTIFACT_KINDS.contains(&kind) {
                 return Err(ApiError::invalid(
                     "kind",
@@ -726,13 +767,7 @@ async fn upsert_artifact(
             {
                 return Err(ApiError::forbidden());
             }
-            require_design(
-                &db_state,
-                db,
-                &caller,
-                &artifact_app(&artifact),
-                is_executable_kind(&kind),
-            )?;
+            require_design(&db_state, db, &caller, &artifact_app(&artifact), false)?;
             let diagnostics = validate_artifact(&artifact);
             if !diagnostics.is_empty() {
                 return Err(ApiError::new(
@@ -769,6 +804,9 @@ async fn upsert_artifact(
                         "app",
                         format!("Artifact '{name}' cannot move across apps"),
                     ));
+                }
+                if kind == "app" {
+                    assert_licensed_models(Some(existing), &artifact)?;
                 }
             }
             let mut next: Vec<Value> = stored
@@ -818,13 +856,7 @@ async fn delete_artifact(
             let Some(existing) = matches.first().copied() else {
                 return Err(ApiError::not_found());
             };
-            require_design(
-                &db_state,
-                db,
-                &caller,
-                &artifact_app(existing),
-                is_executable_kind(&kind) || kind == "app" || kind == "model",
-            )?;
+            require_design(&db_state, db, &caller, &artifact_app(existing), false)?;
             if kind == "app" && !caller.is_owner {
                 return Err(ApiError::forbidden());
             }
@@ -883,8 +915,12 @@ async fn put_model(
                 .unwrap()
                 .entry("models")
                 .or_insert(json!([]));
-            let list = models.as_array_mut().unwrap();
+            let list = models.as_array_mut().ok_or_else(|| {
+                ApiError::invalid("models", "App manifest models must be an array")
+            })?;
+            let mut changed_layer = true;
             if let Some(existing) = list.iter_mut().find(|item| item.get("name").and_then(Value::as_str) == Some(model.as_str())) {
+                changed_layer = existing.get("layer").and_then(Value::as_str) != Some(layer.as_str());
                 if existing.get("license").is_some()
                     && (layer != "ISV"
                         || body.license.as_ref().is_some_and(|license| {
@@ -918,7 +954,8 @@ async fn put_model(
                         && artifact.get("name").and_then(Value::as_str) == Some(app.as_str())
                     {
                         manifest.clone()
-                    } else if artifact.get("app").and_then(Value::as_str) == Some(app.as_str())
+                    } else if changed_layer
+                        && artifact.get("app").and_then(Value::as_str) == Some(app.as_str())
                         && artifact.get("model").and_then(Value::as_str) == Some(model.as_str())
                     {
                         let mut updated = artifact.clone();
@@ -946,7 +983,7 @@ async fn delete_model(
             if app == "system" {
                 return Err(ApiError::invalid("system", "Cannot modify system models"));
             }
-            require_design(&db_state, db, &caller, &app, true)?;
+            require_design(&db_state, db, &caller, &app, false)?;
             let stored = store(&db_state).load(db)?;
             let next: Vec<Value> = stored
                 .iter()

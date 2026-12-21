@@ -14,6 +14,7 @@
 pub mod package;
 
 mod changeset;
+mod executable;
 mod locale;
 mod merge;
 mod registry;
@@ -23,6 +24,7 @@ mod store;
 mod types;
 mod validate;
 
+pub use executable::executable_diff;
 pub use changeset::{
     ArtifactDiff, ChangeSet, ChangeSetPreview, SchemaEffect, metadata_revision, preview_change_set,
 };
@@ -30,6 +32,8 @@ pub use locale::{LocaleResolver, locale_chain, normalize_locale, translation_dia
 pub use registry::{ApplyHook, Registry};
 pub use report_layout::{ReportLayoutDiagnostic, validate_report_layout};
 pub use schema::{validate_artifact, validate_change_set};
-pub use store::{MetaStore, PreviewError, store_for};
+pub use store::{
+    MetaStore, PreviewError, has_injected_customize, inject_customize_grant, store_for,
+};
 pub use types::*;
 pub use validate::{build_registry, preview_registry};
