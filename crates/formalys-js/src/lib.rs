@@ -1,0 +1,15 @@
+//! Isolated JavaScript worker for Formalys scripts and functions (plan D7).
+//!
+//! The parent ([`Worker`]) owns data, transactions and policy. The child
+//! ([`worker_main`]) runs QuickJS inside a sandbox and can only ask the parent.
+
+mod client;
+mod program;
+mod protocol;
+pub mod sandbox;
+mod worker;
+
+pub use client::{Dispatch, Host, Invocation, LoadError, Worker, WorkerCommand};
+pub use program::{Function, Mode, Program, Script, compare_names};
+pub use protocol::{Limits, ScriptError};
+pub use worker::worker_main;
