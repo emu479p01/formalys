@@ -7,7 +7,7 @@
  */
 
 import { el, renderBanner, openModal, clearNode } from '../core/dom.js';
-import { t, supportedLocales, localeDisplayName } from '../core/i18n.js';
+import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 import { firstAccessibleFormInApp, canAccessDesigner } from '../core/nav.js';
 
@@ -19,109 +19,6 @@ export function canCreateApplication(user, meta, env) {
 
 export function canImportPackage(user, meta) {
   return Boolean(user?.isMasterAdmin || user?.capabilities?.designer || meta?.capabilities?.designer);
-}
-
-function openCreateAppModal({ onCreated, notify }) {
-  const errorHost = el('div');
-  const setErr = (msg) => {
-    clearNode(errorHost);
-    if (msg) errorHost.appendChild(renderBanner({ type: 'error', text: msg }));
-  };
-
-  const nameInput = el('input', {
-    id: 'new-app-name',
-    type: 'text',
-    className: 'input mono',
-    required: true,
-    pattern: '[a-z][a-z0-9-]{1,40}',
-    placeholder: 'billing',
-    'data-testid': 'create-app-name',
-  });
-  const labelInput = el('input', {
-    id: 'new-app-label',
-    type: 'text',
-    className: 'input',
-    required: true,
-    placeholder: 'Billing',
-    'data-testid': 'create-app-label',
-  });
-  const localeSelect = el('select', {
-    id: 'new-app-locale',
-    className: 'select',
-    'data-testid': 'create-app-locale',
-  }, supportedLocales().map((code) => el('option', { value: code, text: localeDisplayName(code) })));
-
-  let closeModal = () => {};
-  const submitBtn = el('button', {
-    type: 'submit',
-    className: 'btn btn-primary',
-    'data-testid': 'create-app-submit',
-    text: t('ui.home.createSubmit'),
-  });
-
-  const form = el('form', {
-    id: 'create-app-form',
-    className: 'form-stack',
-    novalidate: true,
-    onSubmit: async (event) => {
-      event.preventDefault();
-      setErr('');
-      const name = nameInput.value.trim();
-      const label = labelInput.value.trim() || name;
-      const defaultLocale = localeSelect.value || 'en';
-      submitBtn.disabled = true;
-      try {
-        await api.post('/api/designer/artifacts', {
-          kind: 'app',
-          artifact: {
-            name,
-            label,
-            defaultLocale,
-            availableLocales: [defaultLocale],
-          },
-        });
-        closeModal('created');
-        notify('success', t('ui.home.appCreated'));
-        await onCreated();
-      } catch (err) {
-        setErr(err instanceof ApiError ? err.message : String(err));
-      } finally {
-        submitBtn.disabled = false;
-      }
-    },
-  }, [
-    el('p', { className: 'card-desc', text: t('ui.home.createDialogDesc') }),
-    errorHost,
-    el('div', { className: 'field' }, [
-      el('label', { for: 'new-app-name', text: t('ui.home.appName') }),
-      nameInput,
-      el('p', { className: 'field-hint', text: t('ui.home.appNameHint') }),
-    ]),
-    el('div', { className: 'field' }, [
-      el('label', { for: 'new-app-label', text: t('ui.home.appLabel') }),
-      labelInput,
-    ]),
-    el('div', { className: 'field' }, [
-      el('label', { for: 'new-app-locale', text: t('ui.home.appLocale') }),
-      localeSelect,
-    ]),
-  ]);
-
-  closeModal = openModal({
-    title: t('ui.home.createDialogTitle'),
-    closeLabel: t('ui.common.close'),
-    body: form,
-    footer: [
-      el('button', { type: 'button', className: 'btn', text: t('ui.common.cancel'), onClick: () => closeModal('cancel') }),
-      el('button', {
-        type: 'button',
-        className: 'btn btn-primary',
-        'data-testid': 'create-app-confirm',
-        text: t('ui.home.createSubmit'),
-        onClick: () => form.requestSubmit(),
-      }),
-    ],
-  });
 }
 
 function openImportPackageModal({ onImported, notify }) {
@@ -154,9 +51,14 @@ function openImportPackageModal({ onImported, notify }) {
       setErr('');
       applyBtn.disabled = true;
       try {
+        const hasHighRisk = Boolean(
+          previewData.destructive ||
+          (Array.isArray(previewData.diff) && previewData.diff.some((d) => d.highRisk === true)),
+        );
         await api.post('/api/designer/change-sets/apply', {
           previewId: previewData.previewId,
-          confirmed: true,
+          confirmation: true,
+          confirmHighRisk: hasHighRisk,
         });
         closeModal('applied');
         notify('success', t('ui.home.importApplied'));
@@ -250,12 +152,12 @@ export function renderHomeView({ state, onRetryMetadata, onReloadMetadata, notif
   if (!state.metaError && apps.length > 0) {
     if (allowCreate) {
       headerActions.push(
-        el('button', {
-          type: 'button',
+        el('a', {
+          href: '/designer/wizard',
           className: 'btn btn-primary',
+          'data-nav': 'true',
           'data-testid': 'btn-create-app',
           text: t('ui.home.createApp'),
-          onClick: () => openCreateAppModal({ onCreated: onReloadMetadata, notify }),
         }),
       );
     }
@@ -349,12 +251,12 @@ export function renderHomeView({ state, onRetryMetadata, onReloadMetadata, notif
     const actions = [];
     if (allowCreate) {
       actions.push(
-        el('button', {
-          type: 'button',
+        el('a', {
+          href: '/designer/wizard',
           className: 'btn btn-primary',
+          'data-nav': 'true',
           'data-testid': 'btn-create-app',
           text: t('ui.home.createApp'),
-          onClick: () => openCreateAppModal({ onCreated: onReloadMetadata, notify }),
         }),
       );
     }

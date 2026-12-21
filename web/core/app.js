@@ -16,12 +16,16 @@ import { renderLoginView } from '../auth/login.js';
 import { renderInviteView } from '../auth/invite.js';
 import { renderHomeView } from '../home/home.js';
 import { mountSettingsView } from '../settings/settings.js';
+import '../designer/designer.js';
 
 export function bootShell(rootElement = document.getElementById('app-root')) {
   const state = createAppState();
   let activeCleanup = null;
   let activeAreaHandler = null;
   let handlingUnauthorized = false;
+  let metaLoadGen = 0;
+  let navPrefGen = 0;
+  let mountGen = 0;
 
   // Expose the documented extension registry so P11/P12 modules can register cleanly.
   if (typeof window !== 'undefined') {
@@ -54,8 +58,11 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
 
   async function loadNavigationPreferences() {
     if (!state.user) return;
+    const reqGen = ++navPrefGen;
+    const reqAccount = state.scoped.activeAccount();
     try {
       const prefs = await api.get('/api/navigation/preferences');
+      if (reqGen !== navPrefGen || reqAccount !== state.scoped.activeAccount()) return;
       if (prefs && typeof prefs === 'object') {
         state.navPrefs = {
           favorites: Array.isArray(prefs.favorites) ? prefs.favorites : [],
@@ -69,10 +76,13 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
 
   async function loadMetadata() {
     if (!state.user) return;
+    const reqGen = ++metaLoadGen;
+    const reqAccount = state.scoped.activeAccount();
     state.metaLoading = true;
     state.metaError = null;
     try {
       const meta = await api.get('/api/metadata');
+      if (reqGen !== metaLoadGen || reqAccount !== state.scoped.activeAccount()) return;
       state.meta = meta;
       state.metaError = null;
       const loc = meta?.locale || state.user?.locale || getLocale();
@@ -80,11 +90,14 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
       updateSkipLink();
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
+        state.clearPrivate();
+        clearServerMessages();
         return;
       }
+      if (reqGen !== metaLoadGen || reqAccount !== state.scoped.activeAccount()) return;
       state.metaError = err instanceof ApiError ? err.message : String(err);
     } finally {
-      state.metaLoading = false;
+      if (reqGen === metaLoadGen) state.metaLoading = false;
     }
   }
 
@@ -180,6 +193,10 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
   }
 
   setUnauthorizedHandler(() => {
+    unmountActive();
+    state.clearPrivate();
+    clearServerMessages();
+    state.banner = null;
     void handleExpiredSession();
   });
 
@@ -467,14 +484,22 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
       const handler = getArea(route.area);
       if (handler) {
         activeAreaHandler = handler;
+        const thisMountGen = ++mountGen;
         const maybeCleanup = handler.mount(areaHost, areaContext);
         if (typeof maybeCleanup === 'function') {
           activeCleanup = maybeCleanup;
         } else if (maybeCleanup && typeof maybeCleanup.then === 'function') {
           maybeCleanup.then((fn) => {
-            if (typeof fn === 'function') activeCleanup = fn;
+            if (typeof fn !== 'function') return;
+            if (thisMountGen !== mountGen) {
+              try { fn(); } catch { /* ignore stale cleanup */ }
+            } else {
+              activeCleanup = fn;
+            }
           }).catch((err) => {
-            areaHost.appendChild(renderBanner({ type: 'error', text: String(err) }));
+            if (thisMountGen === mountGen) {
+              areaHost.appendChild(renderBanner({ type: 'error', text: String(err) }));
+            }
           });
         }
       } else {

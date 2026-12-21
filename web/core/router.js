@@ -90,6 +90,15 @@ export function matchRoute(fullUrl) {
   if (pathname === '/designer') {
     return { name: 'designer-root', area: 'designer', public: false, path: pathname, params: {}, query };
   }
+  if (pathname === '/designer/wizard') {
+    return { name: 'designer-wizard', area: 'designer', public: false, path: pathname, params: {}, query };
+  }
+  if (pathname === '/designer/packages') {
+    return { name: 'designer-packages', area: 'designer', public: false, path: pathname, params: {}, query };
+  }
+  if (pathname === '/designer/orphans') {
+    return { name: 'designer-orphans', area: 'designer', public: false, path: pathname, params: {}, query };
+  }
   if (pathname === '/designer/ai-proposals') {
     return { name: 'designer-ai-proposals', area: 'designer', public: false, path: pathname, params: {}, query };
   }

@@ -5,6 +5,7 @@
 
 import { el, clearNode, envBadgeClass } from './dom.js';
 import { t, getLocale, localeDisplayName, supportedLocales } from './i18n.js';
+import { safeInternalRedirect } from './router.js';
 
 const BUILTIN_ROLE_LABEL_KEYS = {
   FW_SystemAdminRole: 'ui.settings.roles.systemAdminRole',
@@ -45,7 +46,10 @@ export function isMenuItemVisible(item) {
 }
 
 export function resolveMenuItemTarget(item, appName) {
-  if (item.route) return item.route;
+  if (item.route) {
+    const safe = safeInternalRedirect(item.route, '');
+    return safe || null;
+  }
   const targetType = item.target?.type ?? (item.form ? 'form' : item.action ? 'function' : null);
   const targetName =
     (item.target && 'name' in item.target ? item.target.name : null) ??
@@ -449,7 +453,6 @@ function buildAppSwitcher({ apps, route, onNavigate }) {
  */
 function buildAccountMenu({ state, onNavigate, onChangeLocale, onSignOut }) {
   const user = state.user;
-  const isLocal = state.setup?.mode === 'local';
   const email = user?.email || user?.username || '';
   const catalogRoles = state.meta?.roles ?? [];
 
@@ -535,18 +538,16 @@ function buildAccountMenu({ state, onNavigate, onChangeLocale, onSignOut }) {
       langSelect,
     ]),
     el('div', { className: 'account-menu-actions' }, [
-      isLocal
-        ? el('button', {
-            type: 'button',
-            className: 'account-menu-item',
-            'data-testid': 'account-menu-change-password',
-            text: t('ui.nav.accountPassword'),
-            onClick: () => {
-              closeMenu(false);
-              onNavigate('/account/password');
-            },
-          })
-        : null,
+      el('button', {
+        type: 'button',
+        className: 'account-menu-item',
+        'data-testid': 'account-menu-change-password',
+        text: t('ui.nav.accountPassword'),
+        onClick: () => {
+          closeMenu(false);
+          onNavigate('/account/password');
+        },
+      }),
       el('button', {
         type: 'button',
         className: 'account-menu-item account-menu-item-danger',
@@ -625,13 +626,16 @@ export function renderHeader({ state, route, onNavigate, onChangeLocale, onSignO
   const apps = state.meta?.apps ?? [];
   const brandTitle = state.meta?.branding?.title || state.setup?.branding?.title || t('ui.brand.name');
 
+  const isSmallScreen = typeof window !== 'undefined' && window.innerWidth <= 900;
+  const navExpanded = isSmallScreen ? Boolean(state.mobileDrawerOpen) : !state.sidebarCollapsed;
+
   return el('header', { className: 'shell-header', 'data-testid': 'shell-header' }, [
     el('div', { className: 'header-left' }, [
       el('button', {
         type: 'button',
         className: 'btn btn-quiet btn-sm header-nav-toggle',
         'aria-label': t('ui.a11y.toggleSidebar'),
-        'aria-expanded': String(state.mobileDrawerOpen || !state.sidebarCollapsed),
+        'aria-expanded': String(navExpanded),
         'data-testid': 'nav-toggle',
         text: '☰',
         onClick: onToggleNav,

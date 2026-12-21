@@ -48,7 +48,16 @@ export function appendChildren(parent, children) {
 }
 
 export function clearNode(node) {
-  while (node.firstChild) node.removeChild(node.firstChild);
+  if (!node) return;
+  if (typeof node.replaceChildren === 'function') {
+    node.replaceChildren();
+    return;
+  }
+  while (node.firstChild) {
+    const child = node.firstChild;
+    if (child.parentNode === node) node.removeChild(child);
+    else break;
+  }
 }
 
 export function announce(message) {
@@ -107,6 +116,22 @@ export function openModal({ title, body, footer = [], onClose = null, closeLabel
     if (event.key === 'Escape') {
       event.preventDefault();
       close('escape');
+      return;
+    }
+    if (event.key === 'Tab') {
+      const focusable = card.querySelectorAll(
+        'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
+      );
+      if (focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && (document.activeElement === first || document.activeElement === card)) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
     }
   };
   document.addEventListener('keydown', onKeydown);

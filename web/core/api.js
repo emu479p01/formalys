@@ -5,12 +5,13 @@
  */
 
 export class ApiError extends Error {
-  constructor(status, code, message, details = []) {
+  constructor(status, code, message, details = [], payload = null) {
     super(message || `HTTP ${status}`);
     this.name = 'ApiError';
     this.status = status;
     this.code = code || `http_${status}`;
     this.details = details;
+    this.payload = payload;
   }
 }
 
@@ -24,10 +25,11 @@ async function parseErrorResponse(res) {
   let code = `http_${res.status}`;
   let message = res.statusText || `HTTP ${res.status}`;
   const details = [];
+  let payload = null;
   const ct = res.headers?.get?.('content-type') || '';
   if (ct.includes('application/json') || ct === '') {
     try {
-      const payload = await res.json();
+      payload = await res.json();
       if (payload && typeof payload === 'object') {
         if (typeof payload.code === 'string' && payload.code) code = payload.code;
         if (typeof payload.error === 'string' && payload.error) message = payload.error;
@@ -51,9 +53,18 @@ async function parseErrorResponse(res) {
     } catch {
       /* non-JSON body */
     }
+  } else if (typeof res.text === 'function') {
+    try {
+      const rawText = (await res.text()).trim();
+      if (rawText && rawText.length <= 400 && !rawText.startsWith('<')) {
+        message = rawText;
+      }
+    } catch {
+      /* unreadable body */
+    }
   }
   const fullMessage = details.length ? `${message}\n${details.join('\n')}` : message;
-  return new ApiError(res.status, code, fullMessage, details);
+  return new ApiError(res.status, code, fullMessage, details, payload);
 }
 
 export async function request(method, url, options = {}) {
