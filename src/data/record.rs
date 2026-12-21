@@ -954,6 +954,13 @@ impl<'a> Engine<'a> {
     ) -> Result<(), DataError> {
         self.apply_body(table, record, body, creating)
     }
+    pub(crate) fn apply_reference_rules_public(
+        &self,
+        table: &TableMeta,
+        record: &mut Record,
+    ) -> Result<(), DataError> {
+        self.apply_reference_rules(table, record)
+    }
     pub(crate) fn init_value_public(&self, table: &str, record: &mut Record) {
         self.hooks.init_value(table, record);
     }

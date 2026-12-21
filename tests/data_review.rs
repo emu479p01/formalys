@@ -874,5 +874,84 @@ async fn c4_copy_fields_and_restrict_follow_target_policy() {
     assert!(!restricted.to_string().contains("record(s)"));
 }
 
+#[tokio::test]
+async fn c3_draft_save_uses_the_create_path() {
+    let h = harness();
+    seed(
+        &h,
+        &[
+            json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
+            json!({"kind":"table","name":"SALES_Doc","app":"sales","model":"Custom","layer":"CUS","fields":[
+                {"name":"title","type":"string"},
+                {"name":"number","type":"string","readOnly":true},
+                {"name":"secret","type":"string","encrypted":true},
+                {"name":"flag","type":"boolean"}
+            ]}),
+        ],
+    )
+    .await;
+    let (status, draft) = send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Doc/drafts",
+        Some(owner()),
+        Some(json!({"title":"A","secret":"keep-me"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{draft}");
+    let token = draft["token"].as_str().unwrap();
+    let before: i64 = Connection::open(h.dir.join("web.db"))
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM FW_Audit WHERE operation='data.create:SALES_Doc' AND outcome='success'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let (status, forged) = send(
+        &h.app,
+        "POST",
+        &format!("/api/data/SALES_Doc/drafts/{token}/save"),
+        Some(owner()),
+        Some(json!({"number":"FORGED"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{forged}");
+    let (status, unknown) = send(
+        &h.app,
+        "POST",
+        &format!("/api/data/SALES_Doc/drafts/{token}/save"),
+        Some(owner()),
+        Some(json!({"unknown":1})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{unknown}");
+    let after: i64 = Connection::open(h.dir.join("web.db"))
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM FW_Audit WHERE operation='data.create:SALES_Doc' AND outcome='success'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(before, after);
+    let (status, saved) = send(
+        &h.app,
+        "POST",
+        &format!("/api/data/SALES_Doc/drafts/{token}/save"),
+        Some(owner()),
+        Some(json!({"secret":"••••••••","title":"B"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{saved}");
+    assert_eq!(saved["title"], "B");
+    let raw = Connection::open(h.dir.join("web.db")).unwrap();
+    let stored: String = raw
+        .query_row("SELECT secret FROM SALES_Doc", [], |row| row.get(0))
+        .unwrap();
+    let crypto = FieldEncryption::open(&h.dir, Some(&raw)).unwrap();
+    assert_eq!(crypto.decrypt(&stored).unwrap(), "keep-me");
+}
+
 #[allow(dead_code)]
 fn _keep(_: OwnerOnlyGrants) {}

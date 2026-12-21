@@ -51,28 +51,34 @@ impl<'a> Engine<'a> {
         let draft = self
             .db
             .query_row(
-                "SELECT account_id, tableName, revision, expiresAt, snapshot, recordId FROM FW_RecordDraft WHERE token=?1",
+                "SELECT account_id, app, tableName, revision, expiresAt, snapshot, recordId FROM FW_RecordDraft WHERE token=?1",
                 params![token],
                 |row| {
                     Ok((
                         row.get::<_, i64>(0)?,
                         row.get::<_, String>(1)?,
                         row.get::<_, String>(2)?,
-                        row.get::<_, i64>(3)?,
-                        row.get::<_, String>(4)?,
-                        row.get::<_, Option<i64>>(5)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, i64>(4)?,
+                        row.get::<_, String>(5)?,
+                        row.get::<_, Option<i64>>(6)?,
                     ))
                 },
             )
             .optional()
             .map_err(|_| DataError::Internal)?;
-        let Some((account_id, table_name, revision, expires, snapshot, record_id)) = draft else {
+        let Some((account_id, app, table_name, revision, expires, snapshot, record_id)) = draft
+        else {
             return Err(DataError::Conflict(
                 "Draft expired or unavailable. Open a new draft; your entered values have not been saved."
                     .into(),
             ));
         };
-        if account_id != self.policy.account_id || table_name != table || expires < now_ms() {
+        if account_id != self.policy.account_id
+            || table_name != table
+            || app != self.owning_app_public(table)
+            || expires < now_ms()
+        {
             return Err(DataError::Conflict(
                 "Draft expired or unavailable. Open a new draft; your entered values have not been saved."
                     .into(),
@@ -94,23 +100,25 @@ impl<'a> Engine<'a> {
                 .decrypt(&snapshot)
                 .map_err(|_| DataError::Internal)?
         };
-        let mut merged: Value = serde_json::from_str(&plain).unwrap_or(json!({}));
-        if let (Some(base), Some(extra)) = (merged.as_object_mut(), body.as_object()) {
-            let meta = self.registry.table(table).ok_or(DataError::NotFound)?;
-            for (key, value) in extra {
-                if let Some(field) = meta.fields.iter().find(|field| field.name == *key)
-                    && field.is_encrypted()
-                    && (value.as_str() == Some(ENCRYPTED_FIELD_MASK)
-                        || value.is_null()
-                        || value.as_str() == Some(""))
-                {
-                    continue;
-                }
-                base.insert(key.clone(), value.clone());
-            }
-        }
+        let merged: Value = serde_json::from_str(&plain).unwrap_or(json!({}));
         let meta = self.registry.table(table).ok_or(DataError::NotFound)?;
         let mut record = merged.as_object().cloned().unwrap_or_default();
+        let mut editable = body.clone();
+        if let Some(extra) = editable.as_object_mut() {
+            extra.retain(|key, value| {
+                meta.fields
+                    .iter()
+                    .find(|field| field.name == *key)
+                    .is_none_or(|field| {
+                        !(field.is_encrypted()
+                            && (value.as_str() == Some(ENCRYPTED_FIELD_MASK)
+                                || value.is_null()
+                                || value.as_str() == Some("")))
+                    })
+            });
+        }
+        self.apply_body_public(meta, &mut record, &editable, true)?;
+        self.apply_reference_rules_public(meta, &mut record)?;
         self.insert_public(meta, &mut record)?;
         let public = self.public(meta, record)?;
         if self.policy.owner {
@@ -140,6 +148,7 @@ impl<'a> Engine<'a> {
         }
         self.apply_body_public(meta, &mut record, body, true)?;
         self.init_value_public(table, &mut record);
+        self.apply_reference_rules_public(meta, &mut record)?;
         Ok(record)
     }
 
