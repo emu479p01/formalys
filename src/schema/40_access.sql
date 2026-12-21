@@ -1,0 +1,1 @@
+-- access tables. Every system table uses the FW_ prefix and STRICT.

@@ -3,6 +3,16 @@ use rusqlite::{Connection, OpenFlags, Transaction, params};
 use std::{fs::OpenOptions, path::Path};
 
 pub const VERSION: i64 = 11;
+const BASELINE: [&str; 8] = [
+    include_str!("00_instance.sql"),
+    include_str!("10_auth.sql"),
+    include_str!("20_meta.sql"),
+    include_str!("30_data.sql"),
+    include_str!("40_access.sql"),
+    include_str!("50_exchange.sql"),
+    include_str!("60_output.sql"),
+    include_str!("70_exchange_meta.sql"),
+];
 pub struct Instance<'a> {
     pub name: &'a str,
     pub environment: &'a str,
@@ -55,7 +65,9 @@ pub fn initialize(
     )?;
     db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;")?;
     let tx = db.transaction()?;
-    tx.execute_batch(include_str!("00_instance.sql"))?;
+    for script in BASELINE {
+        tx.execute_batch(script)?;
+    }
     tx.execute(
         "INSERT INTO web_identity VALUES(1,?,?,?)",
         params![instance.name, instance.environment, instance.origin],
@@ -137,12 +149,12 @@ mod tests {
             );
             assert_eq!(
                 db.query_row(
-                    "SELECT count(*) FROM sqlite_schema WHERE type='table'",
+                    "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'FW_*' AND name NOT IN ('web_identity','test_owner') AND name NOT GLOB 'sqlite_*'",
                     [],
                     |r| r.get::<_, i64>(0)
                 )
                 .unwrap(),
-                4
+                0
             );
             drop(db);
             fs::remove_file(p).unwrap();
