@@ -1,0 +1,6 @@
+{
+  "kind": "scriptExtension",
+  "name": "PAR_CustomerScriptExtra",
+  "script": "PAR_CustomerScript",
+  "code": "export function validateWrite() { return true; }"
+}

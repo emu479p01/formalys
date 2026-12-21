@@ -1,0 +1,11 @@
+{
+  "kind": "enumExtension",
+  "name": "PAR_SalesStatusHold",
+  "enum": "SalesStatus",
+  "values": [
+    {
+      "name": "Hold",
+      "value": 2
+    }
+  ]
+}

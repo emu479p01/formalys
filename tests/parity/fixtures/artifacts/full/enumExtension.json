@@ -1,0 +1,22 @@
+{
+  "kind": "enumExtension",
+  "name": "PAR_SalesStatusCus",
+  "enum": "SalesStatus",
+  "app": "Sales",
+  "model": "SalesCus",
+  "layer": "CUS",
+  "label": "Customer status labels",
+  "values": [
+    {
+      "name": "Cancelled",
+      "value": 3,
+      "label": "Cancelled"
+    }
+  ],
+  "valueOverrides": [
+    {
+      "name": "Open",
+      "label": "เปิด"
+    }
+  ]
+}

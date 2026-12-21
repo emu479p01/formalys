@@ -1,0 +1,5 @@
+{
+  "kind": "tableExtension",
+  "name": "PAR_CustomerNote",
+  "table": "PAR_Customer"
+}

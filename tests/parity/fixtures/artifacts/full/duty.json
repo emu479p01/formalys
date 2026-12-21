@@ -1,0 +1,11 @@
+{
+  "kind": "duty",
+  "name": "PAR_SalesDuty",
+  "app": "Sales",
+  "model": "SalesCore",
+  "layer": "DEV",
+  "label": "Synthetic",
+  "privileges": [
+    "PAR_SalesWrite"
+  ]
+}

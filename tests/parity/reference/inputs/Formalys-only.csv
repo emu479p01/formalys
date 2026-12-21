@@ -1,0 +1,14 @@
+﻿Method,Proposed path,Positive,Error,Denial or privacy
+GET,/api/context,Public environment only,wrong method,no identity fields
+GET,/api/auth/oidc/start,start PKCE,issuer unavailable,wrong mode
+GET,/api/auth/oidc/callback,establish session,bad state or nonce,wrong issuer or email
+POST,/api/auth/access/session,claim or bind verified identity,expired token,wrong AUD or service token
+POST,/api/invites,owner creates invite,duplicate pending invite,non-owner
+POST,/api/invites/accept,bind invited user,expired or replayed invite,wrong identity
+POST,/api/owner/transfer,atomic transfer with reauthentication,unverified recipient,non-owner or stale session
+GET,/api/updates,read status,unknown receipt,missing grant or revoked account
+POST,/api/updates/check,check signed manifest,invalid manifest,missing grant or revoked account
+POST,/api/updates/fetch,stage version,missing release,missing grant or revoked account
+POST,/api/updates/upload,stage signed bundle,invalid bundle,missing grant or revoked account
+POST,/api/updates/apply,apply confirmed release,wrong schema,missing grant or revoked account
+POST,/api/updates/rollback,restore healthy version,no previous release,missing grant or revoked account

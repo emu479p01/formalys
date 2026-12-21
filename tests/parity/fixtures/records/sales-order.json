@@ -1,0 +1,25 @@
+{
+  "description": "Synthetic sales document used by later runtime parity checks.",
+  "customer": {
+    "name": "Example Retail",
+    "taxId": "0000000000000"
+  },
+  "order": {
+    "code": "SO-1001",
+    "qty": 2,
+    "price": 19.5,
+    "paid": false,
+    "orderDate": "2026-12-21",
+    "postedAt": "2026-12-21T03:00:00.000Z",
+    "status": 0,
+    "customer": 1,
+    "secretNote": "synthetic-secret"
+  },
+  "lines": [
+    {
+      "item": "SKU-1",
+      "qty": 2,
+      "note": "first line"
+    }
+  ]
+}

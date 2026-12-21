@@ -1,0 +1,32 @@
+{
+  "kind": "tableExtension",
+  "name": "PAR_SalesOrderCus",
+  "table": "PAR_SalesOrder",
+  "app": "Sales",
+  "model": "SalesCus",
+  "layer": "CUS",
+  "label": "Customer fields",
+  "fields": [
+    {
+      "name": "customerRef",
+      "type": "string",
+      "maxLength": 40,
+      "label": "Customer ref"
+    }
+  ],
+  "indexes": [
+    {
+      "name": "PAR_SalesOrder_customerRef",
+      "fields": [
+        "customerRef"
+      ]
+    }
+  ],
+  "fieldOverrides": [
+    {
+      "field": "price",
+      "label": "Unit price",
+      "allowEdit": true
+    }
+  ]
+}

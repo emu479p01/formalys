@@ -1,0 +1,5 @@
+{
+  "kind": "chartExtension",
+  "name": "PAR_CustomerCountExtra",
+  "chart": "PAR_CustomerCount"
+}

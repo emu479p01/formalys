@@ -1,0 +1,11 @@
+{
+  "kind": "chart",
+  "name": "PAR_CustomerCount",
+  "type": "kpi",
+  "view": "PAR_CustomerView",
+  "measures": [
+    {
+      "field": "name"
+    }
+  ]
+}

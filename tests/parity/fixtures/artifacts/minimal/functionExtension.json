@@ -1,0 +1,6 @@
+{
+  "kind": "functionExtension",
+  "name": "PAR_PingExtra",
+  "function": "PAR_Ping",
+  "code": "export default function wrap(args, next) { return next(args); }"
+}

@@ -1,0 +1,12 @@
+{
+  "kind": "dutyExtension",
+  "name": "PAR_SalesDutyCus",
+  "duty": "PAR_SalesDuty",
+  "app": "Sales",
+  "model": "SalesCus",
+  "layer": "CUS",
+  "label": "Customer duty",
+  "privileges": [
+    "PAR_SalesRead"
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "kind": "view",
+  "name": "PAR_CustomerView",
+  "source": {
+    "table": "PAR_Customer",
+    "alias": "c"
+  },
+  "columns": [
+    {
+      "name": "name",
+      "expression": {
+        "type": "field",
+        "ref": "c.name"
+      }
+    }
+  ]
+}
