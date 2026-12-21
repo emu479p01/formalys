@@ -766,6 +766,36 @@ async fn provider_test_validates_keys_and_the_client_secret() {
 }
 
 #[tokio::test]
+async fn issuer_query_and_fragment_are_refused() {
+    let issuer = Loopback::start();
+    let dir = Dir::new("issuer-query");
+    init_local_password(dir.path());
+    install_loopback_client(dir.path());
+    let app = app(dir.path());
+    let cookie = login_owner(&app).await;
+    let query = send(
+        &app,
+        "PUT",
+        "/api/system/sign-in-policy",
+        Some(json!({"access": {"issuer": format!("{}?x=1", issuer.issuer), "aud": AUD}})),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(query.status, StatusCode::BAD_REQUEST);
+    let fragment = send(
+        &app,
+        "PUT",
+        "/api/system/sign-in-policy",
+        Some(json!({"oidc": {"issuer": format!("{}#frag", issuer.issuer), "clientId": "formalys-parity-client"}})),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(fragment.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn enabling_sso_requires_a_successful_test() {
     let issuer = Loopback::start();
     let dir = Dir::new("test-required");

@@ -1,12 +1,16 @@
 //! Injectable outbound HTTP for JWKS and OIDC. Tests bind a loopback issuer.
 use std::{
     collections::HashMap,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
-use url::Url;
+use ureq::unversioned::{
+    resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver},
+    transport::{DefaultConnector, NextTimeout},
+};
+use url::{Host, Url};
 
 #[derive(Debug)]
 pub struct HttpError;
@@ -25,17 +29,54 @@ pub struct UreqClient {
 
 impl UreqClient {
     pub fn new() -> Self {
-        let agent = ureq::Agent::config_builder()
+        Self::with_resolver(PublicResolver)
+    }
+
+    pub fn with_resolver(resolver: impl Resolver) -> Self {
+        let config = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(8)))
             .http_status_as_error(true)
             .https_only(true)
             .max_redirects(0)
             .max_redirects_will_error(true)
             .proxy(None)
-            .build()
-            .into();
+            .build();
+        let agent = ureq::Agent::with_parts(config, DefaultConnector::default(), resolver);
         Self { agent }
     }
+}
+
+#[derive(Debug, Default)]
+struct PublicResolver;
+
+impl Resolver for PublicResolver {
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        config: &ureq::config::Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        let resolved = DefaultResolver::default().resolve(uri, config, timeout)?;
+        pin_public_addrs(&resolved)
+    }
+
+    fn empty(&self) -> ResolvedSocketAddrs {
+        DefaultResolver::default().empty()
+    }
+}
+
+fn pin_public_addrs(resolved: &ResolvedSocketAddrs) -> Result<ResolvedSocketAddrs, ureq::Error> {
+    let mut checked = DefaultResolver::default().empty();
+    if resolved.is_empty() {
+        return Err(ureq::Error::HostNotFound);
+    }
+    for addr in resolved {
+        if !is_public_ip(addr.ip()) {
+            return Err(ureq::Error::HostNotFound);
+        }
+        checked.push(*addr);
+    }
+    Ok(checked)
 }
 
 impl Default for UreqClient {
@@ -170,7 +211,7 @@ pub fn parse_https_url(url: &str) -> Result<Url, HttpError> {
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(HttpError);
     }
-    if parsed.host_str().is_none() {
+    if parsed.host().is_none() {
         return Err(HttpError);
     }
     Ok(parsed)
@@ -185,23 +226,13 @@ pub fn validate_discovered_url(url: &str, loopback_ok: bool) -> Result<(), HttpE
 
 fn validate_public_https(url: &str) -> Result<(), HttpError> {
     let parsed = parse_https_url(url)?;
-    let host = parsed.host_str().ok_or(HttpError)?;
-    if host.eq_ignore_ascii_case("localhost") {
-        return Err(HttpError);
+    match parsed.host() {
+        Some(Host::Domain(host)) if host.eq_ignore_ascii_case("localhost") => Err(HttpError),
+        Some(Host::Ipv4(ip)) if !is_public_v4(ip) => Err(HttpError),
+        Some(Host::Ipv6(ip)) if !is_public_v6(ip) => Err(HttpError),
+        Some(_) => Ok(()),
+        None => Err(HttpError),
     }
-    let port = parsed.port_or_known_default().unwrap_or(443);
-    let addrs = (host, port).to_socket_addrs().map_err(|_| HttpError)?;
-    let mut any = false;
-    for addr in addrs {
-        any = true;
-        if !is_public_ip(addr.ip()) {
-            return Err(HttpError);
-        }
-    }
-    if !any {
-        return Err(HttpError);
-    }
-    Ok(())
 }
 
 fn validate_loopback_http(url: &str) -> Result<(), HttpError> {
@@ -212,13 +243,15 @@ fn validate_loopback_http(url: &str) -> Result<(), HttpError> {
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(HttpError);
     }
-    match parsed.host_str() {
-        Some("127.0.0.1" | "localhost" | "::1") => Ok(()),
+    match parsed.host() {
+        Some(Host::Domain(host)) if host.eq_ignore_ascii_case("localhost") => Ok(()),
+        Some(Host::Ipv4(ip)) if ip.is_loopback() => Ok(()),
+        Some(Host::Ipv6(ip)) if ip.is_loopback() => Ok(()),
         _ => Err(HttpError),
     }
 }
 
-fn is_public_ip(ip: IpAddr) -> bool {
+pub fn is_public_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v) => is_public_v4(v),
         IpAddr::V6(v) => is_public_v6(v),
@@ -245,18 +278,28 @@ fn is_public_v4(ip: Ipv4Addr) -> bool {
 }
 
 fn is_public_v6(ip: Ipv6Addr) -> bool {
-    if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
-        return false;
-    }
-    let s = ip.segments();
-    if (s[0] & 0xfe00) == 0xfc00 {
-        return false;
-    }
-    if (s[0] & 0xffc0) == 0xfe80 {
-        return false;
-    }
     if let Some(v4) = ip.to_ipv4_mapped() {
         return is_public_v4(v4);
+    }
+    let s = ip.segments();
+    if (s[0] & 0xe000) != 0x2000 {
+        return false;
+    }
+    // 2001::/23 IETF protocol assignments, including Teredo, benchmarking and ORCHID.
+    if s[0] == 0x2001 && s[1] < 0x0200 {
+        return false;
+    }
+    // 2001:db8::/32 documentation
+    if s[0] == 0x2001 && s[1] == 0x0db8 {
+        return false;
+    }
+    // 2002::/16 6to4
+    if s[0] == 0x2002 {
+        return false;
+    }
+    // 3fff::/20 documentation
+    if s[0] == 0x3fff && (s[1] & 0xf000) == 0 {
+        return false;
     }
     true
 }

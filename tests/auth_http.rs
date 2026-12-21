@@ -1,7 +1,19 @@
 #[path = "common/auth.rs"]
 mod auth;
 
-use formalys::auth::http::{HttpClient, LoopbackClient, UreqClient};
+use formalys::auth::http::{HttpClient, LoopbackClient, UreqClient, is_public_ip};
+use std::{
+    net::{IpAddr, SocketAddr},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+use ureq::unversioned::{
+    resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver},
+    transport::NextTimeout,
+};
 
 #[test]
 fn production_client_rejects_http_userinfo_and_loopback() {
@@ -10,6 +22,7 @@ fn production_client_rejects_http_userinfo_and_loopback() {
     assert!(client.get("https://127.0.0.1/jwks").is_err());
     assert!(client.get("http://127.0.0.1:80@evil.test/jwks").is_err());
     assert!(client.get("https://user:pass@example.test/jwks").is_err());
+    assert!(client.get("https://[::1]/jwks").is_err());
 }
 
 #[test]
@@ -17,6 +30,102 @@ fn loopback_client_rejects_userinfo_and_non_loopback_hosts() {
     let client = LoopbackClient::new();
     assert!(client.get("http://127.0.0.1:80@evil.test/jwks").is_err());
     assert!(client.get("http://example.test/jwks").is_err());
+}
+
+#[test]
+fn public_address_rules_match_the_table() {
+    let cases: &[(&str, bool)] = &[
+        ("1.1.1.1", true),
+        ("8.8.8.8", true),
+        ("127.0.0.1", false),
+        ("10.0.0.1", false),
+        ("192.168.1.1", false),
+        ("172.16.0.1", false),
+        ("169.254.169.254", false),
+        ("100.64.0.1", false),
+        ("192.0.2.1", false),
+        ("198.51.100.1", false),
+        ("203.0.113.1", false),
+        ("0.0.0.0", false),
+        ("255.255.255.255", false),
+        ("224.0.0.1", false),
+        ("2001:4860:4860::8888", true),
+        ("::1", false),
+        ("::", false),
+        ("fc00::1", false),
+        ("fe80::1", false),
+        ("fec0::1", false),
+        ("64:ff9b::1", false),
+        ("64:ff9b:1::1", false),
+        ("::ffff:0:127.0.0.1", false),
+        ("::ffff:127.0.0.1", false),
+        ("2001::1", false),
+        ("2001:2::1", false),
+        ("2001:db8::1", false),
+        ("2002::1", false),
+        ("100::1", false),
+        ("3fff::1", false),
+        ("ff02::1", false),
+    ];
+    for (text, public) in cases {
+        let ip: IpAddr = text.parse().unwrap();
+        assert_eq!(is_public_ip(ip), *public, "{text}");
+    }
+}
+
+#[derive(Debug)]
+struct FlipResolver {
+    calls: Arc<AtomicUsize>,
+    first: SocketAddr,
+    later: SocketAddr,
+}
+
+impl Resolver for FlipResolver {
+    fn resolve(
+        &self,
+        _uri: &ureq::http::Uri,
+        _config: &ureq::config::Config,
+        _timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        let n = self.calls.fetch_add(1, Ordering::SeqCst);
+        let mut addrs = DefaultResolver::default().empty();
+        addrs.push(if n == 0 { self.first } else { self.later });
+        if !formalys::auth::http::is_public_ip(addrs[0].ip()) {
+            return Err(ureq::Error::HostNotFound);
+        }
+        Ok(addrs)
+    }
+
+    fn empty(&self) -> ResolvedSocketAddrs {
+        DefaultResolver::default().empty()
+    }
+}
+
+#[test]
+fn rebinding_resolver_cannot_switch_to_loopback_after_the_check() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    listener.set_nonblocking(true).unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_clone = hits.clone();
+    std::thread::spawn(move || {
+        let started = std::time::Instant::now();
+        while started.elapsed() < Duration::from_secs(2) {
+            if listener.accept().is_ok() {
+                hits_clone.fetch_add(1, Ordering::SeqCst);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    });
+    let calls = Arc::new(AtomicUsize::new(0));
+    let client = UreqClient::with_resolver(FlipResolver {
+        calls: calls.clone(),
+        first: "1.1.1.1:443".parse().unwrap(),
+        later: SocketAddr::from(([127, 0, 0, 1], port)),
+    });
+    let _ = client.get("https://rebind.example.test/jwks");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
 }
 
 #[test]

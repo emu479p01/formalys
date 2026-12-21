@@ -1457,10 +1457,14 @@ async fn put_sign_in_policy(
 fn validate_issuer(issuer: &str, loopback_ok: bool) -> ApiResult<()> {
     let url = url::Url::parse(issuer)
         .map_err(|_| ApiError::invalid("invalid_issuer", "Enter an HTTPS issuer URL"))?;
-    let scheme_ok = url.scheme() == "https"
-        || (loopback_ok
-            && url.scheme() == "http"
-            && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "::1")));
+    let loopback_host = match url.host() {
+        Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    };
+    let scheme_ok =
+        url.scheme() == "https" || (loopback_ok && url.scheme() == "http" && loopback_host);
     if !scheme_ok {
         return Err(ApiError::invalid(
             "invalid_issuer",
@@ -1468,6 +1472,12 @@ fn validate_issuer(issuer: &str, loopback_ok: bool) -> ApiResult<()> {
         ));
     }
     if !url.username().is_empty() || url.password().is_some() {
+        return Err(ApiError::invalid(
+            "invalid_issuer",
+            "Enter an HTTPS issuer URL",
+        ));
+    }
+    if url.query().is_some() || url.fragment().is_some() {
         return Err(ApiError::invalid(
             "invalid_issuer",
             "Enter an HTTPS issuer URL",
