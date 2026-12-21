@@ -110,6 +110,7 @@ fn require_designer_with(
     if allowed {
         Ok(())
     } else {
+        let _ = audit_designer(db, caller, None, "metadata.design", "denied");
         Err(ApiError::forbidden())
     }
 }
@@ -158,9 +159,25 @@ fn require_design_change(
         grant: grant_for(db, caller.account_id, app, caller.is_owner),
     };
     match policy.design(app, change, executable) {
-        Decision::Deny => Err(ApiError::forbidden()),
+        Decision::Deny => {
+            let _ = audit_designer(db, caller, Some(app), "metadata.design", "denied");
+            Err(ApiError::forbidden())
+        }
         Decision::Permit | Decision::AuditOwner => Ok(()),
     }
+}
+
+fn audit_designer(
+    db: &Connection,
+    caller: &Caller,
+    app: Option<&str>,
+    operation: &str,
+    outcome: &str,
+) -> rusqlite::Result<usize> {
+    db.execute(
+        "INSERT INTO FW_Audit(account_id, app, operation, revision, outcome) VALUES(?1, ?2, ?3, (SELECT revision FROM FW_Revision WHERE id=1), ?4)",
+        rusqlite::params![caller.account_id, app, operation, outcome],
+    )
 }
 
 struct DesignerRead {
@@ -187,6 +204,7 @@ fn designer_read(
 ) -> ApiResult<DesignerRead> {
     require_designer_read(state, db, caller)?;
     if caller.is_owner {
+        let _ = audit_designer(db, caller, None, "metadata.read", "success");
         return Ok(DesignerRead {
             owner: true,
             customize: HashSet::new(),
@@ -518,6 +536,17 @@ fn safe_artifact(artifact: &Value) -> Value {
                 .get("name")
                 .and_then(Value::as_str)
                 .is_some_and(secret_field)
+        });
+    }
+    if let Some(indexes) = table.get_mut("indexes").and_then(Value::as_array_mut) {
+        indexes.retain(|index| {
+            index
+                .get("fields")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .all(|field| !secret_field(field))
         });
     }
     table
@@ -1451,7 +1480,7 @@ fn apply_candidate(
         "version": 1,
         "baseRevision": metadata_revision(&before),
         "source": "designer",
-        "operations": []
+        "operations": candidate_operations(&before, &after)
     });
     let preview = meta::ChangeSetPreview {
         valid: true,
@@ -1518,9 +1547,66 @@ fn artifact_diff(before: &[Value], after: &[Value]) -> Vec<meta::ArtifactDiff> {
                 before: None,
                 after: Some(json!({ "app": id.app, "model": id.model })),
             });
+        } else if let Some(previous) = before
+            .iter()
+            .find(|item| ArtifactId::of(item).as_ref() == Some(&id))
+            && previous != artifact
+        {
+            diff.push(meta::ArtifactDiff {
+                op: "update".into(),
+                kind: id.kind.clone(),
+                name: id.name.clone(),
+                high_risk: Some(is_executable_kind(&id.kind) || is_security_kind(&id.kind)),
+                before: Some(json!({ "app": id.app, "model": id.model })),
+                after: Some(json!({ "app": id.app, "model": id.model })),
+            });
         }
     }
     diff
+}
+
+fn candidate_operations(before: &[Value], after: &[Value]) -> Vec<Value> {
+    let mut operations = Vec::new();
+    for artifact in before {
+        let Some(id) = ArtifactId::of(artifact) else {
+            continue;
+        };
+        if !after
+            .iter()
+            .any(|item| ArtifactId::of(item).as_ref() == Some(&id))
+        {
+            operations.push(json!({
+                "op": "delete",
+                "kind": id.kind,
+                "name": id.name,
+                "artifact": artifact,
+            }));
+        }
+    }
+    for artifact in after {
+        let Some(id) = ArtifactId::of(artifact) else {
+            continue;
+        };
+        let previous = before
+            .iter()
+            .find(|item| ArtifactId::of(item).as_ref() == Some(&id));
+        match previous {
+            None => operations.push(json!({
+                "op": "upsert",
+                "kind": id.kind,
+                "name": id.name,
+                "artifact": artifact,
+            })),
+            Some(previous) if previous != artifact => operations.push(json!({
+                "op": "update",
+                "kind": id.kind,
+                "name": id.name,
+                "artifact": artifact,
+            })),
+            _ => {}
+        }
+    }
+    operations
 }
 
 fn schema_effects(before: &[Value], after: &[Value]) -> Vec<meta::SchemaEffect> {

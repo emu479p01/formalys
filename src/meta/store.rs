@@ -1,7 +1,7 @@
 //! Persistence, per-account previews and atomic apply.
 use super::changeset::ChangeSetPreview;
 use super::registry::{ApplyHook, Registry};
-use super::types::*;
+use super::types::{is_executable_kind, *};
 use super::validate::build_registry;
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use serde_json::Value;
@@ -379,13 +379,39 @@ fn audit_app(change_set: &Value, preview: &ChangeSetPreview) -> Option<String> {
         })
 }
 
+fn secret_audit_key(key: &str) -> bool {
+    matches!(
+        key,
+        "password"
+            | "passwordHash"
+            | "token"
+            | "tokenHash"
+            | "secret"
+            | "apiKey"
+            | "license"
+            | "credentials"
+    )
+}
+
 fn redact_audit_payload(value: &Value) -> Value {
+    redact_audit_value(value, None)
+}
+
+fn redact_audit_value(value: &Value, kind: Option<&str>) -> Value {
     match value {
-        Value::Array(items) => Value::Array(items.iter().map(redact_audit_payload).collect()),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| redact_audit_value(item, kind))
+                .collect(),
+        ),
         Value::Object(map) => {
+            let nested_kind = map.get("kind").and_then(Value::as_str).or(kind);
+            let executable = nested_kind.is_some_and(is_executable_kind);
             let mut out = serde_json::Map::new();
             for (key, item) in map {
                 if key == "code"
+                    && executable
                     && let Some(code) = item.as_str()
                 {
                     out.insert(
@@ -409,12 +435,20 @@ fn redact_audit_payload(value: &Value) -> Value {
                     );
                     continue;
                 }
-                out.insert(key.clone(), redact_audit_payload(item));
+                if secret_audit_key(key) {
+                    out.insert(key.clone(), json_redacted());
+                    continue;
+                }
+                out.insert(key.clone(), redact_audit_value(item, nested_kind));
             }
             Value::Object(out)
         }
         other => other.clone(),
     }
+}
+
+fn json_redacted() -> Value {
+    serde_json::json!({"redacted": true})
 }
 
 fn iso8601(secs: u64) -> String {

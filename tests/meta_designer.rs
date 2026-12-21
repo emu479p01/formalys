@@ -938,3 +938,130 @@ async fn model_put_and_artifact_move_rules() {
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }
+
+#[tokio::test]
+async fn designer_audit_records_updates_and_redacts_secrets() {
+    let h = harness("DEV");
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(sales_app()),
+    )
+    .await;
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"table","name":"SALES_Account","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"},{"name":"passwordHash","type":"string"}],"indexes":[{"name":"SALES_AccountSecret","fields":["passwordHash"]}]})),
+    )
+    .await;
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"function","name":"SALES_Fn","app":"sales","model":"Custom","layer":"CUS","code":"return 1;"})),
+    )
+    .await;
+    let (status, body) = send(
+        &h.app,
+        "PUT",
+        "/api/designer/artifacts/function/SALES_Fn",
+        Some(owner()),
+        Some(json!({"kind":"function","name":"SALES_Fn","app":"sales","model":"Custom","layer":"CUS","code":"return 2;"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let db = rusqlite::Connection::open(h.dir.join("web.db")).unwrap();
+    let (app, change_set): (Option<String>, String) = db
+        .query_row(
+            "SELECT a.app, c.change_set_json FROM FW_Audit a JOIN FW_ChangeSetAudit c ON c.account_id = a.account_id ORDER BY c.id DESC LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(app.as_deref(), Some("sales"));
+    assert!(
+        change_set.contains("\"op\":\"update\"") || change_set.contains("update"),
+        "{change_set}"
+    );
+    assert!(!change_set.contains("return 2;"), "{change_set}");
+    assert!(change_set.contains("sha256"), "{change_set}");
+
+    let (_, snapshot) = send(&h.app, "GET", "/api/designer/snapshot", Some(owner()), None).await;
+    let table = snapshot["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["name"] == "SALES_Account")
+        .unwrap();
+    assert!(
+        table["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|field| field["name"] != "passwordHash"),
+        "{table}"
+    );
+    assert!(
+        table["indexes"]
+            .as_array()
+            .is_none_or(|indexes| indexes.is_empty()),
+        "{table}"
+    );
+
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"translation","name":"SALES_En","app":"sales","model":"Custom","layer":"CUS","locale":"en","resources":{"code":"Keep me","table.SALES_Account.label":"Account"}})),
+    )
+    .await;
+    let translation_audit: String = db
+        .query_row(
+            "SELECT change_set_json FROM FW_ChangeSetAudit ORDER BY id DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(translation_audit.contains("Keep me"), "{translation_audit}");
+
+    let denied_before: i64 = db
+        .query_row(
+            "SELECT count(*) FROM FW_Audit WHERE outcome = 'denied'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let (status, _) = send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(member()),
+        Some(sales_table()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let denied_after: i64 = db
+        .query_row(
+            "SELECT count(*) FROM FW_Audit WHERE outcome = 'denied'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(denied_after > denied_before);
+
+    let owner_reads: i64 = db
+        .query_row(
+            "SELECT count(*) FROM FW_Audit WHERE outcome = 'success' AND operation LIKE 'metadata.read%'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(owner_reads > 0);
+}
