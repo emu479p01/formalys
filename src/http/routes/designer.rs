@@ -9,7 +9,8 @@ use crate::meta::{
     validate_artifact,
 };
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use rusqlite::Connection;
@@ -439,7 +440,8 @@ async fn list_artifacts(
     State(state): State<AppState>,
     caller: Caller,
     Query(query): Query<ArtifactQuery>,
-) -> ApiResult<Json<Value>> {
+    headers: HeaderMap,
+) -> ApiResult<Response> {
     let db_state = state.clone();
     state
         .db(move |db| {
@@ -478,12 +480,8 @@ async fn list_artifacts(
                     .cmp(b.get("name").and_then(Value::as_str).unwrap_or(""))
             });
             let revision = metadata_revision(&stored);
-            if query.revision.as_deref() == Some(revision.as_str()) {
-                return Err(ApiError::new(
-                    StatusCode::NOT_MODIFIED,
-                    "not_modified",
-                    "Not modified",
-                ));
+            if let Some(response) = not_modified(&headers, query.revision.as_deref(), &revision) {
+                return Ok(response);
             }
             let cursor = query
                 .cursor
@@ -510,7 +508,7 @@ async fn list_artifacts(
             if query.include_catalog.as_deref() != Some("false") {
                 body["catalog"] = catalog_for_read(&registry, &read, None, None);
             }
-            Ok(Json(body))
+            Ok(with_etag(&revision, body))
         })
         .await
 }
@@ -598,7 +596,8 @@ async fn catalog(
     State(state): State<AppState>,
     caller: Caller,
     Query(query): Query<ArtifactQuery>,
-) -> ApiResult<Json<Value>> {
+    headers: HeaderMap,
+) -> ApiResult<Response> {
     let db_state = state.clone();
     state
         .db(move |db| {
@@ -609,12 +608,65 @@ async fn catalog(
             {
                 return Err(ApiError::forbidden());
             }
-            Ok(Json(json!({
-                "catalog": catalog_for_read(&registry, &read, query.app.as_deref(), query.kind.as_deref()),
-                "revision": registry.revision(),
-            })))
+            let catalog = catalog_for_read(
+                &registry,
+                &read,
+                query.app.as_deref(),
+                query.kind.as_deref(),
+            );
+            let artifacts: Vec<Value> = catalog
+                .as_object()
+                .into_iter()
+                .flat_map(|map| map.values())
+                .flat_map(|items| items.as_array().cloned().unwrap_or_default())
+                .collect();
+            let revision = metadata_revision(&artifacts);
+            if let Some(response) = not_modified(&headers, query.revision.as_deref(), &revision) {
+                return Ok(response);
+            }
+            Ok(with_etag(
+                &revision,
+                json!({
+                    "catalog": catalog,
+                    "revision": revision,
+                }),
+            ))
         })
         .await
+}
+
+fn etag_value(revision: &str) -> String {
+    format!("\"{revision}\"")
+}
+
+fn not_modified(
+    headers: &HeaderMap,
+    query_revision: Option<&str>,
+    revision: &str,
+) -> Option<Response> {
+    let etag = etag_value(revision);
+    let matched = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        == Some(etag.as_str())
+        || query_revision == Some(revision);
+    if matched {
+        let mut response = StatusCode::NOT_MODIFIED.into_response();
+        response
+            .headers_mut()
+            .insert(header::ETAG, etag.parse().unwrap());
+        Some(response)
+    } else {
+        None
+    }
+}
+
+fn with_etag(revision: &str, body: Value) -> Response {
+    let mut response = Json(body).into_response();
+    response
+        .headers_mut()
+        .insert(header::ETAG, etag_value(revision).parse().unwrap());
+    response
 }
 
 async fn customization(
@@ -1020,7 +1072,7 @@ async fn upsert_artifact(
     Path((kind, name)): Path<(String, String)>,
     Query(query): Query<ArtifactQuery>,
     Json(body): Json<Value>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Response> {
     let db_state = state.clone();
     state
         .db(move |db| {
@@ -1042,6 +1094,12 @@ async fn upsert_artifact(
                     object.insert("model".into(), json!(model));
                 }
             }
+            if !meta::ARTIFACT_KINDS.contains(&kind.as_str()) {
+                return Err(ApiError::invalid(
+                    "kind",
+                    format!("Unsupported kind '{kind}'"),
+                ));
+            }
             assert_placement(&artifact)?;
             if kind == "app"
                 && !caller.is_owner
@@ -1053,19 +1111,16 @@ async fn upsert_artifact(
                 return Err(ApiError::forbidden());
             }
             require_design(&db_state, db, &caller, &artifact_app(&artifact), false)?;
-            if !meta::ARTIFACT_KINDS.contains(&kind.as_str()) {
-                return Err(ApiError::invalid(
-                    "kind",
-                    format!("Unsupported kind '{kind}'"),
-                ));
-            }
             let diagnostics = validate_artifact(&artifact);
             if !diagnostics.is_empty() {
-                return Err(ApiError::new(
+                return Ok((
                     StatusCode::UNPROCESSABLE_ENTITY,
-                    "schema",
-                    "Artifact does not match the metadata schema",
-                ));
+                    Json(json!({
+                        "error": "Artifact does not match the metadata schema",
+                        "diagnostics": diagnostics,
+                    })),
+                )
+                    .into_response());
             }
             let stored = store(&db_state).load(db)?;
             if stored.iter().any(|item| {
@@ -1114,7 +1169,7 @@ async fn upsert_artifact(
                 .collect();
             next.push(artifact);
             apply_candidate(&db_state, db, &caller, stored, next)?;
-            Ok(Json(json!({ "ok": true, "errors": [] })))
+            Ok(Json(json!({ "ok": true, "errors": [] })).into_response())
         })
         .await
 }

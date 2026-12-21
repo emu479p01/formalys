@@ -69,13 +69,14 @@ fn harness(environment: &str) -> Harness {
     }
 }
 
-async fn send(
+async fn send_full(
     app: &axum::Router,
     method: &str,
     path: &str,
     caller: Option<Caller>,
     body: Option<Value>,
-) -> (StatusCode, Value) {
+    extra: &[(&str, &str)],
+) -> (StatusCode, Value, axum::http::HeaderMap) {
     let mut builder = Request::builder()
         .method(method)
         .uri(path)
@@ -84,6 +85,9 @@ async fn send(
         builder = builder
             .header("origin", ORIGIN)
             .header("content-type", "application/json");
+    }
+    for (key, value) in extra {
+        builder = builder.header(*key, *value);
     }
     let request_body = body
         .map(|value| Body::from(value.to_string()))
@@ -94,6 +98,7 @@ async fn send(
     }
     let response = app.clone().oneshot(request).await.unwrap();
     let status = response.status();
+    let headers = response.headers().clone();
     let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
         .await
         .unwrap();
@@ -102,6 +107,17 @@ async fn send(
     } else {
         serde_json::from_slice(&bytes).unwrap_or(Value::Null)
     };
+    (status, value, headers)
+}
+
+async fn send(
+    app: &axum::Router,
+    method: &str,
+    path: &str,
+    caller: Option<Caller>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let (status, value, _) = send_full(app, method, path, caller, body, &[]).await;
     (status, value)
 }
 
@@ -655,7 +671,8 @@ async fn invalid_artifact_returns_422_and_keeps_registry() {
 
 #[tokio::test]
 async fn panicking_apply_hook_rolls_back_and_later_requests_succeed() {
-    let dir = std::env::temp_dir().join(format!("formalys-meta-{:032x}", getrandom::u64().unwrap()));
+    let dir =
+        std::env::temp_dir().join(format!("formalys-meta-{:032x}", getrandom::u64().unwrap()));
     std::fs::create_dir(&dir).unwrap();
     let instance = schema::Instance {
         name: "test",
@@ -697,6 +714,88 @@ async fn panicking_apply_hook_rolls_back_and_later_requests_succeed() {
         .expect("later request should succeed");
     assert_eq!(count, 0);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn designer_etag_empty_304_and_put_diagnostics() {
+    let h = harness("DEV");
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(sales_app()),
+    )
+    .await;
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(sales_table()),
+    )
+    .await;
+    let (status, listed, headers) = send_full(
+        &h.app,
+        "GET",
+        "/api/designer/artifacts",
+        Some(owner()),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let etag = headers.get("etag").unwrap().to_str().unwrap().to_string();
+    let (status, body, _) = send_full(
+        &h.app,
+        "GET",
+        "/api/designer/artifacts",
+        Some(owner()),
+        None,
+        &[("if-none-match", etag.as_str())],
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    assert_eq!(body, Value::Null);
+
+    let (status, catalog, cat_headers) = send_full(
+        &h.app,
+        "GET",
+        "/api/designer/catalog",
+        Some(owner()),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{catalog}");
+    let cat_etag = cat_headers
+        .get("etag")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let (status, body, _) = send_full(
+        &h.app,
+        "GET",
+        "/api/designer/catalog",
+        Some(owner()),
+        None,
+        &[("if-none-match", cat_etag.as_str())],
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    assert_eq!(body, Value::Null);
+
+    let (status, body) = send(
+        &h.app,
+        "PUT",
+        "/api/designer/artifacts/table/SALES_Customer",
+        Some(owner()),
+        Some(json!({"kind":"table","name":"SALES_Customer","app":"sales","model":"Custom","fields":[{"name":"status","type":"enum","enumName":""}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.get("diagnostics").is_some(), "{body}");
 }
 
 struct FailHook;
