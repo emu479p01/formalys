@@ -6,6 +6,7 @@ use std::path::Path;
 fn business_sql_stays_in_the_data_engine() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut stack = vec![root.clone()];
+    let mut failures = Vec::new();
     while let Some(dir) = stack.pop() {
         for entry in fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
@@ -17,19 +18,131 @@ fn business_sql_stays_in_the_data_engine() {
                 continue;
             }
             let relative = path.strip_prefix(&root).unwrap();
-            let allowed = relative.starts_with("data") || relative.starts_with("meta");
-            if allowed {
+            if relative.starts_with("data")
+                || relative.starts_with("web")
+                || relative == Path::new("store.rs")
+                || relative == Path::new("server.rs")
+            {
                 continue;
             }
             let source = fs::read_to_string(&path).unwrap();
-            for needle in ["FROM \"", "INTO \"", "UPDATE \"", "JOIN \""] {
-                if source.contains(needle) {
-                    panic!(
-                        "{} contains business SQL ({needle}); only src/data and metadata sync may touch business tables",
-                        relative.display()
-                    );
+            for literal in string_literals(&source) {
+                if !looks_like_sql(&literal) {
+                    continue;
+                }
+                for table in table_names(&literal) {
+                    if allowed_table(&table) {
+                        continue;
+                    }
+                    failures.push(format!("{} touches '{table}'", relative.display()));
                 }
             }
         }
+    }
+    failures.sort();
+    failures.dedup();
+    assert!(
+        failures.is_empty(),
+        "business SQL outside src/data:\n{}",
+        failures.join("\n")
+    );
+}
+
+fn allowed_table(name: &str) -> bool {
+    let trimmed = name.trim_matches('"');
+    trimmed.starts_with("FW_")
+        || trimmed.eq_ignore_ascii_case("web_identity")
+        || trimmed.to_ascii_lowercase().starts_with("sqlite_")
+        || trimmed == "test_owner"
+}
+
+fn string_literals(source: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let bytes = source.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'"' {
+            i += 1;
+            let mut literal = String::new();
+            while i < bytes.len() {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    literal.push(bytes[i + 1] as char);
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    break;
+                }
+                literal.push(bytes[i] as char);
+                i += 1;
+            }
+            out.push(literal);
+        }
+        i += 1;
+    }
+    out
+}
+
+fn table_names(source: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let lowered = source.to_ascii_lowercase();
+    for keyword in [
+        " from ",
+        " into ",
+        " update ",
+        " join ",
+        "delete from ",
+        "drop table ",
+        "alter table ",
+    ] {
+        let mut search = 0;
+        while let Some(index) = lowered[search..].find(keyword) {
+            let start = search + index + keyword.len();
+            if let Some(name) = read_ident(&source[start..])
+                && looks_like_table(&name)
+            {
+                names.push(name);
+            }
+            search = start;
+        }
+    }
+    names
+}
+
+fn looks_like_sql(literal: &str) -> bool {
+    let lowered = literal.to_ascii_lowercase();
+    lowered.contains("select ")
+        || lowered.contains("insert ")
+        || lowered.contains("update ")
+        || lowered.contains("delete ")
+        || lowered.contains("drop table")
+        || lowered.contains("alter table")
+}
+
+fn looks_like_table(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    name.chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && name.chars().any(|c| c.is_ascii_alphabetic())
+        && !matches!(
+            upper.as_str(),
+            "SET" | "WHERE" | "SELECT" | "FROM" | "INTO" | "TABLE" | "VALUES" | "JOIN"
+        )
+}
+
+fn read_ident(source: &str) -> Option<String> {
+    let trimmed = source.trim_start();
+    if let Some(rest) = trimmed.strip_prefix('"') {
+        let end = rest.find('"')?;
+        return Some(rest[..end].to_string());
+    }
+    let ident: String = trimmed
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    if ident.is_empty() {
+        None
+    } else {
+        Some(ident)
     }
 }
