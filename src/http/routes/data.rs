@@ -66,21 +66,24 @@ async fn list_records(
     let db_state = state.clone();
     state
         .db(move |db| {
-            let registry = crate::data::live_registry(&db_state.instance.state_dir, db)
-                .map_err(|_| ApiError::internal())?;
-            let crypto = open_crypto(&db_state.instance.state_dir, db).map_err(map_error)?;
-            let grants = PolicyGrants {
-                registry: registry.as_ref(),
-            };
-            let policy = policy(&db_state, &caller, &grants);
-            let engine = Engine::new(db, &registry, &policy, &crypto);
-            let query = parse_list_query(&params).map_err(map_error)?;
-            if query.lookup {
-                let data = engine.lookup(&table, &query).map_err(map_error)?;
-                return Ok(Json(json!({ "data": data })));
-            }
-            let (data, total) = engine.list(&table, &query).map_err(map_error)?;
-            Ok(Json(json!({ "data": data, "total": total })))
+            crate::data::tx::in_transaction(db, |conn| {
+                let registry = crate::data::live_registry(&db_state.instance.state_dir, conn)
+                    .map_err(|_| DataError::Internal)?;
+                let crypto = open_crypto(&db_state.instance.state_dir, conn)?;
+                let grants = PolicyGrants {
+                    registry: registry.as_ref(),
+                };
+                let policy = policy(&db_state, &caller, &grants);
+                let engine = Engine::new(conn, &registry, &policy, &crypto);
+                let query = parse_list_query(&params)?;
+                if query.lookup {
+                    let data = engine.lookup(&table, &query)?;
+                    return Ok(Json(json!({ "data": data })));
+                }
+                let (data, total) = engine.list(&table, &query)?;
+                Ok(Json(json!({ "data": data, "total": total })))
+            })
+            .map_err(map_error)
         })
         .await
 }
@@ -269,16 +272,19 @@ async fn list_filters(
     let db_state = state.clone();
     state
         .db(move |db| {
-            let registry = crate::data::live_registry(&db_state.instance.state_dir, db)
-                .map_err(|_| ApiError::internal())?;
-            let crypto = open_crypto(&db_state.instance.state_dir, db).map_err(map_error)?;
-            let grants = PolicyGrants {
-                registry: registry.as_ref(),
-            };
-            let policy = policy(&db_state, &caller, &grants);
-            let engine = Engine::new(db, &registry, &policy, &crypto);
-            let filters = engine.list_filters(&table).map_err(map_error)?;
-            Ok(Json(json!({ "filters": filters })))
+            crate::data::tx::in_transaction(db, |conn| {
+                let registry = crate::data::live_registry(&db_state.instance.state_dir, conn)
+                    .map_err(|_| DataError::Internal)?;
+                let crypto = open_crypto(&db_state.instance.state_dir, conn)?;
+                let grants = PolicyGrants {
+                    registry: registry.as_ref(),
+                };
+                let policy = policy(&db_state, &caller, &grants);
+                let engine = Engine::new(conn, &registry, &policy, &crypto);
+                engine.list_filters(&table)
+            })
+            .map(|filters| Json(json!({ "filters": filters })))
+            .map_err(map_error)
         })
         .await
 }
@@ -292,19 +298,20 @@ async fn save_filter(
     let db_state = state.clone();
     state
         .db(move |db| {
-            let registry = crate::data::live_registry(&db_state.instance.state_dir, db)
-                .map_err(|_| ApiError::internal())?;
-            let crypto = open_crypto(&db_state.instance.state_dir, db).map_err(map_error)?;
-            let grants = PolicyGrants {
-                registry: registry.as_ref(),
-            };
-            let policy = policy(&db_state, &caller, &grants);
-            let name = body.get("name").and_then(Value::as_str).unwrap_or("");
-            let query = body.get("query").cloned().unwrap_or(json!({}));
-            Engine::new(db, &registry, &policy, &crypto)
-                .save_filter(&table, name, &query)
-                .map_err(map_error)?;
-            Ok(Json(json!({ "ok": true })))
+            crate::data::tx::in_transaction(db, |conn| {
+                let registry = crate::data::live_registry(&db_state.instance.state_dir, conn)
+                    .map_err(|_| DataError::Internal)?;
+                let crypto = open_crypto(&db_state.instance.state_dir, conn)?;
+                let grants = PolicyGrants {
+                    registry: registry.as_ref(),
+                };
+                let policy = policy(&db_state, &caller, &grants);
+                let name = body.get("name").and_then(Value::as_str).unwrap_or("");
+                let query = body.get("query").cloned().unwrap_or(json!({}));
+                Engine::new(conn, &registry, &policy, &crypto).save_filter(&table, name, &query)
+            })
+            .map(|_| Json(json!({ "ok": true })))
+            .map_err(map_error)
         })
         .await
 }
@@ -317,15 +324,36 @@ async fn with_engine<T: Send + 'static>(
     let db_state = state.clone();
     state
         .db(move |db| {
-            let registry = crate::data::live_registry(&db_state.instance.state_dir, db)
-                .map_err(|_| ApiError::internal())?;
-            let crypto = open_crypto(&db_state.instance.state_dir, db).map_err(map_error)?;
-            let grants = PolicyGrants {
-                registry: registry.as_ref(),
-            };
-            let policy = policy(&db_state, &caller, &grants);
-            let engine = Engine::new(db, &registry, &policy, &crypto);
-            work(&engine)
+            if db.is_autocommit() {
+                db.execute_batch("BEGIN IMMEDIATE")
+                    .map_err(|_| ApiError::internal())?;
+            }
+            let result = (|| {
+                let registry = crate::data::live_registry(&db_state.instance.state_dir, db)
+                    .map_err(|_| ApiError::internal())?;
+                let crypto = open_crypto(&db_state.instance.state_dir, db).map_err(map_error)?;
+                let grants = PolicyGrants {
+                    registry: registry.as_ref(),
+                };
+                let policy = policy(&db_state, &caller, &grants);
+                let engine = Engine::new(db, &registry, &policy, &crypto);
+                work(&engine)
+            })();
+            match result {
+                Ok(value) => {
+                    db.execute_batch("COMMIT")
+                        .map_err(|_| ApiError::internal())?;
+                    Ok(value)
+                }
+                Err(error) => {
+                    if error.status == axum::http::StatusCode::NOT_FOUND {
+                        let _ = db.execute_batch("COMMIT");
+                    } else {
+                        let _ = db.execute_batch("ROLLBACK");
+                    }
+                    Err(error)
+                }
+            }
         })
         .await
 }

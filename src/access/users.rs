@@ -133,7 +133,7 @@ pub fn create_user(
     let hash = crypto::hash_password(password)
         .map_err(|_| UserError::invalid("The account could not be created"))?;
     let tx = db
-        .transaction()
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|_| UserError::invalid("The account could not be created"))?;
     tx.execute(
         "INSERT INTO FW_Account(email, display_name, enabled) VALUES(?1, ?2, ?3)",
@@ -226,7 +226,7 @@ pub fn update_user(
         }
     };
     let tx = db
-        .transaction()
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|_| UserError::invalid("The account could not be updated"))?;
     tx.execute(
         "UPDATE FW_Account SET display_name=?1, enabled=?2 WHERE id=?3",
@@ -262,7 +262,7 @@ pub fn delete_user(db: &mut Connection, id: i64) -> Result<(), UserError> {
         ));
     }
     let tx = db
-        .transaction()
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|_| UserError::invalid("The account could not be deleted"))?;
     store::delete_account_sessions(&tx, id)
         .map_err(|_| UserError::invalid("The account could not be deleted"))?;
@@ -316,7 +316,7 @@ pub fn reset_password(db: &mut Connection, id: i64, password: &str) -> Result<()
     let hash = crypto::hash_password(password)
         .map_err(|_| UserError::invalid("The password could not be stored"))?;
     let tx = db
-        .transaction()
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|_| UserError::invalid("The password could not be stored"))?;
     tx.execute(
         "INSERT INTO FW_Credential(account_id, password_hash) VALUES(?1, ?2)
@@ -360,7 +360,7 @@ pub fn change_password(
     let hash = crypto::hash_password(new_password)
         .map_err(|_| UserError::invalid("The password could not be stored"))?;
     let tx = db
-        .transaction()
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|_| UserError::invalid("The password could not be stored"))?;
     tx.execute(
         "UPDATE FW_Credential SET password_hash=?1 WHERE account_id=?2",

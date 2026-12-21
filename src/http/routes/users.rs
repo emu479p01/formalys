@@ -36,22 +36,17 @@ pub fn router() -> Router<AppState> {
         )
 }
 
-async fn require_owner(state: &AppState, caller: &Caller) -> ApiResult<()> {
-    let account_id = caller.account_id;
-    let owner = caller.is_owner;
-    state
-        .db(move |db| {
-            crate::access::record_audit(
-                db,
-                Some(account_id),
-                crate::access::ActorVia::Session,
-                "system",
-                "security.owner",
-                if owner { "success" } else { "denied" },
-            )
-            .map_err(|_| ApiError::internal())
-        })
-        .await?;
+fn require_owner(db: &rusqlite::Connection, caller: &Caller) -> ApiResult<()> {
+    let owner = crate::auth::store::is_owner(db, caller.account_id).unwrap_or(false);
+    crate::access::record_audit(
+        db,
+        Some(caller.account_id),
+        crate::access::ActorVia::Session,
+        "system",
+        "security.owner",
+        if owner { "success" } else { "denied" },
+    )
+    .map_err(|_| ApiError::internal())?;
     if owner {
         Ok(())
     } else {
@@ -68,10 +63,10 @@ fn map_user(error: UserError) -> ApiError {
 }
 
 async fn catalog(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Value>> {
-    require_owner(&state, &caller).await?;
     let db_state = state.clone();
     state
         .db(move |db| {
+            require_owner(db, &caller)?;
             crate::data::ensure_installed(&db_state.instance.state_dir);
             let registry = store_for(&db_state.instance.state_dir)
                 .rebuild(db)
@@ -82,9 +77,9 @@ async fn catalog(State(state): State<AppState>, caller: Caller) -> ApiResult<Jso
 }
 
 async fn list_users(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Value>> {
-    require_owner(&state, &caller).await?;
     state
         .db(move |db| {
+            require_owner(db, &caller)?;
             let data = users::list_users(db).map_err(|_| ApiError::internal())?;
             Ok(Json(json!({ "data": data })))
         })
@@ -96,11 +91,11 @@ async fn create_user(
     caller: Caller,
     Json(body): Json<Value>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
-    require_owner(&state, &caller).await?;
     let db_state = state.clone();
     let actor = caller.email.clone();
     state
         .db(move |db| {
+            require_owner(db, &caller)?;
             crate::data::ensure_installed(&db_state.instance.state_dir);
             let registry = store_for(&db_state.instance.state_dir)
                 .rebuild(db)
@@ -117,11 +112,11 @@ async fn update_user(
     Path(id): Path<i64>,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
-    require_owner(&state, &caller).await?;
     let db_state = state.clone();
     let actor = caller.email.clone();
     state
         .db(move |db| {
+            require_owner(db, &caller)?;
             crate::data::ensure_installed(&db_state.instance.state_dir);
             let registry = store_for(&db_state.instance.state_dir)
                 .rebuild(db)
@@ -138,9 +133,9 @@ async fn delete_user(
     caller: Caller,
     Path(id): Path<i64>,
 ) -> ApiResult<Json<Value>> {
-    require_owner(&state, &caller).await?;
     state
         .db(move |db| {
+            require_owner(db, &caller)?;
             users::delete_user(db, id).map_err(map_user)?;
             Ok(Json(json!({ "ok": true })))
         })
@@ -152,9 +147,9 @@ async fn unlock_user(
     caller: Caller,
     Path(id): Path<i64>,
 ) -> ApiResult<Json<Value>> {
-    require_owner(&state, &caller).await?;
     state
         .db(move |db| {
+            require_owner(db, &caller)?;
             users::unlock_user(db, id).map_err(map_user)?;
             Ok(Json(json!({ "ok": true })))
         })
@@ -167,7 +162,6 @@ async fn reset_password(
     Path(id): Path<i64>,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
-    require_owner(&state, &caller).await?;
     let password = body
         .get("newPassword")
         .and_then(Value::as_str)
@@ -175,6 +169,7 @@ async fn reset_password(
         .to_string();
     state
         .db(move |db| {
+            require_owner(db, &caller)?;
             users::reset_password(db, id, &password).map_err(map_user)?;
             Ok(Json(json!({ "ok": true })))
         })
@@ -182,9 +177,9 @@ async fn reset_password(
 }
 
 async fn customize_review(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Value>> {
-    require_owner(&state, &caller).await?;
     state
         .db(move |db| {
+            require_owner(db, &caller)?;
             let data = users::customize_review(db).map_err(|_| ApiError::internal())?;
             Ok(Json(json!({ "data": data })))
         })
@@ -195,9 +190,9 @@ async fn access_revocations(
     State(state): State<AppState>,
     caller: Caller,
 ) -> ApiResult<Json<Value>> {
-    require_owner(&state, &caller).await?;
     state
         .db(move |db| {
+            require_owner(db, &caller)?;
             let data = users::access_revocations(db).map_err(|_| ApiError::internal())?;
             Ok(Json(json!({ "data": data })))
         })

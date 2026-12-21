@@ -1113,5 +1113,29 @@ async fn h5_row_scope_and_line_updates_are_enforced() {
     assert_eq!(remaining, order_a["id"].as_i64().unwrap());
 }
 
+#[test]
+fn h7_initialize_sets_busy_timeout() {
+    let dir = std::env::temp_dir().join(format!(
+        "formalys-busy-{:032x}",
+        getrandom::u64().unwrap()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let db = schema::initialize(
+        &dir.join("web.db"),
+        schema::Instance {
+            name: "test",
+            environment: "DEV",
+            origin: ORIGIN,
+        },
+        |_| Ok(()),
+    )
+    .unwrap();
+    let timeout: i64 = db
+        .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(timeout, 5000);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[allow(dead_code)]
 fn _keep(_: OwnerOnlyGrants) {}

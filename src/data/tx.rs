@@ -28,7 +28,11 @@ pub fn nested<T>(
                 Ok(value)
             }
             Err(error) => {
-                let _ = db.execute_batch("ROLLBACK");
+                if matches!(error, DataError::Forbidden) {
+                    let _ = db.execute_batch("COMMIT");
+                } else {
+                    let _ = db.execute_batch("ROLLBACK");
+                }
                 Err(error)
             }
         }

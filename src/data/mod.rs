@@ -12,7 +12,7 @@ pub mod sync;
 pub mod tx;
 
 use crate::meta::store_for;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
@@ -31,10 +31,20 @@ pub fn live_registry(
     let _ = db.busy_timeout(std::time::Duration::from_millis(5000));
     let store = store_for(state_dir);
     let snapshot = store.snapshot();
-    if snapshot.revision().is_empty() {
-        store
+    let db_revision: i64 = db
+        .query_row("SELECT revision FROM FW_Revision WHERE id=1", [], |row| {
+            row.get(0)
+        })
+        .unwrap_or(0);
+    let seen = SEEN_REVISION.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = seen.lock().unwrap_or_else(|err| err.into_inner());
+    let stale = guard.get(state_dir).copied() != Some(db_revision);
+    if snapshot.revision().is_empty() || stale {
+        let rebuilt = store
             .rebuild(db)
-            .map_err(|_| "The metadata registry could not be loaded".into())
+            .map_err(|_| "The metadata registry could not be loaded".to_string())?;
+        guard.insert(state_dir.to_path_buf(), db_revision);
+        Ok(rebuilt)
     } else {
         Ok(snapshot)
     }
@@ -42,6 +52,7 @@ pub fn live_registry(
 pub use tx::{in_transaction, nested};
 
 static INSTALLED: OnceLock<Mutex<HashSet<std::path::PathBuf>>> = OnceLock::new();
+static SEEN_REVISION: OnceLock<Mutex<HashMap<std::path::PathBuf, i64>>> = OnceLock::new();
 
 /// Register the table-sync hook for this instance once per process.
 pub fn ensure_installed(state_dir: &Path) {
