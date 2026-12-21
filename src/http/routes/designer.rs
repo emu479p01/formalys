@@ -43,6 +43,7 @@ pub fn router() -> Router<AppState> {
             post(validate_change_set),
         )
         .route("/api/designer/change-sets/apply", post(apply_change_set))
+        .route("/api/designer/orphans", get(list_orphans))
         .route("/api/designer/orphans/{table}/purge", post(purge_orphan))
         .route(
             "/api/designer/artifacts/{kind}/{name}",
@@ -1378,6 +1379,48 @@ struct PurgeBody {
     confirmation: Option<String>,
 }
 
+async fn list_orphans(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Value>> {
+    let db_state = state.clone();
+    state
+        .db(move |db| {
+            if !caller.is_owner {
+                return Err(ApiError::forbidden());
+            }
+            if db_state.instance.environment != crate::access::Environment::Dev {
+                return Err(ApiError::forbidden());
+            }
+            let mut stmt =
+                db.prepare("SELECT name, app, recorded_at FROM FW_OrphanTable ORDER BY name")?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })?;
+            let mut orphans = Vec::new();
+            for row in rows {
+                let (name, app, recorded_at) = row?;
+                let row_count: i64 = if is_table_ident(&name) {
+                    db.query_row(&format!("SELECT count(*) FROM \"{name}\""), [], |count| {
+                        count.get(0)
+                    })
+                    .unwrap_or(0)
+                } else {
+                    0
+                };
+                orphans.push(json!({
+                    "name": name,
+                    "app": app,
+                    "recordedAt": recorded_at,
+                    "rowCount": row_count,
+                }));
+            }
+            Ok(Json(json!({ "orphans": orphans })))
+        })
+        .await
+}
+
 async fn purge_orphan(
     State(state): State<AppState>,
     caller: Caller,
@@ -1399,18 +1442,28 @@ async fn purge_orphan(
                     "Framework tables cannot be purged",
                 ));
             }
-            let stored = store(&db_state).load(db)?;
+            if body.confirmation.as_deref() != Some(table.as_str()) {
+                return Err(ApiError::invalid(
+                    "confirmation",
+                    format!("Type '{table}' to confirm permanent data deletion"),
+                ));
+            }
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let stored = store(&db_state).load(&tx)?;
             if stored.iter().any(|artifact| {
                 artifact.get("kind").and_then(Value::as_str) == Some("table")
-                    && artifact.get("name").and_then(Value::as_str) == Some(table.as_str())
+                    && artifact
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .is_some_and(|name| name.eq_ignore_ascii_case(&table))
             }) {
                 return Err(ApiError::conflict(
                     "active",
                     "The table is still active metadata and cannot be purged",
                 ));
             }
-            let orphaned: i64 = db.query_row(
-                "SELECT count(*) FROM FW_OrphanTable WHERE name = ?1",
+            let orphaned: i64 = tx.query_row(
+                "SELECT count(*) FROM FW_OrphanTable WHERE name = ?1 COLLATE NOCASE",
                 [&table],
                 |row| row.get(0),
             )?;
@@ -1420,20 +1473,16 @@ async fn purge_orphan(
                     "Only recorded orphan tables can be purged",
                 ));
             }
-            if body.confirmation.as_deref() != Some(table.as_str()) {
-                return Err(ApiError::invalid(
-                    "confirmation",
-                    format!("Type '{table}' to confirm permanent data deletion"),
-                ));
-            }
-            let tx = db.transaction()?;
             let app: Option<String> = tx.query_row(
-                "SELECT app FROM FW_OrphanTable WHERE name = ?1",
+                "SELECT app FROM FW_OrphanTable WHERE name = ?1 COLLATE NOCASE",
                 [&table],
                 |row| row.get(0),
             )?;
             tx.execute(&format!("DROP TABLE IF EXISTS \"{table}\""), [])?;
-            tx.execute("DELETE FROM FW_OrphanTable WHERE name = ?1", [&table])?;
+            tx.execute(
+                "DELETE FROM FW_OrphanTable WHERE name = ?1 COLLATE NOCASE",
+                [&table],
+            )?;
             tx.execute(
                 "INSERT INTO FW_Audit(account_id, app, operation, revision, outcome) VALUES(?1, ?2, 'metadata.purge', (SELECT revision FROM FW_Revision WHERE id=1), 'success')",
                 rusqlite::params![caller.account_id, app],
@@ -1451,9 +1500,9 @@ fn is_table_ident(name: &str) -> bool {
 }
 
 fn is_protected_table(name: &str) -> bool {
-    name.starts_with("FW_")
+    name.len() >= 3 && name[..3].eq_ignore_ascii_case("fw_")
         || name.eq_ignore_ascii_case("web_identity")
-        || name.starts_with("sqlite_")
+        || name.len() >= 7 && name[..7].eq_ignore_ascii_case("sqlite_")
 }
 
 fn apply_candidate(

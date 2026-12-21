@@ -1065,3 +1065,95 @@ async fn designer_audit_records_updates_and_redacts_secrets() {
         .unwrap();
     assert!(owner_reads > 0);
 }
+
+#[tokio::test]
+async fn apply_rebuilds_stale_before_snapshot_and_purge_is_case_insensitive() {
+    let h = harness("DEV");
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(sales_app()),
+    )
+    .await;
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(sales_table()),
+    )
+    .await;
+    let db_path = h.dir.join("web.db");
+    let mut db = rusqlite::Connection::open(&db_path).unwrap();
+    db.execute(
+        "INSERT INTO FW_Artifact(kind, name, app, model, layer, json) VALUES('table','SALES_Order','sales','Custom','CUS', ?1)",
+        [json!({"kind":"table","name":"SALES_Order","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"}]}).to_string()],
+    )
+    .unwrap();
+    let stored = store_for(&h.dir).load(&db).unwrap();
+    let change = json!({
+        "version": 1,
+        "baseRevision": formalys::meta::metadata_revision(&stored),
+        "source": "designer",
+        "operations": [{"op":"upsert","kind":"table","name":"SALES_Note","artifact":{"kind":"table","name":"SALES_Note","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"}]}}]
+    });
+    let preview = formalys::meta::preview_change_set(&stored, &change, true);
+    assert!(preview.valid, "{:?}", preview.registry_errors);
+    struct BeforeHook;
+    impl ApplyHook for BeforeHook {
+        fn apply(
+            &self,
+            _tx: &Transaction<'_>,
+            before: &Registry,
+            _after: &Registry,
+        ) -> Result<(), String> {
+            if before.table("SALES_Order").is_none() {
+                return Err("stale before snapshot".into());
+            }
+            Ok(())
+        }
+    }
+    store_for(&h.dir).register_hook(Arc::new(BeforeHook));
+    store_for(&h.dir)
+        .apply(&mut db, 1, "designer", &change, &preview)
+        .expect("apply should rebuild before from stored artifacts");
+
+    send(
+        &h.app,
+        "DELETE",
+        "/api/designer/artifacts/table/SALES_Customer",
+        Some(owner()),
+        None,
+    )
+    .await;
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/designer/orphans/fw_account/purge",
+        Some(owner()),
+        Some(json!({"confirmation":"fw_account"})),
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK, "{body}");
+    let accounts: i64 = db
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='FW_Account'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(accounts, 1);
+
+    let (status, listed) = send(&h.app, "GET", "/api/designer/orphans", Some(owner()), None).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert!(
+        listed["orphans"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["name"] == "SALES_Customer" && item["app"] == "sales"),
+        "{listed}"
+    );
+}

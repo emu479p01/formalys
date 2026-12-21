@@ -205,7 +205,7 @@ impl MetaStore {
         preview: &ChangeSetPreview,
     ) -> Result<String, ApplyError> {
         self.ensure_loaded(db).map_err(ApplyError::Registry)?;
-        let before = self.snapshot();
+        let mut before = self.snapshot();
         let after = build_registry(&preview.candidate_artifacts).map_err(ApplyError::Registry)?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -213,6 +213,13 @@ impl MetaStore {
         let stored = load_artifacts(&tx).map_err(ApplyError::Database)?;
         if super::changeset::metadata_revision(&stored) != preview.base_revision {
             return Err(ApplyError::StaleRevision);
+        }
+        if before.revision() != preview.base_revision {
+            before = if stored.is_empty() {
+                Arc::new(Registry::empty())
+            } else {
+                Arc::new(build_registry(&stored).map_err(ApplyError::Registry)?)
+            };
         }
         persist_artifacts(&tx, &preview.candidate_artifacts).map_err(ApplyError::Database)?;
         record_orphans(&tx, preview).map_err(ApplyError::Database)?;
@@ -272,9 +279,15 @@ fn load_artifacts(db: &Connection) -> rusqlite::Result<Vec<Value>> {
     let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
     let mut artifacts = Vec::new();
     for row in rows {
-        if let Ok(value) = serde_json::from_str(&row?) {
-            artifacts.push(value);
-        }
+        let json = row?;
+        let value = serde_json::from_str(&json).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                0,
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        })?;
+        artifacts.push(value);
     }
     Ok(artifacts)
 }
