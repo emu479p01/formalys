@@ -200,7 +200,8 @@ async fn delete_under_another_kind_does_not_remove_executable() {
 async fn customizer_can_apply_plain_change_set_when_executables_exist() {
     let h = harness();
     seed(&h).await;
-    let (status, snapshot) = send(&h.app, "GET", "/api/designer/snapshot", customizer(), None).await;
+    let (status, snapshot) =
+        send(&h.app, "GET", "/api/designer/snapshot", customizer(), None).await;
     assert_eq!(status, StatusCode::OK, "{snapshot}");
     let change = json!({
         "version": 1,

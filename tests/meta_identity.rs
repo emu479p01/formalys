@@ -43,7 +43,11 @@ fn higher_layer_replaces_same_report_name() {
     ]);
     let registry = registry.expect("higher layer report should replace the lower layer");
     assert_eq!(
-        registry.report("SALES_CustomerReport").unwrap().label.as_deref(),
+        registry
+            .report("SALES_CustomerReport")
+            .unwrap()
+            .label
+            .as_deref(),
         Some("Custom report")
     );
 }
