@@ -43,8 +43,22 @@ impl AppState {
         work: impl FnOnce(&mut Connection) -> ApiResult<T> + Send + 'static,
     ) -> ApiResult<T> {
         let writer = self.writer.clone();
+        let meta = self.meta.clone();
         tokio::task::spawn_blocking(move || {
-            let mut db = writer.lock().unwrap_or_else(|err| err.into_inner());
+            let mut db = match writer.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => {
+                    writer.clear_poison();
+                    let guard = poisoned.into_inner();
+                    if !guard.is_autocommit() {
+                        guard
+                            .execute_batch("ROLLBACK")
+                            .map_err(|_| ApiError::internal())?;
+                    }
+                    let _ = meta.rebuild(&guard);
+                    guard
+                }
+            };
             work(&mut db)
         })
         .await
