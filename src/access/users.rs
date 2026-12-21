@@ -394,13 +394,25 @@ struct AppGrantIn {
 
 fn validate_assignments(registry: &Registry, body: &Value) -> Result<Assignments, UserError> {
     let mut roles = Vec::new();
+    if let Some(value) = body.get("roles")
+        && !value.is_array()
+    {
+        return Err(UserError::invalid("roles must be an array of names"));
+    }
+    if let Some(value) = body.get("appAccess")
+        && !value.is_array()
+    {
+        return Err(UserError::invalid("appAccess must be an array"));
+    }
     for role in body
         .get("roles")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(Value::as_str)
     {
+        let Some(role) = role.as_str() else {
+            return Err(UserError::invalid("roles must be an array of names"));
+        };
         if registry.role(role).is_none() {
             return Err(UserError::invalid(format!("Unknown role '{role}'")));
         }

@@ -273,19 +273,18 @@ async fn removing_a_role_extension_changes_the_next_request() {
     assert_eq!(status, StatusCode::OK);
     send(
         &h.app,
+        "PUT",
+        "/api/designer/artifacts/privilege/SALES_Read",
+        Some(owner()),
+        Some(json!({"kind":"privilege","name":"SALES_Read","app":"sales","model":"Custom","layer":"CUS","tablePermissions":[{"table":"SALES_Customer","read":false}],"forms":["SALES_CustomerForm"]})),
+    )
+    .await;
+    send(
+        &h.app,
         "DELETE",
         "/api/designer/artifacts/roleExtension/SALES_Role_Extension",
         Some(owner()),
         None,
-    )
-    .await;
-    // Base role still grants read through SALES_Read. Drop the base duty privilege instead.
-    send(
-        &h.app,
-        "PATCH",
-        &format!("/api/system/security/users/{}", created["id"]),
-        Some(owner()),
-        Some(json!({"roles":[]})),
     )
     .await;
     let (status, body) = send(
@@ -658,6 +657,132 @@ async fn h4_delete_invited_user_and_record_full_revocation() {
         )
         .unwrap();
     assert_eq!(revoked, 1);
+}
+
+#[tokio::test]
+async fn m4_session_revocation_t10_and_malformed_assignments() {
+    let h = harness();
+    seed_sales(&h).await;
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"app","name":"stock","models":[{"name":"Custom","layer":"CUS"}]})),
+    )
+    .await;
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"table","name":"STOCK_Item","app":"stock","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"}]})),
+    )
+    .await;
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"privilege","name":"STOCK_All","app":"stock","model":"Custom","layer":"CUS","tablePermissions":[{"table":"STOCK_Item","read":true}]})),
+    )
+    .await;
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"role","name":"STOCK_Role","app":"stock","model":"Custom","layer":"CUS","privileges":["STOCK_All"]})),
+    )
+    .await;
+    let (_, created) = send(
+        &h.app,
+        "POST",
+        "/api/system/security/users",
+        Some(owner()),
+        Some(json!({
+            "email":"member@example.test",
+            "password":"member-password-12",
+            "roles":["SALES_Role","STOCK_Role"],
+            "appAccess":[
+                {"appName":"sales","canOpen":true,"canCustomize":false},
+                {"appName":"stock","canOpen":true,"canCustomize":false}
+            ]
+        })),
+    )
+    .await;
+    let member = Caller {
+        account_id: created["id"].as_i64().unwrap(),
+        email: "member@example.test".into(),
+        is_owner: false,
+        signed_in_at: 1,
+    };
+    let (status, _) = send(&h.app, "GET", "/api/data/SALES_Customer", Some(member.clone()), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = send(&h.app, "GET", "/api/data/STOCK_Item", Some(member.clone()), None).await;
+    assert_eq!(status, StatusCode::OK);
+    send(
+        &h.app,
+        "PATCH",
+        &format!("/api/system/security/users/{}", created["id"]),
+        Some(owner()),
+        Some(json!({"appAccess":[{"appName":"sales","canOpen":true,"canCustomize":false}]})),
+    )
+    .await;
+    let (status, body) = send(&h.app, "GET", "/api/data/STOCK_Item", Some(member.clone()), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (status, draft) = send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Customer/drafts",
+        Some(member.clone()),
+        Some(json!({"name":"A"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{draft}");
+    send(
+        &h.app,
+        "PATCH",
+        &format!("/api/system/security/users/{}", created["id"]),
+        Some(owner()),
+        Some(json!({"appAccess":[]})),
+    )
+    .await;
+    let token = draft["token"].as_str().unwrap();
+    let (status, saved) = send(
+        &h.app,
+        "POST",
+        &format!("/api/data/SALES_Customer/drafts/{token}/save"),
+        Some(member),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{saved}");
+    let hash = formalys::auth::crypto::hash_password("member-password-12").unwrap();
+    rusqlite::Connection::open(h.dir.join("web.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO FW_Credential(account_id, password_hash) VALUES(?1, ?2)
+             ON CONFLICT(account_id) DO UPDATE SET password_hash=excluded.password_hash",
+            rusqlite::params![created["id"].as_i64().unwrap(), hash],
+        )
+        .ok();
+    let (status, bad) = send(
+        &h.app,
+        "POST",
+        "/api/system/security/users",
+        Some(owner()),
+        Some(json!({
+            "email":"bad@example.test",
+            "password":"member-password-12",
+            "roles":"SALES_Role"
+        })),
+    )
+    .await;
+    assert!(
+        status == StatusCode::BAD_REQUEST || status == StatusCode::UNPROCESSABLE_ENTITY,
+        "{bad}"
+    );
 }
 
 #[tokio::test]
