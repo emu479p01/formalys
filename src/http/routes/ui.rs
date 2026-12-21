@@ -11,8 +11,7 @@ use axum::{
     routing::get,
 };
 
-const STRICT_CSP: &str =
-    "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'";
+const STRICT_CSP: &str = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'";
 
 const SHELL_HTML: &str = include_str!("../../../web/shell.html");
 
@@ -228,7 +227,8 @@ mod tests {
 
     #[tokio::test]
     async fn serves_shell_for_page_urls_with_strict_csp_and_leaves_api_404() {
-        let dir = std::env::temp_dir().join(format!("formalys-ui-{:016x}", getrandom::u64().unwrap()));
+        let dir =
+            std::env::temp_dir().join(format!("formalys-ui-{:016x}", getrandom::u64().unwrap()));
         std::fs::create_dir(&dir).unwrap();
         let router = test_app(&dir);
 
@@ -259,14 +259,20 @@ mod tests {
                 .unwrap();
             let res = router.clone().oneshot(req).await.unwrap();
             assert_eq!(res.status(), StatusCode::OK, "expected 200 for {path}");
-            assert_eq!(res.headers()[header::CONTENT_TYPE], "text/html; charset=utf-8");
+            assert_eq!(
+                res.headers()[header::CONTENT_TYPE],
+                "text/html; charset=utf-8"
+            );
             assert_eq!(res.headers()[header::CONTENT_SECURITY_POLICY], STRICT_CSP);
             assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
             assert_eq!(res.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
             assert_eq!(res.headers()[header::REFERRER_POLICY], "no-referrer");
             let body = axum::body::to_bytes(res.into_body(), 16_384).await.unwrap();
             let html = std::str::from_utf8(&body).unwrap();
-            assert!(html.contains("/ui/core/app.js"), "shell missing entrypoint for {path}");
+            assert!(
+                html.contains("/ui/core/app.js"),
+                "shell missing entrypoint for {path}"
+            );
         }
 
         // Static assets resolve cleanly
@@ -308,7 +314,11 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(res.status(), StatusCode::NOT_FOUND, "expected 404 for {missing}");
+            assert_eq!(
+                res.status(),
+                StatusCode::NOT_FOUND,
+                "expected 404 for {missing}"
+            );
         }
 
         std::fs::remove_dir_all(dir).unwrap();
@@ -317,10 +327,22 @@ mod tests {
     #[test]
     fn shell_and_assets_have_no_inline_code_or_external_cdns_and_all_imports_exist() {
         // Strict CSP checks on shell HTML
-        assert!(!SHELL_HTML.contains("<style"), "inline <style> is forbidden");
-        assert!(!SHELL_HTML.contains("style="), "inline style attribute is forbidden");
-        assert!(!SHELL_HTML.contains("http://"), "external HTTP reference is forbidden");
-        assert!(!SHELL_HTML.contains("https://"), "external HTTPS CDN reference is forbidden");
+        assert!(
+            !SHELL_HTML.contains("<style"),
+            "inline <style> is forbidden"
+        );
+        assert!(
+            !SHELL_HTML.contains("style="),
+            "inline style attribute is forbidden"
+        );
+        assert!(
+            !SHELL_HTML.contains("http://"),
+            "external HTTP reference is forbidden"
+        );
+        assert!(
+            !SHELL_HTML.contains("https://"),
+            "external HTTPS CDN reference is forbidden"
+        );
         assert!(
             SHELL_HTML.contains(r#"<script type="module" src="/ui/core/app.js"></script>"#),
             "shell must load native ES module entrypoint"

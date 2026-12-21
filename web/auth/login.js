@@ -190,7 +190,7 @@ export function renderLoginView({ state, route, variant = 'login', onChangeLocal
   }
 
   cardChildren.push(
-    el('p', { className: 'field-hint' }, [
+    el('p', { className: 'auth-footer-link' }, [
       `${t('ui.auth.haveInvite')} `,
       el('a', {
         href: '/invite',

@@ -316,7 +316,7 @@ a:hover {
   border-radius: var(--radius-sm);
   font-size: 13px;
   color: var(--text);
-  max-width: 240px;
+  max-width: 360px;
 }
 
 .account-email {
@@ -900,6 +900,13 @@ a:hover {
   margin: 0 0 20px;
   color: var(--muted);
   font-size: 14px;
+}
+
+.auth-footer-link {
+  margin: 16px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+  text-align: center;
 }
 
 .context-strip {

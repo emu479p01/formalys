@@ -141,7 +141,7 @@ export function renderInviteView({ state, route, onChangeLocale, onNavigate }) {
         text: isLocal ? t('ui.auth.inviteSubtitleLocal') : t('ui.auth.inviteSubtitleSso'),
       }),
       form,
-      el('p', { className: 'field-hint' }, [
+      el('p', { className: 'auth-footer-link' }, [
         el('a', { href: '/login', 'data-nav': 'true', text: t('ui.auth.backToSignIn') }),
       ]),
     ],
