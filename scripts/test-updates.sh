@@ -216,7 +216,7 @@ code=$(p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" \
   -H 'Content-Type: application/json' \
   --data "{\"version\":\"1.0.0\",\"if_current\":\"$b\",\"confirm\":true}" \
   "$FORMALYS_ORIGIN/api/updates/rollback")
-[[ $code == 202 ]] || p2_die "browser rollback failed ($code)"
+[[ $code == 202 ]] || { cat "$work/rollback.json" >&2; p2_die "browser rollback failed ($code)"; }
 ready=0
 for _ in $(seq 1 80); do
   if p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" -o /dev/null "$FORMALYS_ORIGIN/api/health" 2>/dev/null; then
