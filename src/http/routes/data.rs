@@ -20,10 +20,17 @@ pub fn router() -> Router<AppState> {
             get(list_filters).post(save_filter),
         )
         .route("/api/data/{table}", get(list_records).post(create_record))
+        .route("/api/data/{table}/export", get(pending_unbuilt))
+        .route("/api/data/{table}/import/preview", post(pending_unbuilt))
+        .route("/api/data/{table}/import/commit", post(pending_unbuilt))
         .route(
             "/api/data/{table}/{id}",
             get(get_record).patch(update_record).delete(delete_record),
         )
+}
+
+async fn pending_unbuilt() -> crate::http::error::ApiError {
+    crate::http::error::ApiError::not_found()
 }
 
 fn parse_id(raw: &str) -> ApiResult<i64> {

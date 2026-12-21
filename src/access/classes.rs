@@ -225,4 +225,180 @@ const ROUTES: &[RouteDecl] = &[
     pending("GET", "/api/system/info", AccessClass::Owner),
     pending("GET", "/api/system/backup/export", AccessClass::Owner),
     pending("POST", "/api/system/backup/restore", AccessClass::Owner),
+    pending("GET", "/api/v1/ai/schemas/artifact", AccessClass::SignedIn),
+    pending("GET", "/api/v1/ai/schemas/change-set", AccessClass::SignedIn),
+    pending("GET", "/api/v1/ai/workspace", AccessClass::SignedIn),
+    pending("POST", "/api/v1/ai/change-sets/validate", AccessClass::SignedIn),
+    pending("POST", "/api/v1/ai/proposals", AccessClass::SignedIn),
+    pending("GET", "/api/designer/ai-proposals", AccessClass::AppDesign),
+    pending(
+        "POST",
+        "/api/designer/ai-proposals/{id}/approve",
+        AccessClass::AppDesign,
+    ),
+    pending(
+        "POST",
+        "/api/designer/ai-proposals/{id}/reject",
+        AccessClass::AppDesign,
+    ),
+    pending(
+        "DELETE",
+        "/api/designer/ai-proposals/{id}",
+        AccessClass::AppDesign,
+    ),
+    pending("GET", "/api/system/app-data", AccessClass::Owner),
+    pending("GET", "/api/system/app-data/{app}/export", AccessClass::Owner),
+    pending(
+        "POST",
+        "/api/system/app-data/{app}/import/preview",
+        AccessClass::Owner,
+    ),
+    pending(
+        "POST",
+        "/api/system/app-data/{app}/import/replace",
+        AccessClass::Owner,
+    ),
+    pending("DELETE", "/api/system/app-data/{app}", AccessClass::Owner),
+    pending("GET", "/api/system/apps-models", AccessClass::Owner),
+    pending("PUT", "/api/system/licenses/customer", AccessClass::Owner),
+    pending("POST", "/api/system/licenses/vendors", AccessClass::Owner),
+    pending("POST", "/api/system/licenses/import", AccessClass::Owner),
+    pending("GET", "/api/system/archive/policies", AccessClass::Owner),
+    pending("GET", "/api/system/data-jobs", AccessClass::Owner),
+    pending(
+        "PUT",
+        "/api/system/archive/policies/{entity}",
+        AccessClass::Owner,
+    ),
+    pending(
+        "DELETE",
+        "/api/system/archive/policies/{entity}",
+        AccessClass::Owner,
+    ),
+    pending(
+        "GET",
+        "/api/system/archive/{entity}/preview",
+        AccessClass::Owner,
+    ),
+    pending(
+        "POST",
+        "/api/system/archive/{entity}/run",
+        AccessClass::Owner,
+    ),
+    pending("GET", "/api/system/archive/documents", AccessClass::Owner),
+    pending(
+        "GET",
+        "/api/system/archive/documents/{archiveId}",
+        AccessClass::Owner,
+    ),
+    pending(
+        "GET",
+        "/api/system/archive/documents/{archiveId}/files/{attachmentId}",
+        AccessClass::Owner,
+    ),
+    pending(
+        "POST",
+        "/api/system/archive/documents/{archiveId}/restore",
+        AccessClass::Owner,
+    ),
+    pending("GET", "/api/system/storage", AccessClass::Owner),
+    pending(
+        "POST",
+        "/api/attachments/{table}/{id}/file",
+        AccessClass::AppData,
+    ),
+    pending(
+        "POST",
+        "/api/attachments/{table}/{id}/note",
+        AccessClass::AppData,
+    ),
+    pending(
+        "POST",
+        "/api/attachments/{table}/{id}/url",
+        AccessClass::AppData,
+    ),
+    pending(
+        "GET",
+        "/api/attachments/{attachmentId}/download",
+        AccessClass::AppData,
+    ),
+    pending(
+        "GET",
+        "/api/attachments/{attachmentId}/preview",
+        AccessClass::AppData,
+    ),
+    pending("DELETE", "/api/attachments/{attachmentId}", AccessClass::AppData),
+    pending(
+        "POST",
+        "/api/data-entities/{name}/import/preview",
+        AccessClass::AppData,
+    ),
+    pending(
+        "POST",
+        "/api/data-entities/{name}/import/commit",
+        AccessClass::AppData,
+    ),
+    pending(
+        "GET",
+        "/api/data-entities/jobs/{jobId}/errors",
+        AccessClass::AppData,
+    ),
+    pending(
+        "GET",
+        "/api/designer/packages/model/{app}/{model}/export",
+        AccessClass::AppDesign,
+    ),
+    pending(
+        "POST",
+        "/api/designer/packages/models/{app}/export",
+        AccessClass::AppDesign,
+    ),
+    pending("GET", "/api/fonts", AccessClass::SignedIn),
+    pending("GET", "/api/system/fonts/settings", AccessClass::Owner),
+    pending("PUT", "/api/system/fonts/settings", AccessClass::Owner),
+    pending("GET", "/api/system/fonts/catalog", AccessClass::Owner),
+    pending(
+        "POST",
+        "/api/system/fonts/{family}/install",
+        AccessClass::Owner,
+    ),
+    pending("DELETE", "/api/system/fonts/{family}", AccessClass::Owner),
+    pending("GET", "/api/fonts/{family}/{variant}", AccessClass::SignedIn),
+    pending("GET", "/api/system/integrations/smtp", AccessClass::Owner),
+    pending("PUT", "/api/system/integrations/smtp", AccessClass::Owner),
+    pending(
+        "POST",
+        "/api/system/integrations/smtp/verify",
+        AccessClass::Owner,
+    ),
+    pending(
+        "POST",
+        "/api/system/integrations/smtp/test",
+        AccessClass::Owner,
+    ),
+    pending("GET", "/api/navigation/preferences", AccessClass::SignedIn),
+    pending("POST", "/api/navigation/recent", AccessClass::SignedIn),
+    pending(
+        "PUT",
+        "/api/navigation/favorites/{menuName}/{itemId}",
+        AccessClass::SignedIn,
+    ),
+    pending("GET", "/api/system/update/latest", AccessClass::Owner),
+    pending("GET", "/api/system/update/status", AccessClass::Owner),
+    pending("POST", "/api/system/update", AccessClass::Owner),
+    pending("POST", "/api/system/backup/validate", AccessClass::Owner),
+    pending("POST", "/api/system/backup/restore/preview", AccessClass::Owner),
+    pending("GET", "/api/system/backup/restore/status", AccessClass::Owner),
+    pending(
+        "GET",
+        "/api/system/data-validation-report",
+        AccessClass::Owner,
+    ),
 ];
+
+/// Pending routes are mounted as 404 so an owner cannot reach an unbuilt handler.
+pub fn pending_routes() -> impl Iterator<Item = &'static RouteDecl> {
+    ROUTES
+        .iter()
+        .filter(|route| route.status == RouteStatus::Pending)
+}

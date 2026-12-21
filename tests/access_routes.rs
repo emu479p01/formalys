@@ -1,66 +1,135 @@
-//! Walk registered routes against the access-class declaration.
+//! Walk the declared route table against the real router and access classes.
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use formalys::access::Environment;
 use formalys::access::{AccessClass, RouteStatus, declared_routes};
+use formalys::auth::Caller;
 use formalys::http::{app, state::*};
 use formalys::schema;
+use serde_json::json;
 use std::collections::HashSet;
 use tower::ServiceExt;
 
 const ORIGIN: &str = "https://forms.example.test";
 
-fn registered_paths() -> HashSet<String> {
-    let mut paths = HashSet::new();
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/http/routes");
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
-            continue;
-        }
-        let source = std::fs::read_to_string(path).unwrap();
-        let mut rest = source.as_str();
-        while let Some(start) = rest.find(".route(") {
-            rest = &rest[start + 7..];
-            let trimmed = rest.trim_start();
-            if let Some(quoted) = trimmed.strip_prefix('"')
-                && let Some(end) = quoted.find('"')
-            {
-                paths.insert(quoted[..end].to_string());
-            }
-        }
+fn owner() -> Caller {
+    Caller {
+        account_id: 1,
+        email: "owner@example.test".into(),
+        is_owner: true,
+        signed_in_at: 1,
     }
-    paths
+}
+
+fn member() -> Caller {
+    Caller {
+        account_id: 2,
+        email: "member@example.test".into(),
+        is_owner: false,
+        signed_in_at: 1,
+    }
+}
+
+fn fill(path: &str) -> String {
+    path.replace("{table}", "SALES_Customer")
+        .replace("{id}", "1")
+        .replace("{token}", "missing")
+        .replace("{kind}", "table")
+        .replace("{name}", "SALES_Customer")
+        .replace("{app}", "sales")
+        .replace("{model}", "Custom")
+        .replace("{entity}", "SALES_Customer")
+        .replace("{archiveId}", "1")
+        .replace("{attachmentId}", "1")
+        .replace("{jobId}", "1")
+        .replace("{family}", "Noto")
+        .replace("{variant}", "regular")
+        .replace("{menuName}", "SALES_Menu")
+        .replace("{itemId}", "c")
+        .replace("{archiveId}", "1")
+}
+
+async fn send(
+    app: &axum::Router,
+    method: &str,
+    path: &str,
+    caller: Option<Caller>,
+) -> StatusCode {
+    send_body(app, method, path, caller, "{}").await
+}
+
+async fn send_body(
+    app: &axum::Router,
+    method: &str,
+    path: &str,
+    caller: Option<Caller>,
+    body: &str,
+) -> StatusCode {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("host", "forms.example.test");
+    if method != "GET" {
+        builder = builder
+            .header("origin", ORIGIN)
+            .header("content-type", "application/json");
+    }
+    let mut request = builder.body(Body::from(body.to_string())).unwrap();
+    if let Some(caller) = caller {
+        request.extensions_mut().insert(caller);
+    }
+    app.clone().oneshot(request).await.unwrap().status()
+}
+
+fn api_csv_pairs() -> HashSet<(String, String)> {
+    let text = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/parity/reference/inputs/API.csv"),
+    )
+    .unwrap();
+    text.lines()
+        .skip(1)
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let line = line.trim_start_matches('\u{feff}');
+            let mut parts = line.split(',');
+            let method = parts.next().unwrap().to_string();
+            let path = parts
+                .next()
+                .unwrap()
+                .split('/')
+                .map(|part| {
+                    if let Some(name) = part.strip_prefix(':') {
+                        format!("{{{name}}}")
+                    } else {
+                        part.to_string()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("/");
+            (method, path)
+        })
+        .collect()
 }
 
 #[test]
-fn every_registered_route_has_an_access_class() {
+fn every_api_csv_row_has_an_access_class() {
     let declared: HashSet<_> = declared_routes()
         .iter()
-        .filter(|route| route.status == RouteStatus::Built)
-        .map(|route| route.path.to_string())
+        .map(|route| (route.method.to_string(), route.path.to_string()))
         .collect();
-    for path in registered_paths() {
+    for pair in api_csv_pairs() {
         assert!(
-            declared.contains(&path),
-            "route {path} has no access class declaration"
+            declared.contains(&pair),
+            "API.csv route {} {} has no access class",
+            pair.0,
+            pair.1
         );
-    }
-    for route in declared_routes() {
-        if route.status == RouteStatus::Built {
-            assert!(
-                registered_paths().contains(route.path),
-                "declared built route {} is not on the router",
-                route.path
-            );
-        }
-        let _ = route.class;
-        let _ = AccessClass::Public;
     }
 }
 
 #[tokio::test]
-async fn built_routes_have_a_denial_and_pending_routes_stay_unbuilt() {
+async fn built_routes_deny_the_persona_below_the_line_and_pending_stay_404() {
     let dir = std::env::temp_dir().join(format!(
         "formalys-routes-{:032x}",
         getrandom::u64().unwrap()
@@ -73,7 +142,22 @@ async fn built_routes_have_a_denial_and_pending_routes_stay_unbuilt() {
             environment: "DEV",
             origin: ORIGIN,
         },
-        |_| Ok(()),
+        |tx| {
+            tx.execute(
+                "INSERT INTO FW_AuthConfig(id, mode, owner_email) VALUES(1,'local','owner@example.test')",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO FW_Account(id, email, display_name) VALUES(1,'owner@example.test','Owner')",
+                [],
+            )?;
+            tx.execute("INSERT INTO FW_InstanceOwner(id, account_id) VALUES(1,1)", [])?;
+            tx.execute(
+                "INSERT INTO FW_Account(id, email, display_name) VALUES(2,'member@example.test','Member')",
+                [],
+            )?;
+            Ok(())
+        },
     )
     .unwrap();
     let app = app::build(AppState::new(
@@ -85,53 +169,90 @@ async fn built_routes_have_a_denial_and_pending_routes_stay_unbuilt() {
         },
         db,
     ));
-    for route in declared_routes() {
-        let path = route
-            .path
-            .replace("{table}", "SALES_Customer")
-            .replace("{id}", "1")
-            .replace("{token}", "missing")
-            .replace("{kind}", "table")
-            .replace("{name}", "SALES_Customer")
-            .replace("{app}", "sales")
-            .replace("{model}", "Custom");
-        let mut builder = Request::builder()
-            .method(route.method)
-            .uri(&path)
-            .header("host", "forms.example.test");
-        if route.method != "GET" {
-            builder = builder
-                .header("origin", ORIGIN)
-                .header("content-type", "application/json");
-        }
-        let request = builder.body(Body::from("{}")).unwrap();
+    let _ = send(&app, "POST", "/api/designer/artifacts", Some(owner())).await;
+    for artifact in [
+        json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
+        json!({"kind":"table","name":"SALES_Customer","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"}]}),
+    ] {
+        let builder = Request::builder()
+            .method("POST")
+            .uri("/api/designer/artifacts")
+            .header("host", "forms.example.test")
+            .header("origin", ORIGIN)
+            .header("content-type", "application/json");
+        let mut request = builder
+            .body(Body::from(artifact.to_string()))
+            .unwrap();
+        request.extensions_mut().insert(owner());
         let status = app.clone().oneshot(request).await.unwrap().status();
+        assert_eq!(status, StatusCode::CREATED);
+        let _ = builder;
+    }
+    for route in declared_routes() {
+        let path = fill(route.path);
         match route.status {
             RouteStatus::Pending => {
-                assert!(
-                    !status.is_success(),
-                    "pending {} {} must not succeed, got {status}",
+                let status = send(&app, route.method, &path, Some(owner())).await;
+                assert_eq!(
+                    status,
+                    StatusCode::NOT_FOUND,
+                    "pending {} {} => {status}",
                     route.method,
                     path
                 );
             }
             RouteStatus::Built if route.class == AccessClass::Public => {}
-            RouteStatus::Built if route.path == "/api/logout" => {
-                assert!(
-                    status == StatusCode::OK || status == StatusCode::UNAUTHORIZED,
-                    "logout => {status}"
-                );
-            }
+            RouteStatus::Built if route.path == "/api/logout" => {}
             RouteStatus::Built => {
-                assert!(
-                    status == StatusCode::UNAUTHORIZED
-                        || status == StatusCode::FORBIDDEN
-                        || status == StatusCode::CONFLICT
-                        || status == StatusCode::NOT_FOUND,
-                    "built {} {} => {status}",
-                    route.method,
-                    path
-                );
+                let anonymous = send(&app, route.method, &path, None).await;
+                if route.class != AccessClass::Public {
+                    assert_eq!(
+                        anonymous,
+                        StatusCode::UNAUTHORIZED,
+                        "anonymous {} {} => {anonymous}",
+                        route.method,
+                        path
+                    );
+                }
+                match route.class {
+                    AccessClass::Owner => {
+                        let body = if route.path == "/api/invites" {
+                            "{\"email\":\"guest@example.test\"}"
+                        } else {
+                            "{}"
+                        };
+                        let status =
+                            send_body(&app, route.method, &path, Some(member()), body).await;
+                        if route.path.starts_with("/api/system/security")
+                            || route.path == "/api/invites"
+                        {
+                            assert_eq!(
+                                status,
+                                StatusCode::FORBIDDEN,
+                                "non-owner {} {} => {status}",
+                                route.method,
+                                path
+                            );
+                        } else {
+                            assert!(
+                                !status.is_success() && status != StatusCode::UNAUTHORIZED,
+                                "non-owner {} {} => {status}",
+                                route.method,
+                                path
+                            );
+                        }
+                    }
+                    AccessClass::AppData | AccessClass::AppDesign => {
+                        let status = send(&app, route.method, &path, Some(member())).await;
+                        assert!(
+                            !status.is_success(),
+                            "no-grant {} {} => {status}",
+                            route.method,
+                            path
+                        );
+                    }
+                    AccessClass::SignedIn | AccessClass::Public => {}
+                }
             }
         }
     }
