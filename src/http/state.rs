@@ -27,6 +27,7 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(instance: InstanceInfo, db: Connection) -> Self {
+        let _ = db.busy_timeout(std::time::Duration::from_millis(5000));
         Self {
             instance: Arc::new(instance),
             writer: Arc::new(Mutex::new(db)),
