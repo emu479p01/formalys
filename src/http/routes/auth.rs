@@ -456,6 +456,14 @@ async fn access_session(
         verified_access(&state, &config, &headers).await?
     };
     let incoming = cookie::read_cookie(&headers, cookie::SESSION_COOKIE).map(str::to_string);
+    let linking = if let Some(caller) = caller.as_ref() {
+        let account_id = caller.account_id;
+        state
+            .db(move |db| Ok(store::link_intent(db, account_id)?.as_deref() == Some("access")))
+            .await?
+    } else {
+        false
+    };
     let token = state
         .db(move |db| {
             bind_sso(
@@ -464,6 +472,7 @@ async fn access_session(
                 &identity,
                 "access",
                 incoming.as_deref(),
+                linking,
             )
         })
         .await?;
@@ -690,6 +699,7 @@ async fn oidc_callback(
     } else {
         None
     };
+    let linking = purpose == "link";
     let token = match state
         .db(move |db| {
             bind_sso(
@@ -698,6 +708,7 @@ async fn oidc_callback(
                 &access_identity,
                 "oidc",
                 incoming.as_deref(),
+                linking,
             )
         })
         .await
@@ -725,16 +736,30 @@ fn bind_sso(
     identity: &AccessIdentity,
     provider: &str,
     incoming: Option<&str>,
+    linking: bool,
 ) -> ApiResult<String> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    store::prune_expired(&tx)?;
     let via = if provider == "access" {
         SessionVia::Access
     } else {
         SessionVia::Oidc
     };
-    if let Some(caller) = caller
-        && store::link_intent(&tx, caller.account_id)?.as_deref() == Some(provider)
-    {
+    let intent = match caller {
+        Some(caller) => store::link_intent(&tx, caller.account_id)?,
+        None => None,
+    };
+    if linking || intent.is_some() {
+        let Some(caller) = caller else {
+            store::audit(&tx, None, "sso.link", "denied");
+            tx.commit()?;
+            return Err(ApiError::unauthenticated());
+        };
+        if intent.as_deref() != Some(provider) {
+            store::audit(&tx, Some(caller.account_id), "sso.link", "denied");
+            tx.commit()?;
+            return Err(ApiError::unauthenticated());
+        }
         let account = store::account_by_id(&tx, caller.account_id)?
             .filter(|account| account.enabled)
             .ok_or_else(ApiError::unauthenticated)?;
@@ -747,10 +772,7 @@ fn bind_sso(
             ));
         }
         attach_identity(&tx, account.id, identity, provider)?;
-        tx.execute(
-            "DELETE FROM FW_LinkIntent WHERE account_id=?",
-            [account.id],
-        )?;
+        tx.execute("DELETE FROM FW_LinkIntent WHERE account_id=?", [account.id])?;
         if let Some(old) = incoming {
             store::delete_session(&tx, old)?;
         }
@@ -1607,6 +1629,7 @@ async fn allow_sso_link(
             if !account.enabled {
                 return Err(ApiError::not_found());
             }
+            store::prune_expired(db)?;
             if store::active_allow_email_taken(db, &email, id)? {
                 return Err(ApiError::conflict(
                     "link_email_taken",

@@ -896,15 +896,221 @@ async fn link_intent_runs_before_sign_in_and_failed_link_keeps_the_session() {
     assert_eq!(owner_still.status, StatusCode::OK);
 
     let db = dir.path().join("web.db");
+    let peer_id = sqlite_i64(
+        &db,
+        "select id from FW_Account where email='peer@example.test'",
+    );
+    sqlite_exec(
+        &db,
+        &format!("update FW_Account set enabled=0 where id={peer_id}"),
+    );
+    assert_eq!(
+        sqlite_i64(
+            &db,
+            &format!("select count(*) from FW_LinkIntent where account_id={peer_id}")
+        ),
+        1
+    );
+    sqlite_exec(
+        &db,
+        &format!(
+            "insert into FW_OidcLogin(state, nonce, verifier, expires_at, purpose, account_id) values('stale', 'n', 'v', 9999999999, 'link', {peer_id})"
+        ),
+    );
+    let disabled = send(&app, "GET", "/api/me", None, Some(&peer), None).await;
+    assert_eq!(disabled.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(sqlite_i64(&db, "select count(*) from FW_LinkIntent"), 0);
+    assert_eq!(sqlite_i64(&db, "select count(*) from FW_OidcLogin"), 0);
+}
+
+#[tokio::test]
+async fn allow_sso_link_uses_expected_email_and_names_one_account() {
+    let (issuer, _dir, app, cookie) = ready_access("allow-email").await;
+    let invite = send(
+        &app,
+        "POST",
+        "/api/invites",
+        Some(json!({"email": "peer@example.test"})),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    let invite_token = invite.json()["token"].as_str().unwrap().to_string();
+    send(
+        &app,
+        "POST",
+        "/api/invites/accept",
+        Some(json!({"token": invite_token, "email": "peer@example.test", "password": "peer-password-12"})),
+        None,
+        None,
+    )
+    .await;
+    let invite_b = send(
+        &app,
+        "POST",
+        "/api/invites",
+        Some(json!({"email": "other@example.test"})),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    let token_b = invite_b.json()["token"].as_str().unwrap().to_string();
+    send(
+        &app,
+        "POST",
+        "/api/invites/accept",
+        Some(json!({"token": token_b, "email": "other@example.test", "password": "other-password-12"})),
+        None,
+        None,
+    )
+    .await;
+    let allow = send(
+        &app,
+        "POST",
+        "/api/system/security/users/2/allow-sso-link",
+        Some(json!({"email": "sso-peer@example.test"})),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(
+        allow.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&allow.body)
+    );
+    let taken = send(
+        &app,
+        "POST",
+        "/api/system/security/users/3/allow-sso-link",
+        Some(json!({"email": "sso-peer@example.test"})),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(taken.status, StatusCode::CONFLICT);
+    assert_eq!(taken.json()["code"], "link_email_taken");
+    let peer_sso = issuer.issue(access_claims(
+        &issuer.issuer,
+        AUD,
+        "sso-peer@example.test",
+        "access-peer",
+    ));
+    let linked = send(
+        &app,
+        "POST",
+        "/api/auth/access/session",
+        Some(json!({})),
+        None,
+        Some(&peer_sso),
+    )
+    .await;
+    assert_eq!(
+        linked.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&linked.body)
+    );
+    let me = send(
+        &app,
+        "GET",
+        "/api/me",
+        None,
+        Some(&linked.cookie().unwrap()),
+        Some(&peer_sso),
+    )
+    .await;
+    assert_eq!(me.status, StatusCode::OK);
+    assert_eq!(me.json()["email"], "peer@example.test");
+}
+
+#[tokio::test]
+async fn password_change_and_sso_off_clear_pending_link_state() {
+    let (issuer, dir, app, cookie) = ready_access("clear-pending").await;
+    let _ = issuer;
+    link_provider(&app, &cookie, "access").await;
+    let db = dir.path().join("web.db");
+    assert_eq!(sqlite_i64(&db, "select count(*) from FW_LinkIntent"), 1);
+    let changed = send(
+        &app,
+        "POST",
+        "/api/account/change-password",
+        Some(json!({"currentPassword": PASSWORD, "newPassword": "changed-password-1"})),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(
+        changed.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&changed.body)
+    );
+    assert_eq!(sqlite_i64(&db, "select count(*) from FW_LinkIntent"), 0);
+    let cookie = changed.cookie().unwrap();
+    let login = send(
+        &app,
+        "POST",
+        "/api/login",
+        Some(json!({"email": OWNER, "password": "changed-password-1"})),
+        None,
+        None,
+    )
+    .await;
+    let cookie = login.cookie().unwrap_or(cookie);
+    let started = send(
+        &app,
+        "POST",
+        "/api/account/identities/link",
+        Some(json!({"password": "changed-password-1", "provider": "access"})),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(started.status, StatusCode::OK);
+    assert_eq!(sqlite_i64(&db, "select count(*) from FW_LinkIntent"), 1);
+    let off = send(
+        &app,
+        "PUT",
+        "/api/system/sign-in-policy",
+        Some(json!({"access": {"enabled": false}})),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(
+        off.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&off.body)
+    );
+    assert_eq!(sqlite_i64(&db, "select count(*) from FW_LinkIntent"), 0);
+}
+
+fn sqlite_exec(db: &std::path::Path, sql: &str) {
     let status = std::process::Command::new("python3")
         .args([
             "-c",
-            "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('update FW_Session set signed_in_at=1'); c.commit()",
+            "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute(sys.argv[2]); c.commit()",
             db.to_str().unwrap(),
+            sql,
         ])
         .status()
         .unwrap();
-    assert!(status.success());
+    assert!(status.success(), "{sql}");
+}
+
+fn sqlite_i64(db: &std::path::Path, sql: &str) -> i64 {
+    let out = std::process::Command::new("python3")
+        .args([
+            "-c",
+            "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute(sys.argv[2]).fetchone()[0])",
+            db.to_str().unwrap(),
+            sql,
+        ])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().parse().unwrap()
 }
 
 #[tokio::test]
@@ -951,15 +1157,97 @@ async fn oidc_link_uses_intent_after_a_stale_password_session() {
         None,
     )
     .await;
-    let leftover = std::process::Command::new("python3")
-        .args([
-            "-c",
-            "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute('select count(*) from FW_LinkIntent').fetchone()[0]); print(c.execute('select count(*) from FW_OidcLogin').fetchone()[0])",
-            db.to_str().unwrap(),
-        ])
-        .output()
-        .unwrap();
-    let text = String::from_utf8_lossy(&leftover.stdout);
-    let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines, ["0", "0"], "{text}");
+    assert_eq!(sqlite_i64(&db, "select count(*) from FW_LinkIntent"), 0);
+    assert_eq!(sqlite_i64(&db, "select count(*) from FW_OidcLogin"), 0);
+}
+
+#[tokio::test]
+async fn transfer_and_recovery_clear_pending_link_state() {
+    let (_issuer, dir, app, cookie) = ready_access("clear-recover").await;
+    let invite = send(
+        &app,
+        "POST",
+        "/api/invites",
+        Some(json!({"email": "peer@example.test"})),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    let token = invite.json()["token"].as_str().unwrap().to_string();
+    send(
+        &app,
+        "POST",
+        "/api/invites/accept",
+        Some(json!({"token": token, "email": "peer@example.test", "password": "peer-password-12"})),
+        None,
+        None,
+    )
+    .await;
+    link_provider(&app, &cookie, "access").await;
+    let db = dir.path().join("web.db");
+    assert_eq!(sqlite_i64(&db, "select count(*) from FW_LinkIntent"), 1);
+    let transfer = send(
+        &app,
+        "POST",
+        "/api/owner/transfer",
+        Some(json!({"email": "peer@example.test"})),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(
+        transfer.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&transfer.body)
+    );
+    assert_eq!(sqlite_i64(&db, "select count(*) from FW_LinkIntent"), 0);
+    let recovered = run_cmd(&[
+        "recover-owner",
+        "--state-dir",
+        dir.path().to_str().unwrap(),
+        "--owner-email",
+        OWNER,
+    ]);
+    recovered.unwrap();
+    let login = send(
+        &app,
+        "POST",
+        "/api/login",
+        Some(json!({"email": OWNER, "password": PASSWORD})),
+        None,
+        None,
+    )
+    .await;
+    let cookie = login.cookie().unwrap();
+    let enabled = send(
+        &app,
+        "PUT",
+        "/api/system/sign-in-policy",
+        Some(json!({"access": {"enabled": true}})),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(
+        enabled.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&enabled.body)
+    );
+    link_provider(&app, &cookie, "access").await;
+    sqlite_exec(
+        &db,
+        "insert into FW_OidcLogin(state, nonce, verifier, expires_at, purpose, account_id) values('pending', 'n', 'v', 9999999999, 'link', 1)",
+    );
+    run_cmd(&[
+        "recover-owner",
+        "--state-dir",
+        dir.path().to_str().unwrap(),
+        "--owner-email",
+        OWNER,
+    ])
+    .unwrap();
+    assert_eq!(sqlite_i64(&db, "select count(*) from FW_LinkIntent"), 0);
+    assert_eq!(sqlite_i64(&db, "select count(*) from FW_OidcLogin"), 0);
 }
