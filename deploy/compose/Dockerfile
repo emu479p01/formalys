@@ -1,4 +1,4 @@
-# Formalys for Docker Compose: synthetic instance, Linux amd64.
+# Formalys 1.0 for Docker Compose: fresh instance, Linux amd64.
 # The build context is the packaged kit folder. It holds no keys, certificates
 # or databases; all private state is created at run time in the /data volume.
 FROM debian:trixie-slim@sha256:353279db7fe205451ab3aaf24621c31ce51c344b72fc8a1e9e8003dc03833747
@@ -20,11 +20,8 @@ COPY --chmod=0755 release-keys ./release-keys
 COPY --chmod=0644 build-info.json ./
 
 ENV FORMALYS_HOME=/data/home
-ENV FORMALYS_INSTANCE=home
-ENV FORMALYS_ENV=DEV
-ENV FORMALYS_ORIGIN=https://formalys.test:18443
+ENV FORMALYS_VOLUME=/data
 ENV FORMALYS_MODE=tls
-ENV FORMALYS_LISTEN=127.0.0.1:18443
 
 USER 10001:10001
 ENTRYPOINT ["/opt/formalys/entrypoint.sh"]

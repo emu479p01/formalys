@@ -1,19 +1,15 @@
-# Formalys: synthetic instance for rootful Docker on Linux amd64.
-# The default project name keeps the same state volume when the kit folder
-# changes. Copy .env.example to .env to set FORMALYS_PROJECT, FORMALYS_INSTANCE,
-# FORMALYS_ENV, FORMALYS_ORIGIN, FORMALYS_MODE and FORMALYS_LISTEN.
-# Optional Cloudflare Tunnel: docker compose --profile tunnel
-name: ${FORMALYS_PROJECT:-formalys-${FORMALYS_INSTANCE:-home}}
+# Formalys 1.0 Compose kit. Identity settings have no defaults.
+# Copy .env.example to .env and fill instance, environment, origin, owner and mode.
+# The project and volume names include the instance so a new install does not
+# reuse a 0.32 volume. A 1.0 image pointed at 0.32 state refuses before any write.
+name: ${FORMALYS_PROJECT:-formalys-${FORMALYS_INSTANCE:?set FORMALYS_INSTANCE}}
 
 services:
   formalys:
     image: ${FORMALYS_IMAGE:-}
     build: .
     platform: linux/amd64
-    # Host networking and no published ports: the server listens on the
-    # configured address, default 127.0.0.1:18443.
     network_mode: host
-    # The supervisor runs in the foreground; init reaps children and forwards signals.
     init: true
     stop_grace_period: 90s
     cap_drop:
@@ -22,17 +18,24 @@ services:
       - no-new-privileges:true
     environment:
       FORMALYS_HOME: /data/home
-      FORMALYS_INSTANCE: ${FORMALYS_INSTANCE:-home}
-      FORMALYS_ENV: ${FORMALYS_ENV:-DEV}
-      FORMALYS_ORIGIN: ${FORMALYS_ORIGIN:-https://formalys.test:18443}
+      FORMALYS_VOLUME: ${FORMALYS_PROJECT:-formalys-${FORMALYS_INSTANCE}}_state
+      FORMALYS_INSTANCE: ${FORMALYS_INSTANCE:?set FORMALYS_INSTANCE}
+      FORMALYS_ENV: ${FORMALYS_ENV:?set FORMALYS_ENV}
+      FORMALYS_ORIGIN: ${FORMALYS_ORIGIN:?set FORMALYS_ORIGIN}
       FORMALYS_MODE: ${FORMALYS_MODE:-tls}
-      FORMALYS_LISTEN: ${FORMALYS_LISTEN:-127.0.0.1:18443}
+      FORMALYS_LISTEN: ${FORMALYS_LISTEN:-}
+      FORMALYS_SIGNIN_MODE: ${FORMALYS_SIGNIN_MODE:?set FORMALYS_SIGNIN_MODE}
+      FORMALYS_OWNER_EMAIL: ${FORMALYS_OWNER_EMAIL:?set FORMALYS_OWNER_EMAIL}
+      FORMALYS_PASSWORD_FILE: ${FORMALYS_PASSWORD_FILE:-}
+      FORMALYS_SETUP_CODE: ${FORMALYS_SETUP_CODE:-}
+      FORMALYS_ACCESS_ISSUER: ${FORMALYS_ACCESS_ISSUER:-}
+      FORMALYS_ACCESS_AUD: ${FORMALYS_ACCESS_AUD:-}
+      FORMALYS_OIDC_ISSUER: ${FORMALYS_OIDC_ISSUER:-}
+      FORMALYS_OIDC_CLIENT_ID: ${FORMALYS_OIDC_CLIENT_ID:-}
+      FORMALYS_OIDC_SECRET_FILE: ${FORMALYS_OIDC_SECRET_FILE:-}
     volumes:
       - state:/data
     healthcheck:
-      # TLS: verified HTTPS against this instance's own CA.
-      # Proxy: plain HTTP on the listen address with the origin Host header.
-      # The launcher reads the stored $FORMALYS_HOME/config.
       test: ["CMD", "/opt/formalys/entrypoint.sh", "health"]
       interval: 5s
       timeout: 10s
@@ -44,7 +47,6 @@ services:
     image: cloudflare/cloudflared:2026.12.2
     platform: linux/amd64
     network_mode: host
-    # Metrics stay on loopback; the container default is every interface.
     command: ["tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:${FORMALYS_TUNNEL_METRICS_PORT:-20241}", "run"]
     environment:
       TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}

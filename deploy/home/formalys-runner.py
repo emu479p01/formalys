@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Formalys 0.31 signed-release runner. Python 3 stdlib only.
+# Formalys 1.0 signed-release runner. Python 3 stdlib only.
 # OpenSSL CLI verifies Ed25519. No environment or CLI key override.
 from __future__ import print_function
 
@@ -25,7 +25,7 @@ import threading
 import time
 from urllib.parse import quote, urlparse
 
-RUNNER_VERSION = "0.32.0"
+RUNNER_VERSION = "1.0.0"
 PROJECT = "formalys"
 TARGET = "x86_64-unknown-linux-musl"
 REPO = "emu479p01/formalys"
@@ -92,7 +92,7 @@ STAGED_LIMIT = 20
 ID_RE = re.compile(r"^(0|[1-9][0-9]*)-[0-9a-f]{32}$")
 ACTOR_RE = re.compile(r"^[a-z][a-z0-9_-]{0,47}$")
 REQUEST_KEYS = ("v", "id", "op", "actor", "args")
-ACTOR_KEYS = ("user", "app")
+ACTOR_KEYS = ("account_id",)
 JOB_OPS = ("check", "fetch", "upload", "apply", "rollback")
 ALL_OPS = ("status",) + JOB_OPS
 JOB_STATES = ("queued", "running", "succeeded", "failed", "restored")
@@ -1090,18 +1090,18 @@ def snapshot_db(st, txid, source_version, target_version):
         source_db = st.db
         if os.path.lexists(sides["journal"]):
             refuse_symlink(sides["journal"], "journal")
-            copy_regular(st.db, os.path.join(scratch, "formalys.db"), 0o600, MAX_BINARY * 4)
+            copy_regular(st.db, os.path.join(scratch, "web.db"), 0o600, MAX_BINARY * 4)
             copy_regular(
                 sides["journal"],
-                os.path.join(scratch, "formalys.db-journal"),
+                os.path.join(scratch, "web.db-journal"),
                 0o600,
                 MAX_BINARY * 4,
             )
-            recover = sqlite3.connect(os.path.join(scratch, "formalys.db"))
+            recover = sqlite3.connect(os.path.join(scratch, "web.db"))
             recover.close()
-            source_db = os.path.join(scratch, "formalys.db")
+            source_db = os.path.join(scratch, "web.db")
         src = sqlite3.connect(source_db)
-        dst_path = os.path.join(dest_dir, "formalys.db")
+        dst_path = os.path.join(dest_dir, "web.db")
         dst = sqlite3.connect(dst_path)
         try:
             src.backup(dst)
@@ -1155,7 +1155,7 @@ def find_snapshot_for(st, frm, target):
         if created <= newest:
             continue
         try:
-            read_db_info(os.path.join(st.backup_updates, name, "formalys.db"), st.instance, st.env, st.origin)
+            read_db_info(os.path.join(st.backup_updates, name, "web.db"), st.instance, st.env, st.origin)
         except RunnerError:
             continue
         found = name
@@ -1165,7 +1165,7 @@ def find_snapshot_for(st, frm, target):
 
 def restore_snapshot(st, txid):
     dest_dir = os.path.join(st.backup_updates, txid)
-    snap = os.path.join(dest_dir, "formalys.db")
+    snap = os.path.join(dest_dir, "web.db")
     meta = load_json_strict(read_regular(os.path.join(dest_dir, "meta.json"), MAX_META, "meta.json"), "meta.json")
     if sha256_file(snap) != meta["sha256"]:
         die("snapshot digest mismatch for transaction %s" % txid)
@@ -1180,10 +1180,10 @@ def restore_snapshot(st, txid):
     moved = []
     try:
         for path, name in (
-            (st.db, "formalys.db"),
-            (sides["journal"], "formalys.db-journal"),
-            (sides["wal"], "formalys.db-wal"),
-            (sides["shm"], "formalys.db-shm"),
+            (st.db, "web.db"),
+            (sides["journal"], "web.db-journal"),
+            (sides["wal"], "web.db-wal"),
+            (sides["shm"], "web.db-shm"),
         ):
             if os.path.lexists(path):
                 target = os.path.join(failed_dir, name)
@@ -1257,12 +1257,9 @@ def child_env(activation_fd, update_socket=None):
 
 
 def serve_args(st, binary, pass_listen):
-    if st.mode == "proxy":
-        args = [binary, "serve-proxy", st.db, st.instance, st.env, st.origin]
-    else:
-        args = [binary, "serve", st.db, st.instance, st.env, st.origin, st.cert, st.key]
-    if pass_listen:
-        args.extend(["--listen", st.listen])
+    args = [binary, "instance", "serve", "--state-dir", st.state, "--listen", st.listen]
+    if st.mode != "proxy":
+        args.extend(["--tls-cert", st.cert, "--tls-key", st.key])
     return args
 
 
@@ -1873,7 +1870,7 @@ def cmd_update_apply(st, version):
     txid = os.urandom(8).hex()
     snapshot_db(st, txid, current["current"], version)
     current["pending"] = pending_obj(
-        txid, "prepared", version, current["current"], "backups/updates/%s/formalys.db" % txid
+        txid, "prepared", version, current["current"], "backups/updates/%s/web.db" % txid
     )
     save_current(st, current)
     log_update(st, "pending update %s to %s" % (txid, version))
@@ -1906,7 +1903,7 @@ def cmd_rollback(st, restore_backup):
     txid = os.urandom(8).hex()
     snapshot_db(st, txid, current["current"], previous)
     current["pending"] = pending_obj(
-        txid, "prepared", previous, current["current"], "backups/updates/%s/formalys.db" % txid
+        txid, "prepared", previous, current["current"], "backups/updates/%s/web.db" % txid
     )
     current["pending"]["restore"] = bool(schema_changed or restore_backup)
     save_current(st, current)
@@ -1986,8 +1983,7 @@ def build_parser():
     sub.add_parser("recover-orphan")
     p_op = sub.add_parser("update-operator")
     p_op.add_argument("action", choices=("grant", "revoke", "list"))
-    p_op.add_argument("user", nargs="?")
-    p_op.add_argument("app", nargs="?")
+    p_op.add_argument("account_id", nargs="?")
     return parser
 
 
@@ -2085,13 +2081,14 @@ def web_process_matches(st, pid, expect_start=None):
     if expect_start and start != expect_start:
         return False
     args = proc_cmdline(pid)
-    if len(args) < 3 or args[1] not in ("serve", "serve-proxy"):
+    if len(args) < 4 or args[1] != "instance" or args[2] != "serve":
         return False
     try:
-        db = os.path.realpath(args[2])
-    except OSError:
+        idx = args.index("--state-dir")
+        state = os.path.realpath(args[idx + 1])
+    except (ValueError, IndexError, OSError):
         return False
-    return db == os.path.realpath(st.db)
+    return state == os.path.realpath(st.state)
 
 
 def find_web_pids(st):
@@ -2221,12 +2218,9 @@ def updater_connect(st):
             """
             CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS grants(
-                user TEXT NOT NULL,
-                app TEXT NOT NULL,
-                digest TEXT NOT NULL,
+                account_id INTEGER NOT NULL PRIMARY KEY,
                 generation INTEGER NOT NULL,
-                granted_at TEXT NOT NULL,
-                PRIMARY KEY(user, app)
+                granted_at TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS jobs(
                 id TEXT PRIMARY KEY,
@@ -2340,8 +2334,8 @@ def cli_actor():
     return {"kind": "cli", "uid": os.getuid(), "user": None, "app": None}
 
 
-def web_actor(user, app):
-    return {"kind": "web", "uid": None, "user": user, "app": app}
+def web_actor(account_id):
+    return {"kind": "web", "uid": None, "account_id": account_id}
 
 
 FORBIDDEN_AUDIT_INTERVAL = 60
@@ -2352,7 +2346,7 @@ _forbidden_lock = threading.Lock()
 def audit_forbidden(st, conn, req_id, actor, op, target):
     """Record a refused request, at most once a minute per actor and op, so
     a signed-in user without a grant cannot flood the audit table."""
-    key = (actor.get("user"), actor.get("app"), op)
+    key = (actor.get("account_id"), op)
     now = time.monotonic()
     with _forbidden_lock:
         last = _forbidden_seen.get(key)
@@ -2367,7 +2361,7 @@ def audit_forbidden(st, conn, req_id, actor, op, target):
             conn,
             {
                 "id": req_id,
-                "actor": web_actor(actor.get("user"), actor.get("app")),
+                "actor": web_actor(actor.get("account_id")),
                 "op": op,
                 "phase": "queued",
                 "from": None,
@@ -2402,7 +2396,7 @@ def audit_job_outcome(st, conn, job_id):
         conn,
         {
             "id": job_id,
-            "actor": web_actor(actor.get("user"), actor.get("app")),
+            "actor": web_actor(actor.get("account_id")),
             "op": row["op"],
             "phase": "done",
             "from": row["from_ver"],
@@ -2436,55 +2430,57 @@ def audit_cli(st, op, frm, target, txid, error=None, phase="done"):
         conn.close()
 
 
-def principal_digest(st, user, app):
-    if not ACTOR_RE.fullmatch(user or "") or not ACTOR_RE.fullmatch(app or ""):
-        return None
+def owner_account_id(st):
     refuse_wal(st.db)
     conn = sqlite3.connect("file:%s?mode=ro" % quote(st.db), uri=True)
     try:
         conn.execute("PRAGMA trusted_schema=OFF")
         row = conn.execute(
-            "SELECT role, app, digest FROM principals WHERE user=?",
-            (user,),
+            "SELECT account_id FROM instance_owner WHERE id=1"
         ).fetchone()
+    except sqlite3.Error:
+        return None
     finally:
         conn.close()
-    if row is None:
+    if row is None or row[0] is None:
         return None
-    role, got_app, digest = row
-    if role != "designer" or got_app != app:
+    try:
+        account_id = int(row[0])
+    except (TypeError, ValueError):
         return None
-    if isinstance(digest, memoryview):
-        digest = digest.tobytes()
-    if not isinstance(digest, (bytes, bytearray)) or len(digest) != 32:
+    if account_id < 1:
         return None
-    return bytes(digest).hex()
+    return account_id
 
 
-def cmd_update_operator(st, action, user, app):
+def cmd_update_operator(st, action, account_id):
     conn = updater_connect(st)
     try:
         if action == "list":
             rows = conn.execute(
-                "SELECT user, app, generation, granted_at FROM grants ORDER BY user, app"
+                "SELECT account_id, generation, granted_at FROM grants ORDER BY account_id"
             ).fetchall()
             if not rows:
                 print("no update operators")
                 return 0
             for row in rows:
                 print(
-                    "%s %s generation=%s granted_at=%s"
-                    % (row["user"], row["app"], row["generation"], row["granted_at"])
+                    "account_id=%s generation=%s granted_at=%s"
+                    % (row["account_id"], row["generation"], row["granted_at"])
                 )
             return 0
-        if not user or not app:
-            die("update-operator %s requires USER APP" % action)
+        owner = owner_account_id(st)
+        if owner is None:
+            die("grant requires a claimed owner account")
+        if account_id is None or account_id == "":
+            account_id = owner
+        try:
+            account_id = int(account_id)
+        except (TypeError, ValueError):
+            die("update-operator %s requires the owner account ID" % action)
+        if account_id != owner:
+            die("update rights belong to the owner account ID")
         if action == "grant":
-            digest = principal_digest(st, user, app)
-            if digest is None:
-                die("grant requires an existing designer principal in that app")
-            # One counter for the whole instance, kept in meta, so a revoke
-            # followed by a new grant never reuses an old generation.
             prev = conn.execute("SELECT value FROM meta WHERE key='grant_generation'").fetchone()
             top = conn.execute("SELECT MAX(generation) AS g FROM grants").fetchone()
             generation = max(int(prev["value"]) if prev else 0, int(top["g"] or 0)) + 1
@@ -2493,16 +2489,10 @@ def cmd_update_operator(st, action, user, app):
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 (str(generation),),
             )
+            conn.execute("DELETE FROM grants")
             conn.execute(
-                """
-                INSERT INTO grants(user, app, digest, generation, granted_at)
-                VALUES(?,?,?,?,?)
-                ON CONFLICT(user, app) DO UPDATE SET
-                    digest=excluded.digest,
-                    generation=excluded.generation,
-                    granted_at=excluded.granted_at
-                """,
-                (user, app, digest, generation, utc_now()),
+                "INSERT INTO grants(account_id, generation, granted_at) VALUES(?,?,?)",
+                (account_id, generation, utc_now()),
             )
             audit_write(
                 st,
@@ -2513,16 +2503,16 @@ def cmd_update_operator(st, action, user, app):
                     "op": "grant",
                     "phase": "done",
                     "from": None,
-                    "target": "%s/%s" % (user, app),
+                    "target": str(account_id),
                     "txid": None,
                     "error": None,
                 },
             )
             conn.commit()
-            print("granted: %s %s generation=%s" % (user, app, generation))
+            print("granted: account_id=%s generation=%s" % (account_id, generation))
             return 0
         if action == "revoke":
-            conn.execute("DELETE FROM grants WHERE user=? AND app=?", (user, app))
+            conn.execute("DELETE FROM grants WHERE account_id=?", (account_id,))
             audit_write(
                 st,
                 conn,
@@ -2532,13 +2522,13 @@ def cmd_update_operator(st, action, user, app):
                     "op": "revoke",
                     "phase": "done",
                     "from": None,
-                    "target": "%s/%s" % (user, app),
+                    "target": str(account_id),
                     "txid": None,
                     "error": None,
                 },
             )
             conn.commit()
-            print("revoked: %s %s" % (user, app))
+            print("revoked: account_id=%s" % account_id)
             return 0
         die("unknown update-operator action")
     finally:
@@ -2546,15 +2536,15 @@ def cmd_update_operator(st, action, user, app):
     return 2
 
 
-def live_grant(st, conn, user, app):
-    digest = principal_digest(st, user, app)
-    if digest is None:
+def live_grant(st, conn, account_id):
+    owner = owner_account_id(st)
+    if owner is None or int(account_id) != owner:
         return None
     row = conn.execute(
-        "SELECT digest, generation FROM grants WHERE user=? AND app=?",
-        (user, app),
+        "SELECT account_id, generation FROM grants WHERE account_id=?",
+        (owner,),
     ).fetchone()
-    if row is None or row["digest"] != digest:
+    if row is None:
         return None
     return int(row["generation"])
 
@@ -2922,17 +2912,14 @@ def parse_request(line):
         require_keys(actor, ACTOR_KEYS, "actor")
     except RunnerError:
         raise ProtocolError("bad_request", req_id)
-    user = actor.get("user")
-    app = actor.get("app")
-    if not isinstance(user, str) or not isinstance(app, str):
-        raise ProtocolError("bad_request", req_id)
-    if not ACTOR_RE.fullmatch(user) or not ACTOR_RE.fullmatch(app):
+    account_id = actor.get("account_id")
+    if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id < 1:
         raise ProtocolError("bad_request", req_id)
     args = obj.get("args")
     if not isinstance(args, dict):
         raise ProtocolError("bad_request", req_id)
     parse_op_args(op, args, req_id)
-    return {"v": 1, "id": req_id, "op": op, "actor": {"user": user, "app": app}, "args": args}
+    return {"v": 1, "id": req_id, "op": op, "actor": {"account_id": account_id}, "args": args}
 
 
 def parse_op_args(op, args, req_id):
@@ -3234,13 +3221,11 @@ def browser_switch_guard(st, current, target, rollback=False):
             ),
             target,
         )
-        if (
-            man["schema"]["input_min"] != 10
-            or man["schema"]["input_max"] != 10
-            or man["schema"]["output"] != 10
-        ):
+        if man["schema"]["input_min"] > 11 or man["schema"]["input_max"] < 11:
             raise ProtocolError("incompatible")
-    if about["schema"] != 10 or db_schema != 10:
+        if man["schema"]["output"] != about["schema"]:
+            raise ProtocolError("incompatible")
+    if db_schema < 11:
         raise ProtocolError("incompatible")
     schema_compatible(about, db_schema, man["schema"] if man else None)
     if rollback:
@@ -3297,7 +3282,7 @@ def run_apply_job(sup, conn, req, rollback=False):
     restored = False
     txid = None
     try:
-        generation = live_grant(st, conn, req["actor"]["user"], req["actor"]["app"])
+        generation = live_grant(st, conn, req["actor"]["account_id"])
         row = conn.execute("SELECT grant_generation FROM jobs WHERE id=?", (req["id"],)).fetchone()
         if generation is None or row is None or int(row["grant_generation"]) != generation:
             raise ProtocolError("forbidden")
@@ -3326,7 +3311,7 @@ def run_apply_job(sup, conn, req, rollback=False):
             db_info = read_db_info(st.db, st.instance, st.env, st.origin)
             restore = about["schema"] != db_info["schema"]
         current["pending"] = pending_obj(
-            txid, "prepared", target, frm, "backups/updates/%s/formalys.db" % txid
+            txid, "prepared", target, frm, "backups/updates/%s/web.db" % txid
         )
         current["pending"]["restore"] = restore
         save_current(st, current)
@@ -3377,7 +3362,7 @@ def run_apply_job(sup, conn, req, rollback=False):
                 conn,
                 {
                     "id": req["id"],
-                    "actor": web_actor(req["actor"]["user"], req["actor"]["app"]),
+                    "actor": web_actor(req["actor"]["account_id"]),
                     "op": req["op"],
                     "phase": "done",
                     "from": frm,
@@ -3395,7 +3380,7 @@ def run_apply_job(sup, conn, req, rollback=False):
         update_job(conn, req["id"], phase="restoring", at=utc_now())
         conn.commit()
         current = load_current(st)
-        current["pending"] = pending_obj(txid, "restoring", target, frm, "backups/updates/%s/formalys.db" % txid)
+        current["pending"] = pending_obj(txid, "restoring", target, frm, "backups/updates/%s/web.db" % txid)
         current["pending"]["restore"] = restore
         save_current(st, current)
         try:
@@ -3455,7 +3440,7 @@ def run_apply_job(sup, conn, req, rollback=False):
             conn,
             {
                 "id": req["id"],
-                "actor": web_actor(req["actor"]["user"], req["actor"]["app"]),
+                "actor": web_actor(req["actor"]["account_id"]),
                 "op": req["op"],
                 "phase": "done",
                 "from": frm,
@@ -3504,7 +3489,7 @@ def run_stage_job(sup, conn, req, upload_bytes=None):
     st.quiet = True
     lock_fd = acquire_control_lock(st)
     try:
-        generation = live_grant(st, conn, req["actor"]["user"], req["actor"]["app"])
+        generation = live_grant(st, conn, req["actor"]["account_id"])
         row = conn.execute("SELECT grant_generation FROM jobs WHERE id=?", (req["id"],)).fetchone()
         if generation is None or row is None or int(row["grant_generation"]) != generation:
             raise ProtocolError("forbidden")
@@ -3545,7 +3530,7 @@ def run_stage_job(sup, conn, req, upload_bytes=None):
             conn,
             {
                 "id": req["id"],
-                "actor": web_actor(req["actor"]["user"], req["actor"]["app"]),
+                "actor": web_actor(req["actor"]["account_id"]),
                 "op": req["op"],
                 "phase": "done",
                 "from": frm,
@@ -3583,7 +3568,7 @@ def admit_job(sup, conn, req, upload_sha=None):
         stored = conn.execute("SELECT result FROM requests WHERE id=?", (req["id"],)).fetchone()
         if stored is None:
             raise ProtocolError("id_expired", req["id"])
-    generation = live_grant(st=sup.st, conn=conn, user=req["actor"]["user"], app=req["actor"]["app"])
+    generation = live_grant(sup.st, conn, req["actor"]["account_id"])
     if generation is None:
         audit_forbidden(sup.st, conn, req["id"], req["actor"], req["op"], req["args"].get("version"))
         raise ProtocolError("forbidden", req["id"])
@@ -3598,7 +3583,7 @@ def admit_job(sup, conn, req, upload_sha=None):
             conn,
             {
                 "id": req["id"],
-                "actor": web_actor(req["actor"]["user"], req["actor"]["app"]),
+                "actor": web_actor(req["actor"]["account_id"]),
                 "op": req["op"],
                 "phase": "queued",
                 "from": frm,
@@ -3615,7 +3600,7 @@ def admit_job(sup, conn, req, upload_sha=None):
 
 
 def handle_status(sup, conn_db, req):
-    generation = live_grant(sup.st, conn_db, req["actor"]["user"], req["actor"]["app"])
+    generation = live_grant(sup.st, conn_db, req["actor"]["account_id"])
     if generation is None:
         raise ProtocolError("forbidden", req["id"])
     payload = status_payload(sup.st, conn_db, req["args"].get("id"))
@@ -3672,7 +3657,7 @@ def dispatch_connection(sup, conn):
                         or row["args"] != canonical_json(req["args"])
                     ):
                         raise ProtocolError("id_conflict", req_id)
-                generation = live_grant(sup.st, db, req["actor"]["user"], req["actor"]["app"])
+                generation = live_grant(sup.st, db, req["actor"]["account_id"])
                 if generation is None:
                     audit_forbidden(sup.st, db, req_id, req["actor"], "upload", None)
                     raise ProtocolError("forbidden", req_id)
@@ -3692,7 +3677,7 @@ def dispatch_connection(sup, conn):
                                 db,
                                 {
                                     "id": req_id,
-                                    "actor": web_actor(req["actor"]["user"], req["actor"]["app"]),
+                                    "actor": web_actor(req["actor"]["account_id"]),
                                     "op": "upload",
                                     "phase": "done",
                                     "from": None,
@@ -3711,7 +3696,7 @@ def dispatch_connection(sup, conn):
                         raise ProtocolError("id_conflict", req_id)
                     send_reply(conn, reply_ok(req_id, json.loads(row["result"])))
                     return
-                generation = live_grant(sup.st, db, req["actor"]["user"], req["actor"]["app"])
+                generation = live_grant(sup.st, db, req["actor"]["account_id"])
                 if generation is None:
                     sup.release_job()
                     raise ProtocolError("forbidden", req_id)
@@ -3732,7 +3717,7 @@ def dispatch_connection(sup, conn):
                     return
                 sup.release_job()
                 return
-            if live_grant(sup.st, db, req["actor"]["user"], req["actor"]["app"]) is None:
+            if live_grant(sup.st, db, req["actor"]["account_id"]) is None:
                 audit_forbidden(sup.st, db, req_id, req["actor"], req["op"], req["args"].get("version"))
                 raise ProtocolError("forbidden", req_id)
             existing = lookup_dedup(db, req, None)
@@ -4037,7 +4022,7 @@ def dispatch_cli(st, args):
         recover_orphan(st)
         return 0
     if args.cmd == "update-operator":
-        return cmd_update_operator(st, args.action, args.user, args.app)
+        return cmd_update_operator(st, args.action, args.account_id)
     die("unknown command")
     return 2
 

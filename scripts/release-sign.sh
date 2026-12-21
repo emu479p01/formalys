@@ -152,9 +152,9 @@ manifest = {
     "commit": commit,
     "target": "x86_64-unknown-linux-musl",
     "key_id": key_id,
-    "min_runner": "0.31.0",
-    "schema": {"input_min": 10, "input_max": 10, "output": 10},
-    "notes": "SQLite schema remains at version 10.",
+    "min_runner": "1.0.0",
+    "schema": {"input_min": 11, "input_max": 11, "output": 11},
+    "notes": "SQLite schema is version 11. A 0.32 runner refuses this release.",
     "files": entries + sidecars + [entry("SHA256SUMS")],
     "oci": {"repository": "ghcr.io/emu479p01/formalys", "digest": digest} if digest else None,
 }
