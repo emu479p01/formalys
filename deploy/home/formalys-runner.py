@@ -797,7 +797,7 @@ class State(object):
         self.instance = args.instance
         self.env = args.env
         self.origin = args.origin
-        self.mode = args.mode
+        self.mode = args.listen_mode
         self.listen = args.listen
         self.listen_http = args.listen_http
         self.listen_host = args.listen_host
@@ -1950,7 +1950,7 @@ def build_parser():
     parser.add_argument("--instance", required=True)
     parser.add_argument("--env", required=True)
     parser.add_argument("--origin", required=True)
-    parser.add_argument("--mode", required=True)
+    parser.add_argument("--listen-mode", required=True)
     parser.add_argument("--listen", required=True)
     parser.add_argument("--listen-http", required=True)
     parser.add_argument("--listen-host", required=True)

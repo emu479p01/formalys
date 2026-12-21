@@ -188,7 +188,7 @@ run_runner() {
     --instance "$INSTANCE" \
     --env "$ENV_NAME" \
     --origin "$ORIGIN" \
-    --mode "$MODE" \
+    --listen-mode "$MODE" \
     --listen "$LISTEN" \
     --listen-http "$LISTEN_HTTP" \
     --listen-host "$LISTEN_HOST" \
@@ -721,8 +721,6 @@ run_instance_init() {
     --env "$ENV_NAME"
     --origin "$ORIGIN"
     --owner-email "$OWNER_EMAIL")
-  # TEMPORARY: P1 instance init still requires --mode. Remove this one line when P1 drops it.
-  cmd+=(--mode local)
   if (( SETUP_CODE )); then
     cmd+=(--setup-code)
   else
@@ -1188,7 +1186,7 @@ cmd_serve() {
     --instance "$INSTANCE" \
     --env "$ENV_NAME" \
     --origin "$ORIGIN" \
-    --mode "$MODE" \
+    --listen-mode "$MODE" \
     --listen "$LISTEN" \
     --listen-http "$LISTEN_HTTP" \
     --listen-host "$LISTEN_HOST" \
@@ -1414,7 +1412,7 @@ for dirpath, dirnames, filenames in os.walk(state):
         rel = os.path.relpath(src, state)
         if rel in ("web.db", "config", "instance.json", "encryption.key-id", "encryption.key"):
             continue
-        if is_provider_secret(rel, name):
+        if is_provider_secret(rel, name) or name in ("oidc-secret", "oidc-secret.tmp"):
             continue
         if rel.startswith("files" + os.sep) or rel == "files":
             entries.append(copy_file(src, rel))
@@ -1510,9 +1508,12 @@ def verify(copy_dir):
         if ident is None or ident[0] != instance or ident[1] != env:
             raise Refused("database belongs to a different instance")
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        for required in ("FW_InstanceOwner", "FW_PendingClaim", "FW_Account", "FW_Session", "FW_AuthConfig"):
+        for required in ("FW_InstanceOwner", "FW_PendingSetup", "FW_Account", "FW_Session", "FW_AuthConfig"):
             if required not in tables:
                 raise Refused("database is missing table %s" % required)
+        for secret_name in ("encryption.key", "oidc-secret", "oidc.secret"):
+            if os.path.exists(os.path.join(copy_dir, secret_name)):
+                raise Refused("backup must not contain %s" % secret_name)
     finally:
         db.close()
     instance_check(copy_dir)
@@ -1525,6 +1526,7 @@ def publish(scratch, copy_dir):
         if "FW_Session" not in tables:
             raise Refused("database is missing table FW_Session")
         db.execute("DELETE FROM FW_Session")
+        db.execute("UPDATE FW_AuthConfig SET access_enabled=0, oidc_enabled=0")
         db.commit()
         db.execute("VACUUM")
     finally:
@@ -1576,6 +1578,7 @@ cmd_recovery() {
   if [[ $mode == recover ]]; then
     printf 'recovered: %s\n' "${STATE}/recovered/${name}"
     printf 'live database unchanged; nothing was swapped\n'
+    printf 'SSO is off after recovery; provider client secrets were not restored. Sign in with the owner password.\n'
   else
     printf 'verified: %s\n' "$name"
   fi
