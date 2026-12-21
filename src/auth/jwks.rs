@@ -126,9 +126,12 @@ fn cached_key(jwks_url: &str, kid: &str, allow_stale: bool) -> Option<DecodingKe
     entry.keys.get(kid).cloned()
 }
 
-fn refresh(http: &dyn HttpClient, jwks_url: &str) -> Result<(), JwksError> {
-    let body = http.get(jwks_url).map_err(|_| JwksError)?;
-    let parsed: JwkSet = serde_json::from_slice(&body).map_err(|_| JwksError)?;
+pub fn jwks_has_rs256_key(body: &[u8]) -> Result<(), JwksError> {
+    parse_jwks(body).map(|_| ())
+}
+
+fn parse_jwks(body: &[u8]) -> Result<HashMap<String, DecodingKey>, JwksError> {
+    let parsed: JwkSet = serde_json::from_slice(body).map_err(|_| JwksError)?;
     let mut keys = HashMap::new();
     if let Some(jwks) = parsed.keys {
         for jwk in jwks {
@@ -174,6 +177,12 @@ fn refresh(http: &dyn HttpClient, jwks_url: &str) -> Result<(), JwksError> {
     if keys.is_empty() {
         return Err(JwksError);
     }
+    Ok(keys)
+}
+
+fn refresh(http: &dyn HttpClient, jwks_url: &str) -> Result<(), JwksError> {
+    let body = http.get(jwks_url).map_err(|_| JwksError)?;
+    let keys = parse_jwks(&body)?;
     if let Ok(mut map) = cache().lock() {
         let last_unknown_refresh = map.get(jwks_url).and_then(|prev| prev.last_unknown_refresh);
         map.insert(

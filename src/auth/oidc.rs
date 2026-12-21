@@ -206,8 +206,10 @@ pub fn write_secret(state_dir: &std::path::Path, secret: &str) -> Result<(), Oid
     {
         return Err(OidcError);
     }
-    let tmp = state_dir.join("oidc-secret.tmp");
-    let _ = std::fs::remove_file(&tmp);
+    let tmp = state_dir.join(format!(
+        "oidc-secret.{}.tmp",
+        crypto::random_token().map_err(|_| OidcError)?
+    ));
     #[cfg(unix)]
     {
         use std::io::Write;
@@ -227,5 +229,42 @@ pub fn write_secret(state_dir: &std::path::Path, secret: &str) -> Result<(), Oid
         std::fs::write(&tmp, secret).map_err(|_| OidcError)?;
     }
     std::fs::rename(&tmp, &path).map_err(|_| OidcError)?;
+    std::fs::File::open(state_dir)
+        .and_then(|dir| dir.sync_all())
+        .map_err(|_| OidcError)?;
+    Ok(())
+}
+
+pub fn test_client(
+    http: &dyn HttpClient,
+    config: &AuthConfig,
+    secret: &str,
+    loopback_ok: bool,
+) -> Result<(), OidcError> {
+    let issuer = config.oidc_issuer.as_deref().ok_or(OidcError)?;
+    let client_id = config.oidc_client_id.as_deref().ok_or(OidcError)?;
+    if secret.is_empty() {
+        return Err(OidcError);
+    }
+    let (_, _, token_endpoint, jwks_uri) = discover(http, issuer, loopback_ok)?;
+    let jwks = http.get(&jwks_uri).map_err(|_| OidcError)?;
+    jwks::jwks_has_rs256_key(&jwks).map_err(|_| OidcError)?;
+    let body = format!(
+        "grant_type=authorization_code&code=formalys-test&redirect_uri={}&client_id={}&client_secret={}&code_verifier=formalys-test",
+        urlencoding("https://formalys.invalid/api/auth/oidc/callback"),
+        urlencoding(client_id),
+        urlencoding(secret)
+    );
+    let (status, response) = http
+        .post_form_any_status(&token_endpoint, &body)
+        .map_err(|_| OidcError)?;
+    if status == 401 || status == 403 {
+        return Err(OidcError);
+    }
+    if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&response)
+        && value.get("error").and_then(|v| v.as_str()) == Some("invalid_client")
+    {
+        return Err(OidcError);
+    }
     Ok(())
 }

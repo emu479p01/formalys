@@ -678,6 +678,94 @@ async fn concurrent_setup_completions_create_one_owner() {
 }
 
 #[tokio::test]
+async fn enabled_provider_settings_cannot_change_until_switched_off() {
+    let issuer = Loopback::start();
+    let dir = Dir::new("policy-lock");
+    init_local_password(dir.path());
+    install_loopback_client(dir.path());
+    let app = app(dir.path());
+    let cookie = login_owner(&app).await;
+    enable_access(&app, &cookie, &issuer.issuer, AUD).await;
+    let changed = send(
+        &app,
+        "PUT",
+        "/api/system/sign-in-policy",
+        Some(json!({"access": {"aud": "other-aud"}})),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(changed.status, StatusCode::CONFLICT);
+    assert_eq!(changed.json()["code"], "test_required");
+    let policy = send(
+        &app,
+        "GET",
+        "/api/system/sign-in-policy",
+        None,
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(policy.json()["access"]["aud"], AUD);
+    assert_eq!(policy.json()["access"]["enabled"], true);
+}
+
+#[tokio::test]
+async fn provider_test_validates_keys_and_the_client_secret() {
+    let issuer = Loopback::start();
+    let dir = Dir::new("policy-test");
+    init_local_password(dir.path());
+    install_loopback_client(dir.path());
+    let app = app(dir.path());
+    let cookie = login_owner(&app).await;
+    let saved = send(
+        &app,
+        "PUT",
+        "/api/system/sign-in-policy",
+        Some(json!({"oidc": {"issuer": issuer.issuer, "clientId": "formalys-parity-client", "clientSecret": "wrong-secret", "enabled": false}})),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(saved.status, StatusCode::OK);
+    let bad_secret = send(
+        &app,
+        "POST",
+        "/api/system/sign-in-policy/test",
+        Some(json!({"provider": "oidc"})),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(bad_secret.status, StatusCode::BAD_GATEWAY);
+    let saved = send(
+        &app,
+        "PUT",
+        "/api/system/sign-in-policy",
+        Some(json!({"oidc": {"clientSecret": "oidc-client-secret"}})),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(saved.status, StatusCode::OK);
+    let tested = send(
+        &app,
+        "POST",
+        "/api/system/sign-in-policy/test",
+        Some(json!({"provider": "oidc"})),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(
+        tested.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&tested.body)
+    );
+}
+
+#[tokio::test]
 async fn enabling_sso_requires_a_successful_test() {
     let issuer = Loopback::start();
     let dir = Dir::new("test-required");

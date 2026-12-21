@@ -14,6 +14,9 @@ pub struct HttpError;
 pub trait HttpClient: Send + Sync {
     fn get(&self, url: &str) -> Result<Vec<u8>, HttpError>;
     fn post_form(&self, url: &str, body: &str) -> Result<Vec<u8>, HttpError>;
+    fn post_form_any_status(&self, url: &str, body: &str) -> Result<(u16, Vec<u8>), HttpError> {
+        self.post_form(url, body).map(|body| (200, body))
+    }
 }
 
 pub struct UreqClient {
@@ -67,6 +70,11 @@ impl HttpClient for UreqClient {
             .limit(256 * 1024)
             .read_to_vec()
             .map_err(|_| HttpError)
+    }
+
+    fn post_form_any_status(&self, url: &str, body: &str) -> Result<(u16, Vec<u8>), HttpError> {
+        validate_public_https(url)?;
+        post_any_status(&self.agent, url, body)
     }
 }
 
@@ -124,6 +132,34 @@ impl HttpClient for LoopbackClient {
             .read_to_vec()
             .map_err(|_| HttpError)
     }
+
+    fn post_form_any_status(&self, url: &str, body: &str) -> Result<(u16, Vec<u8>), HttpError> {
+        validate_loopback_http(url)?;
+        post_any_status(&self.agent, url, body)
+    }
+}
+
+fn post_any_status(
+    agent: &ureq::Agent,
+    url: &str,
+    body: &str,
+) -> Result<(u16, Vec<u8>), HttpError> {
+    let mut response = agent
+        .post(url)
+        .config()
+        .http_status_as_error(false)
+        .build()
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .send(body)
+        .map_err(|_| HttpError)?;
+    let status = response.status().as_u16();
+    let bytes = response
+        .body_mut()
+        .with_config()
+        .limit(256 * 1024)
+        .read_to_vec()
+        .map_err(|_| HttpError)?;
+    Ok((status, bytes))
 }
 
 pub fn parse_https_url(url: &str) -> Result<Url, HttpError> {

@@ -1281,15 +1281,88 @@ async fn put_sign_in_policy(
     auth::require_owner(&caller)?;
     auth::fresh_sign_in(&caller, via.0)?;
     let owner_id = caller.account_id;
-    if let Some(secret) = body.oidc.as_ref().and_then(|o| o.client_secret.as_deref()) {
-        if secret.is_empty() {
+    let loopback = crate::auth::http::loopback_allowed(&state.instance.state_dir);
+    if let Some(access) = body.access.as_ref() {
+        if let Some(issuer) = access.issuer.as_deref() {
+            validate_issuer(issuer, loopback)?;
+        }
+        if let Some(aud) = access.aud.as_deref()
+            && aud.is_empty()
+        {
+            return Err(ApiError::invalid("invalid_aud", "Enter an audience"));
+        }
+    }
+    if let Some(oidc_body) = body.oidc.as_ref() {
+        if let Some(issuer) = oidc_body.issuer.as_deref() {
+            validate_issuer(issuer, loopback)?;
+        }
+        if let Some(client_id) = oidc_body.client_id.as_deref()
+            && client_id.is_empty()
+        {
+            return Err(ApiError::invalid("invalid_client", "Enter a client id"));
+        }
+        if let Some(secret) = oidc_body.client_secret.as_deref()
+            && secret.is_empty()
+        {
             return Err(ApiError::invalid("invalid_secret", "Enter a client secret"));
         }
+    }
+    let current = load_config(&state).await?;
+    if current.access_enabled
+        && let Some(access) = body.access.as_ref()
+    {
+        let changing = access
+            .issuer
+            .as_ref()
+            .is_some_and(|issuer| current.access_issuer.as_deref() != Some(issuer.as_str()))
+            || access
+                .aud
+                .as_ref()
+                .is_some_and(|aud| current.access_aud.as_deref() != Some(aud.as_str()));
+        if changing && access.enabled != Some(false) {
+            return Err(ApiError::conflict(
+                "test_required",
+                "Switch the provider off before changing its settings",
+            ));
+        }
+    }
+    if current.oidc_enabled
+        && let Some(oidc_body) = body.oidc.as_ref()
+    {
+        let changing = oidc_body
+            .issuer
+            .as_ref()
+            .is_some_and(|issuer| current.oidc_issuer.as_deref() != Some(issuer.as_str()))
+            || oidc_body.client_id.as_ref().is_some_and(|client_id| {
+                current.oidc_client_id.as_deref() != Some(client_id.as_str())
+            })
+            || oidc_body.client_secret.is_some();
+        if changing && oidc_body.enabled != Some(false) {
+            return Err(ApiError::conflict(
+                "test_required",
+                "Switch the provider off before changing its settings",
+            ));
+        }
+    }
+    if body.oidc.as_ref().and_then(|oidc_body| oidc_body.enabled) == Some(true)
+        && oidc::read_secret(&state.instance.state_dir).is_err()
+        && body
+            .oidc
+            .as_ref()
+            .and_then(|oidc_body| oidc_body.client_secret.as_deref())
+            .is_none()
+    {
+        return Err(ApiError::conflict(
+            "test_required",
+            "Test the connection before enabling",
+        ));
+    }
+    if let Some(secret) = body.oidc.as_ref().and_then(|o| o.client_secret.as_deref()) {
         oidc::write_secret(&state.instance.state_dir, secret).map_err(|_| ApiError::internal())?;
     }
     let access = body.access;
     let oidc_body = body.oidc;
-    let loopback = crate::auth::http::loopback_allowed(&state.instance.state_dir);
+    let state_dir = state.instance.state_dir.clone();
     state
         .db(move |db| {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1346,6 +1419,7 @@ async fn put_sign_in_policy(
                         if config.oidc_tested_at.is_none()
                             || config.oidc_issuer.is_none()
                             || config.oidc_client_id.is_none()
+                            || oidc::read_secret(&state_dir).is_err()
                         {
                             return Err(ApiError::conflict(
                                 "test_required",
@@ -1421,17 +1495,32 @@ async fn test_sign_in_policy(
     let loopback = crate::auth::http::loopback_allowed(&state.instance.state_dir);
     let provider = body.provider.clone();
     let config_clone = config.clone();
+    let secret = if provider == "oidc" {
+        Some(oidc::read_secret(&state.instance.state_dir).map_err(|_| {
+            ApiError::new(
+                StatusCode::BAD_GATEWAY,
+                "issuer_unavailable",
+                "The identity provider is unavailable",
+            )
+        })?)
+    } else {
+        None
+    };
     tokio::task::spawn_blocking(move || match provider.as_str() {
         "access" => {
             let issuer = config_clone.access_issuer.as_deref().ok_or(())?;
+            let aud = config_clone.access_aud.as_deref().ok_or(())?;
+            if aud.is_empty() {
+                return Err(());
+            }
             let url = crate::auth::jwks::resolve_jwks_url(http.as_ref(), issuer, true, loopback)
                 .map_err(|_| ())?;
-            http.get(&url).map(|_| ()).map_err(|_| ())
+            let body = http.get(&url).map_err(|_| ())?;
+            crate::auth::jwks::jwks_has_rs256_key(&body).map_err(|_| ())
         }
         "oidc" => {
-            let issuer = config_clone.oidc_issuer.as_deref().ok_or(())?;
-            crate::auth::oidc::discover(http.as_ref(), issuer, loopback)
-                .map(|_| ())
+            let secret = secret.as_deref().ok_or(())?;
+            crate::auth::oidc::test_client(http.as_ref(), &config_clone, secret, loopback)
                 .map_err(|_| ())
         }
         _ => Err(()),
@@ -1447,22 +1536,28 @@ async fn test_sign_in_policy(
     })?;
     let now = crypto::now();
     let provider = body.provider;
+    let access_issuer = config.access_issuer.clone();
+    let access_aud = config.access_aud.clone();
+    let oidc_issuer = config.oidc_issuer.clone();
+    let oidc_client_id = config.oidc_client_id.clone();
     state
         .db(move |db| {
-            match provider.as_str() {
-                "access" => {
-                    db.execute(
-                        "UPDATE FW_AuthConfig SET access_tested_at=? WHERE id=1",
-                        [now],
-                    )?;
-                }
-                "oidc" => {
-                    db.execute(
-                        "UPDATE FW_AuthConfig SET oidc_tested_at=? WHERE id=1",
-                        [now],
-                    )?;
-                }
-                _ => {}
+            let updated = match provider.as_str() {
+                "access" => db.execute(
+                    "UPDATE FW_AuthConfig SET access_tested_at=? WHERE id=1 AND access_issuer=? AND access_aud=?",
+                    params![now, access_issuer, access_aud],
+                )?,
+                "oidc" => db.execute(
+                    "UPDATE FW_AuthConfig SET oidc_tested_at=? WHERE id=1 AND oidc_issuer=? AND oidc_client_id=?",
+                    params![now, oidc_issuer, oidc_client_id],
+                )?,
+                _ => 0,
+            };
+            if updated != 1 {
+                return Err(ApiError::conflict(
+                    "test_required",
+                    "Provider settings changed during the test",
+                ));
             }
             store::audit(db, Some(caller.account_id), "signin.test", "success");
             Ok(Json(json!({"ok": true, "provider": provider})))
