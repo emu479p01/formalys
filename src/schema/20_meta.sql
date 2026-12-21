@@ -1,13 +1,15 @@
 -- meta tables. Every system table uses the FW_ prefix and STRICT.
 CREATE TABLE FW_Artifact (
     kind TEXT NOT NULL,
-    name TEXT NOT NULL PRIMARY KEY,
+    name TEXT NOT NULL,
     app TEXT NOT NULL,
     model TEXT NOT NULL,
     layer TEXT,
-    json TEXT NOT NULL
+    json TEXT NOT NULL,
+    PRIMARY KEY (kind, name, app, model)
 ) STRICT;
 CREATE INDEX FW_Artifact_app_model ON FW_Artifact(app, model);
+CREATE INDEX FW_Artifact_kind_name ON FW_Artifact(kind, name);
 CREATE TABLE FW_ChangeSetAudit (
     id INTEGER PRIMARY KEY,
     recorded_at INTEGER NOT NULL DEFAULT(unixepoch()),

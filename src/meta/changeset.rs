@@ -93,16 +93,8 @@ fn canonical_json(value: &Value) -> String {
 pub fn metadata_revision(artifacts: &[Value]) -> String {
     let mut ordered = artifacts.to_vec();
     ordered.sort_by(|a, b| {
-        let left = format!(
-            "{}:{}",
-            a.get("kind").and_then(Value::as_str).unwrap_or(""),
-            a.get("name").and_then(Value::as_str).unwrap_or("")
-        );
-        let right = format!(
-            "{}:{}",
-            b.get("kind").and_then(Value::as_str).unwrap_or(""),
-            b.get("name").and_then(Value::as_str).unwrap_or("")
-        );
+        let left = ArtifactId::of(a).map(|id| id.key()).unwrap_or_default();
+        let right = ArtifactId::of(b).map(|id| id.key()).unwrap_or_default();
         left.cmp(&right)
     });
     let payload = canonical_json(&Value::Array(ordered));
@@ -120,10 +112,20 @@ fn placement(artifact: &Value) -> Value {
     }
 }
 
-fn find_named<'a>(artifacts: &'a [Value], name: &str) -> Option<&'a Value> {
+fn find_identity<'a>(artifacts: &'a [Value], identity: &ArtifactId) -> Option<&'a Value> {
     artifacts
         .iter()
-        .find(|artifact| artifact.get("name").and_then(Value::as_str) == Some(name))
+        .find(|artifact| ArtifactId::of(artifact).as_ref() == Some(identity))
+}
+
+fn named_matches<'a>(artifacts: &'a [Value], kind: &str, name: &str) -> Vec<&'a Value> {
+    artifacts
+        .iter()
+        .filter(|artifact| {
+            artifact.get("kind").and_then(Value::as_str) == Some(kind)
+                && artifact.get("name").and_then(Value::as_str) == Some(name)
+        })
+        .collect()
 }
 
 /// Preview a change set against the current stored artifacts. Does not mutate inputs.
@@ -163,7 +165,18 @@ pub fn preview_change_set(
     for operation in &change_set.operations {
         match operation {
             ChangeOp::Delete { kind, name } => {
-                let Some(existing) = find_named(&working, name).cloned() else {
+                let matches = named_matches(&working, kind, name);
+                if matches.len() > 1 {
+                    diagnostics.push(SchemaDiagnostic {
+                        path: format!("/operations/{name}"),
+                        code: "ambiguous".into(),
+                        message: format!(
+                            "Delete of {kind} '{name}' is ambiguous; name the app and model"
+                        ),
+                    });
+                    continue;
+                }
+                let Some(existing) = matches.first().map(|item| (*item).clone()) else {
                     diagnostics.push(SchemaDiagnostic {
                         path: format!("/operations/{name}"),
                         code: "not_found".into(),
@@ -171,8 +184,8 @@ pub fn preview_change_set(
                     });
                     continue;
                 };
-                working
-                    .retain(|artifact| artifact.get("name").and_then(Value::as_str) != Some(name));
+                let identity = ArtifactId::of(&existing);
+                working.retain(|artifact| ArtifactId::of(artifact) != identity);
                 let high_risk = kind == "table" || kind == "app" || is_executable_kind(kind);
                 diff.push(ArtifactDiff {
                     op: "delete".into(),
@@ -182,8 +195,12 @@ pub fn preview_change_set(
                     before: Some(placement(&existing)),
                     after: None,
                 });
+                let table_still_present = working.iter().any(|artifact| {
+                    artifact.get("kind").and_then(Value::as_str) == Some("table")
+                        && artifact.get("name").and_then(Value::as_str) == Some(name)
+                });
                 schema_effects.push(SchemaEffect {
-                    effect_type: if kind == "table" || kind == "app" {
+                    effect_type: if (kind == "table" && !table_still_present) || kind == "app" {
                         "orphan-table".into()
                     } else {
                         "metadata-only".into()
@@ -210,10 +227,8 @@ pub fn preview_change_set(
                             .and_then(Value::as_str)
                             .unwrap_or("")
                             .to_string();
-                        working.retain(|artifact| {
-                            artifact.get("name").and_then(Value::as_str)
-                                != Some(child_name.as_str())
-                        });
+                        let child_id = ArtifactId::of(&child);
+                        working.retain(|artifact| ArtifactId::of(artifact) != child_id);
                         diff.push(ArtifactDiff {
                             op: "delete".into(),
                             kind: child_kind.clone(),
@@ -259,14 +274,17 @@ pub fn preview_change_set(
                             .into(),
                     });
                 }
-                let existing = find_named(&working, name).cloned();
+                let identity = ArtifactId::of(artifact);
+                let existing = identity
+                    .as_ref()
+                    .and_then(|id| find_identity(&working, id).cloned());
                 if existing.as_ref().is_some_and(|item| {
                     diagnostics.len() == before_len
                         && canonical_json(item) == canonical_json(artifact)
                 }) {
                     continue;
                 }
-                working.retain(|item| item.get("name").and_then(Value::as_str) != Some(name));
+                working.retain(|item| ArtifactId::of(item) != identity);
                 working.push(artifact.clone());
                 diff.push(ArtifactDiff {
                     op: if existing.is_some() {
@@ -281,8 +299,12 @@ pub fn preview_change_set(
                     after: Some(placement(artifact)),
                 });
                 if kind == "table" {
+                    let physical_exists = current.iter().any(|item| {
+                        item.get("kind").and_then(Value::as_str) == Some("table")
+                            && item.get("name").and_then(Value::as_str) == Some(name)
+                    });
                     schema_effects.push(SchemaEffect {
-                        effect_type: if existing.is_some() {
+                        effect_type: if physical_exists {
                             "metadata-only".into()
                         } else {
                             "create-table".into()

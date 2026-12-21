@@ -4,8 +4,8 @@ use crate::auth::Caller;
 use crate::http::error::{ApiError, ApiResult};
 use crate::http::state::AppState;
 use crate::meta::{
-    self, MetaStore, PreviewError, Registry, is_executable_kind, metadata_revision,
-    preview_change_set, store_for, translation_diagnostics, validate_artifact,
+    self, ArtifactId, MetaStore, PreviewError, Registry, is_executable_kind, metadata_revision,
+    preview_change_set, same_identity, store_for, translation_diagnostics, validate_artifact,
 };
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::StatusCode;
@@ -120,10 +120,7 @@ fn executable_diff(before: &[Value], after: &[Value]) -> bool {
             })
             .map(|item| {
                 (
-                    item.get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string(),
+                    ArtifactId::of(item).map(|id| id.key()).unwrap_or_default(),
                     item.to_string(),
                 )
             })
@@ -304,7 +301,18 @@ async fn customization(
     state
         .db(move |db| {
             let registry = load_registry(&db_state, db)?;
-            let target_app = registry.app_for_artifact(&name).unwrap_or("").to_string();
+            let target_app = match registry.resolve_lookup(
+                &kind,
+                &name,
+                query.app.as_deref(),
+                query.model.as_deref(),
+            ) {
+                Ok(Some(artifact)) => artifact_app(artifact),
+                Ok(None) => registry.app_for_artifact(&name).unwrap_or("").to_string(),
+                Err(message) => {
+                    return Err(ApiError::conflict("ambiguous", message));
+                }
+            };
             if let Some(source) = &query.app {
                 require_design(&db_state, db, &caller, source, false)?;
                 if source != &target_app && !registry.app_depends_on(source, &target_app) {
@@ -414,15 +422,23 @@ async fn validate_report(
             if !diagnostics.is_empty() {
                 return Ok(Json(json!({ "valid": false, "diagnostics": diagnostics })));
             }
+            let layout = meta::validate_report_layout(&artifact);
             let mut candidates = store(&db_state).load(db)?;
             let name = artifact.get("name").and_then(Value::as_str).unwrap_or("");
-            candidates.retain(|item| item.get("name").and_then(Value::as_str) != Some(name));
+            candidates.retain(|item| !same_identity(item, &artifact));
             candidates.push(artifact.clone());
             let errors = meta::preview_registry(&candidates).1;
             let error = errors.iter().find(|item| item.name == name);
+            let mut reported = serde_json::to_value(&layout).unwrap_or(json!([]));
+            if let Some(item) = error {
+                if let Some(list) = reported.as_array_mut() {
+                    list.push(json!({ "path": "/", "code": "metadata", "message": item.error, "severity": "error" }));
+                }
+            }
+            let layout_invalid = layout.iter().any(|item| item.severity == "error");
             Ok(Json(json!({
-                "valid": error.is_none(),
-                "diagnostics": error.map(|item| json!([{ "path": "/", "code": "metadata", "message": item.error, "severity": "error" }])).unwrap_or(json!([])),
+                "valid": error.is_none() && !layout_invalid,
+                "diagnostics": reported,
                 "summary": {
                     "bands": artifact.get("bands").and_then(Value::as_array).map(Vec::len).unwrap_or(0),
                     "elements": artifact.get("bands").and_then(Value::as_array).into_iter().flatten().map(|band| band.get("elements").and_then(Value::as_array).map(Vec::len).unwrap_or(0)).sum::<usize>(),
@@ -484,10 +500,15 @@ async fn validate_change_set(
                         .get("artifact")
                         .map(artifact_app)
                         .or_else(|| {
-                            stored
+                            let matches: Vec<_> = stored
                                 .iter()
-                                .find(|item| item.get("name") == operation.get("name"))
-                                .map(artifact_app)
+                                .filter(|item| item.get("name") == operation.get("name"))
+                                .collect();
+                            if matches.len() == 1 {
+                                Some(artifact_app(matches[0]))
+                            } else {
+                                None
+                            }
                         })
                         .unwrap_or_default();
                     let executable = operation
@@ -648,10 +669,7 @@ async fn create_artifact(
                 ));
             }
             let stored = store(&db_state).load(db)?;
-            if stored
-                .iter()
-                .any(|item| item.get("name").and_then(Value::as_str) == Some(name))
-            {
+            if stored.iter().any(|item| same_identity(item, &artifact)) {
                 return Err(ApiError::conflict(
                     "exists",
                     format!("Artifact '{name}' already exists"),
@@ -674,6 +692,7 @@ async fn upsert_artifact(
     State(state): State<AppState>,
     caller: Caller,
     Path((kind, name)): Path<(String, String)>,
+    Query(query): Query<ArtifactQuery>,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
     let db_state = state.clone();
@@ -685,6 +704,16 @@ async fn upsert_artifact(
                 object.insert("name".into(), json!(name));
                 if kind == "app" && object.get("models").is_none() {
                     object.insert("models".into(), json!([]));
+                }
+                if let Some(app) = &query.app
+                    && object.get("app").is_none()
+                {
+                    object.insert("app".into(), json!(app));
+                }
+                if let Some(model) = &query.model
+                    && object.get("model").is_none()
+                {
+                    object.insert("model".into(), json!(model));
                 }
             }
             assert_placement(&artifact)?;
@@ -713,10 +742,20 @@ async fn upsert_artifact(
                 ));
             }
             let stored = store(&db_state).load(db)?;
-            if let Some(existing) = stored
+            let matches: Vec<&Value> = stored
                 .iter()
-                .find(|item| item.get("name").and_then(Value::as_str) == Some(name.as_str()))
-            {
+                .filter(|item| {
+                    item.get("kind").and_then(Value::as_str) == Some(kind.as_str())
+                        && item.get("name").and_then(Value::as_str) == Some(name.as_str())
+                })
+                .collect();
+            if matches.len() > 1 && query.app.is_none() {
+                return Err(ApiError::conflict(
+                    "ambiguous",
+                    format!("Lookup of {kind} '{name}' is ambiguous; name the app and model"),
+                ));
+            }
+            if let Some(existing) = stored.iter().find(|item| same_identity(item, &artifact)) {
                 if existing.get("kind").and_then(Value::as_str) != Some(kind.as_str()) {
                     return Err(ApiError::new(
                         StatusCode::UNPROCESSABLE_ENTITY,
@@ -734,7 +773,7 @@ async fn upsert_artifact(
             }
             let mut next: Vec<Value> = stored
                 .iter()
-                .filter(|item| item.get("name").and_then(Value::as_str) != Some(name.as_str()))
+                .filter(|item| !same_identity(item, &artifact))
                 .cloned()
                 .collect();
             next.push(artifact);
@@ -748,6 +787,7 @@ async fn delete_artifact(
     State(state): State<AppState>,
     caller: Caller,
     Path((kind, name)): Path<(String, String)>,
+    Query(query): Query<ArtifactQuery>,
 ) -> ApiResult<Json<Value>> {
     let db_state = state.clone();
     state
@@ -756,13 +796,26 @@ async fn delete_artifact(
                 return Err(ApiError::invalid("system", "Cannot delete system app"));
             }
             let stored = store(&db_state).load(db)?;
-            let Some(existing) = stored
+            let matches: Vec<&Value> = stored
                 .iter()
-                .find(|item| item.get("name").and_then(Value::as_str) == Some(name.as_str()))
-            else {
-                if kind != "app" {
-                    return Err(ApiError::not_found());
-                }
+                .filter(|item| {
+                    ArtifactId::of(item).is_some_and(|id| {
+                        id.matches_filter(
+                            &kind,
+                            &name,
+                            query.app.as_deref(),
+                            query.model.as_deref(),
+                        )
+                    })
+                })
+                .collect();
+            if matches.len() > 1 {
+                return Err(ApiError::conflict(
+                    "ambiguous",
+                    format!("Lookup of {kind} '{name}' is ambiguous; name the app and model"),
+                ));
+            }
+            let Some(existing) = matches.first().copied() else {
                 return Err(ApiError::not_found());
             };
             require_design(
@@ -775,10 +828,11 @@ async fn delete_artifact(
             if kind == "app" && !caller.is_owner {
                 return Err(ApiError::forbidden());
             }
+            let existing_id = ArtifactId::of(existing);
             let next: Vec<Value> = stored
                 .iter()
                 .filter(|artifact| {
-                    if artifact.get("name").and_then(Value::as_str) == Some(name.as_str()) {
+                    if ArtifactId::of(artifact) == existing_id {
                         return false;
                     }
                     !(kind == "app"
@@ -1034,9 +1088,10 @@ fn schema_effects(before: &[Value], after: &[Value]) -> Vec<meta::SchemaEffect> 
     for artifact in after {
         if artifact.get("kind").and_then(Value::as_str) == Some("table") {
             let name = artifact.get("name").and_then(Value::as_str).unwrap_or("");
-            let existed = before
-                .iter()
-                .any(|item| item.get("name").and_then(Value::as_str) == Some(name));
+            let existed = before.iter().any(|item| {
+                item.get("kind").and_then(Value::as_str) == Some("table")
+                    && item.get("name").and_then(Value::as_str) == Some(name)
+            });
             effects.push(meta::SchemaEffect {
                 effect_type: if existed {
                     "metadata-only".into()
@@ -1050,10 +1105,10 @@ fn schema_effects(before: &[Value], after: &[Value]) -> Vec<meta::SchemaEffect> 
     for artifact in before {
         if artifact.get("kind").and_then(Value::as_str) == Some("table") {
             let name = artifact.get("name").and_then(Value::as_str).unwrap_or("");
-            if !after
-                .iter()
-                .any(|item| item.get("name").and_then(Value::as_str) == Some(name))
-            {
+            if !after.iter().any(|item| {
+                item.get("kind").and_then(Value::as_str) == Some("table")
+                    && item.get("name").and_then(Value::as_str) == Some(name)
+            }) {
                 effects.push(meta::SchemaEffect {
                     effect_type: "orphan-table".into(),
                     target: name.into(),

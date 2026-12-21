@@ -70,7 +70,8 @@ impl MetaStore {
     }
 
     pub fn load(&self, db: &Connection) -> rusqlite::Result<Vec<Value>> {
-        let mut stmt = db.prepare("SELECT json FROM FW_Artifact ORDER BY name")?;
+        let mut stmt =
+            db.prepare("SELECT json FROM FW_Artifact ORDER BY kind, name, app, model")?;
         let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
         let mut artifacts = Vec::new();
         for row in rows {
@@ -243,43 +244,34 @@ pub enum ApplyError {
 }
 
 fn persist_artifacts(tx: &Transaction<'_>, artifacts: &[Value]) -> rusqlite::Result<()> {
-    let mut existing = tx.prepare("SELECT name FROM FW_Artifact")?;
-    let names: Vec<String> = existing
-        .query_map([], |row| row.get(0))?
+    let mut existing = tx.prepare("SELECT kind, name, app, model FROM FW_Artifact")?;
+    let stored: Vec<(String, String, String, String)> = existing
+        .query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?
         .collect::<Result<_, _>>()?;
     drop(existing);
-    let keep: Vec<String> = artifacts
-        .iter()
-        .filter_map(|artifact| {
-            artifact
-                .get("name")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
-        .collect();
-    for name in names {
-        if !keep.iter().any(|item| item == &name) {
-            tx.execute("DELETE FROM FW_Artifact WHERE name = ?1", params![name])?;
+    let keep: Vec<ArtifactId> = artifacts.iter().filter_map(ArtifactId::of).collect();
+    for (kind, name, app, model) in stored {
+        if !keep
+            .iter()
+            .any(|id| id.kind == kind && id.name == name && id.app == app && id.model == model)
+        {
+            tx.execute(
+                "DELETE FROM FW_Artifact WHERE kind = ?1 AND name = ?2 AND app = ?3 AND model = ?4",
+                params![kind, name, app, model],
+            )?;
         }
     }
     for artifact in artifacts {
-        let kind = artifact.get("kind").and_then(Value::as_str).unwrap_or("");
-        let name = artifact.get("name").and_then(Value::as_str).unwrap_or("");
-        let app = if kind == "app" {
-            name
-        } else {
-            artifact.get("app").and_then(Value::as_str).unwrap_or("")
-        };
-        let model = if kind == "app" {
-            ""
-        } else {
-            artifact.get("model").and_then(Value::as_str).unwrap_or("")
+        let Some(id) = ArtifactId::of(artifact) else {
+            continue;
         };
         let layer = artifact.get("layer").and_then(Value::as_str);
         tx.execute(
             "INSERT INTO FW_Artifact(kind, name, app, model, layer, json) VALUES(?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(name) DO UPDATE SET kind=excluded.kind, app=excluded.app, model=excluded.model, layer=excluded.layer, json=excluded.json",
-            params![kind, name, app, model, layer, artifact.to_string()],
+             ON CONFLICT(kind, name, app, model) DO UPDATE SET layer=excluded.layer, json=excluded.json",
+            params![id.kind, id.name, id.app, id.model, layer, artifact.to_string()],
         )?;
     }
     Ok(())

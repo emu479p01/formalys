@@ -171,6 +171,56 @@ async fn owner_creates_app_table_and_lists_them() {
 }
 
 #[tokio::test]
+async fn higher_layer_can_store_the_same_table_name() {
+    let h = harness("DEV");
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"app","name":"sales","models":[{"name":"Vendor","layer":"DEV"},{"name":"Custom","layer":"CUS"}]})),
+    )
+    .await;
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"table","name":"SALES_Customer","app":"sales","model":"Vendor","layer":"DEV","fields":[{"name":"name","type":"string"}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"table","name":"SALES_Customer","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"},{"name":"note","type":"string"}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (status, body) = send(
+        &h.app,
+        "GET",
+        "/api/designer/customization/table/SALES_Customer",
+        Some(owner()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let (status, body) = send(
+        &h.app,
+        "GET",
+        "/api/designer/customization/table/SALES_Customer?app=sales&model=Custom",
+        Some(owner()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["effective"]["model"], "Custom");
+}
+
+#[tokio::test]
 async fn creating_an_app_is_owner_only() {
     let h = harness("DEV");
     let (status, _) = send(
