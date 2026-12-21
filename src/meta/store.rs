@@ -5,6 +5,7 @@ use super::types::*;
 use super::validate::build_registry;
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use serde_json::Value;
+use sha2::Digest;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -58,7 +59,6 @@ struct StoredPreview {
     id: String,
     account_id: i64,
     expires_at: Instant,
-    expires_unix: u64,
     change_set: Value,
     preview: ChangeSetPreview,
 }
@@ -149,7 +149,7 @@ impl MetaStore {
         account_id: i64,
         change_set: Value,
         preview: ChangeSetPreview,
-    ) -> (String, u64) {
+    ) -> (String, String) {
         let mut previews = self.previews.lock().unwrap_or_else(|err| err.into_inner());
         Self::prune(&mut previews);
         let owned: Vec<usize> = previews
@@ -167,11 +167,10 @@ impl MetaStore {
             id: id.clone(),
             account_id,
             expires_at: Instant::now() + PREVIEW_TTL,
-            expires_unix,
             change_set,
             preview,
         });
-        (id, expires_unix)
+        (id, iso8601(expires_unix))
     }
 
     pub fn take_preview(
@@ -249,14 +248,14 @@ impl MetaStore {
                 preview.base_revision,
                 preview.next_revision,
                 change_set.get("description").and_then(Value::as_str),
-                change_set.to_string(),
+                redact_audit_payload(change_set).to_string(),
                 serde_json::json!({"diff": preview.diff, "schemaEffects": preview.schema_effects}).to_string(),
             ],
         )
         .map_err(ApplyError::Database)?;
         tx.execute(
-            "INSERT INTO FW_Audit(account_id, operation, revision, outcome) VALUES(?1, 'metadata.apply', (SELECT revision FROM FW_Revision WHERE id=1) + 1, 'success')",
-            params![account_id],
+            "INSERT INTO FW_Audit(account_id, app, operation, revision, outcome) VALUES(?1, ?2, 'metadata.apply', (SELECT revision FROM FW_Revision WHERE id=1) + 1, 'success')",
+            params![account_id, audit_app(change_set, preview)],
         )
         .map_err(ApplyError::Database)?;
         tx.execute(
@@ -301,7 +300,13 @@ fn persist_artifacts(tx: &Transaction<'_>, artifacts: &[Value]) -> rusqlite::Res
     let mut existing = tx.prepare("SELECT kind, name, app, model, json FROM FW_Artifact")?;
     let stored: Vec<(String, String, String, String, String)> = existing
         .query_map([], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
         })?
         .collect::<Result<_, _>>()?;
     drop(existing);
@@ -361,6 +366,96 @@ fn record_orphans(tx: &Transaction<'_>, preview: &ChangeSetPreview) -> rusqlite:
         }
     }
     Ok(())
+}
+
+fn audit_app(change_set: &Value, preview: &ChangeSetPreview) -> Option<String> {
+    change_set
+        .get("operations")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .find_map(|operation| {
+            operation
+                .get("artifact")
+                .map(|artifact| {
+                    if artifact.get("kind").and_then(Value::as_str) == Some("app") {
+                        artifact.get("name").and_then(Value::as_str)
+                    } else {
+                        artifact.get("app").and_then(Value::as_str)
+                    }
+                })
+                .flatten()
+                .map(str::to_string)
+        })
+        .or_else(|| {
+            preview.diff.iter().find_map(|item| {
+                item.before
+                    .as_ref()
+                    .or(item.after.as_ref())
+                    .and_then(|placement| placement.get("app"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+        })
+}
+
+fn redact_audit_payload(value: &Value) -> Value {
+    match value {
+        Value::Array(items) => Value::Array(items.iter().map(redact_audit_payload).collect()),
+        Value::Object(map) => {
+            let mut out = serde_json::Map::new();
+            for (key, item) in map {
+                if key == "code" {
+                    if let Some(code) = item.as_str() {
+                        out.insert(
+                            "code".into(),
+                            serde_json::json!({
+                                "sha256": format!("{:x}", sha2::Sha256::digest(code.as_bytes())),
+                                "bytes": code.len(),
+                            }),
+                        );
+                        continue;
+                    }
+                }
+                if key == "dataBase64" {
+                    if let Some(data) = item.as_str() {
+                        out.insert(
+                            "dataBase64".into(),
+                            serde_json::json!({
+                                "sha256": format!("{:x}", sha2::Sha256::digest(data.as_bytes())),
+                                "bytes": data.len(),
+                            }),
+                        );
+                        continue;
+                    }
+                }
+                out.insert(key.clone(), redact_audit_payload(item));
+            }
+            Value::Object(out)
+        }
+        other => other.clone(),
+    }
+}
+
+fn iso8601(secs: u64) -> String {
+    let days = (secs / 86400) as i64;
+    let tod = secs % 86400;
+    let z = days + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = (z - era * 146097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.000Z",
+        tod / 3600,
+        (tod % 3600) / 60,
+        tod % 60
+    )
 }
 
 fn getrandom_u128() -> u128 {

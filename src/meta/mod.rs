@@ -24,10 +24,10 @@ mod store;
 mod types;
 mod validate;
 
-pub use executable::executable_diff;
 pub use changeset::{
     ArtifactDiff, ChangeSet, ChangeSetPreview, SchemaEffect, metadata_revision, preview_change_set,
 };
+pub use executable::executable_diff;
 pub use locale::{LocaleResolver, locale_chain, normalize_locale, translation_diagnostics};
 pub use registry::{ApplyHook, Registry};
 pub use report_layout::{ReportLayoutDiagnostic, validate_report_layout};

@@ -65,7 +65,13 @@ fn load_registry(state: &AppState, db: &Connection) -> ApiResult<Arc<Registry>> 
         .map_err(|errors| ApiError::invalid("metadata", errors[0].error.clone()))
 }
 
-fn grant_for(state: &AppState, _db: &Connection, account_id: i64, app: &str, owner: bool) -> AppGrant {
+fn grant_for(
+    state: &AppState,
+    _db: &Connection,
+    account_id: i64,
+    app: &str,
+    owner: bool,
+) -> AppGrant {
     // P5 owns persisted Open/Customize grants. Until that package lands, only
     // the instance owner may design; Customize without data access stays denied.
     // Tests may inject a non-owner Customize grant for one state directory.
@@ -81,9 +87,9 @@ fn require_designer(state: &AppState, db: &Connection, caller: &Caller) -> ApiRe
         return Ok(());
     }
     let stored = store(state).load(db)?;
-    let allowed = stored.iter().any(|artifact| {
-        require_design(state, db, caller, &artifact_app(artifact), false).is_ok()
-    });
+    let allowed = stored
+        .iter()
+        .any(|artifact| require_design(state, db, caller, &artifact_app(artifact), false).is_ok());
     if allowed {
         Ok(())
     } else {
@@ -201,8 +207,12 @@ fn assert_licensed_models(previous: Option<&Value>, next: &Value) -> ApiResult<(
             .find(|item| item.get("name").and_then(Value::as_str) == Some(name));
         let same_vendor = next_model.is_some_and(|item| {
             item.get("layer").and_then(Value::as_str) == Some("ISV")
-                && item.get("license").and_then(|license| license.get("vendor"))
-                    == model.get("license").and_then(|license| license.get("vendor"))
+                && item
+                    .get("license")
+                    .and_then(|license| license.get("vendor"))
+                    == model
+                        .get("license")
+                        .and_then(|license| license.get("vendor"))
         });
         if !same_vendor {
             return Err(ApiError::new(
@@ -286,7 +296,7 @@ async fn list_artifacts(
                     json!({
                         "kind": artifact.get("kind"),
                         "name": artifact.get("name"),
-                        "artifact": artifact,
+                        "artifact": safe_artifact(artifact),
                     })
                 })
                 .collect();
@@ -334,22 +344,57 @@ async fn list_artifacts(
         .await
 }
 
+fn secret_field(name: &str) -> bool {
+    matches!(name, "passwordHash" | "password" | "tokenHash" | "token")
+}
+
+fn safe_artifact(artifact: &Value) -> Value {
+    if artifact.get("kind").and_then(Value::as_str) != Some("table") {
+        return artifact.clone();
+    }
+    let mut table = artifact.clone();
+    if table
+        .get("titleField")
+        .and_then(Value::as_str)
+        .is_some_and(secret_field)
+    {
+        table.as_object_mut().unwrap().remove("titleField");
+    }
+    if let Some(fields) = table.get_mut("fields").and_then(Value::as_array_mut) {
+        fields.retain(|field| {
+            !field
+                .get("name")
+                .and_then(Value::as_str)
+                .is_some_and(secret_field)
+        });
+    }
+    table
+}
+
 fn catalog_value(registry: &Registry) -> Value {
+    catalog_filtered(registry, None, None)
+}
+
+fn catalog_filtered(registry: &Registry, app: Option<&str>, kind: Option<&str>) -> Value {
+    let keep = |name: &str, item_kind: &str| {
+        kind.is_none_or(|wanted| wanted == item_kind)
+            && app.is_none_or(|wanted| registry.app_for_artifact(name) == Some(wanted))
+    };
     json!({
-        "tables": registry.all_tables(),
-        "enums": registry.all_enums(),
-        "forms": registry.all_forms(),
-        "menus": registry.all_menus(),
-        "privileges": registry.all_privileges(),
-        "duties": registry.all_duties(),
-        "roles": registry.all_roles(),
-        "scripts": registry.all_scripts(),
-        "functions": registry.all_functions(),
-        "reports": registry.all_reports(),
-        "views": registry.all_views(),
-        "charts": registry.all_charts(),
-        "dataEntities": registry.all_data_entities(),
-        "translations": registry.all_translations(),
+        "tables": registry.all_tables().into_iter().filter(|item| keep(&item.name, "table")).map(|item| safe_artifact(&serde_json::to_value(item).unwrap())).collect::<Vec<_>>(),
+        "enums": registry.all_enums().into_iter().filter(|item| keep(&item.name, "enum")).collect::<Vec<_>>(),
+        "forms": registry.all_forms().into_iter().filter(|item| keep(&item.name, "form")).collect::<Vec<_>>(),
+        "menus": registry.all_menus().into_iter().filter(|item| keep(&item.name, "menu")).collect::<Vec<_>>(),
+        "privileges": registry.all_privileges().into_iter().filter(|item| keep(&item.name, "privilege")).collect::<Vec<_>>(),
+        "duties": registry.all_duties().into_iter().filter(|item| keep(&item.name, "duty")).collect::<Vec<_>>(),
+        "roles": registry.all_roles().into_iter().filter(|item| keep(&item.name, "role")).collect::<Vec<_>>(),
+        "scripts": registry.all_scripts().into_iter().filter(|item| keep(&item.name, "script")).collect::<Vec<_>>(),
+        "functions": registry.all_functions().into_iter().filter(|item| keep(&item.name, "function")).collect::<Vec<_>>(),
+        "reports": registry.all_reports().into_iter().filter(|item| keep(&item.name, "report")).collect::<Vec<_>>(),
+        "views": registry.all_views().into_iter().filter(|item| keep(&item.name, "view")).collect::<Vec<_>>(),
+        "charts": registry.all_charts().into_iter().filter(|item| keep(&item.name, "chart")).collect::<Vec<_>>(),
+        "dataEntities": registry.all_data_entities().into_iter().filter(|item| keep(&item.name, "dataEntity")).collect::<Vec<_>>(),
+        "translations": registry.all_translations().into_iter().filter(|item| keep(&item.name, "translation")).collect::<Vec<_>>(),
     })
 }
 
@@ -368,7 +413,7 @@ async fn catalog(
                 require_designer(&db_state, db, &caller)?;
             }
             Ok(Json(json!({
-                "catalog": catalog_value(&registry),
+                "catalog": catalog_filtered(&registry, query.app.as_deref(), query.kind.as_deref()),
                 "revision": registry.revision(),
             })))
         })
@@ -392,7 +437,7 @@ async fn customization(
                 query.model.as_deref(),
             ) {
                 Ok(Some(artifact)) => artifact_app(artifact),
-                Ok(None) => registry.app_for_artifact(&name).unwrap_or("").to_string(),
+                Ok(None) => return Err(ApiError::not_found()),
                 Err(message) => {
                     return Err(ApiError::conflict("ambiguous", message));
                 }
@@ -570,8 +615,7 @@ async fn validate_change_set(
     state
         .db(move |db| {
             let stored = store(&db_state).load(db)?;
-            let allow_scripts = body.get("source").and_then(Value::as_str) == Some("designer")
-                || body.get("source").is_none();
+            let allow_scripts = body.get("source").and_then(Value::as_str) == Some("designer");
             if let Some(operations) = body.get("operations").and_then(Value::as_array) {
                 for operation in operations {
                     assert_change_operation(&db_state, db, &caller, operation, &stored)?;
@@ -710,10 +754,12 @@ async fn create_artifact(
             }
             let diagnostics = validate_artifact(&artifact);
             if !diagnostics.is_empty() {
-                return Err(ApiError::new(
+                return Ok((
                     StatusCode::UNPROCESSABLE_ENTITY,
-                    "schema",
-                    "Artifact does not match the metadata schema",
+                    Json(json!({
+                        "error": "Artifact does not match the metadata schema",
+                        "diagnostics": diagnostics,
+                    })),
                 ));
             }
             let stored = store(&db_state).load(db)?;
@@ -775,6 +821,12 @@ async fn upsert_artifact(
                 return Err(ApiError::forbidden());
             }
             require_design(&db_state, db, &caller, &artifact_app(&artifact), false)?;
+            if !meta::ARTIFACT_KINDS.contains(&kind.as_str()) {
+                return Err(ApiError::invalid(
+                    "kind",
+                    format!("Unsupported kind '{kind}'"),
+                ));
+            }
             let diagnostics = validate_artifact(&artifact);
             if !diagnostics.is_empty() {
                 return Err(ApiError::new(
@@ -879,8 +931,26 @@ async fn delete_artifact(
                 })
                 .cloned()
                 .collect();
+            let orphaned_tables: Vec<String> = stored
+                .iter()
+                .filter(|artifact| {
+                    artifact.get("kind").and_then(Value::as_str) == Some("table")
+                        && (ArtifactId::of(artifact) == existing_id
+                            || (kind == "app"
+                                && artifact.get("app").and_then(Value::as_str)
+                                    == Some(name.as_str())))
+                })
+                .filter_map(|artifact| {
+                    artifact
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+                .collect();
             apply_candidate(&db_state, db, &caller, stored, next)?;
-            Ok(Json(json!({ "ok": true, "errors": [] })))
+            Ok(Json(
+                json!({ "ok": true, "errors": [], "orphanedTables": orphaned_tables }),
+            ))
         })
         .await
 }
@@ -992,6 +1062,25 @@ async fn delete_model(
             }
             require_design(&db_state, db, &caller, &app, false)?;
             let stored = store(&db_state).load(db)?;
+            if stored.iter().any(|artifact| {
+                artifact.get("kind").and_then(Value::as_str) == Some("app")
+                    && artifact.get("name").and_then(Value::as_str) == Some(app.as_str())
+                    && artifact
+                        .get("models")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .any(|item| {
+                            item.get("name").and_then(Value::as_str) == Some(model.as_str())
+                                && item.get("license").is_some()
+                        })
+            }) {
+                return Err(ApiError::new(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "license",
+                    "Cannot remove a licensed model through ordinary customization",
+                ));
+            }
             let next: Vec<Value> = stored
                 .iter()
                 .filter(|artifact| {
@@ -1178,12 +1267,17 @@ fn artifact_diff(before: &[Value], after: &[Value]) -> Vec<meta::ArtifactDiff> {
         let Some(id) = ArtifactId::of(artifact) else {
             continue;
         };
-        if !after.iter().any(|item| ArtifactId::of(item).as_ref() == Some(&id)) {
+        if !after
+            .iter()
+            .any(|item| ArtifactId::of(item).as_ref() == Some(&id))
+        {
             diff.push(meta::ArtifactDiff {
                 op: "delete".into(),
                 kind: id.kind.clone(),
                 name: id.name.clone(),
-                high_risk: Some(id.kind == "table" || id.kind == "app" || is_executable_kind(&id.kind)),
+                high_risk: Some(
+                    id.kind == "table" || id.kind == "app" || is_executable_kind(&id.kind),
+                ),
                 before: Some(json!({ "app": id.app, "model": id.model })),
                 after: None,
             });

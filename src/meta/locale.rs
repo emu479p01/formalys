@@ -306,9 +306,43 @@ pub fn resource_target_exists(registry: &Registry, key: &str) -> bool {
                 true
             }
         }
-        Some("report") => registry
-            .report(parts.get(1).copied().unwrap_or(""))
-            .is_some(),
+        Some("report") => {
+            let name = parts.get(1).copied().unwrap_or("");
+            let Some(report) = registry.report(name) else {
+                return false;
+            };
+            match parts.get(2).copied() {
+                Some("parameter") => report.parameters.as_ref().is_some_and(|parameters| {
+                    parameters.iter().any(|parameter| {
+                        parameter.get("field").and_then(Value::as_str) == parts.get(3).copied()
+                    })
+                }),
+                Some("element") => {
+                    let wanted = parts.get(3).copied().unwrap_or("");
+                    let band_has = |bands: &[Value]| {
+                        bands.iter().any(|band| {
+                            band.get("elements")
+                                .and_then(Value::as_array)
+                                .into_iter()
+                                .flatten()
+                                .any(|element| {
+                                    element.get("id").and_then(Value::as_str) == Some(wanted)
+                                })
+                        })
+                    };
+                    band_has(&report.bands)
+                        || report.line_sources.as_ref().is_some_and(|sources| {
+                            sources.iter().any(|source| {
+                                source
+                                    .get("bands")
+                                    .and_then(Value::as_array)
+                                    .is_some_and(|bands| band_has(bands))
+                            })
+                        })
+                }
+                _ => true,
+            }
+        }
         Some("view") => registry.view(parts.get(1).copied().unwrap_or("")).is_some(),
         Some("chart") => registry
             .chart(parts.get(1).copied().unwrap_or(""))

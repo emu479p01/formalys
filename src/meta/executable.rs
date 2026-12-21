@@ -78,13 +78,16 @@ fn executable_states(artifacts: &[Value]) -> HashMap<String, ExecutableState> {
             .unwrap_or("")
             .to_string();
         let privileges = if kind == "function" {
-            artifact.get("privileges").and_then(Value::as_array).map(|items| {
-                items
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect()
-            })
+            artifact
+                .get("privileges")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
         } else {
             None
         };
@@ -148,5 +151,7 @@ pub fn executable_diff(before: &[Value], after: &[Value]) -> bool {
     let previous = executable_states(before);
     let next = executable_states(after);
     let names: HashSet<_> = previous.keys().chain(next.keys()).cloned().collect();
-    names.iter().any(|name| previous.get(name) != next.get(name))
+    names
+        .iter()
+        .any(|name| previous.get(name) != next.get(name))
 }

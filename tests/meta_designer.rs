@@ -511,6 +511,12 @@ async fn interrupted_apply_leaves_metadata_revision_and_audit_unchanged() {
     let audit_before: i64 = before
         .query_row("SELECT count(*) FROM FW_Audit", [], |row| row.get(0))
         .unwrap();
+    let change_audit_before: i64 = before
+        .query_row("SELECT count(*) FROM FW_ChangeSetAudit", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let snapshot_before = store_for(&h.dir).snapshot().revision().to_string();
     drop(before);
     let (status, _) = send(
         &h.app,
@@ -531,9 +537,16 @@ async fn interrupted_apply_leaves_metadata_revision_and_audit_unchanged() {
     let audit_after: i64 = after
         .query_row("SELECT count(*) FROM FW_Audit", [], |row| row.get(0))
         .unwrap();
+    let change_audit_after: i64 = after
+        .query_row("SELECT count(*) FROM FW_ChangeSetAudit", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
     assert_eq!(revision_before, revision_after);
     assert_eq!(artifacts_before, artifacts_after);
     assert_eq!(audit_before, audit_after);
+    assert_eq!(change_audit_before, change_audit_after);
+    assert_eq!(snapshot_before, store_for(&h.dir).snapshot().revision());
 }
 
 #[tokio::test]
@@ -577,6 +590,17 @@ async fn preview_cap_is_three_per_account() {
     )
     .await;
     assert_eq!(status, StatusCode::GONE);
+    for preview_id in &ids[1..] {
+        let (status, body) = send(
+            &h.app,
+            "POST",
+            "/api/designer/change-sets/apply",
+            Some(owner()),
+            Some(json!({"previewId": preview_id, "confirmation": false})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
 }
 
 #[tokio::test]

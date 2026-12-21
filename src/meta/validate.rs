@@ -142,8 +142,11 @@ fn build_registry_inner(artifacts: &[Value]) -> (Registry, Vec<RegistryError>) {
                     .cmp(&app_rank.get(app_of(b)).copied().unwrap_or(usize::MAX))
             })
             .then_with(|| {
-                format!("{}:{}", kind_of(a), name_of(a))
-                    .cmp(&format!("{}:{}", kind_of(b), name_of(b)))
+                format!("{}:{}", kind_of(a), name_of(a)).cmp(&format!(
+                    "{}:{}",
+                    kind_of(b),
+                    name_of(b)
+                ))
             })
     });
 
@@ -516,9 +519,11 @@ fn detect_app_graph(apps: &HashMap<String, AppManifest>, errors: &mut Vec<Regist
                 .iter()
                 .cloned()
                 .chain(std::iter::once(name.to_string()))
-                .collect::<Vec<_>>()
-                .join(" -> ");
-            errors.push(err("app", name, format!("App dependency cycle: {cycle}")));
+                .collect::<Vec<_>>();
+            let label = cycle.join(" -> ");
+            for member in cycle.iter().take(cycle.len().saturating_sub(1)) {
+                errors.push(err("app", member, format!("App dependency cycle: {label}")));
+            }
             return;
         }
         if !visited.insert(name.to_string()) {
@@ -536,6 +541,35 @@ fn detect_app_graph(apps: &HashMap<String, AppManifest>, errors: &mut Vec<Regist
     }
     for name in apps.keys() {
         visit(name, apps, &mut visiting, &mut visited, errors);
+    }
+    let mut invalid: HashSet<String> = errors
+        .iter()
+        .filter(|error| error.kind == "app")
+        .map(|error| error.name.clone())
+        .collect();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (name, manifest) in apps {
+            if invalid.contains(name) {
+                continue;
+            }
+            if manifest
+                .depends_on
+                .as_ref()
+                .into_iter()
+                .flatten()
+                .any(|dependency| invalid.contains(dependency))
+            {
+                invalid.insert(name.clone());
+                errors.push(err(
+                    "app",
+                    name,
+                    format!("App '{name}' depends on an invalid App"),
+                ));
+                changed = true;
+            }
+        }
     }
 }
 
@@ -899,7 +933,9 @@ fn validate_references(
             {
                 let filter_field = filter.get("field").and_then(Value::as_str).unwrap_or("");
                 if filter_field != "id"
-                    && !table_fields(ref_table).iter().any(|item| item == filter_field)
+                    && !table_fields(ref_table)
+                        .iter()
+                        .any(|item| item == filter_field)
                 {
                     errors.push(err(kind, name, format!("{name}.{field_name}: lookup filter uses unknown field '{filter_field}' on '{ref_table_name}'")));
                 }
@@ -1074,7 +1110,8 @@ fn validate_references(
                 .flatten()
                 .filter_map(Value::as_str)
             {
-                if !table_fields(line_meta).iter().any(|item| item == field) && !is_system_field(field)
+                if !table_fields(line_meta).iter().any(|item| item == field)
+                    && !is_system_field(field)
                 {
                     errors.push(err(
                         kind,
@@ -1459,7 +1496,10 @@ fn validate_references(
             }
         }
         if entity.get("archiveEligible") == Some(&Value::Bool(true))
-            && entity.get("businessDateField").and_then(Value::as_str).is_none()
+            && entity
+                .get("businessDateField")
+                .and_then(Value::as_str)
+                .is_none()
         {
             errors.push(err(
                 kind,
@@ -1788,7 +1828,9 @@ fn validate_form_action(
                     errors.push(err(
                         kind,
                         form,
-                        format!("{context}: picker action '{label}' uses unknown source field '{field}'"),
+                        format!(
+                            "{context}: picker action '{label}' uses unknown source field '{field}'"
+                        ),
                     ));
                 }
             }
