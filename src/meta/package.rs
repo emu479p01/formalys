@@ -98,7 +98,7 @@ fn validate_envelope(payload: &Value) -> Result<(), &'static str> {
 
 /// Check transport integrity and return the unsigned payload for semantic validation.
 pub fn unpack(input: &[u8]) -> Result<Value, &'static str> {
-    if input.len() > 20 * 1024 * 1024 {
+    if input.len() > crate::http::limits::METADATA_PACKAGE {
         return Err("metadata package too large");
     }
     let mut payload: Value = serde_json::from_slice(input).map_err(|_| "invalid JSON")?;

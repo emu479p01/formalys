@@ -14,7 +14,10 @@ mod layer_tests;
 mod layers;
 mod members;
 mod operator;
-use formalys::origin;
+use formalys::{
+    http::guard::{check_browser_origin, single},
+    origin,
+};
 mod portable;
 #[cfg(test)]
 mod portable_tests;
@@ -70,7 +73,7 @@ struct Runtime {
 }
 type Shared = Arc<Runtime>;
 const COOKIE: &str = "__Host-formalys";
-const MAX_BODY: usize = 32 * 1024;
+const MAX_BODY: usize = formalys::http::limits::SMALL_JSON;
 pub const WEB_SCHEMA_VERSION: u32 = 10;
 pub fn about_json() -> String {
     format!(
@@ -454,11 +457,6 @@ fn routes(state: Shared) -> Router {
         .layer(middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state)
 }
-fn single(h: &HeaderMap, name: header::HeaderName) -> Option<&str> {
-    let mut values = h.get_all(name).iter();
-    let first = values.next()?.to_str().ok()?;
-    values.next().is_none().then_some(first)
-}
 fn valid_scope(scope: &str) -> bool {
     scope.split_once('/').is_some_and(|(user, app)| {
         formalys::validate_identifier(user).is_ok() && formalys::validate_identifier(app).is_ok()
@@ -483,8 +481,6 @@ fn method_not_allowed_post() -> Response {
 async fn guard(State(s): State<Shared>, req: Request, next: Next) -> Response {
     let h = req.headers();
     let origin = &s.context.origin;
-    let host = origin.strip_prefix("https://").unwrap();
-    let authority = req.uri().authority().map(|a| a.as_str());
     let update = updates::operation(req.uri().path());
     let forbidden = |message| {
         Error(
@@ -496,14 +492,8 @@ async fn guard(State(s): State<Shared>, req: Request, next: Next) -> Response {
             },
         )
     };
-    let mut res = if (h.contains_key(header::HOST) && single(h, header::HOST) != Some(host))
-        || authority.or_else(|| single(h, header::HOST)) != Some(host)
-    {
-        forbidden("unexpected host").into_response()
-    } else if (req.method() == Method::POST || h.contains_key(header::ORIGIN))
-        && single(h, header::ORIGIN) != Some(origin)
-    {
-        forbidden("unexpected origin").into_response()
+    let mut res = if let Err(reason) = check_browser_origin(origin, req.method(), req.uri(), h) {
+        forbidden(reason).into_response()
     } else if !s.active.load(Ordering::Acquire)
         && !(req.method() == Method::GET && req.uri().path() == "/api/context")
     {
