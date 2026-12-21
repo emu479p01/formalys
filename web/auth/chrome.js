@@ -48,7 +48,7 @@ export function renderAuthShell({ state, onChangeLocale, cardChildren, testId })
         el('span', {
           className: envBadgeClass(ctx.env),
           'data-testid': 'auth-env-badge',
-          text: ctx.env || 'ENV',
+          text: ctx.env || t('ui.common.unknown'),
         }),
         el('span', { className: 'mono', text: ctx.origin || window.location.origin }),
       ]),

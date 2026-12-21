@@ -92,7 +92,7 @@ export function mountRolesSection(container) {
                     : el('span', { className: 'muted-text', text: t('ui.common.none') })),
                   el('td', {
                     text: (u.appAccess || [])
-                      .map((g) => `${g.appName} (${[g.canOpen ? 'Open' : '', g.canCustomize ? 'Customize' : ''].filter(Boolean).join('+')})`)
+                      .map((g) => `${g.appName} (${[g.canOpen ? t('ui.settings.roles.openGrant') : '', g.canCustomize ? t('ui.settings.roles.customizeGrant') : ''].filter(Boolean).join('+')})`)
                       .join(', ') || t('ui.common.none'),
                   }),
                 ]);
@@ -122,12 +122,12 @@ export function mountRolesSection(container) {
               el('thead', null, el('tr', null, [
                 el('th', { text: t('ui.settings.users.colAccount') }),
                 el('th', { text: t('ui.header.appsGroup') }),
-                el('th', { text: 'Source' }),
+                el('th', { text: t('ui.settings.roles.colSource') }),
               ])),
               el('tbody', null, rows.map((row) => el('tr', null, [
                 el('td', { text: row.email || row.username || String(row.userId) }),
                 el('td', { text: row.appName }),
-                el('td', { text: row.source || 'admin' }),
+                el('td', { text: row.source || t('ui.settings.roles.sourceAdmin') }),
               ]))),
             ]),
           ]),
@@ -154,7 +154,7 @@ export function mountRolesSection(container) {
               el('thead', null, el('tr', null, [
                 el('th', { text: t('ui.settings.users.colAccount') }),
                 el('th', { text: t('ui.header.appsGroup') }),
-                el('th', { text: 'Revoked' }),
+                el('th', { text: t('ui.common.revoked') }),
               ])),
               el('tbody', null, rows.map((row) => el('tr', null, [
                 el('td', { text: row.email || row.username || String(row.userId) }),

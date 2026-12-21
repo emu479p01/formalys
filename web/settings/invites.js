@@ -1,6 +1,9 @@
 /**
- * System Settings -> Invites.
- * Calls POST /api/invites and GET /api/invites, displaying real server errors if missing.
+ * System Settings -> Invites (Identity v2 + P10 #4, #19).
+ *
+ * - POST /api/invites with strictly `{ email }` (matches P1 InviteBody with deny_unknown_fields).
+ * - Displays the one-time token ONLY in the page (never puts the token in a URL).
+ * - Does not call undocumented GET /api/invites; shows invitations created in this session.
  */
 
 import { el, clearNode, renderBanner } from '../core/dom.js';
@@ -8,25 +11,18 @@ import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 
 export function mountInvitesSection(container, { notify }) {
-  let cancelled = false;
   const formErrorHost = el('div');
   const issuedHost = el('div');
-  const listErrorHost = el('div');
-  const listHost = el('div');
+  const recentHost = el('div');
+  const sessionInvites = [];
 
   const emailInput = el('input', {
     id: 'invite-create-email',
     type: 'email',
     className: 'input',
     required: true,
-    placeholder: 'member@example.test',
+    placeholder: t('ui.settings.invites.emailPlaceholder'),
     'data-testid': 'invite-create-email',
-  });
-  const displayNameInput = el('input', {
-    id: 'invite-create-name',
-    type: 'text',
-    className: 'input',
-    'data-testid': 'invite-create-name',
   });
   const sendBtn = el('button', {
     type: 'submit',
@@ -35,42 +31,26 @@ export function mountInvitesSection(container, { notify }) {
     text: t('ui.settings.invites.send'),
   });
 
-  async function loadInvites() {
-    clearNode(listErrorHost);
-    clearNode(listHost);
-    listHost.appendChild(el('p', { className: 'muted-text', text: t('ui.common.loading') }));
-    try {
-      const res = await api.get('/api/invites');
-      if (cancelled) return;
-      clearNode(listHost);
-      const items = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
-      if (items.length === 0) {
-        listHost.appendChild(el('p', { className: 'muted-text', text: t('ui.settings.invites.empty') }));
-        return;
-      }
-      listHost.appendChild(
-        el('div', { className: 'table-scroll' }, [
-          el('table', { className: 'data-table', 'data-testid': 'invites-table' }, [
-            el('thead', null, el('tr', null, [
-              el('th', { text: t('ui.settings.invites.colEmail') }),
-              el('th', { text: t('ui.settings.invites.colExpires') }),
-              el('th', { text: t('ui.settings.invites.colStatus') }),
-            ])),
-            el('tbody', null, items.map((inv) => el('tr', null, [
-              el('td', { text: inv.email || '—' }),
-              el('td', { className: 'mono', text: inv.expiresAt || '—' }),
-              el('td', null, el('span', { className: 'badge badge-neutral', text: inv.status || t('ui.common.active') })),
-            ]))),
-          ]),
-        ]),
-      );
-    } catch (err) {
-      if (cancelled) return;
-      clearNode(listHost);
-      listErrorHost.appendChild(
-        renderBanner({ type: 'error', text: err instanceof ApiError ? err.message : String(err) }),
-      );
+  function renderSessionInvites() {
+    clearNode(recentHost);
+    if (sessionInvites.length === 0) {
+      recentHost.appendChild(el('p', { className: 'muted-text', text: t('ui.settings.invites.sessionEmpty') }));
+      return;
     }
+    recentHost.appendChild(
+      el('div', { className: 'table-scroll' }, [
+        el('table', { className: 'data-table responsive-table', 'data-testid': 'invites-table' }, [
+          el('thead', null, el('tr', null, [
+            el('th', { text: t('ui.settings.invites.colEmail') }),
+            el('th', { text: t('ui.settings.invites.colStatus') }),
+          ])),
+          el('tbody', null, sessionInvites.map((inv) => el('tr', null, [
+            el('td', { 'data-label': t('ui.settings.invites.colEmail'), text: inv.email }),
+            el('td', { 'data-label': t('ui.settings.invites.colStatus') }, el('span', { className: 'badge badge-info', text: t('ui.settings.invites.statusIssued') })),
+          ]))),
+        ]),
+      ]),
+    );
   }
 
   const createForm = el('form', {
@@ -80,29 +60,51 @@ export function mountInvitesSection(container, { notify }) {
       event.preventDefault();
       clearNode(formErrorHost);
       clearNode(issuedHost);
+      const email = emailInput.value.trim();
       sendBtn.disabled = true;
       try {
-        const body = { email: emailInput.value.trim() };
-        if (displayNameInput.value.trim()) body.displayName = displayNameInput.value.trim();
-        const res = await api.post('/api/invites', body);
+        // Matches P1 InviteBody { email } with deny_unknown_fields
+        const res = await api.post('/api/invites', { email });
         emailInput.value = '';
-        displayNameInput.value = '';
-        const inviteUrl =
-          res?.url ||
-          (res?.token ? `${window.location.origin}/invite?token=${encodeURIComponent(res.token)}` : null);
-        if (inviteUrl || res?.token) {
+        sessionInvites.unshift({ email: res?.email || email });
+        renderSessionInvites();
+
+        if (res?.token) {
+          const invitePageUrl = `${window.location.origin}/invite`;
+          const copyBtn = navigator.clipboard?.writeText
+            ? el('button', {
+                type: 'button',
+                className: 'btn btn-sm',
+                'data-testid': 'btn-copy-invite-token',
+                text: t('ui.settings.invites.copyToken'),
+                onClick: async () => {
+                  try {
+                    await navigator.clipboard.writeText(res.token);
+                    notify('success', t('ui.settings.invites.tokenCopied'));
+                  } catch {
+                    /* clipboard denied */
+                  }
+                },
+              })
+            : null;
+
+          // Show the one-time token directly in the page — NEVER in a URL (P10 #4)
           issuedHost.appendChild(
             el('div', { className: 'banner banner-warning', role: 'status', 'data-testid': 'invite-issued-box' }, [
               el('div', { className: 'banner-body' }, [
                 el('strong', { text: t('ui.settings.invites.createdTitle') }),
-                el('code', { className: 'secret-box', text: inviteUrl || res.token }),
+                el('p', {
+                  className: 'field-hint',
+                  text: t('ui.settings.invites.shareInstructions', { url: invitePageUrl }),
+                }),
+                el('code', { className: 'secret-box', 'data-testid': 'invite-issued-token', text: res.token }),
+                copyBtn ? el('div', { className: 'row-actions' }, [copyBtn]) : null,
               ]),
             ]),
           );
         } else {
           notify('success', t('ui.settings.invites.send'));
         }
-        await loadInvites();
       } catch (err) {
         formErrorHost.appendChild(
           renderBanner({ type: 'error', text: err instanceof ApiError ? err.message : String(err) }),
@@ -114,15 +116,9 @@ export function mountInvitesSection(container, { notify }) {
   }, [
     formErrorHost,
     issuedHost,
-    el('div', { className: 'form-grid' }, [
-      el('div', { className: 'field' }, [
-        el('label', { for: 'invite-create-email', text: t('ui.auth.email') }),
-        emailInput,
-      ]),
-      el('div', { className: 'field' }, [
-        el('label', { for: 'invite-create-name', text: t('ui.auth.displayName') }),
-        displayNameInput,
-      ]),
+    el('div', { className: 'field' }, [
+      el('label', { for: 'invite-create-email', text: t('ui.auth.email') }),
+      emailInput,
     ]),
     el('div', { className: 'row-actions' }, [sendBtn]),
   ]);
@@ -137,15 +133,10 @@ export function mountInvitesSection(container, { notify }) {
 
   container.appendChild(
     el('section', { className: 'card' }, [
-      el('div', { className: 'page-header' }, [
-        el('h2', { className: 'card-title', text: t('ui.settings.invites.pendingTitle') }),
-        el('button', { type: 'button', className: 'btn btn-sm', text: t('ui.common.refresh'), onClick: loadInvites }),
-      ]),
-      listErrorHost,
-      listHost,
+      el('h2', { className: 'card-title', text: t('ui.settings.invites.sessionTitle') }),
+      recentHost,
     ]),
   );
 
-  void loadInvites();
-  return () => { cancelled = true; };
+  renderSessionInvites();
 }

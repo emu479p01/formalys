@@ -120,6 +120,11 @@ const ASSETS: &[Asset] = &[
         body: include_bytes!("../../../web/home/home.js"),
     },
     Asset {
+        path: "settings/account.js",
+        content_type: JS,
+        body: include_bytes!("../../../web/settings/account.js"),
+    },
+    Asset {
         path: "settings/applications.js",
         content_type: JS,
         body: include_bytes!("../../../web/settings/applications.js"),
@@ -135,6 +140,11 @@ const ASSETS: &[Asset] = &[
         body: include_bytes!("../../../web/settings/invites.js"),
     },
     Asset {
+        path: "settings/reauth.js",
+        content_type: JS,
+        body: include_bytes!("../../../web/settings/reauth.js"),
+    },
+    Asset {
         path: "settings/roles.js",
         content_type: JS,
         body: include_bytes!("../../../web/settings/roles.js"),
@@ -143,6 +153,11 @@ const ASSETS: &[Asset] = &[
         path: "settings/settings.js",
         content_type: JS,
         body: include_bytes!("../../../web/settings/settings.js"),
+    },
+    Asset {
+        path: "settings/signIn.js",
+        content_type: JS,
+        body: include_bytes!("../../../web/settings/signIn.js"),
     },
     Asset {
         path: "settings/updates.js",
@@ -222,6 +237,7 @@ pub fn router() -> Router<AppState> {
         .route("/settings", get(shell))
         .route("/settings/{*rest}", get(shell))
         .route("/system/{*rest}", get(shell))
+        .route("/account", get(shell))
         .route("/account/{*rest}", get(shell))
         .route("/action/{name}", get(shell))
         .route("/report/{name}", get(shell))
@@ -332,7 +348,10 @@ mod tests {
             "/designer/app/billing/model/core",
             "/settings",
             "/settings/users",
+            "/settings/sign-in",
             "/settings/updates",
+            "/account",
+            "/account/security",
             "/account/password",
             "/action/approve",
             "/report/summary",
@@ -411,7 +430,7 @@ mod tests {
             assert_eq!(img_res.headers()[header::CONTENT_TYPE], PNG);
         }
 
-        // Missing assets and missing API routes return 404 JSON
+        // Missing assets return 404 JSON WITH strict security headers (P10 #22); missing API returns 404
         for missing in ["/ui/does-not-exist.js", "/api/does-not-exist"] {
             let res = router
                 .clone()
@@ -428,6 +447,11 @@ mod tests {
                 StatusCode::NOT_FOUND,
                 "expected 404 for {missing}"
             );
+            if missing.starts_with("/ui/") {
+                assert_eq!(res.headers()[header::CONTENT_SECURITY_POLICY], STRICT_CSP);
+                assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
+                assert_eq!(res.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+            }
         }
 
         std::fs::remove_dir_all(dir).unwrap();

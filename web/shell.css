@@ -1143,6 +1143,26 @@ a:hover {
   text-align: center;
 }
 
+.auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 18px 0 14px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.auth-divider::before,
+.auth-divider::after {
+  content: "";
+  flex: 1 1 auto;
+  height: 1px;
+  background: var(--border);
+}
+
 .context-strip {
   display: flex;
   align-items: center;
@@ -1232,11 +1252,14 @@ a:hover {
   gap: 8px;
   font-size: 14px;
   cursor: pointer;
+  line-height: 1.35;
 }
 
 .checkbox-row input[type="checkbox"] {
   width: 18px;
   height: 18px;
+  margin: 0;
+  flex-shrink: 0;
   accent-color: var(--primary);
 }
 
@@ -1257,11 +1280,14 @@ a:hover {
   min-height: 38px;
   padding: 6px 12px;
   border-radius: 8px;
+  background: transparent;
   color: var(--text-secondary);
+  font: inherit;
   font-weight: 600;
   font-size: 14px;
   text-decoration: none;
   border: 1px solid transparent;
+  cursor: pointer;
 }
 
 .settings-tab:hover {
@@ -1354,8 +1380,27 @@ a:hover {
 .tag-list {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 8px 14px;
   flex-wrap: wrap;
+}
+
+.form-stack-tight {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sso-state-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.section-divider {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 4px 0;
 }
 
 .muted-text {
@@ -1541,5 +1586,44 @@ a:hover {
     font-size: 14px;
     white-space: normal;
     text-align: center;
+  }
+
+  /* Responsive stacked table cards on narrow phones (P10 #23) */
+  .responsive-table thead {
+    display: none;
+  }
+
+  .responsive-table,
+  .responsive-table tbody,
+  .responsive-table tr,
+  .responsive-table td {
+    display: block;
+    width: 100%;
+  }
+
+  .responsive-table tr {
+    border-bottom: 2px solid var(--border);
+    padding: 10px 12px;
+  }
+
+  .responsive-table tr:last-child {
+    border-bottom: 0;
+  }
+
+  .responsive-table td {
+    border-bottom: 0;
+    padding: 4px 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .responsive-table td::before {
+    content: attr(data-label);
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted);
   }
 }

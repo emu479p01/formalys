@@ -1,6 +1,7 @@
 /**
  * Formalys REST API client.
- * Uses same-origin credentials, camelCase JSON, and surfaces real server errors.
+ * Uses same-origin credentials, camelCase JSON, and surfaces real server errors
+ * (including plain-text Axum deserialization errors).
  * Never logs passwords, tokens, codes, secrets, or emails.
  */
 
@@ -26,43 +27,54 @@ async function parseErrorResponse(res) {
   let message = res.statusText || `HTTP ${res.status}`;
   const details = [];
   let payload = null;
-  const ct = res.headers?.get?.('content-type') || '';
-  if (ct.includes('application/json') || ct === '') {
+
+  let rawText = '';
+  if (typeof res.text === 'function') {
+    try {
+      rawText = await res.text();
+    } catch {
+      rawText = '';
+    }
+  } else if (typeof res.json === 'function') {
     try {
       payload = await res.json();
-      if (payload && typeof payload === 'object') {
-        if (typeof payload.code === 'string' && payload.code) code = payload.code;
-        if (typeof payload.error === 'string' && payload.error) message = payload.error;
-        else if (typeof payload.message === 'string' && payload.message) message = payload.message;
-        if (Array.isArray(payload.diagnostics)) {
-          for (const d of payload.diagnostics) {
-            details.push(`${d.path ?? '/'}: ${d.message ?? 'Invalid value'}`);
-          }
-        }
-        if (Array.isArray(payload.errors)) {
-          for (const d of payload.errors) {
-            details.push(`${d.name ?? 'item'}: ${d.error ?? 'Invalid'}`);
-          }
-        }
-        if (Array.isArray(payload.registryErrors)) {
-          for (const d of payload.registryErrors) {
-            details.push(`${d.name ?? 'artifact'}: ${d.error ?? 'Invalid'}`);
-          }
-        }
-      }
     } catch {
-      /* non-JSON body */
-    }
-  } else if (typeof res.text === 'function') {
-    try {
-      const rawText = (await res.text()).trim();
-      if (rawText && rawText.length <= 400 && !rawText.startsWith('<')) {
-        message = rawText;
-      }
-    } catch {
-      /* unreadable body */
+      payload = null;
     }
   }
+
+  if (payload === null && rawText) {
+    try {
+      payload = JSON.parse(rawText);
+    } catch {
+      const trimmed = rawText.trim();
+      if (trimmed && trimmed.length <= 400 && !trimmed.startsWith('<')) {
+        message = trimmed;
+      }
+    }
+  }
+
+  if (payload && typeof payload === 'object') {
+    if (typeof payload.code === 'string' && payload.code) code = payload.code;
+    if (typeof payload.error === 'string' && payload.error) message = payload.error;
+    else if (typeof payload.message === 'string' && payload.message) message = payload.message;
+    if (Array.isArray(payload.diagnostics)) {
+      for (const d of payload.diagnostics) {
+        details.push(`${d.path ?? '/'}: ${d.message ?? 'Invalid value'}`);
+      }
+    }
+    if (Array.isArray(payload.errors)) {
+      for (const d of payload.errors) {
+        details.push(`${d.name ?? 'item'}: ${d.error ?? 'Invalid'}`);
+      }
+    }
+    if (Array.isArray(payload.registryErrors)) {
+      for (const d of payload.registryErrors) {
+        details.push(`${d.name ?? 'artifact'}: ${d.error ?? 'Invalid'}`);
+      }
+    }
+  }
+
   const fullMessage = details.length ? `${message}\n${details.join('\n')}` : message;
   return new ApiError(res.status, code, fullMessage, details, payload);
 }
@@ -99,7 +111,7 @@ export async function request(method, url, options = {}) {
   if (!res.ok) {
     const err = await parseErrorResponse(res);
     if (res.status === 401 && notifyUnauthorized && unauthorizedHandler) {
-      unauthorizedHandler(err, url);
+      await unauthorizedHandler(err, url);
     }
     throw err;
   }
@@ -107,7 +119,7 @@ export async function request(method, url, options = {}) {
   if (res.status === 204) return null;
   const ct = res.headers?.get?.('content-type') || '';
   if (ct.includes('application/json') || ct === '') {
-    const text = await res.text();
+    const text = typeof res.text === 'function' ? await res.text() : '';
     if (!text) return null;
     try {
       return JSON.parse(text);

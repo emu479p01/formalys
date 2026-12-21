@@ -1,22 +1,48 @@
 /**
  * Formalys 1.0.0 shell entrypoint.
  * Coordinates instance context, setup/sign-in lifecycle, identity-change cleanup,
- * metadata loading, navigation, dirty-draft protection, and P11/P12 area mounting.
+ * metadata loading, navigation, route gating, dirty-draft protection, and area mounting.
  */
 
 import { api, ApiError, setUnauthorizedHandler } from './api.js';
 import { el, clearNode, renderBanner, confirmDialog, announce } from './dom.js';
 import { t, setLocale, clearServerMessages, normalizeLocaleTag, getLocale } from './i18n.js';
-import { createAppState } from './state.js';
+import { createAppState, accountIdentityKey } from './state.js';
 import { createRouter, safeInternalRedirect } from './router.js';
 import { getArea, registerArea, unregisterArea, listAreas, renderUnavailableArea } from './registry.js';
-import { renderHeader, renderSidebar, renderBreadcrumbs } from './nav.js';
+import {
+  renderHeader,
+  renderSidebar,
+  renderBreadcrumbs,
+  canAccessSettings,
+  canViewDesigner,
+} from './nav.js';
 import { renderSetupView } from '../auth/setup.js';
 import { renderLoginView } from '../auth/login.js';
 import { renderInviteView } from '../auth/invite.js';
 import { renderHomeView } from '../home/home.js';
 import { mountSettingsView } from '../settings/settings.js';
 import '../designer/designer.js';
+
+function renderForbiddenView(onHome) {
+  return el('section', {
+    className: 'state-panel',
+    role: 'alert',
+    'data-testid': 'view-forbidden',
+  }, [
+    el('h1', { text: t('ui.auth.forbiddenTitle') }),
+    el('p', { text: t('ui.auth.forbiddenBody') }),
+    el('div', { className: 'state-panel-actions' }, [
+      el('a', {
+        href: '/',
+        className: 'btn btn-primary',
+        'data-nav': 'true',
+        text: t('ui.area.backHome'),
+        onClick: onHome,
+      }),
+    ]),
+  ]);
+}
 
 export function bootShell(rootElement = document.getElementById('app-root')) {
   const state = createAppState();
@@ -26,6 +52,8 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
   let metaLoadGen = 0;
   let navPrefGen = 0;
   let mountGen = 0;
+  let identityCheckGen = 0;
+  let recheckInFlight = false;
 
   // Expose the documented extension registry so P11/P12 modules can register cleanly.
   if (typeof window !== 'undefined') {
@@ -49,11 +77,21 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
   }
 
   function unmountActive() {
+    // Invalidate any pending async area mounts (P10 #17)
+    mountGen += 1;
     if (typeof activeCleanup === 'function') {
       try { activeCleanup(); } catch { /* ignore unmount error */ }
     }
     activeCleanup = null;
     activeAreaHandler = null;
+  }
+
+  async function refreshSetupStatus() {
+    try {
+      state.setup = await api.get('/api/setup/status', { notifyUnauthorized: false });
+    } catch {
+      /* keep prior setup status if unreachable */
+    }
   }
 
   async function loadNavigationPreferences() {
@@ -62,7 +100,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
     const reqAccount = state.scoped.activeAccount();
     try {
       const prefs = await api.get('/api/navigation/preferences');
-      if (reqGen !== navPrefGen || reqAccount !== state.scoped.activeAccount()) return;
+      if (reqGen !== navPrefGen || reqAccount !== state.scoped.activeAccount() || !state.user) return;
       if (prefs && typeof prefs === 'object') {
         state.navPrefs = {
           favorites: Array.isArray(prefs.favorites) ? prefs.favorites : [],
@@ -82,7 +120,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
     state.metaError = null;
     try {
       const meta = await api.get('/api/metadata');
-      if (reqGen !== metaLoadGen || reqAccount !== state.scoped.activeAccount()) return;
+      if (reqGen !== metaLoadGen || reqAccount !== state.scoped.activeAccount() || !state.user) return;
       state.meta = meta;
       state.metaError = null;
       const loc = meta?.locale || state.user?.locale || getLocale();
@@ -94,7 +132,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
         clearServerMessages();
         return;
       }
-      if (reqGen !== metaLoadGen || reqAccount !== state.scoped.activeAccount()) return;
+      if (reqGen !== metaLoadGen || reqAccount !== state.scoped.activeAccount() || !state.user) return;
       state.metaError = err instanceof ApiError ? err.message : String(err);
     } finally {
       if (reqGen === metaLoadGen) state.metaLoading = false;
@@ -102,8 +140,10 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
   }
 
   async function checkIdentity() {
+    const reqGen = ++identityCheckGen;
     try {
       const me = await api.get('/api/me', { notifyUnauthorized: false });
+      if (reqGen !== identityCheckGen) return state.user;
       const changed = state.applyUser(me);
       if (changed) {
         clearServerMessages();
@@ -115,11 +155,33 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
       return me;
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
-        state.clearPrivate();
-        clearServerMessages();
+        if (reqGen === identityCheckGen) {
+          state.clearPrivate();
+          clearServerMessages();
+        }
         return null;
       }
       throw err;
+    }
+  }
+
+  async function recheckActiveIdentity() {
+    if (!state.user || recheckInFlight || handlingUnauthorized) return;
+    const beforeKey = accountIdentityKey(state.user);
+    recheckInFlight = true;
+    try {
+      const me = await api.get('/api/me', { notifyUnauthorized: false });
+      const afterKey = accountIdentityKey(me);
+      if (beforeKey && afterKey !== beforeKey) {
+        // Identity switched (e.g. Cloudflare Access user change) -> wipe workspace immediately (P10 #16)
+        await handleExpiredSession();
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        await handleExpiredSession();
+      }
+    } finally {
+      recheckInFlight = false;
     }
   }
 
@@ -172,6 +234,8 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
       /* always clear local state even if server session was already gone */
     }
     unmountActive();
+    metaLoadGen += 1;
+    navPrefGen += 1;
     state.clearPrivate();
     clearServerMessages();
     state.banner = null;
@@ -179,44 +243,43 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
   }
 
   async function handleExpiredSession() {
+    // Synchronously wipe private state and clear DOM so old workspace never flashes (P10 #8)
+    unmountActive();
+    metaLoadGen += 1;
+    navPrefGen += 1;
+    state.clearPrivate();
+    clearServerMessages();
+    state.banner = null;
+    clearNode(rootElement);
     if (handlingUnauthorized) return;
     handlingUnauthorized = true;
     try {
-      unmountActive();
-      state.clearPrivate();
-      clearServerMessages();
-      state.banner = null;
       await router.replace('/expired', { skipGuard: true });
     } finally {
       handlingUnauthorized = false;
     }
   }
 
-  setUnauthorizedHandler(() => {
-    unmountActive();
-    state.clearPrivate();
-    clearServerMessages();
-    state.banner = null;
-    void handleExpiredSession();
+  setUnauthorizedHandler(async () => {
+    await handleExpiredSession();
   });
 
   async function onSignedIn(rawRedirect) {
+    await refreshSetupStatus();
     const me = await checkIdentity();
     if (!me) {
       await router.replace('/login', { skipGuard: true });
       return;
     }
     await Promise.all([loadMetadata(), loadNavigationPreferences()]);
+    if (!state.user) return;
     const target = safeInternalRedirect(rawRedirect, '/');
     await router.replace(target, { skipGuard: true });
   }
 
   async function onSetupComplete() {
-    try {
-      state.setup = await api.get('/api/setup/status', { notifyUnauthorized: false });
-    } catch {
-      if (state.setup) state.setup.required = false;
-    }
+    await refreshSetupStatus();
+    if (state.setup) state.setup.required = false;
     await router.replace('/login?notice=setup-complete', { skipGuard: true });
   }
 
@@ -273,7 +336,6 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
           route,
           onChangeLocale: handleChangeLocale,
           onSetupComplete,
-          onSignedIn,
           onNavigate: (url) => router.navigate(url),
         });
       } else if (route.name === 'invite') {
@@ -299,9 +361,10 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
       return;
     }
 
-    // Protected route: require authenticated identity
+    // Protected route: require authenticated identity, preserving query & hash (P10 #21)
     if (!state.user) {
-      const redirect = route.path !== '/' ? `?redirect=${encodeURIComponent(route.path)}` : '';
+      const fullDest = safeInternalRedirect(route.fullPath || router.currentUrl(), '/');
+      const redirect = fullDest !== '/' ? `?redirect=${encodeURIComponent(fullDest)}` : '';
       await router.replace(`/login${redirect}`, { skipGuard: true });
       return;
     }
@@ -312,6 +375,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
       if (!state.user) return; // 401 handler redirected to /expired
     }
 
+    if (!state.user) return;
     renderAuthenticatedShell(route);
   }
 
@@ -323,15 +387,18 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
       return;
     }
     const suffix =
-      route.area === 'settings'
-        ? t('ui.nav.settings')
-        : route.area === 'designer'
-          ? t('ui.nav.designer')
-          : route.params?.app || t('ui.nav.home');
+      route.name === 'account' || route.name === 'account-password'
+        ? t('ui.nav.myAccount')
+        : route.area === 'settings'
+          ? t('ui.nav.settings')
+          : route.area === 'designer'
+            ? t('ui.nav.designer')
+            : route.params?.app || t('ui.nav.home');
     document.title = `${suffix} — ${brand}${instance}`;
   }
 
   function renderAuthenticatedShell(route) {
+    if (!state.user) return;
     unmountActive();
     clearNode(rootElement);
 
@@ -460,8 +527,11 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
         await loadMetadata();
         renderCurrent();
       },
+      refreshSetupStatus,
       onSignedOut: () => handleSignOut(),
     };
+
+    const isAccountRoute = route.name === 'account' || route.name === 'account-password';
 
     if (route.area === 'home') {
       areaHost.appendChild(
@@ -479,9 +549,47 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
         }),
       );
     } else if (route.area === 'settings') {
-      activeCleanup = mountSettingsView(areaHost, areaContext) || null;
-    } else if (route.area === 'work' || route.area === 'designer') {
-      const handler = getArea(route.area);
+      // Gate System Settings routes (P10 #11): My account is for every signed-in user;
+      // System Settings requires admin capability; Sign-in policy requires Master Admin.
+      if (!isAccountRoute && !canAccessSettings(state.user, state.meta)) {
+        areaHost.appendChild(renderForbiddenView());
+      } else if (route.params?.section === 'sign-in' && !state.user?.isMasterAdmin) {
+        areaHost.appendChild(renderForbiddenView());
+      } else {
+        activeCleanup = mountSettingsView(areaHost, areaContext) || null;
+      }
+    } else if (route.area === 'designer') {
+      // Gate Designer routes (P10 #11): require designer/customize rights before mounting.
+      if (!canViewDesigner(state.user, state.meta)) {
+        areaHost.appendChild(renderForbiddenView());
+      } else {
+        const handler = getArea('designer');
+        if (handler) {
+          activeAreaHandler = handler;
+          const thisMountGen = ++mountGen;
+          const maybeCleanup = handler.mount(areaHost, areaContext);
+          if (typeof maybeCleanup === 'function') {
+            activeCleanup = maybeCleanup;
+          } else if (maybeCleanup && typeof maybeCleanup.then === 'function') {
+            maybeCleanup.then((fn) => {
+              if (typeof fn !== 'function') return;
+              if (thisMountGen !== mountGen) {
+                try { fn(); } catch { /* ignore stale cleanup */ }
+              } else {
+                activeCleanup = fn;
+              }
+            }).catch((err) => {
+              if (thisMountGen === mountGen) {
+                areaHost.appendChild(renderBanner({ type: 'error', text: String(err) }));
+              }
+            });
+          }
+        } else {
+          areaHost.appendChild(renderUnavailableArea('designer', areaContext));
+        }
+      }
+    } else if (route.area === 'work') {
+      const handler = getArea('work');
       if (handler) {
         activeAreaHandler = handler;
         const thisMountGen = ++mountGen;
@@ -503,7 +611,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
           });
         }
       } else {
-        areaHost.appendChild(renderUnavailableArea(route.area, areaContext));
+        areaHost.appendChild(renderUnavailableArea('work', areaContext));
       }
     }
 
@@ -580,6 +688,18 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
   };
   window.addEventListener('beforeunload', onBeforeUnload);
 
+  // Re-check active identity on tab visibility / focus (P10 #16: Access user switch)
+  const onVisibilityChange = () => {
+    if (document.visibilityState === 'visible') {
+      void recheckActiveIdentity();
+    }
+  };
+  const onWindowFocus = () => {
+    void recheckActiveIdentity();
+  };
+  document.addEventListener('visibilitychange', onVisibilityChange);
+  window.addEventListener('focus', onWindowFocus);
+
   async function bootstrap() {
     state.contextError = null;
     try {
@@ -617,6 +737,8 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
       document.removeEventListener('click', onDocClick);
       document.removeEventListener('keydown', onKeydown);
       window.removeEventListener('beforeunload', onBeforeUnload);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('focus', onWindowFocus);
     },
   };
 }

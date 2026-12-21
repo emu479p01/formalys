@@ -1,5 +1,6 @@
 /**
- * Initial Master Admin setup screen (local one-time code claim, or SSO pending claim).
+ * Initial Master Admin setup screen (Identity v2).
+ * Always posts strictly `{ code, email, password }` — no displayName and no SSO option.
  */
 
 import { el, renderBanner, clearNode } from '../core/dom.js';
@@ -7,8 +8,7 @@ import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 import { renderAuthShell } from './chrome.js';
 
-export function renderSetupView({ state, route, onChangeLocale, onSetupComplete, onSignedIn, onNavigate }) {
-  const mode = state.setup?.mode || 'local';
+export function renderSetupView({ state, onChangeLocale, onSetupComplete }) {
   const errorHost = el('div');
 
   const showError = (msg) => {
@@ -16,53 +16,6 @@ export function renderSetupView({ state, route, onChangeLocale, onSetupComplete,
     if (msg) errorHost.appendChild(renderBanner({ type: 'error', text: msg }));
   };
 
-  if (mode === 'access' || mode === 'oidc') {
-    const busyRef = { busy: false };
-    const claimBtn = el('button', {
-      type: 'button',
-      className: 'btn btn-primary btn-block',
-      'data-testid': mode === 'access' ? 'btn-claim-access' : 'btn-claim-oidc',
-      text: mode === 'access' ? t('ui.auth.continueAccess') : t('ui.auth.continueOidc'),
-      onClick: async () => {
-        if (busyRef.busy) return;
-        showError('');
-        if (mode === 'oidc') {
-          const redirect = route.query.get('redirect');
-          const url = redirect
-            ? `/api/auth/oidc/start?redirect=${encodeURIComponent(redirect)}`
-            : '/api/auth/oidc/start';
-          window.location.assign(url);
-          return;
-        }
-        busyRef.busy = true;
-        claimBtn.disabled = true;
-        try {
-          await api.post('/api/auth/access/session', {}, { notifyUnauthorized: false });
-          await onSignedIn(route.query.get('redirect'));
-        } catch (err) {
-          showError(err instanceof ApiError ? err.message : String(err));
-        } finally {
-          busyRef.busy = false;
-          claimBtn.disabled = false;
-        }
-      },
-    });
-
-    return renderAuthShell({
-      state,
-      onChangeLocale,
-      testId: 'view-setup',
-      cardChildren: [
-        el('p', { className: 'page-eyebrow', text: mode.toUpperCase() }),
-        el('h1', { text: t('ui.auth.setupTitle') }),
-        el('p', { className: 'auth-copy', text: t('ui.auth.setupSsoSubtitle') }),
-        errorHost,
-        claimBtn,
-      ],
-    });
-  }
-
-  // Local mode setup form
   const codeInput = el('input', {
     id: 'setup-code',
     name: 'code',
@@ -80,14 +33,6 @@ export function renderSetupView({ state, route, onChangeLocale, onSetupComplete,
     autocomplete: 'username',
     required: true,
     'data-testid': 'setup-email',
-  });
-  const displayNameInput = el('input', {
-    id: 'setup-display-name',
-    name: 'displayName',
-    type: 'text',
-    className: 'input',
-    autocomplete: 'name',
-    'data-testid': 'setup-display-name',
   });
   const passwordInput = el('input', {
     id: 'setup-password',
@@ -125,7 +70,6 @@ export function renderSetupView({ state, route, onChangeLocale, onSetupComplete,
       showError('');
       const code = codeInput.value.trim();
       const email = emailInput.value.trim();
-      const displayName = displayNameInput.value.trim();
       const password = passwordInput.value;
       const confirm = confirmInput.value;
 
@@ -142,9 +86,8 @@ export function renderSetupView({ state, route, onChangeLocale, onSetupComplete,
 
       submitBtn.disabled = true;
       try {
-        const body = { code, email, password };
-        if (displayName) body.displayName = displayName;
-        await api.post('/api/setup/complete', body, { notifyUnauthorized: false });
+        // Matches P1 SetupComplete { code, email, password } with deny_unknown_fields
+        await api.post('/api/setup/complete', { code, email, password }, { notifyUnauthorized: false });
         codeInput.value = '';
         passwordInput.value = '';
         confirmInput.value = '';
@@ -165,10 +108,6 @@ export function renderSetupView({ state, route, onChangeLocale, onSetupComplete,
     el('div', { className: 'field' }, [
       el('label', { for: 'setup-email', text: t('ui.auth.email') }),
       emailInput,
-    ]),
-    el('div', { className: 'field' }, [
-      el('label', { for: 'setup-display-name', text: t('ui.auth.displayName') }),
-      displayNameInput,
     ]),
     el('div', { className: 'field' }, [
       el('label', { for: 'setup-password', text: t('ui.auth.newPassword') }),

@@ -1,13 +1,15 @@
 /**
- * System Settings -> Users.
- * Calls /api/system/security/users and /api/system/security/catalog.
- * Surfaces real server errors when a route is missing or denies access.
+ * System Settings -> Users (Identity v2 + P10 #11, #12, #23).
+ * - Calls /api/system/security/users and /api/system/security/catalog (never swallows catalog errors).
+ * - Master Admin can allow one-time SSO linking for a person (7-day expiry) and unlink identities.
+ * - Responsive table stacks cleanly into readable cards on 360px phones.
  */
 
 import { el, clearNode, renderBanner, openModal, confirmDialog } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 import { resolveRoleDisplay } from '../core/nav.js';
+import { runWithReauth } from './reauth.js';
 
 function accountLabel(u) {
   return u.email || u.username || String(u.id);
@@ -17,13 +19,29 @@ function isProtectedOwner(u) {
   return Boolean(u.isMasterAdmin || u.isOwner);
 }
 
+function formatExpiryDate(raw) {
+  if (!raw) return '—';
+  const ms = typeof raw === 'number' ? (raw > 1e12 ? raw : raw * 1000) : Date.parse(raw);
+  if (Number.isNaN(ms)) return String(raw);
+  return new Date(ms).toLocaleDateString();
+}
+
 export function mountUsersSection(container, { state, notify }) {
   let cancelled = false;
   let users = [];
   let catalog = { roles: [], apps: [] };
-  const isLocal = (state.setup?.mode || 'local') === 'local';
+  let catalogError = null;
+  // Track session-granted SSO link permissions (7-day TTL) even if list API omits them
+  const sessionAllowMap = new Map();
+
+  const canManageUsers = Boolean(
+    state.user?.isMasterAdmin || state.user?.capabilities?.securityAdmin || state.meta?.capabilities?.securityAdmin,
+  );
+  const isMasterAdmin = Boolean(state.user?.isMasterAdmin);
+  const ownerEmail = state.user?.email || '';
 
   const statusHost = el('div');
+  const catalogErrHost = el('div');
   const tableHost = el('div');
 
   const setError = (err) => {
@@ -32,6 +50,81 @@ export function mountUsersSection(container, { state, notify }) {
     const msg = err instanceof ApiError ? err.message : String(err);
     statusHost.appendChild(renderBanner({ type: 'error', text: msg }));
   };
+
+  const setCatalogError = (err) => {
+    clearNode(catalogErrHost);
+    catalogError = err || null;
+    if (!err) return;
+    const msg = err instanceof ApiError ? err.message : String(err);
+    catalogErrHost.appendChild(
+      renderBanner({
+        type: 'warning',
+        text: t('ui.settings.users.catalogLoadError', { error: msg }),
+      }),
+    );
+  };
+
+  function openAllowSsoLinkModal(user) {
+    const errBox = el('div');
+    const emailInput = el('input', {
+      id: 'allow-sso-email',
+      type: 'email',
+      className: 'input',
+      required: true,
+      value: user.email || '',
+      'data-testid': 'allow-sso-email',
+    });
+    let closeModal = () => {};
+    const saveBtn = el('button', {
+      type: 'button',
+      className: 'btn btn-primary',
+      'data-testid': 'allow-sso-submit',
+      text: t('ui.settings.users.allowSsoBtn'),
+      onClick: async () => {
+        clearNode(errBox);
+        const expectedEmail = emailInput.value.trim();
+        if (!expectedEmail) {
+          errBox.appendChild(renderBanner({ type: 'error', text: t('ui.auth.email') }));
+          return;
+        }
+        saveBtn.disabled = true;
+        try {
+          // Matches P1 AllowLinkBody { email } with deny_unknown_fields + fresh_sign_in
+          await runWithReauth(ownerEmail, () =>
+            api.post(`/api/system/security/users/${encodeURIComponent(user.id)}/allow-sso-link`, {
+              email: expectedEmail,
+            }),
+          );
+          const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+          sessionAllowMap.set(user.id, { expectedEmail, expiresAt, usedAt: null });
+          closeModal('done');
+          notify('success', t('ui.settings.users.allowSsoGranted', { email: expectedEmail }));
+          await load();
+        } catch (err) {
+          errBox.appendChild(renderBanner({ type: 'error', text: err instanceof ApiError ? err.message : String(err) }));
+        } finally {
+          saveBtn.disabled = false;
+        }
+      },
+    });
+
+    closeModal = openModal({
+      title: t('ui.settings.users.allowSsoTitle', { account: accountLabel(user) }),
+      closeLabel: t('ui.common.close'),
+      body: el('div', { className: 'form-stack' }, [
+        el('p', { className: 'card-desc', text: t('ui.settings.users.allowSsoDesc') }),
+        errBox,
+        el('div', { className: 'field' }, [
+          el('label', { for: 'allow-sso-email', text: t('ui.settings.users.expectedSsoEmail') }),
+          emailInput,
+        ]),
+      ]),
+      footer: [
+        el('button', { type: 'button', className: 'btn', text: t('ui.common.cancel'), onClick: () => closeModal('cancel') }),
+        saveBtn,
+      ],
+    });
+  }
 
   function openUserEditor(existing = null) {
     const errBox = el('div');
@@ -101,7 +194,7 @@ export function mountUsersSection(container, { state, notify }) {
               .filter((g) => g.canOpen || g.canCustomize)
               .map(({ appName, canOpen, canCustomize }) => ({ appName, canOpen, canCustomize })),
           };
-          if (!existing && isLocal) {
+          if (!existing) {
             payload.password = passwordInput.value;
           }
           if (existing) {
@@ -122,27 +215,34 @@ export function mountUsersSection(container, { state, notify }) {
 
     const rolesBlock = el('div', { className: 'field' }, [
       el('label', { text: t('ui.settings.users.colRoles') }),
-      catalog.roles.length
-        ? el('div', { className: 'tag-list' }, catalog.roles.map((role) => {
-            const cb = el('input', {
-              type: 'checkbox',
-              checked: selectedRoles.has(role.name),
-              onChange: () => {
-                if (cb.checked) selectedRoles.add(role.name);
-                else selectedRoles.delete(role.name);
-              },
-            });
-            return el('label', { className: 'checkbox-row' }, [
-              cb,
-              el('span', { className: 'role-pill' }, [
-                el('span', { className: 'role-label', text: role.label || resolveRoleDisplay(role.name, catalog.roles).label }),
-                role.label && role.label !== role.name
-                  ? el('span', { className: 'role-tech mono', text: role.name })
-                  : null,
-              ]),
-            ]);
-          }))
-        : el('p', { className: 'field-hint', text: t('ui.settings.roles.noRoles') }),
+      catalogError
+        ? renderBanner({
+            type: 'warning',
+            text: t('ui.settings.users.catalogLoadError', {
+              error: catalogError instanceof ApiError ? catalogError.message : String(catalogError),
+            }),
+          })
+        : catalog.roles.length
+          ? el('div', { className: 'tag-list' }, catalog.roles.map((role) => {
+              const cb = el('input', {
+                type: 'checkbox',
+                checked: selectedRoles.has(role.name),
+                onChange: () => {
+                  if (cb.checked) selectedRoles.add(role.name);
+                  else selectedRoles.delete(role.name);
+                },
+              });
+              return el('label', { className: 'checkbox-row' }, [
+                cb,
+                el('span', { className: 'role-pill' }, [
+                  el('span', { className: 'role-label', text: role.label || resolveRoleDisplay(role.name, catalog.roles).label }),
+                  role.label && role.label !== role.name
+                    ? el('span', { className: 'role-tech mono', text: role.name })
+                    : null,
+                ]),
+              ]);
+            }))
+          : el('p', { className: 'field-hint', text: t('ui.settings.roles.noRoles') }),
     ]);
 
     const grantsBlock = grants.length
@@ -186,7 +286,7 @@ export function mountUsersSection(container, { state, notify }) {
           displayNameInput,
         ]),
       ]),
-      !existing && isLocal
+      !existing
         ? el('div', { className: 'field' }, [
             el('label', { for: 'user-password', text: t('ui.auth.newPassword') }),
             passwordInput,
@@ -256,6 +356,72 @@ export function mountUsersSection(container, { state, notify }) {
     });
   }
 
+  function renderSsoCell(u) {
+    const items = [];
+    const linked = Array.isArray(u.identities) ? u.identities : [];
+    const allow = u.ssoLinkAllow || u.allowSsoLink || sessionAllowMap.get(u.id) || null;
+
+    for (const idObj of linked) {
+      const prov = idObj.provider === 'access'
+        ? t('ui.settings.signIn.accessTitle')
+        : idObj.provider === 'oidc'
+          ? t('ui.settings.signIn.oidcTitle')
+          : String(idObj.provider || '');
+      items.push(
+        el('div', { className: 'sso-state-row', 'data-testid': `user-sso-identity-${u.id}-${idObj.id}` }, [
+          el('span', { className: 'badge badge-success', text: `${prov}: ${idObj.email || t('ui.settings.users.ssoLinked')}` }),
+          isMasterAdmin
+            ? el('button', {
+                type: 'button',
+                className: 'btn btn-quiet btn-xs',
+                'data-testid': `btn-admin-unlink-${u.id}-${idObj.id}`,
+                text: t('ui.account.unlinkBtn'),
+                onClick: async () => {
+                  const ok = await confirmDialog({
+                    title: t('ui.account.unlinkBtn'),
+                    message: t('ui.settings.users.adminUnlinkConfirm', { account: accountLabel(u), provider: prov }),
+                    confirmLabel: t('ui.account.unlinkBtn'),
+                    cancelLabel: t('ui.common.cancel'),
+                    danger: true,
+                  });
+                  if (!ok) return;
+                  setError(null);
+                  try {
+                    await runWithReauth(ownerEmail, () =>
+                      api.delete(`/api/system/security/users/${encodeURIComponent(u.id)}/identities/${encodeURIComponent(idObj.id)}`),
+                    );
+                    notify('success', t('ui.account.unlinkedNotice'));
+                    await load();
+                  } catch (err) {
+                    setError(err);
+                  }
+                },
+              })
+            : null,
+        ]),
+      );
+    }
+
+    if (allow && !allow.usedAt) {
+      items.push(
+        el('div', { className: 'sso-state-row', 'data-testid': `user-sso-allow-${u.id}` }, [
+          el('span', {
+            className: 'badge badge-info',
+            text: t('ui.settings.users.ssoAllowPending', {
+              email: allow.expectedEmail || allow.email || '',
+              expires: formatExpiryDate(allow.expiresAt),
+            }),
+          }),
+        ]),
+      );
+    }
+
+    if (items.length === 0) {
+      return el('span', { className: 'muted-text', text: t('ui.settings.users.ssoNotLinked') });
+    }
+    return el('div', { className: 'form-stack-tight' }, items);
+  }
+
   function renderTable() {
     clearNode(tableHost);
     if (users.length === 0) {
@@ -265,62 +431,75 @@ export function mountUsersSection(container, { state, notify }) {
 
     const tbody = el('tbody', null, users.map((u) => {
       const owner = isProtectedOwner(u);
-      const actions = owner
-        ? [el('span', { className: 'badge badge-owner', text: t('ui.settings.users.protectedOwner') })]
-        : [
-            el('button', {
-              type: 'button',
-              className: 'btn btn-sm',
-              text: t('ui.common.edit'),
-              onClick: () => openUserEditor(u),
-            }),
-            isLocal
-              ? el('button', {
-                  type: 'button',
-                  className: 'btn btn-sm',
-                  text: t('ui.settings.users.resetPassword'),
-                  onClick: () => openResetModal(u),
-                })
-              : null,
-            el('button', {
-              type: 'button',
-              className: 'btn btn-sm',
-              text: t('ui.settings.users.unlock'),
-              onClick: async () => {
-                try {
-                  await api.post(`/api/system/security/users/${encodeURIComponent(u.id)}/unlock`, {});
-                  notify('success', t('ui.settings.users.unlocked'));
-                } catch (err) {
-                  setError(err);
-                }
-              },
-            }),
-            el('button', {
-              type: 'button',
-              className: 'btn btn-danger btn-sm',
-              text: t('ui.common.delete'),
-              onClick: async () => {
-                const ok = await confirmDialog({
-                  title: t('ui.common.delete'),
-                  message: t('ui.settings.users.deleteConfirm', { account: accountLabel(u) }),
-                  confirmLabel: t('ui.common.delete'),
-                  cancelLabel: t('ui.common.cancel'),
-                  danger: true,
-                });
-                if (!ok) return;
-                try {
-                  await api.delete(`/api/system/security/users/${encodeURIComponent(u.id)}`);
-                  notify('success', t('ui.settings.users.deleted'));
-                  await load();
-                } catch (err) {
-                  setError(err);
-                }
-              },
-            }),
-          ];
+      const actions = [];
+      if (owner) {
+        actions.push(el('span', { className: 'badge badge-owner', text: t('ui.settings.users.protectedOwner') }));
+      } else if (canManageUsers) {
+        actions.push(
+          el('button', {
+            type: 'button',
+            className: 'btn btn-sm',
+            text: t('ui.common.edit'),
+            onClick: () => openUserEditor(u),
+          }),
+          el('button', {
+            type: 'button',
+            className: 'btn btn-sm',
+            text: t('ui.settings.users.resetPassword'),
+            onClick: () => openResetModal(u),
+          }),
+          el('button', {
+            type: 'button',
+            className: 'btn btn-sm',
+            text: t('ui.settings.users.unlock'),
+            onClick: async () => {
+              try {
+                await api.post(`/api/system/security/users/${encodeURIComponent(u.id)}/unlock`, {});
+                notify('success', t('ui.settings.users.unlocked'));
+              } catch (err) {
+                setError(err);
+              }
+            },
+          }),
+          el('button', {
+            type: 'button',
+            className: 'btn btn-danger btn-sm',
+            text: t('ui.common.delete'),
+            onClick: async () => {
+              const ok = await confirmDialog({
+                title: t('ui.common.delete'),
+                message: t('ui.settings.users.deleteConfirm', { account: accountLabel(u) }),
+                confirmLabel: t('ui.common.delete'),
+                cancelLabel: t('ui.common.cancel'),
+                danger: true,
+              });
+              if (!ok) return;
+              try {
+                await api.delete(`/api/system/security/users/${encodeURIComponent(u.id)}`);
+                notify('success', t('ui.settings.users.deleted'));
+                await load();
+              } catch (err) {
+                setError(err);
+              }
+            },
+          }),
+        );
+      }
+
+      if (isMasterAdmin && u.enabled) {
+        actions.push(
+          el('button', {
+            type: 'button',
+            className: 'btn btn-sm',
+            'data-testid': `btn-allow-sso-${u.id}`,
+            text: t('ui.settings.users.allowSsoBtn'),
+            onClick: () => openAllowSsoLinkModal(u),
+          }),
+        );
+      }
 
       return el('tr', null, [
-        el('td', null, [
+        el('td', { 'data-label': t('ui.settings.users.colAccount') }, [
           el('div', null, [
             el('strong', { text: accountLabel(u) }),
             owner ? ' ' : null,
@@ -328,11 +507,11 @@ export function mountUsersSection(container, { state, notify }) {
           ]),
           u.displayName ? el('div', { className: 'muted-text', text: u.displayName }) : null,
         ]),
-        el('td', null, el('span', {
+        el('td', { 'data-label': t('ui.settings.users.colStatus') }, el('span', {
           className: u.enabled ? 'badge badge-success' : 'badge badge-neutral',
           text: u.enabled ? t('ui.common.enabled') : t('ui.common.disabled'),
         })),
-        el('td', null, (u.roles && u.roles.length)
+        el('td', { 'data-label': t('ui.settings.users.colRoles') }, (u.roles && u.roles.length)
           ? el('div', { className: 'tag-list' }, u.roles.map((r) => {
               const info = resolveRoleDisplay(r, catalog.roles);
               return el('span', { className: 'role-pill', 'data-testid': `user-role-${r}` }, [
@@ -343,7 +522,7 @@ export function mountUsersSection(container, { state, notify }) {
               ]);
             }))
           : el('span', { className: 'muted-text', text: t('ui.common.none') })),
-        el('td', null, (u.appAccess && u.appAccess.length)
+        el('td', { 'data-label': t('ui.settings.users.colApps') }, (u.appAccess && u.appAccess.length)
           ? el('div', null, u.appAccess.map((g) => {
               const parts = [];
               if (g.canOpen) parts.push(t('ui.settings.roles.openGrant'));
@@ -351,18 +530,20 @@ export function mountUsersSection(container, { state, notify }) {
               return el('div', null, [el('strong', { text: g.appName }), `: ${parts.join(' + ')}`]);
             }))
           : el('span', { className: 'muted-text', text: t('ui.common.none') })),
-        el('td', null, el('div', { className: 'row-actions' }, actions)),
+        el('td', { 'data-label': t('ui.settings.users.colSso') }, renderSsoCell(u)),
+        el('td', { 'data-label': t('ui.settings.users.colActions') }, el('div', { className: 'row-actions' }, actions)),
       ]);
     }));
 
     tableHost.appendChild(
       el('div', { className: 'table-scroll' }, [
-        el('table', { className: 'data-table', 'data-testid': 'users-table' }, [
+        el('table', { className: 'data-table responsive-table', 'data-testid': 'users-table' }, [
           el('thead', null, el('tr', null, [
             el('th', { text: t('ui.settings.users.colAccount') }),
             el('th', { text: t('ui.settings.users.colStatus') }),
             el('th', { text: t('ui.settings.users.colRoles') }),
             el('th', { text: t('ui.settings.users.colApps') }),
+            el('th', { text: t('ui.settings.users.colSso') }),
             el('th', { text: t('ui.settings.users.colActions') }),
           ])),
           tbody,
@@ -373,25 +554,49 @@ export function mountUsersSection(container, { state, notify }) {
 
   async function load() {
     setError(null);
+    setCatalogError(null);
     clearNode(tableHost);
     tableHost.appendChild(el('p', { className: 'muted-text', text: t('ui.common.loading') }));
-    try {
-      const [userRes, catRes] = await Promise.all([
-        api.get('/api/system/security/users'),
-        api.get('/api/system/security/catalog').catch(() => ({ roles: [], apps: [] })),
-      ]);
-      if (cancelled) return;
-      users = Array.isArray(userRes?.data) ? userRes.data : [];
+    const [userRes, catRes] = await Promise.allSettled([
+      api.get('/api/system/security/users'),
+      api.get('/api/system/security/catalog'),
+    ]);
+    if (cancelled) return;
+
+    if (catRes.status === 'rejected') {
+      // Never swallow catalog errors (P10 #12)
+      catalog = { roles: [], apps: [] };
+      setCatalogError(catRes.reason);
+    } else {
       catalog = {
-        roles: Array.isArray(catRes?.roles) ? catRes.roles : [],
-        apps: Array.isArray(catRes?.apps) ? catRes.apps : [],
+        roles: Array.isArray(catRes.value?.roles) ? catRes.value.roles : [],
+        apps: Array.isArray(catRes.value?.apps) ? catRes.value.apps : [],
       };
-      renderTable();
-    } catch (err) {
-      if (cancelled) return;
-      clearNode(tableHost);
-      setError(err);
     }
+
+    if (userRes.status === 'rejected') {
+      clearNode(tableHost);
+      setError(userRes.reason);
+      return;
+    }
+
+    users = Array.isArray(userRes.value?.data) ? userRes.value.data : [];
+    renderTable();
+  }
+
+  const headerActions = [
+    el('button', { type: 'button', className: 'btn btn-sm', text: t('ui.common.refresh'), onClick: load }),
+  ];
+  if (canManageUsers) {
+    headerActions.push(
+      el('button', {
+        type: 'button',
+        className: 'btn btn-primary btn-sm',
+        'data-testid': 'btn-new-user',
+        text: t('ui.settings.users.newUser'),
+        onClick: () => openUserEditor(null),
+      }),
+    );
   }
 
   const card = el('section', { className: 'card' }, [
@@ -400,18 +605,10 @@ export function mountUsersSection(container, { state, notify }) {
         el('h2', { className: 'card-title', text: t('ui.settings.users.title') }),
         el('p', { className: 'card-desc', text: t('ui.settings.users.desc') }),
       ]),
-      el('div', { className: 'page-actions' }, [
-        el('button', { type: 'button', className: 'btn btn-sm', text: t('ui.common.refresh'), onClick: load }),
-        el('button', {
-          type: 'button',
-          className: 'btn btn-primary btn-sm',
-          'data-testid': 'btn-new-user',
-          text: t('ui.settings.users.newUser'),
-          onClick: () => openUserEditor(null),
-        }),
-      ]),
+      el('div', { className: 'page-actions' }, headerActions),
     ]),
     statusHost,
+    catalogErrHost,
     tableHost,
   ]);
 

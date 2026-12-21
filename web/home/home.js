@@ -281,7 +281,7 @@ export function renderHomeView({ state, onRetryMetadata, onReloadMetadata, notif
         el('p', {
           text: env === 'DEV'
             ? t('ui.home.emptyDescDev')
-            : t('ui.home.emptyDescNonDev', { env: env || 'PROD' }),
+            : t('ui.home.emptyDescNonDev', { env: env || t('ui.common.unknown') }),
         }),
         el('div', { className: 'state-panel-actions' }, actions),
       ]),

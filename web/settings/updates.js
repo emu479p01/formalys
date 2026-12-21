@@ -1,22 +1,35 @@
 /**
- * System Settings -> Updates.
- * Calls Formalys signed runner routes (/api/updates, /api/updates/check,
- * /api/updates/fetch, /api/updates/upload, /api/updates/apply, /api/updates/rollback)
- * and backup export (/api/system/backup/export).
+ * System Settings -> Updates (P10 #7).
+ * Matches docs/web-contract.md 0.32 update routes:
+ *  - X-Formalys-Update-Id header: SECONDS-HEX (Unix seconds + 32 lowercase hex chars)
+ *  - POST /api/updates/apply:    { version, if_current, confirm: true }
+ *  - POST /api/updates/rollback: { version, if_current, confirm: true }
+ *  - POST /api/updates/fetch:    { version }
+ *  - POST /api/updates/check:    {}
  */
 
 import { el, clearNode, renderBanner, confirmDialog } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 
-function randomUpdateId() {
+export function randomUpdateId(nowMs = Date.now()) {
+  const seconds = Math.floor(nowMs / 1000);
   const bytes = new Uint8Array(16);
   if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
     crypto.getRandomValues(bytes);
   } else {
     for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
   }
-  return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+  const hex = [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+  return `${seconds}-${hex}`;
+}
+
+export function buildUpdateSwitchPayload(targetVersion, currentVersion) {
+  return {
+    version: String(targetVersion),
+    if_current: String(currentVersion),
+    confirm: true,
+  };
 }
 
 export function mountUpdatesSection(container, { notify }) {
@@ -42,7 +55,9 @@ export function mountUpdatesSection(container, { notify }) {
       const res = await api.post(path, body, {
         headers: { 'X-Formalys-Update-Id': id },
       });
-      notify('info', res?.status ? `${t('ui.settings.updates.status')}: ${res.status}` : t('ui.common.confirm'));
+      notify('info', res?.state || res?.status
+        ? `${t('ui.settings.updates.status')}: ${res.state || res.status}`
+        : t('ui.common.confirm'));
       await load();
     } catch (err) {
       setErr(err);
@@ -54,16 +69,19 @@ export function mountUpdatesSection(container, { notify }) {
     clearNode(actionsHost);
 
     const staged = Array.isArray(statusData?.staged) ? statusData.staged : [];
-    const current = statusData?.current || statusData?.currentVersion || '—';
-    const latest = statusData?.latest?.version || statusData?.latestVersion || '—';
-    const phase = statusData?.state || statusData?.status || '—';
+    const current = statusData?.current || statusData?.currentVersion || '';
+    const previous = statusData?.previous || statusData?.highest_healthy || '';
+    const latest = statusData?.latest?.version || statusData?.latestVersion || '';
+    const phase = statusData?.job?.state || statusData?.state || statusData?.status || '—';
 
     summaryHost.appendChild(
       el('dl', { className: 'kv-list' }, [
         el('dt', { text: t('ui.settings.updates.currentVersion') }),
-        el('dd', { className: 'mono', text: String(current) }),
+        el('dd', { className: 'mono', text: current || '—' }),
+        el('dt', { text: t('ui.settings.updates.previousVersion') }),
+        el('dd', { className: 'mono', text: previous || t('ui.common.none') }),
         el('dt', { text: t('ui.settings.updates.latestVersion') }),
-        el('dd', { className: 'mono', text: String(latest) }),
+        el('dd', { className: 'mono', text: latest || '—' }),
         el('dt', { text: t('ui.settings.updates.status') }),
         el('dd', { text: String(phase) }),
         el('dt', { text: t('ui.settings.updates.stagedVersion') }),
@@ -115,9 +133,10 @@ export function mountUpdatesSection(container, { notify }) {
       el('button', {
         type: 'button',
         className: 'btn btn-sm',
+        disabled: !latest,
         'data-testid': 'btn-updates-fetch',
         text: t('ui.settings.updates.fetchBtn'),
-        onClick: () => postUpdateAction('/api/updates/fetch', latest !== '—' ? { version: latest } : {}),
+        onClick: () => postUpdateAction('/api/updates/fetch', { version: latest }),
       }),
     );
     actionsHost.appendChild(
@@ -134,12 +153,12 @@ export function mountUpdatesSection(container, { notify }) {
       el('button', {
         type: 'button',
         className: 'btn btn-primary btn-sm',
-        disabled: staged.length === 0,
+        disabled: staged.length === 0 || !current,
         'data-testid': 'btn-updates-apply',
         text: t('ui.settings.updates.applyBtn'),
         onClick: async () => {
           const target = stagedSelect.value;
-          if (!target) return;
+          if (!target || !current) return;
           const ok = await confirmDialog({
             title: t('ui.settings.updates.applyBtn'),
             message: t('ui.settings.updates.applyConfirm', { version: target }),
@@ -147,7 +166,7 @@ export function mountUpdatesSection(container, { notify }) {
             cancelLabel: t('ui.common.cancel'),
           });
           if (!ok) return;
-          await postUpdateAction('/api/updates/apply', { version: target });
+          await postUpdateAction('/api/updates/apply', buildUpdateSwitchPayload(target, current));
         },
       }),
     );
@@ -155,18 +174,20 @@ export function mountUpdatesSection(container, { notify }) {
       el('button', {
         type: 'button',
         className: 'btn btn-danger btn-sm',
+        disabled: !previous || !current || previous === current,
         'data-testid': 'btn-updates-rollback',
         text: t('ui.settings.updates.rollbackBtn'),
         onClick: async () => {
+          if (!previous || !current) return;
           const ok = await confirmDialog({
             title: t('ui.settings.updates.rollbackBtn'),
-            message: t('ui.settings.updates.rollbackConfirm'),
+            message: t('ui.settings.updates.rollbackConfirm', { version: previous }),
             confirmLabel: t('ui.settings.updates.rollbackBtn'),
             cancelLabel: t('ui.common.cancel'),
             danger: true,
           });
           if (!ok) return;
-          await postUpdateAction('/api/updates/rollback', {});
+          await postUpdateAction('/api/updates/rollback', buildUpdateSwitchPayload(previous, current));
         },
       }),
     );

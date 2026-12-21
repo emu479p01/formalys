@@ -1,18 +1,27 @@
 /**
- * System Settings -> Instance.
- * Displays instance identity, system info, storage/database diagnostics,
- * and Master Admin ownership transfer (POST /api/owner/transfer).
+ * System Settings -> Instance (Identity v2 + P10 #3).
+ * Displays instance identity, active sign-in methods, system info, storage/database diagnostics,
+ * and Master Admin ownership transfer (POST /api/owner/transfer with strictly `{ email }` + fresh sign-in).
  */
 
 import { el, clearNode, renderBanner, envBadgeClass } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
+import { runWithReauth } from './reauth.js';
 
 export function mountInstanceSection(container, { state, onSignedOut, notify }) {
   let cancelled = false;
   const diagHost = el('div');
   const ctx = state.context ?? { instance: '—', env: '', origin: window.location.origin };
-  const mode = state.setup?.mode || 'local';
+  const signIn = state.setup?.signIn || { password: true, access: false, oidc: false };
+  const ownerEmail = state.user?.email || '';
+
+  const enabledSignInSummary = () => {
+    const methods = [t('ui.settings.signIn.passwordMethod')];
+    if (signIn.access) methods.push(t('ui.settings.signIn.accessTitle'));
+    if (signIn.oidc) methods.push(t('ui.settings.signIn.oidcTitle'));
+    return methods.join(' · ');
+  };
 
   async function load() {
     clearNode(diagHost);
@@ -32,11 +41,11 @@ export function mountInstanceSection(container, { state, onSignedOut, notify }) 
         el('dt', { text: t('ui.header.instance') }),
         el('dd', { text: ctx.instance || '—' }),
         el('dt', { text: t('ui.header.environment') }),
-        el('dd', null, el('span', { className: envBadgeClass(ctx.env), text: ctx.env || 'ENV' })),
+        el('dd', null, el('span', { className: envBadgeClass(ctx.env), text: ctx.env || t('ui.common.unknown') })),
         el('dt', { text: t('ui.header.origin') }),
         el('dd', { className: 'mono', text: ctx.origin || window.location.origin }),
         el('dt', { text: t('ui.settings.instance.authMode') }),
-        el('dd', { className: 'mono', text: mode }),
+        el('dd', { text: enabledSignInSummary() }),
         infoRes.status === 'fulfilled' && infoRes.value?.version
           ? el('dt', { text: t('ui.settings.instance.version') })
           : null,
@@ -96,18 +105,11 @@ export function mountInstanceSection(container, { state, onSignedOut, notify }) 
         required: true,
         'data-testid': 'transfer-email',
       });
-      const passwordInput = el('input', {
-        id: 'transfer-password',
-        type: 'password',
-        className: 'input',
-        autocomplete: 'current-password',
-        'data-testid': 'transfer-password',
-      });
       const confirmInput = el('input', {
         id: 'transfer-confirm',
         type: 'text',
         className: 'input mono',
-        placeholder: 'TRANSFER',
+        placeholder: t('ui.settings.instance.transferKeyword'),
         required: true,
         'data-testid': 'transfer-confirm',
       });
@@ -133,15 +135,11 @@ export function mountInstanceSection(container, { state, onSignedOut, notify }) 
           clearNode(errBox);
           transferBtn.disabled = true;
           try {
-            const payload = {
-              email: targetEmailInput.value.trim(),
-              confirmation: confirmInput.value.trim(),
-            };
-            if (mode === 'local') {
-              payload.currentPassword = passwordInput.value;
-            }
-            await api.post('/api/owner/transfer', payload);
-            passwordInput.value = '';
+            const email = targetEmailInput.value.trim();
+            // Matches P1 TransferBody { email } with deny_unknown_fields + fresh_sign_in (P10 #3)
+            await runWithReauth(ownerEmail, () =>
+              api.post('/api/owner/transfer', { email }),
+            );
             notify('success', t('ui.settings.instance.transferDone'));
             await onSignedOut();
           } catch (err) {
@@ -155,12 +153,6 @@ export function mountInstanceSection(container, { state, onSignedOut, notify }) 
           el('label', { for: 'transfer-email', text: t('ui.settings.instance.targetEmail') }),
           targetEmailInput,
         ]),
-        mode === 'local'
-          ? el('div', { className: 'field' }, [
-              el('label', { for: 'transfer-password', text: t('ui.auth.currentPassword') }),
-              passwordInput,
-            ])
-          : null,
         el('div', { className: 'field' }, [
           el('label', { for: 'transfer-confirm', text: t('ui.settings.instance.transferConfirmInput') }),
           confirmInput,

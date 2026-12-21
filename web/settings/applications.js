@@ -53,12 +53,12 @@ export function mountApplicationsSection(container, { state, notify }) {
       id: 'lic-vendor',
       type: 'text',
       className: 'input',
-      placeholder: 'vendor-id',
+      placeholder: t('ui.settings.apps.vendorPlaceholder'),
     });
     const pubKeyInput = el('textarea', {
       id: 'lic-pubkey',
       className: 'textarea mono',
-      placeholder: '-----BEGIN PUBLIC KEY-----',
+      placeholder: t('ui.settings.apps.pubKeyPlaceholder'),
     });
 
     const licFileInput = el('input', {

@@ -133,6 +133,15 @@ export function canAccessDesigner(user, meta, env) {
   return devEnv && hasCap;
 }
 
+export function canViewDesigner(user, meta) {
+  return Boolean(
+    user?.isMasterAdmin ||
+    user?.capabilities?.designer ||
+    meta?.capabilities?.designer ||
+    (Array.isArray(meta?.apps) && meta.apps.some((a) => a && a.canCustomize)),
+  );
+}
+
 export function buildBreadcrumbs(route, state) {
   const crumbs = [{ label: t('ui.nav.home'), href: '/' }];
   const apps = state.meta?.apps ?? [];
@@ -173,6 +182,18 @@ export function buildBreadcrumbs(route, state) {
 
   if (route.area === 'designer') {
     crumbs.push({ label: t('ui.nav.designer'), href: '/designer' });
+    if (route.name === 'designer-wizard') {
+      crumbs.push({ label: t('ui.designer.wizard.title'), href: null });
+      return crumbs;
+    }
+    if (route.name === 'designer-packages') {
+      crumbs.push({ label: t('ui.designer.packages.title'), href: null });
+      return crumbs;
+    }
+    if (route.name === 'designer-orphans') {
+      crumbs.push({ label: t('ui.designer.orphans.title'), href: null });
+      return crumbs;
+    }
     if (route.params.app) {
       const appObj = apps.find((a) => a.name === route.params.app);
       crumbs.push({
@@ -180,24 +201,31 @@ export function buildBreadcrumbs(route, state) {
         href: `/designer/app/${encodeURIComponent(route.params.app)}`,
       });
     }
-    if (route.params.model) {
+    if (route.params.model && route.params.model !== '_') {
+      const appObj = apps.find((a) => a.name === route.params.app);
+      const modelObj = appObj?.models?.find((m) => m.name === route.params.model);
       crumbs.push({
-        label: route.params.model,
+        label: modelObj?.label || route.params.model,
         href: `/designer/app/${encodeURIComponent(route.params.app)}/model/${encodeURIComponent(route.params.model)}`,
       });
     }
-    if (route.params.kind && route.params.name) {
-      crumbs.push({ label: `${route.params.kind}: ${route.params.name}`, href: null });
-    } else if (route.params.kind) {
-      crumbs.push({ label: route.params.kind, href: null });
+    if (route.params.kind) {
+      const kindKey = `ui.designer.kind.${route.params.kind}`;
+      const translatedKind = t(kindKey);
+      const kindLabel = translatedKind === kindKey ? route.params.kind : translatedKind;
+      if (route.params.name) {
+        crumbs.push({ label: `${kindLabel}: ${route.params.name}`, href: null });
+      } else {
+        crumbs.push({ label: `${t('ui.designer.newItemPrefix')} ${kindLabel}`, href: null });
+      }
     }
     crumbs[crumbs.length - 1].href = null;
     return crumbs;
   }
 
   if (route.area === 'settings') {
-    if (route.name === 'account-password') {
-      crumbs.push({ label: t('ui.nav.accountPassword'), href: null });
+    if (route.name === 'account' || route.name === 'account-password') {
+      crumbs.push({ label: t('ui.nav.myAccount'), href: null });
       return crumbs;
     }
     crumbs.push({ label: t('ui.nav.settings'), href: '/settings/users' });
@@ -205,6 +233,7 @@ export function buildBreadcrumbs(route, state) {
       users: 'ui.settings.tabUsers',
       invites: 'ui.settings.tabInvites',
       roles: 'ui.settings.tabRoles',
+      'sign-in': 'ui.settings.tabSignIn',
       applications: 'ui.settings.tabApplications',
       instance: 'ui.settings.tabInstance',
       updates: 'ui.settings.tabUpdates',
@@ -541,6 +570,16 @@ function buildAccountMenu({ state, onNavigate, onChangeLocale, onSignOut }) {
       el('button', {
         type: 'button',
         className: 'account-menu-item',
+        'data-testid': 'account-menu-my-account',
+        text: t('ui.nav.myAccount'),
+        onClick: () => {
+          closeMenu(false);
+          onNavigate('/account/security');
+        },
+      }),
+      el('button', {
+        type: 'button',
+        className: 'account-menu-item',
         'data-testid': 'account-menu-change-password',
         text: t('ui.nav.accountPassword'),
         onClick: () => {
@@ -665,8 +704,8 @@ export function renderHeader({ state, route, onNavigate, onChangeLocale, onSignO
       el('span', {
         className: envBadgeClass(ctx.env),
         'data-testid': 'header-env-badge',
-        'aria-label': `${t('ui.header.environment')}: ${ctx.env || 'UNKNOWN'}`,
-        text: ctx.env || 'ENV',
+        'aria-label': `${t('ui.header.environment')}: ${ctx.env || t('ui.common.unknown')}`,
+        text: ctx.env || t('ui.common.unknown'),
       }),
     ]),
     el('div', { className: 'header-right' }, [
@@ -745,7 +784,7 @@ export function renderSidebar({ state, route, onItemOpen, onToggleFavorite }) {
     'data-testid': 'shell-sidebar',
   });
 
-  // Top-level areas (Change password lives in the account menu, not here)
+  // Top-level areas (My account & Change password live in the account menu, not here)
   const areasList = el('ul', { className: 'nav-list' }, [
     el('li', null, el('a', {
       href: '/',
@@ -754,7 +793,7 @@ export function renderSidebar({ state, route, onItemOpen, onToggleFavorite }) {
       'data-nav': 'true',
       text: t('ui.nav.home'),
     })),
-    canAccessDesigner(user, state.meta, ctx.env) || user?.isMasterAdmin || user?.capabilities?.designer || state.meta?.capabilities?.designer
+    canViewDesigner(user, state.meta)
       ? el('li', null, el('a', {
           href: '/designer',
           className: route.area === 'designer' ? 'nav-link active' : 'nav-link',
@@ -766,8 +805,8 @@ export function renderSidebar({ state, route, onItemOpen, onToggleFavorite }) {
     canAccessSettings(user, state.meta)
       ? el('li', null, el('a', {
           href: '/settings/users',
-          className: route.area === 'settings' && route.name !== 'account-password' ? 'nav-link active' : 'nav-link',
-          'aria-current': route.area === 'settings' && route.name !== 'account-password' ? 'page' : null,
+          className: route.area === 'settings' && route.name !== 'account' && route.name !== 'account-password' ? 'nav-link active' : 'nav-link',
+          'aria-current': route.area === 'settings' && route.name !== 'account' && route.name !== 'account-password' ? 'page' : null,
           'data-nav': 'true',
           text: t('ui.nav.settings'),
         }))

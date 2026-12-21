@@ -1,6 +1,11 @@
 /**
- * Sign-in, signed-out, and session-expired views.
- * Enforces one configured sign-in mode (local, access, or oidc) with no local fallback in SSO modes.
+ * Sign-in, signed-out, and session-expired views (Identity v2).
+ *
+ * - Email + password sign-in is ALWAYS available in 1.0.0.
+ * - "Continue with Cloudflare" appears only when `signIn.access` is true.
+ * - "Sign in with SSO" appears only when `signIn.oidc` is true.
+ * - Unlinked SSO identities receive a clear message to sign in with password
+ *   and link their identity, without revealing whether an account exists.
  */
 
 import { el, renderBanner, clearNode } from '../core/dom.js';
@@ -9,7 +14,9 @@ import { api, ApiError } from '../core/api.js';
 import { renderAuthShell } from './chrome.js';
 
 export function renderLoginView({ state, route, variant = 'login', onChangeLocale, onSignedIn, onNavigate }) {
-  const mode = state.setup?.mode || 'local';
+  const signIn = state.setup?.signIn || { password: true, access: false, oidc: false };
+  const showAccess = signIn.access === true;
+  const showOidc = signIn.oidc === true;
   const errorHost = el('div');
   const noticeHost = el('div');
 
@@ -24,6 +31,10 @@ export function renderLoginView({ state, route, variant = 'login', onChangeLocal
     noticeHost.appendChild(renderBanner({ type: 'success', text: t('ui.auth.inviteAccepted') }));
   }
 
+  if (route.query.get('error') === 'sso_unlinked') {
+    showError(t('ui.auth.ssoUnlinkedMessage'));
+  }
+
   // Dedicated signed-out and expired states require explicit sign-in action
   if (variant === 'signed-out' || variant === 'expired') {
     const isExpired = variant === 'expired';
@@ -34,7 +45,7 @@ export function renderLoginView({ state, route, variant = 'login', onChangeLocal
         text: isExpired ? t('ui.auth.expiredBody') : t('ui.auth.signedOutBody'),
       }),
     ];
-    if (!isExpired && mode === 'access') {
+    if (!isExpired && showAccess) {
       children.push(renderBanner({ type: 'info', text: t('ui.auth.signedOutAccessNote') }));
     }
     children.push(
@@ -55,137 +66,136 @@ export function renderLoginView({ state, route, variant = 'login', onChangeLocal
     });
   }
 
+  // Email + password form (always available in 1.0.0)
+  const emailInput = el('input', {
+    id: 'login-email',
+    name: 'email',
+    type: 'email',
+    className: 'input',
+    autocomplete: 'username',
+    required: true,
+    'data-testid': 'login-email',
+  });
+  const passwordInput = el('input', {
+    id: 'login-password',
+    name: 'password',
+    type: 'password',
+    className: 'input',
+    autocomplete: 'current-password',
+    required: true,
+    'data-testid': 'login-password',
+  });
+  const toggleBtn = el('button', {
+    type: 'button',
+    className: 'btn btn-quiet btn-sm',
+    'aria-pressed': 'false',
+    text: t('ui.common.show'),
+    onClick: () => {
+      const showing = passwordInput.type === 'text';
+      passwordInput.type = showing ? 'password' : 'text';
+      toggleBtn.setAttribute('aria-pressed', String(!showing));
+      toggleBtn.textContent = showing ? t('ui.common.show') : t('ui.common.hide');
+    },
+  });
+  const submitBtn = el('button', {
+    type: 'submit',
+    className: 'btn btn-primary btn-block',
+    'data-testid': 'login-submit',
+    text: t('ui.auth.signIn'),
+  });
+
+  const form = el('form', {
+    className: 'form-stack',
+    novalidate: true,
+    onSubmit: async (event) => {
+      event.preventDefault();
+      showError('');
+      submitBtn.disabled = true;
+      try {
+        await api.post(
+          '/api/login',
+          { email: emailInput.value.trim(), password: passwordInput.value },
+          { notifyUnauthorized: false },
+        );
+        passwordInput.value = '';
+        await onSignedIn(route.query.get('redirect'));
+      } catch (err) {
+        showError(err instanceof ApiError ? err.message : String(err));
+      } finally {
+        submitBtn.disabled = false;
+      }
+    },
+  }, [
+    el('div', { className: 'field' }, [
+      el('label', { for: 'login-email', text: t('ui.auth.email') }),
+      emailInput,
+    ]),
+    el('div', { className: 'field' }, [
+      el('div', { className: 'field-label-row' }, [
+        el('label', { for: 'login-password', text: t('ui.auth.password') }),
+        toggleBtn,
+      ]),
+      passwordInput,
+    ]),
+    submitBtn,
+  ]);
+
   const cardChildren = [
     el('h1', { text: t('ui.auth.loginTitle') }),
+    el('p', { className: 'auth-copy', text: t('ui.auth.loginSubtitleLocal') }),
+    noticeHost,
+    errorHost,
+    form,
   ];
 
-  if (mode === 'access') {
-    const accessBtn = el('button', {
-      type: 'button',
-      className: 'btn btn-primary btn-block',
-      'data-testid': 'btn-login-access',
-      text: t('ui.auth.continueAccess'),
-      onClick: async () => {
-        showError('');
-        accessBtn.disabled = true;
-        try {
-          await api.post('/api/auth/access/session', {}, { notifyUnauthorized: false });
-          await onSignedIn(route.query.get('redirect'));
-        } catch (err) {
-          showError(err instanceof ApiError ? err.message : String(err));
-        } finally {
-          accessBtn.disabled = false;
-        }
-      },
-    });
+  // Optional SSO buttons: shown ONLY when enabled in GET /api/setup/status -> signIn
+  if (showAccess || showOidc) {
+    const ssoButtons = [];
+    if (showAccess) {
+      const accessBtn = el('button', {
+        type: 'button',
+        className: 'btn btn-block',
+        'data-testid': 'btn-login-access',
+        text: t('ui.auth.continueAccess'),
+        onClick: async () => {
+          showError('');
+          accessBtn.disabled = true;
+          try {
+            await api.post('/api/auth/access/session', {}, { notifyUnauthorized: false });
+            await onSignedIn(route.query.get('redirect'));
+          } catch (err) {
+            if (err instanceof ApiError && err.code === 'sso_unlinked') {
+              showError(t('ui.auth.ssoUnlinkedMessage'));
+            } else {
+              showError(err instanceof ApiError ? err.message : String(err));
+            }
+          } finally {
+            accessBtn.disabled = false;
+          }
+        },
+      });
+      ssoButtons.push(accessBtn);
+    }
+
+    if (showOidc) {
+      const oidcBtn = el('button', {
+        type: 'button',
+        className: 'btn btn-block',
+        'data-testid': 'btn-login-oidc',
+        text: t('ui.auth.continueOidc'),
+        onClick: () => {
+          // Do not forward raw redirect query (P10 #24)
+          window.location.assign('/api/auth/oidc/start');
+        },
+      });
+      ssoButtons.push(oidcBtn);
+    }
 
     cardChildren.push(
-      el('p', { className: 'auth-copy', text: t('ui.auth.loginSubtitleAccess') }),
-      noticeHost,
-      errorHost,
-      accessBtn,
-    );
-  } else if (mode === 'oidc') {
-    const oidcBtn = el('button', {
-      type: 'button',
-      className: 'btn btn-primary btn-block',
-      'data-testid': 'btn-login-oidc',
-      text: t('ui.auth.continueOidc'),
-      onClick: () => {
-        const redirect = route.query.get('redirect');
-        const target = redirect
-          ? `/api/auth/oidc/start?redirect=${encodeURIComponent(redirect)}`
-          : '/api/auth/oidc/start';
-        window.location.assign(target);
-      },
-    });
-
-    cardChildren.push(
-      el('p', { className: 'auth-copy', text: t('ui.auth.loginSubtitleOidc') }),
-      noticeHost,
-      errorHost,
-      oidcBtn,
-    );
-  } else {
-    // Local mode: email + password
-    const emailInput = el('input', {
-      id: 'login-email',
-      name: 'email',
-      type: 'email',
-      className: 'input',
-      autocomplete: 'username',
-      required: true,
-      'data-testid': 'login-email',
-    });
-    const passwordInput = el('input', {
-      id: 'login-password',
-      name: 'password',
-      type: 'password',
-      className: 'input',
-      autocomplete: 'current-password',
-      required: true,
-      'data-testid': 'login-password',
-    });
-    const toggleBtn = el('button', {
-      type: 'button',
-      className: 'btn btn-quiet btn-sm',
-      'aria-pressed': 'false',
-      text: t('ui.common.show'),
-      onClick: () => {
-        const showing = passwordInput.type === 'text';
-        passwordInput.type = showing ? 'password' : 'text';
-        toggleBtn.setAttribute('aria-pressed', String(!showing));
-        toggleBtn.textContent = showing ? t('ui.common.show') : t('ui.common.hide');
-      },
-    });
-    const submitBtn = el('button', {
-      type: 'submit',
-      className: 'btn btn-primary btn-block',
-      'data-testid': 'login-submit',
-      text: t('ui.auth.signIn'),
-    });
-
-    const form = el('form', {
-      className: 'form-stack',
-      novalidate: true,
-      onSubmit: async (event) => {
-        event.preventDefault();
-        showError('');
-        submitBtn.disabled = true;
-        try {
-          await api.post(
-            '/api/login',
-            { email: emailInput.value.trim(), password: passwordInput.value },
-            { notifyUnauthorized: false },
-          );
-          passwordInput.value = '';
-          await onSignedIn(route.query.get('redirect'));
-        } catch (err) {
-          showError(err instanceof ApiError ? err.message : String(err));
-        } finally {
-          submitBtn.disabled = false;
-        }
-      },
-    }, [
-      el('div', { className: 'field' }, [
-        el('label', { for: 'login-email', text: t('ui.auth.email') }),
-        emailInput,
+      el('div', { className: 'auth-divider', role: 'separator' }, [
+        el('span', { text: t('ui.auth.orContinueWith') }),
       ]),
-      el('div', { className: 'field' }, [
-        el('div', { className: 'field-label-row' }, [
-          el('label', { for: 'login-password', text: t('ui.auth.password') }),
-          toggleBtn,
-        ]),
-        passwordInput,
-      ]),
-      submitBtn,
-    ]);
-
-    cardChildren.push(
-      el('p', { className: 'auth-copy', text: t('ui.auth.loginSubtitleLocal') }),
-      noticeHost,
-      errorHost,
-      form,
+      el('div', { className: 'form-stack', 'data-testid': 'login-sso-options' }, ssoButtons),
     );
   }
 
