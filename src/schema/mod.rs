@@ -63,7 +63,10 @@ pub fn initialize(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
-    db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;")?;
+    db.execute_batch(
+        "PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=5000;",
+    )?;
+    db.busy_timeout(std::time::Duration::from_millis(5000))?;
     let tx = db.transaction()?;
     for script in BASELINE {
         tx.execute_batch(script)?;

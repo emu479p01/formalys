@@ -1,12 +1,14 @@
 //! Shared Formalys services and the legacy DEV simulator.
 pub mod access;
 pub mod auth;
+pub mod data;
 pub mod http;
 pub mod meta;
 #[path = "web/origin.rs"]
 pub mod origin;
 mod package;
 pub mod schema;
+pub mod server;
 mod store;
 pub use store::Store;
 
