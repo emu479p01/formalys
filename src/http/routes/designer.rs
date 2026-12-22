@@ -63,21 +63,22 @@ fn store(state: &AppState) -> Arc<MetaStore> {
     state.meta.clone()
 }
 
-/// Loads the registry for this caller. A non-owner gets the same
-/// visibility-aware message as a refused change: a reason that names an app or
-/// artifact the caller cannot see is replaced, so the name never leaks.
+/// Loads the registry for this caller. A non-owner never gets the stored
+/// reason: it can name an app or artifact they cannot see.
 fn load_registry(state: &AppState, db: &Connection, caller: &Caller) -> ApiResult<Arc<Registry>> {
     store(state).ensure_loaded(db).map_err(|errors| {
-        let reason = errors
-            .first()
-            .map(|item| item.error.clone())
-            .unwrap_or_else(|| "Invalid metadata".into());
-        let message = if caller.is_owner {
-            reason
-        } else {
-            let stored = store(state).load(db).unwrap_or_default();
-            let visible = visible_strings(state, db, caller, &stored, &[]);
-            caller_visible_message(&reason, &visible)
+        let message = match errors.first() {
+            Some(item) if caller.is_owner => item.error.clone(),
+            Some(item) => {
+                let own: Vec<Value> = store(state)
+                    .load(db)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|artifact| may_design(state, db, caller, &artifact_app(artifact)))
+                    .collect();
+                masked_reason(item, &own)
+            }
+            None => "Invalid metadata".into(),
         };
         ApiError::invalid("metadata", message)
     })
@@ -214,6 +215,45 @@ impl DesignerRead {
         self.can_customize(&artifact_app(artifact))
     }
 
+    /// The metadata this caller's diagnostics are computed against: their
+    /// apps, the apps those depend on, and framework metadata. Nothing else is
+    /// in it, so a hidden target and a missing one give the same reason.
+    fn world(&self, artifacts: &[Value]) -> Vec<Value> {
+        artifacts
+            .iter()
+            .filter(|artifact| {
+                let app = artifact_app(artifact);
+                let translation = artifact
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .is_some_and(|kind| kind.starts_with("translation"));
+                if translation {
+                    self.can_customize(&app)
+                } else {
+                    app == "system" || self.can_reference(&app)
+                }
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Why `candidates` are refused, as this non-owner may hear it: errors on
+    /// their own artifacts, computed without anything they cannot see.
+    fn own_errors(
+        &self,
+        errors: &[meta::RegistryError],
+        candidates: &[Value],
+    ) -> Vec<meta::RegistryError> {
+        let mut own = self.registry_errors(errors, candidates).0;
+        for error in &mut own {
+            if error.error.contains("unknown ") {
+                error.error = masked_reason(error, candidates);
+            }
+        }
+        own.dedup_by(|a, b| a.kind == b.kind && a.name == b.name && a.error == b.error);
+        own
+    }
+
     /// Revision the caller sees: covers only artifacts they may customize.
     fn revision(&self, artifacts: &[Value]) -> String {
         meta::scoped_revision(artifacts, &|artifact| self.visible(artifact))
@@ -280,11 +320,23 @@ fn designer_read(
     require_designer_read(state, db, caller)?;
     if caller.is_owner {
         let _ = audit_designer(db, caller, None, "metadata.read", "success");
-        return Ok(DesignerRead {
+    }
+    Ok(caller_scope(state, db, caller, registry))
+}
+
+/// The apps a caller may customize and reference. Not audited.
+fn caller_scope(
+    state: &AppState,
+    db: &Connection,
+    caller: &Caller,
+    registry: &Registry,
+) -> DesignerRead {
+    if caller.is_owner {
+        return DesignerRead {
             owner: true,
             customize: HashSet::new(),
             references: HashSet::new(),
-        });
+        };
     }
     let mut customize = HashSet::new();
     for app in registry.loaded_apps() {
@@ -307,11 +359,56 @@ fn designer_read(
             }
         }
     }
-    Ok(DesignerRead {
+    DesignerRead {
         owner: false,
         customize,
         references,
-    })
+    }
+}
+
+const OUTSIDE_CONFLICT: &str = "The change conflicts with metadata outside your apps";
+
+/// The answer for a reference a non-owner cannot resolve. It names their own
+/// artifact and field, never the target.
+fn masked_reason(error: &meta::RegistryError, own: &[Value]) -> String {
+    const REASON: &str = "refers to something that does not exist or that you cannot use";
+    let Some(artifact) = own.iter().find(|artifact| {
+        artifact.get("kind").and_then(Value::as_str) == Some(error.kind.as_str())
+            && artifact.get("name").and_then(Value::as_str) == Some(error.name.as_str())
+    }) else {
+        return format!("Metadata {REASON}");
+    };
+    let mut kind = error.kind.clone();
+    if let Some(first) = kind.get_mut(0..1) {
+        first.make_ascii_uppercase();
+    }
+    let place = error
+        .error
+        .split_once("unknown ")
+        .and_then(|(_, rest)| rest.split('\'').nth(1))
+        .and_then(|target| place_of(artifact, target))
+        .map(|place| format!(", {place}"))
+        .unwrap_or_default();
+    format!("{kind} '{}'{place}: {REASON}", error.name)
+}
+
+/// Where the artifact holds `target`: its field, else its property.
+fn place_of(artifact: &Value, target: &str) -> Option<String> {
+    fn walk(value: &Value, key: &str, target: &str) -> Option<String> {
+        match value {
+            Value::String(text) => (text == target).then(|| format!("property '{key}'")),
+            Value::Array(items) => items.iter().find_map(|item| {
+                let found = walk(item, key, target)?;
+                match item.get("name").and_then(Value::as_str) {
+                    Some(name) if key == "fields" => Some(format!("field '{name}'")),
+                    _ => Some(found),
+                }
+            }),
+            Value::Object(map) => map.iter().find_map(|(key, value)| walk(value, key, target)),
+            _ => None,
+        }
+    }
+    walk(artifact, "", target)
 }
 
 /// What a caller may see of an app they only reference: identity, label and
@@ -941,18 +1038,12 @@ async fn translation_diag(State(state): State<AppState>, caller: Caller) -> ApiR
         .db(move |db| {
             let registry = load_registry(&db_state, db, &caller)?;
             let read = designer_read(&db_state, db, &caller, &registry)?;
-            let diagnostics: Vec<_> = translation_diagnostics(&registry)
-                .into_iter()
-                .filter(|item| {
-                    registry.all_translations().iter().any(|translation| {
-                        translation.resources.contains_key(&item.key)
-                            && translation
-                                .app
-                                .as_deref()
-                                .is_some_and(|app| read.can_customize(app))
-                    })
-                })
-                .collect();
+            let diagnostics = if caller.is_owner {
+                translation_diagnostics(&registry)
+            } else {
+                let stored = store(&db_state).load(db)?;
+                translation_diagnostics(&meta::preview_registry(&read.world(&stored)).0)
+            };
             Ok(Json(json!({ "diagnostics": diagnostics })))
         })
         .await
@@ -989,8 +1080,13 @@ async fn validate_report(
                 let message = if caller.is_owner {
                     item.error.clone()
                 } else {
-                    let visible = visible_strings(&db_state, db, &caller, &candidates, &[]);
-                    caller_visible_message(&item.error, &visible)
+                    let registry = load_registry(&db_state, db, &caller)?;
+                    let read = caller_scope(&db_state, db, &caller, &registry);
+                    let errors = meta::preview_registry(&read.world(&candidates)).1;
+                    read.own_errors(&errors, &candidates)
+                        .into_iter()
+                        .find(|item| item.name == name)
+                        .map_or_else(|| OUTSIDE_CONFLICT.into(), |item| item.error)
                 };
                 list.push(json!({ "path": "/", "code": "metadata", "message": message, "severity": "error" }));
             }
@@ -1062,20 +1158,33 @@ async fn validate_change_set(
                 preview_change_set_scoped(&stored, &body, allow_scripts, &|artifact| {
                     read.visible(artifact)
                 });
-            let (visible_errors, hidden_errors) =
-                read.registry_errors(&preview.registry_errors, &preview.candidate_artifacts);
-            if hidden_errors && visible_errors.is_empty() {
-                preview.diagnostics.push(meta::SchemaDiagnostic {
-                    path: "/".into(),
-                    code: "metadata_conflict".into(),
-                    message: "The change conflicts with metadata outside your apps".into(),
-                });
-            }
-            preview.registry_errors = visible_errors;
-            preview.warnings =
-                read.change_set_warnings(preview.warnings, &preview.candidate_artifacts);
             if owner_only_diff(&stored, &preview.candidate_artifacts) && !caller.is_owner {
                 return Err(refusal(db, &caller, None));
+            }
+            if preview.valid || caller.is_owner {
+                preview.warnings =
+                    read.change_set_warnings(preview.warnings, &preview.candidate_artifacts);
+            } else {
+                // Everything in a refused preview comes from the caller's world.
+                preview = preview_change_set_scoped(
+                    &read.world(&stored),
+                    &body,
+                    allow_scripts,
+                    &|artifact| read.visible(artifact),
+                );
+                preview.registry_errors =
+                    read.own_errors(&preview.registry_errors, &preview.candidate_artifacts);
+                preview.warnings =
+                    read.change_set_warnings(preview.warnings, &preview.candidate_artifacts);
+                preview.next_revision = preview.base_revision.clone();
+                preview.valid = false;
+                if preview.registry_errors.is_empty() && preview.diagnostics.is_empty() {
+                    preview.diagnostics.push(meta::SchemaDiagnostic {
+                        path: "/".into(),
+                        code: "metadata_conflict".into(),
+                        message: OUTSIDE_CONFLICT.into(),
+                    });
+                }
             }
             if !preview.valid {
                 return Ok((
@@ -1120,14 +1229,17 @@ async fn apply_change_set(
             let (change_set, preview) =
                 match store(&db_state).peek_preview(&preview_id, caller.account_id) {
                     Ok(value) => value,
-                    Err(PreviewError::Expired) => {
+                    Err(error) => {
+                        // Another account's preview looks like a missing one.
+                        if matches!(error, PreviewError::Foreign) {
+                            let _ = refusal(db, &caller, None);
+                        }
                         return Err(ApiError::new(
                             StatusCode::GONE,
                             "preview_expired",
                             "Preview expired; validate the change set again",
                         ));
                     }
-                    Err(PreviewError::Foreign) => return Err(refusal(db, &caller, None)),
                 };
             if preview.diff.iter().any(|item| item.high_risk == Some(true))
                 && body.confirm_high_risk != Some(true)
@@ -1736,51 +1848,6 @@ fn is_protected_table(name: &str) -> bool {
         || name.len() >= 7 && name[..7].eq_ignore_ascii_case("sqlite_")
 }
 
-/// Strings a non-owner may already read: every string inside an artifact in an
-/// app the caller may customize. Names from other apps are never in this set.
-fn visible_strings(
-    state: &AppState,
-    db: &Connection,
-    caller: &Caller,
-    before: &[Value],
-    after: &[Value],
-) -> std::collections::HashSet<String> {
-    fn collect(value: &Value, out: &mut std::collections::HashSet<String>) {
-        match value {
-            Value::String(text) => {
-                out.insert(text.clone());
-            }
-            Value::Array(items) => items.iter().for_each(|item| collect(item, out)),
-            Value::Object(map) => map.values().for_each(|item| collect(item, out)),
-            _ => {}
-        }
-    }
-    let mut out = std::collections::HashSet::new();
-    for artifact in before.iter().chain(after.iter()) {
-        if may_design(state, db, caller, &artifact_app(artifact)) {
-            collect(artifact, &mut out);
-        }
-    }
-    out
-}
-
-/// A validation reason, unchanged when every quoted name in it is one the caller
-/// may already see. Otherwise the reason is replaced: it may name an app or
-/// artifact the caller cannot see, so a generic refusal says nothing more.
-fn caller_visible_message(reason: &str, visible: &std::collections::HashSet<String>) -> String {
-    // Quoted names are the odd parts after splitting on the quote character.
-    let all_visible = reason
-        .split('\'')
-        .enumerate()
-        .filter(|(index, _)| index % 2 == 1)
-        .all(|(_, name)| visible.contains(name));
-    if all_visible {
-        reason.to_string()
-    } else {
-        "The change refers to an app or artifact you cannot change".into()
-    }
-}
-
 fn apply_candidate(
     state: &AppState,
     db: &mut Connection,
@@ -1792,15 +1859,19 @@ fn apply_candidate(
         return Err(refusal(db, caller, None));
     }
     if let Err(errors) = meta::build_registry(&after) {
-        let reason = errors
-            .first()
-            .map(|item| item.error.clone())
-            .unwrap_or_else(|| "Invalid metadata".into());
         let message = if caller.is_owner {
-            reason
+            errors
+                .first()
+                .map(|item| item.error.clone())
+                .unwrap_or_else(|| "Invalid metadata".into())
         } else {
-            let visible = visible_strings(state, db, caller, &before, &after);
-            caller_visible_message(&reason, &visible)
+            let registry = load_registry(state, db, caller)?;
+            let read = caller_scope(state, db, caller, &registry);
+            let errors = meta::preview_registry(&read.world(&after)).1;
+            read.own_errors(&errors, &after)
+                .into_iter()
+                .next()
+                .map_or_else(|| OUTSIDE_CONFLICT.into(), |item| item.error)
         };
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,

@@ -1358,7 +1358,8 @@ async fn non_owner_registry_errors_never_name_a_hidden_app() {
     );
     assert_eq!(member_status, StatusCode::BAD_REQUEST, "{member_body}");
     assert_eq!(
-        member_body["error"], "The change refers to an app or artifact you cannot change",
+        member_body["error"],
+        "Privilege 'SALES_Read': refers to something that does not exist or that you cannot use",
         "{member_body}"
     );
     assert!(
