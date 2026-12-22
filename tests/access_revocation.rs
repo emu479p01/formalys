@@ -305,3 +305,51 @@ async fn unlinking_sso_ends_that_session_and_keeps_the_password_session() {
     let password_session = send(&app, "GET", "/api/me", None, Some(&password), None).await;
     assert_eq!(password_session.status, StatusCode::OK);
 }
+
+/// A draft made while the person had the grant cannot be saved without it. The
+/// token is real and belongs to them, so only the grant check can refuse.
+#[tokio::test]
+async fn a_saved_draft_needs_the_grant_at_save_time() {
+    let (_dir, app, owner, id, cookie) = ready_member("revoke-draft", full_access()).await;
+    let draft = send(
+        &app,
+        "POST",
+        "/api/data/SALES_Customer/drafts",
+        Some(json!({"name":"Draft"})),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(draft.status, StatusCode::OK);
+    let token = draft.json()["token"].as_str().unwrap().to_string();
+    let removed = send(
+        &app,
+        "PATCH",
+        &format!("/api/system/security/users/{id}"),
+        Some(json!({"roles": [], "appAccess": []})),
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(removed.status, StatusCode::OK);
+    let saved = send(
+        &app,
+        "POST",
+        &format!("/api/data/SALES_Customer/drafts/{token}/save"),
+        Some(json!({"name":"Draft"})),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(saved.status, StatusCode::NOT_FOUND);
+    let rows = send(
+        &app,
+        "GET",
+        "/api/data/SALES_Customer",
+        None,
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert!(!rows.json().to_string().contains("Draft"));
+}

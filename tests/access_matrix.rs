@@ -371,22 +371,24 @@ async fn permission_matrix_matches_the_expected_table() {
 
 /// The identity routes, by access class: owner-only system routes, and routes
 /// any signed-in person may use for their own account.
-const IDENTITY_ROUTES: &[(&str, &str, &str)] = &[
-    ("GET", "/api/system/sign-in-policy", "owner"),
-    ("PUT", "/api/system/sign-in-policy", "owner"),
-    ("POST", "/api/system/sign-in-policy/test", "owner"),
-    ("GET", "/api/account/identities", "signed_in"),
-    ("POST", "/api/account/identities/link", "signed_in"),
-    ("DELETE", "/api/account/identities/{id}", "signed_in"),
+const IDENTITY_ROUTES: &[(&str, &str, &str, u16)] = &[
+    ("GET", "/api/system/sign-in-policy", "owner", 200),
+    ("PUT", "/api/system/sign-in-policy", "owner", 200),
+    ("POST", "/api/system/sign-in-policy/test", "owner", 422),
+    ("GET", "/api/account/identities", "signed_in", 200),
+    ("POST", "/api/account/identities/link", "signed_in", 422),
+    ("DELETE", "/api/account/identities/{id}", "signed_in", 404),
     (
         "POST",
         "/api/system/security/users/{id}/allow-sso-link",
         "owner",
+        422,
     ),
     (
         "DELETE",
         "/api/system/security/users/{id}/identities/{identityId}",
         "owner",
+        404,
     ),
 ];
 
@@ -404,7 +406,7 @@ fn identity_expected(persona: &str, class: &str) -> Option<StatusCode> {
 #[tokio::test]
 async fn identity_routes_follow_the_matrix() {
     let (app, dir, cookies) = matrix_app().await;
-    for (method, template, class) in IDENTITY_ROUTES {
+    for (method, template, class, allowed) in IDENTITY_ROUTES {
         let path = template.replace("{id}", "1").replace("{identityId}", "1");
         for persona in PERSONAS {
             let cookie = if *persona == "anonymous" {
@@ -418,21 +420,13 @@ async fn identity_routes_follow_the_matrix() {
                     status, denial,
                     "{persona} {method} {template} => {status} {body}"
                 ),
-                None => {
-                    assert!(
-                        !matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN),
-                        "{persona} {method} {template} => {status} {body}"
-                    );
-                    // A DELETE of an identity that does not exist may answer 404
-                    // from the handler; any other 404 means the route is undeclared.
-                    if *method != "DELETE" {
-                        assert_ne!(
-                            status,
-                            StatusCode::NOT_FOUND,
-                            "{persona} {method} {template} is not reached: {body}"
-                        );
-                    }
-                }
+                // What the handler itself answers to an empty body: a broken
+                // or unreached handler answers something else.
+                None => assert_eq!(
+                    status.as_u16(),
+                    *allowed,
+                    "{persona} {method} {template} => {status} {body}"
+                ),
             }
         }
     }

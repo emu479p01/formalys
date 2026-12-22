@@ -500,6 +500,28 @@ async fn c1_cross_app_privilege_does_not_grant_without_dependson() {
     assert_eq!(status, StatusCode::OK, "{body}");
 }
 
+/// The designer refuses such a role, but the evaluation must not honour it
+/// either: metadata that was stored some other way grants nothing across apps.
+#[test]
+fn evaluation_ignores_a_grant_on_an_app_the_role_does_not_depend_on() {
+    let artifacts = vec![
+        json!({"kind":"app","name":"hr","models":[{"name":"Custom","layer":"CUS"}]}),
+        json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
+        json!({"kind":"table","name":"HR_Payroll","app":"hr","model":"Custom","layer":"CUS","fields":[{"name":"amount","type":"int"}]}),
+        json!({"kind":"privilege","name":"HR_Admin","app":"hr","model":"Custom","layer":"CUS","tablePermissions":[{"table":"HR_Payroll","read":true}]}),
+        json!({"kind":"privilege","name":"SALES_External","app":"sales","model":"Custom","layer":"CUS","tablePermissions":[{"table":"HR_Payroll","read":true}]}),
+        json!({"kind":"role","name":"SALES_Basic","app":"sales","model":"Custom","layer":"CUS","privileges":["SALES_External","HR_Admin"]}),
+        json!({"kind":"role","name":"HR_Basic","app":"hr","model":"Custom","layer":"CUS","privileges":["HR_Admin"]}),
+    ];
+    let registry = formalys::meta::preview_registry(&artifacts).0;
+    let can = |role: &str| {
+        let effective = formalys::access::eval::effective(&registry, &[role.to_string()]);
+        formalys::access::eval::can_table(&effective, "HR_Payroll", formalys::data::DataOp::Read)
+    };
+    assert!(can("HR_Basic"), "the registry holds the objects under test");
+    assert!(!can("SALES_Basic"));
+}
+
 #[tokio::test]
 async fn h2_disabled_account_loses_roles_metadata_and_designer() {
     let h = harness();
