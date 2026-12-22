@@ -11,10 +11,9 @@ pub mod record;
 pub mod sync;
 pub mod tx;
 
-use crate::meta::store_for;
-use std::collections::HashMap;
+use crate::meta::{MetaStore, Registry, store_for};
 use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, Weak};
 
 pub use crypto::{ENCRYPTED_FIELD_MASK, FieldEncryption};
 pub use grants::{DataOp, DataPolicy, Grants, OwnerOnlyGrants};
@@ -22,51 +21,65 @@ pub use hooks::{Cancel, DataEvent, EventBus, FileRef, FileRefs, NoFiles, TableHo
 pub use query::{ListQuery, LookupHit, clamp_limit, parse_list_query};
 pub use record::{DataError, Engine, LINES_KEY, Record, open_crypto};
 
+pub use tx::{in_transaction, nested};
+
+struct InstalledStore {
+    store: Weak<MetaStore>,
+    revision: Option<i64>,
+}
+
+static INSTALLED_STORES: Mutex<Vec<InstalledStore>> = Mutex::new(Vec::new());
+
 /// Read the live registry snapshot and refresh it when the database revision changes.
-pub fn live_registry(
-    state_dir: &Path,
-    db: &rusqlite::Connection,
-) -> Result<std::sync::Arc<crate::meta::Registry>, String> {
-    ensure_installed(state_dir);
+pub fn live_registry(state_dir: &Path, db: &rusqlite::Connection) -> Result<Arc<Registry>, String> {
     let store = store_for(state_dir);
     let db_revision: i64 = db
         .query_row("SELECT revision FROM FW_Revision WHERE id=1", [], |row| {
             row.get(0)
         })
         .map_err(|_| "The metadata revision could not be loaded".to_string())?;
-    let seen = SEEN_REVISION.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut guard = seen.lock().unwrap_or_else(|err| err.into_inner());
+    let mut installs = INSTALLED_STORES
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    let install = install_hook(&mut installs, &store, state_dir);
     let snapshot = store.snapshot();
-    let stale = guard.get(state_dir).copied() != Some(db_revision);
-    if snapshot.revision().is_empty() || stale {
+    if snapshot.revision().is_empty() || install.revision != Some(db_revision) {
         let rebuilt = store
             .rebuild(db)
             .map_err(|_| "The metadata registry could not be loaded".to_string())?;
-        guard.insert(state_dir.to_path_buf(), db_revision);
+        install.revision = Some(db_revision);
         Ok(rebuilt)
     } else {
         Ok(snapshot)
     }
 }
-pub use tx::{in_transaction, nested};
 
-static INSTALLED: OnceLock<Mutex<HashMap<usize, Arc<crate::meta::MetaStore>>>> = OnceLock::new();
-static SEEN_REVISION: OnceLock<Mutex<HashMap<std::path::PathBuf, i64>>> = OnceLock::new();
-
-/// Register the table-sync hook on this instance's metadata store.
+/// Register the table-sync hook once for the lifetime of the instance's metadata store.
 pub fn ensure_installed(state_dir: &Path) {
     let store = store_for(state_dir);
-    let key = Arc::as_ptr(&store) as usize;
-    let installed = INSTALLED.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut guard = installed.lock().unwrap_or_else(|err| err.into_inner());
-    if guard
-        .get(&key)
-        .is_some_and(|held| Arc::ptr_eq(held, &store))
-    {
-        return;
+    let mut installs = INSTALLED_STORES
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    install_hook(&mut installs, &store, state_dir);
+}
+
+fn install_hook<'a>(
+    installs: &'a mut Vec<InstalledStore>,
+    store: &Arc<MetaStore>,
+    state_dir: &Path,
+) -> &'a mut InstalledStore {
+    installs.retain(|entry| entry.store.strong_count() != 0);
+    let weak = Arc::downgrade(store);
+    if let Some(index) = installs.iter().position(|entry| entry.store.ptr_eq(&weak)) {
+        return &mut installs[index];
     }
-    store.register_hook(std::sync::Arc::new(sync::TableSyncHook {
+    store.register_hook(Arc::new(sync::TableSyncHook {
         state_dir: state_dir.to_path_buf(),
     }));
-    guard.insert(key, store);
+    let index = installs.len();
+    installs.push(InstalledStore {
+        store: weak,
+        revision: None,
+    });
+    &mut installs[index]
 }

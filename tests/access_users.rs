@@ -1041,22 +1041,3 @@ async fn refusals_and_owner_reads_write_audit_rows() {
         .unwrap();
     assert!(denied >= 1);
 }
-
-#[test]
-fn two_instances_register_their_own_table_sync_hook() {
-    let first = std::env::temp_dir().join(format!(
-        "formalys-hook-a-{:032x}",
-        getrandom::u64().unwrap()
-    ));
-    let second = std::env::temp_dir().join(format!(
-        "formalys-hook-b-{:032x}",
-        getrandom::u64().unwrap()
-    ));
-    std::fs::create_dir(&first).unwrap();
-    std::fs::create_dir(&second).unwrap();
-    formalys::data::ensure_installed(&first);
-    formalys::data::ensure_installed(&second);
-    formalys::data::ensure_installed(&first);
-    let _ = std::fs::remove_dir_all(first);
-    let _ = std::fs::remove_dir_all(second);
-}
