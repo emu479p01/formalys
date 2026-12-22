@@ -5,6 +5,7 @@
 pub mod appdata;
 pub mod archive;
 pub mod crypto;
+pub mod decimal;
 pub mod drafts;
 pub mod exchange;
 pub mod files;
@@ -16,6 +17,8 @@ pub mod query;
 pub mod record;
 pub mod sync;
 pub mod tx;
+pub mod validation;
+pub mod view;
 
 use crate::meta::{MetaStore, Registry, store_for};
 use std::path::Path;

@@ -263,14 +263,14 @@ const ROUTES: &[RouteDecl] = &[
         "/api/data/{table}/import/commit",
         AccessClass::AppData,
     ),
-    pending("GET", "/api/views/{name}/schema", AccessClass::AppData),
-    pending("GET", "/api/views/{name}/data", AccessClass::AppData),
-    pending("GET", "/api/views/{name}/export", AccessClass::AppData),
-    pending("GET", "/api/report/{name}/pdf", AccessClass::AppData),
-    pending("GET", "/api/charts/{name}", AccessClass::AppData),
-    pending("GET", "/api/system/view-tokens", AccessClass::Owner),
-    pending("POST", "/api/system/view-tokens", AccessClass::Owner),
-    pending(
+    built("GET", "/api/views/{name}/schema", AccessClass::AppData),
+    built("GET", "/api/views/{name}/data", AccessClass::AppData),
+    built("GET", "/api/views/{name}/export", AccessClass::AppData),
+    built("GET", "/api/report/{name}/pdf", AccessClass::AppData),
+    built("GET", "/api/charts/{name}", AccessClass::AppData),
+    built("GET", "/api/system/view-tokens", AccessClass::Owner),
+    built("POST", "/api/system/view-tokens", AccessClass::Owner),
+    built(
         "POST",
         "/api/system/view-tokens/{id}/revoke",
         AccessClass::Owner,
@@ -390,17 +390,17 @@ const ROUTES: &[RouteDecl] = &[
         "/api/data-entities/jobs/{jobId}/errors",
         AccessClass::AppData,
     ),
-    pending("GET", "/api/fonts", AccessClass::SignedIn),
-    pending("GET", "/api/system/fonts/settings", AccessClass::Owner),
-    pending("PUT", "/api/system/fonts/settings", AccessClass::Owner),
-    pending("GET", "/api/system/fonts/catalog", AccessClass::Owner),
-    pending(
+    built("GET", "/api/fonts", AccessClass::SignedIn),
+    built("GET", "/api/system/fonts/settings", AccessClass::Owner),
+    built("PUT", "/api/system/fonts/settings", AccessClass::Owner),
+    built("GET", "/api/system/fonts/catalog", AccessClass::Owner),
+    built(
         "POST",
         "/api/system/fonts/{family}/install",
         AccessClass::Owner,
     ),
-    pending("DELETE", "/api/system/fonts/{family}", AccessClass::Owner),
-    pending(
+    built("DELETE", "/api/system/fonts/{family}", AccessClass::Owner),
+    built(
         "GET",
         "/api/fonts/{family}/{variant}",
         AccessClass::SignedIn,
@@ -438,7 +438,7 @@ const ROUTES: &[RouteDecl] = &[
         "/api/system/backup/restore/status",
         AccessClass::Owner,
     ),
-    pending(
+    built(
         "GET",
         "/api/system/data-validation-report",
         AccessClass::Owner,

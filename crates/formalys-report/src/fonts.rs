@@ -1,13 +1,64 @@
 //! The bundled faces and HarfBuzz shaping (through `harfrust`).
 
-use std::sync::LazyLock;
+use std::sync::{LazyLock, RwLock};
 
 use harfrust::{Buffer, Font, ShapeOptions, ShaperFont};
+
+/// A face the caller installed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FaceId(u16);
+
+/// Faces live as long as the process, so there is a limit.
+const MAX_INSTALLED: usize = 128;
+
+type Registry = RwLock<Vec<(String, &'static Face)>>;
+static INSTALLED: LazyLock<Registry> = LazyLock::new(Registry::default);
+
+/// Whether the data can be read and embedded as a font. Keeps nothing.
+pub fn usable_face(data: &[u8]) -> bool {
+    krilla::text::Font::new(data.to_vec().into(), 0).is_some()
+}
+
+/// The bytes of a bundled face.
+pub fn bundled_face(family: Family, bold: bool) -> Option<&'static [u8]> {
+    (!matches!(family, Family::Installed { .. })).then(|| face(family, bold).data)
+}
+
+/// Adds a TrueType or OpenType face. `key` names the content (its hash), so the
+/// same face is kept once. `None` when the data is not a usable font.
+pub fn install_face(key: &str, data: Vec<u8>) -> Option<FaceId> {
+    let find = |list: &[(String, &'static Face)]| {
+        let index = list.iter().position(|(name, _)| name == key)?;
+        u16::try_from(index).ok().map(FaceId)
+    };
+    if let Some(found) = find(&INSTALLED.read().ok()?) {
+        return Some(found);
+    }
+    // Checked on a copy before anything is kept.
+    if !usable_face(&data) {
+        return None;
+    }
+    let mut list = INSTALLED.write().ok()?;
+    if let Some(found) = find(&list) {
+        return Some(found);
+    }
+    if list.len() >= MAX_INSTALLED {
+        return None;
+    }
+    let face = Face::try_load(Box::leak(data.into_boxed_slice()))?;
+    list.push((key.to_string(), Box::leak(Box::new(face))));
+    u16::try_from(list.len() - 1).ok().map(FaceId)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Family {
     Roboto,
     NotoSansThai,
+    /// Faces added with [`install_face`]; italics are drawn slanted.
+    Installed {
+        regular: FaceId,
+        bold: FaceId,
+    },
 }
 
 impl Family {
@@ -44,10 +95,17 @@ pub(crate) struct Glyph {
 
 impl Face {
     fn load(data: &'static [u8]) -> Self {
-        let font = Font::new(data, 0).expect("bundled font");
+        Self::try_load(data).expect("bundled font")
+    }
+
+    fn try_load(data: &'static [u8]) -> Option<Self> {
+        let font = Font::new(data, 0)?;
         let metrics = font.metrics();
         let units_per_em = f64::from(metrics.units_per_em);
-        let line = metrics.hhea_line.expect("bundled font has hhea");
+        let line = metrics.hhea_line?;
+        if units_per_em <= 0.0 {
+            return None;
+        }
         let mut face = Self {
             data,
             units_per_em,
@@ -65,7 +123,7 @@ impl Face {
         let mut space = Vec::new();
         face.shape_piece(" ", 0, &mut space);
         face.space = space.first().map_or(0, |glyph| glyph.id);
-        face
+        Some(face)
     }
 
     pub fn line_height(&self, size: f64) -> f64 {
@@ -126,8 +184,10 @@ impl Face {
         let mut buffer = Buffer::new();
         buffer.push_str(text);
         buffer.guess_segment_properties();
-        harfrust::shape(&shaper, &mut buffer, ShapeOptions::new())
-            .expect("OpenType shaping of a bundled font");
+        // A face that cannot shape prints nothing; it must not stop the process.
+        if harfrust::shape(&shaper, &mut buffer, ShapeOptions::new()).is_err() {
+            return;
+        }
         let shaped = buffer
             .glyph_infos()
             .iter()
@@ -171,5 +231,19 @@ pub(crate) fn face(family: Family, bold: bool) -> &'static Face {
         (Family::Roboto, true) => face!("Roboto-Medium.ttf"),
         (Family::NotoSansThai, false) => face!("NotoSansThai-Regular.ttf"),
         (Family::NotoSansThai, true) => face!("NotoSansThai-Bold.ttf"),
+        (
+            Family::Installed {
+                regular,
+                bold: heavy,
+            },
+            _,
+        ) => {
+            let FaceId(index) = if bold { heavy } else { regular };
+            INSTALLED
+                .read()
+                .ok()
+                .and_then(|list| list.get(usize::from(index)).map(|(_, face)| *face))
+                .unwrap_or_else(|| face!("Roboto-Regular.ttf"))
+        }
     }
 }

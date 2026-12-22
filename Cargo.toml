@@ -8,6 +8,7 @@ license = "MIT"
 
 [dependencies]
 formalys-js = { path = "crates/formalys-js" }
+formalys-report = { path = "crates/formalys-report" }
 axum = { version = "0.8", features = ["multipart"] }
 axum-server = { version = "0.9", features = ["tls-rustls-ring"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "fs"] }
@@ -53,4 +54,5 @@ js-test-seam = []
 
 [dev-dependencies]
 formalys = { path = ".", features = ["js-test-seam"] }
+lopdf = { version = "0.48", default-features = false }
 tower = { version = "0.5", features = ["util"] }

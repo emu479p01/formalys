@@ -2,8 +2,8 @@
 //!
 //! [`plan`] splits the body by declared heights, [`layout`] places shaped text the way the
 //! reference renderer does, and [`render`] writes the PDF. Fonts are bundled, so nothing is
-//! read at run time. Values arrive already formatted; colours, borders on text elements,
-//! images, lines, rectangles, italics and automatic column widths are not implemented.
+//! read at run time. Values and pictures arrive already loaded and formatted. Italic text
+//! is the upright face slanted.
 
 mod fonts;
 mod layout;
@@ -12,8 +12,8 @@ mod pdf;
 mod plan;
 mod text;
 
-pub use fonts::Family;
-pub use layout::{Layout, Page, Rule, Span, TextLine, layout};
+pub use fonts::{FaceId, Family, bundled_face, install_face, usable_face};
+pub use layout::{Area, Layout, Page, PlacedPicture, Rgb, Rule, Span, TextLine, layout};
 pub use model::*;
 pub use pdf::render;
 pub use plan::{PagePlan, Unit, plan};
