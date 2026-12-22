@@ -2,7 +2,7 @@
 use crate::auth::Caller;
 use crate::http::error::{ApiError, ApiResult};
 use crate::http::state::AppState;
-use crate::output::{self, OutputError, Who, report, token, view};
+use crate::output::{self, OutputError, Who, report, token, validation, view};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -22,6 +22,7 @@ pub fn router() -> Router<AppState> {
             get(list_tokens).post(create_token),
         )
         .route("/api/system/view-tokens/{id}/revoke", post(revoke_token))
+        .route("/api/system/data-validation-report", get(validation_report))
 }
 
 /// Each query parameter may be supplied once.
@@ -233,5 +234,14 @@ async fn revoke_token(
     Path(id): Path<String>,
 ) -> ApiResult<Response> {
     let value = state.db(move |db| token::revoke(db, &caller, &id)).await?;
+    Ok(Json(value).into_response())
+}
+
+async fn validation_report(
+    State(state): State<AppState>,
+    caller: Caller,
+    Query(params): Params,
+) -> ApiResult<Response> {
+    let value = validation::report(state, caller, single(params)?).await?;
     Ok(Json(value).into_response())
 }

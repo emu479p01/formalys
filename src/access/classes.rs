@@ -447,7 +447,7 @@ const ROUTES: &[RouteDecl] = &[
         "/api/system/backup/restore/status",
         AccessClass::Owner,
     ),
-    pending(
+    built(
         "GET",
         "/api/system/data-validation-report",
         AccessClass::Owner,

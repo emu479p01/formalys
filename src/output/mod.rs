@@ -6,6 +6,7 @@
 //! the answer leaves.
 pub mod report;
 pub mod token;
+pub mod validation;
 pub mod values;
 pub mod view;
 
@@ -138,7 +139,7 @@ impl ReadCtx<'_> {
     }
 }
 
-fn open_reader(state: &AppState) -> Result<Connection, DataError> {
+pub(super) fn open_reader(state: &AppState) -> Result<Connection, DataError> {
     let db = Connection::open_with_flags(
         state.instance.state_dir.join("web.db"),
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
