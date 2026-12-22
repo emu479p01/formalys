@@ -34,3 +34,18 @@ CREATE TABLE FW_ArchiveBlobRef (
     sha256 TEXT NOT NULL REFERENCES FW_Blob(sha256),
     PRIMARY KEY(archiveId, sha256)
 ) STRICT;
+-- Long work as jobs with status. A job that was running at start becomes failed.
+CREATE TABLE FW_DataJob (
+    jobId TEXT PRIMARY KEY CHECK(length(jobId) = 32),
+    type TEXT NOT NULL CHECK(type IN ('table-import', 'entity-import', 'archive')),
+    entityName TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL CHECK(status IN ('staged', 'running', 'completed', 'failed', 'expired')),
+    requestedBy TEXT NOT NULL,
+    summaryJson TEXT,
+    error TEXT,
+    inputPath TEXT,
+    resultPath TEXT,
+    createdAt INTEGER NOT NULL DEFAULT(unixepoch()),
+    modifiedAt INTEGER NOT NULL DEFAULT(unixepoch())
+) STRICT;
+CREATE INDEX FW_DataJob_type ON FW_DataJob(type, createdAt);

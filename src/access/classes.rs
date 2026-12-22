@@ -172,13 +172,13 @@ const ROUTES: &[RouteDecl] = &[
     ),
     built("GET", "/api/system/security/explain", AccessClass::Owner),
     pending("POST", "/api/action/{name}", AccessClass::AppData),
-    pending("GET", "/api/data/{table}/export", AccessClass::AppData),
-    pending(
+    built("GET", "/api/data/{table}/export", AccessClass::AppData),
+    built(
         "POST",
         "/api/data/{table}/import/preview",
         AccessClass::AppData,
     ),
-    pending(
+    built(
         "POST",
         "/api/data/{table}/import/commit",
         AccessClass::AppData,
