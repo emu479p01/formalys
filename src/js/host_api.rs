@@ -152,13 +152,12 @@ fn write(engine: &Engine<'_>, op: &str, params: &Value) -> Result<Value, DataErr
         _ => DataOp::Delete,
     };
     let metadata = engine.enter(table, permission)?;
-    for field in &metadata.fields {
-        if field.is_encrypted() {
-            if let Some(value) = values.remove(&field.name)
-                && !value.is_null()
-            {
-                return Err(DataError::Forbidden);
-            }
+    for field in metadata.fields.iter().filter(|field| field.is_encrypted()) {
+        if values
+            .remove(&field.name)
+            .is_some_and(|value| !value.is_null())
+        {
+            return Err(DataError::Forbidden);
         }
     }
     if op == "insert" {
