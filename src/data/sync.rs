@@ -1,7 +1,7 @@
 //! Additive physical table sync. Runs inside the metadata apply transaction.
 use super::crypto::FieldEncryption;
 use crate::meta::{ApplyHook, FieldMeta, Registry, TableMeta};
-use rusqlite::{Transaction, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 use std::path::PathBuf;
 
 pub struct TableSyncHook {
@@ -22,7 +22,8 @@ impl ApplyHook for TableSyncHook {
                 [],
                 |row| row.get(0),
             )
-            .ok();
+            .optional()
+            .map_err(|err| err.to_string())?;
         match recorded {
             Some(existing) if existing != crypto.key_id() => {
                 return Err(
@@ -173,11 +174,7 @@ fn column_holds_ciphertext_flag(
     Ok(false)
 }
 
-fn column_holds_plaintext(
-    tx: &Transaction<'_>,
-    table: &str,
-    field: &str,
-) -> Result<bool, String> {
+fn column_holds_plaintext(tx: &Transaction<'_>, table: &str, field: &str) -> Result<bool, String> {
     let ident = quote(table)?;
     let column = quote(field)?;
     let mut stmt = tx
