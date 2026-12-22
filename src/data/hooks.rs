@@ -73,6 +73,12 @@ pub struct FileRef {
 
 /// P7 file-reference interface. P4 stores no attachments.
 pub trait FileRefs: Send + Sync {
+    /// An actor-bound implementation must verify the record, ownership and image
+    /// content before accepting it. Until P7 supplies that implementation, deny.
+    fn can_use_image(&self, _table: &str, _record_id: i64, _file_id: &str) -> bool {
+        false
+    }
+
     fn files_for(&self, _table: &str, _record_id: i64) -> Vec<FileRef> {
         Vec::new()
     }
