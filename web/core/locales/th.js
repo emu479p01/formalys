@@ -997,6 +997,7 @@ export const TH_MESSAGES = {
   'ui.work.filterOp.lte': 'ไม่เกิน',
   'ui.work.lookup.searchPlaceholder': 'ค้นหาเพื่อเลือก…',
   'ui.work.lookup.noMatches': 'ไม่พบรายการที่ตรงกัน',
+  'ui.work.lookup.unavailable': 'ไม่พบชื่อรายการ',
   'ui.work.lookup.clear': 'ล้างค่า',
   'ui.work.lookup.openRecord': 'เปิดรายการ',
   'ui.work.form.newTitle': 'สร้าง{form}ใหม่',

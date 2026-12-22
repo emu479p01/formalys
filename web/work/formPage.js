@@ -26,6 +26,7 @@ import {
   clearDraftRef,
   describeDeleteImpact,
   describeHistoryEntry,
+  resolveLookupLabels,
 } from './logic.js';
 import { renderFormLayout } from './formRenderer.js';
 import { createLineGridController } from './lineGrid.js';
@@ -140,21 +141,13 @@ export function mountFormPage(container, context) {
   }
 
   async function preloadLookupsForRecord(rec) {
-    const refFields = (table.fields || []).filter((f) => f.type === 'reference' && f.reference?.table);
-    await Promise.all(refFields.map(async (f) => {
-      const idVal = rec?.[f.name];
-      if (!idVal) return;
-      const rt = f.reference.table;
-      try {
-        const res = await api.get(`/api/data/${encodeURIComponent(rt)}?lookup=1&limit=200`);
-        lookups[rt] = lookups[rt] || {};
-        for (const h of res?.data || []) {
-          lookups[rt][h.id] = h.display || String(h.id);
-        }
-      } catch {
-        /* ignore */
-      }
-    }));
+    await resolveLookupLabels({
+      api,
+      table,
+      rows: rec ? [rec] : [],
+      lookups,
+      unavailableLabel: t('ui.work.lookup.unavailable'),
+    });
   }
 
   async function applyCopyFields(field, nextId) {

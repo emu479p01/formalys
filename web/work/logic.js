@@ -326,3 +326,62 @@ export function describeHistoryEntry(entry, { table, enums = [], locale = 'en', 
   }
   return { summary, actor, at, changes };
 }
+
+/**
+ * Resolve display labels for only the reference IDs actually present in `rows`.
+ * Because GET /api/data/{table}?lookup=1 has no batch `in` / `ids` parameter yet,
+ * this fetches each distinct missing ID once via `filter.id.eq={id}&limit=1`.
+ * When a label cannot be read or is empty, stores `unavailableLabel` (neutral
+ * text) rather than a wrong name or raw technical ID.
+ */
+export async function resolveLookupLabels({
+  api,
+  table,
+  rows = [],
+  lookups = {},
+  unavailableLabel = 'Record unavailable',
+}) {
+  const refFields = (table?.fields || []).filter((f) => f.type === 'reference' && f.reference?.table);
+  if (refFields.length === 0 || !Array.isArray(rows) || rows.length === 0) return lookups;
+
+  const missingByTable = new Map();
+  for (const field of refFields) {
+    const rt = field.reference.table;
+    if (!lookups[rt]) lookups[rt] = {};
+    for (const row of rows) {
+      const idVal = row?.[field.name];
+      if (idVal === null || idVal === undefined || idVal === '') continue;
+      if (Object.prototype.hasOwnProperty.call(lookups[rt], idVal)) continue;
+      if (!missingByTable.has(rt)) missingByTable.set(rt, new Set());
+      missingByTable.get(rt).add(String(idVal));
+    }
+  }
+
+  const tasks = [];
+  for (const [rt, ids] of missingByTable.entries()) {
+    for (const idStr of ids) {
+      tasks.push(
+        (async () => {
+          try {
+            const qs = new URLSearchParams({
+              lookup: '1',
+              'filter.id.eq': idStr,
+              limit: '1',
+            }).toString();
+            const res = await api.get(`/api/data/${encodeURIComponent(rt)}?${qs}`);
+            const hit = Array.isArray(res?.data)
+              ? res.data.find((h) => String(h?.id) === idStr)
+              : null;
+            const display = hit && typeof hit.display === 'string' ? hit.display.trim() : '';
+            lookups[rt][idStr] = display || unavailableLabel;
+          } catch {
+            lookups[rt][idStr] = unavailableLabel;
+          }
+        })(),
+      );
+    }
+  }
+
+  await Promise.all(tasks);
+  return lookups;
+}

@@ -29,6 +29,7 @@ import {
   buildListParams,
   describeDeleteImpact,
   describeHistoryEntry,
+  resolveLookupLabels,
 } from '../../web/work/logic.js';
 import { ScopedStateStore } from '../../web/core/state.js';
 import { t, setLocale } from '../../web/core/i18n.js';
@@ -223,4 +224,44 @@ test('describeHistoryEntry produces plain-language summaries', () => {
   setLocale('en');
   const desc = describeHistoryEntry({ action: 'insert', actor: 'owner@example.test', at: '2026-12-22T10:00:00Z' }, { table: null, t });
   assert.equal(desc.summary, 'Created by owner@example.test');
+});
+
+test('resolveLookupLabels fetches only distinct page IDs and uses neutral fallback on failure', async () => {
+  const calls = [];
+  const fakeApi = {
+    async get(url) {
+      calls.push(url);
+      if (url.includes('filter.id.eq=250')) {
+        return { data: [{ id: 250, display: 'Customer Two Fifty' }] };
+      }
+      if (url.includes('filter.id.eq=999')) {
+        throw new Error('403 Forbidden');
+      }
+      return { data: [] };
+    },
+  };
+  const table = {
+    name: 'Order',
+    fields: [{ name: 'customerId', type: 'reference', reference: { table: 'Customer' } }],
+  };
+  const lookups = { Customer: { 10: 'Cached Ten' } };
+  await resolveLookupLabels({
+    api: fakeApi,
+    table,
+    rows: [
+      { customerId: 10 },
+      { customerId: 250 },
+      { customerId: 250 },
+      { customerId: 999 },
+      { customerId: null },
+    ],
+    lookups,
+    unavailableLabel: 'Record unavailable',
+  });
+  assert.equal(calls.length, 2);
+  assert.ok(calls.some((u) => u.includes('filter.id.eq=250')));
+  assert.ok(calls.some((u) => u.includes('filter.id.eq=999')));
+  assert.equal(lookups.Customer[10], 'Cached Ten');
+  assert.equal(lookups.Customer[250], 'Customer Two Fifty');
+  assert.equal(lookups.Customer[999], 'Record unavailable');
 });

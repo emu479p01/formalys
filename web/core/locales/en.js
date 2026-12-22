@@ -997,6 +997,7 @@ export const EN_MESSAGES = {
   'ui.work.filterOp.lte': 'at most',
   'ui.work.lookup.searchPlaceholder': 'Search to choose…',
   'ui.work.lookup.noMatches': 'No matching records found.',
+  'ui.work.lookup.unavailable': 'Record unavailable',
   'ui.work.lookup.clear': 'Clear',
   'ui.work.lookup.openRecord': 'Open record',
   'ui.work.form.newTitle': 'New {form}',

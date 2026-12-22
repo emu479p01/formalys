@@ -14,7 +14,7 @@ import { el, clearNode, renderBanner, openModal } from '../core/dom.js';
 import { t, getLocale } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 import { renderListLayout } from './formRenderer.js';
-import { buildListParams, filterOperatorsForField } from './logic.js';
+import { buildListParams, filterOperatorsForField, resolveLookupLabels } from './logic.js';
 import { openImportDialog, triggerExport } from './part2.js';
 
 export function mountListPage(container, context) {
@@ -358,26 +358,6 @@ export function mountListPage(container, context) {
     );
   }
 
-  async function loadLookups() {
-    const refTables = new Set(
-      (table.fields || [])
-        .filter((f) => f.type === 'reference' && f.reference?.table)
-        .map((f) => f.reference.table),
-    );
-    await Promise.all([...refTables].map(async (rt) => {
-      try {
-        const res = await api.get(`/api/data/${encodeURIComponent(rt)}?lookup=1&limit=200`);
-        const map = {};
-        for (const hit of res?.data || []) {
-          map[hit.id] = hit.display || String(hit.id);
-        }
-        lookups[rt] = map;
-      } catch {
-        lookups[rt] = {};
-      }
-    }));
-  }
-
   async function loadSavedFilters() {
     try {
       const res = await api.get(`/api/data/${encodeURIComponent(table.name)}/filters`);
@@ -408,6 +388,14 @@ export function mountListPage(container, context) {
       if (cancelled) return;
       rows = Array.isArray(res?.data) ? res.data : [];
       total = typeof res?.total === 'number' ? res.total : rows.length;
+      await resolveLookupLabels({
+        api,
+        table,
+        rows,
+        lookups,
+        unavailableLabel: t('ui.work.lookup.unavailable'),
+      });
+      if (cancelled) return;
       renderTable();
       renderPager();
       renderSelectionBar();
@@ -645,11 +633,7 @@ export function mountListPage(container, context) {
   root.appendChild(tableHost);
   root.appendChild(pagerHost);
 
-  void (async () => {
-    await loadLookups();
-    if (cancelled) return;
-    await Promise.all([loadRecords(), loadSavedFilters()]);
-  })();
+  void Promise.all([loadRecords(), loadSavedFilters()]);
 
   return () => { cancelled = true; };
 }
