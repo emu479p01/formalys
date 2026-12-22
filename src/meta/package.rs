@@ -216,7 +216,8 @@ fn validate_model_package(pkg: &Value) -> Result<(), String> {
     let mut names = std::collections::HashSet::new();
     for artifact in &artifacts {
         let name = artifact.get("name").and_then(Value::as_str).unwrap_or("");
-        if !names.insert(name.to_string()) {
+        // One name may be stored in several models as layers.
+        if !names.insert(artifact_key(artifact)) {
             return Err(format!("Duplicate artifact '{name}'"));
         }
         if artifact.get("kind").and_then(Value::as_str) == Some("app") {
@@ -361,6 +362,18 @@ fn artifact_key(artifact: &Value) -> String {
         .unwrap_or_default()
 }
 
+/// The position of an artifact's model in the layer order.
+fn layer_rank(manifest: &Value, artifact: &Value) -> Option<usize> {
+    let model = manifest
+        .get("models")?
+        .as_array()?
+        .iter()
+        .find(|item| item.get("name") == artifact.get("model"))?;
+    ["SYS", "ISV", "LOC", "DEV", "CUS"]
+        .iter()
+        .position(|layer| model.get("layer").and_then(Value::as_str) == Some(layer))
+}
+
 /// Complete snapshots replace only selected model metadata.
 pub fn model_package_operations(pkg: &Value, current: &[Value]) -> Result<Vec<Value>, String> {
     validate_model_package(pkg)?;
@@ -446,10 +459,21 @@ pub fn model_package_operations(pkg: &Value, current: &[Value]) -> Result<Vec<Va
             continue;
         }
         let name = artifact.get("name").and_then(Value::as_str).unwrap_or("");
-        if current.iter().any(|item| {
-            item.get("name").and_then(Value::as_str) == Some(name)
-                && !crate::meta::same_identity(item, artifact)
-        }) {
+        let stored = current
+            .iter()
+            .any(|item| artifact_key(item) == artifact_key(artifact));
+        // A new artifact may override a stored one of a lower layer, and
+        // nothing else of the same name. Other apps are checked with the
+        // caller's rights by the change-set preview.
+        if !stored
+            && current.iter().any(|item| {
+                item.get("name").and_then(Value::as_str) == Some(name)
+                    && item.get("app") == artifact.get("app")
+                    && !incoming_keys.contains(&artifact_key(item))
+                    && (item.get("kind") != artifact.get("kind")
+                        || layer_rank(&manifest, item) >= layer_rank(&manifest, artifact))
+            })
+        {
             return Err(format!("Ownership conflict for '{name}'"));
         }
         operations.push(serde_json::json!({
@@ -475,6 +499,8 @@ pub fn model_package_operations(pkg: &Value, current: &[Value]) -> Result<Vec<Va
                 "op": "delete",
                 "kind": artifact.get("kind"),
                 "name": artifact.get("name"),
+                "app": app,
+                "model": model,
             }));
         }
     }

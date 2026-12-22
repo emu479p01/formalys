@@ -4,7 +4,7 @@ use axum::http::{Request, StatusCode};
 use formalys::access::Environment;
 use formalys::auth::Caller;
 use formalys::http::{app, state::*};
-use formalys::meta::{ApplyHook, Registry, store_for};
+use formalys::meta::{ApplyHook, HookRefusal, Registry, store_for};
 use formalys::schema;
 use rusqlite::Transaction;
 use serde_json::{Value, json};
@@ -59,7 +59,15 @@ fn harness(environment: &str) -> Harness {
         environment,
         origin: ORIGIN,
     };
-    let db = schema::initialize(&dir.join("web.db"), instance, |_| Ok(())).unwrap();
+    let db = schema::initialize(&dir.join("web.db"), instance, |tx| {
+        tx.execute_batch(
+            "INSERT INTO FW_AuthConfig(id, owner_email) VALUES(1,'owner@example.test');
+             INSERT INTO FW_Account(id, email, display_name) VALUES(1,'owner@example.test','Owner');
+             INSERT INTO FW_Account(id, email, display_name) VALUES(2,'member@example.test','Member');
+             INSERT INTO FW_Account(id, email, display_name) VALUES(3,'other@example.test','Other');
+             INSERT INTO FW_InstanceOwner(id, account_id) VALUES(1,1);",
+        )
+    }).unwrap();
     let env = match environment {
         "UAT" => Environment::Uat,
         "PROD" => Environment::Prod,
@@ -418,8 +426,11 @@ async fn two_people_cannot_apply_each_others_previews() {
     let exported = export_app(&h).await;
     let (status, preview) = preview_bytes(&h, member(), exported).await;
     assert_eq!(status, StatusCode::OK, "{preview}");
-    let (status, _) = apply(&h, other(), preview["previewId"].as_str().unwrap(), false).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, body) = apply(&h, other(), preview["previewId"].as_str().unwrap(), false).await;
+    // Another person's preview looks like a missing one.
+    let (missing, expected) = apply(&h, other(), "0000", false).await;
+    assert_eq!((status, body), (missing, expected));
+    assert_eq!(status, StatusCode::GONE);
     let (status, applied) =
         apply(&h, member(), preview["previewId"].as_str().unwrap(), false).await;
     assert_eq!(status, StatusCode::OK, "{applied}");
@@ -467,8 +478,8 @@ impl ApplyHook for FailHook {
         _tx: &Transaction<'_>,
         _before: &Registry,
         _after: &Registry,
-    ) -> Result<(), String> {
-        Err("interrupted".into())
+    ) -> Result<(), HookRefusal> {
+        Err(HookRefusal::from("interrupted".to_string()))
     }
 }
 
@@ -534,11 +545,8 @@ async fn seed_layered(h: &Harness) {
         assert_eq!(status, StatusCode::OK, "{body}");
     }
     let db = rusqlite::Connection::open(h.dir.join("web.db")).unwrap();
-    db.execute_batch(
-        "CREATE TABLE SAMPLE_Row (id INTEGER PRIMARY KEY, code TEXT, extra TEXT);
-         INSERT INTO SAMPLE_Row(code, extra) VALUES('production', 'customer');",
-    )
-    .unwrap();
+    db.execute_batch("INSERT INTO SAMPLE_Row(code, extra) VALUES('production', 'customer');")
+        .unwrap();
 }
 
 #[tokio::test]
@@ -817,4 +825,260 @@ async fn stale_preview_is_rejected_after_a_concurrent_change() {
     .await;
     let (status, _) = apply(&h, owner(), preview["previewId"].as_str().unwrap(), true).await;
     assert_eq!(status, StatusCode::CONFLICT);
+}
+
+fn repack(mut package: Value) -> Vec<u8> {
+    package.as_object_mut().unwrap().remove("checksum");
+    formalys::meta::package::pack(package).unwrap().into_bytes()
+}
+
+fn role() -> Value {
+    json!({"kind":"role","name":"SALES_Role","app":"sales","model":"Core","layer":"CUS","duties":[],"privileges":[]})
+}
+
+fn exec(dir: &std::path::Path, sql: &str) {
+    rusqlite::Connection::open(dir.join("web.db"))
+        .unwrap()
+        .execute_batch(sql)
+        .unwrap();
+}
+
+fn count(dir: &std::path::Path, sql: &str) -> i64 {
+    rusqlite::Connection::open(dir.join("web.db"))
+        .unwrap()
+        .query_row(sql, [], |row| row.get(0))
+        .unwrap()
+}
+
+/// The app export of a DEV instance with `extra` added to its artifacts.
+async fn sales_package_with(extra: Value) -> Vec<u8> {
+    let h = harness("DEV");
+    seed_sales(&h).await;
+    let mut pkg: Value = serde_json::from_slice(&export_app(&h).await).unwrap();
+    pkg["artifacts"].as_array_mut().unwrap().push(extra);
+    repack(pkg)
+}
+
+#[tokio::test]
+async fn a_request_body_cannot_claim_to_be_a_package() {
+    for environment in ["UAT", "PROD"] {
+        let h = harness(environment);
+        let (status, preview) = preview_bytes(&h, owner(), sales_package_with(role()).await).await;
+        assert_eq!(status, StatusCode::OK, "{preview}");
+        let (status, applied) =
+            apply(&h, owner(), preview["previewId"].as_str().unwrap(), true).await;
+        assert_eq!(status, StatusCode::OK, "{applied}");
+        for source in ["package", "designer"] {
+            let snapshot = send(&h.app, "GET", "/api/designer/snapshot", Some(owner()), None)
+                .await
+                .1;
+            let (status, body) = send(
+                &h.app,
+                "POST",
+                "/api/designer/change-sets/validate",
+                Some(owner()),
+                Some(json!({
+                    "version": 1,
+                    "baseRevision": snapshot["revision"],
+                    "source": source,
+                    "operations": [{"op":"delete","kind":"menu","name":"SALES_MainMenu"}]
+                })),
+            )
+            .await;
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "{environment} {source} {body}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn security_artifacts_are_high_risk_and_for_the_master_admin_only() {
+    let h = harness("DEV");
+    seed_sales(&h).await;
+    grant_customize(&h.dir, 2, "sales");
+    let package = sales_package_with(role()).await;
+    let (status, body) = preview_bytes(&h, member(), package.clone()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let (status, preview) = preview_bytes(&h, owner(), package).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    let item = preview["diff"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["name"] == "SALES_Role")
+        .unwrap();
+    assert_eq!(item["highRisk"], true);
+    let id = preview["previewId"].as_str().unwrap();
+    let (status, _) = apply(&h, owner(), id, false).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, applied) = apply(&h, owner(), id, true).await;
+    assert_eq!(status, StatusCode::OK, "{applied}");
+    let audited = "SELECT count(*) FROM FW_PackageAudit WHERE action='metadata.import' AND app='sales' AND length(checksum)=64";
+    assert_eq!(count(&h.dir, audited), 1);
+    let source = "SELECT count(*) FROM FW_ChangeSetAudit WHERE source='package'";
+    assert_eq!(count(&h.dir, source), 1);
+}
+
+#[tokio::test]
+async fn revoked_rights_end_a_waiting_preview() {
+    let h = harness("DEV");
+    seed_sales(&h).await;
+    grant_customize(&h.dir, 2, "sales");
+    let mut pkg: Value = serde_json::from_slice(&export_app(&h).await).unwrap();
+    for artifact in pkg["artifacts"].as_array_mut().unwrap() {
+        if artifact["name"] == "SALES_Thing" {
+            artifact["label"] = json!("Changed");
+        }
+    }
+    let package = repack(pkg);
+    let (status, preview) = preview_bytes(&h, member(), package.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    let id = preview["previewId"].as_str().unwrap();
+    exec(&h.dir, "DELETE FROM FW_AppAccess WHERE account_id=2");
+    let (status, _) = apply(&h, member(), id, true).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Revoked between the checks and the write.
+    grant_customize(&h.dir, 2, "sales");
+    let (status, preview) = preview_bytes(&h, member(), package).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    formalys::auth::recheck::seam::set(&h.dir, |point, db| {
+        if point == "designer" {
+            db.execute("DELETE FROM FW_AppAccess WHERE account_id=2", [])
+                .unwrap();
+        }
+    });
+    let (status, _) = apply(&h, member(), preview["previewId"].as_str().unwrap(), true).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let changed = "SELECT count(*) FROM FW_Artifact WHERE json LIKE '%Changed%'";
+    assert_eq!(count(&h.dir, changed), 0);
+}
+
+#[tokio::test]
+async fn hidden_and_missing_apps_give_the_same_package_answer() {
+    let h = harness("DEV");
+    seed_sales(&h).await;
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"app","name":"secret","models":[{"name":"Core","layer":"CUS"}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    grant_customize(&h.dir, 2, "sales");
+    for path in ["app/{app}/export", "model/{app}/Core/export"] {
+        let ask = async |app: &str| {
+            let path = format!("/api/designer/packages/{path}").replace("{app}", app);
+            send(&h.app, "GET", &path, Some(member()), None).await
+        };
+        assert_eq!(ask("secret").await, ask("nothing").await);
+    }
+    // A dependency of a table in the caller's own package.
+    let mut answers = Vec::new();
+    for target in ["SECRET_Row", "NOTHING_Row"] {
+        if target == "SECRET_Row" {
+            let (status, body) = send(
+                &h.app,
+                "PUT",
+                "/api/designer/artifacts/table/SECRET_Row",
+                Some(owner()),
+                Some(json!({"kind":"table","name":"SECRET_Row","app":"secret","model":"Core","layer":"CUS","fields":[{"name":"code","type":"string"}]})),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+        let mut pkg: Value = serde_json::from_slice(&export_app(&h).await).unwrap();
+        for artifact in pkg["artifacts"].as_array_mut().unwrap() {
+            if artifact["name"] == "SALES_Thing" {
+                artifact["fields"] = json!([{"name":"ref","type":"reference","reference":target}]);
+            }
+        }
+        let (status, body) = preview_bytes(&h, member(), repack(pkg)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        let text = body.to_string().replace(target, "TARGET");
+        assert!(!text.contains("secret"), "{text}");
+        answers.push((
+            body["registryErrors"].to_string().replace(target, "TARGET"),
+            body["diagnostics"].clone(),
+        ));
+    }
+    assert_eq!(answers[0], answers[1]);
+}
+
+#[tokio::test]
+async fn layered_artifacts_move_and_delete_by_model() {
+    let h = harness("DEV");
+    let (status, _) = send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"app","name":"sales","models":[{"name":"Vendor","layer":"DEV"},{"name":"Custom","layer":"CUS"}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    for (model, layer, label) in [("Vendor", "DEV", "Base"), ("Custom", "CUS", "Override")] {
+        let (status, body) = send(
+            &h.app,
+            "PUT",
+            "/api/designer/artifacts/menu/SALES_MainMenu",
+            Some(owner()),
+            Some(json!({"kind":"menu","name":"SALES_MainMenu","app":"sales","model":model,"layer":layer,"label":label,"items":[]})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let export = async |models: Value| {
+        let (status, raw, _) = send_raw(
+            &h.app,
+            "POST",
+            "/api/designer/packages/models/sales/export",
+            Some(owner()),
+            Some("application/json"),
+            json!({"mode":"promotion","models":models})
+                .to_string()
+                .into_bytes(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&raw));
+        serde_json::from_slice::<Value>(&raw).unwrap()
+    };
+    // Both layers travel together, and an update of one keeps the other.
+    for package in [
+        export(json!(["Vendor", "Custom"])).await,
+        export(json!(["Vendor"])).await,
+    ] {
+        let (status, preview) = preview_bytes(&h, owner(), repack(package)).await;
+        assert_eq!(status, StatusCode::OK, "{preview}");
+        assert_eq!(preview["diff"], json!([]));
+    }
+    // The override is removed by its model. The base stays.
+    let mut package = export(json!(["Custom"])).await;
+    package["artifacts"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|item| item["kind"] == "app");
+    let (status, preview) = preview_bytes(&h, owner(), repack(package)).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    let (status, applied) = apply(&h, owner(), preview["previewId"].as_str().unwrap(), true).await;
+    assert_eq!(status, StatusCode::OK, "{applied}");
+    assert_eq!(
+        count(
+            &h.dir,
+            "SELECT count(*) FROM FW_Artifact WHERE name='SALES_MainMenu' AND model='Vendor'"
+        ),
+        1
+    );
+    assert_eq!(
+        count(
+            &h.dir,
+            "SELECT count(*) FROM FW_Artifact WHERE name='SALES_MainMenu'"
+        ),
+        1
+    );
 }

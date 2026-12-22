@@ -50,7 +50,15 @@ fn harness() -> Harness {
             environment: "DEV",
             origin: ORIGIN,
         },
-        |_| Ok(()),
+        |tx| {
+        tx.execute_batch(
+            "INSERT INTO FW_AuthConfig(id, owner_email) VALUES(1,'owner@example.test');
+             INSERT INTO FW_Account(id, email, display_name) VALUES(1,'owner@example.test','Owner');
+             INSERT INTO FW_Account(id, email, display_name) VALUES(2,'member@example.test','Member');
+             INSERT INTO FW_Account(id, email, display_name) VALUES(3,'other@example.test','Other');
+             INSERT INTO FW_InstanceOwner(id, account_id) VALUES(1,1);",
+        )
+    },
     )
     .unwrap();
     Harness {

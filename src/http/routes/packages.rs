@@ -1,23 +1,20 @@
 //! Metadata package export/import and vendor licence administration.
-use crate::access::{AppGrant, Decision, DesignChange, Policy};
+use super::designer::{load_registry, may_change, preview_for, refusal, store};
+use crate::access::DesignChange;
 use crate::auth::Caller;
 use crate::http::error::{ApiError, ApiResult};
 use crate::http::limits::METADATA_PACKAGE;
 use crate::http::state::AppState;
-use crate::meta::{
-    self, ArtifactId, MetaStore, Registry, is_security_kind, metadata_revision, owner_only_diff,
-    preview_change_set,
-};
+use crate::meta::{self, AppModel, ArtifactId, PackageOrigin, metadata_revision};
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::sync::Arc;
 
 const PACKAGE_BODY: usize = METADATA_PACKAGE + 64 * 1024;
 const FRAMEWORK_VERSION: &str = "1.0.0";
@@ -44,61 +41,15 @@ pub fn router() -> Router<AppState> {
         .layer(DefaultBodyLimit::max(PACKAGE_BODY))
 }
 
-fn store(state: &AppState) -> Arc<MetaStore> {
-    state.meta.clone()
-}
-
-fn load_registry(state: &AppState, db: &Connection) -> ApiResult<Arc<Registry>> {
-    store(state)
-        .ensure_loaded(db)
-        .map_err(|errors| ApiError::invalid("metadata", errors[0].error.clone()))
-}
-
-fn grant_for(db: &Connection, account_id: i64, app: &str, owner: bool) -> AppGrant {
-    if owner {
-        return AppGrant {
-            open: true,
-            customize: true,
-        };
-    }
-    db.query_row(
-        "SELECT can_open, can_customize FROM FW_AppAccess WHERE account_id = ?1 AND app = ?2",
-        rusqlite::params![account_id, app],
-        |row| {
-            Ok(AppGrant {
-                open: row.get::<_, i64>(0)? == 1,
-                customize: row.get::<_, i64>(1)? == 1,
-            })
-        },
-    )
-    .unwrap_or_default()
-}
-
-fn require_design(
-    state: &AppState,
-    db: &Connection,
-    caller: &Caller,
-    app: &str,
-    executable: bool,
-) -> ApiResult<()> {
-    if app.is_empty() || app == "system" {
-        return Err(ApiError::forbidden());
-    }
-    let policy = Policy {
-        environment: state.instance.environment,
-        owner: caller.is_owner,
-        app,
-        grant: grant_for(db, caller.account_id, app, caller.is_owner),
-    };
-    match policy.design(app, DesignChange::ConfirmedPackage, executable) {
-        Decision::Deny => {
-            let _ = db.execute(
-                "INSERT INTO FW_Audit(account_id, app, operation, revision, outcome) VALUES(?1, ?2, 'metadata.package', (SELECT revision FROM FW_Revision WHERE id=1), 'denied')",
-                rusqlite::params![caller.account_id, app],
-            );
-            Err(ApiError::forbidden())
-        }
-        Decision::Permit | Decision::AuditOwner => Ok(()),
+/// Whether the caller may move this app's metadata in packages. A package is
+/// read or confirmed by a person, so UAT and PROD allow it. A missing app and
+/// one the caller cannot customize get the same refusal.
+fn require_package(state: &AppState, db: &Connection, caller: &Caller, app: &str) -> ApiResult<()> {
+    let change = DesignChange::ConfirmedPackage;
+    if may_change(state, db, caller, app, false, change) {
+        Ok(())
+    } else {
+        Err(refusal(db, caller, Some(app).filter(|app| !app.is_empty())))
     }
 }
 
@@ -108,33 +59,6 @@ fn require_owner(caller: &Caller) -> ApiResult<()> {
     } else {
         Err(ApiError::forbidden())
     }
-}
-
-fn secret_field(name: &str) -> bool {
-    matches!(name, "passwordHash" | "password" | "tokenHash" | "token")
-}
-
-fn safe_artifact(artifact: &Value) -> Value {
-    if artifact.get("kind").and_then(Value::as_str) != Some("table") {
-        return artifact.clone();
-    }
-    let mut table = artifact.clone();
-    if table
-        .get("titleField")
-        .and_then(Value::as_str)
-        .is_some_and(secret_field)
-    {
-        table.as_object_mut().unwrap().remove("titleField");
-    }
-    if let Some(fields) = table.get_mut("fields").and_then(Value::as_array_mut) {
-        fields.retain(|field| {
-            !field
-                .get("name")
-                .and_then(Value::as_str)
-                .is_some_and(secret_field)
-        });
-    }
-    table
 }
 
 fn exported_at() -> String {
@@ -163,8 +87,8 @@ fn exported_at() -> String {
 
 fn pack_export(scope: Value, artifacts: Vec<Value>) -> ApiResult<(String, String, Vec<String>)> {
     let warnings = meta::license::duplicate_name_warnings(&artifacts);
-    let safe: Vec<Value> = artifacts.iter().map(safe_artifact).collect();
-    let unsigned = meta::package::unsigned_package(FRAMEWORK_VERSION, scope, safe, &exported_at());
+    let unsigned =
+        meta::package::unsigned_package(FRAMEWORK_VERSION, scope, artifacts, &exported_at());
     let packed = meta::package::pack(unsigned)
         .map_err(|error| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "package", error))?;
     let checksum = meta::package::package_checksum(&packed);
@@ -183,11 +107,12 @@ fn download(packed: String, filename: &str, warnings: &[String]) -> Response {
             .parse()
             .unwrap(),
     );
-    if !warnings.is_empty() {
-        response.headers_mut().insert(
-            "x-formalys-package-warning",
-            warnings.join("; ").parse().unwrap(),
-        );
+    if !warnings.is_empty()
+        && let Ok(value) = HeaderValue::from_bytes(warnings.join("; ").as_bytes())
+    {
+        response
+            .headers_mut()
+            .insert("x-formalys-package-warning", value);
     }
     response
 }
@@ -203,7 +128,7 @@ async fn export_app(
             if app == "system" {
                 return Err(ApiError::invalid("system", "System app cannot be exported"));
             }
-            require_design(&db_state, db, &caller, &app, false)?;
+            require_package(&db_state, db, &caller, &app)?;
             let stored = store(&db_state).load(db)?;
             let artifacts =
                 meta::package::export_artifacts(&stored, &app, None).map_err(|error| {
@@ -252,18 +177,10 @@ async fn export_model(
                     "System models cannot be exported",
                 ));
             }
-            require_design(&db_state, db, &caller, &app, false)?;
+            require_package(&db_state, db, &caller, &app)?;
             let stored = store(&db_state).load(db)?;
-            let artifacts =
-                meta::package::export_artifacts(&stored, &app, Some(&model)).map_err(|error| {
-                    if error.contains("Unknown model") {
-                        ApiError::not_found()
-                    } else if error.contains("file-based") {
-                        ApiError::conflict("file_based", error)
-                    } else {
-                        ApiError::invalid("package", error)
-                    }
-                })?;
+            let artifacts = meta::package::export_artifacts(&stored, &app, Some(&model))
+                .map_err(|_| ApiError::not_found())?;
             let (packed, checksum, warnings) = pack_export(
                 json!({"type":"model","app": app, "model": model}),
                 artifacts,
@@ -301,7 +218,7 @@ async fn export_models(
     let db_state = state.clone();
     state
         .db(move |db| {
-            require_design(&db_state, db, &caller, &app, false)?;
+            require_package(&db_state, db, &caller, &app)?;
             let stored = store(&db_state).load(db)?;
             let artifacts =
                 meta::package::export_artifacts(&stored, &app, None).map_err(|error| {
@@ -369,7 +286,7 @@ async fn export_models(
             let unsigned = meta::package::unsigned_package(
                 FRAMEWORK_VERSION,
                 scope,
-                package_artifacts.iter().map(safe_artifact).collect(),
+                package_artifacts.clone(),
                 &exported_at(),
             );
             if let Err(error) = meta::package::model_package_operations(&unsigned, &[]) {
@@ -393,18 +310,11 @@ async fn export_models(
                 "success",
             );
             let warnings = meta::license::duplicate_name_warnings(&package_artifacts);
-            let mut response = packed.into_response();
-            response.headers_mut().insert(
-                header::CONTENT_TYPE,
-                "application/json; charset=utf-8".parse().unwrap(),
-            );
-            if !warnings.is_empty() {
-                response.headers_mut().insert(
-                    "x-formalys-package-warning",
-                    warnings.join("; ").parse().unwrap(),
-                );
-            }
-            Ok(response)
+            Ok(download(
+                packed,
+                &format!("{app}-{mode}.emumodels.json"),
+                &warnings,
+            ))
         })
         .await
 }
@@ -533,14 +443,6 @@ fn assert_placement(artifact: &Value) -> ApiResult<()> {
     Ok(())
 }
 
-fn mark_high_risk(preview: &mut meta::ChangeSetPreview) {
-    for item in &mut preview.diff {
-        if meta::is_executable_kind(&item.kind) || is_security_kind(&item.kind) {
-            item.high_risk = Some(true);
-        }
-    }
-}
-
 async fn import_preview(
     State(state): State<AppState>,
     caller: Caller,
@@ -557,14 +459,10 @@ async fn import_preview(
     let db_state = state.clone();
     state
         .db(move |db| {
-            if !caller.is_owner {
-                let stored = store(&db_state).load(db)?;
-                let allowed = stored.iter().any(|artifact| {
-                    require_design(&db_state, db, &caller, &artifact_app(artifact), false).is_ok()
-                });
-                if !allowed {
-                    return Err(ApiError::forbidden());
-                }
+            if !caller.is_owner
+                && !crate::access::has_any_customize(db, caller.account_id, false)
+            {
+                return Err(refusal(db, &caller, None));
             }
             let bytes = package_bytes(&headers, &body)?;
             let pkg = meta::package::parse_package(&bytes).map_err(|error| {
@@ -588,7 +486,7 @@ async fn import_preview(
                     "System metadata cannot be imported",
                 ));
             }
-            require_design(&db_state, db, &caller, &app, false)?;
+            require_package(&db_state, db, &caller, &app)?;
             if pkg.get("license").is_some()
                 || pkg.get("licenses").is_some()
                 || pkg.get("installationId").is_some()
@@ -600,7 +498,6 @@ async fn import_preview(
                 ));
             }
             let stored = store(&db_state).load(db)?;
-            let registry = load_registry(&db_state, db)?;
             let scope_type = pkg
                 .pointer("/scope/type")
                 .and_then(Value::as_str)
@@ -703,122 +600,85 @@ async fn import_preview(
             }
             let change_set = json!({
                 "version": 1,
-                "baseRevision": metadata_revision(&stored),
-                "source": "package",
+                "baseRevision": "",
+                "source": "designer",
                 "description": format!(
                     "Import {scope_type} package {app}{}",
-                    if scope_type == "model" {
-                        format!("/{}", pkg.pointer("/scope/model").and_then(Value::as_str).unwrap_or(""))
-                    } else {
-                        String::new()
-                    }
+                    pkg.pointer("/scope/model")
+                        .and_then(Value::as_str)
+                        .map(|model| format!("/{model}"))
+                        .unwrap_or_default()
                 ),
                 "operations": operations,
             });
-            let mut preview = preview_change_set(&stored, &change_set, true);
-            mark_high_risk(&mut preview);
-            if owner_only_diff(&stored, &preview.candidate_artifacts) && !caller.is_owner {
-                meta::license::record_package_audit(
-                    db,
-                    caller.account_id,
-                    "metadata.import",
-                    &app,
-                    "",
-                    "",
-                    "denied",
-                );
-                return Err(ApiError::forbidden());
-            }
-            if !preview.valid {
-                return Ok((
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    Json(serde_json::to_value(&preview).unwrap()),
-                ));
-            }
-            let checksum = meta::package::package_checksum(
-                std::str::from_utf8(&bytes).unwrap_or(""),
-            );
             let models = pkg
                 .pointer("/scope/models")
+                .or_else(|| pkg.pointer("/scope/model"))
                 .cloned()
-                .or_else(|| pkg.pointer("/scope/model").cloned())
-                .unwrap_or(json!([]));
+                .unwrap_or(json!([]))
+                .to_string();
+            let checksum =
+                meta::package::package_checksum(std::str::from_utf8(&bytes).unwrap_or(""));
+            let origin = PackageOrigin {
+                app: app.clone(),
+                models: models.clone(),
+                checksum: checksum.clone(),
+            };
+            let (status, Json(mut value)) =
+                preview_for(&db_state, db, &caller, change_set, Some(origin))?;
             meta::license::record_package_audit(
                 db,
                 caller.account_id,
                 "metadata.import.preview",
                 &app,
-                &models.to_string(),
+                &models,
                 &checksum,
-                "success",
+                if status == StatusCode::OK {
+                    "success"
+                } else {
+                    "failed"
+                },
             );
-            let (preview_id, expires_at) = store(&db_state).remember_preview(
-                caller.account_id,
-                change_set,
-                preview.clone(),
-            );
-            let mut value = serde_json::to_value(&preview).unwrap();
-            value["previewId"] = json!(preview_id);
-            value["expiresAt"] = json!(expires_at);
+            if status != StatusCode::OK {
+                return Ok((status, Json(value)));
+            }
             value["package"] = json!({
                 "scope": pkg.get("scope"),
                 "frameworkVersion": pkg.get("frameworkVersion"),
                 "exportedAt": pkg.get("exportedAt"),
                 "artifactCount": pkg.get("artifacts").and_then(Value::as_array).map(Vec::len).unwrap_or(0),
             });
-            let preserved = if scope_type == "models" {
-                stored
-                    .iter()
-                    .find(|item| {
-                        item.get("kind").and_then(Value::as_str) == Some("app")
-                            && item.get("name").and_then(Value::as_str) == Some(app.as_str())
-                    })
-                    .and_then(|item| item.get("models"))
-                    .and_then(Value::as_array)
-                    .map(|models| {
-                        models
-                            .iter()
-                            .filter(|model| {
-                                let name = model.get("name").and_then(Value::as_str);
-                                !pkg.pointer("/scope/models")
-                                    .and_then(Value::as_array)
-                                    .into_iter()
-                                    .flatten()
-                                    .any(|selected| selected.get("name").and_then(Value::as_str) == name)
-                            })
-                            .cloned()
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
+            let manifest = stored.iter().find(|item| {
+                item.get("kind").and_then(Value::as_str) == Some("app")
+                    && item.get("name").and_then(Value::as_str) == Some(app.as_str())
+            });
+            let listed = |from: Option<&Value>| -> Vec<Value> {
+                from.and_then(Value::as_array).cloned().unwrap_or_default()
             };
-            value["preservedModels"] = json!(preserved);
-            let license_risks: Vec<Value> = registry
-                .app(&app)
-                .map(|manifest| {
-                    manifest
-                        .models
-                        .iter()
-                        .flatten()
-                        .map(|model| {
-                            let status = meta::license::status(
-                                db,
-                                &app,
-                                model,
-                                meta::license::now_ms(),
-                            );
-                            json!({
-                                "model": model.name,
-                                "license": status.to_json(),
-                            })
-                        })
-                        .collect()
+            let local = listed(manifest.and_then(|item| item.get("models")));
+            let replaced = listed(pkg.pointer("/scope/models"));
+            let preserved: Vec<&Value> = local
+                .iter()
+                .filter(|model| {
+                    scope_type == "models"
+                        && !replaced
+                            .iter()
+                            .any(|item| item.get("name") == model.get("name"))
                 })
-                .unwrap_or_default();
-            value["licenseStatus"] = json!(license_risks);
-            value["warnings"] = json!(preview.warnings);
-            Ok((StatusCode::OK, Json(value)))
+                .collect();
+            value["preservedModels"] = json!(preserved);
+            // Licence state of the app's installed models. It blocks writes to
+            // data, never the import.
+            let license_status: Vec<Value> = local
+                .iter()
+                .filter_map(|model| serde_json::from_value::<AppModel>(model.clone()).ok())
+                .map(|model| {
+                    let status = meta::license::status(db, &app, &model, meta::license::now_ms());
+                    json!({ "model": model.name, "license": status.to_json() })
+                })
+                .collect();
+            value["licenseStatus"] = json!(license_status);
+            Ok((status, Json(value)))
         })
         .await
 }
@@ -828,7 +688,7 @@ async fn apps_models(State(state): State<AppState>, caller: Caller) -> ApiResult
     state
         .db(move |db| {
             require_owner(&caller)?;
-            let registry = load_registry(&db_state, db)?;
+            let registry = load_registry(&db_state, db, &caller)?;
             let stored = store(&db_state).load(db)?;
             let identity = meta::license::identity(db)
                 .map_err(|error| ApiError::invalid("license", error.message))?;
@@ -1008,7 +868,7 @@ async fn import_license(
     state
         .db(move |db| {
             require_owner(&caller)?;
-            let registry = load_registry(&db_state, db)?;
+            let registry = load_registry(&db_state, db, &caller)?;
             meta::license::install(
                 db,
                 &body,
