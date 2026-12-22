@@ -122,5 +122,6 @@ CREATE TABLE FW_AuthAudit (
     account_id INTEGER,
     via TEXT,
     operation TEXT NOT NULL,
-    outcome TEXT NOT NULL CHECK(outcome IN ('success', 'denied', 'failed'))
+    outcome TEXT NOT NULL CHECK(outcome IN ('success', 'denied', 'failed')),
+    source TEXT
 ) STRICT;
