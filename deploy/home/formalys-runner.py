@@ -797,9 +797,7 @@ class State(object):
         self.instance = args.instance
         self.env = args.env
         self.origin = args.origin
-        self.mode = args.listen_mode
         self.listen = args.listen
-        self.listen_http = args.listen_http
         self.listen_host = args.listen_host
         self.listen_port = args.listen_port
         self.host = args.host
@@ -1243,128 +1241,37 @@ def child_env(activation_fd, update_socket=None):
     return env
 
 
-def serve_args(st, binary, pass_listen):
-    args = [binary, "instance", "serve", "--state-dir", st.state, "--listen", st.listen]
-    if st.mode != "proxy":
-        args.extend(["--tls-cert", st.cert, "--tls-key", st.key])
-    return args
+def serve_args(st, binary):
+    return [
+        binary, "instance", "serve", "--state-dir", st.state, "--listen", st.listen,
+        "--tls-cert", st.cert, "--tls-key", st.key,
+    ]
 
 
-def pass_listen_flag(st):
-    if not st.origin_port:
-        return True
-    return st.listen != "127.0.0.1:%s" % st.origin_port
+def https_probe(st, path):
+    port = st.origin_port or "443"
+    host = "[%s]" % st.listen_host if ":" in st.listen_host else st.listen_host
+    cmd = [
+        "curl", "--silent", "--show-error", "--fail", "--proto", "=https",
+        "--connect-to", "%s:%s:%s:%s" % (st.host, port, host, st.listen_port),
+        "--noproxy", "*", "--cacert", st.ca, "--connect-timeout", "2", "--max-time", "5",
+        st.origin + path,
+    ]
+    proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if proc.returncode != 0:
+        return None
+    try:
+        return json.loads(proc.stdout)
+    except ValueError:
+        return None
 
 
 def probe_context(st):
-    curl = shutil.which("curl")
-    if st.mode == "proxy":
-        cmd = [
-            curl,
-            "--silent",
-            "--show-error",
-            "--fail",
-            "--noproxy",
-            "*",
-            "--connect-timeout",
-            "2",
-            "--max-time",
-            "5",
-            "-H",
-            "Host: %s" % st.authority,
-            "http://%s/api/context" % st.listen_http,
-        ]
-    else:
-        resolve_port = st.origin_port or "443"
-        cmd = [
-            curl,
-            "--silent",
-            "--show-error",
-            "--fail",
-            "--proto",
-            "=https",
-            "--resolve",
-            "%s:%s:%s" % (st.host, resolve_port, st.listen_host),
-            "--noproxy",
-            "*",
-            "--cacert",
-            st.ca,
-            "--connect-timeout",
-            "2",
-            "--max-time",
-            "5",
-        ]
-        if st.listen_port != resolve_port:
-            cmd.extend(
-                [
-                    "--connect-to",
-                    "%s:%s:%s:%s" % (st.host, resolve_port, st.listen_host, st.listen_port),
-                ]
-            )
-        cmd.append("%s/api/context" % st.origin)
-    proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    if proc.returncode != 0:
-        return False
-    try:
-        got = json.loads(proc.stdout.decode("utf-8"))
-    except ValueError:
-        return False
-    return got == {"env": st.env, "instance": st.instance, "origin": st.origin}
+    return https_probe(st, "/api/context") == {"env": st.env, "instance": st.instance, "origin": st.origin}
 
 
 def probe_root(st, activation=None):
-    curl = shutil.which("curl")
-    if st.mode == "proxy":
-        cmd = [
-            curl,
-            "--silent",
-            "--show-error",
-            "--fail",
-            "--noproxy",
-            "*",
-            "--connect-timeout",
-            "2",
-            "--max-time",
-            "5",
-            "-H",
-            "Host: %s" % st.authority,
-            "http://%s/api/health" % st.listen_http,
-        ]
-    else:
-        resolve_port = st.origin_port or "443"
-        cmd = [
-            curl,
-            "--silent",
-            "--show-error",
-            "--fail",
-            "--proto",
-            "=https",
-            "--resolve",
-            "%s:%s:%s" % (st.host, resolve_port, st.listen_host),
-            "--noproxy",
-            "*",
-            "--cacert",
-            st.ca,
-            "--connect-timeout",
-            "2",
-            "--max-time",
-            "5",
-        ]
-        if st.listen_port != resolve_port:
-            cmd.extend(
-                [
-                    "--connect-to",
-                    "%s:%s:%s:%s" % (st.host, resolve_port, st.listen_host, st.listen_port),
-                ]
-            )
-        cmd.append("%s/api/health" % st.origin)
-    proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    if proc.returncode != 0:
-        return False
-    try:
-        health = json.loads(proc.stdout)
-    except ValueError:
-        return False
+    health = https_probe(st, "/api/health")
     return isinstance(health, dict) and health.get("ok") is True and health.get("activation") == activation
 
 
@@ -1435,7 +1342,7 @@ def launch_gated(st, version, lease_fd, log_fd=None, detach=False, update_socket
     os.set_inheritable(rfd, True)
     os.set_inheritable(wfd, False)
     os.set_inheritable(lease_fd, True)
-    args = serve_args(st, binary, pass_listen_flag(st))
+    args = serve_args(st, binary)
     stdout = log_fd if log_fd is not None else None
     try:
         proc = subprocess.Popen(
@@ -1926,9 +1833,7 @@ def build_parser():
     parser.add_argument("--instance", required=True)
     parser.add_argument("--env", required=True)
     parser.add_argument("--origin", required=True)
-    parser.add_argument("--listen-mode", required=True)
     parser.add_argument("--listen", required=True)
-    parser.add_argument("--listen-http", required=True)
     parser.add_argument("--listen-host", required=True)
     parser.add_argument("--listen-port", required=True)
     parser.add_argument("--host", required=True)

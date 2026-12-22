@@ -21,7 +21,6 @@ COPY --chmod=0644 build-info.json ./
 
 ENV FORMALYS_HOME=/data/home
 ENV FORMALYS_VOLUME=/data
-ENV FORMALYS_MODE=tls
 
 USER 10001:10001
 ENTRYPOINT ["/opt/formalys/entrypoint.sh"]

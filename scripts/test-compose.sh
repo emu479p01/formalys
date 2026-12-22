@@ -58,7 +58,6 @@ export FORMALYS_INSTANCE=test
 export FORMALYS_ENV=PROD
 export FORMALYS_ORIGIN="https://formalys.test:${port}"
 export FORMALYS_LISTEN="127.0.0.1:${port}"
-export FORMALYS_MODE=tls
 export FORMALYS_OWNER_EMAIL=owner@example.test
 password_file="$work/owner-password-test"
 printf 'owner-password-test\n' >"$password_file"

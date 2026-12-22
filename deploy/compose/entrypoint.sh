@@ -44,9 +44,6 @@ init_args() {
   if [[ -n ${FORMALYS_LISTEN:-} ]]; then
     args+=(--listen "$FORMALYS_LISTEN")
   fi
-  if [[ -n ${FORMALYS_MODE:-} ]]; then
-    args+=(--listen-mode "$FORMALYS_MODE")
-  fi
   if [[ -n ${FORMALYS_PASSWORD_FILE:-} ]]; then
     args+=(--password-file "$FORMALYS_PASSWORD_FILE")
   elif [[ ${FORMALYS_SETUP_CODE:-} == 1 ]]; then
@@ -64,7 +61,7 @@ case "$cmd" in
   serve)
     [[ $# -le 1 ]] || usage
     refuse_legacy
-    if [[ ! -f $FORMALYS_HOME/instance.json ]]; then
+    if [[ ! -f $FORMALYS_HOME/ready ]]; then
       mapfile -d '' -t args < <(init_args)
       ./formalys-home "${args[@]}"
     fi

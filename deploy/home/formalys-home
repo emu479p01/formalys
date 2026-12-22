@@ -88,7 +88,6 @@ volume_label() {
 INSTANCE=""
 ENV_NAME=""
 ORIGIN=""
-MODE="tls"
 LISTEN=""
 OWNER_EMAIL=""
 PASSWORD_FILE=""
@@ -188,9 +187,7 @@ run_runner() {
     --instance "$INSTANCE" \
     --env "$ENV_NAME" \
     --origin "$ORIGIN" \
-    --listen-mode "$MODE" \
     --listen "$LISTEN" \
-    --listen-http "$LISTEN_HTTP" \
     --listen-host "$LISTEN_HOST" \
     --listen-port "$LISTEN_PORT" \
     --host "$HOST" \
@@ -262,7 +259,7 @@ foreign_state_dir() {
 }
 
 is_complete_init() {
-  [[ -f $READY_FILE && -f $DB && -f $CONFIG_FILE && -f $CA_CRT && -f $SERVER_CRT && -f $SERVER_KEY && -f $KEY_FILE && -f $KEY_ID_FILE ]]
+  [[ -f $STATE/ready && ! -L $STATE/ready && -f $READY_FILE && -f $DB && -f $CONFIG_FILE && -f $CA_CRT && -f $SERVER_CRT && -f $SERVER_KEY && -f $KEY_FILE && -f $KEY_ID_FILE ]]
 }
 
 open_lock() {
@@ -336,9 +333,9 @@ PY
 
 parse_listen() {
   local parsed
-  parsed=$(python3 - "$1" "$2" <<'PY'
+  parsed=$(python3 - "$1" <<'PY'
 import ipaddress, sys
-listen, mode = sys.argv[1], sys.argv[2]
+listen = sys.argv[1]
 host = ""
 port = ""
 if listen.startswith("["):
@@ -368,17 +365,11 @@ if not port or port[0] == "0" or not port.isdigit():
 n = int(port)
 if n < 1024 or n > 65535 or str(n) != port:
     sys.exit(1)
-if mode == "proxy" and not addr.is_loopback:
-    sys.exit(2)
 print(host_out)
 print(port)
 print(http)
 PY
   ) || {
-    local rc=$?
-    if [[ $rc -eq 2 ]]; then
-      die "proxy mode listens on loopback only"
-    fi
     die "invalid listen address; expected ADDR:PORT with port >= 1024"
   }
   LISTEN_HOST=$(printf '%s\n' "$parsed" | sed -n '1p')
@@ -388,8 +379,7 @@ PY
 
 apply_origin_listen() {
   parse_origin "$ORIGIN"
-  [[ $MODE == tls || $MODE == proxy ]] || die "listen mode must be tls or proxy"
-  parse_listen "$LISTEN" "$MODE"
+  parse_listen "$LISTEN"
 }
 
 prompt() {
@@ -447,7 +437,6 @@ parse_init_args() {
       --setup-code) SETUP_CODE=1; shift ;;
       --private-setup) PRIVATE_SETUP=1; shift ;;
       --listen) LISTEN=${2:-}; shift 2 ;;
-      --listen-mode) MODE=${2:-}; shift 2 ;;
       *) die "unknown init argument: $1" ;;
     esac
   done
@@ -461,9 +450,6 @@ collect_init_settings() {
   PASSWORD_FILE=${PASSWORD_FILE:-$(flag_or_env "" FORMALYS_PASSWORD_FILE)}
   if [[ -z $LISTEN ]]; then
     LISTEN=$(flag_or_env "" FORMALYS_LISTEN)
-  fi
-  if [[ -n ${FORMALYS_MODE+x} && -n ${FORMALYS_MODE} ]]; then
-    MODE=$FORMALYS_MODE
   fi
   if [[ ${FORMALYS_SETUP_CODE:-} == 1 ]]; then
     SETUP_CODE=1
@@ -541,16 +527,15 @@ try:
             if "=" not in line:
                 sys.exit(1)
             key, value = line.split("=", 1)
-            if key not in ("origin", "mode", "listen", "instance", "env", "owner_email") or key in vals or not value:
+            if key not in ("origin", "listen", "instance", "env", "owner_email") or key in vals or not value:
                 sys.exit(1)
             vals[key] = value
 except OSError:
     sys.exit(1)
-need = {"origin", "mode", "listen", "instance", "env", "owner_email"}
+need = {"origin", "listen", "instance", "env", "owner_email"}
 if set(vals) != need:
     sys.exit(1)
 print(vals["origin"])
-print(vals["mode"])
 print(vals["listen"])
 print(vals["instance"])
 print(vals["env"])
@@ -558,18 +543,17 @@ print(vals["owner_email"])
 PY
   ) || die "state config is missing or invalid: $CONFIG_FILE"
   ORIGIN=$(printf '%s\n' "$parsed" | sed -n '1p')
-  MODE=$(printf '%s\n' "$parsed" | sed -n '2p')
-  LISTEN=$(printf '%s\n' "$parsed" | sed -n '3p')
-  INSTANCE=$(printf '%s\n' "$parsed" | sed -n '4p')
-  ENV_NAME=$(printf '%s\n' "$parsed" | sed -n '5p')
-  OWNER_EMAIL=$(printf '%s\n' "$parsed" | sed -n '6p')
+  LISTEN=$(printf '%s\n' "$parsed" | sed -n '2p')
+  INSTANCE=$(printf '%s\n' "$parsed" | sed -n '3p')
+  ENV_NAME=$(printf '%s\n' "$parsed" | sed -n '4p')
+  OWNER_EMAIL=$(printf '%s\n' "$parsed" | sed -n '5p')
 }
 
 write_config() {
   local target=${1:-$CONFIG_FILE}
   local tmp="${STATE}/config.tmp"
-  printf 'origin=%s\nmode=%s\nlisten=%s\ninstance=%s\nenv=%s\nowner_email=%s\n' \
-    "$ORIGIN" "$MODE" "$LISTEN" "$INSTANCE" "$ENV_NAME" "$OWNER_EMAIL" >"$tmp"
+  printf 'origin=%s\nlisten=%s\ninstance=%s\nenv=%s\nowner_email=%s\n' \
+    "$ORIGIN" "$LISTEN" "$INSTANCE" "$ENV_NAME" "$OWNER_EMAIL" >"$tmp"
   chmod 600 "$tmp"
   mv "$tmp" "$target"
   chmod 600 "$target"
@@ -731,7 +715,7 @@ run_instance_init() {
   "${cmd[@]}"
 }
 
-cmd_init() {
+cmd_init() (
   parse_init_args "$@"
   require_linux_x86_64
   require_tools
@@ -743,52 +727,73 @@ cmd_init() {
   collect_init_settings
   refuse_legacy_before_write
   if is_complete_init; then
-    INIT_LOCK=1
     with_lock
     load_stored_runtime
     "$BIN" instance check --state-dir "$STATE" || die "existing instance failed the ready check"
-    printf 'already initialized\n'
-    printf 'state: %s\n' "$STATE"
-    return 0
-  fi
-  if [[ -d $STATE ]] && foreign_state_dir; then
-    die "refusing init: $STATE is not empty and is not a 1.0 instance; choose a new folder"
-  fi
-  if [[ -e $READY_FILE || -e $DB || -e $CONFIG_FILE ]]; then
-    die "refusing reinit: incomplete or existing state would be overwritten; inspect $STATE"
+    printf 'already initialized\nstate: %s\n' "$STATE"
+    return
   fi
 
-  # P1 instance init refuses a nonempty directory and takes instance.lock itself.
-  # Create TLS, keys and config only after that command succeeds.
+  local dest=$STATE workspace="${STATE}.installing" stage="${STATE}.installing/state"
+  require_empty_restore_home
+  mkdir -p -- "$(dirname -- "$workspace")"
+  if mkdir -m 700 -- "$workspace" 2>/dev/null; then
+    printf 'formalys first install\n' >"$workspace/install"
+  fi
+  [[ -d $workspace && ! -L $workspace && -O $workspace && $(file_mode "$workspace") == 700 \
+     && -f $workspace/install && ! -L $workspace/install ]] || die "unrecognized install working directory"
+  exec 8<"$workspace"
+  flock -n -x 8 || die "another install is in progress"
+  require_empty_restore_home
+  export FORMALYS_HOME=$stage
+  bind_state_paths
+
   local init_out=""
-  if ! init_out=$(run_instance_init); then
-    die "formalys-web instance init failed"
+  if [[ -f $READY_FILE ]]; then
+    "$BIN" instance check --state-dir "$STATE" || die "interrupted install state failed the ready check"
+    python3 - "$READY_FILE" "$INSTANCE" "$ENV_NAME" "$ORIGIN" <<'PYIDENTITY'
+import json, sys
+marker = json.load(open(sys.argv[1]))
+if [marker[key] for key in ("instance", "env", "origin")] != sys.argv[2:]:
+    sys.exit("interrupted install belongs to another instance")
+PYIDENTITY
+    if (( SETUP_CODE && ! PRIVATE_SETUP )); then
+      init_out=$("$BIN" instance setup-code --state-dir "$STATE")
+    fi
+  else
+    if [[ -e $stage ]]; then
+      rm -rf -- "$stage"
+    fi
+    init_out=$(run_instance_init) || die "formalys-web instance init failed"
   fi
   unset INIT_PASSWORD
 
-  INIT_LOCK=1
-  with_lock
-  refuse_legacy_before_write
-  ensure_private_dir "$TLS_DIR"
   ensure_private_dir "$RUN_DIR"
   ensure_private_dir "$LOG_DIR"
   ensure_private_dir "$BACKUP_DIR"
   ensure_private_dir "$FILES_DIR"
-
-  generate_tls
-  write_encryption_key
+  if [[ ! -f $CA_CRT || ! -f $SERVER_CRT || ! -f $SERVER_KEY ]]; then
+    generate_tls
+  fi
+  if [[ ! -f $KEY_ID_FILE ]]; then
+    [[ ! -e $KEY_FILE ]] || rm -- "$KEY_FILE"
+    write_encryption_key
+  fi
   write_config
   "$BIN" instance check --state-dir "$STATE" || die "instance check failed after init"
-
   if runner_present; then
     run_runner adopt >/dev/null || die "could not record the bundled release"
   fi
-
+  publish_ready_state "$stage" "$dest"
+  rm -- "$workspace/install"
+  rmdir -- "$workspace"
+  export FORMALYS_HOME=$dest
+  bind_state_paths
   print_init_summary
   if (( SETUP_CODE && ! PRIVATE_SETUP )) && [[ -n $init_out ]]; then
     printf 'setup code: %s\n' "$init_out"
   fi
-}
+)
 
 require_initialized() {
   is_complete_init || die "not initialized; run init first"
@@ -956,22 +961,7 @@ https_context() {
   fi
 }
 
-proxy_context() {
-  curl --silent --show-error --fail \
-    --noproxy '*' \
-    --connect-timeout 2 \
-    --max-time 5 \
-    -H "Host: ${AUTHORITY}" \
-    "http://${LISTEN_HTTP}/api/context"
-}
-
-server_context() {
-  if [[ $MODE == proxy ]]; then
-    proxy_context
-  else
-    https_context
-  fi
-}
+server_context() { https_context; }
 
 context_matches() {
   python3 -c '
@@ -1012,9 +1002,9 @@ PY
 }
 
 start_detached() {
-  python3 - "$BIN" "$STATE" "$LISTEN" "$MODE" "$SERVER_CRT" "$SERVER_KEY" "$LOG_FILE" <<'PY'
+  python3 - "$BIN" "$STATE" "$LISTEN" "$SERVER_CRT" "$SERVER_KEY" "$LOG_FILE" <<'PY'
 import os, sys
-binary, state, listen, mode, cert, key, log = sys.argv[1:]
+binary, state, listen, cert, key, log = sys.argv[1:]
 r, w = os.pipe()
 pid = os.fork()
 if pid > 0:
@@ -1046,8 +1036,7 @@ for fd in range(3, min(int(maxfd), 1024)):
     except OSError:
         pass
 args = [binary, "instance", "serve", "--state-dir", state, "--listen", listen]
-if mode != "proxy":
-    args.extend(["--tls-cert", cert, "--tls-key", key])
+args.extend(["--tls-cert", cert, "--tls-key", key])
 os.execv(binary, args)
 PY
 }
@@ -1177,9 +1166,7 @@ cmd_serve() {
     --instance "$INSTANCE" \
     --env "$ENV_NAME" \
     --origin "$ORIGIN" \
-    --listen-mode "$MODE" \
     --listen "$LISTEN" \
-    --listen-http "$LISTEN_HTTP" \
     --listen-host "$LISTEN_HOST" \
     --listen-port "$LISTEN_PORT" \
     --host "$HOST" \
@@ -1742,6 +1729,38 @@ cmd_key_import() {
   printf 'Encryption key imported for the next restore. Keep the key file secret.\n'
 }
 
+publish_ready_state() {
+  python3 - "$1" "$2" <<'PYPUBLISH'
+import os, sys
+from pathlib import Path
+
+stage, dest = map(Path, sys.argv[1:])
+for root, dirs, files in os.walk(stage, topdown=False):
+    for path in [*(Path(root) / name for name in files), Path(root)]:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+marker = stage / "ready"
+with marker.open("w") as stream:
+    stream.write("Formalys 1.0\n")
+    stream.flush()
+    os.fsync(stream.fileno())
+directory = os.open(stage, os.O_RDONLY | os.O_DIRECTORY)
+try:
+    os.fsync(directory)
+finally:
+    os.close(directory)
+os.rename(stage, dest)
+fd = os.open(dest.parent, os.O_RDONLY | os.O_DIRECTORY)
+try:
+    os.fsync(fd)
+finally:
+    os.close(fd)
+PYPUBLISH
+}
+
 cmd_restore() (
   require_linux_x86_64
   require_tools
@@ -1771,25 +1790,7 @@ PYKEY
   generate_tls
   write_config
   ensure_private_dir "$FILES_DIR"
-  python3 - "$stage" "$dest" <<'PYPUBLISH'
-import os, sys
-from pathlib import Path
-
-stage, dest = map(Path, sys.argv[1:])
-for root, dirs, files in os.walk(stage, topdown=False):
-    for path in [*(Path(root) / name for name in files), Path(root)]:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-os.rename(stage, dest)
-fd = os.open(dest.parent, os.O_RDONLY | os.O_DIRECTORY)
-try:
-    os.fsync(fd)
-finally:
-    os.close(fd)
-PYPUBLISH
+  publish_ready_state "$stage" "$dest"
   rm -- "$imported"
   printf 'Restored into %s. Existing sessions ended and SSO is off.\n' "$dest"
   printf 'Trust the new public CA at %s/tls/ca.crt. Stop the source instance, then run formalys-home start on this machine.\n' "$dest"

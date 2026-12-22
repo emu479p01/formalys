@@ -81,6 +81,21 @@ grep -F -q "$legacy" "$work/legacy.err" || p2_die "refusal did not name the fold
 [[ $(sha256sum "$legacy/formalys.db") == "$before" ]] || p2_die "0.32 state changed"
 p2_pass "0.32 folder refused before write"
 
+# Emulate an interruption after the Rust installer wrote its state marker.
+partial="$work/resumable-test"
+mkdir -m 700 "$partial.installing"
+printf 'formalys first install\n' >"$partial.installing/install"
+"$pkg/formalys-web" instance init --state-dir "$partial.installing/state" \
+  --instance test --env DEV --origin "$FORMALYS_ORIGIN" \
+  --owner-email owner@example.test --password-file "$password_file"
+[[ ! -e $partial/ready ]] || p2_die "interrupted install was published"
+FORMALYS_HOME="$partial" "$pkg/formalys-home" init --unattended \
+  --instance test --env DEV --origin "$FORMALYS_ORIGIN" \
+  --owner-email owner@example.test --password-file "$password_file" >/dev/null
+[[ -f $partial/ready && -f $partial/tls/server.key && -f $partial/encryption.key ]] \
+  || p2_die "resumed install is incomplete"
+p2_pass "interrupted first install resumes before publishing readiness"
+
 if "$pkg/formalys-home" init --unattended >"$work/nodefault.out" 2>"$work/nodefault.err"; then
   p2_die "init succeeded without identity settings"
 fi
