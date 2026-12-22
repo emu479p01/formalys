@@ -811,7 +811,8 @@ def run_all_tests():
             )
             urllib.request.urlopen(req).read()
             page.goto(f"{base_url}/designer/app/sales/model/core/table/SALES_Customer", wait_until="networkidle")
-            page.wait_for_selector('[data-testid="designer-forbidden"], .banner-error')
+            page.wait_for_selector('[data-testid="view-forbidden"], .banner-error')
+            assert page.locator('[data-testid="view-forbidden"], .banner-error').count() >= 1, "Non-owner without Customize must see a forbidden state"
             assert page.locator('[data-testid="btn-validate-save"]').count() == 0, "Non-owner without Customize must be blocked"
 
             # 2) Non-owner WITH Customize grant on `sales` -> can open role read-only, cannot save
