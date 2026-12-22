@@ -50,3 +50,31 @@ file checksums and the key ID. They do not use an account key file.
 
 `update-operator grant` records the owner account ID. An owner transfer moves
 that right.
+
+## Historical developer checks
+
+The following smoke scripts require a debug build of the old web server.
+They are retired from release-kit acceptance.
+
+- `scripts/catalog-smoke.py`
+- `scripts/csv-import-smoke.py`
+- `scripts/designer-evolve-smoke.py`
+- `scripts/field-ids-smoke.py`
+- `scripts/history-smoke.py`
+- `scripts/impact-smoke.py`
+- `scripts/impact-summary-smoke.py`
+- `scripts/label-inherit-smoke.py`
+- `scripts/label-overrides-smoke.py`
+- `scripts/members-smoke.py`
+- `scripts/my-access-smoke.py`
+- `scripts/my-sessions-smoke.py`
+- `scripts/portable-cores-smoke.py`
+- `scripts/provenance-smoke.py`
+- `scripts/public-origin-smoke.py`
+- `scripts/records-smoke.py`
+- `scripts/report-smoke.py`
+- `scripts/shared-cores-smoke.py`
+- `scripts/sso-links-smoke.py`
+- `scripts/sso-preflight-smoke.py`
+- `scripts/views-smoke.py`
+- `scripts/web-smoke.py`

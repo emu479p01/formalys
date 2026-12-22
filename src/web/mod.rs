@@ -75,13 +75,6 @@ type Shared = Arc<Runtime>;
 const COOKIE: &str = "__Host-formalys";
 const MAX_BODY: usize = formalys::http::limits::SMALL_JSON;
 pub const WEB_SCHEMA_VERSION: u32 = 10;
-pub fn about_json() -> String {
-    // Schema comes from the 1.0 library. A version override is test-only:
-    // packaging and signing refuse to run while FORMALYS_BUILD_VERSION is set.
-    let version = option_env!("FORMALYS_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
-    let schema = formalys::schema::VERSION;
-    format!(r#"{{"version":"{version}","schema":{schema},"gate":1}}"#)
-}
 const USAGE: &str = "formalys-web COMMAND DB INSTANCE DEV|UAT|PROD https://HOST[:PORT] [ARGS...]
   init
   issue USER designer|viewer|app-admin APP

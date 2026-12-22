@@ -45,6 +45,11 @@ pkg="$work/extract/$name"
 [[ -x $pkg/formalys-home && -x $pkg/formalys-web && -f $pkg/formalys-runner.py ]] \
   || p2_die "extracted package is missing an expected file"
 p2_require_real "$pkg/formalys-web"
+status=0
+"$pkg/formalys-web" init "$work/legacy-dispatch.db" test DEV https://formalys.test:8443 \
+  >"$work/legacy-dispatch.out" 2>"$work/legacy-dispatch.err" || status=$?
+[[ $status == 2 && ! -e $work/legacy-dispatch.db ]] || p2_die "release binary exposes legacy init"
+p2_pass "release binary refuses legacy command dispatch"
 p2_pass "extracted package layout"
 
 port=$(p2_free_port)
