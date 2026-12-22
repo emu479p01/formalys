@@ -1,5 +1,6 @@
 //! Shared Formalys services and the legacy DEV simulator.
 pub mod access;
+pub(crate) mod ai;
 pub mod auth;
 pub mod data;
 pub mod http;
