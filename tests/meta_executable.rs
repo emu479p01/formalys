@@ -423,6 +423,107 @@ async fn ambiguity_outside_the_callers_apps_looks_like_a_missing_target() {
 }
 
 #[tokio::test]
+async fn revisions_cover_only_the_callers_apps() {
+    let h = harness();
+    seed_two_apps(&h).await;
+    let change = |name: &str, base: &Value| {
+        json!({
+            "version": 1,
+            "baseRevision": base,
+            "source": "designer",
+            "operations": [{
+                "op": "upsert",
+                "kind": "table",
+                "name": name,
+                "artifact": {"kind":"table","name":name,"app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"}]}
+            }]
+        })
+    };
+    let owner_creates = |artifact: Value| {
+        let app = h.app.clone();
+        async move {
+            let (status, body) = send(
+                &app,
+                "POST",
+                "/api/designer/artifacts",
+                owner(),
+                Some(artifact),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED, "{body}");
+        }
+    };
+    let revision = |path: &'static str| {
+        let app = h.app.clone();
+        async move {
+            let (status, body) = send(&app, "GET", path, customizer(), None).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            body["revision"].clone()
+        }
+    };
+
+    let before = revision("/api/designer/artifacts?includeCatalog=false").await;
+    owner_creates(json!({"kind":"table","name":"HR_Extra","app":"hr","model":"Base","layer":"DEV","fields":[{"name":"x","type":"string"}]})).await;
+    assert_eq!(
+        revision("/api/designer/artifacts?includeCatalog=false").await,
+        before,
+        "a change to hr must not change the sales revision"
+    );
+    owner_creates(json!({"kind":"table","name":"SALES_Extra","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"x","type":"string"}]})).await;
+    let after_sales = revision("/api/designer/artifacts?includeCatalog=false").await;
+    assert_ne!(
+        after_sales, before,
+        "a change to sales must change the revision"
+    );
+
+    // A preview made on the sales revision survives a change to hr ...
+    let base = revision("/api/designer/snapshot").await;
+    let (status, preview) = send(
+        &h.app,
+        "POST",
+        "/api/designer/change-sets/validate",
+        customizer(),
+        Some(change("SALES_Mine", &base)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    let preview_id = preview["previewId"].as_str().unwrap().to_string();
+    owner_creates(json!({"kind":"table","name":"HR_More","app":"hr","model":"Base","layer":"DEV","fields":[{"name":"x","type":"string"}]})).await;
+    let (status, applied) = send(
+        &h.app,
+        "POST",
+        "/api/designer/change-sets/apply",
+        customizer(),
+        Some(json!({"previewId": preview_id, "confirmation": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{applied}");
+
+    // ... but not a change to sales.
+    let base = revision("/api/designer/snapshot").await;
+    let (status, preview) = send(
+        &h.app,
+        "POST",
+        "/api/designer/change-sets/validate",
+        customizer(),
+        Some(change("SALES_Other", &base)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    let preview_id = preview["previewId"].as_str().unwrap().to_string();
+    owner_creates(json!({"kind":"table","name":"SALES_Late","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"x","type":"string"}]})).await;
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/designer/change-sets/apply",
+        customizer(),
+        Some(json!({"previewId": preview_id, "confirmation": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+}
+
+#[tokio::test]
 async fn customization_warnings_are_scoped_to_customized_apps() {
     let h = harness();
     seed_two_apps(&h).await;

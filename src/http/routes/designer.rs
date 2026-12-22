@@ -5,8 +5,8 @@ use crate::http::error::{ApiError, ApiResult};
 use crate::http::state::AppState;
 use crate::meta::{
     self, ArtifactId, MetaStore, PreviewError, Registry, is_executable_kind, is_security_kind,
-    metadata_revision, owner_only_diff, preview_change_set, same_identity, translation_diagnostics,
-    validate_artifact,
+    metadata_revision, owner_only_diff, preview_change_set_scoped, same_identity,
+    translation_diagnostics, validate_artifact,
 };
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -208,6 +208,16 @@ impl DesignerRead {
 
     fn can_reference(&self, app: &str) -> bool {
         self.can_customize(app) || self.references.contains(app)
+    }
+
+    /// Whether an artifact belongs to an app the caller may customize.
+    fn visible(&self, artifact: &Value) -> bool {
+        self.can_customize(&artifact_app(artifact))
+    }
+
+    /// Revision the caller sees: covers only artifacts they may customize.
+    fn revision(&self, artifacts: &[Value]) -> String {
+        meta::scoped_revision(artifacts, &|artifact| self.visible(artifact))
     }
 
     /// Registry errors for artifacts the caller may customize. Returns the
@@ -604,7 +614,7 @@ async fn list_artifacts(
                     .unwrap_or("")
                     .cmp(b.get("name").and_then(Value::as_str).unwrap_or(""))
             });
-            let revision = metadata_revision(&stored);
+            let revision = read.revision(&stored);
             if let Some(response) = not_modified(&headers, query.revision.as_deref(), &revision) {
                 return Ok(response);
             }
@@ -904,8 +914,8 @@ async fn capabilities(State(state): State<AppState>, caller: Caller) -> ApiResul
     let db_state = state.clone();
     state
         .db(move |db| {
-            require_designer_read(&db_state, db, &caller)?;
-            owner_access(db, &caller, "metadata.read");
+            let registry = load_registry(&db_state, db)?;
+            let read = designer_read(&db_state, db, &caller, &registry)?;
             let stored = store(&db_state).load(db)?;
             let schema: Value = serde_json::from_str(include_str!(
                 "../../../tests/parity/reference/inputs/EMU-schema.json"
@@ -913,7 +923,7 @@ async fn capabilities(State(state): State<AppState>, caller: Caller) -> ApiResul
             .unwrap();
             Ok(Json(json!({
                 "version": "1.0.0",
-                "revision": metadata_revision(&stored),
+                "revision": read.revision(&stored),
                 "changeSets": { "version": 1, "previewTtlSeconds": 600, "humanConfirmationRequired": true },
                 "executableChanges": caller.is_owner,
                 "ai": { "inspect": true, "validate": true, "apply": false, "businessData": false, "scripts": false },
@@ -1017,7 +1027,7 @@ async fn snapshot(
                 .map(safe_artifact)
                 .collect();
             Ok(Json(json!({
-                "revision": metadata_revision(&stored),
+                "revision": read.revision(&stored),
                 "apps": registry.loaded_apps().into_iter().filter(|app| query.app.as_ref().is_none_or(|wanted| &app.name == wanted) && read.can_customize(&app.name)).collect::<Vec<_>>(),
                 "artifacts": artifacts,
             })))
@@ -1036,14 +1046,17 @@ async fn validate_change_set(
             require_designer(&db_state, db, &caller)?;
             let stored = store(&db_state).load(db)?;
             let allow_scripts = body.get("source").and_then(Value::as_str) == Some("designer");
+            let registry = load_registry(&db_state, db)?;
+            let read = designer_read(&db_state, db, &caller, &registry)?;
             if let Some(operations) = body.get("operations").and_then(Value::as_array) {
                 for operation in operations {
                     assert_change_operation(&db_state, db, &caller, operation, &stored)?;
                 }
             }
-            let mut preview = preview_change_set(&stored, &body, allow_scripts);
-            let registry = load_registry(&db_state, db)?;
-            let read = designer_read(&db_state, db, &caller, &registry)?;
+            let mut preview =
+                preview_change_set_scoped(&stored, &body, allow_scripts, &|artifact| {
+                    read.visible(artifact)
+                });
             let (visible_errors, hidden_errors) =
                 read.registry_errors(&preview.registry_errors, &preview.candidate_artifacts);
             if hidden_errors && visible_errors.is_empty() {
@@ -1120,12 +1133,32 @@ async fn apply_change_set(
                 ));
             }
             let stored = store(&db_state).load(db)?;
-            if metadata_revision(&stored) != preview.base_revision {
-                return Err(ApiError::conflict(
+            let registry = load_registry(&db_state, db)?;
+            let read = designer_read(&db_state, db, &caller, &registry)?;
+            let stale = || {
+                ApiError::conflict(
                     "stale_revision",
                     "Workspace changed; validate the change set again",
-                ));
-            }
+                )
+            };
+            // Any change to the workspace invalidates the preview. A change that only
+            // touches apps the caller may not customize does not: the candidate is
+            // derived again from what is stored now, and refused only if the caller's
+            // own revision moved.
+            let preview = if metadata_revision(&stored) == preview.workspace_revision {
+                preview
+            } else {
+                let allow_scripts =
+                    change_set.get("source").and_then(Value::as_str) == Some("designer");
+                let fresh =
+                    preview_change_set_scoped(&stored, &change_set, allow_scripts, &|artifact| {
+                        read.visible(artifact)
+                    });
+                if !fresh.valid || fresh.base_revision != preview.base_revision {
+                    return Err(stale());
+                }
+                fresh
+            };
             if owner_only_diff(&stored, &preview.candidate_artifacts) && !caller.is_owner {
                 return Err(refusal(db, &caller, None));
             }
@@ -1147,10 +1180,7 @@ async fn apply_change_set(
                         "diff": preview.diff,
                     })))
                 }
-                Err(meta::ApplyError::StaleRevision) => Err(ApiError::conflict(
-                    "stale_revision",
-                    "Workspace changed; validate the change set again",
-                )),
+                Err(meta::ApplyError::StaleRevision) => Err(stale()),
                 Err(_) => Err(ApiError::internal()),
             }
         })
@@ -1752,6 +1782,7 @@ fn apply_candidate(
     let preview = meta::ChangeSetPreview {
         valid: true,
         base_revision: metadata_revision(&before),
+        workspace_revision: metadata_revision(&before),
         next_revision: metadata_revision(&after),
         diagnostics: vec![],
         registry_errors: vec![],

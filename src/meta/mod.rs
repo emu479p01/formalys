@@ -26,6 +26,7 @@ mod validate;
 
 pub use changeset::{
     ArtifactDiff, ChangeSet, ChangeSetPreview, SchemaEffect, metadata_revision, preview_change_set,
+    preview_change_set_scoped, scoped_revision,
 };
 pub use executable::{executable_diff, owner_only_diff, security_diff};
 pub use locale::{LocaleResolver, locale_chain, normalize_locale, translation_diagnostics};

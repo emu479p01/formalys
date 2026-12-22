@@ -211,10 +211,10 @@ impl MetaStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(ApplyError::Database)?;
         let stored = load_artifacts(&tx).map_err(ApplyError::Database)?;
-        if super::changeset::metadata_revision(&stored) != preview.base_revision {
+        if super::changeset::metadata_revision(&stored) != preview.workspace_revision {
             return Err(ApplyError::StaleRevision);
         }
-        if before.revision() != preview.base_revision {
+        if before.revision() != preview.workspace_revision {
             before = if stored.is_empty() {
                 Arc::new(Registry::empty())
             } else {
