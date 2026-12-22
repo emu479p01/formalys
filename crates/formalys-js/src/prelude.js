@@ -345,7 +345,6 @@
   function checkSource(unit) {
     if (!program.authorizeCreate) return;
     const tokens = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|[A-Za-z_$][\w$]*|[^\s]/g;
-]*|\/\*[\s\S]*?\*\/|"(?:\[\s\S]|[^"\])*"|'(?:\[\s\S]|[^'\])*'|[A-Za-z_$][\w$]*|[^\s]/g;
     const source = Array.from(unit.code.matchAll(tokens)).filter(([text]) => !text.startsWith('//') && !text.startsWith('/*'));
     const forbidden = new Set(['require', 'process', 'module', 'exports', 'import', 'fetch', 'XMLHttpRequest',
       'WebSocket', 'fs', 'Buffer', 'setTimeout', 'setInterval', 'Intl', 'URL', 'TextEncoder',
@@ -355,10 +354,7 @@
       const dot = source[i + 1]?.[0];
       const property = source[i + 2]?.[0];
       if (forbidden.has(token) || (token === 'kernel' && !(dot === '.' && ['actions', 'events', 'hooks'].includes(property)))) {
-        const line = unit.code.slice(0, index).split(/
-|
-|
-/).length;
+        const line = unit.code.slice(0, index).split(/\n|\r/).length;
         const name = token === 'kernel' && dot === '.' ? `kernel.${property}` : token;
         throw new ScriptUnsupportedError(`line ${line}: ${name} is not available in the isolated script runtime`);
       }
