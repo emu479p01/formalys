@@ -44,6 +44,17 @@ pub fn router() -> Router<AppState> {
             post(entity_commit),
         )
         .route("/api/data-entities/jobs/{jobId}/errors", get(entity_errors))
+        .route("/api/system/app-data", get(app_data_list))
+        .route("/api/system/app-data/{app}/export", get(app_data_export))
+        .route(
+            "/api/system/app-data/{app}/import/preview",
+            post(app_data_preview).layer(DefaultBodyLimit::max(APP_DATA_BODY_LIMIT)),
+        )
+        .route(
+            "/api/system/app-data/{app}/import/replace",
+            post(app_data_replace),
+        )
+        .route("/api/system/app-data/{app}", delete(app_data_delete))
         .route(
             "/api/data/{table}/import/preview",
             post(import_preview).layer(DefaultBodyLimit::max(IMPORT_BODY_LIMIT)),
@@ -569,6 +580,20 @@ struct Upload {
 }
 
 async fn read_upload(multipart: &mut Multipart) -> ApiResult<Upload> {
+    read_upload_limited(
+        multipart,
+        xch::IMPORT_FILE_LIMIT,
+        "Import file exceeds the 25 MB limit",
+    )
+    .await
+}
+
+/// Reads the file part with a byte limit and a message for when it is exceeded.
+async fn read_upload_limited(
+    multipart: &mut Multipart,
+    limit: u64,
+    message: &'static str,
+) -> ApiResult<Upload> {
     let mut upload = Upload {
         filename: String::new(),
         bytes: Vec::new(),
@@ -577,11 +602,7 @@ async fn read_upload(multipart: &mut Multipart) -> ApiResult<Upload> {
     let mut have_file = false;
     while let Some(mut field) = multipart.next_field().await.map_err(|error| {
         if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
-            ApiError::new(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "too_large",
-                "Import file exceeds the 25 MB limit",
-            )
+            ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "too_large", message)
         } else {
             ApiError::invalid("multipart", "The upload could not be read")
         }
@@ -592,18 +613,16 @@ async fn read_upload(multipart: &mut Multipart) -> ApiResult<Upload> {
             }
             have_file = true;
             upload.filename = name;
-            while let Some(chunk) = field.chunk().await.map_err(|_| {
-                ApiError::new(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "too_large",
-                    "Import file exceeds the 25 MB limit",
-                )
-            })? {
-                if upload.bytes.len() as u64 + chunk.len() as u64 > xch::IMPORT_FILE_LIMIT {
+            while let Some(chunk) = field
+                .chunk()
+                .await
+                .map_err(|_| ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "too_large", message))?
+            {
+                if upload.bytes.len() as u64 + chunk.len() as u64 > limit {
                     return Err(ApiError::new(
                         StatusCode::PAYLOAD_TOO_LARGE,
                         "too_large",
-                        "Import file exceeds the 25 MB limit",
+                        message,
                     ));
                 }
                 upload.bytes.extend_from_slice(&chunk);
@@ -1735,4 +1754,262 @@ async fn entity_errors(
         headers.insert(header::CONTENT_DISPOSITION, value);
     }
     Ok(response)
+}
+
+// ---- App data (P7 part 4). Every route is Master Admin only (route class Owner). ----
+
+/// Upload limit for an app data package: 512 MB, plus room for the multipart framing.
+const APP_DATA_BODY_LIMIT: usize = 512 * 1024 * 1024 + 64 * 1024;
+
+fn app_data_registry(
+    state: &AppState,
+    db: &rusqlite::Connection,
+) -> ApiResult<std::sync::Arc<crate::meta::Registry>> {
+    crate::data::live_registry(&state.instance.state_dir, db).map_err(|_| ApiError::internal())
+}
+
+fn unknown_app(app: &str) -> ApiError {
+    ApiError::new(
+        StatusCode::NOT_FOUND,
+        "not_found",
+        format!("Unknown app '{app}'"),
+    )
+}
+
+async fn app_data_list(State(state): State<AppState>, _caller: Caller) -> ApiResult<Json<Value>> {
+    let db_state = state.clone();
+    state
+        .db(move |db| {
+            let registry = app_data_registry(&db_state, db)?;
+            let mut apps = Vec::new();
+            for app in registry.loaded_apps() {
+                if app.name == "system" {
+                    continue;
+                }
+                let mut tables = Vec::new();
+                let mut total = 0_i64;
+                for name in crate::data::appdata::owned_tables(&registry, &app.name) {
+                    let rows = crate::data::appdata::row_count(db, &name).map_err(map_error)?;
+                    total += rows;
+                    let label = registry
+                        .table(&name)
+                        .and_then(|table| table.label.clone())
+                        .unwrap_or_else(|| name.clone());
+                    tables.push(json!({"name": name, "label": label, "rows": rows}));
+                }
+                let last = crate::data::appdata::recent_operation(db, &app.name).map_err(map_error)?;
+                apps.push(json!({
+                    "name": app.name,
+                    "label": app.label.clone().unwrap_or_else(|| app.name.clone()),
+                    "tables": tables,
+                    "totalRows": total,
+                    "lastOperation": last.map(|(at, action)| json!({"createdAt": at, "action": action})),
+                }));
+            }
+            Ok(Json(json!({"apps": apps})))
+        })
+        .await
+}
+
+async fn app_data_export(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(app): Path<String>,
+) -> ApiResult<Response> {
+    let now = files::now_secs();
+    let actor = caller.email.clone();
+    let db_state = state.clone();
+    let name = app.clone();
+    let bytes = state
+        .db(move |db| {
+            let registry = app_data_registry(&db_state, db)?;
+            if !crate::data::appdata::app_known(&registry, &name) {
+                return Err(unknown_app(&name));
+            }
+            let bytes =
+                crate::data::appdata::export(db, &registry, &name, now).map_err(map_error)?;
+            let tables = crate::data::appdata::owned_tables(&registry, &name);
+            crate::data::appdata::audit(
+                db,
+                &name,
+                "export",
+                &json!({"tables": tables}),
+                &actor,
+                now,
+            )
+            .map_err(map_error)?;
+            Ok(bytes)
+        })
+        .await?;
+    let stamp = format_stamp(now).replace([':', '.'], "-");
+    let mut response = Response::new(Body::from(bytes.clone()));
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/zip"),
+    );
+    headers.insert(header::CONTENT_LENGTH, HeaderValue::from(bytes.len()));
+    if let Ok(value) = HeaderValue::from_str(&format!(
+        "attachment; filename=\"{app}-{stamp}.emuappdata\""
+    )) {
+        headers.insert(header::CONTENT_DISPOSITION, value);
+    }
+    Ok(response)
+}
+
+async fn app_data_preview(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(app): Path<String>,
+    mut multipart: Multipart,
+) -> ApiResult<Json<Value>> {
+    let upload = read_upload_limited(
+        &mut multipart,
+        crate::data::appdata::MAX_PACKAGE_BYTES,
+        "request file too large",
+    )
+    .await?;
+    if upload.bytes.is_empty() {
+        return Err(ApiError::invalid(
+            "missing_file",
+            "No app data package uploaded",
+        ));
+    }
+    let now = files::now_secs();
+    let account = caller.account_id;
+    let db_state = state.clone();
+    state
+        .db(move |db| {
+            let registry = app_data_registry(&db_state, db)?;
+            if !crate::data::appdata::app_known(&registry, &app) {
+                return Err(unknown_app(&app));
+            }
+            let package = crate::data::appdata::parse(db, &registry, &app, &upload.bytes)
+                .map_err(file_error)?;
+            let tables = crate::data::appdata::preview_summary(db, &package).map_err(map_error)?;
+            let (id, expires) =
+                crate::data::appdata::store_preview(db, account, &app, &upload.bytes, now)
+                    .map_err(map_error)?;
+            Ok(Json(json!({
+                "previewId": id,
+                "expiresAt": crate::data::record::format_utc_public(expires, 0),
+                "app": app,
+                "frameworkVersion": package.frame_version,
+                "exportedAt": package.exported_at,
+                "tables": tables,
+                "warnings": [crate::data::appdata::warning()],
+            })))
+        })
+        .await
+}
+
+async fn app_data_replace(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(app): Path<String>,
+    Json(body): Json<Value>,
+) -> ApiResult<Json<Value>> {
+    let confirmation = body
+        .get("confirmation")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if confirmation != app {
+        return Err(ApiError::invalid(
+            "confirmation",
+            format!("Type '{app}' to confirm replacement"),
+        ));
+    }
+    let preview_id = body
+        .get("previewId")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let now = files::now_secs();
+    let account = caller.account_id;
+    let actor = caller.email.clone();
+    let db_state = state.clone();
+    state
+        .db(move |db| {
+            let registry = app_data_registry(&db_state, db)?;
+            if !crate::data::appdata::app_known(&registry, &app) {
+                return Err(unknown_app(&app));
+            }
+            let gone = || ApiError::new(StatusCode::GONE, "gone", "Preview expired; upload the package again");
+            if !files::valid_id(&preview_id) {
+                return Err(gone());
+            }
+            let payload = crate::data::appdata::take_preview(db, &preview_id, account, &app, now)
+                .map_err(map_error)?
+                .ok_or_else(gone)?;
+            let package = crate::data::appdata::parse(db, &registry, &app, &payload).map_err(file_error)?;
+            let report = crate::data::in_transaction(db, |conn| {
+                crate::data::appdata::replace(conn, &registry, &app, &package, "replace", &actor, now)
+            })
+            .map_err(map_error)?;
+            crate::data::appdata::drop_preview(db, &preview_id).map_err(map_error)?;
+            Ok(Json(json!({
+                "ok": true,
+                "app": app,
+                "tables": report
+                    .iter()
+                    .map(|(name, deleted, inserted)| json!({"name": name, "deleted": deleted, "inserted": inserted}))
+                    .collect::<Vec<_>>(),
+            })))
+        })
+        .await
+}
+
+async fn app_data_delete(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(app): Path<String>,
+    body: Option<Json<Value>>,
+) -> ApiResult<Json<Value>> {
+    let confirmation = body
+        .as_ref()
+        .and_then(|Json(value)| value.get("confirmation"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let now = files::now_secs();
+    let actor = caller.email.clone();
+    let db_state = state.clone();
+    state
+        .db(move |db| {
+            let registry = app_data_registry(&db_state, db)?;
+            if !crate::data::appdata::app_known(&registry, &app) {
+                return Err(unknown_app(&app));
+            }
+            if confirmation != app {
+                return Err(ApiError::invalid(
+                    "confirmation",
+                    format!("Type '{app}' to confirm permanent deletion"),
+                ));
+            }
+            let blockers = crate::data::appdata::delete_blockers(db, &registry, &app).map_err(map_error)?;
+            if !blockers.is_empty() {
+                return Err(map_error(DataError::Conflict(format!(
+                    "Other apps still reference this data: {}",
+                    blockers.join(", ")
+                ))));
+            }
+            let empty = crate::data::appdata::Package {
+                frame_version: String::new(),
+                exported_at: String::new(),
+                tables: Vec::new(),
+            };
+            let report = crate::data::in_transaction(db, |conn| {
+                crate::data::appdata::replace(conn, &registry, &app, &empty, "delete", &actor, now)
+            })
+            .map_err(map_error)?;
+            Ok(Json(json!({
+                "ok": true,
+                "app": app,
+                "tables": report
+                    .iter()
+                    .map(|(name, deleted, _)| json!({"name": name, "deleted": deleted, "inserted": 0}))
+                    .collect::<Vec<_>>(),
+            })))
+        })
+        .await
 }

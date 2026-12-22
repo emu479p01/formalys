@@ -49,3 +49,23 @@ CREATE TABLE FW_DataJob (
     modifiedAt INTEGER NOT NULL DEFAULT(unixepoch())
 ) STRICT;
 CREATE INDEX FW_DataJob_type ON FW_DataJob(type, createdAt);
+
+CREATE TABLE FW_AppDataAudit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    appName TEXT NOT NULL,
+    action TEXT NOT NULL CHECK(action IN ('export','replace','delete')),
+    detailJson TEXT NOT NULL,
+    createdAt INTEGER NOT NULL,
+    createdBy TEXT NOT NULL
+) STRICT;
+CREATE INDEX FW_AppDataAudit_app ON FW_AppDataAudit(appName, id);
+
+CREATE TABLE FW_DataPreview (
+    previewId TEXT PRIMARY KEY,
+    accountId INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('app-data')),
+    scope TEXT NOT NULL,
+    payload BLOB NOT NULL,
+    expiresAt INTEGER NOT NULL
+) STRICT;
+CREATE INDEX FW_DataPreview_expires ON FW_DataPreview(expiresAt);

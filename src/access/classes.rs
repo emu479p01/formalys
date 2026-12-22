@@ -256,23 +256,23 @@ const ROUTES: &[RouteDecl] = &[
         "/api/designer/ai-proposals/{id}",
         AccessClass::AppDesign,
     ),
-    pending("GET", "/api/system/app-data", AccessClass::Owner),
-    pending(
+    built("GET", "/api/system/app-data", AccessClass::Owner),
+    built(
         "GET",
         "/api/system/app-data/{app}/export",
         AccessClass::Owner,
     ),
-    pending(
+    built(
         "POST",
         "/api/system/app-data/{app}/import/preview",
         AccessClass::Owner,
     ),
-    pending(
+    built(
         "POST",
         "/api/system/app-data/{app}/import/replace",
         AccessClass::Owner,
     ),
-    pending("DELETE", "/api/system/app-data/{app}", AccessClass::Owner),
+    built("DELETE", "/api/system/app-data/{app}", AccessClass::Owner),
     pending("GET", "/api/system/apps-models", AccessClass::Owner),
     pending("PUT", "/api/system/licenses/customer", AccessClass::Owner),
     pending("POST", "/api/system/licenses/vendors", AccessClass::Owner),
