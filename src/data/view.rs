@@ -825,25 +825,15 @@ pub struct RowFilter {
     pub values: Vec<Value>,
 }
 
-/// Rows of one table under the caller's Read right and row scope, for reports.
-pub fn read_rows(
+/// `WHERE` of a row read: the request filters, then the caller's row scope.
+fn row_clauses(
     db: &Connection,
-    registry: &Registry,
     policy: &DataPolicy<'_>,
-    table: &str,
+    meta: &TableMeta,
     filters: &[RowFilter],
-    sort: Option<&str>,
-    limit: i64,
-) -> Result<Vec<HashMap<String, Value>>, DataError> {
-    let meta = check_read(db, registry, policy, table)?;
-    let names = readable_fields(meta);
-    let select = names
-        .iter()
-        .map(|name| quote(name))
-        .collect::<Result<Vec<_>, _>>()?
-        .join(", ");
+    params: &mut Vec<Sql>,
+) -> Result<String, DataError> {
     let alias = quote(&meta.name)?;
-    let mut params = Vec::new();
     let mut clauses = Vec::new();
     for filter in filters {
         let kind = field_type(meta, &filter.field)?.to_string();
@@ -867,16 +857,63 @@ pub fn read_rows(
             values,
             kind == "boolean",
             false,
-            &mut params,
+            params,
         )?);
     }
-    if let Some(clause) = scope_condition(db, policy, meta, &meta.name, &mut params)? {
+    if let Some(clause) = scope_condition(db, policy, meta, &meta.name, params)? {
         clauses.push(clause);
     }
-    let mut sql = format!("SELECT {select} FROM {alias}");
-    if !clauses.is_empty() {
-        sql.push_str(&format!(" WHERE {}", clauses.join(" AND ")));
-    }
+    Ok(if clauses.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", clauses.join(" AND "))
+    })
+}
+
+/// True when more than `cap` rows of the table match. Reads no row.
+pub fn rows_beyond(
+    db: &Connection,
+    registry: &Registry,
+    policy: &DataPolicy<'_>,
+    table: &str,
+    filters: &[RowFilter],
+    cap: i64,
+) -> Result<bool, DataError> {
+    let meta = check_read(db, registry, policy, table)?;
+    let mut params = Vec::new();
+    let clauses = row_clauses(db, policy, meta, filters, &mut params)?;
+    let sql = format!(
+        "SELECT 1 FROM {}{clauses} LIMIT 1 OFFSET ?",
+        quote(&meta.name)?
+    );
+    params.push(Sql::Integer(cap.max(0)));
+    let _deadline = Deadline::start(db, QUERY_TIME);
+    let mut statement = db.prepare(&sql).map_err(query_failed)?;
+    statement
+        .exists(params_from_iter(params))
+        .map_err(query_failed)
+}
+
+/// Rows of one table under the caller's Read right and row scope, for reports.
+pub fn read_rows(
+    db: &Connection,
+    registry: &Registry,
+    policy: &DataPolicy<'_>,
+    table: &str,
+    filters: &[RowFilter],
+    sort: Option<&str>,
+    limit: i64,
+) -> Result<Vec<HashMap<String, Value>>, DataError> {
+    let meta = check_read(db, registry, policy, table)?;
+    let names = readable_fields(meta);
+    let select = names
+        .iter()
+        .map(|name| quote(name))
+        .collect::<Result<Vec<_>, _>>()?
+        .join(", ");
+    let mut params = Vec::new();
+    let clauses = row_clauses(db, policy, meta, filters, &mut params)?;
+    let mut sql = format!("SELECT {select} FROM {}{clauses}", quote(&meta.name)?);
     let (field, direction) = sort
         .filter(|value| !value.is_empty())
         .map(|value| value.split_once(':').unwrap_or((value, "asc")))
