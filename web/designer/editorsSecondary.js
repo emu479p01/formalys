@@ -25,6 +25,7 @@ import {
   createRenderDraft,
 } from './model.js';
 import { renderOrderedFieldPicker } from './editorsCore.js';
+import { renderReportDesigner } from '../report/designer.js';
 
 const VIEW_OPERATORS = ['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'contains', 'in'];
 const PARAM_TYPES = ['string', 'int', 'real', 'boolean', 'date', 'datetime'];
@@ -1268,6 +1269,10 @@ export function renderTranslationEditor({ draft: rawDraft, store, readOnly, onCh
 // 6. REPORT STRUCTURED EDITOR (P12 #13 & #19: margins, custom size, params, lineSources)
 // ============================================================================
 export function renderReportEditor({ draft: rawDraft, store, readOnly, onChange }) {
+  return renderReportDesigner({ draft: rawDraft, store, readOnly, onChange });
+}
+
+function _legacyReportEditorUnused({ draft: rawDraft, store, readOnly, onChange }) {
   const draft = createRenderDraft(rawDraft, {
     arrays: ['bands', 'lineSources', 'parameters', 'privileges'],
     objects: { page: () => ({ size: 'A4', orientation: 'portrait', margins: [20, 20, 20, 20] }) },
