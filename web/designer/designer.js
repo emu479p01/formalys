@@ -1512,6 +1512,7 @@ function mountDesignerArea(container, context) {
             }
             try {
               await store.reload();
+              syncBreadcrumbLabels();
               // Finding 8: clear dirty guards only after reload succeeds.
               if (shouldClearDirty) state.scoped._dirtyGuards.clear();
               notify('success', t('ui.designer.reloadedOk'));
@@ -1705,6 +1706,27 @@ function mountDesignerArea(container, context) {
     wrapper.appendChild(el('div', { className: splitClass }, [treePane, contentPane]));
   }
 
+  function syncBreadcrumbLabels() {
+    if (!state.designerArtifactLabels) state.designerArtifactLabels = new Map();
+    const map = state.designerArtifactLabels;
+    map.clear();
+    for (const entry of store.entries || []) {
+      const a = entry?.artifact;
+      if (a?.kind && a?.name && a?.label) {
+        map.set(`${a.kind}:${a.name}`, a.label);
+      }
+    }
+    if (route.area === 'designer' && route.params?.kind && route.params?.name) {
+      const display = map.get(`${route.params.kind}:${route.params.name}`);
+      if (display) {
+        const current = document.querySelector?.('[data-testid="breadcrumbs"] .breadcrumb-current');
+        if (current) {
+          current.textContent = `${kindLabel(route.params.kind, t)}: ${display}`;
+        }
+      }
+    }
+  }
+
   async function init() {
     if (!store.loaded) {
       renderWorkspace();
@@ -1714,6 +1736,7 @@ function mountDesignerArea(container, context) {
         /* loadError captured on store */
       }
     }
+    syncBreadcrumbLabels();
     renderWorkspace();
   }
 

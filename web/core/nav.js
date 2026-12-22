@@ -229,7 +229,9 @@ export function buildBreadcrumbs(route, state) {
       const translatedKind = t(kindKey);
       const kindLabel = translatedKind === kindKey ? route.params.kind : translatedKind;
       if (route.params.name) {
-        crumbs.push({ label: `${kindLabel}: ${route.params.name}`, href: null });
+        const labelKey = `${route.params.kind}:${route.params.name}`;
+        const displayName = state.designerArtifactLabels?.get?.(labelKey) || route.params.name;
+        crumbs.push({ label: `${kindLabel}: ${displayName}`, href: null });
       } else {
         crumbs.push({ label: `${t('ui.designer.newItemPrefix')} ${kindLabel}`, href: null });
       }
