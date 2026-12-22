@@ -51,7 +51,9 @@ impl FieldEncryption {
         }
         let mut key = [0u8; 32];
         getrandom::fill(&mut key).map_err(|err| err.to_string())?;
-        write_private(&key_path, &encode_hex(&key))?;
+        if !write_private(&key_path, &encode_hex(&key))? {
+            key = read_key_file(&key_path)?;
+        }
         let key_id = derive_key_id(&key);
         Ok(Self { key, key_id })
     }
@@ -166,19 +168,23 @@ fn read_key_file(path: &Path) -> Result<[u8; 32], String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc_nofollow());
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let mut file = options
+    let file = options
         .open(path)
         .map_err(|_| format!("The field encryption key file {KEY_FILE_NAME} cannot be opened"))?;
+    let metadata = file
+        .metadata()
+        .map_err(|_| format!("The field encryption key file {KEY_FILE_NAME} cannot be opened"))?;
+    if !metadata.is_file() {
+        return Err(format!(
+            "The field encryption key file {KEY_FILE_NAME} must be a regular file"
+        ));
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = file
-            .metadata()
-            .map_err(|_| format!("The field encryption key file {KEY_FILE_NAME} cannot be opened"))?
-            .permissions()
-            .mode();
+        let mode = metadata.permissions().mode();
         if mode & 0o077 != 0 {
             return Err(format!(
                 "The field encryption key file {KEY_FILE_NAME} must not be readable by other users"
@@ -186,50 +192,49 @@ fn read_key_file(path: &Path) -> Result<[u8; 32], String> {
         }
     }
     let mut hex = String::new();
-    file.read_to_string(&mut hex)
+    file.take(66)
+        .read_to_string(&mut hex)
         .map_err(|_| format!("The field encryption key file {KEY_FILE_NAME} cannot be read"))?;
+    if hex.len() == 66 {
+        return Err(format!(
+            "The field encryption key file {KEY_FILE_NAME} is invalid"
+        ));
+    }
     decode_hex(hex.trim())
 }
 
-#[cfg(unix)]
-fn libc_nofollow() -> i32 {
-    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-    {
-        0x8000
-    }
-    #[cfg(all(target_os = "linux", not(target_arch = "aarch64")))]
-    {
-        0x20000
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        0x100
-    }
-}
-
-fn write_private(path: &Path, contents: &str) -> Result<(), String> {
-    let tmp = path.with_file_name(format!(
-        ".key.{:016x}.tmp",
-        getrandom::u64().unwrap_or(1)
-    ));
+/// Publish a complete key only if this request wins the creation race.
+fn write_private(path: &Path, contents: &str) -> Result<bool, String> {
+    let suffix = getrandom::u64().map_err(|err| err.to_string())?;
+    let tmp = path.with_file_name(format!(".key.{suffix:016x}.tmp"));
     let mut options = OpenOptions::new();
     options.create_new(true).write(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc_nofollow());
+        options.mode(0o600);
     }
     let mut file = options.open(&tmp).map_err(|err| err.to_string())?;
-    file.write_all(contents.as_bytes())
-        .map_err(|err| err.to_string())?;
-    file.sync_all().map_err(|err| err.to_string())?;
-    fs::rename(&tmp, path).map_err(|err| err.to_string())?;
-    if let Some(dir) = path.parent()
-        && let Ok(dir_file) = File::open(dir)
-    {
-        let _ = dir_file.sync_all();
+    let result = (|| {
+        file.write_all(contents.as_bytes())?;
+        file.sync_all()?;
+        match fs::hard_link(&tmp, path) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            Err(error) => Err(error),
+        }
+    })();
+    drop(file);
+    let cleanup = fs::remove_file(&tmp);
+    let created = result.map_err(|err| err.to_string())?;
+    cleanup.map_err(|err| err.to_string())?;
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        File::open(dir)
+            .and_then(|file| file.sync_all())
+            .map_err(|err| err.to_string())?;
     }
-    Ok(())
+    Ok(created)
 }
 
 fn encode_hex(bytes: &[u8]) -> String {

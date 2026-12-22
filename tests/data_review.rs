@@ -878,6 +878,17 @@ fn audit_rows(dir: &std::path::Path, operation: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+#[cfg(unix)]
+#[test]
+fn finding2_key_creation_preserves_an_existing_dangling_symlink() {
+    let h = harness();
+    let key_path = h.dir.join(formalys::data::crypto::KEY_FILE_NAME);
+    let target = h.dir.join("missing-key");
+    std::os::unix::fs::symlink(&target, &key_path).unwrap();
+    assert!(FieldEncryption::open(&h.dir, None).is_err());
+    assert_eq!(std::fs::read_link(key_path).unwrap(), target);
+}
+
 #[tokio::test]
 async fn c2_unknown_and_refused_tables_look_the_same() {
     let h = harness();
