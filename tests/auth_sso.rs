@@ -1369,3 +1369,55 @@ async fn transfer_and_recovery_clear_pending_link_state() {
     assert_eq!(sqlite_i64(&db, "select count(*) from FW_LinkIntent"), 0);
     assert_eq!(sqlite_i64(&db, "select count(*) from FW_OidcLogin"), 0);
 }
+
+#[tokio::test]
+async fn oidc_token_issued_to_another_party_is_refused() {
+    let issuer = Loopback::start();
+    let dir = Dir::new("oidc-azp");
+    init_local_password(dir.path());
+    install_loopback_client(dir.path());
+    let app = app(dir.path());
+    let cookie = login_owner(&app).await;
+    enable_oidc(&app, &cookie, &issuer.issuer).await;
+    link_provider(&app, &cookie, "oidc").await;
+    issuer.post("/test/claims", &json!({"azp": "another-client"}));
+
+    let start = send(
+        &app,
+        "GET",
+        "/api/auth/oidc/start?link=1",
+        None,
+        Some(&cookie),
+        None,
+    )
+    .await;
+    let location = start.headers.get("location").unwrap().to_str().unwrap();
+    let param = |name: &str| {
+        location
+            .split(['?', '&'])
+            .find_map(|p| p.strip_prefix(name)?.strip_prefix('='))
+            .unwrap()
+            .to_string()
+    };
+    let code = issuer.post(
+        "/test/authorize",
+        &json!({
+            "nonce": param("nonce"),
+            "code_challenge": param("code_challenge"),
+            "redirect_uri": format!("{ORIGIN}/api/auth/oidc/callback"),
+            "client_id": "formalys-parity-client"
+        }),
+    );
+    let state = param("state");
+    let reply = send_cookies(
+        &app,
+        "GET",
+        &format!(
+            "/api/auth/oidc/callback?code={}&state={state}",
+            code["code"].as_str().unwrap()
+        ),
+        &format!("__Host-formalys={cookie}; __Host-formalys-oidc={state}"),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+}

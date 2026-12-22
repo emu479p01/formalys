@@ -319,7 +319,12 @@ fn x509_spki(der: &[u8]) -> Option<&[u8]> {
 
 fn rsa_ne_from_spki(spki: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
     let mut rest = spki;
-    rest = der_skip(rest)?; // algorithm
+    // AlgorithmIdentifier must be rsaEncryption, 1.2.840.113549.1.1.1.
+    let algorithm = der_expect(rest, 0x30)?;
+    if der_expect(algorithm, 0x06)? != [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01] {
+        return None;
+    }
+    rest = der_skip(rest)?;
     let bit_string = der_expect(rest, 0x03)?;
     if bit_string.first() != Some(&0) {
         return None;

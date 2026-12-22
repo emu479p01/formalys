@@ -76,9 +76,9 @@ An error response has a stable code and a user-safe error string.
 Password sessions do not depend on the Cloudflare assertion. An Access session
 needs a valid assertion for the same issuer and subject on every request; a
 missing or different one ends the session and clears the cookie. When Access
-is off, the assertion header is ignored. Provider client secrets live in a
-0600 file in the state directory, never in the database, API responses or
-backups.
+is off, the assertion header is ignored. The OIDC client secret lives in
+`<state_dir>/oidc-secret` (mode 0600), never in the database or API responses.
+Backups must exclude that file.
 
 Password lockout is keyed by the pair of email and connecting address. A
 source has its own progressive delay. Failures on one address never refuse a

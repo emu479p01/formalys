@@ -141,10 +141,13 @@ pub fn exchange_code(
     if claims.get("email_verified").and_then(|v| v.as_bool()) != Some(true) {
         return Err(OidcError);
     }
-    if let Some(aud) = claims.get("aud")
-        && aud.as_array().is_some_and(|a| a.len() > 1)
-        && claims.get("azp").and_then(|v| v.as_str()) != Some(client_id)
-    {
+    // OIDC Core 3.1.3.7: a present azp must name us; several audiences require it.
+    let many = claims
+        .get("aud")
+        .and_then(|aud| aud.as_array())
+        .is_some_and(|a| a.len() > 1);
+    let azp = claims.get("azp");
+    if (many || azp.is_some()) && azp.and_then(|v| v.as_str()) != Some(client_id) {
         return Err(OidcError);
     }
     let email = claims

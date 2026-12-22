@@ -127,6 +127,10 @@ pub async fn identify(State(state): State<AppState>, mut req: Request, next: Nex
             }
             Ok(Resolved::None) => {}
             Ok(Resolved::Cleared) => {
+                // The sign-in page must still load with a stale cookie.
+                if path == "/api/setup/status" || path == "/api/login" {
+                    return clear_stale(next.run(req).await);
+                }
                 if path != "/api/logout" && path != "/api/auth/access/session" {
                     return clear_unauth();
                 }
@@ -198,6 +202,24 @@ fn resolve_caller(
     ))
 }
 
+/// Expire the old cookie unless the handler just set a new one.
+fn clear_stale(mut response: Response) -> Response {
+    let issued = response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .any(|v| {
+            v.to_str()
+                .is_ok_and(|v| v.split('=').next() == Some(cookie::SESSION_COOKIE))
+        });
+    if !issued {
+        response
+            .headers_mut()
+            .append(header::SET_COOKIE, cookie::clear_session());
+    }
+    response
+}
+
 fn clear_unauth() -> Response {
     let mut response = ApiError::unauthenticated().into_response();
     response
@@ -240,8 +262,9 @@ pub fn fresh_sign_in(caller: &Caller, via: SessionVia) -> ApiResult<()> {
     }
 }
 
-pub fn request_via(parts_via: Option<&SessionVia>) -> SessionVia {
-    parts_via.copied().unwrap_or(SessionVia::Password)
+/// A caller without a session kind is refused, never assumed to be a password.
+pub fn request_via(parts_via: Option<&SessionVia>) -> ApiResult<SessionVia> {
+    parts_via.copied().ok_or_else(ApiError::unauthenticated)
 }
 
 pub fn require_owner(caller: &Caller) -> ApiResult<()> {

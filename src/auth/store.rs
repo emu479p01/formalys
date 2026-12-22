@@ -351,8 +351,13 @@ pub fn delete_account_sessions(db: &Connection, account_id: i64) -> rusqlite::Re
     Ok(())
 }
 
-pub fn delete_sso_sessions(db: &Connection) -> rusqlite::Result<()> {
-    db.execute("DELETE FROM FW_Session WHERE via IN ('access', 'oidc')", [])?;
+pub fn delete_sso_sessions(db: &Connection, via: SessionVia) -> rusqlite::Result<()> {
+    let via = match via {
+        SessionVia::Access => "access",
+        SessionVia::Oidc => "oidc",
+        SessionVia::Password => return Ok(()),
+    };
+    db.execute("DELETE FROM FW_Session WHERE via=?", [via])?;
     Ok(())
 }
 

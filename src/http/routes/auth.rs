@@ -108,11 +108,9 @@ impl<S: Send + Sync> FromRequestParts<S> for MaybeAccess {
 
 struct RequestVia(store::SessionVia);
 impl<S: Send + Sync> FromRequestParts<S> for RequestVia {
-    type Rejection = std::convert::Infallible;
+    type Rejection = ApiError;
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
-        Ok(Self(auth::request_via(
-            parts.extensions.get::<store::SessionVia>(),
-        )))
+        auth::request_via(parts.extensions.get::<store::SessionVia>()).map(Self)
     }
 }
 
@@ -567,7 +565,6 @@ struct StartQuery {
 async fn oidc_start(
     State(state): State<AppState>,
     MaybeCaller(caller): MaybeCaller,
-    _via: RequestVia,
     Query(query): Query<StartQuery>,
 ) -> ApiResult<Response> {
     let config = load_config(&state).await?;
@@ -642,34 +639,44 @@ async fn oidc_start(
 }
 
 async fn oidc_callback(
+    state: State<AppState>,
+    headers: HeaderMap,
+    query: Query<CallbackQuery>,
+) -> Response {
+    match oidc_sign_in(state, headers, query).await {
+        Ok(response) => response,
+        Err(err) => {
+            let mut response = err.into_response();
+            response
+                .headers_mut()
+                .append(header::SET_COOKIE, cookie::clear_oidc());
+            response
+        }
+    }
+}
+
+async fn oidc_sign_in(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(query): Query<CallbackQuery>,
 ) -> ApiResult<Response> {
     let config = load_config(&state).await?;
     auth::require_sso(config.oidc_enabled)?;
-    let fail = |err: ApiError| -> Response {
-        let mut response = err.into_response();
-        response
-            .headers_mut()
-            .append(header::SET_COOKIE, cookie::clear_oidc());
-        response
-    };
     if query.error.is_some() {
-        return Ok(fail(ApiError::unauthenticated()));
+        return Err(ApiError::unauthenticated());
     }
     let Some(code) = query.code else {
-        return Ok(fail(ApiError::unauthenticated()));
+        return Err(ApiError::unauthenticated());
     };
     let Some(state_q) = query.state else {
-        return Ok(fail(ApiError::unauthenticated()));
+        return Err(ApiError::unauthenticated());
     };
     let Some(cookie_state) = cookie::read_cookie(&headers, cookie::OIDC_COOKIE).map(str::to_string)
     else {
-        return Ok(fail(ApiError::unauthenticated()));
+        return Err(ApiError::unauthenticated());
     };
     if !crypto::constant_eq(cookie_state.as_bytes(), state_q.as_bytes()) {
-        return Ok(fail(ApiError::unauthenticated()));
+        return Err(ApiError::unauthenticated());
     }
     let stored = state
         .db({
@@ -689,10 +696,10 @@ async fn oidc_callback(
         })
         .await?;
     let Some((nonce, verifier, expires, purpose, account_id)) = stored else {
-        return Ok(fail(ApiError::unauthenticated()));
+        return Err(ApiError::unauthenticated());
     };
     if expires <= crypto::now() {
-        return Ok(fail(ApiError::unauthenticated()));
+        return Err(ApiError::unauthenticated());
     }
     let origin = state.instance.origin.clone();
     let http = crate::auth::http::client_for(&state.instance.state_dir);
@@ -728,7 +735,7 @@ async fn oidc_callback(
     };
     let caller = if purpose == "link" {
         let Some(id) = account_id else {
-            return Ok(fail(ApiError::unauthenticated()));
+            return Err(ApiError::unauthenticated());
         };
         let enabled = state
             .db(move |db| {
@@ -744,13 +751,13 @@ async fn oidc_callback(
             .await?;
         match enabled {
             Some(caller) => Some(caller),
-            None => return Ok(fail(ApiError::unauthenticated())),
+            None => return Err(ApiError::unauthenticated()),
         }
     } else {
         None
     };
     let linking = purpose == "link";
-    let token = match state
+    let token = state
         .db(move |db| {
             bind_sso(
                 db,
@@ -761,11 +768,7 @@ async fn oidc_callback(
                 linking,
             )
         })
-        .await
-    {
-        Ok(token) => token,
-        Err(err) => return Ok(fail(err)),
-    };
+        .await?;
     let mut response = Html(
         "<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"refresh\" content=\"0;url=/\"><title>Signed in</title></head><body><p>Signed in.</p><p><a href=\"/\">Continue</a></p></body></html>",
     )
@@ -1449,7 +1452,7 @@ async fn put_sign_in_policy(
                             ));
                         }
                     } else if config.access_enabled {
-                        store::delete_sso_sessions(&tx)?;
+                        store::delete_sso_sessions(&tx, SessionVia::Access)?;
                         store::clear_all_pending_auth(&tx)?;
                     }
                     config.access_enabled = enabled;
@@ -1484,7 +1487,7 @@ async fn put_sign_in_policy(
                             ));
                         }
                     } else if config.oidc_enabled {
-                        store::delete_sso_sessions(&tx)?;
+                        store::delete_sso_sessions(&tx, SessionVia::Oidc)?;
                         store::clear_all_pending_auth(&tx)?;
                     }
                     config.oidc_enabled = enabled;
@@ -1748,26 +1751,37 @@ async fn start_link(
 async fn unlink_own_identity(
     State(state): State<AppState>,
     caller: Caller,
+    via: RequestVia,
     Path(id): Path<i64>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Response> {
     let account_id = caller.account_id;
     state
         .db(move |db| {
-            let Some(row) = store::identity_by_id(db, id)? else {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let Some(row) = store::identity_by_id(&tx, id)? else {
                 return Err(ApiError::not_found());
             };
             if row.account_id != account_id {
                 return Err(ApiError::not_found());
             }
-            db.execute("DELETE FROM FW_Identity WHERE id=?", [id])?;
-            db.execute(
+            tx.execute("DELETE FROM FW_Identity WHERE id=?", [id])?;
+            tx.execute(
                 "DELETE FROM FW_Session WHERE account_id=? AND via IN ('access','oidc')",
                 [account_id],
             )?;
-            store::audit(db, Some(account_id), "sso.unlink", "success");
-            Ok(Json(json!({"ok": true})))
+            store::audit(&tx, Some(account_id), "sso.unlink", "success");
+            tx.commit()?;
+            Ok(())
         })
-        .await
+        .await?;
+    let mut response = Json(json!({"ok": true})).into_response();
+    // The session in use ended with the identity it came from.
+    if via.0.is_sso() {
+        response
+            .headers_mut()
+            .append(header::SET_COOKIE, cookie::clear_session());
+    }
+    Ok(response)
 }
 
 #[derive(Deserialize)]
@@ -1825,18 +1839,20 @@ async fn admin_unlink_identity(
     let owner_id = caller.account_id;
     state
         .db(move |db| {
-            let Some(row) = store::identity_by_id(db, identity_id)? else {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let Some(row) = store::identity_by_id(&tx, identity_id)? else {
                 return Err(ApiError::not_found());
             };
             if row.account_id != id {
                 return Err(ApiError::not_found());
             }
-            db.execute("DELETE FROM FW_Identity WHERE id=?", [identity_id])?;
-            db.execute(
+            tx.execute("DELETE FROM FW_Identity WHERE id=?", [identity_id])?;
+            tx.execute(
                 "DELETE FROM FW_Session WHERE account_id=? AND via IN ('access','oidc')",
                 [id],
             )?;
-            store::audit(db, Some(owner_id), "sso.unlink", "success");
+            store::audit(&tx, Some(owner_id), "sso.unlink", "success");
+            tx.commit()?;
             Ok(Json(json!({"ok": true})))
         })
         .await
