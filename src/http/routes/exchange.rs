@@ -2696,10 +2696,18 @@ async fn restore_document(
 }
 
 async fn storage_report(State(state): State<AppState>, _caller: Caller) -> ApiResult<Json<Value>> {
+    let db_state = state.clone();
+    let usage_by_app = state
+        .db(move |db| {
+            let registry = app_data_registry(&db_state, db)?;
+            usage_by_app(db, &registry).map_err(map_error)
+        })
+        .await?;
     let state_dir = state.instance.state_dir.clone();
     tokio::task::spawn_blocking(move || {
         let files_path = files::root(&state_dir);
         let archive_path = crate::data::archive::root(&state_dir);
+        let database = state_dir.join("web.db");
         let space = |path: &std::path::Path| {
             let probe = if path.exists() {
                 path.to_path_buf()
@@ -2717,9 +2725,13 @@ async fn storage_report(State(state): State<AppState>, _caller: Caller) -> ApiRe
                 "archive": space(&archive_path),
             },
             "usage": {
+                "dataDb": crate::data::archive::size_of(&database),
+                "dataWal": crate::data::archive::size_of(&state_dir.join("web.db-wal")),
+                "backups": crate::data::archive::size_of(&state_dir.join("backups")),
                 "liveFiles": crate::data::archive::size_of(&files_path),
                 "archive": crate::data::archive::size_of(&archive_path),
             },
+            "usageByApp": usage_by_app,
             "paths": {
                 "files": files_path.to_string_lossy(),
                 "archive": archive_path.to_string_lossy(),
@@ -2729,4 +2741,41 @@ async fn storage_report(State(state): State<AppState>, _caller: Caller) -> ApiRe
     })
     .await
     .map_err(|_| ApiError::internal())
+}
+
+/// Bytes per app: exact page sizes from `dbstat` when this SQLite build has it, otherwise
+/// a logical estimate of 256 bytes per row, as Emu does. The method is reported with the figure.
+fn usage_by_app(
+    db: &rusqlite::Connection,
+    registry: &crate::meta::Registry,
+) -> Result<Value, DataError> {
+    let exact: Option<std::collections::HashMap<String, i64>> = db
+        .prepare("SELECT name, SUM(pgsize) FROM dbstat GROUP BY name")
+        .and_then(|mut stmt| {
+            stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })?
+            .collect::<rusqlite::Result<_>>()
+        })
+        .ok();
+    let method = if exact.is_some() {
+        "exact-dbstat"
+    } else {
+        "logical-estimate"
+    };
+    let mut totals: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
+    for table in registry.all_tables() {
+        let app = table.app.clone().unwrap_or_else(|| "unknown".into());
+        let bytes = match &exact {
+            Some(sizes) => sizes.get(&table.name).copied().unwrap_or(0),
+            None => crate::data::appdata::row_count(db, &table.name)? * 256,
+        };
+        *totals.entry(app).or_default() += bytes;
+    }
+    Ok(Value::Array(
+        totals
+            .into_iter()
+            .map(|(app, bytes)| json!({"app": app, "bytes": bytes, "method": method}))
+            .collect(),
+    ))
 }

@@ -757,3 +757,36 @@ async fn archive_entity_labels_follow_the_callers_locale() {
         "no stored label: the entity name"
     );
 }
+
+#[tokio::test]
+async fn storage_reports_the_database_backups_and_usage_by_app() {
+    let h = harness().await;
+    make_order(&h, "STORE-1", "2001-01-01").await;
+    let (status, body) = send(
+        &h.app,
+        "GET",
+        "/api/system/storage",
+        Some(owner()),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["usage"]["dataDb"].as_i64().unwrap_or(0) > 0, "{body}");
+    assert!(body["usage"]["dataWal"].is_i64(), "{body}");
+    assert_eq!(
+        body["usage"]["backups"], 0,
+        "no backup directory yet: {body}"
+    );
+    let by_app = body["usageByApp"].as_array().unwrap();
+    let sales = by_app
+        .iter()
+        .find(|item| item["app"] == "sales")
+        .unwrap_or_else(|| panic!("usage for the sales app: {body}"));
+    assert!(sales["bytes"].as_i64().unwrap_or(0) > 0, "{body}");
+    let method = sales["method"].as_str().unwrap();
+    assert!(
+        method == "exact-dbstat" || method == "logical-estimate",
+        "{body}"
+    );
+}
