@@ -790,3 +790,65 @@ async fn storage_reports_the_database_backups_and_usage_by_app() {
         "{body}"
     );
 }
+
+// ---- Deleting a schedule (P7 item 7 of round 2) ----
+
+#[tokio::test]
+async fn deleting_a_policy_removes_its_schedule_and_its_last_run_date() {
+    let h = harness().await;
+    make_order(&h, "OLD-DEL", "2001-01-01").await;
+    let (status, body) = send(
+        &h.app,
+        "PUT",
+        "/api/system/archive/policies/SALES_OrderEntity",
+        Some(owner()),
+        Some(json!({"ageDays": 0, "timezone": "UTC"})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/system/archive/SALES_OrderEntity/run",
+        Some(owner()),
+        None,
+        None,
+    )
+    .await;
+    assert!(status.is_success(), "{status} {body}");
+
+    let (status, body) = send(
+        &h.app,
+        "DELETE",
+        "/api/system/archive/policies/SALES_OrderEntity",
+        Some(owner()),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, listed) = send(
+        &h.app,
+        "GET",
+        "/api/system/archive/policies",
+        Some(owner()),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(listed["policies"], json!([]), "{listed}");
+
+    // A new schedule starts with no last run: the old date does not come back.
+    let (status, body) = send(
+        &h.app,
+        "PUT",
+        "/api/system/archive/policies/SALES_OrderEntity",
+        Some(owner()),
+        Some(json!({"ageDays": 30})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["lastRunAt"].is_null(), "{body}");
+}
