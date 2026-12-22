@@ -12,7 +12,7 @@
 
 ## When to release
 
-A change that touches only documentation is merged without a version or a tag. A push to `develop` that changes only Markdown, `docs/`, `LICENSE` or `VERSION` starts no GitHub Actions run. A tag always runs every check, so create one only when the software changes.
+A change that touches only documentation is merged without a version or a tag. A push to `develop` that changes only Markdown, `docs/`, `.github/`, `LICENSE` or `VERSION` starts no GitHub Actions run. A tag always runs every check, so create one only when the software changes.
 
 ## Prepare a version
 
