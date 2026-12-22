@@ -19,7 +19,8 @@ pub const MB: u64 = 1024 * 1024;
 /// Export row cap, and the value Emu sends in `X-Emu-Export-Truncated`.
 pub const EXPORT_CAP: usize = 50_000;
 /// Rows read from the database per call, so the write lock is never held for a whole export.
-pub const PAGE_ROWS: i64 = 1_000;
+/// The engine clamps every list to 500 rows, so a larger page would end the read after the first page.
+pub const PAGE_ROWS: i64 = 500;
 pub const IMPORT_FILE_LIMIT: u64 = 25 * MB;
 pub const IMPORT_ROW_LIMIT: usize = 100_000;
 pub const XLSX_ENTRY_LIMIT: usize = 2_000;

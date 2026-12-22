@@ -698,3 +698,83 @@ async fn an_interrupted_import_keeps_whole_chunks_and_a_rerun_creates_no_duplica
     );
     assert_eq!(batch_count(&h.dir), ROWS as i64, "no duplicates");
 }
+
+// ---- Export cap and truncation header (P7 item 6 of round 2) ----
+
+fn bulk_customers(dir: &std::path::Path, from: usize, to: usize) {
+    rusqlite::Connection::open(dir.join("web.db"))
+        .unwrap()
+        .execute(
+            "WITH RECURSIVE seq(n) AS (SELECT ?1 UNION ALL SELECT n + 1 FROM seq WHERE n < ?2)
+             INSERT INTO SALES_Customer(accountNum, name) SELECT 'X' || n, 'Bulk ' || n FROM seq",
+            [from as i64, to as i64],
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn an_export_at_the_cap_is_whole_and_one_row_more_is_truncated_with_the_header() {
+    let h = harness().await;
+    rusqlite::Connection::open(h.dir.join("web.db"))
+        .unwrap()
+        .execute("DELETE FROM SALES_Customer", [])
+        .unwrap();
+    bulk_customers(&h.dir, 1, 50_000);
+    let preflight = |app: axum::Router| async move {
+        send(
+            &app,
+            "GET",
+            "/api/data/SALES_Customer/export?preflight=1",
+            Some(owner()),
+            None,
+            None,
+        )
+        .await
+    };
+    let (status, body) = preflight(h.app.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({"truncated": false, "cap": 50000}));
+    let (status, headers, bytes) = raw(
+        &h.app,
+        "GET",
+        "/api/data/SALES_Customer/export",
+        Some(owner()),
+        None,
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        headers.get("x-emu-export-truncated").is_none(),
+        "{headers:?}"
+    );
+    let text = String::from_utf8(bytes).unwrap();
+    assert_eq!(text.lines().count(), 50_001, "header plus 50,000 rows");
+
+    bulk_customers(&h.dir, 50_001, 50_001);
+    let (status, body) = preflight(h.app.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({"truncated": true, "cap": 50000}));
+    let (status, headers, bytes) = raw(
+        &h.app,
+        "GET",
+        "/api/data/SALES_Customer/export",
+        Some(owner()),
+        None,
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers
+            .get("x-emu-export-truncated")
+            .and_then(|v| v.to_str().ok()),
+        Some("50000")
+    );
+    let text = String::from_utf8(bytes).unwrap();
+    assert_eq!(
+        text.lines().count(),
+        50_001,
+        "the download stops at the cap"
+    );
+}
