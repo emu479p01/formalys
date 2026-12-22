@@ -93,29 +93,19 @@ impl Default for UreqClient {
 impl HttpClient for UreqClient {
     fn get(&self, url: &str) -> Result<Vec<u8>, HttpError> {
         validate_public_https(url)?;
-        let mut response = self.agent.get(url).call().map_err(|_| HttpError)?;
-        response
-            .body_mut()
-            .with_config()
-            .limit(256 * 1024)
-            .read_to_vec()
-            .map_err(|_| HttpError)
+        let response = self.agent.get(url).call().map_err(|_| HttpError)?;
+        success_body(response)
     }
 
     fn post_form(&self, url: &str, body: &str) -> Result<Vec<u8>, HttpError> {
         validate_public_https(url)?;
-        let mut response = self
+        let response = self
             .agent
             .post(url)
             .header("Content-Type", "application/x-www-form-urlencoded")
             .send(body)
             .map_err(|_| HttpError)?;
-        response
-            .body_mut()
-            .with_config()
-            .limit(256 * 1024)
-            .read_to_vec()
-            .map_err(|_| HttpError)
+        success_body(response)
     }
 
     fn post_form_any_status(&self, url: &str, body: &str) -> Result<(u16, Vec<u8>), HttpError> {
@@ -158,35 +148,38 @@ impl Default for LoopbackClient {
 impl HttpClient for LoopbackClient {
     fn get(&self, url: &str) -> Result<Vec<u8>, HttpError> {
         validate_loopback_http(url)?;
-        let mut response = self.agent.get(url).call().map_err(|_| HttpError)?;
-        response
-            .body_mut()
-            .with_config()
-            .limit(256 * 1024)
-            .read_to_vec()
-            .map_err(|_| HttpError)
+        let response = self.agent.get(url).call().map_err(|_| HttpError)?;
+        success_body(response)
     }
 
     fn post_form(&self, url: &str, body: &str) -> Result<Vec<u8>, HttpError> {
         validate_loopback_http(url)?;
-        let mut response = self
+        let response = self
             .agent
             .post(url)
             .header("Content-Type", "application/x-www-form-urlencoded")
             .send(body)
             .map_err(|_| HttpError)?;
-        response
-            .body_mut()
-            .with_config()
-            .limit(256 * 1024)
-            .read_to_vec()
-            .map_err(|_| HttpError)
+        success_body(response)
     }
 
     fn post_form_any_status(&self, url: &str, body: &str) -> Result<(u16, Vec<u8>), HttpError> {
         validate_loopback_http(url)?;
         post_any_status(&self.agent, url, body)
     }
+}
+
+/// An unfollowed redirect is not an answer: only 2xx carries a usable body.
+fn success_body(mut response: ureq::http::Response<ureq::Body>) -> Result<Vec<u8>, HttpError> {
+    if !response.status().is_success() {
+        return Err(HttpError);
+    }
+    response
+        .body_mut()
+        .with_config()
+        .limit(256 * 1024)
+        .read_to_vec()
+        .map_err(|_| HttpError)
 }
 
 fn post_any_status(

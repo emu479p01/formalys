@@ -209,3 +209,46 @@ fn discovery_is_cached_per_sign_in_mode() {
     assert!(access.ends_with("/cdn-cgi/access/certs"), "{access}");
     assert_eq!(oidc, "https://idp.example.com/oidc-keys");
 }
+
+#[test]
+fn redirects_and_private_discovery_targets_are_refused() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/start", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = stream.read(&mut [0; 1024]).unwrap();
+        stream
+            .write_all(b"HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .unwrap();
+    });
+    assert!(LoopbackClient::new().get(&url).is_err());
+    server.join().unwrap();
+
+    struct Discovery(&'static str);
+    impl HttpClient for Discovery {
+        fn get(&self, _: &str) -> Result<Vec<u8>, HttpError> {
+            Ok(format!(r#"{{"jwks_uri":"{}"}}"#, self.0).into_bytes())
+        }
+        fn post_form(&self, _: &str, _: &str) -> Result<Vec<u8>, HttpError> {
+            Err(HttpError)
+        }
+    }
+    for (n, target) in [
+        "http://idp.example.com/keys",
+        "https://127.0.0.1/keys",
+        "https://10.0.0.1/keys",
+        "https://169.254.169.254/latest/meta-data",
+        "https://[::1]/keys",
+        "https://user:pw@idp.example.com/keys",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let issuer = format!("https://bad-discovery-{n}.example.com");
+        assert!(
+            jwks::resolve_jwks_url(&Discovery(target), &issuer, false, false).is_err(),
+            "{target}"
+        );
+    }
+}
