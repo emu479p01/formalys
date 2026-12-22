@@ -398,7 +398,10 @@ export const EN_MESSAGES = {
 
   'ui.settings.updates.title': 'Updates & Backups',
   'ui.settings.updates.desc': 'Signed release updates managed through the host runner and verified backup bundles.',
-  'ui.settings.updates.runnerTitle': 'Signed runner updates',
+  'ui.settings.updates.runnerTitle': 'Version updates',
+  'ui.settings.updates.notConnectedTitle': 'Browser updates are not set up on this server',
+  'ui.settings.updates.notConnectedDesc': 'This server is running without an update service connection. To enable updates here, ask the person who manages the server to connect the update service, or update directly from the server. You can still download a full backup below.',
+  'ui.settings.updates.ownerOnlyDesc': 'Only the Master Admin can check, upload, or install updates.',
   'ui.settings.updates.currentVersion': 'Current version',
   'ui.settings.updates.previousVersion': 'Previous healthy version',
   'ui.settings.updates.latestVersion': 'Latest available',

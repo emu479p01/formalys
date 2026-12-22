@@ -398,7 +398,10 @@ export const TH_MESSAGES = {
 
   'ui.settings.updates.title': 'การอัปเดตและสำรองข้อมูล',
   'ui.settings.updates.desc': 'การอัปเดตรุ่นที่มีลายเซ็นผ่านรันเนอร์บนโฮสต์และการสำรองข้อมูล',
-  'ui.settings.updates.runnerTitle': 'การอัปเดตผ่านรันเนอร์',
+  'ui.settings.updates.runnerTitle': 'อัปเดตเวอร์ชัน',
+  'ui.settings.updates.notConnectedTitle': 'เซิร์ฟเวอร์นี้ยังไม่ได้เชื่อมต่อระบบอัปเดตผ่านเบราว์เซอร์',
+  'ui.settings.updates.notConnectedDesc': 'เซิร์ฟเวอร์นี้ทำงานโดยยังไม่ได้เชื่อมต่อกับบริการอัปเดต หากต้องการอัปเดตจากหน้านี้ ให้ผู้ดูแลเซิร์ฟเวอร์เชื่อมต่อบริการอัปเดต หรืออัปเดตโดยตรงบนเซิร์ฟเวอร์ คุณยังสามารถดาวน์โหลดไฟล์สำรองข้อมูลทั้งหมดได้ด้านล่าง',
+  'ui.settings.updates.ownerOnlyDesc': 'เฉพาะผู้ดูแลสูงสุดเท่านั้นที่สามารถตรวจสอบ อัปโหลด หรือติดตั้งอัปเดตได้',
   'ui.settings.updates.currentVersion': 'เวอร์ชันปัจจุบัน',
   'ui.settings.updates.previousVersion': 'เวอร์ชันก่อนหน้าที่ทำงานได้ปกติ',
   'ui.settings.updates.latestVersion': 'เวอร์ชันล่าสุด',

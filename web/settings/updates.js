@@ -226,6 +226,7 @@ export function mountUpdatesSection(container, { notify }) {
   async function load() {
     setErr(null);
     clearNode(summaryHost);
+    clearNode(actionsHost);
     summaryHost.appendChild(el('p', { className: 'muted-text', text: t('ui.common.loading') }));
     try {
       statusData = await api.get('/api/updates');
@@ -234,8 +235,23 @@ export function mountUpdatesSection(container, { notify }) {
     } catch (err) {
       if (cancelled) return;
       statusData = null;
-      renderStatus();
-      setErr(err);
+      clearNode(summaryHost);
+      clearNode(actionsHost);
+      if (err instanceof ApiError && err.status === 503) {
+        summaryHost.appendChild(
+          el('div', { className: 'form-stack', 'data-testid': 'updates-not-connected' }, [
+            renderBanner({ type: 'info', text: t('ui.settings.updates.notConnectedTitle') }),
+            el('p', { className: 'muted-text', text: t('ui.settings.updates.notConnectedDesc') }),
+          ]),
+        );
+      } else if (err instanceof ApiError && err.status === 403) {
+        summaryHost.appendChild(
+          renderBanner({ type: 'info', text: t('ui.settings.updates.ownerOnlyDesc') }),
+        );
+      } else {
+        renderStatus();
+        setErr(err);
+      }
     }
   }
 
