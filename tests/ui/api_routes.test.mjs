@@ -103,30 +103,35 @@ function extractApiPaths(source) {
   return paths;
 }
 
-// Known pre-existing routes outside work/ owned by other areas (old server / updates / report designer).
-const KNOWN_NON_WORK_LEGACY = new Set([
-  'web/app.js',
-  'web/report/designer.js',
-  'web/settings/updates.js',
+// Old server UI file left intact until the legacy server is retired.
+const OLD_SERVER_FILES = new Set(['web/app.js']);
+
+// Real routes that arrive with branch w4 (not yet in API.csv or src/access/classes.rs).
+const PENDING_W4_ROUTES = new Set([
+  '/api/updates',
+  '/api/updates/check',
+  '/api/updates/fetch',
+  '/api/updates/upload',
+  '/api/updates/apply',
+  '/api/updates/rollback',
 ]);
 
 test('every /api/ path in web/** matches API.csv or src/access/classes.rs', () => {
   const allowed = loadAllowedRoutes();
+  for (const route of PENDING_W4_ROUTES) {
+    allowed.add(normalizeTemplate(route));
+  }
   const files = walkFiles(path.join(ROOT, 'web'));
   const unknown = [];
-  const legacySkipped = [];
 
   for (const file of files) {
     const rel = path.relative(ROOT, file).replace(/\\/g, '/');
+    if (OLD_SERVER_FILES.has(rel)) continue;
     const src = fs.readFileSync(file, 'utf8');
     const found = extractApiPaths(src);
     for (const p of found) {
       if (!routeMatches(p, allowed)) {
-        if (KNOWN_NON_WORK_LEGACY.has(rel)) {
-          legacySkipped.push(`${rel}: ${p}`);
-        } else {
-          unknown.push(`${rel}: ${p} (normalized: ${normalizeTemplate(p)})`);
-        }
+        unknown.push(`${rel}: ${p} (normalized: ${normalizeTemplate(p)})`);
       }
     }
   }
@@ -134,12 +139,8 @@ test('every /api/ path in web/** matches API.csv or src/access/classes.rs', () =
   assert.deepEqual(
     unknown,
     [],
-    `Found /api/ paths not in API.csv or src/access/classes.rs:\n${unknown.join('\n')}`,
+    `Found /api/ paths not in API.csv, src/access/classes.rs, or PENDING_W4_ROUTES:\n${unknown.join('\n')}`,
   );
   // Sanity check that we actually checked a meaningful set of paths.
   assert.ok(allowed.size > 100, `Expected >100 allowed routes, got ${allowed.size}`);
-  // Surface legacy mismatches in test diagnostics without failing unrelated areas.
-  if (legacySkipped.length > 0) {
-    console.log(`Note: skipped ${legacySkipped.length} legacy non-work /api/ path(s):\n  ${legacySkipped.join('\n  ')}`);
-  }
 });

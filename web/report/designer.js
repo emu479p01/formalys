@@ -317,11 +317,10 @@ export function renderReportDesigner({ draft, store, readOnly = false, onChange 
     previewStatus = { kind: 'info', message: t('ui.report.preview.loading') };
     redrawPreviewBox();
     try {
-      const resp = await fetch(`/api/reports/${encodeURIComponent(name)}/render`, {
-        method: 'POST',
+      // Matches Emu ReportEditPage.vue previewUrl() and API.csv: GET /api/report/:name/pdf
+      const resp = await fetch(`/api/report/${encodeURIComponent(name)}/pdf`, {
+        method: 'GET',
         credentials: 'same-origin',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({}),
       });
       const ct = resp.headers.get('content-type') || '';
       let msg = '';
@@ -444,7 +443,13 @@ export function renderReportDesigner({ draft, store, readOnly = false, onChange 
       'data-testid': 'report-unit-select',
       onChange: () => {
         unit = unitSel.value;
-        draft.designUnit = unit;
+        // EMU-schema.json only permits "cm" | "in" | "px" for designUnit;
+        // "pt" is a display-only ruler/input unit so the server keeps validating.
+        if (unit === 'cm' || unit === 'in' || unit === 'px') {
+          draft.designUnit = unit;
+        } else {
+          delete draft.designUnit;
+        }
         commitHistory();
         redrawAll();
       },
