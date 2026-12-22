@@ -510,3 +510,162 @@ async fn key_login_is_rejected() {
     .await;
     assert_eq!(denied.status, StatusCode::UNAUTHORIZED);
 }
+
+fn source_locked_until(db: &std::path::Path, source: &str) -> Option<i64> {
+    use rusqlite::OptionalExtension;
+    let conn = rusqlite::Connection::open(db).unwrap();
+    conn.query_row(
+        "SELECT locked_until FROM FW_SourceBackoff WHERE source=?1",
+        [source],
+        |row| row.get::<_, Option<i64>>(0),
+    )
+    .optional()
+    .unwrap()
+    .flatten()
+}
+
+/// Five colleagues behind one address, two mistakes each, do not delay a sixth.
+#[tokio::test]
+async fn one_office_behind_one_address_is_not_delayed_by_five_colleagues() {
+    let dir = Dir::new("office-source");
+    init_local_password(dir.path());
+    let app = app(dir.path());
+    let office = "203.0.113.40";
+    for colleague in 1..=5 {
+        for attempt in 1..=2 {
+            let denied = send_from(
+                &app,
+                "POST",
+                "/api/login",
+                Some(json!({
+                    "email": format!("colleague{colleague}@example.test"),
+                    "password": format!("wrong-password-{attempt}")
+                })),
+                None,
+                None,
+                Some(office),
+            )
+            .await;
+            assert_eq!(denied.status, StatusCode::UNAUTHORIZED);
+        }
+    }
+    let sixth = send_from(
+        &app,
+        "POST",
+        "/api/login",
+        Some(json!({"email": OWNER, "password": PASSWORD})),
+        None,
+        None,
+        Some(office),
+    )
+    .await;
+    assert_eq!(
+        sixth.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&sixth.body)
+    );
+}
+
+/// One address trying one password on many accounts is slowed from the
+/// thirtieth failure. The account lock of five stays per account and address.
+#[tokio::test]
+async fn one_address_guessing_across_accounts_is_slowed_from_thirty_failures() {
+    let dir = Dir::new("spray-source");
+    init_local_password(dir.path());
+    let app = app(dir.path());
+    let db = dir.path().join("web.db");
+    let attacker = "203.0.113.41";
+    for guess in 1..=29 {
+        let denied = send_from(
+            &app,
+            "POST",
+            "/api/login",
+            Some(json!({
+                "email": format!("guess{guess}@example.test"),
+                "password": "wrong-password-value"
+            })),
+            None,
+            None,
+            Some(attacker),
+        )
+        .await;
+        assert_eq!(denied.status, StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(
+        source_locked_until(&db, attacker),
+        None,
+        "29 failures from one address must not delay it"
+    );
+    let before_delay = send_from(
+        &app,
+        "POST",
+        "/api/login",
+        Some(json!({"email": OWNER, "password": PASSWORD})),
+        None,
+        None,
+        Some(attacker),
+    )
+    .await;
+    assert_eq!(
+        before_delay.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&before_delay.body)
+    );
+    let thirtieth = send_from(
+        &app,
+        "POST",
+        "/api/login",
+        Some(json!({"email": "guess30@example.test", "password": "wrong-password-value"})),
+        None,
+        None,
+        Some(attacker),
+    )
+    .await;
+    assert_eq!(thirtieth.status, StatusCode::UNAUTHORIZED);
+    assert!(
+        source_locked_until(&db, attacker).is_some(),
+        "the thirtieth failure starts the address delay"
+    );
+    // Hold the delay open so this check does not depend on the clock.
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute(
+            "UPDATE FW_SourceBackoff SET locked_until=?1 WHERE source=?2",
+            rusqlite::params![now() + 600, attacker],
+        )
+        .unwrap();
+    }
+    let slowed = send_from(
+        &app,
+        "POST",
+        "/api/login",
+        Some(json!({"email": OWNER, "password": PASSWORD})),
+        None,
+        None,
+        Some(attacker),
+    )
+    .await;
+    assert_eq!(
+        slowed.status,
+        StatusCode::UNAUTHORIZED,
+        "a correct password from the slowed address is refused"
+    );
+    let elsewhere = send_from(
+        &app,
+        "POST",
+        "/api/login",
+        Some(json!({"email": OWNER, "password": PASSWORD})),
+        None,
+        None,
+        Some("198.51.100.41"),
+    )
+    .await;
+    assert_eq!(
+        elsewhere.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&elsewhere.body)
+    );
+}
