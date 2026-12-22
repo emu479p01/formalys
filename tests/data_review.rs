@@ -1184,6 +1184,47 @@ async fn c3_draft_save_uses_the_create_path() {
         .unwrap();
     let crypto = FieldEncryption::open(&h.dir, Some(&raw)).unwrap();
     assert_eq!(crypto.decrypt(&stored).unwrap(), "keep-me");
+    raw.execute(
+        "UPDATE FW_RecordDraft SET account_id=2 WHERE token=?1",
+        [token],
+    )
+    .unwrap();
+    raw.execute(
+        "INSERT INTO FW_Account(id, email, display_name) VALUES(2,'member@example.test','Member')",
+        [],
+    )
+    .unwrap();
+    let registry = store_for(&h.dir).snapshot();
+    struct CreateOnly;
+    impl Grants for CreateOnly {
+        fn app_grant(&self, _: &Connection, _: i64, _: &str) -> formalys::access::AppGrant {
+            formalys::access::AppGrant {
+                open: true,
+                customize: false,
+            }
+        }
+        fn object_privilege(
+            &self,
+            _: &Connection,
+            _: i64,
+            _: &str,
+            op: formalys::data::DataOp,
+        ) -> bool {
+            op == formalys::data::DataOp::Create
+        }
+    }
+    let policy = DataPolicy {
+        environment: Environment::Dev,
+        owner: false,
+        account_id: 2,
+        email: "member@example.test",
+        via: formalys::access::ActorVia::Session,
+        grants: &CreateOnly,
+    };
+    let result = nested(&raw, |conn| {
+        Engine::new(conn, &registry, &policy, &crypto).save_draft("SALES_Doc", token, &json!({}))
+    });
+    assert!(matches!(result, Err(formalys::data::DataError::Forbidden)));
 }
 
 struct ScopedGrant;

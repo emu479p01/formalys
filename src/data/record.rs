@@ -133,10 +133,11 @@ impl<'a> Engine<'a> {
 
     pub fn get(&self, table: &str, id: i64) -> Result<Record, DataError> {
         let meta = self.enter(table, DataOp::Read)?;
-        let record = self.load(meta, id)?.ok_or(DataError::NotFound)?;
+        let record = self.load_plain(meta, id)?.ok_or(DataError::NotFound)?;
         self.assert_row_scope(meta, &record)?;
+        let public = self.public(meta, record)?;
         self.finish_audit(table, DataOp::Read)?;
-        Ok(record)
+        Ok(public)
     }
 
     pub fn create(&self, table: &str, body: &Value) -> Result<Record, DataError> {
@@ -867,12 +868,6 @@ impl<'a> Engine<'a> {
         Ok(())
     }
 
-    fn load(&self, table: &TableMeta, id: i64) -> Result<Option<Record>, DataError> {
-        Ok(self
-            .load_plain(table, id)?
-            .map(|record| self.public(table, record).unwrap_or_default()))
-    }
-
     fn load_plain(&self, table: &TableMeta, id: i64) -> Result<Option<Record>, DataError> {
         let ident = quote(&table.name)?;
         let mut stmt = self
@@ -965,13 +960,6 @@ impl<'a> Engine<'a> {
         record: &mut Record,
     ) -> Result<(), DataError> {
         self.apply_reference_rules(table, record)
-    }
-    pub(crate) fn load_public(
-        &self,
-        table: &TableMeta,
-        id: i64,
-    ) -> Result<Option<Record>, DataError> {
-        self.load(table, id)
     }
     pub(crate) fn finish_audit_public(&self, table: &str, op: DataOp) -> Result<(), DataError> {
         self.finish_audit(table, op)

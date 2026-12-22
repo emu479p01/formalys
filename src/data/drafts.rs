@@ -85,7 +85,7 @@ impl<'a> Engine<'a> {
             ));
         }
         if let Some(id) = record_id {
-            return self.load_saved_draft(table, id);
+            return self.get(table, id);
         }
         if revision != self.registry.revision() {
             return Err(DataError::Conflict(
@@ -137,15 +137,6 @@ impl<'a> Engine<'a> {
         let record = self.new_record(meta, body)?;
         self.assert_row_scope_public(meta, &record)?;
         self.finish_audit_public(table, super::grants::DataOp::Create)?;
-        Ok(record)
-    }
-
-    fn load_saved_draft(&self, table: &str, id: i64) -> Result<Record, DataError> {
-        let meta = self.registry.table(table).ok_or(DataError::NotFound)?;
-        let record = self.load_public(meta, id)?.ok_or_else(|| {
-            DataError::Conflict("The saved draft record is no longer available.".into())
-        })?;
-        self.assert_row_scope_public(meta, &record)?;
         Ok(record)
     }
 }
