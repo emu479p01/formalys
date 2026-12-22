@@ -291,6 +291,9 @@ async fn set_locale(
     let account_id = caller.account_id;
     state
         .db(move |db| {
+            if !crate::access::account_enabled(db, account_id) {
+                return Err(ApiError::forbidden());
+            }
             db.execute(
                 "UPDATE FW_Account SET locale=? WHERE id=?",
                 params![locale, account_id],
