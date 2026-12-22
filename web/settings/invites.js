@@ -3,18 +3,27 @@
  *
  * - POST /api/invites with strictly `{ email }` (matches P1 InviteBody with deny_unknown_fields).
  * - Displays the one-time token ONLY in the page (never puts the token in a URL).
- * - Does not call undocumented GET /api/invites; shows invitations created in this session.
+ * - Loads pending and accepted invitations from GET /api/invites.
  */
 
 import { el, clearNode, renderBanner } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 
+function formatInviteExpiry(raw) {
+  if (!raw) return '—';
+  const ms = typeof raw === 'number' ? (raw > 1e12 ? raw : raw * 1000) : Date.parse(raw);
+  if (Number.isNaN(ms)) return String(raw);
+  return new Date(ms).toLocaleDateString();
+}
+
 export function mountInvitesSection(container, { notify }) {
+  let cancelled = false;
   const formErrorHost = el('div');
   const issuedHost = el('div');
+  const listErrorHost = el('div');
   const recentHost = el('div');
-  const sessionInvites = [];
+  let invites = [];
 
   const emailInput = el('input', {
     id: 'invite-create-email',
@@ -31,9 +40,9 @@ export function mountInvitesSection(container, { notify }) {
     text: t('ui.settings.invites.send'),
   });
 
-  function renderSessionInvites() {
+  function renderInvites() {
     clearNode(recentHost);
-    if (sessionInvites.length === 0) {
+    if (invites.length === 0) {
       recentHost.appendChild(el('p', { className: 'muted-text', text: t('ui.settings.invites.sessionEmpty') }));
       return;
     }
@@ -44,13 +53,48 @@ export function mountInvitesSection(container, { notify }) {
             el('th', { text: t('ui.settings.invites.colEmail') }),
             el('th', { text: t('ui.settings.invites.colStatus') }),
           ])),
-          el('tbody', null, sessionInvites.map((inv) => el('tr', null, [
-            el('td', { 'data-label': t('ui.settings.invites.colEmail'), text: inv.email }),
-            el('td', { 'data-label': t('ui.settings.invites.colStatus') }, el('span', { className: 'badge badge-info', text: t('ui.settings.invites.statusIssued') })),
-          ]))),
+          el('tbody', null, invites.map((inv) => {
+            const accepted = Boolean(inv.accepted);
+            const expired = !accepted && typeof inv.expiresAt === 'number' && (inv.expiresAt * 1000) <= Date.now();
+            const statusText = accepted
+              ? t('ui.settings.invites.statusAccepted')
+              : expired
+                ? t('ui.settings.invites.statusExpired')
+                : t('ui.settings.invites.statusIssued');
+            const badgeClass = accepted ? 'badge badge-success' : expired ? 'badge badge-neutral' : 'badge badge-info';
+            return el('tr', null, [
+              el('td', { 'data-label': t('ui.settings.invites.colEmail'), text: inv.email }),
+              el('td', { 'data-label': t('ui.settings.invites.colStatus') }, [
+                el('span', { className: badgeClass, text: statusText }),
+                inv.expiresAt && !accepted
+                  ? el('span', { className: 'muted-text', text: ` · ${formatInviteExpiry(inv.expiresAt)}` })
+                  : null,
+              ]),
+            ]);
+          })),
         ]),
       ]),
     );
+  }
+
+  async function loadInvites() {
+    clearNode(listErrorHost);
+    try {
+      const res = await api.get('/api/invites');
+      if (cancelled) return;
+      invites = Array.isArray(res?.data) ? res.data : [];
+      renderInvites();
+    } catch (err) {
+      if (cancelled) return;
+      if (err instanceof ApiError && err.status === 404) {
+        renderInvites();
+        return;
+      }
+      listErrorHost.appendChild(
+        renderBanner({ type: 'error', text: err instanceof ApiError ? err.message : String(err) }),
+      );
+      renderInvites();
+    }
   }
 
   const createForm = el('form', {
@@ -66,8 +110,9 @@ export function mountInvitesSection(container, { notify }) {
         // Matches P1 InviteBody { email } with deny_unknown_fields
         const res = await api.post('/api/invites', { email });
         emailInput.value = '';
-        sessionInvites.unshift({ email: res?.email || email });
-        renderSessionInvites();
+        invites.unshift({ email: res?.email || email, accepted: false });
+        renderInvites();
+        void loadInvites();
 
         if (res?.token) {
           const invitePageUrl = `${window.location.origin}/invite`;
@@ -134,9 +179,12 @@ export function mountInvitesSection(container, { notify }) {
   container.appendChild(
     el('section', { className: 'card' }, [
       el('h2', { className: 'card-title', text: t('ui.settings.invites.sessionTitle') }),
+      listErrorHost,
       recentHost,
     ]),
   );
 
-  renderSessionInvites();
+  renderInvites();
+  void loadInvites();
+  return () => { cancelled = true; };
 }

@@ -434,6 +434,14 @@ export function mountUsersSection(container, { state, notify }) {
       );
     }
 
+    if (items.length === 0 && u.ssoLinked) {
+      items.push(
+        el('div', { className: 'sso-state-row', 'data-testid': `user-sso-linked-${u.id}` }, [
+          el('span', { className: 'badge badge-success', text: t('ui.settings.users.ssoLinked') }),
+        ]),
+      );
+    }
+
     if (items.length === 0) {
       return el('span', { className: 'muted-text', text: t('ui.settings.users.ssoNotLinked') });
     }

@@ -1,0 +1,774 @@
+/**
+ * Shared Form & List Renderer used by BOTH the Work screens (P11) and the
+ * Designer live form preview (P12), so what builders preview is what business
+ * people actually get.
+ *
+ * Supports:
+ *  - Groups, required marks (*), help text, read-only & hidden fields
+ *  - Every field type: string, multiline, int, real (exact decimal string),
+ *    boolean, enum (choice labels), date, datetime, reference (searchable lookup
+ *    with "Open record" link), encrypted (masked, never sent back unchanged)
+ *  - Inline field error messages with aria-invalid / aria-describedby
+ *  - Preview mode (`preview: true`) rendering non-mutating sample controls
+ */
+
+import { el, clearNode } from '../core/dom.js';
+import { t } from '../core/i18n.js';
+import {
+  ENCRYPTED_FIELD_MASK,
+  isEncryptedMask,
+  formatDecimalLocale,
+  formatIntLocale,
+  formatFieldValue,
+  parseDecimalLocale,
+  parseIntLocale,
+} from './format.js';
+import { isFieldEditable, visibleFormGroups } from './logic.js';
+
+function enumOptionsFor(enums, enumName) {
+  const found = (enums || []).find((e) => e && e.name === enumName);
+  return Array.isArray(found?.values) ? found.values : [];
+}
+
+function defaultLabel(field) {
+  return field?.label || field?.name || '';
+}
+
+function toDatetimeLocalInput(raw) {
+  if (!raw) return '';
+  const text = String(raw).trim();
+  const m = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/.exec(text);
+  if (m) return `${m[1]}T${m[2]}`;
+  return '';
+}
+
+/**
+ * Searchable lookup control for `reference` fields with "Open record" button.
+ */
+function renderLookupControl({
+  field,
+  value,
+  disabled,
+  inputId,
+  describedBy,
+  invalid,
+  lookups = {},
+  onChange,
+  onSearchLookup,
+  onOpenLookupRecord,
+  appName,
+  forms = [],
+  preview = false,
+}) {
+  const refTable = field.reference?.table || '';
+  const wrap = el('div', { className: 'lookup-control', 'data-testid': `lookup-${field.name}` });
+
+  if (preview) {
+    wrap.appendChild(
+      el('div', { className: 'preview-input-mock' }, [
+        el('span', { className: 'muted-text', text: t('ui.designer.preview.sampleValue') }),
+        el('span', { 'aria-hidden': 'true', text: '▾' }),
+      ]),
+    );
+    return wrap;
+  }
+
+  const currentMap = lookups[refTable] || {};
+  const initialDisplay = value !== null && value !== undefined && value !== ''
+    ? (currentMap[value] ?? String(value))
+    : '';
+
+  const searchInput = el('input', {
+    id: inputId,
+    type: 'search',
+    className: invalid ? 'input is-invalid' : 'input',
+    value: initialDisplay,
+    placeholder: t('ui.work.lookup.searchPlaceholder'),
+    disabled,
+    autocomplete: 'off',
+    'aria-invalid': invalid ? 'true' : null,
+    'aria-describedby': describedBy || null,
+    'aria-expanded': 'false',
+    'aria-autocomplete': 'list',
+    role: 'combobox',
+    'data-testid': `field-input-${field.name}`,
+  });
+
+  const resultsBox = el('ul', {
+    className: 'lookup-results',
+    role: 'listbox',
+    hidden: true,
+    'aria-label': defaultLabel(field),
+    'data-testid': `lookup-results-${field.name}`,
+  });
+
+  let reqSeq = 0;
+  let open = false;
+
+  const closeResults = () => {
+    open = false;
+    resultsBox.hidden = true;
+    searchInput.setAttribute('aria-expanded', 'false');
+  };
+
+  const renderOptions = (items) => {
+    clearNode(resultsBox);
+    if (!items || items.length === 0) {
+      resultsBox.appendChild(
+        el('li', { className: 'lookup-empty', text: t('ui.work.lookup.noMatches') }),
+      );
+    } else {
+      for (const item of items) {
+        const display = item.display || String(item.id);
+        resultsBox.appendChild(
+          el('li', {
+            role: 'option',
+            className: String(item.id) === String(value) ? 'lookup-option is-selected' : 'lookup-option',
+            'aria-selected': String(String(item.id) === String(value)),
+            tabindex: '-1',
+            text: display,
+            onMouseDown: (event) => {
+              event.preventDefault();
+              searchInput.value = display;
+              closeResults();
+              onChange?.(item.id, item);
+            },
+            onClick: () => {
+              searchInput.value = display;
+              closeResults();
+              onChange?.(item.id, item);
+            },
+          }),
+        );
+      }
+    }
+    open = true;
+    resultsBox.hidden = false;
+    searchInput.setAttribute('aria-expanded', 'true');
+  };
+
+  const runSearch = async (query) => {
+    if (disabled || !onSearchLookup) return;
+    const seq = ++reqSeq;
+    try {
+      const hits = await onSearchLookup(refTable, query, field);
+      if (seq !== reqSeq) return;
+      renderOptions(hits);
+    } catch {
+      if (seq !== reqSeq) return;
+      renderOptions([]);
+    }
+  };
+
+  searchInput.addEventListener('focus', () => {
+    if (!disabled && !open) void runSearch('');
+  });
+  searchInput.addEventListener('input', () => {
+    const q = searchInput.value.trim();
+    if (!q && value !== null && value !== undefined && value !== '') {
+      onChange?.(null, null);
+    }
+    void runSearch(q);
+  });
+  searchInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      closeResults();
+    } else if (event.key === 'ArrowDown' && !open) {
+      event.preventDefault();
+      void runSearch(searchInput.value.trim());
+    }
+  });
+  searchInput.addEventListener('blur', () => {
+    setTimeout(() => {
+      if (wrap.isConnected) closeResults();
+    }, 150);
+  });
+
+  const actionRow = el('div', { className: 'lookup-actions' });
+  if (!disabled && value !== null && value !== undefined && value !== '') {
+    actionRow.appendChild(
+      el('button', {
+        type: 'button',
+        className: 'btn btn-quiet btn-xs',
+        text: t('ui.work.lookup.clear'),
+        onClick: () => {
+          searchInput.value = '';
+          onChange?.(null, null);
+          searchInput.focus();
+        },
+      }),
+    );
+  }
+  const targetForm = (forms || []).find((f) => f && f.table === refTable);
+  if (value !== null && value !== undefined && value !== '' && (onOpenLookupRecord || (appName && targetForm))) {
+    actionRow.appendChild(
+      el('a', {
+        href: targetForm && appName
+          ? `/app/${encodeURIComponent(appName)}/form/${encodeURIComponent(targetForm.name)}/${encodeURIComponent(value)}`
+          : '#',
+        className: 'lookup-open-link',
+        'data-nav': targetForm && appName ? 'true' : null,
+        'data-testid': `lookup-open-${field.name}`,
+        text: t('ui.work.lookup.openRecord'),
+        onClick: (event) => {
+          if (onOpenLookupRecord) {
+            event.preventDefault();
+            onOpenLookupRecord(refTable, value, targetForm);
+          }
+        },
+      }),
+    );
+  }
+
+  wrap.appendChild(
+    el('div', { className: 'lookup-input-wrap' }, [searchInput, resultsBox]),
+  );
+  if (actionRow.childNodes.length > 0) wrap.appendChild(actionRow);
+  return wrap;
+}
+
+/**
+ * Render a single field control (used in forms, line grids, and preview).
+ */
+export function renderFieldControl({
+  field,
+  value,
+  createMode = false,
+  disabled = false,
+  locale = 'en',
+  enums = [],
+  lookups = {},
+  error = null,
+  inputId = null,
+  onChange,
+  onSearchLookup,
+  onOpenLookupRecord,
+  appName = '',
+  forms = [],
+  preview = false,
+}) {
+  const id = inputId || `field-${field.name}`;
+  const errId = error ? `${id}-error` : null;
+  const helpId = field.helpText ? `${id}-help` : null;
+  const describedBy = [helpId, errId].filter(Boolean).join(' ') || null;
+  const invalid = Boolean(error);
+  const readOnly = disabled || !isFieldEditable(field, createMode);
+
+  if (preview) {
+    if (field.type === 'boolean') {
+      return el('div', { className: 'preview-check-mock' }, [
+        el('span', { className: 'preview-checkbox-box', 'aria-hidden': 'true' }),
+        el('span', { className: 'muted-text', text: defaultLabel(field) }),
+      ]);
+    }
+    if (field.type === 'enum' || field.type === 'reference') {
+      return el('div', { className: 'preview-input-mock' }, [
+        el('span', { className: 'muted-text', text: t('ui.designer.preview.sampleValue') }),
+        el('span', { 'aria-hidden': 'true', text: '▾' }),
+      ]);
+    }
+    if (field.multiline) {
+      return el('div', { className: 'preview-textarea-mock', text: t('ui.designer.preview.sampleValue') });
+    }
+    if (field.encrypted) {
+      return el('div', { className: 'preview-input-mock mono', text: ENCRYPTED_FIELD_MASK });
+    }
+    return el('div', { className: 'preview-input-mock', text: t('ui.designer.preview.sampleValue') });
+  }
+
+  switch (field.type) {
+    case 'boolean': {
+      const checked = value === true || value === 1 || value === '1' || value === 'true';
+      const cb = el('input', {
+        id,
+        type: 'checkbox',
+        className: 'work-checkbox',
+        checked,
+        disabled: readOnly,
+        'aria-invalid': invalid ? 'true' : null,
+        'aria-describedby': describedBy,
+        'data-testid': `field-input-${field.name}`,
+        onChange: () => onChange?.(cb.checked),
+      });
+      return el('label', { className: 'checkbox-row work-bool-row', for: id }, [
+        cb,
+        el('span', { text: checked ? t('ui.work.yes') : t('ui.work.no') }),
+      ]);
+    }
+
+    case 'enum': {
+      const options = enumOptionsFor(enums, field.enumName);
+      const sel = el('select', {
+        id,
+        className: invalid ? 'select is-invalid' : 'select',
+        disabled: readOnly,
+        'aria-invalid': invalid ? 'true' : null,
+        'aria-describedby': describedBy,
+        'data-testid': `field-input-${field.name}`,
+        onChange: () => {
+          if (sel.value === '') {
+            onChange?.(null);
+            return;
+          }
+          const matched = options.find((o) => String(o.value) === sel.value);
+          onChange?.(matched ? matched.value : sel.value);
+        },
+      }, [
+        el('option', { value: '', text: t('ui.work.chooseOption') }),
+        ...options.map((opt) =>
+          el('option', {
+            value: String(opt.value),
+            text: opt.label || opt.name || String(opt.value),
+            selected: value !== null && value !== undefined && String(value) === String(opt.value),
+          }),
+        ),
+      ]);
+      return sel;
+    }
+
+    case 'reference':
+      return renderLookupControl({
+        field,
+        value,
+        disabled: readOnly,
+        inputId: id,
+        describedBy,
+        invalid,
+        lookups,
+        onChange,
+        onSearchLookup,
+        onOpenLookupRecord,
+        appName,
+        forms,
+        preview,
+      });
+
+    case 'int': {
+      const input = el('input', {
+        id,
+        type: 'text',
+        inputmode: 'numeric',
+        className: invalid ? 'input input-num is-invalid' : 'input input-num',
+        disabled: readOnly,
+        value: value === null || value === undefined ? '' : (readOnly ? formatIntLocale(value, locale) : String(value)),
+        'aria-invalid': invalid ? 'true' : null,
+        'aria-describedby': describedBy,
+        'data-testid': `field-input-${field.name}`,
+        onInput: () => {
+          const raw = input.value.trim();
+          if (!raw) {
+            onChange?.(null);
+            return;
+          }
+          const parsed = parseIntLocale(raw, locale);
+          onChange?.(parsed !== null ? parsed : raw);
+        },
+      });
+      return input;
+    }
+
+    case 'real': {
+      // Exact decimal text input: NEVER uses <input type="number"> or JS Number/parseFloat.
+      const input = el('input', {
+        id,
+        type: 'text',
+        inputmode: 'decimal',
+        className: invalid ? 'input input-num mono is-invalid' : 'input input-num mono',
+        disabled: readOnly,
+        value: value === null || value === undefined
+          ? ''
+          : (readOnly ? formatDecimalLocale(value, locale) : String(value)),
+        'aria-invalid': invalid ? 'true' : null,
+        'aria-describedby': describedBy,
+        'data-testid': `field-input-${field.name}`,
+        onInput: () => {
+          const raw = input.value.trim();
+          if (!raw) {
+            onChange?.(null);
+            return;
+          }
+          const canonical = parseDecimalLocale(raw, locale);
+          onChange?.(canonical !== null ? canonical : raw);
+        },
+      });
+      return input;
+    }
+
+    case 'date': {
+      const input = el('input', {
+        id,
+        type: 'date',
+        className: invalid ? 'input is-invalid' : 'input',
+        disabled: readOnly,
+        value: value ? String(value).slice(0, 10) : '',
+        'aria-invalid': invalid ? 'true' : null,
+        'aria-describedby': describedBy,
+        'data-testid': `field-input-${field.name}`,
+        onChange: () => onChange?.(input.value || null),
+      });
+      return input;
+    }
+
+    case 'datetime': {
+      const input = el('input', {
+        id,
+        type: 'datetime-local',
+        className: invalid ? 'input is-invalid' : 'input',
+        disabled: readOnly,
+        value: toDatetimeLocalInput(value),
+        'aria-invalid': invalid ? 'true' : null,
+        'aria-describedby': describedBy,
+        'data-testid': `field-input-${field.name}`,
+        onChange: () => {
+          if (!input.value) {
+            onChange?.(null);
+            return;
+          }
+          const dt = new Date(input.value);
+          onChange?.(Number.isNaN(dt.getTime()) ? input.value : dt.toISOString());
+        },
+      });
+      return input;
+    }
+
+    default: {
+      // string (encrypted, multiline, or plain)
+      if (field.encrypted) {
+        const masked = isEncryptedMask(value);
+        const input = el('input', {
+          id,
+          type: 'password',
+          className: invalid ? 'input mono is-invalid' : 'input mono',
+          disabled: readOnly,
+          autocomplete: 'new-password',
+          value: masked ? '' : (value || ''),
+          placeholder: masked ? t('ui.work.encryptedPlaceholder') : '',
+          'aria-invalid': invalid ? 'true' : null,
+          'aria-describedby': describedBy,
+          'data-testid': `field-input-${field.name}`,
+          onInput: () => {
+            if (input.value === '') {
+              onChange?.(masked ? ENCRYPTED_FIELD_MASK : '');
+            } else {
+              onChange?.(input.value);
+            }
+          },
+        });
+        return el('div', { className: 'encrypted-field-wrap' }, [
+          input,
+          masked
+            ? el('span', { className: 'field-hint', 'data-testid': `encrypted-mask-${field.name}`, text: t('ui.work.encryptedKeepHint', { mask: ENCRYPTED_FIELD_MASK }) })
+            : null,
+        ]);
+      }
+
+      if (field.multiline) {
+        const ta = el('textarea', {
+          id,
+          className: invalid ? 'input work-textarea is-invalid' : 'input work-textarea',
+          rows: '4',
+          disabled: readOnly,
+          maxlength: field.maxLength ? String(field.maxLength) : null,
+          value: value ?? '',
+          'aria-invalid': invalid ? 'true' : null,
+          'aria-describedby': describedBy,
+          'data-testid': `field-input-${field.name}`,
+          onInput: () => onChange?.(ta.value),
+        });
+        return ta;
+      }
+
+      const input = el('input', {
+        id,
+        type: 'text',
+        className: invalid ? 'input is-invalid' : 'input',
+        disabled: readOnly,
+        maxlength: field.maxLength ? String(field.maxLength) : null,
+        value: value ?? '',
+        'aria-invalid': invalid ? 'true' : null,
+        'aria-describedby': describedBy,
+        'data-testid': `field-input-${field.name}`,
+        onInput: () => onChange?.(input.value),
+      });
+      return input;
+    }
+  }
+}
+
+/**
+ * Shared Form Layout renderer for BOTH Work FormPage and Designer live preview.
+ */
+export function renderFormLayout({
+  form,
+  table,
+  enums = [],
+  record = {},
+  createMode = false,
+  locale = 'en',
+  errors = [],
+  lookups = {},
+  readOnly = false,
+  onFieldChange,
+  onSearchLookup,
+  onOpenLookupRecord,
+  appName = '',
+  forms = [],
+  linesRenderer = null,
+  preview = false,
+}) {
+  const root = el('div', {
+    className: preview ? 'shared-form-layout is-preview' : 'shared-form-layout',
+    'data-testid': preview ? 'shared-form-preview' : 'shared-form-layout',
+  });
+
+  if (!table) {
+    root.appendChild(el('p', { className: 'muted-text', text: t('ui.designer.preview.noTable') }));
+    return root;
+  }
+
+  const errorByField = new Map();
+  for (const err of errors || []) {
+    if (err?.field && !errorByField.has(err.field)) {
+      errorByField.set(err.field, err.message);
+    }
+  }
+
+  const groups = visibleFormGroups(form, table);
+  const totalFields = groups.reduce((acc, g) => acc + g.fields.length, 0);
+
+  if (totalFields === 0) {
+    root.appendChild(el('p', { className: 'muted-text', text: t('ui.designer.preview.noFields') }));
+  } else {
+    groups.forEach((grp, idx) => {
+      const sectionClass = preview ? 'preview-section-card' : 'card work-group-card';
+      const titleClass = preview ? 'preview-section-title' : 'card-title work-group-title';
+      const gridClass = preview ? 'preview-field-grid' : 'work-field-grid';
+
+      const grid = el('div', { className: gridClass }, grp.fields.map((field) => {
+        const inputId = preview ? `preview-field-${field.name}` : `field-${field.name}`;
+        const errMsg = errorByField.get(field.name) || null;
+        const labelText = defaultLabel(field);
+
+        const labelNode = el(preview ? 'span' : 'label', {
+          className: preview ? 'preview-field-label' : 'work-field-label',
+          for: preview ? null : inputId,
+        }, [
+          labelText,
+          field.mandatory ? el('span', { className: 'required-mark', 'aria-hidden': 'true', text: ' *' }) : null,
+          field.mandatory ? el('span', { className: 'sr-only', text: ` (${t('ui.work.required')})` }) : null,
+        ]);
+
+        const control = renderFieldControl({
+          field,
+          value: record[field.name],
+          createMode,
+          disabled: readOnly,
+          locale,
+          enums,
+          lookups,
+          error: errMsg,
+          inputId,
+          onChange: (nextVal) => onFieldChange?.(field, nextVal),
+          onSearchLookup,
+          onOpenLookupRecord,
+          appName,
+          forms,
+          preview,
+        });
+
+        return el('div', {
+          className: preview
+            ? 'preview-field-box'
+            : (field.multiline ? 'field work-field work-field-wide' : 'field work-field'),
+          'data-testid': preview ? `preview-field-${field.name}` : `work-field-${field.name}`,
+        }, [
+          labelNode,
+          control,
+          field.helpText && !preview
+            ? el('p', { id: `${inputId}-help`, className: 'field-hint', text: field.helpText })
+            : null,
+          errMsg && !preview
+            ? el('p', {
+                id: `${inputId}-error`,
+                className: 'field-error',
+                role: 'alert',
+                'data-testid': `field-error-${field.name}`,
+                text: errMsg,
+              })
+            : null,
+        ]);
+      }));
+
+      const sectionTitle = grp.label || (preview ? t('ui.designer.editor.sectionNumber', { num: idx + 1 }) : '');
+      root.appendChild(
+        el('section', { className: sectionClass, 'data-testid': preview ? `preview-group-${grp.id}` : `work-group-${grp.id}` }, [
+          sectionTitle ? el('h2', { className: titleClass, text: sectionTitle }) : null,
+          grid,
+        ]),
+      );
+    });
+  }
+
+  // Lines section (rendered by caller in Work, or lightweight table in preview)
+  if (typeof linesRenderer === 'function') {
+    const renderedLines = linesRenderer();
+    if (renderedLines) root.appendChild(renderedLines);
+  }
+
+  return root;
+}
+
+/**
+ * Shared List Layout renderer for BOTH Work ListPage and Designer list preview.
+ */
+export function renderListLayout({
+  form,
+  table,
+  enums = [],
+  rows = [],
+  lookups = {},
+  locale = 'en',
+  sortKey = 'id',
+  sortDir = 'desc',
+  visibleFields = null,
+  selectedIds = new Set(),
+  showSelection = false,
+  onSort,
+  onRowClick,
+  onEditClick,
+  onToggleSelect,
+  onToggleSelectAll,
+  preview = false,
+  emptyNode = null,
+}) {
+  if (!table) {
+    return el('p', { className: 'muted-text', text: t('ui.designer.preview.noTable') });
+  }
+
+  const allCols = (Array.isArray(form?.listFields) && form.listFields.length > 0
+    ? form.listFields
+    : (form?.groups || []).flatMap((g) => g.fields || []).slice(0, 5)
+  )
+    .map((fn) => (table.fields || []).find((f) => f.name === fn))
+    .filter((f) => Boolean(f) && !f.hidden);
+
+  const cols = Array.isArray(visibleFields)
+    ? allCols.filter((f) => visibleFields.includes(f.name))
+    : allCols;
+
+  if (cols.length === 0) {
+    return el('p', { className: 'muted-text', text: t('ui.designer.preview.noFields') });
+  }
+
+  if (!preview && rows.length === 0 && emptyNode) {
+    return emptyNode;
+  }
+
+  const allSelected = rows.length > 0 && rows.every((r) => selectedIds.has(r.id));
+  const yesLabel = t('ui.work.yes');
+  const noLabel = t('ui.work.no');
+
+  const theadCells = [];
+  if (showSelection && !preview) {
+    const selectAllCb = el('input', {
+      type: 'checkbox',
+      checked: allSelected,
+      'aria-label': t('ui.work.list.selectAll'),
+      'data-testid': 'list-select-all',
+      onChange: () => onToggleSelectAll?.(!allSelected),
+    });
+    theadCells.push(el('th', { className: 'col-check' }, selectAllCb));
+  }
+  for (const field of cols) {
+    const sortable = !preview && !field.encrypted;
+    const isSorted = sortKey === field.name;
+    const arrow = isSorted ? (sortDir === 'asc' ? ' ▲' : ' ▼') : '';
+    const ariaSort = isSorted ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none';
+    theadCells.push(
+      el('th', {
+        className: field.type === 'int' || field.type === 'real' ? 'col-num' : null,
+        'aria-sort': sortable ? ariaSort : null,
+      }, sortable
+        ? el('button', {
+            type: 'button',
+            className: 'sort-btn',
+            'data-testid': `sort-${field.name}`,
+            onClick: () => onSort?.(field.name),
+            text: `${defaultLabel(field)}${arrow}`,
+          })
+        : defaultLabel(field)),
+    );
+  }
+  if (!preview) {
+    theadCells.push(el('th', { className: 'col-actions', text: t('ui.work.list.actions') }));
+  }
+
+  const bodyRows = preview
+    ? [el('tr', null, cols.map(() => el('td', { className: 'muted-text', text: t('ui.designer.preview.sampleValue') })))]
+    : rows.map((row) => {
+        const cells = [];
+        if (showSelection) {
+          const cb = el('input', {
+            type: 'checkbox',
+            checked: selectedIds.has(row.id),
+            'aria-label': t('ui.work.list.selectRow', { id: row.id }),
+            'data-testid': `select-row-${row.id}`,
+            onClick: (e) => e.stopPropagation(),
+            onChange: () => onToggleSelect?.(row.id),
+          });
+          cells.push(el('td', { className: 'col-check', 'data-label': '' }, cb));
+        }
+        for (const field of cols) {
+          const display = formatFieldValue(field, row[field.name], {
+            locale,
+            enums,
+            lookups,
+            yesLabel,
+            noLabel,
+          });
+          cells.push(
+            el('td', {
+              className: field.type === 'int' || field.type === 'real' ? 'col-num mono' : null,
+              'data-label': defaultLabel(field),
+              text: display || '—',
+            }),
+          );
+        }
+        cells.push(
+          el('td', { className: 'col-actions', 'data-label': t('ui.work.list.actions') }, [
+            el('button', {
+              type: 'button',
+              className: 'btn btn-quiet btn-sm',
+              'data-testid': `open-row-${row.id}`,
+              text: t('ui.common.open'),
+              onClick: (e) => {
+                e.stopPropagation();
+                onEditClick?.(row);
+              },
+            }),
+          ]),
+        );
+        return el('tr', {
+          className: selectedIds.has(row.id) ? 'work-list-row is-selected' : 'work-list-row',
+          tabindex: '0',
+          'data-testid': `list-row-${row.id}`,
+          onClick: () => onRowClick?.(row),
+          onKeydown: (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              onRowClick?.(row);
+            }
+          },
+        }, cells);
+      });
+
+  return el('div', { className: 'table-scroll' }, [
+    el('table', {
+      className: preview ? 'data-table preview-table' : 'data-table responsive-table work-list-table',
+      'data-testid': preview ? 'preview-list-table' : 'work-list-table',
+    }, [
+      el('thead', null, el('tr', null, theadCells)),
+      el('tbody', null, bodyRows),
+    ]),
+  ]);
+}

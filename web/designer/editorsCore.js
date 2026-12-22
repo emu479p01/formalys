@@ -19,6 +19,7 @@
 
 import { el, clearNode } from '../core/dom.js';
 import { t, supportedLocales, localeDisplayName } from '../core/i18n.js';
+import { renderFormLayout, renderListLayout } from '../work/formRenderer.js';
 import {
   LAYERS,
   ICON_NAMES,
@@ -1023,6 +1024,11 @@ function renderFormPreviewPanel({ draft, tableName, fieldMap, catalog, previewMo
     ]),
   );
 
+  const tableDef = {
+    name: tableName,
+    fields: [...fieldMap.values()].map((entry) => entry.field),
+  };
+
   if (previewMode === 'list') {
     const filterFields = draft.filterFields || [];
     if (filterFields.length > 0) {
@@ -1036,95 +1042,45 @@ function renderFormPreviewPanel({ draft, tableName, fieldMap, catalog, previewMo
       );
     }
 
-    const listCols = (draft.listFields || []).length > 0
-      ? draft.listFields
-      : (draft.groups || []).flatMap((g) => g.fields || []).slice(0, 4);
-
-    if (listCols.length === 0) {
-      screen.appendChild(el('p', { className: 'muted-text', text: t('ui.designer.preview.noFields') }));
-    } else {
-      screen.appendChild(
-        el('div', { className: 'table-scroll' }, [
-          el('table', { className: 'data-table preview-table' }, [
-            el('thead', null, el('tr', null, listCols.map((fn) =>
-              el('th', { text: fieldDisplayLabel(fieldMap, fn) }),
-            ))),
-            el('tbody', null, el('tr', null, listCols.map(() =>
-              el('td', { className: 'muted-text', text: t('ui.designer.preview.sampleValue') }),
-            ))),
-          ]),
-        ]),
-      );
-    }
+    screen.appendChild(
+      renderListLayout({
+        form: draft,
+        table: tableDef,
+        enums: catalog?.enums || [],
+        preview: true,
+      }),
+    );
   } else {
-    const groups = draft.groups || [];
-    const totalFields = groups.reduce((acc, g) => acc + (g.fields || []).length, 0);
-    if (totalFields === 0) {
-      screen.appendChild(el('p', { className: 'muted-text', text: t('ui.designer.preview.noFields') }));
-    } else {
-      groups.forEach((grp, idx) => {
-        if (grp.hidden) return;
-        const secFields = grp.fields || [];
-        const grid = el('div', { className: 'preview-field-grid' }, secFields.map((fn) => {
-          const info = fieldMap.get(fn)?.field || { name: fn, label: fn, type: 'string' };
-          const label = info.label || fn;
-          const labelNode = el('span', {
-            className: 'preview-field-label',
-            text: info.mandatory ? `${label} *` : label,
-          });
-          let controlNode;
-          if (info.type === 'boolean') {
-            controlNode = el('div', { className: 'preview-check-mock' }, [
-              el('span', { className: 'preview-checkbox-box', 'aria-hidden': 'true' }),
-              el('span', { className: 'muted-text', text: label }),
-            ]);
-          } else if (info.type === 'enum' || info.type === 'reference') {
-            controlNode = el('div', { className: 'preview-input-mock' }, [
-              el('span', { className: 'muted-text', text: t('ui.designer.preview.sampleValue') }),
-              el('span', { 'aria-hidden': 'true', text: '▾' }),
-            ]);
-          } else if (info.multiline) {
-            controlNode = el('div', { className: 'preview-textarea-mock', text: t('ui.designer.preview.sampleValue') });
-          } else {
-            controlNode = el('div', { className: 'preview-input-mock', text: t('ui.designer.preview.sampleValue') });
+    screen.appendChild(
+      renderFormLayout({
+        form: draft,
+        table: tableDef,
+        enums: catalog?.enums || [],
+        preview: true,
+        linesRenderer: () => {
+          const frag = document.createDocumentFragment();
+          for (const ln of draft.lines || []) {
+            const lnOpts = buildTableFieldOptions(catalog, ln.table, { showSystem: false });
+            const lnMap = new Map(lnOpts.map((o) => [o.value, o]));
+            const cols = (ln.fields || []).length ? ln.fields : lnOpts.slice(0, 3).map((o) => o.value);
+            frag.appendChild(
+              el('div', { className: 'preview-section-card' }, [
+                el('div', { className: 'preview-section-title', text: ln.label || ln.table || t('ui.designer.editor.elementKind.line') }),
+                cols.length
+                  ? el('div', { className: 'table-scroll' }, [
+                      el('table', { className: 'data-table preview-table' }, [
+                        el('thead', null, el('tr', null, cols.map((c) => el('th', { text: fieldDisplayLabel(lnMap, c) })))),
+                        el('tbody', null, el('tr', null, cols.map(() => el('td', { className: 'muted-text', text: '—' })))),
+                      ]),
+                    ])
+                  : el('p', { className: 'muted-text', text: t('ui.common.none') }),
+              ]),
+            );
           }
-          return el('div', { className: 'preview-field-box', 'data-testid': `preview-field-${fn}` }, [
-            labelNode,
-            controlNode,
-          ]);
-        }));
-
-        screen.appendChild(
-          el('div', { className: 'preview-section-card' }, [
-            el('div', {
-              className: 'preview-section-title',
-              text: grp.label || t('ui.designer.editor.sectionNumber', { num: idx + 1 }),
-            }),
-            grid,
-          ]),
-        );
-      });
-    }
-
-    // Line grids preview
-    for (const ln of draft.lines || []) {
-      const lnOpts = buildTableFieldOptions(catalog, ln.table, { showSystem: false });
-      const lnMap = new Map(lnOpts.map((o) => [o.value, o]));
-      const cols = (ln.fields || []).length ? ln.fields : lnOpts.slice(0, 3).map((o) => o.value);
-      screen.appendChild(
-        el('div', { className: 'preview-section-card' }, [
-          el('div', { className: 'preview-section-title', text: ln.label || ln.table || t('ui.designer.editor.elementKind.line') }),
-          cols.length
-            ? el('div', { className: 'table-scroll' }, [
-                el('table', { className: 'data-table preview-table' }, [
-                  el('thead', null, el('tr', null, cols.map((c) => el('th', { text: fieldDisplayLabel(lnMap, c) })))),
-                  el('tbody', null, el('tr', null, cols.map(() => el('td', { className: 'muted-text', text: '—' })))),
-                ]),
-              ])
-            : el('p', { className: 'muted-text', text: t('ui.common.none') }),
-        ]),
-      );
-    }
+          return frag.childNodes.length > 0 ? frag : null;
+        },
+      }),
+    );
   }
 
   panel.appendChild(screen);

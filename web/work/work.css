@@ -1,0 +1,415 @@
+/* Formalys 1.0.0 Work screens stylesheet — strict-CSP safe, 360px responsive, WCAG AA */
+
+.work-list-page,
+.work-form-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.work-toolbar-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.work-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.list-search-input {
+  flex: 1 1 200px;
+  min-width: 160px;
+}
+
+.list-filter-field,
+.list-filter-op {
+  flex: 0 1 170px;
+}
+
+.list-filter-value-wrap {
+  flex: 0 1 180px;
+  min-width: 140px;
+}
+
+.saved-filters-row,
+.active-filters-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chip-remove-btn {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+}
+
+.selection-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  background: var(--info-soft);
+  border: 1px solid var(--info-border);
+  border-radius: var(--radius);
+  font-weight: 600;
+  color: var(--info);
+}
+
+.work-list-table .col-check {
+  width: 40px;
+  text-align: center;
+}
+
+.work-list-table .col-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.work-list-table .col-actions {
+  width: 1%;
+  white-space: nowrap;
+}
+
+.work-list-row {
+  cursor: pointer;
+}
+
+.work-list-row:hover {
+  background: var(--surface-hover);
+}
+
+.work-list-row.is-selected {
+  background: var(--primary-soft);
+}
+
+.sort-btn {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.work-pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 0;
+}
+
+/* Shared form layout */
+.shared-form-layout {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.work-group-card,
+.work-line-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.work-group-title {
+  margin: 0;
+  font-size: 16px;
+}
+
+.work-field-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 18px;
+}
+
+.work-field-wide {
+  grid-column: 1 / -1;
+}
+
+.work-field-label {
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.required-mark {
+  color: var(--danger);
+  font-weight: 700;
+}
+
+.input-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.input.is-invalid,
+.select.is-invalid {
+  border-color: var(--danger);
+}
+
+.field-error {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--danger);
+  font-weight: 500;
+}
+
+.error-summary-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
+.error-summary-list a {
+  color: var(--danger);
+  text-decoration: underline;
+}
+
+.work-textarea {
+  min-height: 92px;
+  resize: vertical;
+}
+
+.work-bool-row {
+  min-height: 38px;
+}
+
+.encrypted-field-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* Searchable lookup */
+.lookup-control {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.lookup-input-wrap {
+  position: relative;
+}
+
+.lookup-results {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  z-index: 40;
+  margin: 4px 0 0;
+  padding: 4px;
+  list-style: none;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-md);
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.lookup-option {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.lookup-option:hover,
+.lookup-option.is-selected {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.lookup-empty {
+  padding: 8px 10px;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.lookup-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.lookup-open-link {
+  font-weight: 600;
+}
+
+/* Line grid */
+.line-grid-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.line-empty-note {
+  margin: 4px 0;
+}
+
+.line-totals-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: flex-end;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.line-total-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 12px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.line-total-label {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.line-total-value {
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* History */
+.history-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.history-item {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.history-time {
+  font-size: 13px;
+}
+
+.work-menu-card {
+  display: flex;
+  align-items: center;
+  min-height: 72px;
+  text-decoration: none;
+  color: var(--text);
+}
+
+.work-menu-card:hover {
+  border-color: var(--primary-border);
+  text-decoration: none;
+}
+
+.work-not-available {
+  padding: 20px;
+}
+
+.attachment-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+/* Responsive phone layout (360px, no horizontal page scroll) */
+@media (max-width: 640px) {
+  .work-field-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .work-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .list-search-input,
+  .list-filter-field,
+  .list-filter-op,
+  .list-filter-value-wrap {
+    flex: 1 1 auto;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .work-list-table thead {
+    display: none;
+  }
+
+  .work-list-table,
+  .work-list-table tbody,
+  .work-list-table tr,
+  .work-list-table td {
+    display: block;
+    width: 100%;
+  }
+
+  .work-list-table tr {
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+    padding: 10px 12px;
+    margin-bottom: 10px;
+  }
+
+  .work-list-table td {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    padding: 4px 0;
+    border: 0;
+    text-align: right;
+    word-break: break-word;
+  }
+
+  .work-list-table td::before {
+    content: attr(data-label);
+    font-weight: 600;
+    color: var(--muted);
+    text-align: left;
+  }
+
+  .work-list-table td.col-check::before {
+    content: none;
+  }
+}

@@ -23,6 +23,7 @@ import { renderLoginView } from '../auth/login.js';
 import { renderInviteView } from '../auth/invite.js';
 import { renderHomeView } from '../home/home.js';
 import { mountSettingsView } from '../settings/settings.js';
+import '../work/work.js';
 import '../designer/designer.js';
 
 function renderForbiddenView(onHome) {
