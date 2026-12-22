@@ -18,59 +18,16 @@ self-signed localhost TLS cert, and runs the full story in Playwright:
 
 import json
 import os
-import shutil
-import socket
-import subprocess
 import sys
-import tempfile
-import time
-import urllib.request
-import ssl
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
-BIN = os.environ.get(
-    "FORMALYS_WEB_BIN",
-    "/home/dbvadmin/.local/share/formalys-build/target-w3/debug/formalys-web",
-)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from real_server import RealFormalysServer, login_owner
+
 SCREENSHOT_DIR = Path(
     os.environ.get("FORMALYS_WORK_SCREENSHOTS", "/tmp/formalys-p11-screenshots")
 )
-
-
-def free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
-def generate_self_signed(cert_path: Path, key_path: Path):
-    subprocess.run(
-        [
-            "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
-            "-keyout", str(key_path),
-            "-out", str(cert_path),
-            "-days", "1",
-            "-subj", "/CN=127.0.0.1",
-            "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost",
-        ],
-        check=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-
-
-def wait_health(origin: str, timeout=15.0):
-    ctx = ssl._create_unverified_context()
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        try:
-            with urllib.request.urlopen(f"{origin}/api/health", context=ctx, timeout=2) as r:
-                if r.status == 200:
-                    return
-        except Exception:
-            time.sleep(0.15)
-    raise RuntimeError(f"Server did not become healthy at {origin}")
 
 
 def check_no_hscroll(page, label: str):
@@ -88,7 +45,7 @@ def api_json(page, method: str, path: str, body=None):
     return page.evaluate(
         """async ({method, path, body}) => {
             const opts = { method, credentials: 'same-origin', headers: {} };
-            if (body !== undefined) {
+            if (body !== undefined && body !== null) {
                 opts.headers['Content-Type'] = 'application/json';
                 opts.body = JSON.stringify(body);
             }
@@ -103,68 +60,47 @@ def api_json(page, method: str, path: str, body=None):
 
 
 def main():
-    tmp = Path(tempfile.mkdtemp(prefix="formalys-p11-"))
-    state_dir = tmp / "state"
-    cert = tmp / "cert.pem"
-    key = tmp / "key.pem"
-    pw_file = tmp / "owner.pw"
-    pw_file.write_text("OwnerPassphrase123!")
-    os.chmod(pw_file, 0o600)
-
-    port = free_port()
-    origin = f"https://127.0.0.1:{port}"
-    proc = None
-    try:
-        generate_self_signed(cert, key)
-        subprocess.run(
-            [
-                BIN, "instance", "init",
-                "--state-dir", str(state_dir),
-                "--instance", "p11-test",
-                "--env", "DEV",
-                "--origin", origin,
-                "--owner-email", "owner@example.test",
-                "--password-file", str(pw_file),
-            ],
-            check=True,
-        )
-        proc = subprocess.Popen(
-            [
-                BIN, "instance", "serve",
-                "--state-dir", str(state_dir),
-                "--listen", f"127.0.0.1:{port}",
-                "--tls-cert", str(cert),
-                "--tls-key", str(key),
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        wait_health(origin)
-
+    with RealFormalysServer(env_name="DEV", instance="p11-test") as origin:
         with sync_playwright() as p:
             browser = p.chromium.launch()
             ctx_owner = browser.new_context(viewport={"width": 1280, "height": 800}, ignore_https_errors=True)
             ctx_user = browser.new_context(viewport={"width": 1280, "height": 800}, ignore_https_errors=True)
+            ctx_invitee = browser.new_context(viewport={"width": 1280, "height": 800}, ignore_https_errors=True)
             page = ctx_owner.new_page()
             page_errors = []
             page.on("pageerror", lambda e: page_errors.append(str(e)))
 
-            # 1. Owner sign-in against real server
-            page.goto(f"{origin}/login")
-            page.get_by_test_id("login-email").fill("owner@example.test")
-            page.get_by_test_id("login-password").fill("OwnerPassphrase123!")
-            page.get_by_test_id("login-submit").click()
-            page.get_by_test_id("view-home").wait_for(timeout=10000)
+            # 1. Owner sign-in against real server + Home screenshot
+            login_owner(page, origin)
+            save_shot(page, "home-en-desktop")
+            page.set_viewport_size({"width": 360, "height": 740})
+            page.wait_for_timeout(150)
+            check_no_hscroll(page, "home-en-360")
+            save_shot(page, "home-en-360")
+            page.set_viewport_size({"width": 1280, "height": 800})
 
             # Real-server check: GET /api/invites & POST /api/invites
             inv_page = api_json(page, "POST", "/api/invites", {"email": "invitee@example.test"})
             assert inv_page["status"] == 200 and inv_page["json"]["token"], inv_page
+            invite_token = inv_page["json"]["token"]
             inv_list = api_json(page, "GET", "/api/invites")
             assert inv_list["status"] == 200 and any(i["email"] == "invitee@example.test" for i in inv_list["json"]["data"]), inv_list
             # Navigate to Invites UI and verify real invite shows up
             page.goto(f"{origin}/settings/invites")
             page.get_by_test_id("invites-table").wait_for(timeout=10000)
             assert "invitee@example.test" in page.content()
+
+            # Accept invite in a separate browser context -> must sign in at once and go to home
+            ipage = ctx_invitee.new_page()
+            ipage.goto(f"{origin}/invite#token={invite_token}")
+            ipage.get_by_test_id("view-invite").wait_for(timeout=10000)
+            ipage.get_by_test_id("invite-email").fill("invitee@example.test")
+            ipage.get_by_test_id("invite-password").fill("InviteePass123!")
+            ipage.get_by_test_id("invite-confirm").fill("InviteePass123!")
+            ipage.get_by_test_id("invite-submit").click()
+            ipage.get_by_test_id("view-home").wait_for(timeout=10000)
+            assert ipage.url.rstrip("/") == origin.rstrip("/"), f"Expected home after invite accept, got {ipage.url}"
+            ctx_invitee.close()
 
             # Real-server check: account identities & transfer card
             page.goto(f"{origin}/account/security")
@@ -186,9 +122,9 @@ def main():
                 },
                 {
                     "kind": "enum",
-                    "name": "sal_Status",
+                    "name": "SALES_Status",
                     "body": {
-                        "name": "sal_Status",
+                        "name": "SALES_Status",
                         "app": "sales",
                         "model": "core",
                         "layer": "DEV",
@@ -201,9 +137,9 @@ def main():
                 },
                 {
                     "kind": "table",
-                    "name": "sal_Order",
+                    "name": "SALES_Order",
                     "body": {
-                        "name": "sal_Order",
+                        "name": "SALES_Order",
                         "app": "sales",
                         "model": "core",
                         "layer": "DEV",
@@ -211,7 +147,7 @@ def main():
                         "titleField": "title",
                         "fields": [
                             {"name": "title", "type": "string", "label": "Title", "mandatory": True},
-                            {"name": "status", "type": "enum", "enumName": "sal_Status", "label": "Status", "default": 1},
+                            {"name": "status", "type": "enum", "enumName": "SALES_Status", "label": "Status", "default": 1},
                             {"name": "amount", "type": "real", "label": "Amount"},
                             {"name": "secret", "type": "string", "label": "Secret Note", "encrypted": True},
                         ],
@@ -219,15 +155,15 @@ def main():
                 },
                 {
                     "kind": "table",
-                    "name": "sal_OrderLine",
+                    "name": "SALES_OrderLine",
                     "body": {
-                        "name": "sal_OrderLine",
+                        "name": "SALES_OrderLine",
                         "app": "sales",
                         "model": "core",
                         "layer": "DEV",
                         "label": "Order lines",
                         "fields": [
-                            {"name": "orderId", "type": "reference", "label": "Order", "reference": {"table": "sal_Order", "onDelete": "cascade"}},
+                            {"name": "orderId", "type": "reference", "label": "Order", "reference": {"table": "SALES_Order", "onDelete": "cascade"}},
                             {"name": "item", "type": "string", "label": "Item", "mandatory": True},
                             {"name": "price", "type": "real", "label": "Price"},
                         ],
@@ -235,14 +171,14 @@ def main():
                 },
                 {
                     "kind": "form",
-                    "name": "sal_OrderForm",
+                    "name": "SALES_OrderForm",
                     "body": {
-                        "name": "sal_OrderForm",
+                        "name": "SALES_OrderForm",
                         "app": "sales",
                         "model": "core",
                         "layer": "DEV",
                         "label": "Order",
-                        "table": "sal_Order",
+                        "table": "SALES_Order",
                         "listFields": ["title", "status", "amount"],
                         "filterFields": ["title", "status"],
                         "groups": [
@@ -252,7 +188,7 @@ def main():
                             {
                                 "id": "ln-items",
                                 "label": "Items",
-                                "table": "sal_OrderLine",
+                                "table": "SALES_OrderLine",
                                 "refField": "orderId",
                                 "fields": ["item", "price"],
                                 "aggregates": [
@@ -265,37 +201,58 @@ def main():
                 },
                 {
                     "kind": "menu",
-                    "name": "sal_MainMenu",
+                    "name": "SALES_MainMenu",
                     "body": {
-                        "name": "sal_MainMenu",
+                        "name": "SALES_MainMenu",
                         "app": "sales",
                         "model": "core",
                         "layer": "DEV",
                         "label": "Sales",
                         "items": [
-                            {"id": "m-orders", "label": "Orders", "form": "sal_OrderForm"},
+                            {"id": "m-orders", "label": "Orders", "form": "SALES_OrderForm"},
                         ],
                     },
                 },
             ]
 
-            for art in artifacts:
-                p_res = api_json(
-                    page,
-                    "POST",
-                    "/api/designer/change-sets/preview",
-                    {"baseRevision": "", "changes": [{"op": "upsert", "kind": art["kind"], "name": art["name"], "body": art["body"]}]},
-                )
-                assert p_res["status"] == 200 and p_res["json"].get("valid") is not False, f"preview failed for {art['name']}: {p_res}"
-                a_res = api_json(
-                    page,
-                    "POST",
-                    "/api/designer/change-sets/apply",
-                    {"previewId": p_res["json"]["previewId"], "confirmation": True, "confirmHighRisk": True},
-                )
-                assert a_res["status"] == 200, f"apply failed for {art['name']}: {a_res}"
+            snap = api_json(page, "GET", "/api/designer/snapshot")
+            assert snap["status"] == 200, f"snapshot failed: {snap}"
+            base_rev = snap["json"]["revision"]
+            ops = [
+                {
+                    "op": "upsert",
+                    "kind": art["kind"],
+                    "name": art["name"],
+                    "artifact": {"kind": art["kind"], **art["body"]},
+                }
+                for art in artifacts
+            ]
+            v_res = api_json(
+                page,
+                "POST",
+                "/api/designer/change-sets/validate",
+                {
+                    "version": 1,
+                    "baseRevision": base_rev,
+                    "source": "designer",
+                    "description": "Seed sales app for P11 e2e",
+                    "operations": ops,
+                },
+            )
+            assert v_res["status"] == 200 and v_res["json"].get("valid") is not False, f"validate failed: {v_res}"
+            a_res = api_json(
+                page,
+                "POST",
+                "/api/designer/change-sets/apply",
+                {
+                    "previewId": v_res["json"]["previewId"],
+                    "confirmation": True,
+                    "confirmHighRisk": True,
+                },
+            )
+            assert a_res["status"] == 200, f"apply failed: {a_res}"
 
-            # 3. Create a limited user (no roles -> no permission on sal_OrderForm)
+            # 3. Create a limited user (no roles -> no permission on SALES_OrderForm)
             u_res = api_json(
                 page,
                 "POST",
@@ -312,7 +269,7 @@ def main():
             assert u_res["status"] == 201, u_res
 
             # 4. Empty list screenshot (EN desktop + 360px)
-            page.goto(f"{origin}/app/sales/form/sal_OrderForm")
+            page.goto(f"{origin}/app/sales/form/SALES_OrderForm")
             page.get_by_test_id("work-state-empty").wait_for(timeout=10000)
             save_shot(page, "empty-en-desktop")
             page.set_viewport_size({"width": 360, "height": 740})
@@ -329,26 +286,28 @@ def main():
             page.get_by_test_id("field-input-secret").fill("top-secret-value")
 
             # Add two lines
-            page.get_by_test_id("line-add-sal_OrderLine").click()
-            page.locator('[data-testid="line-row-sal_OrderLine-0"] input').nth(0).fill("Widget A")
-            page.locator('[data-testid="line-row-sal_OrderLine-0"] input').nth(1).fill("0.1")
-            page.get_by_test_id("line-add-sal_OrderLine").click()
-            page.locator('[data-testid="line-row-sal_OrderLine-1"] input').nth(0).fill("Widget B")
-            page.locator('[data-testid="line-row-sal_OrderLine-1"] input').nth(1).fill("0.2")
-            total_text = page.get_by_test_id("line-total-sal_OrderLine-sum-price").inner_text()
+            page.get_by_test_id("line-add-SALES_OrderLine").click()
+            page.locator('[data-testid="line-row-SALES_OrderLine-0"] input').nth(0).fill("Widget A")
+            page.locator('[data-testid="line-row-SALES_OrderLine-0"] input').nth(1).fill("0.1")
+            page.get_by_test_id("line-add-SALES_OrderLine").click()
+            page.locator('[data-testid="line-row-SALES_OrderLine-1"] input').nth(0).fill("Widget B")
+            page.locator('[data-testid="line-row-SALES_OrderLine-1"] input').nth(1).fill("0.2")
+            total_text = page.get_by_test_id("line-total-SALES_OrderLine-sum-price").inner_text()
             assert "0.3" in total_text, f"Expected exact sum 0.3, got {total_text}"
 
             save_shot(page, "form-lines-en-desktop")
             page.get_by_test_id("btn-save-record").click()
-            page.wait_for_url("**/form/sal_OrderForm/*", timeout=10000)
+            page.wait_for_function(
+                "() => !window.location.pathname.endsWith('/new')",
+                timeout=10000,
+            )
             record_url = page.url
-            assert not record_url.endswith("/new"), record_url
             record_id = record_url.rstrip("/").split("/")[-1]
             # Wait for encrypted mask hint
             page.get_by_test_id("encrypted-mask-secret").wait_for(timeout=10000)
 
             # 6. List screenshot with data (EN desktop + 360px)
-            page.goto(f"{origin}/app/sales/form/sal_OrderForm")
+            page.goto(f"{origin}/app/sales/form/SALES_OrderForm")
             page.get_by_test_id(f"list-row-{record_id}").wait_for(timeout=10000)
             assert "Open" in page.get_by_test_id(f"list-row-{record_id}").inner_text()
             save_shot(page, "list-en-desktop")
@@ -359,13 +318,13 @@ def main():
             page.set_viewport_size({"width": 1280, "height": 800})
 
             # 7. Conflict between two edits (update on server behind page's back, then save)
-            page.goto(f"{origin}/app/sales/form/sal_OrderForm/{record_id}")
+            page.goto(f"{origin}/app/sales/form/SALES_OrderForm/{record_id}")
             page.get_by_test_id("field-input-title").wait_for(timeout=10000)
-            latest = api_json(page, "GET", f"/api/data/sal_Order/{record_id}")["json"]
+            latest = api_json(page, "GET", f"/api/data/SALES_Order/{record_id}")["json"]
             patch_res = api_json(
                 page,
                 "PATCH",
-                f"/api/data/sal_Order/{record_id}",
+                f"/api/data/SALES_Order/{record_id}",
                 {"title": "Server Changed", "sys_version": latest["sys_version"]},
             )
             assert patch_res["status"] == 200, patch_res
@@ -376,7 +335,7 @@ def main():
             save_shot(page, "conflict-en-desktop")
             page.get_by_test_id("conflict-apply-merge").click()
             page.wait_for_timeout(400)
-            after = api_json(page, "GET", f"/api/data/sal_Order/{record_id}")["json"]
+            after = api_json(page, "GET", f"/api/data/SALES_Order/{record_id}")["json"]
             assert after["title"] == "Local Changed", after
 
             # 8. Delete confirmation dialog + Thai screenshot
@@ -388,7 +347,7 @@ def main():
 
             # Switch to Thai and capture empty + no permission screenshots
             api_json(page, "PATCH", "/api/me/locale", {"locale": "th"})
-            page.goto(f"{origin}/app/sales/form/sal_OrderForm")
+            page.goto(f"{origin}/app/sales/form/SALES_OrderForm")
             page.get_by_test_id("work-state-empty").wait_for(timeout=10000)
             save_shot(page, "empty-th-desktop")
             page.set_viewport_size({"width": 360, "height": 740})
@@ -403,7 +362,7 @@ def main():
             upage.get_by_test_id("login-password").fill("ReaderPassphrase123!")
             upage.get_by_test_id("login-submit").click()
             upage.get_by_test_id("view-home").wait_for(timeout=10000)
-            upage.goto(f"{origin}/app/sales/form/sal_OrderForm")
+            upage.goto(f"{origin}/app/sales/form/SALES_OrderForm")
             upage.get_by_test_id("work-state-no-permission").wait_for(timeout=10000)
             save_shot(upage, "no-permission-en-desktop")
             upage.set_viewport_size({"width": 360, "height": 740})
@@ -414,14 +373,6 @@ def main():
             assert not page_errors, f"Unexpected page errors: {page_errors}"
             print("PASS: e2e_work real-server P11 suite passed!")
             browser.close()
-    finally:
-        if proc is not None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-        shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":
