@@ -1386,6 +1386,31 @@ async fn m3_rejects_impossible_dates_and_nonfinite_filters() {
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    for at in [
+        "2026-03-01T01:02:03.abcZ",
+        "2026-03-01T01:02:03+24:00",
+        "2026-03-01T1:02:03Z",
+    ] {
+        let (status, _) = send(
+            &h.app,
+            "POST",
+            "/api/data/SALES_When",
+            Some(owner()),
+            Some(json!({"at":at})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{at}");
+    }
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_When",
+        Some(owner()),
+        Some(json!({"day":"2024-02-29","at":"2024-03-01T00:30:00.12+02:00"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["at"], "2024-02-29T22:30:00.120Z");
 }
 
 #[tokio::test]

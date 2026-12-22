@@ -1278,7 +1278,8 @@ fn civil_from_days(days: i64) -> (i32, u32, u32) {
 
 fn valid_date(text: &str) -> bool {
     let bytes = text.as_bytes();
-    if !(bytes.len() == 10
+    if !(text.is_ascii()
+        && bytes.len() == 10
         && bytes[4] == b'-'
         && bytes[7] == b'-'
         && text[..4].chars().all(|c| c.is_ascii_digit())
@@ -1306,70 +1307,71 @@ fn valid_datetime(text: &str) -> bool {
 }
 
 fn normalize_datetime(text: &str) -> Result<String, DataError> {
-    let value = text.trim().replace(' ', "T");
-    let (date, rest) = value
-        .split_once('T')
-        .ok_or_else(|| DataError::Invalid("datetime expects an ISO-8601 value".into()))?;
+    let invalid = || DataError::Invalid("datetime expects an ISO-8601 value".into());
+    let value = text.trim();
+    let (date, rest) = value.split_once(['T', 't', ' ']).ok_or_else(invalid)?;
     if !valid_date(date) {
-        return Err(DataError::Invalid(
-            "datetime expects an ISO-8601 value".into(),
-        ));
+        return Err(invalid());
     }
-    let (time, offset_secs) = if let Some(time) = rest.strip_suffix('Z') {
+    let (time, offset_secs) = if let Some(time) = rest.strip_suffix(['Z', 'z']) {
         (time, 0)
-    } else if let Some(index) = rest.rfind(['+', '-']) {
+    } else if let Some(index) = rest.find(['+', '-']) {
         let (time, offset) = rest.split_at(index);
-        (time, parse_offset(offset)?)
+        let (hour, minute) = offset[1..].split_once(':').ok_or_else(invalid)?;
+        let hour = clock_part(hour, 23).ok_or_else(invalid)?;
+        let minute = clock_part(minute, 59).ok_or_else(invalid)?;
+        let sign = if offset.starts_with('-') { -1 } else { 1 };
+        (time, sign * (hour * 3600 + minute * 60))
     } else {
+        // A local date-time without an offset is interpreted as UTC.
         (rest, 0)
     };
-    let (hms, millis) = if let Some((hms, frac)) = time.split_once('.') {
-        let digits: String = frac.chars().take(3).collect();
-        let millis = format!("{digits:0<3}").parse::<u32>().unwrap_or(0);
+    let (hms, millis) = if let Some((hms, fraction)) = time.split_once('.') {
+        if fraction.is_empty() || !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(invalid());
+        }
+        let millis = fraction
+            .bytes()
+            .chain(std::iter::repeat(b'0'))
+            .take(3)
+            .fold(0, |value, digit| value * 10 + u32::from(digit - b'0'));
         (hms, millis)
     } else {
         (time, 0)
     };
-    let parts: Vec<_> = hms.split(':').collect();
-    if parts.len() != 3 {
-        return Err(DataError::Invalid(
-            "datetime expects an ISO-8601 value".into(),
-        ));
-    }
-    let hour: i64 = parts[0]
-        .parse()
-        .map_err(|_| DataError::Invalid("datetime expects an ISO-8601 value".into()))?;
-    let minute: i64 = parts[1]
-        .parse()
-        .map_err(|_| DataError::Invalid("datetime expects an ISO-8601 value".into()))?;
-    let second: i64 = parts[2]
-        .parse()
-        .map_err(|_| DataError::Invalid("datetime expects an ISO-8601 value".into()))?;
-    if hour > 23 || minute > 59 || second > 60 {
-        return Err(DataError::Invalid(
-            "datetime expects an ISO-8601 value".into(),
-        ));
+    let mut parts = hms.split(':');
+    let hour = parts
+        .next()
+        .and_then(|part| clock_part(part, 23))
+        .ok_or_else(invalid)?;
+    let minute = parts
+        .next()
+        .and_then(|part| clock_part(part, 59))
+        .ok_or_else(invalid)?;
+    let second = parts
+        .next()
+        .and_then(|part| clock_part(part, 59))
+        .ok_or_else(invalid)?;
+    if parts.next().is_some() {
+        return Err(invalid());
     }
     let days = days_from_civil(
-        date[..4].parse().unwrap_or(0),
-        date[5..7].parse().unwrap_or(1),
-        date[8..].parse().unwrap_or(1),
+        date[..4].parse().map_err(|_| invalid())?,
+        date[5..7].parse().map_err(|_| invalid())?,
+        date[8..].parse().map_err(|_| invalid())?,
     );
-    let secs = days * 86_400 + hour * 3600 + minute * 60 + second - offset_secs;
-    Ok(format_utc(secs, millis))
+    let seconds = days * 86_400 + hour * 3600 + minute * 60 + second - offset_secs;
+    if !(0..=9999).contains(&civil_from_days(seconds.div_euclid(86_400)).0) {
+        return Err(invalid());
+    }
+    Ok(format_utc(seconds, millis))
 }
 
-fn parse_offset(text: &str) -> Result<i64, DataError> {
-    let sign = if text.starts_with('-') { -1 } else { 1 };
-    let body = text.trim_start_matches(['+', '-']);
-    let (hour, minute) = body.split_once(':').unwrap_or((body, "0"));
-    let hour: i64 = hour
-        .parse()
-        .map_err(|_| DataError::Invalid("datetime expects an ISO-8601 value".into()))?;
-    let minute: i64 = minute
-        .parse()
-        .map_err(|_| DataError::Invalid("datetime expects an ISO-8601 value".into()))?;
-    Ok(sign * (hour * 3600 + minute * 60))
+fn clock_part(text: &str, max: i64) -> Option<i64> {
+    if text.len() != 2 || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse::<i64>().ok().filter(|value| *value <= max)
 }
 
 fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
