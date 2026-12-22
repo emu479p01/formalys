@@ -278,3 +278,42 @@ async fn sends_are_limited_per_account_and_each_attempt_is_audited_without_conte
         "{text}"
     );
 }
+
+/// An async function that tries one send and reports only whether it went through.
+fn mail_function() -> Value {
+    json!({"kind":"function","name":"SALES_Mail","app":"sales","model":"Base","layer":"DEV",
+        "label":"Mail","executionMode":"async",
+        "code":"const big = args.big === true; const message = big ? { to: 'recipient@example.test', subject: 'Notice', text: 'a'.repeat(1048577) } : { to: args.to, subject: 'Notice', text: 'Hello' }; try { await services.email.send(message); return { sent: true }; } catch (e) { return { sent: false }; }"})
+}
+
+#[tokio::test]
+async fn a_script_send_over_fifty_recipients_or_one_mebibyte_is_refused_before_connecting() {
+    let server = fake_smtp();
+    let (_dir, app, owner) = owner_site("smtp-script-limits").await;
+    assert_eq!(
+        put_settings(&app, &owner, settings(server.port))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    publish(&app, &owner, mail_function()).await;
+    let many: Vec<String> = (0..51)
+        .map(|index| format!("person{index}@example.test"))
+        .collect();
+    let crowded = call(&app, &owner, "SALES_Mail", json!({"to": many})).await;
+    assert_eq!(
+        crowded.json()["sent"],
+        false,
+        "{}",
+        String::from_utf8_lossy(&crowded.body)
+    );
+    // The request body is capped at 32 KiB, so the script builds the large text itself.
+    let large = call(&app, &owner, "SALES_Mail", json!({"big": true})).await;
+    assert_eq!(
+        large.json()["sent"],
+        false,
+        "{}",
+        String::from_utf8_lossy(&large.body)
+    );
+    assert!(!server.sent_mail(), "a refused message reached the server");
+}
