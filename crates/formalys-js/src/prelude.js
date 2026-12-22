@@ -188,16 +188,15 @@
       });
     }
     get id() { return this.#values.get('id') ?? null; }
+    // The host decides which encrypted values exist here: only fields the
+    // Master Admin named for this function. Any other encrypted field reads as null.
     get(field) {
       assertField(this.table, field);
-      if (program.authorizeCreate && this.table.fields.some((item) => item.name === field && item.encrypted)) return null;
       return this.#values.get(storageField(field)) ?? null;
     }
+    // The host refuses a non-null write to an encrypted field that is not named.
     set(field, value) {
       assertField(this.table, field);
-      if (program.authorizeCreate && this.table.fields.some((item) => item.name === field && item.encrypted)) {
-        throw new SecurityError('Encrypted fields are not available to scripts');
-      }
       this.#values.set(storageField(field), value);
       return this;
     }

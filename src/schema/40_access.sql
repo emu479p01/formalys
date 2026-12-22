@@ -27,3 +27,13 @@ CREATE TABLE FW_AccessRevocation (
     revoked_at INTEGER NOT NULL DEFAULT(unixepoch())
 ) STRICT;
 ALTER TABLE FW_Audit ADD COLUMN via TEXT NOT NULL DEFAULT 'session';
+-- Encrypted fields a function may read or write. Kept outside the artifacts,
+-- so exports and package imports never carry a grant.
+CREATE TABLE FW_FunctionSecretField (
+    function_name TEXT NOT NULL,
+    table_name TEXT NOT NULL,
+    field_name TEXT NOT NULL,
+    granted_by INTEGER NOT NULL REFERENCES FW_Account(id),
+    granted_at INTEGER NOT NULL DEFAULT(unixepoch()),
+    PRIMARY KEY (function_name, table_name, field_name)
+) STRICT;

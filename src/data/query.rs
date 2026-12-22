@@ -1,6 +1,7 @@
 //! List, filter, sort, paging and lookup. Encrypted fields cannot be queried.
 use super::grants::DataOp;
 use super::record::{DataError, Engine, Record};
+use super::secrets::{SecretScope, audit_disclosure};
 use crate::meta::TableMeta;
 use rusqlite::{OptionalExtension, params_from_iter};
 use serde_json::{Value, json};
@@ -585,7 +586,12 @@ struct ScriptSearch {
 const MAX_SCRIPT_ROWS: u64 = 10_000;
 
 impl Engine<'_> {
-    pub(crate) fn script_query(&self, op: &str, request: Value) -> Result<Value, DataError> {
+    pub(crate) fn script_query(
+        &self,
+        op: &str,
+        request: Value,
+        secrets: Option<&SecretScope<'_>>,
+    ) -> Result<Value, DataError> {
         let table = request
             .get("table")
             .and_then(Value::as_str)
@@ -732,12 +738,35 @@ impl Engine<'_> {
             .map_err(|_| DataError::Internal)?;
         let mut records = Vec::new();
         let mut bytes = 0;
+        // Named encrypted fields are the only ones a function ever receives in clear.
+        let named = secrets
+            .map(|scope| scope.fields_of(&table.name))
+            .unwrap_or_default();
+        let mut disclosed_rows = 0;
         while let Some(row) = rows.next().map_err(|_| DataError::Internal)? {
-            let record = super::record::hydrate_row(table, row, self.crypto)?;
-            let mut record = self.public(table, record)?;
+            let hydrated = super::record::hydrate_row(table, row, self.crypto)?;
+            let clear: Vec<(String, Value)> = named
+                .iter()
+                .filter_map(|field| {
+                    hydrated
+                        .get(field)
+                        .filter(|value| !value.is_null())
+                        .map(|value| (field.clone(), value.clone()))
+                })
+                .collect();
+            let mut record = self.public(table, hydrated)?;
             for field in &table.fields {
                 if field.is_encrypted() {
                     record.remove(&field.name);
+                }
+            }
+            if let Some(scope) = secrets.filter(|_| !clear.is_empty()) {
+                disclosed_rows += 1;
+                for (field, value) in clear {
+                    if let Some(text) = value.as_str() {
+                        scope.disclose(text);
+                    }
+                    record.insert(field, value);
                 }
             }
             bytes += serde_json::to_vec(&record)
@@ -750,6 +779,17 @@ impl Engine<'_> {
                 ));
             }
             records.push(record);
+        }
+        if let Some(scope) = secrets.filter(|_| disclosed_rows > 0) {
+            audit_disclosure(
+                self.db,
+                scope,
+                table.app.as_deref().unwrap_or(""),
+                &table.name,
+                &named,
+                disclosed_rows,
+            )
+            .map_err(|_| DataError::Internal)?;
         }
         Ok(json!(records))
     }

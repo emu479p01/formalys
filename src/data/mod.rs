@@ -16,6 +16,7 @@ pub mod navigation;
 pub mod orphans;
 pub mod query;
 pub mod record;
+pub mod secrets;
 pub mod sync;
 pub mod tx;
 pub mod validation;
@@ -86,6 +87,7 @@ fn install_hook<'a>(
     store.register_hook(Arc::new(sync::TableSyncHook {
         state_dir: state_dir.to_path_buf(),
     }));
+    store.register_hook(Arc::new(secrets::PermissionHook));
     let index = installs.len();
     installs.push(InstalledStore {
         store: weak,

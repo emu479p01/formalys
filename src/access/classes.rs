@@ -53,6 +53,22 @@ const ROUTES: &[RouteDecl] = &[
     built("POST", "/api/updates/upload", AccessClass::Owner),
     built("POST", "/api/updates/apply", AccessClass::Owner),
     built("POST", "/api/updates/rollback", AccessClass::Owner),
+    // Named encrypted fields a function may use; owner only, audited.
+    built(
+        "GET",
+        "/api/system/functions/{name}/secret-fields",
+        AccessClass::Owner,
+    ),
+    built(
+        "POST",
+        "/api/system/functions/{name}/secret-fields",
+        AccessClass::Owner,
+    ),
+    built(
+        "DELETE",
+        "/api/system/functions/{name}/secret-fields/{table}/{field}",
+        AccessClass::Owner,
+    ),
     built(
         "GET",
         "/api/designer/packages/app/{app}/export",

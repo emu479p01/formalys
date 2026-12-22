@@ -1202,6 +1202,37 @@ async fn validate_change_set(
         .await
 }
 
+/// A change of code, or a removal, of a function that holds named encrypted
+/// fields is high risk. The warning names the fields, so the reviewer sees what
+/// the function may reach. Package imports go through the same preview.
+fn mark_secret_functions(db: &Connection, preview: &mut meta::ChangeSetPreview) -> ApiResult<()> {
+    for diff in preview.diff.iter_mut() {
+        if diff.kind != "function" || diff.op == "create" {
+            continue;
+        }
+        let grants =
+            crate::data::secrets::list_grants(db, &diff.name).map_err(|_| ApiError::internal())?;
+        if grants.is_empty() {
+            continue;
+        }
+        diff.high_risk = Some(true);
+        let names: Vec<String> = grants
+            .iter()
+            .map(|(table, field, _)| format!("{table}.{field}"))
+            .collect();
+        preview.warnings.push(meta::SchemaDiagnostic {
+            path: format!("/operations/{}", diff.name),
+            code: "secret_field_function".into(),
+            message: format!(
+                "Function '{}' may read and write the encrypted fields {}. This change is high risk.",
+                diff.name,
+                names.join(", ")
+            ),
+        });
+    }
+    Ok(())
+}
+
 /// Preview a change set and remember it for this account. A package import
 /// comes with its `package`: its rights and risks follow from that argument,
 /// which only the import route sets, never from the change set itself.
@@ -1233,6 +1264,7 @@ pub(super) fn preview_for(
     if owner_only_diff(&stored, &preview.candidate_artifacts) && !caller.is_owner {
         return Err(refusal(db, caller, None));
     }
+    mark_secret_functions(db, &mut preview)?;
     if preview.valid || caller.is_owner {
         preview.warnings = read.change_set_warnings(preview.warnings, &preview.candidate_artifacts);
     } else {
