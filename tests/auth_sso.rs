@@ -246,6 +246,43 @@ async fn access_refusals_cover_issuer_audience_signature_service_nbf_and_kid() {
         StatusCode::UNAUTHORIZED
     );
 
+    // Header attacks and the token type. The claims stay those of a good token.
+    let claims_part = good.split('.').nth(1).unwrap();
+    let signature = good.split('.').nth(2).unwrap();
+    let header =
+        |value: serde_json::Value| formalys::auth::crypto::base64_url(value.to_string().as_bytes());
+    let forged = [
+        ("no kid", header(json!({"alg": "RS256"}))),
+        ("empty kid", header(json!({"alg": "RS256", "kid": ""}))),
+        (
+            "unknown kid",
+            header(json!({"alg": "RS256", "kid": "nobody"})),
+        ),
+        ("HS256", header(json!({"alg": "HS256", "kid": "test-1"}))),
+        ("none", header(json!({"alg": "none", "kid": "test-1"}))),
+    ];
+    let org_token = issuer.issue({
+        let mut c = access_claims(&issuer.issuer, AUD, OWNER, "access-owner");
+        c["type"] = json!("org");
+        c
+    });
+    let cases = forged
+        .into_iter()
+        .map(|(name, head)| (name, format!("{head}.{claims_part}.{signature}")))
+        .chain([("type org", org_token)]);
+    for (name, token) in cases {
+        let reply = send(
+            &app,
+            "POST",
+            "/api/auth/access/session",
+            Some(json!({})),
+            None,
+            Some(&token),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{name}");
+    }
+
     let mut bad_sig = good.clone();
     bad_sig.push('x');
     assert_eq!(
@@ -642,6 +679,24 @@ async fn oidc_wrong_mode_and_bad_state_are_refused() {
     let app = app(dir.path());
     let start = send(&app, "GET", "/api/auth/oidc/start", None, None, None).await;
     assert_eq!(start.status, StatusCode::CONFLICT);
+
+    let issuer = Loopback::start();
+    install_loopback_client(dir.path());
+    let cookie = login_owner(&app).await;
+    enable_oidc(&app, &cookie, &issuer.issuer).await;
+    let start = send(&app, "GET", "/api/auth/oidc/start", None, None, None).await;
+    let oidc_cookie = start.oidc_cookie().unwrap();
+    // A state that does not match the cookie, and a matching pair never issued.
+    for (state, cookie) in [("forged", oidc_cookie.as_str()), ("forged", "forged")] {
+        let reply = send_cookies(
+            &app,
+            "GET",
+            &format!("/api/auth/oidc/callback?code=x&state={state}"),
+            &format!("__Host-formalys-oidc={cookie}"),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{state} {cookie}");
+    }
 }
 
 #[tokio::test]
@@ -673,6 +728,12 @@ async fn concurrent_setup_completions_create_one_owner() {
         .filter(|ok| *ok)
         .count();
     assert_eq!(wins, 1, "{} {}", ra.status, rb.status);
+    let loser = if ra.status.is_success() {
+        rb.status
+    } else {
+        ra.status
+    };
+    assert_eq!(loser, StatusCode::CONFLICT);
     let checked = run_cmd(&["check", "--state-dir", dir.path().to_str().unwrap()]).unwrap();
     assert!(checked.contains("owner: present"), "{checked}");
 }
@@ -1420,4 +1481,236 @@ async fn oidc_token_issued_to_another_party_is_refused() {
     )
     .await;
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+}
+
+/// Run one OIDC sign-in (or link, when `cookie` is given) up to the callback.
+/// Returns the callback path, its cookie header and the reply.
+async fn oidc_flow(
+    app: &axum::Router,
+    issuer: &Loopback,
+    cookie: Option<&str>,
+    challenge: Option<&str>,
+) -> (String, String, Reply) {
+    let start_path = if cookie.is_some() {
+        "/api/auth/oidc/start?link=1"
+    } else {
+        "/api/auth/oidc/start"
+    };
+    let start = send(app, "GET", start_path, None, cookie, None).await;
+    let location = start.headers.get("location").unwrap().to_str().unwrap();
+    let param = |name: &str| {
+        location
+            .split(['?', '&'])
+            .find_map(|p| p.strip_prefix(name)?.strip_prefix('='))
+            .unwrap()
+            .to_string()
+    };
+    let code = issuer.post(
+        "/test/authorize",
+        &json!({
+            "nonce": param("nonce"),
+            "code_challenge": challenge.map(str::to_string).unwrap_or_else(|| param("code_challenge")),
+            "redirect_uri": format!("{ORIGIN}/api/auth/oidc/callback"),
+            "client_id": "formalys-parity-client"
+        }),
+    )["code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let state = param("state");
+    let path = format!("/api/auth/oidc/callback?code={code}&state={state}");
+    let mut header = format!("__Host-formalys-oidc={state}");
+    if let Some(cookie) = cookie {
+        header = format!("__Host-formalys={cookie}; {header}");
+    }
+    let reply = send_cookies(app, "GET", &path, &header).await;
+    (path, header, reply)
+}
+
+async fn ready_oidc(label: &str) -> (Loopback, Dir, axum::Router, String) {
+    let issuer = Loopback::start();
+    let dir = Dir::new(label);
+    init_local_password(dir.path());
+    install_loopback_client(dir.path());
+    let app = app(dir.path());
+    let cookie = login_owner(&app).await;
+    enable_oidc(&app, &cookie, &issuer.issuer).await;
+    (issuer, dir, app, cookie)
+}
+
+#[tokio::test]
+async fn oidc_tokens_and_exchanges_that_do_not_verify_are_refused() {
+    let (issuer, _dir, app, cookie) = ready_oidc("oidc-claims").await;
+    let (_, _, unlinked) = oidc_flow(&app, &issuer, None, None).await;
+    assert_eq!(unlinked.status, StatusCode::FORBIDDEN);
+    assert_eq!(unlinked.json()["code"], "sso_unlinked");
+
+    link_provider(&app, &cookie, "oidc").await;
+    let (path, header, linked) = oidc_flow(&app, &issuer, Some(&cookie), None).await;
+    assert_eq!(linked.status, StatusCode::OK);
+    let replayed = send_cookies(&app, "GET", &path, &header).await;
+    assert_eq!(replayed.status, StatusCode::UNAUTHORIZED);
+
+    for claims in [
+        json!({"iss": "https://other.example.test"}),
+        json!({"aud": "another-client"}),
+        json!({"aud": ["formalys-parity-client", "other"], "azp": "other"}),
+        json!({"aud": ["formalys-parity-client", "other"]}),
+        json!({"nonce": "another-nonce"}),
+        json!({"exp": now() - 120}),
+        json!({"nbf": now() + 3600}),
+        json!({"_bad_signature": true}),
+    ] {
+        issuer.post("/test/claims", &claims);
+        let (_, _, reply) = oidc_flow(&app, &issuer, None, None).await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{claims}");
+    }
+    issuer.post("/test/claims", &json!({}));
+
+    let (_, _, pkce) = oidc_flow(&app, &issuer, None, Some("not-the-challenge")).await;
+    assert_eq!(pkce.status, StatusCode::UNAUTHORIZED);
+
+    issuer.post("/test/rotate", &json!({"kid": "rotated"}));
+    let (_, _, rotated) = oidc_flow(&app, &issuer, None, None).await;
+    assert_eq!(rotated.status, StatusCode::OK);
+
+    issuer.post("/test/down", &json!({"down": true}));
+    let start = send(&app, "GET", "/api/auth/oidc/start", None, None, None).await;
+    assert_eq!(start.status, StatusCode::BAD_GATEWAY);
+}
+
+#[tokio::test]
+async fn an_allowed_link_works_once_and_expires_and_admin_unlink_ends_its_session() {
+    let (issuer, dir, app, cookie) = ready_oidc("allow-once").await;
+    let db = dir.path().join("web.db");
+    let allow = || {
+        send(
+            &app,
+            "POST",
+            "/api/system/security/users/1/allow-sso-link",
+            Some(json!({"email": "idp-name@example.test"})),
+            Some(&cookie),
+            None,
+        )
+    };
+    issuer.post("/test/claims", &json!({"email": "idp-name@example.test"}));
+
+    assert_eq!(allow().await.status, StatusCode::OK);
+    sqlite_exec(&db, "UPDATE FW_SsoLinkAllow SET expires_at=1");
+    let (_, _, expired) = oidc_flow(&app, &issuer, None, None).await;
+    assert_eq!(expired.status, StatusCode::FORBIDDEN);
+
+    assert_eq!(allow().await.status, StatusCode::OK);
+    let (_, _, linked) = oidc_flow(&app, &issuer, None, None).await;
+    assert_eq!(linked.status, StatusCode::OK);
+    let sso = linked.cookie().unwrap();
+
+    let list = send(
+        &app,
+        "GET",
+        "/api/account/identities",
+        None,
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(list.status, StatusCode::OK);
+    assert!(String::from_utf8_lossy(&list.body).contains("idp-name@example.test"));
+
+    let identity = sqlite_i64(&db, "SELECT id FROM FW_Identity");
+    let unlinked = send(
+        &app,
+        "DELETE",
+        &format!("/api/system/security/users/1/identities/{identity}"),
+        None,
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(unlinked.status, StatusCode::OK);
+    let ended = send(&app, "GET", "/api/me", None, Some(&sso), None).await;
+    assert_eq!(ended.status, StatusCode::UNAUTHORIZED);
+
+    // The permission was used up, so the same identity cannot link again.
+    let (_, _, again) = oidc_flow(&app, &issuer, None, None).await;
+    assert_eq!(again.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn sign_in_policy_is_owner_only_fresh_audited_and_keeps_its_secret() {
+    use std::os::unix::fs::PermissionsExt;
+    let (issuer, dir, app, cookie) = ready_oidc("policy-guard").await;
+    let db = dir.path().join("web.db");
+
+    let mode = std::fs::metadata(dir.path().join("oidc-secret"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+    assert!(
+        sqlite_i64(
+            &db,
+            "SELECT count(*) FROM FW_AuthAudit WHERE operation='signin.policy'"
+        ) > 0
+    );
+
+    let read = |cookie: String| {
+        let app = app.clone();
+        async move {
+            send(
+                &app,
+                "GET",
+                "/api/system/sign-in-policy",
+                None,
+                Some(&cookie),
+                None,
+            )
+            .await
+        }
+    };
+    let shown = read(cookie.clone()).await;
+    assert!(!String::from_utf8_lossy(&shown.body).contains("oidc-client-secret"));
+
+    let change = json!({"oidc": {"enabled": false}});
+    let put = |cookie: String| {
+        let app = app.clone();
+        let change = change.clone();
+        async move {
+            send(
+                &app,
+                "PUT",
+                "/api/system/sign-in-policy",
+                Some(change),
+                Some(&cookie),
+                None,
+            )
+            .await
+        }
+    };
+
+    link_provider(&app, &cookie, "oidc").await;
+    let (_, _, linked) = oidc_flow(&app, &issuer, Some(&cookie), None).await;
+    let sso = linked.cookie().unwrap();
+    let from_sso = put(sso).await;
+    assert_eq!(from_sso.status, StatusCode::FORBIDDEN);
+    assert_eq!(from_sso.json()["code"], "reauth_required");
+
+    let stale = login_owner(&app).await;
+    sqlite_exec(&db, "UPDATE FW_Session SET signed_in_at=signed_in_at-3600");
+    assert_eq!(put(stale).await.json()["code"], "reauth_required");
+
+    let fresh = login_owner(&app).await;
+    sqlite_exec(&db, "DELETE FROM FW_InstanceOwner");
+    assert_eq!(read(fresh.clone()).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(put(fresh.clone()).await.status, StatusCode::FORBIDDEN);
+    sqlite_exec(
+        &db,
+        "INSERT INTO FW_InstanceOwner(id, account_id) VALUES(1,1)",
+    );
+
+    assert_eq!(put(fresh.clone()).await.status, StatusCode::OK);
+    let off = read(fresh).await;
+    assert_eq!(off.json()["oidc"]["enabled"], false);
+    assert_eq!(off.json()["oidc"]["issuer"], issuer.issuer.as_str());
+    assert_eq!(off.json()["oidc"]["secretSet"], true);
 }

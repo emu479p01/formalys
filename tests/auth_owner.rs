@@ -80,6 +80,18 @@ async fn owner_transfer_and_host_recovery_end_sessions() {
     assert_eq!(recipient_ended.status, StatusCode::UNAUTHORIZED);
     assert!(transfer.cleared_session());
 
+    let new_owner = send(
+        &app,
+        "POST",
+        "/api/login",
+        Some(json!({"email": "peer@example.test", "password": "peer-password-12"})),
+        None,
+        None,
+    )
+    .await
+    .cookie()
+    .unwrap();
+
     let recovered = run_cmd(&[
         "recover-owner",
         "--state-dir",
@@ -88,6 +100,8 @@ async fn owner_transfer_and_host_recovery_end_sessions() {
         OWNER,
     ]);
     recovered.unwrap();
+    let ended = send(&app, "GET", "/api/me", None, Some(&new_owner), None).await;
+    assert_eq!(ended.status, StatusCode::UNAUTHORIZED);
     let login = send(
         &app,
         "POST",

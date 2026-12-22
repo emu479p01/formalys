@@ -211,8 +211,14 @@ class Handler(BaseHTTPRequestHandler):
                 "exp": now + 300,
             }
             claims.update(ISSUER.next_claims)
+            bad_signature = claims.pop("_bad_signature", False)
             with ISSUER.lock:
                 token = ISSUER.sign(claims)
+            if bad_signature:
+                head, body, signature = token.split(".")
+                flipped = bytearray(b64url_decode(signature))
+                flipped[0] ^= 1
+                token = f"{head}.{body}.{b64url(bytes(flipped))}"
             self._send(200, {"id_token": token, "token_type": "Bearer"})
             return
         self._send(404, {"error": "not found"})
