@@ -16,7 +16,7 @@ Find a page by what you want to do. [Project overview](../README.md) · [Changel
 | Install, back up, restore or update without Docker | [Home kit](../deploy/home/README.md) |
 | Do the same with Docker Compose | [Compose kit](../deploy/compose/README.md) |
 | Run Formalys behind Cloudflare Tunnel or nginx | [Behind a proxy](instance-contract.md#behind-a-proxy) |
-| See the older recipes for Tunnel, Tailscale, Caddy and several instances | [Public access](public-access.md) (written for 0.30) |
+| Publish an instance through a tunnel, a reverse proxy or a LAN address, or run several instances | [Public access](public-access.md) |
 | Move to a newer version, or verify a signed release | [Upgrades](upgrades.md) |
 
 ## Build apps and use the API

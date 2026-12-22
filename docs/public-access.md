@@ -1,548 +1,357 @@
-# Public access recipes (0.30.0)
+# Public access recipes (1.0 kits)
 
 [Documentation index](README.md)
 
-Formalys serves its studio on one HTTPS origin. By default that origin is
-`https://formalys.test:18443`, and the server listens on IPv4 loopback of
-the machine it runs on. Only that machine can reach it. This page describes
-three ways to reach the same instance from other places, and how to move an
-existing instance to a new origin.
+This page describes how to reach a Formalys 1.0 instance from places other than
+the machine it runs on: through a Cloudflare Tunnel, through a reverse proxy
+(Caddy or nginx), or directly on a LAN address. It also covers several instances
+on one server and the login limit.
 
-> **Written for 0.30.** The 1.0 kits use different settings: there is no
-> `FORMALYS_MODE` or `serve-proxy`. For 1.0, see
-> [Behind a proxy](instance-contract.md#behind-a-proxy) and the kit guides.
-> New recipes are on the [roadmap](../ROADMAP.md#10x-polish).
+The facts here come from the kit files (`deploy/home`, `deploy/compose`), from
+[the instance contract](instance-contract.md) and from the code. Each recipe
+says what was tested. **None of the recipes below was run end to end in the
+session that wrote this page.** Where a step is only read from the code or the
+kit, it is marked *not tested*.
 
-> **Status: sandbox.** Formalys 0.30.0 is still a DEV sandbox for synthetic
-> data. Putting it on a route that other people can reach means anyone who has
-> the URL can load the sign-in page. Put an access layer in front of it where
-> you can: Cloudflare Access for the tunnel recipe, or Tailscale ACLs for the
-> Tailscale recipe. Do not load real customer data. Production hardening,
-> rate limits at the edge, monitoring and certificate renewal are out of scope.
+> **Status: DEV sandbox for synthetic data.** Anyone who can reach the sign-in
+> page can try to sign in. Put an access layer in front of every public
+> hostname (Cloudflare Access, or Tailscale ACLs for a tailnet-only name). Do not
+> load real customer data until your own review says so.
 
 ## Contents
 
-- [What stays the same](#what-stays-the-same)
+- [What the 1.0 kits do](#what-the-10-kits-do)
+- [Settings that matter](#settings-that-matter)
 - [The origin value](#the-origin-value)
 - [The listen address](#the-listen-address)
-- [Before you start](#before-you-start)
+- [Trusted proxies and the client address](#trusted-proxies-and-the-client-address)
 - [Recipe A: Cloudflare Tunnel](#recipe-a-cloudflare-tunnel)
-- [Recipe B: Tailscale Serve](#recipe-b-tailscale-serve)
-- [Recipe C: Caddy on the same server](#recipe-c-caddy-on-the-same-server)
-- [Direct HTTPS on a LAN address](#direct-https-on-a-lan-address)
-- [Moving an existing instance to a new origin](#moving-an-existing-instance-to-a-new-origin)
-- [Several instances on one server (0.30.0)](#several-instances-on-one-server-0300)
-  - [Worked example](#worked-example)
+- [Recipe B: Reverse proxy (nginx or Caddy)](#recipe-b-reverse-proxy-nginx-or-caddy)
+- [Recipe C: Direct HTTPS on a LAN address](#recipe-c-direct-https-on-a-lan-address)
+- [Tailscale](#tailscale)
+- [Moving the origin](#moving-the-origin)
+- [Several instances on one server](#several-instances-on-one-server)
 - [Login limit and exposure](#login-limit-and-exposure)
 - [Checklist](#checklist)
 
-## What stays the same
+## What the 1.0 kits do
 
-- The web binary (`formalys-web`) checks the `Host` header against the stored
-  origin exactly. It also checks the `Origin` header on POST requests and on
-  any request that carries one. A mismatch gets `403`.
-- `X-Forwarded-*` and other forwarding headers are never trusted. Identity
-  and origin come only from the stored configuration and the request's `Host`
-  and `Origin`.
-- The session cookie is `__Host-formalys` with `Secure`, `HttpOnly` and
-  `SameSite=Strict`. The browser must reach the studio over HTTPS, so the
-  proxy or tunnel must serve HTTPS to browsers even when Formalys itself
-  speaks plain HTTP.
-- Web schema stays 10. Moving the origin does not change the database schema.
+- Formalys always serves HTTPS. It has its own certificate, issued by the local
+  CA that the kit creates in `tls/ca.crt`. There is no plain-HTTP proxy mode in
+  1.0: a proxy or tunnel must connect to Formalys over HTTPS and trust that CA.
+  *Not tested:* how each proxy is configured to trust the local CA.
+- The browser must reach the studio over HTTPS on the origin name, because the
+  session cookie is `__Host-formalys` with `Secure`, `HttpOnly` and
+  `SameSite=Strict` (`src/auth/cookie.rs`).
+- Formalys checks the `Host` header of every request against the stored origin
+  exactly (`src/http/app.rs`, `src/http/guard.rs`). Requests that change data
+  (any method except GET, HEAD, OPTIONS and TRACE) and any request that carries an
+  `Origin` header must also send that exact origin. A mismatch gets `403` with
+  code `origin`.
+- Forwarding headers are not used to choose the origin. Only the client address
+  for the login limit can come from a header, and only from a trusted proxy (see
+  [Trusted proxies and the client address](#trusted-proxies-and-the-client-address)).
+- The database schema is version 11 (`src/schema/mod.rs`). Choosing or moving
+  the origin does not change it.
+
+The 1.0 kits do not have `FORMALYS_MODE`, `serve-proxy` or the 0.30 `tls` and
+`proxy` modes. Older notes that use them do not apply.
+
+## Settings that matter
+
+These are the settings in `deploy/home/formalys-home` and
+`deploy/compose/compose.yaml`. The Home kit reads them from the environment or
+from `init` flags. The Compose kit reads them from `.env`.
+
+| Setting | Meaning |
+|---|---|
+| `FORMALYS_INSTANCE` | Instance name. Starts with a lowercase letter, then lowercase letters, digits, `_` or `-`, up to 48 characters. Chosen at `init`. |
+| `FORMALYS_ENV` | `DEV`, `UAT` or `PROD`. Chosen at `init`. |
+| `FORMALYS_ORIGIN` | The HTTPS address users type, for example `https://forms.example.com`. |
+| `FORMALYS_LISTEN` | `ADDR:PORT` that Formalys binds to. Optional when the origin has a port of 1024 or more. |
+| `FORMALYS_TRUSTED_PROXY` | Address or CIDR range of the proxy that connects to Formalys. Set with the next setting, or not at all. |
+| `FORMALYS_CLIENT_ADDRESS_HEADER` | `cf-connecting-ip` or `x-forwarded-for`. |
+| `FORMALYS_HOME` (Home kit) | The state directory of one instance. |
+| `FORMALYS_OWNER_EMAIL` | Owner email, used at `init`. |
+| `TUNNEL_TOKEN`, `FORMALYS_TUNNEL_METRICS_PORT` (Compose kit) | Tunnel token (a secret) and the metrics port of `cloudflared`, default `20241`. |
+
+`FORMALYS_ORIGIN` and `FORMALYS_LISTEN` are stored with the instance at `init`.
+Later runs with other values are refused, and a different origin must go through
+[Moving the origin](#moving-the-origin).
 
 ## The origin value
 
-`ORIGIN` (`FORMALYS_ORIGIN` for the Home kits) is `https://HOST` or
-`https://HOST:PORT`.
+`FORMALYS_ORIGIN` is `https://HOST` or `https://HOST:PORT` (`src/origin.rs`).
 
-- `HOST` is a lowercase DNS name with at least two labels. Any TLD is
-  accepted, for example `forms.example.com`. `.test` still works for local use.
-- Do not use an IP literal, `localhost`, a trailing dot, uppercase letters,
-  user information, a path, a query or a fragment.
-- The last label must not be all digits.
+- `HOST` is a lowercase DNS name with at least two labels, at most 253
+  characters. Labels use lowercase letters, digits and `-`. Any TLD is accepted,
+  for example `forms.example.com`. `formalys.test` is fine for a local install.
+- Do not use an IP literal, `localhost`, a trailing dot, uppercase letters, user
+  information, a path, a query or a fragment. The last label must not be all
+  digits.
 - Port `443` is refused. Write the origin without a port instead, for example
-  `https://forms.example.com`. Browsers never send `:443` in `Host`, so the
-  exact match could never succeed with it.
-- Ports must be 1 to 65535, without a leading zero.
+  `https://forms.example.com`, because browsers do not send `:443` in `Host`.
+- The port, if present, is 1 to 65535 with no sign and no leading zero.
 
 ## The listen address
 
-Proxy mode is started with `serve-proxy`. TLS mode is started with `serve`.
+- `FORMALYS_LISTEN` is `ADDR:PORT`. `ADDR` is an IPv4 or IPv6 literal, and the
+  port is 1024 or more (`parse_listen` in `src/origin.rs`).
+- If `FORMALYS_LISTEN` is empty and the origin has a port of 1024 or more, the
+  Home kit listens on `127.0.0.1:<origin port>`. If the origin has no port, the
+  kit refuses to start until `FORMALYS_LISTEN` is set.
+- The Compose kit uses host networking, so `FORMALYS_LISTEN` is an address of the
+  Docker host itself. `127.0.0.1:18443` accepts connections from that machine
+  only. The compose file leaves it empty when not set; set it explicitly for any
+  public recipe.
+- Use a loopback address when the proxy or tunnel runs on the same machine. Do
+  not open the listen port to the internet directly.
 
-- `serve CERT KEY [--listen ADDR:PORT]` serves HTTPS. `ADDR` may be any IPv4
-  or IPv6 literal.
-- `serve-proxy [--listen ADDR:PORT]` serves plain HTTP. It is allowed on
-  loopback only (`127.0.0.1` or `::1`), so only a proxy on the same host can
-  reach it.
-- The default listen address is `127.0.0.1:<origin port>`. `--listen` is
-  required when the origin has no port, or when its port is below 1024.
-- The listen port must be 1024 or higher.
+## Trusted proxies and the client address
 
-In the Home kits these values are set with `FORMALYS_ORIGIN`,
-`FORMALYS_MODE` (`tls` or `proxy`) and `FORMALYS_LISTEN`. See
-[deploy/home](../deploy/home/README.md) and
-[deploy/compose](../deploy/compose/README.md).
+Without a trusted proxy, every request that comes through a tunnel or a proxy
+carries the proxy's own address. The login limit is then shared by everybody (see
+[Login limit and exposure](#login-limit-and-exposure)). To give the server the
+real client address, set both values, or neither:
 
-## Before you start
+- `FORMALYS_TRUSTED_PROXY`: the address or CIDR range the proxy connects from,
+  for example `127.0.0.1/32`. A range that covers every address (`0.0.0.0/0` or
+  `::/0`) is refused. Set it to the proxy's own address.
+- `FORMALYS_CLIENT_ADDRESS_HEADER`: `cf-connecting-ip` or `x-forwarded-for`.
 
-1. Pick the public name, for example `forms.example.com`, and the origin
-   `https://forms.example.com`. The name must match what the users type
-   exactly, including case.
-2. Pick a loopback listen port, for example `127.0.0.1:18080`. Nothing else on
-   the host should use it.
-3. Decide on the state directory. Mode and listen address are written when the
-   Home state is initialized, and so are the instance and environment (0.30).
-   This release has no command to change any of them on an existing state. To
-   change them, use a new state directory and restore the data with the offline
-   backup and recovery commands.
+How the header is read (`docs/instance-contract.md`, "Behind a proxy"):
+
+- The header is read only when the TCP peer is inside the trusted range. From any
+  other peer it is ignored.
+- `cf-connecting-ip`: exactly one header with one valid address is used.
+  Missing, repeated or invalid, the TCP peer is used.
+- `x-forwarded-for`: the proxy must replace the header with its own peer address
+  (`proxy_set_header X-Forwarded-For $remote_addr;` in nginx). Formalys reads the
+  header from the right and takes the first address that is not a trusted proxy.
+
+A wrong value lets visitors pretend to come from another address. Set the header
+only in front of a proxy that you control and that replaces the value.
 
 ## Recipe A: Cloudflare Tunnel
 
-Cloudflare terminates HTTPS for the public name. `cloudflared` on the
-machine makes an outbound connection to Cloudflare, so no inbound port is opened
-on the router.
+Cloudflare terminates HTTPS for the public name. `cloudflared` makes an outbound
+connection, so no inbound port is opened on the router.
 
-**1. Create the public hostname in the Cloudflare dashboard.**
+**Status: not tested.** The steps below follow the kit and the contract. The
+DNS, tunnel and Access steps happen in the Cloudflare dashboard and were not run.
 
-Zero Trust, Networks, Tunnels: create a tunnel and copy its token. Then add a
-public hostname:
-
-| Field | Value |
-|---|---|
-| Public hostname | `forms.example.com` |
-| Service | `http://127.0.0.1:18080` |
-
-**2. Start Formalys in proxy mode.**
-
-Native launcher. If the default state directory already exists, set
-`FORMALYS_HOME` to a new directory first:
+**1. Start Formalys on loopback with the Cloudflare header.** Home kit:
 
 ```bash
+export FORMALYS_HOME="$HOME/.local/share/formalys-records"
+FORMALYS_INSTANCE=records \
+FORMALYS_ENV=PROD \
 FORMALYS_ORIGIN=https://forms.example.com \
-FORMALYS_MODE=proxy \
-FORMALYS_LISTEN=127.0.0.1:18080 \
+FORMALYS_LISTEN=127.0.0.1:18443 \
 ./formalys-home init
+FORMALYS_TRUSTED_PROXY=127.0.0.1/32 \
+FORMALYS_CLIENT_ADDRESS_HEADER=cf-connecting-ip \
 ./formalys-home start
 ```
 
-Compose kit: set the same three values in `.env`, then start the stack.
+`init` stores the instance, environment, origin and listen address. The kit's
+README sets the trusted-proxy pair on `start` only, so it is not given to
+`init`. Choose the environment that matches the data. `PROD` is for real
+business data.
 
-**3. Run cloudflared.**
+Compose kit: set the same values in `.env`, plus `TUNNEL_TOKEN` for step 3.
 
-With the Compose kit, put the tunnel token in `.env` and start the optional
-profile. The token is a secret. Never commit `.env`.
+**2. Point the tunnel at Formalys over HTTPS.** Formalys listens with its own
+certificate, so the tunnel's service is `https://127.0.0.1:18443`. The contract
+says to give `cloudflared` the name on that certificate (`originServerName`,
+here `forms.example.com`) and to keep certificate verification on. The local CA
+in `tls/ca.crt` must be trusted by `cloudflared` for that connection. *Not
+tested:* how to make `cloudflared` trust that CA. Do not turn verification off.
+
+**3. Run `cloudflared`.** Compose kit, with the tunnel token in `.env`:
 
 ```bash
-docker compose -p formalys-home --profile tunnel up -d --wait
+docker compose --profile tunnel up -d --wait
 ```
 
-The kit pins `cloudflare/cloudflared:2026.12.2` and uses host networking, so
-the tunnel reaches `127.0.0.1:18080`.
+The kit pins `cloudflare/cloudflared:2026.12.2`, uses host networking and reads
+its ingress rules from the token. The compose file sets no service URL itself,
+so the public hostname and its service must be set in the Cloudflare dashboard
+(the service in step 2). Without Compose, run `cloudflared` on the host with the
+token, for example `TUNNEL_TOKEN=... cloudflared tunnel run`.
 
-Without Compose, run `cloudflared` on the host with the token in the
-environment, for example `TUNNEL_TOKEN=... cloudflared tunnel run`. Use the
-installed `cloudflared` service mode if you want it to start at boot.
+**4. Put Cloudflare Access in front of the hostname.** Create a self-hosted Access
+application for `forms.example.com` and allow only the people who should sign in.
+Without it, the sign-in page is open to anyone with the URL.
 
-**4. Put Cloudflare Access in front of the hostname.**
-
-Create a self-hosted Access application for `forms.example.com` and allow only
-the people who should sign in. Without this step the sign-in page is reachable
-by anyone with the URL.
-
-**What is checked.** Formalys accepts requests only when `Host` is
-`forms.example.com`, and POST requests only when `Origin` is
-`https://forms.example.com`. The tunnel forwards the public `Host`. Cloudflare
-sends the request over HTTPS, so the `Secure` cookie is returned to the
-browser.
-
-**Verify.**
+**Verify.** *Not run.* Check the public name and the local listener. The local
+check uses the kit's CA and sends the public `Host`; it does not disable
+certificate checks:
 
 ```bash
-curl -sS -H 'Host: forms.example.com' http://127.0.0.1:18080/api/context
 curl -sS https://forms.example.com/api/context
+curl -sS --cacert "$FORMALYS_HOME/tls/ca.crt" \
+  --resolve forms.example.com:18443:127.0.0.1 \
+  https://forms.example.com:18443/api/context
 ```
 
-Both must return:
-
-```json
-{"env":"DEV","instance":"home","origin":"https://forms.example.com"}
-```
-
-A request with a different `Host` header must return `403`. Check this with
-`curl -sS -o /dev/null -w '%{http_code}\n' -H 'Host: other.example.com' http://127.0.0.1:18080/api/context`.
-
-## Recipe B: Tailscale Serve
-
-Tailscale Serve publishes the local proxy only to devices in your tailnet. Use
-`tailscale serve`, not `tailscale funnel`. Funnel makes the service public on
-the internet and is not part of this recipe.
-
-**1. Enable HTTPS for the tailnet** in the Tailscale admin console (MagicDNS
-and HTTPS certificates). Note the machine name: `<machine>.<tailnet>.ts.net`.
-
-**2. Start Formalys in proxy mode.** The origin has no port, so `FORMALYS_LISTEN`
-is required.
+Both must return the instance, environment and origin (`GET /api/context`
+returns only those three values). A wrong `Host` must be refused:
 
 ```bash
-FORMALYS_ORIGIN=https://<machine>.<tailnet>.ts.net \
-FORMALYS_MODE=proxy \
-FORMALYS_LISTEN=127.0.0.1:18080 \
-./formalys-home init
-./formalys-home start
+curl -sS -o /dev/null -w '%{http_code}\n' --cacert "$FORMALYS_HOME/tls/ca.crt" \
+  --resolve other.example.com:18443:127.0.0.1 \
+  https://other.example.com:18443/api/context
 ```
 
-**3. Publish the listener on the tailnet.**
+The last command must print `403`.
+
+## Recipe B: Reverse proxy (nginx or Caddy)
+
+The proxy terminates HTTPS for the public name and connects to Formalys on
+loopback over HTTPS. It must send the public `Host` header unchanged.
+
+**Status: not tested.** Neither configuration below was run.
+
+**nginx.** Requirements from the code and the contract:
+
+- `proxy_pass https://127.0.0.1:18443;` and trust for the kit's CA
+  (`proxy_ssl_trusted_certificate` with `tls/ca.crt`, and
+  `proxy_ssl_verify on`). Do not set `proxy_ssl_verify off`.
+- `proxy_set_header Host $host;`. nginx sends its upstream name by default, and
+  Formalys refuses any `Host` that is not the origin.
+- `proxy_set_header X-Forwarded-For $remote_addr;`, so the header holds only the
+  real peer.
+- Start Formalys with `FORMALYS_TRUSTED_PROXY=127.0.0.1/32` and
+  `FORMALYS_CLIENT_ADDRESS_HEADER=x-forwarded-for`. If nginx runs on another host,
+  name that host's address instead.
+
+**Caddy.** Caddy obtains the public certificate for the name. For the upstream,
+the same requirements apply: HTTPS to `127.0.0.1:18443`, trust for the kit's CA,
+and the public `Host` kept. Caddy's default `reverse_proxy` keeps the `Host`
+header of the client. The exact transport directives for the kit's CA were not
+checked.
+
+**Verify.** Same as Recipe A: the public name returns the context JSON, and a
+wrong `Host` gets `403` on the local listener.
+
+## Recipe C: Direct HTTPS on a LAN address
+
+For users on the same local network, the Home kit can listen on a LAN address.
+No proxy is needed, but every device that can route to the address can reach the
+sign-in page.
+
+**Status: not tested.** This is the 1.0 form of the older LAN example. The
+`FORMALYS_MODE=tls` setting of 0.30 is gone; 1.0 is always HTTPS.
 
 ```bash
-tailscale serve --bg --https=443 http://127.0.0.1:18080
-tailscale serve status
-```
-
-Use `tailscale serve reset` to remove the published listener.
-
-**What is checked.** The same `Host` and `Origin` rules as in Recipe A, with
-`<machine>.<tailnet>.ts.net` as the expected name. Access is limited by the
-tailnet, and ACLs can restrict it further to named users or devices.
-
-**Verify.** From the server, check the local listener with the tailnet name
-as `Host`:
-
-```bash
-curl -sS -H 'Host: <machine>.<tailnet>.ts.net' http://127.0.0.1:18080/api/context
-```
-
-From another tailnet device, check the published name:
-
-```bash
-curl -sS https://<machine>.<tailnet>.ts.net/api/context
-```
-
-If the second check is refused, first confirm the `Host` value that Tailscale
-sends to the local listener, then compare it with the stored origin. Do not add
-forwarded-host headers to work around it, because Formalys ignores them.
-
-## Recipe C: Caddy on the same server
-
-Caddy terminates HTTPS for the public name and obtains the certificate itself.
-The public name must resolve to the server, and ports 80 and 443 must
-reach Caddy for the certificate challenge.
-
-**1. Start Formalys in proxy mode.**
-
-```bash
-FORMALYS_ORIGIN=https://forms.example.com \
-FORMALYS_MODE=proxy \
-FORMALYS_LISTEN=127.0.0.1:18080 \
-./formalys-home init
-./formalys-home start
-```
-
-**2. Write the Caddyfile.**
-
-```text
-forms.example.com {
-	reverse_proxy 127.0.0.1:18080
-}
-```
-
-Keep the default `Host` header. Do not add `header_up Host`. Caddy passes the
-original host name to the upstream by default, and Formalys needs it to match
-the stored origin.
-
-**3. Validate and reload Caddy.**
-
-```bash
-caddy validate --config /etc/caddy/Caddyfile
-sudo systemctl reload caddy
-```
-
-**What is checked.** The same `Host` and `Origin` rules as in Recipe A. Caddy
-adds forwarding headers, and Formalys ignores them. Caddy does not add
-authentication. Add an access layer, such as a Caddy `basic_auth` or an identity
-proxy, if you need one in front of the sign-in page.
-
-**Verify.**
-
-```bash
-curl -sS -H 'Host: forms.example.com' http://127.0.0.1:18080/api/context
-curl -sS https://forms.example.com/api/context
-```
-
-The second command must return the same JSON as in Recipe A.
-
-## Direct HTTPS on a LAN address
-
-For users on the same local network, the Home launcher can serve HTTPS on a
-LAN address in TLS mode. This needs no proxy, but the listener is reachable by
-every device that can route to it.
-
-```bash
+FORMALYS_INSTANCE=records \
+FORMALYS_ENV=DEV \
 FORMALYS_ORIGIN=https://forms.lan.example:8443 \
-FORMALYS_MODE=tls \
 FORMALYS_LISTEN=192.168.1.20:8443 \
 ./formalys-home init
 ./formalys-home start
 ```
 
-- The origin port is 8443, and the listen address is the LAN address, so the
-  launcher passes `--listen` to `serve`.
-- The certificate is issued by the local CA in `tls/ca.crt` for the origin
-  name only. Make the name resolve to the LAN address, and install only
-  `tls/ca.crt` in the browser profile that tests the studio.
-- Certificate verification must stay on for every client. Do not use
-  `curl -k` or a browser option that ignores certificate errors.
+- The origin port (8443) and the listen port must match what the users type.
+  The listen address must be an address of this machine.
+- Each client must resolve `forms.lan.example` to `192.168.1.20` and must trust
+  `tls/ca.crt` from the state directory, obtained through a trusted channel.
+- Keep certificate verification on for every client. Do not use `curl -k` or a
+  browser option that ignores certificate errors.
 
-The same `serve --listen` option is available in the web binary for other
-deployments. Use it only with a certificate that clients already trust.
+## Tailscale
 
-## Moving an existing instance to a new origin
+The 0.30 Tailscale recipe used `tailscale serve` to forward to a plain-HTTP
+proxy listener. That listener does not exist in 1.0, and the 1.0 kits do not
+include a Tailscale recipe. Do not copy the 0.30 steps.
 
-Use `move-origin` when the public name changes, for example from the test
-name to `forms.example.com`. It only changes the stored origin of a stopped
-instance.
+*Not documented for 1.0.* If you want to try it, `tailscale serve` must connect
+to Formalys over HTTPS and trust the kit's CA, and the tailnet name must be the
+origin. This was not tested.
 
-What it does:
+## Moving the origin
 
-- Rebinds the database identity to the new origin.
-- Revokes every active session, so everyone signs in again.
-- Leaves every access key valid. Users sign in with their existing keys.
-- Keeps the mode and listen address unchanged.
-- In TLS mode, when the host name changes, regenerates the local CA and
-  certificate. Reinstall the new `tls/ca.crt` on every client.
-- Does not change the database schema.
+The Home kit has a `move-origin NEW` command, and the Compose kit runs it through
+its entrypoint. Facts from `deploy/home/formalys-home`:
 
-A backup taken before the move still carries the old origin. `verify-backup`
-and `recover` still accept it (instance and environment must match) and print a
-note. A recovered copy keeps the old origin: run `formalys-web origin-move` on
-that copy before serving it.
+- It works only on a stopped instance and only when the new origin differs from
+  the current one.
+- It writes the new origin into the database identity record and the ready
+  marker, then stores it in `config`.
+- When the origin changes, the launcher refuses a start whose `FORMALYS_ORIGIN`
+  differs from the stored origin, and says to use `move-origin`.
 
-**Native launcher.**
+*Not tested:* the effect on sessions, the local CA and the browser trust. Make a
+backup before the move (`./formalys-home backup`), and check the new origin with
+the verify steps above.
 
-```bash
-./formalys-home stop
-./formalys-home status
-./formalys-home backup
-# FORMALYS_ORIGIN may be unset, the current origin or the new origin.
-./formalys-home move-origin https://forms.example.com
-./formalys-home start
-./formalys-home status
-```
-
-The launcher refuses `move-origin` while the server is running. During the
-move, `FORMALYS_ORIGIN` may hold either the current or the new origin. The new
-config is staged as `config.new` and replaces `config` only after the database
-has moved.
-
-**Compose kit.** The container's environment always carries `FORMALYS_ORIGIN`
-from `.env`. Edit `.env` before or after the move; it must hold the new origin
-before the next `up`.
+Compose kit: stop the service, set `FORMALYS_ORIGIN` in `.env` to the new value,
+run `move-origin` in a one-off container, then start the service again:
 
 ```bash
-docker compose -p formalys-home stop formalys
-# Edit .env: FORMALYS_ORIGIN=https://forms.example.com (before or after the move)
-docker compose -p formalys-home run --rm --no-deps formalys move-origin https://forms.example.com
-docker compose -p formalys-home up -d --wait
+docker compose stop formalys
+docker compose run --rm --no-deps formalys move-origin https://forms.example.com
+docker compose up -d --wait
 ```
 
-If `.env` still holds the old origin at `up`, the start is refused because the
-stored origin and the environment differ. Correct `.env` and retry.
+## Several instances on one server
 
-The web binary has the same operation for a stopped database. Its arguments
-are `origin-move DB INSTANCE ENV CURRENT_ORIGIN NEW_ORIGIN`. The binary does
-not check for a running server; the launcher and the Compose entrypoint do.
+One machine can run more than one instance, for example DEV and PROD. Each
+instance has its own name, environment, origin, listen address, state directory,
+database, keys and backups. Instances do not share sessions or data.
 
-## Several instances on one server (0.30.0)
-
-One machine can run more than one Formalys instance, for example DEV, UAT and
-PROD. Each instance has its own origin, listen port, state directory, database,
-keys, backups and, if you publish it, its own tunnel or ingress rule. Instances
-do not share sessions or data.
-
-Two settings are chosen at `init` and stored in the state's `config` file:
-
-- `FORMALYS_INSTANCE` is the instance name: 1 to 48 characters, first `a` to
-  `z`, then `a` to `z`, `0` to `9`, `_` or `-`. The default is `home`.
-- `FORMALYS_ENV` is `DEV`, `UAT` or `PROD`. The default is `DEV`.
-
-Neither can be changed after init, and there is no command to move an
-instance to another name or environment. Later commands with a different value
-stop with an error. Re-running `init` without `FORMALYS_INSTANCE` keeps the
-stored instance. Choose both before the first start.
-
-### Worked example
-
-| Instance | Environment | Origin | Listen address | Default state directory (native) |
-|---|---|---|---|---|
-| `dev` | `DEV` | `https://dev.forms.example.com` | `127.0.0.1:18081` | `$HOME/.local/share/formalys-dev` |
-| `uat` | `UAT` | `https://uat.forms.example.com` | `127.0.0.1:18082` | `$HOME/.local/share/formalys-uat` |
-| `prod` | `PROD` | `https://forms.example.com` | `127.0.0.1:18083` | `$HOME/.local/share/formalys-prod` |
-
-Each instance runs in proxy mode. Each hostname points at its own listen port
-through its own tunnel or ingress rule.
-
-**Native launcher.** One kit folder can serve all three instances, because
-each instance keeps its state in its own directory. Every command for an
-instance other than `home` needs that instance's `FORMALYS_INSTANCE` (or
-`FORMALYS_HOME`). Without it, the launcher reads the `home` state directory. One
-simple way is an env file per instance, which stays out of git:
-
-```bash
-# dev.env
-export FORMALYS_INSTANCE=dev
-export FORMALYS_ENV=DEV
-export FORMALYS_ORIGIN=https://dev.forms.example.com
-export FORMALYS_MODE=proxy
-export FORMALYS_LISTEN=127.0.0.1:18081
-```
-
-Load each file in its own subshell, so values do not leak between instances:
-
-```bash
-cd /path/to/kit
-(. ./dev.env && ./formalys-home init && ./formalys-home start && ./formalys-home status)
-(. ./uat.env && ./formalys-home init && ./formalys-home start && ./formalys-home status)
-(. ./prod.env && ./formalys-home init && ./formalys-home start && ./formalys-home status)
-```
-
-Later commands (`stop`, `backup`, `status`) use the same subshell pattern.
-
-**Compose kit.** Use one copy of the kit folder per instance, each with its own
-`.env`. The Compose project, and with it the `state` volume, defaults to
-`formalys-<FORMALYS_INSTANCE>`, so different instance names never share a
-project. Set `FORMALYS_PROJECT` only to override that name. Each copy that runs
-its own tunnel needs its own `FORMALYS_TUNNEL_METRICS_PORT` (default `20241`),
-because every `cloudflared` uses the host network.
-
-```dotenv
-# formalys-compose-dev/.env   (project: formalys-dev)
-FORMALYS_INSTANCE=dev
-FORMALYS_ENV=DEV
-FORMALYS_ORIGIN=https://dev.forms.example.com
-FORMALYS_MODE=proxy
-FORMALYS_LISTEN=127.0.0.1:18081
-TUNNEL_TOKEN=<token of the dev tunnel>
-FORMALYS_TUNNEL_METRICS_PORT=20241
-```
-
-Start it from inside that copy:
-
-```bash
-cd formalys-compose-dev
-docker compose up -d --build --wait
-```
-
-Compose reads the project name from `.env`, so `-p` is not needed. If you
-pass `-p`, it must equal `formalys-<instance>` (or your `FORMALYS_PROJECT`).
-`-p formalys-home` is correct for the default instance `home`.
-
-Keep `FORMALYS_INSTANCE` and `FORMALYS_ENV` in every `.env`. Compose always
-passes them to the container. A `.env` without them falls back to `home` and
-`DEV`, and the start is refused for an instance stored under another name.
-
-The Compose kits use host networking, so each copy needs its own
-`FORMALYS_LISTEN` port.
-
-**Tunnel options.** Choose one of these.
-
-- **One tunnel per instance.** Create one Cloudflare Tunnel per instance, and
-  give each kit copy its own `TUNNEL_TOKEN`. Start each copy with
-  `docker compose --profile tunnel up -d --wait`. Each public hostname points at
-  its own listen address, for example `http://127.0.0.1:18081`. Native: run
-  `TUNNEL_TOKEN=... cloudflared tunnel run` once per instance.
-- **One `cloudflared` with several ingress rules.** Create one tunnel, add a DNS
-  route for each hostname (`cloudflared tunnel route dns <tunnel> <hostname>`),
-  and run a single `cloudflared` on the machine. Kit copies then do not use
-  `--profile tunnel`. A locally managed tunnel reads its rules from a config
-  file such as this one:
-
-  ```yaml
-  # /etc/cloudflared/config.yml
-  tunnel: <TUNNEL-UUID>
-  credentials-file: /etc/cloudflared/<TUNNEL-UUID>.json
-
-  ingress:
-    - hostname: dev.forms.example.com
-      service: http://127.0.0.1:18081
-    - hostname: uat.forms.example.com
-      service: http://127.0.0.1:18082
-    - hostname: forms.example.com
-      service: http://127.0.0.1:18083
-    - service: http_status:404
-  ```
-
-  Run it with `cloudflared tunnel --config /etc/cloudflared/config.yml run`.
-  The last rule must be the catch-all. A tunnel started with a token takes its
-  rules from the Cloudflare dashboard instead, so the file does not apply there.
-
-Whichever option you choose, put Cloudflare Access on each hostname, not only
-on the first one.
-
-**Verify each instance.** Check the public name of each instance. Each must
-return its own instance and environment:
-
-```bash
-curl -sS https://dev.forms.example.com/api/context
-curl -sS https://uat.forms.example.com/api/context
-curl -sS https://forms.example.com/api/context
-```
-
-For example, the DEV check returns
-`{"env":"DEV","instance":"dev","origin":"https://dev.forms.example.com"}`.
-
-Check the local listener of one instance with its own `Host`, and a `Host`
-that belongs to another instance. The second request must return `403`:
-
-```bash
-curl -sS -H 'Host: uat.forms.example.com' http://127.0.0.1:18082/api/context
-curl -sS -o /dev/null -w '%{http_code}\n' -H 'Host: uat.forms.example.com' http://127.0.0.1:18081/api/context
-```
-
-Native: `(. ./dev.env && ./formalys-home status)`. Compose: `docker compose ps`
-must show the service as healthy in that copy.
-
-**What each environment allows.** `FORMALYS_ENV` sets which rules apply to an
-instance. It does not change how the instance is reached. In `DEV` people with
-Designer rights change tables, forms, scripts and reports. In `UAT` and `PROD`
-the Designer cannot edit them. They arrive as a package made in `DEV`.
-
-**Checklist for each instance.**
-
-- A public name that no other instance uses. Its origin matches that name exactly.
-- A listen port on `127.0.0.1` that no other instance uses. If the port is
-  busy, `start` stops with the message "another instance may use it".
-- Its own state directory. Two instances must never share a state directory or
-  a Compose project. `init` refuses a state directory that belongs to another
-  instance when `FORMALYS_INSTANCE` names a different one.
-- Its own designer key. Each instance creates its key at `init`. Keep the key
-  file in that instance's state, and do not copy key files between instances.
-- Its own backups. Run `backup` for each instance, and run `verify-backup` and
-  `recover` with that instance's settings. A backup from one instance does not
-  verify against another.
-- Its own tunnel token or ingress rule, and its own Cloudflare Access
-  application.
-- The environment chosen at `init`, recorded before the first start.
+- `FORMALYS_INSTANCE` and `FORMALYS_ENV` are chosen at `init` and stored. They
+  cannot be changed later. Each instance keeps its own state directory
+  (`FORMALYS_HOME` for the Home kit).
+- Each instance needs its own public name and origin, its own listen port on
+  `127.0.0.1` (or another address of the host) and its own tunnel or proxy rule.
+- Compose kit: the project and volume are named `formalys-<instance>` by default
+  (`FORMALYS_PROJECT` overrides it), so instances do not share a volume. Use one
+  copy of the kit folder per instance with its own `.env`. Each copy running
+  `cloudflared` needs its own `FORMALYS_TUNNEL_METRICS_PORT`, because each one
+  uses host networking.
+- Home kit: keep each instance's settings in its own environment (for example one
+  file per instance, loaded in its own subshell). *Not tested for 1.0.*
+- Give each instance its own Cloudflare Access application, or a tailnet ACL that
+  names it. Do not protect only the first hostname.
+- Back up and verify each instance with its own settings. A backup from one
+  instance does not verify against another.
 
 ## Login limit and exposure
 
-The login endpoint allows 20 failed attempts per minute for the whole
-instance. Behind a proxy the server cannot tell clients apart (it never trusts
-`X-Forwarded-*`), so the limit is global. From 0.29 a correct key always signs
-in, even while the limit is reached; only wrong keys get `429`. Keys are random
-256-bit values, so the limit is not what protects them. Add rate limiting at
-the edge (Cloudflare WAF rules, Cloudflare Access, Tailscale ACLs or a Caddy
-rate-limit module) if you need to slow down noisy clients.
+Password sign-in is limited per source, and the limit is applied to the pair of
+email and client address (`docs/instance-contract.md`):
 
-`serve-proxy` closes a connection that has not sent a complete first request
-within 10 seconds, the same as `serve`.
+- A source (an IPv4 address, or an IPv6 /64) has its own progressive delay. A
+  locked or delayed source is refused without hashing.
+- A correct password from an address that has not failed is not refused because
+  of failures from other addresses.
+- Password hashing is bounded: one source may have 16 hashes running or queued.
+  A full queue answers `busy`. Signed-in people have their own slot for changing a
+  password or confirming a link.
+- Behind a proxy without `FORMALYS_TRUSTED_PROXY` and the client address header,
+  every visitor has the proxy's address. The per-source limit then no longer
+  separates visitors. Set the trusted proxy pair.
+- Many sources at once can still fill the hashing queue. Add rate limiting at the
+  edge (Cloudflare WAF rules, Cloudflare Access, Tailscale ACLs or a rate-limit
+  module of the proxy) if you need it.
+
+*Not tested:* the delay values and the `busy` response under load.
 
 ## Checklist
 
-- The public origin has no port when it is served on 443, and it matches the
-  name users type.
-- `FORMALYS_MODE=proxy` and `FORMALYS_LISTEN` is a loopback address on a port
-  of 1024 or higher.
-- The proxy forwards `Host` unchanged, and the browser sees HTTPS.
-- Cloudflare Access or Tailscale ACLs restrict who can reach the name.
-- `.env` holds no real secret in git, and `TUNNEL_TOKEN` is a secret.
+- The origin matches the public name exactly and has no port of `443`.
+- `FORMALYS_LISTEN` is a loopback address (or the LAN address you intend) on a
+  port of 1024 or more.
+- The proxy or tunnel connects over HTTPS and trusts the kit's CA. Verification
+  stays on.
+- The proxy sends the public `Host` unchanged.
+- If a proxy is in front, `FORMALYS_TRUSTED_PROXY` and
+  `FORMALYS_CLIENT_ADDRESS_HEADER` are both set, and the header is replaced by the
+  proxy.
+- Cloudflare Access or Tailscale ACLs restrict who can reach each public name.
+- `.env` is not committed, and `TUNNEL_TOKEN` is treated as a secret.
+- Backups are made with the instance stopped, and each instance has its own.
 - Your synthetic-data limits still apply: no customer records and no real
   credentials.
