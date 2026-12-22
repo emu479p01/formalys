@@ -460,3 +460,61 @@ async fn the_stored_value_is_ciphertext_after_a_named_write() {
     assert!(stored.starts_with("v1:"));
     assert!(!stored.contains("rotated-999"));
 }
+
+#[tokio::test]
+async fn a_change_of_a_function_with_named_fields_is_high_risk_and_names_them() {
+    let (_dir, app, owner, _id) = site_with_functions("secret-preview").await;
+    grant(&app, &owner, READ, "SALES_Customer", "secret").await;
+    let snapshot = send(
+        &app,
+        "GET",
+        "/api/designer/snapshot",
+        None,
+        Some(&owner),
+        None,
+    )
+    .await
+    .json();
+    let change = json!({
+        "version": 1,
+        "baseRevision": snapshot["revision"],
+        "source": "designer",
+        "operations": [{
+            "op": "upsert",
+            "kind": "function",
+            "name": READ,
+            "artifact": function(READ, "return { changed: true };"),
+        }]
+    });
+    let preview = send(
+        &app,
+        "POST",
+        "/api/designer/change-sets/validate",
+        Some(change),
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(
+        preview.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&preview.body)
+    );
+    let body = preview.json();
+    let diff = body["diff"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["name"] == READ)
+        .expect("function diff");
+    assert_eq!(diff["highRisk"], true);
+    let warned = body["warnings"].as_array().unwrap().iter().any(|item| {
+        item["code"] == "secret_field_function"
+            && item["message"]
+                .as_str()
+                .unwrap()
+                .contains("SALES_Customer.secret")
+    });
+    assert!(warned, "{body}");
+}
