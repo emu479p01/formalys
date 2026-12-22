@@ -7,7 +7,7 @@ license = "MIT AND OFL-1.1"
 
 [dependencies]
 harfrust = "0.16"
-krilla = { version = "0.8", default-features = false }
+krilla = { version = "0.8", default-features = false, features = ["raster-images"] }
 serde = { version = "1", features = ["derive"] }
 unicode-linebreak = "0.1"
 unicode-segmentation = "1"
