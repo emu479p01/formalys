@@ -214,7 +214,7 @@ const ROUTES: &[RouteDecl] = &[
         AccessClass::AppDesign,
     ),
     built("GET", "/api/attachments/{table}/{id}", AccessClass::AppData),
-    pending(
+    built(
         "GET",
         "/api/data-entities/{name}/export",
         AccessClass::AppData,
@@ -346,17 +346,17 @@ const ROUTES: &[RouteDecl] = &[
         "/api/attachments/{attachmentId}",
         AccessClass::AppData,
     ),
-    pending(
+    built(
         "POST",
         "/api/data-entities/{name}/import/preview",
         AccessClass::AppData,
     ),
-    pending(
+    built(
         "POST",
         "/api/data-entities/{name}/import/commit",
         AccessClass::AppData,
     ),
-    pending(
+    built(
         "GET",
         "/api/data-entities/jobs/{jobId}/errors",
         AccessClass::AppData,

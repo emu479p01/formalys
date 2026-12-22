@@ -204,7 +204,7 @@ pub fn guard_zip(
 /// First worksheet of an XLSX file. Header names are the non-empty cells of
 /// row 1; data starts at row 2 and blank rows are skipped.
 pub fn parse_xlsx(bytes: Vec<u8>) -> Result<Parsed, FileError> {
-    use calamine::{Data, Reader, Xlsx, open_workbook_from_rs};
+    use calamine::{Reader, Xlsx, open_workbook_from_rs};
     guard_zip(
         &bytes,
         XLSX_ENTRY_LIMIT,
@@ -223,6 +223,12 @@ pub fn parse_xlsx(bytes: Vec<u8>) -> Result<Parsed, FileError> {
             "The workbook has too many cells".into(),
         ));
     }
+    parse_range(&range)
+}
+
+/// Header row and data rows of one worksheet range.
+pub fn parse_range(range: &calamine::Range<calamine::Data>) -> Result<Parsed, FileError> {
+    use calamine::Data;
     let mut rows = range.rows();
     let Some(header) = rows.next() else {
         return Ok(Parsed::default());
@@ -590,6 +596,12 @@ pub fn read_zip_entries(
             .by_index(index)
             .map_err(|_| FileError::Format("Invalid ZIP archive".into()))?;
         let name = entry.name().to_string();
+        if entry
+            .unix_mode()
+            .is_some_and(|mode| mode & 0o170000 == 0o120000)
+        {
+            return Err(FileError::Format("ZIP links are not allowed".into()));
+        }
         if !seen.insert(name.clone()) {
             return Err(FileError::Format("Duplicate ZIP entry".into()));
         }
@@ -707,6 +719,11 @@ pub fn finish_job(
     Ok(())
 }
 
+/// Marks a job the caller has just claimed as running in this process.
+pub fn mark_running(id: &str) {
+    with_running(|set| set.insert(id.to_string()));
+}
+
 /// Jobs left running by a previous process become failed. Jobs running in this process are left alone.
 pub fn recover_jobs(db: &Connection) -> Result<usize, DataError> {
     let running: Vec<String> = {
@@ -776,4 +793,619 @@ mod tests {
             assert_eq!(days_from_civil(y, m, d), days);
         }
     }
+}
+
+// ----- Data entities ----------------------------------------------------------
+
+/// A line of a data entity, as declared in its metadata.
+#[derive(Debug, Clone)]
+pub struct EntityLine {
+    pub name: String,
+    pub table: String,
+    pub parent: String,
+    pub fields: Vec<String>,
+    pub keys: Vec<String>,
+}
+
+/// A data entity: one root table, its business key, and its lines.
+#[derive(Debug, Clone)]
+pub struct EntityDef {
+    pub name: String,
+    pub root: String,
+    pub business_key: Vec<String>,
+    pub fields: Vec<String>,
+    pub lines: Vec<EntityLine>,
+}
+
+fn names(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn entity_def(registry: &Registry, name: &str) -> Option<EntityDef> {
+    let meta = registry.data_entity(name)?;
+    let lines = meta
+        .lines
+        .clone()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|line| {
+            Some(EntityLine {
+                name: line.get("name")?.as_str()?.to_string(),
+                table: line.get("table")?.as_str()?.to_string(),
+                parent: line
+                    .get("parentReference")
+                    .and_then(Value::as_str)
+                    .unwrap_or("id")
+                    .to_string(),
+                fields: names(line.get("fields")),
+                keys: names(line.get("lineKeys")),
+            })
+        })
+        .collect();
+    Some(EntityDef {
+        name: meta.name.clone(),
+        root: meta.root_table.clone(),
+        business_key: meta.business_key.clone(),
+        fields: meta.fields.clone(),
+        lines,
+    })
+}
+
+/// Field metadata for a list of names, skipping names the table does not have
+/// and encrypted fields, which never leave the database in clear text.
+fn plain_fields(table: &TableMeta, wanted: &[&str]) -> Vec<FieldMeta> {
+    let mut out: Vec<FieldMeta> = Vec::new();
+    for name in wanted {
+        if out.iter().any(|field| field.name == *name) {
+            continue;
+        }
+        if let Some(field) = table.fields.iter().find(|field| field.name == *name)
+            && !field.is_encrypted()
+        {
+            out.push(field.clone());
+        }
+    }
+    out
+}
+
+/// Root sheet: business key first, then the entity's other fields.
+pub fn root_columns(def: &EntityDef, root: &TableMeta) -> Vec<FieldMeta> {
+    let wanted: Vec<&str> = def
+        .business_key
+        .iter()
+        .chain(def.fields.iter())
+        .map(String::as_str)
+        .collect();
+    plain_fields(root, &wanted)
+}
+
+/// Line sheet: the business key (for matching), then the line's fields.
+pub fn line_columns(
+    def: &EntityDef,
+    line: &EntityLine,
+    root: &TableMeta,
+    table: &TableMeta,
+) -> Vec<FieldMeta> {
+    let mut out = plain_fields(
+        root,
+        &def.business_key
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+    );
+    let line_fields = plain_fields(
+        table,
+        &line.fields.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    out.extend(line_fields);
+    out
+}
+
+/// A raw export value, as Emu writes entity files: stored values, not labels.
+pub fn raw_cell(value: Option<&Value>) -> Cell {
+    match value {
+        None | Some(Value::Null) => Cell::Empty,
+        Some(Value::Bool(flag)) => Cell::Number(if *flag { "1" } else { "0" }.into()),
+        Some(Value::Number(number)) => Cell::Number(number.to_string()),
+        Some(Value::String(text)) if text.is_empty() => Cell::Empty,
+        Some(Value::String(text)) => Cell::Text(text.clone()),
+        Some(other) => Cell::Text(other.to_string()),
+    }
+}
+
+/// Entity CSV cell: a leading apostrophe escape first, then the formula rule (`apostrophe-v1`).
+pub fn entity_csv_text(cell: &Cell) -> String {
+    match cell {
+        Cell::Text(text) => {
+            let escaped = if text.trim_start().starts_with('\'') {
+                format!("'{text}")
+            } else {
+                text.clone()
+            };
+            safe_text(&escaped)
+        }
+        other => other.text(),
+    }
+}
+
+/// One page of an entity export: root rows and, per line, the rows of those roots.
+pub struct EntityPage {
+    pub fetched: usize,
+    pub headers: Vec<Vec<Cell>>,
+    /// Per line: (index of the header in this page, cells of the line row).
+    pub lines: Vec<Vec<(usize, Vec<Cell>)>>,
+}
+
+/// Reads one page of root rows and their line rows through the engine.
+/// The caller must have checked read access to every table of the entity.
+pub fn export_page(
+    engine: &Engine<'_>,
+    def: &EntityDef,
+    offset: i64,
+    header_columns: &[FieldMeta],
+    line_columns_for: &[Vec<FieldMeta>],
+) -> Result<EntityPage, DataError> {
+    let root_query = ListQuery {
+        limit: PAGE_ROWS,
+        offset,
+        sort: Some("id".into()),
+        search: None,
+        lookup: false,
+        filters: Vec::new(),
+    };
+    let (records, _) = engine.list(&def.root, &root_query)?;
+    let mut page = EntityPage {
+        fetched: records.len(),
+        headers: Vec::new(),
+        lines: vec![Vec::new(); def.lines.len()],
+    };
+    for (header_index, record) in records.iter().enumerate() {
+        let header: Vec<Cell> = header_columns
+            .iter()
+            .map(|field| raw_cell(record.get(&field.name)))
+            .collect();
+        let key_cells: Vec<Cell> = def
+            .business_key
+            .iter()
+            .map(|key| {
+                header_columns
+                    .iter()
+                    .position(|field| &field.name == key)
+                    .map(|index| header[index].clone())
+                    .unwrap_or(Cell::Empty)
+            })
+            .collect();
+        let id = record.get("id").and_then(Value::as_i64).unwrap_or(0);
+        for (index, line) in def.lines.iter().enumerate() {
+            let columns = &line_columns_for[index];
+            let mut offset = 0;
+            loop {
+                let query = ListQuery {
+                    limit: PAGE_ROWS,
+                    offset,
+                    sort: Some("id".into()),
+                    search: None,
+                    lookup: false,
+                    filters: vec![(line.parent.clone(), "eq".into(), id.to_string())],
+                };
+                let (rows, _) = engine.list(&line.table, &query)?;
+                let fetched = rows.len() as i64;
+                for row in &rows {
+                    let mut cells: Vec<Cell> = key_cells.clone();
+                    // Key columns come first and are the business key, then the line fields.
+                    for field in columns.iter().skip(def.business_key.len()) {
+                        cells.push(raw_cell(row.get(&field.name)));
+                    }
+                    page.lines[index].push((header_index, cells));
+                }
+                offset += fetched;
+                if fetched < PAGE_ROWS {
+                    break;
+                }
+            }
+        }
+        page.headers.push(header);
+    }
+    Ok(page)
+}
+
+/// A staged document of an entity import, after parsing and before commit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Source {
+    pub name: String,
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<Cell>>,
+}
+
+fn cell_json(cell: &Cell) -> Value {
+    match cell {
+        Cell::Empty => Value::Null,
+        Cell::Text(text) => serde_json::json!({"t": text}),
+        Cell::Number(text) => serde_json::json!({"n": text}),
+        Cell::Bool(flag) => serde_json::json!({"b": flag}),
+        Cell::Date(text) => serde_json::json!({"d": text}),
+        Cell::DateTime(text) => serde_json::json!({"dt": text}),
+    }
+}
+
+fn cell_from_json(value: &Value) -> Option<Cell> {
+    if value.is_null() {
+        return Some(Cell::Empty);
+    }
+    let object = value.as_object()?;
+    let (kind, inner) = object.iter().next()?;
+    Some(match (kind.as_str(), inner) {
+        ("t", Value::String(text)) => Cell::Text(text.clone()),
+        ("n", Value::String(text)) => Cell::Number(text.clone()),
+        ("b", Value::Bool(flag)) => Cell::Bool(*flag),
+        ("d", Value::String(text)) => Cell::Date(text.clone()),
+        ("dt", Value::String(text)) => Cell::DateTime(text.clone()),
+        _ => return None,
+    })
+}
+
+/// Staged file content: `{ "entity": ..., "sources": [{ name, columns, rows }] }`.
+pub fn staged_json(entity: &str, sources: &[Source]) -> Value {
+    serde_json::json!({
+        "entity": entity,
+        "sources": sources.iter().map(|source| serde_json::json!({
+            "name": source.name,
+            "columns": source.columns,
+            "rows": source.rows.iter().map(|row| row.iter().map(cell_json).collect::<Vec<_>>()).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
+    })
+}
+
+pub fn read_staged(value: &Value) -> Option<Vec<Source>> {
+    value
+        .get("sources")?
+        .as_array()?
+        .iter()
+        .map(|source| {
+            let rows = source
+                .get("rows")?
+                .as_array()?
+                .iter()
+                .map(|row| {
+                    row.as_array()?
+                        .iter()
+                        .map(cell_from_json)
+                        .collect::<Option<Vec<Cell>>>()
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Some(Source {
+                name: source.get("name")?.as_str()?.to_string(),
+                columns: names(source.get("columns")),
+                rows,
+            })
+        })
+        .collect()
+}
+
+/// Entity package: manifest and one CSV per sheet, read with path and size limits.
+pub fn read_entity_package(bytes: &[u8], entity: &str) -> Result<Vec<Source>, FileError> {
+    const MAX_ENTRIES: usize = 64;
+    const MAX_ENTRY: u64 = 64 * MB;
+    const MAX_TOTAL: u64 = 256 * MB;
+    let entries = read_zip_entries(bytes, MAX_ENTRIES, MAX_ENTRY, MAX_TOTAL, |name| {
+        name == "manifest.json" || name.to_ascii_lowercase().ends_with(".csv")
+    })
+    .map_err(|error| match error {
+        FileError::Format(_) => FileError::Format("Invalid ZIP archive".into()),
+        other => other,
+    })?;
+    for (name, _) in &entries {
+        if !safe_entry_name(name) {
+            return Err(FileError::Invalid(
+                "CSV package contains an unsafe file path".into(),
+            ));
+        }
+    }
+    let manifest_bytes = entries
+        .iter()
+        .find(|(name, _)| name == "manifest.json")
+        .map(|(_, data)| data.clone())
+        .ok_or_else(|| FileError::Format("CSV package is missing manifest.json".into()))?;
+    if manifest_bytes.len() as u64 > MB {
+        return Err(FileError::TooLarge(
+            "CSV package manifest is too large".into(),
+        ));
+    }
+    let manifest: Value = serde_json::from_slice(&manifest_bytes)
+        .map_err(|_| FileError::Format("CSV package manifest is invalid".into()))?;
+    let mismatch =
+        || FileError::Format("CSV package manifest does not match this Data Entity".into());
+    let object = manifest.as_object().ok_or_else(mismatch)?;
+    if object.get("format").and_then(Value::as_str) != Some("emuframework-data-entity")
+        || object.get("schemaVersion").and_then(Value::as_i64) != Some(1)
+        || object.get("entity").and_then(Value::as_str) != Some(entity)
+    {
+        return Err(mismatch());
+    }
+    let sources = object
+        .get("sources")
+        .and_then(Value::as_array)
+        .ok_or_else(mismatch)?;
+    let escape_v1 = object.get("cellEscape").and_then(Value::as_str) == Some("apostrophe-v1");
+    let mut out = Vec::new();
+    for source in sources {
+        let name = source
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or_else(mismatch)?;
+        let file = source
+            .get("file")
+            .and_then(Value::as_str)
+            .ok_or_else(mismatch)?;
+        let base = file.rsplit(['/', '\\']).next().unwrap_or("");
+        if base != file || !file.to_ascii_lowercase().ends_with(".csv") {
+            return Err(mismatch());
+        }
+        let (_, data) = entries
+            .iter()
+            .find(|(entry, _)| entry == file)
+            .ok_or_else(|| FileError::Format(format!("CSV package is missing source '{name}'")))?;
+        let mut parsed = parse_csv(data)?;
+        for row in &mut parsed.rows {
+            for cell in row.iter_mut() {
+                if let Cell::Text(text) = cell {
+                    *text = unescape_text(text, escape_v1);
+                }
+            }
+        }
+        out.push(Source {
+            name: name.to_string(),
+            columns: parsed.columns,
+            rows: parsed.rows,
+        });
+    }
+    Ok(out)
+}
+
+/// Names inside a package must be plain file names: no paths, no parent references.
+pub fn safe_entry_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.contains(['/', '\\'])
+        && !name.contains("..")
+        && !name.starts_with('.')
+        && name.bytes().all(|b| b.is_ascii_graphic())
+}
+
+/// Reads an XLSX workbook with every sheet named in `wanted`. A missing sheet is absent from the result.
+pub fn read_xlsx_sheets(bytes: Vec<u8>, wanted: &[String]) -> Result<Vec<Source>, FileError> {
+    use calamine::{Reader, Xlsx, open_workbook_from_rs};
+    guard_zip(
+        &bytes,
+        XLSX_ENTRY_LIMIT,
+        XLSX_EXPANDED_LIMIT,
+        XLSX_MAX_RATIO,
+    )?;
+    let mut workbook: Xlsx<_> = open_workbook_from_rs(Cursor::new(bytes))
+        .map_err(|_| FileError::Format("Not a valid .xlsx workbook".into()))?;
+    let mut out = Vec::new();
+    for name in wanted {
+        let Ok(range) = workbook.worksheet_range(name) else {
+            continue;
+        };
+        let (height, width) = (range.height(), range.width());
+        if height.saturating_mul(width) > XLSX_CELL_LIMIT {
+            return Err(FileError::TooLarge(
+                "The workbook has too many cells".into(),
+            ));
+        }
+        let parsed = parse_range(&range)?;
+        out.push(Source {
+            name: name.clone(),
+            columns: parsed.columns,
+            rows: parsed.rows,
+        });
+    }
+    Ok(out)
+}
+
+/// Sheet name → sheet cells, as Emu's XLSX entity import reads them.
+pub fn sheet_name_for(line_name: &str) -> String {
+    line_name.chars().take(31).collect()
+}
+
+/// Entity XLSX export: `Header` plus one sheet per line.
+pub fn write_entity_xlsx(sheets: &[Sheet]) -> Result<Vec<u8>, FileError> {
+    write_xlsx(sheets)
+}
+
+/// One exported source: a sheet name, its columns and its rows.
+pub type EntitySource = (String, Vec<String>, Vec<Vec<Cell>>);
+
+/// Entity CSV ZIP export: `Header.csv`, one CSV per line, and `manifest.json`.
+pub fn write_entity_zip(
+    entity: &str,
+    exported_at: &str,
+    sources: &[EntitySource],
+) -> Result<Vec<u8>, FileError> {
+    let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut manifest_sources = Vec::new();
+    for (name, columns, rows) in sources {
+        let file = format!("{name}.csv");
+        let mut out = Vec::from("\u{feff}".as_bytes());
+        {
+            let mut writer = csv::Writer::from_writer(&mut out);
+            writer
+                .write_record(columns.iter().map(|column| safe_text(column)))
+                .map_err(|_| FileError::Invalid("The package could not be written".into()))?;
+            for row in rows {
+                writer
+                    .write_record(row.iter().map(entity_csv_text))
+                    .map_err(|_| FileError::Invalid("The package could not be written".into()))?;
+            }
+            writer
+                .flush()
+                .map_err(|_| FileError::Invalid("The package could not be written".into()))?;
+        }
+        entries.push((file.clone(), out));
+        manifest_sources.push(serde_json::json!({"name": name, "file": file}));
+    }
+    let manifest = serde_json::json!({
+        "format": "emuframework-data-entity",
+        "schemaVersion": 1,
+        "cellEscape": "apostrophe-v1",
+        "entity": entity,
+        "exportedAt": exported_at,
+        "sources": manifest_sources,
+    });
+    entries.push((
+        "manifest.json".into(),
+        serde_json::to_vec_pretty(&manifest)
+            .map_err(|_| FileError::Invalid("The package could not be written".into()))?,
+    ));
+    write_zip(&entries)
+}
+
+/// The result of importing one document.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct DocumentOutcome {
+    pub inserted: i64,
+    pub updated: i64,
+    pub line_inserted: i64,
+    pub line_updated: i64,
+}
+
+/// Field values for one row, coerced to the table's field types. Columns that are
+/// not in `allowed` are ignored. A value that cannot be stored is an error.
+pub fn row_values(
+    table: &TableMeta,
+    columns: &[String],
+    cells: &[Cell],
+    allowed: &[String],
+) -> Result<serde_json::Map<String, Value>, String> {
+    let mut out = serde_json::Map::new();
+    for (index, column) in columns.iter().enumerate() {
+        if !allowed.iter().any(|name| name == column) {
+            continue;
+        }
+        let Some(field) = table.fields.iter().find(|field| &field.name == column) else {
+            continue;
+        };
+        let cell = cells.get(index).cloned().unwrap_or(Cell::Empty);
+        out.insert(column.clone(), coerce(field, &cell)?);
+    }
+    Ok(out)
+}
+
+fn key_filters(keys: &[(String, Value)]) -> Vec<(String, String, String)> {
+    keys.iter()
+        .map(|(field, value)| {
+            let text = match value {
+                Value::String(text) => text.clone(),
+                other => other.to_string(),
+            };
+            (field.clone(), "eq".to_string(), text)
+        })
+        .collect()
+}
+
+fn find_first(
+    engine: &Engine<'_>,
+    table: &str,
+    keys: &[(String, Value)],
+) -> Result<Option<Record>, DataError> {
+    let query = ListQuery {
+        limit: 1,
+        offset: 0,
+        sort: Some("id".into()),
+        search: None,
+        lookup: false,
+        filters: key_filters(keys),
+    };
+    Ok(engine.list(table, &query)?.0.into_iter().next())
+}
+
+/// Writes one document: the root found by business key is updated, or created;
+/// each line is updated by its parent and line keys, or created. Runs inside the
+/// caller's transaction, so the document is all or nothing.
+pub fn import_document(
+    engine: &Engine<'_>,
+    def: &EntityDef,
+    header: &serde_json::Map<String, Value>,
+    lines: &[(EntityLine, Vec<serde_json::Map<String, Value>>)],
+) -> Result<DocumentOutcome, DataError> {
+    let mut outcome = DocumentOutcome::default();
+    let mut keys = Vec::new();
+    for key in &def.business_key {
+        match header.get(key) {
+            Some(value) if !value.is_null() && value.as_str() != Some("") => {
+                keys.push((key.clone(), value.clone()));
+            }
+            _ => {
+                return Err(DataError::Invalid(format!(
+                    "Header business key '{key}' is required"
+                )));
+            }
+        }
+    }
+    let root_id = match find_first(engine, &def.root, &keys)? {
+        Some(existing) => {
+            let id = existing.get("id").and_then(Value::as_i64).unwrap_or(0);
+            let mut body = header.clone();
+            body.insert(
+                "sys_version".into(),
+                existing.get("sys_version").cloned().unwrap_or(json!(1)),
+            );
+            engine.update(&def.root, id, &Value::Object(body))?;
+            outcome.updated += 1;
+            id
+        }
+        None => {
+            let created = engine.create(&def.root, &Value::Object(header.clone()))?;
+            outcome.inserted += 1;
+            created.get("id").and_then(Value::as_i64).unwrap_or(0)
+        }
+    };
+    for (line, rows) in lines {
+        for row in rows {
+            let mut line_keys = Vec::new();
+            for key in &line.keys {
+                match row.get(key) {
+                    Some(value) if !value.is_null() && value.as_str() != Some("") => {
+                        line_keys.push((key.clone(), value.clone()));
+                    }
+                    _ => {
+                        return Err(DataError::Invalid(format!(
+                            "{} line key '{key}' is required",
+                            line.name
+                        )));
+                    }
+                }
+            }
+            let mut filters = vec![(line.parent.clone(), json!(root_id))];
+            filters.extend(line_keys.iter().cloned());
+            match find_first(engine, &line.table, &filters)? {
+                Some(existing) => {
+                    let id = existing.get("id").and_then(Value::as_i64).unwrap_or(0);
+                    let mut body = row.clone();
+                    body.insert(line.parent.clone(), json!(root_id));
+                    body.insert(
+                        "sys_version".into(),
+                        existing.get("sys_version").cloned().unwrap_or(json!(1)),
+                    );
+                    engine.update(&line.table, id, &Value::Object(body))?;
+                    outcome.line_updated += 1;
+                }
+                None => {
+                    let mut body = row.clone();
+                    body.insert(line.parent.clone(), json!(root_id));
+                    engine.create(&line.table, &Value::Object(body))?;
+                    outcome.line_inserted += 1;
+                }
+            }
+        }
+    }
+    Ok(outcome)
 }

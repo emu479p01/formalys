@@ -34,6 +34,16 @@ pub fn router() -> Router<AppState> {
         .route("/api/attachments/{attachmentId}/preview", get(preview))
         .route("/api/attachments/{attachmentId}", delete(delete_attachment))
         .route("/api/data/{table}/export", get(export_table))
+        .route("/api/data-entities/{name}/export", get(export_entity))
+        .route(
+            "/api/data-entities/{name}/import/preview",
+            post(entity_preview).layer(DefaultBodyLimit::max(IMPORT_BODY_LIMIT)),
+        )
+        .route(
+            "/api/data-entities/{name}/import/commit",
+            post(entity_commit),
+        )
+        .route("/api/data-entities/jobs/{jobId}/errors", get(entity_errors))
         .route(
             "/api/data/{table}/import/preview",
             post(import_preview).layer(DefaultBodyLimit::max(IMPORT_BODY_LIMIT)),
@@ -999,4 +1009,730 @@ async fn import_commit(
         "skipped": failed.len(),
         "failed": failed,
     })))
+}
+
+// ----- Data entities ---------------------------------------------------------
+
+use crate::data::exchange::{EntityDef, Source};
+
+fn jobs_dir(state: &AppState) -> std::path::PathBuf {
+    state.instance.state_dir.join("jobs")
+}
+
+/// Staged previews last 24 hours; error files 7 days. Interrupted entity jobs fail.
+fn cleanup_entity_jobs(db: &rusqlite::Connection, jobs: &std::path::Path) -> Result<(), DataError> {
+    let now = files::now_secs();
+    xch::recover_jobs(db)?;
+    let mut stmt = db
+        .prepare(
+            "SELECT jobId, inputPath, resultPath, status, createdAt, modifiedAt FROM FW_DataJob
+             WHERE type = 'entity-import' AND (inputPath IS NOT NULL OR resultPath IS NOT NULL)",
+        )
+        .map_err(|_| DataError::Internal)?;
+    type JobRow = (String, Option<String>, Option<String>, String, i64, i64);
+    let rows: Vec<JobRow> = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+            ))
+        })
+        .map_err(|_| DataError::Internal)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(|_| DataError::Internal)?;
+    for (id, input, result, status, created, modified) in rows {
+        if input.is_some() && status == "staged" && created < now - 86_400 {
+            db.execute(
+                "UPDATE FW_DataJob SET status = 'expired', modifiedAt = ?2 WHERE jobId = ?1",
+                rusqlite::params![id, now],
+            )
+            .map_err(|_| DataError::Internal)?;
+            let _ = std::fs::remove_file(jobs.join(format!("{id}.json")));
+            db.execute(
+                "UPDATE FW_DataJob SET inputPath = NULL WHERE jobId = ?1",
+                [&id],
+            )
+            .map_err(|_| DataError::Internal)?;
+        } else if input.is_some() && status != "staged" && status != "running" {
+            let _ = std::fs::remove_file(jobs.join(format!("{id}.json")));
+            db.execute(
+                "UPDATE FW_DataJob SET inputPath = NULL WHERE jobId = ?1",
+                [&id],
+            )
+            .map_err(|_| DataError::Internal)?;
+        }
+        if result.is_some() && modified < now - 7 * 86_400 {
+            let _ = std::fs::remove_file(jobs.join(format!("{id}-errors.csv")));
+            db.execute(
+                "UPDATE FW_DataJob SET resultPath = NULL WHERE jobId = ?1",
+                [&id],
+            )
+            .map_err(|_| DataError::Internal)?;
+        }
+    }
+    Ok(())
+}
+
+/// The entity's definition, or the same 404 as an unknown name.
+fn entity_of(engine: &Engine<'_>, name: &str) -> Result<EntityDef, DataError> {
+    xch::entity_def(engine.registry, name).ok_or(DataError::NotFound)
+}
+
+/// Read access to every table of the entity, checked before any row is read.
+fn entity_access(engine: &Engine<'_>, def: &EntityDef, op: DataOp) -> Result<(), DataError> {
+    engine.enter(&def.root, op)?;
+    for line in &def.lines {
+        engine.enter(&line.table, op)?;
+    }
+    Ok(())
+}
+
+async fn export_entity(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(name): Path<String>,
+    Query(params): Query<HashMap<String, String>>,
+) -> ApiResult<Response> {
+    if params.get("preflight").is_some_and(|value| value == "1") {
+        let probe = name.clone();
+        let truncated = with_engine(&state, caller, move |engine, _| {
+            let def = entity_of(engine, &probe)?;
+            entity_access(engine, &def, DataOp::Read)?;
+            let probe_query = ListQuery {
+                limit: 1,
+                offset: 0,
+                sort: None,
+                search: None,
+                lookup: false,
+                filters: Vec::new(),
+            };
+            engine.exists_beyond(&def.root, &probe_query, xch::EXPORT_CAP as f64)
+        })
+        .await?;
+        return Ok(Json(json!({ "truncated": truncated, "cap": xch::EXPORT_CAP })).into_response());
+    }
+    let mut sources: Vec<xch::EntitySource> = Vec::new();
+    let mut header_count = 0;
+    let mut truncated = false;
+    let mut offset = 0;
+    loop {
+        let page_name = name.clone();
+        let (page, header_names, line_names) =
+            with_engine(&state, caller.clone(), move |engine, _| {
+                let def = entity_of(engine, &page_name)?;
+                entity_access(engine, &def, DataOp::Read)?;
+                let root_meta = engine
+                    .registry
+                    .table(&def.root)
+                    .ok_or(DataError::NotFound)?;
+                let headers = xch::root_columns(&def, root_meta);
+                let mut line_columns = Vec::new();
+                for line in &def.lines {
+                    let table = engine
+                        .registry
+                        .table(&line.table)
+                        .ok_or(DataError::NotFound)?;
+                    line_columns.push(xch::line_columns(&def, line, root_meta, table));
+                }
+                let page = xch::export_page(engine, &def, offset, &headers, &line_columns)?;
+                let header_names: Vec<String> =
+                    headers.iter().map(|field| field.name.clone()).collect();
+                let line_names: Vec<(String, Vec<String>)> = def
+                    .lines
+                    .iter()
+                    .zip(line_columns.iter())
+                    .map(|(line, columns)| {
+                        (
+                            line.name.clone(),
+                            columns.iter().map(|field| field.name.clone()).collect(),
+                        )
+                    })
+                    .collect();
+                Ok((page, header_names, line_names))
+            })
+            .await?;
+        let fetched = page.fetched as i64;
+        if sources.is_empty() {
+            sources.push(("Header".into(), header_names, Vec::new()));
+            for (line_name, columns) in &line_names {
+                sources.push((line_name.clone(), columns.clone(), Vec::new()));
+            }
+        }
+        let room = xch::EXPORT_CAP.saturating_sub(header_count);
+        let keep = page.headers.len().min(room);
+        if page.headers.len() > room {
+            truncated = true;
+        }
+        sources[0].2.extend(page.headers.into_iter().take(keep));
+        for (index, rows) in page.lines.into_iter().enumerate() {
+            sources[index + 1].2.extend(
+                rows.into_iter()
+                    .filter(|(header, _)| *header < keep)
+                    .map(|(_, cells)| cells),
+            );
+        }
+        header_count += keep;
+        if truncated || fetched < xch::PAGE_ROWS {
+            break;
+        }
+        offset += fetched;
+    }
+    let xlsx = params.get("format").is_none_or(|value| value != "csv");
+    let stamp = format_stamp(files::now_secs());
+    let entity = name.clone();
+    let (body, mime, extension) = tokio::task::spawn_blocking(move || {
+        if xlsx {
+            let sheets: Vec<xch::Sheet> = sources
+                .iter()
+                .map(|(sheet, columns, rows)| {
+                    (xch::sheet_name_for(sheet), columns.clone(), rows.clone())
+                })
+                .collect();
+            xch::write_entity_xlsx(&sheets).map(|bytes| {
+                (
+                    bytes,
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    "xlsx",
+                )
+            })
+        } else {
+            xch::write_entity_zip(&entity, &stamp, &sources)
+                .map(|bytes| (bytes, "application/zip", "zip"))
+        }
+    })
+    .await
+    .map_err(|_| ApiError::internal())?
+    .map_err(file_error)?;
+    let mut response = attachment(body, mime, &format!("{name}.{extension}"));
+    if truncated {
+        response
+            .headers_mut()
+            .insert("x-emu-export-truncated", HeaderValue::from_static("50000"));
+    }
+    Ok(response)
+}
+
+/// An ISO 8601 UTC stamp for export manifests.
+fn format_stamp(secs: i64) -> String {
+    let (year, month, day) = xch::civil_from_days(secs.div_euclid(86_400));
+    let rem = secs.rem_euclid(86_400);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.000Z",
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
+    )
+}
+
+/// The sheets or package sources an upload carries, for this entity.
+async fn parse_entity_upload(def: EntityDef, upload: Upload) -> ApiResult<Vec<Source>> {
+    let lower = upload.filename.to_ascii_lowercase();
+    let wanted: Vec<String> = std::iter::once("Header".to_string())
+        .chain(def.lines.iter().map(|line| xch::sheet_name_for(&line.name)))
+        .collect();
+    tokio::task::spawn_blocking(move || {
+        if lower.ends_with(".xls") {
+            Err(FileError::Format(
+                "Legacy .xls files are not supported; use .xlsx".into(),
+            ))
+        } else if lower.ends_with(".xlsx") {
+            let sources = xch::read_xlsx_sheets(upload.bytes, &wanted)?;
+            if sources.iter().any(|source| source.name == "Header") {
+                Ok(sources)
+            } else {
+                Err(FileError::Invalid(
+                    "Workbook is missing the Header sheet".into(),
+                ))
+            }
+        } else if lower.ends_with(".zip") {
+            xch::read_entity_package(&upload.bytes, &def.name)
+        } else {
+            Err(FileError::Format(
+                "Upload an .xlsx workbook or a CSV ZIP package".into(),
+            ))
+        }
+    })
+    .await
+    .map_err(|_| ApiError::internal())?
+    .map_err(file_error)
+}
+
+/// Permission for an import: create and update on every table of the entity, checked up front.
+fn entity_write_access(engine: &Engine<'_>, def: &EntityDef) -> Result<(), DataError> {
+    let tables =
+        std::iter::once(def.root.as_str()).chain(def.lines.iter().map(|line| line.table.as_str()));
+    for table in tables {
+        if !xch::may_write(engine, table) {
+            engine.enter(table, DataOp::Create)?;
+            return Err(DataError::Forbidden);
+        }
+    }
+    Ok(())
+}
+
+async fn entity_preview(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(name): Path<String>,
+    mut multipart: Multipart,
+) -> ApiResult<Json<Value>> {
+    let check = name.clone();
+    let def = with_engine(&state, caller.clone(), move |engine, _| {
+        let def = entity_of(engine, &check)?;
+        entity_write_access(engine, &def)?;
+        Ok(def)
+    })
+    .await?;
+    let upload = read_upload(&mut multipart).await?;
+    if upload.bytes.is_empty() {
+        return Err(ApiError::invalid("missing_file", "No file uploaded"));
+    }
+    let sources = parse_entity_upload(def.clone(), upload).await?;
+    let documents = sources
+        .iter()
+        .find(|source| source.name == "Header")
+        .map(|source| source.rows.len())
+        .unwrap_or(0);
+    let sample: Vec<Value> = sources
+        .iter()
+        .find(|source| source.name == "Header")
+        .map(|header| {
+            header
+                .rows
+                .iter()
+                .take(10)
+                .map(|row| {
+                    Value::Object(
+                        header
+                            .columns
+                            .iter()
+                            .zip(row.iter())
+                            .map(|(column, cell)| (column.clone(), json!(cell.text())))
+                            .collect(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let summary: Vec<Value> = sources
+        .iter()
+        .map(|source| json!({"name": source.name, "rows": source.rows.len()}))
+        .collect();
+    let jobs = jobs_dir(&state);
+    let staged_value = xch::staged_json(&def.name, &sources);
+    let id = files::new_id();
+    let path = jobs.join(format!("{id}.json"));
+    let write_path = path.clone();
+    let bytes = serde_json::to_vec(&staged_value).map_err(|_| ApiError::internal())?;
+    tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+        std::fs::create_dir_all(write_path.parent().unwrap_or(&jobs))?;
+        std::fs::write(&write_path, bytes)
+    })
+    .await
+    .map_err(|_| ApiError::internal())?
+    .map_err(|_| ApiError::internal())?;
+    let actor = caller.email.clone();
+    let entity = def.name.clone();
+    let stored_id = id.clone();
+    let stored_path = path.to_string_lossy().into_owned();
+    state
+        .db(move |db| {
+            cleanup_entity_jobs(db, &jobs_dir_for(&stored_path)).map_err(map_error)?;
+            db.execute(
+                "INSERT INTO FW_DataJob(jobId, type, entityName, status, requestedBy, inputPath, createdAt, modifiedAt)
+                 VALUES(?1, 'entity-import', ?2, 'staged', ?3, ?4, ?5, ?5)",
+                rusqlite::params![stored_id, entity, actor, stored_path, files::now_secs()],
+            )
+            .map(|_| ())
+            .map_err(|_| ApiError::internal())
+        })
+        .await?;
+    Ok(Json(json!({
+        "previewId": id,
+        "entity": def.name,
+        "documents": documents,
+        "sources": summary,
+        "sample": sample,
+    })))
+}
+
+/// The jobs directory that holds a staged file.
+fn jobs_dir_for(path: &str) -> std::path::PathBuf {
+    std::path::Path::new(path)
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_default()
+}
+
+/// Imports one staged entity preview. Each document is one transaction; a
+/// failed document is recorded in the error file and rolled back on its own.
+async fn entity_commit(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(name): Path<String>,
+    body: Option<Json<Value>>,
+) -> ApiResult<Json<Value>> {
+    let gone = || ApiError::new(StatusCode::GONE, "gone", "Import preview is unavailable");
+    let preview_id = body
+        .as_ref()
+        .and_then(|Json(value)| value.get("previewId"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if !files::valid_id(&preview_id) {
+        return Err(gone());
+    }
+    let check = name.clone();
+    let def = with_engine(&state, caller.clone(), move |engine, _| {
+        let def = entity_of(engine, &check)?;
+        entity_write_access(engine, &def)?;
+        Ok(def)
+    })
+    .await?;
+    let actor = caller.email.clone();
+    let claim_id = preview_id.clone();
+    let claim_name = name.clone();
+    let input = state
+        .db(move |db| {
+            let row: Option<(String, Option<String>)> = db
+                .query_row(
+                    "SELECT status, inputPath FROM FW_DataJob
+                     WHERE jobId = ?1 AND type = 'entity-import' AND entityName = ?2 AND requestedBy = ?3",
+                    rusqlite::params![claim_id, claim_name, actor],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .ok();
+            let Some((status, Some(input))) = row else {
+                return Err(gone());
+            };
+            if status != "staged" {
+                return Err(gone());
+            }
+            let claimed = db
+                .execute(
+                    "UPDATE FW_DataJob SET status = 'running', modifiedAt = ?2 WHERE jobId = ?1 AND status = 'staged'",
+                    rusqlite::params![claim_id, files::now_secs()],
+                )
+                .map_err(|_| ApiError::internal())?;
+            if claimed != 1 {
+                return Err(gone());
+            }
+            xch::mark_running(&claim_id);
+            Ok(input)
+        })
+        .await?;
+    let job = preview_id.clone();
+    let jobs = jobs_dir_for(&input);
+    let input_path = std::path::PathBuf::from(&input);
+    let staged_text = tokio::task::spawn_blocking(move || std::fs::read(&input_path))
+        .await
+        .map_err(|_| ApiError::internal())?;
+    let staged = staged_text
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|value| xch::read_staged(&value));
+    let Some(sources) = staged else {
+        finish_entity_job(
+            &state,
+            &job,
+            "failed",
+            None,
+            Some("The staged file could not be read"),
+            None,
+        )
+        .await?;
+        return Err(ApiError::internal());
+    };
+    let header = sources
+        .iter()
+        .find(|source| source.name == "Header")
+        .cloned()
+        .unwrap_or(Source {
+            name: "Header".into(),
+            columns: Vec::new(),
+            rows: Vec::new(),
+        });
+    let root_meta_fields = def.clone();
+    let prepared = with_engine(&state, caller.clone(), move |engine, _| {
+        let root = engine
+            .registry
+            .table(&root_meta_fields.root)
+            .ok_or(DataError::NotFound)?;
+        let allowed: Vec<String> = xch::root_columns(&root_meta_fields, root)
+            .into_iter()
+            .map(|field| field.name)
+            .collect();
+        let mut documents = Vec::new();
+        for (index, cells) in header.rows.iter().enumerate() {
+            let key_text: Vec<String> = root_meta_fields
+                .business_key
+                .iter()
+                .map(|key| {
+                    header
+                        .columns
+                        .iter()
+                        .position(|column| column == key)
+                        .and_then(|position| cells.get(position))
+                        .map(Cell::text)
+                        .unwrap_or_default()
+                })
+                .collect();
+            let key = root_meta_fields
+                .business_key
+                .iter()
+                .zip(key_text.iter())
+                .map(|(field, value)| format!("{field}={value}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            let header_values = xch::row_values(root, &header.columns, cells, &allowed);
+            let mut line_values = Vec::new();
+            let mut error = None;
+            match header_values {
+                Err(message) => error = Some(message),
+                Ok(values) => {
+                    for line in &root_meta_fields.lines {
+                        let Some(source) = sources
+                            .iter()
+                            .find(|source| source.name == xch::sheet_name_for(&line.name))
+                        else {
+                            continue;
+                        };
+                        let line_table = engine
+                            .registry
+                            .table(&line.table)
+                            .ok_or(DataError::NotFound)?;
+                        let line_allowed: Vec<String> = line
+                            .fields
+                            .iter()
+                            .filter(|field| {
+                                line_table
+                                    .fields
+                                    .iter()
+                                    .any(|item| &item.name == *field && !item.is_encrypted())
+                            })
+                            .cloned()
+                            .collect();
+                        let mut rows = Vec::new();
+                        for row in &source.rows {
+                            let matches = root_meta_fields
+                                .business_key
+                                .iter()
+                                .zip(key_text.iter())
+                                .all(|(field, wanted)| {
+                                    source
+                                        .columns
+                                        .iter()
+                                        .position(|column| column == field)
+                                        .and_then(|position| row.get(position))
+                                        .map(Cell::text)
+                                        .unwrap_or_default()
+                                        == *wanted
+                                });
+                            if matches {
+                                match xch::row_values(
+                                    line_table,
+                                    &source.columns,
+                                    row,
+                                    &line_allowed,
+                                ) {
+                                    Ok(value) => rows.push(value),
+                                    Err(message) => {
+                                        error = Some(message);
+                                    }
+                                }
+                            }
+                        }
+                        line_values.push((line.clone(), rows));
+                    }
+                    if error.is_none() {
+                        documents.push((index, key.clone(), Ok((values, line_values))));
+                        continue;
+                    }
+                }
+            }
+            documents.push((index, key, Err(error.unwrap_or_default())));
+        }
+        Ok(documents)
+    })
+    .await?;
+    let mut totals = xch::DocumentOutcome::default();
+    let mut failures: Vec<(usize, String, String)> = Vec::new();
+    let mut documents_ok = 0_usize;
+    for chunk in prepared.chunks(20) {
+        let batch: Vec<_> = chunk.to_vec();
+        let root_def = def.clone();
+        let results = with_engine(&state, caller.clone(), move |engine, conn| {
+            let mut out = Vec::new();
+            for (index, key, document) in batch {
+                match document {
+                    Err(message) => out.push((index, key, Err(message))),
+                    Ok((values, lines)) => {
+                        let result = crate::data::tx::nested(conn, |_| {
+                            xch::import_document(engine, &root_def, &values, &lines)
+                        });
+                        out.push(match result {
+                            Ok(outcome) => (index, key, Ok(outcome)),
+                            Err(error) => (index, key, Err(error.message().to_string())),
+                        });
+                    }
+                }
+            }
+            Ok(out)
+        })
+        .await?;
+        for (index, key, result) in results {
+            match result {
+                Ok(outcome) => {
+                    documents_ok += 1;
+                    totals.inserted += outcome.inserted;
+                    totals.updated += outcome.updated;
+                    totals.line_inserted += outcome.line_inserted;
+                    totals.line_updated += outcome.line_updated;
+                }
+                Err(message) => failures.push((index, key, message)),
+            }
+        }
+    }
+    let _ = documents_ok;
+    let error_file = if failures.is_empty() {
+        None
+    } else {
+        let mut writer = csv::Writer::from_writer(Vec::new());
+        writer
+            .write_record(["document", "key", "error"])
+            .map_err(|_| ApiError::internal())?;
+        for (index, key, message) in &failures {
+            writer
+                .write_record([
+                    (index + 1).to_string(),
+                    xch::safe_text(key),
+                    xch::safe_text(message),
+                ])
+                .map_err(|_| ApiError::internal())?;
+        }
+        let bytes = writer.into_inner().map_err(|_| ApiError::internal())?;
+        let path = jobs.join(format!("{job}-errors.csv"));
+        let target = path.clone();
+        tokio::task::spawn_blocking(move || std::fs::write(&target, bytes))
+            .await
+            .map_err(|_| ApiError::internal())?
+            .map_err(|_| ApiError::internal())?;
+        Some(path.to_string_lossy().into_owned())
+    };
+    let summary = json!({
+        "inserted": totals.inserted,
+        "updated": totals.updated,
+        "linesInserted": totals.line_inserted,
+        "linesUpdated": totals.line_updated,
+        "failed": failures.len(),
+    });
+    finish_entity_job(
+        &state,
+        &job,
+        "completed",
+        Some(&summary),
+        None,
+        error_file.as_deref(),
+    )
+    .await?;
+    let error_link =
+        (!failures.is_empty()).then(|| format!("/api/data-entities/jobs/{job}/errors"));
+    Ok(Json(json!({
+        "jobId": job,
+        "inserted": totals.inserted,
+        "updated": totals.updated,
+        "linesInserted": totals.line_inserted,
+        "linesUpdated": totals.line_updated,
+        "failed": failures.len(),
+        "errorFile": error_link,
+    })))
+}
+
+/// Ends an entity job, removes its staged input, and records the error file path.
+async fn finish_entity_job(
+    state: &AppState,
+    job: &str,
+    status: &str,
+    summary: Option<&Value>,
+    error: Option<&str>,
+    result: Option<&str>,
+) -> ApiResult<()> {
+    let id = job.to_string();
+    let status = status.to_string();
+    let summary = summary.cloned();
+    let error = error.map(str::to_string);
+    let result = result.map(str::to_string);
+    let jobs = jobs_dir(state);
+    state
+        .db(move |db| {
+            xch::finish_job(db, &id, &status, summary.as_ref(), error.as_deref())
+                .map_err(map_error)?;
+            db.execute(
+                "UPDATE FW_DataJob SET resultPath = ?2, inputPath = NULL WHERE jobId = ?1",
+                rusqlite::params![id, result],
+            )
+            .map_err(|_| ApiError::internal())?;
+            let _ = std::fs::remove_file(jobs.join(format!("{id}.json")));
+            Ok(())
+        })
+        .await
+}
+
+async fn entity_errors(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(job_id): Path<String>,
+) -> ApiResult<Response> {
+    let missing = || {
+        ApiError::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "Error file was not found",
+        )
+    };
+    if !files::valid_id(&job_id) {
+        return Err(missing());
+    }
+    let actor = caller.email.clone();
+    let id = job_id.clone();
+    let jobs = jobs_dir(&state);
+    let has_file = state
+        .db(move |db| {
+            cleanup_entity_jobs(db, &jobs).map_err(map_error)?;
+            let result: Option<String> = db
+                .query_row(
+                    "SELECT resultPath FROM FW_DataJob WHERE jobId = ?1 AND requestedBy = ?2 AND type = 'entity-import'",
+                    rusqlite::params![id, actor],
+                    |row| row.get(0),
+                )
+                .ok()
+                .flatten();
+            Ok(result.is_some())
+        })
+        .await?;
+    if !has_file {
+        return Err(missing());
+    }
+    let path = jobs_dir(&state).join(format!("{job_id}-errors.csv"));
+    let bytes = tokio::task::spawn_blocking(move || std::fs::read(path))
+        .await
+        .map_err(|_| ApiError::internal())?
+        .map_err(|_| ApiError::internal())?;
+    let mut response = Response::new(Body::from(bytes.clone()));
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/csv; charset=utf-8"),
+    );
+    headers.insert(header::CONTENT_LENGTH, HeaderValue::from(bytes.len()));
+    if let Ok(value) =
+        HeaderValue::from_str(&format!("attachment; filename=\"{job_id}-errors.csv\""))
+    {
+        headers.insert(header::CONTENT_DISPOSITION, value);
+    }
+    Ok(response)
 }
