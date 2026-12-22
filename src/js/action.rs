@@ -299,6 +299,9 @@ impl Host for ActionHost<'_> {
                 ));
             }
             drop(db);
+            if op == "http" {
+                return super::http_service::request(params, worker.remaining_time());
+            }
             return Err(ScriptError::new(
                 "ScriptUnsupportedError",
                 "Service unavailable",

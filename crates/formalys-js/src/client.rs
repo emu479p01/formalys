@@ -215,6 +215,12 @@ impl Worker {
         !self.dead
     }
 
+    pub fn remaining_time(&self) -> Duration {
+        self.running.as_ref().map_or(Duration::ZERO, |request| {
+            request.deadline.saturating_duration_since(Instant::now())
+        })
+    }
+
     pub fn actions(&self) -> &[String] {
         &self.actions
     }
