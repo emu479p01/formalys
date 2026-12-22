@@ -208,7 +208,7 @@ export function renderReportDesigner({ draft, store, readOnly = false, onChange 
     }
 
     const step = snapEnabled ? snapStepPt : 0;
-    const yOffset = Math.min(Math.max(0, (band.height || 40) - 20), band.elements.length * 6);
+    const yOffset = band.elements.reduce((maxY, item) => Math.max(maxY, (Number(item.y) || 0) + (Number(item.height) || 0) + 4), 0);
     const id = nextElementId(kind);
     let elem;
     if (kind === 'text') {

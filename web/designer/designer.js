@@ -1710,10 +1710,10 @@ function mountDesignerArea(container, context) {
     if (!state.designerArtifactLabels) state.designerArtifactLabels = new Map();
     const map = state.designerArtifactLabels;
     map.clear();
-    for (const entry of store.entries || []) {
+    for (const entry of store.artifacts || []) {
       const a = entry?.artifact;
-      if (a?.kind && a?.name && a?.label) {
-        map.set(`${a.kind}:${a.name}`, a.label);
+      if (entry?.kind && entry?.name && a?.label) {
+        map.set(`${entry.kind}:${entry.name}`, a.label);
       }
     }
     if (route.area === 'designer' && route.params?.kind && route.params?.name) {
