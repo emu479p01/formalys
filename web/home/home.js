@@ -23,8 +23,9 @@ export function canImportPackage(user, meta) {
 
 function openImportPackageModal({ onImported, notify }) {
   const errorHost = el('div');
-  const previewHost = el('div');
+  const previewHost = el('div', { className: 'form-stack' });
   let previewData = null;
+  let highRiskConfirmed = false;
   let closeModal = () => {};
 
   const setErr = (msg) => {
@@ -36,9 +37,23 @@ function openImportPackageModal({ onImported, notify }) {
     id: 'import-pkg-file',
     type: 'file',
     className: 'input',
-    accept: '.json,.zip,.emupkg,application/json,application/zip',
+    accept: '.json,.zip,.emupkg,.emuapp.json,.emumodel.json,application/json,application/zip',
     'data-testid': 'import-pkg-file',
   });
+
+  const needsHighRiskCheck = (data) => {
+    if (!data) return false;
+    const diff = Array.isArray(data.diff) ? data.diff : [];
+    return Boolean(data.destructive || diff.some((d) => d.highRisk === true));
+  };
+
+  const syncApplyEnabled = () => {
+    if (!previewData || previewData.valid === false || !previewData.previewId) {
+      applyBtn.disabled = true;
+      return;
+    }
+    applyBtn.disabled = needsHighRiskCheck(previewData) && !highRiskConfirmed;
+  };
 
   const applyBtn = el('button', {
     type: 'button',
@@ -48,24 +63,22 @@ function openImportPackageModal({ onImported, notify }) {
     text: t('ui.home.importApplyBtn'),
     onClick: async () => {
       if (!previewData?.previewId) return;
+      const hasHighRisk = needsHighRiskCheck(previewData);
+      if (hasHighRisk && !highRiskConfirmed) return;
       setErr('');
       applyBtn.disabled = true;
       try {
-        const hasHighRisk = Boolean(
-          previewData.destructive ||
-          (Array.isArray(previewData.diff) && previewData.diff.some((d) => d.highRisk === true)),
-        );
         await api.post('/api/designer/change-sets/apply', {
           previewId: previewData.previewId,
           confirmation: true,
-          confirmHighRisk: hasHighRisk,
+          confirmHighRisk: hasHighRisk && highRiskConfirmed,
         });
         closeModal('applied');
         notify('success', t('ui.home.importApplied'));
         await onImported();
       } catch (err) {
         setErr(err instanceof ApiError ? err.message : String(err));
-        applyBtn.disabled = false;
+        syncApplyEnabled();
       }
     },
   });
@@ -79,6 +92,7 @@ function openImportPackageModal({ onImported, notify }) {
       setErr('');
       clearNode(previewHost);
       previewData = null;
+      highRiskConfirmed = false;
       applyBtn.disabled = true;
       const file = fileInput.files?.[0];
       if (!file) {
@@ -91,20 +105,93 @@ function openImportPackageModal({ onImported, notify }) {
         form.append('file', file);
         const result = await api.postForm('/api/designer/packages/import/preview', form);
         previewData = result;
-        const diffCount = Array.isArray(result?.diff) ? result.diff.length : 0;
+        const diff = Array.isArray(result?.diff) ? result.diff : [];
+        const effects = Array.isArray(result?.schemaEffects) ? result.schemaEffects : [];
+        const valid = result?.valid !== false;
+
         previewHost.appendChild(
           renderBanner({
-            type: result?.valid === false ? 'warning' : 'info',
-            text: t('ui.home.importPreviewSummary', { count: diffCount }),
+            type: valid ? 'info' : 'warning',
+            text: t('ui.home.importPreviewSummary', { count: diff.length }),
           }),
         );
-        if (Array.isArray(result?.diff) && result.diff.length > 0) {
-          const list = el('ul', { className: 'nav-list' }, result.diff.slice(0, 20).map((d) =>
-            el('li', { className: 'mono', text: `${d.op} ${d.kind} ${d.name}` }),
-          ));
-          previewHost.appendChild(list);
+
+        const diags = Array.isArray(result?.diagnostics) ? result.diagnostics : [];
+        const regErrs = Array.isArray(result?.registryErrors) ? result.registryErrors : [];
+        if (diags.length > 0 || regErrs.length > 0) {
+          previewHost.appendChild(
+            el('ul', { className: 'review-error-list' }, [
+              ...diags.map((d) => el('li', { text: `${d.path || '/'}: ${d.message || d.code}` })),
+              ...regErrs.map((e) => el('li', { text: `${e.name || ''}: ${e.error}` })),
+            ]),
+          );
         }
-        applyBtn.disabled = result?.valid === false || !result?.previewId;
+
+        if (diff.length > 0) {
+          previewHost.appendChild(
+            el('div', { className: 'table-scroll' }, [
+              el('table', { className: 'data-table', 'data-testid': 'home-pkg-diff-table' }, [
+                el('thead', null, el('tr', null, [
+                  el('th', { text: t('ui.designer.review.colOp') }),
+                  el('th', { text: t('ui.designer.review.colKind') }),
+                  el('th', { text: t('ui.designer.review.colName') }),
+                  el('th', { text: t('ui.designer.review.colRisk') }),
+                ])),
+                el('tbody', null, diff.slice(0, 50).map((d) =>
+                  el('tr', null, [
+                    el('td', { text: d.op || '' }),
+                    el('td', { text: d.kind || '' }),
+                    el('td', { className: 'mono', text: d.name || '' }),
+                    el('td', null, el('span', {
+                      className: d.highRisk ? 'badge badge-warning' : 'badge badge-neutral',
+                      text: d.highRisk ? t('ui.designer.review.riskHigh') : t('ui.designer.review.riskStandard'),
+                    })),
+                  ]),
+                )),
+              ]),
+            ]),
+          );
+        }
+
+        if (effects.length > 0) {
+          previewHost.appendChild(
+            el('div', { className: 'review-section' }, [
+              el('h3', { className: 'review-subheading', text: t('ui.designer.review.effectsHeading') }),
+              el('ul', { className: 'review-list' }, effects.map((eff) =>
+                el('li', { className: 'review-list-row' }, [
+                  el('span', { className: eff.type === 'orphan-table' ? 'badge badge-danger' : 'badge badge-owner', text: eff.type }),
+                  el('span', { className: 'mono', text: eff.target }),
+                ]),
+              )),
+            ]),
+          );
+        }
+
+        if (valid && result.destructive) {
+          previewHost.appendChild(
+            renderBanner({ type: 'warning', text: t('ui.designer.review.destructiveBanner') }),
+          );
+        }
+
+        if (valid && needsHighRiskCheck(result)) {
+          const cb = el('input', {
+            type: 'checkbox',
+            checked: false,
+            'data-testid': 'home-pkg-confirm-high-risk',
+            onChange: () => {
+              highRiskConfirmed = cb.checked;
+              syncApplyEnabled();
+            },
+          });
+          previewHost.appendChild(
+            el('label', { className: 'checkbox-row high-risk-confirm-box' }, [
+              cb,
+              t('ui.designer.review.highRiskCheck'),
+            ]),
+          );
+        }
+
+        syncApplyEnabled();
       } catch (err) {
         setErr(err instanceof ApiError ? err.message : String(err));
       } finally {
