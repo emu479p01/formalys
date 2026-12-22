@@ -8,6 +8,7 @@ pub mod crypto;
 pub mod drafts;
 pub mod exchange;
 pub mod files;
+pub mod gates;
 pub mod grants;
 pub mod hooks;
 pub mod orphans;
