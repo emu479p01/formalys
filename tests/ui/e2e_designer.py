@@ -271,6 +271,7 @@ def run_all_tests():
             page.click('[data-testid="wizard-review"]')
             confirm_change_modal(page, expect_op="create")
             page.wait_for_selector('[data-testid="tree-app-sales"]')
+            page.wait_for_selector('[data-testid="add-group-data"]')
 
             # Verify C6 grouped Add palette has all 6 groups!
             for g in ("data", "pages", "navigation", "access", "logic", "reports"):
