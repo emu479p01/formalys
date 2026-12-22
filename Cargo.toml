@@ -44,7 +44,7 @@ members = ["crates/formalys-js", "crates/formalys-report"]
 exclude = [".doxbev/worktrees"]
 
 [workspace.package]
-version = "1.0.0"
+version = "1.0.1"
 
 [features]
 # Test-only seam for script HTTP: maps fake host names to local test servers.
@@ -56,3 +56,10 @@ js-test-seam = []
 formalys = { path = ".", features = ["js-test-seam"] }
 lopdf = { version = "0.48", default-features = false }
 tower = { version = "0.5", features = ["util"] }
+
+# Password hashing is slow by design. Without optimization the sign-in tests
+# spend most of their time in it.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3

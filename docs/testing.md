@@ -6,7 +6,10 @@ Every check runs once, at the place listed here. Do not repeat a check whose res
 |---|---|
 | Any branch, before a commit | `scripts/check.sh lint`, plus the tests of the part you changed, for example `cargo test --test data_records` |
 | Before a merge into `develop` | `scripts/check.sh test` |
-| `develop` and `master` (GitHub Actions) | lint, all tests, the static build, and the Home and Compose installer suites |
+| `develop` (GitHub Actions) | lint and all tests. The static build and the Home, Compose and Docker suites follow when the push changes the installer, the update runner, the database schema, dependencies or a workflow |
+| A `vX.Y.Z` tag (GitHub Actions) | everything, from an empty cache |
+
+A push that changes only documentation starts no run, and a newer push stops the run before it. Start the full run by hand with `gh workflow run CI --ref develop`.
 
 Browser suites are in `tests/ui`. They start a real server on a temporary directory:
 
