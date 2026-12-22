@@ -38,5 +38,12 @@ exclude = [".doxbev/worktrees"]
 [workspace.package]
 version = "0.32.0"
 
+[features]
+# Test-only seam for script HTTP: maps fake host names to local test servers.
+# Release builds never enable it; the test targets turn it on through the
+# dev-dependency below.
+js-test-seam = []
+
 [dev-dependencies]
+formalys = { path = ".", features = ["js-test-seam"] }
 tower = { version = "0.5", features = ["util"] }
