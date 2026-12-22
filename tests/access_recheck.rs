@@ -241,3 +241,35 @@ async fn purge_and_reload_read_the_owner_again() {
         assert_eq!(h.count("SELECT count(*) FROM FW_OrphanTable"), 1, "{point}");
     }
 }
+
+#[tokio::test]
+async fn every_owner_read_leaves_an_audit_row() {
+    let h = harness().await;
+    let report = json!({"artifact":{"kind":"report","name":"SALES_R","app":"sales","model":"Custom",
+        "layer":"CUS","dataSource":"SALES_Kept","bands":[{"kind":"detail","height":10,"elements":[]}]}});
+    for (method, path, body, rows) in [
+        (
+            "GET",
+            "/api/designer/orphans",
+            json!({}),
+            "SELECT count(*) FROM FW_Audit WHERE account_id=1 AND operation='metadata.orphans' AND outcome='success'",
+        ),
+        (
+            "POST",
+            "/api/designer/reports/validate",
+            report,
+            "SELECT count(*) FROM FW_Audit WHERE account_id=1 AND operation='metadata.report.validate' AND outcome='success'",
+        ),
+        (
+            "GET",
+            "/api/system/sign-in-policy",
+            json!({}),
+            "SELECT count(*) FROM FW_AuthAudit WHERE account_id=1 AND operation='signin.read' AND outcome='success'",
+        ),
+    ] {
+        assert_eq!(h.count(rows), 0, "{path}");
+        let (status, reply) = h.send(method, path, caller(1, true), body).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {reply}");
+        assert_eq!(h.count(rows), 1, "{path}");
+    }
+}

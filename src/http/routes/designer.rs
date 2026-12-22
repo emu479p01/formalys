@@ -1094,6 +1094,7 @@ async fn validate_report(
                 return Err(ApiError::invalid("report", "A full report artifact is required"));
             }
             require_design(&db_state, db, &caller, &artifact_app(&artifact), false)?;
+            owner_access(db, &caller, "metadata.report.validate");
             let diagnostics = validate_artifact(&artifact);
             if !diagnostics.is_empty() {
                 return Ok(Json(json!({ "valid": false, "diagnostics": diagnostics })));
@@ -1805,6 +1806,7 @@ async fn list_orphans(State(state): State<AppState>, caller: Caller) -> ApiResul
             if db_state.instance.environment != crate::access::Environment::Dev {
                 return Err(refusal(db, &caller, None));
             }
+            owner_access(db, &caller, "metadata.orphans");
             let orphans: Vec<Value> = crate::data::orphans::list_orphans(db)?
                 .into_iter()
                 .map(|orphan| {

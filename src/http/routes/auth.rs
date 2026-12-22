@@ -1581,11 +1581,29 @@ async fn transfer_owner(
 }
 
 async fn get_sign_in_policy(
+    ClientAddress(source): ClientAddress,
     State(state): State<AppState>,
     caller: Caller,
 ) -> ApiResult<Json<Value>> {
     auth::require_owner(&caller)?;
-    let config = load_config(&state).await?;
+    let account_id = caller.account_id;
+    state
+        .db(move |db| {
+            store::audit(
+                db,
+                Some(account_id),
+                "signin.read",
+                "success",
+                Some(source.as_str()),
+            );
+            Ok(())
+        })
+        .await?;
+    sign_in_policy(&state).await
+}
+
+async fn sign_in_policy(state: &AppState) -> ApiResult<Json<Value>> {
+    let config = load_config(state).await?;
     let secret_set = oidc::read_secret(&state.instance.state_dir).is_ok();
     Ok(Json(json!({
         "password": true,
@@ -1804,7 +1822,7 @@ async fn put_sign_in_policy(
             Ok(())
         })
         .await?;
-    get_sign_in_policy(State(state), caller).await
+    sign_in_policy(&state).await
 }
 
 fn validate_issuer(issuer: &str, loopback_ok: bool) -> ApiResult<()> {
