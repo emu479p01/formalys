@@ -54,8 +54,11 @@ test('exact decimal arithmetic avoids IEEE-754 drift', () => {
 });
 
 test('locale decimal and integer formatting/parsing never use parseFloat', () => {
-  assert.equal(formatDecimalLocale('1234567.890', 'en'), '1,234,567.89');
+  assert.equal(formatDecimalLocale('1750.50', 'en'), '1,750.50');
+  assert.equal(formatDecimalLocale('1234567.890', 'en'), '1,234,567.890');
+  assert.equal(formatDecimalLocale('1750.50', 'th'), '1,750.50');
   assert.equal(formatDecimalLocale('9007199254740993.12345', 'en'), '9,007,199,254,740,993.12345');
+  assert.equal(formatDecimalLocale('100.00', 'en'), '100.00');
   assert.equal(parseDecimalLocale('1,234,567.8900', 'en'), '1234567.8900');
   assert.equal(parseDecimalLocale('not-a-number', 'en'), null);
   assert.equal(formatIntLocale('1234567', 'en'), '1,234,567');

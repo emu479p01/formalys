@@ -147,11 +147,12 @@ function groupIntDigits(intDigits, groupSep) {
 
 /**
  * Format an exact decimal string/value according to locale without converting to JS Number.
+ * Preserves stored digits (including trailing zeros) and never rounds.
  */
-export function formatDecimalLocale(raw, locale = 'en', { minFractionDigits = 0, maxFractionDigits = null } = {}) {
+export function formatDecimalLocale(raw, locale = 'en', { minFractionDigits = 0, maxFractionDigits = null, trimTrailingZeros = false } = {}) {
   const dec = parseDecimal(raw);
   if (!dec) return raw === null || raw === undefined ? '' : String(raw);
-  const canonical = decimalToString(dec, { trimTrailingZeros: true, minScale: minFractionDigits });
+  const canonical = decimalToString(dec, { trimTrailingZeros, minScale: minFractionDigits });
   const neg = canonical.startsWith('-');
   const unsigned = neg ? canonical.slice(1) : canonical;
   let [intPart, fracPart = ''] = unsigned.split('.');
