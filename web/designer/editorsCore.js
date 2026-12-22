@@ -1776,13 +1776,13 @@ export function renderMenuEditor({ draft: rawDraft, store, chain, isExtension, r
         collectItems(l.artifact?.items, l.layer, [], [], inhItems);
         // P12 #12: include folders contributed by other layers' insertions.
         for (const ins of (l.artifact?.insertions || [])) {
-          const parentPath = Array.isArray(ins?.parentPath)
-            ? ins.parentPath
-            : (ins?.parentId ? [ins.parentId] : []);
-          const item = ins?.item;
-          if (item) {
+          const parentPath = Array.isArray(ins?.path)
+            ? ins.path
+            : (Array.isArray(ins?.parentPath) ? ins.parentPath : (ins?.parentId ? [ins.parentId] : []));
+          const insItems = Array.isArray(ins?.items) ? ins.items : (ins?.item ? [ins.item] : []);
+          if (insItems.length > 0) {
             const parentLabels = parentPath.map((pid) => inhItems.find((x) => x.item.id === pid)?.item.label || pid);
-            collectItems([item], l.layer, parentPath, parentLabels, inhItems);
+            collectItems(insItems, l.layer, parentPath, parentLabels, inhItems);
           }
         }
       }

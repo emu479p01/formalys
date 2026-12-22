@@ -706,9 +706,11 @@ def run_all_tests():
                         lambda pg: (pg.click('[data-testid="menu-ext-add-insertion"]'), pg.fill('[data-testid="menu-ext-insertions"] input[type="text"]', "Inserted Item")),
                         lambda pg, art: assert_true(
                             len(art.get("insertions", [])) == 1
-                            and (art["insertions"][0].get("item") or {}).get("label") == "Inserted Item"
-                            and isinstance(art["insertions"][0].get("parentPath"), list),
-                            "menuExtension.insertions label and parentPath",
+                            and isinstance(art["insertions"][0].get("path"), list)
+                            and len(art["insertions"][0].get("path", [])) >= 1
+                            and len(art["insertions"][0].get("items", [])) == 1
+                            and art["insertions"][0]["items"][0].get("label") == "Inserted Item",
+                            "menuExtension.insertions path and items[0].label",
                         ),
                     )
                 elif ext_kind == "privilegeExtension":
