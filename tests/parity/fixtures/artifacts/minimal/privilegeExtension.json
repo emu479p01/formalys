@@ -1,0 +1,5 @@
+{
+  "kind": "privilegeExtension",
+  "name": "PAR_SalesReadExtra",
+  "privilege": "PAR_SalesRead"
+}

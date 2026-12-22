@@ -1,0 +1,11 @@
+{
+  "kind": "chart",
+  "name": "PAR_BadChart",
+  "type": "radar",
+  "view": "PAR_CustomerView",
+  "measures": [
+    {
+      "field": "name"
+    }
+  ]
+}

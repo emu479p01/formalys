@@ -1,0 +1,18 @@
+{
+  "kind": "function",
+  "name": "PAR_PostOrder",
+  "app": "Sales",
+  "model": "SalesCore",
+  "layer": "DEV",
+  "label": "Synthetic",
+  "code": "export default function post(args) { return { posted: true, id: args.id }; }",
+  "executionMode": "transactional",
+  "privileges": [
+    "PAR_SalesWrite"
+  ],
+  "imageInput": {
+    "table": "PAR_SalesOrder",
+    "recordIdArgument": "id",
+    "multiple": false
+  }
+}

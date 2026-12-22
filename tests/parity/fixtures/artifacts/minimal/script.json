@@ -1,0 +1,5 @@
+{
+  "kind": "script",
+  "name": "PAR_CustomerScript",
+  "code": "export function initValue() {}"
+}

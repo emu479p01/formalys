@@ -1,0 +1,42 @@
+{
+  "kind": "table",
+  "name": "PAR_EightTypes",
+  "fields": [
+    {
+      "name": "code",
+      "type": "string"
+    },
+    {
+      "name": "qty",
+      "type": "int"
+    },
+    {
+      "name": "price",
+      "type": "real"
+    },
+    {
+      "name": "paid",
+      "type": "boolean"
+    },
+    {
+      "name": "orderDate",
+      "type": "date"
+    },
+    {
+      "name": "postedAt",
+      "type": "datetime"
+    },
+    {
+      "name": "status",
+      "type": "enum",
+      "enumName": "SalesStatus"
+    },
+    {
+      "name": "customer",
+      "type": "reference",
+      "reference": {
+        "table": "PAR_Customer"
+      }
+    }
+  ]
+}

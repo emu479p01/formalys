@@ -1,0 +1,489 @@
+use super::{host_api::DataHost, worker};
+use crate::{
+    access::{ActorVia, Environment, PolicyGrants, app_grant, eval, record_audit},
+    auth::{Caller, SessionBinding, store},
+    data::DataError,
+    data::{
+        DataPolicy, FileRefs, NoFiles, live_registry, open_crypto,
+        secrets::{SecretScope, mask_text, mask_value},
+    },
+    http::error::{ApiError, ApiResult},
+    meta::Registry,
+};
+use formalys_js::{Host, ScriptError, Worker};
+use rusqlite::{Connection, OpenFlags};
+use serde_json::{Value, json};
+use std::{
+    cell::RefCell,
+    collections::HashSet,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+pub(crate) struct Action {
+    pub caller: Caller,
+    pub session: SessionBinding,
+    pub name: String,
+    pub args: Value,
+    pub state_dir: PathBuf,
+    pub environment: Environment,
+}
+
+struct Authorized {
+    registry: Arc<Registry>,
+    revision: i64,
+    owner: bool,
+    asynchronous: bool,
+}
+
+pub(crate) enum Prepared {
+    Completed(Value),
+    Async(Box<AsyncAction>),
+}
+
+pub(crate) struct AsyncAction {
+    action: Action,
+    verified: Authorized,
+    database: PathBuf,
+}
+
+impl Action {
+    pub(crate) fn prepare(mut self, db: &Connection) -> ApiResult<Prepared> {
+        let registry = live_registry(&self.state_dir, db).map_err(|_| ApiError::internal())?;
+        let owner = self.authorize(db, &registry)?;
+        let function = registry.function(&self.name);
+        let asynchronous = function.and_then(|f| f.execution_mode.as_deref()) == Some("async");
+        let verified = Authorized {
+            revision: revision(db)?,
+            registry,
+            owner,
+            asynchronous,
+        };
+        if let Some(config) = verified
+            .registry
+            .function(&self.name)
+            .and_then(|f| f.image_input.as_ref())
+        {
+            validate_images(&mut self.args, config, &NoFiles)?;
+        }
+        if asynchronous {
+            let database = db
+                .path()
+                .filter(|path| !path.is_empty())
+                .ok_or_else(ApiError::internal)?;
+            return Ok(Prepared::Async(Box::new(AsyncAction {
+                action: self,
+                verified,
+                database: database.into(),
+            })));
+        }
+        let mut host = ActionHost {
+            action: &self,
+            verified: &verified,
+            connection: ActionConnection::Borrowed(db),
+            level: 0,
+            disclosed: RefCell::new(Vec::new()),
+        };
+        self.invoke(&verified, &mut host).map(Prepared::Completed)
+    }
+
+    fn authorize(&self, db: &Connection, registry: &Registry) -> ApiResult<bool> {
+        let id = self.caller.account_id;
+        let active = self.session.active(db, id);
+        let owner = active && store::is_owner(db, id)?;
+        let app = registry
+            .function(&self.name)
+            .and_then(|entry| entry.app.as_deref())
+            .unwrap_or_default();
+        let member_allowed =
+            if active && !owner && !app.is_empty() && app_grant(db, id, app, false).open {
+                let roles = eval::roles_of(db, id)?;
+                eval::effective(registry, &roles)
+                    .functions
+                    .contains(&self.name)
+            } else {
+                false
+            };
+        if !owner && !member_allowed {
+            record_audit(
+                db,
+                Some(id),
+                ActorVia::Script,
+                "",
+                "function.invoke",
+                "denied",
+            )?;
+            return Err(ApiError::not_found());
+        }
+        Ok(owner)
+    }
+
+    fn invoke(&self, verified: &Authorized, host: &mut ActionHost<'_>) -> ApiResult<Value> {
+        let mut worker = worker::load(&verified.registry, true)
+            .map_err(|error| action_error(error, verified.owner))?
+            .ok_or_else(ApiError::not_found)?;
+        if !worker.actions().contains(&self.name) {
+            return Err(ApiError::not_found());
+        }
+        let outcome = worker.invoke(host, &self.caller.email, &self.name, &self.args.to_string());
+        let disclosed = host.disclosed.borrow().clone();
+        let result = outcome.map_err(|mut error| {
+            error.message = mask_text(&error.message, &disclosed);
+            action_error(error, verified.owner)
+        })?;
+        let db = host.connection.borrow()?;
+        if !self.session.active(&db, self.caller.account_id) || revision(&db)? != verified.revision
+        {
+            return Err(ApiError::not_found());
+        }
+        let owner = self.authorize(&db, &verified.registry)?;
+        if owner {
+            record_audit(
+                &db,
+                Some(self.caller.account_id),
+                ActorVia::Script,
+                "",
+                "function.invoke",
+                "success",
+            )?;
+        }
+        match result.value {
+            Some(value) => {
+                let mut value: Value =
+                    serde_json::from_str(&value).map_err(|_| ApiError::internal())?;
+                // Clear values read during this call never leave the server.
+                mask_value(&mut value, &disclosed);
+                Ok(value)
+            }
+            None => Ok(json!({"ok": true})),
+        }
+    }
+}
+
+impl AsyncAction {
+    pub(crate) fn invoke(&self) -> ApiResult<Value> {
+        let mut host = ActionHost {
+            action: &self.action,
+            verified: &self.verified,
+            connection: ActionConnection::Idle(&self.database),
+            level: 0,
+            disclosed: RefCell::new(Vec::new()),
+        };
+        self.action.invoke(&self.verified, &mut host)
+    }
+}
+
+enum ActionConnection<'a> {
+    Borrowed(&'a Connection),
+    Idle(&'a Path),
+    Transaction(&'a Path, Connection),
+}
+
+enum ConnectionForCall<'a> {
+    Borrowed(&'a Connection),
+    Owned(Connection),
+}
+
+impl std::ops::Deref for ConnectionForCall<'_> {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        match self {
+            Self::Borrowed(db) => db,
+            Self::Owned(db) => db,
+        }
+    }
+}
+
+impl ActionConnection<'_> {
+    fn borrow(&self) -> rusqlite::Result<ConnectionForCall<'_>> {
+        match self {
+            Self::Borrowed(db) => Ok(ConnectionForCall::Borrowed(db)),
+            Self::Transaction(_, db) => Ok(ConnectionForCall::Borrowed(db)),
+            Self::Idle(path) => {
+                let db = Connection::open_with_flags(
+                    path,
+                    OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+                )?;
+                db.execute_batch("PRAGMA foreign_keys = ON; PRAGMA trusted_schema = OFF;")?;
+                db.busy_timeout(Duration::from_secs(5))?;
+                Ok(ConnectionForCall::Owned(db))
+            }
+        }
+    }
+}
+
+struct ActionHost<'a> {
+    action: &'a Action,
+    verified: &'a Authorized,
+    connection: ActionConnection<'a>,
+    level: u32,
+    /// Clear encrypted values this request handed to the function.
+    disclosed: RefCell<Vec<String>>,
+}
+
+impl ActionHost<'_> {
+    fn authorize(&self, db: &Connection) -> Result<bool, ScriptError> {
+        let authorizing = || -> ApiResult<bool> {
+            if revision(db)? != self.verified.revision {
+                return Err(ApiError::not_found());
+            }
+            self.action.authorize(db, &self.verified.registry)
+        };
+        authorizing().map_err(|_| ScriptError::new("SecurityError", "Access denied"))
+    }
+
+    fn end_transaction(&mut self, rollback: bool) -> Result<(), ScriptError> {
+        if self.level == 0 {
+            return Err(tx_failed());
+        }
+        let db = self.connection.borrow().map_err(|_| tx_failed())?;
+        let denied = (!rollback)
+            .then(|| self.authorize(&db))
+            .and_then(Result::err);
+        let rollback = rollback || denied.is_some();
+        if self.level == 1 {
+            let sql = if rollback { "ROLLBACK" } else { "COMMIT" };
+            db.execute_batch(sql).map_err(|_| tx_failed())?;
+            drop(db);
+            if let ActionConnection::Transaction(path, _) = &self.connection {
+                self.connection = ActionConnection::Idle(path);
+            }
+        } else {
+            let name = format!("action_{}", self.level);
+            if rollback {
+                db.execute_batch(&format!("ROLLBACK TO {name}"))
+                    .map_err(|_| tx_failed())?;
+            }
+            db.execute_batch(&format!("RELEASE {name}"))
+                .map_err(|_| tx_failed())?;
+        }
+        self.level -= 1;
+        if let Some(error) = denied {
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+
+impl Host for ActionHost<'_> {
+    fn begin(&mut self) -> Result<(), ScriptError> {
+        if let ActionConnection::Idle(path) = &self.connection {
+            let ConnectionForCall::Owned(db) = self.connection.borrow().map_err(|_| tx_failed())?
+            else {
+                return Err(tx_failed());
+            };
+            db.execute_batch("BEGIN IMMEDIATE")
+                .map_err(|_| tx_failed())?;
+            self.authorize(&db)?;
+            self.connection = ActionConnection::Transaction(path, db);
+        } else {
+            let db = self.connection.borrow().map_err(|_| tx_failed())?;
+            if self.level == 0 {
+                db.execute_batch("BEGIN IMMEDIATE")
+                    .map_err(|_| tx_failed())?;
+                if let Err(error) = self.authorize(&db) {
+                    db.execute_batch("ROLLBACK").map_err(|_| tx_failed())?;
+                    return Err(error);
+                }
+            } else {
+                self.authorize(&db)?;
+                let name = format!("action_{}", self.level + 1);
+                db.execute_batch(&format!("SAVEPOINT {name}"))
+                    .map_err(|_| tx_failed())?;
+            }
+        }
+        self.level += 1;
+        Ok(())
+    }
+
+    fn commit(&mut self) -> Result<(), ScriptError> {
+        self.end_transaction(false)
+    }
+
+    fn rollback(&mut self) -> Result<(), ScriptError> {
+        self.end_transaction(true)
+    }
+
+    fn call(&mut self, worker: &mut Worker, op: &str, params: Value) -> Result<Value, ScriptError> {
+        let db = self.connection.borrow().map_err(|_| tx_failed())?;
+        if matches!(op, "http" | "email") {
+            self.authorize(&db)?;
+            if !self.verified.asynchronous || !db.is_autocommit() {
+                return Err(ScriptError::new(
+                    "ScriptUnsupportedError",
+                    "Services cannot run in a transaction",
+                ));
+            }
+            if op == "http" {
+                drop(db);
+                return super::http_service::request(params, worker.remaining_time());
+            }
+            let input = serde_json::from_value(params).map_err(|_| smtp_failed())?;
+            let account_id = self.action.caller.account_id;
+            // The caller's right and the send reservation are read and written
+            // in one transaction. The refusal audit is kept either way.
+            let prepared = if db.is_autocommit() {
+                db.execute_batch("BEGIN IMMEDIATE")
+                    .map_err(|_| tx_failed())?;
+                let reserved = self.authorize(&db).map(drop).and_then(|()| {
+                    super::mail::prepare_send(
+                        &db,
+                        &self.action.state_dir,
+                        account_id,
+                        ActorVia::Script,
+                        input,
+                    )
+                    .map_err(|_| smtp_failed())
+                });
+                db.execute_batch("COMMIT").map_err(|_| tx_failed())?;
+                reserved?
+            } else {
+                return Err(ScriptError::new(
+                    "ScriptUnsupportedError",
+                    "Services cannot run in a transaction",
+                ));
+            };
+            drop(db);
+            let result =
+                tokio::runtime::Handle::current().block_on(prepared.send(worker.remaining_time()));
+            let db = self.connection.borrow().map_err(|_| smtp_failed())?;
+            super::mail::audit_result(&db, account_id, ActorVia::Script, "smtp.send", &result)
+                .map_err(|_| smtp_failed())?;
+            return result.map_err(|_| smtp_failed());
+        }
+        if db.is_autocommit() {
+            // Keep the grant check and the data call in one database snapshot.
+            db.execute_batch("BEGIN IMMEDIATE")
+                .map_err(|_| tx_failed())?;
+            let result = self.data_call(&db, worker, op, params);
+            db.execute_batch(if result.is_ok() { "COMMIT" } else { "ROLLBACK" })
+                .map_err(|_| tx_failed())?;
+            result
+        } else {
+            self.data_call(&db, worker, op, params)
+        }
+    }
+}
+
+impl ActionHost<'_> {
+    fn data_call(
+        &self,
+        db: &Connection,
+        worker: &mut Worker,
+        op: &str,
+        params: Value,
+    ) -> Result<Value, ScriptError> {
+        let owner = self.authorize(db)?;
+        let registry = &self.verified.registry;
+        let crypto =
+            open_crypto(&self.action.state_dir, db).map_err(super::host_api::script_data_error)?;
+        let grants = PolicyGrants { registry };
+        let policy = DataPolicy {
+            environment: self.action.environment,
+            owner,
+            account_id: self.action.caller.account_id,
+            email: &self.action.caller.email,
+            via: ActorVia::Script,
+            grants: &grants,
+        };
+        // Grants are read on every host call, so a revocation applies to the next call.
+        let scope = SecretScope::load(
+            db,
+            registry,
+            self.action.caller.account_id,
+            &self.action.name,
+            &self.disclosed,
+        )
+        .map_err(|_| super::host_api::script_data_error(DataError::Internal))?;
+        DataHost::new(db, registry, &policy, &crypto)
+            .with_secrets(&scope)
+            .call(worker, op, params)
+    }
+}
+
+impl Drop for ActionHost<'_> {
+    fn drop(&mut self) {
+        if self.level != 0
+            && let ActionConnection::Borrowed(db) = self.connection
+        {
+            let _ = db.execute_batch("ROLLBACK");
+        }
+    }
+}
+
+fn smtp_failed() -> ScriptError {
+    ScriptError::new("IntegrationError", "SMTP operation failed")
+}
+
+fn tx_failed() -> ScriptError {
+    ScriptError::new("DataError", "The server could not complete the transaction")
+}
+
+fn revision(db: &Connection) -> rusqlite::Result<i64> {
+    db.query_row("SELECT revision FROM FW_Revision WHERE id = 1", [], |row| {
+        row.get(0)
+    })
+}
+
+fn action_error(error: ScriptError, owner: bool) -> ApiError {
+    use axum::http::StatusCode;
+    match error.name.as_str() {
+        "WorkerBusy" => ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "busy",
+            "Script workers are busy",
+        ),
+        "SecurityError" if owner && error.message != "Access denied" => {
+            ApiError::new(StatusCode::FORBIDDEN, "forbidden", error.message)
+        }
+        "SecurityError" if owner => ApiError::forbidden(),
+        "SecurityError" => ApiError::not_found(),
+        "ValidationError" | "DataEventCancelled" => {
+            ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "invalid", error.message)
+        }
+        _ => ApiError::internal(),
+    }
+}
+
+fn validate_images(args: &mut Value, config: &Value, files: &dyn FileRefs) -> ApiResult<()> {
+    let key = config
+        .get("recordIdArgument")
+        .and_then(Value::as_str)
+        .ok_or_else(ApiError::internal)?;
+    let table = config
+        .get("table")
+        .and_then(Value::as_str)
+        .ok_or_else(ApiError::internal)?;
+    let id = args
+        .get(key)
+        .and_then(|value| value.as_i64().or_else(|| value.as_str()?.parse().ok()))
+        .filter(|id| (1..=9_007_199_254_740_991).contains(id))
+        .ok_or_else(|| {
+            ApiError::invalid(
+                "invalid_image_input",
+                "Record id must be a positive integer",
+            )
+        })?;
+    let mut distinct = HashSet::new();
+    let ids = args
+        .get("attachmentIds")
+        .and_then(Value::as_array)
+        .filter(|ids| {
+            !ids.is_empty()
+                && (ids.len() == 1 || config.get("multiple") == Some(&Value::Bool(true)))
+                && ids
+                    .iter()
+                    .all(|id| id.as_str().is_some_and(|value| distinct.insert(value)))
+        })
+        .ok_or_else(|| ApiError::invalid("invalid_image_input", "Select the required images"))?;
+    if !ids
+        .iter()
+        .all(|value| files.can_use_image(table, id, value.as_str().unwrap_or_default()))
+    {
+        return Err(ApiError::not_found());
+    }
+    args[key] = json!(id);
+    Ok(())
+}

@@ -1,0 +1,27 @@
+{
+  "kind": "privilegeExtension",
+  "name": "PAR_SalesWriteCus",
+  "privilege": "PAR_SalesWrite",
+  "app": "Sales",
+  "model": "SalesCus",
+  "layer": "CUS",
+  "label": "Customer privilege",
+  "tablePermissions": [
+    {
+      "table": "PAR_SalesOrder",
+      "delete": true
+    }
+  ],
+  "forms": [
+    "PAR_SalesOrderForm"
+  ],
+  "functions": [
+    "PAR_PostOrder"
+  ],
+  "reports": [
+    "PAR_SalesOrderReport"
+  ],
+  "views": [
+    "PAR_SalesOrderView"
+  ]
+}

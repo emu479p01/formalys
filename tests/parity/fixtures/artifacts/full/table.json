@@ -1,0 +1,68 @@
+{
+  "kind": "table",
+  "name": "PAR_SalesOrder",
+  "app": "Sales",
+  "model": "SalesCore",
+  "layer": "DEV",
+  "label": "Synthetic",
+  "titleField": "code",
+  "fields": [
+    {
+      "name": "code",
+      "type": "string",
+      "mandatory": true,
+      "maxLength": 40
+    },
+    {
+      "name": "qty",
+      "type": "int",
+      "mandatory": true
+    },
+    {
+      "name": "price",
+      "type": "real"
+    },
+    {
+      "name": "paid",
+      "type": "boolean"
+    },
+    {
+      "name": "orderDate",
+      "type": "date"
+    },
+    {
+      "name": "postedAt",
+      "type": "datetime"
+    },
+    {
+      "name": "status",
+      "type": "enum",
+      "enumName": "SalesStatus"
+    },
+    {
+      "name": "customer",
+      "type": "reference",
+      "reference": {
+        "table": "PAR_Customer",
+        "displayField": "name",
+        "onDelete": "restrict"
+      }
+    },
+    {
+      "name": "secretNote",
+      "type": "string",
+      "encrypted": true,
+      "multiline": true,
+      "label": "Secret note"
+    }
+  ],
+  "indexes": [
+    {
+      "name": "PAR_SalesOrder_code",
+      "fields": [
+        "code"
+      ],
+      "unique": true
+    }
+  ]
+}

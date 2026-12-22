@@ -1,0 +1,14 @@
+{
+  "kind": "role",
+  "name": "PAR_SalesClerk",
+  "app": "Sales",
+  "model": "SalesCore",
+  "layer": "DEV",
+  "label": "Synthetic",
+  "duties": [
+    "PAR_SalesDuty"
+  ],
+  "privileges": [
+    "PAR_SalesRead"
+  ]
+}

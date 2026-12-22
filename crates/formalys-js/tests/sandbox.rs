@@ -1,0 +1,598 @@
+//! Isolation and limits (plan T12). Scripts here are written for these tests.
+
+mod support;
+
+use std::os::fd::AsRawFd;
+use std::os::unix::process::ExitStatusExt;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use formalys_js::{
+    Dispatch, Function, Host, Limits, Mode, Program, Script, ScriptError, Worker, WorkerCommand,
+};
+use serde_json::{Value, json};
+use support::{Memory, USER, command};
+
+const LOG: &str = "TESTAPP_Log";
+
+fn tables() -> Vec<Value> {
+    vec![json!({ "kind": "table", "name": LOG, "fields": [{ "name": "text", "type": "string" }] })]
+}
+
+fn unit(name: &str, code: &str) -> Script {
+    Script {
+        name: name.into(),
+        code: code.into(),
+    }
+}
+
+fn function(name: &str, mode: Mode, code: &str) -> Function {
+    Function {
+        name: name.into(),
+        mode,
+        code: code.into(),
+        extensions: Vec::new(),
+    }
+}
+
+struct Run {
+    worker: Worker,
+    host: Memory,
+}
+
+impl Run {
+    fn new(limits: Limits, scripts: Vec<Script>, functions: Vec<Function>) -> Self {
+        let program = Program {
+            authorize_create: false,
+            tables: tables(),
+            scripts,
+            functions,
+        };
+        let (worker, errors) = Worker::spawn(&command(), &program, limits).expect("worker");
+        assert_eq!(errors, []);
+        Self {
+            worker,
+            host: Memory::new(&program.tables),
+        }
+    }
+
+    fn sync(limits: Limits, code: &str) -> Self {
+        Self::new(
+            limits,
+            vec![],
+            vec![function("f", Mode::Transactional, code)],
+        )
+    }
+
+    fn call(&mut self, name: &str) -> Result<Value, ScriptError> {
+        let done = self.worker.invoke(&mut self.host, USER, name, "{}")?;
+        Ok(done
+            .value
+            .map_or(Value::Null, |v| serde_json::from_str(&v).expect("json")))
+    }
+}
+
+fn quick() -> Limits {
+    Limits {
+        cpu_ms: 300,
+        wall_ms: 5_000,
+        ..Limits::default()
+    }
+}
+
+/// The request fails in bounded time, rolls back and leaves no open
+/// transaction, and the dead worker refuses further work.
+fn stopped(mut run: Run, expected: &str) {
+    let started = Instant::now();
+    let error = run.call("f").expect_err("must be stopped");
+    assert_eq!(error.name, expected, "{error}");
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(!run.worker.is_alive());
+    assert_eq!((run.host.count(LOG), run.host.depth()), (0, 0));
+    assert_eq!(run.call("f").expect_err("dead").name, "WorkerError");
+}
+
+const INSERT: &str = r#"ctx.newRecord("TESTAPP_Log", { text: "x" }).insert();"#;
+
+#[test]
+fn scripts_see_no_host_environment() {
+    let mut run = Run::sync(
+        Limits::default(),
+        r#"
+        const g = Function("return this")();
+        const names = ["require", "process", "module", "fetch", "XMLHttpRequest", "WebSocket",
+          "setTimeout", "setInterval", "Buffer", "Intl", "URL", "TextEncoder", "structuredClone",
+          "crypto", "std", "os", "io", "request", "host", "dispatchAndReply"];
+        return names.filter((n) => typeof g[n] !== "undefined");
+        "#,
+    );
+    assert_eq!(run.call("f").unwrap(), json!([]));
+}
+
+#[test]
+fn dynamic_import_cannot_load_anything() {
+    let mut run = Run::new(
+        Limits::default(),
+        vec![],
+        vec![function(
+            "f",
+            Mode::Async,
+            r#"const out = [];
+               for (const name of ["fs", "std", "os", "/etc/hostname"]) {
+                 try { await import(name); out.push("loaded " + name); } catch (e) { out.push("no"); }
+               }
+               return out;"#,
+        )],
+    );
+    assert_eq!(run.call("f").unwrap(), json!(["no", "no", "no", "no"]));
+}
+
+#[test]
+fn differences_from_node_fail_loudly() {
+    let mut run = Run::sync(
+        Limits::default(),
+        r#"
+        const tries = [
+          () => (1234.5).toLocaleString("th-TH"),
+          () => new Date(0).toLocaleDateString("th-TH"),
+          () => "a".localeCompare("B"),
+          () => [1].toLocaleString(),
+          () => kernel.db,
+          () => kernel.context(),
+          () => "i".toLocaleUpperCase("tr"),
+          () => ctx.policy,
+          () => ctx.registry,
+        ];
+        return tries.map((t) => { try { t(); return "ran"; } catch (e) { return e.constructor.name; } });
+        "#,
+    );
+    assert_eq!(
+        run.call("f").unwrap(),
+        json!(vec!["ScriptUnsupportedError"; 9])
+    );
+}
+
+#[test]
+fn local_time_follows_the_zone_given_by_the_parent() {
+    let mut run = Run::sync(
+        Limits::default(),
+        "return [new Date(0).getHours(), new Date(0).getTimezoneOffset()];",
+    );
+    assert_eq!(run.call("f").unwrap(), json!([7, -420]));
+}
+
+#[test]
+fn endless_loops_cannot_be_caught() {
+    for code in [
+        "for (;;) {}",
+        "for (;;) { try { for (;;) {} } catch (e) {} finally { continue; } }",
+        r#"const spin = () => { try { for (;;) {} } catch (e) { return spin(); } }; return spin();"#,
+        r#"return /(a+)+$/.test("a".repeat(64) + "!");"#,
+    ] {
+        stopped(Run::sync(quick(), &format!("{INSERT} {code}")), "Timeout");
+    }
+}
+
+#[test]
+fn async_and_microtask_loops_are_stopped() {
+    for code in [
+        "await null; for (;;) {}",
+        "const again = () => { Promise.resolve().then(again); }; again(); await new Promise(() => {});",
+    ] {
+        let mut run = Run::new(quick(), vec![], vec![function("f", Mode::Async, code)]);
+        let error = run.call("f").expect_err("stopped");
+        assert_eq!(error.name, "Timeout", "{code}: {error}");
+        assert!(!run.worker.is_alive());
+    }
+}
+
+/// A chain that also keeps every promise alive may run out of memory before
+/// CPU time, depending on the C library. It must end either way.
+#[test]
+fn a_growing_promise_chain_ends() {
+    let code =
+        "const again = () => Promise.resolve().then(again); again(); await new Promise(() => {});";
+    let mut run = Run::new(quick(), vec![], vec![function("f", Mode::Async, code)]);
+    let started = Instant::now();
+    let error = run.call("f").expect_err("ends");
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(
+        error.name == "Timeout" || error.message == "Function promise never settled",
+        "{error}"
+    );
+}
+
+#[test]
+fn native_code_that_never_polls_is_killed_by_the_parent() {
+    let limits = Limits {
+        wall_ms: 1_000,
+        ..quick()
+    };
+    let code = format!("{INSERT} return Array.prototype.includes.call({{ length: 2 ** 52 }}, 1);");
+    stopped(Run::sync(limits, &code), "Timeout");
+}
+
+#[test]
+fn memory_is_bounded() {
+    let limits = Limits {
+        memory_bytes: 16 << 20,
+        ..Limits::default()
+    };
+    for code in [
+        "const a = []; for (;;) a.push(new Array(100000).fill(1));",
+        r#"let s = "x"; for (;;) s += s;"#,
+        "return new ArrayBuffer(1024 * 1024 * 1024);",
+    ] {
+        let mut run = Run::sync(limits, &format!("{INSERT} {code}"));
+        let error = run.call("f").expect_err(code);
+        assert!(
+            ["InternalError", "RangeError", "EngineError", "Timeout"]
+                .contains(&error.name.as_str())
+                || error.message.contains("memory"),
+            "{code}: {error}"
+        );
+        assert_eq!((run.host.count(LOG), run.host.depth()), (0, 0), "{code}");
+    }
+}
+
+#[test]
+fn recursion_is_an_ordinary_error() {
+    let mut run = Run::new(
+        Limits::default(),
+        vec![],
+        vec![
+            function("f", Mode::Transactional, "const f = () => f(); return f();"),
+            function("ok", Mode::Transactional, "return 1;"),
+        ],
+    );
+    let error = run.call("f").expect_err("overflow");
+    assert!(error.message.contains("stack"), "{error}");
+    assert_eq!(run.call("ok").unwrap(), json!(1));
+}
+
+#[test]
+fn recursion_through_the_data_layer_is_bounded() {
+    let script = r#"kernel.events.on("TESTAPP_Log", "onInserted", (e) => {
+        e.ctx.newRecord("TESTAPP_Log", { text: "again" }).insert(); });"#;
+    // Debug builds of the engine use far more stack per level than release
+    // builds, so keep the level limit below what they can reach.
+    let limits = Limits {
+        depth: 8,
+        ..Limits::default()
+    };
+    let mut run = Run::new(
+        limits,
+        vec![unit("loop", script)],
+        vec![function("f", Mode::Transactional, INSERT)],
+    );
+    let error = run.call("f").expect_err("nesting");
+    assert_eq!(error.message, "script nesting limit exceeded");
+    assert_eq!(run.host.last_id, 8, "eight levels wrote before the limit");
+    assert_eq!((run.host.count(LOG), run.host.depth()), (0, 0));
+}
+
+#[test]
+fn limits_the_process_cannot_honour_are_not_used() {
+    let script = r#"kernel.events.on("TESTAPP_Log", "onInserted", (e) => {
+        e.ctx.newRecord("TESTAPP_Log", { text: "again" }).insert(); });"#;
+    // An oversized depth is capped; the parent does not overflow its stack.
+    let limits = Limits {
+        depth: u32::MAX,
+        stack_bytes: 7 << 20,
+        ..Limits::default()
+    };
+    let mut run = Run::new(
+        limits,
+        vec![unit("loop", script)],
+        vec![function("f", Mode::Transactional, INSERT)],
+    );
+    run.call("f").expect_err("bounded");
+    assert!(run.host.last_id <= u64::from(Limits::MAX_DEPTH) + 1);
+    assert!(run.worker.is_alive());
+
+    let program = Program::default();
+    let limits = Limits {
+        stack_bytes: 1 << 30,
+        ..Limits::default()
+    };
+    let error = Worker::spawn(&command(), &program, limits)
+        .err()
+        .expect("refused");
+    assert_eq!(error.name, "SandboxError", "{error}");
+}
+
+#[test]
+fn data_calls_are_counted() {
+    let limits = Limits {
+        host_calls: 50,
+        ..Limits::default()
+    };
+    let code = format!(r#"{INSERT} for (;;) ctx.select("TESTAPP_Log").count();"#);
+    stopped(Run::sync(limits, &code), "Timeout");
+}
+
+#[test]
+fn output_is_bounded() {
+    let limits = Limits {
+        frame_bytes: 256 << 10,
+        ..Limits::default()
+    };
+    for code in [
+        r#"return "x".repeat(1 << 20);"#,
+        r#"ctx.newRecord("TESTAPP_Log", { text: "x".repeat(1 << 20) }).insert();"#,
+    ] {
+        let mut run = Run::sync(limits, code);
+        let error = run.call("f").expect_err("too large");
+        assert!(error.message.contains("frame limit"), "{error}");
+        assert_eq!((run.host.count(LOG), run.host.depth()), (0, 0));
+    }
+    let mut run = Run::sync(
+        limits,
+        r#"for (let i = 0; i < 2000; i++) console.log("y".repeat(5000)); return 1;"#,
+    );
+    let done = run.worker.invoke(&mut run.host, USER, "f", "{}").unwrap();
+    assert_eq!(done.logs.len(), 100);
+    assert!(done.logs.iter().all(|line| line.len() == 1000));
+}
+
+#[test]
+fn nothing_runs_in_a_transaction_after_the_function_returned() {
+    let mut run = Run::sync(
+        Limits::default(),
+        &format!("Promise.resolve().then(() => {{ {INSERT} }}); return 1;"),
+    );
+    let error = run.call("f").expect_err("late write");
+    assert!(
+        error
+            .message
+            .contains("after the transactional function returned"),
+        "{error}"
+    );
+    assert_eq!((run.host.count(LOG), run.host.depth()), (0, 0));
+}
+
+#[test]
+fn services_never_run_inside_a_transaction() {
+    let send = r#"services.email.send({ to: "a@example.test", subject: "s" });"#;
+    for (mode, code) in [
+        (Mode::Transactional, format!("{send} return 1;")),
+        (
+            Mode::Async,
+            format!("ctx.tts(() => {{ {send} }}); return 1;"),
+        ),
+    ] {
+        let mut run = Run::new(Limits::default(), vec![], vec![function("f", mode, &code)]);
+        let error = run.call("f").expect_err("refused");
+        assert_eq!(error.name, "ScriptUnsupportedError", "{error}");
+        assert!(run.host.services.is_empty());
+        assert_eq!(run.host.depth(), 0);
+    }
+    // Nor from a hook that a write in an async function triggers.
+    let script = format!(
+        r#"let mail; kernel.actions.set("arm", (ctx, args, s) => {{ mail = s; }});
+           kernel.events.on("TESTAPP_Log", "onInserting", () => {{ const services = mail; {send} }});"#
+    );
+    let arm = function(
+        "f",
+        Mode::Async,
+        &format!("kernel.actions.get('arm')(ctx, {{}}, services); {INSERT}"),
+    );
+    let mut run = Run::new(Limits::default(), vec![unit("s", &script)], vec![arm]);
+    let error = run.call("f").expect_err("refused");
+    assert_eq!(error.name, "ScriptUnsupportedError", "{error}");
+    assert!(run.host.services.is_empty());
+}
+
+#[test]
+fn an_unsettled_async_function_is_an_error() {
+    let mut run = Run::new(
+        Limits::default(),
+        vec![],
+        vec![function("f", Mode::Async, "await new Promise(() => {});")],
+    );
+    let error = run.call("f").expect_err("never settles");
+    assert_eq!(error.message, "Function promise never settled");
+    // Pending continuations must not survive into another request.
+    assert!(!run.worker.is_alive());
+}
+
+#[test]
+fn reloading_does_not_register_twice() {
+    let script =
+        r#"kernel.events.on("TESTAPP_Log", "onInserting", (e) => { e.record.f.text += "!"; });"#;
+    for _ in 0..2 {
+        let mut run = Run::new(
+            Limits::default(),
+            vec![unit("s", script)],
+            vec![function(
+                "f",
+                Mode::Transactional,
+                &format!("{INSERT} return 1;"),
+            )],
+        );
+        run.call("f").unwrap();
+        assert_eq!(run.host.row(LOG, 1).unwrap()["text"], "x!");
+    }
+}
+
+fn probe(action: &str) -> std::process::Output {
+    Command::new(command().program)
+        .args(["probe", action])
+        .env_clear()
+        .output()
+        .expect("probe")
+}
+
+#[test]
+fn forbidden_system_calls_kill_the_process() {
+    assert!(probe("nothing").status.success(), "sandbox must install");
+    for action in [
+        "open",
+        "create",
+        "socket",
+        "unix-socket",
+        "exec",
+        "fork",
+        "thread",
+        "signal-parent",
+        "signal-thread",
+        "ptrace",
+        "exec-memory",
+    ] {
+        let status = probe(action).status;
+        assert_eq!(status.signal(), Some(libc::SIGSYS), "{action}: {status}");
+    }
+}
+
+#[test]
+fn inherited_descriptors_are_closed() {
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/null")
+        .unwrap();
+    // SAFETY: clearing close-on-exec of a descriptor this test owns.
+    assert_eq!(
+        unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0) },
+        0
+    );
+    let status = probe("inherited").status;
+    assert!(status.success(), "{status}");
+}
+
+#[test]
+fn the_environment_is_not_passed_on() {
+    let program = Program {
+        functions: vec![function("f", Mode::Transactional, "return 1;")],
+        ..Program::default()
+    };
+    let (worker, _) = Worker::spawn(&command(), &program, Limits::default()).unwrap();
+    let environment = std::fs::read(format!("/proc/{}/environ", worker.id()));
+    // PR_SET_DUMPABLE=0 hides it even from the same user; if it is readable
+    // (root), it holds the time zone only.
+    if let Ok(environment) = environment {
+        assert_eq!(environment, b"TZ=Asia/Bangkok\0");
+    }
+}
+
+#[test]
+fn no_scripts_run_if_the_filter_cannot_be_installed() {
+    let refused = WorkerCommand {
+        args: vec!["refused".into()],
+        ..command()
+    };
+    let program = Program {
+        scripts: vec![unit("s", "for (;;) {}")],
+        ..Program::default()
+    };
+    let error = Worker::spawn(&refused, &program, quick())
+        .err()
+        .expect("must refuse");
+    assert_eq!(error.name, "SandboxError", "{error}");
+}
+
+#[test]
+fn a_load_time_loop_fails_the_start() {
+    let program = Program {
+        scripts: vec![unit("s", "for (;;) {}")],
+        ..Program::default()
+    };
+    let error = Worker::spawn(&command(), &program, quick())
+        .err()
+        .expect("stopped");
+    assert_eq!(error.name, "Timeout", "{error}");
+}
+
+#[test]
+fn a_broken_async_function_does_not_cost_an_action_its_transaction() {
+    let script =
+        format!(r#"kernel.actions.set("f", (ctx) => {{ {INSERT} throw new Error("no"); }});"#);
+    let program = Program {
+        authorize_create: false,
+        tables: tables(),
+        scripts: vec![unit("s", &script)],
+        functions: vec![function("f", Mode::Async, "((")],
+    };
+    let (worker, errors) = Worker::spawn(&command(), &program, Limits::default()).unwrap();
+    assert_eq!(errors.len(), 1);
+    let mut run = Run {
+        worker,
+        host: Memory::new(&program.tables),
+    };
+    assert_eq!(run.call("f").expect_err("throws").message, "no");
+    assert_eq!(run.host.count(LOG), 0);
+}
+
+#[test]
+fn a_host_that_swallows_a_worker_failure_cannot_revive_it() {
+    struct Swallow;
+    impl Host for Swallow {
+        fn begin(&mut self) -> Result<(), ScriptError> {
+            Ok(())
+        }
+        fn commit(&mut self) -> Result<(), ScriptError> {
+            panic!("must not commit")
+        }
+        fn rollback(&mut self) -> Result<(), ScriptError> {
+            Ok(())
+        }
+        fn call(&mut self, worker: &mut Worker, _: &str, p: Value) -> Result<Value, ScriptError> {
+            let dispatch = Dispatch {
+                kind: "validateWrite",
+                event: None,
+                table: LOG,
+                handle: p["handle"].as_u64(),
+                values: &p["values"],
+            };
+            let _ = worker.dispatch(self, USER, dispatch);
+            Ok(json!({ "values": p["values"] }))
+        }
+    }
+    let script = r#"kernel.hooks.register("TESTAPP_Log", { validateWrite() { for (;;) {} } });"#;
+    let mut run = Run::new(
+        quick(),
+        vec![unit("s", script)],
+        vec![function("f", Mode::Transactional, INSERT)],
+    );
+    let error = run
+        .worker
+        .invoke(&mut Swallow, USER, "f", "{}")
+        .expect_err("dead");
+    assert_eq!(error.name, "WorkerError", "{error}");
+    assert!(!run.worker.is_alive());
+}
+
+#[test]
+fn scripts_larger_than_one_request_still_load() {
+    let limits = Limits {
+        frame_bytes: 64 << 10,
+        ..Limits::default()
+    };
+    let code = format!("return 1; // {}", "x".repeat(256 << 10));
+    assert_eq!(Run::sync(limits, &code).call("f").unwrap(), json!(1));
+}
+
+/// The host applies the caller's policy; a script only sees the refusal.
+#[test]
+fn a_refusal_from_the_host_rolls_back_the_request() {
+    let code = format!(
+        r#"{INSERT} try {{ ctx.select("TESTAPP_Secret").count(); }}
+           catch (e) {{ console.log(e.name, e.message); throw e; }}"#
+    );
+    let mut tables = tables();
+    tables.push(json!({ "kind": "table", "name": "TESTAPP_Secret", "fields": [] }));
+    let program = Program {
+        tables,
+        functions: vec![function("f", Mode::Transactional, &code)],
+        ..Program::default()
+    };
+    let (worker, _) = Worker::spawn(&command(), &program, Limits::default()).unwrap();
+    let mut run = Run {
+        worker,
+        host: Memory::new(&program.tables),
+    };
+    run.host.denied = Some("TESTAPP_Secret".into());
+    let error = run.call("f").expect_err("denied");
+    assert_eq!(error.name, "SecurityError", "{error}");
+    assert_eq!(error.message, "Access denied: read on 'TESTAPP_Secret'");
+    assert_eq!((run.host.count(LOG), run.host.depth()), (0, 0));
+}

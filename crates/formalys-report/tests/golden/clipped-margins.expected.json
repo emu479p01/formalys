@@ -1,0 +1,75 @@
+{
+ "planned": [
+  {
+   "headerHeight": 20,
+   "footerHeight": 14,
+   "bodyHeight": 758,
+   "usedHeight": 68,
+   "units": 2
+  }
+ ],
+ "pages": [
+  {
+   "lines": [
+    {
+     "x": 230,
+     "baseline": 33.277,
+     "width": 16.528,
+     "height": 11.719,
+     "text": "one"
+    },
+    {
+     "x": 30,
+     "baseline": 54.61,
+     "width": 93.241,
+     "height": 15.11,
+     "text": "tab    here    และ    ไทย"
+    },
+    {
+     "x": 34.5,
+     "baseline": 88.049,
+     "width": 19.891,
+     "height": 13.599,
+     "text": "ก    ข"
+    },
+    {
+     "x": 34.5,
+     "baseline": 115.35,
+     "width": 24.35,
+     "height": 10.547,
+     "text": "x    y z"
+    },
+    {
+     "x": 30,
+     "baseline": 812.5,
+     "width": 6,
+     "height": 15.11,
+     "text": "ก"
+    },
+    {
+     "x": 30,
+     "baseline": 827.61,
+     "width": 5.47,
+     "height": 15.11,
+     "text": "ข"
+    },
+    {
+     "x": 230,
+     "baseline": 832.5,
+     "width": 93.241,
+     "height": 15.11,
+     "text": "tab    here    และ    ไทย"
+    }
+   ],
+   "horizontal": [
+    74.25,
+    102.75,
+    129.25
+   ],
+   "vertical": [
+    30.25,
+    138.75
+   ]
+  }
+ ]
+}

@@ -1,84 +1,58 @@
 #!/usr/bin/env bash
-# Container entrypoint for a Formalys instance (synthetic data).
-#   serve          (default) initialize state if needed, then run the server
-#   backup         copy the stopped database; refuses while the server is running
-#   verify-backup  NAME  offline backup checks (stopped Home required)
-#   recover        NAME  publish recovered database under recovered/NAME
-#   move-origin    NEW   change the stored origin while the server is stopped
-#   health         container healthcheck against the live /api/context
-#   versions       list staged and selected application versions
-#   update-check   advisory signed-release discovery
-#   update-fetch   stage a signed version from the network or an offline bundle
-#   update-apply   record a pending switch; the next serve completes it
-#   rollback       record a pending return to the previous healthy version
-#   update-operator grant|revoke|list   manage browser update grants
-# Works from whatever directory holds formalys-home and formalys-web.
+# Container entrypoint for a Formalys 1.0 instance.
+#   serve          initialize a fresh volume if needed, then run the server
+#   backup         copy a stopped backup set
+#   verify-backup  NAME
+#   recover        NAME
+#   move-origin    NEW
+#   health
+#   versions / update-check / update-fetch / update-apply / rollback
+#   update-operator grant|revoke|list
+#   setup-code / recover-owner EMAIL / key-export
 set -euo pipefail
 umask 077
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 export FORMALYS_HOME="${FORMALYS_HOME:-/data/home}"
+export FORMALYS_VOLUME="${FORMALYS_VOLUME:-/data}"
 
 usage() {
-  echo "usage: entrypoint.sh [serve|backup|verify-backup NAME|recover NAME|move-origin NEW|health|versions|update-check|update-fetch|update-apply VERSION|rollback|update-operator ...]" >&2
+  echo "usage: entrypoint.sh [serve|backup|verify-backup NAME|recover NAME|move-origin NEW|health|versions|update-check|update-fetch|update-apply VERSION|rollback|update-operator ...|setup-code|recover-owner EMAIL|key-export]" >&2
   exit 2
 }
 
-read_runtime() {
-  local config="${FORMALYS_HOME}/config"
-  local parsed
-  ORIGIN="${FORMALYS_ORIGIN:-https://formalys.test:18443}"
-  MODE="${FORMALYS_MODE:-tls}"
-  LISTEN="${FORMALYS_LISTEN:-127.0.0.1:18443}"
-  INSTANCE="${FORMALYS_INSTANCE:-home}"
-  ENV_NAME="${FORMALYS_ENV:-DEV}"
-  if [[ -f $config ]]; then
-    parsed=$(python3 - "$config" <<'PY'
-import sys
-path = sys.argv[1]
-vals = {}
-with open(path, encoding="utf-8") as fh:
-    for raw in fh:
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        vals[key] = value
-print(vals.get("origin", ""))
-print(vals.get("mode", ""))
-print(vals.get("listen", ""))
-print(vals.get("instance", "home"))
-print(vals.get("env", "DEV"))
-PY
-    )
-    ORIGIN=$(printf '%s\n' "$parsed" | sed -n '1p')
-    MODE=$(printf '%s\n' "$parsed" | sed -n '2p')
-    LISTEN=$(printf '%s\n' "$parsed" | sed -n '3p')
-    INSTANCE=$(printf '%s\n' "$parsed" | sed -n '4p')
-    ENV_NAME=$(printf '%s\n' "$parsed" | sed -n '5p')
-  fi
-  [[ -n $ORIGIN && -n $MODE && -n $LISTEN && -n $INSTANCE && -n $ENV_NAME ]] || {
-    echo "stored instance config is incomplete" >&2
+refuse_legacy() {
+  local home=$FORMALYS_HOME
+  if [[ -e $home/formalys.db || -e $home/alice-designer.key ]]; then
+    echo "refusing 0.32 state in volume ${FORMALYS_VOLUME}; choose a new volume. The old state was not changed." >&2
     exit 1
-  }
+  fi
+  if [[ -e $home/current.json && ! -e $home/instance.json ]]; then
+    echo "refusing 0.32 state in volume ${FORMALYS_VOLUME}; choose a new volume. The old state was not changed." >&2
+    exit 1
+  fi
 }
 
-origin_port() {
-  local rest=${ORIGIN#https://}
-  if [[ $rest == *:* ]]; then
-    printf '%s\n' "${rest##*:}"
+init_args() {
+  local -a args=(init --unattended)
+  [[ -n ${FORMALYS_INSTANCE:-} ]] || { echo "missing setting: instance name" >&2; exit 1; }
+  [[ -n ${FORMALYS_ENV:-} ]] || { echo "missing setting: environment" >&2; exit 1; }
+  [[ -n ${FORMALYS_ORIGIN:-} ]] || { echo "missing setting: origin" >&2; exit 1; }
+  [[ -n ${FORMALYS_OWNER_EMAIL:-} ]] || { echo "missing setting: owner email" >&2; exit 1; }
+  args+=(--instance "$FORMALYS_INSTANCE" --env "$FORMALYS_ENV" --origin "$FORMALYS_ORIGIN")
+  args+=(--owner-email "$FORMALYS_OWNER_EMAIL")
+  if [[ -n ${FORMALYS_LISTEN:-} ]]; then
+    args+=(--listen "$FORMALYS_LISTEN")
+  fi
+  if [[ -n ${FORMALYS_PASSWORD_FILE:-} ]]; then
+    args+=(--password-file "$FORMALYS_PASSWORD_FILE")
+  elif [[ ${FORMALYS_SETUP_CODE:-} == 1 ]]; then
+    args+=(--setup-code --private-setup)
   else
-    printf '\n'
+    echo "missing setting: password file or setup code" >&2
+    exit 1
   fi
-}
-
-pass_listen_flag() {
-  local port
-  port=$(origin_port)
-  if [[ -z $port ]]; then
-    return 0
-  fi
-  [[ $LISTEN != "127.0.0.1:${port}" ]]
+  printf '%s\0' "${args[@]}"
 }
 
 cmd=${1-serve}
@@ -86,23 +60,12 @@ cmd=${1-serve}
 case "$cmd" in
   serve)
     [[ $# -le 1 ]] || usage
-    ./formalys-home init
-    if [[ -f ./formalys-runner.py && ! -L ./formalys-runner.py ]]; then
-      exec ./formalys-home serve
+    refuse_legacy
+    if [[ ! -f $FORMALYS_HOME/ready ]]; then
+      mapfile -d '' -t args < <(init_args)
+      ./formalys-home "${args[@]}"
     fi
-    read_runtime
-    extra=()
-    if pass_listen_flag; then
-      extra=(--listen "$LISTEN")
-    fi
-    if [[ $MODE == proxy ]]; then
-      exec ./formalys-web serve-proxy "$FORMALYS_HOME/formalys.db" "$INSTANCE" "$ENV_NAME" \
-        "$ORIGIN" "${extra[@]}"
-    fi
-    exec ./formalys-web serve "$FORMALYS_HOME/formalys.db" "$INSTANCE" "$ENV_NAME" \
-      "$ORIGIN" \
-      "$FORMALYS_HOME/tls/server.crt" "$FORMALYS_HOME/tls/server.key" \
-      "${extra[@]}"
+    exec ./formalys-home serve
     ;;
   backup)
     [[ $# -eq 1 ]] || usage
@@ -143,6 +106,17 @@ case "$cmd" in
   update-operator)
     shift
     exec ./formalys-home update-operator "$@"
+    ;;
+  setup-code)
+    [[ $# -eq 1 ]] || usage
+    exec ./formalys-home setup-code
+    ;;
+  recover-owner)
+    [[ $# -eq 2 ]] || usage
+    exec ./formalys-home recover-owner "$2"
+    ;;
+  key-export|key-import|restore)
+    exec ./formalys-home "$@"
     ;;
   *)
     usage

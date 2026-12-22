@@ -1,0 +1,29 @@
+{
+  "kind": "privilege",
+  "name": "PAR_SalesWrite",
+  "app": "Sales",
+  "model": "SalesCore",
+  "layer": "DEV",
+  "label": "Synthetic",
+  "tablePermissions": [
+    {
+      "table": "PAR_SalesOrder",
+      "read": true,
+      "create": true,
+      "update": true,
+      "delete": false
+    }
+  ],
+  "forms": [
+    "PAR_SalesOrderForm"
+  ],
+  "functions": [
+    "PAR_PostOrder"
+  ],
+  "reports": [
+    "PAR_SalesOrderReport"
+  ],
+  "views": [
+    "PAR_SalesOrderView"
+  ]
+}

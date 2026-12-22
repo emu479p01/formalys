@@ -1,0 +1,5 @@
+{
+  "kind": "dataEntityExtension",
+  "name": "PAR_CustomerEntityExtra",
+  "dataEntity": "PAR_CustomerEntity"
+}

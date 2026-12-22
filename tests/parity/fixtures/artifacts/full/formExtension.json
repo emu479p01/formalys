@@ -1,0 +1,63 @@
+{
+  "kind": "formExtension",
+  "name": "PAR_SalesOrderFormCus",
+  "form": "PAR_SalesOrderForm",
+  "app": "Sales",
+  "model": "SalesCus",
+  "layer": "CUS",
+  "label": "Customer form",
+  "listFields": [
+    "customerRef"
+  ],
+  "filterFields": [
+    "paid"
+  ],
+  "groups": [
+    {
+      "id": "cus",
+      "label": "Customer",
+      "fields": [
+        "customerRef"
+      ]
+    }
+  ],
+  "charts": [
+    {
+      "id": "cus-kpi",
+      "chart": "PAR_SalesByStatus",
+      "width": "full"
+    }
+  ],
+  "actions": [
+    {
+      "id": "cus-print",
+      "label": "Print",
+      "type": "report",
+      "target": "PAR_SalesOrderReport"
+    }
+  ],
+  "lines": [
+    {
+      "id": "notes",
+      "label": "Notes",
+      "table": "PAR_SalesOrderNote",
+      "refField": "order",
+      "fields": [
+        "text"
+      ]
+    }
+  ],
+  "elementOverrides": [
+    {
+      "targetId": "header",
+      "label": "หัวเอกสาร",
+      "order": 1
+    }
+  ],
+  "lineOverrides": [
+    {
+      "targetId": "lines",
+      "label": "รายการ"
+    }
+  ]
+}

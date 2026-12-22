@@ -1,0 +1,10 @@
+{
+  "kind": "scriptExtension",
+  "name": "PAR_SalesOrderScriptCus",
+  "script": "PAR_SalesOrderScript",
+  "app": "Sales",
+  "model": "SalesCus",
+  "layer": "CUS",
+  "label": "Customer script",
+  "code": "export function validateDelete() { return true; }"
+}

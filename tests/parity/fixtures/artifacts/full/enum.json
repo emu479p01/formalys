@@ -1,0 +1,20 @@
+{
+  "kind": "enum",
+  "name": "SalesStatus",
+  "app": "Sales",
+  "model": "SalesCore",
+  "layer": "DEV",
+  "label": "Synthetic",
+  "values": [
+    {
+      "name": "Open",
+      "value": 0,
+      "label": "Open"
+    },
+    {
+      "name": "Posted",
+      "value": 1,
+      "label": "Posted"
+    }
+  ]
+}

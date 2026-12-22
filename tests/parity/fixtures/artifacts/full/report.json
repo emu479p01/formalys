@@ -1,0 +1,123 @@
+{
+  "kind": "report",
+  "name": "PAR_SalesOrderReport",
+  "app": "Sales",
+  "model": "SalesCore",
+  "layer": "DEV",
+  "label": "Synthetic",
+  "dataSource": "PAR_SalesOrder",
+  "defaultFont": "Noto Sans Thai",
+  "privileges": [
+    "PAR_SalesWrite"
+  ],
+  "layoutVersion": 2,
+  "designUnit": "px",
+  "assets": [
+    {
+      "id": "logo",
+      "name": "logo.png",
+      "mimeType": "image/png",
+      "dataBase64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    }
+  ],
+  "page": {
+    "size": "A4",
+    "orientation": "portrait",
+    "margins": [
+      36,
+      36,
+      36,
+      36
+    ]
+  },
+  "bands": [
+    {
+      "kind": "pageHeader",
+      "displayOn": "everyPage",
+      "height": 24,
+      "elements": [
+        {
+          "id": "title",
+          "type": "text",
+          "x": 0,
+          "y": 0,
+          "width": 200,
+          "height": 18,
+          "text": "ใบขาย"
+        }
+      ]
+    },
+    {
+      "kind": "detail",
+      "layout": "tablix",
+      "height": 40,
+      "elements": [],
+      "tablix": {
+        "columns": [
+          {
+            "field": "code",
+            "label": "Code",
+            "width": 80
+          },
+          {
+            "field": "qty",
+            "label": "Qty",
+            "width": 40,
+            "align": "right"
+          }
+        ],
+        "headerHeight": 16,
+        "rowHeight": 14
+      }
+    },
+    {
+      "kind": "pageFooter",
+      "displayOn": "everyPage",
+      "height": 16,
+      "elements": [
+        {
+          "id": "logo",
+          "type": "image",
+          "x": 0,
+          "y": 0,
+          "width": 16,
+          "height": 16,
+          "image": {
+            "source": "asset",
+            "assetId": "logo",
+            "fit": "contain"
+          }
+        }
+      ]
+    }
+  ],
+  "lineSources": [
+    {
+      "table": "PAR_SalesOrderLine",
+      "refField": "order",
+      "bands": [
+        {
+          "kind": "detail",
+          "height": 16,
+          "elements": [
+            {
+              "id": "item",
+              "type": "field",
+              "x": 0,
+              "y": 0,
+              "width": 120,
+              "height": 14,
+              "field": "item"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "parameters": [
+    {
+      "field": "status",
+      "operator": "eq"
+    }
+  ]
+}

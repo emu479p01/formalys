@@ -1,0 +1,77 @@
+{
+ "report": {
+  "bands": [
+   {
+    "kind": "detail",
+    "height": 30,
+    "elements": [
+     {
+      "id": "k",
+      "type": "text",
+      "x": 0,
+      "y": 0,
+      "width": 200,
+      "height": 16,
+      "text": "A T V T ( T ( A ( Y ( T , W A. T. A",
+      "style": {
+       "align": "right",
+       "fontSize": 20
+      }
+     }
+    ]
+   }
+  ],
+  "lineSources": [
+   {
+    "bands": [
+     {
+      "kind": "detail",
+      "layout": "tablix",
+      "height": 18,
+      "elements": [],
+      "tablix": {
+       "columns": [
+        {
+         "field": "a",
+         "width": 39,
+         "label": "W"
+        },
+        {
+         "field": "b",
+         "width": 60,
+         "align": "right",
+         "label": "T"
+        }
+       ]
+      }
+     }
+    ]
+   }
+  ]
+ },
+ "records": [
+  {
+   "values": {},
+   "lines": [
+    [
+     {
+      "a": "Wrapping next",
+      "b": "A T V T"
+     },
+     {
+      "a": "x Wrapping y",
+      "b": "L T."
+     },
+     {
+      "a": "Wrapping \nnext",
+      "b": "( T"
+     },
+     {
+      "a": "T​ ",
+      "b": "x T​ o"
+     }
+    ]
+   ]
+  }
+ ]
+}

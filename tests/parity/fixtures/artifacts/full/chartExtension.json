@@ -1,0 +1,24 @@
+{
+  "kind": "chartExtension",
+  "name": "PAR_SalesByStatusCus",
+  "chart": "PAR_SalesByStatus",
+  "app": "Sales",
+  "model": "SalesCus",
+  "layer": "CUS",
+  "label": "Customer chart",
+  "measures": [
+    {
+      "field": "orders",
+      "label": "Orders"
+    }
+  ],
+  "legend": false,
+  "stacked": true,
+  "measureOverrides": [
+    {
+      "field": "qty",
+      "label": "จำนวน",
+      "color": "#993333"
+    }
+  ]
+}

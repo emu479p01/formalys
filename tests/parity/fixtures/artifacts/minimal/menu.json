@@ -1,0 +1,10 @@
+{
+  "kind": "menu",
+  "name": "PAR_SalesMenu",
+  "items": [
+    {
+      "label": "Customers",
+      "form": "PAR_CustomerForm"
+    }
+  ]
+}

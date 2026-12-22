@@ -1,0 +1,205 @@
+{
+ "report": {
+  "page": {
+   "size": "Custom",
+   "width": 200,
+   "height": 240,
+   "margins": [
+    20,
+    20,
+    20,
+    20
+   ]
+  },
+  "bands": [
+   {
+    "kind": "detail",
+    "height": 30,
+    "elements": [
+     {
+      "id": "a",
+      "type": "field",
+      "x": 0,
+      "y": 0,
+      "width": 200,
+      "height": 16,
+      "field": "nothing"
+     },
+     {
+      "id": "b",
+      "type": "text",
+      "x": 0,
+      "y": 12,
+      "width": 200,
+      "height": 16,
+      "text": "ท้าย after"
+     }
+    ]
+   }
+  ],
+  "lineSources": [
+   {
+    "bands": [
+     {
+      "kind": "detail",
+      "layout": "tablix",
+      "height": 2,
+      "elements": [],
+      "tablix": {
+       "columns": [
+        {
+         "field": "a",
+         "width": 50,
+         "label": ""
+        },
+        {
+         "field": "b",
+         "width": 50,
+         "label": ""
+        }
+       ],
+       "headerHeight": 1,
+       "rowStyle": {
+        "padding": 1
+       }
+      }
+     }
+    ]
+   }
+  ]
+ },
+ "records": [
+  {
+   "values": {
+    "nothing": ""
+   },
+   "lines": [
+    [
+     {
+      "a": "",
+      "b": ""
+     },
+     {
+      "a": "",
+      "b": ""
+     },
+     {
+      "a": "",
+      "b": ""
+     },
+     {
+      "a": "x",
+      "b": ""
+     },
+     {
+      "a": "",
+      "b": ""
+     },
+     {
+      "a": "",
+      "b": ""
+     }
+    ]
+   ]
+  },
+  {
+   "values": {
+    "nothing": ""
+   },
+   "lines": [
+    [
+     {
+      "a": "",
+      "b": ""
+     },
+     {
+      "a": "",
+      "b": ""
+     },
+     {
+      "a": "",
+      "b": ""
+     },
+     {
+      "a": "x",
+      "b": ""
+     },
+     {
+      "a": "",
+      "b": ""
+     },
+     {
+      "a": "",
+      "b": ""
+     }
+    ]
+   ]
+  },
+  {
+   "values": {
+    "nothing": ""
+   },
+   "lines": [
+    [
+     {
+      "a": "",
+      "b": ""
+     },
+     {
+      "a": "",
+      "b": ""
+     },
+     {
+      "a": "",
+      "b": ""
+     },
+     {
+      "a": "x",
+      "b": ""
+     },
+     {
+      "a": "",
+      "b": ""
+     },
+     {
+      "a": "",
+      "b": ""
+     }
+    ]
+   ]
+  },
+  {
+   "values": {
+    "nothing": ""
+   },
+   "lines": [
+    [
+     {
+      "a": "",
+      "b": ""
+     },
+     {
+      "a": "",
+      "b": ""
+     },
+     {
+      "a": "",
+      "b": ""
+     },
+     {
+      "a": "x",
+      "b": ""
+     },
+     {
+      "a": "",
+      "b": ""
+     },
+     {
+      "a": "",
+      "b": ""
+     }
+    ]
+   ]
+  }
+ ]
+}

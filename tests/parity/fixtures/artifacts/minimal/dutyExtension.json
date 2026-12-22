@@ -1,0 +1,5 @@
+{
+  "kind": "dutyExtension",
+  "name": "PAR_SalesDutyExtra",
+  "duty": "PAR_SalesDuty"
+}

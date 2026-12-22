@@ -1,0 +1,48 @@
+{
+  "formalysTarget": "1.0.0",
+  "emu": {
+    "version": "1.4.8",
+    "commit": "767906e96bc5d60b5a7220867aa6c78f474c66ba",
+    "schemaKinds": 27,
+    "routes": 126,
+    "referenceTestsPassed": 593,
+    "referenceTestsSkipped": 1
+  },
+  "inputs": {
+    "API.csv": "e1567254bef7a7d277e4c321daf53c79dac9ebb1bd6a6ae7fda8d3d253b56506",
+    "Adapters.csv": "fbe1d700092bedc7f9c0fa7ad4a4e1a7fb9ceb6301e528c1b0a56fca5ecc98b9",
+    "Formalys-only.csv": "264bed11e24d52e9160039a092c33ae660bc04c80605236b56650b99e3749f7d",
+    "Install.csv": "18a368770b843c46cc52e6994f7006526b427816cdba22eef0df7ec9123d93f1",
+    "Tests.csv": "17661be00a02884a47b88cb0c11c2e8fbdb1c34c291ea98dad67f2b209db8438",
+    "Artifacts.csv": "aab30b3e2fbc896835f1ed38b94fc995d04eb8c38f5a26f2598b0a0f7b6a6e3e",
+    "EMU-schema.json": "34b086ec0b8aa70680e81f20a3f95eb3399b3d91f32b20f0e4282edb4beeea17"
+  },
+  "ast": {
+    "routeCount": 126,
+    "kindCount": 27,
+    "scopedLogin": {
+      "method": "POST",
+      "path": "/api/login",
+      "source": "packages/server/src/server.ts",
+      "line": 748,
+      "receiver": "signInScope"
+    },
+    "fieldTypes": [
+      "string",
+      "int",
+      "real",
+      "boolean",
+      "date",
+      "datetime",
+      "enum",
+      "reference"
+    ],
+    "layers": [
+      "SYS",
+      "ISV",
+      "LOC",
+      "DEV",
+      "CUS"
+    ]
+  }
+}
