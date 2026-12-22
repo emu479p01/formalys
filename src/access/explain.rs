@@ -1,6 +1,6 @@
 //! Plain-language access explanation for the Master Admin.
 use super::eval::{
-    account_enabled, app_grant, assigned_roles, can_table, effective_with_read_grants,
+    account_enabled, admin_role, app_grant, assigned_roles, can_table, effective_with_read_grants,
 };
 use crate::data::DataOp;
 use crate::meta::Registry;
@@ -42,7 +42,18 @@ pub fn explain_access(
         }));
     }
     let grant = app_grant(db, account_id, app, owner);
-    if grant.open {
+    let roles = if enabled || owner {
+        assigned_roles(db, account_id).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let admin = admin_role(app);
+    if grant.open && !owner && roles.contains(&admin) {
+        reasons.push(json!({
+            "kind": "open",
+            "text": format!("{email} can open {app} because role {admin} is its App Admin."),
+        }));
+    } else if grant.open {
         reasons.push(json!({
             "kind": "open",
             "text": format!("{email} can open {app} because Open is granted."),
@@ -59,11 +70,6 @@ pub fn explain_access(
             "text": format!("{email} can customize {app}. Customize never grants data access."),
         }));
     }
-    let roles = if enabled || owner {
-        assigned_roles(db, account_id).unwrap_or_default()
-    } else {
-        Vec::new()
-    };
     if roles.is_empty() && !owner {
         reasons.push(json!({
             "kind": "roles",
@@ -74,9 +80,12 @@ pub fn explain_access(
     let eval = effective_with_read_grants(registry, &roles, |table, role, duty, privilege| {
         read_grants
             .entry(table.to_string())
-            .or_insert_with(|| match duty {
-                Some(duty) => format!("role {role} includes duty {duty} and privilege {privilege}"),
-                None => format!("role {role} includes privilege {privilege}"),
+            .or_insert_with(|| match (duty, privilege) {
+                (Some(duty), Some(privilege)) => {
+                    format!("role {role} includes duty {duty} and privilege {privilege}")
+                }
+                (None, Some(privilege)) => format!("role {role} includes privilege {privilege}"),
+                _ => format!("role {role} is the App Admin of its app"),
             });
     });
     let can_read = |name: &str| {

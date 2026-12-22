@@ -1,5 +1,5 @@
 //! Account administration. Email is the identity; `username` is an adapter.
-use super::eval::{assigned_roles, sso_linked};
+use super::eval::{admin_role, admin_role_app, assigned_roles, sso_linked};
 use crate::auth::crypto::{self, normalize_email};
 use crate::auth::store;
 use crate::meta::Registry;
@@ -374,7 +374,8 @@ fn validate_assignments(registry: &Registry, body: &Value) -> Result<Assignments
         let Some(role) = role.as_str() else {
             return Err(UserError::invalid("roles must be an array of names"));
         };
-        if registry.role(role).is_none() {
+        let app_admin = admin_role_app(role).is_some_and(|app| registry.app(app).is_some());
+        if registry.role(role).is_none() && !app_admin {
             return Err(UserError::invalid(format!("Unknown role '{role}'")));
         }
         if !roles.iter().any(|item| item == role) {
@@ -485,13 +486,34 @@ fn replace_assignments(
 }
 
 pub fn catalog(registry: &Registry) -> Value {
-    json!({
-        "roles": registry.all_roles().into_iter().map(|role| json!({
-            "name": role.name,
-            "label": role.label.clone().unwrap_or_else(|| role.name.clone()),
+    let apps: Vec<_> = registry
+        .loaded_apps()
+        .into_iter()
+        .filter(|app| app.name != "system")
+        .collect();
+    let mut roles: Vec<Value> = registry
+        .all_roles()
+        .into_iter()
+        .map(|role| {
+            json!({
+                "name": role.name,
+                "label": role.label.clone().unwrap_or_else(|| role.name.clone()),
+                "legacy": false,
+            })
+        })
+        .collect();
+    roles.extend(apps.iter().map(|app| {
+        json!({
+            "name": admin_role(&app.name),
+            "label": format!("{} Admin", app.label.as_deref().unwrap_or(&app.name)),
+            "app": app.name,
+            "builtIn": true,
             "legacy": false,
-        })).collect::<Vec<_>>(),
-        "apps": registry.loaded_apps().into_iter().filter(|app| app.name != "system").map(|app| json!({
+        })
+    }));
+    json!({
+        "roles": roles,
+        "apps": apps.into_iter().map(|app| json!({
             "name": app.name,
             "label": app.label.clone().unwrap_or_else(|| app.name.clone()),
         })).collect::<Vec<_>>(),
