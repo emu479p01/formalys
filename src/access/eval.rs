@@ -2,8 +2,8 @@
 use super::AppGrant;
 use crate::data::DataOp;
 use crate::meta::Registry;
-use rusqlite::{Connection, OptionalExtension, params};
-use std::collections::HashSet;
+use rusqlite::{Connection, OptionalExtension};
+use std::collections::{HashMap, HashSet};
 
 pub fn assigned_roles(db: &Connection, account_id: i64) -> rusqlite::Result<Vec<String>> {
     let mut stmt = db.prepare("SELECT role FROM FW_UserRole WHERE account_id=?1 ORDER BY role")?;
@@ -30,6 +30,53 @@ pub fn account_enabled(db: &Connection, account_id: i64) -> bool {
         == Some(1)
 }
 
+/// The built-in App Admin role of an app. It is computed, never an artifact:
+/// artifact names cannot contain ":".
+pub fn admin_role(app: &str) -> String {
+    format!("{app}:admin")
+}
+
+/// The app a role name is the built-in App Admin of. `system` has none.
+pub fn admin_role_app(role: &str) -> Option<&str> {
+    role.strip_suffix(":admin")
+        .filter(|app| !app.is_empty() && *app != "system")
+}
+
+/// Open and Customize of one account, per app, read now. This is the only place
+/// that decides them: App Admin implies Open and never Customize. A disabled
+/// account has none, and a failed read grants nothing.
+fn app_grants(db: &Connection, account_id: i64) -> HashMap<String, AppGrant> {
+    if !account_enabled(db, account_id) {
+        return HashMap::new();
+    }
+    read_app_grants(db, account_id).unwrap_or_default()
+}
+
+fn read_app_grants(
+    db: &Connection,
+    account_id: i64,
+) -> rusqlite::Result<HashMap<String, AppGrant>> {
+    let mut stmt =
+        db.prepare("SELECT app, can_open, can_customize FROM FW_AppAccess WHERE account_id=?1")?;
+    let mut grants = stmt
+        .query_map([account_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                AppGrant {
+                    open: row.get::<_, i64>(1)? == 1,
+                    customize: row.get::<_, i64>(2)? == 1,
+                },
+            ))
+        })?
+        .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+    for role in assigned_roles(db, account_id)? {
+        if let Some(app) = admin_role_app(&role) {
+            grants.entry(app.to_string()).or_default().open = true;
+        }
+    }
+    Ok(grants)
+}
+
 pub fn app_grant(db: &Connection, account_id: i64, app: &str, owner: bool) -> AppGrant {
     if owner {
         return AppGrant {
@@ -37,80 +84,38 @@ pub fn app_grant(db: &Connection, account_id: i64, app: &str, owner: bool) -> Ap
             customize: true,
         };
     }
-    if !account_enabled(db, account_id) {
-        return AppGrant::default();
-    }
-    db.query_row(
-        "SELECT can_open, can_customize FROM FW_AppAccess WHERE account_id=?1 AND app=?2",
-        params![account_id, app],
-        |row| {
-            Ok(AppGrant {
-                open: row.get::<_, i64>(0)? == 1,
-                customize: row.get::<_, i64>(1)? == 1,
-            })
-        },
-    )
-    .optional()
-    .ok()
-    .flatten()
-    .unwrap_or_default()
+    app_grants(db, account_id).remove(app).unwrap_or_default()
 }
 
 pub fn has_any_customize(db: &Connection, account_id: i64, owner: bool) -> bool {
-    if owner {
-        return true;
-    }
-    if !account_enabled(db, account_id) {
-        return false;
-    }
-    db.query_row(
-        "SELECT 1 FROM FW_AppAccess WHERE account_id=?1 AND can_customize=1 LIMIT 1",
-        [account_id],
-        |_| Ok(true),
-    )
-    .optional()
-    .ok()
-    .flatten()
-    .unwrap_or(false)
+    owner
+        || app_grants(db, account_id)
+            .values()
+            .any(|grant| grant.customize)
 }
 
 pub fn open_apps(db: &Connection, account_id: i64, owner: bool) -> HashSet<String> {
-    if owner {
-        return HashSet::new();
-    }
-    if !account_enabled(db, account_id) {
-        return HashSet::new();
-    }
-    let mut stmt =
-        match db.prepare("SELECT app FROM FW_AppAccess WHERE account_id=?1 AND can_open=1") {
-            Ok(stmt) => stmt,
-            Err(_) => return HashSet::new(),
-        };
-    stmt.query_map([account_id], |row| row.get(0))
-        .ok()
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .collect()
+    apps_where(db, account_id, owner, |grant| grant.open)
 }
 
 pub fn customize_apps(db: &Connection, account_id: i64, owner: bool) -> HashSet<String> {
+    apps_where(db, account_id, owner, |grant| grant.customize)
+}
+
+/// Empty for the Master Admin, who needs no list.
+fn apps_where(
+    db: &Connection,
+    account_id: i64,
+    owner: bool,
+    holds: fn(&AppGrant) -> bool,
+) -> HashSet<String> {
     if owner {
         return HashSet::new();
     }
-    if !account_enabled(db, account_id) {
-        return HashSet::new();
-    }
-    let mut stmt =
-        match db.prepare("SELECT app FROM FW_AppAccess WHERE account_id=?1 AND can_customize=1") {
-            Ok(stmt) => stmt,
-            Err(_) => return HashSet::new(),
-        };
-    stmt.query_map([account_id], |row| row.get(0))
-        .ok()
+    app_grants(db, account_id)
         .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
+        .filter(|(_, grant)| holds(grant))
+        .map(|(app, _)| app)
         .collect()
 }
 
@@ -131,10 +136,16 @@ pub fn effective(registry: &Registry, role_names: &[String]) -> Effective {
 pub(super) fn effective_with_read_grants(
     registry: &Registry,
     role_names: &[String],
-    mut on_read: impl FnMut(&str, &str, Option<&str>, &str),
+    mut on_read: impl FnMut(&str, &str, Option<&str>, Option<&str>),
 ) -> Effective {
     let mut out = Effective::default();
     for role_name in role_names {
+        if let Some(app) = admin_role_app(role_name) {
+            apply_app_admin(registry, app, &mut out, |table| {
+                on_read(table, role_name, None, None);
+            });
+            continue;
+        }
         let Some(role) = registry.role(role_name) else {
             continue;
         };
@@ -146,18 +157,65 @@ pub(super) fn effective_with_read_grants(
                 }
                 for priv_name in &duty.privileges {
                     apply_privilege(registry, role_app, priv_name, &mut out, |table| {
-                        on_read(table, role_name, Some(duty_name), priv_name);
+                        on_read(table, role_name, Some(duty_name), Some(priv_name));
                     });
                 }
             }
         }
         for priv_name in role.privileges.iter().flatten() {
             apply_privilege(registry, role_app, priv_name, &mut out, |table| {
-                on_read(table, role_name, None, priv_name);
+                on_read(table, role_name, None, Some(priv_name));
             });
         }
     }
     out
+}
+
+/// Everything the app itself owns, computed from the registry, so new screens
+/// are covered without an edit. Nothing of an app it depends on.
+fn apply_app_admin(
+    registry: &Registry,
+    app: &str,
+    out: &mut Effective,
+    mut on_read: impl FnMut(&str),
+) {
+    let own = |object_app: &Option<String>| object_app.as_deref() == Some(app);
+    for table in registry.all_tables() {
+        if own(&table.app) && !table.name.starts_with("FW_") {
+            out.tables
+                .entry(table.name.clone())
+                .or_default()
+                .extend(["read", "create", "update", "delete"]);
+            on_read(&table.name);
+        }
+    }
+    let forms = registry
+        .all_forms()
+        .into_iter()
+        .filter(|item| own(&item.app));
+    out.forms.extend(forms.map(|item| item.name.clone()));
+    let functions = registry
+        .all_functions()
+        .into_iter()
+        .filter(|item| own(&item.app));
+    out.functions
+        .extend(functions.map(|item| item.name.clone()));
+    let reports = registry
+        .all_reports()
+        .into_iter()
+        .filter(|item| own(&item.app));
+    out.reports.extend(reports.map(|item| item.name.clone()));
+    let views = registry
+        .all_views()
+        .into_iter()
+        .filter(|item| own(&item.app));
+    out.views.extend(views.map(|item| item.name.clone()));
+    let privileges = registry
+        .all_privileges()
+        .into_iter()
+        .filter(|item| own(&item.app));
+    out.privileges
+        .extend(privileges.map(|item| item.name.clone()));
 }
 
 fn covers(registry: &Registry, grant_app: &str, object_app: &str) -> bool {

@@ -263,6 +263,8 @@ impl MetaStore {
         }
         crate::js::worker::validate_publication(&after).map_err(ApplyError::Script)?;
         persist_artifacts(&tx, &preview.candidate_artifacts).map_err(ApplyError::Database)?;
+        drop_admin_roles(&tx, &stored, &preview.candidate_artifacts)
+            .map_err(ApplyError::Database)?;
         record_orphans(&tx, preview).map_err(ApplyError::Database)?;
         {
             let hooks = self.hooks.lock().unwrap_or_else(|err| err.into_inner());
@@ -376,6 +378,34 @@ fn persist_artifacts(tx: &Transaction<'_>, artifacts: &[Value]) -> rusqlite::Res
              ON CONFLICT(kind, name, app, model) DO UPDATE SET layer=excluded.layer, json=excluded.json",
             params![id.kind, id.name, id.app, id.model, layer, artifact.to_string()],
         )?;
+    }
+    Ok(())
+}
+
+/// An `<app>:admin` assignment lives only as long as its app. A row for an app
+/// this change removes, or creates, goes in the same transaction, so a new app
+/// gives nobody access. Every change to artifacts commits through here.
+fn drop_admin_roles(
+    tx: &Transaction<'_>,
+    before: &[Value],
+    after: &[Value],
+) -> rusqlite::Result<()> {
+    let has_app = |artifacts: &[Value], app: &str| {
+        artifacts.iter().any(|item| {
+            item.get("kind").and_then(Value::as_str) == Some("app")
+                && item.get("name").and_then(Value::as_str) == Some(app)
+        })
+    };
+    let roles: Vec<String> = tx
+        .prepare("SELECT DISTINCT role FROM FW_UserRole")?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for role in roles {
+        if let Some(app) = crate::access::admin_role_app(&role)
+            && !(has_app(before, app) && has_app(after, app))
+        {
+            tx.execute("DELETE FROM FW_UserRole WHERE role=?1", [&role])?;
+        }
     }
     Ok(())
 }
