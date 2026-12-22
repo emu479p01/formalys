@@ -443,3 +443,117 @@ async fn xlsx_package_imports_with_header_and_line_sheets() {
     assert_eq!(body["inserted"], 1, "{body}");
     assert_eq!(body["linesInserted"], 1, "{body}");
 }
+
+// ---- Interrupted data entity import (P7 item 3 of round 2) ----
+
+#[tokio::test]
+async fn an_interrupted_entity_import_says_where_to_continue_and_a_rerun_creates_no_duplicates() {
+    use axum::http::Request;
+    use tower::ServiceExt;
+    let h = harness().await;
+    const DOCS: usize = 400;
+    let mut header = String::from("code,qty\n");
+    for n in 0..DOCS {
+        header.push_str(&format!("E{n:04},1\n"));
+    }
+    let manifest = json!({
+        "format": "emuframework-data-entity",
+        "schemaVersion": 1,
+        "cellEscape": "apostrophe-v1",
+        "entity": "SALES_OrderEntity",
+        "exportedAt": "2026-12-22T00:00:00Z",
+        "sources": [{"name": "Header", "file": "Header.csv"}]
+    })
+    .to_string();
+    let package = zip_of(&[
+        ("manifest.json", manifest.as_bytes()),
+        ("Header.csv", header.as_bytes()),
+    ]);
+    let saved = || {
+        rusqlite::Connection::open(h.dir.join("web.db"))
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM SALES_Order WHERE code LIKE 'E%'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap()
+    };
+
+    let (status, body) = preview(&h, owner(), "orders.zip", &package).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let preview_id = body["previewId"].as_str().unwrap().to_string();
+    let commit = |id: &str| {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/api/data-entities/SALES_OrderEntity/import/commit")
+            .header("host", "forms.example.test")
+            .header("origin", ORIGIN)
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(json!({"previewId": id}).to_string()))
+            .unwrap();
+        request.extensions_mut().insert(owner());
+        request
+    };
+    let app = h.app.clone();
+    let request = commit(&preview_id);
+    let import = tokio::spawn(async move { app.oneshot(request).await });
+    // The client goes away as soon as the first chunk is saved.
+    while saved() == 0 && !import.is_finished() {
+        tokio::task::yield_now().await;
+    }
+    import.abort();
+
+    let job = rusqlite::Connection::open(h.dir.join("web.db")).unwrap();
+    let mut found = None;
+    for _ in 0..400 {
+        let row: (String, Option<String>) = job
+            .query_row(
+                "SELECT status, error FROM FW_DataJob WHERE jobId = ?1",
+                [&preview_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        if row.0 != "running" {
+            found = Some(row);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    let (status, error) = found.expect("the interrupted job is no longer running");
+    assert_eq!(status, "failed");
+    let saved_docs = saved();
+    assert!(
+        saved_docs > 0 && saved_docs % 20 == 0,
+        "whole chunks only: {saved_docs}"
+    );
+    assert_eq!(
+        error.unwrap(),
+        format!(
+            "Interrupted: {saved_docs} documents saved, 0 skipped; continue from document {}",
+            saved_docs + 1
+        )
+    );
+
+    // A new preview of the same package updates what was saved and creates the rest.
+    let (status, body) = preview(&h, owner(), "orders.zip", &package).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let rerun = body["previewId"].as_str().unwrap().to_string();
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/data-entities/SALES_OrderEntity/import/commit",
+        Some(owner()),
+        Some(json!({"previewId": rerun})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["updated"].as_i64(), Some(saved_docs), "{body}");
+    assert_eq!(
+        body["inserted"].as_i64(),
+        Some(DOCS as i64 - saved_docs),
+        "{body}"
+    );
+    assert_eq!(saved(), DOCS as i64, "no duplicates");
+}

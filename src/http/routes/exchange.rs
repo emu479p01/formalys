@@ -975,14 +975,19 @@ async fn import_commit(
     let job = state
         .db(move |db| xch::start_job(db, "table-import", &job_table, &actor).map_err(map_error))
         .await?;
-    let mut inserted = 0_i64;
-    let mut updated = 0_i64;
+    let mut progress = xch::Progress::start("rows");
     let mut failed: Vec<Value> = Vec::new();
+    let mut guard = JobGuard::new(&state, job.clone());
     for chunk in prepared.chunks(xch::IMPORT_CHUNK_ROWS) {
         let work: Vec<(usize, Result<Value, String>)> = chunk.to_vec();
+        let next_row = chunk
+            .last()
+            .map_or(progress.next_row, |(row, _)| *row as i64 + 1);
+        let before = progress.clone();
         let table = table.clone();
         let key = key_field.clone();
-        let outcomes = with_engine(&state, caller.clone(), move |engine, conn| {
+        let job_id = job.clone();
+        let (outcomes, after) = with_engine(&state, caller.clone(), move |engine, conn| {
             let mut outcomes = Vec::new();
             for (row, body) in work {
                 let body = match body {
@@ -1033,21 +1038,32 @@ async fn import_commit(
                     Err(error) => outcomes.push(Err((row, error.message().to_string()))),
                 }
             }
-            Ok(outcomes)
+            // The progress of this chunk is saved in the same transaction as its rows.
+            let mut after = before;
+            for outcome in &outcomes {
+                match outcome {
+                    Ok(true) => after.updated += 1,
+                    Ok(false) => after.inserted += 1,
+                    Err(_) => after.skipped += 1,
+                }
+            }
+            after.next_row = next_row;
+            xch::save_progress(conn, &job_id, &after).map_err(|_| DataError::Internal)?;
+            Ok((outcomes, after))
         })
         .await?;
         for outcome in outcomes {
-            match outcome {
-                Ok(true) => updated += 1,
-                Ok(false) => inserted += 1,
-                Err((row, message)) => failed.push(json!({"row": row, "error": message})),
+            if let Err((row, message)) = outcome {
+                failed.push(json!({"row": row, "error": message}));
             }
         }
+        progress = after;
     }
+    guard.disarm();
     let summary = json!({
-        "inserted": inserted,
-        "updated": updated,
-        "skipped": failed.len(),
+        "inserted": progress.inserted,
+        "updated": progress.updated,
+        "skipped": progress.skipped,
     });
     let finish_summary = summary.clone();
     let finish_id = job.clone();
@@ -1059,11 +1075,48 @@ async fn import_commit(
         .await?;
     Ok(Json(json!({
         "jobId": job,
-        "inserted": inserted,
-        "updated": updated,
+        "inserted": progress.inserted,
+        "updated": progress.updated,
         "skipped": failed.len(),
         "failed": failed,
     })))
+}
+
+/// Ends its job as failed when the request that runs it ends first, for example when the
+/// client goes away. Finishing the job normally disarms it.
+struct JobGuard {
+    state: AppState,
+    job: String,
+    armed: bool,
+}
+
+impl JobGuard {
+    fn new(state: &AppState, job: String) -> Self {
+        Self {
+            state: state.clone(),
+            job,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for JobGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let state = self.state.clone();
+        let job = std::mem::take(&mut self.job);
+        tokio::spawn(async move {
+            let _ = state
+                .db(move |db| xch::interrupt_job(db, &job).map_err(map_error))
+                .await;
+        });
+    }
 }
 
 // ----- Data entities ---------------------------------------------------------
@@ -1618,10 +1671,17 @@ async fn entity_commit(
     let mut totals = xch::DocumentOutcome::default();
     let mut failures: Vec<(usize, String, String)> = Vec::new();
     let mut documents_ok = 0_usize;
+    let mut progress = xch::Progress::start("documents");
+    let mut guard = JobGuard::new(&state, job.clone());
     for chunk in prepared.chunks(20) {
         let batch: Vec<_> = chunk.to_vec();
+        let next_document = chunk
+            .last()
+            .map_or(progress.next_row, |(index, _, _)| *index as i64 + 2);
+        let before = progress.clone();
+        let job_id = job.clone();
         let root_def = def.clone();
-        let results = with_engine(&state, caller.clone(), move |engine, conn| {
+        let (results, after) = with_engine(&state, caller.clone(), move |engine, conn| {
             let mut out = Vec::new();
             for (index, key, document) in batch {
                 match document {
@@ -1637,7 +1697,20 @@ async fn entity_commit(
                     }
                 }
             }
-            Ok(out)
+            // The progress of this chunk is saved in the same transaction as its documents.
+            let mut after = before;
+            for (_, _, result) in &out {
+                match result {
+                    Ok(outcome) => {
+                        after.inserted += outcome.inserted;
+                        after.updated += outcome.updated;
+                    }
+                    Err(_) => after.skipped += 1,
+                }
+            }
+            after.next_row = next_document;
+            xch::save_progress(conn, &job_id, &after).map_err(|_| DataError::Internal)?;
+            Ok((out, after))
         })
         .await?;
         for (index, key, result) in results {
@@ -1652,7 +1725,9 @@ async fn entity_commit(
                 Err(message) => failures.push((index, key, message)),
             }
         }
+        progress = after;
     }
+    guard.disarm();
     let _ = documents_ok;
     let error_file = if failures.is_empty() {
         None

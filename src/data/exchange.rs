@@ -724,25 +724,131 @@ pub fn mark_running(id: &str) {
     with_running(|set| set.insert(id.to_string()));
 }
 
-/// Jobs left running by a previous process become failed. Jobs running in this process are left alone.
+/// What an import has saved so far. It is written in the same transaction as each chunk,
+/// so a job that ends early says exactly how far it got, and no chunk is half saved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Progress {
+    pub inserted: i64,
+    pub updated: i64,
+    pub skipped: i64,
+    /// The first position not processed yet: a file row (the header is row 1) or a document.
+    pub next_row: i64,
+    /// "rows" for a table import, "documents" for a data entity import.
+    pub unit: &'static str,
+}
+
+impl Progress {
+    /// Nothing saved yet; the first data row of a file, or the first document, is 2.
+    pub fn start(unit: &'static str) -> Self {
+        Self {
+            inserted: 0,
+            updated: 0,
+            skipped: 0,
+            next_row: 2,
+            unit,
+        }
+    }
+
+    pub fn saved(&self) -> i64 {
+        self.inserted + self.updated
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "inserted": self.inserted,
+            "updated": self.updated,
+            "skipped": self.skipped,
+            "nextRow": self.next_row,
+            "unit": self.unit,
+        })
+    }
+
+    pub fn from_json(value: &Value) -> Option<Self> {
+        Some(Self {
+            inserted: value.get("inserted")?.as_i64()?,
+            updated: value.get("updated")?.as_i64()?,
+            skipped: value.get("skipped")?.as_i64()?,
+            next_row: value.get("nextRow")?.as_i64()?,
+            unit: match value.get("unit").and_then(Value::as_str) {
+                Some("documents") => "documents",
+                _ => "rows",
+            },
+        })
+    }
+}
+
+/// Stores the progress of a running job. Runs in the transaction of the chunk it describes.
+pub fn save_progress(db: &Connection, id: &str, progress: &Progress) -> Result<(), DataError> {
+    db.execute(
+        "UPDATE FW_DataJob SET summaryJson = ?2, modifiedAt = ?3 WHERE jobId = ?1 AND status = 'running'",
+        params![id, progress.to_json().to_string(), super::files::now_secs()],
+    )
+    .map_err(|_| DataError::Internal)?;
+    Ok(())
+}
+
+/// The error text of a job that ended before it finished. It says how far the import got.
+fn interrupted_message(summary: Option<&Value>) -> String {
+    match summary.and_then(Progress::from_json) {
+        Some(progress) => {
+            let singular = if progress.unit == "documents" {
+                "document"
+            } else {
+                "row"
+            };
+            format!(
+                "Interrupted: {} {} saved, {} skipped; continue from {singular} {}",
+                progress.saved(),
+                progress.unit,
+                progress.skipped,
+                progress.next_row
+            )
+        }
+        None => "Interrupted before the job finished".into(),
+    }
+}
+
+/// Ends a running job as failed, keeping its saved progress. Used when the request
+/// that runs the job ends first, for example when the client goes away.
+pub fn interrupt_job(db: &Connection, id: &str) -> Result<(), DataError> {
+    let row: Option<Option<String>> = db
+        .query_row(
+            "SELECT summaryJson FROM FW_DataJob WHERE jobId = ?1 AND status = 'running'",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|_| DataError::Internal)?;
+    let Some(summary) = row else {
+        return Ok(());
+    };
+    let summary = summary.and_then(|text| serde_json::from_str::<Value>(&text).ok());
+    let message = interrupted_message(summary.as_ref());
+    finish_job(db, id, "failed", summary.as_ref(), Some(&message))
+}
+
+/// Jobs left running by a previous process become failed, with their saved progress.
+/// Jobs running in this process are left alone.
 pub fn recover_jobs(db: &Connection) -> Result<usize, DataError> {
-    let running: Vec<String> = {
+    let running: Vec<(String, Option<String>)> = {
         let mut stmt = db
-            .prepare("SELECT jobId FROM FW_DataJob WHERE status = 'running'")
+            .prepare("SELECT jobId, summaryJson FROM FW_DataJob WHERE status = 'running'")
             .map_err(|_| DataError::Internal)?;
         let rows = stmt
-            .query_map([], |row| row.get(0))
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
             .map_err(|_| DataError::Internal)?;
         rows.collect::<rusqlite::Result<_>>()
             .map_err(|_| DataError::Internal)?
     };
     let live: HashSet<String> = with_running(|set| set.clone());
     let mut failed = 0;
-    for id in running.into_iter().filter(|id| !live.contains(id)) {
+    for (id, summary) in running.into_iter().filter(|(id, _)| !live.contains(id)) {
+        let summary = summary.and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        let message = interrupted_message(summary.as_ref());
         db.execute(
-            "UPDATE FW_DataJob SET status = 'failed', error = 'Interrupted by a server restart', modifiedAt = ?2
+            "UPDATE FW_DataJob SET status = 'failed', error = ?2, modifiedAt = ?3
              WHERE jobId = ?1 AND status = 'running'",
-            params![id, super::files::now_secs()],
+            params![id, message, super::files::now_secs()],
         )
         .map_err(|_| DataError::Internal)?;
         failed += 1;

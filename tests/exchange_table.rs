@@ -577,3 +577,124 @@ async fn corrupt_and_inflated_workbooks_are_refused_before_parsing() {
         String::from_utf8_lossy(&bytes)
     );
 }
+
+// ---- Interrupted import (P7 item 3 of round 2) ----
+
+fn batch_count(dir: &std::path::Path) -> i64 {
+    rusqlite::Connection::open(dir.join("web.db"))
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM SALES_Customer WHERE accountNum LIKE 'B%'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+fn batch_csv(rows: usize) -> Vec<u8> {
+    let mut csv = String::from("Account,name\n");
+    for n in 0..rows {
+        csv.push_str(&format!("B{n:05},Batch customer {n}\n"));
+    }
+    csv.into_bytes()
+}
+
+async fn commit_batch(app: &axum::Router, csv: &[u8]) -> (StatusCode, Value) {
+    let mapping = json!({"Account": "accountNum", "name": "name"}).to_string();
+    let (content_type, body) = multipart(&[
+        ("file", Some("batch.csv"), csv),
+        ("mapping", None, mapping.as_bytes()),
+        ("mode", None, b"upsert"),
+        ("keyField", None, b"accountNum"),
+    ]);
+    let (status, _, bytes) = raw(
+        app,
+        "POST",
+        "/api/data/SALES_Customer/import/commit",
+        Some(owner()),
+        Some(content_type),
+        body,
+    )
+    .await;
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+#[tokio::test]
+async fn an_interrupted_import_keeps_whole_chunks_and_a_rerun_creates_no_duplicates() {
+    let h = harness().await;
+    const ROWS: usize = 2000;
+    let csv = batch_csv(ROWS);
+    let mapping = json!({"Account": "accountNum", "name": "name"}).to_string();
+    let (content_type, body) = multipart(&[
+        ("file", Some("batch.csv"), &csv),
+        ("mapping", None, mapping.as_bytes()),
+        ("mode", None, b"upsert"),
+        ("keyField", None, b"accountNum"),
+    ]);
+    let mut request = Request::builder()
+        .method("POST")
+        .uri("/api/data/SALES_Customer/import/commit")
+        .header("host", "forms.example.test")
+        .header("origin", ORIGIN)
+        .header("content-type", content_type)
+        .body(Body::from(body))
+        .unwrap();
+    request.extensions_mut().insert(owner());
+    let app = h.app.clone();
+    let import = tokio::spawn(async move { app.oneshot(request).await });
+    // The client goes away as soon as the first chunk is saved.
+    while batch_count(&h.dir) == 0 && !import.is_finished() {
+        tokio::task::yield_now().await;
+    }
+    import.abort();
+
+    // The job ends failed, with how many rows were saved and where to continue.
+    let job = rusqlite::Connection::open(h.dir.join("web.db")).unwrap();
+    let mut row = None;
+    for _ in 0..400 {
+        let found: (String, Option<String>, Option<String>) = job
+            .query_row(
+                "SELECT status, error, summaryJson FROM FW_DataJob WHERE type = 'table-import'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        if found.0 != "running" {
+            row = Some(found);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    let (status, error, summary) = row.expect("the interrupted job is no longer running");
+    assert_eq!(status, "failed");
+    let saved = batch_count(&h.dir);
+    assert!(
+        saved > 0 && saved % 200 == 0,
+        "whole chunks only, saved {saved}"
+    );
+    let summary: Value = serde_json::from_str(&summary.unwrap()).unwrap();
+    assert_eq!(summary["inserted"].as_i64(), Some(saved));
+    assert_eq!(summary["nextRow"].as_i64(), Some(saved + 2));
+    let error = error.unwrap();
+    assert_eq!(
+        error,
+        format!(
+            "Interrupted: {saved} rows saved, 0 skipped; continue from row {}",
+            saved + 2
+        )
+    );
+
+    // A second import of the same file with a key field updates what was saved and creates the rest.
+    let (status, body) = commit_batch(&h.app, &csv).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["updated"].as_i64(), Some(saved), "{body}");
+    assert_eq!(
+        body["inserted"].as_i64(),
+        Some(ROWS as i64 - saved),
+        "{body}"
+    );
+    assert_eq!(batch_count(&h.dir), ROWS as i64, "no duplicates");
+}
