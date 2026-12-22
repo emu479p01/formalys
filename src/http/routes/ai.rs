@@ -463,20 +463,11 @@ fn stage(
     let mut apps = scoped_operation_apps(&change_set, &stored, &token.apps)?;
     let mut preview = designer::ai_preview(state, db, &caller, &change_set, &stored, &token.apps)?;
     if !preview.valid {
-        let code = if preview
-            .diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.code == "stale_revision")
-        {
-            StatusCode::CONFLICT
-        } else {
-            StatusCode::UNPROCESSABLE_ENTITY
-        };
         // An invalid candidate can inherit differences from its reduced diagnostic
         // workspace. Never publish those diffs or schema effects.
         preview.diff.clear();
         preview.schema_effects.clear();
-        return Ok((code, json!(preview)));
+        return Ok((StatusCode::UNPROCESSABLE_ENTITY, json!(preview)));
     }
     apps.extend(changed_apps(&stored, &preview.candidate_artifacts));
     if !apps.is_subset(&token.apps) {
@@ -518,11 +509,21 @@ fn proposal_revision(stored: &[Value], apps: &BTreeSet<String>) -> String {
     proposals::revision(stored, apps, designer::artifact_app)
 }
 
+fn ai_json(body: Result<Json<Value>, JsonRejection>) -> ApiResult<Value> {
+    body.map(|Json(value)| value).map_err(|error| {
+        ApiError::new(
+            error.status(),
+            "invalid_json",
+            "Provide a valid JSON change set",
+        )
+    })
+}
+
 async fn validate_change_set(
     State(state): State<AppState>,
     source: ClientAddress,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    body: Result<Json<Value>, JsonRejection>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let context = state.clone();
     bearer_work(
@@ -532,7 +533,8 @@ async fn validate_change_set(
         Some("validate"),
         "ai.changeset.validate",
         move |db, token| {
-            stage(&context, db, token, body, false).map(|(status, value)| (status, Json(value)))
+            stage(&context, db, token, ai_json(body)?, false)
+                .map(|(status, value)| (status, Json(value)))
         },
     )
     .await
@@ -542,7 +544,7 @@ async fn propose_change_set(
     State(state): State<AppState>,
     source: ClientAddress,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    body: Result<Json<Value>, JsonRejection>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let context = state.clone();
     bearer_work(
@@ -552,7 +554,8 @@ async fn propose_change_set(
         Some("propose"),
         "ai.proposal.create",
         move |db, token| {
-            stage(&context, db, token, body, true).map(|(status, value)| (status, Json(value)))
+            stage(&context, db, token, ai_json(body)?, true)
+                .map(|(status, value)| (status, Json(value)))
         },
     )
     .await

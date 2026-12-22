@@ -21,19 +21,12 @@ pub(crate) struct Proposal {
     pub id: i64,
     pub status: String,
     pub token_name: String,
-    pub created_by: Value,
+    pub created_by: String,
     pub created_at: i64,
-    pub reviewed_by: Value,
+    pub reviewed_by: Option<String>,
     pub reviewed_at: Option<i64>,
     pub change_set: Value,
     pub preview: Preview,
-}
-
-fn actor(id: Option<i64>, name: Option<String>) -> Value {
-    match (id, name) {
-        (Some(id), Some(name)) => json!({"id": id, "displayName": name}),
-        _ => Value::Null,
-    }
 }
 
 fn parse<T: serde::de::DeserializeOwned>(value: String) -> ApiResult<T> {
@@ -46,12 +39,12 @@ impl Proposal {
             id: row.get(0)?,
             status: row.get(1)?,
             token_name: row.get(2)?,
-            created_by: actor(Some(row.get(3)?), Some(row.get(4)?)),
-            created_at: row.get(5)?,
-            reviewed_by: actor(row.get(6)?, row.get(7)?),
-            reviewed_at: row.get(8)?,
-            change_set: parse(row.get(9)?)?,
-            preview: parse(row.get(10)?)?,
+            created_by: row.get(3)?,
+            created_at: row.get(4)?,
+            reviewed_by: row.get(5)?,
+            reviewed_at: row.get(6)?,
+            change_set: parse(row.get(7)?)?,
+            preview: parse(row.get(8)?)?,
         })
     }
 
@@ -72,8 +65,8 @@ impl Proposal {
 }
 
 const SELECT: &str = "
-    SELECT p.id,p.status,t.name,p.account_id,a.display_name,p.created_at,
-           p.reviewed_by,r.display_name,p.reviewed_at,p.change_set_json,p.preview_json
+    SELECT p.id,p.status,t.name,a.display_name,p.created_at,
+           r.display_name,p.reviewed_at,p.change_set_json,p.preview_json
     FROM FW_AiProposal p JOIN FW_AiToken t ON t.id=p.token_id
     JOIN FW_Account a ON a.id=p.account_id
     LEFT JOIN FW_Account r ON r.id=p.reviewed_by";

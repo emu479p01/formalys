@@ -1318,7 +1318,7 @@ fn prepare_preview(
     if owner_only_diff(stored, &preview.candidate_artifacts) && !caller.is_owner && !staging {
         return Err(refusal(db, caller, None));
     }
-    if preview.valid || caller.is_owner {
+    if preview.valid || (caller.is_owner && !staging) {
         preview.warnings = read.change_set_warnings(preview.warnings, &preview.candidate_artifacts);
     } else {
         // Everything in a refused preview comes from the caller's world.
