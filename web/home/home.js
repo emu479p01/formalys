@@ -301,8 +301,10 @@ export function renderHomeView({ state, onRetryMetadata, onReloadMetadata, notif
     const menuCount = Array.isArray(app.menus) ? app.menus.length : 0;
     const metaText = Array.isArray(app.modules) && app.modules.length > 0
       ? app.modules.join(' · ')
-      : menuCount > 0
-        ? t('ui.home.menuCount', { count: menuCount })
+      : menuCount === 1
+        ? t('ui.home.menuCountOne')
+        : menuCount > 1
+          ? t('ui.home.menuCount', { count: menuCount })
         : t('ui.home.noMenusNote');
 
     const cardActions = [

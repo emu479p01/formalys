@@ -742,7 +742,7 @@ export function renderHeader({ state, route, onNavigate, onChangeLocale, onSignO
   ]);
 }
 
-function renderMenuItems(items, appName, menuName, { currentPath, favSet, onItemOpen, onToggleFavorite }) {
+function renderMenuItems(items, appName, menuName, { currentPath, favSet, showFavorites = false, onItemOpen, onToggleFavorite }) {
   const ul = el('ul', { className: 'nav-list' });
   for (const item of items || []) {
     if (!isMenuItemVisible(item)) continue;
@@ -775,7 +775,7 @@ function renderMenuItems(items, appName, menuName, { currentPath, favSet, onItem
       text: item.label || item.form || item.action || href,
       onClick: () => onItemOpen?.({ app: appName, menuName, itemId }),
     });
-    const favBtn = item.id
+    const favBtn = showFavorites && item.id
       ? el('button', {
           type: 'button',
           className: 'nav-fav-btn',
@@ -871,6 +871,7 @@ export function renderSidebar({ state, route, onItemOpen, onToggleFavorite }) {
           renderMenuItems(menu.items, activeApp.name, menu.name, {
             currentPath: route.path,
             favSet,
+            showFavorites: state.navPrefsAvailable === true,
             onItemOpen,
             onToggleFavorite,
           }),

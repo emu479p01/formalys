@@ -149,6 +149,7 @@ export const TH_MESSAGES = {
   'ui.home.importPackage': 'นำเข้าแพ็กเกจ',
   'ui.home.openWorkspace': 'เปิดพื้นที่ทำงาน',
   'ui.home.openDesigner': 'เปิดในตัวออกแบบ',
+  'ui.home.menuCountOne': '1 เมนู',
   'ui.home.menuCount': '{count} เมนู',
   'ui.home.noMenusNote': 'ยังไม่มีเมนู',
 

@@ -149,7 +149,8 @@ export const EN_MESSAGES = {
   'ui.home.importPackage': 'Import package',
   'ui.home.openWorkspace': 'Open workspace',
   'ui.home.openDesigner': 'Open in Designer',
-  'ui.home.menuCount': '{count} menu(s)',
+  'ui.home.menuCountOne': '1 menu',
+  'ui.home.menuCount': '{count} menus',
   'ui.home.noMenusNote': 'No menus yet',
 
   'ui.home.emptyTitle': 'No apps yet',
