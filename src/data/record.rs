@@ -101,23 +101,6 @@ impl<'a> Engine<'a> {
         Ok(())
     }
 
-    fn authorize(&self, table: &str, op: DataOp) -> Result<(), DataError> {
-        match self
-            .policy
-            .decide(self.db, self.owning_app(table), table, op)
-        {
-            Decision::Deny => {
-                let _ = self.audit(table, op, "denied");
-                Err(DataError::Forbidden)
-            }
-            Decision::Permit => Ok(()),
-            Decision::AuditOwner => {
-                self.audit(table, op, "success")?;
-                Ok(())
-            }
-        }
-    }
-
     fn authorize_pending(&self, table: &str, op: DataOp) -> Result<(), DataError> {
         match self
             .policy
@@ -595,6 +578,17 @@ impl<'a> Engine<'a> {
                 {
                     continue;
                 }
+                let behavior = field
+                    .reference
+                    .as_ref()
+                    .and_then(|item| item.on_delete.as_deref())
+                    .unwrap_or("restrict");
+                let op = match behavior {
+                    "setNull" => DataOp::Update,
+                    "cascade" => DataOp::Delete,
+                    _ => DataOp::Read,
+                };
+                self.enter(&child.name, op)?;
                 let ident = quote(&child.name)?;
                 let column = quote(&field.name)?;
                 let mut stmt = self
@@ -609,20 +603,20 @@ impl<'a> Engine<'a> {
                 if ids.is_empty() {
                     continue;
                 }
-                let behavior = field
-                    .reference
-                    .as_ref()
-                    .and_then(|item| item.on_delete.as_deref())
-                    .unwrap_or("restrict");
+                let mut records = Vec::with_capacity(ids.len());
+                for child_id in ids {
+                    let row = self
+                        .load_plain(child, child_id)?
+                        .ok_or(DataError::NotFound)?;
+                    self.assert_row_scope(child, &row)?;
+                    records.push(row);
+                }
                 match behavior {
                     "restrict" => {
-                        if self.authorize_pending(&child.name, DataOp::Read).is_err() {
-                            return Err(DataError::Forbidden);
-                        }
                         return Err(DataError::Invalid(format!(
                             "Cannot delete {} {id}: {} record(s) in {}.{} still reference it",
                             table.name,
-                            ids.len(),
+                            records.len(),
                             child.name,
                             field.name
                         )));
@@ -634,25 +628,16 @@ impl<'a> Engine<'a> {
                                 child.name, field.name
                             )));
                         }
-                        self.authorize(&child.name, DataOp::Update)?;
-                        for child_id in ids {
-                            let mut child_record = self
-                                .load_plain(child, child_id)?
-                                .ok_or(DataError::NotFound)?;
-                            self.assert_row_scope(child, &child_record)?;
-                            let original = child_record.clone();
-                            child_record.insert(field.name.clone(), Value::Null);
-                            self.write_update(child, &mut child_record, &original)?;
+                        for mut row in records {
+                            let original = row.clone();
+                            row.insert(field.name.clone(), Value::Null);
+                            self.assert_row_scope(child, &row)?;
+                            self.write_update(child, &mut row, &original)?;
                         }
                     }
                     "cascade" => {
-                        self.authorize(&child.name, DataOp::Delete)?;
-                        for child_id in ids {
-                            let child_record = self
-                                .load_plain(child, child_id)?
-                                .ok_or(DataError::NotFound)?;
-                            self.assert_row_scope(child, &child_record)?;
-                            self.delete_record(child, &child_record, seen)?;
+                        for row in records {
+                            self.delete_record(child, &row, seen)?;
                         }
                     }
                     other => {
@@ -662,6 +647,7 @@ impl<'a> Engine<'a> {
                         )));
                     }
                 }
+                self.finish_audit(&child.name, op)?;
             }
         }
         let mut working = record.clone();

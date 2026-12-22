@@ -1047,6 +1047,31 @@ async fn c4_copy_fields_and_restrict_follow_target_policy() {
     assert_ne!(status, StatusCode::OK, "{restricted}");
     assert!(!restricted.to_string().contains("HR_Note"));
     assert!(!restricted.to_string().contains("record(s)"));
+    let (_, unreferenced) = send(
+        &h.app,
+        "POST",
+        "/api/data/HR_Employee",
+        Some(owner()),
+        Some(json!({"name":"Unreferenced"})),
+    )
+    .await;
+    let (unreferenced_status, unreferenced_body) = send(
+        &h.app,
+        "DELETE",
+        &format!("/api/data/HR_Employee/{}", unreferenced["id"]),
+        Some(Caller {
+            account_id: 3,
+            email: "hr@example.test".into(),
+            is_owner: false,
+            signed_in_at: 1,
+        }),
+        None,
+    )
+    .await;
+    assert_eq!(
+        (unreferenced_status, unreferenced_body),
+        (status, restricted)
+    );
 }
 
 #[tokio::test]
