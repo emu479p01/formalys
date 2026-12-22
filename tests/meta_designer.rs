@@ -1440,3 +1440,50 @@ async fn every_request_starts_outside_a_transaction() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn designer_responses_are_never_stored_by_shared_caches() {
+    let h = harness("DEV");
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(sales_app()),
+    )
+    .await;
+    let (status, _, headers) = send_full(
+        &h.app,
+        "GET",
+        "/api/designer/artifacts",
+        Some(owner()),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers.get("cache-control").unwrap(), "no-store");
+    let etag = headers.get("etag").unwrap().to_str().unwrap().to_string();
+    let (status, _, headers) = send_full(
+        &h.app,
+        "GET",
+        "/api/designer/artifacts",
+        Some(owner()),
+        None,
+        &[("if-none-match", etag.as_str())],
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    assert_eq!(headers.get("cache-control").unwrap(), "no-store");
+    let (status, _, headers) = send_full(
+        &h.app,
+        "GET",
+        "/api/designer/artifacts",
+        Some(member()),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(headers.get("cache-control").unwrap(), "no-store");
+}
