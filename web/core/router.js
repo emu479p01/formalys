@@ -58,6 +58,9 @@ export function matchRoute(fullUrl) {
   if (pathname === '/account/password') {
     return { name: 'account-password', area: 'settings', public: false, path: pathname, fullPath, params: { section: 'password' }, query };
   }
+  if (pathname === '/account/ai-tools') {
+    return { name: 'account-ai-tools', area: 'settings', public: false, path: pathname, fullPath, params: { section: 'ai-tools' }, query };
+  }
 
   // System Settings
   if (pathname === '/settings') {

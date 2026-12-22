@@ -67,6 +67,7 @@ import {
 } from './editorsSecondary.js';
 import { renderAppWizard } from './wizard.js';
 import { renderPackagesView, renderOrphansView } from './packages.js';
+import { renderAiProposalsView } from './aiProposals.js';
 
 let cachedAccount = null;
 let sharedStore = createDesignerStore();
@@ -1493,6 +1494,13 @@ function mountDesignerArea(container, context) {
             ? `${t('ui.designer.orphansBtn')} (${store.orphanTables.length})`
             : t('ui.designer.orphansBtn'),
         }),
+        el('a', {
+          href: '/designer/ai-proposals',
+          className: route.name === 'designer-ai-proposals' ? 'btn btn-primary btn-sm' : 'btn btn-sm',
+          'data-nav': 'true',
+          'data-testid': 'toolbar-ai-proposals-btn',
+          text: t('ui.designer.aiProposalsBtn'),
+        }),
         el('button', {
           type: 'button',
           className: 'btn btn-sm',
@@ -1668,6 +1676,10 @@ function mountDesignerArea(container, context) {
     } else if (route.name === 'designer-orphans') {
       contentPane.appendChild(
         renderOrphansView({ store, notify, readOnly: isReadOnlyEnv }),
+      );
+    } else if (route.name === 'designer-ai-proposals') {
+      contentPane.appendChild(
+        renderAiProposalsView({ store, notify, reloadMetadata, readOnly: isReadOnlyEnv, env }),
       );
     } else if (route.name === 'designer-new' || route.name === 'designer-artifact') {
       const editor = renderArtifactEditorView({
