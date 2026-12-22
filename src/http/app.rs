@@ -9,7 +9,7 @@ use axum::{
 };
 
 pub fn build(state: AppState) -> Router {
-    routes::all()
+    routes::all(state.clone())
         .fallback(|| async { ApiError::not_found() })
         .layer(DefaultBodyLimit::max(limits::SMALL_JSON))
         .layer(middleware::from_fn_with_state(

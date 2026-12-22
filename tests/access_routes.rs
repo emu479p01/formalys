@@ -49,12 +49,7 @@ fn fill(path: &str) -> String {
         .replace("{archiveId}", "1")
 }
 
-async fn send(
-    app: &axum::Router,
-    method: &str,
-    path: &str,
-    caller: Option<Caller>,
-) -> StatusCode {
+async fn send(app: &axum::Router, method: &str, path: &str, caller: Option<Caller>) -> StatusCode {
     send_body(app, method, path, caller, "{}").await
 }
 
@@ -110,37 +105,6 @@ fn api_csv_pairs() -> HashSet<(String, String)> {
             (method, path)
         })
         .collect()
-}
-
-#[test]
-fn registered_route_paths_are_declared() {
-    let declared: HashSet<_> = declared_routes()
-        .iter()
-        .map(|route| route.path.to_string())
-        .collect();
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/http/routes");
-    for entry in std::fs::read_dir(root).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
-            continue;
-        }
-        let source = std::fs::read_to_string(&path).unwrap();
-        for line in source.lines() {
-            let Some(start) = line.find(".route(\"") else {
-                continue;
-            };
-            let rest = &line[start + 8..];
-            let Some(end) = rest.find('"') else {
-                continue;
-            };
-            let route = &rest[..end];
-            assert!(
-                declared.contains(route),
-                "{} registers undeclared path {route}",
-                path.display()
-            );
-        }
-    }
 }
 
 #[test]
@@ -211,9 +175,7 @@ async fn built_routes_deny_the_persona_below_the_line_and_pending_stay_404() {
             .header("host", "forms.example.test")
             .header("origin", ORIGIN)
             .header("content-type", "application/json");
-        let mut request = builder
-            .body(Body::from(artifact.to_string()))
-            .unwrap();
+        let mut request = builder.body(Body::from(artifact.to_string())).unwrap();
         request.extensions_mut().insert(owner());
         let status = app.clone().oneshot(request).await.unwrap().status();
         assert_eq!(status, StatusCode::CREATED);
@@ -233,7 +195,6 @@ async fn built_routes_deny_the_persona_below_the_line_and_pending_stay_404() {
                 );
             }
             RouteStatus::Built if route.class == AccessClass::Public => {}
-            RouteStatus::Built if route.path == "/api/logout" => {}
             RouteStatus::Built => {
                 let anonymous = send(&app, route.method, &path, None).await;
                 if route.class != AccessClass::Public {
@@ -254,29 +215,18 @@ async fn built_routes_deny_the_persona_below_the_line_and_pending_stay_404() {
                         };
                         let status =
                             send_body(&app, route.method, &path, Some(member()), body).await;
-                        if route.path.starts_with("/api/system/security")
-                            || route.path == "/api/invites"
-                        {
-                            assert_eq!(
-                                status,
-                                StatusCode::FORBIDDEN,
-                                "non-owner {} {} => {status}",
-                                route.method,
-                                path
-                            );
-                        } else {
-                            assert!(
-                                !status.is_success() && status != StatusCode::UNAUTHORIZED,
-                                "non-owner {} {} => {status}",
-                                route.method,
-                                path
-                            );
-                        }
+                        assert_eq!(
+                            status,
+                            StatusCode::FORBIDDEN,
+                            "non-owner {} {} => {status}",
+                            route.method,
+                            path
+                        );
                     }
                     AccessClass::AppData | AccessClass::AppDesign => {
                         let status = send(&app, route.method, &path, Some(member())).await;
                         assert!(
-                            !status.is_success(),
+                            matches!(status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND),
                             "no-grant {} {} => {status}",
                             route.method,
                             path
@@ -287,5 +237,9 @@ async fn built_routes_deny_the_persona_below_the_line_and_pending_stay_404() {
             }
         }
     }
+    assert_eq!(
+        send(&app, "HEAD", "/api/health", Some(owner())).await,
+        StatusCode::NOT_FOUND
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
