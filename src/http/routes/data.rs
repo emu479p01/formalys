@@ -36,6 +36,9 @@ fn map_error(error: DataError) -> ApiError {
         }
         DataError::BadRequest(message) => ApiError::invalid("invalid", message),
         DataError::Internal => ApiError::internal(),
+        DataError::License(message) => {
+            ApiError::new(StatusCode::FORBIDDEN, "APP_LICENSE_READ_ONLY", message)
+        }
         DataError::Key(message) => {
             ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "unavailable", message)
         }

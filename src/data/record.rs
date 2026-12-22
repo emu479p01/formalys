@@ -18,12 +18,15 @@ pub enum DataError {
     Internal,
     Key(String),
     BadRequest(String),
+    /// A licence makes the app read-only.
+    License(String),
 }
 
 impl DataError {
     pub fn message(&self) -> &str {
         match self {
             Self::Forbidden => "Access denied",
+            Self::License(message) => message,
             Self::NotFound => "Not found",
             Self::Conflict(message) | Self::Invalid(message) => message,
             Self::Internal => "The server could not complete the request",
@@ -81,6 +84,18 @@ impl<'a> Engine<'a> {
                 .decide(self.db, self.owning_app(table), table, op)
                 != Decision::Deny
         {
+            // Only a caller who may write learns why the app is read-only.
+            if op != DataOp::Read
+                && let Err(error) = crate::meta::assert_app_writable(
+                    self.db,
+                    &self.registry.loaded_apps(),
+                    meta.app.as_deref(),
+                    crate::meta::license::now_ms(),
+                )
+            {
+                self.audit(table, op, "denied")?;
+                return Err(DataError::License(error.message));
+            }
             return Ok(meta);
         }
         self.audit(table, op, "denied")?;

@@ -68,6 +68,14 @@ fn stringify(raw: &RawValue, out: &mut String) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// A value as JavaScript's `JSON.stringify` writes it.
+pub(crate) fn js_json(value: &Value) -> Result<String, &'static str> {
+    let raw = serde_json::value::to_raw_value(value).map_err(|_| "invalid value")?;
+    let mut out = String::new();
+    stringify(&raw, &mut out)?;
+    Ok(out)
+}
+
 fn digest(bytes: &str) -> String {
     format!("{:x}", Sha256::digest(bytes.as_bytes()))
 }

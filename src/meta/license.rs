@@ -134,19 +134,32 @@ fn days_from_civil(year: i32, month: u32, day: u32) -> Option<i64> {
     Some(i64::from(era) * 146097 + i64::from(doe) - 719468)
 }
 
-/// Canonical signed bytes: JSON object with top-level keys sorted.
+/// The signed bytes, as Emu builds them: the payload's top-level keys in
+/// `localeCompare` order (array-index keys first, as in any JavaScript object).
+/// Keys are compared without case first, then lower case before upper.
 pub fn license_bytes(payload: &Value) -> Result<Vec<u8>, LicenseError> {
-    let object = payload
-        .as_object()
-        .ok_or_else(|| LicenseError::new("Invalid license payload"))?;
+    let invalid = || LicenseError::new("Invalid license payload");
+    let object = payload.as_object().ok_or_else(invalid)?;
+    let index = |key: &str| match key.parse::<u32>() {
+        Ok(number) if number.to_string() == key => number,
+        _ => u32::MAX,
+    };
+    let upper = |key: &str| key.chars().map(char::is_uppercase).collect::<Vec<_>>();
     let mut keys: Vec<&String> = object.keys().collect();
-    keys.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-    let mut ordered = serde_json::Map::new();
-    for key in keys {
-        ordered.insert(key.clone(), object[key].clone());
+    keys.sort_by(|a, b| {
+        (index(a), a.to_lowercase(), upper(a)).cmp(&(index(b), b.to_lowercase(), upper(b)))
+    });
+    let mut out = String::from("{");
+    for (position, key) in keys.into_iter().enumerate() {
+        if position != 0 {
+            out.push(',');
+        }
+        out.push_str(&serde_json::to_string(key).map_err(|_| invalid())?);
+        out.push(':');
+        out.push_str(&super::package::js_json(&object[key]).map_err(|_| invalid())?);
     }
-    serde_json::to_vec(&Value::Object(ordered))
-        .map_err(|_| LicenseError::new("Invalid license payload"))
+    out.push('}');
+    Ok(out.into_bytes())
 }
 
 fn uuid_v4() -> String {
@@ -231,36 +244,25 @@ pub fn set_customer(db: &Connection, customer: &str, actor: &str) -> Result<(), 
     audit(db, actor, "customer", customer)
 }
 
+/// The raw key of a PEM SubjectPublicKeyInfo Ed25519 public key.
 fn decode_pem_ed25519(public_key: &str) -> Result<[u8; 32], LicenseError> {
-    let trimmed = public_key.trim();
-    let body = if trimmed.contains("BEGIN PUBLIC KEY") {
-        trimmed
-            .lines()
-            .filter(|line| !line.starts_with("-----"))
-            .collect::<String>()
-    } else {
-        trimmed.to_string()
-    };
-    let der = base64::engine::general_purpose::STANDARD
-        .decode(body.as_bytes())
-        .map_err(|_| LicenseError::new("An Ed25519 vendor public key is required"))?;
     // SPKI prefix for Ed25519: 30 2a 30 05 06 03 2b 65 70 03 21 00
     const PREFIX: &[u8] = &[
         0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
     ];
-    if der.len() == 44 && der.starts_with(PREFIX) {
-        let mut key = [0u8; 32];
-        key.copy_from_slice(&der[12..]);
-        return Ok(key);
-    }
-    if der.len() == 32 {
-        let mut key = [0u8; 32];
-        key.copy_from_slice(&der);
-        return Ok(key);
-    }
-    Err(LicenseError::new(
-        "An Ed25519 vendor public key is required",
-    ))
+    let invalid = || LicenseError::new("An Ed25519 vendor public key is required");
+    let body = public_key
+        .trim()
+        .strip_prefix("-----BEGIN PUBLIC KEY-----")
+        .and_then(|rest| rest.strip_suffix("-----END PUBLIC KEY-----"))
+        .ok_or_else(invalid)?;
+    let body: String = body.split_whitespace().collect();
+    let der = base64::engine::general_purpose::STANDARD
+        .decode(body.as_bytes())
+        .map_err(|_| invalid())?;
+    der.strip_prefix(PREFIX)
+        .and_then(|key| key.try_into().ok())
+        .ok_or_else(invalid)
 }
 
 pub fn trust(
@@ -610,8 +612,11 @@ pub fn blocked_apps(
     blocked
 }
 
-/// Refuse writes when the app or a dependency has a blocked licence.
-/// A missing licence never deletes stored data.
+/// Refuse a write to an app's data when the app, or an app it depends on, has
+/// a model whose licence is missing, invalid or expired. Call it inside the
+/// write transaction, before commit: the data engine does, and an app data
+/// import or replacement must too. Reads and exports stay open, and a missing
+/// licence never deletes stored data.
 pub fn assert_app_writable(
     db: &Connection,
     apps: &[AppManifest],
@@ -621,6 +626,10 @@ pub fn assert_app_writable(
     let Some(app) = app.filter(|name| !name.is_empty() && *name != "system") else {
         return Ok(());
     };
+    let licensed = |item: &AppManifest| item.models.iter().flatten().any(|m| m.license.is_some());
+    if !apps.iter().any(licensed) {
+        return Ok(());
+    }
     if let Some(reasons) = blocked_apps(db, apps, now).get(app) {
         return Err(LicenseError::new(format!(
             "App '{app}' is read-only: {}",
