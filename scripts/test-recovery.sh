@@ -145,8 +145,55 @@ source_state=$FORMALYS_HOME
 "$pkg/formalys-home" key-export --file "$work/transfer-key" >/dev/null
 [[ $(stat -c '%a' "$work/transfer-key") == 600 ]] || p2_die "exported key is not 0600"
 export FORMALYS_HOME="$machine_b"
+# Review finding 2: a wrong key can be replaced until restore starts. The key ID
+# is printed (never the key) so the operator can compare it with the backup.
+key_hex=$(od -An -tx1 -v "$work/transfer-key" | tr -d ' \n')
+head -c 32 /dev/urandom >"$work/wrong-key"
+chmod 600 "$work/wrong-key"
+"$pkg/formalys-home" key-import "$work/wrong-key" >"$work/wrong-import.out"
+grep -q '^encryption key ID: [0-9a-f]\{16\}$' "$work/wrong-import.out" || p2_die "key-import did not print a key ID"
+! grep -qF "$key_hex" "$work/wrong-import.out" || p2_die "key-import printed the key"
+[[ $(stat -c '%a' "$machine_b.restore-key") == 600 ]] || p2_die "imported key is not 0600"
+if "$pkg/formalys-home" restore "$backup" >"$work/wrong-restore.out" 2>&1; then
+  p2_die "restore accepted a wrong key"
+fi
+grep -q 'key ID' "$work/wrong-restore.out" || p2_die "restore did not refuse the key ID mismatch"
+[[ -f $machine_b.restore-key ]] || p2_die "refused restore removed the imported key"
+[[ ! -e $machine_b ]] || p2_die "refused restore created the destination"
+# A restore that holds the imported key's lock blocks any replacement.
+python3 -c '
+import fcntl, os, sys, time
+fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW)
+fcntl.flock(fd, fcntl.LOCK_EX)
+print("held", flush=True)
+time.sleep(600)
+' "$machine_b.restore-key" >"$work/restore-holder.out" 2>&1 &
+holder_pid=$!
+for _ in $(seq 1 100); do grep -q '^held$' "$work/restore-holder.out" 2>/dev/null && break; sleep 0.05; done
+grep -q '^held$' "$work/restore-holder.out" || p2_die "restore lock holder did not start"
+if "$pkg/formalys-home" key-import "$work/transfer-key" >"$work/locked-import.out" 2>&1; then
+  p2_die "key-import replaced a key while a restore held its lock"
+fi
+grep -q 'restore is in progress' "$work/locked-import.out" || p2_die "locked key-import did not explain the lock"
+kill "$holder_pid" 2>/dev/null || true
+wait "$holder_pid" 2>/dev/null || true
+# Owner-only and read-only (0400) key files are accepted; any other mode is refused.
+chmod 644 "$work/transfer-key"
+if "$pkg/formalys-home" key-import "$work/transfer-key" >/dev/null 2>&1; then
+  p2_die "key file with mode 0644 was accepted"
+fi
+chmod 400 "$work/transfer-key"
 "$pkg/formalys-home" key-import "$work/transfer-key" >/dev/null
+[[ $(stat -c '%a' "$machine_b.restore-key") == 600 ]] || p2_die "replaced key is not 0600"
+p2_pass "key-import replaces a wrong key, refuses during restore, and accepts 0400 keys"
 "$pkg/formalys-home" restore "$backup" >/dev/null
+[[ ! -e $machine_b.restore-key ]] || p2_die "restore left the imported key behind"
+# Once an instance exists, key-import is refused outright.
+if "$pkg/formalys-home" key-import "$work/wrong-key" >"$work/late-import.out" 2>&1; then
+  p2_die "key-import ran into an existing instance"
+fi
+p2_pass "restore refuses a wrong key and works with the right one"
+p2_pass "key-import refused once an instance exists"
 [[ ! -e $machine_b/oidc-secret ]] || p2_die "restored machine still has a provider secret"
 [[ $(stat -c '%a' "$machine_b/files") == 700 ]] || p2_die "restored attachments folder is not private"
 [[ $(stat -c '%a' "$machine_b/files/note-test") == 600 ]] || p2_die "restored attachment is not private"

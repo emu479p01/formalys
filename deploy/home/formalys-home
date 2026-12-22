@@ -1346,7 +1346,7 @@ require_backup_name() {
 
 recovery() {
   python3 -I - "$1" "$2" "$STATE" "$BIN" <<'PY'
-import hashlib, json, os, shutil, sqlite3, stat, subprocess, sys, tempfile
+import fcntl, hashlib, json, os, shutil, sqlite3, stat, subprocess, sys, tempfile
 from pathlib import Path, PurePosixPath
 
 mode, name, state, binary = sys.argv[1:]
@@ -1377,6 +1377,48 @@ def open_private(path):
 def read(path):
     with open_private(path) as stream:
         return stream.read()
+
+
+def read_key_file(path):
+    # An imported key may be 0600 (a copy) or 0400 (made read-only for transfer).
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) not in (0o400, 0o600) or info.st_nlink != 1:
+            raise Refused("key file must be a regular file with mode 0400 or 0600")
+        return stream.read()
+
+
+def replace_restore_key(target, raw):
+    # A wrong import must be replaceable, so the imported key is swapped
+    # atomically. This is refused once an instance exists or a restore holds the
+    # imported key's lock. Restore holds that lock from before it reads the key
+    # until it removes the file.
+    if os.path.islink(state) or (os.path.lexists(state) and (not state.is_dir() or any(state.iterdir()))):
+        raise Refused("an instance already exists here; key-import needs an empty restore destination")
+    holder = None
+    if os.path.lexists(target):
+        holder = os.open(target, os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(holder)
+            raise Refused("a restore is in progress; the imported key cannot be replaced now")
+    scratch_fd, scratch = tempfile.mkstemp(prefix=target.name + ".", suffix=".tmp", dir=target.parent)
+    try:
+        with os.fdopen(scratch_fd, "wb") as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(scratch, target)
+    except BaseException:
+        if os.path.lexists(scratch):
+            os.unlink(scratch)
+        raise
+    finally:
+        if holder is not None:
+            os.close(holder)
+    sync(target.parent)
 
 
 def sha256(path):
@@ -1538,14 +1580,11 @@ def main():
     if mode == "key-import":
         source = Path(name)
         target = state.with_name(state.name + ".restore-key")
-        raw = read(source)
+        raw = read_key_file(source)
         if len(raw) != 32:
             raise Refused("encryption key must be 32 bytes")
-        with target.open("xb") as stream:
-            stream.write(raw)
-            stream.flush()
-            os.fsync(stream.fileno())
-        sync(target.parent)
+        replace_restore_key(target, raw)
+        print("encryption key ID: %s" % hashlib.sha256(raw).hexdigest()[:16])
         return
 
     if mode == "key-export":
@@ -1735,7 +1774,9 @@ cmd_key_import() {
   require_empty_restore_home
   mkdir -p -- "$(dirname -- "$STATE")"
   recovery key-import "$1"
-  printf 'Encryption key imported for the next restore. Keep the key file secret.\n'
+  printf 'Encryption key imported for the next restore. The key itself is not printed; keep the key file secret.\n'
+  printf 'Compare the key ID above with the key_id in the backup manifest.json before restoring. Restore refuses a mismatch.\n'
+  printf 'A wrong import can be replaced with key-import again until restore starts.\n'
 }
 
 publish_ready_state() {
