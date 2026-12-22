@@ -75,8 +75,10 @@ An error response has a stable code and a user-safe error string.
 
 Password sessions do not depend on the Cloudflare assertion. An Access session
 needs a valid assertion for the same issuer and subject on every request; a
-missing or different one ends the session and clears the cookie. When Access
-is off, the assertion header is ignored. The OIDC client secret lives in
+missing or different one ends the session and clears the cookie. If the
+provider's keys cannot be fetched, the request is answered 503 with
+`Retry-After`; the session and cookie stay and nobody is signed in by it.
+When Access is off, the assertion header is ignored. The OIDC client secret lives in
 `<state_dir>/oidc-secret` (mode 0600), never in the database or API responses.
 Backups must exclude that file.
 

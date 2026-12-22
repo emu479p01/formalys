@@ -50,6 +50,30 @@ enum Resolved {
     Caller(Caller, SessionVia),
     None,
     Cleared,
+    /// The session may still be good, but the provider cannot confirm it now.
+    Unavailable,
+}
+
+/// What the Access assertion of this request showed.
+enum AccessCheck {
+    Valid(access::AccessIdentity),
+    Missing,
+    Invalid,
+    Unavailable,
+}
+
+/// 503 that asks to retry. It never touches the session or its cookie.
+pub fn issuer_unavailable() -> Response {
+    let mut response = ApiError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "issuer_unavailable",
+        "The identity provider is temporarily unavailable. Try again shortly",
+    )
+    .into_response();
+    response
+        .headers_mut()
+        .insert(header::RETRY_AFTER, header::HeaderValue::from_static("5"));
+    response
 }
 
 /// Resolve the caller before routing.
@@ -95,7 +119,7 @@ pub async fn identify(State(state): State<AppState>, mut req: Request, next: Nex
         None
     };
 
-    let mut access_identity = None;
+    let mut check = AccessCheck::Missing;
     if config.access_enabled
         && let Some(assertion) = assertion.clone()
     {
@@ -106,19 +130,20 @@ pub async fn identify(State(state): State<AppState>, mut req: Request, next: Nex
             access::verify_assertion(http.as_ref(), &config_clone, &assertion, loopback)
         })
         .await;
-        if let Ok(Ok(identity)) = verified {
-            req.extensions_mut().insert(identity.clone());
-            access_identity = Some(identity);
-        }
+        check = match verified {
+            Ok(Ok(identity)) => {
+                req.extensions_mut().insert(identity.clone());
+                AccessCheck::Valid(identity)
+            }
+            Ok(Err(jwks::JwksError::Invalid)) => AccessCheck::Invalid,
+            Ok(Err(jwks::JwksError::Unavailable)) | Err(_) => AccessCheck::Unavailable,
+        };
     }
 
     if let Some(token) = token {
-        let identity = access_identity.clone();
         let config_clone = config.clone();
         let resolved = state
-            .db(move |db| {
-                resolve_caller(db, &config_clone, &token, identity.as_ref()).map_err(ApiError::from)
-            })
+            .db(move |db| resolve_caller(db, &config_clone, &token, &check).map_err(ApiError::from))
             .await;
         match resolved {
             Ok(Resolved::Caller(caller, via)) => {
@@ -126,6 +151,15 @@ pub async fn identify(State(state): State<AppState>, mut req: Request, next: Nex
                 req.extensions_mut().insert(via);
             }
             Ok(Resolved::None) => {}
+            // Unauthenticated: only the routes that need no caller go on.
+            Ok(Resolved::Unavailable) => {
+                if !matches!(
+                    path.as_str(),
+                    "/api/setup/status" | "/api/login" | "/api/logout"
+                ) {
+                    return issuer_unavailable();
+                }
+            }
             Ok(Resolved::Cleared) => {
                 // The sign-in page must still load with a stale cookie.
                 if path == "/api/setup/status" || path == "/api/login" {
@@ -145,7 +179,7 @@ fn resolve_caller(
     db: &rusqlite::Connection,
     config: &AuthConfig,
     token: &str,
-    identity: Option<&access::AccessIdentity>,
+    check: &AccessCheck,
 ) -> rusqlite::Result<Resolved> {
     let Some(session) = store::lookup_session(db, token)? else {
         return Ok(Resolved::None);
@@ -168,7 +202,10 @@ fn resolve_caller(
         }
     }
     if session.via == SessionVia::Access {
-        let Some(identity) = identity else {
+        if matches!(check, AccessCheck::Unavailable) {
+            return Ok(Resolved::Unavailable);
+        }
+        let AccessCheck::Valid(identity) = check else {
             store::delete_session(db, token)?;
             store::audit(
                 db,

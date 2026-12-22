@@ -252,3 +252,79 @@ fn redirects_and_private_discovery_targets_are_refused() {
         );
     }
 }
+
+/// Slow key address: the first request takes `delay` and then succeeds.
+struct SlowKeys {
+    delay: Duration,
+    calls: AtomicUsize,
+}
+
+impl HttpClient for SlowKeys {
+    fn get(&self, _: &str) -> Result<Vec<u8>, HttpError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        std::thread::sleep(self.delay);
+        Ok(br#"{"keys":[{"kty":"RSA","kid":"a","n":"sXchbm9kdWx1cw","e":"AQAB"}]}"#.to_vec())
+    }
+    fn post_form(&self, _: &str, _: &str) -> Result<Vec<u8>, HttpError> {
+        Err(HttpError)
+    }
+}
+
+fn ask_together(http: &SlowKeys, url: &str, n: usize) -> Vec<Result<(), jwks::JwksError>> {
+    std::thread::scope(|scope| {
+        let asks: Vec<_> = (0..n)
+            .map(|_| scope.spawn(|| jwks::decoding_key(http, url, "a").map(|_| ())))
+            .collect();
+        asks.into_iter().map(|ask| ask.join().unwrap()).collect()
+    })
+}
+
+#[test]
+fn concurrent_requests_share_one_key_refresh() {
+    let http = SlowKeys {
+        delay: Duration::from_millis(300),
+        calls: AtomicUsize::new(0),
+    };
+    let results = ask_together(&http, "https://shared.example.com/keys", 8);
+    assert!(results.iter().all(Result::is_ok), "{results:?}");
+    assert_eq!(http.calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn waiting_for_a_key_refresh_is_bounded() {
+    let http = SlowKeys {
+        delay: Duration::from_secs(4),
+        calls: AtomicUsize::new(0),
+    };
+    let results = ask_together(&http, "https://slow.example.com/keys", 20);
+    assert_eq!(http.calls.load(Ordering::SeqCst), 1);
+    // The leader gets its answer; followers stop waiting or were never let in.
+    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+    assert!(
+        results
+            .iter()
+            .all(|r| matches!(r, Ok(()) | Err(jwks::JwksError::Unavailable))),
+        "{results:?}"
+    );
+}
+
+#[test]
+fn a_refused_key_and_an_unreachable_provider_differ() {
+    let http = FlakyIssuer::new(2);
+    let url = "https://kinds.example.com/keys";
+    assert!(jwks::decoding_key(&http, url, "a").is_ok());
+    for _ in 0..2 {
+        assert_eq!(
+            jwks::decoding_key(&http, url, "x").err(),
+            Some(jwks::JwksError::Invalid)
+        );
+    }
+    let down = FlakyIssuer::new(0);
+    let url = "https://kinds-down.example.com/keys";
+    for _ in 0..2 {
+        assert_eq!(
+            jwks::decoding_key(&down, url, "x").err(),
+            Some(jwks::JwksError::Unavailable)
+        );
+    }
+}

@@ -468,7 +468,48 @@ async fn access_provider_outage_fails_closed_before_keys_are_cached() {
         Some(&token),
     )
     .await;
-    assert_eq!(denied.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(denied.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(denied.json()["code"], "issuer_unavailable");
+    assert!(denied.headers.get("retry-after").is_some());
+    assert!(denied.cookie().is_none());
+}
+
+#[tokio::test]
+async fn an_unavailable_provider_keeps_the_access_session() {
+    let (issuer, _dir, app, cookie) = ready_access("unavailable").await;
+    link_provider(&app, &cookie, "access").await;
+    let first = issuer.issue(access_claims(&issuer.issuer, AUD, OWNER, "access-owner"));
+    let ok = send(
+        &app,
+        "POST",
+        "/api/auth/access/session",
+        Some(json!({})),
+        Some(&cookie),
+        Some(&first),
+    )
+    .await;
+    assert_eq!(ok.status, StatusCode::OK);
+    let session = ok.cookie().unwrap();
+    issuer.post("/test/rotate", &json!({"kid": "test-2"}));
+    let rotated = issuer.issue(access_claims(&issuer.issuer, AUD, OWNER, "access-owner"));
+    issuer.post("/test/down", &json!({"down": true}));
+    let me = |token: String| {
+        let (app, session) = (app.clone(), session.clone());
+        async move { send(&app, "GET", "/api/me", None, Some(&session), Some(&token)).await }
+    };
+    // Twice: the failed refresh, then the cooldown after it.
+    for _ in 0..2 {
+        let waiting = me(rotated.clone()).await;
+        assert_eq!(waiting.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(waiting.json()["code"], "issuer_unavailable");
+        assert!(waiting.headers.get("retry-after").is_some());
+        assert!(waiting.headers.get("set-cookie").is_none());
+    }
+    // A password session does not notice.
+    let password = send(&app, "GET", "/api/me", None, Some(&cookie), Some(&rotated)).await;
+    assert_ne!(password.status, StatusCode::SERVICE_UNAVAILABLE);
+    // The session survived, and the cached key still verifies.
+    assert_eq!(me(first.clone()).await.status, StatusCode::OK);
 }
 
 #[tokio::test]

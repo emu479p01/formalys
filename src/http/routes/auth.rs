@@ -505,7 +505,10 @@ async fn access_session(
     let identity = if let Some(identity) = identity {
         identity
     } else {
-        verified_access(&state, &config, &headers).await?
+        match verified_access(&state, &config, &headers).await? {
+            Some(identity) => identity,
+            None => return Ok(auth::issuer_unavailable()),
+        }
     };
     let incoming = cookie::read_cookie(&headers, cookie::SESSION_COOKIE).map(str::to_string);
     let linking = if let Some(caller) = caller.as_ref() {
@@ -535,7 +538,7 @@ async fn verified_access(
     state: &AppState,
     config: &store::AuthConfig,
     headers: &HeaderMap,
-) -> ApiResult<AccessIdentity> {
+) -> ApiResult<Option<AccessIdentity>> {
     let Some(assertion) = crate::http::guard::single(
         headers,
         axum::http::HeaderName::from_static("cf-access-jwt-assertion"),
@@ -546,12 +549,16 @@ async fn verified_access(
     let http = crate::auth::http::client_for(&state.instance.state_dir);
     let loopback = crate::auth::http::loopback_allowed(&state.instance.state_dir);
     let config = config.clone();
-    tokio::task::spawn_blocking(move || {
+    let verified = tokio::task::spawn_blocking(move || {
         crate::auth::access::verify_assertion(http.as_ref(), &config, &assertion, loopback)
     })
     .await
-    .map_err(|_| ApiError::internal())?
-    .map_err(|_| ApiError::unauthenticated())
+    .map_err(|_| ApiError::internal())?;
+    match verified {
+        Ok(identity) => Ok(Some(identity)),
+        Err(crate::auth::jwks::JwksError::Unavailable) => Ok(None),
+        Err(crate::auth::jwks::JwksError::Invalid) => Err(ApiError::unauthenticated()),
+    }
 }
 
 #[derive(Deserialize)]

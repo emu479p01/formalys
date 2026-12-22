@@ -4,15 +4,20 @@ use jsonwebtoken::{Algorithm, DecodingKey};
 use serde::Deserialize;
 use std::{
     collections::HashMap,
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Condvar, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
 const CACHE_TTL: Duration = Duration::from_secs(300);
 const REFETCH_COOLDOWN: Duration = Duration::from_secs(15);
 
-#[derive(Debug)]
-pub struct JwksError;
+/// `Invalid`: the token was checked and refused. `Unavailable`: it could not
+/// be checked because the provider did not answer usably. Neither lets anybody in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JwksError {
+    Invalid,
+    Unavailable,
+}
 
 #[derive(Clone)]
 struct Cached {
@@ -60,36 +65,128 @@ fn discovery_cache() -> &'static Mutex<HashMap<(String, bool), DiscoveryCache>> 
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Followers of one refresh that may wait for it, and for how long.
+const MAX_FOLLOWERS: usize = 16;
+const FOLLOWER_WAIT: Duration = Duration::from_secs(2);
+
 pub fn decoding_key(
     http: &dyn HttpClient,
     jwks_url: &str,
     kid: &str,
 ) -> Result<DecodingKey, JwksError> {
     if kid.is_empty() {
-        return Err(JwksError);
+        return Err(JwksError::Invalid);
     }
     if let Some(key) = cached_key(jwks_url, kid, false) {
         return Ok(key);
     }
-    if cache_fresh(jwks_url) {
-        // Claimed before the request, so failures and concurrent callers count.
-        if claim_unknown_refresh(jwks_url) {
-            refresh(http, jwks_url)?;
+    let flight = {
+        let mut flights = lock(in_flight());
+        if let Some(flight) = flights.get(jwks_url) {
+            Err(flight.clone())
+        } else {
+            // A refresh may have ended since the first look.
+            if let Some(key) = cached_key(jwks_url, kid, false) {
+                return Ok(key);
+            }
+            if cache_fresh(jwks_url) {
+                // Claimed before the request, so failures count too.
+                if !claim_unknown_refresh(jwks_url) {
+                    // The keys cannot be asked again yet. After a failure
+                    // nothing is known about this key.
+                    return Err(if recently_failed(jwks_url) {
+                        JwksError::Unavailable
+                    } else {
+                        JwksError::Invalid
+                    });
+                }
+            } else if recently_failed(jwks_url) {
+                return Err(JwksError::Unavailable);
+            }
+            let flight = Arc::new(Flight::default());
+            flights.insert(jwks_url.to_string(), flight.clone());
+            Ok(flight)
         }
-        return cached_key(jwks_url, kid, true).ok_or(JwksError);
+    };
+    match flight {
+        Ok(flight) => lead(http, jwks_url, flight)?,
+        Err(flight) => follow(&flight)?,
     }
-    // No usable keys. Concurrent first requests may each fetch, but a failure
-    // pauses further attempts.
-    if recently_failed(jwks_url) {
-        return Err(JwksError);
+    cached_key(jwks_url, kid, true).ok_or(JwksError::Invalid)
+}
+
+/// One refresh of one key address.
+#[derive(Default)]
+struct Flight {
+    state: Mutex<FlightState>,
+    finished: Condvar,
+}
+
+#[derive(Default)]
+struct FlightState {
+    done: bool,
+    ok: bool,
+    followers: usize,
+}
+
+fn in_flight() -> &'static Mutex<HashMap<String, Arc<Flight>>> {
+    static FLIGHTS: OnceLock<Mutex<HashMap<String, Arc<Flight>>>> = OnceLock::new();
+    FLIGHTS.get_or_init(Default::default)
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|err| err.into_inner())
+}
+
+/// Ends the flight on every way out, a panic included.
+struct Landing<'a> {
+    jwks_url: &'a str,
+    flight: Arc<Flight>,
+    ok: bool,
+}
+
+impl Drop for Landing<'_> {
+    fn drop(&mut self) {
+        lock(in_flight()).remove(self.jwks_url);
+        let mut state = lock(&self.flight.state);
+        state.done = true;
+        state.ok = self.ok;
+        self.flight.finished.notify_all();
     }
-    if refresh(http, jwks_url).is_err() {
-        if let Ok(mut map) = failures().lock() {
-            map.insert(jwks_url.to_string(), Instant::now());
-        }
-        return Err(JwksError);
+}
+
+fn lead(http: &dyn HttpClient, jwks_url: &str, flight: Arc<Flight>) -> Result<(), JwksError> {
+    let mut landing = Landing {
+        jwks_url,
+        flight,
+        ok: false,
+    };
+    let result = refresh(http, jwks_url);
+    if result.is_ok() {
+        lock(failures()).remove(jwks_url);
+        landing.ok = true;
+    } else {
+        lock(failures()).insert(jwks_url.to_string(), Instant::now());
     }
-    cached_key(jwks_url, kid, true).ok_or(JwksError)
+    result
+}
+
+fn follow(flight: &Flight) -> Result<(), JwksError> {
+    let mut state = lock(&flight.state);
+    if state.followers >= MAX_FOLLOWERS {
+        return Err(JwksError::Unavailable);
+    }
+    state.followers += 1;
+    let (mut state, _) = flight
+        .finished
+        .wait_timeout_while(state, FOLLOWER_WAIT, |state| !state.done)
+        .unwrap_or_else(|err| err.into_inner());
+    state.followers -= 1;
+    if state.done && state.ok {
+        Ok(())
+    } else {
+        Err(JwksError::Unavailable)
+    }
 }
 
 fn failures() -> &'static Mutex<HashMap<String, Instant>> {
@@ -98,10 +195,9 @@ fn failures() -> &'static Mutex<HashMap<String, Instant>> {
 }
 
 fn recently_failed(jwks_url: &str) -> bool {
-    failures().lock().ok().is_some_and(|map| {
-        map.get(jwks_url)
-            .is_some_and(|t| t.elapsed() < REFETCH_COOLDOWN)
-    })
+    lock(failures())
+        .get(jwks_url)
+        .is_some_and(|t| t.elapsed() < REFETCH_COOLDOWN)
 }
 
 fn cache_fresh(jwks_url: &str) -> bool {
@@ -147,7 +243,7 @@ pub fn jwks_has_rs256_key(body: &[u8]) -> Result<(), JwksError> {
 }
 
 fn parse_jwks(body: &[u8]) -> Result<HashMap<String, DecodingKey>, JwksError> {
-    let parsed: JwkSet = serde_json::from_slice(body).map_err(|_| JwksError)?;
+    let parsed: JwkSet = serde_json::from_slice(body).map_err(|_| JwksError::Unavailable)?;
     let mut keys = HashMap::new();
     if let Some(jwks) = parsed.keys {
         for jwk in jwks {
@@ -191,13 +287,13 @@ fn parse_jwks(body: &[u8]) -> Result<HashMap<String, DecodingKey>, JwksError> {
         }
     }
     if keys.is_empty() {
-        return Err(JwksError);
+        return Err(JwksError::Unavailable);
     }
     Ok(keys)
 }
 
 fn refresh(http: &dyn HttpClient, jwks_url: &str) -> Result<(), JwksError> {
-    let body = http.get(jwks_url).map_err(|_| JwksError)?;
+    let body = http.get(jwks_url).map_err(|_| JwksError::Unavailable)?;
     let keys = parse_jwks(&body)?;
     if let Ok(mut map) = cache().lock() {
         let last_unknown_refresh = map.get(jwks_url).and_then(|prev| prev.last_unknown_refresh);
@@ -228,7 +324,7 @@ pub fn resolve_jwks_url(
     } else {
         discover_jwks_uri(http, issuer, loopback_ok)?
     };
-    http::validate_discovered_url(&jwks_uri, loopback_ok).map_err(|_| JwksError)?;
+    http::validate_discovered_url(&jwks_uri, loopback_ok).map_err(|_| JwksError::Unavailable)?;
     if let Ok(mut map) = discovery_cache().lock() {
         map.insert(
             (issuer.to_string(), mode_access),
@@ -253,14 +349,15 @@ fn discover_jwks_uri(
     loopback_ok: bool,
 ) -> Result<String, JwksError> {
     let discovery = format!("{issuer}/.well-known/openid-configuration");
-    http::validate_discovered_url(&discovery, loopback_ok).map_err(|_| JwksError)?;
-    let body = http.get(&discovery).map_err(|_| JwksError)?;
-    let value: serde_json::Value = serde_json::from_slice(&body).map_err(|_| JwksError)?;
+    http::validate_discovered_url(&discovery, loopback_ok).map_err(|_| JwksError::Unavailable)?;
+    let body = http.get(&discovery).map_err(|_| JwksError::Unavailable)?;
+    let value: serde_json::Value =
+        serde_json::from_slice(&body).map_err(|_| JwksError::Unavailable)?;
     value
         .get("jwks_uri")
         .and_then(|v| v.as_str())
         .map(str::to_string)
-        .ok_or(JwksError)
+        .ok_or(JwksError::Unavailable)
 }
 
 pub fn verify_rs256(
@@ -278,15 +375,18 @@ pub fn verify_rs256(
     validation.validate_nbf = true;
     jsonwebtoken::decode::<serde_json::Value>(token, key, &validation)
         .map(|data| data.claims)
-        .map_err(|_| JwksError)
+        .map_err(|_| JwksError::Invalid)
 }
 
 pub fn jwt_kid(token: &str) -> Result<String, JwksError> {
-    let header = jsonwebtoken::decode_header(token).map_err(|_| JwksError)?;
+    let header = jsonwebtoken::decode_header(token).map_err(|_| JwksError::Invalid)?;
     if header.alg != Algorithm::RS256 {
-        return Err(JwksError);
+        return Err(JwksError::Invalid);
     }
-    header.kid.filter(|k| !k.is_empty()).ok_or(JwksError)
+    header
+        .kid
+        .filter(|k| !k.is_empty())
+        .ok_or(JwksError::Invalid)
 }
 
 /// Extract an RSA public key from an X.509 certificate PEM. Used only when the
