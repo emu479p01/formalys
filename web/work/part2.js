@@ -83,12 +83,6 @@ export const PART2_FEATURE_ROUTES = Object.freeze({
  * Empty this list once branch w2 is merged and its routes are `built(...)` in src/access/classes.rs.
  */
 export const UNBUILT_PART2_FEATURES = Object.freeze([
-  'attachments',
-  'tableImport',
-  'dataEntityImport',
-  'export',
-  'dataEntityExport',
-  'action',
   'charts',
   'reportPdf',
 ]);

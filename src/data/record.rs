@@ -1,7 +1,8 @@
 //! Record read and write path. Encrypted values never enter history or errors.
 use super::crypto::{ENCRYPTED_FIELD_MASK, FieldEncryption};
+use super::files::{self, DbFiles};
 use super::grants::{DataOp, DataPolicy};
-use super::hooks::{DataEvent, EventBus, NoEvents, NoHooks, TableHooks};
+use super::hooks::{DataEvent, EventBus, FileRefs, NoEvents, NoHooks, TableHooks};
 use crate::access::Decision;
 use crate::meta::{FieldMeta, Registry, TableMeta, is_system_field};
 use rusqlite::{Connection, params};
@@ -45,6 +46,7 @@ pub struct Engine<'a> {
     pub hooks: &'a dyn TableHooks,
     pub(crate) script_hooks: crate::js::hooks::ScriptHooks<'a>,
     pub events: &'a dyn EventBus,
+    pub files: &'a dyn FileRefs,
 }
 
 impl<'a> Engine<'a> {
@@ -62,6 +64,7 @@ impl<'a> Engine<'a> {
             hooks: &NoHooks,
             events: &NoEvents,
             script_hooks: crate::js::hooks::ScriptHooks::new(db, registry, policy, crypto),
+            files: &DbFiles,
         }
     }
 
@@ -704,6 +707,11 @@ impl<'a> Engine<'a> {
                     }
                 }
             }
+        }
+        // Attachments go with the record, in this transaction. Their files are retired, not
+        // removed, so a rolled back delete keeps both the rows and the files.
+        for file in self.files.files_for(self.db, &table.name, id) {
+            files::remove_row(self.db, &file.id, files::now_secs())?;
         }
         self.db
             .execute(
