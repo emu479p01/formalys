@@ -155,6 +155,27 @@ async fn setup_status() -> Json<Value> {
 async fn me(State(harness): State<HarnessState>) -> Json<Value> {
     let c = harness.caller.lock().unwrap().clone();
     let locale = harness.locale.lock().unwrap().clone();
+    let state_dir = harness.app_state.instance.state_dir.clone();
+    let is_owner = c.is_owner;
+    let account_id = c.account_id;
+    let can_design = if is_owner {
+        true
+    } else {
+        harness
+            .app_state
+            .db(move |db| {
+                let store = meta::store_for(&state_dir);
+                let registry = store
+                    .rebuild(db)
+                    .unwrap_or_else(|_| Arc::new(meta::Registry::empty()));
+                Ok(registry
+                    .loaded_apps()
+                    .into_iter()
+                    .any(|app| meta::has_injected_customize(&state_dir, account_id, &app.name)))
+            })
+            .await
+            .unwrap_or(false)
+    };
     Json(json!({
         "id": c.account_id,
         "email": c.email,
@@ -163,7 +184,7 @@ async fn me(State(harness): State<HarnessState>) -> Json<Value> {
         "roles": if c.is_owner { json!(["FW_SystemAdminRole"]) } else { json!([]) },
         "isMasterAdmin": c.is_owner,
         "capabilities": {
-            "designer": true,
+            "designer": can_design,
             "maintenance": c.is_owner,
             "securityAdmin": c.is_owner,
             "myAccount": true
@@ -232,10 +253,11 @@ async fn metadata(State(harness): State<HarnessState>) -> Json<Value> {
         .await
         .unwrap_or_default();
 
+    let can_design = is_owner || apps.iter().any(|a| a["canCustomize"] == true);
     Json(json!({
         "branding": { "title": "Formalys" },
         "capabilities": {
-            "designer": true,
+            "designer": can_design,
             "maintenance": is_owner,
             "securityAdmin": is_owner
         },

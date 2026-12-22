@@ -1043,6 +1043,29 @@
 }
 
 @media (max-width: 520px) {
+  .designer-workspace {
+    gap: 8px;
+  }
+
+  .designer-toolbar {
+    padding: 8px 10px;
+    gap: 6px;
+  }
+
+  .designer-toolbar .row-actions {
+    gap: 6px;
+  }
+
+  .designer-toolbar .btn-sm {
+    padding: 5px 8px;
+    font-size: 12px;
+    min-height: 30px;
+  }
+
+  .designer-content-pane {
+    gap: 8px;
+  }
+
   .wizard-field-row,
   .schema-kv-row,
   .stale-compare-grid,
