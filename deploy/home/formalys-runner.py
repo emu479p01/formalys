@@ -2531,10 +2531,45 @@ def update_protocol_ok(st, version, signed_only=False):
         return False
 
 
-def version_eligible(st, version, current, for_rollback=False):
-    if not update_protocol_ok(st, version, signed_only=True):
+_PROTOCOL_CACHE = {}
+_PROTOCOL_CACHE_LOCK = threading.Lock()
+
+
+def release_identity(st, version):
+    """Changes whenever a file of the release is replaced or written."""
+    parts = []
+    for name in ("formalys-web", "release.json", "manifest.json", "manifest.sig"):
+        try:
+            info = os.lstat(os.path.join(st.release_dir(version), name))
+        except OSError:
+            parts.append(None)
+            continue
+        parts.append((info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+    return tuple(parts)
+
+
+def update_protocol_shown(st, version, signed_only=False):
+    """update_protocol_ok for the status page, which is polled.
+
+    A full check reads, hashes and starts the whole executable, too slow for
+    every poll. The answer is kept until a file of the release changes; a refusal
+    is kept for a minute, since a slow machine can cause one. Only what is shown depends on it: apply and rollback always check in full.
+    """
+    key = (st.release_dir(version), signed_only)
+    with _PROTOCOL_CACHE_LOCK:
+        identity = release_identity(st, version)
+        known = _PROTOCOL_CACHE.get(key)
+        if known is not None and known[0] == identity and (known[1] or time.monotonic() < known[2]):
+            return known[1]
+        answer = update_protocol_ok(st, version, signed_only)
+        _PROTOCOL_CACHE[key] = (identity, answer, time.monotonic() + 60)
+        return answer
+
+
+def version_eligible(st, version, current, for_rollback=False, check=update_protocol_ok):
+    if not check(st, version, signed_only=True):
         return False
-    if current and not update_protocol_ok(st, current["current"]):
+    if current and not check(st, current["current"]):
         return False
     if for_rollback:
         return current and version == current.get("previous")
@@ -2622,7 +2657,7 @@ def staged_list(st, current):
             {
                 "version": name,
                 "source": rel["source"],
-                "eligible": version_eligible(st, name, current),
+                "eligible": version_eligible(st, name, current, check=update_protocol_shown),
             }
         )
         if len(items) >= STAGED_LIMIT:
@@ -2642,7 +2677,9 @@ def previous_obj(st, current):
     return {
         "version": previous,
         "source": source,
-        "eligible": version_eligible(st, previous, current, for_rollback=True),
+        "eligible": version_eligible(
+            st, previous, current, for_rollback=True, check=update_protocol_shown
+        ),
     }
 
 
@@ -2664,7 +2701,7 @@ def latest_obj(st, current):
     eligible = False
     if current:
         if os.path.isdir(st.release_dir(version)):
-            eligible = version_eligible(st, version, current)
+            eligible = version_eligible(st, version, current, check=update_protocol_shown)
         else:
             eligible = not version_gt(current["highest_healthy"], version)
         try:

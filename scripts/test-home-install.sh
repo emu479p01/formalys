@@ -102,9 +102,11 @@ for kit in Home Compose; do
         (cd -- "$pkg" && exec ./entrypoint.sh serve) >"$work/init.out" 2>"$work/init.err" &
         serve_pid=$!
         started_home=$pkg
+        # /api/health already answers during the trial phase, when every other
+        # route is still 503. Wait for a route that needs full activation.
         ready=0
         for _ in $(seq 1 80); do
-          if p2_curl "$origin" "$state/tls/ca.crt" --fail -o /dev/null "$origin/api/health" 2>/dev/null; then
+          if p2_curl "$origin" "$state/tls/ca.crt" --fail -o /dev/null "$origin/api/setup/status" 2>/dev/null; then
             ready=1
             break
           fi
@@ -121,7 +123,7 @@ for kit in Home Compose; do
           (cd -- "$pkg" && exec ./entrypoint.sh serve) >>"$work/init.out" 2>>"$work/init.err" &
           serve_pid=$!
           for _ in $(seq 1 80); do
-            if p2_curl "$origin" "$state/tls/ca.crt" --fail -o /dev/null "$origin/api/health" 2>/dev/null; then
+            if p2_curl "$origin" "$state/tls/ca.crt" --fail -o /dev/null "$origin/api/setup/status" 2>/dev/null; then
               break
             fi
             sleep 0.25

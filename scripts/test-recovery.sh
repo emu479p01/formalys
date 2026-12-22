@@ -43,10 +43,11 @@ import json, sys
 me = json.load(open(sys.argv[1]))
 assert me["email"] == sys.argv[2]
 assert me["isMasterAdmin"] is False
-assert me["capabilities"] == {"invite": False, "transferOwner": False}
+granted = {name for name, value in me["capabilities"].items() if value}
+assert granted == {"changePassword"}, granted
 print(me["id"])
 PY
-)
+) || exit 1
   code=$(p2_curl "$FORMALYS_ORIGIN" "$cacert" -b "$cookies" -o /dev/null -w '%{http_code}' \
     -H 'Content-Type: application/json' -H "Origin: $FORMALYS_ORIGIN" \
     --data '{"email":"carol.other@example.test"}' "$FORMALYS_ORIGIN/api/invites")
