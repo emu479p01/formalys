@@ -32,7 +32,7 @@
  * is not available yet: NO fake data, NO fake success.
  */
 
-import { el, clearNode, renderBanner, openModal } from '../core/dom.js';
+import { el, clearNode, renderBanner, openModal, confirmDialog } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 
@@ -155,95 +155,191 @@ export function renderAttachmentPanel({ tableName, recordId }) {
     return host;
   }
 
-  async function load() {
+  async function load(bannerMsg = null) {
     clearNode(body);
     body.appendChild(el('p', { className: 'muted-text', text: t('ui.common.loading') }));
     try {
       const res = await api.get(`/api/attachments/${encodeURIComponent(tableName)}/${encodeURIComponent(recordId)}`);
       clearNode(body);
+      const feedbackHost = el('div');
+      if (bannerMsg) {
+        feedbackHost.appendChild(renderBanner(bannerMsg));
+      }
       const items = Array.isArray(res?.items) ? res.items : (Array.isArray(res?.data) ? res.data : []);
       if (items.length === 0) {
-        body.appendChild(el('p', { className: 'muted-text', text: t('ui.work.part2.attachmentsEmpty') }));
+        body.appendChild(el('p', { className: 'muted-text', 'data-testid': 'attachments-empty', text: t('ui.work.part2.attachmentsEmpty') }));
       } else {
         body.appendChild(
-          el('ul', { className: 'nav-list' }, items.map((item) => {
+          el('ul', { className: 'nav-list', 'data-testid': 'attachments-list' }, items.map((item) => {
             const isImage = item.kind === 'file'
               && ['image/png', 'image/jpeg', 'image/webp'].includes(item.mimeType);
             const downloadHref = `/api/attachments/${encodeURIComponent(item.id)}/download`;
             const previewHref = `/api/attachments/${encodeURIComponent(item.id)}/preview`;
+            const kindLabel = item.kind === 'file'
+              ? t('ui.work.part2.attachmentKindFile')
+              : item.kind === 'url'
+                ? t('ui.work.part2.attachmentKindUrl')
+                : t('ui.work.part2.attachmentKindNote');
 
-            let labelNode;
+            const mainChildren = [
+              el('span', { className: 'badge badge-neutral', text: kindLabel }),
+            ];
+            if (isImage) {
+              mainChildren.push(
+                el('img', {
+                  src: previewHref,
+                  alt: item.name || '',
+                  className: 'attachment-thumb',
+                  'data-testid': 'attachment-thumb',
+                }),
+              );
+            }
             if (item.kind === 'file') {
-              labelNode = el('a', {
-                href: isImage ? previewHref : downloadHref,
-                target: isImage ? '_blank' : undefined,
-                rel: isImage ? 'noopener noreferrer' : undefined,
-                text: item.name || '',
-              });
+              mainChildren.push(
+                el('a', {
+                  href: downloadHref,
+                  download: item.name || '',
+                  text: item.name || '',
+                }),
+              );
             } else if (item.kind === 'url' && item.url) {
-              labelNode = el('a', {
-                href: item.url,
-                target: '_blank',
-                rel: 'noopener noreferrer',
-                text: item.name || item.url,
-              });
+              mainChildren.push(
+                el('a', {
+                  href: item.url,
+                  target: '_blank',
+                  rel: 'noopener noreferrer',
+                  text: item.name || item.url,
+                }),
+              );
             } else {
-              labelNode = el('span', { text: item.text ? `${item.name || 'Note'} — ${item.text}` : (item.name || '') });
+              mainChildren.push(
+                el('span', {
+                  text: item.text ? item.text : (item.name || ''),
+                }),
+              );
             }
 
+            const actionChildren = [];
+            if (item.bytes != null) {
+              actionChildren.push(el('span', { className: 'muted-text', text: formatBytes(item.bytes) }));
+            }
+            if (isImage) {
+              actionChildren.push(
+                el('button', {
+                  type: 'button',
+                  className: 'btn btn-sm',
+                  'data-testid': 'attachment-preview-btn',
+                  text: t('ui.work.part2.previewImage'),
+                  onClick: () => {
+                    let closePreview = () => {};
+                    closePreview = openModal({
+                      title: item.name || t('ui.work.part2.previewImage'),
+                      closeLabel: t('ui.common.close'),
+                      body: el('img', {
+                        src: previewHref,
+                        alt: item.name || '',
+                        className: 'attachment-preview-img',
+                        'data-testid': 'attachment-preview-modal-img',
+                      }),
+                      footer: [
+                        el('a', {
+                          href: downloadHref,
+                          download: item.name || '',
+                          className: 'btn btn-sm',
+                          text: t('ui.work.part2.downloadFile'),
+                        }),
+                        el('button', {
+                          type: 'button',
+                          className: 'btn btn-primary btn-sm',
+                          text: t('ui.common.close'),
+                          onClick: () => closePreview('close'),
+                        }),
+                      ],
+                    });
+                  },
+                }),
+              );
+            }
+            if (item.kind === 'file') {
+              actionChildren.push(
+                el('a', {
+                  href: downloadHref,
+                  download: item.name || '',
+                  className: 'btn btn-sm',
+                  'data-testid': 'attachment-download-link',
+                  text: t('ui.work.part2.downloadFile'),
+                }),
+              );
+            }
             const deleteBtn = el('button', {
               type: 'button',
-              className: 'btn btn-sm',
+              className: 'btn btn-sm btn-danger',
+              'data-testid': 'attachment-delete-btn',
               text: t('ui.common.delete'),
               onClick: async () => {
+                const confirmed = await confirmDialog({
+                  title: t('ui.common.delete'),
+                  message: t('ui.work.part2.deleteConfirm'),
+                  confirmLabel: t('ui.common.delete'),
+                  cancelLabel: t('ui.common.cancel'),
+                  danger: true,
+                });
+                if (!confirmed) return;
                 try {
                   await api.delete(`/api/attachments/${encodeURIComponent(item.id)}`);
-                  await load();
+                  await load({ type: 'success', text: t('ui.work.part2.attachmentDeleted') });
                 } catch (err) {
-                  body.appendChild(renderBanner({
+                  clearNode(feedbackHost);
+                  feedbackHost.appendChild(renderBanner({
                     type: isUnavailable(err) ? 'info' : 'error',
                     text: isUnavailable(err) ? t('ui.work.part2.notAvailableYet') : (err instanceof ApiError ? err.message : String(err)),
                   }));
                 }
               },
             });
+            actionChildren.push(deleteBtn);
 
-            return el('li', { className: 'attachment-row' }, [
-              labelNode,
-              item.bytes != null ? el('span', { className: 'muted-text', text: formatBytes(item.bytes) }) : null,
-              deleteBtn,
+            return el('li', { className: 'attachment-row', 'data-testid': `attachment-item-${item.kind}` }, [
+              el('div', { className: 'attachment-main' }, mainChildren),
+              el('div', { className: 'attachment-actions' }, actionChildren),
             ]);
           })),
         );
       }
 
-      const feedbackHost = el('div');
       const fileInput = el('input', {
         type: 'file',
         className: 'input',
         'aria-label': t('ui.work.part2.uploadFile'),
+        'data-testid': 'attachment-file-input',
       });
       const uploadBtn = el('button', {
         type: 'button',
         className: 'btn btn-sm',
+        'data-testid': 'attachment-upload-btn',
         text: t('ui.work.part2.uploadFile'),
         onClick: async () => {
           clearNode(feedbackHost);
           const file = fileInput.files?.[0];
-          if (!file) return;
+          if (!file) {
+            feedbackHost.appendChild(renderBanner({ type: 'warning', text: t('ui.work.part2.selectFileFirst') }));
+            return;
+          }
           const form = new FormData();
           form.append('file', file);
+          uploadBtn.disabled = true;
           try {
             await api.postForm(
               `/api/attachments/${encodeURIComponent(tableName)}/${encodeURIComponent(recordId)}/file`,
               form,
             );
-            await load();
+            await load({ type: 'success', text: t('ui.work.part2.attachmentAdded') });
           } catch (err) {
             feedbackHost.appendChild(renderBanner({
               type: isUnavailable(err) ? 'info' : 'error',
               text: isUnavailable(err) ? t('ui.work.part2.notAvailableYet') : (err instanceof ApiError ? err.message : String(err)),
             }));
+            uploadBtn.disabled = false;
           }
         },
       });
@@ -253,27 +349,34 @@ export function renderAttachmentPanel({ tableName, recordId }) {
         className: 'input',
         placeholder: t('ui.work.part2.notePlaceholder'),
         'aria-label': t('ui.work.part2.notePlaceholder'),
+        'data-testid': 'attachment-note-input',
       });
       const noteBtn = el('button', {
         type: 'button',
         className: 'btn btn-sm',
+        'data-testid': 'attachment-note-btn',
         text: t('ui.work.part2.addNote'),
         onClick: async () => {
           clearNode(feedbackHost);
           const text = noteInput.value.trim();
-          if (!text) return;
+          if (!text) {
+            feedbackHost.appendChild(renderBanner({ type: 'warning', text: t('ui.work.part2.noteRequired') }));
+            return;
+          }
+          noteBtn.disabled = true;
           try {
             await api.post(
               `/api/attachments/${encodeURIComponent(tableName)}/${encodeURIComponent(recordId)}/note`,
               { text },
             );
             noteInput.value = '';
-            await load();
+            await load({ type: 'success', text: t('ui.work.part2.attachmentAdded') });
           } catch (err) {
             feedbackHost.appendChild(renderBanner({
               type: isUnavailable(err) ? 'info' : 'error',
               text: isUnavailable(err) ? t('ui.work.part2.notAvailableYet') : (err instanceof ApiError ? err.message : String(err)),
             }));
+            noteBtn.disabled = false;
           }
         },
       });
@@ -283,35 +386,42 @@ export function renderAttachmentPanel({ tableName, recordId }) {
         className: 'input',
         placeholder: t('ui.work.part2.urlPlaceholder'),
         'aria-label': t('ui.work.part2.urlPlaceholder'),
+        'data-testid': 'attachment-url-input',
       });
       const urlBtn = el('button', {
         type: 'button',
         className: 'btn btn-sm',
+        'data-testid': 'attachment-url-btn',
         text: t('ui.work.part2.addUrl'),
         onClick: async () => {
           clearNode(feedbackHost);
           const url = urlInput.value.trim();
-          if (!url) return;
+          if (!url) {
+            feedbackHost.appendChild(renderBanner({ type: 'warning', text: t('ui.work.part2.urlRequired') }));
+            return;
+          }
+          urlBtn.disabled = true;
           try {
             await api.post(
               `/api/attachments/${encodeURIComponent(tableName)}/${encodeURIComponent(recordId)}/url`,
               { url },
             );
             urlInput.value = '';
-            await load();
+            await load({ type: 'success', text: t('ui.work.part2.attachmentAdded') });
           } catch (err) {
             feedbackHost.appendChild(renderBanner({
               type: isUnavailable(err) ? 'info' : 'error',
               text: isUnavailable(err) ? t('ui.work.part2.notAvailableYet') : (err instanceof ApiError ? err.message : String(err)),
             }));
+            urlBtn.disabled = false;
           }
         },
       });
 
       body.appendChild(feedbackHost);
-      body.appendChild(el('div', { className: 'row-actions' }, [fileInput, uploadBtn]));
-      body.appendChild(el('div', { className: 'row-actions' }, [noteInput, noteBtn]));
-      body.appendChild(el('div', { className: 'row-actions' }, [urlInput, urlBtn]));
+      body.appendChild(el('div', { className: 'attachment-input-row' }, [fileInput, uploadBtn]));
+      body.appendChild(el('div', { className: 'attachment-input-row' }, [noteInput, noteBtn]));
+      body.appendChild(el('div', { className: 'attachment-input-row' }, [urlInput, urlBtn]));
     } catch (err) {
       clearNode(body);
       if (isUnavailable(err)) {
