@@ -74,8 +74,16 @@ async fn another_person_saves_while_an_async_call_waits() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(!running.is_finished(), "the call should still be waiting");
     let saved = record(&app, &owner, "SALES_Customer", json!({"name": "meanwhile"})).await;
-    assert_eq!(saved.status, StatusCode::CREATED, "{}", String::from_utf8_lossy(&saved.body));
-    assert!(!running.is_finished(), "the save should finish while the call waits");
+    assert_eq!(
+        saved.status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&saved.body)
+    );
+    assert!(
+        !running.is_finished(),
+        "the save should finish while the call waits"
+    );
     assert_eq!(running.await.unwrap(), StatusCode::OK);
 }
 
@@ -107,10 +115,31 @@ async fn revoking_the_session_during_a_wait_stops_the_next_write() {
         None,
     )
     .await;
-    assert_eq!(disabled.status, StatusCode::OK, "{}", String::from_utf8_lossy(&disabled.body));
+    assert_eq!(
+        disabled.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&disabled.body)
+    );
     let finished = running.await.unwrap();
-    assert_eq!(finished.status, StatusCode::NOT_FOUND, "{}", String::from_utf8_lossy(&finished.body));
-    let list = send(&app, "GET", "/api/data/SALES_Customer", None, Some(&owner), None).await;
+    assert_eq!(
+        finished.status,
+        StatusCode::NOT_FOUND,
+        "{}",
+        String::from_utf8_lossy(&finished.body)
+    );
+    let list = send(
+        &app,
+        "GET",
+        "/api/data/SALES_Customer",
+        None,
+        Some(&owner),
+        None,
+    )
+    .await;
     let names: Vec<Value> = list.json()["data"].as_array().cloned().unwrap_or_default();
-    assert!(names.iter().all(|row| row["name"] != "late"), "a write happened after revocation");
+    assert!(
+        names.iter().all(|row| row["name"] != "late"),
+        "a write happened after revocation"
+    );
 }

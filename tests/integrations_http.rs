@@ -131,64 +131,80 @@ async fn a_public_style_request_returns_status_and_body() {
     );
 }
 
+// The refusal tests point at a real local server that is never allowed, so a
+// missing check would reach it and the server would record the request.
+
 #[tokio::test]
 async fn a_private_address_is_refused_and_the_failure_stays_generic() {
+    let unlisted = fake_web(vec![ok_json("{}")]);
     let (_dir, app, owner) = owner_site("http-private").await;
     publish(&app, &owner, fetch_function()).await;
-    let reply = fetch(
-        &app,
-        &owner,
-        json!({"url": "http://10.0.0.5:8080/internal/secret-path?token=abc"}),
-    )
-    .await;
+    let url = format!("http://{}/internal/secret-path?token=abc", unlisted.address);
+    let reply = fetch(&app, &owner, json!({"url": url})).await;
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
     let text = String::from_utf8_lossy(&reply.body);
     assert!(
-        !text.contains("10.0.0.5") && !text.contains("secret-path") && !text.contains("token"),
+        !text.contains("secret-path") && !text.contains("token"),
         "{text}"
+    );
+    assert!(
+        unlisted.heads.lock().unwrap().is_empty(),
+        "a private address was contacted"
     );
 }
 
 #[tokio::test]
 async fn a_public_name_that_answers_a_private_address_is_refused() {
+    let unlisted = fake_web(vec![ok_json("{}")]);
+    test_seam::map_host("sneaky.example.test", &[unlisted.address]);
     let (_dir, app, owner) = owner_site("http-dns-private").await;
     publish(&app, &owner, fetch_function()).await;
-    test_seam::map_host("sneaky.example.test", &["10.0.0.9:80".parse().unwrap()]);
-    let reply = fetch(&app, &owner, json!({"url": "http://sneaky.example.test/"})).await;
+    let url = format!("http://sneaky.example.test:{}/", unlisted.address.port());
+    let reply = fetch(&app, &owner, json!({"url": url})).await;
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        unlisted.heads.lock().unwrap().is_empty(),
+        "a private answer was contacted"
+    );
 }
 
 #[tokio::test]
 async fn a_dns_answer_that_changes_between_hops_is_checked_again() {
-    let web = fake_web(vec![redirect("http://rebind.example.test/next")]);
-    // First answer: the allowed server. Second answer: a private address.
-    test_seam::map_host(
-        "rebind.example.test",
-        &[web.address, "10.0.0.1:80".parse().unwrap()],
-    );
-    test_seam::allow(web.address);
+    let second = fake_web(vec![ok_json("{}")]);
+    let first = fake_web(vec![redirect("http://rebind.example.test/next")]);
+    // First answer: the allowed server. Second answer: a private server, never allowed.
+    test_seam::map_host("rebind.example.test", &[first.address, second.address]);
+    test_seam::allow(first.address);
     let (_dir, app, owner) = owner_site("http-rebind").await;
     publish(&app, &owner, fetch_function()).await;
-    let url = format!("http://rebind.example.test:{}/", web.address.port());
+    let url = format!("http://rebind.example.test:{}/", first.address.port());
     let reply = fetch(&app, &owner, json!({"url": url})).await;
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(
-        web.heads.lock().unwrap().len(),
-        1,
-        "the private hop was contacted"
+    assert_eq!(first.heads.lock().unwrap().len(), 1);
+    assert!(
+        second.heads.lock().unwrap().is_empty(),
+        "the changed answer was contacted"
     );
 }
 
 #[tokio::test]
 async fn a_redirect_to_a_private_address_is_refused() {
-    let web = fake_web(vec![redirect("http://10.0.0.7/admin")]);
-    serve_as("redirect.example.test", &web);
+    let unlisted = fake_web(vec![ok_json("{}")]);
+    let first = fake_web(vec![redirect(&format!(
+        "http://{}/admin",
+        unlisted.address
+    ))]);
+    serve_as("redirect.example.test", &first);
     let (_dir, app, owner) = owner_site("http-redirect-private").await;
     publish(&app, &owner, fetch_function()).await;
-    let url = format!("http://redirect.example.test:{}/", web.address.port());
+    let url = format!("http://redirect.example.test:{}/", first.address.port());
     let reply = fetch(&app, &owner, json!({"url": url})).await;
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert!(!String::from_utf8_lossy(&reply.body).contains("10.0.0.7"));
+    assert!(!String::from_utf8_lossy(&reply.body).contains("admin"));
+    assert!(
+        unlisted.heads.lock().unwrap().is_empty(),
+        "the redirect target was contacted"
+    );
 }
 
 #[tokio::test]
