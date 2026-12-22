@@ -426,6 +426,9 @@ async fn finding6_drafts_are_account_scoped_and_keep_secrets() {
         &[
             json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
             json!({"kind":"table","name":"SALES_Flag","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"label","type":"string"},{"name":"secret","type":"string","encrypted":true}]}),
+            json!({"kind":"privilege","name":"SALES_Create","app":"sales","model":"Custom","tablePermissions":[{"table":"SALES_Flag","create":true}]}),
+            json!({"kind":"role","name":"SALES_Writer","app":"sales","model":"Custom","privileges":["SALES_Create"]}),
+
         ],
     )
     .await;
@@ -440,17 +443,18 @@ async fn finding6_drafts_are_account_scoped_and_keep_secrets() {
     assert_eq!(status, StatusCode::OK, "{draft}");
     assert!(draft["expiresAt"].as_str().unwrap().contains('T'));
     let token = draft["token"].as_str().unwrap();
-    let other = Caller {
-        account_id: 9,
-        email: "other@example.test".into(),
-        is_owner: true,
-        signed_in_at: 1,
-    };
+    let db = Connection::open(h.dir.join("web.db")).unwrap();
+    db.execute_batch(
+        "INSERT INTO FW_Account(id, email, display_name) VALUES(2,'member@example.test','Member');
+         INSERT INTO FW_AppAccess(account_id, app, can_open, can_customize) VALUES(2,'sales',1,0);
+         INSERT INTO FW_UserRole(account_id, role) VALUES(2,'SALES_Writer');",
+    )
+    .unwrap();
     let (status, denied) = send(
         &h.app,
         "POST",
         &format!("/api/data/SALES_Flag/drafts/{token}/save"),
-        Some(other),
+        Some(member()),
         Some(json!({})),
     )
     .await;
