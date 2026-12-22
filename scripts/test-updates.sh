@@ -15,13 +15,110 @@ umask 077
 work=$(mktemp -d /tmp/formalys-updates-test.XXXXXX)
 chmod 700 "$work"
 pkg=""
+serve_pid=""
 cleanup() {
+  if [[ -n ${serve_pid:-} ]]; then
+    kill -TERM "$serve_pid" >/dev/null 2>&1 || true
+    wait "$serve_pid" >/dev/null 2>&1 || true
+  fi
   if [[ -n ${pkg:-} && -x $pkg/formalys-home ]]; then
     (cd -- "$pkg" && ./formalys-home stop) >/dev/null 2>&1 || true
   fi
   rm -rf -- "$work"
 }
 trap cleanup EXIT
+
+# current.json must name VERSION with no transaction left pending.
+assert_current() {
+  python3 - "$FORMALYS_HOME/releases/current.json" "$1" <<'PY' || p2_die "current version is not $1"
+import json,sys
+p=json.load(open(sys.argv[1]))
+sys.exit(0 if p['current']==sys.argv[2] and p['pending'] is None else 1)
+PY
+}
+
+new_update_id() {
+  python3 -c 'import time,secrets; print("%d-%s"%(int(time.time()), secrets.token_hex(16)))'
+}
+
+browser_login() {
+  p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" \
+    -c "$work/cookies" -o /dev/null -w '%{http_code}' \
+    -H 'Content-Type: application/json' -H "Origin: $FORMALYS_ORIGIN" \
+    --data '{"email":"owner@example.test","password":"owner-password-test"}' \
+    "$FORMALYS_ORIGIN/api/login"
+}
+
+# Wait for one browser job. Apply and rollback restart the server, so a refused
+# or unauthenticated poll signs in again and retries.
+wait_job() {
+  local id=$1 code
+  for _ in $(seq 1 120); do
+    code=$(p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" \
+      -b "$work/cookies" -o "$work/job.json" -w '%{http_code}' \
+      "$FORMALYS_ORIGIN/api/updates?id=$id" 2>/dev/null) || code=000
+    if [[ $code == 200 ]]; then
+      case $(python3 -c 'import json,sys; print((json.load(open(sys.argv[1])).get("job") or {}).get("state"))' "$work/job.json") in
+        succeeded) return 0 ;;
+        failed|restored) cat "$work/job.json" >&2; return 1 ;;
+      esac
+    else
+      browser_login >/dev/null 2>&1 || true
+    fi
+    sleep 0.25
+  done
+  return 1
+}
+
+browser_post() {
+  local action=$1 id=$2 code
+  shift 2
+  code=$(p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" \
+    -b "$work/cookies" -o "$work/$action.json" -w '%{http_code}' \
+    -H "Origin: $FORMALYS_ORIGIN" -H "X-Formalys-Update-Id: $id" \
+    "$@" "$FORMALYS_ORIGIN/api/updates/$action")
+  [[ $code == 202 ]] || { cat "$work/$action.json" >&2; p2_die "browser $action failed ($code)"; }
+}
+
+# Browser-initiated update and rollback (T18), starting and ending on version $a.
+browser_cycle() {
+  local label=$1 archive=$2 target=$3 id
+  [[ $(browser_login) == 200 ]] || p2_die "$label browser sign-in failed"
+  id=$(new_update_id)
+  browser_post upload "$id" -H 'Content-Type: application/octet-stream' --data-binary @"$archive"
+  wait_job "$id" || p2_die "$label browser upload did not finish"
+  p2_pass "$label browser upload"
+  id=$(new_update_id)
+  browser_post apply "$id" -H 'Content-Type: application/json' \
+    --data "{\"version\":\"$target\",\"if_current\":\"$a\",\"confirm\":true}"
+  wait_job "$id" || p2_die "$label browser apply did not finish"
+  assert_current "$target"
+  p2_pass "$label browser apply to $target"
+  id=$(new_update_id)
+  browser_post rollback "$id" -H 'Content-Type: application/json' \
+    --data "{\"version\":\"$a\",\"if_current\":\"$target\",\"confirm\":true}"
+  wait_job "$id" || p2_die "$label browser rollback did not finish"
+  assert_current "$a"
+  p2_pass "$label browser rollback"
+}
+
+compose_start() {
+  (cd -- "$compose_pkg" && exec ./entrypoint.sh serve) >>"$work/compose-serve.log" 2>&1 &
+  serve_pid=$!
+  for _ in $(seq 1 80); do
+    if p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" -o /dev/null "$FORMALYS_ORIGIN/api/health" 2>/dev/null; then
+      return 0
+    fi
+    sleep 0.25
+  done
+  p2_die "Compose entrypoint did not become ready"
+}
+
+compose_stop() {
+  kill -TERM "$serve_pid" >/dev/null 2>&1 || true
+  wait "$serve_pid" >/dev/null 2>&1 || true
+  serve_pid=""
+}
 
 p2_refuse_build_override "$repo/scripts/package-home.sh"
 p2_refuse_build_override "$repo/scripts/package-compose.sh"
@@ -88,6 +185,8 @@ mapfile -t launchers < <(find "$work/extract" -name formalys-home -type f)
 [[ ${#launchers[@]} == 1 ]] || p2_die 'kit must contain one launcher'
 pkg=$(dirname "${launchers[0]}")
 p2_require_real "$pkg/formalys-web"
+# The version under test is the kit's own, so CI can pass any release version.
+a=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$pkg/build-info.json")
 
 password_file="$work/owner-password-test"
 printf 'owner-password-test\n' >"$password_file"
@@ -127,110 +226,16 @@ p2_pass "apply while running refused"
 "$pkg/formalys-home" stop >/dev/null
 "$pkg/formalys-home" update-apply "$b" >/dev/null
 "$pkg/formalys-home" start >/dev/null
-python3 - "$FORMALYS_HOME/releases/current.json" "$b" <<'PY'
-import json,sys
-p=json.load(open(sys.argv[1])); assert p['current']==sys.argv[2] and p['pending'] is None
-PY
+assert_current "$b"
 p2_pass "updated to $b"
 
 "$pkg/formalys-home" stop >/dev/null
 "$pkg/formalys-home" rollback >/dev/null
 "$pkg/formalys-home" start >/dev/null
-python3 - "$FORMALYS_HOME/releases/current.json" "$b" <<'PY'
-import json,sys
-p=json.load(open(sys.argv[1])); assert p["current"] != sys.argv[2] and p["pending"] is None
-PY
+assert_current "$a"
 p2_pass "rollback"
 
-# Browser-initiated update and rollback (T18). Current version is 1.0.0.
-p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" \
-  -c "$work/cookies" -o /dev/null \
-  -H 'Content-Type: application/json' -H "Origin: $FORMALYS_ORIGIN" \
-  --data '{"email":"owner@example.test","password":"owner-password-test"}' \
-  "$FORMALYS_ORIGIN/api/login"
-code=$(p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" \
-  -b "$work/cookies" -o "$work/updates.json" -w '%{http_code}' \
-  "$FORMALYS_ORIGIN/api/updates")
-[[ $code == 200 ]] || p2_die "browser update status failed ($code)"
-uid=$(python3 -c 'import time,secrets; print("%d-%s"%(int(time.time()), secrets.token_hex(16)))')
-code=$(p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" \
-  -b "$work/cookies" -o "$work/upload.json" -w '%{http_code}' \
-  -H "Origin: $FORMALYS_ORIGIN" -H "X-Formalys-Update-Id: $uid" \
-  -H 'Content-Type: application/octet-stream' \
-  --data-binary @"$bundle" "$FORMALYS_ORIGIN/api/updates/upload")
-[[ $code == 202 ]] || p2_die "browser upload failed ($code)"
-upload_id=$uid
-ready=0
-for _ in $(seq 1 80); do
-  code=$(p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" \
-    -b "$work/cookies" -o "$work/upload-status.json" -w '%{http_code}' \
-    "$FORMALYS_ORIGIN/api/updates?id=$upload_id")
-  if [[ $code == 200 ]] && python3 - "$work/upload-status.json" <<'PY'
-import json,sys
-d=json.load(open(sys.argv[1]))
-job=d.get("job") or {}
-sys.exit(0 if job.get("state")=="succeeded" else 1)
-PY
-  then
-    ready=1
-    break
-  fi
-  sleep 0.25
-done
-[[ $ready == 1 ]] || p2_die "browser upload did not finish"
-p2_pass "browser upload"
-
-uid=$(python3 -c 'import time,secrets; print("%d-%s"%(int(time.time()), secrets.token_hex(16)))')
-code=$(p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" \
-  -b "$work/cookies" -o "$work/apply.json" -w '%{http_code}' \
-  -H "Origin: $FORMALYS_ORIGIN" -H "X-Formalys-Update-Id: $uid" \
-  -H 'Content-Type: application/json' \
-  --data "{\"version\":\"$b\",\"if_current\":\"1.0.0\",\"confirm\":true}" \
-  "$FORMALYS_ORIGIN/api/updates/apply")
-[[ $code == 202 ]] || { cat "$work/apply.json" >&2; p2_die "browser apply failed ($code)"; }
-apply_id=$uid
-ready=0
-for _ in $(seq 1 80); do
-  if p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" -o /dev/null "$FORMALYS_ORIGIN/api/health" 2>/dev/null; then
-    ready=1
-    break
-  fi
-  sleep 0.25
-done
-[[ $ready == 1 ]] || p2_die "browser apply did not bring the service back"
-python3 - "$FORMALYS_HOME/releases/current.json" "$b" <<'PY'
-import json,sys
-p=json.load(open(sys.argv[1])); assert p['current']==sys.argv[2] and p['pending'] is None
-PY
-p2_pass "browser apply to $b"
-
-p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" \
-  -c "$work/cookies" -o /dev/null \
-  -H 'Content-Type: application/json' -H "Origin: $FORMALYS_ORIGIN" \
-  --data '{"email":"owner@example.test","password":"owner-password-test"}' \
-  "$FORMALYS_ORIGIN/api/login"
-uid=$(python3 -c 'import time,secrets; print("%d-%s"%(int(time.time()), secrets.token_hex(16)))')
-code=$(p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" \
-  -b "$work/cookies" -o "$work/rollback.json" -w '%{http_code}' \
-  -H "Origin: $FORMALYS_ORIGIN" -H "X-Formalys-Update-Id: $uid" \
-  -H 'Content-Type: application/json' \
-  --data "{\"version\":\"1.0.0\",\"if_current\":\"$b\",\"confirm\":true}" \
-  "$FORMALYS_ORIGIN/api/updates/rollback")
-[[ $code == 202 ]] || { cat "$work/rollback.json" >&2; p2_die "browser rollback failed ($code)"; }
-ready=0
-for _ in $(seq 1 80); do
-  if p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" -o /dev/null "$FORMALYS_ORIGIN/api/health" 2>/dev/null; then
-    ready=1
-    break
-  fi
-  sleep 0.25
-done
-[[ $ready == 1 ]] || p2_die "browser rollback did not bring the service back"
-python3 - "$FORMALYS_HOME/releases/current.json" "$b" <<'PY'
-import json,sys
-p=json.load(open(sys.argv[1])); assert p["current"] != sys.argv[2] and p["pending"] is None
-PY
-p2_pass "browser rollback"
+browser_cycle "Home" "$bundle" "$b"
 
 "$pkg/formalys-home" stop >/dev/null
 "$pkg/formalys-home" update-apply "$b" >/dev/null
@@ -251,6 +256,40 @@ assert p['current']==sys.argv[2]
 PY
 p2_pass "failed candidate restored previous version"
 "$pkg/formalys-home" stop >/dev/null
+
+# The same update and rollback on a Compose-layout volume, through the entrypoint.
+compose_kit=$(dirname -- "$kit")/$(basename -- "$kit" | sed 's/^formalys-home-/formalys-compose-/')
+[[ -f $compose_kit ]] || p2_die "Compose kit is missing next to the Home kit"
+mkdir -p -- "$work/compose-extract" "$work/volume-test/home"
+tar -xzf "$compose_kit" -C "$work/compose-extract"
+compose_pkg=$(dirname -- "$(find "$work/compose-extract" -name entrypoint.sh -type f)")
+home_state=$FORMALYS_HOME
+home_origin=$FORMALYS_ORIGIN
+port=$(p2_free_port)
+export FORMALYS_VOLUME="$work/volume-test"
+export FORMALYS_HOME="$FORMALYS_VOLUME/home"
+export FORMALYS_ORIGIN="https://formalys.test:$port"
+export FORMALYS_LISTEN="127.0.0.1:$port"
+export FORMALYS_INSTANCE=testcompose FORMALYS_ENV=DEV FORMALYS_OWNER_EMAIL=owner@example.test
+export FORMALYS_PASSWORD_FILE="$password_file"
+
+compose_start
+(cd -- "$compose_pkg" && ./entrypoint.sh update-operator grant) >/dev/null
+(cd -- "$compose_pkg" && ./entrypoint.sh update-fetch --file "$bundle") >/dev/null
+compose_stop
+(cd -- "$compose_pkg" && ./entrypoint.sh update-apply "$b") >/dev/null
+compose_start
+assert_current "$b"
+p2_pass "Compose-layout CLI update to $b"
+compose_stop
+(cd -- "$compose_pkg" && ./entrypoint.sh rollback) >/dev/null
+compose_start
+assert_current "$a"
+p2_pass "Compose-layout CLI rollback"
+browser_cycle "Compose-layout" "$bundle" "$b"
+compose_stop
+unset FORMALYS_VOLUME FORMALYS_INSTANCE FORMALYS_ENV FORMALYS_OWNER_EMAIL FORMALYS_PASSWORD_FILE
+export FORMALYS_HOME=$home_state FORMALYS_ORIGIN=$home_origin
 
 python3 - "$bundle" "$work" "$keyfile" <<'PY'
 import json,os,subprocess,sys,tarfile,io
@@ -273,4 +312,8 @@ if "$pkg/formalys-home" update-fetch --file "$work/schema10.tar.gz" >"$work/sche
 fi
 p2_pass "schema 10 manifest refused"
 
-echo "test-updates: ok"
+if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+  echo "test-updates: ok (Compose rows ran against the entrypoint, not a container)"
+else
+  echo "test-updates: ok (Compose rows ran only against the entrypoint; no Docker engine)"
+fi
