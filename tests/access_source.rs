@@ -96,7 +96,6 @@ fn table_names(source: &str) -> Vec<String> {
         " into ",
         " update ",
         " join ",
-        "delete from ",
         "drop table ",
         "alter table ",
     ] {
@@ -153,13 +152,13 @@ fn read_ident(source: &str) -> Option<String> {
 
 #[test]
 fn source_check_detects_escaped_quotes_and_multiple_sql_spellings() {
-    let source = r#"let a = "select name from "Business_Table"";
+    let source = r#"let a = "select name from \"Business_Table\"";
                     let b = "uPdAtE Business_Table SET name=?1";
                     let c = "select name
                                from Business_Table";
                     let d = "delete from Business_Table";"#;
     for literal in string_literals(source) {
         assert!(looks_like_sql(&literal));
-        assert_eq!(table_names(&literal), ["Business_Table"]);
+        assert_eq!(table_names(&literal), ["Business_Table"], "{literal}");
     }
 }
