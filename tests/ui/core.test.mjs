@@ -42,6 +42,24 @@ import {
   buildModelManifestUpdate,
 } from '../../web/designer/model.js';
 import { diffArtifactFields, buildMergedArtifact, openChangeReviewModal } from '../../web/designer/changeFlow.js';
+import {
+  renderAppEditor,
+  renderTableEditor,
+  renderEnumEditor,
+  renderFormEditor,
+  renderMenuEditor,
+  renderPrivilegeEditor,
+  renderDutyEditor,
+  renderRoleEditor,
+} from '../../web/designer/editorsCore.js';
+import {
+  renderViewEditor,
+  renderChartEditor,
+  renderDataEntityEditor,
+  renderCodeEditor,
+  renderTranslationEditor,
+  renderReportEditor,
+} from '../../web/designer/editorsSecondary.js';
 import { flattenAnyOfBranches, detectMatchingBranch, renderSchemaEditor } from '../../web/designer/schemaEditor.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -893,4 +911,125 @@ test('Finding 2: model create/update uses app manifest change-set helper and des
   assert.ok(!designerSrc.includes('openModelReviewModal'), 'designer.js must not use plain-PUT model review');
   assert.ok(!designerSrc.includes('.saveModel('), 'designer.js must not call plain PUT saveModel');
   assert.ok(designerSrc.includes('buildModelManifestUpdate'), 'designer.js must build app manifest change set');
+});
+
+test('Finding 3: Design editors of ALL 27 kinds preserve untouched properties (default: "", absent indexes, absent dimensions)', () => {
+  const restoreDom = installMinimalDom();
+  try {
+    setLocale('en');
+    const mockStore = {
+      catalog: {
+        tables: [], enums: [], forms: [], menus: [], views: [], charts: [],
+        dataEntities: [], reports: [], functions: [], scripts: [],
+        privileges: [], duties: [], roles: [], apps: [],
+      },
+      artifacts: [],
+      apps: [],
+      getArtifact: () => null,
+      getSchemaForKind: () => null,
+      validateReport: async () => ({ valid: true }),
+    };
+
+    const minimalByKind = {
+      app: { kind: 'app', name: 'sales', label: 'Sales', defaultLocale: 'en', models: [{ name: 'core', label: 'Core', layer: 'DEV' }] },
+      table: {
+        kind: 'table', name: 'SALES_Order', app: 'sales', model: 'core', layer: 'DEV', label: 'Orders',
+        fields: [{ name: 'note', type: 'string', label: 'Note', default: '' }],
+        // indexes intentionally absent
+      },
+      tableExtension: {
+        kind: 'tableExtension', name: 'SALES_Order.cus', app: 'sales', model: 'core', layer: 'CUS', label: 'Orders Ext', table: 'SALES_Order',
+        fields: [{ name: 'tag', type: 'string', label: 'Tag', default: '' }],
+        // indexes and fieldOverrides intentionally absent
+      },
+      enum: { kind: 'enum', name: 'SALES_Status', app: 'sales', model: 'core', layer: 'DEV', label: 'Status', values: [{ name: 'open', value: 0, label: 'Open' }] },
+      enumExtension: { kind: 'enumExtension', name: 'SALES_Status.cus', app: 'sales', model: 'core', layer: 'CUS', label: 'Status Ext', enum: 'SALES_Status' },
+      form: { kind: 'form', name: 'SALES_OrderForm', app: 'sales', model: 'core', layer: 'DEV', label: 'Order Form', table: 'SALES_Order' },
+      formExtension: { kind: 'formExtension', name: 'SALES_OrderForm.cus', app: 'sales', model: 'core', layer: 'CUS', label: 'Form Ext', form: 'SALES_OrderForm' },
+      menu: { kind: 'menu', name: 'SALES_Main', app: 'sales', model: 'core', layer: 'DEV', label: 'Main' },
+      menuExtension: { kind: 'menuExtension', name: 'SALES_Main.cus', app: 'sales', model: 'core', layer: 'CUS', label: 'Main Ext', menu: 'SALES_Main' },
+      privilege: { kind: 'privilege', name: 'SALES_Read', app: 'sales', model: 'core', layer: 'DEV', label: 'Read' },
+      privilegeExtension: { kind: 'privilegeExtension', name: 'SALES_Read.cus', app: 'sales', model: 'core', layer: 'CUS', label: 'Read Ext', privilege: 'SALES_Read' },
+      duty: { kind: 'duty', name: 'SALES_Ops', app: 'sales', model: 'core', layer: 'DEV', label: 'Ops' },
+      dutyExtension: { kind: 'dutyExtension', name: 'SALES_Ops.cus', app: 'sales', model: 'core', layer: 'CUS', label: 'Ops Ext', duty: 'SALES_Ops' },
+      role: { kind: 'role', name: 'SALES_Manager', app: 'sales', model: 'core', layer: 'DEV', label: 'Manager' },
+      roleExtension: { kind: 'roleExtension', name: 'SALES_Manager.cus', app: 'sales', model: 'core', layer: 'CUS', label: 'Manager Ext', role: 'SALES_Manager' },
+      view: { kind: 'view', name: 'SALES_V', app: 'sales', model: 'core', layer: 'DEV', label: 'View' },
+      viewExtension: { kind: 'viewExtension', name: 'SALES_V.cus', app: 'sales', model: 'core', layer: 'CUS', label: 'View Ext', view: 'SALES_V' },
+      chart: { kind: 'chart', name: 'SALES_C', app: 'sales', model: 'core', layer: 'DEV', label: 'Chart', type: 'bar', view: 'SALES_V', dimension: 'x' },
+      chartExtension: { kind: 'chartExtension', name: 'SALES_C.cus', app: 'sales', model: 'core', layer: 'CUS', label: 'Chart Ext', chart: 'SALES_C' },
+      dataEntity: { kind: 'dataEntity', name: 'SALES_E', app: 'sales', model: 'core', layer: 'DEV', label: 'Entity', rootTable: 'SALES_Order' },
+      dataEntityExtension: { kind: 'dataEntityExtension', name: 'SALES_E.cus', app: 'sales', model: 'core', layer: 'CUS', label: 'Entity Ext', dataEntity: 'SALES_E' },
+      script: { kind: 'script', name: 'SALES_S', app: 'sales', model: 'core', layer: 'DEV', label: 'Script', code: 'return 1;' },
+      scriptExtension: { kind: 'scriptExtension', name: 'SALES_S.cus', app: 'sales', model: 'core', layer: 'CUS', label: 'Script Ext', script: 'SALES_S', code: 'return 2;' },
+      function: { kind: 'function', name: 'SALES_F', app: 'sales', model: 'core', layer: 'DEV', label: 'Function', code: 'return 1;' },
+      functionExtension: { kind: 'functionExtension', name: 'SALES_F.cus', app: 'sales', model: 'core', layer: 'CUS', label: 'Function Ext', function: 'SALES_F', code: 'return 2;' },
+      translation: { kind: 'translation', name: 'SALES_T', app: 'sales', model: 'core', layer: 'DEV', label: 'Labels', locale: 'th' },
+      report: {
+        kind: 'report', name: 'SALES_R', app: 'sales', model: 'core', layer: 'DEV', label: 'Report',
+        page: { size: 'Custom' }, // width, height, margins intentionally absent
+      },
+    };
+
+    const renderers = {
+      app: (d) => renderAppEditor({ draft: d, store: mockStore, readOnly: false, onChange: () => {} }),
+      table: (d) => renderTableEditor({ draft: d, store: mockStore, chain: null, isExtension: false, readOnly: false, onChange: () => {} }),
+      tableExtension: (d) => renderTableEditor({ draft: d, store: mockStore, chain: null, isExtension: true, readOnly: false, onChange: () => {} }),
+      enum: (d) => renderEnumEditor({ draft: d, chain: null, isExtension: false, readOnly: false, onChange: () => {} }),
+      enumExtension: (d) => renderEnumEditor({ draft: d, chain: null, isExtension: true, readOnly: false, onChange: () => {} }),
+      form: (d) => renderFormEditor({ draft: d, store: mockStore, chain: null, isExtension: false, readOnly: false, onChange: () => {} }),
+      formExtension: (d) => renderFormEditor({ draft: d, store: mockStore, chain: null, isExtension: true, readOnly: false, onChange: () => {} }),
+      menu: (d) => renderMenuEditor({ draft: d, store: mockStore, chain: null, isExtension: false, readOnly: false, onChange: () => {} }),
+      menuExtension: (d) => renderMenuEditor({ draft: d, store: mockStore, chain: null, isExtension: true, readOnly: false, onChange: () => {} }),
+      privilege: (d) => renderPrivilegeEditor({ draft: d, store: mockStore, chain: null, isExtension: false, readOnly: false, onChange: () => {} }),
+      privilegeExtension: (d) => renderPrivilegeEditor({ draft: d, store: mockStore, chain: null, isExtension: true, readOnly: false, onChange: () => {} }),
+      duty: (d) => renderDutyEditor({ draft: d, store: mockStore, chain: null, isExtension: false, readOnly: false, onChange: () => {} }),
+      dutyExtension: (d) => renderDutyEditor({ draft: d, store: mockStore, chain: null, isExtension: true, readOnly: false, onChange: () => {} }),
+      role: (d) => renderRoleEditor({ draft: d, store: mockStore, chain: null, isExtension: false, readOnly: false, onChange: () => {} }),
+      roleExtension: (d) => renderRoleEditor({ draft: d, store: mockStore, chain: null, isExtension: true, readOnly: false, onChange: () => {} }),
+      view: (d) => renderViewEditor({ draft: d, store: mockStore, chain: null, isExtension: false, readOnly: false, onChange: () => {} }),
+      viewExtension: (d) => renderViewEditor({ draft: d, store: mockStore, chain: null, isExtension: true, readOnly: false, onChange: () => {} }),
+      chart: (d) => renderChartEditor({ draft: d, store: mockStore, chain: null, isExtension: false, readOnly: false, onChange: () => {} }),
+      chartExtension: (d) => renderChartEditor({ draft: d, store: mockStore, chain: null, isExtension: true, readOnly: false, onChange: () => {} }),
+      dataEntity: (d) => renderDataEntityEditor({ draft: d, store: mockStore, chain: null, isExtension: false, readOnly: false, onChange: () => {} }),
+      dataEntityExtension: (d) => renderDataEntityEditor({ draft: d, store: mockStore, chain: null, isExtension: true, readOnly: false, onChange: () => {} }),
+      script: (d) => renderCodeEditor({ draft: d, store: mockStore, chain: null, kind: 'script', readOnly: false, onChange: () => {} }),
+      scriptExtension: (d) => renderCodeEditor({ draft: d, store: mockStore, chain: null, kind: 'scriptExtension', readOnly: false, onChange: () => {} }),
+      function: (d) => renderCodeEditor({ draft: d, store: mockStore, chain: null, kind: 'function', readOnly: false, onChange: () => {} }),
+      functionExtension: (d) => renderCodeEditor({ draft: d, store: mockStore, chain: null, kind: 'functionExtension', readOnly: false, onChange: () => {} }),
+      translation: (d) => renderTranslationEditor({ draft: d, store: mockStore, readOnly: false, onChange: () => {} }),
+      report: (d) => renderReportEditor({ draft: d, store: mockStore, readOnly: false, onChange: () => {} }),
+    };
+
+    assert.equal(Object.keys(renderers).length, ARTIFACT_KINDS.length, 'property test must cover all 27 kinds');
+    for (const kind of ARTIFACT_KINDS) {
+      const original = minimalByKind[kind];
+      assert.ok(original, `missing fixture for kind ${kind}`);
+      const draft = JSON.parse(JSON.stringify(original));
+      renderers[kind](draft);
+      // Simulate editing ONLY the label
+      draft.label = `${original.label} Edited`;
+      const saved = prepareArtifactForSave(draft, { app: 'sales', model: 'core', layer: original.layer || 'DEV', isNew: false });
+      assert.equal(saved.label, `${original.label} Edited`, `${kind}: label change must persist`);
+      // Compare everything else strictly, including key presence!
+      const expected = JSON.parse(JSON.stringify(original));
+      expected.label = `${original.label} Edited`;
+      assert.deepEqual(saved, expected, `${kind}: opening Design editor + changing label must not inject or strip any other property`);
+    }
+    // Explicit assertions on the three cited review examples:
+    const tblDraft = JSON.parse(JSON.stringify(minimalByKind.table));
+    renderers.table(tblDraft);
+    tblDraft.label = 'Orders v2';
+    const tblSaved = prepareArtifactForSave(tblDraft, { app: 'sales', model: 'core', layer: 'DEV', isNew: false });
+    assert.equal(tblSaved.fields[0].default, '', 'explicit default: "" must survive');
+    assert.equal('indexes' in tblSaved, false, 'absent indexes must stay absent');
+
+    const repDraft = JSON.parse(JSON.stringify(minimalByKind.report));
+    renderers.report(repDraft);
+    repDraft.label = 'Report v2';
+    const repSaved = prepareArtifactForSave(repDraft, { app: 'sales', model: 'core', layer: 'DEV', isNew: false });
+    assert.deepEqual(repSaved.page, { size: 'Custom' }, 'absent Custom dimensions and margins must stay absent');
+  } finally {
+    restoreDom();
+  }
 });

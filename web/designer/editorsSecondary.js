@@ -22,6 +22,7 @@ import {
   REPORT_BAND_KINDS,
   SYSTEM_FIELDS,
   stableId,
+  createRenderDraft,
 } from './model.js';
 
 const VIEW_OPERATORS = ['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'contains', 'in'];
@@ -71,21 +72,16 @@ function detectFilterValueKind(val) {
 // ============================================================================
 // 1. VIEW & VIEW EXTENSION EDITOR (P12 #13: parameters, filters, groupBy, orderBy)
 // ============================================================================
-export function renderViewEditor({ draft, store, chain, isExtension, readOnly, onChange }) {
+export function renderViewEditor({ draft: rawDraft, store, chain, isExtension, readOnly, onChange }) {
+  const draft = createRenderDraft(rawDraft, {
+    arrays: ['parameters', 'groupBy', 'columnOverrides', 'joins', 'columns', 'filters', 'orderBy'],
+    objects: isExtension ? {} : { source: () => ({ table: '', alias: 't' }) },
+  });
   const root = el('div', { className: 'form-stack', 'data-testid': isExtension ? 'editor-viewExtension' : 'editor-view' });
   const tables = store.catalog.tables || [];
-  if (!isExtension) {
-    draft.source = draft.source && typeof draft.source === 'object' ? draft.source : { table: '', alias: 't' };
-    draft.parameters = Array.isArray(draft.parameters) ? draft.parameters : [];
-    draft.groupBy = Array.isArray(draft.groupBy) ? draft.groupBy : [];
-  } else {
-    draft.columnOverrides = Array.isArray(draft.columnOverrides) ? draft.columnOverrides : [];
-    if (chain) root.appendChild(renderChainPills(chain));
+  if (isExtension && chain) {
+    root.appendChild(renderChainPills(chain));
   }
-  draft.joins = Array.isArray(draft.joins) ? draft.joins : [];
-  draft.columns = Array.isArray(draft.columns) ? draft.columns : [];
-  draft.filters = Array.isArray(draft.filters) ? draft.filters : [];
-  draft.orderBy = Array.isArray(draft.orderBy) ? draft.orderBy : [];
 
   // Source table + alias (base view)
   if (!isExtension) {
@@ -427,13 +423,12 @@ export function renderViewEditor({ draft, store, chain, isExtension, readOnly, o
 // ============================================================================
 // 2. CHART & CHART EXTENSION EDITOR (P12 #10: tri-state legend/stacked + inherited measures)
 // ============================================================================
-export function renderChartEditor({ draft, store, chain, isExtension, readOnly, onChange }) {
+export function renderChartEditor({ draft: rawDraft, store, chain, isExtension, readOnly, onChange }) {
+  const draft = createRenderDraft(rawDraft, { arrays: ['measures', 'measureOverrides'] });
   const root = el('div', { className: 'form-stack', 'data-testid': isExtension ? 'editor-chartExtension' : 'editor-chart' });
   const views = store.catalog.views || [];
-  draft.measures = Array.isArray(draft.measures) ? draft.measures : [];
-  if (isExtension) {
-    draft.measureOverrides = Array.isArray(draft.measureOverrides) ? draft.measureOverrides : [];
-    if (chain) root.appendChild(renderChainPills(chain));
+  if (isExtension && chain) {
+    root.appendChild(renderChainPills(chain));
   }
 
   const getViewColumns = () => {
@@ -636,15 +631,12 @@ export function renderChartEditor({ draft, store, chain, isExtension, readOnly, 
 // ============================================================================
 // 3. DATA ENTITY & DATA ENTITY EXTENSION EDITOR (P12 #5 + #13 + C3)
 // ============================================================================
-export function renderDataEntityEditor({ draft, store, chain, isExtension, readOnly, onChange }) {
+export function renderDataEntityEditor({ draft: rawDraft, store, chain, isExtension, readOnly, onChange }) {
+  const draft = createRenderDraft(rawDraft, { arrays: ['fields', 'lines', 'businessKey', 'lineExtensions'] });
   const root = el('div', { className: 'form-stack', 'data-testid': isExtension ? 'editor-dataEntityExtension' : 'editor-dataEntity' });
   const tables = store.catalog.tables || [];
-  draft.fields = Array.isArray(draft.fields) ? draft.fields : [];
-  draft.lines = Array.isArray(draft.lines) ? draft.lines : [];
-  if (!isExtension) draft.businessKey = Array.isArray(draft.businessKey) ? draft.businessKey : [];
-  else {
-    draft.lineExtensions = Array.isArray(draft.lineExtensions) ? draft.lineExtensions : [];
-    if (chain) root.appendChild(renderChainPills(chain));
+  if (isExtension && chain) {
+    root.appendChild(renderChainPills(chain));
   }
 
   let showSystemFields = false;
@@ -842,7 +834,8 @@ export function renderDataEntityEditor({ draft, store, chain, isExtension, readO
 // ============================================================================
 // 4. SCRIPT, SCRIPT EXTENSION, FUNCTION, FUNCTION EXTENSION EDITOR (P12 #13)
 // ============================================================================
-export function renderCodeEditor({ draft, store, chain, kind, readOnly, onChange }) {
+export function renderCodeEditor({ draft: rawDraft, store, chain, kind, readOnly, onChange }) {
+  const draft = createRenderDraft(rawDraft, { arrays: ['privileges'] });
   const root = el('div', { className: 'form-stack', 'data-testid': `editor-${kind}` });
   const isFn = kind === 'function';
   const isExt = kind.endsWith('Extension');
@@ -851,7 +844,6 @@ export function renderCodeEditor({ draft, store, chain, kind, readOnly, onChange
   if (isExt && chain) root.appendChild(renderChainPills(chain));
 
   if (isFn) {
-    draft.privileges = Array.isArray(draft.privileges) ? draft.privileges : [];
     const modeSel = el('select', {
       className: 'select',
       disabled: readOnly,
@@ -957,9 +949,9 @@ export function renderCodeEditor({ draft, store, chain, kind, readOnly, onChange
 // ============================================================================
 // 5. TRANSLATION EDITOR (with live diagnostics)
 // ============================================================================
-export function renderTranslationEditor({ draft, store, readOnly, onChange }) {
+export function renderTranslationEditor({ draft: rawDraft, store, readOnly, onChange }) {
+  const draft = createRenderDraft(rawDraft, { objects: { resources: () => ({}) } });
   const root = el('div', { className: 'form-stack', 'data-testid': 'editor-translation' });
-  draft.resources = draft.resources && typeof draft.resources === 'object' ? draft.resources : {};
   let filterText = '';
 
   const localeIn = el('input', {
@@ -1097,17 +1089,16 @@ export function renderTranslationEditor({ draft, store, readOnly, onChange }) {
 // ============================================================================
 // 6. REPORT STRUCTURED EDITOR (P12 #13 & #19: margins, custom size, params, lineSources)
 // ============================================================================
-export function renderReportEditor({ draft, store, readOnly, onChange }) {
+export function renderReportEditor({ draft: rawDraft, store, readOnly, onChange }) {
+  const draft = createRenderDraft(rawDraft, {
+    arrays: ['bands', 'lineSources', 'parameters', 'privileges'],
+    objects: { page: () => ({ size: 'A4', orientation: 'portrait', margins: [20, 20, 20, 20] }) },
+  });
   const root = el('div', { className: 'form-stack', 'data-testid': 'editor-report' });
   const tables = store.catalog.tables || [];
-  draft.page = draft.page || { size: 'A4', orientation: 'portrait', margins: [20, 20, 20, 20] };
-  if (!Array.isArray(draft.page.margins) || draft.page.margins.length !== 4) {
-    draft.page.margins = [20, 20, 20, 20];
+  if (rawDraft.page && typeof rawDraft.page === 'object' && (!Array.isArray(rawDraft.page.margins) || rawDraft.page.margins.length !== 4)) {
+    // Rendering fallback only — do not mutate untouched page.margins on open.
   }
-  draft.bands = Array.isArray(draft.bands) ? draft.bands : [];
-  draft.lineSources = Array.isArray(draft.lineSources) ? draft.lineSources : [];
-  draft.parameters = Array.isArray(draft.parameters) ? draft.parameters : [];
-  draft.privileges = Array.isArray(draft.privileges) ? draft.privileges : [];
 
   root.appendChild(renderBanner({ type: 'info', text: t('ui.designer.editor.reportCanvasNote') }));
 
@@ -1242,6 +1233,9 @@ export function renderReportEditor({ draft, store, readOnly, onChange }) {
       'ui.designer.editor.marginBottom',
       'ui.designer.editor.marginLeft',
     ];
+    const currentMargins = Array.isArray(draft.page.margins) && draft.page.margins.length === 4
+      ? draft.page.margins
+      : [20, 20, 20, 20];
     pageConfigHost.appendChild(
       el('div', { className: 'editor-row-card' }, [
         el('strong', { text: t('ui.designer.editor.margins') }),
@@ -1251,11 +1245,14 @@ export function renderReportEditor({ draft, store, readOnly, onChange }) {
             step: 'any',
             className: 'input',
             disabled: readOnly,
-            value: String(draft.page.margins[mi] ?? 20),
+            value: String(currentMargins[mi] ?? 20),
             'data-testid': `report-margin-${mi}`,
             onInput: () => {
               const n = Number(mIn.value);
               if (!Number.isNaN(n)) {
+                if (!Array.isArray(draft.page.margins) || draft.page.margins.length !== 4) {
+                  draft.page.margins = [...currentMargins];
+                }
                 draft.page.margins[mi] = n;
                 onChange();
               }

@@ -27,6 +27,7 @@ import {
   SYSTEM_FIELDS,
   stableId,
   suggestFieldNameFromLabel,
+  createRenderDraft,
 } from './model.js';
 
 function tagBadge(kind, layer) {
@@ -146,10 +147,9 @@ function multiCheckGroup({ title, options, selected, inheritedSet = new Set(), r
 // ============================================================================
 // 1. APP EDITOR
 // ============================================================================
-export function renderAppEditor({ draft, store, readOnly, onChange }) {
+export function renderAppEditor({ draft: rawDraft, store, readOnly, onChange }) {
+  const draft = createRenderDraft(rawDraft, { arrays: ['models', 'dependsOn'] });
   const root = el('div', { className: 'form-stack', 'data-testid': 'editor-app' });
-  draft.models = Array.isArray(draft.models) ? draft.models : [];
-  draft.dependsOn = Array.isArray(draft.dependsOn) ? draft.dependsOn : [];
 
   const localeSel = el('select', {
     className: 'select',
@@ -281,11 +281,9 @@ export function renderAppEditor({ draft, store, readOnly, onChange }) {
 // ============================================================================
 // 2. TABLE & TABLE EXTENSION EDITOR
 // ============================================================================
-export function renderTableEditor({ draft, store, chain, isExtension, readOnly, onChange }) {
+export function renderTableEditor({ draft: rawDraft, store, chain, isExtension, readOnly, onChange }) {
+  const draft = createRenderDraft(rawDraft, { arrays: ['fields', 'indexes', 'fieldOverrides'] });
   const root = el('div', { className: 'form-stack', 'data-testid': isExtension ? 'editor-tableExtension' : 'editor-table' });
-  draft.fields = Array.isArray(draft.fields) ? draft.fields : [];
-  draft.indexes = Array.isArray(draft.indexes) ? draft.indexes : [];
-  if (isExtension) draft.fieldOverrides = Array.isArray(draft.fieldOverrides) ? draft.fieldOverrides : [];
 
   if (isExtension && chain) {
     root.appendChild(renderChainSummary(chain));
@@ -699,10 +697,9 @@ export function renderTableEditor({ draft, store, chain, isExtension, readOnly, 
 // ============================================================================
 // 3. ENUM & ENUM EXTENSION EDITOR
 // ============================================================================
-export function renderEnumEditor({ draft, chain, isExtension, readOnly, onChange }) {
+export function renderEnumEditor({ draft: rawDraft, chain, isExtension, readOnly, onChange }) {
+  const draft = createRenderDraft(rawDraft, { arrays: ['values', 'valueOverrides'] });
   const root = el('div', { className: 'form-stack', 'data-testid': isExtension ? 'editor-enumExtension' : 'editor-enum' });
-  draft.values = Array.isArray(draft.values) ? draft.values : [];
-  if (isExtension) draft.valueOverrides = Array.isArray(draft.valueOverrides) ? draft.valueOverrides : [];
 
   if (isExtension && chain) {
     root.appendChild(renderChainSummary(chain));
@@ -1006,18 +1003,11 @@ function renderFormPreviewPanel({ draft, tableName, fieldMap, catalog, previewMo
   return panel;
 }
 
-export function renderFormEditor({ draft, store, chain, isExtension, readOnly, onChange }) {
+export function renderFormEditor({ draft: rawDraft, store, chain, isExtension, readOnly, onChange }) {
+  const draft = createRenderDraft(rawDraft, {
+    arrays: ['listFields', 'filterFields', 'groups', 'lines', 'actions', 'charts', 'elementOverrides', 'lineOverrides'],
+  });
   const root = el('div', { className: 'form-stack', 'data-testid': isExtension ? 'editor-formExtension' : 'editor-form' });
-  draft.listFields = Array.isArray(draft.listFields) ? draft.listFields : [];
-  draft.filterFields = Array.isArray(draft.filterFields) ? draft.filterFields : [];
-  draft.groups = Array.isArray(draft.groups) ? draft.groups : [];
-  draft.lines = Array.isArray(draft.lines) ? draft.lines : [];
-  draft.actions = Array.isArray(draft.actions) ? draft.actions : [];
-  draft.charts = Array.isArray(draft.charts) ? draft.charts : [];
-  if (isExtension) {
-    draft.elementOverrides = Array.isArray(draft.elementOverrides) ? draft.elementOverrides : [];
-    draft.lineOverrides = Array.isArray(draft.lineOverrides) ? draft.lineOverrides : [];
-  }
 
   const tables = store.catalog.tables || [];
   const functions = store.catalog.functions || [];
@@ -1734,13 +1724,9 @@ export function renderFormEditor({ draft, store, chain, isExtension, readOnly, o
 // ============================================================================
 // 5. MENU & MENU EXTENSION EDITOR (P12 #12: inherited tree + deep insertions)
 // ============================================================================
-export function renderMenuEditor({ draft, store, chain, isExtension, readOnly, onChange }) {
+export function renderMenuEditor({ draft: rawDraft, store, chain, isExtension, readOnly, onChange }) {
+  const draft = createRenderDraft(rawDraft, { arrays: ['items', 'itemOverrides', 'insertions'] });
   const root = el('div', { className: 'form-stack', 'data-testid': isExtension ? 'editor-menuExtension' : 'editor-menu' });
-  draft.items = Array.isArray(draft.items) ? draft.items : [];
-  if (isExtension) {
-    draft.itemOverrides = Array.isArray(draft.itemOverrides) ? draft.itemOverrides : [];
-    draft.insertions = Array.isArray(draft.insertions) ? draft.insertions : [];
-  }
 
   const forms = store.catalog.forms || [];
   const reports = store.catalog.reports || [];
@@ -2047,13 +2033,9 @@ export function renderMenuEditor({ draft, store, chain, isExtension, readOnly, o
 // ============================================================================
 // 6. PRIVILEGE / DUTY / ROLE & THEIR EXTENSIONS
 // ============================================================================
-export function renderPrivilegeEditor({ draft, store, chain, isExtension, readOnly, onChange }) {
+export function renderPrivilegeEditor({ draft: rawDraft, store, chain, isExtension, readOnly, onChange }) {
+  const draft = createRenderDraft(rawDraft, { arrays: ['tablePermissions', 'forms', 'functions', 'reports', 'views'] });
   const root = el('div', { className: 'form-stack', 'data-testid': isExtension ? 'editor-privilegeExtension' : 'editor-privilege' });
-  draft.tablePermissions = Array.isArray(draft.tablePermissions) ? draft.tablePermissions : [];
-  draft.forms = Array.isArray(draft.forms) ? draft.forms : [];
-  draft.functions = Array.isArray(draft.functions) ? draft.functions : [];
-  draft.reports = Array.isArray(draft.reports) ? draft.reports : [];
-  draft.views = Array.isArray(draft.views) ? draft.views : [];
 
   const inhForms = new Set();
   const inhFuncs = new Set();
@@ -2204,9 +2186,9 @@ export function renderPrivilegeEditor({ draft, store, chain, isExtension, readOn
   return root;
 }
 
-export function renderDutyEditor({ draft, store, chain, isExtension, readOnly, onChange }) {
+export function renderDutyEditor({ draft: rawDraft, store, chain, isExtension, readOnly, onChange }) {
+  const draft = createRenderDraft(rawDraft, { arrays: ['privileges'] });
   const root = el('div', { className: 'form-stack', 'data-testid': isExtension ? 'editor-dutyExtension' : 'editor-duty' });
-  draft.privileges = Array.isArray(draft.privileges) ? draft.privileges : [];
   const inhPrivs = new Set();
   if (isExtension && chain) {
     root.appendChild(renderChainSummary(chain));
@@ -2228,10 +2210,9 @@ export function renderDutyEditor({ draft, store, chain, isExtension, readOnly, o
   return root;
 }
 
-export function renderRoleEditor({ draft, store, chain, isExtension, readOnly, onChange }) {
+export function renderRoleEditor({ draft: rawDraft, store, chain, isExtension, readOnly, onChange }) {
+  const draft = createRenderDraft(rawDraft, { arrays: ['duties', 'privileges'] });
   const root = el('div', { className: 'form-stack', 'data-testid': isExtension ? 'editor-roleExtension' : 'editor-role' });
-  draft.duties = Array.isArray(draft.duties) ? draft.duties : [];
-  draft.privileges = Array.isArray(draft.privileges) ? draft.privileges : [];
   const inhDuties = new Set();
   const inhPrivs = new Set();
   if (isExtension && chain) {

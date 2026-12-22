@@ -580,20 +580,96 @@ export function blankArtifact(kind, { app = '', model = '', layer = 'DEV', targe
 }
 
 /**
+ * Non-mutating render proxy so Design editors can read rendering defaults for missing
+ * optional arrays/objects WITHOUT writing those defaults into the underlying draft.
+ * Only when a user action mutates a lazy array (push/splice/etc.) or assigns a property
+ * is that key materialized on `rawDraft` (Finding 3).
+ */
+const ARRAY_MUTATORS = new Set(['push', 'pop', 'shift', 'unshift', 'splice', 'sort', 'reverse', 'fill', 'copyWithin']);
+
+export function createRenderDraft(rawDraft, { arrays = [], objects = {} } = {}) {
+  if (!rawDraft || typeof rawDraft !== 'object') return rawDraft;
+  const arraySet = new Set(arrays);
+  const lazyArrays = new Map();
+  const lazyObjects = new Map();
+
+  function makeLazyArray(prop) {
+    if (lazyArrays.has(prop)) return lazyArrays.get(prop);
+    const backing = [];
+    const arrProxy = new Proxy(backing, {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && ARRAY_MUTATORS.has(key)) {
+          return (...args) => {
+            if (!Array.isArray(rawDraft[prop])) rawDraft[prop] = [];
+            return Array.prototype[key].apply(rawDraft[prop], args);
+          };
+        }
+        if (Array.isArray(rawDraft[prop])) {
+          return Reflect.get(rawDraft[prop], key, rawDraft[prop]);
+        }
+        return Reflect.get(target, key, receiver);
+      },
+      set(target, key, value) {
+        if (!Array.isArray(rawDraft[prop])) rawDraft[prop] = [];
+        return Reflect.set(rawDraft[prop], key, value);
+      },
+    });
+    lazyArrays.set(prop, arrProxy);
+    return arrProxy;
+  }
+
+  function makeLazyObject(prop, defaultFactory) {
+    if (lazyObjects.has(prop)) return lazyObjects.get(prop);
+    const fallback = typeof defaultFactory === 'function' ? defaultFactory() : JSON.parse(JSON.stringify(defaultFactory));
+    const objProxy = new Proxy(fallback, {
+      get(target, key) {
+        const active = rawDraft[prop] && typeof rawDraft[prop] === 'object' ? rawDraft[prop] : target;
+        return Reflect.get(active, key, active);
+      },
+      set(target, key, value) {
+        if (!rawDraft[prop] || typeof rawDraft[prop] !== 'object') {
+          rawDraft[prop] = typeof defaultFactory === 'function' ? defaultFactory() : JSON.parse(JSON.stringify(defaultFactory));
+        }
+        return Reflect.set(rawDraft[prop], key, value);
+      },
+    });
+    lazyObjects.set(prop, objProxy);
+    return objProxy;
+  }
+
+  return new Proxy(rawDraft, {
+    get(target, prop, receiver) {
+      if (prop === '__rawDraft') return rawDraft;
+      if (arraySet.has(prop) && !Array.isArray(target[prop])) {
+        return makeLazyArray(prop);
+      }
+      if (Object.prototype.hasOwnProperty.call(objects, prop) && (!target[prop] || typeof target[prop] !== 'object')) {
+        return makeLazyObject(prop, objects[prop]);
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+    set(target, prop, value, receiver) {
+      return Reflect.set(target, prop, value, receiver);
+    },
+  });
+}
+
+/**
  * Prepares a draft for `/api/designer/change-sets/validate` WITHOUT stripping or
- * altering any untouched valid properties (P12 #2 invariant).
+ * altering any untouched valid properties (Finding 3 + P12 #2 invariant).
  */
 export function prepareArtifactForSave(raw, { app, model, layer, isNew = false } = {}) {
-  const copy = JSON.parse(JSON.stringify(raw));
+  const source = raw?.__rawDraft || raw;
+  const copy = JSON.parse(JSON.stringify(source));
 
   if (copy.kind === 'app') {
     delete copy.app;
     delete copy.model;
     delete copy.layer;
-    if (!Array.isArray(copy.models)) copy.models = [];
-    if (copy.defaultLocale === '') delete copy.defaultLocale;
-    if (copy.icon === '') delete copy.icon;
-    if (Array.isArray(copy.dependsOn) && copy.dependsOn.length === 0 && !('dependsOn' in raw && raw.dependsOn.length > 0)) {
+    if (isNew && !Array.isArray(copy.models)) copy.models = [];
+    if (isNew && copy.defaultLocale === '') delete copy.defaultLocale;
+    if (isNew && copy.icon === '') delete copy.icon;
+    if (isNew && Array.isArray(copy.dependsOn) && copy.dependsOn.length === 0) {
       delete copy.dependsOn;
     }
   } else {
@@ -605,67 +681,69 @@ export function prepareArtifactForSave(raw, { app, model, layer, isNew = false }
     }
   }
 
-  if (copy.label === '') delete copy.label;
-  if (copy.titleField === '') delete copy.titleField;
-  if (copy.businessDateField === '') delete copy.businessDateField;
-  if (copy.defaultFont === '') delete copy.defaultFont;
-  if (copy.dimension === '' && copy.kind === 'chart' && copy.type === 'kpi') {
-    delete copy.dimension;
-  }
+  // Finding 3: Never strip explicit empty strings (such as field `default: ""`) or
+  // untouched optional properties when saving an existing artifact.
+  if (isNew) {
+    if (copy.label === '') delete copy.label;
+    if (copy.titleField === '') delete copy.titleField;
+    if (copy.businessDateField === '') delete copy.businessDateField;
+    if (copy.defaultFont === '') delete copy.defaultFont;
+    if (copy.dimension === '' && copy.kind === 'chart' && copy.type === 'kpi') {
+      delete copy.dimension;
+    }
 
-  // Clean only empty-string optional keys on nested items while preserving ALL other properties intact
-  if ((copy.kind === 'table' || copy.kind === 'tableExtension') && Array.isArray(copy.fields)) {
-    copy.fields = copy.fields.map((f) => {
-      const clean = { ...f };
-      if (clean.label === '') delete clean.label;
-      if (clean.maxLength === '' || clean.maxLength === null) delete clean.maxLength;
-      else if (clean.maxLength !== undefined) clean.maxLength = Number(clean.maxLength);
-      if (clean.default === '') delete clean.default;
-      if (clean.type !== 'enum') delete clean.enumName;
-      if (clean.type !== 'reference') {
-        delete clean.reference;
-      } else if (clean.reference && typeof clean.reference === 'object') {
-        const ref = { ...clean.reference };
-        if (ref.displayField === '') delete ref.displayField;
-        clean.reference = ref;
-      }
-      return clean;
-    });
-  }
+    if ((copy.kind === 'table' || copy.kind === 'tableExtension') && Array.isArray(copy.fields)) {
+      copy.fields = copy.fields.map((f) => {
+        const clean = { ...f };
+        if (clean.label === '') delete clean.label;
+        if (clean.maxLength === '' || clean.maxLength === null) delete clean.maxLength;
+        else if (clean.maxLength !== undefined) clean.maxLength = Number(clean.maxLength);
+        if (clean.type !== 'enum') delete clean.enumName;
+        if (clean.type !== 'reference') {
+          delete clean.reference;
+        } else if (clean.reference && typeof clean.reference === 'object') {
+          const ref = { ...clean.reference };
+          if (ref.displayField === '') delete ref.displayField;
+          clean.reference = ref;
+        }
+        return clean;
+      });
+    }
 
-  if ((copy.kind === 'enum' || copy.kind === 'enumExtension') && Array.isArray(copy.values)) {
-    copy.values = copy.values.map((v) => {
-      const out = { ...v, value: Number(v.value) };
-      if (out.label === '') delete out.label;
-      return out;
-    });
-  }
+    if ((copy.kind === 'enum' || copy.kind === 'enumExtension') && Array.isArray(copy.values)) {
+      copy.values = copy.values.map((v) => {
+        const out = { ...v, value: Number(v.value) };
+        if (out.label === '') delete out.label;
+        return out;
+      });
+    }
 
-  if ((copy.kind === 'chart' || copy.kind === 'chartExtension') && Array.isArray(copy.measures)) {
-    copy.measures = copy.measures.map((m) => {
-      const out = { ...m };
-      if (out.label === '') delete out.label;
-      if (out.color === '') delete out.color;
-      return out;
-    });
-  }
+    if ((copy.kind === 'chart' || copy.kind === 'chartExtension') && Array.isArray(copy.measures)) {
+      copy.measures = copy.measures.map((m) => {
+        const out = { ...m };
+        if (out.label === '') delete out.label;
+        if (out.color === '') delete out.color;
+        return out;
+      });
+    }
 
-  if ((copy.kind === 'view' || copy.kind === 'viewExtension') && Array.isArray(copy.columns)) {
-    copy.columns = copy.columns.map((c) => {
-      const out = { ...c };
-      if (out.label === '') delete out.label;
-      return out;
-    });
-  }
+    if ((copy.kind === 'view' || copy.kind === 'viewExtension') && Array.isArray(copy.columns)) {
+      copy.columns = copy.columns.map((c) => {
+        const out = { ...c };
+        if (out.label === '') delete out.label;
+        return out;
+      });
+    }
 
-  if (copy.kind === 'dataEntityExtension') {
-    if (Array.isArray(copy.fields) && copy.fields.length === 0) delete copy.fields;
-    if (Array.isArray(copy.lines) && copy.lines.length === 0) delete copy.lines;
-    if (Array.isArray(copy.lineExtensions) && copy.lineExtensions.length === 0) delete copy.lineExtensions;
-  }
+    if (copy.kind === 'dataEntityExtension') {
+      if (Array.isArray(copy.fields) && copy.fields.length === 0) delete copy.fields;
+      if (Array.isArray(copy.lines) && copy.lines.length === 0) delete copy.lines;
+      if (Array.isArray(copy.lineExtensions) && copy.lineExtensions.length === 0) delete copy.lineExtensions;
+    }
 
-  if (copy.kind === 'function') {
-    if (copy.imageInput && !copy.imageInput.table) delete copy.imageInput;
+    if (copy.kind === 'function') {
+      if (copy.imageInput && !copy.imageInput.table) delete copy.imageInput;
+    }
   }
 
   return copy;
