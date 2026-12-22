@@ -143,7 +143,9 @@ fn is_owner_now(db: &Connection, caller: &Caller) -> ApiResult<bool> {
         && store::is_owner(db, caller.account_id)?)
 }
 
-fn deny(db: &Connection, caller: &Caller) -> ApiResult<()> {
+/// Audits a refusal and returns the error to send. The audit row must be
+/// written on a connection outside any transaction that is rolled back.
+fn deny(db: &Connection, caller: &Caller) -> ApiResult<ApiError> {
     record_audit(
         db,
         Some(caller.account_id),
@@ -152,14 +154,14 @@ fn deny(db: &Connection, caller: &Caller) -> ApiResult<()> {
         "smtp.settings",
         "denied",
     )?;
-    Err(ApiError::forbidden())
+    Ok(ApiError::forbidden())
 }
 
 pub(crate) fn owner(db: &Connection, caller: &Caller) -> ApiResult<()> {
     if is_owner_now(db, caller)? {
         Ok(())
     } else {
-        deny(db, caller)
+        Err(deny(db, caller)?)
     }
 }
 
@@ -197,7 +199,7 @@ pub(crate) fn save_settings(
     // revoked owner cannot write between the route check and the commit.
     if !is_owner_now(&tx, caller)? {
         tx.rollback()?;
-        return deny(db, caller).map(|()| Value::Null);
+        return Err(deny(db, caller)?);
     }
     let prior = load(&tx)?;
     let host = input.host.trim();
@@ -284,6 +286,31 @@ fn valid_host(host: &str) -> bool {
                         .bytes()
                         .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
             }))
+}
+
+/// The owner's test message. The owner right and the send reservation are read
+/// and written in one transaction, so a revoked owner reserves nothing.
+pub(crate) fn prepare_test(
+    db: &mut Connection,
+    directory: &Path,
+    caller: &Caller,
+    to: String,
+) -> ApiResult<SendMail> {
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    if !is_owner_now(&tx, caller)? {
+        tx.rollback()?;
+        return Err(deny(db, caller)?);
+    }
+    let prepared = prepare_send(
+        &tx,
+        directory,
+        caller.account_id,
+        ActorVia::Session,
+        MailInput::test(to),
+    );
+    // The refusal of a send is audited inside prepare_send, so commit either way.
+    tx.commit()?;
+    prepared
 }
 
 pub(crate) fn prepare_verify(

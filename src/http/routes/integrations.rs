@@ -68,16 +68,7 @@ async fn test_mail(
     let id = caller.account_id;
     let directory = state.instance.state_dir.clone();
     let message = state
-        .db(move |db| {
-            mail::owner(db, &caller)?;
-            mail::prepare_send(
-                db,
-                &directory,
-                id,
-                ActorVia::Session,
-                mail::MailInput::test(input.to),
-            )
-        })
+        .db(move |db| mail::prepare_test(db, &directory, &caller, input.to))
         .await?;
     let result = message.send(Duration::from_secs(15)).await;
     state
