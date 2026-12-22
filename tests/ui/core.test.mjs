@@ -44,7 +44,7 @@ import {
   buildWizardArtifacts,
   buildModelManifestUpdate,
 } from '../../web/designer/model.js';
-import { diffArtifactFields, buildMergedArtifact, openChangeReviewModal } from '../../web/designer/changeFlow.js';
+import { diffArtifactFields, buildMergedArtifact, normalizePreviewResponse, openChangeReviewModal } from '../../web/designer/changeFlow.js';
 import {
   renderAppEditor,
   renderTableEditor,
@@ -1234,4 +1234,25 @@ test('Item 9: P12 #1 deep object/array-by-ID diff+merge, P12 #14 retry error, P1
   const secSrc = fs.readFileSync(path.join(REPO_ROOT, 'web/designer/editorsSecondary.js'), 'utf8');
   assert.ok(secSrc.includes('draft.page.width ?? 595'), 'Custom report width fallback must be 595');
   assert.ok(secSrc.includes('draft.page.height ?? 842'), 'Custom report height fallback must be 842');
+});
+
+test('normalizePreviewResponse never lets an unrecognized response render silently', () => {
+  const fallback = 'Unexpected response. Close, reload, and try again.';
+
+  // Null, primitive, empty object, or missing previewId/diff must fail with the fallback message.
+  assert.deepEqual(normalizePreviewResponse(null, fallback), { ok: false, message: fallback });
+  assert.deepEqual(normalizePreviewResponse('oops', fallback), { ok: false, message: fallback });
+  assert.deepEqual(normalizePreviewResponse({}, fallback), { ok: false, message: fallback });
+  assert.deepEqual(normalizePreviewResponse({ valid: true, diff: [] }, fallback), { ok: false, message: fallback });
+  assert.deepEqual(normalizePreviewResponse({ valid: true, previewId: 'abc' }, fallback), { ok: false, message: fallback });
+  assert.deepEqual(normalizePreviewResponse({ valid: false }, fallback), { ok: false, message: fallback });
+
+  // valid: false with error/message promotes it into diagnostics so the error list is shown.
+  const promoted = normalizePreviewResponse({ valid: false, code: 'bad_script', message: 'Script syntax failed' }, fallback);
+  assert.equal(promoted.ok, true);
+  assert.equal(promoted.preview.diagnostics[0].message, 'Script syntax failed');
+
+  // Valid server response passes through untouched.
+  const good = { valid: true, previewId: 'p1', diff: [{ op: 'create', kind: 'scriptExtension', name: 'X' }] };
+  assert.deepEqual(normalizePreviewResponse(good, fallback), { ok: true, preview: good });
 });

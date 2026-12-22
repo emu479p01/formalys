@@ -479,6 +479,7 @@ export const TH_MESSAGES = {
   'ui.designer.review.title': 'ตรวจสอบการเปลี่ยนแปลง',
   'ui.designer.review.validBanner': 'ผ่านการตรวจสอบทั้งหมดแล้ว ยังไม่มีผลจนกว่าคุณจะยืนยัน',
   'ui.designer.review.invalidBanner': 'กรุณาแก้ไขข้อผิดพลาดด้านล่างก่อนบันทึก',
+  'ui.designer.review.unexpectedResponse': 'เซิร์ฟเวอร์ส่งคำตอบในรูปแบบที่หน้านี้แสดงผลไม่ได้ กรุณาปิดหน้าต่างนี้ โหลดหน้าใหม่ แล้วลองบันทึกอีกครั้ง',
   'ui.designer.review.noChanges': 'ไม่มีการเปลี่ยนแปลงที่จะบันทึก',
   'ui.designer.review.diffHeading': 'สรุปรายการเปลี่ยนแปลง',
   'ui.designer.review.colOp': 'การดำเนินการ',

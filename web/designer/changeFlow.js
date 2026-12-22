@@ -250,6 +250,44 @@ function renderWarningsList(warnings = []) {
 }
 
 /**
+ * Normalizes a server response from /api/designer/change-sets/validate (or package import preview).
+ * Guarantees that every screen either renders a real diff, a real error list, or an explicit
+ * plain-language error with a next step — never a blank modal or fake "No changes".
+ */
+export function normalizePreviewResponse(raw, fallbackMessage) {
+  if (!isPlainObject(raw)) {
+    return { ok: false, message: fallbackMessage };
+  }
+  if (raw.valid === false) {
+    const diagnostics = Array.isArray(raw.diagnostics) ? raw.diagnostics : [];
+    const registryErrors = Array.isArray(raw.registryErrors) ? raw.registryErrors : [];
+    if (diagnostics.length > 0 || registryErrors.length > 0) {
+      return { ok: true, preview: raw };
+    }
+    const detail = (typeof raw.error === 'string' && raw.error.trim())
+      || (typeof raw.message === 'string' && raw.message.trim())
+      || '';
+    if (detail) {
+      return {
+        ok: true,
+        preview: {
+          ...raw,
+          diagnostics: [{ path: '/', code: raw.code || 'invalid', message: detail }],
+          registryErrors: [],
+        },
+      };
+    }
+    return { ok: false, message: fallbackMessage };
+  }
+  const hasDiff = Array.isArray(raw.diff);
+  const hasPreviewId = typeof raw.previewId === 'string' && raw.previewId.length > 0;
+  if (!hasDiff || !hasPreviewId) {
+    return { ok: false, message: fallbackMessage };
+  }
+  return { ok: true, preview: raw };
+}
+
+/**
  * Opens the unified Validate -> Diff -> Confirm -> Apply workflow modal.
  */
 export async function openChangeReviewModal({
@@ -312,7 +350,13 @@ export async function openChangeReviewModal({
         description: description || t('ui.designer.review.title'),
         operations: activeOperations,
       };
-      preview = await store.validateChangeSet(payload);
+      const rawPreview = await store.validateChangeSet(payload);
+      const norm = normalizePreviewResponse(rawPreview, t('ui.designer.review.unexpectedResponse'));
+      if (!norm.ok) {
+        validationErr = new Error(norm.message);
+      } else {
+        preview = norm.preview;
+      }
     } catch (err) {
       if (isStaleRevisionError(err)) {
         validationErr = err;
@@ -323,7 +367,12 @@ export async function openChangeReviewModal({
         }
         initMergeChoices(staleServerArtifacts);
       } else if (err instanceof ApiError && err.status === 422 && err.payload) {
-        preview = err.payload;
+        const norm = normalizePreviewResponse(err.payload, t('ui.designer.review.unexpectedResponse'));
+        if (norm.ok) {
+          preview = norm.preview;
+        } else {
+          validationErr = new Error(err.message || norm.message);
+        }
       } else {
         validationErr = err;
       }
@@ -592,7 +641,20 @@ export async function openChangeReviewModal({
       return;
     }
 
-    if (!preview) return;
+    if (!preview) {
+      bodyHost.appendChild(
+        renderBanner({ type: 'error', text: t('ui.designer.review.unexpectedResponse') }),
+      );
+      footerHost.appendChild(
+        el('button', {
+          type: 'button',
+          className: 'btn',
+          text: t('ui.common.close'),
+          onClick: () => closeModal('error'),
+        }),
+      );
+      return;
+    }
 
     const valid = preview.valid !== false;
     const diff = Array.isArray(preview.diff) ? preview.diff : [];

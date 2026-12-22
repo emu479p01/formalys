@@ -479,6 +479,7 @@ export const EN_MESSAGES = {
   'ui.designer.review.title': 'Review changes',
   'ui.designer.review.validBanner': 'All checks passed. Nothing changes until you confirm.',
   'ui.designer.review.invalidBanner': 'Please fix the issues below before saving.',
+  'ui.designer.review.unexpectedResponse': 'The server returned an unexpected response that could not be shown. Close this dialog, reload the page, and try saving again.',
   'ui.designer.review.noChanges': 'No changes to apply.',
   'ui.designer.review.diffHeading': 'Summary of changes',
   'ui.designer.review.colOp': 'Action',
