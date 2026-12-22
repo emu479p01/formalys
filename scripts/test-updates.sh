@@ -87,7 +87,15 @@ browser_cycle() {
   id=$(new_update_id)
   browser_post upload "$id" -H 'Content-Type: application/octet-stream' --data-binary @"$archive"
   wait_job "$id" || p2_die "$label browser upload did not finish"
-  p2_pass "$label browser upload"
+  browser_post upload "$id" -H 'Content-Type: application/octet-stream' --data-binary @"$archive"
+  local conflict
+  conflict=$(p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" \
+    -b "$work/cookies" -o "$work/conflict.json" -w '%{http_code}' \
+    -H "Origin: $FORMALYS_ORIGIN" -H "X-Formalys-Update-Id: $id" \
+    -H 'Content-Type: application/octet-stream' --data-binary @"$bad" \
+    "$FORMALYS_ORIGIN/api/updates/upload")
+  [[ $conflict == 409 ]] || p2_die "$label allowed a reused id with a different bundle"
+  p2_pass "$label browser upload and idempotency"
   id=$(new_update_id)
   browser_post apply "$id" -H 'Content-Type: application/json' \
     --data "{\"version\":\"$target\",\"if_current\":\"$a\",\"confirm\":true}"
@@ -106,7 +114,7 @@ compose_start() {
   (cd -- "$compose_pkg" && exec ./entrypoint.sh serve) >>"$work/compose-serve.log" 2>&1 &
   serve_pid=$!
   for _ in $(seq 1 80); do
-    if p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" -o /dev/null "$FORMALYS_ORIGIN/api/health" 2>/dev/null; then
+    if p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" --fail -o /dev/null "$FORMALYS_ORIGIN/api/health" 2>/dev/null; then
       return 0
     fi
     sleep 0.25
@@ -284,6 +292,22 @@ with tarfile.open(sys.argv[1],'r:gz') as t:
 PY
 )
 
+export FORMALYS_TEST_RELEASE_DIR="$work/remote-release"
+mkdir "$FORMALYS_TEST_RELEASE_DIR"
+tar -xzf "$bundle" -C "$FORMALYS_TEST_RELEASE_DIR"
+printf '{"tag_name":"v%s"}\n' "$b" >"$FORMALYS_TEST_RELEASE_DIR/latest.json"
+"$pkg/formalys-home" stop >/dev/null
+"$pkg/formalys-home" start >/dev/null
+[[ $(browser_login) == 200 ]] || p2_die "browser sign-in for check/fetch failed"
+id=$(new_update_id)
+browser_post check "$id" -H 'Content-Type: application/json' --data '{}'
+wait_job "$id" || p2_die "check did not finish through the live runner"
+id=$(new_update_id)
+browser_post fetch "$id" -H 'Content-Type: application/json' --data "{\"version\":\"$b\"}"
+wait_job "$id" || p2_die "fetch did not finish through the live runner"
+unset FORMALYS_TEST_RELEASE_DIR
+p2_pass "browser check and fetch verified release assets through the live runner"
+
 # The fixture stands for already-accepted business data in the instance DB.
 # Install it offline and check it after every interruption.
 expect_crash() {
@@ -314,7 +338,7 @@ with sqlite3.connect(state / "web.db") as db:
     db.execute("INSERT INTO update_test_orders VALUES (1, 'order placed')")
 (state / "files" / "receipt.txt").write_text("receipt before update")
 PYDATA
-expect_crash release-staging update-fetch --file "$bundle"
+expect_crash release-staging update-fetch --file "$bad"
 assert_current "$a"
 check_preserved_data
 "$pkg/formalys-home" update-fetch --file "$bundle" >/dev/null
@@ -347,12 +371,28 @@ expect_crash snapshot update-apply "$b"
 assert_current "$a"
 check_preserved_data
 "$pkg/formalys-home" update-apply "$b" >/dev/null
+status=0
+FORMALYS_TEST_UNACKNOWLEDGED="$b" "$pkg/formalys-home" start >"$work/no-ack.log" 2>&1 || status=$?
+[[ $status != 0 ]] || p2_die "candidate with failed activation reported success"
+assert_current "$a"
+check_preserved_data
+"$pkg/formalys-home" stop >/dev/null
+"$pkg/formalys-home" update-apply "$b" >/dev/null
+p2_pass "failed activation restored the previous release and its data"
 expect_crash prepared serve
 check_preserved_data
 expect_crash trial serve
 check_preserved_data
+# Simulate a candidate's interrupted database change after the snapshot.
+python3 - "$FORMALYS_HOME/web.db" <<'PYDATA'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute("UPDATE update_test_orders SET name='uncommitted trial change' WHERE id=1")
+PYDATA
 expect_crash restoring serve
-"$pkg/formalys-home" start >/dev/null
+status=0
+"$pkg/formalys-home" start >/dev/null || status=$?
+[[ $status == 3 ]] || p2_die "restart did not report recovering the interrupted trial"
 assert_current "$a"
 check_preserved_data
 "$pkg/formalys-home" stop >/dev/null

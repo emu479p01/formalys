@@ -79,15 +79,17 @@ for required in ("FW_Account", "FW_InstanceOwner", "FW_PendingSetup", "FW_Sessio
         raise SystemExit("missing table %s" % required)
 if "principals" in tables:
     raise SystemExit("legacy principals table present")
-if "FW_Artifact" in tables:
-    artifacts = db.execute("SELECT count(*) FROM FW_Artifact").fetchone()[0]
-    if artifacts:
-        raise SystemExit("fresh install has sample artifacts")
-    named = db.execute(
-        "SELECT count(*) FROM FW_Artifact WHERE lower(name) IN ('inventory','alice') OR lower(app) IN ('inventory','alice')"
-    ).fetchone()[0]
-    if named:
-        raise SystemExit("fresh install has a sample app")
+if "FW_Artifact" not in tables:
+    raise SystemExit("missing FW_Artifact table")
+if db.execute("SELECT count(*) FROM FW_Artifact").fetchone() != (0,):
+    raise SystemExit("fresh install has sample artifacts")
+accounts = db.execute("SELECT id, email FROM FW_Account").fetchall()
+expected = db.execute(
+    "SELECT a.id, c.owner_email FROM FW_InstanceOwner o JOIN FW_Account a ON a.id=o.account_id "
+    "JOIN FW_AuthConfig c ON c.id=1"
+).fetchall()
+if accounts != expected:
+    raise SystemExit("fresh install has unexpected accounts")
 print("ok")
 PY
 }

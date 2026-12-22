@@ -667,21 +667,23 @@ EOF
 write_encryption_key() {
   python3 - "$KEY_FILE" "$KEY_ID_FILE" <<'PY'
 import hashlib, os, sys
-key_path, id_path = sys.argv[1:]
-raw = os.urandom(32)
-fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-try:
-    os.write(fd, raw)
-    os.fsync(fd)
-finally:
-    os.close(fd)
-kid = hashlib.sha256(raw).hexdigest()[:16]
-fd = os.open(id_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-try:
-    os.write(fd, (kid + "\n").encode("ascii"))
-    os.fsync(fd)
-finally:
-    os.close(fd)
+from pathlib import Path
+
+key, identifier = map(Path, sys.argv[1:])
+
+def publish(path, data):
+    scratch = path.with_suffix(path.suffix + ".tmp")
+    with scratch.open("wb") as output:
+        output.write(data)
+        output.flush()
+        os.fsync(output.fileno())
+    os.replace(scratch, path)
+
+raw = key.read_bytes() if key.exists() else b""
+if len(raw) != 32:
+    raw = os.urandom(32)
+    publish(key, raw)
+publish(identifier, (hashlib.sha256(raw).hexdigest()[:16] + "\n").encode("ascii"))
 PY
 }
 
@@ -775,10 +777,7 @@ PYIDENTITY
   if [[ ! -f $CA_CRT || ! -f $SERVER_CRT || ! -f $SERVER_KEY ]]; then
     generate_tls
   fi
-  if [[ ! -f $KEY_ID_FILE ]]; then
-    [[ ! -e $KEY_FILE ]] || rm -- "$KEY_FILE"
-    write_encryption_key
-  fi
+  write_encryption_key
   write_config
   "$BIN" instance check --state-dir "$STATE" || die "instance check failed after init"
   if runner_present; then
@@ -1651,12 +1650,22 @@ cmd_move_origin() {
   [[ $new_origin != "$ORIGIN" ]] || die "new origin must differ from the current origin"
   ORIGIN=$new_origin
   apply_origin_listen
-  python3 - "$DB" "$ORIGIN" <<'PY'
-import sqlite3, sys
-db = sqlite3.connect(sys.argv[1])
-db.execute("UPDATE web_identity SET origin=? WHERE id=1", (sys.argv[2],))
-db.commit()
-db.close()
+  python3 - "$DB" "$READY_FILE" "$ORIGIN" <<'PY'
+import json, os, sqlite3, sys
+from pathlib import Path
+
+db_path, marker_path, origin = sys.argv[1:]
+marker = Path(marker_path)
+identity = json.loads(marker.read_bytes())
+identity["origin"] = origin
+scratch = marker.with_suffix(".move-origin")
+with scratch.open("w") as writer:
+    json.dump(identity, writer, separators=(",", ":"))
+    writer.flush()
+    os.fsync(writer.fileno())
+with sqlite3.connect(db_path) as db:
+    db.execute("UPDATE web_identity SET origin=? WHERE id=1", (origin,))
+os.replace(scratch, marker)
 PY
   write_config
   printf 'moved origin to %s\n' "$ORIGIN"

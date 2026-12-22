@@ -283,7 +283,9 @@ def write_regular(path, data, mode):
         os.remove(tmp)
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
     try:
-        os.write(fd, data)
+        with os.fdopen(os.dup(fd), "wb") as stream:
+            stream.write(data)
+            stream.flush()
         os.fsync(fd)
     finally:
         os.close(fd)
@@ -309,7 +311,7 @@ def copy_regular(src, dest, mode, max_size, expect_sha=None):
         fd_out = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
         digest = hashlib.sha256()
         total = 0
-        try:
+        with os.fdopen(fd_out, "wb") as target:
             while True:
                 chunk = os.read(fd_in, 1024 * 1024)
                 if not chunk:
@@ -318,10 +320,9 @@ def copy_regular(src, dest, mode, max_size, expect_sha=None):
                 if total > max_size:
                     die("source exceeds size limit")
                 digest.update(chunk)
-                os.write(fd_out, chunk)
-            os.fsync(fd_out)
-        finally:
-            os.close(fd_out)
+                target.write(chunk)
+            target.flush()
+            os.fsync(target.fileno())
         got = digest.hexdigest()
         if expect_sha and got != expect_sha:
             os.remove(tmp)
@@ -1271,6 +1272,8 @@ def child_env(activation_fd, update_socket=None):
     else:
         env.pop("FORMALYS_UPDATE_SOCKET", None)
     env.pop("FORMALYS_TEST_CRASH", None)
+    env.pop("FORMALYS_TEST_UNACKNOWLEDGED", None)
+    env.pop("FORMALYS_TEST_RELEASE_DIR", None)
     # Drop any inherited key override attempts; runner never reads them.
     for name in list(env):
         if name.startswith("FORMALYS_RELEASE_KEY") or name.startswith("FORMALYS_TRUST"):
@@ -1435,6 +1438,9 @@ def run_candidate(st, version, lease_fd, log_fd=None, detach=False, update_socke
     proc, wfd, about = launch_gated(st, version, lease_fd, log_fd, detach, update_socket)
     try:
         ok = wait_health(st, proc, expect_schema if expect_schema is not None else about["schema"])
+        if ok and test_build_enabled(st.kit) and os.environ.get("FORMALYS_TEST_UNACKNOWLEDGED") == version:
+            stop_child(proc)
+            ok = False
         return proc, wfd, ok and arm_activation(st, proc, wfd)
     except Exception:
         close_gate(wfd)
@@ -1531,6 +1537,11 @@ def execute_pending(st, lease_fd, log_fd=None, detach=False, update_socket=None,
         if wfd is not None:
             close_gate(wfd)
         return recover_pending(st, current, pending, lease_fd, log_fd, detach, update_socket, on_child)
+    # A child that received B may already have accepted durable writes. If
+    # it crashes, restart the selected release against its live state.
+    if not wait_active_health(st, proc):
+        stop_child(proc)
+        die("the selected release did not become healthy after opening its gate")
     log_update(st, "update %s committed %s" % (txid, target))
     return {"proc": proc, "wfd": None, "failed": False, "version": target, "txid": txid}
 
@@ -1623,13 +1634,26 @@ def cmd_versions(st, as_json):
     return 0
 
 
+def fetch_release_file(st, url, dest, limit):
+    fixture = os.environ.get("FORMALYS_TEST_RELEASE_DIR")
+    if fixture and test_build_enabled(st.kit):
+        name = os.path.basename(dest)
+        if name == "formalys-web":
+            name = url.rsplit("/", 1)[-1]
+        path = os.path.join(fixture, name)
+        raw = read_regular(path, limit, "test release file")
+        write_regular(dest, raw, 0o600)
+        return raw
+    return curl_fetch(url, dest, limit)
+
+
 def cmd_update_check(st):
     adopt_bundled(st)
     current = load_current(st)
     ensure_dir(st.staging)
     meta_path = os.path.join(st.staging, "latest.json")
     url = "https://api.github.com/repos/%s/releases/latest" % REPO
-    raw = curl_fetch(url, meta_path, MAX_META)
+    raw = fetch_release_file(st, url, meta_path, MAX_META)
     meta = load_json_strict(raw, "release metadata")
     if not isinstance(meta, dict):
         raise NetworkError("release metadata is invalid")
@@ -1640,8 +1664,8 @@ def cmd_update_check(st):
     parse_version(version)
     man_url = "https://github.com/%s/releases/download/%s/manifest.json" % (REPO, tag)
     sig_url = "https://github.com/%s/releases/download/%s/manifest.sig" % (REPO, tag)
-    man = curl_fetch(man_url, os.path.join(st.staging, "manifest.json"), MAX_MANIFEST)
-    sig = curl_fetch(sig_url, os.path.join(st.staging, "manifest.sig"), MAX_SIG)
+    man = fetch_release_file(st, man_url, os.path.join(st.staging, "manifest.json"), MAX_MANIFEST)
+    sig = fetch_release_file(st, sig_url, os.path.join(st.staging, "manifest.sig"), MAX_SIG)
     if len(sig) != MAX_SIG:
         raise VerifyError("signature must be 64 bytes")
     parsed = parse_manifest(man, version)
@@ -1718,17 +1742,20 @@ def cmd_update_fetch(st, version, file_path, browser=False):
         return publish_verified(st, manifest, sig, binary, bundle_version, browser=browser)
     parse_version(version)
     tag = "v" + version
-    man = curl_fetch(
+    man = fetch_release_file(
+        st,
         "https://github.com/%s/releases/download/%s/manifest.json" % (REPO, tag),
         os.path.join(st.staging, "manifest.json"),
         MAX_MANIFEST,
     )
-    sig = curl_fetch(
+    sig = fetch_release_file(
+        st,
         "https://github.com/%s/releases/download/%s/manifest.sig" % (REPO, tag),
         os.path.join(st.staging, "manifest.sig"),
         MAX_SIG,
     )
-    binary = curl_fetch(
+    binary = fetch_release_file(
+        st,
         "https://github.com/%s/releases/download/%s/%s"
         % (REPO, tag, expected_binary_name(version)),
         os.path.join(st.staging, "formalys-web"),
@@ -1789,15 +1816,20 @@ def cmd_rollback(st, restore_backup):
     schema_changed = about["schema"] != db_info["schema"]
     if schema_changed and not restore_backup:
         die("schema-changing rollback requires --restore-backup")
-    if schema_changed and find_snapshot_for(st, previous, current["current"]) is None:
-        die("no usable update snapshot for this rollback; restore a backup instead")
+    restore_source = None
+    if restore_backup:
+        restore_source = find_snapshot_for(st, previous, current["current"])
+        if restore_source is None:
+            die("no usable update snapshot for this rollback; restore a backup instead")
     require_disk(st, snapshot_need(st))
     txid = os.urandom(8).hex()
     snapshot_db(st, txid, current["current"], previous)
     current["pending"] = pending_obj(
         txid, "prepared", previous, current["current"], "backups/updates/%s/web.db" % txid
     )
-    current["pending"]["restore"] = bool(schema_changed or restore_backup)
+    current["pending"]["restore"] = restore_source is not None
+    if restore_source:
+        current["pending"]["restore_source"] = restore_source
     save_current(st, current)
     log_update(st, "pending rollback %s to %s" % (txid, previous))
     print("pending: %s" % txid)
@@ -3254,10 +3286,8 @@ def run_stage_job(sup, conn, req, upload_bytes=None):
             },
         )
         conn.commit()
-    except ProtocolError:
-        raise
-    except RunnerError as exc:
-        code = map_runner_error(exc)
+    except (ProtocolError, RunnerError) as exc:
+        code = exc.code if isinstance(exc, ProtocolError) else map_runner_error(exc)
         update_job(
             conn,
             req["id"],

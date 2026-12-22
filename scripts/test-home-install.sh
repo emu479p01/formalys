@@ -44,11 +44,6 @@ password_file="$work/owner-password-test"
 printf 'owner-password-test\n' >"$password_file"
 chmod 600 "$password_file"
 
-have_docker=0
-if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
-  have_docker=1
-fi
-
 row_no=0
 for kit in Home Compose; do
   for env in DEV UAT PROD; do
@@ -104,12 +99,12 @@ for kit in Home Compose; do
         else
           export FORMALYS_SETUP_CODE=1
         fi
-        (cd -- "$pkg" && ./entrypoint.sh serve) >"$work/init.out" 2>"$work/init.err" &
+        (cd -- "$pkg" && exec ./entrypoint.sh serve) >"$work/init.out" 2>"$work/init.err" &
         serve_pid=$!
         started_home=$pkg
         ready=0
         for _ in $(seq 1 80); do
-          if p2_curl "$origin" "$state/tls/ca.crt" -o /dev/null "$origin/api/health" 2>/dev/null; then
+          if p2_curl "$origin" "$state/tls/ca.crt" --fail -o /dev/null "$origin/api/health" 2>/dev/null; then
             ready=1
             break
           fi
@@ -126,7 +121,7 @@ for kit in Home Compose; do
           (cd -- "$pkg" && exec ./entrypoint.sh serve) >>"$work/init.out" 2>>"$work/init.err" &
           serve_pid=$!
           for _ in $(seq 1 80); do
-            if p2_curl "$origin" "$state/tls/ca.crt" -o /dev/null "$origin/api/health" 2>/dev/null; then
+            if p2_curl "$origin" "$state/tls/ca.crt" --fail -o /dev/null "$origin/api/health" 2>/dev/null; then
               break
             fi
             sleep 0.25
@@ -170,7 +165,7 @@ for kit in Home Compose; do
           --data "{\"code\":\"$setup_code\",\"email\":\"owner@example.test\",\"password\":\"owner-password-test\"}" \
           "$origin/api/setup/complete")
         [[ $code == 200 ]] || p2_die "row $row_no setup complete failed ($code)"
-        p2_secret_scan "$setup_code" "$state/log/serve.log"
+        p2_secret_scan "$setup_code" "$state/log/serve.log" "$work/init.out" "$work/init.err"
       fi
 
       if [[ $kit == Compose ]]; then
@@ -212,18 +207,11 @@ PY
 
       "$pkg/formalys-home" stop >/dev/null
       started_home=""
-      if [[ $kit == Compose && $have_docker -eq 0 ]]; then
-        p2_pass "install row $row_no $kit $env $cred (entrypoint only; no Docker engine)"
-      else
-        p2_pass "install row $row_no $kit $env $cred"
-      fi
+      p2_pass "install row $row_no $kit $env $cred"
+
     done
   done
 done
 [[ $row_no -eq 12 ]] || p2_die "expected 12 install rows, ran $row_no"
 
-if (( have_docker )); then
-  echo "test-install: 12 rows ok"
-else
-  echo "test-install: 12 rows ok (Compose rows ran only against the entrypoint; no Docker engine)"
-fi
+echo "test-home-install: ok (Compose exercised through the entrypoint)"

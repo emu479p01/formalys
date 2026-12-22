@@ -66,7 +66,7 @@ export FORMALYS_PASSWORD_FILE="$password_file"
 
 printf 'legacy' >"$FORMALYS_HOME/formalys.db"
 before=$(sha256sum "$FORMALYS_HOME/formalys.db")
-if (cd -- "$pkg" && ./entrypoint.sh serve) >"$work/legacy.out" 2>"$work/legacy.err"; then
+if (cd -- "$pkg" && exec ./entrypoint.sh serve) >"$work/legacy.out" 2>"$work/legacy.err"; then
   p2_die "0.32 volume was accepted"
 fi
 grep -F -q "$volume" "$work/legacy.err" || p2_die "refusal did not name the volume"
@@ -74,12 +74,12 @@ grep -F -q "$volume" "$work/legacy.err" || p2_die "refusal did not name the volu
 p2_pass "0.32 volume refused before write"
 rm -f -- "$FORMALYS_HOME/formalys.db"
 
-(cd -- "$pkg" && ./entrypoint.sh serve) >"$work/serve.out" 2>"$work/serve.err" &
+(cd -- "$pkg" && exec ./entrypoint.sh serve) >"$work/serve.out" 2>"$work/serve.err" &
 serve_pid=$!
 ready=0
 for _ in $(seq 1 80); do
   if p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" \
-    -o "$work/context.json" "$FORMALYS_ORIGIN/api/context" 2>/dev/null; then
+    --fail -o "$work/context.json" "$FORMALYS_ORIGIN/api/context" 2>/dev/null; then
     ready=1
     break
   fi
