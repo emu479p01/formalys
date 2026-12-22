@@ -1404,3 +1404,39 @@ async fn refusals_and_owner_access_are_audited_once_per_request() {
         1
     );
 }
+
+#[tokio::test]
+async fn every_request_starts_outside_a_transaction() {
+    let dir = std::env::temp_dir().join(format!(
+        "formalys-meta-tx-{:032x}",
+        getrandom::u64().unwrap()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let instance = schema::Instance {
+        name: "test",
+        environment: "DEV",
+        origin: ORIGIN,
+    };
+    let db = schema::initialize(&dir.join("web.db"), instance, |_| Ok(())).unwrap();
+    let info = InstanceInfo {
+        name: "test".into(),
+        environment: Environment::Dev,
+        origin: ORIGIN.into(),
+        state_dir: dir.clone(),
+    };
+    let state = AppState::new(info, db);
+    // A request that leaves a transaction open, as after a failed ROLLBACK.
+    state
+        .db(|db| {
+            db.execute_batch("BEGIN")
+                .map_err(|_| formalys::http::error::ApiError::internal())
+        })
+        .await
+        .unwrap();
+    let autocommit = state.db(|db| Ok(db.is_autocommit())).await.unwrap();
+    assert!(
+        autocommit,
+        "the next request must not run inside a transaction"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
