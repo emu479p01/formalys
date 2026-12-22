@@ -32,6 +32,22 @@ pub struct Caller {
     pub signed_in_at: i64,
 }
 
+/// Opaque proof of the authenticated session for work that outlives a request's
+/// initial authorization. This contains only the digest of the session token.
+#[derive(Clone)]
+pub(crate) struct SessionBinding(Vec<u8>);
+
+impl SessionBinding {
+    pub(crate) fn active(&self, db: &rusqlite::Connection, account_id: i64) -> bool {
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM FW_Session s JOIN FW_Account a ON a.id = s.account_id
+             WHERE s.token_hash = ?1 AND s.account_id = ?2 AND s.expires_at > ?3 AND a.enabled = 1)",
+            rusqlite::params![self.0, account_id, crypto::now()],
+            |row| row.get(0),
+        ).unwrap_or(false)
+    }
+}
+
 impl<S: Send + Sync> FromRequestParts<S> for Caller {
     type Rejection = ApiError;
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, ApiError> {
@@ -143,6 +159,7 @@ pub async fn identify(State(state): State<AppState>, mut req: Request, next: Nex
     }
 
     if let Some(token) = token {
+        let binding = SessionBinding(crypto::digest_token(&token));
         let config_clone = config.clone();
         let resolved = state
             .db(move |db| {
@@ -153,6 +170,7 @@ pub async fn identify(State(state): State<AppState>, mut req: Request, next: Nex
             Ok(Resolved::Caller(caller, via)) => {
                 req.extensions_mut().insert(caller);
                 req.extensions_mut().insert(via);
+                req.extensions_mut().insert(binding);
             }
             Ok(Resolved::None) => {}
             // Unauthenticated: only the routes that need no caller go on.
