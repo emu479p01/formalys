@@ -210,15 +210,28 @@ fn redirects_and_private_discovery_targets_are_refused() {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/start", listener.local_addr().unwrap());
-    let server = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let _ = stream.read(&mut [0; 1024]).unwrap();
-        stream
-            .write_all(b"HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-            .unwrap();
+    let followed = Arc::new(AtomicUsize::new(0));
+    let followed_by_server = followed.clone();
+    // Redirects /start to a target that would answer 200.
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut request = [0; 1024];
+            let read = stream.read(&mut request).unwrap();
+            let reply: &[u8] = if String::from_utf8_lossy(&request[..read]).contains(" /start ") {
+                b"HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno"
+            } else {
+                followed_by_server.fetch_add(1, Ordering::SeqCst);
+                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+            };
+            let _ = stream.write_all(reply);
+        }
     });
-    assert!(LoopbackClient::new().get(&url).is_err());
-    server.join().unwrap();
+    let client = LoopbackClient::new();
+    assert!(client.get(&url).is_err());
+    assert!(client.post_form(&url, "a=1").is_err());
+    assert!(client.post_form_any_status(&url, "a=1").is_err());
+    assert_eq!(followed.load(Ordering::SeqCst), 0);
 
     struct Discovery(&'static str);
     impl HttpClient for Discovery {

@@ -1971,3 +1971,112 @@ async fn invite_and_link_permission_check_and_insert_together() {
         );
     }
 }
+
+/// Both providers' tests refuse a key document without a usable RS256 key.
+#[tokio::test]
+async fn provider_test_refuses_unusable_keys() {
+    use formalys::auth::http::{self, HttpClient, HttpError, LoopbackClient};
+    struct BadKeys(&'static str);
+    impl HttpClient for BadKeys {
+        fn get(&self, url: &str) -> Result<Vec<u8>, HttpError> {
+            if url.ends_with("openid-configuration") {
+                return LoopbackClient::new().get(url);
+            }
+            Ok(self.0.as_bytes().to_vec())
+        }
+        fn post_form(&self, url: &str, body: &str) -> Result<Vec<u8>, HttpError> {
+            LoopbackClient::new().post_form(url, body)
+        }
+        fn post_form_any_status(&self, url: &str, body: &str) -> Result<(u16, Vec<u8>), HttpError> {
+            LoopbackClient::new().post_form_any_status(url, body)
+        }
+    }
+    let issuer = Loopback::start();
+    for (n, keys) in [r#"{"keys":[]}"#, "not json"].into_iter().enumerate() {
+        let dir = Dir::new(&format!("bad-keys-{n}"));
+        init_local_password(dir.path());
+        http::install(dir.path(), std::sync::Arc::new(BadKeys(keys)));
+        let app = app(dir.path());
+        let cookie = login_owner(&app).await;
+        let saved = put_policy(
+            &app,
+            &cookie,
+            json!({
+                "access": {"issuer": issuer.issuer, "aud": AUD},
+                "oidc": {"issuer": issuer.issuer, "clientId": "formalys-parity-client", "clientSecret": "oidc-client-secret"}
+            }),
+        )
+        .await;
+        assert_eq!(saved.status, StatusCode::OK);
+        for provider in ["access", "oidc"] {
+            let tested = send(
+                &app,
+                "POST",
+                "/api/system/sign-in-policy/test",
+                Some(json!({"provider": provider})),
+                Some(&cookie),
+                None,
+            )
+            .await;
+            assert_eq!(tested.status, StatusCode::BAD_GATEWAY, "{provider} {keys}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn enabled_oidc_settings_cannot_change_until_switched_off() {
+    let issuer = Loopback::start();
+    let dir = Dir::new("policy-lock-oidc");
+    init_local_password(dir.path());
+    install_loopback_client(dir.path());
+    let app = app(dir.path());
+    let cookie = login_owner(&app).await;
+    enable_oidc(&app, &cookie, &issuer.issuer).await;
+    for change in [
+        json!({"clientId": "other-client"}),
+        json!({"clientSecret": "other-secret"}),
+        json!({"issuer": format!("{}/other", issuer.issuer)}),
+    ] {
+        let reply = put_policy(&app, &cookie, json!({"oidc": change})).await;
+        assert_eq!(reply.status, StatusCode::CONFLICT, "{change}");
+    }
+    let policy = send(
+        &app,
+        "GET",
+        "/api/system/sign-in-policy",
+        None,
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(policy.json()["oidc"]["clientId"], "formalys-parity-client");
+    assert_eq!(policy.json()["oidc"]["enabled"], true);
+    assert_eq!(policy.json()["oidc"]["tested"], true);
+}
+
+/// The header checks on their own: later steps would refuse these too.
+#[test]
+fn key_id_is_read_only_from_an_rs256_header() {
+    use formalys::auth::{crypto::base64_url, jwks::jwt_kid};
+    let token = |header: serde_json::Value| {
+        format!(
+            "{}.{}.{}",
+            base64_url(header.to_string().as_bytes()),
+            base64_url(b"{}"),
+            base64_url(b"signature")
+        )
+    };
+    assert_eq!(
+        jwt_kid(&token(json!({"alg": "RS256", "kid": "k"}))).unwrap(),
+        "k"
+    );
+    for header in [
+        json!({"alg": "RS256"}),
+        json!({"alg": "RS256", "kid": ""}),
+        json!({"alg": "HS256", "kid": "k"}),
+        json!({"alg": "RS512", "kid": "k"}),
+        json!({"alg": "none", "kid": "k"}),
+    ] {
+        assert!(jwt_kid(&token(header.clone())).is_err(), "{header}");
+    }
+}

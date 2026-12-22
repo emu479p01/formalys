@@ -39,18 +39,24 @@ impl UreqClient {
 
     /// Whatever the resolver answers, only public addresses are connected to.
     pub fn with_resolver(resolver: impl Resolver) -> Self {
-        let config = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(8)))
-            .http_status_as_error(true)
-            .https_only(true)
-            .max_redirects(0)
-            .max_redirects_will_error(true)
-            .proxy(None)
-            .build();
-        let agent =
-            ureq::Agent::with_parts(config, DefaultConnector::default(), PinPublic(resolver));
-        Self { agent }
+        Self {
+            agent: agent(true, PinPublic(resolver)),
+        }
     }
+}
+
+/// The one configuration of both clients, so tests against the loopback client
+/// cover what the public one does with redirects and error statuses.
+fn agent(https_only: bool, resolver: impl Resolver) -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(8)))
+        .http_status_as_error(true)
+        .https_only(https_only)
+        .max_redirects(0)
+        .max_redirects_will_error(true)
+        .proxy(None)
+        .build();
+    ureq::Agent::with_parts(config, DefaultConnector::default(), resolver)
 }
 
 /// Refuses a whole answer that holds any non-public address. The transport
@@ -96,19 +102,12 @@ impl Default for UreqClient {
 impl HttpClient for UreqClient {
     fn get(&self, url: &str) -> Result<Vec<u8>, HttpError> {
         validate_public_https(url)?;
-        let response = self.agent.get(url).call().map_err(|_| HttpError)?;
-        success_body(response)
+        get_success(&self.agent, url)
     }
 
     fn post_form(&self, url: &str, body: &str) -> Result<Vec<u8>, HttpError> {
         validate_public_https(url)?;
-        let response = self
-            .agent
-            .post(url)
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .send(body)
-            .map_err(|_| HttpError)?;
-        success_body(response)
+        post_success(&self.agent, url, body)
     }
 
     fn post_form_any_status(&self, url: &str, body: &str) -> Result<(u16, Vec<u8>), HttpError> {
@@ -127,16 +126,9 @@ pub struct LoopbackClient {
 #[cfg(debug_assertions)]
 impl LoopbackClient {
     pub fn new() -> Self {
-        let agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(8)))
-            .http_status_as_error(true)
-            .https_only(false)
-            .max_redirects(0)
-            .max_redirects_will_error(true)
-            .proxy(None)
-            .build()
-            .into();
-        Self { agent }
+        Self {
+            agent: agent(false, DefaultResolver::default()),
+        }
     }
 }
 
@@ -151,25 +143,31 @@ impl Default for LoopbackClient {
 impl HttpClient for LoopbackClient {
     fn get(&self, url: &str) -> Result<Vec<u8>, HttpError> {
         validate_loopback_http(url)?;
-        let response = self.agent.get(url).call().map_err(|_| HttpError)?;
-        success_body(response)
+        get_success(&self.agent, url)
     }
 
     fn post_form(&self, url: &str, body: &str) -> Result<Vec<u8>, HttpError> {
         validate_loopback_http(url)?;
-        let response = self
-            .agent
-            .post(url)
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .send(body)
-            .map_err(|_| HttpError)?;
-        success_body(response)
+        post_success(&self.agent, url, body)
     }
 
     fn post_form_any_status(&self, url: &str, body: &str) -> Result<(u16, Vec<u8>), HttpError> {
         validate_loopback_http(url)?;
         post_any_status(&self.agent, url, body)
     }
+}
+
+fn get_success(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>, HttpError> {
+    success_body(agent.get(url).call().map_err(|_| HttpError)?)
+}
+
+fn post_success(agent: &ureq::Agent, url: &str, body: &str) -> Result<Vec<u8>, HttpError> {
+    let response = agent
+        .post(url)
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .send(body)
+        .map_err(|_| HttpError)?;
+    success_body(response)
 }
 
 /// An unfollowed redirect is not an answer: only 2xx carries a usable body.

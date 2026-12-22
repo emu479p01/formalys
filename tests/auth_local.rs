@@ -433,32 +433,65 @@ async fn remote_failures_do_not_lock_the_owner_from_another_source() {
 
 #[tokio::test]
 async fn change_password_and_link_confirm_lock_per_session() {
+    let issuer = Loopback::start();
     let dir = Dir::new("confirm-lock");
     init_local_password(dir.path());
+    install_loopback_client(dir.path());
     let app = app(dir.path());
-    let cookie = login_owner(&app).await;
+    // Linking needs an enabled provider.
+    let first = login_owner(&app).await;
+    enable_access(&app, &first, &issuer.issuer, "formalys-parity-aud").await;
+    let second = login_owner(&app).await;
+    let link = |cookie: String, password: &'static str| {
+        let app = app.clone();
+        async move {
+            send(
+                &app,
+                "POST",
+                "/api/account/identities/link",
+                Some(json!({"password": password, "provider": "access"})),
+                Some(&cookie),
+                None,
+            )
+            .await
+            .status
+        }
+    };
+    let change = |cookie: String, password: &'static str| {
+        let app = app.clone();
+        async move {
+            send(
+                &app,
+                "POST",
+                "/api/account/change-password",
+                Some(json!({"currentPassword": password, "newPassword": "new-correct-horse"})),
+                Some(&cookie),
+                None,
+            )
+            .await
+            .status
+        }
+    };
+    let wrong = "wrong-password-value";
+    // Wrong link confirmations alone lock this session, for both routes.
     for _ in 0..5 {
-        let denied = send(
-            &app,
-            "POST",
-            "/api/account/change-password",
-            Some(json!({"currentPassword": "wrong-password-value", "newPassword": "new-correct-horse"})),
-            Some(&cookie),
-            None,
-        )
-        .await;
-        assert_eq!(denied.status, StatusCode::FORBIDDEN);
+        assert_eq!(link(first.clone(), wrong).await, StatusCode::UNAUTHORIZED);
     }
-    let locked = send(
-        &app,
-        "POST",
-        "/api/account/change-password",
-        Some(json!({"currentPassword": PASSWORD, "newPassword": "new-correct-horse"})),
-        Some(&cookie),
-        None,
-    )
-    .await;
-    assert_eq!(locked.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        link(first.clone(), PASSWORD).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(change(first.clone(), PASSWORD).await, StatusCode::FORBIDDEN);
+    // Another session of the same account is not locked.
+    assert_eq!(link(second.clone(), PASSWORD).await, StatusCode::OK);
+    // Wrong password changes lock linking too.
+    for _ in 0..5 {
+        assert_eq!(change(second.clone(), wrong).await, StatusCode::FORBIDDEN);
+    }
+    assert_eq!(
+        link(second.clone(), PASSWORD).await,
+        StatusCode::UNAUTHORIZED
+    );
 }
 
 #[tokio::test]
