@@ -136,21 +136,30 @@ fn load(db: &Connection) -> ApiResult<Settings> {
         .map(Option::unwrap_or_default)
 }
 
+/// Reads the owner right on the given connection. Inside a write transaction
+/// the caller passes that transaction, so the answer is the one that commits.
+fn is_owner_now(db: &Connection, caller: &Caller) -> ApiResult<bool> {
+    Ok(crate::access::account_enabled(db, caller.account_id)
+        && store::is_owner(db, caller.account_id)?)
+}
+
+fn deny(db: &Connection, caller: &Caller) -> ApiResult<()> {
+    record_audit(
+        db,
+        Some(caller.account_id),
+        ActorVia::Session,
+        "",
+        "smtp.settings",
+        "denied",
+    )?;
+    Err(ApiError::forbidden())
+}
+
 pub(crate) fn owner(db: &Connection, caller: &Caller) -> ApiResult<()> {
-    if crate::access::account_enabled(db, caller.account_id)
-        && store::is_owner(db, caller.account_id)?
-    {
+    if is_owner_now(db, caller)? {
         Ok(())
     } else {
-        record_audit(
-            db,
-            Some(caller.account_id),
-            ActorVia::Session,
-            "",
-            "smtp.settings",
-            "denied",
-        )?;
-        Err(ApiError::forbidden())
+        deny(db, caller)
     }
 }
 
@@ -183,8 +192,13 @@ pub(crate) fn save_settings(
     caller: &Caller,
     input: SettingsInput,
 ) -> ApiResult<Value> {
-    owner(db, caller)?;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    // The owner right is read again inside the transaction that writes, so a
+    // revoked owner cannot write between the route check and the commit.
+    if !is_owner_now(&tx, caller)? {
+        tx.rollback()?;
+        return deny(db, caller).map(|()| Value::Null);
+    }
     let prior = load(&tx)?;
     let host = input.host.trim();
     let username = input.username.trim();
