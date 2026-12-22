@@ -1186,6 +1186,7 @@ async fn apply_change_set(
                     })))
                 }
                 Err(meta::ApplyError::StaleRevision) => Err(stale()),
+                Err(meta::ApplyError::Script(message)) => Err(script_refused(message)),
                 Err(_) => Err(ApiError::internal()),
             }
         })
@@ -1839,6 +1840,7 @@ fn apply_candidate(
             meta::ApplyError::Hook(refusal) if refusal.conflict => {
                 ApiError::conflict("orphan", refusal.message)
             }
+            meta::ApplyError::Script(message) => script_refused(message),
             _ => ApiError::internal(),
         })?;
     Ok(())
@@ -2015,4 +2017,13 @@ mod tests {
         assert_eq!(visible.len(), 1);
         assert_eq!(visible[0].error, "visible");
     }
+}
+
+/// Script code that does not load stops the publication. The author's line is shown.
+fn script_refused(message: String) -> ApiError {
+    ApiError::new(
+        axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+        "script_refused",
+        message,
+    )
 }

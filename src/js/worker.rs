@@ -2,8 +2,13 @@ use crate::meta::Registry;
 use formalys_js::{Limits, Program, ScriptError, Worker, WorkerCommand};
 use std::{
     ops::{Deref, DerefMut},
+    path::PathBuf,
     sync::atomic::{AtomicUsize, Ordering},
+    time::Duration,
 };
+
+/// How long a request waits for a free worker before it is refused.
+const SLOT_WAIT: Duration = Duration::from_secs(10);
 
 static ACTIONS: AtomicUsize = AtomicUsize::new(0);
 static LIFECYCLE: AtomicUsize = AtomicUsize::new(0);
@@ -39,12 +44,20 @@ impl Slot {
         } else {
             (&LIFECYCLE, 1)
         };
-        counter
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |active| {
+        // A busy slot is normal under load: wait briefly for one, then refuse.
+        let started = std::time::Instant::now();
+        loop {
+            let taken = counter.try_update(Ordering::AcqRel, Ordering::Acquire, |active| {
                 (active < limit).then_some(active + 1)
-            })
-            .map_err(|_| ScriptError::new("WorkerBusy", "Script workers are busy"))?;
-        Ok(Self(counter))
+            });
+            if taken.is_ok() {
+                return Ok(Self(counter));
+            }
+            if started.elapsed() >= SLOT_WAIT {
+                return Err(ScriptError::new("WorkerBusy", "Script workers are busy"));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }
 
@@ -95,17 +108,8 @@ pub(crate) fn load(registry: &Registry, action: bool) -> Result<Option<WorkerLea
         return Ok(None);
     }
     let slot = Slot::acquire(action)?;
-    let executable = std::env::current_exe().map_err(|_| load_failed())?;
-    // Integration test executables are in target/<profile>/deps. Cargo
-    // also builds the real server binary in target/<profile>.
-    let executable =
-        if let Some(directory) = executable.parent().filter(|path| path.ends_with("deps")) {
-            directory.with_file_name("formalys-web")
-        } else {
-            executable
-        };
     let command = WorkerCommand {
-        program: executable,
+        program: worker_program()?,
         args: vec!["--js-worker".into()],
         time_zone: None,
     };
@@ -123,10 +127,33 @@ pub(crate) fn load(registry: &Registry, action: bool) -> Result<Option<WorkerLea
     }))
 }
 
-pub(crate) fn validate_publication(registry: &Registry) -> Result<(), crate::meta::HookRefusal> {
+/// Refuses a publication whose script code does not load. The message names
+/// the artifact and the line, as the script loader reports it.
+pub(crate) fn validate_publication(registry: &Registry) -> Result<(), String> {
     load(registry, false)
         .map(drop)
-        .map_err(|error| crate::meta::HookRefusal::conflict(error.message))
+        .map_err(|error| error.message)
+}
+
+/// The binary that serves the worker protocol. The server runs as
+/// `formalys-web`, so its own executable is the worker. Test executables live
+/// under `target/<profile>/deps` or in a build output directory; Cargo puts
+/// the server binary in `target/<profile>`, a few levels up.
+fn worker_program() -> Result<PathBuf, ScriptError> {
+    let current = std::env::current_exe().map_err(|_| load_failed())?;
+    if current
+        .file_stem()
+        .is_some_and(|name| name == "formalys-web")
+    {
+        return Ok(current);
+    }
+    current
+        .ancestors()
+        .skip(1)
+        .take(5)
+        .map(|dir| dir.join("formalys-web"))
+        .find(|candidate| candidate.is_file())
+        .ok_or_else(load_failed)
 }
 
 fn load_failed() -> ScriptError {
