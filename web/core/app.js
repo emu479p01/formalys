@@ -441,8 +441,8 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
       const toggleEl = rootElement.querySelector('[data-testid="nav-toggle"]');
       const isMobile = window.innerWidth <= 900;
       if (sidebarEl) {
-        sidebarEl.classList.toggle('is-open', Boolean(state.mobileDrawerOpen));
-        sidebarEl.classList.toggle('is-collapsed', Boolean(state.sidebarCollapsed));
+        sidebarEl.classList.toggle('drawer-open', Boolean(state.mobileDrawerOpen));
+        sidebarEl.classList.toggle('collapsed', Boolean(state.sidebarCollapsed));
       }
       if (toggleEl) {
         toggleEl.setAttribute('aria-expanded', String(isMobile ? Boolean(state.mobileDrawerOpen) : !state.sidebarCollapsed));
