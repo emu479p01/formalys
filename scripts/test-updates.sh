@@ -67,6 +67,8 @@ wait_job() {
     fi
     sleep 0.25
   done
+  echo "job $id still open, last answer $code:" >&2
+  cat "$work/job.json" >&2 || true
   return 1
 }
 
@@ -114,7 +116,7 @@ compose_start() {
   (cd -- "$compose_pkg" && exec ./entrypoint.sh serve) >>"$work/compose-serve.log" 2>&1 &
   serve_pid=$!
   for _ in $(seq 1 80); do
-    if p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" --fail -o /dev/null "$FORMALYS_ORIGIN/api/health" 2>/dev/null; then
+    if p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" --fail -o /dev/null "$FORMALYS_ORIGIN/api/setup/status" 2>/dev/null; then
       return 0
     fi
     sleep 0.25
