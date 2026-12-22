@@ -1357,84 +1357,7 @@ cmd_backup() {
   stamp=$(date -u +%Y%m%dT%H%M%SZ)
   dest="${BACKUP_DIR}/formalys-${stamp}"
   [[ ! -e $dest ]] || dest="${dest}-$$"
-  mkdir "$dest"
-  chmod 700 "$dest"
-  python3 - "$STATE" "$dest" "$INSTANCE" "$ENV_NAME" "$ORIGIN" <<'PY'
-import hashlib, json, os, shutil, sys
-state, dest, instance, env, origin = sys.argv[1:]
-
-def sha256(path):
-    digest = hashlib.sha256()
-    with open(path, "rb") as fh:
-        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-SECRET_NAMES = {
-    "encryption.key",
-    "oidc.secret",
-    "oidc-secret",
-    "oidc_client_secret",
-    "oidc-client-secret",
-    "access.secret",
-    "provider.secret",
-    "provider-secret",
-}
-
-def is_provider_secret(rel, name):
-    lowered = name.lower()
-    if name in SECRET_NAMES or lowered in SECRET_NAMES:
-        return True
-    if lowered.endswith(".secret") or "client-secret" in lowered or "client_secret" in lowered:
-        return True
-    parts = rel.replace("\\", "/").split("/")
-    return "secrets" in parts
-
-def copy_file(src, rel):
-    target = os.path.join(dest, rel)
-    os.makedirs(os.path.dirname(target) or dest, exist_ok=True)
-    shutil.copy2(src, target)
-    os.chmod(target, 0o600)
-    return {"path": rel, "sha256": sha256(target)}
-
-entries = []
-entries.append(copy_file(os.path.join(state, "web.db"), "web.db"))
-config = os.path.join(state, "config")
-entries.append(copy_file(config, "config"))
-ready = os.path.join(state, "instance.json")
-if os.path.isfile(ready):
-    entries.append(copy_file(ready, "instance.json"))
-kid = open(os.path.join(state, "encryption.key-id"), encoding="utf-8").read().strip()
-for dirpath, dirnames, filenames in os.walk(state):
-    dirnames[:] = [d for d in sorted(dirnames) if d not in ("backups", "run", "log", "tls", "recovered")]
-    for name in sorted(filenames):
-        src = os.path.join(dirpath, name)
-        rel = os.path.relpath(src, state)
-        if rel in ("web.db", "config", "instance.json", "encryption.key-id", "encryption.key"):
-            continue
-        if is_provider_secret(rel, name) or name in ("oidc-secret", "oidc-secret.tmp"):
-            continue
-        if rel.startswith("files" + os.sep) or rel == "files":
-            entries.append(copy_file(src, rel))
-manifest = {
-    "format": 1,
-    "instance": instance,
-    "env": env,
-    "origin": origin,
-    "schema": 11,
-    "key_id": kid,
-    "encryption_key": "excluded",
-    "provider_secret_files": "excluded",
-    "files": entries,
-}
-path = os.path.join(dest, "manifest.json")
-with open(path, "w", encoding="utf-8") as fh:
-    json.dump(manifest, fh, separators=(",", ":"), sort_keys=True)
-    fh.write("\n")
-os.chmod(path, 0o600)
-if os.path.exists(os.path.join(dest, "encryption.key")):
-    raise SystemExit("backup must not contain the encryption key")
-PY
+  recovery backup "$dest"
   printf 'backup: %s\n' "$dest"
 }
 
@@ -1445,119 +1368,235 @@ require_backup_name() {
 }
 
 recovery() {
-  python3 -I - "$1" "$2" "$STATE" "$INSTANCE" "$ENV_NAME" "$ORIGIN" "$BIN" <<'PY'
-import hashlib, json, os, shutil, sqlite3, subprocess, sys, tempfile
+  python3 -I - "$1" "$2" "$STATE" "$BIN" <<'PY'
+import hashlib, json, os, shutil, sqlite3, stat, subprocess, sys, tempfile
+from pathlib import Path, PurePosixPath
 
-mode, name, state, instance, env, origin, binary = sys.argv[1:]
+mode, name, state, binary = sys.argv[1:]
+state = Path(state)
+required = {"web.db", "config", "instance.json"}
+
 
 class Refused(Exception):
     pass
 
+
+def secret_name(name):
+    lower = name.lower()
+    reserved = {"encryption.key", "oidc-secret", "oidc-secret.tmp", "provider-secret", "secrets"}
+    return lower in reserved or lower.endswith(".secret") or "client-secret" in lower or "client_secret" in lower
+
+
+def open_private(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    stream = os.fdopen(fd, "rb")
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1:
+        stream.close()
+        raise Refused("backup files and keys must be private regular files")
+    return stream
+
+
+def read(path):
+    with open_private(path) as stream:
+        return stream.read()
+
+
 def sha256(path):
     digest = hashlib.sha256()
-    with open(path, "rb") as fh:
-        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+    with open_private(path) as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
 
-def instance_check(copy_dir):
-    proc = subprocess.run(
-        [binary, "instance", "check", "--state-dir", copy_dir],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+
+def copy(src, dest):
+    dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with open_private(src) as source, dest.open("xb") as target:
+        shutil.copyfileobj(source, target)
+        target.flush()
+        os.fsync(target.fileno())
+
+
+def directory(path):
+    if not stat.S_ISDIR(path.lstat().st_mode) or stat.S_IMODE(path.lstat().st_mode) != 0o700:
+        raise Refused("backup directories must be private directories")
+
+
+def attachments(root, exclude_secrets=False):
+    directory(root)
+    for path in sorted(root.iterdir()):
+        if secret_name(path.name):
+            if exclude_secrets:
+                continue
+            raise Refused("backup contains a secret file or directory")
+        if "\\" in path.name or any(ord(char) < 32 for char in path.name):
+            raise Refused("backup attachment name is invalid")
+        if stat.S_ISDIR(path.lstat().st_mode):
+            yield from attachments(path, exclude_secrets)
+        else:
+            yield path
+
+
+def payload(root):
+    directory(root)
+    top = {path.name for path in root.iterdir()}
+    if not required | {"manifest.json"} <= top or top - required - {"manifest.json", "files"}:
+        raise Refused("backup payload is incomplete or has unexpected files")
+    paths = set(required)
+    if "files" in top:
+        paths.update(path.relative_to(root).as_posix() for path in attachments(root / "files"))
+    return paths
+
+
+def key_id():
+    identifier = read(state / "encryption.key-id").decode().strip()
+    if sha256(state / "encryption.key")[:16] != identifier:
+        raise Refused("encryption key ID does not match the key")
+    return identifier
+
+
+def identity(root):
+    config = {}
+    for line in read(root / "config").decode().splitlines():
+        key, value = line.split("=", 1)
+        if key in config or not value:
+            raise Refused("backup configuration is invalid")
+        config[key] = value
+    marker = json.loads(read(root / "instance.json"))
+    fields = ("instance", "env", "origin")
+    expected = tuple(config[key] for key in fields)
+    if marker.get("schema") != 11 or tuple(marker.get(key) for key in fields) != expected:
+        raise Refused("backup configuration and instance marker disagree")
+    uri = (root / "web.db").absolute().as_uri() + "?mode=ro&immutable=1"
+    with sqlite3.connect(uri, uri=True) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        if db.execute("PRAGMA user_version").fetchone() != (11,):
+            raise Refused("database is not schema version 11")
+        if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+            raise Refused("database failed the integrity check")
+        if db.execute("SELECT id,instance,env,origin FROM web_identity").fetchall() != [(1, *expected)]:
+            raise Refused("database identity does not match the backup configuration")
+    return dict(zip(fields, expected))
+
+
+def metadata(root, identifier):
+    return {
+        "format": 1, "schema": 11, **identity(root), "key_id": identifier,
+        "encryption_key": "excluded", "provider_secret_files": "excluded",
+    }
+
+
+def verify(root, identifier):
+    paths = payload(root)
+    manifest = json.loads(read(root / "manifest.json"))
+    recorded = {}
+    for entry in manifest.pop("files"):
+        rel = entry["path"]
+        path = PurePosixPath(rel)
+        if (path.is_absolute() or path.as_posix() != rel or ".." in path.parts
+                or rel not in paths or rel in recorded):
+            raise Refused("backup manifest contains an invalid or duplicate path")
+        recorded[rel] = entry["sha256"]
+    if recorded.keys() != paths:
+        raise Refused("backup manifest does not describe every payload file")
+    for rel, digest in recorded.items():
+        if sha256(root / rel) != digest:
+            raise Refused("backup file checksum mismatch")
+    if manifest != metadata(root, identifier):
+        raise Refused("backup manifest, key ID and instance identity disagree")
+    check = subprocess.run(
+        [binary, "instance", "check", "--state-dir", str(root)],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         timeout=30,
     )
-    if proc.returncode != 0:
+    if check.returncode:
         raise Refused("instance check refused this backup")
+    return paths
 
-def verify(copy_dir):
-    manifest_path = os.path.join(copy_dir, "manifest.json")
-    if not os.path.isfile(manifest_path):
-        raise Refused("backup manifest is missing")
-    with open(manifest_path, encoding="utf-8") as fh:
-        manifest = json.load(fh)
-    if manifest.get("format") != 1 or manifest.get("schema") != 11:
-        raise Refused("backup schema is not 11")
-    if manifest.get("instance") != instance or manifest.get("env") != env:
-        raise Refused("backup belongs to a different instance")
-    live_id = open(os.path.join(state, "encryption.key-id"), encoding="utf-8").read().strip()
-    live_key = os.path.join(state, "encryption.key")
-    if not os.path.isfile(live_key):
-        raise Refused("encryption key is missing")
-    raw = open(live_key, "rb").read()
-    if hashlib.sha256(raw).hexdigest()[:16] != live_id:
-        raise Refused("encryption key ID does not match the key")
-    if manifest.get("key_id") != live_id:
-        raise Refused("backup key ID does not match this instance")
-    if os.path.exists(os.path.join(copy_dir, "encryption.key")):
-        raise Refused("backup must not contain the encryption key")
-    for entry in manifest.get("files") or []:
-        path = os.path.join(copy_dir, entry["path"])
-        if not os.path.isfile(path) or sha256(path) != entry["sha256"]:
-            raise Refused("backup file checksum mismatch")
-    db_path = os.path.join(copy_dir, "web.db")
-    db = sqlite3.connect("file:%s?mode=ro" % db_path, uri=True)
+
+def write_manifest(root, paths, identifier):
+    manifest = metadata(root, identifier)
+    manifest["files"] = [{"path": rel, "sha256": sha256(root / rel)} for rel in sorted(paths)]
+    with (root / "manifest.json").open("x") as stream:
+        json.dump(manifest, stream, separators=(",", ":"), sort_keys=True)
+        stream.write("\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def sync(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     try:
-        db.execute("PRAGMA trusted_schema=OFF")
-        if db.execute("PRAGMA user_version").fetchone()[0] != 11:
-            raise Refused("database is not schema version 11")
-        if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-            raise Refused("database failed the integrity check")
-        ident = db.execute("SELECT instance, env, origin FROM web_identity").fetchone()
-        if ident is None or ident[0] != instance or ident[1] != env:
-            raise Refused("database belongs to a different instance")
-        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        for required in ("FW_InstanceOwner", "FW_PendingSetup", "FW_Account", "FW_Session", "FW_AuthConfig"):
-            if required not in tables:
-                raise Refused("database is missing table %s" % required)
-        for secret_name in ("encryption.key", "oidc-secret", "oidc.secret"):
-            if os.path.exists(os.path.join(copy_dir, secret_name)):
-                raise Refused("backup must not contain %s" % secret_name)
+        os.fsync(fd)
     finally:
-        db.close()
-    instance_check(copy_dir)
+        os.close(fd)
 
-def publish(scratch, copy_dir):
-    db_path = os.path.join(copy_dir, "web.db")
-    db = sqlite3.connect(db_path)
-    try:
-        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if "FW_Session" not in tables:
-            raise Refused("database is missing table FW_Session")
+
+def publish(root, target):
+    for directory_path, _, _ in os.walk(root, topdown=False):
+        sync(directory_path)
+    if os.path.lexists(target):
+        raise Refused("destination already exists")
+    os.rename(root, target)
+    sync(target.parent)
+    sync(target.parent.parent)
+
+
+def sanitize(root):
+    with sqlite3.connect(root / "web.db") as db:
+        db.execute("PRAGMA trusted_schema=OFF")
         db.execute("DELETE FROM FW_Session")
         db.execute("UPDATE FW_AuthConfig SET access_enabled=0, oidc_enabled=0")
         db.commit()
         db.execute("VACUUM")
-    finally:
-        db.close()
-    recovered = os.path.join(state, "recovered")
-    os.makedirs(recovered, mode=0o700, exist_ok=True)
-    target = os.path.join(recovered, name)
-    if os.path.exists(target):
-        raise Refused("recovered copy already exists; refusing to overwrite")
-    os.rename(copy_dir, target)
+    sync(root / "web.db")
+
 
 def main():
     os.umask(0o077)
-    source = os.path.join(state, "backups", name)
-    if not os.path.isdir(source):
-        raise Refused("backup is missing")
-    scratch = tempfile.mkdtemp(prefix="recovery-tmp-", dir=state)
-    try:
-        copy_dir = os.path.join(scratch, "set")
-        shutil.copytree(source, copy_dir)
-        verify(copy_dir)
-        if mode == "recover":
-            publish(scratch, copy_dir)
-    finally:
-        shutil.rmtree(scratch, ignore_errors=True)
+    identifier = key_id()
+    if mode == "backup":
+        dest = Path(name)
+        paths = required | {
+            path.relative_to(state).as_posix() for path in attachments(state / "files", exclude_secrets=True)
+        }
+        if any(os.path.lexists(state / ("web.db" + suffix)) for suffix in ("-journal", "-wal", "-shm")):
+            raise Refused("database has an unfinished transaction; start and stop the instance before backing up")
+        with tempfile.TemporaryDirectory(prefix=".backup-", dir=dest.parent) as scratch:
+            root = Path(scratch) / "set"
+            for rel in paths:
+                copy(state / rel, root / rel)
+            write_manifest(root, paths, identifier)
+            verify(root, identifier)
+            publish(root, dest)
+        return
+
+    source = state / "backups" / name
+    directory(source.parent)
+    paths = verify(source, identifier)
+    if identity(source) != identity(state):
+        raise Refused("backup belongs to a different instance")
+    if mode == "recover":
+        recovered = state / "recovered"
+        recovered.mkdir(mode=0o700, exist_ok=True)
+        directory(recovered)
+        with tempfile.TemporaryDirectory(prefix=".recover-", dir=recovered) as scratch:
+            root = Path(scratch) / "set"
+            for rel in paths | {"manifest.json"}:
+                copy(source / rel, root / rel)
+            verify(root, identifier)
+            sanitize(root)
+            (root / "manifest.json").unlink()
+            write_manifest(root, paths, identifier)
+            publish(root, recovered / name)
+
 
 try:
     main()
 except Refused as why:
     sys.exit("%s failed: %s" % (mode, why))
-except Exception:
+except (OSError, ValueError, KeyError, TypeError, sqlite3.Error, subprocess.SubprocessError):
     sys.exit("%s failed: backup is unreadable or corrupt, or storage failed" % mode)
 PY
 }

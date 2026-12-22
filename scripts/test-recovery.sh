@@ -73,6 +73,23 @@ p2_pass "backup set includes files and key ID only"
 "$pkg/formalys-home" verify-backup "$name" >/dev/null
 p2_pass "verify-backup accepts an owner email containing alice"
 
+mv "$backup/config" "$work/config.saved"
+if "$pkg/formalys-home" verify-backup "$name" >"$work/bad.out" 2>"$work/bad.err"; then
+  p2_die "backup with no config verified"
+fi
+mv "$work/config.saved" "$backup/config"
+printf 'unlisted attachment' >"$backup/files/unlisted"
+if "$pkg/formalys-home" recover "$name" >"$work/bad.out" 2>"$work/bad.err"; then
+  p2_die "backup with an unlisted attachment recovered"
+fi
+rm "$backup/files/unlisted"
+chmod 644 "$backup/files/note-test"
+if "$pkg/formalys-home" verify-backup "$name" >"$work/bad.out" 2>"$work/bad.err"; then
+  p2_die "non-private attachment verified"
+fi
+chmod 600 "$backup/files/note-test"
+p2_pass "incomplete, unlisted and non-private payloads refused"
+
 cp -- "$backup/web.db" "$work/web.db.bak"
 printf 'x' >>"$backup/web.db"
 if "$pkg/formalys-home" verify-backup "$name" >"$work/bad.out" 2>"$work/bad.err"; then
