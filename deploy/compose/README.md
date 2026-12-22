@@ -1,19 +1,53 @@
 # Install Formalys with Docker Compose
 
 Use the Compose kit on a Linux amd64 host with Docker Engine and Docker
-Compose. Verify the release against a trusted signing key and compare the
-kit's SHA-256 checksum with the signed manifest before unpacking.
+Compose v2. Unpack the kit and check it before you run anything:
+
+```bash
+sha256sum -c formalys-compose-VERSION-linux-x86_64.tar.gz.sha256
+tar -xzf formalys-compose-VERSION-linux-x86_64.tar.gz
+cd formalys-compose-VERSION-linux-x86_64
+```
+
+Compare the kit's SHA-256 with the value in the release's signed
+`manifest.json`, and verify that manifest with its `manifest.sig` and the public
+key you obtained through a trusted channel. The command prints
+`Signature Verified Successfully` when the check passes:
+
+```bash
+openssl pkeyutl -verify -rawin -pubin -inkey PUBLIC_KEY.pem -in manifest.json -sigfile manifest.sig
+```
 
 ## Start your instance
 
-Copy `.env.example` to `.env` and enter the instance name, environment
-(`DEV`, `UAT` or `PROD`), HTTPS origin and owner email. The kit uses host
-networking. The default loopback listener is reachable from the Docker host.
-To use a reverse proxy, set the public HTTPS origin and configure the proxy
-to connect to Formalys over HTTPS with its public CA.
+Copy the example settings and fill them in:
 
-For one-time code provisioning, set `FORMALYS_SETUP_CODE=1`. Initialize the
-container, stop it, and retrieve a fresh code in your private terminal.
+```bash
+cp .env.example .env
+```
+
+In `.env`, set:
+
+- `FORMALYS_INSTANCE`: the instance name (lowercase letters, digits, `_` or `-`).
+- `FORMALYS_ENV`: `DEV`, `UAT` or `PROD`. Use `PROD` for real business data.
+- `FORMALYS_ORIGIN`: the HTTPS address users open, such as
+  `https://formalys.test:18443`.
+- `FORMALYS_LISTEN`: the address Formalys listens on, such as
+  `127.0.0.1:18443`. The kit uses host networking, so this address belongs to
+  the Docker host itself. `127.0.0.1` accepts connections from that computer
+  only. A reverse proxy or tunnel on the same computer can reach it there.
+- `FORMALYS_OWNER_EMAIL`: the address of the first owner.
+
+For a reverse proxy, set `FORMALYS_ORIGIN` to the public HTTPS address and
+configure the proxy to connect to Formalys over HTTPS, trusting the public CA
+described below.
+
+The Compose project and its volume are named after the instance. A new
+instance needs a new name, so it never reuses an older volume.
+
+Choose one way to create the owner account.
+
+**One-time setup code.** Set `FORMALYS_SETUP_CODE=1` in `.env`, then:
 
 ```bash
 docker compose up -d --build --wait
@@ -22,9 +56,12 @@ docker compose run --rm --no-deps formalys setup-code
 docker compose up -d --wait
 ```
 
-For password provisioning, create a file without entering the password in
-shell history. Its owner must be the container's service user (UID 10001)
-and its permissions must be private. On a standard Linux Docker host:
+`setup-code` prints a fresh code in your terminal. Enter it in the browser to
+claim the owner account.
+
+**Owner password file.** Create the file without typing the password into
+shell history. The container runs as UID 10001, so that user must own the file,
+and its permissions must be private:
 
 ```bash
 (umask 077; read -rsp 'Owner password: ' password; printf '%s\n' "$password" > owner-password; printf '\n')
@@ -32,7 +69,7 @@ sudo chown 10001:10001 owner-password
 ```
 
 Set `FORMALYS_PASSWORD_FILE=/run/formalys-owner-password` in `.env` and
-create `compose.override.yaml` with the following mount.
+create `compose.override.yaml` with the following mount:
 
 ```yaml
 services:
@@ -42,12 +79,13 @@ services:
 ```
 
 Run `docker compose up -d --build --wait`. Once the owner can sign in,
-remove the password setting and mount, remove the host password file, and
-run `docker compose up -d --wait` again.
+remove the `FORMALYS_PASSWORD_FILE` setting and the `compose.override.yaml` mount,
+delete the host password file, and run `docker compose up -d --wait` again.
 
 Export the public CA and trust it on the browser machine through a trusted
 channel. Resolve the origin hostname on that machine. For local use on the
-Docker host, you can map `formalys.test` to `127.0.0.1`.
+Docker host, you can map `formalys.test` to `127.0.0.1` in `/etc/hosts`
+(run the edit with `sudo`).
 
 ```bash
 docker compose cp formalys:/data/home/tls/ca.crt ./formalys-ca.crt
@@ -61,7 +99,8 @@ or sign in directly with the provisioned owner password.
 ## Back up and recover
 
 Stop the service before using a one-off maintenance command against the
-same volume. Replace `BACKUP_NAME` with the name printed by `backup`.
+same volume. `backup` prints a line `backup: PATH`. `BACKUP_NAME` is the last
+part of that path.
 
 ```bash
 docker compose stop formalys
@@ -71,31 +110,60 @@ docker compose run --rm --no-deps formalys recover BACKUP_NAME
 docker compose up -d --wait
 ```
 
-A backup is a private directory. To transport it off the named volume,
-archive it from a stopped instance. Keep the archive private and preserve
-permissions when unpacking it. Export the encryption key separately into a
-private directory writable by UID 10001.
+`recover` writes a checked copy inside the volume and leaves the live
+database unchanged.
+
+To move a backup off the volume, archive it from the stopped instance. The
+archive keeps the private permissions. Keep it private.
 
 ```bash
 docker compose stop formalys
 (umask 077; docker compose run --rm --no-deps -T --entrypoint tar formalys \
   -C /data/home/backups -cf - BACKUP_NAME > formalys-backup.tar)
-docker compose run --rm --no-deps -v "$PWD/private-transfer:/transfer" formalys \
-  key-export --file /transfer/formalys.key
 docker compose up -d --wait
 ```
 
-To restore on a different machine, use a new project and volume. Mount the
-unpacked backup and separately transferred key read-only, with private
-permissions and ownership accessible to UID 10001.
+The encryption key is exported separately. The container writes it as UID
+10001, so the export folder must be writable by that user. Create it once with
+`sudo`:
 
 ```bash
+mkdir -m 700 private-transfer
+sudo chown 10001:10001 private-transfer
+docker compose run --rm --no-deps -v "$PWD/private-transfer:/transfer" formalys \
+  key-export --file /transfer/formalys.key
+sudo chown "$USER" private-transfer/formalys.key
+```
+
+Move `formalys-backup.tar` and `private-transfer/formalys.key` to the new
+machine separately.
+
+To restore on a different machine, use a new project and volume:
+
+1. On the new machine, unpack the Compose kit of the same version and copy
+   `.env.example` to `.env`. Fill in the **same** instance name, environment,
+   origin and owner email as the original server. Leave the password file and
+   setup code unset.
+2. Build the image with `docker compose build`.
+3. Unpack the backup with `tar -xpf`, keeping its permissions, into
+   `private-backups/`. Place the key in `private-transfer/formalys.key` and set
+   `chmod 600` on it.
+4. The container runs as UID 10001 and must be able to read both folders:
+
+```bash
+mkdir -p private-backups private-transfer
+tar -xpf formalys-backup.tar -C private-backups
+sudo chown -R 10001:10001 private-backups private-transfer
 docker compose run --rm --no-deps -v "$PWD/private-transfer:/transfer:ro" formalys \
   key-import /transfer/formalys.key
 docker compose run --rm --no-deps -v "$PWD/private-backups:/backups:ro" formalys \
   restore /backups/BACKUP_NAME
 docker compose up -d --wait
 ```
+
+`key-import` prints the key ID. Compare it with the `key_id` in
+`private-backups/BACKUP_NAME/manifest.json`, and do not start the restore if
+they differ. Only the key ID is printed, never the key.
 
 At cutover, stop the source before serving users on the destination and
 point the origin hostname at the destination. Trust the new public CA,

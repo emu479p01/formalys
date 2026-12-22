@@ -1,16 +1,31 @@
 # Install Formalys Home
 
 Use the Home kit on a Linux x86-64 machine with Python 3, OpenSSL, curl and
-`flock` from util-linux. Verify the release manifest using a signing key you
-obtained through a trusted channel. Compare the kit's SHA-256 checksum with
-the signed manifest before unpacking it.
+`flock` from util-linux. Unpack the kit and check it before you run anything:
+
+```bash
+sha256sum -c formalys-home-VERSION-linux-x86_64.tar.gz.sha256
+tar -xzf formalys-home-VERSION-linux-x86_64.tar.gz
+cd formalys-home-VERSION-linux-x86_64
+```
+
+Compare the kit's SHA-256 with the value in the release's signed
+`manifest.json`. Verify that manifest with its `manifest.sig` and the public key
+you obtained through a trusted channel. The command prints
+`Signature Verified Successfully` when the check passes:
+
+```bash
+openssl pkeyutl -verify -rawin -pubin -inkey PUBLIC_KEY.pem -in manifest.json -sigfile manifest.sig
+```
 
 ## Start your instance
 
-From the folder you unpacked, run these commands. Use the same
-`FORMALYS_HOME` every time you open a new terminal.
+Choose one folder for your instance's data and make it the `FORMALYS_HOME` in
+every terminal. Add it to `~/.bashrc` so new terminals find your instance, and
+run the export once in your current terminal:
 
 ```bash
+echo 'export FORMALYS_HOME="$HOME/.local/share/formalys-records"' >> ~/.bashrc
 export FORMALYS_HOME="$HOME/.local/share/formalys-records"
 ./formalys-home init
 ./formalys-home start
@@ -23,20 +38,27 @@ For example, `/var/lib/formalys/home` works when `/var/lib/formalys` belongs to
 the service user. A volume mounted directly at `FORMALYS_HOME` does not work.
 `init`, `key-import` and `restore` refuse a parent they cannot write and say so.
 
-Choose a name, an environment (`DEV`, `UAT` or `PROD`), an HTTPS origin
-and the owner email address. For local use, choose a hostname with an explicit
-port above 1023, such as `https://formalys.test:18443`. If your origin uses
-port 443 implicitly, set `FORMALYS_LISTEN` to the local address and port
-before initializing. A reverse proxy connects to Formalys over HTTPS and
-trusts its CA.
+`init` asks for:
 
-On the machine running your browser, arrange for the origin hostname to
-resolve to the machine serving Formalys. For a local install, you can map
-`formalys.test` to `127.0.0.1`. Trust the public CA certificate at
-`$FORMALYS_HOME/tls/ca.crt`, obtained from your own server through a trusted
-channel. Open the configured HTTPS URL and sign in with your owner password,
-or claim the owner account using the displayed one-time setup code. SSO is
-optional and can be configured by the owner after installation.
+- **Instance name**: starts with a lowercase letter, then lowercase letters,
+  digits, `_` or `-`, up to 48 characters.
+- **Environment**: `DEV`, `UAT` or `PROD`. Choose `PROD` for real business data.
+- **HTTPS origin**: for a local install use a hostname and a port above 1023,
+  such as `https://formalys.test:18443`. An origin without a port needs
+  `FORMALYS_LISTEN` (or `--listen`) set to a local address and port this user
+  can bind, so Formalys knows where to listen.
+- **Owner email**: the address of the first owner, who signs in with it.
+- **Master Admin setup**: type `password` and enter a password of at least 12
+  characters twice, or type `code` to get a one-time setup code that `init`
+  prints. You claim the owner account in the browser with that code.
+
+On the browser computer, the origin hostname must resolve to this machine. For
+a local install, add `127.0.0.1 formalys.test` to `/etc/hosts` (run the edit
+with `sudo`). Then trust the public CA certificate in your browser's
+certificate authorities settings. Copy `$FORMALYS_HOME/tls/ca.crt` to the
+browser computer through a trusted channel. Open the configured HTTPS URL and
+sign in with your owner password, or claim the owner account with the setup
+code. SSO is optional and can be configured by the owner after installation.
 
 Check status with `./formalys-home status`. Server and update logs live in
 `$FORMALYS_HOME/log/`.
@@ -56,8 +78,8 @@ rm owner-password
 
 ## Back up and restore
 
-Stop the service before making or verifying a backup. Replace
-`BACKUP_NAME` with the last part of the path printed by `backup`.
+Stop the service before making or verifying a backup. `backup` prints a line
+`backup: PATH`. `BACKUP_NAME` is the last part of that path.
 
 ```bash
 ./formalys-home stop
@@ -67,19 +89,40 @@ Stop the service before making or verifying a backup. Replace
 ./formalys-home start
 ```
 
-Copy the verified backup directory off the server. Transfer the exported key
-separately and keep it private. The backup includes the database,
-configuration and attachments. Provider client secrets and the old TLS
-certificate and key stay on the source server.
-
-On the destination, unpack a verified compatible kit and choose an empty
-private state directory. Preserve the backup's directory and file
-permissions and make the transferred key readable only by the destination
-operator.
+Pack the verified backup with `tar`, not `cp`. Copying can change the private
+permissions (`0700` folders and `0600` files), and `restore` refuses a backup
+with other modes:
 
 ```bash
+mkdir -p /private/transfer
+tar -cpf /private/transfer/formalys-backup.tar -C "$FORMALYS_HOME/backups" BACKUP_NAME
+```
+
+Move the archive and the exported key to the destination separately, and keep
+both private. The backup includes the database, configuration and attachments.
+Provider client secrets and the old TLS certificate and key stay on the source
+server.
+
+On the destination, unpack a verified compatible kit and choose a new,
+empty state directory. Unpack the backup with `tar -xpf`, which keeps the
+permissions. Make the transferred key readable only by you (`chmod 600`, or
+`chmod 400`):
+
+```bash
+mkdir -p /private/backups
+tar -xpf /private/transfer/formalys-backup.tar -C /private/backups
 export FORMALYS_HOME="$HOME/.local/share/formalys-records"
+chmod 600 /private/transfer/formalys.key
 ./formalys-home key-import /private/transfer/formalys.key
+```
+
+`key-import` prints the key ID. Compare it with the `key_id` in
+`/private/backups/BACKUP_NAME/manifest.json`. Only the key ID is printed, never
+the key. If the IDs differ, run `key-import` again with the right key. Restore
+refuses a mismatch and keeps the imported key until you replace it or restore
+succeeds.
+
+```bash
 ./formalys-home restore /private/backups/BACKUP_NAME
 ./formalys-home start
 ./formalys-home status
@@ -108,31 +151,3 @@ signature, run `versions` from that kit to stage it, then select it with
 `update-apply`. Browser updates and rollbacks require a signed release.
 After ownership is transferred, run `./formalys-home update-operator grant`
 on the host to grant browser update access to the new owner.
-
-## Historical developer checks
-
-The following smoke scripts require a debug build of the old web server.
-They are retired from release-kit acceptance.
-
-- `scripts/catalog-smoke.py`
-- `scripts/csv-import-smoke.py`
-- `scripts/designer-evolve-smoke.py`
-- `scripts/field-ids-smoke.py`
-- `scripts/history-smoke.py`
-- `scripts/impact-smoke.py`
-- `scripts/impact-summary-smoke.py`
-- `scripts/label-inherit-smoke.py`
-- `scripts/label-overrides-smoke.py`
-- `scripts/members-smoke.py`
-- `scripts/my-access-smoke.py`
-- `scripts/my-sessions-smoke.py`
-- `scripts/portable-cores-smoke.py`
-- `scripts/provenance-smoke.py`
-- `scripts/public-origin-smoke.py`
-- `scripts/records-smoke.py`
-- `scripts/report-smoke.py`
-- `scripts/shared-cores-smoke.py`
-- `scripts/sso-links-smoke.py`
-- `scripts/sso-preflight-smoke.py`
-- `scripts/views-smoke.py`
-- `scripts/web-smoke.py`

@@ -1,5 +1,5 @@
 # Formalys 1.0 Compose kit. Identity settings have no defaults.
-# Copy .env.example to .env and fill instance, environment, origin, owner and mode.
+# Copy .env.example to .env and fill in instance, environment, origin and owner email.
 # The project and volume names include the instance so a new install does not
 # reuse a 0.32 volume. A 1.0 image pointed at 0.32 state refuses before any write.
 name: ${FORMALYS_PROJECT:-formalys-${FORMALYS_INSTANCE:?set FORMALYS_INSTANCE}}
