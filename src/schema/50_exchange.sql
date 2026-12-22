@@ -81,7 +81,7 @@ CREATE TABLE FW_ArchivePolicy (
     schedule TEXT NOT NULL CHECK(schedule IN ('daily', 'weekly')),
     weekday INTEGER NOT NULL CHECK(weekday BETWEEN 0 AND 6),
     timezone TEXT NOT NULL,
-    lastRunAt INTEGER,
+    lastRunAt TEXT CHECK(lastRunAt IS NULL OR length(lastRunAt) = 24),
     createdAt INTEGER NOT NULL DEFAULT(unixepoch()),
     createdBy TEXT NOT NULL,
     modifiedAt INTEGER NOT NULL DEFAULT(unixepoch()),

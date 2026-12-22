@@ -170,6 +170,19 @@ pub fn save_policy(
     .map_err(|_| DataError::Internal)
 }
 
+/// A run instant as ISO-8601 UTC text with milliseconds, e.g. `2026-12-22T10:00:00.000Z`.
+pub fn run_time_text(secs: i64) -> Option<String> {
+    chrono::DateTime::from_timestamp(secs, 0)
+        .map(|at| at.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string())
+}
+
+/// Reads a stored last run. Missing or unreadable text counts as never run.
+pub fn parse_run_time(text: Option<&str>) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(text?)
+        .ok()
+        .map(|at| at.timestamp())
+}
+
 /// The stored policy for an entity, with its last run in epoch seconds.
 pub fn load_policy(
     db: &Connection,
@@ -192,7 +205,7 @@ pub fn load_policy(
                     weekday: row.get(7)?,
                     timezone: row.get(8)?,
                 },
-                row.get(9)?,
+                parse_run_time(row.get::<_, Option<String>>(9)?.as_deref()),
             ))
         },
     )
@@ -217,7 +230,7 @@ pub fn list_policies(db: &Connection) -> Result<Vec<Value>, DataError> {
                 "schedule": row.get::<_, String>(6)?,
                 "weekday": row.get::<_, i64>(7)?,
                 "timezone": row.get::<_, String>(8)?,
-                "lastRunAt": row.get::<_, Option<i64>>(9)?,
+                "lastRunAt": row.get::<_, Option<String>>(9)?,
                 "createdAt": row.get::<_, i64>(10)?,
                 "createdBy": row.get::<_, String>(11)?,
                 "modifiedAt": row.get::<_, i64>(12)?,

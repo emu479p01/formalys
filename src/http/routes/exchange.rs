@@ -2490,7 +2490,10 @@ async fn run_entity(state: &AppState, entity: &str, actor: &str) -> ApiResult<Va
                 .map_err(map_error)?;
             db.execute(
                 "UPDATE FW_ArchivePolicy SET lastRunAt = ?2 WHERE entityName = ?1",
-                rusqlite::params![finish_entity, files::now_secs()],
+                rusqlite::params![
+                    finish_entity,
+                    crate::data::archive::run_time_text(files::now_secs())
+                ],
             )
             .map_err(|_| ApiError::internal())?;
             Ok(())

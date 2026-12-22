@@ -638,3 +638,74 @@ async fn time_zones_are_named_by_the_iana_database_or_a_fixed_offset() {
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
 }
+
+// ---- lastRunAt as ISO-8601 text (P7 item 6 of round 2) ----
+
+#[tokio::test]
+async fn the_last_run_is_stored_and_shown_as_iso_text() {
+    let h = harness().await;
+    make_order(&h, "OLD-9", "2001-01-01").await;
+    let (status, body) = send(
+        &h.app,
+        "PUT",
+        "/api/system/archive/policies/SALES_OrderEntity",
+        Some(owner()),
+        Some(json!({"ageDays": 0})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/system/archive/SALES_OrderEntity/run",
+        Some(owner()),
+        None,
+        None,
+    )
+    .await;
+    assert!(status.is_success(), "{status} {body}");
+    let (status, body) = send(
+        &h.app,
+        "GET",
+        "/api/system/archive/policies",
+        Some(owner()),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let shown = body["policies"][0]["lastRunAt"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        chrono::DateTime::parse_from_rfc3339(&shown).is_ok()
+            && shown.ends_with('Z')
+            && shown.contains('T'),
+        "ISO-8601 UTC text: {shown}"
+    );
+    let stored: String = rusqlite::Connection::open(h.dir.join("web.db"))
+        .unwrap()
+        .query_row(
+            "SELECT typeof(lastRunAt) || ':' || lastRunAt FROM FW_ArchivePolicy WHERE entityName = 'SALES_OrderEntity'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, format!("text:{shown}"));
+    // The scheduler reads the same value back; an unreadable value counts as never run.
+    assert_eq!(
+        formalys::data::archive::parse_run_time(Some(shown.as_str())),
+        Some(
+            chrono::DateTime::parse_from_rfc3339(&shown)
+                .unwrap()
+                .timestamp()
+        )
+    );
+    assert_eq!(
+        formalys::data::archive::parse_run_time(Some("not a time")),
+        None
+    );
+    assert_eq!(formalys::data::archive::parse_run_time(None), None);
+}
