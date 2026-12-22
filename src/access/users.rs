@@ -329,50 +329,69 @@ pub fn change_password(
             "Password must be at least 12 characters",
         ));
     }
-    let Some(stored) = store::credential_hash(db, account_id).ok().flatten() else {
-        return Err(UserError {
-            status: 403,
-            code: "forbidden",
-            message: "Current password is incorrect".into(),
-        });
+    let failed = || UserError::invalid("The password could not be stored");
+    let invalid_current = || UserError {
+        status: 403,
+        code: "forbidden",
+        message: "Current password is incorrect".into(),
     };
-    if !crypto::verify_password(current, &stored) {
-        return Err(UserError {
-            status: 403,
-            code: "forbidden",
-            message: "Current password is incorrect".into(),
-        });
-    }
-    let hash = crypto::hash_password(new_password)
-        .map_err(|_| UserError::invalid("The password could not be stored"))?;
+    let stored = store::credential_hash(db, account_id).map_err(|_| failed())?;
+    let Some(stored) = stored.filter(|hash| crypto::verify_password(current, hash)) else {
+        crate::access::record_audit(
+            db,
+            Some(account_id),
+            crate::access::ActorVia::Session,
+            "system",
+            "account.change-password",
+            "denied",
+        )
+        .map_err(|_| failed())?;
+        return Err(invalid_current());
+    };
+    let hash = crypto::hash_password(new_password).map_err(|_| failed())?;
     let tx = db
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(|_| UserError::invalid("The password could not be stored"))?;
-    tx.execute(
-        "UPDATE FW_Credential SET password_hash=?1 WHERE account_id=?2",
-        params![hash, account_id],
-    )
-    .map_err(|_| UserError::invalid("The password could not be stored"))?;
+        .map_err(|_| failed())?;
+    let updated = tx
+        .execute(
+            "UPDATE FW_Credential SET password_hash=?1
+         WHERE account_id=?2 AND password_hash=?3
+         AND EXISTS (SELECT 1 FROM FW_Account WHERE id=?2 AND enabled=1)",
+            params![hash, account_id, stored],
+        )
+        .map_err(|_| failed())?;
+    if updated != 1 {
+        crate::access::record_audit(
+            &tx,
+            Some(account_id),
+            crate::access::ActorVia::Session,
+            "system",
+            "account.change-password",
+            "denied",
+        )
+        .map_err(|_| failed())?;
+        tx.commit().map_err(|_| failed())?;
+        return Err(invalid_current());
+    }
     if let Some(token) = keep_session_token {
         tx.execute(
             "DELETE FROM FW_Session WHERE account_id=?1 AND token_hash!=?2",
             params![account_id, crypto::digest_token(token)],
         )
-        .ok();
+        .map_err(|_| failed())?;
     } else {
-        store::delete_account_sessions(&tx, account_id).ok();
+        store::delete_account_sessions(&tx, account_id).map_err(|_| failed())?;
     }
-    tx.commit()
-        .map_err(|_| UserError::invalid("The password could not be stored"))?;
     crate::access::record_audit(
-        db,
+        &tx,
         Some(account_id),
         crate::access::ActorVia::Session,
         "system",
         "account.change-password",
         "success",
     )
-    .map_err(|_| UserError::invalid("The password could not be stored"))?;
+    .map_err(|_| failed())?;
+    tx.commit().map_err(|_| failed())?;
     Ok(())
 }
 

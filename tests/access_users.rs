@@ -402,6 +402,12 @@ async fn owner_cannot_be_disabled_and_password_change_always_works() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{changed}");
+    let db = rusqlite::Connection::open(h.dir.join("web.db")).unwrap();
+    let audited: i64 = db.query_row(
+        "SELECT count(*) FROM FW_Audit WHERE operation='account.change-password' AND outcome='success'",
+        [], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(audited, 1);
 }
 
 #[tokio::test]
