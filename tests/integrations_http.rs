@@ -286,3 +286,55 @@ async fn a_non_http_scheme_is_refused_before_any_connection() {
     assert_eq!(refused.status, StatusCode::INTERNAL_SERVER_ERROR);
     assert!(!String::from_utf8_lossy(&refused.body).contains("passwd"));
 }
+
+#[tokio::test]
+async fn a_non_success_status_is_returned_as_data() {
+    let web = fake_web(vec![format!(
+        "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: 4\r\nConnection: close\r\n\r\nmiss"
+    )
+    .into_bytes()]);
+    serve_as("missing.example.test", &web);
+    let (_dir, app, owner) = owner_site("http-status").await;
+    publish(&app, &owner, fetch_function()).await;
+    let url = format!("http://missing.example.test:{}/", web.address.port());
+    let reply = fetch(&app, &owner, json!({"url": url})).await;
+    assert_eq!(
+        reply.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    assert_eq!(reply.json()["status"], 404);
+    assert_eq!(reply.json()["text"], "miss");
+}
+
+#[tokio::test]
+async fn ip_literal_forms_that_name_loopback_are_refused() {
+    let (_dir, app, owner) = owner_site("http-ip-forms").await;
+    publish(&app, &owner, fetch_function()).await;
+    for url in [
+        "http://2130706433/",
+        "http://0x7f.1/",
+        "http://[::ffff:7f00:1]/",
+        "http://127.0.0.1/",
+    ] {
+        let reply = fetch(&app, &owner, json!({"url": url})).await;
+        assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR, "{url}");
+    }
+}
+
+#[tokio::test]
+async fn redirects_stop_after_five_hops() {
+    let web = fake_web(vec![redirect("/again"); 6]);
+    serve_as("loop.example.test", &web);
+    let (_dir, app, owner) = owner_site("http-hops").await;
+    publish(&app, &owner, fetch_function()).await;
+    let url = format!("http://loop.example.test:{}/", web.address.port());
+    let reply = fetch(&app, &owner, json!({"url": url})).await;
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        web.heads.lock().unwrap().len(),
+        6,
+        "the sixth redirect is the last request"
+    );
+}

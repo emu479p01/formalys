@@ -317,3 +317,23 @@ async fn a_script_send_over_fifty_recipients_or_one_mebibyte_is_refused_before_c
     );
     assert!(!server.sent_mail(), "a refused message reached the server");
 }
+
+#[tokio::test]
+async fn a_script_send_without_settings_reports_failure_and_leaks_nothing() {
+    let (_dir, app, owner) = owner_site("smtp-unconfigured").await;
+    publish(&app, &owner, mail_function()).await;
+    let reply = call(
+        &app,
+        &owner,
+        "SALES_Mail",
+        json!({"to": "recipient@example.test"}),
+    )
+    .await;
+    assert_eq!(
+        reply.json()["sent"],
+        false,
+        "{}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    assert!(!String::from_utf8_lossy(&reply.body).contains("smtp"));
+}

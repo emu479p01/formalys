@@ -514,7 +514,13 @@ mod tests {
         ] {
             assert!(!public(ip.parse().unwrap()), "{ip}");
         }
-        for ip in ["8.8.8.8", "::ffff:8.8.8.8", "2606:4700:4700::1111"] {
+        for ip in [
+            "8.8.8.8",
+            "::ffff:8.8.8.8",
+            "2606:4700:4700::1111",
+            "93.184.216.34",
+            "172.32.0.1",
+        ] {
             assert!(public(ip.parse().unwrap()), "{ip}");
         }
     }
