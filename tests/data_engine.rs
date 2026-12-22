@@ -569,3 +569,220 @@ fn parse_list_query_clamps_negative_limits() {
     assert_eq!(query.limit, 0);
     assert_eq!(query.offset, 0);
 }
+
+#[tokio::test]
+async fn lookup_ids_batches_labels_and_validates_input() {
+    let h = harness();
+    seed_base(&h).await;
+    let (_, a) = send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Item",
+        Some(json!({"name":"Alpha","active":true})),
+    )
+    .await;
+    let (_, b) = send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Item",
+        Some(json!({"name":"Beta","active":true})),
+    )
+    .await;
+    let (_, _c) = send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Item",
+        Some(json!({"name":"Gamma","active":true})),
+    )
+    .await;
+    let id_a = a["id"].as_i64().unwrap();
+    let id_b = b["id"].as_i64().unwrap();
+
+    // Batch lookup returns requested existing IDs, omits missing ones
+    let (status, resp) = send(
+        &h.app,
+        "GET",
+        &format!("/api/data/SALES_Item?lookup=1&ids={id_a},{id_b},99999"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{resp}");
+    let rows = resp["data"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{resp}");
+    assert_eq!(rows[0]["id"], id_a);
+    assert_eq!(rows[0]["display"], "Alpha");
+    assert_eq!(rows[1]["id"], id_b);
+    assert_eq!(rows[1]["display"], "Beta");
+
+    // Empty ids returns empty array
+    let (status, empty) = send(&h.app, "GET", "/api/data/SALES_Item?lookup=1&ids=", None).await;
+    assert_eq!(status, StatusCode::OK, "{empty}");
+    assert_eq!(empty["data"].as_array().unwrap().len(), 0);
+
+    // Non-whole / negative / non-numeric ids return 422
+    for bad in ["abc", "1,abc", "1.5", "-1", "0", "1,,2"] {
+        let (status, err) = send(
+            &h.app,
+            "GET",
+            &format!("/api/data/SALES_Item?lookup=1&ids={bad}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "ids={bad} got {status}: {err}"
+        );
+    }
+
+    // Over 200 ids returns 422
+    let too_many = (1..=201)
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let (status, err) = send(
+        &h.app,
+        "GET",
+        &format!("/api/data/SALES_Item?lookup=1&ids={too_many}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+
+    // Exactly 200 ids is accepted
+    let exactly_200 = (1..=200)
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let (status, ok200) = send(
+        &h.app,
+        "GET",
+        &format!("/api/data/SALES_Item?lookup=1&ids={exactly_200}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{ok200}");
+    assert_eq!(ok200["data"].as_array().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn lookup_ids_never_leaks_encrypted_fields() {
+    let h = harness();
+    seed_base(&h).await;
+    let (status, created_tbl) = send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(json!({
+            "kind": "table",
+            "name": "SALES_SecretOnly",
+            "app": "sales",
+            "model": "Custom",
+            "layer": "CUS",
+            "fields": [
+                {"name": "secret", "type": "string", "encrypted": true}
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created_tbl}");
+    let (status, row) = send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_SecretOnly",
+        Some(json!({"secret": "top-secret-value"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{row}");
+    let id = row["id"].as_i64().unwrap();
+    let (status, resp) = send(
+        &h.app,
+        "GET",
+        &format!("/api/data/SALES_SecretOnly?lookup=1&ids={id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{resp}");
+    let text = resp.to_string();
+    assert!(!text.contains("top-secret-value"), "leaked secret: {text}");
+    assert_eq!(resp["data"][0]["id"], id);
+    assert_eq!(resp["data"][0]["display"], "");
+}
+
+#[tokio::test]
+async fn lookup_ids_enforces_row_scope() {
+    use formalys::data::{DataOp, DataPolicy, open_crypto};
+    struct ScopedGrants;
+    impl formalys::data::Grants for ScopedGrants {
+        fn app_grant(
+            &self,
+            _db: &Connection,
+            _account_id: i64,
+            _app: &str,
+        ) -> formalys::access::AppGrant {
+            formalys::access::AppGrant {
+                open: true,
+                customize: false,
+            }
+        }
+        fn object_privilege(
+            &self,
+            _db: &Connection,
+            _account_id: i64,
+            _table: &str,
+            _op: DataOp,
+        ) -> bool {
+            true
+        }
+        fn row_scope(
+            &self,
+            _db: &Connection,
+            _account_id: i64,
+            _table: &str,
+        ) -> Option<(String, String)> {
+            Some(("category".into(), "A".into()))
+        }
+    }
+
+    let h = harness();
+    seed_base(&h).await;
+    let (_, r1) = send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Item",
+        Some(json!({"name":"Allowed","category":"A","active":true})),
+    )
+    .await;
+    let (_, r2) = send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Item",
+        Some(json!({"name":"Hidden","category":"B","active":true})),
+    )
+    .await;
+    let id1 = r1["id"].as_i64().unwrap();
+    let id2 = r2["id"].as_i64().unwrap();
+
+    let mut db = Connection::open(h.dir.join("web.db")).unwrap();
+    let tx = db.transaction().unwrap();
+    let registry = formalys::data::live_registry(&h.dir, &tx).unwrap();
+    let crypto = open_crypto(&h.dir, &tx).unwrap();
+    let scoped_grants = ScopedGrants;
+    let scoped_policy = DataPolicy {
+        environment: Environment::Dev,
+        owner: false,
+        account_id: 2,
+        email: "member@example.test",
+        via: formalys::access::ActorVia::Session,
+        grants: &scoped_grants,
+    };
+    let scoped_engine = Engine::new(&tx, &registry, &scoped_policy, &crypto);
+    let mut params = HashMap::new();
+    params.insert("lookup".into(), "1".into());
+    params.insert("ids".into(), format!("{id1},{id2}"));
+    let resp = scoped_engine.list_response("SALES_Item", &params).unwrap();
+    let rows = resp["data"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{resp}");
+    assert_eq!(rows[0]["id"], id1);
+    assert_eq!(rows[0]["display"], "Allowed");
+}
