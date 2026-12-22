@@ -5,7 +5,6 @@ pub mod data;
 pub mod http;
 pub mod js;
 pub mod meta;
-#[path = "web/origin.rs"]
 pub mod origin;
 pub mod output;
 mod package;

@@ -121,6 +121,9 @@ impl<'a> ScriptHooks<'a> {
         // Only business fields come back from a script. The engine generates
         // identifiers, actor metadata and versions itself.
         for field in &table_meta.fields {
+            if field.is_encrypted() && changed.get(&field.name).is_some_and(|v| !v.is_null()) {
+                return Err(DataError::Forbidden);
+            }
             if !field.is_encrypted()
                 && let Some(value) = changed.get(&field.name)
             {

@@ -82,10 +82,7 @@ export const PART2_FEATURE_ROUTES = Object.freeze({
  * Single list of Part 2 features that are not built on this branch yet.
  * Empty this list once branch w2 is merged and its routes are `built(...)` in src/access/classes.rs.
  */
-export const UNBUILT_PART2_FEATURES = Object.freeze([
-  'charts',
-  'reportPdf',
-]);
+export const UNBUILT_PART2_FEATURES = Object.freeze([]);
 
 export function isPart2FeatureBuilt(feature) {
   return !UNBUILT_PART2_FEATURES.includes(feature);

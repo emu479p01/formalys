@@ -167,7 +167,8 @@ async fn an_installed_font_is_checked_listed_served_printed_and_removed() {
         "report",
         "ERP_FontReport",
         json!({"dataSource":"ERP_CustTable","defaultFont":"Sample","bands":[{"kind":"detail","height":20,
-            "elements":[{"id":"n","type":"field","x":0,"y":0,"width":200,"height":16,"field":"accountNum"}]}]}),
+            "elements":[{"id":"n","type":"field","x":0,"y":0,"width":200,"height":16,"field":"accountNum"},
+                {"id":"t","type":"text","x":200,"y":0,"width":200,"height":16,"text":"สวัสดี"}]}]}),
     ))
     .await;
     seed(&h).await;

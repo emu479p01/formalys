@@ -12,7 +12,10 @@ from pathlib import Path
 
 OWNER_EMAIL = "owner@example.test"
 OWNER_PASSWORD = "OwnerPassphrase123!"
-DEFAULT_BIN = "/home/dbvadmin/.local/share/formalys-build/target-w3/debug/formalys-web"
+DEFAULT_BIN = str(
+    Path(os.environ.get("CARGO_TARGET_DIR", Path(__file__).resolve().parents[2] / "target"))
+    / "debug/formalys-web"
+)
 
 
 def find_web_binary() -> str:

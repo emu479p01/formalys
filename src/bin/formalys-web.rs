@@ -1,7 +1,3 @@
-#[cfg(debug_assertions)]
-#[path = "../web/mod.rs"]
-mod web;
-
 fn main() -> std::process::ExitCode {
     // Enter the isolated worker before Tokio creates any runtime threads.
     if std::env::args_os()
@@ -37,26 +33,8 @@ async fn run_server() -> std::process::ExitCode {
             }
         };
     }
-    #[cfg(debug_assertions)]
-    {
-        match web::run(&args).await {
-            Ok(()) => std::process::ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("{}", e.1);
-                if e.1.starts_with("FORMALYS_ACTIVATION_FD") {
-                    std::process::ExitCode::from(2)
-                } else {
-                    std::process::ExitCode::FAILURE
-                }
-            }
-        }
-    }
-
-    #[cfg(not(debug_assertions))]
-    {
-        eprintln!("usage: formalys-web --about | --update-protocol | instance ...");
-        std::process::ExitCode::from(2)
-    }
+    eprintln!("usage: formalys-web --about | --update-protocol | instance ...");
+    std::process::ExitCode::from(2)
 }
 
 fn about_json() -> String {

@@ -35,7 +35,8 @@ async fn boundary(State(state): State<AppState>, req: Request, next: Next) -> Re
         }
     };
     let headers = response.headers_mut();
-    if api {
+    // The font files set their own private lifetime.
+    if api && !headers.contains_key(header::CACHE_CONTROL) {
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
     headers.insert(

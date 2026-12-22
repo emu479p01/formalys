@@ -400,7 +400,6 @@ async fn permission_matrix_matches_the_expected_table() {
                         denial_status(persona, action),
                         "{persona} {action} {app_name} => {body}"
                     ),
-                    Expect::Pending => unreachable!(),
                 }
             }
         }

@@ -126,6 +126,16 @@ const ROWS: &[(&str, &str, &str)] = &[
         "INSERT INTO FW_Credential VALUES(2,'h')",
     ),
     (
+        "FW_FunctionSecretField",
+        "granted_by",
+        "INSERT INTO FW_FunctionSecretField(function_name, table_name, field_name, granted_by) VALUES('f','t','s',2)",
+    ),
+    (
+        "FW_NavigationItem",
+        "account_id",
+        "INSERT INTO FW_NavigationItem(account_id, menu_name, item_id) VALUES(2,'m','i')",
+    ),
+    (
         "FW_Identity",
         "account_id",
         "INSERT INTO FW_Identity VALUES(1,2,'i','s','two@example.test','oidc')",
@@ -164,6 +174,11 @@ const ROWS: &[(&str, &str, &str)] = &[
         "FW_UserRole",
         "account_id",
         "INSERT INTO FW_UserRole VALUES(2,'r')",
+    ),
+    (
+        "FW_ViewToken",
+        "account_id",
+        "INSERT INTO FW_ViewToken(name, tokenHash, account_id, createdBy) VALUES('t',zeroblob(32),2,'two@example.test')",
     ),
 ];
 

@@ -1,6 +1,6 @@
 /**
  * System Settings -> Updates (P10 #7).
- * Matches docs/web-contract.md 0.32 update routes:
+ * Matches the update routes in src/http/routes/updates.rs:
  *  - X-Formalys-Update-Id header: SECONDS-HEX (Unix seconds + 32 lowercase hex chars)
  *  - POST /api/updates/apply:    { version, if_current, confirm: true }
  *  - POST /api/updates/rollback: { version, if_current, confirm: true }
@@ -43,7 +43,7 @@ function normalizeStagedEntry(entry) {
 }
 
 /**
- * Reads the runner's exact UpdateStatus shape from src/web/updates.rs
+ * Reads the runner's exact UpdateStatus shape from src/http/routes/updates.rs
  * (`previous: Option<{version, source, eligible}>`, `staged: [{version, source, eligible}]`).
  */
 export function normalizeUpdateStatus(statusData) {

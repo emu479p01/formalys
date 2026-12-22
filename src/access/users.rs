@@ -294,6 +294,10 @@ pub fn delete_user(db: &Connection, id: i64) -> Result<(), UserError> {
         "DELETE FROM FW_SsoLinkAllow WHERE account_id=?1",
         "DELETE FROM FW_LinkIntent WHERE account_id=?1",
         "DELETE FROM FW_Invite WHERE created_by=?1",
+        "DELETE FROM FW_NavigationItem WHERE account_id=?1",
+        "DELETE FROM FW_ViewToken WHERE account_id=?1",
+        // The grant stays; the present Master Admin answers for it.
+        "UPDATE FW_FunctionSecretField SET granted_by=(SELECT account_id FROM FW_InstanceOwner) WHERE granted_by=?1",
     ] {
         db.execute(statement, [id])
             .map_err(|_| UserError::invalid("The account could not be deleted"))?;

@@ -228,7 +228,7 @@ fn an_installed_face_is_used_by_the_name_the_layout_gives() {
     );
 
     let report = json!({"name":"R","defaultFont":"Sample","bands":[{"kind":"detail","height":20,
-        "elements":[{"id":"t","type":"text","x":0,"y":0,"width":200,"height":16,"text":"Hello"}]}]});
+        "elements":[{"id":"t","type":"text","x":0,"y":0,"width":200,"height":16,"text":"สวัสดี"}]}]});
     let mut report: Report = serde_json::from_value(report).unwrap();
     report.fonts.insert(
         "Sample".into(),

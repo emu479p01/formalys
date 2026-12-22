@@ -445,12 +445,15 @@ fn is_font(data: &[u8]) -> bool {
     (data.starts_with(&[0, 1, 0, 0]) || data.starts_with(b"OTTO")) && usable_face(data)
 }
 
+/// Variant name, source address and font bytes.
+type VariantFile = (&'static str, String, Vec<u8>);
+
 /// Downloads the four variants of one family and checks each before any is stored.
 fn download(
     source: &dyn FontSource,
     key: &str,
     family: &str,
-) -> ApiResult<(CatalogFont, Vec<(&'static str, String, Vec<u8>)>)> {
+) -> ApiResult<(CatalogFont, Vec<VariantFile>)> {
     let item = fetch_catalog(source, key)?
         .into_iter()
         .find(|font| font.family == family)

@@ -90,7 +90,7 @@ docker compose -p formalys-home run --rm --no-deps formalys recover formalys-202
 
 ## Upgrade to schema 7 (0.17)
 
-Stop every older server and keep a private offline backup first. A 0.17 server then upgrades a schema 6 database in place, in one transaction, to bind field identities and record values to durable field IDs. No record, form revision, catalog setting, key or grant changes. Keep the backup as the rollback point. Never run 0.16 on the upgraded file. The full rules, including what the upgrade does not promise for earlier form history, are in [stable-field-ids.md](stable-field-ids.md).
+Stop every older server and keep a private offline backup first. A 0.17 server then upgrades a schema 6 database in place, in one transaction, to bind field identities and record values to durable field IDs. No record, form revision, catalog setting, key or grant changes. Keep the backup as the rollback point. Never run 0.16 on the upgraded file.
 
 Use the 0.16 kit to verify or recover a pre-upgrade schema 6 backup. To recover one with 0.17, first recover it with the 0.16 kit, activate the recovered copy, and then start 0.17 so that it upgrades.
 

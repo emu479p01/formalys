@@ -440,13 +440,6 @@ const ROUTES: &[RouteDecl] = &[
         "/api/system/integrations/smtp/test",
         AccessClass::Owner,
     ),
-    pending("GET", "/api/navigation/preferences", AccessClass::SignedIn),
-    pending("POST", "/api/navigation/recent", AccessClass::SignedIn),
-    pending(
-        "PUT",
-        "/api/navigation/favorites/{menuName}/{itemId}",
-        AccessClass::SignedIn,
-    ),
     pending("GET", "/api/system/update/latest", AccessClass::Owner),
     pending("GET", "/api/system/update/status", AccessClass::Owner),
     pending("POST", "/api/system/update", AccessClass::Owner),

@@ -243,6 +243,7 @@ impl Engine<'_> {
     }
 
     /// Records a packed line whose top left corner is `(x, y)` in a box `room` wide.
+    #[allow(clippy::too_many_arguments)]
     fn place(
         &mut self,
         page: usize,

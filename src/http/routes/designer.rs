@@ -1205,7 +1205,11 @@ async fn validate_change_set(
 /// A change of code, or a removal, of a function that holds named encrypted
 /// fields is high risk. The warning names the fields, so the reviewer sees what
 /// the function may reach. Package imports go through the same preview.
-fn mark_secret_functions(db: &Connection, preview: &mut meta::ChangeSetPreview) -> ApiResult<()> {
+fn mark_secret_functions(
+    db: &Connection,
+    preview: &mut meta::ChangeSetPreview,
+    owner: bool,
+) -> ApiResult<()> {
     for diff in preview.diff.iter_mut() {
         if diff.kind != "function" || diff.op == "create" {
             continue;
@@ -1216,6 +1220,10 @@ fn mark_secret_functions(db: &Connection, preview: &mut meta::ChangeSetPreview) 
             continue;
         }
         diff.high_risk = Some(true);
+        // Only the Master Admin may learn which fields were named.
+        if !owner {
+            continue;
+        }
         let names: Vec<String> = grants
             .iter()
             .map(|(table, field, _)| format!("{table}.{field}"))
@@ -1264,7 +1272,6 @@ pub(super) fn preview_for(
     if owner_only_diff(&stored, &preview.candidate_artifacts) && !caller.is_owner {
         return Err(refusal(db, caller, None));
     }
-    mark_secret_functions(db, &mut preview)?;
     if preview.valid || caller.is_owner {
         preview.warnings = read.change_set_warnings(preview.warnings, &preview.candidate_artifacts);
     } else {
@@ -1286,6 +1293,7 @@ pub(super) fn preview_for(
             });
         }
     }
+    mark_secret_functions(db, &mut preview, caller.is_owner)?;
     if !preview.valid {
         return Ok((
             StatusCode::UNPROCESSABLE_ENTITY,

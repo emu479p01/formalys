@@ -64,6 +64,9 @@ impl From<OutputError> for ApiError {
                 ApiError::not_found()
             }
             OutputError::Data(DataError::Invalid(message)) => unprocessable(message),
+            OutputError::Data(DataError::License(message)) => {
+                ApiError::new(StatusCode::FORBIDDEN, "APP_LICENSE_READ_ONLY", message)
+            }
             OutputError::Data(DataError::BadRequest(message)) => {
                 ApiError::invalid("invalid", message)
             }

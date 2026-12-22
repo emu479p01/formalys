@@ -281,6 +281,7 @@ async fn view_filters_bind_every_field_type() {
     let one = |reference: &str, operator: &str, value: Value| json!({"ref":reference,"operator":operator,"value":value});
     let param = |name: &str| json!({"parameter":name});
     let declare = |name: &str, kind: &str| json!([{"name":name,"type":kind}]);
+    #[allow(clippy::type_complexity)]
     #[rustfmt::skip]
     let cases: Vec<(&str, Vec<Value>, Value, &str, &[&str])> = vec![
         ("StringEq", vec![one("t.code","eq",json!("A"))], json!([]), "", &["A"]),

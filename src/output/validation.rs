@@ -107,8 +107,6 @@ fn scan(state: &AppState, caller: &Caller, registry: Arc<Registry>) -> ApiResult
     }
     let mut random = [0u8; 16];
     getrandom::fill(&mut random).map_err(|_| ApiError::internal())?;
-    drop(policy);
-    drop(grants);
     Ok(Scan {
         registry,
         started,
