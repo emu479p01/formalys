@@ -2183,7 +2183,7 @@ pub fn start_background(state: &AppState) {
     });
 }
 
-async fn scheduled_pass(state: &AppState) {
+pub async fn scheduled_pass(state: &AppState) {
     let db_state = state.clone();
     let now = files::now_secs();
     let due = state
@@ -2205,16 +2205,34 @@ async fn scheduled_pass(state: &AppState) {
                     loaded.filter(|_| registry.data_entity(&name).is_some())
                     && crate::data::archive::run_due(&policy, last, now)
                 {
-                    out.push(name);
+                    // The schedule runs for the account that last saved it.
+                    let grantor: String = db
+                        .query_row(
+                            "SELECT modifiedBy FROM FW_ArchivePolicy WHERE entityName = ?1",
+                            rusqlite::params![name],
+                            |row| row.get(0),
+                        )
+                        .map_err(|_| ApiError::internal())?;
+                    out.push((name, grantor));
                 }
             }
             Ok(out)
         })
         .await
         .unwrap_or_default();
-    for entity in due {
-        let _ = run_entity(state, &entity, "archive-scheduler").await;
+    for (entity, grantor) in due {
+        let _ = run_entity(state, &entity, "archive-scheduler", &grantor).await;
     }
+}
+
+/// One scheduled run of an entity, for the account `grantor` that set its schedule. The
+/// grantor's rights are read again inside each archiving transaction.
+pub async fn run_scheduled_entity(
+    state: &AppState,
+    entity: &str,
+    grantor: &str,
+) -> ApiResult<Value> {
+    run_entity(state, entity, "archive-scheduler", grantor).await
 }
 
 fn archive_entity_check(registry: &crate::meta::Registry, name: &str) -> ApiResult<()> {
@@ -2397,7 +2415,7 @@ async fn run_policy(
     Path(entity): Path<String>,
 ) -> ApiResult<Json<Value>> {
     let actor = caller.email.clone();
-    run_entity(&state, &entity, &actor).await.map(Json)
+    run_entity(&state, &entity, &actor, &actor).await.map(Json)
 }
 
 /// Releases the entity's run slot on drop, whatever the outcome.
@@ -2413,7 +2431,12 @@ impl Drop for RunSlot {
 
 /// One archive run for an entity: a single batch of the oldest eligible documents.
 /// Each document is archived in its own short transaction. Failures are collected.
-async fn run_entity(state: &AppState, entity: &str, actor: &str) -> ApiResult<Value> {
+async fn run_entity(
+    state: &AppState,
+    entity: &str,
+    actor: &str,
+    grantor: &str,
+) -> ApiResult<Value> {
     let claim = entity.to_string();
     let who = actor.to_string();
     let db_state = state.clone();
@@ -2458,27 +2481,41 @@ async fn run_entity(state: &AppState, entity: &str, actor: &str) -> ApiResult<Va
     for id in &ids {
         let policy_copy = policy.clone();
         let who = actor.to_string();
+        let grantor_copy = grantor.to_string();
         let state_dir = state.instance.state_dir.clone();
         let id = *id;
         let outcome = state
             .db(move |db| {
-                crate::data::archive::archive_one(
+                Ok(crate::data::archive::archive_one(
                     db,
                     &state_dir,
                     &policy_copy,
                     id,
                     &who,
+                    &grantor_copy,
                     files::now_secs(),
-                )
-                .map_err(map_error)
+                ))
             })
             .await;
         match outcome {
-            Ok(crate::data::archive::Outcome::Archived) => archived += 1,
-            Ok(crate::data::archive::Outcome::Skipped) => skipped += 1,
-            Ok(crate::data::archive::Outcome::Failed(key, error)) => {
+            Ok(Ok(crate::data::archive::Outcome::Archived)) => archived += 1,
+            Ok(Ok(crate::data::archive::Outcome::Skipped)) => skipped += 1,
+            Ok(Ok(crate::data::archive::Outcome::Failed(key, error))) => {
                 failed += 1;
                 errors.push(json!({"key": key, "error": error}));
+            }
+            Ok(Err(DataError::Forbidden)) => {
+                // The grantor lost the rights: nothing else in this run may archive.
+                failed += 1;
+                errors.push(
+                    json!({"error": "The schedule's account no longer has the rights to archive"}),
+                );
+                break;
+            }
+            Ok(Err(error)) => {
+                failed += 1;
+                let error = map_error(error);
+                errors.push(json!({"key": id.to_string(), "error": error.message}));
             }
             Err(error) => {
                 failed += 1;

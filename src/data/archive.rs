@@ -477,6 +477,7 @@ pub fn archive_one(
     policy: &Policy,
     id: i64,
     actor: &str,
+    grantor: &str,
     now: i64,
 ) -> Result<Outcome, DataError> {
     let registry = crate::data::live_registry(state_dir, db).map_err(|_| DataError::Internal)?;
@@ -628,6 +629,10 @@ pub fn archive_one(
     write_atomic(&path, &bytes)?;
 
     let result = crate::data::in_transaction(db, |conn| {
+        // The grantor's rights are read again in the same transaction that writes.
+        if !grantor_may_archive(conn, grantor)? {
+            return Err(DataError::Forbidden);
+        }
         // Re-read and compare the fingerprint inside the transaction.
         let current = row_map(conn, &def.root, id)?;
         if current.as_ref() != Some(&root_row) {
@@ -1064,4 +1069,20 @@ pub fn filesystem(path: &Path) -> Option<(u64, u64)> {
 #[cfg(not(unix))]
 pub fn filesystem(_path: &Path) -> Option<(u64, u64)> {
     None
+}
+
+/// True while `email` is an enabled account that is still the Master Admin.
+pub fn grantor_may_archive(conn: &Connection, email: &str) -> Result<bool, DataError> {
+    let account: Option<(i64, i64)> = conn
+        .query_row(
+            "SELECT id, enabled FROM FW_Account WHERE email = ?1",
+            params![email],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|_| DataError::Internal)?;
+    match account {
+        Some((id, 1)) => crate::auth::store::is_owner(conn, id).map_err(|_| DataError::Internal),
+        _ => Ok(false),
+    }
 }
