@@ -227,9 +227,17 @@ const ROUTES: &[RouteDecl] = &[
     pending("GET", "/api/system/backup/export", AccessClass::Owner),
     pending("POST", "/api/system/backup/restore", AccessClass::Owner),
     pending("GET", "/api/v1/ai/schemas/artifact", AccessClass::SignedIn),
-    pending("GET", "/api/v1/ai/schemas/change-set", AccessClass::SignedIn),
+    pending(
+        "GET",
+        "/api/v1/ai/schemas/change-set",
+        AccessClass::SignedIn,
+    ),
     pending("GET", "/api/v1/ai/workspace", AccessClass::SignedIn),
-    pending("POST", "/api/v1/ai/change-sets/validate", AccessClass::SignedIn),
+    pending(
+        "POST",
+        "/api/v1/ai/change-sets/validate",
+        AccessClass::SignedIn,
+    ),
     pending("POST", "/api/v1/ai/proposals", AccessClass::SignedIn),
     pending("GET", "/api/designer/ai-proposals", AccessClass::AppDesign),
     pending(
@@ -248,7 +256,11 @@ const ROUTES: &[RouteDecl] = &[
         AccessClass::AppDesign,
     ),
     pending("GET", "/api/system/app-data", AccessClass::Owner),
-    pending("GET", "/api/system/app-data/{app}/export", AccessClass::Owner),
+    pending(
+        "GET",
+        "/api/system/app-data/{app}/export",
+        AccessClass::Owner,
+    ),
     pending(
         "POST",
         "/api/system/app-data/{app}/import/preview",
@@ -328,7 +340,11 @@ const ROUTES: &[RouteDecl] = &[
         "/api/attachments/{attachmentId}/preview",
         AccessClass::AppData,
     ),
-    pending("DELETE", "/api/attachments/{attachmentId}", AccessClass::AppData),
+    pending(
+        "DELETE",
+        "/api/attachments/{attachmentId}",
+        AccessClass::AppData,
+    ),
     pending(
         "POST",
         "/api/data-entities/{name}/import/preview",
@@ -364,7 +380,11 @@ const ROUTES: &[RouteDecl] = &[
         AccessClass::Owner,
     ),
     pending("DELETE", "/api/system/fonts/{family}", AccessClass::Owner),
-    pending("GET", "/api/fonts/{family}/{variant}", AccessClass::SignedIn),
+    pending(
+        "GET",
+        "/api/fonts/{family}/{variant}",
+        AccessClass::SignedIn,
+    ),
     pending("GET", "/api/system/integrations/smtp", AccessClass::Owner),
     pending("PUT", "/api/system/integrations/smtp", AccessClass::Owner),
     pending(
@@ -388,8 +408,16 @@ const ROUTES: &[RouteDecl] = &[
     pending("GET", "/api/system/update/status", AccessClass::Owner),
     pending("POST", "/api/system/update", AccessClass::Owner),
     pending("POST", "/api/system/backup/validate", AccessClass::Owner),
-    pending("POST", "/api/system/backup/restore/preview", AccessClass::Owner),
-    pending("GET", "/api/system/backup/restore/status", AccessClass::Owner),
+    pending(
+        "POST",
+        "/api/system/backup/restore/preview",
+        AccessClass::Owner,
+    ),
+    pending(
+        "GET",
+        "/api/system/backup/restore/status",
+        AccessClass::Owner,
+    ),
     pending(
         "GET",
         "/api/system/data-validation-report",

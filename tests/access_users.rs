@@ -910,7 +910,15 @@ async fn principle8_explain_lists_reasons_and_warnings() {
         Some(json!({"kind":"table","name":"HR_Payroll","app":"hr","model":"Custom","layer":"CUS","fields":[{"name":"amount","type":"int"}]})),
     )
     .await;
-    send(
+    let (status, body) = send(
+        &h.app,
+        "PUT",
+        "/api/designer/artifacts/app/sales",
+        Some(owner()),
+        Some(json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}],"dependsOn":["hr"]})),
+    ).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = send(
         &h.app,
         "POST",
         "/api/designer/artifacts",
@@ -918,6 +926,7 @@ async fn principle8_explain_lists_reasons_and_warnings() {
         Some(json!({"kind":"privilege","name":"SALES_Wide","app":"sales","model":"Custom","layer":"CUS","tablePermissions":[{"table":"HR_Payroll","read":true}]})),
     )
     .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
     let (_, created) = send(
         &h.app,
         "POST",
