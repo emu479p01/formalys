@@ -2,9 +2,11 @@
 use super::designer::{load_registry, may_change, preview_for, refusal, store};
 use crate::access::DesignChange;
 use crate::auth::Caller;
+use crate::auth::recheck::{Need, write_tx};
 use crate::http::error::{ApiError, ApiResult};
 use crate::http::limits::METADATA_PACKAGE;
 use crate::http::state::AppState;
+use crate::meta::license::LicenseError;
 use crate::meta::{self, AppModel, ArtifactId, PackageOrigin, metadata_revision};
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, State};
@@ -679,6 +681,10 @@ async fn apps_models(State(state): State<AppState>, caller: Caller) -> ApiResult
     state
         .db(move |db| {
             require_owner(&caller)?;
+            db.execute(
+                "INSERT INTO FW_Audit(account_id, operation, revision, outcome) VALUES(?1, 'license.read', (SELECT revision FROM FW_Revision WHERE id=1), 'success')",
+                [caller.account_id],
+            )?;
             let registry = load_registry(&db_state, db, &caller)?;
             let stored = store(&db_state).load(db)?;
             let identity = meta::license::identity(db)
@@ -689,13 +695,15 @@ async fn apps_models(State(state): State<AppState>, caller: Caller) -> ApiResult
                 .map_err(|error| ApiError::invalid("license", error.message))?;
             let blocked = meta::blocked_apps(db, &registry.loaded_apps(), meta::license::now_ms());
             let mut history_stmt = db.prepare(
-                "SELECT id, recorded_at, account_id, description, change_set_json FROM FW_ChangeSetAudit ORDER BY id DESC LIMIT 100",
+                "SELECT c.id, datetime(c.recorded_at, 'unixepoch'), coalesce(a.email, ''), c.description, c.change_set_json
+                 FROM FW_ChangeSetAudit c LEFT JOIN FW_Account a ON a.id = c.account_id
+                 ORDER BY c.id DESC LIMIT 100",
             )?;
             let history_rows = history_stmt.query_map([], |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, i64>(2)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
                     row.get::<_, Option<String>>(3)?,
                     row.get::<_, String>(4)?,
                 ))
@@ -721,7 +729,9 @@ async fn apps_models(State(state): State<AppState>, caller: Caller) -> ApiResult
                                     .and_then(|ops| ops.as_array().cloned())
                                     .is_some_and(|ops| {
                                         ops.iter().any(|op| {
-                                            op.pointer("/artifact/app").and_then(Value::as_str)
+                                            op.pointer("/artifact/app")
+                                                .or_else(|| op.get("app"))
+                                                .and_then(Value::as_str)
                                                 == Some(manifest.name.as_str())
                                                 || (op.get("kind").and_then(Value::as_str)
                                                     == Some("app")
@@ -799,6 +809,35 @@ async fn apps_models(State(state): State<AppState>, caller: Caller) -> ApiResult
         .await
 }
 
+/// One licence administration write. The owner is read again inside the
+/// transaction, and a refused licence still leaves its audit row.
+async fn license_write(
+    state: AppState,
+    caller: Caller,
+    write: impl FnOnce(&AppState, &Connection, &Caller) -> ApiResult<Result<(), LicenseError>>
+    + Send
+    + 'static,
+) -> ApiResult<Json<Value>> {
+    require_owner(&caller)?;
+    let db_state = state.clone();
+    state
+        .db(move |db| {
+            let need = Need {
+                account_id: caller.account_id,
+                owner: true,
+                session: None,
+            };
+            let tx = write_tx(&db_state.instance.state_dir, "license", db, need)?;
+            let result = write(&db_state, &tx, &caller)?;
+            tx.commit()?;
+            result.map_err(|error| {
+                ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "license", error.message)
+            })?;
+            Ok(Json(json!({ "ok": true })))
+        })
+        .await
+}
+
 #[derive(Deserialize)]
 struct CustomerBody {
     customer: Option<String>,
@@ -809,16 +848,14 @@ async fn set_customer(
     caller: Caller,
     Json(body): Json<CustomerBody>,
 ) -> ApiResult<Json<Value>> {
-    state
-        .db(move |db| {
-            require_owner(&caller)?;
-            meta::license::set_customer(db, body.customer.as_deref().unwrap_or(""), &caller.email)
-                .map_err(|error| {
-                    ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "license", error.message)
-                })?;
-            Ok(Json(json!({ "ok": true })))
-        })
-        .await
+    license_write(state, caller, move |_, db, caller| {
+        Ok(meta::license::set_customer(
+            db,
+            body.customer.as_deref().unwrap_or(""),
+            &caller.email,
+        ))
+    })
+    .await
 }
 
 #[derive(Deserialize)]
@@ -833,21 +870,15 @@ async fn trust_vendor(
     caller: Caller,
     Json(body): Json<VendorBody>,
 ) -> ApiResult<Json<Value>> {
-    state
-        .db(move |db| {
-            require_owner(&caller)?;
-            meta::license::trust(
-                db,
-                body.vendor.as_deref().unwrap_or(""),
-                body.public_key.as_deref().unwrap_or(""),
-                &caller.email,
-            )
-            .map_err(|error| {
-                ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "license", error.message)
-            })?;
-            Ok(Json(json!({ "ok": true })))
-        })
-        .await
+    license_write(state, caller, move |_, db, caller| {
+        Ok(meta::license::trust(
+            db,
+            body.vendor.as_deref().unwrap_or(""),
+            body.public_key.as_deref().unwrap_or(""),
+            &caller.email,
+        ))
+    })
+    .await
 }
 
 async fn import_license(
@@ -855,22 +886,15 @@ async fn import_license(
     caller: Caller,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
-    let db_state = state.clone();
-    state
-        .db(move |db| {
-            require_owner(&caller)?;
-            let registry = load_registry(&db_state, db, &caller)?;
-            meta::license::install(
-                db,
-                &body,
-                &caller.email,
-                &registry.loaded_apps(),
-                meta::license::now_ms(),
-            )
-            .map_err(|error| {
-                ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "license", error.message)
-            })?;
-            Ok(Json(json!({ "ok": true })))
-        })
-        .await
+    license_write(state, caller, move |state, db, caller| {
+        let registry = load_registry(state, db, caller)?;
+        Ok(meta::license::install(
+            db,
+            &body,
+            &caller.email,
+            &registry.loaded_apps(),
+            meta::license::now_ms(),
+        ))
+    })
+    .await
 }

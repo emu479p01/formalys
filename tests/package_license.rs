@@ -123,6 +123,7 @@ fn node_sign(payload: &Value) -> (String, Value) {
 const { generateKeyPairSync, sign } = require('crypto');
 const fs = require('fs');
 const payload = JSON.parse(fs.readFileSync(process.argv[1], 'utf8'));
+if (payload.expiresAt === 'soon') payload.expiresAt = new Date(Date.now() + 4000).toISOString();
 const pair = generateKeyPairSync('ed25519');
 const bytes = Buffer.from(JSON.stringify(Object.fromEntries(Object.entries(payload).sort(([a],[b]) => a.localeCompare(b)))));
 const signature = sign(null, bytes, pair.privateKey).toString('base64');
@@ -288,20 +289,12 @@ async fn licence_import_rejects_tampering_wrong_customer_and_expiry() {
             next[key] = value.clone();
         }
         let (_, resigned) = node_sign(&next);
-        let signed = if change.get("vendor").is_some() {
-            // Re-sign with the trusted key so the failure is the vendor mismatch, not the signature.
-            let dir = std::env::temp_dir();
-            let _ = dir;
-            resigned
-        } else {
-            resigned
-        };
         let (status, body) = send(
             &h.app,
             "POST",
             "/api/system/licenses/import",
             Some(owner()),
-            Some(signed),
+            Some(resigned),
         )
         .await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{change} {body}");
@@ -427,4 +420,162 @@ fn licence_bytes_sort_payload_keys() {
     assert!(text.starts_with("{\"app\":"));
     assert!(formalys::meta::license::parse_utc_ms("2020-01-01T00:00:00.000Z").is_some());
     assert!(formalys::meta::license::parse_utc_ms("2020-01-01T00:00:00").is_none());
+}
+
+/// Trust a vendor and return a signed licence for `app` that ends at `until`.
+async fn signed_licence(h: &Harness, sequence: i64, until: &str) -> (String, Value) {
+    let (status, overview) = send(
+        &h.app,
+        "GET",
+        "/api/system/apps-models",
+        Some(owner()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{overview}");
+    let payload = json!({
+        "version": 1, "vendor": "seller", "customer": "buyer",
+        "installationId": overview["identity"]["installationId"],
+        "app": "licensed", "model": "Addon", "sequence": sequence,
+        "notBefore": "2020-01-01T00:00:00.000Z", "expiresAt": until,
+        // Keys that JavaScript and byte order sort differently.
+        "Zone": "north", "seats": 2.5, "10": "ten", "2": "two"
+    });
+    node_sign(&payload)
+}
+
+async fn register(h: &Harness, public_key: &str) {
+    for (method, path, body) in [
+        (
+            "PUT",
+            "/api/system/licenses/customer",
+            json!({"customer":"buyer"}),
+        ),
+        (
+            "POST",
+            "/api/system/licenses/vendors",
+            json!({"vendor":"seller","publicKey": public_key}),
+        ),
+    ] {
+        let (status, body) = send(&h.app, method, path, Some(owner()), Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+}
+
+async fn create_row(h: &Harness, table: &str, caller: Caller) -> (StatusCode, Value) {
+    let path = format!("/api/data/{table}");
+    send(
+        &h.app,
+        "POST",
+        &path,
+        Some(caller),
+        Some(json!({"name":"row"})),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_licence_blocks_data_writes_and_dependents_but_never_reads() {
+    let h = harness();
+    seed_licensed(&h).await;
+    for artifact in [
+        json!({"kind":"app","name":"addon","dependsOn":["licensed"],"models":[{"name":"Core","layer":"CUS"}]}),
+        json!({"kind":"table","name":"ADDON_Row","app":"addon","model":"Core","layer":"CUS","fields":[{"name":"name","type":"string"}]}),
+    ] {
+        let (status, body) = send(
+            &h.app,
+            "POST",
+            "/api/designer/artifacts",
+            Some(owner()),
+            Some(artifact),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+    for table in ["LICENSED_Row", "ADDON_Row"] {
+        let (status, body) = create_row(&h, table, owner()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(body["code"], "APP_LICENSE_READ_ONLY", "{body}");
+        let path = format!("/api/data/{table}");
+        let (status, _) = send(&h.app, "GET", &path, Some(owner()), None).await;
+        assert_eq!(status, StatusCode::OK);
+        // Someone who may not write learns nothing about the licence.
+        let (status, body) = create_row(&h, table, member()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    }
+
+    let (public_key, signed) = signed_licence(&h, 1, "soon").await;
+    register(&h, &public_key).await;
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/system/licenses/import",
+        Some(owner()),
+        Some(signed),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for table in ["LICENSED_Row", "ADDON_Row"] {
+        let (status, body) = create_row(&h, table, owner()).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+
+    // A licence that ends keeps the rows and stops the writes.
+    tokio::time::sleep(std::time::Duration::from_millis(4_100)).await;
+    let (status, body) = create_row(&h, "LICENSED_Row", owner()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(
+        body["error"].as_str().unwrap().contains("expired"),
+        "{body}"
+    );
+    let (_, rows) = send(&h.app, "GET", "/api/data/LICENSED_Row", Some(owner()), None).await;
+    assert!(rows.to_string().contains("row"), "{rows}");
+}
+
+#[tokio::test]
+async fn a_former_owner_cannot_finish_a_licence_write() {
+    let h = harness();
+    formalys::auth::recheck::seam::set(&h.dir, |point, db| {
+        if point == "license" {
+            db.execute("UPDATE FW_InstanceOwner SET account_id=2", [])
+                .unwrap();
+        }
+    });
+    let (status, _) = send(
+        &h.app,
+        "PUT",
+        "/api/system/licenses/customer",
+        Some(owner()),
+        Some(json!({"customer":"buyer"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let rows: i64 = rusqlite::Connection::open(h.dir.join("web.db"))
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM FW_LicenseIdentity WHERE customer='buyer'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 0);
+}
+
+#[tokio::test]
+async fn only_a_pem_ed25519_key_is_trusted() {
+    let h = harness();
+    for key in [
+        "not a key",
+        "MCowBQYDK2VwAyEAGb9ECWmEzf6FQbrBZ9w7lshQhqowtrbLDFw4rXAxZuE=",
+    ] {
+        let (status, body) = send(
+            &h.app,
+            "POST",
+            "/api/system/licenses/vendors",
+            Some(owner()),
+            Some(json!({"vendor":"seller","publicKey": key})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    }
 }
