@@ -4,20 +4,23 @@ use crate::{
     access::{self, DesignChange},
     ai::{
         bearer::{self, Bearer},
+        mcp::{self, Tool},
         proposals::{self, Proposal},
         tokens::{self, CreateToken},
     },
     auth::{self, Caller, SessionBinding, client_address::ClientAddress},
     http::{
         error::{ApiError, ApiResult},
+        guard,
         state::AppState,
     },
     meta,
 };
 use axum::{
     Extension, Json, Router,
-    extract::{DefaultBodyLimit, Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    extract::{DefaultBodyLimit, Path, Query, State, rejection::JsonRejection},
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
     routing::{delete, get, post},
 };
 use rusqlite::{Connection, TransactionBehavior};
@@ -43,8 +46,10 @@ pub fn router() -> Router<AppState> {
             post(reject_proposal),
         )
         .route("/api/designer/ai-proposals/{id}", delete(delete_proposal))
+        .route("/mcp", get(mcp_get))
         .merge(
             Router::new()
+                .route("/mcp", post(mcp_post))
                 .route("/api/v1/ai/change-sets/validate", post(validate_change_set))
                 .route("/api/v1/ai/proposals", post(propose_change_set))
                 .layer(DefaultBodyLimit::max(designer::DESIGNER_BODY)),
@@ -817,4 +822,162 @@ async fn approve_proposal(
             result
         })
         .await
+}
+
+async fn mcp_get() -> impl IntoResponse {
+    (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "POST")])
+}
+
+async fn mcp_post(
+    State(state): State<AppState>,
+    source: ClientAddress,
+    headers: HeaderMap,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Response {
+    let supported = !headers.contains_key("mcp-protocol-version")
+        || guard::single(
+            &headers,
+            header::HeaderName::from_static("mcp-protocol-version"),
+        )
+        .is_some_and(|version| mcp::PROTOCOLS.contains(&version));
+    let request = match body {
+        Ok(Json(value)) => {
+            mcp::Request::parse(value).map_err(|error| (StatusCode::BAD_REQUEST, error))
+        }
+        Err(error) => {
+            let code = if matches!(error, JsonRejection::JsonSyntaxError(_)) {
+                -32700
+            } else {
+                -32600
+            };
+            Err((
+                error.status(),
+                mcp::error(Value::Null, code, "Invalid JSON request"),
+            ))
+        }
+    };
+    let call = request
+        .as_ref()
+        .ok()
+        .filter(|request| request.method == "tools/call");
+    let tool = call
+        .and_then(|request| request.id.as_ref().and(request.params["name"].as_str()))
+        .and_then(Tool::from_name);
+    let scope = tool.filter(|tool| tool.costly()).map(Tool::scope);
+    let error_id = call.and_then(|request| request.id.clone());
+    let context = state.clone();
+    let result = bearer_work(
+        &state, headers, source, scope, "ai.mcp", move |db, token| {
+            if !supported {
+                let id = request.ok().and_then(|request| request.id).unwrap_or(Value::Null);
+                return Ok((StatusCode::BAD_REQUEST, Json(mcp::error(id, -32602, "Unsupported protocol version"))).into_response());
+            }
+            let request = match request {
+                Ok(request) => request,
+                Err((status, error)) => return Ok((status, Json(error)).into_response()),
+            };
+            let Some(id) = request.id else {
+                // Notifications never execute a tool or return a JSON-RPC response.
+                return Ok(StatusCode::ACCEPTED.into_response());
+            };
+            let response = match request.method.as_str() {
+                "initialize" => {
+                    let requested = request.params["protocolVersion"].as_str();
+                    if requested.is_none() || !request.params["clientInfo"].is_object()
+                        || !request.params["capabilities"].is_object()
+                    {
+                        mcp::error(id, -32602, "Invalid initialize params")
+                    } else {
+                        let version = requested.filter(|version| mcp::PROTOCOLS.contains(version))
+                            .unwrap_or(mcp::PROTOCOLS[0]);
+                        mcp::result(id, json!({
+                            "protocolVersion": version,
+                            "capabilities":{"tools":{}},
+                            "serverInfo":{"name":"formalys","version":env!("CARGO_PKG_VERSION")},
+                        }))
+                    }
+                }
+                "ping" => mcp::result(id, json!({})),
+                "tools/list" => mcp::result(id, mcp::tools()),
+                "tools/call" => {
+                    let name = request.params["name"].as_str();
+                    let args = request.params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                    if name.is_none() || !args.is_object() {
+                        mcp::error(id, -32602, "Invalid tool call params")
+                    } else if let Some(tool) = tool {
+                        if !token.scopes.contains(tool.scope()) {
+                            return Err(ApiError::forbidden());
+                        }
+                        let (status, value) = call_tool(&context, db, token, tool, args)?;
+                        mcp::tool_result(id, value, !status.is_success())
+                    } else {
+                        return Err(ApiError::invalid("unknown_tool", "Unknown tool"));
+                    }
+                }
+                _ => mcp::error(id, -32601, "Method not found"),
+            };
+            Ok(Json(response).into_response())
+        },
+    ).await;
+    let mut response = match result {
+        Ok(response) => response,
+        Err(error) => match error_id {
+            Some(id) if error.status != StatusCode::UNAUTHORIZED => Json(mcp::tool_result(
+                id,
+                json!({"code":error.code,"error":error.message}),
+                true,
+            ))
+            .into_response(),
+            _ => error.into_response(),
+        },
+    };
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    response
+}
+
+fn call_tool(
+    state: &AppState,
+    db: &Connection,
+    token: &Bearer,
+    tool: Tool,
+    mut args: Value,
+) -> ApiResult<(StatusCode, Value)> {
+    let value = match tool {
+        Tool::GetCapabilities => capabilities_for(token),
+        Tool::GetArtifactSchema => schema_for("metadataArtifactSchema"),
+        Tool::GetChangeSetSchema => schema_for("metadataChangeSetSchema"),
+        Tool::ListArtifacts => {
+            if let Some(limit) = args["limit"].as_u64() {
+                args["limit"] = json!(limit.to_string());
+            }
+            let query = serde_json::from_value(args)
+                .map_err(|_| ApiError::invalid("arguments", "Invalid workspace filters"))?;
+            workspace_for(state, db, token, query)?
+        }
+        Tool::ValidateChangeSet | Tool::ProposeChangeSet => {
+            let change_set = args
+                .get_mut("changeSet")
+                .filter(|value| value.is_object())
+                .ok_or_else(|| ApiError::invalid("arguments", "Provide a change set object"))?;
+            return stage(
+                state,
+                db,
+                token,
+                change_set.take(),
+                matches!(tool, Tool::ProposeChangeSet),
+            );
+        }
+        Tool::GetProposalStatus => {
+            proposals::enabled(state)?;
+            let id = args["id"]
+                .as_i64()
+                .filter(|id| *id > 0)
+                .ok_or_else(|| ApiError::invalid("arguments", "Provide a positive proposal ID"))?;
+            proposals::status(db, token, id)?
+        }
+    };
+    Ok((StatusCode::OK, value))
 }

@@ -159,3 +159,22 @@ pub(crate) fn revision(
 ) -> String {
     meta::scoped_revision(stored, &|value| apps.contains(&app_of(value)))
 }
+
+pub(crate) fn status(db: &Connection, token: &super::bearer::Bearer, id: i64) -> ApiResult<Value> {
+    let mut stmt = db.prepare(
+        "SELECT status,created_at,reviewed_at,preview_json
+         FROM FW_AiProposal WHERE id=? AND token_id=?",
+    )?;
+    let mut rows = stmt.query(params![id, token.id])?;
+    let row = rows.next()?.ok_or_else(ApiError::not_found)?;
+    let preview: Preview = parse(row.get(3)?)?;
+    if !preview.apps.is_subset(&token.apps) {
+        return Err(ApiError::not_found());
+    }
+    Ok(json!({
+        "id":id,
+        "status":row.get::<_, String>(0)?,
+        "createdAt":row.get::<_, i64>(1)?,
+        "reviewedAt":row.get::<_, Option<i64>>(2)?,
+    }))
+}

@@ -80,6 +80,8 @@ const ROUTES: &[RouteDecl] = &[
         "/api/designer/ai-proposals/{id}",
         AccessClass::AppDesign,
     ),
+    built("GET", "/mcp", AccessClass::Public),
+    built("POST", "/mcp", AccessClass::Public),
     // Signed updates through the host runner.
     built("GET", "/api/updates", AccessClass::Owner),
     built("POST", "/api/updates/check", AccessClass::Owner),
