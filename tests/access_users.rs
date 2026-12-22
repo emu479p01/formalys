@@ -1142,6 +1142,80 @@ async fn r2_form_charts_use_the_chart_own_view_and_app() {
         .collect();
     assert_eq!(top, vec!["SALES_Kpi".to_string()], "{meta}");
 }
+#[tokio::test]
+async fn r4f_explain_warns_about_cross_app_forms_views_and_functions() {
+    let h = harness();
+    seed_sales(&h).await;
+    for artifact in [
+        json!({"kind":"app","name":"hr","models":[{"name":"Custom","layer":"CUS"}]}),
+        json!({"kind":"table","name":"HR_Payroll","app":"hr","model":"Custom","layer":"CUS","fields":[{"name":"amount","type":"int"}]}),
+        json!({"kind":"form","name":"HR_PayrollForm","app":"hr","model":"Custom","layer":"CUS","table":"HR_Payroll"}),
+        json!({"kind":"view","name":"HR_PayrollView","app":"hr","model":"Custom","layer":"CUS","source":{"table":"HR_Payroll","alias":"p"},"columns":[{"name":"amount","expression":{"type":"field","ref":"p.amount"}}]}),
+        json!({"kind":"function","name":"HR_Calc","app":"hr","model":"Custom","layer":"CUS","code":"return 1;"}),
+        json!({"kind":"privilege","name":"SALES_Wide","app":"sales","model":"Custom","layer":"CUS","forms":["HR_PayrollForm"],"views":["HR_PayrollView"],"functions":["HR_Calc"]}),
+    ] {
+        let (status, body) = send(
+            &h.app,
+            "POST",
+            "/api/designer/artifacts",
+            Some(owner()),
+            Some(artifact),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+    let (status, body) = send(
+        &h.app,
+        "PUT",
+        "/api/designer/artifacts/app/sales",
+        Some(owner()),
+        Some(json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}],"dependsOn":["hr"]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, created) = send(
+        &h.app,
+        "POST",
+        "/api/system/security/users",
+        Some(owner()),
+        Some(json!({
+            "email":"member@example.test",
+            "password":"member-password-12",
+            "roles":[],
+            "appAccess":[{"appName":"sales","canOpen":true,"canCustomize":false}]
+        })),
+    )
+    .await;
+    let id = created["id"].as_i64().unwrap();
+    let (status, body) = send(
+        &h.app,
+        "GET",
+        &format!("/api/system/security/explain?account={id}&app=sales"),
+        Some(owner()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let texts: Vec<String> = body["warnings"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter(|item| item["kind"] == "wide")
+        .filter_map(|item| item["text"].as_str().map(str::to_string))
+        .collect();
+    for needle in [
+        "form HR_PayrollForm",
+        "view HR_PayrollView",
+        "function HR_Calc",
+    ] {
+        assert!(
+            texts.iter().any(|text| text.contains(needle)),
+            "missing {needle}: {body}"
+        );
+    }
+}
+
 #[test]
 fn r3_effective_grants_cross_app_tables_only_with_depends_on() {
     use formalys::access::eval::effective;

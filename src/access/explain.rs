@@ -207,6 +207,50 @@ pub fn explain_access(
                 }));
             }
         }
+        let objects = privilege
+            .forms
+            .iter()
+            .flatten()
+            .map(|name| {
+                (
+                    "form",
+                    name,
+                    registry.form(name).and_then(|item| item.app.as_deref()),
+                )
+            })
+            .chain(privilege.views.iter().flatten().map(|name| {
+                (
+                    "view",
+                    name,
+                    registry.view(name).and_then(|item| item.app.as_deref()),
+                )
+            }))
+            .chain(privilege.functions.iter().flatten().map(|name| {
+                (
+                    "function",
+                    name,
+                    registry.function(name).and_then(|item| item.app.as_deref()),
+                )
+            }))
+            .chain(privilege.reports.iter().flatten().map(|name| {
+                (
+                    "report",
+                    name,
+                    registry.report(name).and_then(|item| item.app.as_deref()),
+                )
+            }));
+        for (kind, name, object_app) in objects {
+            let object_app = object_app.unwrap_or("");
+            if !object_app.is_empty() && object_app != app {
+                warnings.push(json!({
+                    "kind": "wide",
+                    "text": format!(
+                        "Privilege {} in {app} grants {kind} {name} in {object_app}, which is wider than {app}.",
+                        privilege.name
+                    ),
+                }));
+            }
+        }
     }
     Ok(json!({
         "account": account_id,
