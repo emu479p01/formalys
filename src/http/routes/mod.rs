@@ -22,6 +22,8 @@ mod ui;
 mod updates;
 mod users;
 
+pub use exchange::start_background;
+
 pub fn all(state: AppState) -> Router<AppState> {
     Router::new()
         .merge(pending_from_table())

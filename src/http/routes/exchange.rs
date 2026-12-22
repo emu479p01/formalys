@@ -2081,6 +2081,31 @@ fn ensure_scheduler(state: &AppState) {
     });
 }
 
+/// Starts the background work of this process: jobs left running by an earlier
+/// process become failed, then the hourly archive schedule runs. `instance serve`
+/// calls this once, before it serves requests. No request starts it, and no
+/// second scheduler process is used. A failure is logged and does not stop the server.
+pub fn start_background(state: &AppState) {
+    let scheduled = state.clone();
+    tokio::spawn(async move {
+        match scheduled
+            .db(|db| xch::recover_jobs(db).map_err(map_error))
+            .await
+        {
+            Ok(count) => {
+                if count > 0 {
+                    eprintln!("Formalys: {count} interrupted job(s) marked failed");
+                }
+            }
+            Err(_) => eprintln!("Formalys: could not recover interrupted jobs"),
+        }
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(60 * 60)).await;
+            scheduled_pass(&scheduled).await;
+        }
+    });
+}
+
 async fn scheduled_pass(state: &AppState) {
     let db_state = state.clone();
     let now = files::now_secs();
