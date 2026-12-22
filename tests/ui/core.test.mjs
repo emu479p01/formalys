@@ -23,7 +23,7 @@ import {
 import { registerArea, getArea, unregisterArea, listAreas } from '../../web/core/registry.js';
 import { el, openModal, confirmDialog } from '../../web/core/dom.js';
 import { api, ApiError, setUnauthorizedHandler } from '../../web/core/api.js';
-import { randomUpdateId, buildUpdateSwitchPayload } from '../../web/settings/updates.js';
+import { randomUpdateId, buildUpdateSwitchPayload, normalizeUpdateStatus } from '../../web/settings/updates.js';
 import {
   ARTIFACT_KINDS,
   KIND_GROUPS,
@@ -1113,4 +1113,33 @@ test('Finding 9 + P10 #18: stacked dialogs preserve parent, route Escape/Tab to 
   } finally {
     restoreDom();
   }
+});
+
+test('Finding 6 + P10 #7: normalizeUpdateStatus reads runner {version, source, eligible} objects without [object Object]', () => {
+  const status = normalizeUpdateStatus({
+    runner: 'online',
+    current: '1.0.0',
+    previous: { version: '0.9.9', source: 'release', eligible: false },
+    highest_healthy: '1.0.0',
+    latest: { version: '1.0.1' },
+    staged: [
+      { version: '1.0.1', source: 'fetch', eligible: true },
+      { version: '1.0.2', source: 'upload', eligible: false },
+    ],
+    last_switch: null,
+    job: { state: 'idle' },
+    now: 1760000000,
+  });
+  assert.equal(status.current, '1.0.0');
+  assert.deepEqual(status.previous, { version: '0.9.9', source: 'release', eligible: false });
+  assert.equal(status.latest, '1.0.1');
+  assert.equal(status.phase, 'idle');
+  assert.equal(status.staged.length, 2);
+  assert.equal(status.staged[0].version, '1.0.1');
+  assert.equal(status.staged[0].eligible, true);
+  assert.equal(status.staged[1].eligible, false);
+  // String-shaped garbage must never leak as a valid staged/previous object
+  const bad = normalizeUpdateStatus({ current: '1.0.0', previous: '0.9.9', staged: ['1.0.1'] });
+  assert.equal(bad.previous, null);
+  assert.deepEqual(bad.staged, []);
 });

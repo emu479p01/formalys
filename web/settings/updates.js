@@ -32,6 +32,31 @@ export function buildUpdateSwitchPayload(targetVersion, currentVersion) {
   };
 }
 
+function normalizeStagedEntry(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  if (typeof entry.version !== 'string' || !entry.version) return null;
+  return {
+    version: entry.version,
+    source: typeof entry.source === 'string' ? entry.source : '',
+    eligible: entry.eligible === true,
+  };
+}
+
+/**
+ * Reads the runner's exact UpdateStatus shape from src/web/updates.rs
+ * (`previous: Option<{version, source, eligible}>`, `staged: [{version, source, eligible}]`).
+ */
+export function normalizeUpdateStatus(statusData) {
+  const staged = Array.isArray(statusData?.staged)
+    ? statusData.staged.map(normalizeStagedEntry).filter(Boolean)
+    : [];
+  const current = typeof statusData?.current === 'string' ? statusData.current : '';
+  const previous = normalizeStagedEntry(statusData?.previous);
+  const latest = typeof statusData?.latest?.version === 'string' ? statusData.latest.version : '';
+  const phase = statusData?.job?.state || statusData?.last_switch?.state || 'idle';
+  return { staged, current, previous, latest, phase };
+}
+
 export function mountUpdatesSection(container, { notify }) {
   let cancelled = false;
   let statusData = null;
@@ -68,24 +93,21 @@ export function mountUpdatesSection(container, { notify }) {
     clearNode(summaryHost);
     clearNode(actionsHost);
 
-    const staged = Array.isArray(statusData?.staged) ? statusData.staged : [];
-    const current = statusData?.current || statusData?.currentVersion || '';
-    const previous = statusData?.previous || statusData?.highest_healthy || '';
-    const latest = statusData?.latest?.version || statusData?.latestVersion || '';
-    const phase = statusData?.job?.state || statusData?.state || statusData?.status || '—';
+    const { staged, current, previous, latest, phase } = normalizeUpdateStatus(statusData);
+    const eligibleStaged = staged.filter((s) => s.eligible);
 
     summaryHost.appendChild(
       el('dl', { className: 'kv-list' }, [
         el('dt', { text: t('ui.settings.updates.currentVersion') }),
         el('dd', { className: 'mono', text: current || '—' }),
         el('dt', { text: t('ui.settings.updates.previousVersion') }),
-        el('dd', { className: 'mono', text: previous || t('ui.common.none') }),
+        el('dd', { className: 'mono', text: previous ? previous.version : t('ui.common.none') }),
         el('dt', { text: t('ui.settings.updates.latestVersion') }),
         el('dd', { className: 'mono', text: latest || '—' }),
         el('dt', { text: t('ui.settings.updates.status') }),
         el('dd', { text: String(phase) }),
         el('dt', { text: t('ui.settings.updates.stagedVersion') }),
-        el('dd', { className: 'mono', text: staged.length ? staged.join(', ') : t('ui.common.none') }),
+        el('dd', { className: 'mono', text: staged.length ? staged.map((s) => s.version).join(', ') : t('ui.common.none') }),
       ]),
     );
 
@@ -95,7 +117,12 @@ export function mountUpdatesSection(container, { notify }) {
       'data-testid': 'updates-staged-select',
       disabled: staged.length === 0,
     }, staged.length
-      ? staged.map((v) => el('option', { value: v, text: v }))
+      ? staged.map((s) => el('option', {
+          value: s.version,
+          text: s.version,
+          disabled: !s.eligible,
+          selected: s.eligible && s.version === eligibleStaged[0]?.version,
+        }))
       : [el('option', { value: '', text: t('ui.common.none') })]);
 
     const uploadInput = el('input', {
@@ -149,45 +176,48 @@ export function mountUpdatesSection(container, { notify }) {
     );
     actionsHost.appendChild(uploadInput);
     actionsHost.appendChild(stagedSelect);
+    const canApply = eligibleStaged.length > 0 && Boolean(current);
     actionsHost.appendChild(
       el('button', {
         type: 'button',
         className: 'btn btn-primary btn-sm',
-        disabled: staged.length === 0 || !current,
+        disabled: !canApply,
         'data-testid': 'btn-updates-apply',
         text: t('ui.settings.updates.applyBtn'),
         onClick: async () => {
           const target = stagedSelect.value;
-          if (!target || !current) return;
+          const entry = staged.find((s) => s.version === target);
+          if (!entry || !entry.eligible || !current) return;
           const ok = await confirmDialog({
             title: t('ui.settings.updates.applyBtn'),
-            message: t('ui.settings.updates.applyConfirm', { version: target }),
+            message: t('ui.settings.updates.applyConfirm', { version: entry.version }),
             confirmLabel: t('ui.settings.updates.applyBtn'),
             cancelLabel: t('ui.common.cancel'),
           });
           if (!ok) return;
-          await postUpdateAction('/api/updates/apply', buildUpdateSwitchPayload(target, current));
+          await postUpdateAction('/api/updates/apply', buildUpdateSwitchPayload(entry.version, current));
         },
       }),
     );
+    const canRollback = Boolean(previous && previous.eligible && current && previous.version !== current);
     actionsHost.appendChild(
       el('button', {
         type: 'button',
         className: 'btn btn-danger btn-sm',
-        disabled: !previous || !current || previous === current,
+        disabled: !canRollback,
         'data-testid': 'btn-updates-rollback',
         text: t('ui.settings.updates.rollbackBtn'),
         onClick: async () => {
-          if (!previous || !current) return;
+          if (!canRollback) return;
           const ok = await confirmDialog({
             title: t('ui.settings.updates.rollbackBtn'),
-            message: t('ui.settings.updates.rollbackConfirm', { version: previous }),
+            message: t('ui.settings.updates.rollbackConfirm', { version: previous.version }),
             confirmLabel: t('ui.settings.updates.rollbackBtn'),
             cancelLabel: t('ui.common.cancel'),
             danger: true,
           });
           if (!ok) return;
-          await postUpdateAction('/api/updates/rollback', buildUpdateSwitchPayload(previous, current));
+          await postUpdateAction('/api/updates/rollback', buildUpdateSwitchPayload(previous.version, current));
         },
       }),
     );

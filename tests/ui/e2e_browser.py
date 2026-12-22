@@ -309,11 +309,18 @@ class MockServerHandler(BaseHTTPRequestHandler):
             self._send_json(
                 200,
                 {
+                    "runner": "online",
                     "current": "1.0.0",
-                    "previous": "0.9.9",
+                    "previous": {"version": "0.9.9", "source": "release", "eligible": True},
+                    "highest_healthy": "1.0.0",
                     "latest": {"version": "1.0.1"},
-                    "state": "idle",
-                    "staged": ["1.0.1"],
+                    "staged": [
+                        {"version": "1.0.1", "source": "fetch", "eligible": True},
+                        {"version": "0.9.8", "source": "upload", "eligible": False},
+                    ],
+                    "last_switch": None,
+                    "job": None,
+                    "now": 1760000000,
                 },
             )
             return
