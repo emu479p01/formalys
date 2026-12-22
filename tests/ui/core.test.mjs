@@ -21,6 +21,7 @@ import {
   resolveRoleDisplay,
 } from '../../web/core/nav.js';
 import { registerArea, getArea, unregisterArea, listAreas } from '../../web/core/registry.js';
+import { el, openModal, confirmDialog } from '../../web/core/dom.js';
 import { api, ApiError, setUnauthorizedHandler } from '../../web/core/api.js';
 import { randomUpdateId, buildUpdateSwitchPayload } from '../../web/settings/updates.js';
 import {
@@ -1066,4 +1067,50 @@ test('Finding 5: ScopedStateStore notifies onClear listeners on clearAll (sign-o
   assert.ok(designerSrc.includes('export function clearDesignerStore()'), 'designer.js must export clearDesignerStore');
   assert.ok(/clearDesignerStore\(\);\s*const store = storeForAccount/.test(designerSrc), 'mountDesignerArea must clear store before mounting');
   assert.ok(designerSrc.includes('state.scoped.onClear(clearDesignerStore)'), 'designer.js must hook into session teardown');
+});
+
+test('Finding 9 + P10 #18: stacked dialogs preserve parent, route Escape/Tab to top, and restore focus & listeners', async () => {
+  const restoreDom = installMinimalDom();
+  try {
+    let parentClosed = 0;
+    const parentBtn = el('button', { type: 'button', text: 'Open child', id: 'parent-trigger' });
+    const parentBody = el('div', { className: 'parent-body' }, [parentBtn]);
+    const closeParent = openModal({
+      title: 'Parent review',
+      body: parentBody,
+      onClose: () => { parentClosed += 1; },
+    });
+    const parentCard = document._modalRoot.children[0];
+    parentBtn.focus();
+
+    // Open child confirmation dialog on top
+    const confirmPromise = confirmDialog({
+      title: 'Confirm replace',
+      message: 'Overwrite?',
+      confirmLabel: 'Replace',
+      cancelLabel: 'Cancel',
+      danger: true,
+    });
+    assert.equal(document._modalRoot.children.length, 2, 'child modal must not remove parent modal');
+    assert.equal(parentClosed, 0, 'parent onClose must not fire when child opens');
+    assert.equal(parentCard.hidden, true, 'parent card is temporarily hidden behind child');
+
+    // Escape closes ONLY child
+    document.dispatchEvent({ type: 'keydown', key: 'Escape', preventDefault() {} });
+    const confirmed = await confirmPromise;
+    assert.equal(confirmed, false);
+    assert.equal(parentClosed, 0, 'Escape on child must not close parent');
+    assert.equal(document._modalRoot.children.length, 1, 'parent remains mounted after child closes');
+    assert.equal(parentCard.hidden, false, 'parent is visible again after child closes');
+    assert.equal(document.activeElement, parentBtn, 'focus returns to parent opener button');
+
+    // Closing parent clears stack and removes all keydown listeners
+    closeParent('done');
+    assert.equal(parentClosed, 1);
+    assert.equal(document._modalRoot.children.length, 0);
+    assert.equal(document._modalRoot.hidden, true);
+    assert.equal((document._docListeners.get('keydown') || []).length, 0, 'no dangling keydown handlers after stack empties');
+  } finally {
+    restoreDom();
+  }
 });
