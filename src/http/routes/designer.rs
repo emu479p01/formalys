@@ -1985,6 +1985,15 @@ fn schema_effects(before: &[Value], after: &[Value]) -> Vec<meta::SchemaEffect> 
     effects
 }
 
+/// Script code that does not load stops the publication. The author's line is shown.
+fn script_refused(message: String) -> ApiError {
+    ApiError::new(
+        axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+        "script_refused",
+        message,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2017,13 +2026,4 @@ mod tests {
         assert_eq!(visible.len(), 1);
         assert_eq!(visible[0].error, "visible");
     }
-}
-
-/// Script code that does not load stops the publication. The author's line is shown.
-fn script_refused(message: String) -> ApiError {
-    ApiError::new(
-        axum::http::StatusCode::UNPROCESSABLE_ENTITY,
-        "script_refused",
-        message,
-    )
 }
