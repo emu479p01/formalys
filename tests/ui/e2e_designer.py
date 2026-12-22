@@ -189,9 +189,10 @@ def set_lang(page, lang):
     page.select_option('[data-testid="language-switcher"]', lang)
     page.wait_for_function(f"() => document.documentElement.lang === '{lang}'")
     if lang == "th":
-        page.wait_for_function("() => /[\\u0E00-\\u0E7F]/.test(document.querySelector('[data-testid=\"skip-link\"]')?.textContent || '')")
+        page.wait_for_function("() => /[\\u0E00-\\u0E7F]/.test(document.querySelector('#skip-link')?.textContent || '')")
+        page.wait_for_function("() => /[\\u0E00-\\u0E7F]/.test(document.querySelector('.shell-main')?.textContent || '')")
     else:
-        page.wait_for_function("() => !/[\\u0E00-\\u0E7F]/.test(document.querySelector('[data-testid=\"skip-link\"]')?.textContent || '')")
+        page.wait_for_function("() => !/[\\u0E00-\\u0E7F]/.test(document.querySelector('#skip-link')?.textContent || '')")
     page.wait_for_load_state("networkidle")
 
 
