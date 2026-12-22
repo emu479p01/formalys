@@ -207,15 +207,15 @@ const OWNER_ONLY: StatusCode = StatusCode::FORBIDDEN;
 
 /// One row per route: its method and path, the request sent, and the refusal expected.
 /// The 30 routes of the exchange area, in the order of the router.
-fn cases(
-    attachment: &str,
-) -> Vec<(
+type Case = (
     &'static str,
     String,
     Option<(String, Vec<u8>)>,
     StatusCode,
     &'static str,
-)> {
+);
+
+fn cases(attachment: &str) -> Vec<Case> {
     let file = multipart("file", "note.txt", b"denied bytes");
     let csv = multipart("file", "rows.csv", b"code\nA1\n");
     let zip = multipart("file", "package.zip", b"not a zip");
