@@ -268,6 +268,29 @@ async fn finding1_set_null_requires_child_update() {
         .query_row("SELECT parent FROM SALES_Child", [], |row| row.get(0))
         .unwrap();
     assert_eq!(kept, parent["id"].as_i64());
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Child",
+        Some(owner()),
+        Some(json!({"parent": parent["id"]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (status, body) = send(
+        &h.app,
+        "DELETE",
+        &format!("/api/data/SALES_Parent/{}", parent["id"]),
+        Some(owner()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let audits: i64 = db.query_row(
+        "SELECT count(*) FROM FW_Audit WHERE account_id=1 AND operation='data.update:SALES_Child' AND outcome='success'",
+        [], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(audits, 2);
 }
 
 #[tokio::test]

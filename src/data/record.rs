@@ -623,11 +623,13 @@ impl<'a> Engine<'a> {
                             row.insert(field.name.clone(), Value::Null);
                             self.assert_row_scope(child, &row)?;
                             self.write_update(child, &mut row, &original)?;
+                            self.finish_audit(&child.name, op)?;
                         }
                     }
                     "cascade" => {
                         for row in records {
                             self.delete_record(child, &row, seen)?;
+                            self.finish_audit(&child.name, op)?;
                         }
                     }
                     other => {
@@ -637,7 +639,6 @@ impl<'a> Engine<'a> {
                         )));
                     }
                 }
-                self.finish_audit(&child.name, op)?;
             }
         }
         let mut working = record.clone();
