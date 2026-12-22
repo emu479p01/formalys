@@ -498,6 +498,9 @@ async fn serve(args: &[String]) -> Result<(), (u8, String)> {
     let config = axum_server::tls_rustls::RustlsConfig::from_pem_file(&cert, &key)
         .await
         .map_err(|_| (1, "could not load TLS certificate and key".into()))?;
+    // Background work starts once, here, before requests are served. Requests never start it.
+    // The activation gate of a later package goes here too: no background work before activation.
+    crate::http::routes::start_background(&state);
     eprintln!(
         "Formalys {} | {} | {} | listen {addr} (tls)",
         state.instance.environment.as_str(),

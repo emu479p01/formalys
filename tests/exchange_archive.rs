@@ -22,6 +22,7 @@ fn owner() -> Caller {
 struct Harness {
     dir: std::path::PathBuf,
     app: axum::Router,
+    state: AppState,
 }
 
 impl Drop for Harness {
@@ -107,7 +108,7 @@ async fn harness() -> Harness {
         },
     )
     .unwrap();
-    let app = app::build(AppState::new(
+    let state = AppState::new(
         InstanceInfo {
             name: "test".into(),
             environment: Environment::Dev,
@@ -115,7 +116,8 @@ async fn harness() -> Harness {
             state_dir: dir.clone(),
         },
         db,
-    ));
+    );
+    let app = app::build(state.clone());
     for artifact in [
         json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
         json!({"kind":"table","name":"SALES_Order","app":"sales","model":"Custom","layer":"CUS","titleField":"code","fields":[{"name":"code","type":"string","mandatory":true},{"name":"qty","type":"int"},{"name":"orderDate","type":"date"}]}),
@@ -133,7 +135,7 @@ async fn harness() -> Harness {
         .await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
     }
-    Harness { dir, app }
+    Harness { dir, app, state }
 }
 
 async fn make_order(h: &Harness, code: &str, date: &str) -> Value {
@@ -440,4 +442,54 @@ async fn running_without_an_enabled_policy_is_refused() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+}
+
+/// Background work starts once, from `start_background`, never from a request.
+#[tokio::test]
+async fn interrupted_jobs_recover_at_start_not_on_a_request() {
+    let h = harness().await;
+    let job = "0123456789abcdef0123456789abcdef";
+    rusqlite::Connection::open(h.dir.join("web.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO FW_DataJob(jobId, type, entityName, status, requestedBy)
+             VALUES(?1, 'archive', 'SALES_OrderEntity', 'running', 'owner@example.test')",
+            [job],
+        )
+        .unwrap();
+    let status_of = |dir: &std::path::Path| {
+        rusqlite::Connection::open(dir.join("web.db"))
+            .unwrap()
+            .query_row(
+                "SELECT status FROM FW_DataJob WHERE jobId = ?1",
+                [job],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap()
+    };
+    // Requests do not start background work any more.
+    let (status, body) = send(
+        &h.app,
+        "GET",
+        "/api/system/data-jobs",
+        Some(owner()),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(status_of(&h.dir), "running");
+
+    // Serve calls start_background once: the job left running becomes failed.
+    formalys::http::routes::start_background(&h.state);
+    let mut recovered = false;
+    for _ in 0..100 {
+        if status_of(&h.dir) == "failed" {
+            recovered = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(recovered, "start_background recovers the interrupted job");
 }

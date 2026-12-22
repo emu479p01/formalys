@@ -973,10 +973,7 @@ async fn import_commit(
     let actor = caller.email.clone();
     let job_table = table.clone();
     let job = state
-        .db(move |db| {
-            xch::recover_jobs(db).map_err(map_error)?;
-            xch::start_job(db, "table-import", &job_table, &actor).map_err(map_error)
-        })
+        .db(move |db| xch::start_job(db, "table-import", &job_table, &actor).map_err(map_error))
         .await?;
     let mut inserted = 0_i64;
     let mut updated = 0_i64;
@@ -1080,7 +1077,6 @@ fn jobs_dir(state: &AppState) -> std::path::PathBuf {
 /// Staged previews last 24 hours; error files 7 days. Interrupted entity jobs fail.
 fn cleanup_entity_jobs(db: &rusqlite::Connection, jobs: &std::path::Path) -> Result<(), DataError> {
     let now = files::now_secs();
-    xch::recover_jobs(db)?;
     let mut stmt = db
         .prepare(
             "SELECT jobId, inputPath, resultPath, status, createdAt, modifiedAt FROM FW_DataJob
@@ -2061,26 +2057,6 @@ async fn app_data_delete(
 
 /// Entities with a run in progress in this process.
 static ARCHIVE_RUNNING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-/// The scheduler starts once per process, on the first archive or job request.
-static SCHEDULER: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-
-/// Starts the hourly scheduler in this process. It runs due policies and marks
-/// archive jobs left running by an earlier process as failed. No second process is used.
-fn ensure_scheduler(state: &AppState) {
-    SCHEDULER.get_or_init(|| {
-        let scheduled = state.clone();
-        tokio::spawn(async move {
-            let _ = scheduled
-                .db(|db| xch::recover_jobs(db).map_err(map_error))
-                .await;
-            loop {
-                tokio::time::sleep(std::time::Duration::from_secs(60 * 60)).await;
-                scheduled_pass(&scheduled).await;
-            }
-        });
-    });
-}
-
 /// Starts the background work of this process: jobs left running by an earlier
 /// process become failed, then the hourly archive schedule runs. `instance serve`
 /// calls this once, before it serves requests. No request starts it, and no
@@ -2162,7 +2138,6 @@ async fn archive_policies(
     State(state): State<AppState>,
     _caller: Caller,
 ) -> ApiResult<Json<Value>> {
-    ensure_scheduler(&state);
     let db_state = state.clone();
     state
         .db(move |db| {
@@ -2192,7 +2167,6 @@ async fn data_jobs(
     _caller: Caller,
     Query(params): Query<HashMap<String, String>>,
 ) -> ApiResult<Json<Value>> {
-    ensure_scheduler(&state);
     let kind = params.get("type").cloned();
     let limit = params
         .get("limit")
@@ -2238,7 +2212,6 @@ async fn put_policy(
     Path(entity): Path<String>,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
-    ensure_scheduler(&state);
     let actor = caller.email.clone();
     let now = files::now_secs();
     let db_state = state.clone();
@@ -2310,7 +2283,6 @@ async fn run_policy(
     caller: Caller,
     Path(entity): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    ensure_scheduler(&state);
     let actor = caller.email.clone();
     run_entity(&state, &entity, &actor).await.map(Json)
 }
@@ -2438,7 +2410,6 @@ async fn archive_documents(
     _caller: Caller,
     Query(params): Query<HashMap<String, String>>,
 ) -> ApiResult<Json<Value>> {
-    ensure_scheduler(&state);
     let limit = params
         .get("limit")
         .and_then(|value| value.parse::<f64>().ok())
