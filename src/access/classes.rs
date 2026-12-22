@@ -51,7 +51,7 @@ const ROUTES: &[RouteDecl] = &[
     built("GET", "/api/setup/status", AccessClass::Public),
     built("POST", "/api/setup/complete", AccessClass::Public),
     built("POST", "/api/login", AccessClass::Public),
-    built("POST", "/api/logout", AccessClass::SignedIn),
+    built("POST", "/api/logout", AccessClass::Public),
     built("GET", "/api/me", AccessClass::SignedIn),
     built("PATCH", "/api/me/locale", AccessClass::SignedIn),
     built("POST", "/api/auth/access/session", AccessClass::Public),
