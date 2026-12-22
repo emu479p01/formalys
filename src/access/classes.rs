@@ -213,7 +213,7 @@ const ROUTES: &[RouteDecl] = &[
         "/api/designer/packages/import/preview",
         AccessClass::AppDesign,
     ),
-    pending("GET", "/api/attachments/{table}/{id}", AccessClass::AppData),
+    built("GET", "/api/attachments/{table}/{id}", AccessClass::AppData),
     pending(
         "GET",
         "/api/data-entities/{name}/export",
@@ -316,32 +316,32 @@ const ROUTES: &[RouteDecl] = &[
         AccessClass::Owner,
     ),
     pending("GET", "/api/system/storage", AccessClass::Owner),
-    pending(
+    built(
         "POST",
         "/api/attachments/{table}/{id}/file",
         AccessClass::AppData,
     ),
-    pending(
+    built(
         "POST",
         "/api/attachments/{table}/{id}/note",
         AccessClass::AppData,
     ),
-    pending(
+    built(
         "POST",
         "/api/attachments/{table}/{id}/url",
         AccessClass::AppData,
     ),
-    pending(
+    built(
         "GET",
         "/api/attachments/{attachmentId}/download",
         AccessClass::AppData,
     ),
-    pending(
+    built(
         "GET",
         "/api/attachments/{attachmentId}/preview",
         AccessClass::AppData,
     ),
-    pending(
+    built(
         "DELETE",
         "/api/attachments/{attachmentId}",
         AccessClass::AppData,
