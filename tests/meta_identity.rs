@@ -113,6 +113,22 @@ fn unrelated_apps_cannot_share_a_physical_table_name() {
 }
 
 #[test]
+fn physical_table_names_collide_regardless_of_case() {
+    let result = build_registry(&[
+        json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
+        json!({"kind":"app","name":"sales.ext","models":[{"name":"Custom","layer":"CUS"}]}),
+        json!({"kind":"table","name":"SALES_Customer","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"}]}),
+        json!({"kind":"table","name":"SALES_CUSTOMER","app":"sales.ext","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"}]}),
+    ]);
+    assert!(
+        result
+            .unwrap_err()
+            .iter()
+            .any(|error| error.error.contains("collides"))
+    );
+}
+
+#[test]
 fn unrelated_apps_cannot_share_a_base_artifact_name() {
     let result = build_registry(&[
         json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),

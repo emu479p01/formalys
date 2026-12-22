@@ -171,7 +171,9 @@ fn build_registry_inner(artifacts: &[Value]) -> (Registry, Vec<RegistryError>) {
     let mut extension_names = HashSet::new();
     let mut base_names: HashMap<String, String> = HashMap::new();
     let mut base_apps: HashMap<(String, String), String> = HashMap::new();
-    let mut table_owners: HashMap<String, Vec<(String, Layer)>> = HashMap::new();
+    // SQLite compares identifiers case-insensitively, so table owners are keyed
+    // by the lowercase name. Each entry keeps the name as written.
+    let mut table_owners: HashMap<String, Vec<(String, Layer, String)>> = HashMap::new();
 
     for artifact in ordered {
         if kind_of(&artifact) == "app" {
@@ -211,9 +213,13 @@ fn build_registry_inner(artifacts: &[Value]) -> (Registry, Vec<RegistryError>) {
         }
         if kind_of(&artifact) == "table" {
             table_owners
-                .entry(name_of(&artifact).to_string())
+                .entry(name_of(&artifact).to_ascii_lowercase())
                 .or_default()
-                .push((app.clone(), layer_of(&artifact)));
+                .push((
+                    app.clone(),
+                    layer_of(&artifact),
+                    name_of(&artifact).to_string(),
+                ));
         }
         if is_extension_kind(kind_of(&artifact)) {
             if !extension_names.insert(name_of(&artifact).to_string()) {
@@ -705,13 +711,13 @@ fn register_extension(
 }
 
 fn reject_unrelated_table_collisions(
-    table_owners: &HashMap<String, Vec<(String, Layer)>>,
+    table_owners: &HashMap<String, Vec<(String, Layer, String)>>,
     apps: &HashMap<String, AppManifest>,
     errors: &mut Vec<RegistryError>,
 ) {
-    for (name, owners) in table_owners {
-        for (index, (app, layer)) in owners.iter().enumerate() {
-            for (other_app, other_layer) in owners.iter().skip(index + 1) {
+    for owners in table_owners.values() {
+        for (index, (app, layer, name)) in owners.iter().enumerate() {
+            for (other_app, other_layer, _) in owners.iter().skip(index + 1) {
                 if app == other_app {
                     if layer == other_layer {
                         errors.push(err(
