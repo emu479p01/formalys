@@ -53,6 +53,8 @@ fn allowed_table(name: &str) -> bool {
     trimmed.to_ascii_lowercase().starts_with("fw_")
         || trimmed.eq_ignore_ascii_case("web_identity")
         || trimmed.to_ascii_lowercase().starts_with("sqlite_")
+        // SQLite's own page statistics, read for the storage report.
+        || trimmed.eq_ignore_ascii_case("dbstat")
         || trimmed == "test_owner"
 }
 

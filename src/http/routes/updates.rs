@@ -161,7 +161,7 @@ async fn mutate(
     }
     let id = single_header(req.headers(), "x-formalys-update-id")
         .filter(|id| valid_id(id))
-        .ok_or_else(|| ApiError::invalid("bad_request", "Missing update id"))?
+        .ok_or_else(|| ApiError::invalid("bad_request", "The request id is missing"))?
         .to_owned();
     let args = json_args(op, req).await?;
     let call = Call::new(op, id, caller.account_id, args);
@@ -180,7 +180,7 @@ async fn upload(
     }
     let id = single_header(req.headers(), "x-formalys-update-id")
         .filter(|id| valid_id(id))
-        .ok_or_else(|| ApiError::invalid("bad_request", "Missing update id"))?
+        .ok_or_else(|| ApiError::invalid("bad_request", "The request id is missing"))?
         .to_owned();
     let size = upload_size(req.headers())?;
     let client = client()?;
@@ -630,9 +630,9 @@ fn socket_error(code: &str) -> ApiError {
             "Send the signed bundle",
         ),
         "bad_request" => ApiError::invalid("bad_request", "The runner refused the request"),
-        "id_expired" => ApiError::invalid("id_expired", "The update id expired"),
+        "id_expired" => ApiError::invalid("id_expired", "The request expired. Start again."),
         "busy" => ApiError::conflict("busy", "The runner is busy"),
-        "id_conflict" => ApiError::conflict("id_conflict", "The update id was reused"),
+        "id_conflict" => ApiError::conflict("id_conflict", "The request id was used before"),
         "stale_selection" => ApiError::conflict("stale_selection", "The selected version changed"),
         "timeout" => ApiError::new(
             StatusCode::REQUEST_TIMEOUT,
