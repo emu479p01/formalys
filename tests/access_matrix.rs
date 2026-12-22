@@ -31,7 +31,7 @@ enum Expect {
 }
 
 fn expected(persona: &str, action: &str, app: &str) -> Expect {
-    if matches!(action, "report" | "view" | "function") {
+    if matches!(action, "report" | "function") {
         return Expect::Pending;
     }
     match (persona, action, app) {
@@ -162,7 +162,9 @@ async fn matrix_app() -> (
         json!({"kind":"app","name":"stock","models":[{"name":"Custom","layer":"CUS"}]}),
         json!({"kind":"table","name":"SALES_Customer","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"}]}),
         json!({"kind":"table","name":"STOCK_Item","app":"stock","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"}]}),
-        json!({"kind":"privilege","name":"SALES_All","app":"sales","model":"Custom","layer":"CUS","tablePermissions":[{"table":"SALES_Customer","read":true,"create":true,"update":true,"delete":true}]}),
+        json!({"kind":"view","name":"SALES_View","app":"sales","model":"Custom","layer":"CUS","source":{"table":"SALES_Customer","alias":"c"},"columns":[{"name":"name","expression":{"type":"field","ref":"c.name"}}]}),
+        json!({"kind":"view","name":"STOCK_View","app":"stock","model":"Custom","layer":"CUS","source":{"table":"STOCK_Item","alias":"i"},"columns":[{"name":"name","expression":{"type":"field","ref":"i.name"}}]}),
+        json!({"kind":"privilege","name":"SALES_All","app":"sales","model":"Custom","layer":"CUS","views":["SALES_View"],"tablePermissions":[{"table":"SALES_Customer","read":true,"create":true,"update":true,"delete":true}]}),
         json!({"kind":"role","name":"SALES_Role","app":"sales","model":"Custom","layer":"CUS","privileges":["SALES_All"]}),
     ] {
         let (status, body, _) = send_cookie(
@@ -264,7 +266,6 @@ async fn permission_matrix_matches_the_expected_table() {
                 if matches!(expect, Expect::Pending) {
                     let path = match *action {
                         "report" => "/api/report/SALES_Report/pdf".to_string(),
-                        "view" => "/api/views/SALES_View/data".into(),
                         "function" => "/api/action/SALES_Fn".into(),
                         _ => unreachable!(),
                     };
@@ -322,6 +323,21 @@ async fn permission_matrix_matches_the_expected_table() {
                             &app,
                             "DELETE",
                             &format!("/api/data/{table}/{}", created["id"]),
+                            cookie,
+                            None,
+                        )
+                        .await
+                    }
+                    "view" => {
+                        let view = if *app_name == "same" {
+                            "SALES_View"
+                        } else {
+                            "STOCK_View"
+                        };
+                        send_cookie(
+                            &app,
+                            "GET",
+                            &format!("/api/views/{view}/data"),
                             cookie,
                             None,
                         )
