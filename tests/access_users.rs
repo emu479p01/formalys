@@ -393,11 +393,12 @@ async fn owner_cannot_be_disabled_and_password_change_always_works() {
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    let (status, changed) = send(
+    let session = login(&h.app, "owner@example.test", "owner-password-12").await;
+    let (status, changed) = send_cookie(
         &h.app,
         "POST",
         "/api/account/change-password",
-        Some(owner()),
+        &session,
         Some(json!({"currentPassword":"owner-password-12","newPassword":"owner-password-99"})),
     )
     .await;

@@ -6,6 +6,7 @@ use crate::{
         cookie,
         crypto::{self, HashClient},
         oidc,
+        recheck::{self, Need},
         store::{self, SessionVia},
     },
     http::{
@@ -389,6 +390,7 @@ async fn login(
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
     let client = HashClient::source(&source);
+    let verified_hash = hash.clone();
     let verified = if let Some(stored) = hash {
         crypto::verify_password_async(client, password.clone(), stored)
             .await
@@ -417,14 +419,38 @@ async fn login(
         return Err(ApiError::unauthenticated());
     }
     let account = account.ok_or_else(ApiError::unauthenticated)?;
+    let state_dir = state.instance.state_dir.clone();
     let token = state
         .db(move |db| {
-            store::clear_login_failures(db, &email, &source)?;
+            let tx = recheck::write_tx(
+                &state_dir,
+                "login",
+                db,
+                Need {
+                    account_id: account.id,
+                    ..Need::default()
+                },
+            )?;
+            // The lock and the password may have changed during the hashing.
+            if store::login_locked(&tx, &email, &source)?
+                || store::credential_hash(&tx, account.id)? != verified_hash
+            {
+                store::audit(
+                    &tx,
+                    Some(account.id),
+                    "login",
+                    "denied",
+                    Some(source.as_str()),
+                );
+                tx.commit()?;
+                return Err(ApiError::unauthenticated());
+            }
+            store::clear_login_failures(&tx, &email, &source)?;
             if let Some(old) = incoming.as_deref() {
-                store::delete_session(db, old)?;
+                store::delete_session(&tx, old)?;
             }
             let token = store::create_session(
-                db,
+                &tx,
                 account.id,
                 SessionVia::Password,
                 None,
@@ -432,13 +458,14 @@ async fn login(
                 Some(source.as_str()),
             )?;
             store::audit_via(
-                db,
+                &tx,
                 Some(account.id),
                 Some("password"),
                 "login",
                 "success",
                 Some(source.as_str()),
             );
+            tx.commit()?;
             Ok(token)
         })
         .await?;
@@ -571,17 +598,25 @@ async fn access_session(
     } else {
         false
     };
+    // Verified with other settings than this request saw: start again.
+    auth::require_sso(config.access_issuer.as_deref() == Some(identity.issuer.as_str()))?;
     let source_key = source.clone();
+    let state_dir = state.instance.state_dir.clone();
     let token = state
         .db(move |db| {
+            recheck::seam::run(&state_dir, "sso", db);
             bind_sso(
                 &source_key,
                 db,
-                caller.as_ref(),
-                &identity,
-                "access",
-                incoming.as_deref(),
-                linking,
+                &config,
+                Sso {
+                    caller: caller.as_ref(),
+                    session: caller.as_ref().and(incoming.as_deref()),
+                    identity: &identity,
+                    provider: "access",
+                    incoming: incoming.as_deref(),
+                    linking,
+                },
             )
         })
         .await?;
@@ -630,6 +665,7 @@ struct StartQuery {
 async fn oidc_start(
     State(state): State<AppState>,
     MaybeCaller(caller): MaybeCaller,
+    headers: HeaderMap,
     Query(query): Query<StartQuery>,
 ) -> ApiResult<Response> {
     let config = load_config(&state).await?;
@@ -686,12 +722,39 @@ async fn oidc_start(
     let stored_state = state_token.clone();
     let purpose = if linking { "link" } else { "login" };
     let account_id = caller.as_ref().map(|c| c.account_id);
+    let session = cookie::read_cookie(&headers, cookie::SESSION_COOKIE).map(str::to_string);
+    let state_dir = state.instance.state_dir.clone();
     state
         .db(move |db| {
-            db.execute(
+            // The provider was asked in between: read everything again.
+            let tx = match account_id {
+                Some(account_id) => recheck::write_tx(
+                    &state_dir,
+                    "oidc_start",
+                    db,
+                    Need {
+                        account_id,
+                        owner: false,
+                        session: Some(session.as_deref().unwrap_or_default()),
+                    },
+                )?,
+                None => {
+                    recheck::seam::run(&state_dir, "oidc_start", db);
+                    db.transaction_with_behavior(TransactionBehavior::Immediate)?
+                }
+            };
+            recheck::provider_unchanged(&tx, &config, "oidc")?;
+            if linking
+                && let Some(account_id) = account_id
+                && store::link_intent(&tx, account_id)?.as_deref() != Some("oidc")
+            {
+                return Err(ApiError::unauthenticated());
+            }
+            tx.execute(
                 "INSERT INTO FW_OidcLogin(state, nonce, verifier, expires_at, purpose, account_id) VALUES(?,?,?,?,?,?)",
                 params![stored_state, nonce, verifier, expires, purpose, account_id],
             )?;
+            tx.commit()?;
             Ok(())
         })
         .await?;
@@ -778,6 +841,7 @@ async fn oidc_sign_in(
             "The identity provider is unavailable",
         )
     })?;
+    let started = config.clone();
     let identity = tokio::task::spawn_blocking(move || {
         crate::auth::oidc::exchange_code(
             http.as_ref(),
@@ -825,16 +889,24 @@ async fn oidc_sign_in(
     };
     let linking = purpose == "link";
     let source_key = source.clone();
+    let state_dir = state.instance.state_dir.clone();
     let token = state
         .db(move |db| {
+            recheck::seam::run(&state_dir, "sso", db);
             bind_sso(
                 &source_key,
                 db,
-                caller.as_ref(),
-                &access_identity,
-                "oidc",
-                incoming.as_deref(),
-                linking,
+                &started,
+                Sso {
+                    caller: caller.as_ref(),
+                    // The callback carries no session cookie; the link intent
+                    // ends with every sign-out.
+                    session: None,
+                    identity: &access_identity,
+                    provider: "oidc",
+                    incoming: incoming.as_deref(),
+                    linking,
+                },
             )
         })
         .await?;
@@ -852,17 +924,39 @@ async fn oidc_sign_in(
     Ok(response)
 }
 
+struct Sso<'a> {
+    caller: Option<&'a Caller>,
+    session: Option<&'a str>,
+    identity: &'a AccessIdentity,
+    provider: &'a str,
+    incoming: Option<&'a str>,
+    linking: bool,
+}
+
 fn bind_sso(
     source: &str,
     db: &mut rusqlite::Connection,
-    caller: Option<&Caller>,
-    identity: &AccessIdentity,
-    provider: &str,
-    incoming: Option<&str>,
-    linking: bool,
+    started: &store::AuthConfig,
+    request: Sso<'_>,
 ) -> ApiResult<String> {
+    let Sso {
+        caller,
+        session,
+        identity,
+        provider,
+        incoming,
+        linking,
+    } = request;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // The provider may have been switched off or changed during the exchange.
+    recheck::provider_unchanged(&tx, started, provider)?;
     store::prune_expired(&tx)?;
+    if let (Some(caller), Some(token)) = (caller, session)
+        && store::lookup_session(&tx, token)?.map(|session| session.account.id)
+            != Some(caller.account_id)
+    {
+        return Err(ApiError::unauthenticated());
+    }
     let via = if provider == "access" {
         SessionVia::Access
     } else {
@@ -1108,11 +1202,12 @@ async fn create_invite(
     let token = crypto::random_token().map_err(|_| ApiError::internal())?;
     let token_hash = crypto::digest_token(&token);
     let owner_id = caller.account_id;
+    let state_dir = state.instance.state_dir.clone();
     state
         .db({
             let email = email.clone();
             move |db| {
-                let db = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let db = recheck::write_tx(&state_dir, "invite", db, owner(owner_id))?;
                 if store::account_by_email(&db, &email)?.is_some() {
                     return Err(ApiError::conflict(
                         "invite_exists",
@@ -1282,6 +1377,9 @@ async fn change_password(
         ));
     }
     let account_id = caller.account_id;
+    let session = cookie::read_cookie(&headers, cookie::SESSION_COOKIE)
+        .unwrap_or_default()
+        .to_string();
     let session_key = cookie::read_cookie(&headers, cookie::SESSION_COOKIE)
         .map(store::session_key)
         .unwrap_or_else(|| "none".into());
@@ -1371,9 +1469,19 @@ async fn change_password(
     let password_hash = crypto::hash_password_async(client, body.new_password)
         .await
         .map_err(busy)?;
+    let state_dir = state.instance.state_dir.clone();
     let token = state
         .db(move |db| {
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let tx = recheck::write_tx(
+                &state_dir,
+                "change_password",
+                db,
+                Need {
+                    account_id,
+                    owner: false,
+                    session: Some(&session),
+                },
+            )?;
             tx.execute(
                 "UPDATE FW_Credential SET password_hash=? WHERE account_id=?",
                 params![password_hash, account_id],
@@ -1564,7 +1672,7 @@ async fn put_sign_in_policy(
     let state_dir = state.instance.state_dir.clone();
     state
         .db(move |db| {
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let tx = recheck::write_tx(&state_dir, "policy", db, owner(owner_id))?;
             let mut config = store::load_config(&tx)?.ok_or_else(ApiError::internal)?;
             // Every check reads the settings this transaction holds.
             let switch_off_first = || {
@@ -1742,10 +1850,14 @@ async fn test_sign_in_policy(
     State(state): State<AppState>,
     caller: Caller,
     via: RequestVia,
+    headers: HeaderMap,
     Json(body): Json<TestBody>,
 ) -> ApiResult<Json<Value>> {
     auth::require_owner(&caller)?;
     auth::fresh_sign_in(&caller, via.0)?;
+    let session = cookie::read_cookie(&headers, cookie::SESSION_COOKIE)
+        .unwrap_or_default()
+        .to_string();
     let config = load_config(&state).await?;
     let http = crate::auth::http::client_for(&state.instance.state_dir);
     let loopback = crate::auth::http::loopback_allowed(&state.instance.state_dir);
@@ -1797,8 +1909,19 @@ async fn test_sign_in_policy(
     let access_aud = config.access_aud.clone();
     let oidc_issuer = config.oidc_issuer.clone();
     let oidc_client_id = config.oidc_client_id.clone();
+    let state_dir = state.instance.state_dir.clone();
     state
         .db(move |db| {
+            let db = recheck::write_tx(
+                &state_dir,
+                "test_policy",
+                db,
+                Need {
+                    account_id: caller.account_id,
+                    owner: true,
+                    session: Some(&session),
+                },
+            )?;
             let updated = match provider.as_str() {
                 "access" => db.execute(
                     "UPDATE FW_AuthConfig SET access_tested_at=? WHERE id=1 AND access_issuer IS ? AND access_aud IS ?",
@@ -1816,7 +1939,8 @@ async fn test_sign_in_policy(
                     "Provider settings changed during the test",
                 ));
             }
-            store::audit(db, Some(caller.account_id), "signin.test", "success", Some(source.as_str()));
+            store::audit(&db, Some(caller.account_id), "signin.test", "success", Some(source.as_str()));
+            db.commit()?;
             Ok(Json(json!({"ok": true, "provider": provider})))
         })
         .await
@@ -1912,14 +2036,30 @@ async fn start_link(
         .await?;
     let provider = body.provider.clone();
     let account_id = caller.account_id;
+    let session = cookie::read_cookie(&headers, cookie::SESSION_COOKIE)
+        .unwrap_or_default()
+        .to_string();
+    let state_dir = state.instance.state_dir.clone();
     state
         .db(move |db| {
-            db.execute(
+            let tx = recheck::write_tx(
+                &state_dir,
+                "start_link",
+                db,
+                Need {
+                    account_id,
+                    owner: false,
+                    session: Some(&session),
+                },
+            )?;
+            recheck::provider_unchanged(&tx, &config, &provider)?;
+            tx.execute(
                 "INSERT INTO FW_LinkIntent(account_id, provider, expires_at) VALUES(?,?,?)
                  ON CONFLICT(account_id) DO UPDATE SET provider=excluded.provider, expires_at=excluded.expires_at",
                 params![account_id, provider, crypto::now() + crypto::LINK_INTENT_SECS],
             )?;
-            store::audit(db, Some(account_id), "sso.link.start", "success", Some(source.as_str()));
+            store::audit(&tx, Some(account_id), "sso.link.start", "success", Some(source.as_str()));
+            tx.commit()?;
             Ok(())
         })
         .await?;
@@ -1942,9 +2082,18 @@ async fn unlink_own_identity(
     Path(id): Path<i64>,
 ) -> ApiResult<Response> {
     let account_id = caller.account_id;
+    let state_dir = state.instance.state_dir.clone();
     state
         .db(move |db| {
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let tx = recheck::write_tx(
+                &state_dir,
+                "unlink",
+                db,
+                Need {
+                    account_id,
+                    ..Need::default()
+                },
+            )?;
             let Some(row) = store::identity_by_id(&tx, id)? else {
                 return Err(ApiError::not_found());
             };
@@ -1996,9 +2145,10 @@ async fn allow_sso_link(
     let email = crypto::normalize_email(&body.email)
         .ok_or_else(|| ApiError::invalid("invalid_email", "Enter a valid email"))?;
     let owner_id = caller.account_id;
+    let state_dir = state.instance.state_dir.clone();
     state
         .db(move |db| {
-            let db = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let db = recheck::write_tx(&state_dir, "allow_link", db, owner(owner_id))?;
             let Some(account) = store::account_by_id(&db, id)? else {
                 return Err(ApiError::not_found());
             };
@@ -2034,9 +2184,10 @@ async fn admin_unlink_identity(
     auth::require_owner(&caller)?;
     auth::fresh_sign_in(&caller, via.0)?;
     let owner_id = caller.account_id;
+    let state_dir = state.instance.state_dir.clone();
     state
         .db(move |db| {
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let tx = recheck::write_tx(&state_dir, "admin_unlink", db, owner(owner_id))?;
             let Some(row) = store::identity_by_id(&tx, identity_id)? else {
                 return Err(ApiError::not_found());
             };
@@ -2059,6 +2210,14 @@ async fn admin_unlink_identity(
             Ok(Json(json!({"ok": true})))
         })
         .await
+}
+
+fn owner(account_id: i64) -> Need<'static> {
+    Need {
+        account_id,
+        owner: true,
+        session: None,
+    }
 }
 
 fn session_ok(token: &str) -> Response {

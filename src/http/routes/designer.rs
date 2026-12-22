@@ -1,6 +1,7 @@
 //! Designer metadata routes. Package import/export and AI proposals belong to P9.
 use crate::access::{AppGrant, Decision, DesignChange, Policy};
 use crate::auth::Caller;
+use crate::auth::recheck::{self, Need, seam};
 use crate::http::error::{ApiError, ApiResult};
 use crate::http::state::AppState;
 use crate::meta::{
@@ -139,6 +140,37 @@ fn require_design_change(
     } else {
         Err(refusal(db, caller, Some(app).filter(|app| !app.is_empty())))
     }
+}
+
+/// The rights a write needs, read again inside its transaction: the account,
+/// the owner row, and the grant for every app the write changes.
+fn still_allowed(
+    state: &AppState,
+    db: &Connection,
+    caller: &Caller,
+    before: &[Value],
+    after: &[Value],
+) -> bool {
+    if !crate::access::account_enabled(db, caller.account_id) {
+        return false;
+    }
+    let owner = crate::auth::store::is_owner(db, caller.account_id).unwrap_or(false);
+    if caller.is_owner {
+        return owner;
+    }
+    let may = |artifact: &Value| {
+        let app = artifact_app(artifact);
+        may_change(state, db, caller, &app, false, DesignChange::Edit)
+    };
+    let changed = |from: &[Value], to: &[Value]| {
+        from.iter()
+            .filter(|artifact| !to.contains(artifact))
+            .all(&may)
+    };
+    !owner_only_diff(before, after)
+        && before.iter().any(&may)
+        && changed(before, after)
+        && changed(after, before)
 }
 
 /// Policy check without audit. Use it to scope a request; refuse with
@@ -1288,7 +1320,18 @@ async fn apply_change_set(
                 .get("source")
                 .and_then(Value::as_str)
                 .unwrap_or("designer");
-            match store(&db_state).apply(db, caller.account_id, source, &change_set, &preview) {
+            seam::run(&db_state.instance.state_dir, "designer", db);
+            let applied = store(&db_state).apply_checked(
+                db,
+                caller.account_id,
+                source,
+                &change_set,
+                &preview,
+                &|tx, stored| {
+                    still_allowed(&db_state, tx, &caller, stored, &preview.candidate_artifacts)
+                },
+            );
+            match applied {
                 Ok(revision) => {
                     store(&db_state).drop_preview(&preview_id);
                     Ok(Json(json!({
@@ -1298,6 +1341,7 @@ async fn apply_change_set(
                     })))
                 }
                 Err(meta::ApplyError::StaleRevision) => Err(stale()),
+                Err(meta::ApplyError::Refused) => Err(refusal(db, &caller, None)),
                 Err(_) => Err(ApiError::internal()),
             }
         })
@@ -1726,10 +1770,17 @@ async fn reload(State(state): State<AppState>, caller: Caller) -> ApiResult<Json
             if !caller.is_owner {
                 return Err(refusal(db, &caller, None));
             }
-            owner_access(db, &caller, "metadata.reload");
+            let tx = recheck::write_tx(
+                &db_state.instance.state_dir,
+                "reload",
+                db,
+                owner_need(&caller),
+            )?;
+            owner_access(&tx, &caller, "metadata.reload");
             let registry = store(&db_state)
-                .rebuild(db)
+                .rebuild(&tx)
                 .map_err(|errors| ApiError::invalid("metadata", errors[0].error.clone()))?;
+            tx.commit()?;
             Ok(Json(json!({
                 "ok": true,
                 "apps": registry.loaded_apps(),
@@ -1797,7 +1848,12 @@ async fn purge_orphan(
                     format!("Type '{table}' to confirm permanent data deletion"),
                 ));
             }
-            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let tx = recheck::write_tx(
+                &db_state.instance.state_dir,
+                "purge",
+                db,
+                owner_need(&caller),
+            )?;
             let stored = store(&db_state).load(&tx)?;
             if stored.iter().any(|artifact| {
                 artifact.get("kind").and_then(Value::as_str) == Some("table")
@@ -1840,6 +1896,14 @@ async fn purge_orphan(
             Ok(Json(json!({ "ok": true, "droppedTables": [table] })))
         })
         .await
+}
+
+fn owner_need(caller: &Caller) -> Need<'static> {
+    Need {
+        account_id: caller.account_id,
+        owner: true,
+        session: None,
+    }
 }
 
 fn is_protected_table(name: &str) -> bool {
@@ -1898,20 +1962,28 @@ fn apply_candidate(
         destructive: false,
         candidate_artifacts: after,
     };
-    store(state)
-        .apply(db, caller.account_id, "designer", &change_set, &preview)
-        .map_err(|error| match error {
-            meta::ApplyError::StaleRevision => ApiError::conflict(
-                "stale_revision",
-                "Workspace changed; validate the change set again",
-            ),
-            // A stored orphan table that no longer fits the artifact: the message
-            // names the table, the reason and the fix.
-            meta::ApplyError::Hook(refusal) if refusal.conflict => {
-                ApiError::conflict("orphan", refusal.message)
-            }
-            _ => ApiError::internal(),
-        })?;
+    seam::run(&state.instance.state_dir, "designer", db);
+    let applied = store(state).apply_checked(
+        db,
+        caller.account_id,
+        "designer",
+        &change_set,
+        &preview,
+        &|tx, stored| still_allowed(state, tx, caller, stored, &preview.candidate_artifacts),
+    );
+    applied.map_err(|error| match error {
+        meta::ApplyError::Refused => refusal(db, caller, None),
+        meta::ApplyError::StaleRevision => ApiError::conflict(
+            "stale_revision",
+            "Workspace changed; validate the change set again",
+        ),
+        // A stored orphan table that no longer fits the artifact: the message
+        // names the table, the reason and the fix.
+        meta::ApplyError::Hook(refusal) if refusal.conflict => {
+            ApiError::conflict("orphan", refusal.message)
+        }
+        _ => ApiError::internal(),
+    })?;
     Ok(())
 }
 

@@ -6,6 +6,7 @@ pub mod crypto;
 pub mod http;
 pub mod jwks;
 pub mod oidc;
+pub mod recheck;
 pub mod store;
 
 use crate::http::{

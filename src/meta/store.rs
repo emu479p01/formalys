@@ -194,8 +194,7 @@ impl MetaStore {
         previews.retain(|item| item.id != preview_id);
     }
 
-    /// Persist candidate artifacts, run hooks, write audit and bump revision.
-    /// On any failure the transaction rolls back and the live snapshot stays.
+    /// [`Self::apply_checked`] for a caller with nothing to re-check.
     pub fn apply(
         &self,
         db: &mut Connection,
@@ -204,6 +203,22 @@ impl MetaStore {
         change_set: &Value,
         preview: &ChangeSetPreview,
     ) -> Result<String, ApplyError> {
+        self.apply_checked(db, account_id, source, change_set, preview, &|_, _| true)
+    }
+
+    /// Persist candidate artifacts, run hooks, write audit and bump revision.
+    /// `allowed` reads the writer's rights inside the same transaction, against
+    /// the artifacts it replaces. On any failure the transaction rolls back and
+    /// the live snapshot stays.
+    pub fn apply_checked(
+        &self,
+        db: &mut Connection,
+        account_id: i64,
+        source: &str,
+        change_set: &Value,
+        preview: &ChangeSetPreview,
+        allowed: &dyn Fn(&Connection, &[Value]) -> bool,
+    ) -> Result<String, ApplyError> {
         self.ensure_loaded(db).map_err(ApplyError::Registry)?;
         let mut before = self.snapshot();
         let after = build_registry(&preview.candidate_artifacts).map_err(ApplyError::Registry)?;
@@ -211,6 +226,9 @@ impl MetaStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(ApplyError::Database)?;
         let stored = load_artifacts(&tx).map_err(ApplyError::Database)?;
+        if !allowed(&tx, &stored) {
+            return Err(ApplyError::Refused);
+        }
         if super::changeset::metadata_revision(&stored) != preview.workspace_revision {
             return Err(ApplyError::StaleRevision);
         }
@@ -272,6 +290,8 @@ pub enum ApplyError {
     Registry(Vec<RegistryError>),
     Hook(HookRefusal),
     StaleRevision,
+    /// The writer no longer has the right to make this change.
+    Refused,
 }
 
 fn load_artifacts(db: &Connection) -> rusqlite::Result<Vec<Value>> {
