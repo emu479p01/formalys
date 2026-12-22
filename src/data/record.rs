@@ -1389,7 +1389,7 @@ fn scope_matches(actual: &Value, expected: &str) -> bool {
         Value::Number(number) => number.to_string() == expected,
         Value::String(text) => text == expected,
         Value::Null => expected.is_empty() || expected == "null",
-        other => other.to_string() == expected,
+        Value::Array(_) | Value::Object(_) => false,
     }
 }
 
