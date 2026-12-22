@@ -15,6 +15,7 @@ import { mountApplicationsSection } from './applications.js';
 import { mountInstanceSection } from './instance.js';
 import { mountUpdatesSection } from './updates.js';
 import { mountMyAccountView } from './account.js';
+import { mountAiToolsView } from './aiTools.js';
 
 const ALL_SECTIONS = [
   { id: 'users', href: '/settings/users', labelKey: 'ui.settings.tabUsers', mount: mountUsersSection },
@@ -35,6 +36,9 @@ export function mountSettingsView(container, context) {
       ...context,
       focusPassword: sectionId === 'password',
     });
+  }
+  if (sectionId === 'ai-tools') {
+    return mountAiToolsView(container, context);
   }
 
   const isMasterAdmin = Boolean(context.state.user?.isMasterAdmin);

@@ -806,6 +806,8 @@ export function buildWizardArtifacts(wizard) {
   const tableName = `${prefix}${cleanEntity}`;
   const formName = `${tableName}Form`;
   const menuName = `${prefix}MainMenu`;
+  const privilegeName = `${prefix}${cleanEntity}Use`;
+  const roleName = `${prefix}User`;
   const common = { app: appName, model: modelName, layer };
 
   const fields = (wizard.fields || [])
@@ -863,6 +865,29 @@ export function buildWizardArtifacts(wizard) {
           target: { type: 'form', name: formName },
         },
       ],
+    },
+    {
+      kind: 'privilege',
+      name: privilegeName,
+      ...common,
+      label: `Use ${entityLabel}`,
+      tablePermissions: [
+        {
+          table: tableName,
+          read: true,
+          create: true,
+          update: true,
+          delete: false,
+        },
+      ],
+      forms: [formName],
+    },
+    {
+      kind: 'role',
+      name: roleName,
+      ...common,
+      label: `${appLabel} User`,
+      privileges: [privilegeName],
     },
   ];
 }

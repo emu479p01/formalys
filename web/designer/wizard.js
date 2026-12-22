@@ -530,11 +530,26 @@ export function renderAppWizard({ store, state, router, notify, reloadMetadata, 
         ]),
       );
       body.appendChild(
-        el('div', { className: 'prefix-preview-box' }, [
-          el('span', { className: 'muted-text', text: `${t('ui.designer.wizard.suggestedNames')}: ` }),
-          el('strong', {
-            className: 'mono',
-            text: `${prefix}${cleanEntity} · ${prefix}${cleanEntity}Form · ${prefix}MainMenu`,
+        el('div', { className: 'prefix-preview-box', 'data-testid': 'wizard-starter-access-preview' }, [
+          el('div', null, [
+            el('span', { className: 'muted-text', text: `${t('ui.designer.wizard.suggestedNames')}: ` }),
+            el('strong', {
+              className: 'mono',
+              text: `${prefix}${cleanEntity} · ${prefix}${cleanEntity}Form · ${prefix}MainMenu`,
+            }),
+          ]),
+          el('div', null, [
+            el('span', { className: 'muted-text', text: `${t('ui.designer.wizard.starterPrivilegeLabel')}: ` }),
+            el('strong', { className: 'mono', text: `${prefix}${cleanEntity}Use` }),
+            ' · ',
+            el('span', { className: 'muted-text', text: `${t('ui.designer.wizard.starterRoleLabel')}: ` }),
+            el('strong', { className: 'mono', text: `${prefix}User` }),
+            ' ',
+            el('span', { className: 'muted-text', text: `(${(wizard.appLabel || wizard.appName || '').trim()} User)` }),
+          ]),
+          el('p', {
+            className: 'field-hint',
+            text: t('ui.designer.wizard.starterAccessNote'),
           }),
         ]),
       );
