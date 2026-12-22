@@ -8,12 +8,9 @@ use super::types::{ArtifactId, is_executable_kind, is_security_kind};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct ExecutableState {
-    #[serde(skip)]
     kind: String,
-    #[serde(skip)]
     name: String,
     app: Option<String>,
     model: Option<String>,
@@ -189,10 +186,10 @@ pub(crate) fn executable_changes(before: &[Value], after: &[Value]) -> Vec<Value
             };
             let mut change = serde_json::json!({"op":op, "kind":state.kind, "name":state.name});
             if let Some(old) = old {
-                change["before"] = serde_json::json!(old);
+                change["before"] = serde_json::json!(old.code);
             }
             if let Some(new) = new {
-                change["after"] = serde_json::json!(new);
+                change["after"] = serde_json::json!(new.code);
             }
             Some(change)
         })
