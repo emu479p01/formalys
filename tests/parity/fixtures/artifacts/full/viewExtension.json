@@ -1,0 +1,50 @@
+{
+  "kind": "viewExtension",
+  "name": "PAR_SalesOrderViewCus",
+  "view": "PAR_SalesOrderView",
+  "app": "Sales",
+  "model": "SalesCus",
+  "layer": "CUS",
+  "label": "Customer view",
+  "joins": [
+    {
+      "type": "inner",
+      "table": "PAR_SalesOrderLine",
+      "alias": "l",
+      "on": [
+        {
+          "left": "o.id",
+          "right": "l.order"
+        }
+      ]
+    }
+  ],
+  "columns": [
+    {
+      "name": "paid",
+      "expression": {
+        "type": "field",
+        "ref": "o.paid"
+      }
+    }
+  ],
+  "filters": [
+    {
+      "ref": "o.paid",
+      "operator": "eq",
+      "value": false
+    }
+  ],
+  "orderBy": [
+    {
+      "column": "code",
+      "direction": "desc"
+    }
+  ],
+  "columnOverrides": [
+    {
+      "column": "code",
+      "label": "เลขที่"
+    }
+  ]
+}

@@ -1,0 +1,79 @@
+{
+  "format": "emuframework-metadata",
+  "schemaVersion": 1,
+  "frameworkVersion": "1.4.8",
+  "exportedAt": "2026-12-22T11:49:19.076Z",
+  "scope": {
+    "type": "app",
+    "app": "sales"
+  },
+  "artifacts": [
+    {
+      "kind": "app",
+      "name": "sales",
+      "label": "Ventes – café",
+      "models": [
+        {
+          "name": "Core",
+          "label": "แกน \"core\"   é 😀 </script>",
+          "layer": "DEV"
+        }
+      ]
+    },
+    {
+      "kind": "table",
+      "name": "SALES_Price",
+      "app": "sales",
+      "model": "Core",
+      "label": "ราคา \u0007 \t",
+      "fields": [
+        {
+          "name": "amount",
+          "type": "real",
+          "default": 0.1
+        },
+        {
+          "name": "big",
+          "type": "real",
+          "default": 1e+21
+        },
+        {
+          "name": "tiny",
+          "type": "real",
+          "default": 1e-7
+        },
+        {
+          "name": "whole",
+          "type": "real",
+          "default": 2
+        },
+        {
+          "name": "neg",
+          "type": "real",
+          "default": -0.5
+        },
+        {
+          "name": "long",
+          "type": "int",
+          "default": 9007199254740991
+        }
+      ]
+    },
+    {
+      "kind": "translation",
+      "name": "SALES_Th",
+      "app": "sales",
+      "model": "Core",
+      "locale": "th",
+      "resources": {
+        "2": "two",
+        "10": "ten",
+        "z": "last",
+        "01": "zero one",
+        "4294967295": "max",
+        "ก": "ข"
+      }
+    }
+  ],
+  "checksum": "6c05bfba4b4a33e137b84427f3770db2ca2dec93dc1e794b3fd7de098f844d82"
+}

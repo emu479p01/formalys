@@ -1,0 +1,10 @@
+{
+  "kind": "enum",
+  "name": "SalesStatus",
+  "values": [
+    {
+      "name": "Open",
+      "value": 0
+    }
+  ]
+}

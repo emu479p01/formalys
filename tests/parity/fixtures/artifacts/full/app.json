@@ -1,0 +1,25 @@
+{
+  "kind": "app",
+  "name": "Sales",
+  "label": "Sales",
+  "defaultLocale": "en",
+  "icon": "app",
+  "dependsOn": [
+    "Stock"
+  ],
+  "models": [
+    {
+      "name": "SalesCore",
+      "label": "Sales core",
+      "layer": "ISV",
+      "license": {
+        "vendor": "ExampleVendor"
+      }
+    },
+    {
+      "name": "SalesLocal",
+      "label": "Sales local",
+      "layer": "DEV"
+    }
+  ]
+}

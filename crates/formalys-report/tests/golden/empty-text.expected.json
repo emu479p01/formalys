@@ -1,0 +1,189 @@
+{
+ "planned": [
+  {
+   "headerHeight": 0,
+   "footerHeight": 0,
+   "bodyHeight": 200,
+   "usedHeight": 188,
+   "units": 9
+  },
+  {
+   "headerHeight": 0,
+   "footerHeight": 0,
+   "bodyHeight": 200,
+   "usedHeight": 194,
+   "units": 10
+  },
+  {
+   "headerHeight": 0,
+   "footerHeight": 0,
+   "bodyHeight": 200,
+   "usedHeight": 176,
+   "units": 9
+  }
+ ],
+ "pages": [
+  {
+   "lines": [
+    {
+     "x": 20,
+     "baseline": 42.61,
+     "width": 39.449,
+     "height": 15.11,
+     "text": "ท้าย after"
+    },
+    {
+     "x": 21.5,
+     "baseline": 124.85,
+     "width": 4.465,
+     "height": 10.547,
+     "text": "x"
+    },
+    {
+     "x": 20,
+     "baseline": 199.61,
+     "width": 39.449,
+     "height": 15.11,
+     "text": "ท้าย after"
+    }
+   ],
+   "horizontal": [
+    50.25,
+    53.75,
+    74.25,
+    94.75,
+    115.25,
+    135.75,
+    156.25,
+    176.75,
+    207.25,
+    210.75
+   ],
+   "vertical": [
+    20.25,
+    72.75,
+    125.25
+   ]
+  },
+  {
+   "lines": [],
+   "horizontal": [
+    20.25,
+    23.75,
+    44.25
+   ],
+   "vertical": [
+    20.25,
+    72.75,
+    125.25
+   ]
+  },
+  {
+   "lines": [
+    {
+     "x": 21.5,
+     "baseline": 74.35,
+     "width": 4.465,
+     "height": 10.547,
+     "text": "x"
+    },
+    {
+     "x": 20,
+     "baseline": 149.11,
+     "width": 39.449,
+     "height": 15.11,
+     "text": "ท้าย after"
+    }
+   ],
+   "horizontal": [
+    20.25,
+    23.75,
+    44.25,
+    64.75,
+    85.25,
+    105.75,
+    126.25,
+    156.75,
+    160.25,
+    180.75,
+    201.25
+   ],
+   "vertical": [
+    20.25,
+    72.75,
+    125.25
+   ]
+  },
+  {
+   "lines": [
+    {
+     "x": 21.5,
+     "baseline": 53.85,
+     "width": 4.465,
+     "height": 10.547,
+     "text": "x"
+    }
+   ],
+   "horizontal": [
+    20.25,
+    23.75,
+    44.25,
+    64.75
+   ],
+   "vertical": [
+    20.25,
+    72.75,
+    125.25
+   ]
+  },
+  {
+   "lines": [
+    {
+     "x": 20,
+     "baseline": 87.61,
+     "width": 39.449,
+     "height": 15.11,
+     "text": "ท้าย after"
+    },
+    {
+     "x": 21.5,
+     "baseline": 169.85,
+     "width": 4.465,
+     "height": 10.547,
+     "text": "x"
+    }
+   ],
+   "horizontal": [
+    20.25,
+    23.75,
+    44.25,
+    64.75,
+    95.25,
+    98.75,
+    119.25,
+    139.75,
+    160.25,
+    180.75,
+    201.25
+   ],
+   "vertical": [
+    20.25,
+    72.75,
+    125.25
+   ]
+  },
+  {
+   "lines": [],
+   "horizontal": [
+    20.25,
+    23.75,
+    44.25
+   ],
+   "vertical": [
+    20.25,
+    72.75,
+    125.25
+   ]
+  }
+ ]
+}

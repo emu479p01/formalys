@@ -1,6 +1,17 @@
-//! Synthetic, local DEV sandbox. Actors are simulated, never authenticated.
+//! Shared Formalys services and the legacy DEV simulator.
+pub mod access;
+pub mod auth;
+pub mod data;
+pub mod http;
+pub mod js;
+pub mod meta;
+pub mod origin;
+pub mod output;
 mod package;
+pub mod schema;
+pub mod server;
 mod store;
+pub mod system;
 pub use store::Store;
 
 /// Validate both fields before displaying DEV context or opening a database.

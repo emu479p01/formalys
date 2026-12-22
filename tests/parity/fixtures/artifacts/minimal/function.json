@@ -1,0 +1,5 @@
+{
+  "kind": "function",
+  "name": "PAR_Ping",
+  "code": "export default function ping() { return { ok: true }; }"
+}

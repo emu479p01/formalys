@@ -1,0 +1,34 @@
+{
+  "kind": "dataEntity",
+  "name": "PAR_SalesOrderEntity",
+  "app": "Sales",
+  "model": "SalesCore",
+  "layer": "DEV",
+  "label": "Synthetic",
+  "rootTable": "PAR_SalesOrder",
+  "businessKey": [
+    "code"
+  ],
+  "fields": [
+    "code",
+    "qty",
+    "status",
+    "customer"
+  ],
+  "lines": [
+    {
+      "name": "lines",
+      "table": "PAR_SalesOrderLine",
+      "parentReference": "order",
+      "fields": [
+        "item",
+        "qty"
+      ],
+      "lineKeys": [
+        "item"
+      ]
+    }
+  ],
+  "archiveEligible": true,
+  "businessDateField": "orderDate"
+}

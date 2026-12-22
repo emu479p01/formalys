@@ -1,0 +1,13 @@
+[package]
+name = "formalys-js"
+version.workspace = true
+edition = "2024"
+publish = false
+license = "MIT"
+
+[dependencies]
+libc = "0.2"
+rquickjs = "0.15"
+seccompiler = "0.5"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }

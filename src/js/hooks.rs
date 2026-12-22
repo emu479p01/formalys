@@ -1,0 +1,143 @@
+use super::{host_api::DataHost, worker};
+use crate::data::{DataError, DataEvent, DataPolicy, FieldEncryption, Record};
+use crate::meta::Registry;
+use formalys_js::{Dispatch, ScriptError, Worker};
+use rusqlite::Connection;
+use serde_json::Value;
+use std::cell::RefCell;
+
+pub(crate) struct ScriptHooks<'a> {
+    db: &'a Connection,
+    registry: &'a Registry,
+    policy: &'a DataPolicy<'a>,
+    crypto: &'a FieldEncryption,
+    source: RefCell<WorkerSource<'a>>,
+}
+
+enum WorkerSource<'a> {
+    Unloaded,
+    Owned(Option<Box<worker::WorkerLease>>),
+    Nested {
+        worker: &'a mut Worker,
+        target: Option<HookTarget<'a>>,
+    },
+}
+
+pub(super) struct HookTarget<'a> {
+    pub table: &'a str,
+    pub id: Option<i64>,
+    pub handle: u64,
+}
+
+impl<'a> ScriptHooks<'a> {
+    pub(crate) fn new(
+        db: &'a Connection,
+        registry: &'a Registry,
+        policy: &'a DataPolicy<'a>,
+        crypto: &'a FieldEncryption,
+    ) -> Self {
+        Self {
+            db,
+            registry,
+            policy,
+            crypto,
+            source: RefCell::new(WorkerSource::Unloaded),
+        }
+    }
+
+    pub(super) fn bind(&mut self, worker: &'a mut Worker, target: Option<HookTarget<'a>>) {
+        *self.source.get_mut() = WorkerSource::Nested { worker, target };
+    }
+
+    pub(crate) fn dispatch(
+        &self,
+        kind: &str,
+        event: Option<DataEvent>,
+        table: &str,
+        record: &mut Record,
+    ) -> Result<(), DataError> {
+        let mut source = self
+            .source
+            .try_borrow_mut()
+            .map_err(|_| DataError::Internal)?;
+        if matches!(*source, WorkerSource::Unloaded) {
+            if self.registry.all_scripts().is_empty() {
+                *source = WorkerSource::Owned(None);
+                return Ok(());
+            }
+            *source = WorkerSource::Owned(
+                worker::load(self.registry, false)
+                    .map_err(|_| DataError::Internal)?
+                    .map(Box::new),
+            );
+        }
+        let id = record.get("id").and_then(Value::as_i64);
+        let (worker, handle) = match &mut *source {
+            WorkerSource::Owned(Some(worker)) => (&mut ***worker, None),
+            WorkerSource::Owned(None) => return Ok(()),
+            WorkerSource::Nested { worker, target } => {
+                let handle = target
+                    .as_mut()
+                    .filter(|target| {
+                        target.table == table
+                            && (target.id == id
+                                || (target.id.is_none() && event == Some(DataEvent::OnInserted)))
+                    })
+                    .map(|target| {
+                        target.id = id;
+                        target.handle
+                    });
+                (&mut **worker, handle)
+            }
+            WorkerSource::Unloaded => return Err(DataError::Internal),
+        };
+        let table_meta = self.registry.table(table).ok_or(DataError::NotFound)?;
+        let mut visible = record.clone();
+        for field in &table_meta.fields {
+            if field.is_encrypted() {
+                visible.insert(field.name.clone(), Value::Null);
+            }
+        }
+        let values = Value::Object(visible);
+        let policy = DataPolicy {
+            via: crate::access::ActorVia::Script,
+            ..*self.policy
+        };
+        let mut host = DataHost::new(self.db, self.registry, &policy, self.crypto);
+        let result = worker
+            .dispatch(
+                &mut host,
+                self.policy.email,
+                Dispatch {
+                    kind,
+                    event: event.map(DataEvent::script_name),
+                    table,
+                    handle,
+                    values: &values,
+                },
+            )
+            .map_err(hook_error)?;
+        let changed = result.as_object().ok_or(DataError::Internal)?;
+        // Only business fields come back from a script. The engine generates
+        // identifiers, actor metadata and versions itself.
+        for field in &table_meta.fields {
+            if field.is_encrypted() && changed.get(&field.name).is_some_and(|v| !v.is_null()) {
+                return Err(DataError::Forbidden);
+            }
+            if !field.is_encrypted()
+                && let Some(value) = changed.get(&field.name)
+            {
+                record.insert(field.name.clone(), value.clone());
+            }
+        }
+        Ok(())
+    }
+}
+
+fn hook_error(error: ScriptError) -> DataError {
+    match error.name.as_str() {
+        "ValidationError" | "DataEventCancelled" => DataError::Invalid(error.message),
+        "SecurityError" => DataError::Forbidden,
+        _ => DataError::Internal,
+    }
+}

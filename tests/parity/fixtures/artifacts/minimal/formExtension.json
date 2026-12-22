@@ -1,0 +1,5 @@
+{
+  "kind": "formExtension",
+  "name": "PAR_CustomerFormExtra",
+  "form": "PAR_CustomerForm"
+}

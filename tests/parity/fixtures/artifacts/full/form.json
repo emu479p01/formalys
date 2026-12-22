@@ -1,0 +1,65 @@
+{
+  "kind": "form",
+  "name": "PAR_SalesOrderForm",
+  "table": "PAR_SalesOrder",
+  "app": "Sales",
+  "model": "SalesCore",
+  "layer": "DEV",
+  "label": "Synthetic",
+  "listFields": [
+    "code",
+    "status",
+    "customer"
+  ],
+  "filterFields": [
+    "status",
+    "orderDate"
+  ],
+  "groups": [
+    {
+      "id": "header",
+      "label": "Header",
+      "fields": [
+        "code",
+        "qty",
+        "price",
+        "paid"
+      ]
+    }
+  ],
+  "charts": [
+    {
+      "id": "kpi",
+      "chart": "PAR_SalesKpi",
+      "width": "half"
+    }
+  ],
+  "actions": [
+    {
+      "id": "post",
+      "label": "Post",
+      "type": "function",
+      "target": "PAR_PostOrder",
+      "privilege": "PAR_SalesWrite"
+    }
+  ],
+  "lines": [
+    {
+      "id": "lines",
+      "label": "Lines",
+      "table": "PAR_SalesOrderLine",
+      "refField": "order",
+      "fields": [
+        "item",
+        "qty"
+      ],
+      "aggregates": [
+        {
+          "fn": "sum",
+          "field": "qty",
+          "label": "Qty"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "ownerEmail": "owner@example.test",
+  "otherEmail": "other@example.test",
+  "access": {
+    "issuer": "https://example.cloudflareaccess.test",
+    "audience": "formalys-parity-aud",
+    "header": "Cf-Access-Jwt-Assertion"
+  },
+  "oidc": {
+    "issuerPath": "/",
+    "clientId": "formalys-parity-client",
+    "audience": "formalys-parity-client"
+  },
+  "serviceToken": {
+    "common_name": "parity-service.example.test"
+  }
+}

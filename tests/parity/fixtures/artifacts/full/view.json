@@ -1,0 +1,81 @@
+{
+  "kind": "view",
+  "name": "PAR_SalesOrderView",
+  "app": "Sales",
+  "model": "SalesCore",
+  "layer": "DEV",
+  "label": "Synthetic",
+  "source": {
+    "table": "PAR_SalesOrder",
+    "alias": "o"
+  },
+  "joins": [
+    {
+      "type": "left",
+      "table": "PAR_Customer",
+      "alias": "c",
+      "on": [
+        {
+          "left": "o.customer",
+          "right": "c.id"
+        }
+      ]
+    }
+  ],
+  "columns": [
+    {
+      "name": "code",
+      "label": "Code",
+      "expression": {
+        "type": "field",
+        "ref": "o.code"
+      }
+    },
+    {
+      "name": "qty",
+      "expression": {
+        "type": "field",
+        "ref": "o.qty"
+      }
+    },
+    {
+      "name": "customerName",
+      "expression": {
+        "type": "field",
+        "ref": "c.name"
+      }
+    },
+    {
+      "name": "orders",
+      "expression": {
+        "type": "aggregate",
+        "fn": "count"
+      }
+    }
+  ],
+  "parameters": [
+    {
+      "name": "status",
+      "type": "int",
+      "required": false
+    }
+  ],
+  "filters": [
+    {
+      "ref": "o.status",
+      "operator": "eq",
+      "value": {
+        "parameter": "status"
+      }
+    }
+  ],
+  "groupBy": [
+    "o.code"
+  ],
+  "orderBy": [
+    {
+      "column": "code",
+      "direction": "asc"
+    }
+  ]
+}

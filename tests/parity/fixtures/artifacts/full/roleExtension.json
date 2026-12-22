@@ -1,0 +1,15 @@
+{
+  "kind": "roleExtension",
+  "name": "PAR_SalesClerkCus",
+  "role": "PAR_SalesClerk",
+  "app": "Sales",
+  "model": "SalesCus",
+  "layer": "CUS",
+  "label": "Customer role",
+  "duties": [
+    "PAR_SalesDuty"
+  ],
+  "privileges": [
+    "PAR_SalesRead"
+  ]
+}

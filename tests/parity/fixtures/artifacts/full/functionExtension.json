@@ -1,0 +1,10 @@
+{
+  "kind": "functionExtension",
+  "name": "PAR_PostOrderCus",
+  "function": "PAR_PostOrder",
+  "app": "Sales",
+  "model": "SalesCus",
+  "layer": "CUS",
+  "label": "Customer function",
+  "code": "export default function wrap(args, next) { const result = next(args); return { ...result, layer: 'CUS' }; }"
+}

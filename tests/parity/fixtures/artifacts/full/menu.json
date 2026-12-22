@@ -1,0 +1,29 @@
+{
+  "kind": "menu",
+  "name": "PAR_SalesMenu",
+  "app": "Sales",
+  "model": "SalesCore",
+  "layer": "DEV",
+  "label": "Synthetic",
+  "items": [
+    {
+      "id": "sales-root",
+      "label": "Sales",
+      "icon": "grid",
+      "target": {
+        "type": "group"
+      },
+      "items": [
+        {
+          "id": "orders",
+          "label": "Orders",
+          "parentId": "sales-root",
+          "target": {
+            "type": "form",
+            "name": "PAR_SalesOrderForm"
+          }
+        }
+      ]
+    }
+  ]
+}

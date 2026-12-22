@@ -1,0 +1,96 @@
+{
+  "count": 13,
+  "items": [
+    {
+      "Method": "GET",
+      "Proposed path": "/api/context",
+      "Positive": "Public environment only",
+      "Error": "wrong method",
+      "Denial or privacy": "no identity fields"
+    },
+    {
+      "Method": "GET",
+      "Proposed path": "/api/auth/oidc/start",
+      "Positive": "start PKCE",
+      "Error": "issuer unavailable",
+      "Denial or privacy": "wrong mode"
+    },
+    {
+      "Method": "GET",
+      "Proposed path": "/api/auth/oidc/callback",
+      "Positive": "establish session",
+      "Error": "bad state or nonce",
+      "Denial or privacy": "wrong issuer or email"
+    },
+    {
+      "Method": "POST",
+      "Proposed path": "/api/auth/access/session",
+      "Positive": "claim or bind verified identity",
+      "Error": "expired token",
+      "Denial or privacy": "wrong AUD or service token"
+    },
+    {
+      "Method": "POST",
+      "Proposed path": "/api/invites",
+      "Positive": "owner creates invite",
+      "Error": "duplicate pending invite",
+      "Denial or privacy": "non-owner"
+    },
+    {
+      "Method": "POST",
+      "Proposed path": "/api/invites/accept",
+      "Positive": "bind invited user",
+      "Error": "expired or replayed invite",
+      "Denial or privacy": "wrong identity"
+    },
+    {
+      "Method": "POST",
+      "Proposed path": "/api/owner/transfer",
+      "Positive": "atomic transfer with reauthentication",
+      "Error": "unverified recipient",
+      "Denial or privacy": "non-owner or stale session"
+    },
+    {
+      "Method": "GET",
+      "Proposed path": "/api/updates",
+      "Positive": "read status",
+      "Error": "unknown receipt",
+      "Denial or privacy": "missing grant or revoked account"
+    },
+    {
+      "Method": "POST",
+      "Proposed path": "/api/updates/check",
+      "Positive": "check signed manifest",
+      "Error": "invalid manifest",
+      "Denial or privacy": "missing grant or revoked account"
+    },
+    {
+      "Method": "POST",
+      "Proposed path": "/api/updates/fetch",
+      "Positive": "stage version",
+      "Error": "missing release",
+      "Denial or privacy": "missing grant or revoked account"
+    },
+    {
+      "Method": "POST",
+      "Proposed path": "/api/updates/upload",
+      "Positive": "stage signed bundle",
+      "Error": "invalid bundle",
+      "Denial or privacy": "missing grant or revoked account"
+    },
+    {
+      "Method": "POST",
+      "Proposed path": "/api/updates/apply",
+      "Positive": "apply confirmed release",
+      "Error": "wrong schema",
+      "Denial or privacy": "missing grant or revoked account"
+    },
+    {
+      "Method": "POST",
+      "Proposed path": "/api/updates/rollback",
+      "Positive": "restore healthy version",
+      "Error": "no previous release",
+      "Denial or privacy": "missing grant or revoked account"
+    }
+  ]
+}

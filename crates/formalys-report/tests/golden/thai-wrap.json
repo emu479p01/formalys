@@ -1,0 +1,155 @@
+{
+ "report": {
+  "bands": [
+   {
+    "kind": "detail",
+    "height": 60,
+    "elements": [
+     {
+      "id": "a",
+      "type": "text",
+      "x": 200,
+      "y": 0,
+      "width": 100,
+      "height": 16,
+      "text": "บริษัททดสอบระบบรายงานภาษาไทยจำกัดบริษัททดสอบระบบรายงานภาษาไทยจำกัดบริษัททดสอบระบบรายงานภาษาไทยจำกัด จำนวน 12,345.50 บาท น้ำดื่ม ญี่ปุ่น"
+     }
+    ]
+   },
+   {
+    "kind": "detail",
+    "height": 50,
+    "elements": [
+     {
+      "id": "b",
+      "type": "text",
+      "x": 0,
+      "y": 0,
+      "width": 200,
+      "height": 16,
+      "text": "บรรทัดแรก line one\nบรรทัดสอง line two",
+      "style": {
+       "bold": true,
+       "fontSize": 14
+      }
+     }
+    ]
+   },
+   {
+    "kind": "detail",
+    "height": 30,
+    "elements": [
+     {
+      "id": "c",
+      "type": "text",
+      "x": 0,
+      "y": 0,
+      "width": 200,
+      "height": 16,
+      "text": "ชิดขวา right aligned ก้ำ",
+      "style": {
+       "align": "right"
+      }
+     },
+     {
+      "id": "d",
+      "type": "text",
+      "x": 0,
+      "y": 14,
+      "width": 200,
+      "height": 16,
+      "text": "กึ่งกลาง centred ปุ๊",
+      "style": {
+       "align": "center"
+      }
+     }
+    ]
+   },
+   {
+    "kind": "detail",
+    "height": 80,
+    "elements": [
+     {
+      "id": "e",
+      "type": "text",
+      "x": 0,
+      "y": 0,
+      "width": 200,
+      "height": 16,
+      "text": "สวัสดีชาวโลก hello world, e-mail (VAT 7%) 15/08/2026 INV-2026-0001 ฟ้า​ใส ฿1,200 ๆ สวัสดีชาวโลก hello world, e-mail (VAT 7%) 15/08/2026 INV-2026-0001 ฟ้า​ใส ฿1,200 ๆ สวัสดีชาวโลก hello world, e-mail (VAT 7%) 15/08/2026 INV-2026-0001 ฟ้า​ใส ฿1,200 ๆ สวัสดีชาวโลก hello world, e-mail (VAT 7%) 15/08/2026 INV-2026-0001 ฟ้า​ใส ฿1,200 ๆ ",
+      "style": {
+       "fontSize": 11
+      }
+     }
+    ]
+   }
+  ],
+  "lineSources": [
+   {
+    "bands": [
+     {
+      "kind": "detail",
+      "layout": "tablix",
+      "height": 18,
+      "elements": [],
+      "tablix": {
+       "columns": [
+        {
+         "field": "a",
+         "width": 90,
+         "label": "รายการ Item"
+        },
+        {
+         "field": "b",
+         "width": 60,
+         "align": "right",
+         "label": "จำนวน"
+        },
+        {
+         "field": "c",
+         "width": 47,
+         "align": "center",
+         "label": "หมายเหตุ"
+        }
+       ]
+      }
+     }
+    ]
+   }
+  ]
+ },
+ "records": [
+  {
+   "values": {},
+   "lines": [
+    [
+     {
+      "a": "น้ำดื่มตราช้างขนาดใหญ่พิเศษบรรจุหกขวดต่อแพ็คผู้จำหน่ายทั่วประเทศ",
+      "b": "1,200",
+      "c": "ด่วน"
+     },
+     {
+      "a": "short item ชิ้น",
+      "b": "2",
+      "c": ""
+     },
+     {
+      "a": "AAAAAAAAAAAAA B",
+      "b": "12345678901234567890",
+      "c": "Supercalifragilistic"
+     },
+     {
+      "a": "ABCDEFGHIJKLMN next",
+      "b": "3",
+      "c": "mixedไทยABCไทยxyz"
+     },
+     {
+      "a": "  leading and trailing   ",
+      "b": "4",
+      "c": "a-b-c-d-e-f-g-h-i-j"
+     }
+    ]
+   ]
+  }
+ ]
+}

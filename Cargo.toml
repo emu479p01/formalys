@@ -7,17 +7,52 @@ publish = false
 license = "MIT"
 
 [dependencies]
-axum = "0.8"
+formalys-js = { path = "crates/formalys-js" }
+formalys-report = { path = "crates/formalys-report" }
+axum = { version = "0.8", features = ["multipart"] }
 axum-server = { version = "0.9", features = ["tls-rustls-ring"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "fs"] }
 getrandom = "0.3"
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
+ryu-js = "1.0.4"
+indexmap = { version = "2", features = ["serde"] }
 sha2 = "0.10"
+argon2 = "0.5"
+jsonwebtoken = "9"
+base64 = "0.22"
+url = "2"
+aes-gcm = "0.10"
+ureq = { version = "3", features = ["json", "brotli"] }
+flate2 = "1"
+lettre = { version = "0.11.22", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls-tls"] }
+jsonschema = { version = "0.67.0", default-features = false }
+ring = "0.17.14"
+calamine = { version = "0.30", default-features = false }
+rust_xlsxwriter = { version = "0.107.0", default-features = false }
+csv = "1"
+zip = { version = "4", default-features = false, features = ["deflate"] }
+chrono-tz = "0.10"
+chrono = "0.4"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [workspace]
+members = ["crates/formalys-js", "crates/formalys-report"]
 exclude = [".doxbev/worktrees"]
 
 [workspace.package]
 version = "0.32.0"
+
+[features]
+# Test-only seam for script HTTP: maps fake host names to local test servers.
+# Release builds never enable it; the test targets turn it on through the
+# dev-dependency below.
+js-test-seam = []
+
+[dev-dependencies]
+formalys = { path = ".", features = ["js-test-seam"] }
+lopdf = { version = "0.48", default-features = false }
+tower = { version = "0.5", features = ["util"] }

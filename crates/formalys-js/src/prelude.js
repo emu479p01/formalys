@@ -1,0 +1,548 @@
+// Runs once inside the sandboxed worker. `io` and every helper stay in this
+// closure: script code cannot see the pipes. The parent trusts nothing sent
+// from here; it applies the caller's policy to each request itself.
+(function (io, programJson) {
+  const { parse, stringify } = JSON;
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  const program = parse(programJson);
+  const tables = new Map(program.tables.map((t) => [t.name, t]));
+  const LOG_LINES = 100;
+  const LOG_CHARS = 1000;
+
+  // ---- errors ----
+  class ValidationError extends Error {}
+  class SecurityError extends Error {}
+  class ScriptUnsupportedError extends Error {}
+  class DataEventCancelled extends Error {
+    constructor(table, event, reason) {
+      super(`${table}.${event} cancelled: ${reason}`);
+      this.table = table;
+      this.event = event;
+    }
+  }
+  const classes = { ValidationError, SecurityError, ScriptUnsupportedError, TypeError, RangeError, SyntaxError, ReferenceError };
+  for (const c of [ValidationError, SecurityError, ScriptUnsupportedError, DataEventCancelled]) c.prototype.name = c.name;
+
+  const thrown = new Map();
+  let tokens = 0;
+  function encodeError(error) {
+    const token = ++tokens;
+    thrown.set(token, error);
+    let name = 'Error';
+    let message;
+    try {
+      name = String((error && error.constructor && error.constructor.name) || 'Error');
+      message = String(error && error.message !== undefined ? error.message : error);
+    } catch (_) {
+      message = 'unprintable error';
+    }
+    return { name, message: message.slice(0, 4000), token };
+  }
+  function decodeError(error) {
+    if (error.token !== undefined && thrown.has(error.token)) return thrown.get(error.token);
+    if (error.name === 'DataEventCancelled') return Object.assign(new Error(error.message), { name: error.name });
+    const Class = classes[error.name] || Error;
+    return new Class(error.message);
+  }
+
+  // ---- behaviour that differs from Node must fail loudly ----
+  const unsupported = (what) => () => {
+    throw new ScriptUnsupportedError(`${what} is not available in the isolated script runtime`);
+  };
+  for (const [object, names] of [
+    [Object.prototype, ['toLocaleString']],
+    [Array.prototype, ['toLocaleString']],
+    [Number.prototype, ['toLocaleString']],
+    [BigInt.prototype, ['toLocaleString']],
+    [Date.prototype, ['toLocaleString', 'toLocaleDateString', 'toLocaleTimeString']],
+    [String.prototype, ['localeCompare']],
+  ]) {
+    for (const name of names) {
+      Object.defineProperty(object, name, { value: unsupported(name), writable: true, configurable: true });
+    }
+  }
+
+  // Without a locale these match Node; with one the engine would ignore it.
+  for (const name of ['toLocaleUpperCase', 'toLocaleLowerCase']) {
+    const plain = String.prototype[name];
+    const refuse = unsupported(`${name} with a locale`);
+    Object.defineProperty(String.prototype, name, {
+      value(...locale) { return locale.length ? refuse() : plain.call(this); },
+      writable: true,
+      configurable: true,
+    });
+  }
+
+  let logs = [];
+  const log = (...parts) => {
+    if (logs.length >= LOG_LINES) return;
+    logs.push(parts.map((p) => {
+      try { return typeof p === 'string' ? p : stringify(p) ?? String(p); } catch (_) { return '[unprintable]'; }
+    }).join(' ').slice(0, LOG_CHARS));
+  };
+  globalThis.console = Object.freeze({ log, info: log, warn: log, error: log, debug: log });
+
+  // ---- parent calls ----
+  let request = null; // the running request
+  function host(op, params) {
+    if (!request) throw new ScriptUnsupportedError('Data and services are only available while a request is running');
+    if (request.closed) {
+      request.late = op;
+      throw new ValidationError(`'${op}' was called after the transactional function returned`);
+    }
+    io.send(stringify({ t: 'host', op, params }));
+    for (;;) {
+      const frame = parse(io.recv());
+      if (frame.t === 'reply') {
+        if (frame.ok) return frame.value;
+        throw decodeError(frame.error);
+      }
+      dispatchAndReply(frame);
+    }
+  }
+
+  // ---- contracts shared with Emu ----
+  function assertSynchronous(result, label) {
+    if (result && typeof result.then === 'function') {
+      void Promise.resolve(result).catch(() => undefined);
+      throw new ValidationError(label + ': async lifecycle handlers are not supported');
+    }
+  }
+  function rejectAsync(fn, label) {
+    if (fn.constructor.name === 'AsyncFunction') throw new ValidationError(label + ': async lifecycle handlers are not supported');
+  }
+
+  const PRE_EVENTS = ['onValidating', 'onInserting', 'onUpdating', 'onDeleting'];
+  const handlers = new Map();
+  const events = Object.freeze({
+    on(table, event, handler) {
+      rejectAsync(handler, table + '.' + event);
+      const key = `${table}.${event}`;
+      if (!handlers.has(key)) handlers.set(key, []);
+      handlers.get(key).push(handler);
+    },
+  });
+  const hookSets = new Map();
+  const hooks = Object.freeze({
+    register(table, set) {
+      for (const [name, fn] of Object.entries(set)) if (fn) rejectAsync(fn, table + '.' + name);
+      if (!hookSets.has(table)) hookSets.set(table, []);
+      hookSets.get(table).push(set);
+    },
+  });
+  const actions = new Map();
+
+  // ---- records and queries ----
+  const ALIASES = { sys_createdBy: 'createdBy', sys_createdAt: 'createdAt', sys_modifiedBy: 'modifiedBy', sys_modifiedAt: 'modifiedAt' };
+  const SYSTEM_FIELDS = ['id', 'createdAt', 'createdBy', 'modifiedAt', 'modifiedBy', ...Object.keys(ALIASES)];
+  const storageField = (name) => (Object.prototype.hasOwnProperty.call(ALIASES, name) ? ALIASES[name] : name);
+  function tableNamed(name) {
+    const table = tables.get(name);
+    if (!table) throw new ValidationError(`Unknown table '${name}'`);
+    return table;
+  }
+  function assertField(table, name) {
+    if (!SYSTEM_FIELDS.includes(name) && !table.fields.some((f) => f.name === name)) {
+      throw new ValidationError(`Table '${table.name}' has no field '${name}'`);
+    }
+  }
+
+  // JSON would silently turn a Date into text and NaN into null, so refuse
+  // what the data layer could no longer recognise. Messages follow Emu.
+  function assertStorable(table, name, value) {
+    const kind = typeof value;
+    if (value === null || value === undefined || kind === 'string' || kind === 'boolean' || Number.isFinite(value)) return;
+    const type = table.fields.find((f) => f.name === name)?.type;
+    const label = `${table.name}.${name}`;
+    if (['int', 'real', 'enum', 'reference'].includes(type)) {
+      if (kind !== 'number') {
+        throw new ValidationError(`${label} expects ${type === 'reference' ? 'a numeric record id' : 'a number'}; received '${String(value)}'`);
+      }
+      throw new ValidationError(`${label} expects a valid ${type}`);
+    }
+    if (['string', 'date', 'datetime'].includes(type)) throw new ValidationError(`${label} expects text; received ${kind}`);
+    throw new ValidationError(`${label} cannot store this ${kind}`);
+  }
+  function assertBindable(value) {
+    if (value === null || ['string', 'boolean', 'bigint'].includes(typeof value) || Number.isFinite(value) || Number.isNaN(value)) return;
+    throw new TypeError('SQLite3 can only bind numbers, strings, bigints, buffers, and null');
+  }
+
+  let records = new Map(); // handle -> record of the running request
+  let handles = 0;
+
+  class Record {
+    #ctx;
+    #values = new Map();
+    #handle = null;
+    constructor(ctx, table) {
+      this.#ctx = ctx;
+      this.table = table;
+      const self = this;
+      this.f = new Proxy({}, {
+        get: (_t, prop) => self.get(prop),
+        set: (_t, prop, value) => { self.set(prop, value); return true; },
+        has: (_t, prop) => SYSTEM_FIELDS.includes(prop) || table.fields.some((f) => f.name === prop),
+        ownKeys: () => [...SYSTEM_FIELDS, ...table.fields.map((f) => f.name)],
+        getOwnPropertyDescriptor: () => ({ enumerable: true, configurable: true }),
+      });
+    }
+    get id() { return this.#values.get('id') ?? null; }
+    // The host decides which encrypted values exist here: only fields the
+    // Master Admin named for this function. Any other encrypted field reads as null.
+    get(field) {
+      assertField(this.table, field);
+      return this.#values.get(storageField(field)) ?? null;
+    }
+    // The host refuses a non-null write to an encrypted field that is not named.
+    set(field, value) {
+      assertField(this.table, field);
+      this.#values.set(storageField(field), value);
+      return this;
+    }
+    setMany(data) { for (const [k, v] of Object.entries(data)) this.set(k, v); return this; }
+    toObject() {
+      const out = {};
+      for (const name of SYSTEM_FIELDS) out[name] = this.get(name);
+      for (const f of this.table.fields) out[f.name] = this.get(f.name);
+      return out;
+    }
+    insert() { return this.#write('insert'); }
+    update() { return this.#write('update'); }
+    delete() { this.#write('delete'); }
+    #write(op) {
+      if (this.#handle === null || records.get(this.#handle) !== this) {
+        this.#handle = ++handles;
+        records.set(this.#handle, this);
+      }
+      this.load(host(op, { table: this.table.name, handle: this.#handle, values: this.dump() }).values);
+      return this;
+    }
+    // Internal: exchange stored values with the parent.
+    dump() {
+      for (const [name, value] of this.#values) assertStorable(this.table, name, value);
+      return Object.fromEntries(this.#values);
+    }
+    load(values) { for (const [k, v] of Object.entries(values)) this.#values.set(k, v); return this; }
+    adopt(handle) { this.#handle = handle; records.set(handle, this); }
+  }
+
+  class Query {
+    #ctx;
+    #spec;
+    constructor(ctx, table) {
+      this.#ctx = ctx;
+      this.table = table;
+      this.#spec = { table: table.name, conditions: [], order: [] };
+    }
+    #queryable(name) {
+      assertField(this.table, name);
+      if (this.table.fields.find((f) => f.name === name)?.encrypted) {
+        throw new ValidationError(`${this.table.name}.${name}: encrypted fields cannot be filtered, searched, or sorted`);
+      }
+    }
+    where(field, op, value) {
+      this.#queryable(field);
+      if (!['=', '!=', '>', '>=', '<', '<=', 'LIKE', 'IN'].includes(op)) throw new ValidationError(`Unsupported operator '${op}'`);
+      for (const item of op === 'IN' && Array.isArray(value) ? value : [value]) assertBindable(item);
+      this.#spec.conditions.push({ field: storageField(field), op, value });
+      return this;
+    }
+    whereEq(fields) { for (const [f, v] of Object.entries(fields)) this.where(f, '=', v); return this; }
+    search(fields, value) {
+      for (const f of fields) this.#queryable(f);
+      if (fields.length > 0 && value.trim()) this.#spec.search = { fields: fields.map(storageField), value: value.trim() };
+      return this;
+    }
+    orderBy(field, dir = 'asc') {
+      this.#queryable(field);
+      this.#spec.order.push({ field: storageField(field), dir: dir === 'desc' ? 'desc' : 'asc' });
+      return this;
+    }
+    limit(n, offset = 0) {
+      const whole = (v) => (Number.isFinite(v) ? Math.max(0, Math.floor(v)) : 0);
+      this.#spec.limit = whole(n);
+      this.#spec.offset = whole(offset);
+      return this;
+    }
+    #rows(spec) {
+      return host('query', spec).map((values) => new Record(this.#ctx, this.table).load(values));
+    }
+    toArray() { return this.#rows(this.#spec); }
+    [Symbol.iterator]() { return this.toArray()[Symbol.iterator](); }
+    firstOnly() { return this.#rows({ ...this.#spec, limit: 1 })[0] ?? null; }
+    count() { return host('count', this.#spec); }
+    existsBeyond(cap) { return host('existsBeyond', { ...this.#spec, cap: Number.isFinite(cap) ? Math.max(0, Math.floor(cap)) : 0 }); }
+  }
+
+  class DataContext {
+    constructor(user) {
+      this.session = Object.freeze({ user });
+      this.events = events;
+      this.hooks = hooks;
+    }
+    newRecord(name, initial = {}) {
+      if (program.authorizeCreate) host('authorizeCreate', { table: name });
+      const table = tableNamed(name);
+      return initRecord(this, table, initial, false);
+    }
+    get registry() { return unsupported('ctx.registry')(); }
+    get policy() { return unsupported('ctx.policy')(); }
+    select(name) {
+      if (program.authorizeCreate) host('authorizeRead', { table: name });
+      return new Query(this, tableNamed(name));
+    }
+    find(name, id) { return this.select(name).where('id', '=', id).firstOnly(); }
+    tts(fn) {
+      host('tts.begin', {});
+      let result;
+      try {
+        result = fn();
+        assertSynchronous(result, 'Transaction');
+      } catch (error) {
+        host('tts.rollback', {});
+        throw error;
+      }
+      host('tts.commit', {});
+      return result;
+    }
+  }
+
+  function initRecord(ctx, table, initial, fromHost) {
+      const record = new Record(ctx, table);
+      for (const field of table.fields) {
+        if (field.default !== undefined && !(program.authorizeCreate && field.encrypted)) record.set(field.name, field.default);
+      }
+      if (fromHost) record.load(initial);
+      else record.setMany(initial);
+      for (const set of hookSets.get(table.name) ?? []) {
+        assertSynchronous(set.initValue?.(record, ctx), table.name + '.initValue');
+      }
+      return record;
+  }
+
+  const kernel = new Proxy(Object.freeze({ actions, events, hooks }), {
+    get(target, prop) {
+      if (prop in target || typeof prop === 'symbol') return target[prop];
+      throw new ScriptUnsupportedError(`kernel.${prop} is not available in the isolated script runtime`);
+    },
+  });
+
+  const services = Object.freeze({
+    http: Object.freeze({ request: (input) => service('http', input) }),
+    email: Object.freeze({ send: (input) => service('email', input) }),
+  });
+  // The parent performs the call while this process waits, so the promise is
+  // already settled. Concurrent calls therefore run one after another.
+  function service(op, input) {
+    try {
+      return Promise.resolve(host(op, input));
+    } catch (error) {
+      // A refusal must not vanish into a promise nobody awaits.
+      if (error instanceof ScriptUnsupportedError) throw error;
+      return Promise.reject(error);
+    }
+  }
+
+  // ---- load ----
+  const loadErrors = [];
+  const fail = (kind, unit, label, error) => {
+    let message = error instanceof Error ? error.message : String(error);
+    if (program.authorizeCreate && !/^line \d+:/.test(message)) {
+      const match = error?.stack?.match(/<input>:(\d+)/);
+      const line = match ? Math.max(1, Number(match[1]) - 2) : 1;
+      message = `line ${line}: ${error instanceof SyntaxError ? 'Invalid JavaScript syntax' : 'Script initialization failed'}`;
+    }
+    loadErrors.push({ kind, name: unit.name, error: `${label} '${unit.name}': ${message}` });
+  };
+
+  // Product programs reject unsupported integrations at publication. Strip
+  // comments and quoted strings before scanning, preserving source line offsets.
+  function checkSource(unit) {
+    if (!program.authorizeCreate) return;
+    const tokens = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|[A-Za-z_$][\w$]*|[^\s]/g;
+    const source = Array.from(unit.code.matchAll(tokens)).filter(([text]) => !text.startsWith('//') && !text.startsWith('/*'));
+    const forbidden = new Set(['require', 'process', 'module', 'exports', 'import', 'fetch', 'XMLHttpRequest',
+      'WebSocket', 'fs', 'Buffer', 'setTimeout', 'setInterval', 'Intl', 'URL', 'TextEncoder',
+      'TextDecoder', 'structuredClone', 'crypto', 'eval', 'Function', 'globalThis']);
+    for (let i = 0; i < source.length; ++i) {
+      const { 0: token, index } = source[i];
+      const dot = source[i + 1]?.[0];
+      const property = source[i + 2]?.[0];
+      if (forbidden.has(token) || (token === 'kernel' && !(dot === '.' && ['actions', 'events', 'hooks'].includes(property)))) {
+        const line = unit.code.slice(0, index).split(/\n|\r/).length;
+        const name = token === 'kernel' && dot === '.' ? `kernel.${property}` : token;
+        throw new ScriptUnsupportedError(`line ${line}: ${name} is not available in the isolated script runtime`);
+      }
+    }
+  }
+
+  for (const script of program.scripts) {
+    if (!script.code) continue;
+    try {
+      checkSource(script);
+      new Function('kernel', 'ValidationError', 'DataEventCancelled', script.code)(kernel, ValidationError, DataEventCancelled);
+    } catch (error) {
+      fail('script', script, 'Script', error);
+    }
+  }
+  const modes = new Map();
+  for (const f of program.functions) {
+    if (!f.code) continue;
+    try {
+      const mode = f.mode;
+      const Constructor = mode === 'async' ? AsyncFunction : Function;
+      checkSource(f);
+      const fn = new Constructor('ctx', 'args', 'kernel', 'services', f.code);
+      let handler = (ctx, args, s) => fn(ctx, args, kernel, s);
+      for (const extension of f.extensions) {
+        if (!extension.code) continue;
+        let extensionFn;
+        try {
+          checkSource(extension);
+          extensionFn = new Constructor('ctx', 'args', 'next', 'kernel', 'services', extension.code);
+        } catch (error) {
+          if (program.authorizeCreate) {
+            fail('functionExtension', extension, 'Function extension', error);
+            throw new ScriptUnsupportedError('Function extension did not compile');
+          }
+          throw error;
+        }
+        const nextHandler = handler;
+        const twice = () => new ValidationError(`Function extension '${extension.name}' called next() more than once`);
+        const once = () => new ValidationError(`Function extension '${extension.name}' must call next() exactly once`);
+        if (mode === 'async') {
+          handler = async (ctx, args, s) => {
+            let calls = 0;
+            const next = async (nextArgs = args) => {
+              if (++calls > 1) throw twice();
+              return await nextHandler(ctx, nextArgs, s);
+            };
+            const result = await extensionFn(ctx, args, next, kernel, s);
+            if (calls !== 1) throw once();
+            return result;
+          };
+        } else {
+          handler = (ctx, args, s) => {
+            let calls = 0;
+            const next = (nextArgs = args) => {
+              if (++calls > 1) throw twice();
+              return nextHandler(ctx, nextArgs, s);
+            };
+            const result = extensionFn(ctx, args, next, kernel, s);
+            if (calls !== 1) throw once();
+            return result;
+          };
+        }
+      }
+      actions.set(f.name, handler);
+      modes.set(f.name, mode);
+    } catch (error) {
+      fail('function', f, 'Function', error);
+    }
+  }
+
+  // ---- requests ----
+  function runHandlers(frame) {
+    const table = tableNamed(frame.table);
+    const ctx = new DataContext(request.user);
+    let record = frame.handle != null ? records.get(frame.handle) : undefined;
+    if (!record || record.table !== table) {
+      if (frame.kind === 'init') record = initRecord(ctx, table, frame.values, true);
+      else record = new Record(ctx, table).load(frame.values);
+      if (frame.handle != null) record.adopt(frame.handle);
+    } else {
+      record.load(frame.values);
+    }
+    if (frame.kind === 'validateWrite' || frame.kind === 'validateDelete') {
+      for (const set of hookSets.get(table.name) ?? []) {
+        const result = set[frame.kind]?.(record, ctx);
+        assertSynchronous(result, table.name + '.' + frame.kind);
+        if (result === false) throw new ValidationError(`${table.name}: ${frame.kind} failed`);
+      }
+    } else if (frame.kind === 'event') {
+      const { event } = frame;
+      const cancellable = PRE_EVENTS.includes(event);
+      const args = {
+        table: table.name,
+        event,
+        record,
+        ctx,
+        cancel(reason) {
+          if (!cancellable) throw new Error(`Cannot cancel post-event ${table.name}.${event}`);
+          throw new DataEventCancelled(table.name, event, reason);
+        },
+      };
+      for (const handler of handlers.get(`${table.name}.${event}`) ?? []) {
+        assertSynchronous(handler(args), table.name + '.' + event);
+      }
+    }
+    return record.dump();
+  }
+
+  function done(payload) {
+    payload.logs = logs;
+    logs = [];
+    let frame;
+    try {
+      frame = stringify(payload);
+      io.send(frame);
+    } catch (error) {
+      io.send(stringify({ t: 'done', ok: false, error: encodeError(error), logs: [] }));
+    }
+  }
+
+  // A dispatch nested inside a host call: answer it and keep waiting.
+  function dispatchAndReply(frame) {
+    try {
+      done({ t: 'done', ok: true, value: runHandlers(frame) });
+    } catch (error) {
+      done({ t: 'done', ok: false, error: encodeError(error) });
+    }
+  }
+
+  let outcome = null;
+  function handle(json) {
+    const frame = parse(json);
+    request = { user: frame.user, closed: false, late: null };
+    outcome = null;
+    records = new Map();
+    thrown.clear();
+    const ok = (value) => { outcome = { t: 'done', ok: true, value }; };
+    const no = (error) => { outcome = { t: 'done', ok: false, error: encodeError(error) }; };
+    try {
+      if (frame.t === 'dispatch') return ok(runHandlers(frame));
+      const action = actions.get(frame.name);
+      if (!action) throw Object.assign(new ValidationError(`Unknown action '${frame.name}'`), { statusCode: 404 });
+      const ctx = new DataContext(frame.user);
+      if (modes.get(frame.name) === 'async') {
+        Promise.resolve(action(ctx, frame.args, services)).then(ok, no);
+      } else {
+        const result = action(ctx, frame.args, services);
+        assertSynchronous(result, 'Transaction');
+        request.closed = true;
+        ok(result);
+      }
+    } catch (error) {
+      request.closed = true;
+      no(error);
+    }
+  }
+
+  function finish() {
+    if (request.late) {
+      outcome = { t: 'done', ok: false, error: encodeError(new ValidationError(`'${request.late}' was called after the transactional function returned`)) };
+    }
+    // Its continuations could otherwise run inside a later request, so the
+    // parent discards this worker.
+    if (!outcome) outcome = { t: 'fatal', error: encodeError(new ValidationError('Function promise never settled')) };
+    done(outcome);
+    request = null;
+    records = new Map();
+  }
+
+  const registered = [...actions.keys()].map((name) => ({ name, mode: modes.get(name) ?? 'transactional' }));
+  io.send(stringify({ t: 'loaded', errors: loadErrors, actions: registered, logs }));
+  logs = [];
+  return { handle, finish };
+})
