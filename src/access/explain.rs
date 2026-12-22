@@ -121,23 +121,67 @@ pub fn explain_access(
             }));
         }
     }
-    for form in registry.all_forms() {
-        if form.app.as_deref() != Some(app) {
-            continue;
-        }
-        let reachable = owner
-            || (grant.open
-                && eval.forms.contains(&form.name)
-                && can_read(&form.table)
-                && form.lines.iter().flatten().all(|line| {
-                    line.get("table")
-                        .and_then(Value::as_str)
-                        .is_none_or(can_read)
+    let runtime = super::metadata::runtime_metadata_for(db, registry, account_id, owner, false);
+    for (plural, singular, artifacts) in [
+        (
+            "forms",
+            "Form",
+            registry
+                .all_forms()
+                .into_iter()
+                .map(|item| (&item.name, &item.app))
+                .collect::<Vec<_>>(),
+        ),
+        (
+            "reports",
+            "Report",
+            registry
+                .all_reports()
+                .into_iter()
+                .map(|item| (&item.name, &item.app))
+                .collect(),
+        ),
+        (
+            "views",
+            "View",
+            registry
+                .all_views()
+                .into_iter()
+                .map(|item| (&item.name, &item.app))
+                .collect(),
+        ),
+        (
+            "charts",
+            "Chart",
+            registry
+                .all_charts()
+                .into_iter()
+                .map(|item| (&item.name, &item.app))
+                .collect(),
+        ),
+    ] {
+        let visible: std::collections::HashSet<_> = runtime[plural]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item["name"].as_str())
+            .collect();
+        for (name, artifact_app) in artifacts {
+            if artifact_app.as_deref() == Some(app) && !visible.contains(name.as_str()) {
+                warnings.push(json!({
+                    "kind": "unreachable",
+                    "text": format!("{singular} {name} in {app} is unreachable for {email}."),
                 }));
-        if !reachable {
+            }
+        }
+    }
+    for function in registry.all_functions() {
+        if function.app.as_deref() == Some(app)
+            && !(owner || (grant.open && eval.functions.contains(&function.name)))
+        {
             warnings.push(json!({
                 "kind": "unreachable",
-                "text": format!("Form {} in {app} is unreachable for {email}.", form.name),
+                "text": format!("Function {} in {app} is unreachable for {email}.", function.name),
             }));
         }
     }
@@ -146,6 +190,9 @@ pub fn explain_access(
             continue;
         }
         for perm in privilege.table_permissions.iter().flatten() {
+            if ![perm.read, perm.create, perm.update, perm.delete].contains(&Some(true)) {
+                continue;
+            }
             let object_app = registry
                 .table(&perm.table)
                 .and_then(|table| table.app.as_deref())

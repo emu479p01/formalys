@@ -968,6 +968,32 @@ async fn principle8_explain_lists_reasons_and_warnings() {
             && item["text"].as_str().unwrap_or("").contains("HR_Payroll")),
         "{body}"
     );
+    let (status, updated) = send(
+        &h.app,
+        "PATCH",
+        &format!("/api/system/security/users/{id}"),
+        Some(owner()),
+        Some(json!({"roles":["SALES_Role"]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    let (status, explained) = send(
+        &h.app,
+        "GET",
+        &format!("/api/system/security/explain?account={id}&app=sales"),
+        Some(owner()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{explained}");
+    assert!(
+        explained["reasons"].as_array().unwrap().iter().any(|item| {
+            item["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("SALES_Duty and privilege SALES_Read"))
+        }),
+        "{explained}"
+    );
 }
 
 #[tokio::test]

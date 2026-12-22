@@ -44,8 +44,24 @@ pub fn runtime_metadata_in(
         }));
     }
     let registry = crate::data::live_registry(state_dir, db)?;
+    Ok(runtime_metadata_for(
+        db,
+        &registry,
+        account_id,
+        owner,
+        design_allowed,
+    ))
+}
+
+pub(super) fn runtime_metadata_for(
+    db: &Connection,
+    registry: &crate::meta::Registry,
+    account_id: i64,
+    owner: bool,
+    design_allowed: bool,
+) -> Value {
     let roles = roles_of(db, account_id).unwrap_or_default();
-    let eval = effective(&registry, &roles);
+    let eval = effective(registry, &roles);
     let open = open_apps(db, account_id, owner);
     let customize = customize_apps(db, account_id, owner);
     let can_open_app = |app: &str| owner || open.contains(app);
@@ -200,7 +216,7 @@ pub fn runtime_metadata_in(
         }));
     }
 
-    Ok(json!({
+    json!({
         "apps": apps,
         "tables": tables,
         "enums": registry.all_enums().into_iter().filter(|item| visible_enums.contains(&item.name)).collect::<Vec<_>>(),
@@ -222,7 +238,7 @@ pub fn runtime_metadata_in(
         } else {
             customize.into_iter().filter(|name| name != "system").collect::<Vec<_>>()
         },
-    }))
+    })
 }
 
 fn report_source(report: &crate::meta::ReportMeta) -> &str {
