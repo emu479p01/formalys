@@ -12,6 +12,7 @@ mod package;
 pub mod schema;
 pub mod server;
 mod store;
+pub mod system;
 pub use store::Store;
 
 /// Validate both fields before displaying DEV context or opening a database.
