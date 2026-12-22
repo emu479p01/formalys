@@ -1,28 +1,10 @@
 # Upgrade notes
 
-## Moving to 0.32
+## Moving to 1.0
 
-### Browser updates (0.32)
+1.0.0 is a fresh install. It does not read, convert or update data from 0.x, and the 0.32 updater cannot apply it. It refuses a 0.x data folder or volume and leaves it unchanged. Install 1.0.0 with a new folder, volume and address, and keep the 0.32 kit for as long as you need the old data.
 
-Install the 0.32 kit or image once on the existing 0.31 state, then select 0.32 with the stopped CLI update procedure below and start it. Installing a kit or image alone does not switch the selected version. Alternatively, use the 0.31 CLI to fetch and apply 0.32, then install the 0.32 kit or image on the same state. Grant update access locally after starting the 0.32 kit. The allowlist starts empty. `update-operator grant USER APP` accepts only a principal whose role is designer in that app, and binds the grant to that principal's current key digest. Reissuing a designer key requires a new grant. Before restoring an older app backup, revoke grants and re-enroll afterward.
-
-```bash
-./formalys-home start
-./formalys-home update-operator grant alice inventory
-./formalys-home update-operator list
-```
-
-For Compose, keep the same project and volume:
-
-```bash
-docker compose exec formalys /opt/formalys/entrypoint.sh update-operator grant alice inventory
-```
-
-A granted designer opens **Instance updates** in the signed-in masthead, checks for a signed release, downloads or uploads a bundle, then confirms Apply or Roll back. Staging leaves the service running. Apply and rollback cause a brief outage; the page keeps the receipt and polls until the running version and outcome are known. Sign in again if the session expired.
-
-The supervisor and the web child still share one Unix user. Web code execution can act through the peer socket or change local state, audit files, backups and executables. Host or volume compromise has the same limit. Separate Unix users and sealed execution are planned for a later version.
-
-Browser rollback works only between releases that advertise update protocol v1. Rolling back to 0.31 uses the stopped CLI: `./formalys-home stop`, `./formalys-home rollback` if 0.31 is the previous healthy version, then `./formalys-home start`. If the 0.32 selection cannot boot, install the 0.31 kit against the same state and start it. Schema-changing CLI rollback still requires `--restore-backup`.
+From 1.0.0 on, updates between signed releases work from the browser and from the command line. The [Home](../deploy/home/README.md) and [Compose](../deploy/compose/README.md) guides show how to allow browser updates.
 
 ## Signed updates (0.31 and later)
 
