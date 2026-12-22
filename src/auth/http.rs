@@ -34,9 +34,10 @@ pub struct UreqClient {
 
 impl UreqClient {
     pub fn new() -> Self {
-        Self::with_resolver(PublicResolver)
+        Self::with_resolver(DefaultResolver::default())
     }
 
+    /// Whatever the resolver answers, only public addresses are connected to.
     pub fn with_resolver(resolver: impl Resolver) -> Self {
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(8)))
@@ -46,27 +47,29 @@ impl UreqClient {
             .max_redirects_will_error(true)
             .proxy(None)
             .build();
-        let agent = ureq::Agent::with_parts(config, DefaultConnector::default(), resolver);
+        let agent =
+            ureq::Agent::with_parts(config, DefaultConnector::default(), PinPublic(resolver));
         Self { agent }
     }
 }
 
-#[derive(Debug, Default)]
-struct PublicResolver;
+/// Refuses a whole answer that holds any non-public address. The transport
+/// connects only to what is returned here, so DNS is not asked a second time.
+#[derive(Debug)]
+struct PinPublic<R>(R);
 
-impl Resolver for PublicResolver {
+impl<R: Resolver> Resolver for PinPublic<R> {
     fn resolve(
         &self,
         uri: &ureq::http::Uri,
         config: &ureq::config::Config,
         timeout: NextTimeout,
     ) -> Result<ResolvedSocketAddrs, ureq::Error> {
-        let resolved = DefaultResolver::default().resolve(uri, config, timeout)?;
-        pin_public_addrs(&resolved)
+        pin_public_addrs(&self.0.resolve(uri, config, timeout)?)
     }
 
     fn empty(&self) -> ResolvedSocketAddrs {
-        DefaultResolver::default().empty()
+        self.0.empty()
     }
 }
 

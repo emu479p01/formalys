@@ -76,25 +76,24 @@ fn public_address_rules_match_the_table() {
     }
 }
 
+/// Stands for DNS that changed its answer after the URL was checked.
 #[derive(Debug)]
-struct FlipResolver {
+struct Rebound {
     calls: Arc<AtomicUsize>,
-    first: SocketAddr,
-    later: SocketAddr,
+    answer: Vec<SocketAddr>,
 }
 
-impl Resolver for FlipResolver {
+impl Resolver for Rebound {
     fn resolve(
         &self,
         _uri: &ureq::http::Uri,
         _config: &ureq::config::Config,
         _timeout: NextTimeout,
     ) -> Result<ResolvedSocketAddrs, ureq::Error> {
-        let n = self.calls.fetch_add(1, Ordering::SeqCst);
+        self.calls.fetch_add(1, Ordering::SeqCst);
         let mut addrs = DefaultResolver::default().empty();
-        addrs.push(if n == 0 { self.first } else { self.later });
-        if !formalys::auth::http::is_public_ip(addrs[0].ip()) {
-            return Err(ureq::Error::HostNotFound);
+        for addr in &self.answer {
+            addrs.push(*addr);
         }
         Ok(addrs)
     }
@@ -109,26 +108,22 @@ fn rebinding_resolver_cannot_switch_to_loopback_after_the_check() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     listener.set_nonblocking(true).unwrap();
-    let hits = Arc::new(AtomicUsize::new(0));
-    let hits_clone = hits.clone();
-    std::thread::spawn(move || {
-        let started = std::time::Instant::now();
-        while started.elapsed() < Duration::from_secs(2) {
-            if listener.accept().is_ok() {
-                hits_clone.fetch_add(1, Ordering::SeqCst);
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    });
-    let calls = Arc::new(AtomicUsize::new(0));
-    let client = UreqClient::with_resolver(FlipResolver {
-        calls: calls.clone(),
-        first: "1.1.1.1:443".parse().unwrap(),
-        later: SocketAddr::from(([127, 0, 0, 1], port)),
-    });
-    let _ = client.get("https://rebind.example.test/jwks");
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-    assert_eq!(hits.load(Ordering::SeqCst), 0);
+    let loopback = SocketAddr::from(([127, 0, 0, 1], port));
+    // Alone, or behind a public address: the loopback one is never used.
+    for answer in [
+        vec![loopback],
+        vec!["1.1.1.1:443".parse().unwrap(), loopback],
+    ] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let client = UreqClient::with_resolver(Rebound {
+            calls: calls.clone(),
+            answer,
+        });
+        assert!(client.get("https://rebind.example.test/jwks").is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(listener.accept().is_err(), "loopback was connected to");
+    }
 }
 
 #[test]
