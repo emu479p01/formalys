@@ -52,6 +52,10 @@ file checksums and the key ID. They do not use an account key file.
 ownership immediately. Run `./formalys-home update-operator grant` on the host
 to authorize the new owner to manage browser updates.
 
+A host operator can install and apply an unsigned local kit through the command
+line. Use this only for a kit you trust as much as the host itself. Browser
+updates and rollbacks require a signed release bundle.
+
 ## Historical developer checks
 
 The following smoke scripts require a debug build of the old web server.

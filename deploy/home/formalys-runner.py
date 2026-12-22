@@ -23,6 +23,7 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from urllib.parse import quote, urlparse
 
 RUNNER_VERSION = "1.0.0"
@@ -824,7 +825,6 @@ class State(object):
         self.updater_db = os.path.join(self.updater_dir, "state.sqlite3")
         self.child_pid_path = os.path.join(self.run_dir, "child.pid")
         self.child_start_path = os.path.join(self.run_dir, "child.starttime")
-        self.compat_cache = {}
         self.quiet = False
         self.last_check = None
 
@@ -901,18 +901,35 @@ def load_release_json(st, version):
     return obj
 
 
-def about_binary(path):
-    refuse_symlink(path, "executable")
-    st = os.lstat(path)
-    if not stat.S_ISREG(st.st_mode) or not os.access(path, os.X_OK):
-        die("executable is missing or not executable")
-    proc = subprocess.run(
-        [path, "--about"],
+@contextmanager
+def sealed_executable(blob):
+    # Every probe and launch uses the same immutable bytes.
+    fd = os.memfd_create("formalys-web", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+    try:
+        with os.fdopen(os.dup(fd), "wb") as stream:
+            stream.write(blob)
+        os.fchmod(fd, 0o500)
+        fcntl.fcntl(fd, fcntl.F_ADD_SEALS,
+                    fcntl.F_SEAL_WRITE | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SEAL)
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def probe_executable(fd, flag):
+    return subprocess.run(
+        ["formalys-web", flag],
+        executable="/proc/self/fd/%d" % fd,
+        pass_fds=(fd,),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         timeout=10,
     )
+
+
+def about_binary(fd):
+    proc = probe_executable(fd, "--about")
     if proc.returncode != 0:
         die("executable does not support --about")
     line = proc.stdout.decode("utf-8", "replace").strip().splitlines()
@@ -932,8 +949,8 @@ def about_binary(path):
     return {"version": version, "schema": schema, "gate": gate}
 
 
-def verify_release_files(st, version, rehash=True):
-    rel = load_release_json(st, version)
+@contextmanager
+def verified_release(st, version):
     binary = st.release_bin(version)
     refuse_symlink(st.release_dir(version), "release directory")
     refuse_symlink(binary, "release executable")
@@ -945,10 +962,10 @@ def verify_release_files(st, version, rehash=True):
     dir_mode = os.lstat(st.release_dir(version))
     if (dir_mode.st_mode & 0o777) != 0o700:
         die("release directory mode is not 0700")
-    if rehash:
-        digest = sha256_file(binary)
-        if digest != rel["sha256"]:
-            die("release executable digest mismatch")
+    rel = load_release_json(st, version)
+    blob = read_regular(binary, MAX_BINARY, "release executable")
+    if sha256_bytes(blob) != rel["sha256"]:
+        die("release executable digest mismatch")
     if rel["source"] == "signed":
         man = read_regular(
             os.path.join(st.release_dir(version), "manifest.json"), MAX_MANIFEST, "manifest.json"
@@ -956,14 +973,23 @@ def verify_release_files(st, version, rehash=True):
         sig = read_regular(
             os.path.join(st.release_dir(version), "manifest.sig"), MAX_SIG, "manifest.sig"
         )
-        blob = read_regular(binary, MAX_BINARY, "release executable")
         parsed = verify_signed_release(st.kit, man, sig, blob, version)
         if parsed["binary"]["sha256"] != rel["sha256"]:
             die("signed release digest mismatch")
-    about = about_binary(binary)
+    with sealed_executable(blob) as fd:
+        yield rel, fd
+
+
+def release_about(fd, version):
+    about = about_binary(fd)
     if about["version"] != version:
         die("release --about version mismatch")
-    return rel, about
+    return about
+
+
+def verify_release_files(st, version):
+    with verified_release(st, version) as (rel, fd):
+        return rel, release_about(fd, version)
 
 
 def publish_release(st, version, binary_bytes, source, manifest_bytes=None, sig_bytes=None):
@@ -1004,9 +1030,10 @@ def publish_release(st, version, binary_bytes, source, manifest_bytes=None, sig_
 
 
 def adopt_bundled(st):
-    about = about_binary(st.bundled)
-    version = about["version"]
+    # The host operator trusts the installed kit.
     blob = read_regular(st.bundled, MAX_BINARY, "bundled executable")
+    with sealed_executable(blob) as fd:
+        version = about_binary(fd)["version"]
     current = load_current(st)
     if current is None:
         publish_release(st, version, blob, "bundled")
@@ -1343,33 +1370,25 @@ def stop_child(proc):
 
 
 def launch_gated(st, version, lease_fd, log_fd=None, detach=False, update_socket=None):
-    rel, about = verify_release_files(st, version)
-    binary = st.release_bin(version)
-    digest = sha256_file(binary)
-    if digest != rel["sha256"]:
-        die("release executable digest mismatch")
-    rfd, wfd = os.pipe()
-    os.set_inheritable(rfd, True)
-    os.set_inheritable(wfd, False)
-    os.set_inheritable(lease_fd, True)
-    args = serve_args(st, binary)
-    stdout = log_fd if log_fd is not None else None
-    try:
-        proc = subprocess.Popen(
-            args,
-            stdin=subprocess.DEVNULL,
-            stdout=stdout,
-            stderr=stdout,
-            env=child_env(rfd, update_socket),
-            pass_fds=(rfd, lease_fd),
-            close_fds=True,
-            start_new_session=detach,
-        )
-    except Exception:
-        close_gate(wfd)
-        raise
-    finally:
-        os.close(rfd)
+    with verified_release(st, version) as (_, executable):
+        about = release_about(executable, version)
+        rfd, wfd = os.pipe()
+        try:
+            proc = subprocess.Popen(
+                serve_args(st, st.release_bin(version)),
+                executable="/proc/self/fd/%d" % executable,
+                stdin=subprocess.DEVNULL,
+                stdout=log_fd,
+                stderr=log_fd,
+                env=child_env(rfd, update_socket),
+                pass_fds=(rfd, lease_fd, executable),
+                start_new_session=detach,
+            )
+        except Exception:
+            close_gate(wfd)
+            raise
+        finally:
+            os.close(rfd)
     return proc, wfd, about
 
 
@@ -1658,21 +1677,10 @@ def publish_verified(st, manifest, sig, binary, version, browser=False):
     parsed = verify_signed_release(st.kit, manifest, sig, binary, version)
     if browser and not browser_schema_ok(parsed["schema"]):
         die(BROWSER_SCHEMA_MESSAGE)
-    about_tmp = None
-    # Write the binary privately, run --about, then publish.
-    ensure_dir(st.staging)
-    tmp_bin = os.path.join(st.staging, "candidate-web")
-    write_regular(tmp_bin, binary, 0o500)
-    try:
-        about = about_binary(tmp_bin)
-        if about["version"] != parsed["version"]:
-            raise VerifyError("executable --about version does not match the manifest")
-        db_schema = read_db_info(st.db, st.instance, st.env, st.origin)["schema"]
-        schema_compatible(about, db_schema, parsed["schema"])
-    finally:
-        if os.path.lexists(tmp_bin):
-            os.chmod(tmp_bin, 0o700)
-            os.remove(tmp_bin)
+    with sealed_executable(binary) as fd:
+        about = release_about(fd, parsed["version"])
+    db_schema = read_db_info(st.db, st.instance, st.env, st.origin)["schema"]
+    schema_compatible(about, db_schema, parsed["schema"])
     dest_dir = st.release_dir(parsed["version"])
     if os.path.lexists(dest_dir):
         existing = load_release_json(st, parsed["version"])
@@ -1742,13 +1750,8 @@ def cmd_update_apply(st, version):
         return 0
     if version_gt(current["highest_healthy"], version):
         die("refusing downgrade below highest_healthy; use rollback")
-    verify_release_files(st, version)
-    rel = load_release_json(st, version)
-    if rel["source"] != "signed" and version != current["current"]:
-        # Bundled newer kits may be applied after they were staged.
-        about_binary(st.release_bin(version))
+    rel, about = verify_release_files(st, version)
     db_schema = read_db_info(st.db, st.instance, st.env, st.origin)["schema"]
-    about = about_binary(st.release_bin(version))
     if rel["source"] == "signed":
         man = parse_manifest(
             read_regular(
@@ -1781,14 +1784,8 @@ def cmd_rollback(st, restore_backup):
     previous = current.get("previous")
     if not previous:
         die("no previous version to roll back to")
-    verify_release_files(st, previous)
+    _, about = verify_release_files(st, previous)
     db_info = read_db_info(st.db, st.instance, st.env, st.origin)
-    # A release without --about and the readiness gate (0.30 and older) cannot
-    # be run by the runner; that path is a 0.30 kit reinstall plus a backup.
-    try:
-        about = about_binary(st.release_bin(previous))
-    except RunnerError:
-        die("rollback to 0.30 is not supported; reinstall the 0.30 kit and restore a backup")
     schema_changed = about["schema"] != db_info["schema"]
     if schema_changed and not restore_backup:
         die("schema-changing rollback requires --restore-backup")
@@ -2442,44 +2439,19 @@ def live_grant(st, conn, account_id):
     return int(row["generation"])
 
 
-def update_protocol_ok(st, version):
-    key = version
-    cached = st.compat_cache.get(key)
+def update_protocol_ok(st, version, signed_only=False):
     try:
-        rel = load_release_json(st, version)
-    except RunnerError:
+        with verified_release(st, version) as (rel, fd):
+            if signed_only and rel["source"] != "signed":
+                return False
+            proc = probe_executable(fd, "--update-protocol")
+            return proc.returncode == 0 and proc.stdout.strip() == b'{"v":1}'
+    except (RunnerError, OSError, subprocess.TimeoutExpired):
         return False
-    token = rel["sha256"]
-    if cached and cached.get("sha256") == token:
-        return bool(cached.get("protocol"))
-    path = st.release_bin(version)
-    ok = False
-    try:
-        proc = subprocess.run(
-            [path, "--update-protocol"],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=10,
-        )
-        if proc.returncode == 0:
-            line = proc.stdout.decode("utf-8", "replace").strip()
-            ok = line == '{"v":1}'
-    except (OSError, subprocess.TimeoutExpired):
-        ok = False
-    st.compat_cache[key] = {"sha256": token, "protocol": ok}
-    return ok
 
 
 def version_eligible(st, version, current, for_rollback=False):
-    try:
-        rel = load_release_json(st, version)
-        verify_release_files(st, version, rehash=False)
-    except RunnerError:
-        return False
-    if rel["source"] != "signed":
-        return False
-    if not update_protocol_ok(st, version):
+    if not update_protocol_ok(st, version, signed_only=True):
         return False
     if current and not update_protocol_ok(st, current["current"]):
         return False
@@ -3099,11 +3071,11 @@ def browser_switch_guard(st, current, target, rollback=False):
         rel = load_release_json(st, target)
     except RunnerError:
         raise ProtocolError("not_found")
-    if rel["source"] != "signed" and not rollback:
+    if rel["source"] != "signed":
         raise ProtocolError("legacy_target")
     if not update_protocol_ok(st, target):
         raise ProtocolError("legacy_target")
-    about = about_binary(st.release_bin(target))
+    _, about = verify_release_files(st, target)
     db_schema = read_db_info(st.db, st.instance, st.env, st.origin)["schema"]
     man = None
     if rel["source"] == "signed":

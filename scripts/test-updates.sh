@@ -188,6 +188,17 @@ p2_require_real "$pkg/formalys-web"
 # The version under test is the kit's own, so CI can pass any release version.
 a=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$pkg/build-info.json")
 
+baseline="$work/baseline"
+mkdir -p "$baseline"
+openssl pkey -in "$keyfile" -pubout -out "$baseline/public.pem"
+baseline_binary="$baseline/formalys-web-$a-linux-x86_64"
+install -m 0755 "$pkg/formalys-web" "$baseline_binary"
+for kit_kind in home compose; do
+  "$repo/scripts/package-$kit_kind.sh" "$baseline_binary" "$a" "$baseline" --test-key "$baseline/public.pem"
+done
+"$repo/scripts/release-sign.sh" "$a" "$baseline" "$(git -C "$repo" rev-parse HEAD)" "$keyfile" --test-key "$baseline/public.pem"
+baseline_bundle="$baseline/formalys-update-$a-linux-x86_64.tar.gz"
+
 password_file="$work/owner-password-test"
 printf 'owner-password-test\n' >"$password_file"
 chmod 600 "$password_file"
@@ -251,6 +262,7 @@ p2_pass "installed server gates application traffic until activation"
 "$pkg/formalys-home" update-operator grant >/dev/null
 "$pkg/formalys-home" start >/dev/null
 p2_pass "fresh init and start"
+"$pkg/formalys-home" update-fetch --file "$baseline_bundle" >/dev/null
 
 python3 - "$bundle" <<'PY'
 import json,sys,tarfile
@@ -306,6 +318,31 @@ expect_crash release-staging update-fetch --file "$bundle"
 assert_current "$a"
 check_preserved_data
 "$pkg/formalys-home" update-fetch --file "$bundle" >/dev/null
+python3 - "$pkg/formalys-runner.py" "$FORMALYS_HOME" "$b" <<'PY'
+import runpy, sys
+from pathlib import Path
+from types import SimpleNamespace
+runner, home, version = sys.argv[1:]
+namespace = runpy.run_path(runner)
+executable = Path(home) / "releases" / version / "formalys-web"
+original = executable.read_bytes()
+try:
+    executable.chmod(0o700)
+    with executable.open("ab") as output:
+        output.write(b"fixture digest mismatch")
+    executable.chmod(0o500)
+    state = SimpleNamespace(release_dir=lambda v: str(executable.parent),
+                            release_bin=lambda v: str(executable))
+    def refuse_probe(*args):
+        raise AssertionError("unverified executable was probed")
+    namespace["update_protocol_ok"].__globals__["probe_executable"] = refuse_probe
+    assert not namespace["update_protocol_ok"](state, version)
+finally:
+    executable.chmod(0o700)
+    executable.write_bytes(original)
+    executable.chmod(0o500)
+PY
+p2_pass "digest mismatch refused before executable probe"
 expect_crash snapshot update-apply "$b"
 assert_current "$a"
 check_preserved_data
@@ -386,6 +423,7 @@ export FORMALYS_INSTANCE=testcompose FORMALYS_ENV=DEV FORMALYS_OWNER_EMAIL=owner
 export FORMALYS_PASSWORD_FILE="$password_file"
 
 compose_start
+(cd -- "$compose_pkg" && ./entrypoint.sh update-fetch --file "$baseline_bundle") >/dev/null
 (cd -- "$compose_pkg" && ./entrypoint.sh update-operator grant) >/dev/null
 (cd -- "$compose_pkg" && ./entrypoint.sh update-fetch --file "$bundle") >/dev/null
 compose_stop
