@@ -2115,11 +2115,18 @@ def acquire_lease_recovering(st):
         return acquire_lease(st, True)
 
 
-def acquire_control_lock(st):
+def acquire_control_lock(st, wait=True):
+    """Serializes every writer of staging/ and releases/. Browser jobs wait for
+    it; CLI callers pass wait=False and are refused at once when it is held."""
     refuse_symlink(st.lock_path, "lock")
     fd = os.open(st.lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     os.chmod(st.lock_path, 0o600)
-    fcntl.flock(fd, fcntl.LOCK_EX)
+    flags = fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB
+    try:
+        fcntl.flock(fd, flags)
+    except BlockingIOError:
+        os.close(fd)
+        die("another update is running")
     return fd
 
 
@@ -3714,9 +3721,42 @@ def main(argv):
         raise exc
 
 
+UPDATE_CLI_COMMANDS = ("update-check", "update-fetch", "update-apply", "rollback")
+
+
 def dispatch_cli(st, args):
     if args.cmd == "versions":
         return cmd_versions(st, args.json)
+    if args.cmd in UPDATE_CLI_COMMANDS:
+        # The shell already holds instance.lock and the service lease for
+        # update-apply and rollback. This is a different file (state/lock), and
+        # no code below takes it again, so nothing here waits on itself.
+        lock_fd = acquire_control_lock(st, wait=False)
+        try:
+            return dispatch_update_cli(st, args)
+        finally:
+            os.close(lock_fd)
+    if args.cmd == "start-native":
+        return cmd_start_native(st)
+    if args.cmd in ("serve", "supervise"):
+        return cmd_serve(st)
+    if args.cmd == "activation-ready":
+        return cmd_activation_ready(st)
+    if args.cmd == "require-idle":
+        return cmd_require_idle(st)
+    if args.cmd == "adopt":
+        adopt_bundled(st)
+        return 0
+    if args.cmd == "recover-orphan":
+        recover_orphan(st)
+        return 0
+    if args.cmd == "update-operator":
+        return cmd_update_operator(st, args.action, args.account_id)
+    die("unknown command")
+    return 2
+
+
+def dispatch_update_cli(st, args):
     if args.cmd == "update-check":
         rc = cmd_update_check(st)
         audit_cli(st, "check", None, None, None)
@@ -3751,22 +3791,6 @@ def dispatch_cli(st, args):
             frm = current["pending"].get("from")
         audit_cli(st, "rollback", frm, target, txid)
         return rc
-    if args.cmd == "start-native":
-        return cmd_start_native(st)
-    if args.cmd in ("serve", "supervise"):
-        return cmd_serve(st)
-    if args.cmd == "activation-ready":
-        return cmd_activation_ready(st)
-    if args.cmd == "require-idle":
-        return cmd_require_idle(st)
-    if args.cmd == "adopt":
-        adopt_bundled(st)
-        return 0
-    if args.cmd == "recover-orphan":
-        recover_orphan(st)
-        return 0
-    if args.cmd == "update-operator":
-        return cmd_update_operator(st, args.action, args.account_id)
     die("unknown command")
     return 2
 

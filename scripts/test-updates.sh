@@ -413,6 +413,30 @@ if "$pkg/formalys-home" update-apply "$b" >"$work/error" 2>&1; then
 fi
 p2_pass "apply while running refused"
 "$pkg/formalys-home" stop >/dev/null
+# Review finding 1: CLI check and fetch write staging/ and take the same runner
+# lock as browser jobs. A second caller is refused at once, without network.
+# The holder is a separate process, so the lock really is contended.
+python3 -c '
+import fcntl, os, sys, time
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX)
+print("held", flush=True)
+time.sleep(600)
+' "$FORMALYS_HOME/lock" >"$work/lock-holder.out" 2>&1 &
+lock_holder_pid=$!
+for _ in $(seq 1 100); do grep -q '^held$' "$work/lock-holder.out" 2>/dev/null && break; sleep 0.05; done
+grep -q '^held$' "$work/lock-holder.out" || p2_die "test lock holder did not start"
+for busy in "update-check" "update-fetch --file $bundle"; do
+  # shellcheck disable=SC2086
+  if "$pkg/formalys-home" $busy >"$work/busy.out" 2>&1; then
+    p2_die "$busy ran while the runner lock was held"
+  fi
+  grep -q 'another update is running' "$work/busy.out" || p2_die "$busy did not report the held lock"
+done
+kill "$lock_holder_pid" 2>/dev/null || true
+wait "$lock_holder_pid" 2>/dev/null || true
+"$pkg/formalys-home" update-fetch --file "$bundle" >/dev/null
+p2_pass "CLI update-check and update-fetch refused while another update holds the runner lock"
 "$pkg/formalys-home" update-apply "$b" >/dev/null
 "$pkg/formalys-home" start >/dev/null
 assert_current "$b"
