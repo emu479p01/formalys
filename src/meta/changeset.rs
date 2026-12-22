@@ -212,15 +212,13 @@ fn upsert_diagnostics(kind: &str, name: &str, artifact: &Value) -> Vec<SchemaDia
 fn remove_children(
     working: &mut Vec<Value>,
     app: &str,
-    removed_model: impl Fn(&str) -> bool,
+    remove: impl Fn(&Value) -> bool,
     diff: &mut Vec<ArtifactDiff>,
     effects: &mut Vec<SchemaEffect>,
 ) {
     let mut children = Vec::new();
     working.retain(|value| {
-        let child = value["kind"] != "app"
-            && value["app"] == app
-            && removed_model(value["model"].as_str().unwrap_or_default());
+        let child = value["kind"] != "app" && value["app"] == app && remove(value);
         if child {
             children.push(value.clone());
         }
@@ -406,17 +404,6 @@ pub fn preview_change_set_scoped(
                     before: existing.as_ref().map(placement),
                     after: Some(placement(artifact)),
                 });
-                if kind == "app"
-                    && let Some(previous) = existing.as_ref()
-                {
-                    remove_children(
-                        &mut working,
-                        name,
-                        |model| has_model(previous, model) && !has_model(artifact, model),
-                        &mut diff,
-                        &mut schema_effects,
-                    );
-                }
                 if kind == "table" {
                     let physical_exists = current.iter().any(|item| {
                         item.get("kind").and_then(Value::as_str) == Some("table")
@@ -465,6 +452,35 @@ pub fn preview_change_set_scoped(
                     });
                 }
             }
+        }
+    }
+
+    // Resolve model removals after the explicit operations so each child can
+    // also be deleted directly, in either order. Newly written artifacts still
+    // go through registry validation if they target a removed model.
+    for manifest in current.iter().filter(|value| value["kind"] == "app") {
+        let Some(app) = manifest["name"].as_str() else {
+            continue;
+        };
+        let Some(next) = named_matches(&working, "app", app)
+            .first()
+            .map(|item| (*item).clone())
+        else {
+            continue;
+        };
+        if manifest["models"] != next["models"] {
+            remove_children(
+                &mut working,
+                app,
+                |child| {
+                    let model = child["model"].as_str().unwrap_or_default();
+                    has_model(manifest, model)
+                        && !has_model(&next, model)
+                        && current.contains(child)
+                },
+                &mut diff,
+                &mut schema_effects,
+            );
         }
     }
 
