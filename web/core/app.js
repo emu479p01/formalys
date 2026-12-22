@@ -353,6 +353,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
           state,
           route,
           onChangeLocale: handleChangeLocale,
+          onSignedIn,
           onNavigate: (url) => router.navigate(url),
         });
       } else {

@@ -27,7 +27,7 @@ function consumeInviteTokenFromHash() {
   return token;
 }
 
-export function renderInviteView({ state, onChangeLocale, onNavigate }) {
+export function renderInviteView({ state, onChangeLocale, onSignedIn, onNavigate }) {
   const initialToken = consumeInviteTokenFromHash();
   const errorHost = el('div');
 
@@ -112,7 +112,11 @@ export function renderInviteView({ state, onChangeLocale, onNavigate }) {
         emailInput.value = '';
         passwordInput.value = '';
         confirmInput.value = '';
-        await onNavigate('/login?notice=invite-accepted');
+        if (typeof onSignedIn === 'function') {
+          await onSignedIn('/');
+        } else {
+          await onNavigate('/login?notice=invite-accepted');
+        }
       } catch (err) {
         showError(err instanceof ApiError ? err.message : String(err));
       } finally {
