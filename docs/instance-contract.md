@@ -115,8 +115,9 @@ TCP peer is inside a trusted range; from any other peer it is ignored.
 - `cf-connecting-ip`: exactly one header with one valid address is used.
   Missing, repeated or invalid, the TCP peer is used.
 - `x-forwarded-for`: all header lines are joined in order and read from the
-  right; the first address that is not a trusted proxy is the client. An
-  invalid entry, or no untrusted entry, means the TCP peer is used.
+  right; the first address that is not a trusted proxy is the client. Entries
+  left of it are not read. An invalid entry before a client is found, or only
+  trusted entries, means the TCP peer is used.
 
 Cloudflare Tunnel, plain steps:
 

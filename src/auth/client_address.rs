@@ -148,6 +148,19 @@ fn parse_ip(text: &str) -> Option<IpAddr> {
     text.parse::<IpAddr>().ok().map(normalize)
 }
 
+/// One `X-Forwarded-For` entry. Some proxies append the port as well.
+fn parse_hop(text: &str) -> Option<IpAddr> {
+    let text = text.trim();
+    let bracketed = text
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'));
+    parse_ip(bracketed.unwrap_or(text)).or_else(|| {
+        text.parse::<SocketAddr>()
+            .ok()
+            .map(|address| normalize(address.ip()))
+    })
+}
+
 /// The client named by the header, or `None` when it is missing, repeated, or invalid.
 fn forwarded(header: ClientHeader, headers: &HeaderMap, trust: &ProxyTrust) -> Option<IpAddr> {
     match header {
@@ -160,14 +173,18 @@ fn forwarded(header: ClientHeader, headers: &HeaderMap, trust: &ProxyTrust) -> O
             parse_ip(value.to_str().ok()?)
         }
         ClientHeader::XForwardedFor => {
-            // Every hop appends its peer, so walk from the right and skip our own proxies.
-            let mut hops = Vec::new();
-            for value in headers.get_all(X_FORWARDED_FOR) {
-                for part in value.to_str().ok()?.split(',') {
-                    hops.push(parse_ip(part.trim())?);
+            // Every hop appends its peer, so read from the right and stop at
+            // the first address that is not our proxy. Whatever is left of it
+            // came from the visitor and is never read.
+            for value in headers.get_all(X_FORWARDED_FOR).iter().rev() {
+                for part in value.to_str().ok()?.rsplit(',') {
+                    let ip = parse_hop(part)?;
+                    if !trust.trusts(ip) {
+                        return Some(ip);
+                    }
                 }
             }
-            hops.into_iter().rev().find(|ip| !trust.trusts(*ip))
+            None
         }
     }
 }

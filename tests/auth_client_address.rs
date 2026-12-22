@@ -6,7 +6,10 @@ use axum::{
     body::Body,
     http::{Request, StatusCode},
 };
-use formalys::{auth::client_address::ProxyTrust, auth::client_address::TrustedRange, server};
+use formalys::{
+    auth::client_address::{ProxyTrust, TrustedRange, client_key},
+    server,
+};
 use serde_json::json;
 use tower::ServiceExt;
 
@@ -226,4 +229,59 @@ fn run_serve(args: &[String]) -> Result<(), (u8, String)> {
     tokio::runtime::Runtime::new()
         .unwrap()
         .block_on(server::instance(args))
+}
+
+/// The key for a request from the trusted proxy with these header values.
+fn key(values: &[&str]) -> String {
+    let trust = ProxyTrust {
+        ranges: vec![
+            TrustedRange::parse("10.0.0.0/8").unwrap(),
+            TrustedRange::parse("2001:db8:ffff::/48").unwrap(),
+        ],
+        header: Some(formalys::auth::client_address::ClientHeader::XForwardedFor),
+    };
+    let mut headers = axum::http::HeaderMap::new();
+    for value in values {
+        headers.append("x-forwarded-for", value.parse().unwrap());
+    }
+    client_key(&trust, Some("10.0.0.5".parse().unwrap()), &headers)
+}
+
+#[test]
+fn what_the_visitor_wrote_left_of_the_client_address_does_not_matter() {
+    for junk in ["x", "", "unknown", "203.0.113.200", "1.2.3.4.5"] {
+        assert_eq!(
+            key(&[&format!("{junk}, 203.0.113.7")]),
+            "203.0.113.7",
+            "{junk}"
+        );
+        assert_eq!(
+            key(&[junk, "203.0.113.7, 10.1.1.1"]),
+            "203.0.113.7",
+            "{junk}"
+        );
+    }
+    assert_eq!(key(&["203.0.113.9", "203.0.113.7"]), "203.0.113.7");
+}
+
+#[test]
+fn a_bad_address_before_a_client_is_found_falls_back_to_the_proxy() {
+    assert_eq!(key(&["203.0.113.7, x"]), "10.0.0.5");
+    assert_eq!(key(&["203.0.113.7, x, 10.1.1.1"]), "10.0.0.5");
+    assert_eq!(key(&["203.0.113.7", ""]), "10.0.0.5");
+    // Only trusted hops: there is no client to name.
+    assert_eq!(key(&["10.1.1.1, 10.2.2.2"]), "10.0.0.5");
+    assert_eq!(key(&[]), "10.0.0.5");
+}
+
+#[test]
+fn ipv6_mapped_and_port_forms_are_read() {
+    assert_eq!(
+        key(&["x, 2001:db8:1:2:3::4, 2001:db8:ffff::1"]),
+        "2001:db8:1:2::/64"
+    );
+    assert_eq!(key(&["::ffff:203.0.113.7, ::ffff:10.1.1.1"]), "203.0.113.7");
+    assert_eq!(key(&["203.0.113.7:51000, 10.1.1.1:80"]), "203.0.113.7");
+    assert_eq!(key(&["[2001:db8:1:2::4]:443"]), "2001:db8:1:2::/64");
+    assert_eq!(key(&["[2001:db8:1:2::4]"]), "2001:db8:1:2::/64");
 }
