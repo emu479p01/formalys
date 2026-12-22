@@ -1,60 +1,107 @@
-# Formalys Home launcher
+# Install Formalys Home
 
-This directory is the Linux x86-64 launcher for a fresh Formalys 1.0 instance.
-It does not migrate 0.32 state. A kit pointed at a 0.32 folder stops before any
-write, names the folder, and leaves the old files unchanged.
+Use the Home kit on a Linux x86-64 machine with Python 3, OpenSSL, curl and
+`flock` from util-linux. Verify the release manifest using a signing key you
+obtained through a trusted channel. Compare the kit's SHA-256 checksum with
+the signed manifest before unpacking it.
 
-## Init
+## Start your instance
 
-`init` asks for:
-
-- instance name
-- environment (`DEV`, `UAT` or `PROD`)
-- HTTPS origin
-- owner email
-
-It then asks for a Master Admin password or a one-time setup code.
-Installation never asks for SSO. Provider settings are configured later by the
-Master Admin.
-
-There is no default name, email or password. Init does not issue an access key.
-
-Unattended init uses flags or `FORMALYS_*` variables:
+From the folder you unpacked, run these commands. Use the same
+`FORMALYS_HOME` every time you open a new terminal.
 
 ```bash
-./formalys-home init --unattended \
-  --instance records --env DEV --origin https://formalys.test:18443 \
-  --owner-email owner@example.test --password-file ./owner-password
+export FORMALYS_HOME="$HOME/.local/share/formalys-records"
+./formalys-home init
+./formalys-home start
+./formalys-home status
 ```
 
-`--setup-code` prints a one-time code once. Keep password files outside logs.
+Choose a name, an environment (`DEV`, `UAT` or `PROD`), an HTTPS origin
+and the owner email address. For local use, choose a hostname with an explicit
+port above 1023, such as `https://formalys.test:18443`. If your origin uses
+port 443 implicitly, set `FORMALYS_LISTEN` to the local address and port
+before initializing. A reverse proxy connects to Formalys over HTTPS and
+trusts its CA.
 
-## State
+On the machine running your browser, arrange for the origin hostname to
+resolve to the machine serving Formalys. For a local install, you can map
+`formalys.test` to `127.0.0.1`. Trust the public CA certificate at
+`$FORMALYS_HOME/tls/ca.crt`, obtained from your own server through a trusted
+channel. Open the configured HTTPS URL and sign in with your owner password,
+or claim the owner account using the displayed one-time setup code. SSO is
+optional and can be configured by the owner after installation.
 
-Set `FORMALYS_HOME` to the private state directory. The ready marker is
-`instance.json`. The database is `web.db`. The encryption key stays in
-`encryption.key`; backups record only `encryption.key-id`.
+Check status with `./formalys-home status`. Server and update logs live in
+`$FORMALYS_HOME/log/`.
 
-Provider client secrets live in 0600 files in the state directory. They are
-never stored in the database. A backup copies `web.db`, `files/` and
-configuration, records the encryption key ID, and excludes `encryption.key`
-and every provider secret file. The backup manifest states both exclusions.
+For unattended installation, set the instance options and pass a password
+file owned by the account running Formalys. To create one without putting the
+password in shell history, enter it at the prompt below.
 
-## Commands
+```bash
+(umask 077; read -rsp 'Owner password: ' password; printf '%s\n' "$password" > owner-password; printf '\n')
+chmod 600 owner-password
+./formalys-home init --unattended --instance records --env DEV \
+  --origin https://formalys.test:18443 --owner-email owner@example.test \
+  --password-file ./owner-password
+rm owner-password
+```
 
-`start`, `serve`, `status`, `stop`, `backup`, `verify-backup`, `recover`,
-`setup-code`, `recover-owner`, `key-export`, `move-origin`, and the signed
-update commands keep the same operational shape as earlier kits. `verify-backup`
-and `recover` check schema 11, integrity, exactly one owner or a pending claim,
-file checksums and the key ID. They do not use an account key file.
+## Back up and restore
 
-`update-operator grant` records the owner account ID. An owner transfer moves
-ownership immediately. Run `./formalys-home update-operator grant` on the host
-to authorize the new owner to manage browser updates.
+Stop the service before making or verifying a backup. Replace
+`BACKUP_NAME` with the last part of the path printed by `backup`.
 
-A host operator can install and apply an unsigned local kit through the command
-line. Use this only for a kit you trust as much as the host itself. Browser
-updates and rollbacks require a signed release bundle.
+```bash
+./formalys-home stop
+./formalys-home backup
+./formalys-home verify-backup BACKUP_NAME
+./formalys-home key-export --file /private/transfer/formalys.key
+./formalys-home start
+```
+
+Copy the verified backup directory off the server. Transfer the exported key
+separately and keep it private. The backup includes the database,
+configuration and attachments. Provider client secrets and the old TLS
+certificate and key stay on the source server.
+
+On the destination, unpack a verified compatible kit and choose an empty
+private state directory. Preserve the backup's directory and file
+permissions and make the transferred key readable only by the destination
+operator.
+
+```bash
+export FORMALYS_HOME="$HOME/.local/share/formalys-records"
+./formalys-home key-import /private/transfer/formalys.key
+./formalys-home restore /private/backups/BACKUP_NAME
+./formalys-home start
+./formalys-home status
+```
+
+For cutover, stop the source before serving users from the destination.
+Route the hostname to the destination and trust its new public CA. Sign in
+with the owner password. All restored sessions have ended and SSO is off.
+The `recover BACKUP_NAME` command instead prepares a checked copy under
+`$FORMALYS_HOME/recovered/` while your service is stopped.
+
+## Update
+
+Stop the service before applying a staged update or rolling back.
+
+```bash
+./formalys-home update-fetch --file /private/updates/RELEASE.tar.gz
+./formalys-home stop
+./formalys-home update-apply VERSION
+./formalys-home start
+./formalys-home status
+```
+
+An operator with shell access can also install a trusted local kit without a
+signature, run `versions` from that kit to stage it, then select it with
+`update-apply`. Browser updates and rollbacks require a signed release.
+After ownership is transferred, run `./formalys-home update-operator grant`
+on the host to grant browser update access to the new owner.
 
 ## Historical developer checks
 
