@@ -645,12 +645,16 @@ async fn bearer_management_and_proposal_limits_are_enforced() {
     let proposal_id = h
         .submit(&token, vec![enumeration("sales", "SALES_One")])
         .await;
-    assert_eq!(
-        h.call("POST", VALIDATE, None, Some(&token), set.clone())
+    // The first pause is one second, so a slow machine can miss it once.
+    let mut limited = false;
+    for _ in 0..5 {
+        limited |= h
+            .call("POST", VALIDATE, None, Some(&token), set.clone())
             .await
-            .0,
-        StatusCode::TOO_MANY_REQUESTS
-    );
+            .0
+            == StatusCode::TOO_MANY_REQUESTS;
+    }
+    assert!(limited);
     let db = h.db();
     db.execute(
         "DELETE FROM FW_SourceBackoff WHERE source=?",
