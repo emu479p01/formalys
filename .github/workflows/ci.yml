@@ -1,10 +1,18 @@
 name: CI
 
 'on':
+  # A push to develop runs lint and tests. The installer suites follow when the
+  # push touches what they cover. A release tag always runs everything, through
+  # release.yml. master only receives commits that were already checked.
   push:
     branches:
       - develop
-      - master
+    paths-ignore:
+      - '**.md'
+      - docs/**
+      - LICENSE
+      - VERSION
+  workflow_dispatch:
   workflow_call:
     inputs:
       release:
@@ -13,24 +21,35 @@ name: CI
         default: false
     outputs:
       version:
-        value: ${{ jobs.verify.outputs.version }}
+        value: ${{ jobs.tests.outputs.version }}
       commit:
-        value: ${{ jobs.verify.outputs.commit }}
+        value: ${{ jobs.tests.outputs.commit }}
 
 permissions: {}
+
+# A newer push replaces a run that is still going. A release is never cancelled.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ !inputs.release }}
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
 
 defaults:
   run:
     shell: bash
 
 jobs:
-  verify:
+  tests:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
     outputs:
       version: ${{ steps.metadata.outputs.version }}
       commit: ${{ steps.metadata.outputs.commit }}
+      kits: ${{ steps.scope.outputs.kits }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -49,18 +68,49 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Decide whether the installer suites run
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          RELEASE_BUILD: ${{ inputs.release || false }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          kits=true
+          if [[ $RELEASE_BUILD != true && $EVENT == push ]] &&
+            git fetch --quiet --depth=1 origin "$BEFORE"; then
+            changed=$(git diff --name-only "$BEFORE" HEAD)
+            grep -qE '^(\.github/|deploy/|scripts/|Cargo\.|build\.rs|src/(bin|schema)/|src/server\.rs|src/http/routes/updates\.rs)' \
+              <<< "$changed" || kits=false
+          fi
+          echo "kits=$kits" | tee -a "$GITHUB_OUTPUT"
+      - run: rustup component add rustfmt clippy
+      # Dependencies only. A release builds from nothing.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: ${{ !inputs.release }}
+      - run: scripts/check.sh lint
+      - run: scripts/check.sh test
+
+  kits:
+    needs: tests
+    if: needs.tests.outputs.kits == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
       - name: Install build tools
         run: |
           sudo apt-get update
           sudo apt-get install -y musl-tools
           rustup target add x86_64-unknown-linux-musl
-          rustup component add rustfmt clippy
-      - run: scripts/check.sh lint
-      - run: scripts/check.sh test
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: ${{ !inputs.release }}
       - name: Build and test packaged distribution
         env:
-          VERSION: ${{ steps.metadata.outputs.version }}
-          COMMIT: ${{ steps.metadata.outputs.commit }}
+          VERSION: ${{ needs.tests.outputs.version }}
+          COMMIT: ${{ needs.tests.outputs.commit }}
           RELEASE_BUILD: ${{ inputs.release || false }}
           CC_x86_64_unknown_linux_musl: musl-gcc
         run: |
@@ -73,14 +123,7 @@ jobs:
             '. == {version: $version, schema: 11, gate: 1}'
 
           work=$(mktemp -d -- "$RUNNER_TEMP/formalys-ci.XXXXXXXX")
-          cleanup() {
-            if [[ -f $work/Cargo.toml ]]; then
-              cp -- "$work/Cargo.toml" Cargo.toml
-              cp -- "$work/Cargo.lock" Cargo.lock
-            fi
-            rm -rf -- "$work"
-          }
-          trap cleanup EXIT
+          trap 'rm -rf -- "$work"' EXIT
           (umask 077; openssl genpkey -algorithm ED25519 -out "$work/private.pem")
           openssl pkey -in "$work/private.pem" -pubout -out "$work/public.pem"
 
@@ -105,29 +148,14 @@ jobs:
             healthy="$major.$minor.$((patch + 1))"
             failing="$major.$minor.$((patch + 2))"
 
-            # The healthy fixture needs a real web server with a higher --about version.
-            cp -- Cargo.toml Cargo.lock "$work/"
-            python3 - "$VERSION" "$healthy" <<'PY'
-          import sys
-          from pathlib import Path
-
-          current, healthy = sys.argv[1:]
-          for filename, section in (
-              ("Cargo.toml", "[workspace.package]\n"),
-              ("Cargo.lock", '[[package]]\nname = "formalys"\n'),
-              ("Cargo.lock", '[[package]]\nname = "formalys-js"\n'),
-              ("Cargo.lock", '[[package]]\nname = "formalys-report"\n'),
-          ):
-              path = Path(filename)
-              original = path.read_text()
-              old = f'{section}version = "{current}"'
-              new = f'{section}version = "{healthy}"'
-              assert original.count(old) == 1, filename
-              path.write_text(original.replace(old, new, 1))
-          PY
-            cargo build --locked --release --target "$target" --bin formalys-web
             mkdir -- "$work/healthy" "$work/failing"
+            install -m 0755 "$binary" "$work/current-web"
+            # The healthy fixture is the same server with a higher --about version.
+            # Only the thin main program is compiled again.
+            FORMALYS_BUILD_VERSION="$healthy" \
+              cargo build --locked --release --target "$target" --bin formalys-web
             install -m 0755 "$binary" "$work/healthy/formalys-web-$healthy-linux-x86_64"
+            install -m 0755 "$work/current-web" "$binary"
 
             # The failing fixture reports valid metadata, then exits on server launch.
             musl-gcc -static -o "$work/failing/formalys-web-$failing-linux-x86_64" -x c - <<EOF_C
@@ -177,7 +205,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
   compose-live:
-    needs: verify
+    needs: kits
     runs-on: ubuntu-24.04
     permissions:
       contents: read
