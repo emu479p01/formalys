@@ -1,13 +1,32 @@
 /**
- * Part 2 screens built against exact Emu API shapes for routes P6, P7, and P8
- * are still building:
- *   1. Attachments:        GET/POST /api/data/:table/:id/attachments, DELETE /api/attachments/:id
- *   2. Import (preview):   POST /api/data/:table/import/preview, /apply, error file
- *   3. Data entity import: POST /api/entities/:name/import/preview, /apply
- *   4. Export:             GET /api/data/:table/export?format=csv|xlsx
- *   5. Function & images:  POST /api/functions/:name, GET/POST /api/functions/:name/images
- *   6. Embedded charts:    GET /api/charts/:name/data
- *   7. Report launch:      GET /api/reports/:name/pdf
+ * Part 2 screens built against exact Emu API shapes (commit 767906e, API.csv,
+ * and notes/p7-emu.md) for routes that P6, P7, and P8 are still building:
+ *   1. Attachments:
+ *      - GET    /api/attachments/{table}/{id}
+ *      - POST   /api/attachments/{table}/{id}/file  (optional ?function=...&uploadId=...)
+ *      - POST   /api/attachments/{table}/{id}/note
+ *      - POST   /api/attachments/{table}/{id}/url
+ *      - GET    /api/attachments/{attachmentId}/download
+ *      - GET    /api/attachments/{attachmentId}/preview
+ *      - DELETE /api/attachments/{attachmentId}
+ *   2. Generic table import:
+ *      - POST   /api/data/{table}/import/preview    (multipart: file)
+ *      - POST   /api/data/{table}/import/commit     (multipart: file, mapping, mode, keyField?)
+ *   3. Data entity import:
+ *      - POST   /api/data-entities/{name}/import/preview (multipart: file)
+ *      - POST   /api/data-entities/{name}/import/commit  (JSON: { previewId })
+ *      - GET    /api/data-entities/jobs/{jobId}/errors
+ *   4. Export:
+ *      - GET    /api/data/{table}/export?format=csv|xlsx
+ *      - GET    /api/data-entities/{name}/export?format=csv|xlsx
+ *   5. Function & image actions:
+ *      - POST   /api/action/{name}
+ *      - Image upload via POST /api/attachments/{table}/{recordId}/file?function={name}&uploadId={uuid}
+ *   6. Embedded charts:
+ *      - GET    /api/charts/{name}                  (returns chart definition with view)
+ *      - GET    /api/views/{view}/data              (returns { data: [...] })
+ *   7. Report launch:
+ *      - GET    /api/report/{name}/pdf
  *
  * Until each backend route exists, the screen states plainly that this feature
  * is not available yet: NO fake data, NO fake success.
@@ -33,8 +52,24 @@ function renderNotAvailableCard({ title, description, testId }) {
   ]);
 }
 
+function formatBytes(bytes) {
+  if (bytes == null || !Number.isFinite(Number(bytes))) return '';
+  const n = Number(bytes);
+  if (n < 1024) return `${n} B`;
+  if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1073741824) return `${(n / 1048576).toFixed(1)} MB`;
+  return `${(n / 1073741824).toFixed(2)} GB`;
+}
+
 /**
  * 1. Attachments panel (Emu AttachmentPanel.vue shape)
+ * GET    /api/attachments/{table}/{id} -> { items: [...] }
+ * POST   /api/attachments/{table}/{id}/file
+ * POST   /api/attachments/{table}/{id}/note
+ * POST   /api/attachments/{table}/{id}/url
+ * GET    /api/attachments/{attachmentId}/download
+ * GET    /api/attachments/{attachmentId}/preview
+ * DELETE /api/attachments/{attachmentId}
  */
 export function renderAttachmentPanel({ tableName, recordId }) {
   const host = el('section', {
@@ -58,21 +93,65 @@ export function renderAttachmentPanel({ tableName, recordId }) {
     clearNode(body);
     body.appendChild(el('p', { className: 'muted-text', text: t('ui.common.loading') }));
     try {
-      const res = await api.get(`/api/data/${encodeURIComponent(tableName)}/${encodeURIComponent(recordId)}/attachments`);
+      const res = await api.get(`/api/attachments/${encodeURIComponent(tableName)}/${encodeURIComponent(recordId)}`);
       clearNode(body);
-      const items = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
+      const items = Array.isArray(res?.items) ? res.items : (Array.isArray(res?.data) ? res.data : []);
       if (items.length === 0) {
         body.appendChild(el('p', { className: 'muted-text', text: t('ui.work.part2.attachmentsEmpty') }));
       } else {
         body.appendChild(
-          el('ul', { className: 'nav-list' }, items.map((item) =>
-            el('li', { className: 'attachment-row' }, [
-              el('span', { text: item.fileName || item.name || '' }),
-              item.size !== undefined ? el('span', { className: 'muted-text', text: `${item.size} B` }) : null,
-            ]),
-          )),
+          el('ul', { className: 'nav-list' }, items.map((item) => {
+            const isImage = item.kind === 'file'
+              && ['image/png', 'image/jpeg', 'image/webp'].includes(item.mimeType);
+            const downloadHref = `/api/attachments/${encodeURIComponent(item.id)}/download`;
+            const previewHref = `/api/attachments/${encodeURIComponent(item.id)}/preview`;
+
+            let labelNode;
+            if (item.kind === 'file') {
+              labelNode = el('a', {
+                href: isImage ? previewHref : downloadHref,
+                target: isImage ? '_blank' : undefined,
+                rel: isImage ? 'noopener noreferrer' : undefined,
+                text: item.name || '',
+              });
+            } else if (item.kind === 'url' && item.url) {
+              labelNode = el('a', {
+                href: item.url,
+                target: '_blank',
+                rel: 'noopener noreferrer',
+                text: item.name || item.url,
+              });
+            } else {
+              labelNode = el('span', { text: item.text ? `${item.name || 'Note'} — ${item.text}` : (item.name || '') });
+            }
+
+            const deleteBtn = el('button', {
+              type: 'button',
+              className: 'btn btn-sm',
+              text: t('ui.common.delete'),
+              onClick: async () => {
+                try {
+                  await api.delete(`/api/attachments/${encodeURIComponent(item.id)}`);
+                  await load();
+                } catch (err) {
+                  body.appendChild(renderBanner({
+                    type: isUnavailable(err) ? 'info' : 'error',
+                    text: isUnavailable(err) ? t('ui.work.part2.notAvailableYet') : (err instanceof ApiError ? err.message : String(err)),
+                  }));
+                }
+              },
+            });
+
+            return el('li', { className: 'attachment-row' }, [
+              labelNode,
+              item.bytes != null ? el('span', { className: 'muted-text', text: formatBytes(item.bytes) }) : null,
+              deleteBtn,
+            ]);
+          })),
         );
       }
+
+      const feedbackHost = el('div');
       const fileInput = el('input', {
         type: 'file',
         className: 'input',
@@ -83,22 +162,90 @@ export function renderAttachmentPanel({ tableName, recordId }) {
         className: 'btn btn-sm',
         text: t('ui.work.part2.uploadFile'),
         onClick: async () => {
+          clearNode(feedbackHost);
           const file = fileInput.files?.[0];
           if (!file) return;
           const form = new FormData();
           form.append('file', file);
           try {
-            await api.postForm(`/api/data/${encodeURIComponent(tableName)}/${encodeURIComponent(recordId)}/attachments`, form);
+            await api.postForm(
+              `/api/attachments/${encodeURIComponent(tableName)}/${encodeURIComponent(recordId)}/file`,
+              form,
+            );
             await load();
           } catch (err) {
-            body.appendChild(renderBanner({
+            feedbackHost.appendChild(renderBanner({
               type: isUnavailable(err) ? 'info' : 'error',
               text: isUnavailable(err) ? t('ui.work.part2.notAvailableYet') : (err instanceof ApiError ? err.message : String(err)),
             }));
           }
         },
       });
+
+      const noteInput = el('input', {
+        type: 'text',
+        className: 'input',
+        placeholder: t('ui.work.part2.notePlaceholder'),
+        'aria-label': t('ui.work.part2.notePlaceholder'),
+      });
+      const noteBtn = el('button', {
+        type: 'button',
+        className: 'btn btn-sm',
+        text: t('ui.work.part2.addNote'),
+        onClick: async () => {
+          clearNode(feedbackHost);
+          const text = noteInput.value.trim();
+          if (!text) return;
+          try {
+            await api.post(
+              `/api/attachments/${encodeURIComponent(tableName)}/${encodeURIComponent(recordId)}/note`,
+              { text },
+            );
+            noteInput.value = '';
+            await load();
+          } catch (err) {
+            feedbackHost.appendChild(renderBanner({
+              type: isUnavailable(err) ? 'info' : 'error',
+              text: isUnavailable(err) ? t('ui.work.part2.notAvailableYet') : (err instanceof ApiError ? err.message : String(err)),
+            }));
+          }
+        },
+      });
+
+      const urlInput = el('input', {
+        type: 'url',
+        className: 'input',
+        placeholder: t('ui.work.part2.urlPlaceholder'),
+        'aria-label': t('ui.work.part2.urlPlaceholder'),
+      });
+      const urlBtn = el('button', {
+        type: 'button',
+        className: 'btn btn-sm',
+        text: t('ui.work.part2.addUrl'),
+        onClick: async () => {
+          clearNode(feedbackHost);
+          const url = urlInput.value.trim();
+          if (!url) return;
+          try {
+            await api.post(
+              `/api/attachments/${encodeURIComponent(tableName)}/${encodeURIComponent(recordId)}/url`,
+              { url },
+            );
+            urlInput.value = '';
+            await load();
+          } catch (err) {
+            feedbackHost.appendChild(renderBanner({
+              type: isUnavailable(err) ? 'info' : 'error',
+              text: isUnavailable(err) ? t('ui.work.part2.notAvailableYet') : (err instanceof ApiError ? err.message : String(err)),
+            }));
+          }
+        },
+      });
+
+      body.appendChild(feedbackHost);
       body.appendChild(el('div', { className: 'row-actions' }, [fileInput, uploadBtn]));
+      body.appendChild(el('div', { className: 'row-actions' }, [noteInput, noteBtn]));
+      body.appendChild(el('div', { className: 'row-actions' }, [urlInput, urlBtn]));
     } catch (err) {
       clearNode(body);
       if (isUnavailable(err)) {
@@ -120,19 +267,26 @@ export function renderAttachmentPanel({ tableName, recordId }) {
 }
 
 /**
- * 2. Import dialog with preview & error file (Emu ImportDialog.vue shape)
+ * 2. Generic table import dialog (Emu ImportDialog.vue shape)
+ * POST /api/data/{table}/import/preview (multipart: file)
+ *   -> { columns, suggestedMapping: [{ column, field }], rowCount, sampleRows }
+ * POST /api/data/{table}/import/commit  (multipart: file, mapping, mode, keyField?)
+ *   -> { inserted, updated, skipped, failed: [{ row, error }] }
  */
 export function openImportDialog({ tableName, tableLabel, onImported }) {
   const statusHost = el('div');
   const previewHost = el('div');
-  let previewToken = null;
+  let selectedFile = null;
+  let mapping = {};
+  let mode = 'insert';
+  let keyField = '';
   let closeModal = () => {};
 
   const fileInput = el('input', {
     id: 'work-import-file',
     type: 'file',
     className: 'input',
-    accept: '.csv,.xlsx',
+    accept: '.csv,.xlsx,.xls',
     'data-testid': 'work-import-file',
   });
 
@@ -140,21 +294,42 @@ export function openImportDialog({ tableName, tableLabel, onImported }) {
     type: 'button',
     className: 'btn btn-primary',
     disabled: true,
-    'data-testid': 'work-import-apply',
+    'data-testid': 'work-import-commit',
     text: t('ui.work.part2.importApply'),
     onClick: async () => {
-      if (!previewToken) return;
+      if (!selectedFile) return;
       clearNode(statusHost);
       applyBtn.disabled = true;
+      const form = new FormData();
+      form.append('file', selectedFile);
+      form.append('mapping', JSON.stringify(mapping));
+      form.append('mode', mode);
+      if (mode === 'upsert' && keyField) {
+        form.append('keyField', keyField);
+      }
       try {
-        await api.post(`/api/data/${encodeURIComponent(tableName)}/import/apply`, { previewToken });
-        closeModal('done');
+        const res = await api.postForm(`/api/data/${encodeURIComponent(tableName)}/import/commit`, form);
+        const failed = Array.isArray(res?.failed) ? res.failed : [];
+        statusHost.appendChild(
+          renderBanner({
+            type: failed.length > 0 ? 'warning' : 'success',
+            text: t('ui.work.part2.importSummary', {
+              valid: (res?.inserted ?? 0) + (res?.updated ?? 0),
+              errors: failed.length,
+            }),
+          }),
+        );
+        if (failed.length === 0) {
+          closeModal('done');
+        }
         onImported?.();
       } catch (err) {
         statusHost.appendChild(renderBanner({
           type: isUnavailable(err) ? 'info' : 'error',
           text: isUnavailable(err) ? t('ui.work.part2.notAvailableYet') : (err instanceof ApiError ? err.message : String(err)),
         }));
+      } finally {
+        applyBtn.disabled = !selectedFile;
       }
     },
   });
@@ -167,7 +342,8 @@ export function openImportDialog({ tableName, tableLabel, onImported }) {
     onClick: async () => {
       clearNode(statusHost);
       clearNode(previewHost);
-      previewToken = null;
+      selectedFile = null;
+      mapping = {};
       applyBtn.disabled = true;
       const file = fileInput.files?.[0];
       if (!file) {
@@ -178,26 +354,26 @@ export function openImportDialog({ tableName, tableLabel, onImported }) {
       form.append('file', file);
       try {
         const res = await api.postForm(`/api/data/${encodeURIComponent(tableName)}/import/preview`, form);
-        previewToken = res?.previewToken || res?.token || null;
-        const okCount = res?.validCount ?? res?.created ?? 0;
-        const errCount = Array.isArray(res?.errors) ? res.errors.length : (res?.errorCount ?? 0);
+        selectedFile = file;
+        const suggested = Array.isArray(res?.suggestedMapping) ? res.suggestedMapping : [];
+        mapping = {};
+        for (const m of suggested) {
+          if (m?.column && m?.field) {
+            mapping[m.column] = m.field;
+          }
+        }
+        const rowCount = Number(res?.rowCount ?? 0);
+        const mappedCount = Object.keys(mapping).length;
         previewHost.appendChild(
           renderBanner({
-            type: errCount > 0 ? 'warning' : 'info',
-            text: t('ui.work.part2.importSummary', { valid: okCount, errors: errCount }),
+            type: 'info',
+            text: t('ui.work.part2.importPreviewSummary', {
+              rows: rowCount,
+              mapped: mappedCount,
+            }),
           }),
         );
-        if (res?.errorFileUrl) {
-          previewHost.appendChild(
-            el('a', {
-              href: res.errorFileUrl,
-              className: 'btn btn-sm',
-              download: 'import-errors.csv',
-              text: t('ui.work.part2.downloadErrors'),
-            }),
-          );
-        }
-        applyBtn.disabled = !previewToken;
+        applyBtn.disabled = false;
       } catch (err) {
         if (isUnavailable(err)) {
           statusHost.appendChild(
@@ -235,22 +411,85 @@ export function openImportDialog({ tableName, tableLabel, onImported }) {
 
 /**
  * 3. Data entity import dialog (Emu DataEntityImportDialog.vue shape)
+ * POST /api/data-entities/{name}/import/preview (multipart: file)
+ *   -> { previewId, documents, sources: [{ name, rows }], sample }
+ * POST /api/data-entities/{name}/import/commit  (JSON: { previewId })
+ *   -> { jobId, inserted, updated, linesInserted, linesUpdated, failed, errorFile }
+ * Error CSV: GET /api/data-entities/jobs/{jobId}/errors (via res.errorFile)
  */
 export function openDataEntityImportDialog({ entityName, entityLabel, onImported }) {
   const statusHost = el('div');
+  const previewHost = el('div');
+  let previewId = null;
   let closeModal = () => {};
+
   const fileInput = el('input', {
     id: 'work-entity-import-file',
     type: 'file',
     className: 'input',
     accept: '.zip,.xlsx',
   });
-  const submitBtn = el('button', {
+
+  const commitBtn = el('button', {
     type: 'button',
     className: 'btn btn-primary',
+    disabled: true,
+    'data-testid': 'work-entity-import-commit',
+    text: t('ui.work.part2.importApply'),
+    onClick: async () => {
+      if (!previewId) return;
+      clearNode(statusHost);
+      commitBtn.disabled = true;
+      try {
+        const res = await api.post(
+          `/api/data-entities/${encodeURIComponent(entityName)}/import/commit`,
+          { previewId },
+        );
+        const failed = Number(res?.failed ?? 0);
+        statusHost.appendChild(
+          renderBanner({
+            type: failed > 0 ? 'warning' : 'success',
+            text: t('ui.work.part2.importSummary', {
+              valid: (res?.inserted ?? 0) + (res?.updated ?? 0),
+              errors: failed,
+            }),
+          }),
+        );
+        if (res?.errorFile) {
+          statusHost.appendChild(
+            el('a', {
+              href: res.errorFile,
+              className: 'btn btn-sm',
+              download: `${res.jobId || 'entity'}-errors.csv`,
+              text: t('ui.work.part2.downloadErrors'),
+            }),
+          );
+        }
+        onImported?.();
+      } catch (err) {
+        statusHost.appendChild(
+          isUnavailable(err)
+            ? renderNotAvailableCard({
+                title: t('ui.work.part2.entityImportTitle'),
+                description: t('ui.work.part2.importPendingDesc'),
+                testId: 'entity-import-not-available',
+              })
+            : renderBanner({ type: 'error', text: err instanceof ApiError ? err.message : String(err) }),
+        );
+      }
+    },
+  });
+
+  const previewBtn = el('button', {
+    type: 'button',
+    className: 'btn',
+    'data-testid': 'work-entity-import-preview',
     text: t('ui.work.part2.importPreview'),
     onClick: async () => {
       clearNode(statusHost);
+      clearNode(previewHost);
+      previewId = null;
+      commitBtn.disabled = true;
       const file = fileInput.files?.[0];
       if (!file) {
         statusHost.appendChild(renderBanner({ type: 'warning', text: t('ui.work.part2.selectFileFirst') }));
@@ -259,8 +498,22 @@ export function openDataEntityImportDialog({ entityName, entityLabel, onImported
       const form = new FormData();
       form.append('file', file);
       try {
-        await api.postForm(`/api/entities/${encodeURIComponent(entityName)}/import/preview`, form);
-        onImported?.();
+        const res = await api.postForm(
+          `/api/data-entities/${encodeURIComponent(entityName)}/import/preview`,
+          form,
+        );
+        previewId = res?.previewId || null;
+        const docs = Number(res?.documents ?? 0);
+        const sources = Array.isArray(res?.sources)
+          ? res.sources.map((s) => `${s.name}: ${s.rows}`).join(' · ')
+          : '';
+        previewHost.appendChild(
+          renderBanner({
+            type: 'info',
+            text: sources ? `${docs} documents · ${sources}` : `${docs} documents`,
+          }),
+        );
+        commitBtn.disabled = !previewId;
       } catch (err) {
         statusHost.appendChild(
           isUnavailable(err)
@@ -284,16 +537,19 @@ export function openDataEntityImportDialog({ entityName, entityLabel, onImported
         el('label', { for: 'work-entity-import-file', text: t('ui.work.part2.importFileLabel') }),
         fileInput,
       ]),
+      previewHost,
     ]),
     footer: [
       el('button', { type: 'button', className: 'btn', text: t('ui.common.cancel'), onClick: () => closeModal('cancel') }),
-      submitBtn,
+      previewBtn,
+      commitBtn,
     ],
   });
 }
 
 /**
  * 4. Export helper (Emu CSV/XLSX export shape)
+ * GET /api/data/{table}/export?format=csv|xlsx
  */
 export async function triggerExport({ tableName, format = 'csv', queryParams = {}, notify }) {
   const qs = new URLSearchParams({ ...queryParams, format }).toString();
@@ -326,7 +582,44 @@ export async function triggerExport({ tableName, format = 'csv', queryParams = {
 }
 
 /**
- * 5. Function & image action page / dialog (Emu ActionPage.vue & ActionDialog.vue & FunctionImages.vue shapes)
+ * 4b. Data entity export helper (Emu data entity export shape)
+ * GET /api/data-entities/{name}/export?format=csv|xlsx
+ */
+export async function triggerDataEntityExport({ entityName, format = 'xlsx', notify }) {
+  const qs = new URLSearchParams({ format }).toString();
+  try {
+    const res = await fetch(`/api/data-entities/${encodeURIComponent(entityName)}/export?${qs}`, {
+      credentials: 'same-origin',
+    });
+    if (res.status === 404 || res.status === 501 || res.status === 405) {
+      notify?.('info', t('ui.work.part2.exportNotAvailable'));
+      return false;
+    }
+    if (!res.ok) {
+      notify?.('error', t('ui.work.part2.exportFailed'));
+      return false;
+    }
+    const ext = format === 'csv' ? 'zip' : 'xlsx';
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${entityName}.${ext}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    return true;
+  } catch {
+    notify?.('error', t('ui.work.part2.exportFailed'));
+    return false;
+  }
+}
+
+/**
+ * 5. Function & image action page (Emu ActionPage.vue & FunctionImages.vue shapes)
+ * Image upload: POST /api/attachments/{table}/{recordId}/file?function={name}&uploadId={uuid}
+ * Run action:   POST /api/action/{name} with { ...args, attachmentIds? }
  */
 export function renderActionPage({ functionName, functions = [], notify }) {
   const fnMeta = functions.find((f) => f && f.name === functionName) || null;
@@ -350,6 +643,26 @@ export function renderActionPage({ functionName, functions = [], notify }) {
     );
   }
 
+  let imageFiles = [];
+  if (fnMeta?.imageInput) {
+    const imageInputEl = el('input', {
+      id: `fn-images-${functionName}`,
+      type: 'file',
+      className: 'input',
+      accept: 'image/jpeg,image/png,image/webp',
+      multiple: Boolean(fnMeta.imageInput.multiple),
+      onChange: () => {
+        imageFiles = Array.from(imageInputEl.files || []);
+      },
+    });
+    paramsHost.appendChild(
+      el('div', { className: 'field' }, [
+        el('label', { for: `fn-images-${functionName}`, text: t('ui.work.part2.actionImagesLabel') }),
+        imageInputEl,
+      ]),
+    );
+  }
+
   const runBtn = el('button', {
     type: 'button',
     className: 'btn btn-primary',
@@ -358,7 +671,24 @@ export function renderActionPage({ functionName, functions = [], notify }) {
     onClick: async () => {
       clearNode(statusHost);
       try {
-        const res = await api.post(`/api/functions/${encodeURIComponent(functionName)}`, { args: paramValues });
+        const body = { ...paramValues };
+        if (fnMeta?.imageInput && imageFiles.length > 0) {
+          const recId = body[fnMeta.imageInput.recordIdArgument];
+          const table = fnMeta.imageInput.table;
+          const attachmentIds = [];
+          for (const file of imageFiles) {
+            const uploadId = crypto.randomUUID();
+            const form = new FormData();
+            form.append('file', file);
+            const uploaded = await api.postForm(
+              `/api/attachments/${encodeURIComponent(table)}/${encodeURIComponent(recId)}/file?function=${encodeURIComponent(functionName)}&uploadId=${encodeURIComponent(uploadId)}`,
+              form,
+            );
+            if (uploaded?.id) attachmentIds.push(uploaded.id);
+          }
+          body.attachmentIds = attachmentIds;
+        }
+        const res = await api.post(`/api/action/${encodeURIComponent(functionName)}`, body);
         notify?.('success', t('ui.work.part2.actionDone'));
         statusHost.appendChild(el('pre', { className: 'mono', text: JSON.stringify(res, null, 2) }));
       } catch (err) {
@@ -389,6 +719,8 @@ export function renderActionPage({ functionName, functions = [], notify }) {
 
 /**
  * 6. Embedded chart card (Emu EmbeddedChart.vue shape)
+ * GET /api/charts/{name} -> chart definition (includes `view`)
+ * GET /api/views/{view}/data?limit=10000&param.* -> { data: [...] }
  */
 export function renderEmbeddedChart({ chartConfig, charts = [] }) {
   const chartName = chartConfig?.chart || chartConfig?.name || '';
@@ -403,7 +735,22 @@ export function renderEmbeddedChart({ chartConfig, charts = [] }) {
     clearNode(body);
     body.appendChild(el('p', { className: 'muted-text', text: t('ui.common.loading') }));
     try {
-      const res = await api.get(`/api/charts/${encodeURIComponent(chartName)}/data`);
+      const def = chartMeta?.view
+        ? chartMeta
+        : await api.get(`/api/charts/${encodeURIComponent(chartName)}`);
+      const viewName = def?.view;
+      if (!viewName) {
+        clearNode(body);
+        body.appendChild(
+          renderNotAvailableCard({
+            title,
+            description: t('ui.work.part2.chartPendingDesc'),
+            testId: `chart-not-available-${chartName}`,
+          }),
+        );
+        return;
+      }
+      const res = await api.get(`/api/views/${encodeURIComponent(viewName)}/data?limit=10000`);
       clearNode(body);
       const rows = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
       if (rows.length === 0) {
@@ -433,6 +780,7 @@ export function renderEmbeddedChart({ chartConfig, charts = [] }) {
 
 /**
  * 7. Report launch page (Emu ReportLaunchPage.vue shape)
+ * GET /api/report/{name}/pdf
  */
 export function renderReportLaunchPage({ reportName, reports = [] }) {
   const reportMeta = reports.find((r) => r && r.name === reportName) || null;
@@ -447,7 +795,7 @@ export function renderReportLaunchPage({ reportName, reports = [] }) {
     onClick: async () => {
       clearNode(statusHost);
       try {
-        const res = await fetch(`/api/reports/${encodeURIComponent(reportName)}/pdf`, {
+        const res = await fetch(`/api/report/${encodeURIComponent(reportName)}/pdf`, {
           credentials: 'same-origin',
         });
         if (res.status === 404 || res.status === 501 || res.status === 405) {
