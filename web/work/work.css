@@ -7,6 +7,20 @@
   gap: 16px;
 }
 
+.work-list-page > div:empty,
+.work-form-page > div:empty,
+.form-stack > div:empty {
+  display: none;
+}
+
+.list-filter-toggle-row {
+  display: none;
+}
+
+.form-sticky-bar {
+  display: none;
+}
+
 .work-toolbar-card {
   display: flex;
   flex-direction: column;
@@ -353,6 +367,28 @@
 
 /* Responsive phone layout (360px, no horizontal page scroll) */
 @media (max-width: 640px) {
+  .form-sticky-bar {
+    position: sticky;
+    bottom: 0;
+    z-index: 5;
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    padding: 10px 12px;
+    margin: 4px -12px 0;
+    background: var(--surface, #ffffff);
+    border-top: 1px solid var(--border);
+  }
+
+  .list-filter-toggle-row {
+    display: flex;
+    justify-content: flex-start;
+  }
+
+  .work-toolbar-card.is-collapsed .work-toolbar {
+    display: none;
+  }
+
   .work-field-grid {
     grid-template-columns: 1fr;
   }

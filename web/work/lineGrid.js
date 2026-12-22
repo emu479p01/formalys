@@ -272,7 +272,7 @@ export function createLineGridController({
                 }),
                 el('button', {
                   type: 'button',
-                  className: 'btn btn-danger btn-sm',
+                  className: 'btn btn-quiet btn-sm',
                   'aria-label': t('ui.work.lines.remove'),
                   'data-testid': `line-remove-${lineConfig.table}-${rowIdx}`,
                   text: t('ui.work.lines.remove'),

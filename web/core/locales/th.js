@@ -143,7 +143,7 @@ export const TH_MESSAGES = {
 
   'ui.home.eyebrow': 'พื้นที่ทำงาน',
   'ui.home.title': 'แอปพลิเคชัน',
-  'ui.home.subtitle': 'เลือกแอปพลิเคชันที่ต้องการใช้งาน หรือจัดการตั้งค่าของอินสแตนซ์',
+  'ui.home.subtitle': 'เลือกแอปพลิเคชันที่ต้องการใช้งาน หรือจัดการตั้งค่า',
   'ui.home.signedInAs': 'เข้าสู่ระบบในชื่อ',
   'ui.home.createApp': 'สร้างแอปพลิเคชัน',
   'ui.home.importPackage': 'นำเข้าแพ็กเกจ',
@@ -153,8 +153,8 @@ export const TH_MESSAGES = {
   'ui.home.noMenusNote': 'ยังไม่มีเมนู',
 
   'ui.home.emptyTitle': 'ยังไม่มีแอปพลิเคชัน',
-  'ui.home.emptyDescDev': 'อินสแตนซ์ DEV ที่ติดตั้งใหม่นี้ยังไม่มีแอปพลิเคชัน คุณสามารถสร้างแอปพลิเคชันใหม่หรือนำเข้าแพ็กเกจได้ทันที',
-  'ui.home.emptyDescNonDev': 'อินสแตนซ์ {env} นี้ยังไม่มีแอปพลิเคชัน การเปลี่ยนแปลงใน {env} ทำได้ผ่านการนำเข้าแพ็กเกจที่ตรวจสอบแล้วเท่านั้น',
+  'ui.home.emptyDescDev': 'ยังไม่มีแอปพลิเคชันในระบบ คุณสามารถสร้างแอปพลิเคชันใหม่หรือนำเข้าแพ็กเกจเพื่อเริ่มใช้งานได้',
+  'ui.home.emptyDescNonDev': 'ยังไม่มีแอปพลิเคชันในระบบ กรุณาติดต่อผู้ดูแลระบบเพื่อนำเข้าแพ็กเกจที่ตรวจสอบแล้ว',
 
   'ui.home.noPermissionTitle': 'ยังไม่มีสิทธิ์เข้าถึงแอปพลิเคชัน',
   'ui.home.noPermissionDesc': 'คุณเข้าสู่ระบบในชื่อ {email} แต่บัญชีนี้ยังไม่ได้รับสิทธิ์เปิดใช้งานหรือออกแบบแอปพลิเคชันใด กรุณาติดต่อผู้ดูแลระบบหลักเพื่อขอสิทธิ์',
@@ -163,7 +163,7 @@ export const TH_MESSAGES = {
   'ui.home.loadFailedDesc': 'โหลดแอปของคุณไม่สำเร็จ กรุณาลองอีกครั้งในอีกสักครู่',
 
   'ui.home.createDialogTitle': 'สร้างแอปพลิเคชันใหม่',
-  'ui.home.createDialogDesc': 'สร้างแอปพลิเคชันใหม่ในสภาพแวดล้อม DEV',
+  'ui.home.createDialogDesc': 'สร้างแอปพลิเคชันใหม่',
   'ui.home.appName': 'รหัสทางเทคนิค',
   'ui.home.appNameHint': 'ใช้ตัวอักษรภาษาอังกฤษพิมพ์เล็ก ตัวเลข หรือขีดกลาง (เช่น billing)',
   'ui.home.appLabel': 'ชื่อแอปพลิเคชัน',
@@ -972,6 +972,8 @@ export const TH_MESSAGES = {
   'ui.work.list.filterOperator': 'เงื่อนไขการกรอง',
   'ui.work.list.allFields': 'ทุกฟิลด์',
   'ui.work.list.applyFilter': 'กรอง',
+  'ui.work.list.filters': 'ตัวกรอง',
+  'ui.work.list.filtersCount': 'ตัวกรอง ({count})',
   'ui.work.list.clearFilters': 'ล้างตัวกรอง',
   'ui.work.list.savedFilters': 'ตัวกรองที่บันทึกไว้',
   'ui.work.list.saveFilter': 'บันทึกตัวกรอง',

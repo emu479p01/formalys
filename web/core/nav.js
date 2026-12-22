@@ -878,43 +878,44 @@ export function renderSidebar({ state, route, onItemOpen, onToggleFavorite }) {
     }
     nav.appendChild(appSection);
 
-    // Favorites scoped to this app
-    const appFavs = (state.navPrefs?.favorites ?? [])
-      .map((f) => leafMap.get(`${f.menuName}\0${f.itemId}`))
-      .filter(Boolean);
-    if (appFavs.length > 0) {
-      nav.appendChild(el('div', { className: 'sidebar-section' }, [
-        el('h2', { className: 'sidebar-heading', text: t('ui.nav.favorites') }),
-        el('ul', { className: 'nav-list' }, appFavs.map((leaf) =>
-          el('li', null, el('a', {
-            href: leaf.href,
-            className: route.path === leaf.href ? 'nav-link active' : 'nav-link',
-            'data-nav': 'true',
-            text: leaf.label,
-            onClick: () => onItemOpen?.({ app: activeApp.name, menuName: leaf.menuName, itemId: leaf.itemId }),
-          })),
-        )),
-      ]));
-    }
-
-    // Recent items scoped to this app
-    const appRecent = (state.navPrefs?.recent ?? [])
-      .map((r) => leafMap.get(`${r.menuName}\0${r.itemId}`))
-      .filter(Boolean)
-      .slice(0, 6);
-    nav.appendChild(el('div', { className: 'sidebar-section' }, [
-      el('h2', { className: 'sidebar-heading', text: t('ui.nav.recent') }),
-      appRecent.length
-        ? el('ul', { className: 'nav-list' }, appRecent.map((leaf) =>
+    // Favorites and recent items only render once the server route answers
+    if (state.navPrefsAvailable === true) {
+      const appFavs = (state.navPrefs?.favorites ?? [])
+        .map((f) => leafMap.get(`${f.menuName}\0${f.itemId}`))
+        .filter(Boolean);
+      if (appFavs.length > 0) {
+        nav.appendChild(el('div', { className: 'sidebar-section' }, [
+          el('h2', { className: 'sidebar-heading', text: t('ui.nav.favorites') }),
+          el('ul', { className: 'nav-list' }, appFavs.map((leaf) =>
             el('li', null, el('a', {
               href: leaf.href,
               className: route.path === leaf.href ? 'nav-link active' : 'nav-link',
               'data-nav': 'true',
               text: leaf.label,
+              onClick: () => onItemOpen?.({ app: activeApp.name, menuName: leaf.menuName, itemId: leaf.itemId }),
             })),
-          ))
-        : el('p', { className: 'nav-empty', text: t('ui.nav.recentEmpty') }),
-    ]));
+          )),
+        ]));
+      }
+
+      const appRecent = (state.navPrefs?.recent ?? [])
+        .map((r) => leafMap.get(`${r.menuName}\0${r.itemId}`))
+        .filter(Boolean)
+        .slice(0, 6);
+      nav.appendChild(el('div', { className: 'sidebar-section' }, [
+        el('h2', { className: 'sidebar-heading', text: t('ui.nav.recent') }),
+        appRecent.length
+          ? el('ul', { className: 'nav-list' }, appRecent.map((leaf) =>
+              el('li', null, el('a', {
+                href: leaf.href,
+                className: route.path === leaf.href ? 'nav-link active' : 'nav-link',
+                'data-nav': 'true',
+                text: leaf.label,
+              })),
+            ))
+          : el('p', { className: 'nav-empty', text: t('ui.nav.recentEmpty') }),
+      ]));
+    }
   } else if (apps.length > 0) {
     // Quick app links in sidebar when on Home or Settings
     nav.appendChild(el('div', { className: 'sidebar-section' }, [

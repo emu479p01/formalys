@@ -226,16 +226,13 @@ test('describeHistoryEntry produces plain-language summaries', () => {
   assert.equal(desc.summary, 'Created by owner@example.test');
 });
 
-test('resolveLookupLabels fetches only distinct page IDs and uses neutral fallback on failure', async () => {
+test('resolveLookupLabels batches distinct page IDs via ids= and uses neutral fallback when missing', async () => {
   const calls = [];
   const fakeApi = {
     async get(url) {
       calls.push(url);
-      if (url.includes('filter.id.eq=250')) {
+      if (url.includes('ids=250%2C999') || url.includes('ids=250,999')) {
         return { data: [{ id: 250, display: 'Customer Two Fifty' }] };
-      }
-      if (url.includes('filter.id.eq=999')) {
-        throw new Error('403 Forbidden');
       }
       return { data: [] };
     },
@@ -258,9 +255,8 @@ test('resolveLookupLabels fetches only distinct page IDs and uses neutral fallba
     lookups,
     unavailableLabel: 'Record unavailable',
   });
-  assert.equal(calls.length, 2);
-  assert.ok(calls.some((u) => u.includes('filter.id.eq=250')));
-  assert.ok(calls.some((u) => u.includes('filter.id.eq=999')));
+  assert.equal(calls.length, 1);
+  assert.match(calls[0], /\/api\/data\/Customer\?lookup=1&ids=250/);
   assert.equal(lookups.Customer[10], 'Cached Ten');
   assert.equal(lookups.Customer[250], 'Customer Two Fifty');
   assert.equal(lookups.Customer[999], 'Record unavailable');

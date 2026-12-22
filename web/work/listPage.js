@@ -548,6 +548,48 @@ export function mountListPage(container, context) {
     }
   });
 
+  const exportBtn = el('button', {
+    type: 'button',
+    className: 'btn btn-sm',
+    'data-testid': 'btn-export-csv',
+    hidden: true,
+    text: t('ui.work.part2.exportCsv'),
+    onClick: () => void triggerExport({
+      tableName: table.name,
+      format: 'csv',
+      queryParams: buildListParams({ sortKey, sortDir, search, fieldFilters }),
+      notify,
+    }),
+  });
+  const importBtn = el('button', {
+    type: 'button',
+    className: 'btn btn-sm',
+    'data-testid': 'btn-import-records',
+    hidden: true,
+    text: t('ui.work.part2.importTitle'),
+    onClick: () => openImportDialog({
+      tableName: table.name,
+      tableLabel: table.label || table.name,
+      onImported: () => void loadRecords(),
+    }),
+  });
+
+  // Hide Import and Export while their server routes answer 404
+  void (async () => {
+    try {
+      const resp = await fetch(`/api/data/${encodeURIComponent(table.name)}/export?format=csv`, {
+        method: 'HEAD',
+        credentials: 'same-origin',
+      });
+      if (!cancelled && resp.status !== 404) {
+        exportBtn.hidden = false;
+        importBtn.hidden = false;
+      }
+    } catch {
+      /* keep hidden when unreachable */
+    }
+  })();
+
   const actionButtons = [
     el('a', {
       href: `/app/${encodeURIComponent(appName)}/form/${encodeURIComponent(formName)}/new`,
@@ -562,29 +604,8 @@ export function mountListPage(container, context) {
       text: t('ui.work.list.columns'),
       onClick: openColumnsModal,
     }),
-    el('button', {
-      type: 'button',
-      className: 'btn btn-sm',
-      'data-testid': 'btn-export-csv',
-      text: t('ui.work.part2.exportCsv'),
-      onClick: () => void triggerExport({
-        tableName: table.name,
-        format: 'csv',
-        queryParams: buildListParams({ sortKey, sortDir, search, fieldFilters }),
-        notify,
-      }),
-    }),
-    el('button', {
-      type: 'button',
-      className: 'btn btn-sm',
-      'data-testid': 'btn-import-records',
-      text: t('ui.work.part2.importTitle'),
-      onClick: () => openImportDialog({
-        tableName: table.name,
-        tableLabel: table.label || table.name,
-        onImported: () => void loadRecords(),
-      }),
-    }),
+    exportBtn,
+    importBtn,
   ];
 
   // Allowed reports from server metadata
@@ -599,34 +620,63 @@ export function mountListPage(container, context) {
     );
   }
 
+  // Only show eyebrow above title when it adds something (avoid "ORDERS / Order")
+  const norm = (s) => String(s || '').trim().toLowerCase().replace(/s$/, '');
+  const tableLabelText = (table.label || table.name || '').trim();
+  const showEyebrow = Boolean(tableLabelText) && norm(tableLabelText) !== norm(pageTitle);
+
   root.appendChild(
     el('div', { className: 'page-header' }, [
       el('div', null, [
-        el('p', { className: 'page-eyebrow', text: table.label || table.name }),
+        showEyebrow ? el('p', { className: 'page-eyebrow', text: tableLabelText }) : null,
         el('h1', { className: 'page-title', text: pageTitle }),
       ]),
       el('div', { className: 'page-actions' }, actionButtons),
     ]),
   );
 
-  root.appendChild(
-    el('section', { className: 'card work-toolbar-card' }, [
-      el('div', { className: 'work-toolbar' }, [
-        searchInput,
-        filterFieldSel,
-        filterOpSel,
-        filterValueHost,
-        applyFilterBtn,
-        el('button', {
-          type: 'button',
-          className: 'btn btn-quiet btn-sm',
-          text: t('ui.work.list.saveFilter'),
-          onClick: openSaveFilterModal,
-        }),
-      ]),
-      savedFilterHost,
+  let filtersExpanded = false;
+  const toolbarCard = el('section', { className: 'card work-toolbar-card is-collapsed' });
+  const filterToggleBtn = el('button', {
+    type: 'button',
+    className: 'btn btn-sm',
+    'data-testid': 'list-filter-toggle',
+    'aria-expanded': 'false',
+    text: t('ui.work.list.filters'),
+    onClick: () => {
+      filtersExpanded = !filtersExpanded;
+      toolbarCard.classList.toggle('is-collapsed', !filtersExpanded);
+      filterToggleBtn.setAttribute('aria-expanded', filtersExpanded ? 'true' : 'false');
+    },
+  });
+  function syncFilterToggleLabel() {
+    const count = fieldFilters.length + (search.trim() ? 1 : 0);
+    filterToggleBtn.textContent = count > 0
+      ? t('ui.work.list.filtersCount', { count })
+      : t('ui.work.list.filters');
+  }
+  applyFilterBtn.addEventListener('click', () => {
+    syncFilterToggleLabel();
+  });
+
+  toolbarCard.appendChild(el('div', { className: 'list-filter-toggle-row' }, [filterToggleBtn]));
+  toolbarCard.appendChild(
+    el('div', { className: 'work-toolbar' }, [
+      searchInput,
+      filterFieldSel,
+      filterOpSel,
+      filterValueHost,
+      applyFilterBtn,
+      el('button', {
+        type: 'button',
+        className: 'btn btn-quiet btn-sm',
+        text: t('ui.work.list.saveFilter'),
+        onClick: openSaveFilterModal,
+      }),
     ]),
   );
+  toolbarCard.appendChild(savedFilterHost);
+  root.appendChild(toolbarCard);
 
   root.appendChild(statusHost);
   root.appendChild(selectionBar);

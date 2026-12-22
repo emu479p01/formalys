@@ -328,11 +328,10 @@ export function describeHistoryEntry(entry, { table, enums = [], locale = 'en', 
 }
 
 /**
- * Resolve display labels for only the reference IDs actually present in `rows`.
- * Because GET /api/data/{table}?lookup=1 has no batch `in` / `ids` parameter yet,
- * this fetches each distinct missing ID once via `filter.id.eq={id}&limit=1`.
- * When a label cannot be read or is empty, stores `unavailableLabel` (neutral
- * text) rather than a wrong name or raw technical ID.
+ * Resolve display labels for only the reference IDs actually present in `rows`
+ * in batched requests via `GET /api/data/{table}?lookup=1&ids=1,2,3` (max 200
+ * IDs per request). Missing or disallowed IDs are omitted by the server and
+ * stored as `unavailableLabel` (neutral text) rather than a raw technical ID.
  */
 export async function resolveLookupLabels({
   api,
@@ -358,24 +357,36 @@ export async function resolveLookupLabels({
   }
 
   const tasks = [];
-  for (const [rt, ids] of missingByTable.entries()) {
-    for (const idStr of ids) {
+  for (const [rt, idSet] of missingByTable.entries()) {
+    const allIds = [...idSet].filter((idStr) => /^\d+$/.test(idStr) && Number(idStr) > 0);
+    // Mark non-numeric / invalid IDs unavailable without hitting the server
+    for (const idStr of idSet) {
+      if (!allIds.includes(idStr)) lookups[rt][idStr] = unavailableLabel;
+    }
+    for (let i = 0; i < allIds.length; i += 200) {
+      const chunk = allIds.slice(i, i + 200);
       tasks.push(
         (async () => {
           try {
             const qs = new URLSearchParams({
               lookup: '1',
-              'filter.id.eq': idStr,
-              limit: '1',
+              ids: chunk.join(','),
             }).toString();
             const res = await api.get(`/api/data/${encodeURIComponent(rt)}?${qs}`);
-            const hit = Array.isArray(res?.data)
-              ? res.data.find((h) => String(h?.id) === idStr)
-              : null;
-            const display = hit && typeof hit.display === 'string' ? hit.display.trim() : '';
-            lookups[rt][idStr] = display || unavailableLabel;
+            const hits = Array.isArray(res?.data) ? res.data : [];
+            const byId = new Map();
+            for (const hit of hits) {
+              const key = String(hit?.id ?? '');
+              const display = typeof hit?.display === 'string' ? hit.display.trim() : '';
+              if (key && display) byId.set(key, display);
+            }
+            for (const idStr of chunk) {
+              lookups[rt][idStr] = byId.get(idStr) || unavailableLabel;
+            }
           } catch {
-            lookups[rt][idStr] = unavailableLabel;
+            for (const idStr of chunk) {
+              lookups[rt][idStr] = unavailableLabel;
+            }
           }
         })(),
       );

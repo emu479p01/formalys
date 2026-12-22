@@ -104,12 +104,14 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
       const prefs = await api.get('/api/navigation/preferences');
       if (reqGen !== navPrefGen || reqAccount !== state.scoped.activeAccount() || !state.user) return;
       if (prefs && typeof prefs === 'object') {
+        state.navPrefsAvailable = true;
         state.navPrefs = {
           favorites: Array.isArray(prefs.favorites) ? prefs.favorites : [],
           recent: Array.isArray(prefs.recent) ? prefs.recent : [],
         };
       }
     } catch {
+      state.navPrefsAvailable = false;
       /* non-blocking: navigation still renders from metadata */
     }
   }

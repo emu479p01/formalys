@@ -143,7 +143,7 @@ export const EN_MESSAGES = {
 
   'ui.home.eyebrow': 'Workspace',
   'ui.home.title': 'Applications',
-  'ui.home.subtitle': 'Choose an application to open, or manage your instance.',
+  'ui.home.subtitle': 'Choose an application to open, or manage settings.',
   'ui.home.signedInAs': 'Signed in as',
   'ui.home.createApp': 'Create application',
   'ui.home.importPackage': 'Import package',
@@ -153,8 +153,8 @@ export const EN_MESSAGES = {
   'ui.home.noMenusNote': 'No menus yet',
 
   'ui.home.emptyTitle': 'No apps yet',
-  'ui.home.emptyDescDev': 'This fresh DEV instance has no applications. Create a new application or import a package.',
-  'ui.home.emptyDescNonDev': 'This {env} instance has no applications. Changes in {env} are delivered by importing a reviewed package.',
+  'ui.home.emptyDescDev': 'There are no applications here yet. Create a new application or import one to get started.',
+  'ui.home.emptyDescNonDev': 'There are no applications here yet. Ask an administrator to import a reviewed package.',
 
   'ui.home.noPermissionTitle': 'No application access yet',
   'ui.home.noPermissionDesc': 'You are signed in as {email}, but your account does not currently have Open or Customize access to any application. Ask your Master Admin to grant access.',
@@ -163,7 +163,7 @@ export const EN_MESSAGES = {
   'ui.home.loadFailedDesc': 'We couldn\u2019t load your apps. Try again in a moment.',
 
   'ui.home.createDialogTitle': 'Create application',
-  'ui.home.createDialogDesc': 'Create a new application in DEV.',
+  'ui.home.createDialogDesc': 'Create a new application.',
   'ui.home.appName': 'Technical identifier',
   'ui.home.appNameHint': 'Lowercase letters, digits, or hyphens (e.g. billing).',
   'ui.home.appLabel': 'Application name',
@@ -972,6 +972,8 @@ export const EN_MESSAGES = {
   'ui.work.list.filterOperator': 'Filter condition',
   'ui.work.list.allFields': 'All fields',
   'ui.work.list.applyFilter': 'Filter',
+  'ui.work.list.filters': 'Filters',
+  'ui.work.list.filtersCount': 'Filters ({count})',
   'ui.work.list.clearFilters': 'Clear filters',
   'ui.work.list.savedFilters': 'Saved filters',
   'ui.work.list.saveFilter': 'Save filter',

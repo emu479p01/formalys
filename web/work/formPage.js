@@ -410,6 +410,7 @@ export function mountFormPage(container, context) {
         await buildLineControllers();
         clearDirty();
         notify('success', t('ui.work.form.saved'));
+        syncHeaderTitle();
         renderForm();
         void loadHistory();
       }
@@ -535,6 +536,32 @@ export function mountFormPage(container, context) {
     historyHost.appendChild(card);
   }
 
+  function computeRecordTitle() {
+    if (isNew) return t('ui.work.form.newTitle', { form: form.label || form.name });
+    const titleField = table.titleField;
+    const raw = titleField ? (record[titleField] ?? baseRecord[titleField]) : null;
+    if (raw !== null && raw !== undefined && String(raw).trim()) {
+      return String(raw).trim();
+    }
+    return `${form.label || form.name} #${recordId}`;
+  }
+
+  function syncHeaderTitle() {
+    const titleText = computeRecordTitle();
+    titleEl.textContent = titleText;
+    const formLabel = (form.label || form.name || '').trim();
+    const redundant =
+      !formLabel ||
+      isNew ||
+      titleText.toLowerCase() === formLabel.toLowerCase() ||
+      titleText.toLowerCase().startsWith(`${formLabel.toLowerCase()} #`);
+    eyebrowEl.hidden = redundant;
+    if (!isNew) {
+      const crumb = document.querySelector('[data-testid="breadcrumbs"] [aria-current="page"]');
+      if (crumb) crumb.textContent = titleText;
+    }
+  }
+
   async function init() {
     clearNode(formHost);
     formHost.appendChild(el('p', { className: 'muted-text', role: 'status', text: t('ui.common.loading') }));
@@ -590,6 +617,7 @@ export function mountFormPage(container, context) {
       await preloadLookupsForRecord(record);
       await buildLineControllers();
       if (cancelled) return;
+      syncHeaderTitle();
       renderForm();
       void loadHistory();
 
@@ -645,7 +673,7 @@ export function mountFormPage(container, context) {
     !isNew
       ? el('button', {
           type: 'button',
-          className: 'btn btn-danger btn-sm',
+          className: 'btn btn-quiet btn-sm',
           'data-testid': 'btn-delete-record',
           text: t('ui.common.delete'),
           onClick: openDeleteConfirm,
@@ -660,14 +688,17 @@ export function mountFormPage(container, context) {
     }),
   ];
 
+  const eyebrowEl = el('p', { className: 'page-eyebrow', text: form.label || form.name, hidden: isNew });
+  const titleEl = el('h1', {
+    className: 'page-title',
+    text: isNew ? t('ui.work.form.newTitle', { form: form.label || form.name }) : `${form.label || form.name} #${recordId}`,
+  });
+
   root.appendChild(
     el('div', { className: 'page-header' }, [
       el('div', null, [
-        el('p', { className: 'page-eyebrow', text: form.label || form.name }),
-        el('h1', {
-          className: 'page-title',
-          text: isNew ? t('ui.work.form.newTitle', { form: form.label || form.name }) : `${form.label || form.name} #${recordId}`,
-        }),
+        eyebrowEl,
+        titleEl,
       ]),
       el('div', { className: 'page-actions' }, headerActions),
     ]),
@@ -679,6 +710,23 @@ export function mountFormPage(container, context) {
   root.appendChild(formHost);
   root.appendChild(historyHost);
   root.appendChild(extrasHost);
+  root.appendChild(
+    el('div', { className: 'form-sticky-bar', 'data-testid': 'form-sticky-bar' }, [
+      el('a', {
+        href: `/app/${encodeURIComponent(appName)}/form/${encodeURIComponent(formName)}`,
+        className: 'btn btn-sm',
+        'data-nav': 'true',
+        text: t('ui.common.back'),
+      }),
+      el('button', {
+        type: 'button',
+        className: 'btn btn-primary btn-sm',
+        'data-testid': 'btn-save-record-bottom',
+        text: t('ui.common.save'),
+        onClick: () => void saveRecord(),
+      }),
+    ]),
+  );
 
   void init();
 
