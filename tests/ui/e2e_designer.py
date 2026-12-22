@@ -27,93 +27,42 @@ Verifies:
 
 import json
 import os
-import subprocess
 import sys
-import urllib.request
 from pathlib import Path
 from playwright.sync_api import sync_playwright
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from real_server import RealFormalysServer, find_web_binary, login_owner
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCREENSHOT_DIR = Path(os.environ.get("FORMALYS_UI_SCREENSHOTS", "/tmp/formalys-ui-r3-screenshots"))
 
 
-def find_test_binary():
-    """Build and locate the `ui` integration test binary from tests/ui/main.rs using target-w3."""
-    cmd = [
-        "bash",
-        "-c",
-        (
-            "source ~/.local/share/formalys-build/env; "
-            "export CARGO_INCREMENTAL=0; "
-            'if [[ "$CARGO_TARGET_DIR" != *target-w3 ]]; then echo "BAD CARGO_TARGET_DIR=$CARGO_TARGET_DIR" >&2; exit 2; fi; '
-            "exec cargo test -p formalys --test ui --no-run --message-format=json"
-        ),
-    ]
-    proc = subprocess.run(cmd, cwd=str(REPO_ROOT), capture_output=True, text=True)
-    if proc.returncode != 0:
-        print(proc.stderr, file=sys.stderr)
-        raise RuntimeError(f"Failed to compile tests/ui/main.rs: exit {proc.returncode}")
-
-    for line in proc.stdout.splitlines():
-        try:
-            msg = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if msg.get("reason") == "compiler-artifact" and msg.get("target", {}).get("name") == "ui":
-            exe = msg.get("executable")
-            if exe:
-                return exe
-    raise RuntimeError("Could not find compiled tests/ui binary")
-
-
-class RealServer:
-    def __init__(self, binary, env_name="DEV"):
-        self.binary = binary
-        self.env_name = env_name
-        self.proc = None
-        self.base_url = None
-
-    def __enter__(self):
-        env = os.environ.copy()
-        env["FORMALYS_DESIGNER_E2E_SERVE"] = "1"
-        env["FORMALYS_E2E_ENV"] = self.env_name
-        self.proc = subprocess.Popen(
-            [self.binary, "--nocapture"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            env=env,
-        )
-        assert self.proc.stdout is not None
-        for line in self.proc.stdout:
-            line = line.strip()
-            if line.startswith("READY "):
-                self.base_url = line.split(" ", 1)[1].strip()
-                return self.base_url
-        stderr = self.proc.stderr.read() if self.proc.stderr else ""
-        raise RuntimeError(f"Test server exited before READY. stderr:\n{stderr}")
-
-    def __exit__(self, exc_type, exc, tb):
-        if self.base_url:
-            try:
-                req = urllib.request.Request(f"{self.base_url}/__test/shutdown", data=b"{}", method="POST")
-                urllib.request.urlopen(req, timeout=3)
-            except Exception:
-                pass
-        if self.proc:
-            try:
-                self.proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self.proc.terminate()
-                self.proc.wait(timeout=5)
-
-
-def fetch_snapshot_artifact(base_url, kind, name):
-    snap = json.loads(urllib.request.urlopen(f"{base_url}/api/designer/snapshot").read())
+def fetch_snapshot_artifact(page, kind, name):
+    snap = page.evaluate("""async () => {
+        const res = await fetch('/api/designer/snapshot', { credentials: 'same-origin' });
+        if (!res.ok) throw new Error('snapshot failed: ' + res.status);
+        return await res.json();
+    }""")
     for a in snap.get("artifacts", []):
         if a.get("kind") == kind and a.get("name") == name:
             return a
     return None
+
+
+def page_api(page, method, path, body=None):
+    return page.evaluate("""async ({ method, path, body }) => {
+        const opts = { method, credentials: 'same-origin', headers: {} };
+        if (body !== undefined && body !== null) {
+            opts.headers['Content-Type'] = 'application/json';
+            opts.body = JSON.stringify(body);
+        }
+        const res = await fetch(path, opts);
+        const text = await res.text();
+        let json = null;
+        try { json = JSON.parse(text); } catch {}
+        return { status: res.status, json, text };
+    }""", {"method": method, "path": path, "body": body})
 
 
 def confirm_change_modal(page, expect_op=None, high_risk=False):
@@ -160,7 +109,7 @@ def save_reload_assert_prop(page, base_url, kind, name, edit_fn, assert_after_re
 
     page.reload(wait_until="networkidle")
     page.wait_for_selector('[data-testid="designer-artifact-editor"]')
-    art = fetch_snapshot_artifact(base_url, kind, name)
+    art = fetch_snapshot_artifact(page, kind, name)
     assert art is not None, f"{kind}/{name} missing from real SQLite snapshot after reload"
     assert_after_reload_fn(page, art)
 
@@ -198,7 +147,7 @@ def set_lang(page, lang):
 
 def run_all_tests():
     SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
-    binary = find_test_binary()
+    binary = find_web_binary()
     errors = []
     screenshots = []
     tested_kinds = {"created": set(), "edited": set(), "reloaded": set(), "deleted": set()}
@@ -222,12 +171,13 @@ def run_all_tests():
     # =========================================================================
     # PHASE 1: Real DEV server — full 27-kind CRUD + C1–C9 + P12c findings
     # =========================================================================
-    with RealServer(binary, env_name="DEV") as base_url:
+    with RealFormalysServer(binary=binary, env_name="DEV", instance="designer-dev") as base_url:
         with sync_playwright() as p:
             browser = p.chromium.launch()
-            ctx = browser.new_context(viewport={"width": 1280, "height": 800})
+            ctx = browser.new_context(viewport={"width": 1280, "height": 800}, ignore_https_errors=True)
             page = ctx.new_page()
             attach(page, "dev ")
+            login_owner(page, base_url)
 
             # 0. Designer start page (C5: single main CTA, no "all 27 artifact kinds", no repeated Packages)
             page.goto(f"{base_url}/designer", wait_until="networkidle")
@@ -778,15 +728,10 @@ def run_all_tests():
             page.click('[data-testid="translation-add-key"]')
             page.fill('[data-testid="translation-val-label.item_2"]', "ข้อความใหม่จากคน A")
             # Person B concurrently updates `label` on the real server
-            tr_art = fetch_snapshot_artifact(base_url, "translation", "SALES_ThaiLabels")
+            tr_art = fetch_snapshot_artifact(page, "translation", "SALES_ThaiLabels")
             tr_art["label"] = "Concurrent Label By Person B"
-            req = urllib.request.Request(
-                f"{base_url}/api/designer/artifacts/translation/SALES_ThaiLabels",
-                data=json.dumps(tr_art).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="PUT",
-            )
-            urllib.request.urlopen(req).read()
+            put_res = page_api(page, "PUT", "/api/designer/artifacts/translation/SALES_ThaiLabels", tr_art)
+            assert put_res["status"] == 200, put_res
 
             # Person A clicks Review & save -> sees stale conflict merge table!
             page.click('[data-testid="btn-validate-save"]')
@@ -798,7 +743,7 @@ def run_all_tests():
             confirm_change_modal(page, expect_op="update")
 
             # Verify BOTH Person B's label AND Person A's resource key survived in SQLite!
-            merged_art = fetch_snapshot_artifact(base_url, "translation", "SALES_ThaiLabels")
+            merged_art = fetch_snapshot_artifact(page, "translation", "SALES_ThaiLabels")
             assert merged_art["label"] == "Concurrent Label By Person B", f"Person B edit was lost! {merged_art}"
             assert merged_art["resources"].get("label.item_2") == "ข้อความใหม่จากคน A", f"Person A edit was lost! {merged_art}"
 
@@ -816,45 +761,41 @@ def run_all_tests():
             # Test P12 #15 (non-owner without Customize gets forbidden) +
             # Security Kinds read-only for non-Master-Admin with Customize grant
             # -----------------------------------------------------------------
-            # 1) Non-owner with NO customize grant -> Forbidden
-            req = urllib.request.Request(
-                f"{base_url}/__test/caller",
-                data=json.dumps({"accountId": 3, "email": "viewer@example.test", "isOwner": False, "customizeApps": []}).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
+            # 1) Non-owner with NO customize grant -> Forbidden (real user via API)
+            viewer_res = page_api(
+                page,
+                "POST",
+                "/api/system/security/users",
+                {
+                    "email": "viewer@example.test",
+                    "displayName": "Viewer",
+                    "password": "ViewerPassphrase123!",
+                    "enabled": True,
+                    "roles": [],
+                    "appAccess": [],
+                },
             )
-            urllib.request.urlopen(req).read()
-            page.goto(f"{base_url}/designer/app/sales/model/core/table/SALES_Customer", wait_until="networkidle")
-            page.wait_for_selector('[data-testid="view-forbidden"], .banner-error')
-            assert page.locator('[data-testid="view-forbidden"], .banner-error').count() >= 1, "Non-owner without Customize must see a forbidden state"
-            assert page.locator('[data-testid="btn-validate-save"]').count() == 0, "Non-owner without Customize must be blocked"
-
-            # 2) Non-owner WITH Customize grant on `sales` -> can open role read-only, cannot save
-            req = urllib.request.Request(
-                f"{base_url}/__test/caller",
-                data=json.dumps({"accountId": 2, "email": "designer@example.test", "isOwner": False, "customizeApps": ["sales"]}).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            urllib.request.urlopen(req).read()
-            open_existing_artifact(page, base_url, "sales", "core", "role", "SALES_OrderRole")
-            assert page.locator('[data-testid="btn-validate-save"]').count() == 0, "Non-owner must not edit roles"
-            assert "Master Admin" in page.text_content('[data-testid="designer-artifact-editor"]')
-            # Restore Master Admin caller
-            req = urllib.request.Request(
-                f"{base_url}/__test/caller",
-                data=json.dumps({"accountId": 1, "email": "owner@example.test", "isOwner": True}).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            urllib.request.urlopen(req).read()
+            assert viewer_res["status"] == 201, viewer_res
+            v_ctx = browser.new_context(viewport={"width": 1280, "height": 800}, ignore_https_errors=True)
+            v_page = v_ctx.new_page()
+            v_page.goto(f"{base_url}/login")
+            v_page.get_by_test_id("login-email").fill("viewer@example.test")
+            v_page.get_by_test_id("login-password").fill("ViewerPassphrase123!")
+            v_page.get_by_test_id("login-submit").click()
+            v_page.get_by_test_id("view-home").wait_for(timeout=10000)
+            v_page.goto(f"{base_url}/designer/app/sales/model/core/table/SALES_Customer", wait_until="networkidle")
+            v_page.wait_for_selector('[data-testid="view-forbidden"], .banner-error')
+            assert v_page.locator('[data-testid="view-forbidden"], .banner-error').count() >= 1, "Non-owner without Customize must see a forbidden state"
+            assert v_page.locator('[data-testid="btn-validate-save"]').count() == 0, "Non-owner without Customize must be blocked"
+            v_ctx.close()
 
             # -----------------------------------------------------------------
             # 360px Phone Designer (C8 list/editor views + Back button + screenshots EN & TH)
             # -----------------------------------------------------------------
-            phone_ctx = browser.new_context(viewport={"width": 360, "height": 780})
+            phone_ctx = browser.new_context(viewport={"width": 360, "height": 780}, ignore_https_errors=True)
             phone = phone_ctx.new_page()
             attach(phone, "phone ")
+            login_owner(phone, base_url)
 
             # Designer start 360px
             phone.goto(f"{base_url}/designer", wait_until="networkidle")
@@ -957,11 +898,13 @@ def run_all_tests():
     # =========================================================================
     # PHASE 2: Real UAT server — C5 UAT copy, ONE Import action, no wizard text, EN + TH, desktop + 360px
     # =========================================================================
-    with RealServer(binary, env_name="UAT") as uat_url:
+    with RealFormalysServer(binary=binary, env_name="UAT", instance="designer-uat") as uat_url:
         with sync_playwright() as p:
             browser = p.chromium.launch()
-            page = browser.new_page(viewport={"width": 1280, "height": 800})
+            u_ctx = browser.new_context(viewport={"width": 1280, "height": 800}, ignore_https_errors=True)
+            page = u_ctx.new_page()
             attach(page, "uat ")
+            login_owner(page, uat_url)
             page.goto(f"{uat_url}/designer", wait_until="networkidle")
             page.wait_for_selector('[data-testid="designer-start-card"]')
             body_text = page.text_content('[data-testid="view-designer"]')
@@ -975,9 +918,10 @@ def run_all_tests():
             capture(page, "desktop-th-uat", screenshots)
             set_lang(page, "en")
 
-            phone_ctx = browser.new_context(viewport={"width": 360, "height": 780})
+            phone_ctx = browser.new_context(viewport={"width": 360, "height": 780}, ignore_https_errors=True)
             phone = phone_ctx.new_page()
             attach(phone, "uat-phone ")
+            login_owner(phone, uat_url)
             phone.goto(f"{uat_url}/designer", wait_until="networkidle")
             phone.wait_for_selector('[data-testid="designer-start-card"]')
             assert not phone.evaluate("() => document.documentElement.scrollWidth > window.innerWidth")

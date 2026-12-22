@@ -23,24 +23,26 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from e2e_designer import find_test_binary, RealServer, confirm_change_modal, fetch_snapshot_artifact
+from real_server import RealFormalysServer, find_web_binary, login_owner
+from e2e_designer import confirm_change_modal, fetch_snapshot_artifact
 
 
-def find_artifact(base_url, kind, name):
-    return fetch_snapshot_artifact(base_url, kind, name)
+def find_artifact(page, kind, name):
+    return fetch_snapshot_artifact(page, kind, name)
 
 
 def main():
-    binary = find_test_binary()
-    print(f"Using UI test binary: {binary}")
+    binary = find_web_binary()
+    print(f"Using real server binary: {binary}")
 
-    with RealServer(binary, env_name="DEV") as base_url:
+    with RealFormalysServer(binary=binary, env_name="DEV", instance="report-dev") as base_url:
         print(f"Server listening at {base_url}")
 
         with sync_playwright() as p:
             browser = p.chromium.launch()
-            context = browser.new_context(viewport={"width": 1280, "height": 900})
+            context = browser.new_context(viewport={"width": 1280, "height": 900}, ignore_https_errors=True)
             page = context.new_page()
+            login_owner(page, base_url)
 
             console_errors = []
             page_errors = []
@@ -129,7 +131,7 @@ def main():
             confirm_change_modal(page)
             page.wait_for_timeout(400)
 
-            saved_mouse = find_artifact(base_url, "report", "RPTAPP_RPT_MouseSales")
+            saved_mouse = find_artifact(page, "report", "RPTAPP_RPT_MouseSales")
             assert saved_mouse is not None, "RPTAPP_RPT_MouseSales not saved on server"
             assert saved_mouse["dataSource"] == "RPTAPP_Order"
             assert len(saved_mouse["bands"]) >= 2
@@ -140,7 +142,7 @@ def main():
             # Reload and verify persistence
             page.reload(wait_until="networkidle")
             page.get_by_test_id("editor-report").wait_for(state="visible", timeout=5000)
-            reloaded_mouse = find_artifact(base_url, "report", "RPTAPP_RPT_MouseSales")
+            reloaded_mouse = find_artifact(page, "report", "RPTAPP_RPT_MouseSales")
             assert reloaded_mouse == saved_mouse, "Reloaded report does not match saved report"
             print("  PASS: Mouse report reload round-trip matches")
 
@@ -190,7 +192,7 @@ def main():
             confirm_change_modal(page)
             page.wait_for_timeout(400)
 
-            saved_kb = find_artifact(base_url, "report", "RPTAPP_RPT_KeyboardSales")
+            saved_kb = find_artifact(page, "report", "RPTAPP_RPT_KeyboardSales")
             assert saved_kb is not None, "RPTAPP_RPT_KeyboardSales not saved on server"
             assert len(saved_kb["bands"][kb_band_idx]["elements"]) == 2
             assert saved_kb["bands"][kb_band_idx]["elements"][0]["width"] > w_before
