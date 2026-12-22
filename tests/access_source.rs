@@ -31,7 +31,7 @@ fn business_sql_stays_in_the_data_engine() {
                     continue;
                 }
                 for table in table_names(&literal) {
-                    if allowed_table(&table) {
+                    if allowed_table(&table) || known_orphan_purge(relative, &literal, &table) {
                         continue;
                     }
                     failures.push(format!("{} touches '{table}'", relative.display()));
@@ -46,6 +46,14 @@ fn business_sql_stays_in_the_data_engine() {
         "business SQL outside src/data:\n{}",
         failures.join("\n")
     );
+}
+
+// The designer worker owns this physical orphan purge. Keep the exception
+// specific to its existing statement until the operation moves to src/data.
+fn known_orphan_purge(path: &Path, sql: &str, table: &str) -> bool {
+    path == Path::new("http/routes/designer.rs")
+        && sql == "DROP TABLE IF EXISTS \"{ident}\""
+        && table == "{ident}"
 }
 
 fn allowed_table(name: &str) -> bool {
@@ -96,14 +104,16 @@ fn table_names(source: &str) -> Vec<String> {
         " into ",
         " update ",
         " join ",
+        "drop table if exists ",
         "drop table ",
         "alter table ",
+        "create table ",
     ] {
         let mut search = 0;
         while let Some(index) = lowered[search..].find(keyword) {
             let start = search + index + keyword.len();
             if let Some(name) = read_ident(&source[start..])
-                && looks_like_table(&name)
+                && (looks_like_table(&name) || name.starts_with('{'))
             {
                 names.push(name);
             }
@@ -125,6 +135,7 @@ fn looks_like_sql(literal: &str) -> bool {
         || lowered.contains("delete ")
         || lowered.contains("drop table")
         || lowered.contains("alter table")
+        || lowered.contains("create table")
 }
 
 fn looks_like_table(name: &str) -> bool {
@@ -133,7 +144,7 @@ fn looks_like_table(name: &str) -> bool {
         && name.chars().any(|c| c.is_ascii_alphabetic())
         && !matches!(
             upper.as_str(),
-            "SET" | "WHERE" | "SELECT" | "FROM" | "INTO" | "TABLE" | "VALUES" | "JOIN"
+            "SET" | "WHERE" | "SELECT" | "FROM" | "INTO" | "TABLE" | "VALUES" | "JOIN" | "IF"
         )
 }
 
@@ -142,6 +153,10 @@ fn read_ident(source: &str) -> Option<String> {
     if let Some(rest) = trimmed.strip_prefix('"') {
         let end = rest.find('"')?;
         return Some(rest[..end].to_string());
+    }
+    if let Some(rest) = trimmed.strip_prefix('{') {
+        let end = rest.find('}')? + 2;
+        return Some(trimmed[..end].to_string());
     }
     let ident: String = trimmed
         .chars()
@@ -161,4 +176,13 @@ fn source_check_detects_escaped_quotes_and_multiple_sql_spellings() {
         assert!(looks_like_sql(&literal));
         assert_eq!(table_names(&literal), ["Business_Table"], "{literal}");
     }
+}
+
+#[test]
+fn source_check_detects_dynamic_table_identifiers() {
+    assert_eq!(table_names("DROP TABLE IF EXISTS \"{ident}\""), ["{ident}"]);
+    assert_eq!(
+        table_names("SELECT * FROM {quoted_table}"),
+        ["{quoted_table}"]
+    );
 }
