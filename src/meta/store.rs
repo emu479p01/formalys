@@ -221,6 +221,7 @@ impl MetaStore {
                 Arc::new(build_registry(&stored).map_err(ApplyError::Registry)?)
             };
         }
+        crate::js::worker::validate_publication(&after).map_err(ApplyError::Hook)?;
         persist_artifacts(&tx, &preview.candidate_artifacts).map_err(ApplyError::Database)?;
         record_orphans(&tx, preview).map_err(ApplyError::Database)?;
         {
