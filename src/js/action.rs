@@ -298,14 +298,27 @@ impl Host for ActionHost<'_> {
                     "Services cannot run in a transaction",
                 ));
             }
-            drop(db);
             if op == "http" {
+                drop(db);
                 return super::http_service::request(params, worker.remaining_time());
             }
-            return Err(ScriptError::new(
-                "ScriptUnsupportedError",
-                "Service unavailable",
-            ));
+            let input = serde_json::from_value(params).map_err(|_| smtp_failed())?;
+            let account_id = self.action.caller.account_id;
+            let prepared = super::mail::prepare_send(
+                &db,
+                &self.action.state_dir,
+                account_id,
+                ActorVia::Script,
+                input,
+            )
+            .map_err(|_| smtp_failed())?;
+            drop(db);
+            let result =
+                tokio::runtime::Handle::current().block_on(prepared.send(worker.remaining_time()));
+            let db = self.connection.borrow().map_err(|_| smtp_failed())?;
+            super::mail::audit_result(&db, account_id, ActorVia::Script, "smtp.send", &result)
+                .map_err(|_| smtp_failed())?;
+            return result.map_err(|_| smtp_failed());
         }
         if db.is_autocommit() {
             // Keep the grant check and the data call in one database snapshot.
@@ -354,6 +367,10 @@ impl Drop for ActionHost<'_> {
             let _ = db.execute_batch("ROLLBACK");
         }
     }
+}
+
+fn smtp_failed() -> ScriptError {
+    ScriptError::new("IntegrationError", "SMTP operation failed")
 }
 
 fn tx_failed() -> ScriptError {

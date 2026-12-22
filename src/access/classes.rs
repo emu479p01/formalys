@@ -414,14 +414,14 @@ const ROUTES: &[RouteDecl] = &[
         "/api/fonts/{family}/{variant}",
         AccessClass::SignedIn,
     ),
-    pending("GET", "/api/system/integrations/smtp", AccessClass::Owner),
-    pending("PUT", "/api/system/integrations/smtp", AccessClass::Owner),
-    pending(
+    built("GET", "/api/system/integrations/smtp", AccessClass::Owner),
+    built("PUT", "/api/system/integrations/smtp", AccessClass::Owner),
+    built(
         "POST",
         "/api/system/integrations/smtp/verify",
         AccessClass::Owner,
     ),
-    pending(
+    built(
         "POST",
         "/api/system/integrations/smtp/test",
         AccessClass::Owner,
