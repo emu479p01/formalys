@@ -172,6 +172,61 @@ fi
 mv -- "$work/encryption.key.saved" "$FORMALYS_HOME/encryption.key"
 p2_pass "missing key refused"
 
+# Each negative copies the good backup, breaks one protection, and must fail
+# verify-backup. Names follow the backup-name rule.
+neg_index=0
+expect_neg_refused() {
+  local label=$1 neg
+  neg_index=$((neg_index + 1))
+  neg="formalys-20000101T00000${neg_index}Z"
+  rm -rf -- "$FORMALYS_HOME/backups/$neg"
+  cp -a -- "$backup" "$FORMALYS_HOME/backups/$neg"
+  "${neg_mutate[@]}" "$FORMALYS_HOME/backups/$neg"
+  if "$pkg/formalys-home" verify-backup "$neg" >"$work/neg.out" 2>&1; then
+    p2_die "$label verified"
+  fi
+  rm -rf -- "$FORMALYS_HOME/backups/$neg"
+}
+
+neg_symlink() {
+  rm -- "$1/files/note-test"
+  ln -s -- "$work/outside-note" "$1/files/note-test"
+  # Same bytes as the listed file, so only the symlink itself can cause a refusal.
+  printf 'payload-test' >"$work/outside-note"
+}
+neg_hardlink() {
+  ln -- "$1/config" "$work/outside-config"
+}
+neg_traversal() {
+  python3 - "$1/manifest.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+manifest = json.load(open(path))
+for entry in manifest["files"]:
+    if entry["path"] == "files/note-test":
+        entry["path"] = "../note-test"
+json.dump(manifest, open(path, "w"), separators=(",", ":"), sort_keys=True)
+PY
+}
+neg_identity() {
+  python3 - "$1" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+(root / "instance.json").write_text(json.dumps({"schema": 11, "instance": "other", "env": "DEV", "origin": "https://formalys.test:1"}))
+manifest = json.loads((root / "manifest.json").read_text())
+for entry in manifest["files"]:
+    if entry["path"] == "instance.json":
+        entry["sha256"] = hashlib.sha256((root / "instance.json").read_bytes()).hexdigest()
+(root / "manifest.json").write_text(json.dumps(manifest, separators=(",", ":"), sort_keys=True))
+PY
+}
+neg_mutate=(neg_symlink); expect_neg_refused "backup with a symlinked attachment"
+neg_mutate=(neg_hardlink); expect_neg_refused "backup with a hardlinked config"
+neg_mutate=(neg_traversal); expect_neg_refused "backup manifest with a ../ path"
+neg_mutate=(neg_identity); expect_neg_refused "backup whose instance marker disagrees with its config"
+p2_pass "symlinked, hardlinked, traversal and mismatched-identity backups refused"
+
 "$pkg/formalys-home" recover "$name" >"$work/recover.out"
 grep -q 'SSO is off after recovery' "$work/recover.out" || p2_die "recovery did not explain that SSO is off"
 [[ -f $FORMALYS_HOME/recovered/$name/web.db ]] || p2_die "recover did not publish a copy"
@@ -240,6 +295,13 @@ p2_pass "key-import replaces a wrong key, refuses during restore, and accepts 04
 if "$pkg/formalys-home" key-import "$work/wrong-key" >"$work/late-import.out" 2>&1; then
   p2_die "key-import ran into an existing instance"
 fi
+# Restore refuses a destination that already holds an instance and leaves it alone.
+if "$pkg/formalys-home" restore "$backup" >"$work/nonempty.out" 2>&1; then
+  p2_die "restore ran over an existing instance"
+fi
+grep -q 'restore destination must be empty' "$work/nonempty.out" || p2_die "restore did not explain the existing instance"
+[[ $(cat "$machine_b/files/note-test") == payload-test ]] || p2_die "refused restore changed the existing instance"
+p2_pass "restore refuses an existing instance and leaves it unchanged"
 p2_pass "restore refuses a wrong key and works with the right one"
 p2_pass "key-import refused once an instance exists"
 [[ ! -e $machine_b/oidc-secret ]] || p2_die "restored machine still has a provider secret"

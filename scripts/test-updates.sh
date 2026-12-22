@@ -254,6 +254,7 @@ with subprocess.Popen(
         assert request("/api/context")[1] == "503"
         assert request("/api/login", "POST")[1] == "503"
         assert request("/api/health", "POST")[1] == "503"
+        assert request("/api/updates/upload", "POST")[1] == "503"
         os.write(write_fd, b"A")
         wait_for(lambda: health("armed"))
         assert request("/api/context")[1] == "503"
@@ -437,16 +438,37 @@ kill "$lock_holder_pid" 2>/dev/null || true
 wait "$lock_holder_pid" 2>/dev/null || true
 "$pkg/formalys-home" update-fetch --file "$bundle" >/dev/null
 p2_pass "CLI update-check and update-fetch refused while another update holds the runner lock"
+# Review section 5: low disk refuses the switch before any snapshot is written.
+# The free space is stubbed in a test build, so no test fills the real disk.
+snapshots_before=$(ls -1 "$FORMALYS_HOME/backups/updates" 2>/dev/null | wc -l)
+if FORMALYS_TEST_FREE_BYTES=1 "$pkg/formalys-home" update-apply "$b" >"$work/lowdisk.out" 2>&1; then
+  p2_die "update-apply ran with no free disk space"
+fi
+grep -q 'not enough free disk space' "$work/lowdisk.out" || p2_die "update-apply did not refuse for disk space"
+[[ $(ls -1 "$FORMALYS_HOME/backups/updates" 2>/dev/null | wc -l) == "$snapshots_before" ]] || p2_die "low-disk update-apply wrote a snapshot"
+assert_current "$a"
+p2_pass "low disk refuses update-apply before the snapshot"
+files_digest() {
+  find "$FORMALYS_HOME/files" -printf '%P %m %s\n' | sort
+  find "$FORMALYS_HOME/files" -type f -exec sha256sum {} + | sort
+}
+files_before=$(files_digest)
 "$pkg/formalys-home" update-apply "$b" >/dev/null
 "$pkg/formalys-home" start >/dev/null
 assert_current "$b"
 p2_pass "updated to $b"
 
 "$pkg/formalys-home" stop >/dev/null
+if FORMALYS_TEST_FREE_BYTES=1 "$pkg/formalys-home" rollback >"$work/lowdisk.out" 2>&1; then
+  p2_die "rollback ran with no free disk space"
+fi
+grep -q 'not enough free disk space' "$work/lowdisk.out" || p2_die "rollback did not refuse for disk space"
+assert_current "$b"
 "$pkg/formalys-home" rollback >/dev/null
 "$pkg/formalys-home" start >/dev/null
 assert_current "$a"
-p2_pass "rollback"
+[[ $(files_digest) == "$files_before" ]] || p2_die "files/ changed across update and rollback"
+p2_pass "low disk refuses rollback; rollback leaves files/ unchanged"
 
 browser_cycle "Home" "$bundle" "$b"
 

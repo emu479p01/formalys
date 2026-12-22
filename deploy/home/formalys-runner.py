@@ -1274,6 +1274,7 @@ def child_env(activation_fd, update_socket=None):
     env.pop("FORMALYS_TEST_CRASH", None)
     env.pop("FORMALYS_TEST_UNACKNOWLEDGED", None)
     env.pop("FORMALYS_TEST_RELEASE_DIR", None)
+    env.pop("FORMALYS_TEST_FREE_BYTES", None)
     # Drop any inherited key override attempts; runner never reads them.
     for name in list(env):
         if name.startswith("FORMALYS_RELEASE_KEY") or name.startswith("FORMALYS_TRUST"):
@@ -1919,12 +1920,22 @@ def snapshot_need(st):
     return 2 * size + DISK_RESERVE
 
 
-def require_disk(st, need):
+def free_bytes(st):
+    # Test builds only: a stubbed free-space value, so no test fills a real disk.
+    stub = os.environ.get("FORMALYS_TEST_FREE_BYTES")
+    if stub is not None and test_build_enabled(st.kit):
+        try:
+            return int(stub)
+        except ValueError:
+            die("FORMALYS_TEST_FREE_BYTES must be an integer")
     try:
-        free = shutil.disk_usage(st.state).free
+        return shutil.disk_usage(st.state).free
     except OSError:
         die("not enough free disk space")
-    if free < need:
+
+
+def require_disk(st, need):
+    if free_bytes(st) < need:
         die("not enough free disk space")
 
 

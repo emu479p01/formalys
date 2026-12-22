@@ -71,6 +71,35 @@ grep -q 'secret file must be private' "$work/insecure.err"
 chmod 600 "$password_file"
 p2_pass "password file permissions enforced"
 
+# Review section 5: a symlinked or FIFO secret file is refused, and a FIFO does not hang.
+ln -s -- "$password_file" "$work/password-link"
+if FORMALYS_HOME="$work/symlink-password-state" "$pkg/formalys-home" init --unattended \
+  --instance test --env DEV --origin "$FORMALYS_ORIGIN" \
+  --owner-email owner@example.test --password-file "$work/password-link" \
+  >"$work/symlink-password.out" 2>"$work/symlink-password.err"; then
+  p2_die "symlinked password file was accepted"
+fi
+mkfifo "$work/password-fifo"
+fifo_status=0
+FORMALYS_HOME="$work/fifo-password-state" timeout 20 "$pkg/formalys-home" init --unattended \
+  --instance test --env DEV --origin "$FORMALYS_ORIGIN" \
+  --owner-email owner@example.test --password-file "$work/password-fifo" \
+  >"$work/fifo-password.out" 2>"$work/fifo-password.err" || fifo_status=$?
+[[ $fifo_status != 0 && $fifo_status != 124 ]] || p2_die "FIFO password file was accepted or hung"
+# The web binary reads the password file itself. Call it directly, so a refusal
+# by the launcher alone cannot pass this check.
+rust_status=0
+"$pkg/formalys-web" instance init --state-dir "$work/rust-symlink-state" --instance test --env DEV \
+  --origin "$FORMALYS_ORIGIN" --owner-email owner@example.test --password-file "$work/password-link" \
+  >/dev/null 2>"$work/rust-symlink.err" || rust_status=$?
+[[ $rust_status != 0 ]] || p2_die "web binary read a symlinked password file"
+rust_status=0
+timeout 20 "$pkg/formalys-web" instance init --state-dir "$work/rust-fifo-state" --instance test --env DEV \
+  --origin "$FORMALYS_ORIGIN" --owner-email owner@example.test --password-file "$work/password-fifo" \
+  >/dev/null 2>"$work/rust-fifo.err" || rust_status=$?
+[[ $rust_status != 0 && $rust_status != 124 ]] || p2_die "web binary read a FIFO password file or hung"
+p2_pass "symlinked and FIFO password files refused"
+
 legacy="$work/legacy-test"
 mkdir -- "$legacy"
 printf 'legacy-bytes' >"$legacy/formalys.db"
