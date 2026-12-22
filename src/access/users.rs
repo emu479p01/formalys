@@ -3,7 +3,7 @@ use super::eval::{assigned_roles, sso_linked};
 use crate::auth::crypto::{self, normalize_email};
 use crate::auth::store;
 use crate::meta::Registry;
-use rusqlite::{Connection, Transaction, params};
+use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
 pub struct UserError {
@@ -109,7 +109,7 @@ fn app_access_of(db: &Connection, id: i64) -> rusqlite::Result<Vec<Value>> {
 }
 
 pub fn create_user(
-    db: &mut Connection,
+    db: &Connection,
     registry: &Registry,
     actor: &str,
     body: &Value,
@@ -138,23 +138,18 @@ pub fn create_user(
     let assignments = validate_assignments(registry, body)?;
     let hash = crypto::hash_password(password)
         .map_err(|_| UserError::invalid("The account could not be created"))?;
-    let tx = db
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(|_| UserError::invalid("The account could not be created"))?;
-    tx.execute(
+    db.execute(
         "INSERT INTO FW_Account(email, display_name, enabled) VALUES(?1, ?2, ?3)",
         params![email, display, if enabled { 1 } else { 0 }],
     )
     .map_err(|_| UserError::invalid("The account could not be created"))?;
-    let id = tx.last_insert_rowid();
-    tx.execute(
+    let id = db.last_insert_rowid();
+    db.execute(
         "INSERT INTO FW_Credential(account_id, password_hash) VALUES(?1, ?2)",
         params![id, hash],
     )
     .map_err(|_| UserError::invalid("The account could not be created"))?;
-    replace_assignments(&tx, id, &assignments, actor)
-        .map_err(|_| UserError::invalid("The account could not be created"))?;
-    tx.commit()
+    replace_assignments(db, id, &assignments, actor)
         .map_err(|_| UserError::invalid("The account could not be created"))?;
     let created: i64 = db
         .query_row(
@@ -168,7 +163,7 @@ pub fn create_user(
 }
 
 pub fn update_user(
-    db: &mut Connection,
+    db: &Connection,
     registry: &Registry,
     actor: &str,
     id: i64,
@@ -231,22 +226,17 @@ pub fn update_user(
                 .collect(),
         }
     };
-    let tx = db
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(|_| UserError::invalid("The account could not be updated"))?;
-    tx.execute(
+    db.execute(
         "UPDATE FW_Account SET display_name=?1, enabled=?2 WHERE id=?3",
         params![display, if enabled { 1 } else { 0 }, id],
     )
     .map_err(|_| UserError::invalid("The account could not be updated"))?;
-    replace_assignments(&tx, id, &assignments, actor)
+    replace_assignments(db, id, &assignments, actor)
         .map_err(|_| UserError::invalid("The account could not be updated"))?;
     if !enabled {
-        store::delete_account_sessions(&tx, id)
+        store::delete_account_sessions(db, id)
             .map_err(|_| UserError::invalid("The account could not be updated"))?;
     }
-    tx.commit()
-        .map_err(|_| UserError::invalid("The account could not be updated"))?;
     let created: i64 = db
         .query_row(
             "SELECT created_at FROM FW_Account WHERE id=?1",
@@ -258,7 +248,7 @@ pub fn update_user(
         .map_err(|_| UserError::invalid("The account could not be updated"))
 }
 
-pub fn delete_user(db: &mut Connection, id: i64) -> Result<(), UserError> {
+pub fn delete_user(db: &Connection, id: i64) -> Result<(), UserError> {
     let Some(account) = store::account_by_id(db, id).map_err(|_| UserError::not_found())? else {
         return Err(UserError::not_found());
     };
@@ -267,33 +257,28 @@ pub fn delete_user(db: &mut Connection, id: i64) -> Result<(), UserError> {
             "The Master Admin cannot be disabled, demoted or deleted",
         ));
     }
-    let tx = db
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+    store::delete_account_sessions(db, id)
         .map_err(|_| UserError::invalid("The account could not be deleted"))?;
-    store::delete_account_sessions(&tx, id)
-        .map_err(|_| UserError::invalid("The account could not be deleted"))?;
-    tx.execute("DELETE FROM FW_UserRole WHERE account_id=?1", [id])
+    db.execute("DELETE FROM FW_UserRole WHERE account_id=?1", [id])
         .ok();
-    tx.execute("DELETE FROM FW_AppAccess WHERE account_id=?1", [id])
+    db.execute("DELETE FROM FW_AppAccess WHERE account_id=?1", [id])
         .ok();
-    tx.execute("DELETE FROM FW_AppAccessOrigin WHERE account_id=?1", [id])
+    db.execute("DELETE FROM FW_AppAccessOrigin WHERE account_id=?1", [id])
         .ok();
-    tx.execute("DELETE FROM FW_Credential WHERE account_id=?1", [id])
+    db.execute("DELETE FROM FW_Credential WHERE account_id=?1", [id])
         .ok();
-    tx.execute("DELETE FROM FW_Identity WHERE account_id=?1", [id])
+    db.execute("DELETE FROM FW_Identity WHERE account_id=?1", [id])
         .ok();
-    tx.execute(
+    db.execute(
         "UPDATE FW_Invite SET accepted_account_id=NULL WHERE accepted_account_id=?1",
         [id],
     )
     .ok();
-    tx.execute("DELETE FROM FW_RecordDraft WHERE account_id=?1", [id])
+    db.execute("DELETE FROM FW_RecordDraft WHERE account_id=?1", [id])
         .ok();
-    tx.execute("DELETE FROM FW_SavedFilter WHERE account_id=?1", [id])
+    db.execute("DELETE FROM FW_SavedFilter WHERE account_id=?1", [id])
         .ok();
-    tx.execute("DELETE FROM FW_Account WHERE id=?1", [id])
-        .map_err(|_| UserError::invalid("The account could not be deleted"))?;
-    tx.commit()
+    db.execute("DELETE FROM FW_Account WHERE id=?1", [id])
         .map_err(|_| UserError::invalid("The account could not be deleted"))?;
     let _ = account;
     Ok(())
@@ -307,7 +292,7 @@ pub fn unlock_user(db: &Connection, id: i64) -> Result<(), UserError> {
     Ok(())
 }
 
-pub fn reset_password(db: &mut Connection, id: i64, password: &str) -> Result<(), UserError> {
+pub fn reset_password(db: &Connection, id: i64, password: &str) -> Result<(), UserError> {
     if !crypto::password_ok(password) {
         return Err(UserError::invalid(
             "Password must be at least 12 characters",
@@ -321,18 +306,13 @@ pub fn reset_password(db: &mut Connection, id: i64, password: &str) -> Result<()
     }
     let hash = crypto::hash_password(password)
         .map_err(|_| UserError::invalid("The password could not be stored"))?;
-    let tx = db
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(|_| UserError::invalid("The password could not be stored"))?;
-    tx.execute(
+    db.execute(
         "INSERT INTO FW_Credential(account_id, password_hash) VALUES(?1, ?2)
          ON CONFLICT(account_id) DO UPDATE SET password_hash=excluded.password_hash",
         params![id, hash],
     )
     .map_err(|_| UserError::invalid("The password could not be stored"))?;
-    store::delete_account_sessions(&tx, id)
-        .map_err(|_| UserError::invalid("The password could not be stored"))?;
-    tx.commit()
+    store::delete_account_sessions(db, id)
         .map_err(|_| UserError::invalid("The password could not be stored"))?;
     Ok(())
 }
@@ -477,7 +457,7 @@ fn validate_assignments(registry: &Registry, body: &Value) -> Result<Assignments
 }
 
 fn replace_assignments(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     id: i64,
     assignments: &Assignments,
     actor: &str,

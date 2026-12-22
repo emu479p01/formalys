@@ -1,7 +1,6 @@
 //! Runtime metadata filtered by Open and effective privileges.
 use super::eval::{can_table, customize_apps, effective, has_any_customize, open_apps, roles_of};
 use crate::data::DataOp;
-use crate::meta::store_for;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -23,10 +22,6 @@ pub fn runtime_metadata_in(
     owner: bool,
     design_allowed: bool,
 ) -> Result<Value, String> {
-    crate::data::ensure_installed(state_dir);
-    let registry = store_for(state_dir)
-        .rebuild(db)
-        .map_err(|errors| errors[0].error.clone())?;
     if !owner && !crate::access::eval::account_enabled(db, account_id) {
         return Ok(json!({
             "apps": [],
@@ -48,6 +43,7 @@ pub fn runtime_metadata_in(
             "customizeApps": [],
         }));
     }
+    let registry = crate::data::live_registry(state_dir, db)?;
     let roles = roles_of(db, account_id).unwrap_or_default();
     let eval = effective(&registry, &roles);
     let open = open_apps(db, account_id, owner);
@@ -99,8 +95,7 @@ pub fn runtime_metadata_in(
         let Some(view) = registry.view(name) else {
             return false;
         };
-        if !(owner || eval.views.contains(name))
-            || !can_open_app(view.app.as_deref().unwrap_or(""))
+        if !(owner || eval.views.contains(name)) || !can_open_app(view.app.as_deref().unwrap_or(""))
         {
             return false;
         }
@@ -123,7 +118,14 @@ pub fn runtime_metadata_in(
         .filter(|form| can_form(&form.name))
         .map(|form| {
             let mut value = serde_json::to_value(form).unwrap_or(Value::Null);
-            filter_form_actions(&mut value, owner, &eval, &can_function, &can_report, &can_read);
+            filter_form_actions(
+                &mut value,
+                owner,
+                &eval,
+                &can_function,
+                &can_report,
+                &can_read,
+            );
             value
         })
         .collect();
@@ -249,7 +251,11 @@ fn filter_form_actions(
             .or_else(|| action.get("action"))
             .and_then(Value::as_str)
             .unwrap_or("");
-        match action.get("type").and_then(Value::as_str).unwrap_or("function") {
+        match action
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("function")
+        {
             "report" => can_report(target),
             "picker" => action
                 .get("picker")

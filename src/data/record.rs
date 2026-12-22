@@ -101,19 +101,6 @@ impl<'a> Engine<'a> {
         Ok(())
     }
 
-    fn authorize_pending(&self, table: &str, op: DataOp) -> Result<(), DataError> {
-        match self
-            .policy
-            .decide(self.db, self.owning_app(table), table, op)
-        {
-            Decision::Deny => {
-                let _ = self.audit(table, op, "denied");
-                Err(DataError::Forbidden)
-            }
-            Decision::Permit | Decision::AuditOwner => Ok(()),
-        }
-    }
-
     fn finish_audit(&self, table: &str, op: DataOp) -> Result<(), DataError> {
         if self.policy.owner {
             self.audit(table, op, "success")?;

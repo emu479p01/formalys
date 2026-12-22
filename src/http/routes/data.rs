@@ -100,7 +100,7 @@ async fn get_record(
 ) -> ApiResult<Json<Value>> {
     let id = parse_id(&id)?;
     with_engine(state, caller, move |engine| {
-        let record = engine.get(&table, id).map_err(map_error)?;
+        let record = engine.get(&table, id)?;
         Ok(Json(Value::Object(record)))
     })
     .await
@@ -324,41 +324,22 @@ async fn save_filter(
 async fn with_engine<T: Send + 'static>(
     state: AppState,
     caller: Caller,
-    work: impl FnOnce(&Engine<'_>) -> ApiResult<T> + Send + 'static,
+    work: impl FnOnce(&Engine<'_>) -> Result<T, DataError> + Send + 'static,
 ) -> ApiResult<T> {
     let db_state = state.clone();
     state
         .db(move |db| {
-            if db.is_autocommit() {
-                db.execute_batch("BEGIN IMMEDIATE")
-                    .map_err(|_| ApiError::internal())?;
-            }
-            let result = (|| {
-                let registry = crate::data::live_registry(&db_state.instance.state_dir, db)
-                    .map_err(|_| ApiError::internal())?;
-                let crypto = open_crypto(&db_state.instance.state_dir, db).map_err(map_error)?;
+            crate::data::tx::in_transaction(db, |conn| {
+                let registry = crate::data::live_registry(&db_state.instance.state_dir, conn)
+                    .map_err(|_| DataError::Internal)?;
+                let crypto = open_crypto(&db_state.instance.state_dir, conn)?;
                 let grants = PolicyGrants {
                     registry: registry.as_ref(),
                 };
                 let policy = policy(&db_state, &caller, &grants);
-                let engine = Engine::new(db, &registry, &policy, &crypto);
-                work(&engine)
-            })();
-            match result {
-                Ok(value) => {
-                    db.execute_batch("COMMIT")
-                        .map_err(|_| ApiError::internal())?;
-                    Ok(value)
-                }
-                Err(error) => {
-                    if error.status == axum::http::StatusCode::NOT_FOUND {
-                        let _ = db.execute_batch("COMMIT");
-                    } else {
-                        let _ = db.execute_batch("ROLLBACK");
-                    }
-                    Err(error)
-                }
-            }
+                work(&Engine::new(conn, &registry, &policy, &crypto))
+            })
+            .map_err(map_error)
         })
         .await
 }

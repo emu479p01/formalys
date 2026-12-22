@@ -22,22 +22,21 @@ pub use hooks::{Cancel, DataEvent, EventBus, FileRef, FileRefs, NoFiles, TableHo
 pub use query::{ListQuery, LookupHit, clamp_limit, parse_list_query};
 pub use record::{DataError, Engine, LINES_KEY, Record, open_crypto};
 
-/// Read the live registry snapshot. Rebuild only when the snapshot is empty.
+/// Read the live registry snapshot and refresh it when the database revision changes.
 pub fn live_registry(
     state_dir: &Path,
     db: &rusqlite::Connection,
 ) -> Result<std::sync::Arc<crate::meta::Registry>, String> {
     ensure_installed(state_dir);
-    let _ = db.busy_timeout(std::time::Duration::from_millis(5000));
     let store = store_for(state_dir);
-    let snapshot = store.snapshot();
     let db_revision: i64 = db
         .query_row("SELECT revision FROM FW_Revision WHERE id=1", [], |row| {
             row.get(0)
         })
-        .unwrap_or(0);
+        .map_err(|_| "The metadata revision could not be loaded".to_string())?;
     let seen = SEEN_REVISION.get_or_init(|| Mutex::new(HashMap::new()));
     let mut guard = seen.lock().unwrap_or_else(|err| err.into_inner());
+    let snapshot = store.snapshot();
     let stale = guard.get(state_dir).copied() != Some(db_revision);
     if snapshot.revision().is_empty() || stale {
         let rebuilt = store
@@ -60,7 +59,10 @@ pub fn ensure_installed(state_dir: &Path) {
     let key = Arc::as_ptr(&store) as usize;
     let installed = INSTALLED.get_or_init(|| Mutex::new(HashMap::new()));
     let mut guard = installed.lock().unwrap_or_else(|err| err.into_inner());
-    if guard.get(&key).is_some_and(|held| Arc::ptr_eq(held, &store)) {
+    if guard
+        .get(&key)
+        .is_some_and(|held| Arc::ptr_eq(held, &store))
+    {
         return;
     }
     store.register_hook(std::sync::Arc::new(sync::TableSyncHook {

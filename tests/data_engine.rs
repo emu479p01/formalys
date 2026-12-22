@@ -284,6 +284,35 @@ async fn nested_savepoints_roll_back_only_the_inner_unit() {
 }
 
 #[tokio::test]
+async fn denied_data_request_rolls_back_writes_and_keeps_the_audit() {
+    let h = harness();
+    seed_base(&h).await;
+    let (db, _, _) = open_engine(&h.dir);
+    let result: Result<(), formalys::data::DataError> = nested(&db, |conn| {
+        conn.execute("INSERT INTO SALES_Item(name) VALUES ('Partial')", [])
+            .unwrap();
+        formalys::access::record_audit(
+            conn,
+            Some(1),
+            formalys::access::ActorVia::Session,
+            "",
+            "data.update:SALES_Item",
+            "denied",
+        )
+        .unwrap();
+        Err(formalys::data::DataError::Forbidden)
+    });
+    assert!(matches!(result, Err(formalys::data::DataError::Forbidden)));
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM SALES_Item", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(db.query_row("SELECT count(*) FROM FW_Audit WHERE operation='data.update:SALES_Item' AND outcome='denied'", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+}
+
+#[tokio::test]
 async fn exists_beyond_honours_filters_limits_and_row_scope() {
     let h = harness();
     seed_base(&h).await;

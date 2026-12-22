@@ -67,6 +67,24 @@ fn audit_owner(db: &rusqlite::Connection, caller: &Caller, operation: &str) -> A
     .map_err(|_| ApiError::internal())
 }
 
+/// Serialize the owner check, metadata validation, mutation and audit.
+fn owner_request<T>(
+    db: &mut rusqlite::Connection,
+    caller: &Caller,
+    work: impl FnOnce(&rusqlite::Connection) -> ApiResult<T>,
+) -> ApiResult<T> {
+    let tx = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|_| ApiError::internal())?;
+    if let Err(error) = require_owner(&tx, caller) {
+        tx.commit().map_err(|_| ApiError::internal())?;
+        return Err(error);
+    }
+    let result = work(&tx)?;
+    tx.commit().map_err(|_| ApiError::internal())?;
+    Ok(result)
+}
+
 fn map_user(error: UserError) -> ApiError {
     ApiError::new(
         StatusCode::from_u16(error.status).unwrap_or(StatusCode::BAD_REQUEST),
@@ -79,12 +97,13 @@ async fn catalog(State(state): State<AppState>, caller: Caller) -> ApiResult<Jso
     let db_state = state.clone();
     state
         .db(move |db| {
-            require_owner(db, &caller)?;
-            crate::data::ensure_installed(&db_state.instance.state_dir);
-            let registry = crate::data::live_registry(&db_state.instance.state_dir, db)
-                .map_err(|_| ApiError::internal())?;
-            audit_owner(db, &caller, "security.catalog")?;
-            Ok(Json(users::catalog(&registry)))
+            owner_request(db, &caller, |db| {
+                crate::data::ensure_installed(&db_state.instance.state_dir);
+                let registry = crate::data::live_registry(&db_state.instance.state_dir, db)
+                    .map_err(|_| ApiError::internal())?;
+                audit_owner(db, &caller, "security.catalog")?;
+                Ok(Json(users::catalog(&registry)))
+            })
         })
         .await
 }
@@ -92,10 +111,11 @@ async fn catalog(State(state): State<AppState>, caller: Caller) -> ApiResult<Jso
 async fn list_users(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Value>> {
     state
         .db(move |db| {
-            require_owner(db, &caller)?;
-            let data = users::list_users(db).map_err(|_| ApiError::internal())?;
-            audit_owner(db, &caller, "security.users")?;
-            Ok(Json(json!({ "data": data })))
+            owner_request(db, &caller, |db| {
+                let data = users::list_users(db).map_err(|_| ApiError::internal())?;
+                audit_owner(db, &caller, "security.users")?;
+                Ok(Json(json!({ "data": data })))
+            })
         })
         .await
 }
@@ -109,13 +129,14 @@ async fn create_user(
     let actor = caller.email.clone();
     state
         .db(move |db| {
-            require_owner(db, &caller)?;
-            crate::data::ensure_installed(&db_state.instance.state_dir);
-            let registry = crate::data::live_registry(&db_state.instance.state_dir, db)
-                .map_err(|_| ApiError::internal())?;
-            let created = users::create_user(db, &registry, &actor, &body).map_err(map_user)?;
-            audit_owner(db, &caller, "security.users.create")?;
-            Ok((StatusCode::CREATED, Json(created)))
+            owner_request(db, &caller, |db| {
+                crate::data::ensure_installed(&db_state.instance.state_dir);
+                let registry = crate::data::live_registry(&db_state.instance.state_dir, db)
+                    .map_err(|_| ApiError::internal())?;
+                let created = users::create_user(db, &registry, &actor, &body).map_err(map_user)?;
+                audit_owner(db, &caller, "security.users.create")?;
+                Ok((StatusCode::CREATED, Json(created)))
+            })
         })
         .await
 }
@@ -130,14 +151,16 @@ async fn update_user(
     let actor = caller.email.clone();
     state
         .db(move |db| {
-            require_owner(db, &caller)?;
-            let id = parse_user_id(&id)?;
-            crate::data::ensure_installed(&db_state.instance.state_dir);
-            let registry = crate::data::live_registry(&db_state.instance.state_dir, db)
-                .map_err(|_| ApiError::internal())?;
-            let updated = users::update_user(db, &registry, &actor, id, &body).map_err(map_user)?;
-            audit_owner(db, &caller, "security.users.update")?;
-            Ok(Json(updated))
+            owner_request(db, &caller, |db| {
+                let id = parse_user_id(&id)?;
+                crate::data::ensure_installed(&db_state.instance.state_dir);
+                let registry = crate::data::live_registry(&db_state.instance.state_dir, db)
+                    .map_err(|_| ApiError::internal())?;
+                let updated =
+                    users::update_user(db, &registry, &actor, id, &body).map_err(map_user)?;
+                audit_owner(db, &caller, "security.users.update")?;
+                Ok(Json(updated))
+            })
         })
         .await
 }
@@ -153,11 +176,12 @@ async fn delete_user(
 ) -> ApiResult<Json<Value>> {
     state
         .db(move |db| {
-            require_owner(db, &caller)?;
-            let id = parse_user_id(&id)?;
-            users::delete_user(db, id).map_err(map_user)?;
-            audit_owner(db, &caller, "security.users.delete")?;
-            Ok(Json(json!({ "ok": true })))
+            owner_request(db, &caller, |db| {
+                let id = parse_user_id(&id)?;
+                users::delete_user(db, id).map_err(map_user)?;
+                audit_owner(db, &caller, "security.users.delete")?;
+                Ok(Json(json!({ "ok": true })))
+            })
         })
         .await
 }
@@ -169,11 +193,12 @@ async fn unlock_user(
 ) -> ApiResult<Json<Value>> {
     state
         .db(move |db| {
-            require_owner(db, &caller)?;
-            let id = parse_user_id(&id)?;
-            users::unlock_user(db, id).map_err(map_user)?;
-            audit_owner(db, &caller, "security.users.unlock")?;
-            Ok(Json(json!({ "ok": true })))
+            owner_request(db, &caller, |db| {
+                let id = parse_user_id(&id)?;
+                users::unlock_user(db, id).map_err(map_user)?;
+                audit_owner(db, &caller, "security.users.unlock")?;
+                Ok(Json(json!({ "ok": true })))
+            })
         })
         .await
 }
@@ -191,11 +216,12 @@ async fn reset_password(
         .to_string();
     state
         .db(move |db| {
-            require_owner(db, &caller)?;
-            let id = parse_user_id(&id)?;
-            users::reset_password(db, id, &password).map_err(map_user)?;
-            audit_owner(db, &caller, "security.users.reset-password")?;
-            Ok(Json(json!({ "ok": true })))
+            owner_request(db, &caller, |db| {
+                let id = parse_user_id(&id)?;
+                users::reset_password(db, id, &password).map_err(map_user)?;
+                audit_owner(db, &caller, "security.users.reset-password")?;
+                Ok(Json(json!({ "ok": true })))
+            })
         })
         .await
 }
@@ -203,10 +229,11 @@ async fn reset_password(
 async fn customize_review(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Value>> {
     state
         .db(move |db| {
-            require_owner(db, &caller)?;
-            let data = users::customize_review(db).map_err(|_| ApiError::internal())?;
-            audit_owner(db, &caller, "security.customize-review")?;
-            Ok(Json(json!({ "data": data })))
+            owner_request(db, &caller, |db| {
+                let data = users::customize_review(db).map_err(|_| ApiError::internal())?;
+                audit_owner(db, &caller, "security.customize-review")?;
+                Ok(Json(json!({ "data": data })))
+            })
         })
         .await
 }
@@ -217,10 +244,11 @@ async fn access_revocations(
 ) -> ApiResult<Json<Value>> {
     state
         .db(move |db| {
-            require_owner(db, &caller)?;
-            let data = users::access_revocations(db).map_err(|_| ApiError::internal())?;
-            audit_owner(db, &caller, "security.access-revocations")?;
-            Ok(Json(json!({ "data": data })))
+            owner_request(db, &caller, |db| {
+                let data = users::access_revocations(db).map_err(|_| ApiError::internal())?;
+                audit_owner(db, &caller, "security.access-revocations")?;
+                Ok(Json(json!({ "data": data })))
+            })
         })
         .await
 }
@@ -233,19 +261,20 @@ async fn explain(
     let db_state = state.clone();
     state
         .db(move |db| {
-            require_owner(db, &caller)?;
-            let account = params
-                .get("account")
-                .and_then(|value| value.parse::<i64>().ok())
-                .ok_or_else(|| ApiError::invalid("invalid", "account is required"))?;
-            let app = params.get("app").cloned().unwrap_or_default();
-            crate::data::ensure_installed(&db_state.instance.state_dir);
-            let registry = crate::data::live_registry(&db_state.instance.state_dir, db)
-                .map_err(|_| ApiError::internal())?;
-            let body = crate::access::explain_access(db, registry.as_ref(), account, &app)
-                .map_err(|message| ApiError::invalid("invalid", message))?;
-            audit_owner(db, &caller, "security.explain")?;
-            Ok(Json(body))
+            owner_request(db, &caller, |db| {
+                let account = params
+                    .get("account")
+                    .and_then(|value| value.parse::<i64>().ok())
+                    .ok_or_else(|| ApiError::invalid("invalid", "account is required"))?;
+                let app = params.get("app").cloned().unwrap_or_default();
+                crate::data::ensure_installed(&db_state.instance.state_dir);
+                let registry = crate::data::live_registry(&db_state.instance.state_dir, db)
+                    .map_err(|_| ApiError::internal())?;
+                let body = crate::access::explain_access(db, registry.as_ref(), account, &app)
+                    .map_err(|message| ApiError::invalid("invalid", message))?;
+                audit_owner(db, &caller, "security.explain")?;
+                Ok(Json(body))
+            })
         })
         .await
 }
