@@ -151,7 +151,7 @@ jobs:
             mkdir -- "$work/healthy" "$work/failing"
             install -m 0755 "$binary" "$work/current-web"
             # The healthy fixture is the same server with a higher --about version.
-            # Only the thin main program is compiled again.
+            # Dependencies are not compiled again.
             FORMALYS_BUILD_VERSION="$healthy" \
               cargo build --locked --release --target "$target" --bin formalys-web
             install -m 0755 "$binary" "$work/healthy/formalys-web-$healthy-linux-x86_64"

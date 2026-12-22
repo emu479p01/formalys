@@ -44,7 +44,7 @@ members = ["crates/formalys-js", "crates/formalys-report"]
 exclude = [".doxbev/worktrees"]
 
 [workspace.package]
-version = "1.0.0"
+version = "1.0.1"
 
 [features]
 # Test-only seam for script HTTP: maps fake host names to local test servers.
