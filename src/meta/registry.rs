@@ -11,13 +11,39 @@ use std::sync::Arc;
 
 /// Hook invoked inside the apply transaction so P4 can sync physical tables
 /// with the same commit that writes metadata, revision and audit.
+/// Why an apply hook stopped the change. A conflict needs the caller to change
+/// something (answered 409 with the message); anything else is internal (500).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HookRefusal {
+    pub conflict: bool,
+    pub message: String,
+}
+
+impl HookRefusal {
+    pub fn conflict(message: impl Into<String>) -> Self {
+        Self {
+            conflict: true,
+            message: message.into(),
+        }
+    }
+}
+
+impl From<String> for HookRefusal {
+    fn from(message: String) -> Self {
+        Self {
+            conflict: false,
+            message,
+        }
+    }
+}
+
 pub trait ApplyHook: Send + Sync {
     fn apply(
         &self,
         tx: &Transaction<'_>,
         before: &Registry,
         after: &Registry,
-    ) -> Result<(), String>;
+    ) -> Result<(), HookRefusal>;
 }
 
 /// Immutable registry snapshot. Clone is cheap (`Arc` internals).
@@ -44,9 +70,9 @@ pub(crate) struct RegistryInner {
     scripts: HashMap<String, ScriptMeta>,
     functions: HashMap<String, FunctionMeta>,
     translations: HashMap<String, TranslationMeta>,
-    artifact_app: HashMap<String, String>,
+    artifact_app: HashMap<(String, String), String>,
     sources: Vec<Value>,
-    warnings: Vec<String>,
+    warnings: Vec<RegistryWarning>,
 }
 
 impl Registry {
@@ -59,7 +85,7 @@ impl Registry {
         &self.inner.revision
     }
 
-    pub fn warnings(&self) -> &[String] {
+    pub fn warnings(&self) -> &[RegistryWarning] {
         &self.inner.warnings
     }
 
@@ -222,8 +248,19 @@ impl Registry {
         }
     }
 
+    pub fn app_for(&self, kind: &str, name: &str) -> Option<&str> {
+        self.inner
+            .artifact_app
+            .get(&(kind.to_string(), name.to_string()))
+            .map(String::as_str)
+    }
+
     pub fn app_for_artifact(&self, name: &str) -> Option<&str> {
-        self.inner.artifact_app.get(name).map(String::as_str)
+        self.inner
+            .artifact_app
+            .iter()
+            .find(|((_, artifact_name), _)| artifact_name == name)
+            .map(|(_, app)| app.as_str())
     }
 
     pub fn default_locale_of(&self, app: &str) -> String {
@@ -327,9 +364,9 @@ pub(crate) struct RegistryParts {
     pub scripts: HashMap<String, ScriptMeta>,
     pub functions: HashMap<String, FunctionMeta>,
     pub translations: HashMap<String, TranslationMeta>,
-    pub artifact_app: HashMap<String, String>,
+    pub artifact_app: HashMap<(String, String), String>,
     pub sources: Vec<Value>,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<RegistryWarning>,
 }
 
 impl From<RegistryParts> for RegistryInner {

@@ -4,21 +4,44 @@ Implementation target for the new installer and web client. The 0.32 launcher
 does not implement this contract. No 0.32 database can be opened by the new
 installer, even in read/write test mode.
 
+Identity follows `.doxbev/identity-v2.md`: accounts are email and password.
+SSO is optional, linked per person later, and off until the Master Admin
+enables a tested provider. Password sign-in stays available while SSO is on.
+
 ## Installation boundary
 
-Home and Compose use the same instance, environment, HTTPS origin, owner email
-and sign-in mode. Refuse a nonempty unrecognized state directory before creating
-files. Refuse a legacy database, current.json or alice-designer.key. The
-installer owns a private directory, holds the instance lock, and publishes the
-ready marker only after schema, identity, credential or pending claim, and key
-files are durable. A failed setup must never cause automatic reinitialization.
+Home and Compose use the same instance, environment, HTTPS origin and owner
+email. Installation never asks for or accepts SSO settings. Refuse a nonempty
+unrecognized state directory before creating files. Refuse a legacy database,
+current.json or alice-designer.key. The installer owns a private directory,
+holds the instance lock, and publishes the ready marker only after schema,
+identity, credential or pending setup, and key files are durable. A failed
+setup must never cause automatic reinitialization.
+
+```
+formalys-web instance init --state-dir D --instance N --env DEV|UAT|PROD --origin URL --owner-email E --password-file F
+formalys-web instance init --state-dir D --instance N --env DEV|UAT|PROD --origin URL --owner-email E --setup-code
+formalys-web instance check --state-dir D
+formalys-web instance serve --state-dir D --listen ADDR --tls-cert F --tls-key F [--trusted-proxy ADDR_OR_CIDR]... --client-address-header NAME
+formalys-web instance setup-code --state-dir D
+formalys-web instance recover-owner --state-dir D --owner-email E [--password-file F | --setup-code]
+```
+
+`recover-owner` needs the service stopped. It ends every session, clears login
+locks and pending sign-ins, and unlinks the SSO identities of the old and new
+owner. While owner setup is pending it accepts `--setup-code` only.
+
+`--mode`, `--access-issuer`, `--access-aud`, `--oidc-issuer`, `--oidc-client-id`
+and `--oidc-secret-file` are removed. `instance check` exits 0 only for valid
+1.0 state and prints `owner: present` or `owner: pending` plus
+`setup-code: pending` when a setup code is outstanding.
 
 Use schema::initialize with an exclusive new database path. In its transaction,
 install the account and metadata tables, provision exactly one enabled local
-owner or a single pending claim and record an installation audit event. No
+owner or a single pending setup, and record an installation audit event. No
 business apps, metadata examples, demo users, generated login keys or records.
-A pending claim is distinct from an account. Only the configured email can
-claim ownership. Two concurrent requests must still produce one owner.
+SSO never creates an account or claims ownership. Two concurrent setup
+completions with one code still produce one owner.
 
 ## Browser handoff
 
@@ -31,21 +54,93 @@ An error response has a stable code and a user-safe error string.
 |---|---|
 | GET /api/context | instance, env and origin only |
 | GET /api/health | readiness only |
-| GET /api/setup/status | mode (local/access/oidc), required (pending claim), branding.title |
-| POST /api/setup/complete | local pending code, email and password. Consume the code and create the owner atomically. Sign in next |
-| POST /api/login | local email and password. Rotate the session cookie and return ok |
-| POST /api/auth/access/session | empty JSON object. Verify Access assertion before resolving the account or accepting a pending claim |
-| GET /api/auth/oidc/start | redirect to the configured provider using state, nonce and PKCE |
-| GET /api/auth/oidc/callback | exchange a valid code once, verify claims, issue session and return to the fixed home route |
-| GET /api/me | id, email, displayName, locale, roles, isMasterAdmin and capabilities |
+| GET /api/setup/status | required, branding.title, signIn {password:true, access:bool, oidc:bool}. `access` is true only when Access is enabled and a valid assertion is present |
+| POST /api/setup/complete | pending setup code, email and password. Consume the code and create the owner atomically. Sign in next |
+| POST /api/login | email and password. Always available in 1.0.0. Rotate the session cookie and return ok |
+| POST /api/auth/access/session | empty JSON object. Access must be enabled. Linked issuer+subject signs in. An unlinked verified identity is told to sign in with a password and link, without revealing whether an account exists |
+| GET /api/auth/oidc/start | OIDC must be enabled. Redirect using state, nonce and PKCE |
+| GET /api/auth/oidc/callback | exchange a valid code once, verify claims, issue a session only for a linked identity, return to the fixed home route |
+| GET /api/me | id, email, displayName, locale, roles, isMasterAdmin and capabilities. `capabilities.changePassword` is true because password sign-in stays available |
+| POST /api/account/change-password | signed-in person. Verify `currentPassword`, store `newPassword`, end every session for that account, issue a new password session, audit the change |
 | POST /api/logout | revoke the server session and expire its cookie |
 | GET /api/metadata | app list and runtime metadata filtered by Open and effective object privileges |
+| GET /api/system/sign-in-policy | Master Admin. Current Access and OIDC settings. Secrets are never returned |
+| PUT /api/system/sign-in-policy | Master Admin, fresh password sign-in. Save provider settings. Enabling requires a successful test. Switching off ends SSO sessions |
+| POST /api/system/sign-in-policy/test | Master Admin, fresh password sign-in. `{provider:"access"\|"oidc"}` |
+| GET /api/account/identities | signed-in person's linked identities |
+| POST /api/account/identities/link | confirm password, then complete Access or OIDC to link |
+| DELETE /api/account/identities/:id | unlink own identity |
+| POST /api/system/security/users/:id/allow-sso-link | Master Admin. One-time permission with expected SSO email, 7 days |
+| DELETE /api/system/security/users/:id/identities/:identityId | Master Admin unlinks one identity |
 
-Access checks precede session lookup on every protected request, including
-requests from loopback. Only health and context are exempt API routes in Access
-mode. Require a deliberate sign-in after logout. A changed assertion invalidates
-any previous session. Do not use a local password as a fallback in either SSO
-mode. Treat a 401 as unauthenticated, 403 as forbidden and 409 as a state conflict.
+Password sessions do not depend on the Cloudflare assertion. An Access session
+needs a valid assertion for the same issuer and subject on every request; a
+missing or different one ends the session and clears the cookie. If the
+provider's keys cannot be fetched, the request is answered 503 with
+`Retry-After`; the session and cookie stay and nobody is signed in by it.
+When Access is off, the assertion header is ignored. The OIDC client secret lives in
+`<state_dir>/oidc-secret` (mode 0600), never in the database or API responses.
+Backups must exclude that file.
+
+Password lockout is keyed by the pair of email and client address. A source
+has its own progressive delay. Failures on one address never refuse a correct
+password from an address that has not failed. The client address is the TCP
+peer, unless a trusted proxy is configured (see "Behind a proxy"). IPv4-mapped
+IPv6 addresses count as IPv4, and an IPv6 address counts by its /64, in every
+limit, including the database lock keys.
+
+Password hashing is bounded. A locked or delayed source is refused without
+hashing. One source (an IPv4 address or an IPv6 /64) may have 16 hashes running
+or queued, part of the queue is kept for sources with none, and signed-in
+people have their own slot for changing a password or confirming a link.
+Waiting in the queue is normal; `busy` means the queue is full. An office behind
+one address can therefore sign in together. Many sources attacking together can
+still fill the queue; limit the request rate at the proxy.
+
+## Behind a proxy
+
+Without a trusted proxy, every request behind Cloudflare Tunnel or a reverse
+proxy has the proxy's address, so all people share one source: one stranger's
+wrong passwords delay everybody. Configure the proxy as trusted:
+
+```
+--trusted-proxy ADDR_OR_CIDR     (repeat for each proxy; 127.0.0.1 or ::1 or a CIDR)
+--client-address-header NAME     cf-connecting-ip or x-forwarded-for
+```
+
+The two options must be given together. A range that covers every address
+(`0.0.0.0/0` or `::/0`) is refused at start. The header is read only when the
+TCP peer is inside a trusted range; from any other peer it is ignored.
+
+- `cf-connecting-ip`: exactly one header with one valid address is used.
+  Missing, repeated or invalid, the TCP peer is used.
+- `x-forwarded-for`: all header lines are joined in order and read from the
+  right; the first address that is not a trusted proxy is the client. An
+  invalid entry, or no untrusted entry, means the TCP peer is used.
+
+Cloudflare Tunnel, plain steps:
+
+1. Run `cloudflared` on the same host as Formalys, and point the tunnel at the
+   loopback listen address of Formalys (for example `https://127.0.0.1:8443`).
+   Formalys serves its own certificate, so give cloudflared the name on that
+   certificate (`originServerName`) and keep certificate verification on.
+2. Start Formalys with the loopback proxy addresses and the Cloudflare header:
+   `instance serve ... --listen 127.0.0.1:8443 --trusted-proxy 127.0.0.1 --trusted-proxy ::1 --client-address-header cf-connecting-ip`
+3. Keep the listen address on loopback or a private interface. Do not open the
+   port to the internet directly.
+
+nginx, plain steps:
+
+1. Terminate TLS in nginx and proxy to Formalys on loopback.
+2. In the location block, set the header to the real peer, replacing any value
+   the client sent: `proxy_set_header X-Forwarded-For $remote_addr;`
+3. Start Formalys with `--trusted-proxy 127.0.0.1 --client-address-header x-forwarded-for`.
+   If nginx is on another host, name that host's address instead of 127.0.0.1.
+
+Check after setup: a wrong password from one browser must not block a correct
+sign-in from another browser on another network.
+
+Treat a 401 as unauthenticated, 403 as forbidden and 409 as a state conflict.
 An expired or rejected login cannot display the previous user's workspace.
 
 ## Home and navigation
@@ -61,5 +156,5 @@ Page URLs use /app/{app}/form/{form} and /designer/app/{app}/model/{model}.
 API URLs retain the Emu route names. Resolve ownership from persisted objects
 and validate every referenced app. Reject ambiguous lookups. Opening or editing
 another app never changes an account-wide active app. Partition unsaved state
-by account, app, model and artifact. Protect dirty drafts on navigation, then
+by account, app and object. Protect dirty drafts on navigation, then
 clear all private state on identity changes. Recheck grants on every operation.

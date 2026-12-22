@@ -275,8 +275,8 @@ fn stable_ids_collapse_punctuation_and_keep_fractional_order() {
             "kind":"form","name":"SALES_CustomerForm","app":"sales","model":"Vendor","layer":"DEV",
             "table":"SALES_Customer",
             "groups":[
-                {"label":"First","fields":["name"],"order":1},
-                {"label":"Customer & Details","fields":["name"],"order":0.5}
+                {"label":"Customer & Details","fields":["name"],"order":0.5},
+                {"label":"First","fields":["name"],"order":0}
             ]
         }),
         json!({
@@ -290,8 +290,101 @@ fn stable_ids_collapse_punctuation_and_keep_fractional_order() {
     .unwrap();
     let form = registry.form("SALES_CustomerForm").unwrap();
     let groups = form.groups.as_ref().unwrap();
-    assert_eq!(groups[0]["id"], "group-customer-details");
-    assert_eq!(groups[0]["label"], "Renamed");
+    assert_eq!(groups[0]["label"], "First");
+    assert_eq!(groups[1]["id"], "group-customer-details");
+    assert_eq!(groups[1]["label"], "Renamed");
+}
+
+#[test]
+fn cross_app_menu_privilege_role_report_and_image_input_need_depends_on() {
+    let sales = json!({"kind":"app","name":"sales","models":[{"name":"Base","layer":"CUS"}]});
+    let stock = json!({"kind":"app","name":"stock","models":[{"name":"Base","layer":"CUS"}]});
+    let stock_fn = json!({"kind":"function","name":"STOCK_Run","app":"stock","model":"Base","layer":"CUS","code":"return 1;"});
+    let stock_table = table("STOCK_Item", "stock", "Base", "CUS");
+    let sales_table = table("SALES_Customer", "sales", "Base", "CUS");
+
+    let menu = build_registry(&[
+        sales.clone(),
+        stock.clone(),
+        sales_table.clone(),
+        stock_fn.clone(),
+        json!({"kind":"menu","name":"SALES_Main","app":"sales","model":"Base","layer":"CUS","items":[{"label":"Run","target":{"type":"function","name":"STOCK_Run"}}]}),
+    ]);
+    assert!(
+        menu.unwrap_err()
+            .iter()
+            .any(|error| error.error.contains("must depend on")),
+        "menu must require dependsOn"
+    );
+
+    let privilege = build_registry(&[
+        sales.clone(),
+        stock.clone(),
+        stock_table.clone(),
+        json!({"kind":"privilege","name":"SALES_Read","app":"sales","model":"Base","layer":"CUS","tablePermissions":[{"table":"STOCK_Item","read":true}]}),
+    ]);
+    assert!(
+        privilege
+            .unwrap_err()
+            .iter()
+            .any(|error| error.error.contains("must depend on")),
+        "privilege must require dependsOn"
+    );
+
+    let duty = build_registry(&[
+        sales.clone(),
+        stock.clone(),
+        json!({"kind":"privilege","name":"STOCK_Read","app":"stock","model":"Base","layer":"CUS"}),
+        json!({"kind":"duty","name":"SALES_Clerk","app":"sales","model":"Base","layer":"CUS","privileges":["STOCK_Read"]}),
+    ]);
+    assert!(
+        duty.unwrap_err()
+            .iter()
+            .any(|error| error.error.contains("must depend on")),
+        "duty must require dependsOn"
+    );
+
+    let role = build_registry(&[
+        sales.clone(),
+        stock.clone(),
+        json!({"kind":"duty","name":"STOCK_Clerk","app":"stock","model":"Base","layer":"CUS","privileges":[]}),
+        json!({"kind":"role","name":"SALES_User","app":"sales","model":"Base","layer":"CUS","duties":["STOCK_Clerk"]}),
+    ]);
+    assert!(
+        role.unwrap_err()
+            .iter()
+            .any(|error| error.error.contains("must depend on")),
+        "role must require dependsOn"
+    );
+
+    let report = build_registry(&[
+        sales.clone(),
+        stock.clone(),
+        sales_table.clone(),
+        stock_table.clone(),
+        json!({"kind":"report","name":"SALES_Print","app":"sales","model":"Base","layer":"CUS","dataSource":"SALES_Customer","bands":[{"kind":"detail","height":20,"elements":[]}],"lineSources":[{"table":"STOCK_Item","refField":"name","bands":[]}]}),
+    ]);
+    assert!(
+        report
+            .unwrap_err()
+            .iter()
+            .any(|error| error.error.contains("must depend on")),
+        "report lineSources must require dependsOn"
+    );
+
+    let image = build_registry(&[
+        sales,
+        stock,
+        stock_table,
+        json!({"kind":"function","name":"SALES_Photo","app":"sales","model":"Base","layer":"CUS","code":"return 1;","imageInput":{"table":"STOCK_Item","recordIdArgument":"id"}}),
+    ]);
+    assert!(
+        image
+            .unwrap_err()
+            .iter()
+            .any(|error| error.error.contains("must depend on")),
+        "function imageInput must require dependsOn"
+    );
 }
 
 #[test]

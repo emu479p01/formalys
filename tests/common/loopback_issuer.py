@@ -183,6 +183,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/token":
             form = parse_qs(raw.decode("utf-8"))
+            client_id = (form.get("client_id") or [""])[0]
+            client_secret = (form.get("client_secret") or [""])[0]
+            if client_id != "formalys-parity-client" or client_secret != "oidc-client-secret":
+                self._send(401, {"error": "invalid_client"})
+                return
             code = (form.get("code") or [""])[0]
             verifier = (form.get("code_verifier") or [""])[0]
             with ISSUER.lock:
@@ -206,8 +211,14 @@ class Handler(BaseHTTPRequestHandler):
                 "exp": now + 300,
             }
             claims.update(ISSUER.next_claims)
+            bad_signature = claims.pop("_bad_signature", False)
             with ISSUER.lock:
                 token = ISSUER.sign(claims)
+            if bad_signature:
+                head, body, signature = token.split(".")
+                flipped = bytearray(b64url_decode(signature))
+                flipped[0] ^= 1
+                token = f"{head}.{body}.{b64url(bytes(flipped))}"
             self._send(200, {"id_token": token, "token_type": "Bearer"})
             return
         self._send(404, {"error": "not found"})

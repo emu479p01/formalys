@@ -1,11 +1,19 @@
 ﻿Method,Proposed path,Positive,Error,Denial or privacy
 GET,/api/context,Public environment only,wrong method,no identity fields
-GET,/api/auth/oidc/start,start PKCE,issuer unavailable,wrong mode
-GET,/api/auth/oidc/callback,establish session,bad state or nonce,wrong issuer or email
-POST,/api/auth/access/session,claim or bind verified identity,expired token,wrong AUD or service token
+GET,/api/auth/oidc/start,start PKCE when OIDC is enabled,issuer unavailable,SSO off or unlinked identity
+GET,/api/auth/oidc/callback,establish session for a linked identity,bad state or nonce,wrong issuer or unlinked identity
+POST,/api/auth/access/session,sign in a linked Access identity,expired token,wrong AUD or service token or SSO off
 POST,/api/invites,owner creates invite,duplicate pending invite,non-owner
-POST,/api/invites/accept,bind invited user,expired or replayed invite,wrong identity
+POST,/api/invites/accept,create invited password account,expired or replayed invite,wrong identity
 POST,/api/owner/transfer,atomic transfer with reauthentication,unverified recipient,non-owner or stale session
+GET,/api/system/sign-in-policy,owner reads Access and OIDC settings,wrong method,non-owner; secrets omitted
+PUT,/api/system/sign-in-policy,owner saves policy after fresh password sign-in,enable without a successful test,non-owner or stale session
+POST,/api/system/sign-in-policy/test,owner tests Access or OIDC discovery,issuer unavailable,non-owner
+GET,/api/account/identities,signed-in person lists linked identities,wrong method,anonymous
+POST,/api/account/identities/link,confirm password then link SSO,wrong password,anonymous
+DELETE,/api/account/identities/:id,unlink own identity,unknown id,another person's identity
+POST,/api/system/security/users/:id/allow-sso-link,owner allows one link with expected email,disabled account,non-owner
+DELETE,/api/system/security/users/:id/identities/:identityId,owner unlinks one identity,unknown id,non-owner
 GET,/api/updates,read status,unknown receipt,missing grant or revoked account
 POST,/api/updates/check,check signed manifest,invalid manifest,missing grant or revoked account
 POST,/api/updates/fetch,stage version,missing release,missing grant or revoked account

@@ -1,7 +1,7 @@
 //! Persistence, per-account previews and atomic apply.
 use super::changeset::ChangeSetPreview;
-use super::registry::{ApplyHook, Registry};
-use super::types::*;
+use super::registry::{ApplyHook, HookRefusal, Registry};
+use super::types::{is_executable_kind, *};
 use super::validate::build_registry;
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use serde_json::Value;
@@ -13,24 +13,6 @@ use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static STORES: Mutex<Option<HashMap<PathBuf, Weak<MetaStore>>>> = Mutex::new(None);
-type CustomizeGrantKey = (PathBuf, i64, String);
-static TEST_CUSTOMIZE: Mutex<Option<HashMap<CustomizeGrantKey, bool>>> = Mutex::new(None);
-
-/// Test-only Customize grant used until P5 persists Open/Customize.
-pub fn inject_customize_grant(state_dir: &Path, account_id: i64, app: &str) {
-    let mut guard = TEST_CUSTOMIZE.lock().unwrap_or_else(|err| err.into_inner());
-    let map = guard.get_or_insert_with(HashMap::new);
-    map.insert((state_dir.to_path_buf(), account_id, app.to_string()), true);
-}
-
-pub fn has_injected_customize(state_dir: &Path, account_id: i64, app: &str) -> bool {
-    let guard = TEST_CUSTOMIZE.lock().unwrap_or_else(|err| err.into_inner());
-    guard
-        .as_ref()
-        .and_then(|map| map.get(&(state_dir.to_path_buf(), account_id, app.to_string())))
-        .copied()
-        .unwrap_or(false)
-}
 
 fn store_key(state_dir: &Path) -> PathBuf {
     state_dir
@@ -223,14 +205,21 @@ impl MetaStore {
         preview: &ChangeSetPreview,
     ) -> Result<String, ApplyError> {
         self.ensure_loaded(db).map_err(ApplyError::Registry)?;
-        let before = self.snapshot();
+        let mut before = self.snapshot();
         let after = build_registry(&preview.candidate_artifacts).map_err(ApplyError::Registry)?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(ApplyError::Database)?;
         let stored = load_artifacts(&tx).map_err(ApplyError::Database)?;
-        if super::changeset::metadata_revision(&stored) != preview.base_revision {
+        if super::changeset::metadata_revision(&stored) != preview.workspace_revision {
             return Err(ApplyError::StaleRevision);
+        }
+        if before.revision() != preview.workspace_revision {
+            before = if stored.is_empty() {
+                Arc::new(Registry::empty())
+            } else {
+                Arc::new(build_registry(&stored).map_err(ApplyError::Registry)?)
+            };
         }
         persist_artifacts(&tx, &preview.candidate_artifacts).map_err(ApplyError::Database)?;
         record_orphans(&tx, preview).map_err(ApplyError::Database)?;
@@ -281,7 +270,7 @@ pub enum PreviewError {
 pub enum ApplyError {
     Database(rusqlite::Error),
     Registry(Vec<RegistryError>),
-    Hook(String),
+    Hook(HookRefusal),
     StaleRevision,
 }
 
@@ -290,9 +279,15 @@ fn load_artifacts(db: &Connection) -> rusqlite::Result<Vec<Value>> {
     let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
     let mut artifacts = Vec::new();
     for row in rows {
-        if let Ok(value) = serde_json::from_str(&row?) {
-            artifacts.push(value);
-        }
+        let json = row?;
+        let value = serde_json::from_str(&json).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                0,
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        })?;
+        artifacts.push(value);
     }
     Ok(artifacts)
 }
@@ -397,13 +392,39 @@ fn audit_app(change_set: &Value, preview: &ChangeSetPreview) -> Option<String> {
         })
 }
 
+fn secret_audit_key(key: &str) -> bool {
+    matches!(
+        key,
+        "password"
+            | "passwordHash"
+            | "token"
+            | "tokenHash"
+            | "secret"
+            | "apiKey"
+            | "license"
+            | "credentials"
+    )
+}
+
 fn redact_audit_payload(value: &Value) -> Value {
+    redact_audit_value(value, None)
+}
+
+fn redact_audit_value(value: &Value, kind: Option<&str>) -> Value {
     match value {
-        Value::Array(items) => Value::Array(items.iter().map(redact_audit_payload).collect()),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| redact_audit_value(item, kind))
+                .collect(),
+        ),
         Value::Object(map) => {
+            let nested_kind = map.get("kind").and_then(Value::as_str).or(kind);
+            let executable = nested_kind.is_some_and(is_executable_kind);
             let mut out = serde_json::Map::new();
             for (key, item) in map {
                 if key == "code"
+                    && executable
                     && let Some(code) = item.as_str()
                 {
                     out.insert(
@@ -427,12 +448,20 @@ fn redact_audit_payload(value: &Value) -> Value {
                     );
                     continue;
                 }
-                out.insert(key.clone(), redact_audit_payload(item));
+                if secret_audit_key(key) {
+                    out.insert(key.clone(), json_redacted());
+                    continue;
+                }
+                out.insert(key.clone(), redact_audit_value(item, nested_kind));
             }
             Value::Object(out)
         }
         other => other.clone(),
     }
+}
+
+fn json_redacted() -> Value {
+    serde_json::json!({"redacted": true})
 }
 
 fn iso8601(secs: u64) -> String {

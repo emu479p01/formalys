@@ -26,6 +26,9 @@ aes-gcm = "0.10"
 ureq = { version = "3", features = ["json"] }
 jsonschema = { version = "0.67.0", default-features = false }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [workspace]
 members = ["crates/formalys-js", "crates/formalys-report"]
 exclude = [".doxbev/worktrees"]

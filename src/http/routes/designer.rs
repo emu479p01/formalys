@@ -4,17 +4,19 @@ use crate::auth::Caller;
 use crate::http::error::{ApiError, ApiResult};
 use crate::http::state::AppState;
 use crate::meta::{
-    self, ArtifactId, MetaStore, PreviewError, Registry, executable_diff, is_executable_kind,
-    metadata_revision, preview_change_set, same_identity, translation_diagnostics,
-    validate_artifact,
+    self, ArtifactId, MetaStore, PreviewError, Registry, is_executable_kind, is_security_kind,
+    metadata_revision, owner_only_diff, preview_change_set_scoped, same_identity,
+    translation_diagnostics, validate_artifact,
 };
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 const DESIGNER_BODY: usize = 20 * 1024 * 1024;
@@ -42,6 +44,7 @@ pub fn router() -> Router<AppState> {
             post(validate_change_set),
         )
         .route("/api/designer/change-sets/apply", post(apply_change_set))
+        .route("/api/designer/orphans", get(list_orphans))
         .route("/api/designer/orphans/{table}/purge", post(purge_orphan))
         .route(
             "/api/designer/artifacts/{kind}/{name}",
@@ -56,44 +59,59 @@ pub fn router() -> Router<AppState> {
 }
 
 fn store(state: &AppState) -> Arc<MetaStore> {
+    crate::data::ensure_installed(&state.instance.state_dir);
     state.meta.clone()
 }
 
-fn load_registry(state: &AppState, db: &Connection) -> ApiResult<Arc<Registry>> {
-    store(state)
-        .ensure_loaded(db)
-        .map_err(|errors| ApiError::invalid("metadata", errors[0].error.clone()))
+/// Loads the registry for this caller. A non-owner gets the same
+/// visibility-aware message as a refused change: a reason that names an app or
+/// artifact the caller cannot see is replaced, so the name never leaks.
+fn load_registry(state: &AppState, db: &Connection, caller: &Caller) -> ApiResult<Arc<Registry>> {
+    store(state).ensure_loaded(db).map_err(|errors| {
+        let reason = errors
+            .first()
+            .map(|item| item.error.clone())
+            .unwrap_or_else(|| "Invalid metadata".into());
+        let message = if caller.is_owner {
+            reason
+        } else {
+            let stored = store(state).load(db).unwrap_or_default();
+            let visible = visible_strings(state, db, caller, &stored, &[]);
+            caller_visible_message(&reason, &visible)
+        };
+        ApiError::invalid("metadata", message)
+    })
 }
 
-fn grant_for(
-    state: &AppState,
-    _db: &Connection,
-    account_id: i64,
-    app: &str,
-    owner: bool,
-) -> AppGrant {
-    // P5 owns persisted Open/Customize grants. Until that package lands, only
-    // the instance owner may design; Customize without data access stays denied.
-    // Tests may inject a non-owner Customize grant for one state directory.
-    let injected = meta::has_injected_customize(&state.instance.state_dir, account_id, app);
-    AppGrant {
-        open: owner || injected,
-        customize: owner || injected,
-    }
+fn grant_for(db: &Connection, account_id: i64, app: &str, owner: bool) -> AppGrant {
+    crate::access::app_grant(db, account_id, app, owner)
 }
 
 fn require_designer(state: &AppState, db: &Connection, caller: &Caller) -> ApiResult<()> {
+    require_designer_with(state, db, caller, DesignChange::Edit)
+}
+
+fn require_designer_read(state: &AppState, db: &Connection, caller: &Caller) -> ApiResult<()> {
+    require_designer_with(state, db, caller, DesignChange::ConfirmedPackage)
+}
+
+fn require_designer_with(
+    state: &AppState,
+    db: &Connection,
+    caller: &Caller,
+    change: DesignChange,
+) -> ApiResult<()> {
     if caller.is_owner {
         return Ok(());
     }
     let stored = store(state).load(db)?;
     let allowed = stored
         .iter()
-        .any(|artifact| require_design(state, db, caller, &artifact_app(artifact), false).is_ok());
+        .any(|artifact| may_change(state, db, caller, &artifact_app(artifact), false, change));
     if allowed {
         Ok(())
     } else {
-        Err(ApiError::forbidden())
+        Err(refusal(db, caller, None))
     }
 }
 
@@ -104,18 +122,241 @@ fn require_design(
     app: &str,
     executable: bool,
 ) -> ApiResult<()> {
+    require_design_change(state, db, caller, app, executable, DesignChange::Edit)
+}
+
+fn require_design_change(
+    state: &AppState,
+    db: &Connection,
+    caller: &Caller,
+    app: &str,
+    executable: bool,
+    change: DesignChange,
+) -> ApiResult<()> {
+    if may_change(state, db, caller, app, executable, change) {
+        Ok(())
+    } else {
+        Err(refusal(db, caller, Some(app).filter(|app| !app.is_empty())))
+    }
+}
+
+/// Policy check without audit. Use it to scope a request; refuse with
+/// [`refusal`] once, so a refused request writes one audit row.
+fn may_change(
+    state: &AppState,
+    db: &Connection,
+    caller: &Caller,
+    app: &str,
+    executable: bool,
+    change: DesignChange,
+) -> bool {
     if app.is_empty() {
-        return Err(ApiError::forbidden());
+        return false;
     }
     let policy = Policy {
         environment: state.instance.environment,
         owner: caller.is_owner,
         app,
-        grant: grant_for(state, db, caller.account_id, app, caller.is_owner),
+        grant: grant_for(db, caller.account_id, app, caller.is_owner),
     };
-    match policy.design(app, DesignChange::Edit, executable) {
-        Decision::Deny => Err(ApiError::forbidden()),
-        Decision::Permit | Decision::AuditOwner => Ok(()),
+    !matches!(policy.design(app, change, executable), Decision::Deny)
+}
+
+fn may_design(state: &AppState, db: &Connection, caller: &Caller, app: &str) -> bool {
+    may_change(state, db, caller, app, false, DesignChange::Edit)
+}
+
+/// The one refusal every designer route returns. It is audited with the app
+/// the caller asked for, so "missing", "elsewhere" and "not allowed" log alike.
+fn refusal(db: &Connection, caller: &Caller, app: Option<&str>) -> ApiError {
+    let _ = audit_designer(db, caller, app, "metadata.design", "denied");
+    ApiError::forbidden()
+}
+
+/// Owner access is audited once per request. Reads through [`designer_read`]
+/// log their own row; writes call this on entry.
+fn owner_access(db: &Connection, caller: &Caller, operation: &str) {
+    if caller.is_owner {
+        let _ = audit_designer(db, caller, None, operation, "success");
+    }
+}
+
+fn audit_designer(
+    db: &Connection,
+    caller: &Caller,
+    app: Option<&str>,
+    operation: &str,
+    outcome: &str,
+) -> rusqlite::Result<usize> {
+    db.execute(
+        "INSERT INTO FW_Audit(account_id, app, operation, revision, outcome) VALUES(?1, ?2, ?3, (SELECT revision FROM FW_Revision WHERE id=1), ?4)",
+        rusqlite::params![caller.account_id, app, operation, outcome],
+    )
+}
+
+struct DesignerRead {
+    owner: bool,
+    customize: HashSet<String>,
+    references: HashSet<String>,
+}
+
+impl DesignerRead {
+    fn can_customize(&self, app: &str) -> bool {
+        self.owner || self.customize.contains(app)
+    }
+
+    fn can_reference(&self, app: &str) -> bool {
+        self.can_customize(app) || self.references.contains(app)
+    }
+
+    /// Whether an artifact belongs to an app the caller may customize.
+    fn visible(&self, artifact: &Value) -> bool {
+        self.can_customize(&artifact_app(artifact))
+    }
+
+    /// Revision the caller sees: covers only artifacts they may customize.
+    fn revision(&self, artifacts: &[Value]) -> String {
+        meta::scoped_revision(artifacts, &|artifact| self.visible(artifact))
+    }
+
+    /// Registry errors for artifacts the caller may customize. Returns the
+    /// visible errors and whether any error was hidden from the caller.
+    fn registry_errors(
+        &self,
+        errors: &[meta::RegistryError],
+        artifacts: &[Value],
+    ) -> (Vec<meta::RegistryError>, bool) {
+        let visible: Vec<meta::RegistryError> = errors
+            .iter()
+            .filter(|error| {
+                self.owner
+                    || artifacts.iter().any(|artifact| {
+                        artifact.get("kind").and_then(Value::as_str) == Some(error.kind.as_str())
+                            && artifact.get("name").and_then(Value::as_str)
+                                == Some(error.name.as_str())
+                            && self.can_customize(&artifact_app(artifact))
+                    })
+            })
+            .cloned()
+            .collect();
+        let hidden = visible.len() < errors.len();
+        (visible, hidden)
+    }
+
+    fn registry_warnings(&self, registry: &Registry) -> Vec<String> {
+        registry
+            .warnings()
+            .iter()
+            .filter(|warning| self.can_customize(&warning.app))
+            .map(|warning| warning.message.clone())
+            .collect()
+    }
+
+    /// Change-set warnings name an artifact by path; keep only the caller's.
+    fn change_set_warnings(
+        &self,
+        warnings: Vec<meta::SchemaDiagnostic>,
+        artifacts: &[Value],
+    ) -> Vec<meta::SchemaDiagnostic> {
+        warnings
+            .into_iter()
+            .filter(|warning| {
+                artifacts.iter().any(|artifact| {
+                    let name = artifact.get("name").and_then(Value::as_str).unwrap_or("");
+                    warning.path == format!("/artifacts/{name}/name")
+                        && self.can_customize(&artifact_app(artifact))
+                })
+            })
+            .collect()
+    }
+}
+
+fn designer_read(
+    state: &AppState,
+    db: &Connection,
+    caller: &Caller,
+    registry: &Registry,
+) -> ApiResult<DesignerRead> {
+    require_designer_read(state, db, caller)?;
+    if caller.is_owner {
+        let _ = audit_designer(db, caller, None, "metadata.read", "success");
+        return Ok(DesignerRead {
+            owner: true,
+            customize: HashSet::new(),
+            references: HashSet::new(),
+        });
+    }
+    let mut customize = HashSet::new();
+    for app in registry.loaded_apps() {
+        if may_change(
+            state,
+            db,
+            caller,
+            &app.name,
+            false,
+            DesignChange::ConfirmedPackage,
+        ) {
+            customize.insert(app.name);
+        }
+    }
+    let mut references = HashSet::new();
+    for source in &customize {
+        for target in registry.loaded_apps() {
+            if !customize.contains(&target.name) && registry.app_depends_on(source, &target.name) {
+                references.insert(target.name);
+            }
+        }
+    }
+    Ok(DesignerRead {
+        owner: false,
+        customize,
+        references,
+    })
+}
+
+/// What a caller may see of an app they only reference: identity, label and
+/// field shape. Everything else (code, grants, reports, roles) stays hidden.
+fn reference_artifact(artifact: &Value) -> Value {
+    fn pick(source: &Value, keys: &[&str]) -> serde_json::Map<String, Value> {
+        keys.iter()
+            .filter_map(|key| {
+                source
+                    .get(*key)
+                    .map(|value| ((*key).to_string(), value.clone()))
+            })
+            .collect()
+    }
+    let mut item = pick(artifact, &["kind", "name", "app", "model", "label"]);
+    if let Some(fields) = artifact.get("fields").and_then(Value::as_array) {
+        item.insert(
+            "fields".into(),
+            Value::Array(
+                fields
+                    .iter()
+                    .map(|field| Value::Object(pick(field, &["name", "label", "type"])))
+                    .collect(),
+            ),
+        );
+    }
+    Value::Object(item)
+}
+
+fn scoped_catalog_item(
+    read: &DesignerRead,
+    kind: &str,
+    name: &str,
+    registry: &Registry,
+) -> Option<bool> {
+    let app = registry
+        .app_for(kind, name)
+        .or_else(|| registry.app_for_artifact(name))
+        .unwrap_or("");
+    if read.can_customize(app) {
+        Some(true)
+    } else if read.can_reference(app) {
+        Some(false)
+    } else {
+        None
     }
 }
 
@@ -144,32 +385,26 @@ fn assert_change_operation(
 ) -> ApiResult<()> {
     let kind = operation.get("kind").and_then(Value::as_str).unwrap_or("");
     let name = operation.get("name").and_then(Value::as_str).unwrap_or("");
-    let existing = stored.iter().find(|item| {
-        item.get("kind").and_then(Value::as_str) == Some(kind)
-            && item.get("name").and_then(Value::as_str) == Some(name)
-    });
-    if operation.get("op").and_then(Value::as_str) == Some("upsert")
-        && let Some(artifact) = operation.get("artifact")
-    {
+    let upsert = operation.get("op").and_then(Value::as_str) == Some("upsert");
+    let artifact = operation.get("artifact").filter(|_| upsert);
+    if let Some(artifact) = artifact {
         assert_placement(artifact)?;
+    }
+    let target_app = artifact.map(artifact_app);
+    assert_name_conflicts(state, db, caller, kind, name, target_app.as_deref(), stored)?;
+    if let Some(artifact) = artifact {
+        let existing = stored.iter().find(|item| {
+            item.get("kind").and_then(Value::as_str) == Some(kind)
+                && item.get("name").and_then(Value::as_str) == Some(name)
+                && (kind == "app"
+                    || artifact.get("model").and_then(Value::as_str)
+                        == item.get("model").and_then(Value::as_str)
+                    || artifact.get("model").is_none())
+        });
         if kind == "app" && existing.is_none() && !caller.is_owner {
-            return Err(ApiError::forbidden());
+            return Err(refusal(db, caller, target_app.as_deref()));
         }
         if let Some(stored_item) = existing {
-            if stored_item.get("kind").and_then(Value::as_str) != Some(kind) {
-                return Err(ApiError::new(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "kind",
-                    format!("Artifact '{name}' cannot change kind"),
-                ));
-            }
-            if artifact_app(stored_item) != artifact_app(artifact) {
-                return Err(ApiError::new(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "app",
-                    format!("Artifact '{name}' cannot move across apps"),
-                ));
-            }
             require_design(state, db, caller, &artifact_app(stored_item), false)?;
         }
         require_design(state, db, caller, &artifact_app(artifact), false)?;
@@ -179,10 +414,81 @@ fn assert_change_operation(
         return Ok(());
     }
     if kind == "app" && !caller.is_owner {
-        return Err(ApiError::forbidden());
+        return Err(refusal(db, caller, Some(name)));
     }
-    let app = existing.map(artifact_app).unwrap_or_default();
+    let matches: Vec<&Value> = stored
+        .iter()
+        .filter(|item| {
+            item.get("kind").and_then(Value::as_str) == Some(kind)
+                && item.get("name").and_then(Value::as_str) == Some(name)
+        })
+        .collect();
+    if !caller.is_owner
+        && matches
+            .iter()
+            .any(|item| !may_design(state, db, caller, &artifact_app(item)))
+    {
+        return Err(refusal(db, caller, None));
+    }
+    if matches.len() > 1 {
+        return Err(ApiError::conflict(
+            "ambiguous",
+            format!("Lookup of {kind} '{name}' is ambiguous; name the app and model"),
+        ));
+    }
+    let app = matches
+        .first()
+        .map(|item| artifact_app(item))
+        .unwrap_or_default();
     require_design(state, db, caller, &app, false)
+}
+
+/// Name conflicts for one write. A name used by another kind, or by another app
+/// for the same kind, is refused. When the conflicting artifact is in an app the
+/// caller may not design, the answer is the same refusal as a missing target,
+/// so it does not show that the name exists.
+fn assert_name_conflicts(
+    state: &AppState,
+    db: &Connection,
+    caller: &Caller,
+    kind: &str,
+    name: &str,
+    target_app: Option<&str>,
+    stored: &[Value],
+) -> ApiResult<()> {
+    let conflicts: Vec<&Value> = stored
+        .iter()
+        .filter(|item| {
+            item.get("name").and_then(Value::as_str) == Some(name)
+                && (item.get("kind").and_then(Value::as_str) != Some(kind)
+                    || target_app.is_some_and(|app| artifact_app(item) != app))
+        })
+        .collect();
+    if !caller.is_owner
+        && conflicts
+            .iter()
+            .any(|item| !may_design(state, db, caller, &artifact_app(item)))
+    {
+        return Err(refusal(db, caller, target_app));
+    }
+    if conflicts
+        .iter()
+        .any(|item| item.get("kind").and_then(Value::as_str) != Some(kind))
+    {
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "kind",
+            format!("Artifact '{name}' cannot change kind"),
+        ));
+    }
+    if target_app.is_some() && !conflicts.is_empty() {
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "app",
+            format!("Artifact '{name}' cannot move across apps"),
+        ));
+    }
+    Ok(())
 }
 
 fn assert_licensed_models(previous: Option<&Value>, next: &Value) -> ApiResult<()> {
@@ -268,18 +574,19 @@ async fn list_artifacts(
     State(state): State<AppState>,
     caller: Caller,
     Query(query): Query<ArtifactQuery>,
-) -> ApiResult<Json<Value>> {
+    headers: HeaderMap,
+) -> ApiResult<Response> {
     let db_state = state.clone();
     state
         .db(move |db| {
-            let registry = load_registry(&db_state, db)?;
-            require_designer(&db_state, db, &caller)?;
+            let registry = load_registry(&db_state, db, &caller)?;
+            let read = designer_read(&db_state, db, &caller, &registry)?;
             let stored = store(&db_state).load(db)?;
             let mut rows: Vec<Value> = stored
                 .iter()
                 .filter(|artifact| {
                     let app = artifact_app(artifact);
-                    require_design(&db_state, db, &caller, &app, false).is_ok()
+                    read.can_customize(&app)
                         && query.app.as_ref().is_none_or(|wanted| {
                             artifact.get("app").and_then(Value::as_str) == Some(wanted)
                                 || (artifact.get("kind").and_then(Value::as_str) == Some("app")
@@ -306,13 +613,9 @@ async fn list_artifacts(
                     .unwrap_or("")
                     .cmp(b.get("name").and_then(Value::as_str).unwrap_or(""))
             });
-            let revision = metadata_revision(&stored);
-            if query.revision.as_deref() == Some(revision.as_str()) {
-                return Err(ApiError::new(
-                    StatusCode::NOT_MODIFIED,
-                    "not_modified",
-                    "Not modified",
-                ));
+            let revision = read.revision(&stored);
+            if let Some(response) = not_modified(&headers, query.revision.as_deref(), &revision) {
+                return Ok(response);
             }
             let cursor = query
                 .cursor
@@ -329,7 +632,7 @@ async fn list_artifacts(
             let page: Vec<Value> = rows.into_iter().skip(cursor).take(limit).collect();
             let mut body = json!({
                 "artifacts": page,
-                "apps": registry.loaded_apps(),
+                "apps": registry.loaded_apps().into_iter().filter(|app| read.can_customize(&app.name)).collect::<Vec<_>>(),
                 "revision": revision,
                 "total": total,
             });
@@ -337,9 +640,9 @@ async fn list_artifacts(
                 body["nextCursor"] = json!((cursor + limit).to_string());
             }
             if query.include_catalog.as_deref() != Some("false") {
-                body["catalog"] = catalog_value(&registry);
+                body["catalog"] = catalog_for_read(&registry, &read, None, None);
             }
-            Ok(Json(body))
+            Ok(with_etag(&revision, body))
         })
         .await
 }
@@ -368,33 +671,58 @@ fn safe_artifact(artifact: &Value) -> Value {
                 .is_some_and(secret_field)
         });
     }
+    if let Some(indexes) = table.get_mut("indexes").and_then(Value::as_array_mut) {
+        indexes.retain(|index| {
+            index
+                .get("fields")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .all(|field| !secret_field(field))
+        });
+    }
     table
 }
 
-fn catalog_value(registry: &Registry) -> Value {
-    catalog_filtered(registry, None, None)
-}
-
-fn catalog_filtered(registry: &Registry, app: Option<&str>, kind: Option<&str>) -> Value {
-    let keep = |name: &str, item_kind: &str| {
-        kind.is_none_or(|wanted| wanted == item_kind)
-            && app.is_none_or(|wanted| registry.app_for_artifact(name) == Some(wanted))
+fn catalog_for_read(
+    registry: &Registry,
+    read: &DesignerRead,
+    app: Option<&str>,
+    kind: Option<&str>,
+) -> Value {
+    let emit = |item_kind: &str, name: &str, value: Value| -> Option<Value> {
+        if kind.is_some_and(|wanted| wanted != item_kind) {
+            return None;
+        }
+        if app.is_some_and(|wanted| registry.app_for(item_kind, name) != Some(wanted)) {
+            return None;
+        }
+        match scoped_catalog_item(read, item_kind, name, registry) {
+            Some(true) => Some(if item_kind == "table" {
+                safe_artifact(&value)
+            } else {
+                value
+            }),
+            Some(false) => Some(reference_artifact(&value)),
+            None => None,
+        }
     };
     json!({
-        "tables": registry.all_tables().into_iter().filter(|item| keep(&item.name, "table")).map(|item| safe_artifact(&serde_json::to_value(item).unwrap())).collect::<Vec<_>>(),
-        "enums": registry.all_enums().into_iter().filter(|item| keep(&item.name, "enum")).collect::<Vec<_>>(),
-        "forms": registry.all_forms().into_iter().filter(|item| keep(&item.name, "form")).collect::<Vec<_>>(),
-        "menus": registry.all_menus().into_iter().filter(|item| keep(&item.name, "menu")).collect::<Vec<_>>(),
-        "privileges": registry.all_privileges().into_iter().filter(|item| keep(&item.name, "privilege")).collect::<Vec<_>>(),
-        "duties": registry.all_duties().into_iter().filter(|item| keep(&item.name, "duty")).collect::<Vec<_>>(),
-        "roles": registry.all_roles().into_iter().filter(|item| keep(&item.name, "role")).collect::<Vec<_>>(),
-        "scripts": registry.all_scripts().into_iter().filter(|item| keep(&item.name, "script")).collect::<Vec<_>>(),
-        "functions": registry.all_functions().into_iter().filter(|item| keep(&item.name, "function")).collect::<Vec<_>>(),
-        "reports": registry.all_reports().into_iter().filter(|item| keep(&item.name, "report")).collect::<Vec<_>>(),
-        "views": registry.all_views().into_iter().filter(|item| keep(&item.name, "view")).collect::<Vec<_>>(),
-        "charts": registry.all_charts().into_iter().filter(|item| keep(&item.name, "chart")).collect::<Vec<_>>(),
-        "dataEntities": registry.all_data_entities().into_iter().filter(|item| keep(&item.name, "dataEntity")).collect::<Vec<_>>(),
-        "translations": registry.all_translations().into_iter().filter(|item| keep(&item.name, "translation")).collect::<Vec<_>>(),
+        "tables": registry.all_tables().into_iter().filter_map(|item| emit("table", &item.name, serde_json::to_value(item).unwrap())).collect::<Vec<_>>(),
+        "enums": registry.all_enums().into_iter().filter_map(|item| emit("enum", &item.name, serde_json::to_value(item).unwrap())).collect::<Vec<_>>(),
+        "forms": registry.all_forms().into_iter().filter_map(|item| emit("form", &item.name, serde_json::to_value(item).unwrap())).collect::<Vec<_>>(),
+        "menus": registry.all_menus().into_iter().filter_map(|item| emit("menu", &item.name, serde_json::to_value(item).unwrap())).collect::<Vec<_>>(),
+        "privileges": registry.all_privileges().into_iter().filter_map(|item| emit("privilege", &item.name, serde_json::to_value(item).unwrap())).collect::<Vec<_>>(),
+        "duties": registry.all_duties().into_iter().filter_map(|item| emit("duty", &item.name, serde_json::to_value(item).unwrap())).collect::<Vec<_>>(),
+        "roles": registry.all_roles().into_iter().filter_map(|item| emit("role", &item.name, serde_json::to_value(item).unwrap())).collect::<Vec<_>>(),
+        "scripts": registry.all_scripts().into_iter().filter_map(|item| emit("script", &item.name, serde_json::to_value(item).unwrap())).collect::<Vec<_>>(),
+        "functions": registry.all_functions().into_iter().filter_map(|item| emit("function", &item.name, serde_json::to_value(item).unwrap())).collect::<Vec<_>>(),
+        "reports": registry.all_reports().into_iter().filter_map(|item| emit("report", &item.name, serde_json::to_value(item).unwrap())).collect::<Vec<_>>(),
+        "views": registry.all_views().into_iter().filter_map(|item| emit("view", &item.name, serde_json::to_value(item).unwrap())).collect::<Vec<_>>(),
+        "charts": registry.all_charts().into_iter().filter_map(|item| emit("chart", &item.name, serde_json::to_value(item).unwrap())).collect::<Vec<_>>(),
+        "dataEntities": registry.all_data_entities().into_iter().filter_map(|item| emit("dataEntity", &item.name, serde_json::to_value(item).unwrap())).collect::<Vec<_>>(),
+        "translations": registry.all_translations().into_iter().filter_map(|item| emit("translation", &item.name, serde_json::to_value(item).unwrap())).collect::<Vec<_>>(),
     })
 }
 
@@ -402,22 +730,77 @@ async fn catalog(
     State(state): State<AppState>,
     caller: Caller,
     Query(query): Query<ArtifactQuery>,
-) -> ApiResult<Json<Value>> {
+    headers: HeaderMap,
+) -> ApiResult<Response> {
     let db_state = state.clone();
     state
         .db(move |db| {
-            let registry = load_registry(&db_state, db)?;
-            if let Some(app) = &query.app {
-                require_design(&db_state, db, &caller, app, false)?;
-            } else {
-                require_designer(&db_state, db, &caller)?;
+            let registry = load_registry(&db_state, db, &caller)?;
+            let read = designer_read(&db_state, db, &caller, &registry)?;
+            if let Some(app) = &query.app
+                && !read.can_customize(app)
+            {
+                return Err(refusal(db, &caller, Some(app)));
             }
-            Ok(Json(json!({
-                "catalog": catalog_filtered(&registry, query.app.as_deref(), query.kind.as_deref()),
-                "revision": registry.revision(),
-            })))
+            let catalog = catalog_for_read(
+                &registry,
+                &read,
+                query.app.as_deref(),
+                query.kind.as_deref(),
+            );
+            let artifacts: Vec<Value> = catalog
+                .as_object()
+                .into_iter()
+                .flat_map(|map| map.values())
+                .flat_map(|items| items.as_array().cloned().unwrap_or_default())
+                .collect();
+            let revision = metadata_revision(&artifacts);
+            if let Some(response) = not_modified(&headers, query.revision.as_deref(), &revision) {
+                return Ok(response);
+            }
+            Ok(with_etag(
+                &revision,
+                json!({
+                    "catalog": catalog,
+                    "revision": revision,
+                }),
+            ))
         })
         .await
+}
+
+fn etag_value(revision: &str) -> String {
+    format!("\"{revision}\"")
+}
+
+fn not_modified(
+    headers: &HeaderMap,
+    query_revision: Option<&str>,
+    revision: &str,
+) -> Option<Response> {
+    let etag = etag_value(revision);
+    let matched = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        == Some(etag.as_str())
+        || query_revision == Some(revision);
+    if matched {
+        let mut response = StatusCode::NOT_MODIFIED.into_response();
+        response
+            .headers_mut()
+            .insert(header::ETAG, etag.parse().unwrap());
+        Some(response)
+    } else {
+        None
+    }
+}
+
+fn with_etag(revision: &str, body: Value) -> Response {
+    let mut response = Json(body).into_response();
+    response
+        .headers_mut()
+        .insert(header::ETAG, etag_value(revision).parse().unwrap());
+    response
 }
 
 async fn customization(
@@ -429,27 +812,50 @@ async fn customization(
     let db_state = state.clone();
     state
         .db(move |db| {
-            let registry = load_registry(&db_state, db)?;
-            let target_app = match registry.resolve_lookup(
+            let registry = load_registry(&db_state, db, &caller)?;
+            let read = designer_read(&db_state, db, &caller, &registry)?;
+            let mut lookup = registry.resolve_lookup(
                 &kind,
                 &name,
                 query.app.as_deref(),
                 query.model.as_deref(),
-            ) {
+            );
+            if matches!(lookup, Ok(None)) && query.app.is_some() {
+                lookup = registry.resolve_lookup(&kind, &name, None, query.model.as_deref());
+            }
+            let requested = query.app.as_deref();
+            let target_app = match lookup {
                 Ok(Some(artifact)) => artifact_app(artifact),
-                Ok(None) => return Err(ApiError::not_found()),
+                Ok(None) => {
+                    return Err(if caller.is_owner {
+                        ApiError::not_found()
+                    } else {
+                        refusal(db, &caller, requested)
+                    });
+                }
                 Err(message) => {
+                    // Ambiguity is shown only when every match is visible to the caller.
+                    let hidden = registry
+                        .lookup_matches(&kind, &name, None, query.model.as_deref())
+                        .iter()
+                        .any(|item| !read.can_reference(&artifact_app(item)));
+                    if !caller.is_owner && hidden {
+                        return Err(refusal(db, &caller, requested));
+                    }
                     return Err(ApiError::conflict("ambiguous", message));
                 }
             };
             if let Some(source) = &query.app {
-                require_design(&db_state, db, &caller, source, false)?;
-                if source != &target_app && !registry.app_depends_on(source, &target_app) {
-                    return Err(ApiError::forbidden());
+                if !read.can_customize(source) {
+                    return Err(refusal(db, &caller, Some(source)));
                 }
-            } else {
-                require_design(&db_state, db, &caller, &target_app, false)?;
+                if source != &target_app && !registry.app_depends_on(source, &target_app) {
+                    return Err(refusal(db, &caller, Some(source)));
+                }
+            } else if !read.can_customize(&target_app) {
+                return Err(refusal(db, &caller, None));
             }
+            let reference_only = !read.can_customize(&target_app);
             let effective = match kind.as_str() {
                 "table" => registry.table(&name).map(|item| serde_json::to_value(item).unwrap()),
                 "enum" => registry.enum_def(&name).map(|item| serde_json::to_value(item).unwrap()),
@@ -467,17 +873,28 @@ async fn customization(
                 _ => None,
             }
             .ok_or_else(ApiError::not_found)?;
+            let effective = if reference_only {
+                reference_artifact(&effective)
+            } else {
+                safe_artifact(&effective)
+            };
             let layers: Vec<Value> = registry
                 .customization_layers(&kind, &name)
                 .into_iter()
                 .map(|artifact| {
+                    let artifact = if reference_only {
+                        reference_artifact(&artifact)
+                    } else {
+                        safe_artifact(&artifact)
+                    };
                     json!({
                         "artifact": artifact,
                         "artifactName": artifact.get("name"),
                         "app": artifact.get("app"),
                         "model": artifact.get("model"),
                         "layer": artifact.get("layer").cloned().unwrap_or(json!("SYS")),
-                        "editable": artifact.get("app").and_then(Value::as_str) == query.app.as_deref()
+                        "editable": !reference_only
+                            && artifact.get("app").and_then(Value::as_str) == query.app.as_deref()
                             && query.model.as_ref().is_none_or(|model| artifact.get("model").and_then(Value::as_str) == Some(model)),
                     })
                 })
@@ -486,7 +903,7 @@ async fn customization(
                 "target": { "kind": kind, "name": name, "app": target_app },
                 "layers": layers,
                 "effective": effective,
-                "warnings": registry.warnings(),
+                "warnings": read.registry_warnings(&registry),
             })))
         })
         .await
@@ -496,7 +913,8 @@ async fn capabilities(State(state): State<AppState>, caller: Caller) -> ApiResul
     let db_state = state.clone();
     state
         .db(move |db| {
-            require_designer(&db_state, db, &caller)?;
+            let registry = load_registry(&db_state, db, &caller)?;
+            let read = designer_read(&db_state, db, &caller, &registry)?;
             let stored = store(&db_state).load(db)?;
             let schema: Value = serde_json::from_str(include_str!(
                 "../../../tests/parity/reference/inputs/EMU-schema.json"
@@ -504,7 +922,7 @@ async fn capabilities(State(state): State<AppState>, caller: Caller) -> ApiResul
             .unwrap();
             Ok(Json(json!({
                 "version": "1.0.0",
-                "revision": metadata_revision(&stored),
+                "revision": read.revision(&stored),
                 "changeSets": { "version": 1, "previewTtlSeconds": 600, "humanConfirmationRequired": true },
                 "executableChanges": caller.is_owner,
                 "ai": { "inspect": true, "validate": true, "apply": false, "businessData": false, "scripts": false },
@@ -521,11 +939,21 @@ async fn translation_diag(State(state): State<AppState>, caller: Caller) -> ApiR
     let db_state = state.clone();
     state
         .db(move |db| {
-            require_designer(&db_state, db, &caller)?;
-            let registry = load_registry(&db_state, db)?;
-            Ok(Json(
-                json!({ "diagnostics": translation_diagnostics(&registry) }),
-            ))
+            let registry = load_registry(&db_state, db, &caller)?;
+            let read = designer_read(&db_state, db, &caller, &registry)?;
+            let diagnostics: Vec<_> = translation_diagnostics(&registry)
+                .into_iter()
+                .filter(|item| {
+                    registry.all_translations().iter().any(|translation| {
+                        translation.resources.contains_key(&item.key)
+                            && translation
+                                .app
+                                .as_deref()
+                                .is_some_and(|app| read.can_customize(app))
+                    })
+                })
+                .collect();
+            Ok(Json(json!({ "diagnostics": diagnostics })))
         })
         .await
 }
@@ -558,7 +986,13 @@ async fn validate_report(
             if let Some(item) = error
                 && let Some(list) = reported.as_array_mut()
             {
-                list.push(json!({ "path": "/", "code": "metadata", "message": item.error, "severity": "error" }));
+                let message = if caller.is_owner {
+                    item.error.clone()
+                } else {
+                    let visible = visible_strings(&db_state, db, &caller, &candidates, &[]);
+                    caller_visible_message(&item.error, &visible)
+                };
+                list.push(json!({ "path": "/", "code": "metadata", "message": message, "severity": "error" }));
             }
             let layout_invalid = layout.iter().any(|item| item.severity == "error");
             Ok(Json(json!({
@@ -583,8 +1017,8 @@ async fn snapshot(
     let db_state = state.clone();
     state
         .db(move |db| {
-            let registry = load_registry(&db_state, db)?;
-            require_designer(&db_state, db, &caller)?;
+            let registry = load_registry(&db_state, db, &caller)?;
+            let read = designer_read(&db_state, db, &caller, &registry)?;
             let stored = store(&db_state).load(db)?;
             let artifacts: Vec<Value> = stored
                 .iter()
@@ -593,13 +1027,13 @@ async fn snapshot(
                     if query.app.as_ref().is_some_and(|wanted| &app != wanted) {
                         return false;
                     }
-                    require_design(&db_state, db, &caller, &app, false).is_ok()
+                    read.can_customize(&app)
                 })
-                .cloned()
+                .map(safe_artifact)
                 .collect();
             Ok(Json(json!({
-                "revision": metadata_revision(&stored),
-                "apps": registry.loaded_apps().into_iter().filter(|app| query.app.as_ref().is_none_or(|wanted| &app.name == wanted) && require_design(&db_state, db, &caller, &app.name, false).is_ok()).collect::<Vec<_>>(),
+                "revision": read.revision(&stored),
+                "apps": registry.loaded_apps().into_iter().filter(|app| query.app.as_ref().is_none_or(|wanted| &app.name == wanted) && read.can_customize(&app.name)).collect::<Vec<_>>(),
                 "artifacts": artifacts,
             })))
         })
@@ -614,16 +1048,34 @@ async fn validate_change_set(
     let db_state = state.clone();
     state
         .db(move |db| {
+            require_designer(&db_state, db, &caller)?;
             let stored = store(&db_state).load(db)?;
             let allow_scripts = body.get("source").and_then(Value::as_str) == Some("designer");
+            let registry = load_registry(&db_state, db, &caller)?;
+            let read = designer_read(&db_state, db, &caller, &registry)?;
             if let Some(operations) = body.get("operations").and_then(Value::as_array) {
                 for operation in operations {
                     assert_change_operation(&db_state, db, &caller, operation, &stored)?;
                 }
             }
-            let preview = preview_change_set(&stored, &body, allow_scripts && caller.is_owner);
-            if executable_diff(&stored, &preview.candidate_artifacts) && !caller.is_owner {
-                return Err(ApiError::forbidden());
+            let mut preview =
+                preview_change_set_scoped(&stored, &body, allow_scripts, &|artifact| {
+                    read.visible(artifact)
+                });
+            let (visible_errors, hidden_errors) =
+                read.registry_errors(&preview.registry_errors, &preview.candidate_artifacts);
+            if hidden_errors && visible_errors.is_empty() {
+                preview.diagnostics.push(meta::SchemaDiagnostic {
+                    path: "/".into(),
+                    code: "metadata_conflict".into(),
+                    message: "The change conflicts with metadata outside your apps".into(),
+                });
+            }
+            preview.registry_errors = visible_errors;
+            preview.warnings =
+                read.change_set_warnings(preview.warnings, &preview.candidate_artifacts);
+            if owner_only_diff(&stored, &preview.candidate_artifacts) && !caller.is_owner {
+                return Err(refusal(db, &caller, None));
             }
             if !preview.valid {
                 return Ok((
@@ -675,7 +1127,7 @@ async fn apply_change_set(
                             "Preview expired; validate the change set again",
                         ));
                     }
-                    Err(PreviewError::Foreign) => return Err(ApiError::forbidden()),
+                    Err(PreviewError::Foreign) => return Err(refusal(db, &caller, None)),
                 };
             if preview.diff.iter().any(|item| item.high_risk == Some(true))
                 && body.confirm_high_risk != Some(true)
@@ -686,14 +1138,34 @@ async fn apply_change_set(
                 ));
             }
             let stored = store(&db_state).load(db)?;
-            if metadata_revision(&stored) != preview.base_revision {
-                return Err(ApiError::conflict(
+            let registry = load_registry(&db_state, db, &caller)?;
+            let read = designer_read(&db_state, db, &caller, &registry)?;
+            let stale = || {
+                ApiError::conflict(
                     "stale_revision",
                     "Workspace changed; validate the change set again",
-                ));
-            }
-            if executable_diff(&stored, &preview.candidate_artifacts) && !caller.is_owner {
-                return Err(ApiError::forbidden());
+                )
+            };
+            // Any change to the workspace invalidates the preview. A change that only
+            // touches apps the caller may not customize does not: the candidate is
+            // derived again from what is stored now, and refused only if the caller's
+            // own revision moved.
+            let preview = if metadata_revision(&stored) == preview.workspace_revision {
+                preview
+            } else {
+                let allow_scripts =
+                    change_set.get("source").and_then(Value::as_str) == Some("designer");
+                let fresh =
+                    preview_change_set_scoped(&stored, &change_set, allow_scripts, &|artifact| {
+                        read.visible(artifact)
+                    });
+                if !fresh.valid || fresh.base_revision != preview.base_revision {
+                    return Err(stale());
+                }
+                fresh
+            };
+            if owner_only_diff(&stored, &preview.candidate_artifacts) && !caller.is_owner {
+                return Err(refusal(db, &caller, None));
             }
             if let Some(operations) = change_set.get("operations").and_then(Value::as_array) {
                 for operation in operations {
@@ -713,10 +1185,7 @@ async fn apply_change_set(
                         "diff": preview.diff,
                     })))
                 }
-                Err(meta::ApplyError::StaleRevision) => Err(ApiError::conflict(
-                    "stale_revision",
-                    "Workspace changed; validate the change set again",
-                )),
+                Err(meta::ApplyError::StaleRevision) => Err(stale()),
                 Err(_) => Err(ApiError::internal()),
             }
         })
@@ -743,9 +1212,10 @@ async fn create_artifact(
             let kind = artifact.get("kind").and_then(Value::as_str).unwrap_or("");
             let name = artifact.get("name").and_then(Value::as_str).unwrap_or("");
             if kind == "app" && !caller.is_owner {
-                return Err(ApiError::forbidden());
+                return Err(refusal(db, &caller, Some(name)));
             }
             require_design(&db_state, db, &caller, &artifact_app(&artifact), false)?;
+            owner_access(db, &caller, "metadata.create");
             if !meta::ARTIFACT_KINDS.contains(&kind) {
                 return Err(ApiError::invalid(
                     "kind",
@@ -763,6 +1233,15 @@ async fn create_artifact(
                 ));
             }
             let stored = store(&db_state).load(db)?;
+            assert_name_conflicts(
+                &db_state,
+                db,
+                &caller,
+                kind,
+                name,
+                Some(&artifact_app(&artifact)),
+                &stored,
+            )?;
             if stored.iter().any(|item| same_identity(item, &artifact)) {
                 return Err(ApiError::conflict(
                     "exists",
@@ -788,7 +1267,7 @@ async fn upsert_artifact(
     Path((kind, name)): Path<(String, String)>,
     Query(query): Query<ArtifactQuery>,
     Json(body): Json<Value>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Response> {
     let db_state = state.clone();
     state
         .db(move |db| {
@@ -810,6 +1289,12 @@ async fn upsert_artifact(
                     object.insert("model".into(), json!(model));
                 }
             }
+            if !meta::ARTIFACT_KINDS.contains(&kind.as_str()) {
+                return Err(ApiError::invalid(
+                    "kind",
+                    format!("Unsupported kind '{kind}'"),
+                ));
+            }
             assert_placement(&artifact)?;
             if kind == "app"
                 && !caller.is_owner
@@ -818,24 +1303,31 @@ async fn upsert_artifact(
                     .iter()
                     .all(|item| item.get("name").and_then(Value::as_str) != Some(name.as_str()))
             {
-                return Err(ApiError::forbidden());
+                return Err(refusal(db, &caller, Some(name.as_str())));
             }
             require_design(&db_state, db, &caller, &artifact_app(&artifact), false)?;
-            if !meta::ARTIFACT_KINDS.contains(&kind.as_str()) {
-                return Err(ApiError::invalid(
-                    "kind",
-                    format!("Unsupported kind '{kind}'"),
-                ));
-            }
+            owner_access(db, &caller, "metadata.upsert");
             let diagnostics = validate_artifact(&artifact);
             if !diagnostics.is_empty() {
-                return Err(ApiError::new(
+                return Ok((
                     StatusCode::UNPROCESSABLE_ENTITY,
-                    "schema",
-                    "Artifact does not match the metadata schema",
-                ));
+                    Json(json!({
+                        "error": "Artifact does not match the metadata schema",
+                        "diagnostics": diagnostics,
+                    })),
+                )
+                    .into_response());
             }
             let stored = store(&db_state).load(db)?;
+            assert_name_conflicts(
+                &db_state,
+                db,
+                &caller,
+                &kind,
+                &name,
+                Some(&artifact_app(&artifact)),
+                &stored,
+            )?;
             let matches: Vec<&Value> = stored
                 .iter()
                 .filter(|item| {
@@ -849,24 +1341,10 @@ async fn upsert_artifact(
                     format!("Lookup of {kind} '{name}' is ambiguous; name the app and model"),
                 ));
             }
-            if let Some(existing) = stored.iter().find(|item| same_identity(item, &artifact)) {
-                if existing.get("kind").and_then(Value::as_str) != Some(kind.as_str()) {
-                    return Err(ApiError::new(
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        "kind",
-                        format!("Artifact '{name}' cannot change kind"),
-                    ));
-                }
-                if artifact_app(existing) != artifact_app(&artifact) {
-                    return Err(ApiError::new(
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        "app",
-                        format!("Artifact '{name}' cannot move across apps"),
-                    ));
-                }
-                if kind == "app" {
-                    assert_licensed_models(Some(existing), &artifact)?;
-                }
+            if let Some(existing) = stored.iter().find(|item| same_identity(item, &artifact))
+                && kind == "app"
+            {
+                assert_licensed_models(Some(existing), &artifact)?;
             }
             let mut next: Vec<Value> = stored
                 .iter()
@@ -875,7 +1353,7 @@ async fn upsert_artifact(
                 .collect();
             next.push(artifact);
             apply_candidate(&db_state, db, &caller, stored, next)?;
-            Ok(Json(json!({ "ok": true, "errors": [] })))
+            Ok(Json(json!({ "ok": true, "errors": [] })).into_response())
         })
         .await
 }
@@ -892,6 +1370,8 @@ async fn delete_artifact(
             if kind == "app" && name == "system" {
                 return Err(ApiError::invalid("system", "Cannot delete system app"));
             }
+            require_designer(&db_state, db, &caller)?;
+            owner_access(db, &caller, "metadata.delete");
             let stored = store(&db_state).load(db)?;
             let matches: Vec<&Value> = stored
                 .iter()
@@ -906,6 +1386,16 @@ async fn delete_artifact(
                     })
                 })
                 .collect();
+            let requested = query.app.as_deref();
+            // A match the caller may not design is refused before any ambiguity is
+            // reported, so the answer does not reveal what exists elsewhere.
+            if !caller.is_owner
+                && matches
+                    .iter()
+                    .any(|item| !may_design(&db_state, db, &caller, &artifact_app(item)))
+            {
+                return Err(refusal(db, &caller, requested));
+            }
             if matches.len() > 1 {
                 return Err(ApiError::conflict(
                     "ambiguous",
@@ -913,12 +1403,16 @@ async fn delete_artifact(
                 ));
             }
             let Some(existing) = matches.first().copied() else {
-                return Err(ApiError::not_found());
+                return Err(if caller.is_owner {
+                    ApiError::not_found()
+                } else {
+                    refusal(db, &caller, requested)
+                });
             };
-            require_design(&db_state, db, &caller, &artifact_app(existing), false)?;
             if kind == "app" && !caller.is_owner {
-                return Err(ApiError::forbidden());
+                return Err(refusal(db, &caller, Some(&name)));
             }
+            require_design(&db_state, db, &caller, &artifact_app(existing), false)?;
             let existing_id = ArtifactId::of(existing);
             let next: Vec<Value> = stored
                 .iter()
@@ -975,6 +1469,7 @@ async fn put_model(
                 return Err(ApiError::invalid("system", "Cannot modify system models"));
             }
             require_design(&db_state, db, &caller, &app, false)?;
+            owner_access(db, &caller, "metadata.model");
             let layer = body.layer.ok_or_else(|| ApiError::invalid("layer", "layer is required"))?;
             if meta::Layer::parse(&layer).is_none() {
                 return Err(ApiError::invalid("layer", format!("Invalid layer '{layer}'")));
@@ -1061,6 +1556,7 @@ async fn delete_model(
                 return Err(ApiError::invalid("system", "Cannot modify system models"));
             }
             require_design(&db_state, db, &caller, &app, false)?;
+            owner_access(db, &caller, "metadata.model");
             let stored = store(&db_state).load(db)?;
             if stored.iter().any(|artifact| {
                 artifact.get("kind").and_then(Value::as_str) == Some("app")
@@ -1116,9 +1612,12 @@ async fn reload(State(state): State<AppState>, caller: Caller) -> ApiResult<Json
     state
         .db(move |db| {
             if !caller.is_owner {
-                return Err(ApiError::forbidden());
+                return Err(refusal(db, &caller, None));
             }
-            let registry = load_registry(&db_state, db)?;
+            owner_access(db, &caller, "metadata.reload");
+            let registry = store(&db_state)
+                .rebuild(db)
+                .map_err(|errors| ApiError::invalid("metadata", errors[0].error.clone()))?;
             Ok(Json(json!({
                 "ok": true,
                 "apps": registry.loaded_apps(),
@@ -1133,6 +1632,32 @@ struct PurgeBody {
     confirmation: Option<String>,
 }
 
+async fn list_orphans(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Value>> {
+    let db_state = state.clone();
+    state
+        .db(move |db| {
+            if !caller.is_owner {
+                return Err(refusal(db, &caller, None));
+            }
+            if db_state.instance.environment != crate::access::Environment::Dev {
+                return Err(refusal(db, &caller, None));
+            }
+            let orphans: Vec<Value> = crate::data::orphans::list_orphans(db)?
+                .into_iter()
+                .map(|orphan| {
+                    json!({
+                        "name": orphan.name,
+                        "app": orphan.app,
+                        "recordedAt": orphan.recorded_at,
+                        "rowCount": orphan.row_count,
+                    })
+                })
+                .collect();
+            Ok(Json(json!({ "orphans": orphans })))
+        })
+        .await
+}
+
 async fn purge_orphan(
     State(state): State<AppState>,
     caller: Caller,
@@ -1143,29 +1668,39 @@ async fn purge_orphan(
     state
         .db(move |db| {
             if !caller.is_owner {
-                return Err(ApiError::forbidden());
+                return Err(refusal(db, &caller, None));
             }
             if db_state.instance.environment != crate::access::Environment::Dev {
-                return Err(ApiError::forbidden());
+                return Err(refusal(db, &caller, None));
             }
-            if !is_table_ident(&table) || is_protected_table(&table) {
+            if !crate::data::orphans::is_plain_ident(&table) || is_protected_table(&table) {
                 return Err(ApiError::invalid(
                     "framework",
                     "Framework tables cannot be purged",
                 ));
             }
-            let stored = store(&db_state).load(db)?;
+            if body.confirmation.as_deref() != Some(table.as_str()) {
+                return Err(ApiError::invalid(
+                    "confirmation",
+                    format!("Type '{table}' to confirm permanent data deletion"),
+                ));
+            }
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let stored = store(&db_state).load(&tx)?;
             if stored.iter().any(|artifact| {
                 artifact.get("kind").and_then(Value::as_str) == Some("table")
-                    && artifact.get("name").and_then(Value::as_str) == Some(table.as_str())
+                    && artifact
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .is_some_and(|name| name.eq_ignore_ascii_case(&table))
             }) {
                 return Err(ApiError::conflict(
                     "active",
                     "The table is still active metadata and cannot be purged",
                 ));
             }
-            let orphaned: i64 = db.query_row(
-                "SELECT count(*) FROM FW_OrphanTable WHERE name = ?1",
+            let orphaned: i64 = tx.query_row(
+                "SELECT count(*) FROM FW_OrphanTable WHERE name = ?1 COLLATE NOCASE",
                 [&table],
                 |row| row.get(0),
             )?;
@@ -1175,20 +1710,16 @@ async fn purge_orphan(
                     "Only recorded orphan tables can be purged",
                 ));
             }
-            if body.confirmation.as_deref() != Some(table.as_str()) {
-                return Err(ApiError::invalid(
-                    "confirmation",
-                    format!("Type '{table}' to confirm permanent data deletion"),
-                ));
-            }
-            let tx = db.transaction()?;
             let app: Option<String> = tx.query_row(
-                "SELECT app FROM FW_OrphanTable WHERE name = ?1",
+                "SELECT app FROM FW_OrphanTable WHERE name = ?1 COLLATE NOCASE",
                 [&table],
                 |row| row.get(0),
             )?;
-            tx.execute(&format!("DROP TABLE IF EXISTS \"{table}\""), [])?;
-            tx.execute("DELETE FROM FW_OrphanTable WHERE name = ?1", [&table])?;
+            crate::data::orphans::drop_orphan_table(&tx, &table)?;
+            tx.execute(
+                "DELETE FROM FW_OrphanTable WHERE name = ?1 COLLATE NOCASE",
+                [&table],
+            )?;
             tx.execute(
                 "INSERT INTO FW_Audit(account_id, app, operation, revision, outcome) VALUES(?1, ?2, 'metadata.purge', (SELECT revision FROM FW_Revision WHERE id=1), 'success')",
                 rusqlite::params![caller.account_id, app],
@@ -1199,16 +1730,55 @@ async fn purge_orphan(
         .await
 }
 
-fn is_table_ident(name: &str) -> bool {
-    let mut chars = name.chars();
-    matches!(chars.next(), Some(first) if first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+fn is_protected_table(name: &str) -> bool {
+    name.len() >= 3 && name[..3].eq_ignore_ascii_case("fw_")
+        || name.eq_ignore_ascii_case("web_identity")
+        || name.len() >= 7 && name[..7].eq_ignore_ascii_case("sqlite_")
 }
 
-fn is_protected_table(name: &str) -> bool {
-    name.starts_with("FW_")
-        || name.eq_ignore_ascii_case("web_identity")
-        || name.starts_with("sqlite_")
+/// Strings a non-owner may already read: every string inside an artifact in an
+/// app the caller may customize. Names from other apps are never in this set.
+fn visible_strings(
+    state: &AppState,
+    db: &Connection,
+    caller: &Caller,
+    before: &[Value],
+    after: &[Value],
+) -> std::collections::HashSet<String> {
+    fn collect(value: &Value, out: &mut std::collections::HashSet<String>) {
+        match value {
+            Value::String(text) => {
+                out.insert(text.clone());
+            }
+            Value::Array(items) => items.iter().for_each(|item| collect(item, out)),
+            Value::Object(map) => map.values().for_each(|item| collect(item, out)),
+            _ => {}
+        }
+    }
+    let mut out = std::collections::HashSet::new();
+    for artifact in before.iter().chain(after.iter()) {
+        if may_design(state, db, caller, &artifact_app(artifact)) {
+            collect(artifact, &mut out);
+        }
+    }
+    out
+}
+
+/// A validation reason, unchanged when every quoted name in it is one the caller
+/// may already see. Otherwise the reason is replaced: it may name an app or
+/// artifact the caller cannot see, so a generic refusal says nothing more.
+fn caller_visible_message(reason: &str, visible: &std::collections::HashSet<String>) -> String {
+    // Quoted names are the odd parts after splitting on the quote character.
+    let all_visible = reason
+        .split('\'')
+        .enumerate()
+        .filter(|(index, _)| index % 2 == 1)
+        .all(|(_, name)| visible.contains(name));
+    if all_visible {
+        reason.to_string()
+    } else {
+        "The change refers to an app or artifact you cannot change".into()
+    }
 }
 
 fn apply_candidate(
@@ -1218,28 +1788,36 @@ fn apply_candidate(
     before: Vec<Value>,
     after: Vec<Value>,
 ) -> ApiResult<()> {
-    if executable_diff(&before, &after) && !caller.is_owner {
-        return Err(ApiError::forbidden());
+    if owner_only_diff(&before, &after) && !caller.is_owner {
+        return Err(refusal(db, caller, None));
     }
-    meta::build_registry(&after).map_err(|errors| {
-        ApiError::new(
+    if let Err(errors) = meta::build_registry(&after) {
+        let reason = errors
+            .first()
+            .map(|item| item.error.clone())
+            .unwrap_or_else(|| "Invalid metadata".into());
+        let message = if caller.is_owner {
+            reason
+        } else {
+            let visible = visible_strings(state, db, caller, &before, &after);
+            caller_visible_message(&reason, &visible)
+        };
+        return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "metadata",
-            errors
-                .first()
-                .map(|item| item.error.clone())
-                .unwrap_or_else(|| "Invalid metadata".into()),
-        )
-    })?;
+            message,
+        ));
+    }
     let change_set = json!({
         "version": 1,
         "baseRevision": metadata_revision(&before),
         "source": "designer",
-        "operations": []
+        "operations": candidate_operations(&before, &after)
     });
     let preview = meta::ChangeSetPreview {
         valid: true,
         base_revision: metadata_revision(&before),
+        workspace_revision: metadata_revision(&before),
         next_revision: metadata_revision(&after),
         diagnostics: vec![],
         registry_errors: vec![],
@@ -1256,6 +1834,11 @@ fn apply_candidate(
                 "stale_revision",
                 "Workspace changed; validate the change set again",
             ),
+            // A stored orphan table that no longer fits the artifact: the message
+            // names the table, the reason and the fix.
+            meta::ApplyError::Hook(refusal) if refusal.conflict => {
+                ApiError::conflict("orphan", refusal.message)
+            }
             _ => ApiError::internal(),
         })?;
     Ok(())
@@ -1276,7 +1859,10 @@ fn artifact_diff(before: &[Value], after: &[Value]) -> Vec<meta::ArtifactDiff> {
                 kind: id.kind.clone(),
                 name: id.name.clone(),
                 high_risk: Some(
-                    id.kind == "table" || id.kind == "app" || is_executable_kind(&id.kind),
+                    id.kind == "table"
+                        || id.kind == "app"
+                        || is_executable_kind(&id.kind)
+                        || is_security_kind(&id.kind),
                 ),
                 before: Some(json!({ "app": id.app, "model": id.model })),
                 after: None,
@@ -1295,13 +1881,70 @@ fn artifact_diff(before: &[Value], after: &[Value]) -> Vec<meta::ArtifactDiff> {
                 op: "create".into(),
                 kind: id.kind.clone(),
                 name: id.name.clone(),
-                high_risk: Some(is_executable_kind(&id.kind)),
+                high_risk: Some(is_executable_kind(&id.kind) || is_security_kind(&id.kind)),
                 before: None,
+                after: Some(json!({ "app": id.app, "model": id.model })),
+            });
+        } else if let Some(previous) = before
+            .iter()
+            .find(|item| ArtifactId::of(item).as_ref() == Some(&id))
+            && previous != artifact
+        {
+            diff.push(meta::ArtifactDiff {
+                op: "update".into(),
+                kind: id.kind.clone(),
+                name: id.name.clone(),
+                high_risk: Some(is_executable_kind(&id.kind) || is_security_kind(&id.kind)),
+                before: Some(json!({ "app": id.app, "model": id.model })),
                 after: Some(json!({ "app": id.app, "model": id.model })),
             });
         }
     }
     diff
+}
+
+fn candidate_operations(before: &[Value], after: &[Value]) -> Vec<Value> {
+    let mut operations = Vec::new();
+    for artifact in before {
+        let Some(id) = ArtifactId::of(artifact) else {
+            continue;
+        };
+        if !after
+            .iter()
+            .any(|item| ArtifactId::of(item).as_ref() == Some(&id))
+        {
+            operations.push(json!({
+                "op": "delete",
+                "kind": id.kind,
+                "name": id.name,
+                "artifact": artifact,
+            }));
+        }
+    }
+    for artifact in after {
+        let Some(id) = ArtifactId::of(artifact) else {
+            continue;
+        };
+        let previous = before
+            .iter()
+            .find(|item| ArtifactId::of(item).as_ref() == Some(&id));
+        match previous {
+            None => operations.push(json!({
+                "op": "upsert",
+                "kind": id.kind,
+                "name": id.name,
+                "artifact": artifact,
+            })),
+            Some(previous) if previous != artifact => operations.push(json!({
+                "op": "update",
+                "kind": id.kind,
+                "name": id.name,
+                "artifact": artifact,
+            })),
+            _ => {}
+        }
+    }
+    operations
 }
 
 fn schema_effects(before: &[Value], after: &[Value]) -> Vec<meta::SchemaEffect> {
@@ -1338,4 +1981,38 @@ fn schema_effects(before: &[Value], after: &[Value]) -> Vec<meta::SchemaEffect> 
         }
     }
     effects
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registry_errors_hide_other_apps_for_customizers() {
+        let read = DesignerRead {
+            owner: false,
+            customize: HashSet::from(["sales".to_string()]),
+            references: HashSet::new(),
+        };
+        let artifacts = vec![
+            json!({"kind":"form","name":"SALES_Form","app":"sales"}),
+            json!({"kind":"form","name":"HR_Form","app":"hr"}),
+        ];
+        let errors = vec![
+            meta::RegistryError {
+                kind: "form".into(),
+                name: "HR_Form".into(),
+                error: "hidden".into(),
+            },
+            meta::RegistryError {
+                kind: "form".into(),
+                name: "SALES_Form".into(),
+                error: "visible".into(),
+            },
+        ];
+        let (visible, hidden) = read.registry_errors(&errors, &artifacts);
+        assert!(hidden);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].error, "visible");
+    }
 }

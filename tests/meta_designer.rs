@@ -11,6 +11,13 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use tower::ServiceExt;
 
+/// The instance owner exists as an enabled account, as on every real instance.
+/// The route gate checks the account and the owner row before any handler runs.
+const OWNER_SEED: &str =
+    "INSERT INTO FW_Account(id, email, display_name) VALUES(1,'owner@example.test','Owner');
+     INSERT INTO FW_InstanceOwner(id, account_id) VALUES(1,1);
+     INSERT INTO FW_AuthConfig(id, owner_email) VALUES(1,'owner@example.test');";
+
 const ORIGIN: &str = "https://forms.example.test";
 
 fn owner() -> Caller {
@@ -51,7 +58,10 @@ fn harness(environment: &str) -> Harness {
         environment,
         origin: ORIGIN,
     };
-    let db = schema::initialize(&dir.join("web.db"), instance, |_| Ok(())).unwrap();
+    let db = schema::initialize(&dir.join("web.db"), instance, |tx| {
+        tx.execute_batch(OWNER_SEED)
+    })
+    .unwrap();
     let env = match environment {
         "UAT" => Environment::Uat,
         "PROD" => Environment::Prod,
@@ -69,13 +79,14 @@ fn harness(environment: &str) -> Harness {
     }
 }
 
-async fn send(
+async fn send_full(
     app: &axum::Router,
     method: &str,
     path: &str,
     caller: Option<Caller>,
     body: Option<Value>,
-) -> (StatusCode, Value) {
+    extra: &[(&str, &str)],
+) -> (StatusCode, Value, axum::http::HeaderMap) {
     let mut builder = Request::builder()
         .method(method)
         .uri(path)
@@ -84,6 +95,9 @@ async fn send(
         builder = builder
             .header("origin", ORIGIN)
             .header("content-type", "application/json");
+    }
+    for (key, value) in extra {
+        builder = builder.header(*key, *value);
     }
     let request_body = body
         .map(|value| Body::from(value.to_string()))
@@ -94,6 +108,7 @@ async fn send(
     }
     let response = app.clone().oneshot(request).await.unwrap();
     let status = response.status();
+    let headers = response.headers().clone();
     let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
         .await
         .unwrap();
@@ -102,6 +117,17 @@ async fn send(
     } else {
         serde_json::from_slice(&bytes).unwrap_or(Value::Null)
     };
+    (status, value, headers)
+}
+
+async fn send(
+    app: &axum::Router,
+    method: &str,
+    path: &str,
+    caller: Option<Caller>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let (status, value, _) = send_full(app, method, path, caller, body, &[]).await;
     (status, value)
 }
 
@@ -243,6 +269,183 @@ async fn uat_refuses_direct_edits() {
         "/api/designer/artifacts",
         Some(owner()),
         Some(sales_app()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn unauthorized_missing_and_present_artifacts_share_one_refusal() {
+    let h = harness("DEV");
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(sales_app()),
+    )
+    .await;
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(sales_table()),
+    )
+    .await;
+    let (present_get, _) = send(
+        &h.app,
+        "GET",
+        "/api/designer/customization/table/SALES_Customer",
+        Some(member()),
+        None,
+    )
+    .await;
+    let (missing_get, _) = send(
+        &h.app,
+        "GET",
+        "/api/designer/customization/table/SALES_Missing",
+        Some(member()),
+        None,
+    )
+    .await;
+    assert_eq!(present_get, StatusCode::FORBIDDEN);
+    assert_eq!(missing_get, present_get);
+
+    let (present_delete, _) = send(
+        &h.app,
+        "DELETE",
+        "/api/designer/artifacts/table/SALES_Customer",
+        Some(member()),
+        None,
+    )
+    .await;
+    let (missing_delete, _) = send(
+        &h.app,
+        "DELETE",
+        "/api/designer/artifacts/table/SALES_Missing",
+        Some(member()),
+        None,
+    )
+    .await;
+    assert_eq!(present_delete, StatusCode::FORBIDDEN);
+    assert_eq!(missing_delete, present_delete);
+}
+
+#[tokio::test]
+async fn owner_can_read_uat_metadata_and_reload_rebuilds() {
+    let h = harness("DEV");
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(sales_app()),
+    )
+    .await;
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(sales_table()),
+    )
+    .await;
+    let db = rusqlite::Connection::open(h.dir.join("web.db")).unwrap();
+    db.execute(
+        "INSERT INTO FW_Artifact(kind, name, app, model, layer, json) VALUES('table','SALES_Order','sales','Custom','CUS', ?1)",
+        [json!({"kind":"table","name":"SALES_Order","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"}]}).to_string()],
+    )
+    .unwrap();
+    let (_, before) = send(&h.app, "GET", "/api/designer/catalog", Some(owner()), None).await;
+    assert!(
+        before["catalog"]["tables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["name"] != "SALES_Order")
+    );
+    let (status, reload) = send(
+        &h.app,
+        "POST",
+        "/api/designer/reload",
+        Some(owner()),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reload}");
+    let (_, after) = send(&h.app, "GET", "/api/designer/catalog", Some(owner()), None).await;
+    assert!(
+        after["catalog"]["tables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["name"] == "SALES_Order"),
+        "{after}"
+    );
+
+    let uat = harness("UAT");
+    let db = rusqlite::Connection::open(uat.dir.join("web.db")).unwrap();
+    db.execute(
+        "INSERT INTO FW_Artifact(kind, name, app, model, layer, json) VALUES('app','sales','sales','',NULL, ?1)",
+        [sales_app().to_string()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO FW_Artifact(kind, name, app, model, layer, json) VALUES('table','SALES_Customer','sales','Custom','CUS', ?1)",
+        [sales_table().to_string()],
+    )
+    .unwrap();
+    let (status, _) = send(
+        &uat.app,
+        "POST",
+        "/api/designer/reload",
+        Some(owner()),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, listed) = send(
+        &uat.app,
+        "GET",
+        "/api/designer/artifacts",
+        Some(owner()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert!(
+        listed["artifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["name"] == "SALES_Customer"),
+        "{listed}"
+    );
+    let (status, catalog) = send(
+        &uat.app,
+        "GET",
+        "/api/designer/catalog?app=sales",
+        Some(owner()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{catalog}");
+    let (status, snapshot) = send(
+        &uat.app,
+        "GET",
+        "/api/designer/snapshot",
+        Some(owner()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{snapshot}");
+    let (status, _) = send(
+        &uat.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"table","name":"SALES_Note","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"}]})),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
@@ -476,6 +679,138 @@ async fn invalid_artifact_returns_422_and_keeps_registry() {
     assert!(catalog["catalog"]["tables"].as_array().unwrap().is_empty());
 }
 
+#[tokio::test]
+async fn panicking_apply_hook_rolls_back_and_later_requests_succeed() {
+    let dir =
+        std::env::temp_dir().join(format!("formalys-meta-{:032x}", getrandom::u64().unwrap()));
+    std::fs::create_dir(&dir).unwrap();
+    let instance = schema::Instance {
+        name: "test",
+        environment: "DEV",
+        origin: ORIGIN,
+    };
+    let db = schema::initialize(&dir.join("web.db"), instance, |tx| {
+        tx.execute_batch(OWNER_SEED)
+    })
+    .unwrap();
+    let state = AppState::new(
+        InstanceInfo {
+            name: "test".into(),
+            environment: Environment::Dev,
+            origin: ORIGIN.into(),
+            state_dir: dir.clone(),
+        },
+        db,
+    );
+    let panicked: Result<(), _> = state
+        .db(|db| {
+            db.execute_batch("BEGIN IMMEDIATE")?;
+            db.execute(
+                "INSERT INTO FW_Artifact(kind, name, app, model, layer, json) VALUES('app','sales','sales','',NULL,'{}')",
+                [],
+            )?;
+            panic!("writer panic");
+            #[allow(unreachable_code)]
+            Ok(())
+        })
+        .await;
+    assert!(panicked.is_err());
+    let count = state
+        .db(|db| {
+            db.execute_batch("BEGIN IMMEDIATE")?;
+            let count: i64 =
+                db.query_row("SELECT count(*) FROM FW_Artifact", [], |row| row.get(0))?;
+            db.execute_batch("COMMIT")?;
+            Ok(count)
+        })
+        .await
+        .expect("later request should succeed");
+    assert_eq!(count, 0);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn designer_etag_empty_304_and_put_diagnostics() {
+    let h = harness("DEV");
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(sales_app()),
+    )
+    .await;
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(sales_table()),
+    )
+    .await;
+    let (status, listed, headers) = send_full(
+        &h.app,
+        "GET",
+        "/api/designer/artifacts",
+        Some(owner()),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let etag = headers.get("etag").unwrap().to_str().unwrap().to_string();
+    let (status, body, _) = send_full(
+        &h.app,
+        "GET",
+        "/api/designer/artifacts",
+        Some(owner()),
+        None,
+        &[("if-none-match", etag.as_str())],
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    assert_eq!(body, Value::Null);
+
+    let (status, catalog, cat_headers) = send_full(
+        &h.app,
+        "GET",
+        "/api/designer/catalog",
+        Some(owner()),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{catalog}");
+    let cat_etag = cat_headers
+        .get("etag")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let (status, body, _) = send_full(
+        &h.app,
+        "GET",
+        "/api/designer/catalog",
+        Some(owner()),
+        None,
+        &[("if-none-match", cat_etag.as_str())],
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    assert_eq!(body, Value::Null);
+
+    let (status, body) = send(
+        &h.app,
+        "PUT",
+        "/api/designer/artifacts/table/SALES_Customer",
+        Some(owner()),
+        Some(json!({"kind":"table","name":"SALES_Customer","app":"sales","model":"Custom","fields":[{"name":"status","type":"enum","enumName":""}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.get("diagnostics").is_some(), "{body}");
+}
+
 struct FailHook;
 impl ApplyHook for FailHook {
     fn apply(
@@ -483,8 +818,8 @@ impl ApplyHook for FailHook {
         _tx: &Transaction<'_>,
         _before: &Registry,
         _after: &Registry,
-    ) -> Result<(), String> {
-        Err("interrupted".into())
+    ) -> Result<(), formalys::meta::HookRefusal> {
+        Err("interrupted".to_string().into())
     }
 }
 
@@ -508,8 +843,14 @@ async fn interrupted_apply_leaves_metadata_revision_and_audit_unchanged() {
     let artifacts_before: i64 = before
         .query_row("SELECT count(*) FROM FW_Artifact", [], |row| row.get(0))
         .unwrap();
+    // Owner access rows are written before the attempt; only metadata.apply
+    // rows record a change, so that is what must stay unchanged.
     let audit_before: i64 = before
-        .query_row("SELECT count(*) FROM FW_Audit", [], |row| row.get(0))
+        .query_row(
+            "SELECT count(*) FROM FW_Audit WHERE operation = 'metadata.apply'",
+            [],
+            |row| row.get(0),
+        )
         .unwrap();
     let change_audit_before: i64 = before
         .query_row("SELECT count(*) FROM FW_ChangeSetAudit", [], |row| {
@@ -535,7 +876,11 @@ async fn interrupted_apply_leaves_metadata_revision_and_audit_unchanged() {
         .query_row("SELECT count(*) FROM FW_Artifact", [], |row| row.get(0))
         .unwrap();
     let audit_after: i64 = after
-        .query_row("SELECT count(*) FROM FW_Audit", [], |row| row.get(0))
+        .query_row(
+            "SELECT count(*) FROM FW_Audit WHERE operation = 'metadata.apply'",
+            [],
+            |row| row.get(0),
+        )
         .unwrap();
     let change_audit_after: i64 = after
         .query_row("SELECT count(*) FROM FW_ChangeSetAudit", [], |row| {
@@ -591,16 +936,14 @@ async fn preview_cap_is_three_per_account() {
     .await;
     assert_eq!(status, StatusCode::GONE);
     for preview_id in &ids[1..] {
-        let (status, body) = send(
-            &h.app,
-            "POST",
-            "/api/designer/change-sets/apply",
-            Some(owner()),
-            Some(json!({"previewId": preview_id, "confirmation": false})),
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        store_for(&h.dir)
+            .peek_preview(preview_id, 1)
+            .expect("remaining previews must still belong to the owner");
     }
+    assert!(
+        store_for(&h.dir).peek_preview(&ids[1], 2).is_err(),
+        "another account must not read the owner's preview"
+    );
 }
 
 #[tokio::test]
@@ -760,4 +1103,412 @@ async fn model_put_and_artifact_move_rules() {
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn designer_audit_records_updates_and_redacts_secrets() {
+    let h = harness("DEV");
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(sales_app()),
+    )
+    .await;
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"table","name":"SALES_Account","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"},{"name":"passwordHash","type":"string"}],"indexes":[{"name":"SALES_AccountSecret","fields":["passwordHash"]}]})),
+    )
+    .await;
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"function","name":"SALES_Fn","app":"sales","model":"Custom","layer":"CUS","code":"return 1;"})),
+    )
+    .await;
+    let (status, body) = send(
+        &h.app,
+        "PUT",
+        "/api/designer/artifacts/function/SALES_Fn",
+        Some(owner()),
+        Some(json!({"kind":"function","name":"SALES_Fn","app":"sales","model":"Custom","layer":"CUS","code":"return 2;"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let db = rusqlite::Connection::open(h.dir.join("web.db")).unwrap();
+    let (app, change_set): (Option<String>, String) = db
+        .query_row(
+            "SELECT a.app, c.change_set_json FROM FW_Audit a JOIN FW_ChangeSetAudit c ON c.account_id = a.account_id WHERE a.operation = 'metadata.apply' ORDER BY c.id DESC LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(app.as_deref(), Some("sales"));
+    assert!(
+        change_set.contains("\"op\":\"update\"") || change_set.contains("update"),
+        "{change_set}"
+    );
+    assert!(!change_set.contains("return 2;"), "{change_set}");
+    assert!(change_set.contains("sha256"), "{change_set}");
+
+    let (_, snapshot) = send(&h.app, "GET", "/api/designer/snapshot", Some(owner()), None).await;
+    let table = snapshot["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["name"] == "SALES_Account")
+        .unwrap();
+    assert!(
+        table["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|field| field["name"] != "passwordHash"),
+        "{table}"
+    );
+    assert!(
+        table["indexes"]
+            .as_array()
+            .is_none_or(|indexes| indexes.is_empty()),
+        "{table}"
+    );
+
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"translation","name":"SALES_En","app":"sales","model":"Custom","layer":"CUS","locale":"en","resources":{"code":"Keep me","table.SALES_Account.label":"Account"}})),
+    )
+    .await;
+    let translation_audit: String = db
+        .query_row(
+            "SELECT change_set_json FROM FW_ChangeSetAudit ORDER BY id DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(translation_audit.contains("Keep me"), "{translation_audit}");
+
+    let denied_before: i64 = db
+        .query_row(
+            "SELECT count(*) FROM FW_Audit WHERE outcome = 'denied'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let (status, _) = send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(member()),
+        Some(sales_table()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let denied_after: i64 = db
+        .query_row(
+            "SELECT count(*) FROM FW_Audit WHERE outcome = 'denied'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(denied_after > denied_before);
+
+    let owner_reads: i64 = db
+        .query_row(
+            "SELECT count(*) FROM FW_Audit WHERE outcome = 'success' AND operation LIKE 'metadata.read%'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(owner_reads > 0);
+}
+
+#[tokio::test]
+async fn apply_rebuilds_stale_before_snapshot_and_purge_is_case_insensitive() {
+    let h = harness("DEV");
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(sales_app()),
+    )
+    .await;
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(sales_table()),
+    )
+    .await;
+    let db_path = h.dir.join("web.db");
+    let mut db = rusqlite::Connection::open(&db_path).unwrap();
+    db.execute(
+        "INSERT INTO FW_Artifact(kind, name, app, model, layer, json) VALUES('table','SALES_Order','sales','Custom','CUS', ?1)",
+        [json!({"kind":"table","name":"SALES_Order","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"}]}).to_string()],
+    )
+    .unwrap();
+    let stored = store_for(&h.dir).load(&db).unwrap();
+    let change = json!({
+        "version": 1,
+        "baseRevision": formalys::meta::metadata_revision(&stored),
+        "source": "designer",
+        "operations": [{"op":"upsert","kind":"table","name":"SALES_Note","artifact":{"kind":"table","name":"SALES_Note","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"}]}}]
+    });
+    let preview = formalys::meta::preview_change_set(&stored, &change, true);
+    assert!(preview.valid, "{:?}", preview.registry_errors);
+    struct BeforeHook;
+    impl ApplyHook for BeforeHook {
+        fn apply(
+            &self,
+            _tx: &Transaction<'_>,
+            before: &Registry,
+            _after: &Registry,
+        ) -> Result<(), formalys::meta::HookRefusal> {
+            if before.table("SALES_Order").is_none() {
+                return Err("stale before snapshot".to_string().into());
+            }
+            Ok(())
+        }
+    }
+    store_for(&h.dir).register_hook(Arc::new(BeforeHook));
+    store_for(&h.dir)
+        .apply(&mut db, 1, "designer", &change, &preview)
+        .expect("apply should rebuild before from stored artifacts");
+    let stale = store_for(&h.dir).apply(&mut db, 1, "designer", &change, &preview);
+    assert!(
+        matches!(stale, Err(formalys::meta::ApplyError::StaleRevision)),
+        "{stale:?}"
+    );
+
+    send(
+        &h.app,
+        "DELETE",
+        "/api/designer/artifacts/table/SALES_Customer",
+        Some(owner()),
+        None,
+    )
+    .await;
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/designer/orphans/fw_account/purge",
+        Some(owner()),
+        Some(json!({"confirmation":"fw_account"})),
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK, "{body}");
+    let accounts: i64 = db
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='FW_Account'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(accounts, 1);
+
+    let (status, listed) = send(&h.app, "GET", "/api/designer/orphans", Some(owner()), None).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert!(
+        listed["orphans"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["name"] == "SALES_Customer" && item["app"] == "sales"),
+        "{listed}"
+    );
+}
+
+fn audit_outcome_count(dir: &std::path::Path, account_id: i64, outcome: &str) -> i64 {
+    rusqlite::Connection::open(dir.join("web.db"))
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM FW_Audit WHERE account_id = ?1 AND outcome = ?2",
+            rusqlite::params![account_id, outcome],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+fn audit_count(dir: &std::path::Path, account_id: i64, operation: &str, outcome: &str) -> i64 {
+    rusqlite::Connection::open(dir.join("web.db"))
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM FW_Audit WHERE account_id = ?1 AND operation = ?2 AND outcome = ?3",
+            rusqlite::params![account_id, operation, outcome],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+#[tokio::test]
+async fn refusals_and_owner_access_are_audited_once_per_request() {
+    let h = harness("DEV");
+    for artifact in [sales_app(), sales_table()] {
+        let (status, body) = send(
+            &h.app,
+            "POST",
+            "/api/designer/artifacts",
+            Some(owner()),
+            Some(artifact),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+
+    // A member with no grants is refused once, however many apps and artifacts exist.
+    // The route gate refuses before the handler runs and writes that one row, so
+    // the count is by outcome: the designer adds no second row for the same request.
+    let denied_before = audit_outcome_count(&h.dir, 2, "denied");
+    let (status, body) = send(
+        &h.app,
+        "GET",
+        "/api/designer/artifacts",
+        Some(member()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(audit_outcome_count(&h.dir, 2, "denied") - denied_before, 1);
+
+    // The owner's read and write are each recorded once.
+    let read_before = audit_count(&h.dir, 1, "metadata.read", "success");
+    let (status, body) = send(
+        &h.app,
+        "GET",
+        "/api/designer/artifacts",
+        Some(owner()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        audit_count(&h.dir, 1, "metadata.read", "success") - read_before,
+        1
+    );
+    let create_before = audit_count(&h.dir, 1, "metadata.create", "success");
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"table","name":"SALES_Other","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(
+        audit_count(&h.dir, 1, "metadata.create", "success") - create_before,
+        1
+    );
+
+    // A forbidden catalog scope is audited, not returned silently.
+    // The route gate refuses before the handler runs and writes that one row, so
+    // the count is by outcome: the designer adds no second row for the same request.
+    let denied_before = audit_outcome_count(&h.dir, 2, "denied");
+    let (status, _) = send(
+        &h.app,
+        "GET",
+        "/api/designer/catalog?app=sales",
+        Some(member()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(audit_outcome_count(&h.dir, 2, "denied") - denied_before, 1);
+}
+
+#[tokio::test]
+async fn every_request_starts_outside_a_transaction() {
+    let dir = std::env::temp_dir().join(format!(
+        "formalys-meta-tx-{:032x}",
+        getrandom::u64().unwrap()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let instance = schema::Instance {
+        name: "test",
+        environment: "DEV",
+        origin: ORIGIN,
+    };
+    let db = schema::initialize(&dir.join("web.db"), instance, |tx| {
+        tx.execute_batch(OWNER_SEED)
+    })
+    .unwrap();
+    let info = InstanceInfo {
+        name: "test".into(),
+        environment: Environment::Dev,
+        origin: ORIGIN.into(),
+        state_dir: dir.clone(),
+    };
+    let state = AppState::new(info, db);
+    // A request that leaves a transaction open, as after a failed ROLLBACK.
+    state
+        .db(|db| {
+            db.execute_batch("BEGIN")
+                .map_err(|_| formalys::http::error::ApiError::internal())
+        })
+        .await
+        .unwrap();
+    let autocommit = state.db(|db| Ok(db.is_autocommit())).await.unwrap();
+    assert!(
+        autocommit,
+        "the next request must not run inside a transaction"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn designer_responses_are_never_stored_by_shared_caches() {
+    let h = harness("DEV");
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(sales_app()),
+    )
+    .await;
+    let (status, _, headers) = send_full(
+        &h.app,
+        "GET",
+        "/api/designer/artifacts",
+        Some(owner()),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers.get("cache-control").unwrap(), "no-store");
+    let etag = headers.get("etag").unwrap().to_str().unwrap().to_string();
+    let (status, _, headers) = send_full(
+        &h.app,
+        "GET",
+        "/api/designer/artifacts",
+        Some(owner()),
+        None,
+        &[("if-none-match", etag.as_str())],
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    assert_eq!(headers.get("cache-control").unwrap(), "no-store");
+    let (status, _, headers) = send_full(
+        &h.app,
+        "GET",
+        "/api/designer/artifacts",
+        Some(member()),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(headers.get("cache-control").unwrap(), "no-store");
 }

@@ -65,6 +65,10 @@ pub struct ChangeSetPreview {
     pub diff: Vec<ArtifactDiff>,
     pub schema_effects: Vec<SchemaEffect>,
     pub destructive: bool,
+    /// Revision of the whole workspace when the preview was made. The apply
+    /// step checks it, so a change made elsewhere cannot be overwritten.
+    #[serde(skip)]
+    pub workspace_revision: String,
     #[serde(skip)]
     pub candidate_artifacts: Vec<Value>,
 }
@@ -87,6 +91,17 @@ fn canonical(value: &Value) -> Value {
 
 fn canonical_json(value: &Value) -> String {
     serde_json::to_string(&canonical(value)).unwrap_or_default()
+}
+
+/// Revision of the artifacts a caller may see. Callers see only their own
+/// revision, so a change to another app does not show up for them.
+pub fn scoped_revision(artifacts: &[Value], visible: &dyn Fn(&Value) -> bool) -> String {
+    let visible: Vec<Value> = artifacts
+        .iter()
+        .filter(|artifact| visible(artifact))
+        .cloned()
+        .collect();
+    metadata_revision(&visible)
 }
 
 /// SHA-256 of artifacts ordered by kind:name, with object keys sorted.
@@ -134,8 +149,21 @@ pub fn preview_change_set(
     change_set: &Value,
     allow_scripts: bool,
 ) -> ChangeSetPreview {
+    preview_change_set_scoped(current, change_set, allow_scripts, &|_| true)
+}
+
+/// As [`preview_change_set`], with revisions covering only the artifacts that
+/// `visible` accepts. The base revision check and the returned revisions use
+/// that scope; the workspace revision still covers everything.
+pub fn preview_change_set_scoped(
+    current: &[Value],
+    change_set: &Value,
+    allow_scripts: bool,
+    visible: &dyn Fn(&Value) -> bool,
+) -> ChangeSetPreview {
     let current: Vec<Value> = current.to_vec();
-    let base_revision = metadata_revision(&current);
+    let workspace_revision = metadata_revision(&current);
+    let base_revision = scoped_revision(&current, visible);
     let mut diagnostics = validate_change_set(change_set);
     let parsed: Result<ChangeSet, _> = serde_json::from_value(change_set.clone());
     let Ok(change_set) = parsed else {
@@ -149,6 +177,7 @@ pub fn preview_change_set(
             diff: Vec::new(),
             schema_effects: Vec::new(),
             destructive: false,
+            workspace_revision,
             candidate_artifacts: current,
         };
     };
@@ -383,8 +412,9 @@ pub fn preview_change_set(
     } else {
         Vec::new()
     };
-    let next_revision = metadata_revision(&working);
+    let next_revision = scoped_revision(&working, visible);
     ChangeSetPreview {
+        workspace_revision,
         valid: diagnostics.is_empty() && registry_errors.is_empty(),
         base_revision,
         next_revision,
