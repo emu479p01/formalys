@@ -374,6 +374,55 @@ async fn create_conflicts_outside_the_callers_apps_look_like_refusals() {
 }
 
 #[tokio::test]
+async fn ambiguity_outside_the_callers_apps_looks_like_a_missing_target() {
+    let h = harness();
+    seed_two_apps(&h).await;
+    for artifact in [
+        json!({"kind":"app","name":"ops","models":[{"name":"Base","layer":"DEV"},{"name":"Ext","layer":"CUS"}]}),
+        json!({"kind":"table","name":"OPS_Thing","app":"ops","model":"Base","layer":"DEV","fields":[{"name":"x","type":"string"}]}),
+        json!({"kind":"table","name":"OPS_Thing","app":"ops","model":"Ext","layer":"CUS","fields":[{"name":"x","type":"string"}]}),
+    ] {
+        let (status, body) = send(
+            &h.app,
+            "POST",
+            "/api/designer/artifacts",
+            owner(),
+            Some(artifact),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+    let (status, body) = send(
+        &h.app,
+        "GET",
+        "/api/designer/customization/table/OPS_Thing",
+        owner(),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "owner sees the ambiguity: {body}"
+    );
+
+    let mut answers = Vec::new();
+    for (method, path) in [
+        ("GET", "/api/designer/customization/table/OPS_Thing"),
+        ("GET", "/api/designer/customization/table/OPS_Missing"),
+        ("DELETE", "/api/designer/artifacts/table/OPS_Thing"),
+        ("DELETE", "/api/designer/artifacts/table/OPS_Missing"),
+    ] {
+        answers.push(send(&h.app, method, path, customizer(), None).await);
+    }
+    for (status, body) in &answers {
+        assert_eq!(*status, StatusCode::FORBIDDEN, "{body}");
+    }
+    assert_eq!(answers[0], answers[1]);
+    assert_eq!(answers[2], answers[3]);
+}
+
+#[tokio::test]
 async fn customization_warnings_are_scoped_to_customized_apps() {
     let h = harness();
     seed_two_apps(&h).await;

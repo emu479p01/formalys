@@ -806,28 +806,37 @@ async fn customization(
             if matches!(lookup, Ok(None)) && query.app.is_some() {
                 lookup = registry.resolve_lookup(&kind, &name, None, query.model.as_deref());
             }
+            let requested = query.app.as_deref();
             let target_app = match lookup {
                 Ok(Some(artifact)) => artifact_app(artifact),
                 Ok(None) => {
                     return Err(if caller.is_owner {
                         ApiError::not_found()
                     } else {
-                        ApiError::forbidden()
+                        refusal(db, &caller, requested)
                     });
                 }
                 Err(message) => {
+                    // Ambiguity is shown only when every match is visible to the caller.
+                    let hidden = registry
+                        .lookup_matches(&kind, &name, None, query.model.as_deref())
+                        .iter()
+                        .any(|item| !read.can_reference(&artifact_app(item)));
+                    if !caller.is_owner && hidden {
+                        return Err(refusal(db, &caller, requested));
+                    }
                     return Err(ApiError::conflict("ambiguous", message));
                 }
             };
             if let Some(source) = &query.app {
                 if !read.can_customize(source) {
-                    return Err(ApiError::forbidden());
+                    return Err(refusal(db, &caller, Some(source)));
                 }
                 if source != &target_app && !registry.app_depends_on(source, &target_app) {
-                    return Err(ApiError::forbidden());
+                    return Err(refusal(db, &caller, Some(source)));
                 }
             } else if !read.can_customize(&target_app) {
-                return Err(ApiError::forbidden());
+                return Err(refusal(db, &caller, None));
             }
             let reference_only = !read.can_customize(&target_app);
             let effective = match kind.as_str() {
@@ -1330,6 +1339,16 @@ async fn delete_artifact(
                     })
                 })
                 .collect();
+            let requested = query.app.as_deref();
+            // A match the caller may not design is refused before any ambiguity is
+            // reported, so the answer does not reveal what exists elsewhere.
+            if !caller.is_owner
+                && matches
+                    .iter()
+                    .any(|item| !may_design(&db_state, db, &caller, &artifact_app(item)))
+            {
+                return Err(refusal(db, &caller, requested));
+            }
             if matches.len() > 1 {
                 return Err(ApiError::conflict(
                     "ambiguous",
@@ -1340,13 +1359,13 @@ async fn delete_artifact(
                 return Err(if caller.is_owner {
                     ApiError::not_found()
                 } else {
-                    ApiError::forbidden()
+                    refusal(db, &caller, requested)
                 });
             };
-            require_design(&db_state, db, &caller, &artifact_app(existing), false)?;
             if kind == "app" && !caller.is_owner {
-                return Err(ApiError::forbidden());
+                return Err(refusal(db, &caller, Some(&name)));
             }
+            require_design(&db_state, db, &caller, &artifact_app(existing), false)?;
             let existing_id = ArtifactId::of(existing);
             let next: Vec<Value> = stored
                 .iter()
