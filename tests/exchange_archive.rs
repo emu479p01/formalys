@@ -493,3 +493,148 @@ async fn interrupted_jobs_recover_at_start_not_on_a_request() {
     }
     assert!(recovered, "start_background recovers the interrupted job");
 }
+
+// ---- Time zones with daylight saving time (P7 item 5 of round 2) ----
+
+fn schedule_policy(
+    timezone: &str,
+    schedule: &str,
+    weekday: i64,
+) -> formalys::data::archive::Policy {
+    formalys::data::archive::Policy {
+        entity: "SALES_OrderEntity".into(),
+        enabled: true,
+        business_date_field: "orderDate".into(),
+        age_days: 30,
+        batch_size: 100,
+        include_attachments: false,
+        schedule: schedule.into(),
+        weekday,
+        timezone: timezone.into(),
+    }
+}
+
+/// The instants at which the policy ran, for scheduler passes every 30 minutes.
+fn passes_and_runs(
+    policy: &formalys::data::archive::Policy,
+    start: i64,
+    half_hours: i64,
+) -> (Vec<i64>, Vec<i64>) {
+    let mut last = None;
+    let (mut passes, mut runs) = (Vec::new(), Vec::new());
+    for step in 0..half_hours {
+        let now = start + step * 1800;
+        passes.push(now);
+        if formalys::data::archive::run_due(policy, last, now) {
+            last = Some(now);
+            runs.push(now);
+        }
+    }
+    (passes, runs)
+}
+
+fn local_date(secs: i64, zone: &str) -> chrono::NaiveDate {
+    let tz: chrono_tz::Tz = zone.parse().unwrap();
+    chrono::DateTime::from_timestamp(secs, 0)
+        .unwrap()
+        .with_timezone(&tz)
+        .date_naive()
+}
+
+fn utc(year: i32, month: u32, day: u32, hour: u32) -> i64 {
+    chrono::NaiveDate::from_ymd_opt(year, month, day)
+        .unwrap()
+        .and_hms_opt(hour, 0, 0)
+        .unwrap()
+        .and_utc()
+        .timestamp()
+}
+
+#[test]
+fn a_daily_run_happens_once_per_local_day_in_the_skipped_and_the_repeated_hour() {
+    let zone = "America/New_York";
+    // New York changes clocks on 8 March 2026 (02:00 to 03:00) and 1 November 2026 (02:00 to 01:00).
+    for (label, start) in [
+        ("skipped hour", utc(2026, 3, 7, 0)),
+        ("repeated hour", utc(2026, 10, 31, 0)),
+    ] {
+        let policy = schedule_policy(zone, "daily", 0);
+        let (passes, runs) = passes_and_runs(&policy, start, 4 * 48);
+        let mut pass_days: Vec<_> = passes.iter().map(|at| local_date(*at, zone)).collect();
+        pass_days.dedup();
+        let run_days: Vec<_> = runs.iter().map(|at| local_date(*at, zone)).collect();
+        assert_eq!(
+            run_days, pass_days,
+            "{label}: exactly one run for each local day that had a pass"
+        );
+    }
+    // The skipped hour itself has no local time; the repeated hour has two instants, and
+    // only the first one runs.
+    let policy = schedule_policy(zone, "daily", 0);
+    let first = utc(2026, 11, 1, 5); // 01:00 EDT
+    let second = utc(2026, 11, 1, 6); // 01:00 EST
+    assert!(formalys::data::archive::run_due(&policy, None, first));
+    assert!(!formalys::data::archive::run_due(
+        &policy,
+        Some(first),
+        second
+    ));
+    assert!(!formalys::data::archive::run_due(
+        &policy,
+        Some(first),
+        utc(2026, 11, 1, 7)
+    ));
+    assert!(formalys::data::archive::run_due(
+        &policy,
+        Some(first),
+        utc(2026, 11, 2, 5)
+    ));
+}
+
+#[test]
+fn a_weekly_run_is_due_on_its_local_weekday_once_across_daylight_saving() {
+    let zone = "America/New_York";
+    // Sunday is weekday 0. Three weeks of passes around the March change.
+    let policy = schedule_policy(zone, "weekly", 0);
+    let (_, runs) = passes_and_runs(&policy, utc(2026, 3, 1, 0), 3 * 7 * 48);
+    let days: Vec<_> = runs.iter().map(|at| local_date(*at, zone)).collect();
+    assert_eq!(days.len(), 3, "one run per week: {days:?}");
+    for day in &days {
+        assert_eq!(
+            chrono::Datelike::weekday(day),
+            chrono::Weekday::Sun,
+            "{day}"
+        );
+    }
+    let mut unique = days.clone();
+    unique.dedup();
+    assert_eq!(unique, days);
+}
+
+#[tokio::test]
+async fn time_zones_are_named_by_the_iana_database_or_a_fixed_offset() {
+    let h = harness().await;
+    for zone in ["America/New_York", "Europe/London", "+05:30"] {
+        let (status, body) = send(
+            &h.app,
+            "PUT",
+            "/api/system/archive/policies/SALES_OrderEntity",
+            Some(owner()),
+            Some(json!({"timezone": zone})),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{zone}: {body}");
+        assert_eq!(body["timezone"], zone);
+    }
+    let (status, body) = send(
+        &h.app,
+        "PUT",
+        "/api/system/archive/policies/SALES_OrderEntity",
+        Some(owner()),
+        Some(json!({"timezone": "New York"})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+}

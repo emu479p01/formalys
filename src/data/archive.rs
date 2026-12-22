@@ -34,24 +34,25 @@ pub struct Policy {
     pub timezone: String,
 }
 
-/// The fixed UTC offset in minutes for the timezones the server accepts.
-pub fn offset_minutes(timezone: &str) -> Option<i64> {
-    match timezone {
-        "UTC" => Some(0),
-        "Asia/Bangkok" => Some(7 * 60),
-        other => {
-            let sign = match other.as_bytes().first()? {
-                b'+' => 1,
-                b'-' => -1,
-                _ => return None,
-            };
-            let (hours, minutes) = other[1..].split_once(':')?;
-            let hours: i64 = hours.parse().ok()?;
-            let minutes: i64 = minutes.parse().ok()?;
-            (hours <= 14 && minutes < 60 && other.len() == 6)
-                .then_some(sign * (hours * 60 + minutes))
-        }
+/// A schedule time zone: an IANA name such as `Asia/Bangkok` (with its daylight saving
+/// rules), or a fixed offset such as `+05:30`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Zone {
+    Named(chrono_tz::Tz),
+    /// Offset from UTC in minutes.
+    Fixed(i64),
+}
+
+pub fn zone_of(timezone: &str) -> Option<Zone> {
+    let bytes = timezone.as_bytes();
+    if bytes.len() == 6 && (bytes[0] == b'+' || bytes[0] == b'-') {
+        let sign = if bytes[0] == b'+' { 1 } else { -1 };
+        let (hours, minutes) = timezone[1..].split_once(':')?;
+        let hours: i64 = hours.parse().ok()?;
+        let minutes: i64 = minutes.parse().ok()?;
+        return (hours <= 14 && minutes < 60).then_some(Zone::Fixed(sign * (hours * 60 + minutes)));
     }
+    timezone.parse::<chrono_tz::Tz>().ok().map(Zone::Named)
 }
 
 fn number(body: &Value, key: &str, default: f64, label: &str) -> Result<f64, DataError> {
@@ -115,7 +116,7 @@ pub fn validate_policy(
         .and_then(Value::as_str)
         .unwrap_or(DEFAULT_TIMEZONE)
         .to_string();
-    if offset_minutes(&timezone).is_none() {
+    if zone_of(&timezone).is_none() {
         return Err(DataError::Invalid("Timezone is invalid".into()));
     }
     Ok(Policy {
@@ -233,25 +234,34 @@ fn cutoff_secs(now: i64, age_days: i64) -> i64 {
     now - age_days * 86_400
 }
 
-/// Local calendar day (days since epoch) and weekday (Sun=0) for a timezone.
-fn local_day(secs: i64, timezone: &str) -> (i64, i64) {
-    let offset = offset_minutes(timezone).unwrap_or(0) * 60;
-    let local = secs + offset;
-    let days = local.div_euclid(86_400);
-    (days, (days + 4).rem_euclid(7))
+/// The local calendar date of an instant in a zone.
+pub fn local_date(secs: i64, zone: Zone) -> Option<chrono::NaiveDate> {
+    let utc = chrono::DateTime::from_timestamp(secs, 0)?;
+    Some(match zone {
+        Zone::Named(tz) => utc.with_timezone(&tz).date_naive(),
+        Zone::Fixed(minutes) => (utc + chrono::TimeDelta::minutes(minutes)).date_naive(),
+    })
 }
 
 /// Whether a scheduled run is due: the local day changed since the last run, and
-/// the schedule allows today (daily, or weekly on the chosen weekday).
+/// the schedule allows today (daily, or weekly on the chosen weekday, Sunday = 0).
+/// A zone that cannot be read never runs.
 pub fn run_due(policy: &Policy, last_run: Option<i64>, now: i64) -> bool {
     if !policy.enabled {
         return false;
     }
-    let (today, weekday) = local_day(now, &policy.timezone);
-    if last_run.is_some_and(|last| local_day(last, &policy.timezone).0 == today) {
+    let Some(zone) = zone_of(&policy.timezone) else {
+        return false;
+    };
+    let Some(today) = local_date(now, zone) else {
+        return false;
+    };
+    if last_run.is_some_and(|last| local_date(last, zone) == Some(today)) {
         return false;
     }
-    policy.schedule == "daily" || weekday == policy.weekday
+    use chrono::Datelike;
+    policy.schedule == "daily"
+        || i64::from(today.weekday().num_days_from_sunday()) == policy.weekday
 }
 
 /// Eligible rows, the oldest business date among them, and the cutoff used.
