@@ -1462,14 +1462,18 @@ function mountDesignerArea(container, context) {
     // C2 & C5: Clean toolbar with NO raw revision hash and NO repeated Packages button on start page
     const toolbarActions = [];
     if (!isReadOnlyEnv) {
+      if (isSubView) {
+        toolbarActions.push(
+          el('a', {
+            href: '/designer/wizard',
+            className: route.name === 'designer-wizard' ? 'btn btn-primary btn-sm' : 'btn btn-sm',
+            'data-nav': 'true',
+            'data-testid': 'toolbar-wizard-btn',
+            text: t('ui.designer.wizardBtn'),
+          }),
+        );
+      }
       toolbarActions.push(
-        el('a', {
-          href: '/designer/wizard',
-          className: route.name === 'designer-wizard' ? 'btn btn-primary btn-sm' : 'btn btn-sm',
-          'data-nav': 'true',
-          'data-testid': 'toolbar-wizard-btn',
-          text: t('ui.designer.wizardBtn'),
-        }),
         el('a', {
           href: '/designer/packages',
           className: route.name === 'designer-packages' ? 'btn btn-primary btn-sm' : 'btn btn-sm',

@@ -1031,6 +1031,23 @@ export function renderFormEditor({ draft: rawDraft, store, chain, isExtension, r
   const dynamicHost = el('div', { className: 'form-stack' });
   const previewHost = el('div', { className: 'form-preview-col' });
 
+  // Phone-friendly Preview action right near the top of the Design tab
+  root.appendChild(
+    el('div', { className: 'row-actions form-preview-jump-bar' }, [
+      el('button', {
+        type: 'button',
+        className: 'btn btn-sm',
+        'data-testid': 'form-jump-preview',
+        text: t('ui.designer.preview.title'),
+        onClick: () => {
+          if (typeof previewHost.scrollIntoView === 'function') {
+            previewHost.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }
+        },
+      }),
+    ]),
+  );
+
   if (!isExtension) {
     const tblSel = el('select', {
       className: 'select',

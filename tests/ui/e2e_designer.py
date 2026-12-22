@@ -188,6 +188,11 @@ def set_lang(page, lang):
     page.wait_for_selector('[data-testid="account-menu"]:not([hidden])')
     page.select_option('[data-testid="language-switcher"]', lang)
     page.wait_for_function(f"() => document.documentElement.lang === '{lang}'")
+    if lang == "th":
+        page.wait_for_function("() => /[\\u0E00-\\u0E7F]/.test(document.querySelector('[data-testid=\"skip-link\"]')?.textContent || '')")
+    else:
+        page.wait_for_function("() => !/[\\u0E00-\\u0E7F]/.test(document.querySelector('[data-testid=\"skip-link\"]')?.textContent || '')")
+    page.wait_for_load_state("networkidle")
 
 
 def run_all_tests():
