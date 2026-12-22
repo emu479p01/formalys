@@ -949,6 +949,7 @@ async fn c4_copy_fields_and_restrict_follow_target_policy() {
             json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
             json!({"kind":"table","name":"HR_Employee","app":"hr","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"},{"name":"secret","type":"string","encrypted":true},{"name":"dept","type":"string"}]}),
             json!({"kind":"table","name":"SALES_Order","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"title","type":"string"},{"name":"employee","type":"reference","reference":{"table":"HR_Employee","copyFields":[{"from":"name","to":"title"}],"filters":[{"field":"dept","operator":"eq","value":"Sales"}]}},{"name":"note","type":"string"}]}),
+            json!({"kind":"table","name":"SALES_Filter","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"employee","type":"reference","reference":{"table":"HR_Employee","filters":[{"field":"secret","operator":"eq","value":"ssn"}]}}]}),
             json!({"kind":"table","name":"HR_Note","app":"hr","model":"Custom","layer":"CUS","fields":[{"name":"employee","type":"reference","reference":{"table":"HR_Employee","onDelete":"restrict"}}]}),
             json!({"kind":"privilege","name":"SALES_Write","app":"sales","model":"Custom","layer":"CUS","tablePermissions":[{"table":"SALES_Order","read":true,"create":true,"update":true,"delete":true}]}),
             json!({"kind":"role","name":"SALES_Writer","app":"sales","model":"Custom","layer":"CUS","privileges":["SALES_Write"]}),
@@ -973,6 +974,16 @@ async fn c4_copy_fields_and_restrict_follow_target_policy() {
         Some(json!({"employee": employee["id"]})),
     )
     .await;
+    let (status, filtered) = send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Filter",
+        Some(owner()),
+        Some(json!({"employee": employee["id"]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{filtered}");
+    assert!(!filtered.to_string().contains("ssn"));
     let db = Connection::open(h.dir.join("web.db")).unwrap();
     db.execute(
         "INSERT INTO FW_Account(id, email, display_name) VALUES(2,'member@example.test','Member')",

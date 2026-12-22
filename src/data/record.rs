@@ -284,20 +284,13 @@ impl<'a> Engine<'a> {
             let Some(id) = record.get(&field.name).and_then(Value::as_i64) else {
                 continue;
             };
-            let Some(target_meta) = self.registry.table(&reference.table) else {
+            let (target_meta, target) = self.read_reference(&reference.table, id)?;
+            let Some(target) = target else {
                 return Err(DataError::Invalid(format!(
                     "{}.{} references a missing record",
                     table.name, field.name
                 )));
             };
-            self.authorize_reference_read(target_meta)?;
-            let Some(target) = self.load_plain(target_meta, id)? else {
-                return Err(DataError::Invalid(format!(
-                    "{}.{} references a missing record",
-                    table.name, field.name
-                )));
-            };
-            self.assert_row_scope(target_meta, &target)?;
             if let Some(filters) = &reference.filters {
                 for filter in filters {
                     if !self.filter_matches(table, record, target_meta, &target, filter)? {
@@ -332,11 +325,12 @@ impl<'a> Engine<'a> {
         &self,
         table: &TableMeta,
         record: &Record,
-        _target_meta: &TableMeta,
+        target_meta: &TableMeta,
         target: &Record,
         filter: &Value,
     ) -> Result<bool, DataError> {
         let field = filter.get("field").and_then(Value::as_str).unwrap_or("");
+        assert_reference_filter_field(target_meta, field)?;
         let operator = filter
             .get("operator")
             .and_then(Value::as_str)
@@ -380,14 +374,11 @@ impl<'a> Engine<'a> {
                 let Some(id) = record.get(field).and_then(Value::as_i64) else {
                     return Ok(Value::Null);
                 };
-                let Some(meta) = self.registry.table(&reference.table) else {
+                let (meta, source_record) = self.read_reference(&reference.table, id)?;
+                assert_reference_filter_field(meta, lookup_field)?;
+                let Some(source_record) = source_record else {
                     return Ok(Value::Null);
                 };
-                self.authorize_reference_read(meta)?;
-                let Some(source_record) = self.load_plain(meta, id)? else {
-                    return Ok(Value::Null);
-                };
-                self.assert_row_scope(meta, &source_record)?;
                 Ok(source_record
                     .get(lookup_field)
                     .cloned()
@@ -397,12 +388,20 @@ impl<'a> Engine<'a> {
         }
     }
 
-    fn authorize_reference_read(&self, target: &TableMeta) -> Result<(), DataError> {
-        self.enter(&target.name, DataOp::Read)?;
-        if self.policy.owner {
-            self.finish_audit(&target.name, DataOp::Read)?;
+    fn read_reference(
+        &self,
+        table: &str,
+        id: i64,
+    ) -> Result<(&TableMeta, Option<Record>), DataError> {
+        let meta = self.enter(table, DataOp::Read)?;
+        let record = self.load_plain(meta, id)?;
+        if let Some(row) = &record {
+            self.assert_row_scope(meta, row)?;
+            self.finish_audit(table, DataOp::Read)?;
+        } else if self.policy.row_scope(self.db, table).is_some() {
+            return Err(DataError::NotFound);
         }
-        Ok(())
+        Ok((meta, record))
     }
 
     fn assert_row_scope(&self, table: &TableMeta, record: &Record) -> Result<(), DataError> {
@@ -428,6 +427,7 @@ impl<'a> Engine<'a> {
         record.insert("modifiedAt".into(), json!(now));
         record.insert("modifiedBy".into(), json!(self.policy.email));
         record.insert("sys_version".into(), json!(1));
+        self.assert_row_scope(table, record)?;
         let ident = quote(&table.name)?;
         let mut columns = vec![
             "createdAt",
@@ -505,6 +505,7 @@ impl<'a> Engine<'a> {
         record.insert("modifiedBy".into(), json!(self.policy.email));
         let next_version = current + 1;
         record.insert("sys_version".into(), json!(next_version));
+        self.assert_row_scope(table, record)?;
         let ident = quote(&table.name)?;
         let mut assignments = vec![
             "modifiedAt = ?1".into(),
@@ -849,20 +850,13 @@ impl<'a> Engine<'a> {
                 && let Some(reference) = &field.reference
             {
                 let id = value.as_i64().unwrap_or(0);
-                let Some(target_meta) = self.registry.table(&reference.table) else {
+                let (_, target) = self.read_reference(&reference.table, id)?;
+                if target.is_none() {
                     return Err(DataError::Invalid(format!(
                         "{}.{} references a missing record",
                         table.name, field.name
                     )));
-                };
-                self.authorize_reference_read(target_meta)?;
-                let Some(target) = self.load_plain(target_meta, id)? else {
-                    return Err(DataError::Invalid(format!(
-                        "{}.{} references a missing record",
-                        table.name, field.name
-                    )));
-                };
-                self.assert_row_scope(target_meta, &target)?;
+                }
             }
         }
         Ok(())
@@ -1370,6 +1364,19 @@ fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
     let doy = (153 * mp + 2) / 5 + day - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     (era as i64) * 146097 + doe as i64 - 719468
+}
+
+fn assert_reference_filter_field(table: &TableMeta, name: &str) -> Result<(), DataError> {
+    if table
+        .fields
+        .iter()
+        .any(|field| field.name == name && field.is_encrypted())
+    {
+        return Err(DataError::Invalid(
+            "Reference filters cannot use encrypted fields".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn scope_matches(actual: &Value, expected: &str) -> bool {
