@@ -11,3 +11,8 @@ Formalys keeps Emu's record API except for two reserved names.
 The encryption key file is `field-encryption.key` in the instance state
 directory. The key ID is derived from the key bytes. A missing or mismatched
 key fails closed and names the file, never the key material.
+
+`GET /api/data/{table}?lookup=1&ids=1,2,3` fetches display labels for up to
+200 whole-number record IDs in one request. Invalid or oversized `ids` return
+HTTP 422. Policy and row scope apply identically to normal lookup; missing or
+disallowed IDs are omitted from `data`.

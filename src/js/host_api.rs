@@ -200,9 +200,10 @@ fn database_error(_: rusqlite::Error) -> ScriptError {
 pub(super) fn script_data_error(error: DataError) -> ScriptError {
     let kind = match error {
         DataError::Forbidden | DataError::NotFound => "SecurityError",
-        DataError::Invalid(_) | DataError::BadRequest(_) | DataError::Conflict(_) => {
-            "ValidationError"
-        }
+        DataError::Invalid(_)
+        | DataError::BadRequest(_)
+        | DataError::Conflict(_)
+        | DataError::License(_) => "ValidationError",
         DataError::Internal | DataError::Key(_) => "DataError",
     };
     let message = if matches!(error, DataError::Forbidden | DataError::NotFound) {

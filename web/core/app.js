@@ -1,0 +1,795 @@
+/**
+ * Formalys 1.0.0 shell entrypoint.
+ * Coordinates instance context, setup/sign-in lifecycle, identity-change cleanup,
+ * metadata loading, navigation, route gating, dirty-draft protection, and area mounting.
+ */
+
+import { api, ApiError, setUnauthorizedHandler } from './api.js';
+import { el, clearNode, renderBanner, confirmDialog, announce } from './dom.js';
+import { t, setLocale, clearServerMessages, normalizeLocaleTag, getLocale } from './i18n.js';
+import { createAppState, accountIdentityKey } from './state.js';
+import { createRouter, safeInternalRedirect } from './router.js';
+import { getArea, registerArea, unregisterArea, listAreas, renderUnavailableArea } from './registry.js';
+import {
+  renderHeader,
+  renderSidebar,
+  renderBreadcrumbs,
+  canAccessSettings,
+  canAccessSettingsSection,
+  canViewDesigner,
+} from './nav.js';
+import { renderSetupView } from '../auth/setup.js';
+import { renderLoginView } from '../auth/login.js';
+import { renderInviteView } from '../auth/invite.js';
+import { renderHomeView } from '../home/home.js';
+import { mountSettingsView } from '../settings/settings.js';
+import '../work/work.js';
+import '../designer/designer.js';
+
+function renderForbiddenView(onHome) {
+  return el('section', {
+    className: 'state-panel',
+    role: 'alert',
+    'data-testid': 'view-forbidden',
+  }, [
+    el('h1', { text: t('ui.auth.forbiddenTitle') }),
+    el('p', { text: t('ui.auth.forbiddenBody') }),
+    el('div', { className: 'state-panel-actions' }, [
+      el('a', {
+        href: '/',
+        className: 'btn btn-primary',
+        'data-nav': 'true',
+        text: t('ui.area.backHome'),
+        onClick: onHome,
+      }),
+    ]),
+  ]);
+}
+
+export function bootShell(rootElement = document.getElementById('app-root')) {
+  const state = createAppState();
+  let activeCleanup = null;
+  let activeAreaHandler = null;
+  let handlingUnauthorized = false;
+  let metaLoadGen = 0;
+  let navPrefGen = 0;
+  let mountGen = 0;
+  let identityCheckGen = 0;
+  let recheckInFlight = false;
+
+  // Expose the documented extension registry so P11/P12 modules can register cleanly.
+  if (typeof window !== 'undefined') {
+    window.FormalysShell = { registerArea, unregisterArea, getArea, listAreas };
+  }
+
+  const updateSkipLink = () => {
+    const skip = document.getElementById('skip-link');
+    if (skip) skip.textContent = t('ui.a11y.skipToContent');
+  };
+
+  function notify(type, text) {
+    state.banner = { type, text };
+    announce(text);
+    renderCurrent();
+  }
+
+  function clearBanner() {
+    state.banner = null;
+    renderCurrent();
+  }
+
+  function unmountActive() {
+    // Invalidate any pending async area mounts (P10 #17)
+    mountGen += 1;
+    if (typeof activeCleanup === 'function') {
+      try { activeCleanup(); } catch { /* ignore unmount error */ }
+    }
+    activeCleanup = null;
+    activeAreaHandler = null;
+  }
+
+  async function refreshSetupStatus() {
+    try {
+      state.setup = await api.get('/api/setup/status', { notifyUnauthorized: false });
+    } catch {
+      /* keep prior setup status if unreachable */
+    }
+  }
+
+  async function loadNavigationPreferences() {
+    if (!state.user) return;
+    const reqGen = ++navPrefGen;
+    const reqAccount = state.scoped.activeAccount();
+    try {
+      const prefs = await api.get('/api/navigation/preferences');
+      if (reqGen !== navPrefGen || reqAccount !== state.scoped.activeAccount() || !state.user) return;
+      if (prefs && typeof prefs === 'object') {
+        state.navPrefsAvailable = true;
+        state.navPrefs = {
+          favorites: Array.isArray(prefs.favorites) ? prefs.favorites : [],
+          recent: Array.isArray(prefs.recent) ? prefs.recent : [],
+        };
+      }
+    } catch {
+      state.navPrefsAvailable = false;
+      /* non-blocking: navigation still renders from metadata */
+    }
+  }
+
+  async function loadMetadata() {
+    if (!state.user) return;
+    const reqGen = ++metaLoadGen;
+    const reqAccount = state.scoped.activeAccount();
+    state.metaLoading = true;
+    state.metaError = null;
+    try {
+      const meta = await api.get('/api/metadata');
+      if (reqGen !== metaLoadGen || reqAccount !== state.scoped.activeAccount() || !state.user) return;
+      state.meta = meta;
+      state.metaError = null;
+      const loc = meta?.locale || state.user?.locale || getLocale();
+      setLocale(loc, meta?.uiMessages || {});
+      updateSkipLink();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        state.clearPrivate();
+        clearServerMessages();
+        return;
+      }
+      if (reqGen !== metaLoadGen || reqAccount !== state.scoped.activeAccount() || !state.user) return;
+      state.metaError = err instanceof ApiError ? err.message : String(err);
+    } finally {
+      if (reqGen === metaLoadGen) state.metaLoading = false;
+    }
+  }
+
+  async function checkIdentity() {
+    const reqGen = ++identityCheckGen;
+    try {
+      const me = await api.get('/api/me', { notifyUnauthorized: false });
+      if (reqGen !== identityCheckGen) return state.user;
+      const changed = state.applyUser(me);
+      if (changed) {
+        clearServerMessages();
+      }
+      if (me?.locale) {
+        setLocale(me.locale);
+        updateSkipLink();
+      }
+      return me;
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        if (reqGen === identityCheckGen) {
+          state.clearPrivate();
+          clearServerMessages();
+        }
+        return null;
+      }
+      throw err;
+    }
+  }
+
+  async function recheckActiveIdentity() {
+    if (!state.user || recheckInFlight || handlingUnauthorized) return;
+    const beforeKey = accountIdentityKey(state.user);
+    recheckInFlight = true;
+    try {
+      const me = await api.get('/api/me', { notifyUnauthorized: false });
+      const afterKey = accountIdentityKey(me);
+      if (beforeKey && afterKey !== beforeKey) {
+        // Identity switched (e.g. Cloudflare Access user change) -> wipe workspace immediately (P10 #16)
+        await handleExpiredSession();
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        await handleExpiredSession();
+      }
+    } finally {
+      recheckInFlight = false;
+    }
+  }
+
+  async function handleChangeLocale(nextLocale) {
+    const normalized = normalizeLocaleTag(nextLocale);
+    const prev = getLocale();
+    state.localeReloadFailed = false;
+    state.banner = null;
+    setLocale(normalized);
+    updateSkipLink();
+
+    if (!state.user) {
+      renderCurrent();
+      return;
+    }
+
+    let ok = true;
+    try {
+      const saved = await api.patch('/api/me/locale', { locale: normalized });
+      if (state.user) state.user.locale = saved?.locale || normalized;
+      try {
+        await loadMetadata();
+        if (state.metaError) {
+          state.localeReloadFailed = true;
+        }
+      } catch {
+        state.localeReloadFailed = true;
+      }
+    } catch (err) {
+      ok = false;
+      if (err instanceof ApiError && err.status === 401) return;
+      setLocale(prev);
+      updateSkipLink();
+      state.banner = { type: 'error', text: err instanceof ApiError ? err.message : String(err) };
+    }
+    if (ok && state.scoped.hasDirty()) {
+      // Finding 8: preserve the mounted editor, its draft, and its dirty guards on language switch.
+      updateDocumentTitle(router.current());
+      return;
+    }
+    renderCurrent();
+  }
+
+  async function handleSignOut() {
+    if (state.scoped.hasDirty()) {
+      const leave = await confirmDialog({
+        title: t('ui.dirty.title'),
+        message: t('ui.dirty.message'),
+        confirmLabel: t('ui.dirty.leave'),
+        cancelLabel: t('ui.dirty.stay'),
+        danger: true,
+      });
+      if (!leave) return;
+    }
+    try {
+      await api.post('/api/logout', {}, { notifyUnauthorized: false });
+    } catch {
+      /* always clear local state even if server session was already gone */
+    }
+    unmountActive();
+    metaLoadGen += 1;
+    navPrefGen += 1;
+    state.clearPrivate();
+    clearServerMessages();
+    state.banner = null;
+    await router.replace('/signed-out', { skipGuard: true });
+  }
+
+  async function handleExpiredSession() {
+    // Synchronously wipe private state and clear DOM so old workspace never flashes (P10 #8)
+    unmountActive();
+    metaLoadGen += 1;
+    navPrefGen += 1;
+    state.clearPrivate();
+    clearServerMessages();
+    state.banner = null;
+    clearNode(rootElement);
+    if (handlingUnauthorized) return;
+    handlingUnauthorized = true;
+    try {
+      await router.replace('/expired', { skipGuard: true });
+    } finally {
+      handlingUnauthorized = false;
+    }
+  }
+
+  setUnauthorizedHandler(async () => {
+    await handleExpiredSession();
+  });
+
+  async function onSignedIn(rawRedirect) {
+    await refreshSetupStatus();
+    const me = await checkIdentity();
+    if (!me) {
+      await router.replace('/login', { skipGuard: true });
+      return;
+    }
+    await Promise.all([loadMetadata(), loadNavigationPreferences()]);
+    if (!state.user) return;
+    const target = safeInternalRedirect(rawRedirect, '/');
+    await router.replace(target, { skipGuard: true });
+  }
+
+  async function onSetupComplete() {
+    await refreshSetupStatus();
+    if (state.setup) state.setup.required = false;
+    await router.replace('/login?notice=setup-complete', { skipGuard: true });
+  }
+
+  function renderContextError() {
+    unmountActive();
+    clearNode(rootElement);
+    rootElement.appendChild(
+      el('main', { id: 'main-content', className: 'auth-page', tabindex: '-1', 'data-testid': 'view-context-error' }, [
+        el('section', { className: 'auth-card' }, [
+          el('h1', { text: t('ui.auth.contextErrorTitle') }),
+          el('p', { className: 'auth-copy', text: t('ui.auth.contextErrorBody') }),
+          renderBanner({ type: 'error', text: state.contextError }),
+          el('button', {
+            type: 'button',
+            className: 'btn btn-primary btn-block',
+            'data-testid': 'btn-retry-context',
+            text: t('ui.common.retry'),
+            onClick: () => void bootstrap(),
+          }),
+        ]),
+      ]),
+    );
+  }
+
+  async function renderRoute(route) {
+    if (state.contextError) {
+      renderContextError();
+      return;
+    }
+
+    // Enforce setup boundary before any workspace screen
+    if (state.setup?.required && route.name !== 'setup') {
+      await router.replace('/setup', { skipGuard: true });
+      return;
+    }
+    if (!state.setup?.required && route.name === 'setup') {
+      await router.replace(state.user ? '/' : '/login', { skipGuard: true });
+      return;
+    }
+
+    // Public auth routes
+    if (route.public) {
+      if (route.name === 'login' && state.user) {
+        const dest = safeInternalRedirect(route.query.get('redirect'), '/');
+        await router.replace(dest, { skipGuard: true });
+        return;
+      }
+      unmountActive();
+      clearNode(rootElement);
+      let view;
+      if (route.name === 'setup') {
+        view = renderSetupView({
+          state,
+          route,
+          onChangeLocale: handleChangeLocale,
+          onSetupComplete,
+          onNavigate: (url) => router.navigate(url),
+        });
+      } else if (route.name === 'invite') {
+        view = renderInviteView({
+          state,
+          route,
+          onChangeLocale: handleChangeLocale,
+          onSignedIn,
+          onNavigate: (url) => router.navigate(url),
+        });
+      } else {
+        const variant = route.name === 'signed-out' || route.name === 'expired' ? route.name : 'login';
+        view = renderLoginView({
+          state,
+          route,
+          variant,
+          onChangeLocale: handleChangeLocale,
+          onSignedIn,
+          onNavigate: (url) => router.navigate(url),
+        });
+      }
+      rootElement.appendChild(view);
+      updateDocumentTitle(route);
+      return;
+    }
+
+    // Protected route: require authenticated identity, preserving query & hash (P10 #21)
+    if (!state.user) {
+      const fullDest = safeInternalRedirect(route.fullPath || router.currentUrl(), '/');
+      const redirect = fullDest !== '/' ? `?redirect=${encodeURIComponent(fullDest)}` : '';
+      await router.replace(`/login${redirect}`, { skipGuard: true });
+      return;
+    }
+
+    // Ensure metadata is attempted once when authenticated
+    if (!state.meta && !state.metaError && !state.metaLoading) {
+      await Promise.all([loadMetadata(), loadNavigationPreferences()]);
+      if (!state.user) return; // 401 handler redirected to /expired
+    }
+
+    if (!state.user) return;
+    renderAuthenticatedShell(route);
+  }
+
+  function updateDocumentTitle(route) {
+    const brand = state.meta?.branding?.title || state.setup?.branding?.title || t('ui.brand.name');
+    const instance = state.context?.instance ? ` (${state.context.instance})` : '';
+    if (route.area === 'auth') {
+      document.title = `${brand}${instance}`;
+      return;
+    }
+    const suffix =
+      route.name === 'account' || route.name === 'account-password'
+        ? t('ui.nav.myAccount')
+        : route.area === 'settings'
+          ? t('ui.nav.settings')
+          : route.area === 'designer'
+            ? t('ui.nav.designer')
+            : route.params?.app || t('ui.nav.home');
+    document.title = `${suffix} — ${brand}${instance}`;
+  }
+
+  function renderAuthenticatedShell(route) {
+    if (!state.user) return;
+    unmountActive();
+    clearNode(rootElement);
+
+    const onItemOpen = ({ app, menuName, itemId }) => {
+      state.mobileDrawerOpen = false;
+      if (menuName && itemId) {
+        void api
+          .post('/api/navigation/recent', { app, menuName, itemId }, { notifyUnauthorized: false })
+          .then(loadNavigationPreferences)
+          .catch(() => {});
+      }
+    };
+
+    const onToggleFavorite = ({ menuName, itemId, favorite }) => {
+      void api
+        .put(
+          `/api/navigation/favorites/${encodeURIComponent(menuName)}/${encodeURIComponent(itemId)}`,
+          { favorite },
+          { notifyUnauthorized: false },
+        )
+        .then(async () => {
+          await loadNavigationPreferences();
+          renderCurrent();
+        })
+        .catch(() => {});
+    };
+
+    const syncDrawerAndSidebar = () => {
+      const sidebarEl = rootElement.querySelector('.shell-sidebar');
+      const bodyEl = rootElement.querySelector('.shell-body');
+      const toggleEl = rootElement.querySelector('[data-testid="nav-toggle"]');
+      const isMobile = window.innerWidth <= 900;
+      if (sidebarEl) {
+        sidebarEl.classList.toggle('drawer-open', Boolean(state.mobileDrawerOpen));
+        sidebarEl.classList.toggle('collapsed', Boolean(state.sidebarCollapsed));
+      }
+      if (toggleEl) {
+        toggleEl.setAttribute('aria-expanded', String(isMobile ? Boolean(state.mobileDrawerOpen) : !state.sidebarCollapsed));
+      }
+      if (bodyEl) {
+        const existingBackdrop = bodyEl.querySelector('.drawer-backdrop');
+        if (state.mobileDrawerOpen && !existingBackdrop) {
+          bodyEl.insertBefore(
+            el('div', {
+              className: 'drawer-backdrop',
+              'aria-hidden': 'true',
+              onClick: () => {
+                state.mobileDrawerOpen = false;
+                syncDrawerAndSidebar();
+              },
+            }),
+            sidebarEl || bodyEl.firstChild,
+          );
+        } else if (!state.mobileDrawerOpen && existingBackdrop) {
+          existingBackdrop.remove();
+        }
+      }
+    };
+
+    const header = renderHeader({
+      state,
+      route,
+      onNavigate: (url) => void router.navigate(url),
+      onChangeLocale: (loc) => void handleChangeLocale(loc),
+      onSignOut: () => void handleSignOut(),
+      onToggleNav: () => {
+        if (window.innerWidth <= 900) {
+          state.mobileDrawerOpen = !state.mobileDrawerOpen;
+        } else {
+          state.sidebarCollapsed = !state.sidebarCollapsed;
+        }
+        // Finding 8: toggle drawer/sidebar in place so mounted editor and its draft are preserved.
+        syncDrawerAndSidebar();
+      },
+    });
+
+    const sidebar = renderSidebar({
+      state,
+      route,
+      onItemOpen,
+      onToggleFavorite,
+    });
+
+    const backdrop = state.mobileDrawerOpen
+      ? el('div', {
+          className: 'drawer-backdrop',
+          'aria-hidden': 'true',
+          onClick: () => {
+            state.mobileDrawerOpen = false;
+            syncDrawerAndSidebar();
+          },
+        })
+      : null;
+
+    const main = el('main', {
+      id: 'main-content',
+      className: 'shell-main',
+      tabindex: '-1',
+    });
+
+    if (state.localeReloadFailed) {
+      main.appendChild(
+        renderBanner({
+          type: 'warning',
+          text: t('ui.auth.localePartial'),
+          actions: [
+            el('button', {
+              type: 'button',
+              className: 'btn btn-sm',
+              text: t('ui.common.retry'),
+              onClick: async () => {
+                state.localeReloadFailed = false;
+                await loadMetadata();
+                if (state.metaError) state.localeReloadFailed = true;
+                renderCurrent();
+              },
+            }),
+          ],
+        }),
+      );
+    }
+
+    if (state.banner) {
+      main.appendChild(
+        renderBanner({
+          type: state.banner.type,
+          text: state.banner.text,
+          actions: [
+            el('button', {
+              type: 'button',
+              className: 'btn btn-quiet btn-sm',
+              'aria-label': t('ui.common.close'),
+              text: '×',
+              onClick: clearBanner,
+            }),
+          ],
+        }),
+      );
+    }
+
+    const areaHost = el('div', { className: 'area-host' });
+    main.appendChild(areaHost);
+
+    const areaContext = {
+      route,
+      state,
+      api,
+      i18n: { t, getLocale },
+      router: {
+        navigate: (url) => router.navigate(url),
+        replace: (url) => router.replace(url),
+      },
+      scoped: state.scoped,
+      app: route.params?.app
+        ? (state.meta?.apps ?? []).find((a) => a.name === route.params.app) ?? null
+        : null,
+      notify,
+      reloadMetadata: async () => {
+        await loadMetadata();
+        renderCurrent();
+      },
+      refreshSetupStatus,
+      onSignedOut: () => handleSignOut(),
+    };
+
+    const isAccountRoute = route.name === 'account' || route.name === 'account-password';
+
+    if (route.area === 'home') {
+      areaHost.appendChild(
+        renderHomeView({
+          state,
+          notify,
+          onRetryMetadata: async () => {
+            await loadMetadata();
+            renderCurrent();
+          },
+          onReloadMetadata: async () => {
+            await loadMetadata();
+            renderCurrent();
+          },
+        }),
+      );
+    } else if (route.area === 'settings') {
+      // Gate System Settings routes (P10 #11): My account is for every signed-in user;
+      // System Settings is gated per section; Sign-in policy requires Master Admin.
+      if (!isAccountRoute && !canAccessSettingsSection(state.user, state.meta, route.params?.section)) {
+        areaHost.appendChild(renderForbiddenView());
+      } else if (route.params?.section === 'sign-in' && !state.user?.isMasterAdmin) {
+        areaHost.appendChild(renderForbiddenView());
+      } else {
+        activeCleanup = mountSettingsView(areaHost, areaContext) || null;
+      }
+    } else if (route.area === 'designer') {
+      // Gate Designer routes (P10 #11): require designer/customize rights before mounting.
+      if (!canViewDesigner(state.user, state.meta)) {
+        areaHost.appendChild(renderForbiddenView());
+      } else {
+        const handler = getArea('designer');
+        if (handler) {
+          activeAreaHandler = handler;
+          const thisMountGen = ++mountGen;
+          const maybeCleanup = handler.mount(areaHost, areaContext);
+          if (typeof maybeCleanup === 'function') {
+            activeCleanup = maybeCleanup;
+          } else if (maybeCleanup && typeof maybeCleanup.then === 'function') {
+            maybeCleanup.then((fn) => {
+              if (typeof fn !== 'function') return;
+              if (thisMountGen !== mountGen) {
+                try { fn(); } catch { /* ignore stale cleanup */ }
+              } else {
+                activeCleanup = fn;
+              }
+            }).catch((err) => {
+              if (thisMountGen === mountGen) {
+                areaHost.appendChild(renderBanner({ type: 'error', text: String(err) }));
+              }
+            });
+          }
+        } else {
+          areaHost.appendChild(renderUnavailableArea('designer', areaContext));
+        }
+      }
+    } else if (route.area === 'work') {
+      const handler = getArea('work');
+      if (handler) {
+        activeAreaHandler = handler;
+        const thisMountGen = ++mountGen;
+        const maybeCleanup = handler.mount(areaHost, areaContext);
+        if (typeof maybeCleanup === 'function') {
+          activeCleanup = maybeCleanup;
+        } else if (maybeCleanup && typeof maybeCleanup.then === 'function') {
+          maybeCleanup.then((fn) => {
+            if (typeof fn !== 'function') return;
+            if (thisMountGen !== mountGen) {
+              try { fn(); } catch { /* ignore stale cleanup */ }
+            } else {
+              activeCleanup = fn;
+            }
+          }).catch((err) => {
+            if (thisMountGen === mountGen) {
+              areaHost.appendChild(renderBanner({ type: 'error', text: String(err) }));
+            }
+          });
+        }
+      } else {
+        areaHost.appendChild(renderUnavailableArea('work', areaContext));
+      }
+    }
+
+    const shell = el('div', { className: 'shell-layout', 'data-testid': 'authenticated-shell' }, [
+      header,
+      el('div', { className: 'shell-body' }, [
+        backdrop,
+        sidebar,
+        el('div', { className: 'shell-main-wrap' }, [
+          renderBreadcrumbs(route, state),
+          main,
+        ]),
+      ]),
+    ]);
+
+    rootElement.appendChild(shell);
+    updateDocumentTitle(route);
+  }
+
+  function renderCurrent() {
+    void renderRoute(router.current());
+  }
+
+  const router = createRouter({
+    onRoute: renderRoute,
+    beforeLeave: async (_from, to) => {
+      if (activeAreaHandler && typeof activeAreaHandler.canLeave === 'function') {
+        const ok = await activeAreaHandler.canLeave(to);
+        if (!ok) return false;
+      }
+      if (state.scoped.hasDirty()) {
+        const leave = await confirmDialog({
+          title: t('ui.dirty.title'),
+          message: t('ui.dirty.message'),
+          confirmLabel: t('ui.dirty.leave'),
+          cancelLabel: t('ui.dirty.stay'),
+          danger: true,
+        });
+        if (!leave) return false;
+        state.scoped._dirtyGuards.clear();
+      }
+      state.mobileDrawerOpen = false;
+      return true;
+    },
+  });
+
+  // Intercept internal SPA navigation clicks
+  const onDocClick = (event) => {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+      return;
+    }
+    const anchor = event.target?.closest?.('a[data-nav="true"]');
+    if (!anchor) return;
+    const href = anchor.getAttribute('href');
+    if (!href || !href.startsWith('/')) return;
+    event.preventDefault();
+    void router.navigate(href);
+  };
+  document.addEventListener('click', onDocClick);
+
+  const onKeydown = (event) => {
+    if (event.key === 'Escape' && state.mobileDrawerOpen) {
+      state.mobileDrawerOpen = false;
+      renderCurrent();
+    }
+  };
+  document.addEventListener('keydown', onKeydown);
+
+  const onBeforeUnload = (event) => {
+    if (state.scoped.hasDirty()) {
+      event.preventDefault();
+      event.returnValue = '';
+    }
+  };
+  window.addEventListener('beforeunload', onBeforeUnload);
+
+  // Re-check active identity on tab visibility / focus (P10 #16: Access user switch)
+  const onVisibilityChange = () => {
+    if (document.visibilityState === 'visible') {
+      void recheckActiveIdentity();
+    }
+  };
+  const onWindowFocus = () => {
+    void recheckActiveIdentity();
+  };
+  document.addEventListener('visibilitychange', onVisibilityChange);
+  window.addEventListener('focus', onWindowFocus);
+
+  async function bootstrap() {
+    state.contextError = null;
+    try {
+      state.context = await api.get('/api/context', { notifyUnauthorized: false });
+      state.setup = await api.get('/api/setup/status', { notifyUnauthorized: false });
+    } catch (err) {
+      state.contextError = err instanceof ApiError ? err.message : String(err);
+      renderContextError();
+      return;
+    }
+
+    const current = router.current();
+    if (!state.setup?.required && current.name !== 'signed-out' && current.name !== 'expired') {
+      try {
+        await checkIdentity();
+      } catch (err) {
+        state.contextError = err instanceof ApiError ? err.message : String(err);
+        renderContextError();
+        return;
+      }
+    }
+
+    await renderRoute(router.current());
+  }
+
+  void bootstrap();
+
+  return {
+    state,
+    router,
+    bootstrap,
+    destroy() {
+      unmountActive();
+      router.destroy();
+      document.removeEventListener('click', onDocClick);
+      document.removeEventListener('keydown', onKeydown);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('focus', onWindowFocus);
+    },
+  };
+}
+
+// Auto-boot when loaded in a real browser document containing #app-root
+if (typeof document !== 'undefined' && document.getElementById('app-root')) {
+  bootShell(document.getElementById('app-root'));
+}

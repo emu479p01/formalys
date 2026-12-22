@@ -1,0 +1,980 @@
+/**
+ * Part 2 screens built against exact Emu API shapes (commit 767906e, API.csv,
+ * and notes/p7-emu.md) for routes that P6, P7, and P8 are still building:
+ *   1. Attachments:
+ *      - GET    /api/attachments/{table}/{id}
+ *      - POST   /api/attachments/{table}/{id}/file  (optional ?function=...&uploadId=...)
+ *      - POST   /api/attachments/{table}/{id}/note
+ *      - POST   /api/attachments/{table}/{id}/url
+ *      - GET    /api/attachments/{attachmentId}/download
+ *      - GET    /api/attachments/{attachmentId}/preview
+ *      - DELETE /api/attachments/{attachmentId}
+ *   2. Generic table import:
+ *      - POST   /api/data/{table}/import/preview    (multipart: file)
+ *      - POST   /api/data/{table}/import/commit     (multipart: file, mapping, mode, keyField?)
+ *   3. Data entity import:
+ *      - POST   /api/data-entities/{name}/import/preview (multipart: file)
+ *      - POST   /api/data-entities/{name}/import/commit  (JSON: { previewId })
+ *      - GET    /api/data-entities/jobs/{jobId}/errors
+ *   4. Export:
+ *      - GET    /api/data/{table}/export?format=csv|xlsx
+ *      - GET    /api/data-entities/{name}/export?format=csv|xlsx
+ *   5. Function & image actions:
+ *      - POST   /api/action/{name}
+ *      - Image upload via POST /api/attachments/{table}/{recordId}/file?function={name}&uploadId={uuid}
+ *   6. Embedded charts:
+ *      - GET    /api/charts/{name}                  (returns chart definition with view)
+ *      - GET    /api/views/{view}/data              (returns { data: [...] })
+ *   7. Report launch:
+ *      - GET    /api/report/{name}/pdf
+ *
+ * Until each backend route exists, the screen states plainly that this feature
+ * is not available yet: NO fake data, NO fake success.
+ */
+
+import { el, clearNode, renderBanner, openModal } from '../core/dom.js';
+import { t } from '../core/i18n.js';
+import { api, ApiError } from '../core/api.js';
+
+/**
+ * Exact backend routes declared in src/access/classes.rs for each Part 2 feature.
+ * Used by tests/ui/work.test.mjs to ensure UNBUILT_PART2_FEATURES never contains
+ * a feature whose routes are already marked `built(...)` in src/access/classes.rs.
+ */
+export const PART2_FEATURE_ROUTES = Object.freeze({
+  attachments: [
+    ['GET', '/api/attachments/{table}/{id}'],
+    ['POST', '/api/attachments/{table}/{id}/file'],
+    ['POST', '/api/attachments/{table}/{id}/note'],
+    ['POST', '/api/attachments/{table}/{id}/url'],
+    ['GET', '/api/attachments/{attachmentId}/download'],
+    ['GET', '/api/attachments/{attachmentId}/preview'],
+    ['DELETE', '/api/attachments/{attachmentId}'],
+  ],
+  tableImport: [
+    ['POST', '/api/data/{table}/import/preview'],
+    ['POST', '/api/data/{table}/import/commit'],
+  ],
+  dataEntityImport: [
+    ['POST', '/api/data-entities/{name}/import/preview'],
+    ['POST', '/api/data-entities/{name}/import/commit'],
+    ['GET', '/api/data-entities/jobs/{jobId}/errors'],
+  ],
+  export: [
+    ['GET', '/api/data/{table}/export'],
+  ],
+  dataEntityExport: [
+    ['GET', '/api/data-entities/{name}/export'],
+  ],
+  action: [
+    ['POST', '/api/action/{name}'],
+  ],
+  charts: [
+    ['GET', '/api/charts/{name}'],
+    ['GET', '/api/views/{name}/data'],
+  ],
+  reportPdf: [
+    ['GET', '/api/report/{name}/pdf'],
+  ],
+});
+
+/**
+ * Single list of Part 2 features that are not built on this branch yet.
+ * Empty this list once branch w2 is merged and its routes are `built(...)` in src/access/classes.rs.
+ */
+export const UNBUILT_PART2_FEATURES = Object.freeze([
+  'attachments',
+  'tableImport',
+  'dataEntityImport',
+  'export',
+  'dataEntityExport',
+  'action',
+  'charts',
+  'reportPdf',
+]);
+
+export function isPart2FeatureBuilt(feature) {
+  return !UNBUILT_PART2_FEATURES.includes(feature);
+}
+
+function isUnavailable(err) {
+  return err instanceof ApiError && (err.status === 404 || err.status === 501 || err.status === 405);
+}
+
+function renderNotAvailableCard({ title, description, testId }) {
+  return el('section', {
+    className: 'state-panel work-not-available',
+    role: 'status',
+    'data-testid': testId,
+  }, [
+    el('h2', { text: title }),
+    el('p', { text: t('ui.work.part2.notAvailableYet') }),
+    description ? el('p', { className: 'muted-text', text: description }) : null,
+  ]);
+}
+
+function formatBytes(bytes) {
+  if (bytes == null || !Number.isFinite(Number(bytes))) return '';
+  const n = Number(bytes);
+  if (n < 1024) return `${n} B`;
+  if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1073741824) return `${(n / 1048576).toFixed(1)} MB`;
+  return `${(n / 1073741824).toFixed(2)} GB`;
+}
+
+/**
+ * 1. Attachments panel (Emu AttachmentPanel.vue shape)
+ * GET    /api/attachments/{table}/{id} -> { items: [...] }
+ * POST   /api/attachments/{table}/{id}/file
+ * POST   /api/attachments/{table}/{id}/note
+ * POST   /api/attachments/{table}/{id}/url
+ * GET    /api/attachments/{attachmentId}/download
+ * GET    /api/attachments/{attachmentId}/preview
+ * DELETE /api/attachments/{attachmentId}
+ */
+export function renderAttachmentPanel({ tableName, recordId }) {
+  const host = el('section', {
+    className: 'card work-group-card',
+    'data-testid': 'work-attachments-panel',
+  });
+  const body = el('div', { className: 'form-stack' });
+  host.appendChild(
+    el('div', { className: 'page-header' }, [
+      el('h2', { className: 'card-title work-group-title', text: t('ui.work.part2.attachmentsTitle') }),
+    ]),
+  );
+  host.appendChild(body);
+
+  if (!tableName || !recordId || recordId === 'new') {
+    body.appendChild(el('p', { className: 'muted-text', text: t('ui.work.part2.attachmentsSaveFirst') }));
+    return host;
+  }
+
+  if (!isPart2FeatureBuilt('attachments')) {
+    body.appendChild(
+      renderNotAvailableCard({
+        title: t('ui.work.part2.attachmentsTitle'),
+        description: t('ui.work.part2.attachmentsPendingDesc'),
+        testId: 'attachments-not-available',
+      }),
+    );
+    return host;
+  }
+
+  async function load() {
+    clearNode(body);
+    body.appendChild(el('p', { className: 'muted-text', text: t('ui.common.loading') }));
+    try {
+      const res = await api.get(`/api/attachments/${encodeURIComponent(tableName)}/${encodeURIComponent(recordId)}`);
+      clearNode(body);
+      const items = Array.isArray(res?.items) ? res.items : (Array.isArray(res?.data) ? res.data : []);
+      if (items.length === 0) {
+        body.appendChild(el('p', { className: 'muted-text', text: t('ui.work.part2.attachmentsEmpty') }));
+      } else {
+        body.appendChild(
+          el('ul', { className: 'nav-list' }, items.map((item) => {
+            const isImage = item.kind === 'file'
+              && ['image/png', 'image/jpeg', 'image/webp'].includes(item.mimeType);
+            const downloadHref = `/api/attachments/${encodeURIComponent(item.id)}/download`;
+            const previewHref = `/api/attachments/${encodeURIComponent(item.id)}/preview`;
+
+            let labelNode;
+            if (item.kind === 'file') {
+              labelNode = el('a', {
+                href: isImage ? previewHref : downloadHref,
+                target: isImage ? '_blank' : undefined,
+                rel: isImage ? 'noopener noreferrer' : undefined,
+                text: item.name || '',
+              });
+            } else if (item.kind === 'url' && item.url) {
+              labelNode = el('a', {
+                href: item.url,
+                target: '_blank',
+                rel: 'noopener noreferrer',
+                text: item.name || item.url,
+              });
+            } else {
+              labelNode = el('span', { text: item.text ? `${item.name || 'Note'} — ${item.text}` : (item.name || '') });
+            }
+
+            const deleteBtn = el('button', {
+              type: 'button',
+              className: 'btn btn-sm',
+              text: t('ui.common.delete'),
+              onClick: async () => {
+                try {
+                  await api.delete(`/api/attachments/${encodeURIComponent(item.id)}`);
+                  await load();
+                } catch (err) {
+                  body.appendChild(renderBanner({
+                    type: isUnavailable(err) ? 'info' : 'error',
+                    text: isUnavailable(err) ? t('ui.work.part2.notAvailableYet') : (err instanceof ApiError ? err.message : String(err)),
+                  }));
+                }
+              },
+            });
+
+            return el('li', { className: 'attachment-row' }, [
+              labelNode,
+              item.bytes != null ? el('span', { className: 'muted-text', text: formatBytes(item.bytes) }) : null,
+              deleteBtn,
+            ]);
+          })),
+        );
+      }
+
+      const feedbackHost = el('div');
+      const fileInput = el('input', {
+        type: 'file',
+        className: 'input',
+        'aria-label': t('ui.work.part2.uploadFile'),
+      });
+      const uploadBtn = el('button', {
+        type: 'button',
+        className: 'btn btn-sm',
+        text: t('ui.work.part2.uploadFile'),
+        onClick: async () => {
+          clearNode(feedbackHost);
+          const file = fileInput.files?.[0];
+          if (!file) return;
+          const form = new FormData();
+          form.append('file', file);
+          try {
+            await api.postForm(
+              `/api/attachments/${encodeURIComponent(tableName)}/${encodeURIComponent(recordId)}/file`,
+              form,
+            );
+            await load();
+          } catch (err) {
+            feedbackHost.appendChild(renderBanner({
+              type: isUnavailable(err) ? 'info' : 'error',
+              text: isUnavailable(err) ? t('ui.work.part2.notAvailableYet') : (err instanceof ApiError ? err.message : String(err)),
+            }));
+          }
+        },
+      });
+
+      const noteInput = el('input', {
+        type: 'text',
+        className: 'input',
+        placeholder: t('ui.work.part2.notePlaceholder'),
+        'aria-label': t('ui.work.part2.notePlaceholder'),
+      });
+      const noteBtn = el('button', {
+        type: 'button',
+        className: 'btn btn-sm',
+        text: t('ui.work.part2.addNote'),
+        onClick: async () => {
+          clearNode(feedbackHost);
+          const text = noteInput.value.trim();
+          if (!text) return;
+          try {
+            await api.post(
+              `/api/attachments/${encodeURIComponent(tableName)}/${encodeURIComponent(recordId)}/note`,
+              { text },
+            );
+            noteInput.value = '';
+            await load();
+          } catch (err) {
+            feedbackHost.appendChild(renderBanner({
+              type: isUnavailable(err) ? 'info' : 'error',
+              text: isUnavailable(err) ? t('ui.work.part2.notAvailableYet') : (err instanceof ApiError ? err.message : String(err)),
+            }));
+          }
+        },
+      });
+
+      const urlInput = el('input', {
+        type: 'url',
+        className: 'input',
+        placeholder: t('ui.work.part2.urlPlaceholder'),
+        'aria-label': t('ui.work.part2.urlPlaceholder'),
+      });
+      const urlBtn = el('button', {
+        type: 'button',
+        className: 'btn btn-sm',
+        text: t('ui.work.part2.addUrl'),
+        onClick: async () => {
+          clearNode(feedbackHost);
+          const url = urlInput.value.trim();
+          if (!url) return;
+          try {
+            await api.post(
+              `/api/attachments/${encodeURIComponent(tableName)}/${encodeURIComponent(recordId)}/url`,
+              { url },
+            );
+            urlInput.value = '';
+            await load();
+          } catch (err) {
+            feedbackHost.appendChild(renderBanner({
+              type: isUnavailable(err) ? 'info' : 'error',
+              text: isUnavailable(err) ? t('ui.work.part2.notAvailableYet') : (err instanceof ApiError ? err.message : String(err)),
+            }));
+          }
+        },
+      });
+
+      body.appendChild(feedbackHost);
+      body.appendChild(el('div', { className: 'row-actions' }, [fileInput, uploadBtn]));
+      body.appendChild(el('div', { className: 'row-actions' }, [noteInput, noteBtn]));
+      body.appendChild(el('div', { className: 'row-actions' }, [urlInput, urlBtn]));
+    } catch (err) {
+      clearNode(body);
+      if (isUnavailable(err)) {
+        body.appendChild(
+          renderNotAvailableCard({
+            title: t('ui.work.part2.attachmentsTitle'),
+            description: t('ui.work.part2.attachmentsPendingDesc'),
+            testId: 'attachments-not-available',
+          }),
+        );
+      } else {
+        body.appendChild(renderBanner({ type: 'error', text: err instanceof ApiError ? err.message : String(err) }));
+      }
+    }
+  }
+
+  void load();
+  return host;
+}
+
+/**
+ * 2. Generic table import dialog (Emu ImportDialog.vue shape)
+ * POST /api/data/{table}/import/preview (multipart: file)
+ *   -> { columns, suggestedMapping: [{ column, field }], rowCount, sampleRows }
+ * POST /api/data/{table}/import/commit  (multipart: file, mapping, mode, keyField?)
+ *   -> { inserted, updated, skipped, failed: [{ row, error }] }
+ */
+export function openImportDialog({ tableName, tableLabel, onImported }) {
+  if (!isPart2FeatureBuilt('tableImport')) {
+    let closeModal = () => {};
+    closeModal = openModal({
+      title: `${t('ui.work.part2.importTitle')} — ${tableLabel || tableName}`,
+      closeLabel: t('ui.common.close'),
+      body: renderNotAvailableCard({
+        title: t('ui.work.part2.importTitle'),
+        description: t('ui.work.part2.importPendingDesc'),
+        testId: 'import-not-available',
+      }),
+      footer: [
+        el('button', { type: 'button', className: 'btn', text: t('ui.common.close'), onClick: () => closeModal('close') }),
+      ],
+    });
+    return;
+  }
+  const statusHost = el('div');
+  const previewHost = el('div');
+  let selectedFile = null;
+  let mapping = {};
+  let mode = 'insert';
+  let keyField = '';
+  let closeModal = () => {};
+
+  const fileInput = el('input', {
+    id: 'work-import-file',
+    type: 'file',
+    className: 'input',
+    accept: '.csv,.xlsx,.xls',
+    'data-testid': 'work-import-file',
+  });
+
+  const applyBtn = el('button', {
+    type: 'button',
+    className: 'btn btn-primary',
+    disabled: true,
+    'data-testid': 'work-import-commit',
+    text: t('ui.work.part2.importApply'),
+    onClick: async () => {
+      if (!selectedFile) return;
+      clearNode(statusHost);
+      applyBtn.disabled = true;
+      const form = new FormData();
+      form.append('file', selectedFile);
+      form.append('mapping', JSON.stringify(mapping));
+      form.append('mode', mode);
+      if (mode === 'upsert' && keyField) {
+        form.append('keyField', keyField);
+      }
+      try {
+        const res = await api.postForm(`/api/data/${encodeURIComponent(tableName)}/import/commit`, form);
+        const failed = Array.isArray(res?.failed) ? res.failed : [];
+        statusHost.appendChild(
+          renderBanner({
+            type: failed.length > 0 ? 'warning' : 'success',
+            text: t('ui.work.part2.importSummary', {
+              valid: (res?.inserted ?? 0) + (res?.updated ?? 0),
+              errors: failed.length,
+            }),
+          }),
+        );
+        if (failed.length === 0) {
+          closeModal('done');
+        }
+        onImported?.();
+      } catch (err) {
+        statusHost.appendChild(renderBanner({
+          type: isUnavailable(err) ? 'info' : 'error',
+          text: isUnavailable(err) ? t('ui.work.part2.notAvailableYet') : (err instanceof ApiError ? err.message : String(err)),
+        }));
+      } finally {
+        applyBtn.disabled = !selectedFile;
+      }
+    },
+  });
+
+  const previewBtn = el('button', {
+    type: 'button',
+    className: 'btn',
+    'data-testid': 'work-import-preview',
+    text: t('ui.work.part2.importPreview'),
+    onClick: async () => {
+      clearNode(statusHost);
+      clearNode(previewHost);
+      selectedFile = null;
+      mapping = {};
+      applyBtn.disabled = true;
+      const file = fileInput.files?.[0];
+      if (!file) {
+        statusHost.appendChild(renderBanner({ type: 'warning', text: t('ui.work.part2.selectFileFirst') }));
+        return;
+      }
+      const form = new FormData();
+      form.append('file', file);
+      try {
+        const res = await api.postForm(`/api/data/${encodeURIComponent(tableName)}/import/preview`, form);
+        selectedFile = file;
+        const suggested = Array.isArray(res?.suggestedMapping) ? res.suggestedMapping : [];
+        mapping = {};
+        for (const m of suggested) {
+          if (m?.column && m?.field) {
+            mapping[m.column] = m.field;
+          }
+        }
+        const rowCount = Number(res?.rowCount ?? 0);
+        const mappedCount = Object.keys(mapping).length;
+        previewHost.appendChild(
+          renderBanner({
+            type: 'info',
+            text: t('ui.work.part2.importPreviewSummary', {
+              rows: rowCount,
+              mapped: mappedCount,
+            }),
+          }),
+        );
+        applyBtn.disabled = false;
+      } catch (err) {
+        if (isUnavailable(err)) {
+          statusHost.appendChild(
+            renderNotAvailableCard({
+              title: t('ui.work.part2.importTitle'),
+              description: t('ui.work.part2.importPendingDesc'),
+              testId: 'import-not-available',
+            }),
+          );
+        } else {
+          statusHost.appendChild(renderBanner({ type: 'error', text: err instanceof ApiError ? err.message : String(err) }));
+        }
+      }
+    },
+  });
+
+  closeModal = openModal({
+    title: `${t('ui.work.part2.importTitle')} — ${tableLabel || tableName}`,
+    closeLabel: t('ui.common.close'),
+    body: el('div', { className: 'form-stack' }, [
+      statusHost,
+      el('div', { className: 'field' }, [
+        el('label', { for: 'work-import-file', text: t('ui.work.part2.importFileLabel') }),
+        fileInput,
+      ]),
+      previewHost,
+    ]),
+    footer: [
+      el('button', { type: 'button', className: 'btn', text: t('ui.common.cancel'), onClick: () => closeModal('cancel') }),
+      previewBtn,
+      applyBtn,
+    ],
+  });
+}
+
+/**
+ * 3. Data entity import dialog (Emu DataEntityImportDialog.vue shape)
+ * POST /api/data-entities/{name}/import/preview (multipart: file)
+ *   -> { previewId, documents, sources: [{ name, rows }], sample }
+ * POST /api/data-entities/{name}/import/commit  (JSON: { previewId })
+ *   -> { jobId, inserted, updated, linesInserted, linesUpdated, failed, errorFile }
+ * Error CSV: GET /api/data-entities/jobs/{jobId}/errors (via res.errorFile)
+ */
+export function openDataEntityImportDialog({ entityName, entityLabel, onImported }) {
+  if (!isPart2FeatureBuilt('dataEntityImport')) {
+    let closeModal = () => {};
+    closeModal = openModal({
+      title: `${t('ui.work.part2.entityImportTitle')} — ${entityLabel || entityName}`,
+      closeLabel: t('ui.common.close'),
+      body: renderNotAvailableCard({
+        title: t('ui.work.part2.entityImportTitle'),
+        description: t('ui.work.part2.importPendingDesc'),
+        testId: 'entity-import-not-available',
+      }),
+      footer: [
+        el('button', { type: 'button', className: 'btn', text: t('ui.common.close'), onClick: () => closeModal('close') }),
+      ],
+    });
+    return;
+  }
+  const statusHost = el('div');
+  const previewHost = el('div');
+  let previewId = null;
+  let closeModal = () => {};
+
+  const fileInput = el('input', {
+    id: 'work-entity-import-file',
+    type: 'file',
+    className: 'input',
+    accept: '.zip,.xlsx',
+  });
+
+  const commitBtn = el('button', {
+    type: 'button',
+    className: 'btn btn-primary',
+    disabled: true,
+    'data-testid': 'work-entity-import-commit',
+    text: t('ui.work.part2.importApply'),
+    onClick: async () => {
+      if (!previewId) return;
+      clearNode(statusHost);
+      commitBtn.disabled = true;
+      try {
+        const res = await api.post(
+          `/api/data-entities/${encodeURIComponent(entityName)}/import/commit`,
+          { previewId },
+        );
+        const failed = Number(res?.failed ?? 0);
+        statusHost.appendChild(
+          renderBanner({
+            type: failed > 0 ? 'warning' : 'success',
+            text: t('ui.work.part2.importSummary', {
+              valid: (res?.inserted ?? 0) + (res?.updated ?? 0),
+              errors: failed,
+            }),
+          }),
+        );
+        if (res?.errorFile) {
+          statusHost.appendChild(
+            el('a', {
+              href: res.errorFile,
+              className: 'btn btn-sm',
+              download: `${res.jobId || 'entity'}-errors.csv`,
+              text: t('ui.work.part2.downloadErrors'),
+            }),
+          );
+        }
+        onImported?.();
+      } catch (err) {
+        statusHost.appendChild(
+          isUnavailable(err)
+            ? renderNotAvailableCard({
+                title: t('ui.work.part2.entityImportTitle'),
+                description: t('ui.work.part2.importPendingDesc'),
+                testId: 'entity-import-not-available',
+              })
+            : renderBanner({ type: 'error', text: err instanceof ApiError ? err.message : String(err) }),
+        );
+      }
+    },
+  });
+
+  const previewBtn = el('button', {
+    type: 'button',
+    className: 'btn',
+    'data-testid': 'work-entity-import-preview',
+    text: t('ui.work.part2.importPreview'),
+    onClick: async () => {
+      clearNode(statusHost);
+      clearNode(previewHost);
+      previewId = null;
+      commitBtn.disabled = true;
+      const file = fileInput.files?.[0];
+      if (!file) {
+        statusHost.appendChild(renderBanner({ type: 'warning', text: t('ui.work.part2.selectFileFirst') }));
+        return;
+      }
+      const form = new FormData();
+      form.append('file', file);
+      try {
+        const res = await api.postForm(
+          `/api/data-entities/${encodeURIComponent(entityName)}/import/preview`,
+          form,
+        );
+        previewId = res?.previewId || null;
+        const docs = Number(res?.documents ?? 0);
+        const sources = Array.isArray(res?.sources)
+          ? res.sources.map((s) => `${s.name}: ${s.rows}`).join(' · ')
+          : '';
+        previewHost.appendChild(
+          renderBanner({
+            type: 'info',
+            text: sources ? `${docs} documents · ${sources}` : `${docs} documents`,
+          }),
+        );
+        commitBtn.disabled = !previewId;
+      } catch (err) {
+        statusHost.appendChild(
+          isUnavailable(err)
+            ? renderNotAvailableCard({
+                title: t('ui.work.part2.entityImportTitle'),
+                description: t('ui.work.part2.importPendingDesc'),
+                testId: 'entity-import-not-available',
+              })
+            : renderBanner({ type: 'error', text: err instanceof ApiError ? err.message : String(err) }),
+        );
+      }
+    },
+  });
+
+  closeModal = openModal({
+    title: `${t('ui.work.part2.entityImportTitle')} — ${entityLabel || entityName}`,
+    closeLabel: t('ui.common.close'),
+    body: el('div', { className: 'form-stack' }, [
+      statusHost,
+      el('div', { className: 'field' }, [
+        el('label', { for: 'work-entity-import-file', text: t('ui.work.part2.importFileLabel') }),
+        fileInput,
+      ]),
+      previewHost,
+    ]),
+    footer: [
+      el('button', { type: 'button', className: 'btn', text: t('ui.common.cancel'), onClick: () => closeModal('cancel') }),
+      previewBtn,
+      commitBtn,
+    ],
+  });
+}
+
+/**
+ * 4. Export helper (Emu CSV/XLSX export shape)
+ * GET /api/data/{table}/export?format=csv|xlsx
+ */
+export async function triggerExport({ tableName, format = 'csv', queryParams = {}, notify }) {
+  if (!isPart2FeatureBuilt('export')) {
+    notify?.('info', t('ui.work.part2.exportNotAvailable'));
+    return false;
+  }
+  const qs = new URLSearchParams({ ...queryParams, format }).toString();
+  try {
+    const res = await fetch(`/api/data/${encodeURIComponent(tableName)}/export?${qs}`, {
+      credentials: 'same-origin',
+    });
+    if (res.status === 404 || res.status === 501 || res.status === 405) {
+      notify?.('info', t('ui.work.part2.exportNotAvailable'));
+      return false;
+    }
+    if (!res.ok) {
+      notify?.('error', t('ui.work.part2.exportFailed'));
+      return false;
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${tableName}.${format}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    return true;
+  } catch {
+    notify?.('error', t('ui.work.part2.exportFailed'));
+    return false;
+  }
+}
+
+/**
+ * 4b. Data entity export helper (Emu data entity export shape)
+ * GET /api/data-entities/{name}/export?format=csv|xlsx
+ */
+export async function triggerDataEntityExport({ entityName, format = 'xlsx', notify }) {
+  if (!isPart2FeatureBuilt('dataEntityExport')) {
+    notify?.('info', t('ui.work.part2.exportNotAvailable'));
+    return false;
+  }
+  const qs = new URLSearchParams({ format }).toString();
+  try {
+    const res = await fetch(`/api/data-entities/${encodeURIComponent(entityName)}/export?${qs}`, {
+      credentials: 'same-origin',
+    });
+    if (res.status === 404 || res.status === 501 || res.status === 405) {
+      notify?.('info', t('ui.work.part2.exportNotAvailable'));
+      return false;
+    }
+    if (!res.ok) {
+      notify?.('error', t('ui.work.part2.exportFailed'));
+      return false;
+    }
+    const ext = format === 'csv' ? 'zip' : 'xlsx';
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${entityName}.${ext}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    return true;
+  } catch {
+    notify?.('error', t('ui.work.part2.exportFailed'));
+    return false;
+  }
+}
+
+/**
+ * 5. Function & image action page (Emu ActionPage.vue & FunctionImages.vue shapes)
+ * Image upload: POST /api/attachments/{table}/{recordId}/file?function={name}&uploadId={uuid}
+ * Run action:   POST /api/action/{name} with { ...args, attachmentIds? }
+ */
+export function renderActionPage({ functionName, functions = [], notify }) {
+  const fnMeta = functions.find((f) => f && f.name === functionName) || null;
+  const title = fnMeta?.label || functionName || t('ui.work.part2.actionTitle');
+  if (!isPart2FeatureBuilt('action')) {
+    return el('div', { className: 'form-stack', 'data-testid': 'view-work-action' }, [
+      el('div', { className: 'page-header' }, [
+        el('h1', { className: 'page-title', text: title }),
+      ]),
+      renderNotAvailableCard({
+        title,
+        description: t('ui.work.part2.actionPendingDesc'),
+        testId: 'action-not-available',
+      }),
+    ]);
+  }
+  const statusHost = el('div');
+  const paramsHost = el('div', { className: 'form-stack' });
+  const paramValues = {};
+
+  for (const param of fnMeta?.parameters || []) {
+    const input = el('input', {
+      id: `fn-param-${param.name}`,
+      type: 'text',
+      className: 'input',
+      onInput: () => { paramValues[param.name] = input.value; },
+    });
+    paramsHost.appendChild(
+      el('div', { className: 'field' }, [
+        el('label', { for: `fn-param-${param.name}`, text: param.label || param.name }),
+        input,
+      ]),
+    );
+  }
+
+  let imageFiles = [];
+  if (fnMeta?.imageInput) {
+    const imageInputEl = el('input', {
+      id: `fn-images-${functionName}`,
+      type: 'file',
+      className: 'input',
+      accept: 'image/jpeg,image/png,image/webp',
+      multiple: Boolean(fnMeta.imageInput.multiple),
+      onChange: () => {
+        imageFiles = Array.from(imageInputEl.files || []);
+      },
+    });
+    paramsHost.appendChild(
+      el('div', { className: 'field' }, [
+        el('label', { for: `fn-images-${functionName}`, text: t('ui.work.part2.actionImagesLabel') }),
+        imageInputEl,
+      ]),
+    );
+  }
+
+  const runBtn = el('button', {
+    type: 'button',
+    className: 'btn btn-primary',
+    'data-testid': 'action-run-btn',
+    text: t('ui.work.part2.runAction'),
+    onClick: async () => {
+      clearNode(statusHost);
+      try {
+        const body = { ...paramValues };
+        if (fnMeta?.imageInput && imageFiles.length > 0) {
+          const recId = body[fnMeta.imageInput.recordIdArgument];
+          const table = fnMeta.imageInput.table;
+          const attachmentIds = [];
+          for (const file of imageFiles) {
+            const uploadId = crypto.randomUUID();
+            const form = new FormData();
+            form.append('file', file);
+            const uploaded = await api.postForm(
+              `/api/attachments/${encodeURIComponent(table)}/${encodeURIComponent(recId)}/file?function=${encodeURIComponent(functionName)}&uploadId=${encodeURIComponent(uploadId)}`,
+              form,
+            );
+            if (uploaded?.id) attachmentIds.push(uploaded.id);
+          }
+          body.attachmentIds = attachmentIds;
+        }
+        const res = await api.post(`/api/action/${encodeURIComponent(functionName)}`, body);
+        notify?.('success', t('ui.work.part2.actionDone'));
+        statusHost.appendChild(el('pre', { className: 'mono', text: JSON.stringify(res, null, 2) }));
+      } catch (err) {
+        statusHost.appendChild(
+          isUnavailable(err)
+            ? renderNotAvailableCard({
+                title,
+                description: t('ui.work.part2.actionPendingDesc'),
+                testId: 'action-not-available',
+              })
+            : renderBanner({ type: 'error', text: err instanceof ApiError ? err.message : String(err) }),
+        );
+      }
+    },
+  });
+
+  return el('div', { className: 'form-stack', 'data-testid': 'view-work-action' }, [
+    el('div', { className: 'page-header' }, [
+      el('h1', { className: 'page-title', text: title }),
+    ]),
+    el('section', { className: 'card form-stack' }, [
+      statusHost,
+      paramsHost,
+      el('div', { className: 'row-actions' }, [runBtn]),
+    ]),
+  ]);
+}
+
+/**
+ * 6. Embedded chart card (Emu EmbeddedChart.vue shape)
+ * GET /api/charts/{name} -> chart definition (includes `view`)
+ * GET /api/views/{view}/data?limit=10000&param.* -> { data: [...] }
+ */
+export function renderEmbeddedChart({ chartConfig, charts = [] }) {
+  const chartName = chartConfig?.chart || chartConfig?.name || '';
+  const chartMeta = charts.find((c) => c && c.name === chartName) || null;
+  const title = chartConfig?.label || chartMeta?.label || chartName || t('ui.work.part2.chartTitle');
+  const host = el('section', { className: 'card work-group-card', 'data-testid': `embedded-chart-${chartName}` });
+  const body = el('div');
+  host.appendChild(el('h2', { className: 'card-title work-group-title', text: title }));
+  host.appendChild(body);
+
+  if (!isPart2FeatureBuilt('charts')) {
+    body.appendChild(
+      renderNotAvailableCard({
+        title,
+        description: t('ui.work.part2.chartPendingDesc'),
+        testId: `chart-not-available-${chartName}`,
+      }),
+    );
+    return host;
+  }
+
+  async function load() {
+    clearNode(body);
+    body.appendChild(el('p', { className: 'muted-text', text: t('ui.common.loading') }));
+    try {
+      const def = chartMeta?.view
+        ? chartMeta
+        : await api.get(`/api/charts/${encodeURIComponent(chartName)}`);
+      const viewName = def?.view;
+      if (!viewName) {
+        clearNode(body);
+        body.appendChild(
+          renderNotAvailableCard({
+            title,
+            description: t('ui.work.part2.chartPendingDesc'),
+            testId: `chart-not-available-${chartName}`,
+          }),
+        );
+        return;
+      }
+      const res = await api.get(`/api/views/${encodeURIComponent(viewName)}/data?limit=10000`);
+      clearNode(body);
+      const rows = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
+      if (rows.length === 0) {
+        body.appendChild(el('p', { className: 'muted-text', text: t('ui.work.part2.chartNoData') }));
+        return;
+      }
+      body.appendChild(el('pre', { className: 'mono', text: JSON.stringify(rows, null, 2) }));
+    } catch (err) {
+      clearNode(body);
+      if (isUnavailable(err)) {
+        body.appendChild(
+          renderNotAvailableCard({
+            title,
+            description: t('ui.work.part2.chartPendingDesc'),
+            testId: `chart-not-available-${chartName}`,
+          }),
+        );
+      } else {
+        body.appendChild(renderBanner({ type: 'error', text: err instanceof ApiError ? err.message : String(err) }));
+      }
+    }
+  }
+
+  void load();
+  return host;
+}
+
+/**
+ * 7. Report launch page (Emu ReportLaunchPage.vue shape)
+ * GET /api/report/{name}/pdf
+ */
+export function renderReportLaunchPage({ reportName, reports = [] }) {
+  const reportMeta = reports.find((r) => r && r.name === reportName) || null;
+  const title = reportMeta?.label || reportName || t('ui.work.part2.reportTitle');
+  if (!isPart2FeatureBuilt('reportPdf')) {
+    return el('div', { className: 'form-stack', 'data-testid': 'view-work-report' }, [
+      el('div', { className: 'page-header' }, [
+        el('h1', { className: 'page-title', text: title }),
+      ]),
+      renderNotAvailableCard({
+        title,
+        description: t('ui.work.part2.reportPendingDesc'),
+        testId: 'report-not-available',
+      }),
+    ]);
+  }
+  const statusHost = el('div');
+
+  const downloadBtn = el('button', {
+    type: 'button',
+    className: 'btn btn-primary',
+    'data-testid': 'report-launch-btn',
+    text: t('ui.work.part2.openReportPdf'),
+    onClick: async () => {
+      clearNode(statusHost);
+      try {
+        const res = await fetch(`/api/report/${encodeURIComponent(reportName)}/pdf`, {
+          credentials: 'same-origin',
+        });
+        if (res.status === 404 || res.status === 501 || res.status === 405) {
+          statusHost.appendChild(
+            renderNotAvailableCard({
+              title,
+              description: t('ui.work.part2.reportPendingDesc'),
+              testId: 'report-not-available',
+            }),
+          );
+          return;
+        }
+        if (!res.ok) {
+          statusHost.appendChild(renderBanner({ type: 'error', text: t('ui.work.part2.reportFailed') }));
+          return;
+        }
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        window.open(url, '_blank', 'noopener');
+      } catch {
+        statusHost.appendChild(renderBanner({ type: 'error', text: t('ui.work.part2.reportFailed') }));
+      }
+    },
+  });
+
+  return el('div', { className: 'form-stack', 'data-testid': 'view-work-report' }, [
+    el('div', { className: 'page-header' }, [
+      el('h1', { className: 'page-title', text: title }),
+    ]),
+    el('section', { className: 'card form-stack' }, [
+      statusHost,
+      el('div', { className: 'row-actions' }, [downloadBtn]),
+    ]),
+  ]);
+}

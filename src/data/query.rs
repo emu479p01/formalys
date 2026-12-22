@@ -13,6 +13,7 @@ pub struct ListQuery {
     pub sort: Option<String>,
     pub search: Option<String>,
     pub lookup: bool,
+    pub ids: Option<Vec<i64>>,
     pub filters: Vec<(String, String, String)>,
 }
 
@@ -59,9 +60,14 @@ impl<'a> Engine<'a> {
             sort: query.sort.clone(),
             search: query.search.clone(),
             lookup: true,
+            ids: query.ids.clone(),
             filters: query.filters.clone(),
         };
-        if lookup_query.limit <= 0 {
+        if let Some(ids) = &lookup_query.ids {
+            if lookup_query.limit <= 0 || lookup_query.limit < ids.len() as i64 {
+                lookup_query.limit = ids.len().clamp(1, 200) as i64;
+            }
+        } else if lookup_query.limit <= 0 {
             lookup_query.limit = 50;
         }
         let (rows, _) = self.list_after_enter(table, meta, &lookup_query)?;
@@ -221,6 +227,19 @@ impl<'a> Engine<'a> {
             clauses.push(format!("{} = ?", quote(&storage_field(&field))?));
             values.push(coerce_filter(table, &field, &value)?);
         }
+        if let Some(ids) = &query.ids {
+            if ids.is_empty() {
+                clauses.push("1 = 0".into());
+            } else {
+                let placeholders = std::iter::repeat_n("?", ids.len())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                clauses.push(format!("id IN ({placeholders})"));
+                for id in ids {
+                    values.push(rusqlite::types::Value::Integer(*id));
+                }
+            }
+        }
         for (field, operator, raw) in &query.filters {
             assert_queryable(table, field)?;
             let stored = storage_field(field);
@@ -327,6 +346,10 @@ pub fn parse_whole(raw: Option<&str>, fallback: i64, max: i64) -> i64 {
 }
 
 pub fn parse_list_query(params: &HashMap<String, String>) -> Result<ListQuery, DataError> {
+    let ids = match params.get("ids") {
+        Some(raw) => Some(parse_ids(raw)?),
+        None => None,
+    };
     let mut query = ListQuery {
         limit: parse_whole(params.get("limit").map(String::as_str), 50, 500),
         offset: parse_whole(params.get("offset").map(String::as_str), 0, i64::MAX),
@@ -335,6 +358,7 @@ pub fn parse_list_query(params: &HashMap<String, String>) -> Result<ListQuery, D
         lookup: params
             .get("lookup")
             .is_some_and(|value| value == "1" || value == "true"),
+        ids,
         filters: Vec::new(),
     };
     for (key, value) in params {
@@ -346,6 +370,38 @@ pub fn parse_list_query(params: &HashMap<String, String>) -> Result<ListQuery, D
         }
     }
     Ok(query)
+}
+
+fn parse_ids(raw: &str) -> Result<Vec<i64>, DataError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let parts: Vec<&str> = trimmed.split(',').collect();
+    if parts.len() > 200 {
+        return Err(DataError::Invalid("ids accepts at most 200 values".into()));
+    }
+    let mut out = Vec::with_capacity(parts.len());
+    for part in parts {
+        let item = part.trim();
+        if item.is_empty() || !item.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(DataError::Invalid(
+                "ids must contain whole numbers separated by commas".into(),
+            ));
+        }
+        let id: i64 = item.parse().map_err(|_| {
+            DataError::Invalid("ids must contain whole numbers separated by commas".into())
+        })?;
+        if id <= 0 {
+            return Err(DataError::Invalid(
+                "ids must contain positive whole numbers".into(),
+            ));
+        }
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    Ok(out)
 }
 
 fn display_fields(table: &TableMeta) -> Vec<String> {
