@@ -2,6 +2,7 @@
 use crate::{
     access::Environment,
     auth::{
+        client_address::{ClientHeader, ProxyTrust, TrustedRange},
         crypto::{self, hash_password, hash_setup_code, normalize_email, password_ok},
         store::{self},
     },
@@ -9,6 +10,7 @@ use crate::{
     origin,
     schema::{self, Instance},
 };
+use axum::Extension;
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use serde_json::json;
 use std::{
@@ -346,7 +348,7 @@ fn setup_code(args: &[String]) -> Result<String, (u8, String)> {
     if updated != 1 {
         return Err((1, "the owner setup is not pending".into()));
     }
-    store::audit(&tx, None, "setup.code", "success");
+    store::audit(&tx, None, "setup.code", "success", None);
     tx.commit()
         .map_err(|_| (1, "could not store setup code".into()))?;
     Ok(code)
@@ -484,7 +486,7 @@ fn recover_owner(args: &[String]) -> Result<String, (u8, String)> {
         tx.execute("DELETE FROM FW_Session", [])
             .map_err(|_| (1, "could not recover owner".into()))?;
     }
-    store::audit(&tx, None, "owner.recover", "success");
+    store::audit(&tx, None, "owner.recover", "success", None);
     tx.commit()
         .map_err(|_| (1, "could not recover owner".into()))?;
     Ok(setup_plain.unwrap_or_default())
@@ -495,6 +497,8 @@ async fn serve(args: &[String]) -> Result<(), (u8, String)> {
     let mut listen = None;
     let mut cert = None;
     let mut key = None;
+    let mut proxies = Vec::new();
+    let mut client_header = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -502,10 +506,34 @@ async fn serve(args: &[String]) -> Result<(), (u8, String)> {
             "--listen" => listen = Some(need(args, i, "--listen")?.to_string()),
             "--tls-cert" => cert = Some(PathBuf::from(need(args, i, "--tls-cert")?)),
             "--tls-key" => key = Some(PathBuf::from(need(args, i, "--tls-key")?)),
+            "--trusted-proxy" => {
+                let text = need(args, i, "--trusted-proxy")?;
+                proxies.push(TrustedRange::parse(text).map_err(|e| (2, e))?);
+            }
+            "--client-address-header" => {
+                let text = need(args, i, "--client-address-header")?;
+                client_header = Some(ClientHeader::parse(text).ok_or((
+                    2,
+                    "expected --client-address-header cf-connecting-ip or x-forwarded-for".into(),
+                ))?);
+            }
             other => return Err((2, format!("unknown setting {other}"))),
         }
         i += 2;
     }
+    let trust = match (proxies.is_empty(), client_header) {
+        (true, None) => ProxyTrust::default(),
+        (false, Some(header)) => ProxyTrust {
+            ranges: proxies,
+            header: Some(header),
+        },
+        _ => {
+            return Err((
+                2,
+                "--trusted-proxy and --client-address-header must be given together".into(),
+            ));
+        }
+    };
     let dir = state_dir.ok_or((2, "missing setting --state-dir".into()))?;
     let listen = listen.ok_or((2, "missing setting --listen".into()))?;
     let cert = cert.ok_or((2, "missing setting --tls-cert".into()))?;
@@ -528,7 +556,11 @@ async fn serve(args: &[String]) -> Result<(), (u8, String)> {
     );
     axum_server::tls_rustls::bind_rustls(addr, config)
         .first_request_timeout(Duration::from_secs(10))
-        .serve(app::build(state).into_make_service_with_connect_info::<std::net::SocketAddr>())
+        .serve(
+            app::build(state)
+                .layer(Extension(trust))
+                .into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
         .await
         .map_err(|_| (1, "HTTPS server failed".into()))?;
     Ok(())

@@ -72,7 +72,15 @@ fn sso_owner(label: &str) -> (Dir, rusqlite::Connection, String, String) {
         .query_row("SELECT account_id FROM FW_InstanceOwner", [], |r| r.get(0))
         .unwrap();
     let session = |via| {
-        store::create_session(&db, owner, via, Some("https://idp.example.test"), Some("s")).unwrap()
+        store::create_session(
+            &db,
+            owner,
+            via,
+            Some("https://idp.example.test"),
+            Some("s"),
+            None,
+        )
+        .unwrap()
     };
     let oidc = session(SessionVia::Oidc);
     let access = session(SessionVia::Access);
@@ -127,7 +135,7 @@ async fn a_stale_sso_cookie_does_not_block_the_sign_in_page() {
     assert_eq!(status.status, StatusCode::OK);
     assert!(status.cleared_session());
 
-    let second = store::create_session(&db, 1, SessionVia::Oidc, None, None).unwrap();
+    let second = store::create_session(&db, 1, SessionVia::Oidc, None, None, None).unwrap();
     let login = send(
         &app,
         "POST",

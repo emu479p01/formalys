@@ -208,7 +208,9 @@ pub const HASH_MAX_WAITERS: usize = 64;
 /// Part of that queue kept for sources with no other hash in flight.
 pub const HASH_NEW_SOURCE_RESERVE: usize = 16;
 /// Hashes one source or one signed-in account may have running or queued.
-pub const HASH_PER_CLIENT: usize = 4;
+/// Sized so an office behind one address can sign in together; queued waiters
+/// still come out of the shared queue, so one source cannot fill it alone.
+pub const HASH_PER_CLIENT: usize = 16;
 /// Extra hashing slot, and its queue, that only signed-in callers can use.
 pub const HASH_SIGNED_IN_SLOTS: usize = 1;
 pub const HASH_SIGNED_IN_WAITERS: usize = 16;

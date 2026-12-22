@@ -1,5 +1,6 @@
 //! Account identity. Areas receive a `Caller` and never read cookies.
 pub mod access;
+pub mod client_address;
 pub mod cookie;
 pub mod crypto;
 pub mod http;
@@ -83,6 +84,7 @@ pub async fn identify(State(state): State<AppState>, mut req: Request, next: Nex
         return next.run(req).await;
     }
     let headers = req.headers().clone();
+    let source = client_address::key_from_request(req.extensions(), &headers);
     let loaded = match state
         .db(|db| {
             let config = store::load_config(db)?;
@@ -143,7 +145,9 @@ pub async fn identify(State(state): State<AppState>, mut req: Request, next: Nex
     if let Some(token) = token {
         let config_clone = config.clone();
         let resolved = state
-            .db(move |db| resolve_caller(db, &config_clone, &token, &check).map_err(ApiError::from))
+            .db(move |db| {
+                resolve_caller(db, &config_clone, &token, &check, &source).map_err(ApiError::from)
+            })
             .await;
         match resolved {
             Ok(Resolved::Caller(caller, via)) => {
@@ -180,6 +184,7 @@ fn resolve_caller(
     config: &AuthConfig,
     token: &str,
     check: &AccessCheck,
+    source: &str,
 ) -> rusqlite::Result<Resolved> {
     let Some(session) = store::lookup_session(db, token)? else {
         return Ok(Resolved::None);
@@ -197,6 +202,7 @@ fn resolve_caller(
                 Some(session.account.id),
                 "session.sso_disabled",
                 "denied",
+                Some(source),
             );
             return Ok(Resolved::Cleared);
         }
@@ -212,6 +218,7 @@ fn resolve_caller(
                 Some(session.account.id),
                 "session.identity_change",
                 "denied",
+                Some(source),
             );
             return Ok(Resolved::Cleared);
         };
@@ -224,6 +231,7 @@ fn resolve_caller(
                 Some(session.account.id),
                 "session.identity_change",
                 "denied",
+                Some(source),
             );
             return Ok(Resolved::Cleared);
         }

@@ -2,6 +2,7 @@ use crate::{
     auth::{
         self, Caller,
         access::AccessIdentity,
+        client_address::ClientAddress,
         cookie,
         crypto::{self, HashClient},
         oidc,
@@ -14,7 +15,7 @@ use crate::{
 };
 use axum::{
     Json, Router,
-    extract::{ConnectInfo, FromRequestParts, Path, Query, State},
+    extract::{FromRequestParts, Path, Query, State},
     http::{HeaderMap, StatusCode, header, request::Parts},
     response::{Html, IntoResponse, Redirect, Response},
     routing::{delete, get, post},
@@ -22,7 +23,6 @@ use axum::{
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::net::SocketAddr;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -76,20 +76,6 @@ async fn load_config(state: &AppState) -> ApiResult<store::AuthConfig> {
             })
         })
         .await
-}
-
-struct Source(String);
-impl<S: Send + Sync> FromRequestParts<S> for Source {
-    type Rejection = std::convert::Infallible;
-    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
-        Ok(Self(
-            parts
-                .extensions
-                .get::<ConnectInfo<SocketAddr>>()
-                .map(|ConnectInfo(addr)| addr.ip().to_string())
-                .unwrap_or_else(|| "unknown".into()),
-        ))
-    }
 }
 
 struct MaybeCaller(Option<Caller>);
@@ -165,7 +151,7 @@ fn busy(_: crypto::CryptoError) -> ApiError {
 async fn setup_complete(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Source(source): Source,
+    ClientAddress(source): ClientAddress,
     Json(body): Json<SetupComplete>,
 ) -> ApiResult<Response> {
     let email = crypto::normalize_email(&body.email)
@@ -199,6 +185,7 @@ async fn setup_complete(
         ));
     }
     let code_hash = crypto::hash_setup_code(&body.code);
+    let audit_source = source.clone();
     let accepted = state
         .db({
             let email = email.clone();
@@ -220,7 +207,13 @@ async fn setup_complete(
                 if pending.failures >= crypto::SETUP_MAX_FAILURES
                     || pending.expires_at.is_none_or(|t| t <= crypto::now())
                 {
-                    store::audit(&tx, None, "setup.complete", "denied");
+                    store::audit(
+                        &tx,
+                        None,
+                        "setup.complete",
+                        "denied",
+                        Some(audit_source.as_str()),
+                    );
                     tx.commit()?;
                     return Err(ApiError::new(
                         StatusCode::GONE,
@@ -230,7 +223,13 @@ async fn setup_complete(
                 }
                 if pending.email != email || !crypto::constant_eq(&setup_hash, &code_hash) {
                     store::bump_setup_failure(&tx)?;
-                    store::audit(&tx, None, "setup.complete", "denied");
+                    store::audit(
+                        &tx,
+                        None,
+                        "setup.complete",
+                        "denied",
+                        Some(audit_source.as_str()),
+                    );
                     tx.commit()?;
                     return Err(ApiError::new(
                         StatusCode::FORBIDDEN,
@@ -266,7 +265,7 @@ async fn setup_complete(
             if pending.failures >= crypto::SETUP_MAX_FAILURES
                 || pending.expires_at.is_none_or(|t| t <= crypto::now())
             {
-                store::audit(&tx, None, "setup.complete", "denied");
+                store::audit(&tx, None, "setup.complete", "denied", Some(source.as_str()));
                 tx.commit()?;
                 return Err(ApiError::new(
                     StatusCode::GONE,
@@ -276,7 +275,7 @@ async fn setup_complete(
             }
             if pending.email != email || !crypto::constant_eq(&setup_hash, &code_hash) {
                 store::bump_setup_failure(&tx)?;
-                store::audit(&tx, None, "setup.complete", "denied");
+                store::audit(&tx, None, "setup.complete", "denied", Some(source.as_str()));
                 tx.commit()?;
                 return Err(ApiError::new(
                     StatusCode::FORBIDDEN,
@@ -298,8 +297,21 @@ async fn setup_complete(
                 [account_id],
             )?;
             tx.execute("DELETE FROM FW_PendingSetup WHERE id=1", [])?;
-            store::audit(&tx, Some(account_id), "owner.claim", "success");
-            let token = store::create_session(&tx, account_id, SessionVia::Password, None, None)?;
+            store::audit(
+                &tx,
+                Some(account_id),
+                "owner.claim",
+                "success",
+                Some(source.as_str()),
+            );
+            let token = store::create_session(
+                &tx,
+                account_id,
+                SessionVia::Password,
+                None,
+                None,
+                Some(source.as_str()),
+            )?;
             tx.commit()?;
             Ok(token)
         })
@@ -318,7 +330,7 @@ struct LoginBody {
 async fn login(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Source(source): Source,
+    ClientAddress(source): ClientAddress,
     Json(body): Json<LoginBody>,
 ) -> ApiResult<Response> {
     if body.key.is_some() || body.username.is_some() {
@@ -364,7 +376,7 @@ async fn login(
             .db({
                 let email = email.clone();
                 move |db| {
-                    store::audit(db, None, "login", "denied");
+                    store::audit(db, None, "login", "denied", Some(source.as_str()));
                     let _ = email;
                     Ok(())
                 }
@@ -391,7 +403,13 @@ async fn login(
         state
             .db(move |db| {
                 store::record_login_failure(db, &email, &source)?;
-                store::audit(db, account.as_ref().map(|a| a.id), "login", "denied");
+                store::audit(
+                    db,
+                    account.as_ref().map(|a| a.id),
+                    "login",
+                    "denied",
+                    Some(source.as_str()),
+                );
                 Ok(())
             })
             .await?;
@@ -404,15 +422,33 @@ async fn login(
             if let Some(old) = incoming.as_deref() {
                 store::delete_session(db, old)?;
             }
-            let token = store::create_session(db, account.id, SessionVia::Password, None, None)?;
-            store::audit_via(db, Some(account.id), Some("password"), "login", "success");
+            let token = store::create_session(
+                db,
+                account.id,
+                SessionVia::Password,
+                None,
+                None,
+                Some(source.as_str()),
+            )?;
+            store::audit_via(
+                db,
+                Some(account.id),
+                Some("password"),
+                "login",
+                "success",
+                Some(source.as_str()),
+            );
             Ok(token)
         })
         .await?;
     Ok(session_ok(&token))
 }
 
-async fn logout(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Response> {
+async fn logout(
+    ClientAddress(source): ClientAddress,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
     if let Some(token) = cookie::read_cookie(&headers, cookie::SESSION_COOKIE).map(str::to_string) {
         state
             .db(move |db| {
@@ -421,7 +457,7 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<
                 if let Some(account_id) = account_id {
                     store::clear_pending_auth(db, account_id)?;
                 }
-                store::audit(db, account_id, "logout", "success");
+                store::audit(db, account_id, "logout", "success", Some(source.as_str()));
                 Ok(())
             })
             .await?;
@@ -494,6 +530,7 @@ async fn set_locale(
 struct Empty {}
 
 async fn access_session(
+    ClientAddress(source): ClientAddress,
     State(state): State<AppState>,
     headers: HeaderMap,
     MaybeCaller(caller): MaybeCaller,
@@ -519,9 +556,11 @@ async fn access_session(
     } else {
         false
     };
+    let source_key = source.clone();
     let token = state
         .db(move |db| {
             bind_sso(
+                &source_key,
                 db,
                 caller.as_ref(),
                 &identity,
@@ -653,8 +692,9 @@ async fn oidc_callback(
     state: State<AppState>,
     headers: HeaderMap,
     query: Query<CallbackQuery>,
+    ClientAddress(source): ClientAddress,
 ) -> Response {
-    match oidc_sign_in(state, headers, query).await {
+    match oidc_sign_in(ClientAddress(source), state, headers, query).await {
         Ok(response) => response,
         Err(err) => {
             let mut response = err.into_response();
@@ -667,6 +707,7 @@ async fn oidc_callback(
 }
 
 async fn oidc_sign_in(
+    ClientAddress(source): ClientAddress,
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(query): Query<CallbackQuery>,
@@ -768,9 +809,11 @@ async fn oidc_sign_in(
         None
     };
     let linking = purpose == "link";
+    let source_key = source.clone();
     let token = state
         .db(move |db| {
             bind_sso(
+                &source_key,
                 db,
                 caller.as_ref(),
                 &access_identity,
@@ -795,6 +838,7 @@ async fn oidc_sign_in(
 }
 
 fn bind_sso(
+    source: &str,
     db: &mut rusqlite::Connection,
     caller: Option<&Caller>,
     identity: &AccessIdentity,
@@ -815,12 +859,18 @@ fn bind_sso(
     };
     if linking || intent.is_some() {
         let Some(caller) = caller else {
-            store::audit(&tx, None, "sso.link", "denied");
+            store::audit(&tx, None, "sso.link", "denied", Some(source));
             tx.commit()?;
             return Err(ApiError::unauthenticated());
         };
         if intent.as_deref() != Some(provider) {
-            store::audit(&tx, Some(caller.account_id), "sso.link", "denied");
+            store::audit(
+                &tx,
+                Some(caller.account_id),
+                "sso.link",
+                "denied",
+                Some(source),
+            );
             tx.commit()?;
             return Err(ApiError::unauthenticated());
         }
@@ -828,14 +878,14 @@ fn bind_sso(
             .filter(|account| account.enabled)
             .ok_or_else(ApiError::unauthenticated)?;
         if store::identity_account(&tx, &identity.issuer, &identity.subject)?.is_some() {
-            store::audit(&tx, Some(account.id), "sso.link", "denied");
+            store::audit(&tx, Some(account.id), "sso.link", "denied", Some(source));
             tx.commit()?;
             return Err(ApiError::conflict(
                 "identity_taken",
                 "That identity is already linked",
             ));
         }
-        attach_identity(&tx, account.id, identity, provider)?;
+        attach_identity(source, &tx, account.id, identity, provider)?;
         tx.execute("DELETE FROM FW_LinkIntent WHERE account_id=?", [account.id])?;
         if let Some(old) = incoming {
             store::delete_session(&tx, old)?;
@@ -846,6 +896,7 @@ fn bind_sso(
             via,
             Some(&identity.issuer),
             Some(&identity.subject),
+            Some(source),
         )?;
         tx.commit()?;
         return Ok(token);
@@ -854,7 +905,7 @@ fn bind_sso(
         let account =
             store::account_by_id(&tx, account_id)?.ok_or_else(ApiError::unauthenticated)?;
         if !account.enabled {
-            store::audit(&tx, Some(account_id), "sso.login", "denied");
+            store::audit(&tx, Some(account_id), "sso.login", "denied", Some(source));
             tx.commit()?;
             return Err(ApiError::unauthenticated());
         }
@@ -871,6 +922,7 @@ fn bind_sso(
             via,
             Some(&identity.issuer),
             Some(&identity.subject),
+            Some(source),
         )?;
         store::audit_via(
             &tx,
@@ -878,12 +930,13 @@ fn bind_sso(
             Some(provider),
             "sso.login",
             "success",
+            Some(source),
         );
         tx.commit()?;
         return Ok(token);
     }
     if let Some(account_id) = store::link_allow_by_email(&tx, &identity.email)? {
-        attach_identity(&tx, account_id, identity, provider)?;
+        attach_identity(source, &tx, account_id, identity, provider)?;
         tx.execute(
             "UPDATE FW_SsoLinkAllow SET used_at=? WHERE account_id=?",
             params![crypto::now(), account_id],
@@ -897,16 +950,18 @@ fn bind_sso(
             via,
             Some(&identity.issuer),
             Some(&identity.subject),
+            Some(source),
         )?;
         tx.commit()?;
         return Ok(token);
     }
-    store::audit(&tx, None, "sso.unlinked", "denied");
+    store::audit(&tx, None, "sso.unlinked", "denied", Some(source));
     tx.commit()?;
     Err(unlinked())
 }
 
 fn attach_identity(
+    source: &str,
     tx: &rusqlite::Transaction<'_>,
     account_id: i64,
     identity: &AccessIdentity,
@@ -939,7 +994,14 @@ fn attach_identity(
         &identity.email,
         provider,
     )?;
-    store::audit_via(tx, Some(account_id), Some(provider), "sso.link", "success");
+    store::audit_via(
+        tx,
+        Some(account_id),
+        Some(provider),
+        "sso.link",
+        "success",
+        Some(source),
+    );
     Ok(())
 }
 
@@ -950,6 +1012,7 @@ struct InviteBody {
 }
 
 async fn create_invite(
+    ClientAddress(source): ClientAddress,
     State(state): State<AppState>,
     caller: Caller,
     Json(body): Json<InviteBody>,
@@ -981,7 +1044,7 @@ async fn create_invite(
                     "INSERT INTO FW_Invite(email, token_hash, created_by, expires_at) VALUES(?,?,?,?)",
                     params![email, token_hash, owner_id, crypto::now() + crypto::INVITE_TTL_SECS],
                 )?;
-                store::audit(&db, Some(owner_id), "invite.create", "success");
+                store::audit(&db, Some(owner_id), "invite.create", "success", Some(source.as_str()));
                 db.commit()?;
                 Ok(())
             }
@@ -1001,7 +1064,7 @@ struct AcceptInvite {
 async fn accept_invite(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Source(source): Source,
+    ClientAddress(source): ClientAddress,
     Json(body): Json<AcceptInvite>,
 ) -> ApiResult<Response> {
     let email = crypto::normalize_email(&body.email)
@@ -1062,7 +1125,7 @@ async fn accept_invite(
                 ));
             };
             if accepted.is_some() || expires <= crypto::now() || invite_email != email {
-                store::audit(&tx, None, "invite.accept", "denied");
+                store::audit(&tx, None, "invite.accept", "denied", Some(source.as_str()));
                 tx.commit()?;
                 return Err(ApiError::new(
                     StatusCode::FORBIDDEN,
@@ -1089,8 +1152,21 @@ async fn accept_invite(
                 "UPDATE FW_Invite SET accepted_at=?, accepted_account_id=? WHERE id=?",
                 params![crypto::now(), account_id, id],
             )?;
-            let token = store::create_session(&tx, account_id, SessionVia::Password, None, None)?;
-            store::audit(&tx, Some(account_id), "invite.accept", "success");
+            let token = store::create_session(
+                &tx,
+                account_id,
+                SessionVia::Password,
+                None,
+                None,
+                Some(source.as_str()),
+            )?;
+            store::audit(
+                &tx,
+                Some(account_id),
+                "invite.accept",
+                "success",
+                Some(source.as_str()),
+            );
             tx.commit()?;
             Ok(token)
         })
@@ -1108,6 +1184,7 @@ struct ChangePassword {
 }
 
 async fn change_password(
+    ClientAddress(source): ClientAddress,
     State(state): State<AppState>,
     caller: Caller,
     headers: HeaderMap,
@@ -1157,6 +1234,7 @@ async fn change_password(
                         Some("password"),
                         "password.change",
                         "denied",
+                        Some(source.as_str()),
                     );
                     Ok(())
                 }
@@ -1184,6 +1262,7 @@ async fn change_password(
                         Some("password"),
                         "password.change",
                         "denied",
+                        Some(source.as_str()),
                     );
                     Ok(())
                 }
@@ -1216,13 +1295,21 @@ async fn change_password(
             )?;
             store::delete_account_sessions(&tx, account_id)?;
             store::clear_pending_auth(&tx, account_id)?;
-            let token = store::create_session(&tx, account_id, SessionVia::Password, None, None)?;
+            let token = store::create_session(
+                &tx,
+                account_id,
+                SessionVia::Password,
+                None,
+                None,
+                Some(source.as_str()),
+            )?;
             store::audit_via(
                 &tx,
                 Some(account_id),
                 Some("password"),
                 "password.change",
                 "success",
+                Some(source.as_str()),
             );
             tx.commit()?;
             Ok(token)
@@ -1238,6 +1325,7 @@ struct TransferBody {
 }
 
 async fn transfer_owner(
+    ClientAddress(source): ClientAddress,
     State(state): State<AppState>,
     caller: Caller,
     via: RequestVia,
@@ -1281,7 +1369,13 @@ async fn transfer_owner(
             store::delete_account_sessions(&tx, target.id)?;
             store::clear_pending_auth(&tx, owner_id)?;
             store::clear_pending_auth(&tx, target.id)?;
-            store::audit(&tx, Some(owner_id), "owner.transfer", "success");
+            store::audit(
+                &tx,
+                Some(owner_id),
+                "owner.transfer",
+                "success",
+                Some(source.as_str()),
+            );
             tx.commit()?;
             Ok(())
         })
@@ -1345,6 +1439,7 @@ struct OidcPolicy {
 }
 
 async fn put_sign_in_policy(
+    ClientAddress(source): ClientAddress,
     State(state): State<AppState>,
     caller: Caller,
     via: RequestVia,
@@ -1505,7 +1600,7 @@ async fn put_sign_in_policy(
                     config.oidc_secret_digest
                 ],
             )?;
-            store::audit(&tx, Some(owner_id), "signin.policy", "success");
+            store::audit(&tx, Some(owner_id), "signin.policy", "success", Some(source.as_str()));
             tx.commit()?;
             // Replaced only once "not tested" is durable. If this does not
             // happen, the digest keeps the old file from being tested or used.
@@ -1558,6 +1653,7 @@ struct TestBody {
 }
 
 async fn test_sign_in_policy(
+    ClientAddress(source): ClientAddress,
     State(state): State<AppState>,
     caller: Caller,
     via: RequestVia,
@@ -1635,7 +1731,7 @@ async fn test_sign_in_policy(
                     "Provider settings changed during the test",
                 ));
             }
-            store::audit(db, Some(caller.account_id), "signin.test", "success");
+            store::audit(db, Some(caller.account_id), "signin.test", "success", Some(source.as_str()));
             Ok(Json(json!({"ok": true, "provider": provider})))
         })
         .await
@@ -1670,6 +1766,7 @@ struct LinkBody {
 }
 
 async fn start_link(
+    ClientAddress(source): ClientAddress,
     State(state): State<AppState>,
     caller: Caller,
     headers: HeaderMap,
@@ -1737,7 +1834,7 @@ async fn start_link(
                  ON CONFLICT(account_id) DO UPDATE SET provider=excluded.provider, expires_at=excluded.expires_at",
                 params![account_id, provider, crypto::now() + crypto::LINK_INTENT_SECS],
             )?;
-            store::audit(db, Some(account_id), "sso.link.start", "success");
+            store::audit(db, Some(account_id), "sso.link.start", "success", Some(source.as_str()));
             Ok(())
         })
         .await?;
@@ -1753,6 +1850,7 @@ async fn start_link(
 }
 
 async fn unlink_own_identity(
+    ClientAddress(source): ClientAddress,
     State(state): State<AppState>,
     caller: Caller,
     via: RequestVia,
@@ -1773,7 +1871,13 @@ async fn unlink_own_identity(
                 "DELETE FROM FW_Session WHERE account_id=? AND via IN ('access','oidc')",
                 [account_id],
             )?;
-            store::audit(&tx, Some(account_id), "sso.unlink", "success");
+            store::audit(
+                &tx,
+                Some(account_id),
+                "sso.unlink",
+                "success",
+                Some(source.as_str()),
+            );
             tx.commit()?;
             Ok(())
         })
@@ -1795,6 +1899,7 @@ struct AllowLinkBody {
 }
 
 async fn allow_sso_link(
+    ClientAddress(source): ClientAddress,
     State(state): State<AppState>,
     caller: Caller,
     via: RequestVia,
@@ -1827,7 +1932,7 @@ async fn allow_sso_link(
                  ON CONFLICT(account_id) DO UPDATE SET expected_email=excluded.expected_email, expires_at=excluded.expires_at, used_at=NULL",
                 params![id, email, crypto::now() + crypto::LINK_ALLOW_SECS],
             )?;
-            store::audit(&db, Some(owner_id), "sso.link.allow", "success");
+            store::audit(&db, Some(owner_id), "sso.link.allow", "success", Some(source.as_str()));
             db.commit()?;
             Ok(Json(json!({"ok": true})))
         })
@@ -1835,6 +1940,7 @@ async fn allow_sso_link(
 }
 
 async fn admin_unlink_identity(
+    ClientAddress(source): ClientAddress,
     State(state): State<AppState>,
     caller: Caller,
     via: RequestVia,
@@ -1857,7 +1963,13 @@ async fn admin_unlink_identity(
                 "DELETE FROM FW_Session WHERE account_id=? AND via IN ('access','oidc')",
                 [id],
             )?;
-            store::audit(&tx, Some(owner_id), "sso.unlink", "success");
+            store::audit(
+                &tx,
+                Some(owner_id),
+                "sso.unlink",
+                "success",
+                Some(source.as_str()),
+            );
             tx.commit()?;
             Ok(Json(json!({"ok": true})))
         })

@@ -104,8 +104,16 @@ pub fn load_config(db: &Connection) -> rusqlite::Result<Option<AuthConfig>> {
     .optional()
 }
 
-pub fn audit(db: &Connection, account_id: Option<i64>, operation: &str, outcome: &str) {
-    audit_via(db, account_id, None, operation, outcome);
+/// Records one auth event. `source` is the client address key, or `None` when
+/// no request is involved (the command line).
+pub fn audit(
+    db: &Connection,
+    account_id: Option<i64>,
+    operation: &str,
+    outcome: &str,
+    source: Option<&str>,
+) {
+    audit_via(db, account_id, None, operation, outcome, source);
 }
 
 pub fn audit_via(
@@ -114,10 +122,11 @@ pub fn audit_via(
     via: Option<&str>,
     operation: &str,
     outcome: &str,
+    source: Option<&str>,
 ) {
     let _ = db.execute(
-        "INSERT INTO FW_AuthAudit(account_id, via, operation, outcome) VALUES(?,?,?,?)",
-        params![account_id, via, operation, outcome],
+        "INSERT INTO FW_AuthAudit(account_id, via, operation, outcome, source) VALUES(?,?,?,?,?)",
+        params![account_id, via, operation, outcome, source],
     );
 }
 
@@ -256,6 +265,7 @@ pub fn create_session(
     via: SessionVia,
     issuer: Option<&str>,
     subject: Option<&str>,
+    source: Option<&str>,
 ) -> ApiResult<String> {
     prune_expired(db)?;
     enforce_session_cap(db, account_id)?;
@@ -279,6 +289,7 @@ pub fn create_session(
         Some(via.as_str()),
         "session.create",
         "success",
+        source,
     );
     Ok(token)
 }
