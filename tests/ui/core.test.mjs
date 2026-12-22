@@ -24,6 +24,7 @@ import { registerArea, getArea, unregisterArea, listAreas } from '../../web/core
 import { el, openModal, confirmDialog } from '../../web/core/dom.js';
 import { api, ApiError, setUnauthorizedHandler } from '../../web/core/api.js';
 import { randomUpdateId, buildUpdateSwitchPayload, normalizeUpdateStatus } from '../../web/settings/updates.js';
+import { buildUserSavePayload } from '../../web/settings/users.js';
 import {
   ARTIFACT_KINDS,
   KIND_GROUPS,
@@ -1142,4 +1143,36 @@ test('Finding 6 + P10 #7: normalizeUpdateStatus reads runner {version, source, e
   const bad = normalizeUpdateStatus({ current: '1.0.0', previous: '0.9.9', staged: ['1.0.1'] });
   assert.equal(bad.previous, null);
   assert.deepEqual(bad.staged, []);
+});
+
+test('P10 #12 + Finding 10: failed catalog omits roles/appAccess on edit; access summary labels definitions accurately', () => {
+  const editNoCatalog = buildUserSavePayload({
+    email: 'member@example.test',
+    displayName: 'Member',
+    enabled: true,
+    selectedRoles: new Set(),
+    grants: [],
+    existing: { id: 'u1' },
+    password: '',
+    catalogAvailable: false,
+  });
+  assert.equal('roles' in editNoCatalog, false, 'must omit roles when catalog failed to load');
+  assert.equal('appAccess' in editNoCatalog, false, 'must omit appAccess when catalog failed to load');
+
+  const editWithCatalog = buildUserSavePayload({
+    email: 'member@example.test',
+    displayName: 'Member',
+    enabled: true,
+    selectedRoles: new Set(['SALES_Role']),
+    grants: [{ appName: 'sales', canOpen: true, canCustomize: false }],
+    existing: { id: 'u1' },
+    password: '',
+    catalogAvailable: true,
+  });
+  assert.deepEqual(editWithCatalog.roles, ['SALES_Role']);
+  assert.deepEqual(editWithCatalog.appAccess, [{ appName: 'sales', canOpen: true, canCustomize: false }]);
+
+  assert.match(EN_MESSAGES['ui.designer.access.grantedVia'], /Permissions that include this item/i);
+  assert.ok(!/Also accessible via/i.test(EN_MESSAGES['ui.designer.access.grantedVia']));
+  assert.match(TH_MESSAGES['ui.designer.access.grantedVia'], /สิทธิ์ที่รวมรายการนี้ไว้/);
 });

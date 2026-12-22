@@ -26,6 +26,27 @@ function formatExpiryDate(raw) {
   return new Date(ms).toLocaleDateString();
 }
 
+export function buildUserSavePayload({ email, displayName, enabled, selectedRoles, grants, existing, password, catalogAvailable }) {
+  const payload = {
+    email: String(email || '').trim(),
+    username: String(email || '').trim(),
+    displayName: String(displayName || '').trim(),
+    enabled: Boolean(enabled),
+  };
+  // P10 #12: When the roles/apps catalog failed to load, NEVER send empty roles/appAccess
+  // on an edit — omitting them preserves the user's existing access on the server.
+  if (catalogAvailable) {
+    payload.roles = [...selectedRoles];
+    payload.appAccess = grants
+      .filter((g) => g.canOpen || g.canCustomize)
+      .map(({ appName, canOpen, canCustomize }) => ({ appName, canOpen, canCustomize }));
+  }
+  if (!existing) {
+    payload.password = password;
+  }
+  return payload;
+}
+
 export function mountUsersSection(container, { state, notify }) {
   let cancelled = false;
   let users = [];
@@ -184,19 +205,16 @@ export function mountUsersSection(container, { state, notify }) {
         setErr('');
         saveBtn.disabled = true;
         try {
-          const payload = {
-            email: emailInput.value.trim(),
-            username: emailInput.value.trim(),
-            displayName: displayNameInput.value.trim(),
+          const payload = buildUserSavePayload({
+            email: emailInput.value,
+            displayName: displayNameInput.value,
             enabled: enabledCheck.checked,
-            roles: [...selectedRoles],
-            appAccess: grants
-              .filter((g) => g.canOpen || g.canCustomize)
-              .map(({ appName, canOpen, canCustomize }) => ({ appName, canOpen, canCustomize })),
-          };
-          if (!existing) {
-            payload.password = passwordInput.value;
-          }
+            selectedRoles,
+            grants,
+            existing,
+            password: passwordInput.value,
+            catalogAvailable: !catalogError,
+          });
           if (existing) {
             await api.patch(`/api/system/security/users/${encodeURIComponent(existing.id)}`, payload);
           } else {

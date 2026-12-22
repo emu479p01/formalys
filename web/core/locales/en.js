@@ -469,7 +469,7 @@ export const EN_MESSAGES = {
   // Plain-language access summary (principles #8)
   'ui.designer.access.title': 'Who can access this?',
   'ui.designer.access.masterAdminAlways': 'Master Admin always has full access.',
-  'ui.designer.access.grantedVia': 'Also accessible via: {names}.',
+  'ui.designer.access.grantedVia': 'Permissions that include this item: {names} (effective access also requires role assignment and app Open access).',
   'ui.designer.access.nobodyWarning': 'No permission or role grants access to this item yet — only the Master Admin can reach it.',
   'ui.designer.access.crossAppWarning': 'Heads up: this access definition references items outside this application ({targets}).',
 

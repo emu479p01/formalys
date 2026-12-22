@@ -469,7 +469,7 @@ export const TH_MESSAGES = {
   // คำอธิบายสิทธิ์แบบภาษาคน (หลักการข้อ 8)
   'ui.designer.access.title': 'ใครสามารถเข้าถึงรายการนี้ได้บ้าง?',
   'ui.designer.access.masterAdminAlways': 'ผู้ดูแลระบบหลักมีสิทธิ์เข้าถึงเสมอ',
-  'ui.designer.access.grantedVia': 'เปิดสิทธิ์เพิ่มเติมผ่าน: {names}',
+  'ui.designer.access.grantedVia': 'สิทธิ์ที่รวมรายการนี้ไว้: {names} (การเข้าถึงจริงต้องได้รับมอบหมายบทบาทและสิทธิ์เปิดแอปด้วย)',
   'ui.designer.access.nobodyWarning': 'ยังไม่มีสิทธิ์หรือบทบาทใดเปิดให้เข้าถึงรายการนี้ — มีเพียงผู้ดูแลระบบหลักที่เข้าถึงได้',
   'ui.designer.access.crossAppWarning': 'คำเตือน: การกำหนดสิทธิ์นี้อ้างอิงรายการนอกแอปพลิเคชันนี้ ({targets})',
 
