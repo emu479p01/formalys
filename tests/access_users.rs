@@ -1234,7 +1234,7 @@ fn r3_effective_grants_cross_app_tables_only_with_depends_on() {
     // Without dependsOn the cross-app grant is ignored.
     let refused = effective(&build(json!([])), &roles);
     assert!(
-        refused.tables.get("HR_Payroll").is_none(),
+        !refused.tables.contains_key("HR_Payroll"),
         "{:?}",
         refused.tables
     );
