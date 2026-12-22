@@ -586,6 +586,7 @@ mod tests {
             include_bytes!("../../tests/fixtures/emu/app.json").as_slice(),
             include_bytes!("../../tests/fixtures/emu/model.json").as_slice(),
             include_bytes!("../../tests/fixtures/emu/models.json").as_slice(),
+            include_bytes!("../../tests/fixtures/emu/unicode.json").as_slice(),
         ] {
             let v = unpack(bytes).unwrap();
             assert_eq!(unpack(pack(v.clone()).unwrap().as_bytes()).unwrap(), v);

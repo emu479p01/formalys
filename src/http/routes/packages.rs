@@ -130,17 +130,8 @@ async fn export_app(
             }
             require_package(&db_state, db, &caller, &app)?;
             let stored = store(&db_state).load(db)?;
-            let artifacts =
-                meta::package::export_artifacts(&stored, &app, None).map_err(|error| {
-                    if error.contains("file-based") {
-                        ApiError::conflict("file_based", error)
-                    } else {
-                        ApiError::not_found()
-                    }
-                })?;
-            if artifacts.is_empty() {
-                return Err(ApiError::not_found());
-            }
+            let artifacts = meta::package::export_artifacts(&stored, &app, None)
+                .map_err(|_| ApiError::not_found())?;
             let models = artifacts
                 .iter()
                 .find(|item| item.get("kind").and_then(Value::as_str) == Some("app"))

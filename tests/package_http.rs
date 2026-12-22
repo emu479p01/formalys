@@ -1082,3 +1082,63 @@ async fn layered_artifacts_move_and_delete_by_model() {
         1
     );
 }
+
+/// Written by the pinned Emu code (767906e, createMetadataPackage) with
+/// synthetic data: decimals, Unicode and numeric-looking keys.
+const EMU_UNICODE: &[u8] = include_bytes!("fixtures/emu/unicode.json");
+
+#[tokio::test]
+async fn an_emu_export_with_decimals_unicode_and_numeric_keys_imports_unchanged() {
+    let h = harness("DEV");
+    let (status, preview) = preview_bytes(&h, owner(), EMU_UNICODE.to_vec()).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    let (status, applied) = apply(&h, owner(), preview["previewId"].as_str().unwrap(), true).await;
+    assert_eq!(status, StatusCode::OK, "{applied}");
+    let exported: Value = serde_json::from_slice(&export_app(&h).await).unwrap();
+    let source: Value = serde_json::from_slice(EMU_UNICODE).unwrap();
+    for artifact in source["artifacts"].as_array().unwrap() {
+        assert!(
+            exported["artifacts"].as_array().unwrap().contains(artifact),
+            "{}",
+            artifact["name"]
+        );
+    }
+}
+
+#[tokio::test]
+async fn model_export_refuses_unknown_and_system_targets() {
+    let h = harness("DEV");
+    seed_sales(&h).await;
+    for (path, expected) in [
+        ("model/sales/Nothing/export", StatusCode::NOT_FOUND),
+        ("model/nothing/Core/export", StatusCode::NOT_FOUND),
+        ("app/nothing/export", StatusCode::NOT_FOUND),
+        ("app/system/export", StatusCode::BAD_REQUEST),
+        ("model/system/Core/export", StatusCode::BAD_REQUEST),
+    ] {
+        let path = format!("/api/designer/packages/{path}");
+        let (status, body) = send(&h.app, "GET", &path, Some(owner()), None).await;
+        assert_eq!(status, expected, "{path} {body}");
+    }
+}
+
+#[tokio::test]
+async fn a_package_cannot_name_an_app_the_caller_cannot_customize() {
+    let h = harness("DEV");
+    seed_sales(&h).await;
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"app","name":"stock","models":[{"name":"Core","layer":"CUS"}]})),
+    )
+    .await;
+    grant_customize(&h.dir, 2, "stock");
+    let existing = preview_bytes(&h, member(), export_app(&h).await).await;
+    let mut pkg: Value = serde_json::from_slice(&export_app(&h).await).unwrap();
+    pkg["scope"]["app"] = json!("nothing");
+    let missing = preview_bytes(&h, member(), repack(pkg)).await;
+    assert_eq!(existing.0, StatusCode::FORBIDDEN);
+    assert_eq!(existing, missing);
+}
