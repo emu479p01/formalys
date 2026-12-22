@@ -127,7 +127,7 @@ fn perform(
     for hop in 0..=MAX_REDIRECTS {
         check_url(&url)?;
         let addresses = lookup(&url, remaining(deadline)?)?;
-        if addresses.is_empty() || addresses.iter().any(|entry| !public(entry.ip())) {
+        if addresses.is_empty() || addresses.iter().any(|entry| !allowed(entry)) {
             return Err(Failure::Address);
         }
         let mut builder = Request::builder().method(method.clone()).uri(url.as_str());
@@ -189,6 +189,10 @@ fn resolve(url: &Url, timeout: Duration) -> Result<Vec<SocketAddr>, Failure> {
         url::Host::Ipv6(ip) => return Ok(vec![SocketAddr::from((ip, port))]),
         url::Host::Domain(name) => name.to_owned(),
     };
+    #[cfg(feature = "js-test-seam")]
+    if let Some(addresses) = super::test_seam::lookup(&domain) {
+        return Ok(addresses);
+    }
     // libc resolution can outlive this request. Bound the number of DNS
     // threads even when the system resolver stops answering.
     DNS_THREADS
@@ -298,6 +302,18 @@ fn read_response(mut response: Response<Body>, deadline: Instant) -> Result<Valu
     Ok(
         json!({"status": status.as_u16(), "ok": status.is_success(), "headers": headers, "text": text, "json": body_json}),
     )
+}
+
+/// A resolved address is used only when it is public. The test seam may allow
+/// one exact local address, and only in builds that carry the seam.
+fn allowed(address: &SocketAddr) -> bool {
+    if public(address.ip()) {
+        return true;
+    }
+    #[cfg(feature = "js-test-seam")]
+    return super::test_seam::allows(address);
+    #[cfg(not(feature = "js-test-seam"))]
+    false
 }
 
 fn public(ip: IpAddr) -> bool {

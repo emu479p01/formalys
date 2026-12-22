@@ -1,0 +1,47 @@
+//! Test-only seam for script HTTP. A test maps a fake host name to a local
+//! server and allows that exact address; nothing else is relaxed. Only builds
+//! with the `js-test-seam` feature contain this module.
+use std::{
+    net::SocketAddr,
+    sync::{Mutex, MutexGuard},
+};
+
+#[derive(Default)]
+struct Seam {
+    hosts: Vec<(String, Vec<SocketAddr>)>,
+    allowed: Vec<SocketAddr>,
+}
+
+static SEAM: Mutex<Seam> = Mutex::new(Seam {
+    hosts: Vec::new(),
+    allowed: Vec::new(),
+});
+
+fn seam() -> MutexGuard<'static, Seam> {
+    SEAM.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Answers DNS for `name` with `answers`, one per lookup; the last answer repeats.
+pub fn map_host(name: &str, answers: &[SocketAddr]) {
+    seam().hosts.push((name.to_owned(), answers.to_vec()));
+}
+
+/// Lets the request reach this exact address, as a validated public address would.
+pub fn allow(address: SocketAddr) {
+    seam().allowed.push(address);
+}
+
+pub(crate) fn lookup(name: &str) -> Option<Vec<SocketAddr>> {
+    let mut seam = seam();
+    let entry = seam.hosts.iter_mut().find(|(host, _)| host == name)?;
+    let answer = if entry.1.len() > 1 {
+        entry.1.remove(0)
+    } else {
+        entry.1[0]
+    };
+    Some(vec![answer])
+}
+
+pub(crate) fn allows(address: &SocketAddr) -> bool {
+    seam().allowed.contains(address)
+}
