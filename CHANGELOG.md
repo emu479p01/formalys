@@ -2,6 +2,23 @@
 
 Older upgrade steps (schemas 5 to 7 and the 0.7 backup checks) are in [docs/upgrades.md](docs/upgrades.md). Each entry lists what changed in that version.
 
+## 1.0.0 — 2026-12-22
+
+The first stable line: a new server that replaces the 0.x form studio.
+
+**Fresh installs only.** 1.0.0 does not read or upgrade data from 0.x. It refuses a 0.x data folder or volume and leaves it unchanged. Keep 0.32 running for old data and install 1.0.0 beside it.
+
+- **Accounts:** the first owner signs in with email and password. People join by invitation. SSO is optional and linked per person.
+- **Access:** roles, duties and privileges decide what each person can read, create, change, delete, export or run. Rights are checked on the server for every request.
+- **Designer:** tables, forms, menus, functions, views, charts, reports and permissions, with a preview of every change and ISV, LOC, DEV and CUS layers. Design changes happen in `DEV`; `UAT` and `PROD` receive packages.
+- **Records:** search, filters, line items, attachments, drafts, CSV and XLSX import with a preview, and export.
+- **Scripts:** functions and table events run in an isolated worker. Encrypted fields stay hidden from them unless the Master Admin names a field for a function.
+- **Reports:** PDF with Thai text, views, charts and view tokens.
+- **Operation:** Home and Compose kits, signed updates and rollback from the browser or the command line, backup, restore on another machine, data archive and mail settings.
+- The 0.x web server, its tests and its documentation were removed.
+
+Not in this version: backup and restore from the browser (use `formalys-home backup` and `restore`), the system information and database diagnostics pages, and the AI assistant.
+
 ## 0.32.0 — 2026-12-20
 
 Instance updates from the browser for locally granted designers.
