@@ -925,18 +925,18 @@ async fn c2_unknown_and_refused_tables_look_the_same() {
         assert_eq!(*status, first_status, "{path} {body}");
         assert_eq!(body, &first_body, "{path}");
     }
-    let unknown = audit_rows(&h.dir, "data.read:NO_SUCH_TABLE");
-    let refused = audit_rows(&h.dir, "data.read:SALES_Secret");
-    assert_eq!(unknown.len(), 1, "{unknown:?}");
-    assert_eq!(unknown[0].1, "denied");
-    assert_eq!(refused.len(), 4, "{refused:?}");
-    assert!(refused.iter().all(|row| row.1 == "denied"));
+    let denied = audit_rows(&h.dir, "data.read");
+    assert_eq!(denied.len(), probes.len());
+    assert!(denied.iter().all(|row| row.1 == "denied"));
     let db = Connection::open(h.dir.join("web.db")).unwrap();
-    let distinct_apps: i64 = db.query_row(
-        "SELECT count(DISTINCT app) FROM FW_Audit WHERE outcome='denied' AND operation IN ('data.read:NO_SUCH_TABLE', 'data.read:SALES_Secret')",
+    let identifiable_denials: i64 = db.query_row(
+        "SELECT count(*) FROM FW_Audit WHERE outcome='denied' AND (app <> '' OR operation LIKE 'data.read:%')",
         [], |row| row.get(0),
     ).unwrap();
-    assert_eq!(distinct_apps, 1, "denials must not reveal the owning app");
+    assert_eq!(
+        identifiable_denials, 0,
+        "denials must not record a table or owning app"
+    );
 }
 
 #[tokio::test]

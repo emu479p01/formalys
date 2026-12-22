@@ -115,16 +115,17 @@ impl<'a> Engine<'a> {
             DataOp::Update => "data.update",
             DataOp::Delete => "data.delete",
         };
+        let (app, operation) = if outcome == "denied" {
+            ("", operation.to_string())
+        } else {
+            (self.owning_app(table), format!("{operation}:{table}"))
+        };
         crate::access::record_audit(
             self.db,
             Some(self.policy.account_id),
             self.policy.via,
-            if outcome == "denied" {
-                ""
-            } else {
-                self.owning_app(table)
-            },
-            &format!("{operation}:{table}"),
+            app,
+            &operation,
             outcome,
         )
         .map_err(|_| DataError::Internal)?;

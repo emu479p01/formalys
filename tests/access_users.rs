@@ -1034,7 +1034,7 @@ async fn refusals_and_owner_reads_write_audit_rows() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     let denied: i64 = db
         .query_row(
-            "SELECT count(*) FROM FW_Audit WHERE operation='data.read:SALES_Customer' AND outcome='denied'",
+            "SELECT count(*) FROM FW_Audit WHERE operation='data.read' AND outcome='denied' AND account_id=2",
             [],
             |row| row.get(0),
         )
