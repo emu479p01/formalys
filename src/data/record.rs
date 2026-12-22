@@ -360,7 +360,10 @@ impl<'a> Engine<'a> {
         let source = object.get("source").and_then(Value::as_str).unwrap_or("");
         let field = object.get("field").and_then(Value::as_str).unwrap_or("");
         match source {
-            "record" => Ok(record.get(field).cloned().unwrap_or(Value::Null)),
+            "record" => {
+                assert_reference_filter_field(table, field)?;
+                Ok(record.get(field).cloned().unwrap_or(Value::Null))
+            }
             "lookup" => {
                 let lookup_field = object
                     .get("lookupField")

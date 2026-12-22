@@ -1670,4 +1670,36 @@ async fn r1_save_lines_checks_every_line_key_before_lookup() {
     assert_eq!(identifiable_denials, 0);
 }
 
+#[tokio::test]
+async fn r4a_reference_filter_record_source_refuses_encrypted_fields() {
+    let h = harness();
+    seed(
+        &h,
+        &[
+            json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
+            json!({"kind":"table","name":"SALES_Item","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"category","type":"string"}]}),
+            json!({"kind":"table","name":"SALES_Line","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"item","type":"reference","reference":{"table":"SALES_Item","filters":[{"field":"category","operator":"eq","value":{"source":"record","field":"secret"}}]}},{"name":"secret","type":"string","encrypted":true}]}),
+        ],
+    )
+    .await;
+    let (_, item) = send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Item",
+        Some(owner()),
+        Some(json!({"category":"same"})),
+    )
+    .await;
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Line",
+        Some(owner()),
+        Some(json!({"item": item["id"], "secret": "same"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.to_string().contains("encrypted fields"), "{body}");
+}
+
 fn _keep(_: OwnerOnlyGrants) {}
