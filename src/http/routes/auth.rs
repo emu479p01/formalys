@@ -499,8 +499,13 @@ async fn metadata(State(state): State<AppState>, caller: Caller) -> ApiResult<Js
     let design_allowed = state.instance.environment == crate::access::Environment::Dev;
     state
         .db(move |db| {
+            let tx = db
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(|_| ApiError::internal())?;
+            let owner =
+                owner && store::is_owner(&tx, account_id).map_err(|_| ApiError::internal())?;
             let body = crate::access::metadata::runtime_metadata_in(
-                db,
+                &tx,
                 &db_state.instance.state_dir,
                 account_id,
                 owner,
@@ -508,7 +513,7 @@ async fn metadata(State(state): State<AppState>, caller: Caller) -> ApiResult<Js
             )
             .map_err(|_| ApiError::internal())?;
             crate::access::record_audit(
-                db,
+                &tx,
                 Some(account_id),
                 crate::access::ActorVia::Session,
                 "system",
@@ -516,6 +521,7 @@ async fn metadata(State(state): State<AppState>, caller: Caller) -> ApiResult<Js
                 "success",
             )
             .map_err(|_| ApiError::internal())?;
+            tx.commit().map_err(|_| ApiError::internal())?;
             Ok(Json(body))
         })
         .await
