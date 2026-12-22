@@ -12,7 +12,7 @@ use formalys::js::test_seam;
 use js::*;
 use serde_json::{Value, json};
 use std::{
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, Write},
     net::{SocketAddr, TcpListener},
     sync::{Arc, Mutex},
     thread,
@@ -289,10 +289,9 @@ async fn a_non_http_scheme_is_refused_before_any_connection() {
 
 #[tokio::test]
 async fn a_non_success_status_is_returned_as_data() {
-    let web = fake_web(vec![format!(
-        "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: 4\r\nConnection: close\r\n\r\nmiss"
-    )
-    .into_bytes()]);
+    let web = fake_web(vec![
+        b"HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: 4\r\nConnection: close\r\n\r\nmiss".to_vec(),
+    ]);
     serve_as("missing.example.test", &web);
     let (_dir, app, owner) = owner_site("http-status").await;
     publish(&app, &owner, fetch_function()).await;
