@@ -20,7 +20,7 @@ A change that touches only documentation is merged without a version or a tag. A
 2. Add the version at the top of the table in [CHANGELOG.md](../CHANGELOG.md) with a one-line summary.
 3. Remove the finished items from the [roadmap](../ROADMAP.md).
 
-The release stops before the tests if the notes file or the changelog row is missing.
+The release stops before the tests if the notes file is missing or CHANGELOG.md does not link to it.
 
 ## How a release is published
 
