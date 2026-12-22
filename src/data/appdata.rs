@@ -112,10 +112,13 @@ pub(crate) fn sql_to_json(value: rusqlite::types::ValueRef<'_>) -> Value {
 
 /// Builds the export ZIP for one app. Encrypted fields stay as stored, so they
 /// never leave the database in clear text.
+/// `key_id` identifies the field encryption key of this instance. It goes into the
+/// manifest, never the key itself, so an importer can tell whether it can read the values.
 pub fn export(
     db: &Connection,
     registry: &Registry,
     app: &str,
+    key_id: &str,
     now: i64,
 ) -> Result<Vec<u8>, DataError> {
     let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
@@ -161,6 +164,7 @@ pub fn export(
         "frameworkVersion": env!("CARGO_PKG_VERSION"),
         "app": app,
         "exportedAt": format_utc_public(now, 0),
+        "encryptionKeyId": key_id,
         "tables": manifest_tables,
     });
     entries.insert(
@@ -176,6 +180,11 @@ pub struct Package {
     pub exported_at: String,
     /// Owned tables in replace order: name, rows.
     pub tables: Vec<(String, Vec<Map<String, Value>>)>,
+    /// False when the package was encrypted with another instance's key.
+    pub encryption_key_matches: bool,
+    /// Encrypted fields ("TABLE.field") that this instance cannot read. Their values are
+    /// already empty in `tables`; a replace needs the caller's extra confirmation.
+    pub unreadable_fields: Vec<String>,
 }
 
 /// True when the package was written by a newer framework than this one (numeric dot compare).
@@ -214,6 +223,7 @@ pub fn parse(
     db: &Connection,
     registry: &Registry,
     app: &str,
+    local_key_id: &str,
     bytes: &[u8],
 ) -> Result<Package, FileError> {
     if bytes.len() as u64 > MAX_PACKAGE_BYTES {
@@ -342,6 +352,12 @@ pub fn parse(
         tables.push((name, rows));
     }
     check_references(db, registry, app, &tables)?;
+    let encryption_key_matches =
+        manifest.get("encryptionKeyId").and_then(Value::as_str) == Some(local_key_id);
+    let mut unreadable_fields = Vec::new();
+    if !encryption_key_matches {
+        clear_unreadable(registry, &mut tables, &mut unreadable_fields);
+    }
     Ok(Package {
         frame_version,
         exported_at: manifest
@@ -350,7 +366,38 @@ pub fn parse(
             .unwrap_or("")
             .to_string(),
         tables,
+        encryption_key_matches,
+        unreadable_fields,
     })
+}
+
+/// Values encrypted with another key cannot be read here, so none of them is stored.
+/// Each encrypted field that held a value is named, and its values become empty.
+fn clear_unreadable(
+    registry: &Registry,
+    tables: &mut [(String, Vec<Map<String, Value>>)],
+    named: &mut Vec<String>,
+) {
+    for (table, rows) in tables.iter_mut() {
+        let Some(meta) = registry.table(table) else {
+            continue;
+        };
+        for field in meta.fields.iter().filter(|field| field.is_encrypted()) {
+            let mut held = false;
+            for row in rows.iter_mut() {
+                if let Some(value) = row.get_mut(&field.name) {
+                    if !value.is_null() && value.as_str() != Some("") {
+                        held = true;
+                    }
+                    *value = Value::Null;
+                }
+            }
+            let name = format!("{table}.{}", field.name);
+            if held && !named.contains(&name) {
+                named.push(name);
+            }
+        }
+    }
 }
 
 /// Reference fields of owned tables, and of other tables that point into the app.

@@ -454,3 +454,137 @@ async fn non_owners_and_unknown_apps_are_refused_alike() {
     .await;
     assert_eq!(unknown, StatusCode::NOT_FOUND);
 }
+
+// ---- Packages from another instance (P7 item 4 of round 2) ----
+
+async fn secret_customers(h: &Harness) {
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"table","name":"SALES_Customer","app":"sales","model":"Custom","layer":"CUS","titleField":"name","fields":[{"name":"name","type":"string","mandatory":true},{"name":"secret","type":"string","encrypted":true}]})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}
+
+async fn make_customer(h: &Harness, name: &str, secret: &str) {
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Customer",
+        Some(owner()),
+        Some(json!({"name": name, "secret": secret})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}
+
+fn secret_values(h: &Harness) -> Vec<Option<String>> {
+    let db = rusqlite::Connection::open(h.dir.join("web.db")).unwrap();
+    let mut stmt = db
+        .prepare("SELECT secret FROM SALES_Customer ORDER BY id")
+        .unwrap();
+    stmt.query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_package_from_another_instance_names_the_unreadable_fields_and_stores_them_empty() {
+    let source = harness().await;
+    secret_customers(&source).await;
+    make_customer(&source, "Acme", "classified value").await;
+    let bytes = export(&source).await;
+    // The manifest names the key, never the key itself.
+    let manifest = String::from_utf8_lossy(&zip_entry(&bytes, "manifest.json")).to_string();
+    assert!(manifest.contains("encryptionKeyId"), "{manifest}");
+    assert!(!manifest.contains("classified value"));
+
+    let target = harness().await;
+    secret_customers(&target).await;
+    make_customer(&target, "Local", "local value").await;
+    let (status, body) = preview(&target, owner(), &bytes).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["encryptionKeyMatches"], false, "{body}");
+    assert_eq!(
+        body["unreadableFields"],
+        json!(["SALES_Customer.secret"]),
+        "{body}"
+    );
+    let id = body["previewId"].as_str().unwrap().to_string();
+
+    // A replace needs the extra confirmation, and a refused replace keeps the preview.
+    let (status, body) = send(
+        &target.app,
+        "POST",
+        "/api/system/app-data/sales/import/replace",
+        Some(owner()),
+        Some(json!({"previewId": id, "confirmation": "sales"})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.to_string().contains("stored empty"), "{body}");
+    let (status, body) = send(
+        &target.app,
+        "POST",
+        "/api/system/app-data/sales/import/replace",
+        Some(owner()),
+        Some(json!({"previewId": id, "confirmation": "sales", "clearUnreadableFields": true})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // Nothing that nobody can read is stored: the field is empty, not ciphertext.
+    assert_eq!(
+        secret_values(&target),
+        vec![None],
+        "the imported row has an empty secret"
+    );
+}
+
+#[tokio::test]
+async fn a_package_from_the_same_instance_restores_encrypted_fields_without_extra_confirmation() {
+    let h = harness().await;
+    secret_customers(&h).await;
+    make_customer(&h, "Acme", "classified value").await;
+    let bytes = export(&h).await;
+    let (status, body) = preview(&h, owner(), &bytes).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["encryptionKeyMatches"], true, "{body}");
+    assert_eq!(body["unreadableFields"], json!([]), "{body}");
+    let id = body["previewId"].as_str().unwrap().to_string();
+    make_customer(&h, "Later", "later value").await;
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/system/app-data/sales/import/replace",
+        Some(owner()),
+        Some(json!({"previewId": id, "confirmation": "sales"})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(secret_values(&h).len(), 1);
+    assert!(
+        secret_values(&h)[0].is_some(),
+        "the encrypted value came back"
+    );
+}
+
+fn zip_entry(bytes: &[u8], name: &str) -> Vec<u8> {
+    use std::io::Read;
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec())).unwrap();
+    let mut out = Vec::new();
+    archive
+        .by_name(name)
+        .unwrap()
+        .read_to_end(&mut out)
+        .unwrap();
+    out
+}

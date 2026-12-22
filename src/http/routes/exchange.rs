@@ -1938,8 +1938,9 @@ async fn app_data_export(
             if !crate::data::appdata::app_known(&registry, &name) {
                 return Err(unknown_app(&name));
             }
-            let bytes =
-                crate::data::appdata::export(db, &registry, &name, now).map_err(map_error)?;
+            let crypto = open_crypto(&db_state.instance.state_dir, db).map_err(map_error)?;
+            let bytes = crate::data::appdata::export(db, &registry, &name, crypto.key_id(), now)
+                .map_err(map_error)?;
             let tables = crate::data::appdata::owned_tables(&registry, &name);
             crate::data::appdata::audit(
                 db,
@@ -1998,8 +1999,10 @@ async fn app_data_preview(
             if !crate::data::appdata::app_known(&registry, &app) {
                 return Err(unknown_app(&app));
             }
-            let package = crate::data::appdata::parse(db, &registry, &app, &upload.bytes)
-                .map_err(file_error)?;
+            let crypto = open_crypto(&db_state.instance.state_dir, db).map_err(map_error)?;
+            let package =
+                crate::data::appdata::parse(db, &registry, &app, crypto.key_id(), &upload.bytes)
+                    .map_err(file_error)?;
             let tables = crate::data::appdata::preview_summary(db, &package).map_err(map_error)?;
             let (id, expires) =
                 crate::data::appdata::store_preview(db, account, &app, &upload.bytes, now)
@@ -2011,6 +2014,8 @@ async fn app_data_preview(
                 "frameworkVersion": package.frame_version,
                 "exportedAt": package.exported_at,
                 "tables": tables,
+                "encryptionKeyMatches": package.encryption_key_matches,
+                "unreadableFields": package.unreadable_fields,
                 "warnings": [crate::data::appdata::warning()],
             })))
         })
@@ -2038,6 +2043,10 @@ async fn app_data_replace(
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
+    let clear_unreadable = body
+        .get("clearUnreadableFields")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let now = files::now_secs();
     let account = caller.account_id;
     let actor = caller.email.clone();
@@ -2055,7 +2064,22 @@ async fn app_data_replace(
             let payload = crate::data::appdata::take_preview(db, &preview_id, account, &app, now)
                 .map_err(map_error)?
                 .ok_or_else(gone)?;
-            let package = crate::data::appdata::parse(db, &registry, &app, &payload).map_err(file_error)?;
+            let crypto = open_crypto(&db_state.instance.state_dir, db).map_err(map_error)?;
+            let package = crate::data::appdata::parse(db, &registry, &app, crypto.key_id(), &payload)
+                .map_err(file_error)?;
+            // A package whose encrypted values this instance cannot read is stored with those
+            // fields empty, and only after the caller has said so. The preview is kept on refusal.
+            if !package.unreadable_fields.is_empty() && !clear_unreadable {
+                return Err(ApiError::new(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "unreadable_fields",
+                    format!(
+                        "{} encrypted field(s) cannot be read from this package and will be stored empty: {}. Confirm with clearUnreadableFields",
+                        package.unreadable_fields.len(),
+                        package.unreadable_fields.join(", ")
+                    ),
+                ));
+            }
             let report = crate::data::in_transaction(db, |conn| {
                 crate::data::appdata::replace(conn, &registry, &app, &package, "replace", &actor, now)
             })
@@ -2111,6 +2135,8 @@ async fn app_data_delete(
                 frame_version: String::new(),
                 exported_at: String::new(),
                 tables: Vec::new(),
+                encryption_key_matches: true,
+                unreadable_fields: Vec::new(),
             };
             let report = crate::data::in_transaction(db, |conn| {
                 crate::data::appdata::replace(conn, &registry, &app, &empty, "delete", &actor, now)
