@@ -814,3 +814,43 @@ async fn draft_validation_has_uniform_replies_for_unavailable_metadata() {
     assert_eq!(invalid_reply.0.0, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(invalid_reply.0.1["valid"], false);
 }
+
+#[tokio::test]
+async fn only_the_owner_sees_live_encrypted_field_warnings_for_pending_proposals() {
+    let h = Harness::new(Environment::Dev);
+    let (_, token) = h.mint(2, &["sales"], &["inspect", "propose"]).await;
+    let initial = h.submit(&token, vec![code()]).await;
+    assert_eq!(h.approve(1, initial).await.0, StatusCode::OK);
+    let mut changed = code();
+    changed["code"] = json!("return 2;");
+    let pending = h.submit(&token, vec![changed]).await;
+    h.db()
+        .execute(
+            "INSERT INTO FW_FunctionSecretField(function_name,table_name,field_name,granted_by)
+         VALUES('SALES_Fn','SALES_Customer','PrivateNote',1)",
+            [],
+        )
+        .unwrap();
+    for (user, expected) in [(1, true), (3, false)] {
+        let (status, body) = h.call("GET", INBOX, Some(user), None, Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let item = body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == pending)
+            .unwrap();
+        assert_eq!(
+            item["preview"]
+                .to_string()
+                .contains("secret_field_function"),
+            expected
+        );
+        assert_eq!(
+            item["preview"]
+                .to_string()
+                .contains("SALES_Customer.PrivateNote"),
+            expected
+        );
+    }
+}

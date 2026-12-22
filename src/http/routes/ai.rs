@@ -621,14 +621,17 @@ async fn list_proposals(
             proposals::enabled(&context)?;
             let stored = designer::store(&context).load(db)?;
             let mut data = Vec::new();
-            proposals::list(db, |proposal| {
+            proposals::list(db, |mut proposal| {
                 if !can_review(&context, db, caller, &proposal) {
-                    return;
+                    return Ok(());
                 }
                 let pending = proposal.pending();
                 let stale = pending
                     && proposal.preview.revision
                         != proposal_revision(&stored, &proposal.preview.apps);
+                if pending && owner {
+                    designer::mark_secret_functions(db, &mut proposal.preview.public, true)?;
+                }
                 let executable = if pending {
                     proposal.preview.executable_changes
                 } else {
@@ -648,6 +651,7 @@ async fn list_proposals(
                     "canApprove": pending && !stale && (owner || !proposal.preview.owner_only),
                     "stale": stale,
                 }));
+                Ok(())
             })?;
             Ok(Json(json!({"data":data})))
         },
