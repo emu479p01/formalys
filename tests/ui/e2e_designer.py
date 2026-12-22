@@ -792,8 +792,8 @@ def run_all_tests():
             page.click('[data-testid="btn-validate-save"]')
             page.wait_for_selector('[data-testid="stale-merge-table"]')
             # Default for `label` is "Keep server" (Person B's value survives!).
-            # Person A explicitly chooses "Keep mine" for `resources`!
-            page.click('[data-testid="stale-choice-mine-resources"]')
+            # Person A explicitly chooses "Keep mine" for `resources.label.item_2` (P12 #1 deep field merge)!
+            page.click('[data-testid="stale-choice-mine-resources.label.item_2"]')
             page.click('[data-testid="btn-stale-merge"]')
             confirm_change_modal(page, expect_op="update")
 
