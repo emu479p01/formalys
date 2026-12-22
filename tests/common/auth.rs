@@ -189,7 +189,9 @@ pub async fn send_from(
     } else {
         builder.body(Body::empty()).unwrap()
     };
-    if let Some(source) = source {
+    // Tests share one process, and hashing is limited per source.
+    let source = source.map_or_else(test_source, str::to_string);
+    {
         let addr: std::net::SocketAddr = format!("{source}:40000").parse().unwrap();
         request
             .extensions_mut()
@@ -207,6 +209,16 @@ pub async fn send_from(
         headers,
         body,
     }
+}
+
+/// One address per test thread, so parallel tests are separate sources.
+fn test_source() -> String {
+    use std::sync::atomic::{AtomicU16, Ordering};
+    static NEXT: AtomicU16 = AtomicU16::new(1);
+    thread_local! {
+        static SOURCE: u16 = NEXT.fetch_add(1, Ordering::SeqCst);
+    }
+    SOURCE.with(|n| format!("10.1.{}.{}", n / 256, n % 256))
 }
 
 pub async fn send_cookies(
