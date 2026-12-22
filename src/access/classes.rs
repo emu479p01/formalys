@@ -46,6 +46,27 @@ pub fn declared_routes() -> &'static [RouteDecl] {
 }
 
 const ROUTES: &[RouteDecl] = &[
+    // The page shell and its static assets hold no instance data; every page
+    // loads its content through the API routes below.
+    built("GET", "/", AccessClass::Public),
+    built("GET", "/favicon.ico", AccessClass::Public),
+    built("GET", "/setup", AccessClass::Public),
+    built("GET", "/login", AccessClass::Public),
+    built("GET", "/invite", AccessClass::Public),
+    built("GET", "/signed-out", AccessClass::Public),
+    built("GET", "/expired", AccessClass::Public),
+    built("GET", "/app/{app}", AccessClass::Public),
+    built("GET", "/app/{app}/{*rest}", AccessClass::Public),
+    built("GET", "/designer", AccessClass::Public),
+    built("GET", "/designer/{*rest}", AccessClass::Public),
+    built("GET", "/settings", AccessClass::Public),
+    built("GET", "/settings/{*rest}", AccessClass::Public),
+    built("GET", "/system/{*rest}", AccessClass::Public),
+    built("GET", "/account", AccessClass::Public),
+    built("GET", "/account/{*rest}", AccessClass::Public),
+    built("GET", "/action/{name}", AccessClass::Public),
+    built("GET", "/report/{name}", AccessClass::Public),
+    built("GET", "/ui/{*path}", AccessClass::Public),
     built("GET", "/api/health", AccessClass::Public),
     built("GET", "/api/context", AccessClass::Public),
     built("GET", "/api/setup/status", AccessClass::Public),
