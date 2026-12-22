@@ -1198,6 +1198,16 @@ def restore_snapshot(st, txid):
         fsync_dir(st.state)
 
 
+BROWSER_SCHEMA_MESSAGE = (
+    "Browser updates require schema 11. Run formalys-home update-apply VERSION on the host "
+    "for a schema-changing update or formalys-home rollback --restore-backup for a schema-changing rollback."
+)
+
+
+def browser_schema_ok(schema):
+    return schema["input_min"] <= 11 <= schema["input_max"] and schema["output"] == 11
+
+
 def schema_compatible(about, db_schema, manifest_schema=None):
     if manifest_schema is not None:
         if db_schema < manifest_schema["input_min"] or db_schema > manifest_schema["input_max"]:
@@ -1644,8 +1654,10 @@ def cmd_update_check(st):
     return 0
 
 
-def publish_verified(st, manifest, sig, binary, version):
+def publish_verified(st, manifest, sig, binary, version, browser=False):
     parsed = verify_signed_release(st.kit, manifest, sig, binary, version)
+    if browser and not browser_schema_ok(parsed["schema"]):
+        die(BROWSER_SCHEMA_MESSAGE)
     about_tmp = None
     # Write the binary privately, run --about, then publish.
     ensure_dir(st.staging)
@@ -1686,7 +1698,7 @@ def publish_verified(st, manifest, sig, binary, version):
     return 0
 
 
-def cmd_update_fetch(st, version, file_path):
+def cmd_update_fetch(st, version, file_path, browser=False):
     adopt_bundled(st)
     ensure_dir(st.staging)
     if file_path is not None:
@@ -1695,7 +1707,7 @@ def cmd_update_fetch(st, version, file_path):
         else:
             raw = read_regular(os.path.abspath(file_path), MAX_BUNDLE, "offline bundle")
         manifest, sig, binary, bundle_version = parse_ustar_bundle(raw)
-        return publish_verified(st, manifest, sig, binary, bundle_version)
+        return publish_verified(st, manifest, sig, binary, bundle_version, browser=browser)
     parse_version(version)
     tag = "v" + version
     man = curl_fetch(
@@ -1714,7 +1726,7 @@ def cmd_update_fetch(st, version, file_path):
         os.path.join(st.staging, "formalys-web"),
         MAX_BINARY,
     )
-    return publish_verified(st, man, sig, binary, version)
+    return publish_verified(st, man, sig, binary, version, browser=browser)
 
 
 def cmd_update_apply(st, version):
@@ -2491,6 +2503,7 @@ def job_from_row(row):
         "txid": row["txid"],
         "at": row["at"],
         "error": row["error"],
+        "message": BROWSER_SCHEMA_MESSAGE if row["error"] == "incompatible" else None,
         "active_version": row["active_version"],
     }
 
@@ -3102,11 +3115,9 @@ def browser_switch_guard(st, current, target, rollback=False):
             ),
             target,
         )
-        if man["schema"]["input_min"] > 11 or man["schema"]["input_max"] < 11:
+        if not browser_schema_ok(man["schema"]):
             raise ProtocolError("incompatible")
-        if man["schema"]["output"] != about["schema"]:
-            raise ProtocolError("incompatible")
-    if db_schema < 11:
+    if db_schema != 11 or about["schema"] != 11:
         raise ProtocolError("incompatible")
     schema_compatible(about, db_schema, man["schema"] if man else None)
     if rollback:
@@ -3237,14 +3248,14 @@ def run_stage_job(sup, conn, req, upload_bytes=None):
             update_job(conn, req["id"], state="running", phase="downloading", at=utc_now(), target=req["args"]["version"])
             conn.commit()
             require_disk(st, MAX_BUNDLE + DISK_RESERVE)
-            cmd_update_fetch(st, req["args"]["version"], None)
+            cmd_update_fetch(st, req["args"]["version"], None, browser=True)
             target = req["args"]["version"]
         else:
             update_job(conn, req["id"], state="running", phase="verifying", at=utc_now())
             conn.commit()
             require_disk(st, len(upload_bytes) + DISK_RESERVE)
             manifest, sig, binary, version = parse_ustar_bundle(upload_bytes)
-            publish_verified(st, manifest, sig, binary, version)
+            publish_verified(st, manifest, sig, binary, version, browser=True)
             target = version
         update_job(
             conn,

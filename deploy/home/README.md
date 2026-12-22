@@ -49,7 +49,8 @@ and `recover` check schema 11, integrity, exactly one owner or a pending claim,
 file checksums and the key ID. They do not use an account key file.
 
 `update-operator grant` records the owner account ID. An owner transfer moves
-that right.
+ownership immediately. Run `./formalys-home update-operator grant` on the host
+to authorize the new owner to manage browser updates.
 
 ## Historical developer checks
 

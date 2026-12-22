@@ -422,6 +422,22 @@ PY
 if "$pkg/formalys-home" update-fetch --file "$work/schema10.tar.gz" >"$work/schema.out" 2>"$work/schema.err"; then
   p2_die "schema 10 manifest was accepted"
 fi
+grep -qi 'schema' "$work/schema.err" || p2_die "CLI refusal did not identify the schema"
+unset FORMALYS_LISTEN
+"$pkg/formalys-home" start >/dev/null
+[[ $(browser_login) == 200 ]] || p2_die "browser sign-in for schema refusal failed"
+schema_id=$(new_update_id)
+browser_post upload "$schema_id" -H 'Content-Type: application/octet-stream' --data-binary @"$work/schema10.tar.gz"
+if wait_job "$schema_id" 2>"$work/schema-browser.err"; then
+  p2_die "browser accepted a non-11 schema"
+fi
+python3 - "$work/job.json" <<'PY'
+import json, sys
+job = json.load(open(sys.argv[1]))["job"]
+assert job["state"] == "failed" and job["error"] == "incompatible"
+assert "schema 11" in job["message"] and "formalys-home update-apply" in job["message"]
+PY
+"$pkg/formalys-home" stop >/dev/null
 p2_pass "schema 10 manifest refused"
 
 if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
