@@ -1,6 +1,14 @@
 # Encrypted fields for functions
 
+[Documentation index](README.md)
+
 By default no script, hook, event handler or function sees an encrypted field. The Master Admin can name, per function, the encrypted fields that function may read and write. Nothing else changes: the artifact, the export and the package never carry the grant.
+
+## Contents
+
+- [For the Master Admin](#for-the-master-admin)
+- [Routes (owner only)](#routes-owner-only)
+- [Refusals](#refusals)
 
 ## For the Master Admin
 

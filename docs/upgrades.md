@@ -1,5 +1,17 @@
 # Upgrade notes
 
+[Documentation index](README.md)
+
+## Contents
+
+- [Moving to 1.0](#moving-to-10)
+- [Signed updates (0.31 and later)](#signed-updates-031-and-later)
+- [Older versions](#older-versions)
+- [Verify and recover a stopped backup (0.7.0)](#verify-and-recover-a-stopped-backup-070)
+- [Upgrade to schema 7 (0.17)](#upgrade-to-schema-7-017)
+- [Upgrade to schema 6 (0.13 and 0.14)](#upgrade-to-schema-6-013-and-014)
+- [Upgrade to schema 5 (0.5)](#upgrade-to-schema-5-05)
+
 ## Moving to 1.0
 
 1.0.0 is a fresh install. It does not read, convert or update data from 0.x, and the 0.32 updater cannot apply it. It refuses a 0.x data folder or volume and leaves it unchanged. Install 1.0.0 with a new folder, volume and address, and keep the 0.32 kit for as long as you need the old data.
@@ -45,7 +57,7 @@ openssl pkeyutl -verify -pubin -inkey 781da968342b1480.pem -rawin -in manifest.j
 sha256sum -c SHA256SUMS
 ```
 
-See [release maintenance](releases.md) and the kit guides for details.
+See [releasing](releasing.md) and the kit guides for details.
 
 ## Older versions
 
@@ -67,7 +79,7 @@ docker compose -p formalys-home run --rm --no-deps formalys recover formalys-202
 
 - **Trusted stopped backups only**: requires an already initialized, stopped instance (launcher lock held, no active server or listener on the configured address, by default `127.0.0.1:18443`) and synthetic private state. `NAME` must be the backup directory basename only (`formalys-YYYYMMDDTHHMMSSZ` with an optional `-<digits>` suffix). Symlinks, path traversal, non-regular files, unexpected files, SQLite sidecars (`-wal`, `-shm`, `-journal`), databases whose schema does not match the sibling `formalys-web` binary (10 for 0.28 through 0.30, 9 for 0.19 through 0.27, 8 for 0.18, 7 for 0.17, 6 for 0.13 through 0.16), corrupt databases, and form/history mismatches are rejected.
 - **Current key and identity check**: `verify-backup` inspects a private scratch copy using embedded Python 3 stdlib (`PRAGMA integrity_check`, `PRAGMA foreign_key_check`, the schema version and tables of a reference database created by the sibling binary, including `saved_views` from schema 6, form history match, the stored origin identity, and the `alice` designer `inventory` key digest match against the current local key file). Neither the source backup nor the live database is modified, and no secrets or raw database details are logged.
-- **No automatic activation**: `recover` runs the same checks and writes a new `0600` database only to `$FORMALYS_HOME/recovered/NAME/formalys.db` inside private `0700` directories (refusing to overwrite existing output). It clears `sessions`, `import_previews` and pending core change previews in the recovered copy only, while retaining `records`, `events`, grants/principals, forms, catalogs, `form_history` and `saved_views`. It never swaps the live database automatically. Activation is a manual offline step described in [deploy/home/README.md](../deploy/home/README.md#verify-and-recover-a-stopped-backup-070) and [deploy/compose/README.md](../deploy/compose/README.md).
+- **No automatic activation**: `recover` runs the same checks and writes a new `0600` database only to `$FORMALYS_HOME/recovered/NAME/formalys.db` inside private `0700` directories (refusing to overwrite existing output). It clears `sessions`, `import_previews` and pending core change previews in the recovered copy only, while retaining `records`, `events`, grants/principals, forms, catalogs, `form_history` and `saved_views`. It never swaps the live database automatically. Activation is a manual offline step described in [deploy/home/README.md](../deploy/home/README.md#back-up-and-restore) and [deploy/compose/README.md](../deploy/compose/README.md).
 - **Restored roles and grants risk**: activating a recovered copy restores principals, key digests and viewer editor/app-admin grants from the backup point in time. Any keys, app-admin privileges or viewer editor grants revoked or downgraded after that backup will work again once activated (sessions are cleared, so users must sign in again). Review and revoke or reissue affected keys immediately after manual activation. TLS certificates and key files are not recovered from database backups.
 
 ## Upgrade to schema 7 (0.17)

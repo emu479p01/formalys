@@ -1,10 +1,17 @@
 # Public access recipes (0.30.0)
 
+[Documentation index](README.md)
+
 Formalys serves its studio on one HTTPS origin. By default that origin is
 `https://formalys.test:18443`, and the server listens on IPv4 loopback of
 the machine it runs on. Only that machine can reach it. This page describes
 three ways to reach the same instance from other places, and how to move an
 existing instance to a new origin.
+
+> **Written for 0.30.** The 1.0 kits use different settings: there is no
+> `FORMALYS_MODE` or `serve-proxy`. For 1.0, see
+> [Behind a proxy](instance-contract.md#behind-a-proxy) and the kit guides.
+> New recipes are on the [roadmap](../ROADMAP.md#10x-polish).
 
 > **Status: sandbox.** Formalys 0.30.0 is still a DEV sandbox for synthetic
 > data. Putting it on a route that other people can reach means anyone who has
@@ -12,6 +19,22 @@ existing instance to a new origin.
 > you can: Cloudflare Access for the tunnel recipe, or Tailscale ACLs for the
 > Tailscale recipe. Do not load real customer data. Production hardening,
 > rate limits at the edge, monitoring and certificate renewal are out of scope.
+
+## Contents
+
+- [What stays the same](#what-stays-the-same)
+- [The origin value](#the-origin-value)
+- [The listen address](#the-listen-address)
+- [Before you start](#before-you-start)
+- [Recipe A: Cloudflare Tunnel](#recipe-a-cloudflare-tunnel)
+- [Recipe B: Tailscale Serve](#recipe-b-tailscale-serve)
+- [Recipe C: Caddy on the same server](#recipe-c-caddy-on-the-same-server)
+- [Direct HTTPS on a LAN address](#direct-https-on-a-lan-address)
+- [Moving an existing instance to a new origin](#moving-an-existing-instance-to-a-new-origin)
+- [Several instances on one server (0.30.0)](#several-instances-on-one-server-0300)
+  - [Worked example](#worked-example)
+- [Login limit and exposure](#login-limit-and-exposure)
+- [Checklist](#checklist)
 
 ## What stays the same
 

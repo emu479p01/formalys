@@ -1,5 +1,7 @@
 # Fresh instance contract for 1.0.0
 
+[Documentation index](README.md)
+
 Implementation target for the new installer and web client. The 0.32 launcher
 does not implement this contract. No 0.32 database can be opened by the new
 installer, even in read/write test mode.
@@ -7,6 +9,13 @@ installer, even in read/write test mode.
 Identity follows `.doxbev/identity-v2.md`: accounts are email and password.
 SSO is optional, linked per person later, and off until the Master Admin
 enables a tested provider. Password sign-in stays available while SSO is on.
+
+## Contents
+
+- [Installation boundary](#installation-boundary)
+- [Browser handoff](#browser-handoff)
+- [Behind a proxy](#behind-a-proxy)
+- [Home and navigation](#home-and-navigation)
 
 ## Installation boundary
 

@@ -10,6 +10,7 @@ name: CI
     paths-ignore:
       - '**.md'
       - docs/**
+      - .github/**
       - LICENSE
       - VERSION
   workflow_dispatch:
@@ -65,6 +66,8 @@ jobs:
           [[ $version =~ ^$component\.$component\.$component$ ]]
           if [[ $RELEASE_BUILD == true ]]; then
             [[ $GITHUB_REF == "refs/tags/v$version" && $(cat VERSION) == "$version" ]]
+            [[ $(wc -l < "docs/releases/$version.md") -gt 4 ]]
+            grep -qF "(docs/releases/$version.md)" CHANGELOG.md
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
@@ -79,7 +82,7 @@ jobs:
           if [[ $RELEASE_BUILD != true && $EVENT == push ]] &&
             git fetch --quiet --depth=1 origin "$BEFORE"; then
             changed=$(git diff --name-only "$BEFORE" HEAD)
-            grep -qE '^(\.github/|deploy/|scripts/|Cargo\.|build\.rs|src/(bin|schema)/|src/server\.rs|src/http/routes/updates\.rs)' \
+            grep -qE '^(deploy/|scripts/|Cargo\.|build\.rs|src/(bin|schema)/|src/server\.rs|src/http/routes/updates\.rs)' \
               <<< "$changed" || kits=false
           fi
           echo "kits=$kits" | tee -a "$GITHUB_OUTPUT"
