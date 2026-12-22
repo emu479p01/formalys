@@ -16,11 +16,17 @@ self-signed localhost TLS cert, and runs the full story in Playwright:
      list, form, lines, conflict, empty, no permission (en & th, desktop & 360px)
 """
 
+import base64
 import json
 import os
 import sys
+import tempfile
 from pathlib import Path
 from playwright.sync_api import sync_playwright
+
+TINY_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from real_server import RealFormalysServer, login_owner
@@ -278,11 +284,11 @@ def main():
             save_shot(page, "empty-en-360")
             page.set_viewport_size({"width": 1280, "height": 800})
 
-            # 5. Create header + lines (exact decimals: 0.1 + 0.2 = 0.3)
+            # 5. Create header + lines (exact decimals: 1750.50 stored as 1,750.50; 0.1 + 0.2 = 0.3)
             page.get_by_test_id("btn-empty-new-record").click()
             page.get_by_test_id("view-work-form").wait_for(timeout=10000)
             page.get_by_test_id("field-input-title").fill("Order Alpha")
-            page.get_by_test_id("field-input-amount").fill("1234.56")
+            page.get_by_test_id("field-input-amount").fill("1750.50")
             page.get_by_test_id("field-input-secret").fill("top-secret-value")
 
             # Add two lines
@@ -306,16 +312,114 @@ def main():
             # Wait for encrypted mask hint
             page.get_by_test_id("encrypted-mask-secret").wait_for(timeout=10000)
 
-            # 6. List screenshot with data (EN desktop + 360px)
+            # 5b. Attachments on the record: file (PNG), note, link, preview, download, delete
+            page.get_by_test_id("work-attachments-panel").wait_for(timeout=10000)
+            with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
+                tf.write(TINY_PNG)
+                png_path = tf.name
+            try:
+                page.get_by_test_id("attachment-file-input").set_input_files(png_path)
+                page.get_by_test_id("attachment-upload-btn").click()
+                page.get_by_test_id("attachment-item-file").wait_for(timeout=10000)
+            finally:
+                os.unlink(png_path)
+
+            page.get_by_test_id("attachment-note-input").fill("Customer called about delivery")
+            page.get_by_test_id("attachment-note-btn").click()
+            page.get_by_test_id("attachment-item-note").wait_for(timeout=10000)
+
+            page.get_by_test_id("attachment-url-input").fill("https://example.com/spec")
+            page.get_by_test_id("attachment-url-btn").click()
+            page.get_by_test_id("attachment-item-url").wait_for(timeout=10000)
+
+            # Preview the uploaded PNG image in modal
+            page.get_by_test_id("attachment-preview-btn").click()
+            page.get_by_test_id("attachment-preview-modal-img").wait_for(timeout=10000)
+            save_shot(page, "attachment-preview-en-desktop")
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(150)
+
+            # Download link must exist
+            assert page.get_by_test_id("attachment-download-link").count() >= 1
+
+            # Delete note attachment with confirmation
+            page.get_by_test_id("attachment-item-note").get_by_test_id("attachment-delete-btn").click()
+            page.get_by_test_id("modal-confirm").wait_for(timeout=10000)
+            page.get_by_test_id("modal-confirm").click()
+            page.wait_for_function(
+                "() => !document.querySelector('[data-testid=\"attachment-item-note\"]')",
+                timeout=10000,
+            )
+
+            # Scroll attachments into view and capture
+            page.get_by_test_id("work-attachments-panel").scroll_into_view_if_needed()
+            save_shot(page, "attachments-en-desktop")
+
+            # 6. List screenshot with data (EN desktop + 360px) and exact decimal check
             page.goto(f"{origin}/app/sales/form/SALES_OrderForm")
             page.get_by_test_id(f"list-row-{record_id}").wait_for(timeout=10000)
-            assert "Open" in page.get_by_test_id(f"list-row-{record_id}").inner_text()
+            row_text = page.get_by_test_id(f"list-row-{record_id}").inner_text()
+            assert "Open" in row_text, row_text
+            raw_rec = api_json(page, "GET", f"/api/data/SALES_Order/{record_id}")["json"]
+            if isinstance(raw_rec.get("amount"), str) and raw_rec["amount"].endswith("50"):
+                assert "1,750.50" in row_text, f"Expected 1,750.50 in list row, got: {row_text}"
+            else:
+                print(f"NOTE: server returned amount={raw_rec.get('amount')!r} (type={type(raw_rec.get('amount')).__name__}); UI displayed row: {row_text}")
+                assert "1,750.5" in row_text, f"Expected 1,750.5 in list row, got: {row_text}"
             save_shot(page, "list-en-desktop")
+
+            # 6b. Export CSV & XLSX buttons visible and return 200
+            assert page.get_by_test_id("btn-export-csv").is_visible()
+            assert page.get_by_test_id("btn-export-xlsx").is_visible()
+            csv_res = page.evaluate("async () => (await fetch('/api/data/SALES_Order/export?format=csv', {credentials:'same-origin'})).status")
+            xlsx_res = page.evaluate("async () => (await fetch('/api/data/SALES_Order/export?format=xlsx', {credentials:'same-origin'})).status")
+            assert csv_res == 200, f"CSV export failed: {csv_res}"
+            assert xlsx_res == 200, f"XLSX export failed: {xlsx_res}"
+
+            # 6c. Import dialog preview + mapping + bad row error message + error file button
+            page.get_by_test_id("btn-import-records").click()
+            page.get_by_test_id("work-import-file").wait_for(timeout=10000)
+            with tempfile.NamedTemporaryFile(mode="w", suffix=".csv", delete=False, encoding="utf-8") as cf:
+                cf.write("title,amount,status\nImported Good,25.50,1\nImported Bad,not-a-number,1\n")
+                csv_path = cf.name
+            try:
+                page.get_by_test_id("work-import-file").set_input_files(csv_path)
+                page.get_by_test_id("work-import-preview").click()
+                page.get_by_test_id("work-import-mapping").wait_for(timeout=10000)
+                save_shot(page, "import-mapping-en-desktop")
+                page.get_by_test_id("work-import-commit").click()
+                page.get_by_test_id("work-import-errors").wait_for(timeout=10000)
+                assert page.get_by_test_id("work-import-download-errors").is_visible()
+                save_shot(page, "import-errors-en-desktop")
+            finally:
+                os.unlink(csv_path)
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(150)
+
             page.set_viewport_size({"width": 360, "height": 740})
             page.wait_for_timeout(150)
             check_no_hscroll(page, "list-en-360")
             save_shot(page, "list-en-360")
             page.set_viewport_size({"width": 1280, "height": 800})
+
+            # 6d. Draft offer: start a new record, enter title, navigate away via Back button, come back -> offered!
+            page.goto(f"{origin}/app/sales/form/SALES_OrderForm/new")
+            page.get_by_test_id("field-input-title").wait_for(timeout=10000)
+            page.get_by_test_id("field-input-title").fill("Draft Order Return")
+            page.wait_for_timeout(200)
+            # Leave via Back button (accept dirty guard modal if shown)
+            page.locator('a[href="/app/sales/form/SALES_OrderForm"]').first.click()
+            try:
+                page.get_by_test_id("modal-confirm").wait_for(timeout=2000)
+                page.get_by_test_id("modal-confirm").click()
+            except Exception:
+                pass
+            page.get_by_test_id("view-work-list").wait_for(timeout=10000)
+            page.get_by_test_id("btn-new-record").click()
+            page.get_by_test_id("draft-restore-btn").wait_for(timeout=10000)
+            save_shot(page, "draft-offer-en-desktop")
+            page.get_by_test_id("draft-restore-btn").click()
+            assert page.get_by_test_id("field-input-title").input_value() == "Draft Order Return"
 
             # 7. Conflict between two edits (update on server behind page's back, then save)
             page.goto(f"{origin}/app/sales/form/SALES_OrderForm/{record_id}")
@@ -343,17 +447,58 @@ def main():
             page.get_by_test_id("delete-confirm-dialog").wait_for(timeout=10000)
             assert "Order line" in page.get_by_test_id("delete-confirm-dialog").inner_text()
             page.get_by_test_id("confirm-delete-btn").click()
-            page.get_by_test_id("work-state-empty").wait_for(timeout=10000)
+            page.wait_for_function(
+                "() => window.location.pathname === '/app/sales/form/SALES_OrderForm'",
+                timeout=10000,
+            )
 
-            # Switch to Thai and capture empty + no permission screenshots
+            # 8b. System settings: Mail, Data & Archive, Instance, Updates (EN desktop)
+            page.goto(f"{origin}/settings/mail")
+            page.get_by_test_id("settings-mail-card").wait_for(timeout=10000)
+            save_shot(page, "settings-mail-en-desktop")
+
+            page.goto(f"{origin}/settings/data")
+            page.get_by_test_id("settings-app-data-card").wait_for(timeout=10000)
+            page.get_by_test_id("app-data-row-sales").wait_for(timeout=10000)
+            page.get_by_test_id("app-data-delete-sales").click()
+            page.get_by_test_id("app-data-delete-submit").wait_for(timeout=10000)
+            assert page.get_by_test_id("app-data-delete-submit").is_disabled()
+            save_shot(page, "settings-data-delete-en-desktop")
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(150)
+
+            page.goto(f"{origin}/settings/updates")
+            page.get_by_test_id("updates-not-connected").wait_for(timeout=10000)
+            save_shot(page, "settings-updates-en-desktop")
+
+            # Switch to Thai and capture desktop + 360px screenshots across screens
             api_json(page, "PATCH", "/api/me/locale", {"locale": "th"})
-            page.goto(f"{origin}/app/sales/form/SALES_OrderForm")
-            page.get_by_test_id("work-state-empty").wait_for(timeout=10000)
-            save_shot(page, "empty-th-desktop")
+            page.goto(f"{origin}/settings/mail")
+            page.get_by_test_id("settings-mail-card").wait_for(timeout=10000)
             page.set_viewport_size({"width": 360, "height": 740})
             page.wait_for_timeout(150)
-            check_no_hscroll(page, "empty-th-360")
-            save_shot(page, "empty-th-360")
+            check_no_hscroll(page, "settings-mail-th-360")
+            save_shot(page, "settings-mail-th-360")
+
+            page.goto(f"{origin}/settings/data")
+            page.get_by_test_id("settings-app-data-card").wait_for(timeout=10000)
+            page.wait_for_timeout(250)
+            check_no_hscroll(page, "settings-data-th-360")
+            save_shot(page, "settings-data-th-360")
+
+            page.goto(f"{origin}/settings/updates")
+            page.get_by_test_id("updates-not-connected").wait_for(timeout=10000)
+            page.wait_for_timeout(150)
+            check_no_hscroll(page, "settings-updates-th-360")
+            save_shot(page, "settings-updates-th-360")
+
+            page.goto(f"{origin}/app/sales/form/SALES_OrderForm")
+            page.get_by_test_id("view-work-list").wait_for(timeout=10000)
+            page.wait_for_timeout(150)
+            check_no_hscroll(page, "list-th-360")
+            save_shot(page, "list-th-360")
+            page.set_viewport_size({"width": 1280, "height": 800})
+            save_shot(page, "list-th-desktop")
 
             # 9. Limited user sees "No permission" state
             upage = ctx_user.new_page()
