@@ -107,6 +107,7 @@ impl<'a> Engine<'a> {
     }
 
     pub fn save_filter(&self, table: &str, name: &str, query: &Value) -> Result<(), DataError> {
+        self.require_write_tx_public()?;
         let meta = self.enter(table, DataOp::Read)?;
         if name.is_empty() {
             return Err(DataError::Invalid("Filter name is required".into()));

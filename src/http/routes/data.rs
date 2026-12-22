@@ -47,18 +47,22 @@ fn map_error(error: DataError) -> ApiError {
 }
 
 fn policy<'a>(
+    db: &rusqlite::Connection,
     state: &'a AppState,
     caller: &'a Caller,
     grants: &'a PolicyGrants<'a>,
-) -> DataPolicy<'a> {
-    DataPolicy {
+) -> Result<DataPolicy<'a>, DataError> {
+    Ok(DataPolicy {
         environment: state.instance.environment,
-        owner: caller.is_owner,
+        owner: caller.is_owner
+            && crate::access::account_enabled(db, caller.account_id)
+            && crate::auth::store::is_owner(db, caller.account_id)
+                .map_err(|_| DataError::Internal)?,
         account_id: caller.account_id,
         email: &caller.email,
         via: ActorVia::Session,
         grants,
-    }
+    })
 }
 
 async fn list_records(
@@ -77,7 +81,7 @@ async fn list_records(
                 let grants = PolicyGrants {
                     registry: registry.as_ref(),
                 };
-                let policy = policy(&db_state, &caller, &grants);
+                let policy = policy(conn, &db_state, &caller, &grants)?;
                 let engine = Engine::new(conn, &registry, &policy, &crypto);
                 engine.list_response(&table, &params).map(Json)
             })
@@ -115,14 +119,7 @@ async fn create_record(
                 let grants = PolicyGrants {
                     registry: registry.as_ref(),
                 };
-                let policy = DataPolicy {
-                    environment: db_state.instance.environment,
-                    owner: caller.is_owner,
-                    account_id: caller.account_id,
-                    email: &caller.email,
-                    via: ActorVia::Session,
-                    grants: &grants,
-                };
+                let policy = policy(conn, &db_state, &caller, &grants)?;
                 let engine = Engine::new(conn, &registry, &policy, &crypto);
                 engine.create(&table, &body)
             })
@@ -149,14 +146,7 @@ async fn update_record(
                 let grants = PolicyGrants {
                     registry: registry.as_ref(),
                 };
-                let policy = DataPolicy {
-                    environment: db_state.instance.environment,
-                    owner: caller.is_owner,
-                    account_id: caller.account_id,
-                    email: &caller.email,
-                    via: ActorVia::Session,
-                    grants: &grants,
-                };
+                let policy = policy(conn, &db_state, &caller, &grants)?;
                 Engine::new(conn, &registry, &policy, &crypto).update(&table, id, &body)
             })
             .map(|record| Json(Value::Object(record)))
@@ -181,14 +171,7 @@ async fn delete_record(
                 let grants = PolicyGrants {
                     registry: registry.as_ref(),
                 };
-                let policy = DataPolicy {
-                    environment: db_state.instance.environment,
-                    owner: caller.is_owner,
-                    account_id: caller.account_id,
-                    email: &caller.email,
-                    via: ActorVia::Session,
-                    grants: &grants,
-                };
+                let policy = policy(conn, &db_state, &caller, &grants)?;
                 Engine::new(conn, &registry, &policy, &crypto).delete(&table, id)
             })
             .map(|_| Json(json!({ "ok": true })))
@@ -214,14 +197,7 @@ async fn create_draft(
                 let grants = PolicyGrants {
                     registry: registry.as_ref(),
                 };
-                let policy = DataPolicy {
-                    environment: db_state.instance.environment,
-                    owner: caller.is_owner,
-                    account_id: caller.account_id,
-                    email: &caller.email,
-                    via: ActorVia::Session,
-                    grants: &grants,
-                };
+                let policy = policy(conn, &db_state, &caller, &grants)?;
                 Engine::new(conn, &registry, &policy, &crypto).create_draft(&table, &body)
             })
             .map(Json)
@@ -246,14 +222,7 @@ async fn save_draft(
                 let grants = PolicyGrants {
                     registry: registry.as_ref(),
                 };
-                let policy = DataPolicy {
-                    environment: db_state.instance.environment,
-                    owner: caller.is_owner,
-                    account_id: caller.account_id,
-                    email: &caller.email,
-                    via: ActorVia::Session,
-                    grants: &grants,
-                };
+                let policy = policy(conn, &db_state, &caller, &grants)?;
                 Engine::new(conn, &registry, &policy, &crypto).save_draft(&table, &token, &body)
             })
             .map(|record| (StatusCode::CREATED, Json(Value::Object(record))))
@@ -277,7 +246,7 @@ async fn list_filters(
                 let grants = PolicyGrants {
                     registry: registry.as_ref(),
                 };
-                let policy = policy(&db_state, &caller, &grants);
+                let policy = policy(conn, &db_state, &caller, &grants)?;
                 let engine = Engine::new(conn, &registry, &policy, &crypto);
                 engine.list_filters(&table)
             })
@@ -303,7 +272,7 @@ async fn save_filter(
                 let grants = PolicyGrants {
                     registry: registry.as_ref(),
                 };
-                let policy = policy(&db_state, &caller, &grants);
+                let policy = policy(conn, &db_state, &caller, &grants)?;
                 let name = body.get("name").and_then(Value::as_str).unwrap_or("");
                 let query = body.get("query").cloned().unwrap_or(json!({}));
                 Engine::new(conn, &registry, &policy, &crypto).save_filter(&table, name, &query)
@@ -329,7 +298,7 @@ async fn with_engine<T: Send + 'static>(
                 let grants = PolicyGrants {
                     registry: registry.as_ref(),
                 };
-                let policy = policy(&db_state, &caller, &grants);
+                let policy = policy(conn, &db_state, &caller, &grants)?;
                 work(&Engine::new(conn, &registry, &policy, &crypto))
             })
             .map_err(map_error)

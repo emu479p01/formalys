@@ -22,7 +22,7 @@ pub fn runtime_metadata_in(
     owner: bool,
     design_allowed: bool,
 ) -> Result<Value, String> {
-    if !owner && !crate::access::eval::account_enabled(db, account_id) {
+    if !crate::access::eval::account_enabled(db, account_id) {
         return Ok(json!({
             "apps": [],
             "tables": [],
