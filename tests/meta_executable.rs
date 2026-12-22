@@ -268,12 +268,22 @@ async fn change_set_validation_gates_before_artifact_lookup() {
         &h.app,
         "POST",
         "/api/designer/change-sets/validate",
-        denied,
+        denied.clone(),
         Some(make_body("SALES_Missing")),
     )
     .await;
     assert_eq!(existing_status, missing_status);
     assert_eq!(existing, missing);
+    // A change set with no operations is not checked per operation, so only the gate refuses it.
+    let (malformed_status, malformed) = send(
+        &h.app,
+        "POST",
+        "/api/designer/change-sets/validate",
+        denied,
+        Some(json!({"version": 1})),
+    )
+    .await;
+    assert_eq!(malformed_status, StatusCode::FORBIDDEN, "{malformed}");
 }
 
 #[tokio::test]
