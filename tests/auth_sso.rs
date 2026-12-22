@@ -1857,3 +1857,67 @@ async fn a_secret_changed_during_the_test_is_not_marked_tested() {
     .await;
     assert_eq!(tested.status, StatusCode::CONFLICT);
 }
+
+/// Discovery and keys are real; the token endpoint answers as told.
+#[tokio::test]
+async fn provider_test_accepts_only_proof_of_the_client_secret() {
+    use formalys::auth::http::{self, HttpClient, HttpError, LoopbackClient};
+    #[derive(Default)]
+    struct TokenAnswer(std::sync::Mutex<(u16, &'static str)>);
+    impl HttpClient for TokenAnswer {
+        fn get(&self, url: &str) -> Result<Vec<u8>, HttpError> {
+            LoopbackClient::new().get(url)
+        }
+        fn post_form(&self, url: &str, body: &str) -> Result<Vec<u8>, HttpError> {
+            LoopbackClient::new().post_form(url, body)
+        }
+        fn post_form_any_status(&self, _: &str, _: &str) -> Result<(u16, Vec<u8>), HttpError> {
+            let (status, body) = *self.0.lock().unwrap();
+            Ok((status, body.as_bytes().to_vec()))
+        }
+    }
+    let issuer = Loopback::start();
+    let dir = Dir::new("token-answers");
+    init_local_password(dir.path());
+    let answer = std::sync::Arc::new(TokenAnswer::default());
+    http::install(dir.path(), answer.clone());
+    let app = app(dir.path());
+    let cookie = login_owner(&app).await;
+    let saved = put_policy(
+        &app,
+        &cookie,
+        json!({"oidc": {"issuer": issuer.issuer, "clientId": "formalys-parity-client", "clientSecret": "oidc-client-secret", "enabled": false}}),
+    )
+    .await;
+    assert_eq!(saved.status, StatusCode::OK);
+    let test = || {
+        send(
+            &app,
+            "POST",
+            "/api/system/sign-in-policy/test",
+            Some(json!({"provider": "oidc"})),
+            Some(&cookie),
+            None,
+        )
+    };
+    for refused in [
+        (200, "<html></html>"),
+        (200, r#"{"error":"invalid_grant"}"#),
+        (302, ""),
+        (404, "not found"),
+        (500, r#"{"error":"server_error"}"#),
+        (503, ""),
+        (400, ""),
+        (400, r#"{"error":"invalid_client"}"#),
+        (400, r#"{"error":"invalid_request"}"#),
+        (400, r#"{"error":"unauthorized_client"}"#),
+        (401, r#"{"error":"invalid_grant"}"#),
+    ] {
+        *answer.0.lock().unwrap() = refused;
+        assert_eq!(test().await.status, StatusCode::BAD_GATEWAY, "{refused:?}");
+    }
+    for accepted in [400, 403] {
+        *answer.0.lock().unwrap() = (accepted, r#"{"error":"invalid_grant"}"#);
+        assert_eq!(test().await.status, StatusCode::OK, "{accepted}");
+    }
+}

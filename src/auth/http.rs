@@ -196,6 +196,9 @@ fn post_any_status(
         .send(body)
         .map_err(|_| HttpError)?;
     let status = response.status().as_u16();
+    if response.status().is_redirection() {
+        return Err(HttpError);
+    }
     let bytes = response
         .body_mut()
         .with_config()

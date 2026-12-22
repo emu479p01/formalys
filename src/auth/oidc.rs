@@ -272,13 +272,14 @@ pub fn test_client(
     let (status, response) = http
         .post_form_any_status(&token_endpoint, &body)
         .map_err(|_| OidcError)?;
-    if status == 401 || status == 403 {
-        return Err(OidcError);
+    // The code is made up. Only a complaint about the code itself shows that
+    // the provider got past authenticating the client. Some answer it with 403.
+    let error = serde_json::from_slice::<serde_json::Value>(&response)
+        .ok()
+        .and_then(|value| value.get("error")?.as_str().map(str::to_string));
+    if matches!(status, 400 | 403) && error.as_deref() == Some("invalid_grant") {
+        Ok(())
+    } else {
+        Err(OidcError)
     }
-    if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&response)
-        && value.get("error").and_then(|v| v.as_str()) == Some("invalid_client")
-    {
-        return Err(OidcError);
-    }
-    Ok(())
 }
