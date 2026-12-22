@@ -66,7 +66,7 @@ impl<'a> ScriptHooks<'a> {
                 return Ok(());
             }
             *source = WorkerSource::Owned(
-                worker::load(self.registry, false)
+                worker::load(self.registry, worker::Budget::Hook)
                     .map_err(|_| DataError::Internal)?
                     .map(Box::new),
             );

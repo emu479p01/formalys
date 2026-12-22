@@ -120,7 +120,12 @@ impl Action {
     }
 
     fn invoke(&self, verified: &Authorized, host: &mut ActionHost<'_>) -> ApiResult<Value> {
-        let mut worker = worker::load(&verified.registry, true)
+        let budget = if verified.asynchronous {
+            worker::Budget::Async
+        } else {
+            worker::Budget::Transaction
+        };
+        let mut worker = worker::load(&verified.registry, budget)
             .map_err(|error| action_error(error, verified.owner))?
             .ok_or_else(ApiError::not_found)?;
         if !worker.actions().contains(&self.name) {
