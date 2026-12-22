@@ -125,6 +125,14 @@ pub struct Effective {
 }
 
 pub fn effective(registry: &Registry, role_names: &[String]) -> Effective {
+    effective_with_read_grants(registry, role_names, |_, _, _, _| {})
+}
+
+pub(super) fn effective_with_read_grants(
+    registry: &Registry,
+    role_names: &[String],
+    mut on_read: impl FnMut(&str, &str, Option<&str>, &str),
+) -> Effective {
     let mut out = Effective::default();
     for role_name in role_names {
         let Some(role) = registry.role(role_name) else {
@@ -137,12 +145,16 @@ pub fn effective(registry: &Registry, role_names: &[String]) -> Effective {
                     continue;
                 }
                 for priv_name in &duty.privileges {
-                    apply_privilege(registry, role_app, priv_name, &mut out);
+                    apply_privilege(registry, role_app, priv_name, &mut out, |table| {
+                        on_read(table, role_name, Some(duty_name), priv_name);
+                    });
                 }
             }
         }
         for priv_name in role.privileges.iter().flatten() {
-            apply_privilege(registry, role_app, priv_name, &mut out);
+            apply_privilege(registry, role_app, priv_name, &mut out, |table| {
+                on_read(table, role_name, None, priv_name);
+            });
         }
     }
     out
@@ -154,11 +166,20 @@ fn covers(registry: &Registry, grant_app: &str, object_app: &str) -> bool {
         && registry.app_depends_on(grant_app, object_app)
 }
 
-fn apply_privilege(registry: &Registry, role_app: &str, name: &str, out: &mut Effective) {
+fn apply_privilege(
+    registry: &Registry,
+    role_app: &str,
+    name: &str,
+    out: &mut Effective,
+    mut on_read: impl FnMut(&str),
+) {
     let Some(priv_) = registry.privilege(name) else {
         return;
     };
     let priv_app = priv_.app.as_deref().unwrap_or("");
+    if !covers(registry, role_app, priv_app) {
+        return;
+    }
     out.privileges.insert(name.to_string());
     for perm in priv_.table_permissions.iter().flatten() {
         let object_app = registry
@@ -171,6 +192,7 @@ fn apply_privilege(registry: &Registry, role_app: &str, name: &str, out: &mut Ef
         let ops = out.tables.entry(perm.table.clone()).or_default();
         if perm.read == Some(true) {
             ops.insert("read");
+            on_read(&perm.table);
         }
         if perm.create == Some(true) {
             ops.insert("create");

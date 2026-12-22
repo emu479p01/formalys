@@ -1,5 +1,7 @@
 //! Plain-language access explanation for the Master Admin.
-use super::eval::{account_enabled, app_grant, assigned_roles, can_table, effective};
+use super::eval::{
+    account_enabled, app_grant, assigned_roles, can_table, effective_with_read_grants,
+};
 use crate::data::DataOp;
 use crate::meta::Registry;
 use rusqlite::Connection;
@@ -14,8 +16,11 @@ pub fn explain_access(
     if app.is_empty() {
         return Err("app is required".into());
     }
-    let owner = crate::auth::store::is_owner(db, account_id).unwrap_or(false);
+    if app == "system" || registry.app(app).is_none() {
+        return Err("Unknown app".into());
+    }
     let enabled = account_enabled(db, account_id);
+    let owner = enabled && crate::auth::store::is_owner(db, account_id).unwrap_or(false);
     let email: String = db
         .query_row(
             "SELECT email FROM FW_Account WHERE id=?1",
@@ -65,7 +70,26 @@ pub fn explain_access(
             "text": format!("{email} has no roles, so no table privilege is granted."),
         }));
     }
-    let eval = effective(registry, &roles);
+    let mut read_grants = std::collections::HashMap::new();
+    let eval = effective_with_read_grants(registry, &roles, |table, role, duty, privilege| {
+        read_grants
+            .entry(table.to_string())
+            .or_insert_with(|| match duty {
+                Some(duty) => format!("role {role} includes duty {duty} and privilege {privilege}"),
+                None => format!("role {role} includes privilege {privilege}"),
+            });
+    });
+    let can_read = |name: &str| {
+        !name.starts_with("FW_")
+            && registry
+                .table(name)
+                .and_then(|table| table.app.as_deref())
+                .is_some_and(|app| {
+                    owner
+                        || (app_grant(db, account_id, app, false).open
+                            && can_table(&eval, name, DataOp::Read))
+                })
+    };
     for role_name in &roles {
         reasons.push(json!({
             "kind": "role",
@@ -76,9 +100,12 @@ pub fn explain_access(
         if table.app.as_deref() != Some(app) || table.name.starts_with("FW_") {
             continue;
         }
-        let allowed = owner || (grant.open && can_table(&eval, &table.name, DataOp::Read));
-        if allowed {
-            let via = privilege_reason(registry, &roles, &table.name);
+        if can_read(&table.name) {
+            let via = read_grants
+                .get(&table.name)
+                .map(String::as_str)
+                .filter(|_| !owner)
+                .unwrap_or("the Master Admin grant applies");
             reasons.push(json!({
                 "kind": "table",
                 "text": format!("{email} can read {} because {via}.", table.name),
@@ -101,7 +128,12 @@ pub fn explain_access(
         let reachable = owner
             || (grant.open
                 && eval.forms.contains(&form.name)
-                && can_table(&eval, &form.table, DataOp::Read));
+                && can_read(&form.table)
+                && form.lines.iter().flatten().all(|line| {
+                    line.get("table")
+                        .and_then(Value::as_str)
+                        .is_none_or(can_read)
+                }));
         if !reachable {
             warnings.push(json!({
                 "kind": "unreachable",
@@ -118,7 +150,7 @@ pub fn explain_access(
                 .table(&perm.table)
                 .and_then(|table| table.app.as_deref())
                 .unwrap_or("");
-            if !object_app.is_empty() && !registry.app_depends_on(app, object_app) {
+            if !object_app.is_empty() && object_app != app {
                 warnings.push(json!({
                     "kind": "wide",
                     "text": format!(
@@ -136,39 +168,4 @@ pub fn explain_access(
         "reasons": reasons,
         "warnings": warnings,
     }))
-}
-
-fn privilege_reason(registry: &Registry, roles: &[String], table: &str) -> String {
-    for role_name in roles {
-        let Some(role) = registry.role(role_name) else {
-            continue;
-        };
-        for duty_name in role.duties.iter().flatten() {
-            if let Some(duty) = registry.duty(duty_name) {
-                for priv_name in &duty.privileges {
-                    if privilege_reads(registry, priv_name, table) {
-                        return format!(
-                            "role {role_name} includes duty {duty_name} and privilege {priv_name}"
-                        );
-                    }
-                }
-            }
-        }
-        for priv_name in role.privileges.iter().flatten() {
-            if privilege_reads(registry, priv_name, table) {
-                return format!("role {role_name} includes privilege {priv_name}");
-            }
-        }
-    }
-    "the Master Admin grant applies".into()
-}
-
-fn privilege_reads(registry: &Registry, name: &str, table: &str) -> bool {
-    registry.privilege(name).is_some_and(|privilege| {
-        privilege
-            .table_permissions
-            .iter()
-            .flatten()
-            .any(|perm| perm.table == table && perm.read == Some(true))
-    })
 }
