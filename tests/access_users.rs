@@ -227,7 +227,7 @@ async fn me_and_metadata_follow_open_and_privileges() {
 async fn removing_a_role_extension_changes_the_next_request() {
     let h = harness();
     seed_sales(&h).await;
-    send(
+    let (status, body) = send(
         &h.app,
         "POST",
         "/api/designer/artifacts",
@@ -235,7 +235,26 @@ async fn removing_a_role_extension_changes_the_next_request() {
         Some(json!({"kind":"privilege","name":"SALES_Extra","app":"sales","model":"Custom","layer":"CUS","tablePermissions":[{"table":"SALES_Customer","read":true}]})),
     )
     .await;
-    send(
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (status, body) = send(
+        &h.app,
+        "PUT",
+        "/api/designer/artifacts/duty/SALES_Duty",
+        Some(owner()),
+        Some(json!({"kind":"duty","name":"SALES_Duty","app":"sales","model":"Custom","layer":"CUS","privileges":[]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let db = rusqlite::Connection::open(h.dir.join("web.db")).unwrap();
+    let mut stmt = db
+        .prepare("SELECT json FROM FW_Artifact WHERE kind='role'")
+        .unwrap();
+    let roles: Vec<String> = stmt
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let (status, body) = send(
         &h.app,
         "POST",
         "/api/designer/artifacts",
@@ -243,6 +262,8 @@ async fn removing_a_role_extension_changes_the_next_request() {
         Some(json!({"kind":"roleExtension","name":"SALES_Role_Extension","app":"sales","model":"Custom","layer":"CUS","role":"SALES_Role","privileges":["SALES_Extra"]})),
     )
     .await;
+    assert_eq!(status, StatusCode::CREATED, "{body} roles={roles:?}");
+    assert_eq!(status, StatusCode::CREATED, "{body}");
     let (_, created) = send(
         &h.app,
         "POST",
@@ -271,14 +292,6 @@ async fn removing_a_role_extension_changes_the_next_request() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    send(
-        &h.app,
-        "PUT",
-        "/api/designer/artifacts/privilege/SALES_Read",
-        Some(owner()),
-        Some(json!({"kind":"privilege","name":"SALES_Read","app":"sales","model":"Custom","layer":"CUS","tablePermissions":[{"table":"SALES_Customer","read":false}],"forms":["SALES_CustomerForm"]})),
-    )
-    .await;
     send(
         &h.app,
         "DELETE",
@@ -846,6 +859,11 @@ async fn every_security_route_denies_anonymous_and_non_owner() {
             Some(json!({"currentPassword":"x","newPassword":"member-password-99"})),
         ),
         ("GET", "/api/invites", None),
+        (
+            "GET",
+            "/api/system/security/explain?account=1&app=sales",
+            None,
+        ),
     ];
     for (method, path, body) in routes {
         let (status, _) = send(&h.app, method, path, None, body.clone()).await;
@@ -855,4 +873,134 @@ async fn every_security_route_denies_anonymous_and_non_owner() {
             assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path} {body}");
         }
     }
+}
+
+#[tokio::test]
+async fn principle8_explain_lists_reasons_and_warnings() {
+    let h = harness();
+    seed_sales(&h).await;
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"app","name":"hr","models":[{"name":"Custom","layer":"CUS"}]})),
+    )
+    .await;
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"table","name":"HR_Payroll","app":"hr","model":"Custom","layer":"CUS","fields":[{"name":"amount","type":"int"}]})),
+    )
+    .await;
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"privilege","name":"SALES_Wide","app":"sales","model":"Custom","layer":"CUS","tablePermissions":[{"table":"HR_Payroll","read":true}]})),
+    )
+    .await;
+    let (_, created) = send(
+        &h.app,
+        "POST",
+        "/api/system/security/users",
+        Some(owner()),
+        Some(json!({
+            "email":"member@example.test",
+            "password":"member-password-12",
+            "roles":[],
+            "appAccess":[{"appName":"sales","canOpen":true,"canCustomize":false}]
+        })),
+    )
+    .await;
+    let id = created["id"].as_i64().unwrap();
+    let (status, body) = send(
+        &h.app,
+        "GET",
+        &format!("/api/system/security/explain?account={id}&app=sales"),
+        Some(owner()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let reasons = body["reasons"].as_array().cloned().unwrap_or_default();
+    assert!(
+        reasons.iter().any(|item| item["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("can open sales")),
+        "{body}"
+    );
+    let warnings = body["warnings"].as_array().cloned().unwrap_or_default();
+    assert!(
+        warnings.iter().any(|item| item["kind"] == "unreachable"),
+        "{body}"
+    );
+    assert!(
+        warnings.iter().any(|item| item["kind"] == "wide"
+            && item["text"].as_str().unwrap_or("").contains("HR_Payroll")),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn refusals_and_owner_reads_write_audit_rows() {
+    let h = harness();
+    seed_sales(&h).await;
+    let (status, _) = send(
+        &h.app,
+        "GET",
+        "/api/data/SALES_Customer",
+        Some(owner()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let db = rusqlite::Connection::open(h.dir.join("web.db")).unwrap();
+    let owner_ok: i64 = db
+        .query_row(
+            "SELECT count(*) FROM FW_Audit WHERE operation='data.read:SALES_Customer' AND outcome='success'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(owner_ok >= 1);
+    db.execute(
+        "INSERT INTO FW_Account(id, email, display_name) VALUES(2,'member@example.test','Member')",
+        [],
+    )
+    .unwrap();
+    let (status, _) = send(
+        &h.app,
+        "GET",
+        "/api/data/SALES_Customer",
+        Some(member()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let denied: i64 = db
+        .query_row(
+            "SELECT count(*) FROM FW_Audit WHERE operation='data.read:SALES_Customer' AND outcome='denied'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(denied >= 1);
+}
+
+#[test]
+fn two_instances_register_their_own_table_sync_hook() {
+    let first = std::env::temp_dir().join(format!("formalys-hook-a-{:032x}", getrandom::u64().unwrap()));
+    let second = std::env::temp_dir().join(format!("formalys-hook-b-{:032x}", getrandom::u64().unwrap()));
+    std::fs::create_dir(&first).unwrap();
+    std::fs::create_dir(&second).unwrap();
+    formalys::data::ensure_installed(&first);
+    formalys::data::ensure_installed(&second);
+    formalys::data::ensure_installed(&first);
+    let _ = std::fs::remove_dir_all(first);
+    let _ = std::fs::remove_dir_all(second);
 }

@@ -5,10 +5,17 @@ use crate::meta::Registry;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashSet;
 
-pub fn roles_of(db: &Connection, account_id: i64) -> rusqlite::Result<Vec<String>> {
+pub fn assigned_roles(db: &Connection, account_id: i64) -> rusqlite::Result<Vec<String>> {
     let mut stmt = db.prepare("SELECT role FROM FW_UserRole WHERE account_id=?1 ORDER BY role")?;
     let rows = stmt.query_map([account_id], |row| row.get(0))?;
     rows.collect()
+}
+
+pub fn roles_of(db: &Connection, account_id: i64) -> rusqlite::Result<Vec<String>> {
+    if !account_enabled(db, account_id) {
+        return Ok(Vec::new());
+    }
+    assigned_roles(db, account_id)
 }
 
 pub fn account_enabled(db: &Connection, account_id: i64) -> bool {

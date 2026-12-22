@@ -2,13 +2,15 @@
 //! Never construct a grant from client-provided role names or a cached session.
 pub mod classes;
 pub mod eval;
+pub mod explain;
 pub mod grants;
 pub mod metadata;
 pub mod users;
 
 pub use classes::{AccessClass, RouteDecl, RouteStatus, declared_routes};
-pub use eval::{account_enabled, app_grant, has_any_customize, roles_of, sso_linked};
+pub use eval::{account_enabled, app_grant, assigned_roles, has_any_customize, roles_of, sso_linked};
 pub use grants::PolicyGrants;
+pub use explain::explain_access;
 pub use metadata::{runtime_metadata, runtime_metadata_in};
 
 /// How the actor reached the server. 1.0.0 records this; AI features are not built.

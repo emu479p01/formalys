@@ -169,6 +169,7 @@ const ROUTES: &[RouteDecl] = &[
         "/api/system/security/users/{id}/reset-password",
         AccessClass::Owner,
     ),
+    built("GET", "/api/system/security/explain", AccessClass::Owner),
     pending("POST", "/api/action/{name}", AccessClass::AppData),
     pending("GET", "/api/data/{table}/export", AccessClass::AppData),
     pending(

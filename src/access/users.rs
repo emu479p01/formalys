@@ -1,5 +1,5 @@
 //! Account administration. Email is the identity; `username` is an adapter.
-use super::eval::{roles_of, sso_linked};
+use super::eval::{assigned_roles, sso_linked};
 use crate::auth::crypto::{self, normalize_email};
 use crate::auth::store;
 use crate::meta::Registry;
@@ -87,7 +87,7 @@ pub fn user_payload(
         "displayName": display,
         "enabled": enabled,
         "createdAt": created,
-        "roles": roles_of(db, id)?,
+        "roles": assigned_roles(db, id)?,
         "appAccess": app_access_of(db, id)?,
         "ssoLinked": sso_linked(db, id),
         "isMasterAdmin": store::is_owner(db, id)?,
@@ -208,7 +208,7 @@ pub fn update_user(
         .and_then(Value::as_str)
         .map(|value| value.trim().to_string())
         .unwrap_or(account.display_name.clone());
-    let current_roles = roles_of(db, id).unwrap_or_default();
+    let current_roles = assigned_roles(db, id).unwrap_or_default();
     let current_access = app_access_of(db, id).unwrap_or_default();
     let assignments = if body.get("roles").is_some() || body.get("appAccess").is_some() {
         validate_assignments(
@@ -384,6 +384,15 @@ pub fn change_password(
     }
     tx.commit()
         .map_err(|_| UserError::invalid("The password could not be stored"))?;
+    crate::access::record_audit(
+        db,
+        Some(account_id),
+        crate::access::ActorVia::Session,
+        "system",
+        "account.change-password",
+        "success",
+    )
+    .map_err(|_| UserError::invalid("The password could not be stored"))?;
     Ok(())
 }
 

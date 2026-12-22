@@ -12,9 +12,9 @@ pub mod sync;
 pub mod tx;
 
 use crate::meta::store_for;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub use crypto::{ENCRYPTED_FIELD_MASK, FieldEncryption};
 pub use grants::{DataOp, DataPolicy, Grants, OwnerOnlyGrants};
@@ -51,16 +51,20 @@ pub fn live_registry(
 }
 pub use tx::{in_transaction, nested};
 
-static INSTALLED: OnceLock<Mutex<HashSet<std::path::PathBuf>>> = OnceLock::new();
+static INSTALLED: OnceLock<Mutex<HashMap<usize, Arc<crate::meta::MetaStore>>>> = OnceLock::new();
 static SEEN_REVISION: OnceLock<Mutex<HashMap<std::path::PathBuf, i64>>> = OnceLock::new();
 
-/// Register the table-sync hook for this instance once per process.
+/// Register the table-sync hook on this instance's metadata store.
 pub fn ensure_installed(state_dir: &Path) {
-    let installed = INSTALLED.get_or_init(|| Mutex::new(HashSet::new()));
+    let store = store_for(state_dir);
+    let key = Arc::as_ptr(&store) as usize;
+    let installed = INSTALLED.get_or_init(|| Mutex::new(HashMap::new()));
     let mut guard = installed.lock().unwrap_or_else(|err| err.into_inner());
-    if guard.insert(state_dir.to_path_buf()) {
-        store_for(state_dir).register_hook(std::sync::Arc::new(sync::TableSyncHook {
-            state_dir: state_dir.to_path_buf(),
-        }));
+    if guard.get(&key).is_some_and(|held| Arc::ptr_eq(held, &store)) {
+        return;
     }
+    store.register_hook(std::sync::Arc::new(sync::TableSyncHook {
+        state_dir: state_dir.to_path_buf(),
+    }));
+    guard.insert(key, store);
 }

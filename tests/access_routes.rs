@@ -113,6 +113,37 @@ fn api_csv_pairs() -> HashSet<(String, String)> {
 }
 
 #[test]
+fn registered_route_paths_are_declared() {
+    let declared: HashSet<_> = declared_routes()
+        .iter()
+        .map(|route| route.path.to_string())
+        .collect();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/http/routes");
+    for entry in std::fs::read_dir(root).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
+            continue;
+        }
+        let source = std::fs::read_to_string(&path).unwrap();
+        for line in source.lines() {
+            let Some(start) = line.find(".route(\"") else {
+                continue;
+            };
+            let rest = &line[start + 8..];
+            let Some(end) = rest.find('"') else {
+                continue;
+            };
+            let route = &rest[..end];
+            assert!(
+                declared.contains(route),
+                "{} registers undeclared path {route}",
+                path.display()
+            );
+        }
+    }
+}
+
+#[test]
 fn every_api_csv_row_has_an_access_class() {
     let declared: HashSet<_> = declared_routes()
         .iter()

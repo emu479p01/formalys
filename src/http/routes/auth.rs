@@ -459,11 +459,34 @@ struct InviteBody {
 
 async fn list_invites(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Value>> {
     if !caller.is_owner {
+        let account_id = caller.account_id;
+        let _ = state
+            .db(move |db| {
+                crate::access::record_audit(
+                    db,
+                    Some(account_id),
+                    crate::access::ActorVia::Session,
+                    "system",
+                    "invites.list",
+                    "denied",
+                )
+                .map_err(|_| ApiError::internal())
+            })
+            .await;
         return Err(ApiError::forbidden());
     }
     state
         .db(move |db| {
             let data = crate::access::users::list_invites(db).map_err(|_| ApiError::internal())?;
+            crate::access::record_audit(
+                db,
+                Some(caller.account_id),
+                crate::access::ActorVia::Session,
+                "system",
+                "invites.list",
+                "success",
+            )
+            .map_err(|_| ApiError::internal())?;
             Ok(Json(json!({ "data": data })))
         })
         .await
@@ -476,15 +499,24 @@ async fn metadata(State(state): State<AppState>, caller: Caller) -> ApiResult<Js
     let design_allowed = state.instance.environment == crate::access::Environment::Dev;
     state
         .db(move |db| {
-            crate::access::metadata::runtime_metadata_in(
+            let body = crate::access::metadata::runtime_metadata_in(
                 db,
                 &db_state.instance.state_dir,
                 account_id,
                 owner,
                 design_allowed,
             )
-            .map(Json)
-            .map_err(|_| ApiError::internal())
+            .map_err(|_| ApiError::internal())?;
+            crate::access::record_audit(
+                db,
+                Some(account_id),
+                crate::access::ActorVia::Session,
+                "system",
+                "metadata.read",
+                "success",
+            )
+            .map_err(|_| ApiError::internal())?;
+            Ok(Json(body))
         })
         .await
 }

@@ -209,6 +209,7 @@ async fn permission_matrix_matches_the_expected_table() {
         )
         .await;
         assert_eq!(status, StatusCode::CREATED, "{created}");
+        let cookie = login(&app, &format!("{persona}@example.test"), &password).await;
         if persona == "disabled" {
             let _ = send_cookie(
                 &app,
@@ -218,10 +219,8 @@ async fn permission_matrix_matches_the_expected_table() {
                 Some(json!({"enabled": false})),
             )
             .await;
-            cookies.insert(persona, "disabled-session".into());
-        } else {
-            cookies.insert(persona, login(&app, &format!("{persona}@example.test"), &password).await);
         }
+        cookies.insert(persona, cookie);
     }
 
     let mut cells = 0;
