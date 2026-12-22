@@ -492,3 +492,228 @@ fn quote(name: &str) -> Result<String, DataError> {
     }
     Ok(format!("\"{name}\""))
 }
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ScriptQuery {
+    table: String,
+    #[serde(default)]
+    conditions: Vec<ScriptCondition>,
+    #[serde(default)]
+    order: Vec<ScriptOrder>,
+    search: Option<ScriptSearch>,
+    limit: Option<u64>,
+    offset: Option<u64>,
+    cap: Option<u64>,
+}
+
+#[derive(serde::Deserialize)]
+struct ScriptCondition {
+    field: String,
+    op: String,
+    value: Value,
+}
+
+#[derive(serde::Deserialize)]
+struct ScriptOrder {
+    field: String,
+    dir: String,
+}
+
+#[derive(serde::Deserialize)]
+struct ScriptSearch {
+    fields: Vec<String>,
+    value: String,
+}
+
+const MAX_SCRIPT_ROWS: u64 = 10_000;
+
+impl Engine<'_> {
+    pub(crate) fn script_query(&self, op: &str, request: Value) -> Result<Value, DataError> {
+        let table = request
+            .get("table")
+            .and_then(Value::as_str)
+            .ok_or(DataError::Forbidden)?;
+        let table = self.enter(table, DataOp::Read)?;
+        let query: ScriptQuery =
+            serde_json::from_value(request).map_err(|_| invalid_script_query())?;
+        let mut clauses = Vec::new();
+        let mut params = Vec::new();
+        if let Some((field, value)) = self.policy.row_scope(self.db, &query.table) {
+            let column = query_column(table, &field)?;
+            clauses.push(format!("{column} = ?"));
+            params.push(coerce_filter(table, &field, &value)?);
+        }
+        for condition in query.conditions {
+            let column = query_column(table, &condition.field)?;
+            let nullable_boolean = unique_boolean(table, &condition.field);
+            let boolean = is_boolean_field(table, &condition.field);
+            let bind = |value: Value| {
+                if boolean && value.is_null() && condition.op != "LIKE" {
+                    Ok(rusqlite::types::Value::Integer(0))
+                } else {
+                    script_query_param(value)
+                }
+            };
+            let clause = match condition.op.as_str() {
+                "IN" => {
+                    let entries = match condition.value {
+                        Value::Array(entries) => entries,
+                        scalar => vec![scalar],
+                    };
+                    let marks = vec!["?"; entries.len()].join(", ");
+                    params.extend(
+                        entries
+                            .into_iter()
+                            .map(bind)
+                            .collect::<Result<Vec<_>, _>>()?,
+                    );
+                    format!("{column} IN ({marks})")
+                }
+                "=" | "!=" | ">" | ">=" | "<" | "<=" | "LIKE" => {
+                    let value = bind(condition.value)?;
+                    let operator = &condition.op;
+                    match (&value, operator.as_str()) {
+                        (rusqlite::types::Value::Integer(0), "=")
+                        | (rusqlite::types::Value::Integer(1), "!=")
+                            if nullable_boolean =>
+                        {
+                            format!("({column} IS NULL OR {column} = 0)")
+                        }
+                        _ => {
+                            params.push(value);
+                            if operator == "LIKE" {
+                                format!("{column} LIKE ? ESCAPE '\\'")
+                            } else {
+                                format!("{column} {operator} ?")
+                            }
+                        }
+                    }
+                }
+                _ => return Err(invalid_script_query()),
+            };
+            clauses.push(clause);
+        }
+        if let Some(search) = query
+            .search
+            .filter(|s| !s.fields.is_empty() && !s.value.trim().is_empty())
+        {
+            let pattern = format!("%{}%", escape_like(search.value.trim()));
+            let mut matches = Vec::new();
+            for field in search.fields {
+                let column = query_column(table, &field)?;
+                matches.push(format!(
+                    "CAST({column} AS TEXT) LIKE ? ESCAPE '\\' COLLATE NOCASE"
+                ));
+                params.push(rusqlite::types::Value::Text(pattern.clone()));
+            }
+            clauses.push(format!("({})", matches.join(" OR ")));
+        }
+        let ordering = query
+            .order
+            .into_iter()
+            .map(|order| {
+                let column = query_column(table, &order.field)?;
+                let direction = match order.dir.as_str() {
+                    "asc" => "ASC",
+                    "desc" => "DESC",
+                    _ => return Err(invalid_script_query()),
+                };
+                Ok(format!("{column} {direction}"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let columns = match op {
+            "query" => "*",
+            "count" => "count(*)",
+            "existsBeyond" => "1",
+            _ => return Err(invalid_script_query()),
+        };
+        let ident = quote(&query.table)?;
+        let mut sql = format!("SELECT {columns} FROM {ident}");
+        if !clauses.is_empty() {
+            sql.push_str(" WHERE ");
+            sql.push_str(&clauses.join(" AND "));
+        }
+        self.finish_audit_public(&query.table, DataOp::Read)?;
+        let bounded_offset = |offset: Option<u64>| offset.unwrap_or_default().min(i64::MAX as u64);
+        if op == "existsBeyond" {
+            let cap = bounded_offset(query.cap);
+            sql.push_str(&format!(" LIMIT 1 OFFSET {cap}"));
+            let result = self
+                .db
+                .query_row(&sql, params_from_iter(params), |row| row.get::<_, i64>(0))
+                .optional()
+                .map_err(|_| DataError::Internal)?;
+            return Ok(json!(result.is_some()));
+        }
+        if !ordering.is_empty() {
+            sql.push_str(" ORDER BY ");
+            sql.push_str(&ordering.join(", "));
+        }
+        let offset = bounded_offset(query.offset);
+        if op == "count" {
+            if let Some(limit) = query.limit {
+                sql.push_str(&format!(
+                    " LIMIT {} OFFSET {offset}",
+                    limit.min(i64::MAX as u64)
+                ));
+            }
+            let count: Option<i64> = self
+                .db
+                .query_row(&sql, params_from_iter(params), |row| row.get(0))
+                .optional()
+                .map_err(|_| DataError::Internal)?;
+            return Ok(json!(count));
+        }
+        let limit = query
+            .limit
+            .unwrap_or(MAX_SCRIPT_ROWS + 1)
+            .min(MAX_SCRIPT_ROWS + 1);
+        sql.push_str(&format!(" LIMIT {limit} OFFSET {offset}"));
+        let mut stmt = self.db.prepare(&sql).map_err(|_| DataError::Internal)?;
+        let mut rows = stmt
+            .query(params_from_iter(params))
+            .map_err(|_| DataError::Internal)?;
+        let mut records = Vec::new();
+        let mut bytes = 0;
+        while let Some(row) = rows.next().map_err(|_| DataError::Internal)? {
+            let record = super::record::hydrate_row(table, row, self.crypto)?;
+            let record = self.public(table, record)?;
+            bytes += serde_json::to_vec(&record)
+                .map_err(|_| DataError::Internal)?
+                .len()
+                + 1;
+            if records.len() == MAX_SCRIPT_ROWS as usize || bytes > 6 * 1024 * 1024 {
+                return Err(DataError::Invalid(
+                    "Script query result exceeds the limit".into(),
+                ));
+            }
+            records.push(record);
+        }
+        Ok(json!(records))
+    }
+}
+
+fn query_column(table: &TableMeta, field: &str) -> Result<String, DataError> {
+    assert_queryable(table, field)?;
+    quote(&storage_field(field))
+}
+
+fn script_query_param(value: Value) -> Result<rusqlite::types::Value, DataError> {
+    use rusqlite::types::Value as SqlValue;
+    match value {
+        Value::Null => Ok(SqlValue::Null),
+        Value::Bool(value) => Ok(SqlValue::Integer(i64::from(value))),
+        Value::Number(value) => value
+            .as_i64()
+            .map(SqlValue::Integer)
+            .or_else(|| value.as_f64().map(SqlValue::Real))
+            .ok_or_else(invalid_script_query),
+        Value::String(value) => Ok(SqlValue::Text(value)),
+        _ => Err(invalid_script_query()),
+    }
+}
+
+fn invalid_script_query() -> DataError {
+    DataError::Invalid("Invalid script query".into())
+}
