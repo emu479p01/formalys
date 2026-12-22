@@ -38,7 +38,8 @@ pub fn router() -> Router<AppState> {
 }
 
 fn require_owner(db: &rusqlite::Connection, caller: &Caller) -> ApiResult<()> {
-    let owner = crate::auth::store::is_owner(db, caller.account_id).unwrap_or(false);
+    let owner = crate::auth::store::is_owner(db, caller.account_id).unwrap_or(false)
+        && crate::access::account_enabled(db, caller.account_id);
     if owner {
         Ok(())
     } else {
