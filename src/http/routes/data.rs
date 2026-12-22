@@ -1,7 +1,7 @@
 //! Generic record, lookup, draft and saved-filter routes.
 use crate::access::{ActorVia, Environment, PolicyGrants};
 use crate::auth::Caller;
-use crate::data::{DataError, DataPolicy, Engine, open_crypto};
+use crate::data::{DataError, DataOp, DataPolicy, Engine, open_crypto};
 use crate::http::error::{ApiError, ApiResult};
 use crate::http::state::AppState;
 use axum::extract::{Path, Query, State};
@@ -24,10 +24,6 @@ pub fn router() -> Router<AppState> {
             "/api/data/{table}/{id}",
             get(get_record).patch(update_record).delete(delete_record),
         )
-}
-
-fn parse_id(raw: &str) -> ApiResult<i64> {
-    raw.parse().map_err(|_| ApiError::not_found())
 }
 
 fn map_error(error: DataError) -> ApiError {
@@ -95,8 +91,8 @@ async fn get_record(
     caller: Caller,
     Path((table, id)): Path<(String, String)>,
 ) -> ApiResult<Json<Value>> {
-    let id = parse_id(&id)?;
     with_engine(state, caller, move |engine| {
+        let id = engine.route_id(&table, DataOp::Read, &id)?;
         let record = engine.get(&table, id)?;
         Ok(Json(Value::Object(record)))
     })
@@ -135,7 +131,6 @@ async fn update_record(
     Path((table, id)): Path<(String, String)>,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
-    let id = parse_id(&id)?;
     let db_state = state.clone();
     state
         .db(move |db| {
@@ -147,7 +142,9 @@ async fn update_record(
                     registry: registry.as_ref(),
                 };
                 let policy = policy(conn, &db_state, &caller, &grants)?;
-                Engine::new(conn, &registry, &policy, &crypto).update(&table, id, &body)
+                let engine = Engine::new(conn, &registry, &policy, &crypto);
+                let id = engine.route_id(&table, DataOp::Update, &id)?;
+                engine.update(&table, id, &body)
             })
             .map(|record| Json(Value::Object(record)))
             .map_err(map_error)
@@ -160,7 +157,6 @@ async fn delete_record(
     caller: Caller,
     Path((table, id)): Path<(String, String)>,
 ) -> ApiResult<Json<Value>> {
-    let id = parse_id(&id)?;
     let db_state = state.clone();
     state
         .db(move |db| {
@@ -172,7 +168,9 @@ async fn delete_record(
                     registry: registry.as_ref(),
                 };
                 let policy = policy(conn, &db_state, &caller, &grants)?;
-                Engine::new(conn, &registry, &policy, &crypto).delete(&table, id)
+                let engine = Engine::new(conn, &registry, &policy, &crypto);
+                let id = engine.route_id(&table, DataOp::Delete, &id)?;
+                engine.delete(&table, id)
             })
             .map(|_| Json(json!({ "ok": true })))
             .map_err(map_error)

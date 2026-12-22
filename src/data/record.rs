@@ -132,6 +132,13 @@ impl<'a> Engine<'a> {
         Ok(())
     }
 
+    /// Parses a record id from a route after the table gate, so a refused
+    /// caller with a malformed id is denied and audited like any other.
+    pub fn route_id(&self, table: &str, op: DataOp, raw: &str) -> Result<i64, DataError> {
+        self.enter(table, op)?;
+        raw.parse().map_err(|_| DataError::NotFound)
+    }
+
     pub fn get(&self, table: &str, id: i64) -> Result<Record, DataError> {
         let meta = self.enter(table, DataOp::Read)?;
         let record = self.load_plain(meta, id)?.ok_or(DataError::NotFound)?;

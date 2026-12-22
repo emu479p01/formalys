@@ -1702,4 +1702,45 @@ async fn r4a_reference_filter_record_source_refuses_encrypted_fields() {
     assert!(body.to_string().contains("encrypted fields"), "{body}");
 }
 
+#[tokio::test]
+async fn r4c_malformed_record_id_is_audited_for_refused_callers() {
+    let h = harness();
+    seed(
+        &h,
+        &[
+            json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
+            json!({"kind":"table","name":"SALES_Secret","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"}]}),
+        ],
+    )
+    .await;
+    Connection::open(h.dir.join("web.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO FW_Account(id, email, display_name) VALUES(2,'member@example.test','Member')",
+            [],
+        )
+        .unwrap();
+    for method in ["GET", "PATCH", "DELETE"] {
+        let (status, body) = send(
+            &h.app,
+            method,
+            "/api/data/SALES_Secret/abc",
+            Some(member()),
+            Some(json!({"sys_version": 1, "name": "x"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {body}");
+        assert_eq!(body["code"], "not_found");
+    }
+    let db = Connection::open(h.dir.join("web.db")).unwrap();
+    let denied: i64 = db
+        .query_row(
+            "SELECT count(*) FROM FW_Audit WHERE outcome='denied'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(denied, 3);
+}
+
 fn _keep(_: OwnerOnlyGrants) {}
