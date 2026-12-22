@@ -46,6 +46,13 @@ pub fn declared_routes() -> &'static [RouteDecl] {
 }
 
 const ROUTES: &[RouteDecl] = &[
+    built("GET", "/api/system/ai-tokens", AccessClass::AppDesign),
+    built("POST", "/api/system/ai-tokens", AccessClass::AppDesign),
+    built(
+        "POST",
+        "/api/system/ai-tokens/{id}/revoke",
+        AccessClass::AppDesign,
+    ),
     // Signed updates through the host runner.
     built("GET", "/api/updates", AccessClass::Owner),
     built("POST", "/api/updates/check", AccessClass::Owner),
