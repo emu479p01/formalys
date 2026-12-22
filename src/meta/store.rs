@@ -280,8 +280,6 @@ impl MetaStore {
         }
         crate::js::worker::validate_publication(&after).map_err(ApplyError::Script)?;
         persist_artifacts(&tx, &preview.candidate_artifacts).map_err(ApplyError::Database)?;
-        drop_app_access(&tx, &stored, &preview.candidate_artifacts)
-            .map_err(ApplyError::Database)?;
         record_orphans(&tx, preview).map_err(ApplyError::Database)?;
         {
             let hooks = self.hooks.lock().unwrap_or_else(|err| err.into_inner());
@@ -332,6 +330,9 @@ impl MetaStore {
         )
         .map_err(ApplyError::Database)?;
         finish(&tx).map_err(ApplyError::Database)?;
+        // A coordinated approval is already reviewed by this point.
+        drop_app_access(&tx, &stored, &preview.candidate_artifacts, account_id)
+            .map_err(ApplyError::Database)?;
         tx.commit().map_err(ApplyError::Database)?;
         *self.snapshot.write().unwrap_or_else(|err| err.into_inner()) = Arc::new(after);
         self.loaded.store(true, Ordering::SeqCst);
@@ -426,6 +427,7 @@ fn drop_app_access(
     tx: &Transaction<'_>,
     before: &[Value],
     after: &[Value],
+    account_id: i64,
 ) -> rusqlite::Result<()> {
     let text = |item: &Value, key: &str| item.get(key).and_then(Value::as_str).map(str::to_string);
     let named = |artifacts: &[Value], kind: &str| -> Vec<Value> {
@@ -443,6 +445,24 @@ fn drop_app_access(
     };
     let (old, new) = (apps(before), apps(after));
     let kept = |app: &str| old.contains(app) && new.contains(app);
+    let now = crate::auth::crypto::now();
+    for app in old.symmetric_difference(&new) {
+        tx.execute(
+            "UPDATE FW_AiToken
+             SET apps_json=(SELECT json_group_array(value) FROM json_each(apps_json) WHERE value<>?1),
+                 revoked_at=CASE
+                     WHEN NOT EXISTS (SELECT 1 FROM json_each(apps_json) WHERE value<>?1)
+                     THEN COALESCE(revoked_at, ?2) ELSE revoked_at END
+             WHERE EXISTS (SELECT 1 FROM json_each(apps_json) WHERE value=?1)",
+            params![app, now],
+        )?;
+        tx.execute(
+            "UPDATE FW_AiProposal SET status='rejected', reviewed_at=?2, reviewed_by=?3
+             WHERE status='pending' AND EXISTS
+                 (SELECT 1 FROM json_each(preview_json, '$.apps') WHERE value=?1)",
+            params![app, now, account_id],
+        )?;
+    }
     for (table, column) in [
         ("FW_AppAccess", "app"),
         ("FW_AppAccessOrigin", "app"),

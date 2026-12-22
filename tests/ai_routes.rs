@@ -696,3 +696,68 @@ async fn bearer_management_and_proposal_limits_are_enforced() {
         StatusCode::CREATED
     );
 }
+
+#[tokio::test]
+async fn deleting_and_recreating_an_app_retires_previous_ai_access() {
+    let h = Harness::new(Environment::Dev);
+    let (owner_id, owner) = h.mint(1, &["sales"], &["inspect", "propose"]).await;
+    let (designer_id, designer) = h
+        .mint(2, &["sales", "stock"], &["inspect", "propose"])
+        .await;
+    let pending = h
+        .submit(&designer, vec![enumeration("sales", "SALES_Pending")])
+        .await;
+    let mut set = h.change_set(&owner, vec![]).await;
+    set["operations"] = json!([{"op":"delete","kind":"app","name":"sales"}]);
+    let (status, proposed) = h.call("POST", PROPOSE, None, Some(&owner), set).await;
+    assert_eq!(status, StatusCode::CREATED, "{proposed}");
+    let deletion = proposed["id"].as_i64().unwrap();
+    let (status, response) = h.approve(1, deletion).await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    let db = h.db();
+    let proposal_status = |id: i64| {
+        db.query_row("SELECT status FROM FW_AiProposal WHERE id=?", [id], |row| {
+            row.get::<_, String>(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(proposal_status(deletion), "approved");
+    assert_eq!(proposal_status(pending), "rejected");
+    let token_state = |id: i64| {
+        db.query_row(
+            "SELECT apps_json, revoked_at IS NOT NULL FROM FW_AiToken WHERE id=?",
+            [id],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
+        )
+        .unwrap()
+    };
+    assert_eq!(token_state(owner_id), ("[]".into(), true));
+    assert_eq!(token_state(designer_id), (r#"["stock"]"#.into(), false));
+
+    let (status, response) = h
+        .call(
+            "POST",
+            "/api/designer/artifacts",
+            Some(1),
+            None,
+            json!({"kind":"app","name":"sales","models":[{"name":"Base","layer":"DEV"}]}),
+        )
+        .await;
+    assert!(status.is_success(), "{status} {response}");
+    db.execute(
+        "INSERT INTO FW_AppAccess(account_id,app,can_open,can_customize) VALUES(2,'sales',0,1)",
+        [],
+    )
+    .unwrap();
+    assert!(
+        !h.call("GET", WORKSPACE, None, Some(&owner), Value::Null)
+            .await
+            .0
+            .is_success()
+    );
+    let (status, workspace) = h
+        .call("GET", WORKSPACE, None, Some(&designer), Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{workspace}");
+    assert!(!workspace.to_string().contains("sales"), "{workspace}");
+}
