@@ -39,7 +39,12 @@ fn harness(environment: &str) -> Harness {
         environment,
         origin: ORIGIN,
     };
-    let db = schema::initialize(&dir.join("web.db"), instance, |_| Ok(())).unwrap();
+    let db = schema::initialize(&dir.join("web.db"), instance, |tx| {
+            tx.execute_batch(
+                "INSERT INTO FW_Account(id, email, display_name) VALUES(1,'owner@example.test','Owner');
+                 INSERT INTO FW_InstanceOwner(id, account_id) VALUES(1,1);",
+            )
+        }).unwrap();
     let env = match environment {
         "UAT" => Environment::Uat,
         "PROD" => Environment::Prod,

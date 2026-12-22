@@ -38,7 +38,12 @@ fn harness() -> (std::path::PathBuf, axum::Router) {
             environment: "DEV",
             origin: ORIGIN,
         },
-        |_| Ok(()),
+        |tx| {
+            tx.execute_batch(
+                "INSERT INTO FW_Account(id, email, display_name) VALUES(1,'owner@example.test','Owner');
+                 INSERT INTO FW_InstanceOwner(id, account_id) VALUES(1,1);",
+            )
+        },
     )
     .unwrap();
     let app = app::build(AppState::new(
