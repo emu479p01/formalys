@@ -1001,6 +1001,22 @@ export async function triggerDataEntityExport({ entityName, format = 'xlsx', not
   }
 }
 
+function safeUuid() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const h = [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
 /**
  * 5. Function & image action page (Emu ActionPage.vue & FunctionImages.vue shapes)
  * Image upload: POST /api/attachments/{table}/{recordId}/file?function={name}&uploadId={uuid}
@@ -1022,25 +1038,70 @@ export function renderActionPage({ functionName, functions = [], notify }) {
     ]);
   }
   const statusHost = el('div');
+  const resultHost = el('div', { className: 'form-stack' });
   const paramsHost = el('div', { className: 'form-stack' });
   const paramValues = {};
+  const params = Array.isArray(fnMeta?.parameters) ? fnMeta.parameters : [];
 
-  for (const param of fnMeta?.parameters || []) {
-    const input = el('input', {
+  if (params.length === 0 && !fnMeta?.imageInput) {
+    paramsHost.appendChild(el('p', { className: 'muted-text', text: t('ui.work.part2.actionNoParams') }));
+  }
+
+  for (const param of params) {
+    const pType = String(param.type || 'string').toLowerCase();
+    const labelText = param.label || param.name;
+    let input;
+    if (pType === 'boolean') {
+      paramValues[param.name] = Boolean(param.default);
+      input = el('input', {
+        id: `fn-param-${param.name}`,
+        type: 'checkbox',
+        checked: Boolean(param.default),
+        'data-testid': `action-param-${param.name}`,
+        onChange: () => { paramValues[param.name] = input.checked; },
+      });
+      paramsHost.appendChild(
+        el('label', { className: 'checkbox-row', for: `fn-param-${param.name}` }, [
+          input,
+          el('span', { text: labelText }),
+        ]),
+      );
+      continue;
+    }
+
+    const htmlType = pType === 'date'
+      ? 'date'
+      : pType === 'datetime'
+        ? 'datetime-local'
+        : (pType === 'int' || pType === 'real' || pType === 'number')
+          ? 'text'
+          : 'text';
+    if (param.default !== undefined && param.default !== null) {
+      paramValues[param.name] = String(param.default);
+    }
+    input = el('input', {
       id: `fn-param-${param.name}`,
-      type: 'text',
+      type: htmlType,
+      inputmode: pType === 'int' ? 'numeric' : (pType === 'real' || pType === 'number') ? 'decimal' : undefined,
       className: 'input',
+      required: Boolean(param.required),
+      value: param.default !== undefined && param.default !== null ? String(param.default) : '',
+      'data-testid': `action-param-${param.name}`,
       onInput: () => { paramValues[param.name] = input.value; },
     });
     paramsHost.appendChild(
       el('div', { className: 'field' }, [
-        el('label', { for: `fn-param-${param.name}`, text: param.label || param.name }),
+        el('label', {
+          for: `fn-param-${param.name}`,
+          text: param.required ? `${labelText} *` : labelText,
+        }),
         input,
       ]),
     );
   }
 
   let imageFiles = [];
+  const imageListHost = el('div', { className: 'form-stack' });
   if (fnMeta?.imageInput) {
     const imageInputEl = el('input', {
       id: `fn-images-${functionName}`,
@@ -1048,14 +1109,24 @@ export function renderActionPage({ functionName, functions = [], notify }) {
       className: 'input',
       accept: 'image/jpeg,image/png,image/webp',
       multiple: Boolean(fnMeta.imageInput.multiple),
+      'data-testid': 'action-image-input',
       onChange: () => {
         imageFiles = Array.from(imageInputEl.files || []);
+        clearNode(imageListHost);
+        if (imageFiles.length > 0) {
+          imageListHost.appendChild(
+            el('ul', { className: 'nav-list' }, imageFiles.map((f) =>
+              el('li', { className: 'muted-text', text: `${f.name} (${formatBytes(f.size)})` }),
+            )),
+          );
+        }
       },
     });
     paramsHost.appendChild(
       el('div', { className: 'field' }, [
         el('label', { for: `fn-images-${functionName}`, text: t('ui.work.part2.actionImagesLabel') }),
         imageInputEl,
+        imageListHost,
       ]),
     );
   }
@@ -1067,14 +1138,61 @@ export function renderActionPage({ functionName, functions = [], notify }) {
     text: t('ui.work.part2.runAction'),
     onClick: async () => {
       clearNode(statusHost);
+      clearNode(resultHost);
+      for (const param of params) {
+        if (param.required) {
+          const val = paramValues[param.name];
+          if (val === undefined || val === null || String(val).trim() === '') {
+            statusHost.appendChild(
+              renderBanner({
+                type: 'warning',
+                text: t('ui.work.part2.actionMissingParam', { name: param.label || param.name }),
+              }),
+            );
+            return;
+          }
+        }
+      }
+      const body = {};
+      for (const [k, v] of Object.entries(paramValues)) {
+        const pMeta = params.find((p) => p.name === k);
+        const pType = String(pMeta?.type || 'string').toLowerCase();
+        if (pType === 'int' && v !== '' && v !== undefined && v !== null) {
+          const n = Number(v);
+          body[k] = Number.isSafeInteger(n) ? n : v;
+        } else if ((pType === 'real' || pType === 'number') && v !== '' && v !== undefined && v !== null) {
+          body[k] = String(v).trim();
+        } else {
+          body[k] = v;
+        }
+      }
+
+      if (fnMeta?.imageInput && imageFiles.length > 0) {
+        const recArg = fnMeta.imageInput.recordIdArgument;
+        const recId = body[recArg];
+        if (recId === undefined || recId === null || String(recId).trim() === '') {
+          statusHost.appendChild(
+            renderBanner({
+              type: 'warning',
+              text: t('ui.work.part2.actionNeedRecordId', { name: recArg }),
+            }),
+          );
+          return;
+        }
+      }
+
+      runBtn.disabled = true;
+      runBtn.textContent = t('ui.work.part2.actionRunning');
+      statusHost.appendChild(
+        renderBanner({ type: 'info', text: t('ui.work.part2.actionRunning') }),
+      );
       try {
-        const body = { ...paramValues };
         if (fnMeta?.imageInput && imageFiles.length > 0) {
           const recId = body[fnMeta.imageInput.recordIdArgument];
           const table = fnMeta.imageInput.table;
           const attachmentIds = [];
           for (const file of imageFiles) {
-            const uploadId = crypto.randomUUID();
+            const uploadId = safeUuid();
             const form = new FormData();
             form.append('file', file);
             const uploaded = await api.postForm(
@@ -1086,18 +1204,31 @@ export function renderActionPage({ functionName, functions = [], notify }) {
           body.attachmentIds = attachmentIds;
         }
         const res = await api.post(`/api/action/${encodeURIComponent(functionName)}`, body);
+        clearNode(statusHost);
         notify?.('success', t('ui.work.part2.actionDone'));
-        statusHost.appendChild(el('pre', { className: 'mono', text: JSON.stringify(res, null, 2) }));
-      } catch (err) {
         statusHost.appendChild(
-          isUnavailable(err)
-            ? renderNotAvailableCard({
-                title,
-                description: t('ui.work.part2.actionPendingDesc'),
-                testId: 'action-not-available',
-              })
-            : renderBanner({ type: 'error', text: err instanceof ApiError ? err.message : String(err) }),
+          renderBanner({ type: 'success', text: t('ui.work.part2.actionDone') }),
         );
+        resultHost.appendChild(
+          el('div', { className: 'form-stack', 'data-testid': 'action-result' }, [
+            el('h2', { className: 'review-subheading', text: t('ui.work.part2.actionResultHeading') }),
+            el('pre', { className: 'mono', text: typeof res === 'string' ? res : JSON.stringify(res, null, 2) }),
+          ]),
+        );
+      } catch (err) {
+        clearNode(statusHost);
+        const isRefusal = err instanceof ApiError && (err.status === 403 || err.status === 404);
+        statusHost.appendChild(
+          renderBanner({
+            type: 'error',
+            text: isRefusal
+              ? t('ui.work.part2.actionRefused')
+              : (err instanceof ApiError ? err.message : String(err)),
+          }),
+        );
+      } finally {
+        runBtn.disabled = false;
+        runBtn.textContent = t('ui.work.part2.runAction');
       }
     },
   });
@@ -1110,6 +1241,7 @@ export function renderActionPage({ functionName, functions = [], notify }) {
       statusHost,
       paramsHost,
       el('div', { className: 'row-actions' }, [runBtn]),
+      resultHost,
     ]),
   ]);
 }
