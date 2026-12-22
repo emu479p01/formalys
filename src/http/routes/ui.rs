@@ -219,6 +219,31 @@ const ASSETS: &[Asset] = &[
         content_type: JS,
         body: include_bytes!("../../../web/designer/designer.js"),
     },
+    Asset {
+        path: "report/report.css",
+        content_type: CSS,
+        body: include_bytes!("../../../web/report/report.css"),
+    },
+    Asset {
+        path: "report/geometry.js",
+        content_type: JS,
+        body: include_bytes!("../../../web/report/geometry.js"),
+    },
+    Asset {
+        path: "report/history.js",
+        content_type: JS,
+        body: include_bytes!("../../../web/report/history.js"),
+    },
+    Asset {
+        path: "report/tablix.js",
+        content_type: JS,
+        body: include_bytes!("../../../web/report/tablix.js"),
+    },
+    Asset {
+        path: "report/designer.js",
+        content_type: JS,
+        body: include_bytes!("../../../web/report/designer.js"),
+    },
 ];
 
 pub fn router() -> Router<AppState> {
