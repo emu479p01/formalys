@@ -8,6 +8,7 @@ import errno
 import fcntl
 import gzip
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -1282,11 +1283,41 @@ def child_env(activation_fd, update_socket=None):
     return env
 
 
+PROXY_HEADERS = ("cf-connecting-ip", "x-forwarded-for")
+
+
+def proxy_args():
+    """Reverse-proxy or tunnel trust, passed only when the operator set it.
+
+    FORMALYS_TRUSTED_PROXY is a comma-separated list of IP addresses or CIDR
+    ranges that the proxy connects from. FORMALYS_CLIENT_ADDRESS_HEADER names the
+    header the proxy sets with the visitor's address. Both are needed together.
+    A wrong value lets visitors fake the address they appear to come from.
+    """
+    ranges = os.environ.get("FORMALYS_TRUSTED_PROXY", "").strip()
+    header = os.environ.get("FORMALYS_CLIENT_ADDRESS_HEADER", "").strip()
+    if not ranges and not header:
+        return []
+    if not ranges or not header:
+        die("FORMALYS_TRUSTED_PROXY and FORMALYS_CLIENT_ADDRESS_HEADER must be set together")
+    if header not in PROXY_HEADERS:
+        die("FORMALYS_CLIENT_ADDRESS_HEADER must be cf-connecting-ip or x-forwarded-for")
+    args = []
+    for item in ranges.split(","):
+        item = item.strip()
+        try:
+            ipaddress.ip_network(item, strict=True)
+        except ValueError:
+            die("FORMALYS_TRUSTED_PROXY entry is not an IP address or CIDR range: %s" % item)
+        args += ["--trusted-proxy", item]
+    return args + ["--client-address-header", header]
+
+
 def serve_args(st, binary):
     return [
         binary, "instance", "serve", "--state-dir", st.state, "--listen", st.listen,
         "--tls-cert", st.cert, "--tls-key", st.key,
-    ]
+    ] + proxy_args()
 
 
 def https_probe(st, path):

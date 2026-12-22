@@ -42,6 +42,14 @@ For a reverse proxy, set `FORMALYS_ORIGIN` to the public HTTPS address and
 configure the proxy to connect to Formalys over HTTPS, trusting the public CA
 described below.
 
+Set `FORMALYS_TRUSTED_PROXY` and `FORMALYS_CLIENT_ADDRESS_HEADER` only when a
+reverse proxy or tunnel connects to Formalys. The first is the address or range
+the proxy connects from, such as `127.0.0.1/32`. The second is the header that
+carries the visitor's address: `cf-connecting-ip` or `x-forwarded-for`. Set both
+or neither. Leave them empty otherwise. A wrong value lets visitors fake the
+address they appear to come from. The web server accepts these settings only
+from a build that includes them; this kit passes them only when they are set.
+
 The Compose project and its volume are named after the instance. A new
 instance needs a new name, so it never reuses an older volume.
 

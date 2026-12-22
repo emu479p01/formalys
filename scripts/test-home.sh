@@ -117,6 +117,50 @@ else
   p2_pass "init refuses a parent directory this user cannot write"
 fi
 
+# Trusted-proxy flags are built only when the operator sets both settings. This
+# checks the command the runner builds. The server that accepts the flags is on
+# another branch, so no server is started here.
+PYTHONDONTWRITEBYTECODE=1 python3 - "$pkg/formalys-runner.py" <<'PYPROXY' || p2_die "trusted-proxy command build is wrong"
+import os, runpy, sys
+from types import SimpleNamespace
+runner = runpy.run_path(sys.argv[1])
+st = SimpleNamespace(state="/s", listen="127.0.0.1:1", cert="/c", key="/k")
+base = ["/bin/web", "instance", "serve", "--state-dir", "/s", "--listen", "127.0.0.1:1",
+        "--tls-cert", "/c", "--tls-key", "/k"]
+
+def build(ranges, header):
+    for name, value in (("FORMALYS_TRUSTED_PROXY", ranges), ("FORMALYS_CLIENT_ADDRESS_HEADER", header)):
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
+    try:
+        return runner["serve_args"](st, "/bin/web"), None
+    except runner["RunnerError"] as exc:
+        return None, str(exc)
+
+args, err = build(None, None)
+assert err is None and args == base, args
+args, err = build("127.0.0.1/32,10.0.0.0/8", "cf-connecting-ip")
+assert err is None
+assert args == base + ["--trusted-proxy", "127.0.0.1/32", "--trusted-proxy", "10.0.0.0/8",
+                       "--client-address-header", "cf-connecting-ip"], args
+args, err = build("::1/128", "x-forwarded-for")
+assert err is None and args[-2:] == ["--client-address-header", "x-forwarded-for"], args
+_, err = build("127.0.0.1/32", None)
+assert err and "set together" in err, err
+_, err = build(None, "cf-connecting-ip")
+assert err and "set together" in err, err
+_, err = build("127.0.0.1/32", "x-real-ip")
+assert err and "cf-connecting-ip or x-forwarded-for" in err, err
+_, err = build("127.0.0.1/8", "cf-connecting-ip")
+assert err and "not an IP address or CIDR" in err, err
+_, err = build("localhost", "cf-connecting-ip")
+assert err and "not an IP address or CIDR" in err, err
+print("ok")
+PYPROXY
+p2_pass "trusted-proxy flags are built only when both settings are set and valid"
+
 legacy="$work/legacy-test"
 mkdir -- "$legacy"
 printf 'legacy-bytes' >"$legacy/formalys.db"

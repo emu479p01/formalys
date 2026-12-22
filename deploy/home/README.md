@@ -63,6 +63,13 @@ code. SSO is optional and can be configured by the owner after installation.
 Check status with `./formalys-home status`. Server and update logs live in
 `$FORMALYS_HOME/log/`.
 
+Set `FORMALYS_TRUSTED_PROXY` and `FORMALYS_CLIENT_ADDRESS_HEADER` in the
+environment of `start` only when a reverse proxy or tunnel connects to
+Formalys. The first is the address or range the proxy connects from, such as
+`127.0.0.1/32`. The second is `cf-connecting-ip` or `x-forwarded-for`. Set both
+or neither. A wrong value lets visitors fake the address they appear to come
+from.
+
 For unattended installation, set the instance options and pass a password
 file owned by the account running Formalys. To create one without putting the
 password in shell history, enter it at the prompt below.

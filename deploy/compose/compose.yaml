@@ -26,6 +26,9 @@ services:
       FORMALYS_OWNER_EMAIL: ${FORMALYS_OWNER_EMAIL:?set FORMALYS_OWNER_EMAIL}
       FORMALYS_PASSWORD_FILE: ${FORMALYS_PASSWORD_FILE:-}
       FORMALYS_SETUP_CODE: ${FORMALYS_SETUP_CODE:-}
+      # Optional. Leave both empty unless a reverse proxy or tunnel on this host connects to Formalys.
+      FORMALYS_TRUSTED_PROXY: ${FORMALYS_TRUSTED_PROXY:-}
+      FORMALYS_CLIENT_ADDRESS_HEADER: ${FORMALYS_CLIENT_ADDRESS_HEADER:-}
     volumes:
       - state:/data
     healthcheck:

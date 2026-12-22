@@ -1002,6 +1002,10 @@ PY
 }
 
 start_detached() {
+  # Trusted-proxy settings are built only by formalys-runner.py. Refuse rather than drop them.
+  if [[ -n ${FORMALYS_TRUSTED_PROXY:-} || -n ${FORMALYS_CLIENT_ADDRESS_HEADER:-} ]]; then
+    die "trusted proxy settings need formalys-runner.py beside formalys-home"
+  fi
   python3 - "$BIN" "$STATE" "$LISTEN" "$SERVER_CRT" "$SERVER_KEY" "$LOG_FILE" <<'PY'
 import os, sys
 binary, state, listen, cert, key, log = sys.argv[1:]
