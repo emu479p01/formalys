@@ -288,7 +288,7 @@ pub fn unlock_user(db: &Connection, id: i64) -> Result<(), UserError> {
     let Some(account) = store::account_by_id(db, id).map_err(|_| UserError::not_found())? else {
         return Err(UserError::not_found());
     };
-    store::clear_login_failures(db, &account.email).map_err(|_| UserError::not_found())?;
+    store::clear_account_login_failures(db, &account.email).map_err(|_| UserError::not_found())?;
     Ok(())
 }
 

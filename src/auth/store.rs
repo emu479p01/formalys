@@ -578,6 +578,14 @@ pub fn record_confirm_failure(
     Ok(())
 }
 
+/// Administrator unlock: clears the account's lock from every address and its
+/// account backoff. Source-wide backoff (FW_SourceBackoff) is never cleared here.
+pub fn clear_account_login_failures(db: &Connection, email: &str) -> rusqlite::Result<()> {
+    db.execute("DELETE FROM FW_LoginLock WHERE email=?", [email])?;
+    db.execute("DELETE FROM FW_AccountBackoff WHERE email=?", [email])?;
+    Ok(())
+}
+
 pub fn clear_login_failures(db: &Connection, email: &str, source: &str) -> rusqlite::Result<()> {
     db.execute(
         "DELETE FROM FW_LoginLock WHERE email=? AND source=?",
