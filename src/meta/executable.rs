@@ -11,10 +11,11 @@ use std::collections::{HashMap, HashSet};
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ExecutableState {
     kind: String,
+    name: String,
     app: Option<String>,
     model: Option<String>,
     privileges: Option<Vec<String>>,
-    image_input: Option<String>,
+    image_input: Option<Value>,
     code: String,
     execution_mode: Option<String>,
     target: Option<String>,
@@ -101,7 +102,7 @@ fn executable_states(artifacts: &[Value]) -> HashMap<String, ExecutableState> {
             None
         };
         let image_input = if kind == "function" {
-            artifact.get("imageInput").map(ToString::to_string)
+            artifact.get("imageInput").cloned()
         } else {
             None
         };
@@ -109,6 +110,7 @@ fn executable_states(artifacts: &[Value]) -> HashMap<String, ExecutableState> {
             executable_key(artifact),
             ExecutableState {
                 kind: kind.to_string(),
+                name: artifact["name"].as_str().unwrap_or_default().to_string(),
                 app: artifact
                     .get("app")
                     .and_then(Value::as_str)
@@ -161,6 +163,37 @@ pub fn executable_diff(before: &[Value], after: &[Value]) -> bool {
     let next = executable_states(after);
     let keys: HashSet<_> = previous.keys().chain(next.keys()).cloned().collect();
     keys.iter().any(|key| previous.get(key) != next.get(key))
+}
+
+/// Code changes for the human review inbox, using the same effective executable
+/// state as the owner-only check.
+pub(crate) fn executable_changes(before: &[Value], after: &[Value]) -> Vec<Value> {
+    let before = executable_states(before);
+    let after = executable_states(after);
+    let keys: std::collections::BTreeSet<_> = before.keys().chain(after.keys()).collect();
+    keys.into_iter()
+        .filter_map(|key| {
+            let old = before.get(key);
+            let new = after.get(key);
+            if old == new {
+                return None;
+            }
+            let state = new.or(old)?;
+            let op = match (old, new) {
+                (None, _) => "create",
+                (_, None) => "delete",
+                _ => "update",
+            };
+            let mut change = serde_json::json!({"op":op, "kind":state.kind, "name":state.name});
+            if let Some(old) = old {
+                change["before"] = serde_json::json!(old.code);
+            }
+            if let Some(new) = new {
+                change["after"] = serde_json::json!(new.code);
+            }
+            Some(change)
+        })
+        .collect()
 }
 
 fn security_states(artifacts: &[Value]) -> HashMap<String, (String, String)> {

@@ -662,7 +662,8 @@ async fn gated_request(
 
 pub fn load_app(dir: &Path) -> Result<AppState, String> {
     check_state(dir)?;
-    let db = open_db(&dir.join("web.db")).map_err(|_| "could not open database".to_string())?;
+    let mut db = open_db(&dir.join("web.db")).map_err(|_| "could not open database".to_string())?;
+    schema::ensure_additions(&mut db).map_err(|_| "could not initialize AI tables".to_string())?;
     let (name, env, origin): (String, String, String) = db
         .query_row(
             "SELECT instance, env, origin FROM web_identity WHERE id=1",

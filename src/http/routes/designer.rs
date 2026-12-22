@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::sync::Arc;
 
-const DESIGNER_BODY: usize = 20 * 1024 * 1024;
+pub(super) const DESIGNER_BODY: usize = 20 * 1024 * 1024;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -148,7 +148,7 @@ fn require_design_change(
 
 /// The rights a write needs, read again inside its transaction: the account,
 /// the owner row, and the grant for every app the write changes.
-fn still_allowed(
+pub(super) fn still_allowed(
     state: &AppState,
     db: &Connection,
     caller: &Caller,
@@ -494,7 +494,7 @@ fn scoped_catalog_item(
     }
 }
 
-fn artifact_app(artifact: &Value) -> String {
+pub(super) fn artifact_app(artifact: &Value) -> String {
     if artifact.get("kind").and_then(Value::as_str) == Some("app") {
         artifact
             .get("name")
@@ -510,6 +510,7 @@ fn artifact_app(artifact: &Value) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn assert_change_operation(
     state: &AppState,
     db: &Connection,
@@ -517,6 +518,7 @@ fn assert_change_operation(
     operation: &Value,
     stored: &[Value],
     change: DesignChange,
+    staging: bool,
 ) -> ApiResult<()> {
     let kind = operation.get("kind").and_then(Value::as_str).unwrap_or("");
     let name = operation.get("name").and_then(Value::as_str).unwrap_or("");
@@ -557,7 +559,7 @@ fn assert_change_operation(
         }
         return Ok(());
     }
-    if kind == "app" && !caller.is_owner {
+    if kind == "app" && !caller.is_owner && !staging {
         return Err(refusal(db, caller, Some(name)));
     }
     let matches: Vec<&Value> = stored
@@ -802,7 +804,7 @@ fn secret_field(name: &str) -> bool {
     matches!(name, "passwordHash" | "password" | "tokenHash" | "token")
 }
 
-fn safe_artifact(artifact: &Value) -> Value {
+pub(super) fn safe_artifact(artifact: &Value) -> Value {
     if artifact.get("kind").and_then(Value::as_str) != Some("table") {
         return artifact.clone();
     }
@@ -1261,23 +1263,67 @@ pub(super) fn preview_for(
     if package.is_some() {
         body["baseRevision"] = json!(read.revision(&stored));
     }
+    let preview = prepare_preview(
+        db_state,
+        db,
+        caller,
+        &body,
+        &stored,
+        &read,
+        change,
+        allow_scripts,
+        false,
+    )?;
+    if !preview.valid {
+        return Ok((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::to_value(&preview).unwrap()),
+        ));
+    }
+    let (preview_id, expires_at) =
+        store(db_state).remember_preview(caller.account_id, body, preview.clone(), package);
+    let mut value = serde_json::to_value(&preview).unwrap();
+    value["previewId"] = json!(preview_id);
+    value["expiresAt"] = json!(expires_at);
+    Ok((StatusCode::OK, Json(value)))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_preview(
+    state: &AppState,
+    db: &Connection,
+    caller: &Caller,
+    body: &Value,
+    stored: &[Value],
+    read: &DesignerRead,
+    change: DesignChange,
+    allow_scripts: bool,
+    staging: bool,
+) -> ApiResult<meta::ChangeSetPreview> {
     if let Some(operations) = body.get("operations").and_then(Value::as_array) {
         for operation in operations {
-            assert_change_operation(db_state, db, caller, operation, &stored, change)?;
+            assert_change_operation(state, db, caller, operation, stored, change, staging)
+                .map_err(|error| {
+                    if staging {
+                        ApiError::forbidden()
+                    } else {
+                        error
+                    }
+                })?;
         }
     }
-    let mut preview = preview_change_set_scoped(&stored, &body, allow_scripts, &|artifact| {
+    let mut preview = preview_change_set_scoped(stored, body, allow_scripts, &|artifact| {
         read.visible(artifact)
     });
-    if owner_only_diff(&stored, &preview.candidate_artifacts) && !caller.is_owner {
+    if owner_only_diff(stored, &preview.candidate_artifacts) && !caller.is_owner && !staging {
         return Err(refusal(db, caller, None));
     }
-    if preview.valid || caller.is_owner {
+    if preview.valid || (caller.is_owner && !staging) {
         preview.warnings = read.change_set_warnings(preview.warnings, &preview.candidate_artifacts);
     } else {
         // Everything in a refused preview comes from the caller's world.
         preview =
-            preview_change_set_scoped(&read.world(&stored), &body, allow_scripts, &|artifact| {
+            preview_change_set_scoped(&read.world(stored), body, allow_scripts, &|artifact| {
                 read.visible(artifact)
             });
         preview.registry_errors =
@@ -1293,19 +1339,42 @@ pub(super) fn preview_for(
             });
         }
     }
-    mark_secret_functions(db, &mut preview, caller.is_owner)?;
-    if !preview.valid {
-        return Ok((
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(serde_json::to_value(&preview).unwrap()),
-        ));
+    if staging && !preview.registry_errors.is_empty() {
+        preview.registry_errors.clear();
+        preview.diagnostics.push(meta::SchemaDiagnostic {
+            path: "/".into(),
+            code: "metadata_conflict".into(),
+            message: OUTSIDE_CONFLICT.into(),
+        });
     }
-    let (preview_id, expires_at) =
-        store(db_state).remember_preview(caller.account_id, body, preview.clone(), package);
-    let mut value = serde_json::to_value(&preview).unwrap();
-    value["previewId"] = json!(preview_id);
-    value["expiresAt"] = json!(expires_at);
-    Ok((StatusCode::OK, Json(value)))
+    mark_secret_functions(db, &mut preview, caller.is_owner && !staging)?;
+    Ok(preview)
+}
+
+pub(super) fn ai_preview(
+    state: &AppState,
+    db: &Connection,
+    caller: &Caller,
+    body: &Value,
+    stored: &[Value],
+    apps: &std::collections::BTreeSet<String>,
+) -> ApiResult<meta::ChangeSetPreview> {
+    let read = DesignerRead {
+        owner: false,
+        customize: apps.iter().cloned().collect(),
+        references: HashSet::new(),
+    };
+    prepare_preview(
+        state,
+        db,
+        caller,
+        body,
+        stored,
+        &read,
+        DesignChange::Edit,
+        true,
+        true,
+    )
 }
 
 /// Only a package import may change UAT and PROD.
@@ -1398,13 +1467,15 @@ async fn apply_change_set(
             }
             if let Some(operations) = change_set.get("operations").and_then(Value::as_array) {
                 for operation in operations {
-                    assert_change_operation(&db_state, db, &caller, operation, &stored, change)?;
+                    assert_change_operation(
+                        &db_state, db, &caller, operation, &stored, change, false,
+                    )?;
                 }
             }
             // The audit says "package" only for a preview the server built from one.
             let source = match change_set.get("source").and_then(Value::as_str) {
                 _ if package.is_some() => "package",
-                None => "designer",
+                None | Some("ai") => "designer",
                 Some(other) => other,
             };
             seam::run(&db_state.instance.state_dir, "designer", db);

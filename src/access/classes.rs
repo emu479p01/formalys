@@ -46,6 +46,42 @@ pub fn declared_routes() -> &'static [RouteDecl] {
 }
 
 const ROUTES: &[RouteDecl] = &[
+    built("GET", "/api/system/ai-tokens", AccessClass::AppDesign),
+    built("POST", "/api/system/ai-tokens", AccessClass::AppDesign),
+    built(
+        "POST",
+        "/api/system/ai-tokens/{id}/revoke",
+        AccessClass::AppDesign,
+    ),
+    // AI bearer routes enforce their own credentials in the metadata transaction.
+    built("GET", "/api/v1/ai/capabilities", AccessClass::Public),
+    built("GET", "/api/v1/ai/schemas/artifact", AccessClass::Public),
+    built("GET", "/api/v1/ai/schemas/change-set", AccessClass::Public),
+    built("GET", "/api/v1/ai/workspace", AccessClass::Public),
+    built(
+        "POST",
+        "/api/v1/ai/change-sets/validate",
+        AccessClass::Public,
+    ),
+    built("POST", "/api/v1/ai/proposals", AccessClass::Public),
+    built("GET", "/api/designer/ai-proposals", AccessClass::AppDesign),
+    built(
+        "POST",
+        "/api/designer/ai-proposals/{id}/approve",
+        AccessClass::AppDesign,
+    ),
+    built(
+        "POST",
+        "/api/designer/ai-proposals/{id}/reject",
+        AccessClass::AppDesign,
+    ),
+    built(
+        "DELETE",
+        "/api/designer/ai-proposals/{id}",
+        AccessClass::AppDesign,
+    ),
+    built("GET", "/mcp", AccessClass::Public),
+    built("POST", "/mcp", AccessClass::Public),
     // Signed updates through the host runner.
     built("GET", "/api/updates", AccessClass::Owner),
     built("POST", "/api/updates/check", AccessClass::Owner),

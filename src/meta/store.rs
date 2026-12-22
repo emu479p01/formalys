@@ -241,6 +241,23 @@ impl MetaStore {
         preview: &ChangeSetPreview,
         allowed: &dyn Fn(&Connection, &[Value]) -> bool,
     ) -> Result<String, ApplyError> {
+        self.apply_checked_with(db, account_id, source, change_set, preview, allowed, |_| {
+            Ok(())
+        })
+    }
+
+    /// Finish a coordinated write in the metadata transaction.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn apply_checked_with(
+        &self,
+        db: &mut Connection,
+        account_id: i64,
+        source: &str,
+        change_set: &Value,
+        preview: &ChangeSetPreview,
+        allowed: &dyn Fn(&Connection, &[Value]) -> bool,
+        finish: impl FnOnce(&Connection) -> rusqlite::Result<()>,
+    ) -> Result<String, ApplyError> {
         self.ensure_loaded(db).map_err(ApplyError::Registry)?;
         let mut before = self.snapshot();
         let after = build_registry(&preview.candidate_artifacts).map_err(ApplyError::Registry)?;
@@ -272,6 +289,22 @@ impl MetaStore {
                 hook.apply(&tx, &before, &after).map_err(ApplyError::Hook)?;
             }
         }
+        // AI proposals already retain the change set in the separately authorized
+        // inbox. Keep user-supplied text and code out of shared audit records.
+        let ai = source == "ai";
+        let description = (!ai)
+            .then(|| change_set.get("description").and_then(Value::as_str))
+            .flatten();
+        let payload = if ai {
+            "{}".into()
+        } else {
+            redact_audit_payload(change_set).to_string()
+        };
+        let result = if ai {
+            serde_json::json!({"operations": preview.diff.len()})
+        } else {
+            serde_json::json!({"diff": preview.diff, "schemaEffects": preview.schema_effects})
+        };
         tx.execute(
             "INSERT INTO FW_ChangeSetAudit(account_id, source, base_revision, next_revision, description, change_set_json, result_json)
              VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -280,22 +313,25 @@ impl MetaStore {
                 source,
                 preview.base_revision,
                 preview.next_revision,
-                change_set.get("description").and_then(Value::as_str),
-                redact_audit_payload(change_set).to_string(),
-                serde_json::json!({"diff": preview.diff, "schemaEffects": preview.schema_effects}).to_string(),
+                description,
+                payload,
+                result.to_string(),
             ],
         )
         .map_err(ApplyError::Database)?;
-        tx.execute(
-            "INSERT INTO FW_Audit(account_id, app, operation, revision, outcome) VALUES(?1, ?2, 'metadata.apply', (SELECT revision FROM FW_Revision WHERE id=1) + 1, 'success')",
-            params![account_id, audit_app(change_set, preview)],
-        )
-        .map_err(ApplyError::Database)?;
+        if !ai {
+            tx.execute(
+                "INSERT INTO FW_Audit(account_id, app, operation, revision, outcome) VALUES(?1, ?2, 'metadata.apply', (SELECT revision FROM FW_Revision WHERE id=1) + 1, 'success')",
+                params![account_id, audit_app(change_set, preview)],
+            )
+            .map_err(ApplyError::Database)?;
+        }
         tx.execute(
             "UPDATE FW_Revision SET revision = revision + 1 WHERE id = 1",
             [],
         )
         .map_err(ApplyError::Database)?;
+        finish(&tx).map_err(ApplyError::Database)?;
         tx.commit().map_err(ApplyError::Database)?;
         *self.snapshot.write().unwrap_or_else(|err| err.into_inner()) = Arc::new(after);
         self.loaded.store(true, Ordering::SeqCst);
