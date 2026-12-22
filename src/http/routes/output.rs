@@ -2,12 +2,12 @@
 use crate::auth::Caller;
 use crate::http::error::{ApiError, ApiResult};
 use crate::http::state::AppState;
-use crate::output::{self, Who, report, view};
+use crate::output::{self, OutputError, Who, report, token, view};
 use axum::extract::{Path, Query, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
-use axum::{Json, Router};
+use axum::routing::{get, post};
+use axum::{Extension, Json, Router};
 use std::collections::HashMap;
 
 pub fn router() -> Router<AppState> {
@@ -17,6 +17,11 @@ pub fn router() -> Router<AppState> {
         .route("/api/views/{name}/export", get(view_export))
         .route("/api/charts/{name}", get(chart))
         .route("/api/report/{name}/pdf", get(report_pdf))
+        .route(
+            "/api/system/view-tokens",
+            get(list_tokens).post(create_token),
+        )
+        .route("/api/system/view-tokens/{id}/revoke", post(revoke_token))
 }
 
 /// Each query parameter may be supplied once.
@@ -35,15 +40,34 @@ fn single(pairs: Vec<(String, String)>) -> ApiResult<HashMap<String, String>> {
 }
 
 type Params = Query<Vec<(String, String)>>;
+type Session = Option<Extension<Caller>>;
+
+/// `/api/views/*` takes a view token or a session. A bearer credential decides
+/// on its own: a bad one is not replaced by the session beside it.
+fn who(headers: &HeaderMap, session: Session, view: &str) -> ApiResult<Who> {
+    let presented = headers
+        .get(header::AUTHORIZATION)
+        .map(|value| value.to_str().unwrap_or(""));
+    if let Some(token) = presented.and_then(|value| token::Presented::from_header(value, view)) {
+        return Ok(Who::Token(token));
+    }
+    match session {
+        Some(Extension(caller)) => Ok(Who::Session(caller)),
+        None if presented.is_some() => Err(OutputError::BadToken.into()),
+        None => Err(ApiError::unauthenticated()),
+    }
+}
 
 async fn view_schema(
     State(state): State<AppState>,
-    caller: Caller,
+    headers: HeaderMap,
+    session: Session,
     Path(name): Path<String>,
     Query(params): Params,
 ) -> ApiResult<Response> {
     let params = single(params)?;
-    output::read(state, Who::Session(caller), move |ctx, audit| {
+    let who = who(&headers, session, &name)?;
+    output::read(state, who, move |ctx, audit| {
         view::schema(ctx, audit, &name, &params)
     })
     .await
@@ -52,12 +76,14 @@ async fn view_schema(
 
 async fn view_data(
     State(state): State<AppState>,
-    caller: Caller,
+    headers: HeaderMap,
+    session: Session,
     Path(name): Path<String>,
     Query(params): Params,
 ) -> ApiResult<Response> {
     let params = single(params)?;
-    output::read(state, Who::Session(caller), move |ctx, audit| {
+    let who = who(&headers, session, &name)?;
+    output::read(state, who, move |ctx, audit| {
         view::data(ctx, audit, &name, &params)
     })
     .await
@@ -89,12 +115,14 @@ fn download(
 
 async fn view_export(
     State(state): State<AppState>,
-    caller: Caller,
+    headers: HeaderMap,
+    session: Session,
     Path(name): Path<String>,
     Query(params): Params,
 ) -> ApiResult<Response> {
     let params = single(params)?;
-    let export = output::read(state, Who::Session(caller), move |ctx, audit| {
+    let who = who(&headers, session, &name)?;
+    let export = output::read(state, who, move |ctx, audit| {
         view::export(ctx, audit, &name, &params, view::CSV_CAP)
     })
     .await?;
@@ -176,4 +204,34 @@ async fn report_pdf(
             .insert("x-emu-report-warnings", document.warnings.into());
     }
     Ok(response)
+}
+
+async fn list_tokens(State(state): State<AppState>, caller: Caller) -> ApiResult<Response> {
+    let value = state.db(move |db| token::list(db, &caller)).await?;
+    Ok(Json(value).into_response())
+}
+
+async fn create_token(
+    State(state): State<AppState>,
+    caller: Caller,
+    Json(request): Json<token::NewToken>,
+) -> ApiResult<Response> {
+    let directory = state.instance.state_dir.clone();
+    let value = state
+        .db(move |db| {
+            let registry =
+                crate::data::live_registry(&directory, db).map_err(|_| ApiError::internal())?;
+            token::create(db, &caller, &registry, request)
+        })
+        .await?;
+    Ok((StatusCode::CREATED, Json(value)).into_response())
+}
+
+async fn revoke_token(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(id): Path<String>,
+) -> ApiResult<Response> {
+    let value = state.db(move |db| token::revoke(db, &caller, &id)).await?;
+    Ok(Json(value).into_response())
 }

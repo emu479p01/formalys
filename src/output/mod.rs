@@ -5,6 +5,7 @@
 //! does not hold the writer. Audit rows are written through the writer before
 //! the answer leaves.
 pub mod report;
+pub mod token;
 pub mod values;
 pub mod view;
 
@@ -21,12 +22,16 @@ use std::sync::Arc;
 /// Who is asking.
 pub enum Who {
     Session(Caller),
+    /// A view token; it acts as its creator, for the view it names.
+    Token(token::Presented),
 }
 
 #[derive(Debug)]
 pub enum OutputError {
     /// Hidden and missing give this same answer.
     NotFound,
+    /// The token is unknown, revoked, expired or its creator is disabled.
+    BadToken,
     Data(DataError),
 }
 
@@ -47,6 +52,11 @@ impl From<OutputError> for ApiError {
         let unprocessable =
             |message: String| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "invalid", message);
         match error {
+            OutputError::BadToken => ApiError::new(
+                StatusCode::UNAUTHORIZED,
+                "unauthenticated",
+                "Invalid or expired View token",
+            ),
             OutputError::NotFound
             | OutputError::Data(DataError::Forbidden | DataError::NotFound) => {
                 ApiError::not_found()
@@ -150,6 +160,10 @@ fn identify<'a>(
         .map_err(|_| DataError::Internal)?;
     let (account_id, claimed_owner, via) = match who {
         Who::Session(caller) => (caller.account_id, caller.is_owner, ActorVia::Session),
+        Who::Token(presented) => {
+            let live = token::find(db, presented)?.ok_or(OutputError::BadToken)?;
+            (live.account_id, true, ActorVia::Token)
+        }
     };
     let account: Option<(String, String)> = db
         .query_row(
@@ -158,7 +172,11 @@ fn identify<'a>(
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
-    let (email, locale) = account.ok_or(OutputError::NotFound)?;
+    let gone = match who {
+        Who::Session(_) => OutputError::NotFound,
+        Who::Token(_) => OutputError::BadToken,
+    };
+    let (email, locale) = account.ok_or(gone)?;
     let owner = claimed_owner
         && crate::auth::store::is_owner(db, account_id).map_err(|_| DataError::Internal)?;
     Ok(ReadCtx {
@@ -180,25 +198,49 @@ pub async fn read<T: Send + 'static>(
     work: impl FnOnce(&ReadCtx<'_>, &mut Audit) -> Result<T, OutputError> + Send + 'static,
 ) -> ApiResult<T> {
     let reader_state = state.clone();
-    let (result, audit, actor) = tokio::task::spawn_blocking(move || {
+    let (result, audit, actor, used) = tokio::task::spawn_blocking(move || {
         let mut audit = Audit::default();
         let mut actor = (None, ActorVia::Session);
+        let mut used = None;
         let result = (|| {
             let db = open_reader(&reader_state)?;
             db.execute_batch("BEGIN DEFERRED")?;
             let result = identify(&db, &reader_state, &who).and_then(|ctx| {
                 actor = (Some(ctx.account_id), ctx.via);
+                if let Who::Token(presented) = &who {
+                    let live = token::find(&db, presented)?.ok_or(OutputError::BadToken)?;
+                    if !live.in_scope {
+                        audit.denied("view-token.scope");
+                        return Err(OutputError::NotFound);
+                    }
+                    used = Some(live.id);
+                }
                 work(&ctx, &mut audit)
             });
+            if matches!(result, Err(OutputError::BadToken)) {
+                actor.1 = ActorVia::Token;
+                audit.denied("view-token");
+            }
             // Nothing was written; ending the transaction releases the read lock.
             db.execute_batch("ROLLBACK")?;
             result
         })();
-        (result, audit, actor)
+        (result, audit, actor, used)
     })
     .await
     .map_err(|_| ApiError::internal())?;
     write_audit(&state, audit, actor).await?;
+    if let Some(id) = used {
+        state
+            .db(move |db| {
+                db.execute(
+                    "UPDATE FW_ViewToken SET lastUsedAt=unixepoch() WHERE id=?1",
+                    [id],
+                )?;
+                Ok(())
+            })
+            .await?;
+    }
     result.map_err(ApiError::from)
 }
 
