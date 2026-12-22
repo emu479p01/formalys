@@ -91,7 +91,7 @@ fn build_harness(dir: &std::path::Path, env: Environment) -> (Router, HarnessSta
         .route("/__test/shutdown", post(trigger_shutdown))
         .with_state(harness.clone());
 
-    let real_routes = routes::all()
+    let real_routes = routes::all(app_state.clone())
         .fallback(|| async { ApiError::not_found() })
         .with_state(app_state);
 
@@ -168,10 +168,9 @@ async fn me(State(harness): State<HarnessState>) -> Json<Value> {
                 let registry = store
                     .rebuild(db)
                     .unwrap_or_else(|_| Arc::new(meta::Registry::empty()));
-                Ok(registry
-                    .loaded_apps()
-                    .into_iter()
-                    .any(|app| meta::has_injected_customize(&state_dir, account_id, &app.name)))
+                Ok(registry.loaded_apps().into_iter().any(|app| {
+                    formalys::access::app_grant(db, account_id, &app.name, is_owner).customize
+                }))
             })
             .await
             .unwrap_or(false)
@@ -232,8 +231,9 @@ async fn metadata(State(harness): State<HarnessState>) -> Json<Value> {
                         .filter(|m| m.app.as_deref() == Some(app.name.as_str()))
                         .map(|m| serde_json::to_value(m).unwrap())
                         .collect();
-                    let can_customize =
-                        is_owner || meta::has_injected_customize(&state_dir, account_id, &app.name);
+                    let can_customize = is_owner
+                        || formalys::access::app_grant(db, account_id, &app.name, is_owner)
+                            .customize;
                     json!({
                         "name": app.name,
                         "label": app.label.unwrap_or_else(|| app.name.clone()),
@@ -285,18 +285,32 @@ async fn set_caller(
     State(harness): State<HarnessState>,
     Json(body): Json<CallerBody>,
 ) -> Json<Value> {
-    let mut c = harness.caller.lock().unwrap();
-    if let Some(id) = body.account_id {
-        c.account_id = id;
-    }
-    c.is_owner = body.is_owner;
-    if let Some(email) = body.email {
-        c.email = email;
-    }
-    let account_id = c.account_id;
-    drop(c);
-    for app in body.customize_apps {
-        meta::inject_customize_grant(&harness.app_state.instance.state_dir, account_id, &app);
+    let account_id = {
+        let mut c = harness.caller.lock().unwrap();
+        if let Some(id) = body.account_id {
+            c.account_id = id;
+        }
+        c.is_owner = body.is_owner;
+        if let Some(email) = body.email {
+            c.email = email;
+        }
+        c.account_id
+    };
+    let apps = body.customize_apps;
+    if !apps.is_empty() {
+        let _ = harness
+            .app_state
+            .db(move |db| {
+                for app in apps {
+                    let _ = db.execute(
+                        "INSERT INTO FW_AppAccess(account_id, app, can_open, can_customize) VALUES(?1, ?2, 0, 1)
+                         ON CONFLICT(account_id, app) DO UPDATE SET can_customize=1",
+                        rusqlite::params![account_id, app],
+                    );
+                }
+                Ok(())
+            })
+            .await;
     }
     Json(json!({ "ok": true }))
 }
