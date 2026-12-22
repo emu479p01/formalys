@@ -1,6 +1,6 @@
 //! User administration, /api/me, metadata filtering and revocation.
 use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::{Request, StatusCode, header};
 use formalys::access::Environment;
 use formalys::auth::Caller;
 use formalys::http::{app, state::*};
@@ -88,6 +88,14 @@ async fn send(
     caller: Option<Caller>,
     body: Option<Value>,
 ) -> (StatusCode, Value) {
+    let mut request = request(method, path, body);
+    if let Some(caller) = caller {
+        request.extensions_mut().insert(caller);
+    }
+    response_json(app.clone().oneshot(request).await.unwrap()).await
+}
+
+fn request(method: &str, path: &str, body: Option<Value>) -> Request<Body> {
     let mut builder = Request::builder()
         .method(method)
         .uri(path)
@@ -97,16 +105,49 @@ async fn send(
             .header("origin", ORIGIN)
             .header("content-type", "application/json");
     }
-    let mut request = builder
+    builder
         .body(
             body.map(|value| Body::from(value.to_string()))
                 .unwrap_or_else(Body::empty),
         )
+        .unwrap()
+}
+
+async fn login(app: &axum::Router, email: &str, password: &str) -> String {
+    let response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            "/api/login",
+            Some(json!({ "email": email, "password": password })),
+        ))
+        .await
         .unwrap();
-    if let Some(caller) = caller {
-        request.extensions_mut().insert(caller);
-    }
-    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    response.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string()
+}
+
+async fn send_cookie(
+    app: &axum::Router,
+    method: &str,
+    path: &str,
+    session: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut request = request(method, path, body);
+    request
+        .headers_mut()
+        .insert(header::COOKIE, session.parse().unwrap());
+    response_json(app.clone().oneshot(request).await.unwrap()).await
+}
+
+async fn response_json(response: axum::response::Response) -> (StatusCode, Value) {
     let status = response.status();
     let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
         .await
@@ -226,7 +267,21 @@ async fn me_and_metadata_follow_open_and_privileges() {
 #[tokio::test]
 async fn removing_a_role_extension_changes_the_next_request() {
     let h = harness();
-    seed_sales(&h).await;
+    for artifact in [
+        json!({"kind":"app","name":"sales","models":[{"name":"Base","layer":"DEV"},{"name":"Custom","layer":"CUS"}]}),
+        json!({"kind":"table","name":"SALES_Customer","app":"sales","model":"Base","fields":[{"name":"name","type":"string"}]}),
+        json!({"kind":"role","name":"SALES_Role","app":"sales","model":"Base","duties":[]}),
+    ] {
+        let (status, body) = send(
+            &h.app,
+            "POST",
+            "/api/designer/artifacts",
+            Some(owner()),
+            Some(artifact),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
     let (status, body) = send(
         &h.app,
         "POST",
@@ -238,33 +293,14 @@ async fn removing_a_role_extension_changes_the_next_request() {
     assert_eq!(status, StatusCode::CREATED, "{body}");
     let (status, body) = send(
         &h.app,
-        "PUT",
-        "/api/designer/artifacts/duty/SALES_Duty",
-        Some(owner()),
-        Some(json!({"kind":"duty","name":"SALES_Duty","app":"sales","model":"Custom","layer":"CUS","privileges":[]})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let db = rusqlite::Connection::open(h.dir.join("web.db")).unwrap();
-    let mut stmt = db
-        .prepare("SELECT json FROM FW_Artifact WHERE kind='role'")
-        .unwrap();
-    let roles: Vec<String> = stmt
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect();
-    let (status, body) = send(
-        &h.app,
         "POST",
         "/api/designer/artifacts",
         Some(owner()),
         Some(json!({"kind":"roleExtension","name":"SALES_Role_Extension","app":"sales","model":"Custom","layer":"CUS","role":"SALES_Role","privileges":["SALES_Extra"]})),
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED, "{body} roles={roles:?}");
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let (_, created) = send(
+    let (status, created) = send(
         &h.app,
         "POST",
         "/api/system/security/users",
@@ -277,22 +313,11 @@ async fn removing_a_role_extension_changes_the_next_request() {
         })),
     )
     .await;
-    let member = Caller {
-        account_id: created["id"].as_i64().unwrap(),
-        email: "member@example.test".into(),
-        is_owner: false,
-        signed_in_at: 1,
-    };
-    let (status, _) = send(
-        &h.app,
-        "GET",
-        "/api/data/SALES_Customer",
-        Some(member.clone()),
-        None,
-    )
-    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let session = login(&h.app, "member@example.test", "member-password-12").await;
+    let (status, _) = send_cookie(&h.app, "GET", "/api/data/SALES_Customer", &session, None).await;
     assert_eq!(status, StatusCode::OK);
-    send(
+    let (status, body) = send(
         &h.app,
         "DELETE",
         "/api/designer/artifacts/roleExtension/SALES_Role_Extension",
@@ -300,14 +325,9 @@ async fn removing_a_role_extension_changes_the_next_request() {
         None,
     )
     .await;
-    let (status, body) = send(
-        &h.app,
-        "GET",
-        "/api/data/SALES_Customer",
-        Some(member),
-        None,
-    )
-    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) =
+        send_cookie(&h.app, "GET", "/api/data/SALES_Customer", &session, None).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 }
 
@@ -581,7 +601,10 @@ async fn h1_metadata_hides_other_app_artifacts_and_system_customize() {
         .find(|form| form["name"] == "SALES_ActionForm")
         .cloned()
         .expect("action form");
-    let actions = sales_form["actions"].as_array().cloned().unwrap_or_default();
+    let actions = sales_form["actions"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     assert!(
         actions.is_empty(),
         "privileged form action leaked: {sales_form}"
@@ -601,11 +624,11 @@ async fn h1_metadata_hides_other_app_artifacts_and_system_customize() {
             .is_some_and(|items| !items.is_empty()),
         "owner should still see form actions: {owner_form}"
     );
-    let customize = owner_meta["customizeApps"].as_array().cloned().unwrap_or_default();
-    assert!(
-        !customize.iter().any(|app| app == "system"),
-        "{owner_meta}"
-    );
+    let customize = owner_meta["customizeApps"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(!customize.iter().any(|app| app == "system"), "{owner_meta}");
 }
 
 #[tokio::test]
@@ -724,15 +747,10 @@ async fn m4_session_revocation_t10_and_malformed_assignments() {
         })),
     )
     .await;
-    let member = Caller {
-        account_id: created["id"].as_i64().unwrap(),
-        email: "member@example.test".into(),
-        is_owner: false,
-        signed_in_at: 1,
-    };
-    let (status, _) = send(&h.app, "GET", "/api/data/SALES_Customer", Some(member.clone()), None).await;
+    let session = login(&h.app, "member@example.test", "member-password-12").await;
+    let (status, _) = send_cookie(&h.app, "GET", "/api/data/SALES_Customer", &session, None).await;
     assert_eq!(status, StatusCode::OK);
-    let (status, _) = send(&h.app, "GET", "/api/data/STOCK_Item", Some(member.clone()), None).await;
+    let (status, _) = send_cookie(&h.app, "GET", "/api/data/STOCK_Item", &session, None).await;
     assert_eq!(status, StatusCode::OK);
     send(
         &h.app,
@@ -742,13 +760,13 @@ async fn m4_session_revocation_t10_and_malformed_assignments() {
         Some(json!({"appAccess":[{"appName":"sales","canOpen":true,"canCustomize":false}]})),
     )
     .await;
-    let (status, body) = send(&h.app, "GET", "/api/data/STOCK_Item", Some(member.clone()), None).await;
+    let (status, body) = send_cookie(&h.app, "GET", "/api/data/STOCK_Item", &session, None).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-    let (status, draft) = send(
+    let (status, draft) = send_cookie(
         &h.app,
         "POST",
         "/api/data/SALES_Customer/drafts",
-        Some(member.clone()),
+        &session,
         Some(json!({"name":"A"})),
     )
     .await;
@@ -762,24 +780,15 @@ async fn m4_session_revocation_t10_and_malformed_assignments() {
     )
     .await;
     let token = draft["token"].as_str().unwrap();
-    let (status, saved) = send(
+    let (status, saved) = send_cookie(
         &h.app,
         "POST",
         &format!("/api/data/SALES_Customer/drafts/{token}/save"),
-        Some(member),
+        &session,
         Some(json!({})),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{saved}");
-    let hash = formalys::auth::crypto::hash_password("member-password-12").unwrap();
-    rusqlite::Connection::open(h.dir.join("web.db"))
-        .unwrap()
-        .execute(
-            "INSERT INTO FW_Credential(account_id, password_hash) VALUES(?1, ?2)
-             ON CONFLICT(account_id) DO UPDATE SET password_hash=excluded.password_hash",
-            rusqlite::params![created["id"].as_i64().unwrap(), hash],
-        )
-        .ok();
     let (status, bad) = send(
         &h.app,
         "POST",
@@ -994,8 +1003,14 @@ async fn refusals_and_owner_reads_write_audit_rows() {
 
 #[test]
 fn two_instances_register_their_own_table_sync_hook() {
-    let first = std::env::temp_dir().join(format!("formalys-hook-a-{:032x}", getrandom::u64().unwrap()));
-    let second = std::env::temp_dir().join(format!("formalys-hook-b-{:032x}", getrandom::u64().unwrap()));
+    let first = std::env::temp_dir().join(format!(
+        "formalys-hook-a-{:032x}",
+        getrandom::u64().unwrap()
+    ));
+    let second = std::env::temp_dir().join(format!(
+        "formalys-hook-b-{:032x}",
+        getrandom::u64().unwrap()
+    ));
     std::fs::create_dir(&first).unwrap();
     std::fs::create_dir(&second).unwrap();
     formalys::data::ensure_installed(&first);
