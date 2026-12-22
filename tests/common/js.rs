@@ -23,7 +23,7 @@ pub async fn owner_site(label: &str) -> (Dir, axum::Router, String) {
 
 pub fn base_artifacts() -> Vec<Value> {
     vec![
-        json!({"kind":"app","name":"sales","models":[{"name":"Base","layer":"DEV"}]}),
+        json!({"kind":"app","name":"sales","models":[{"name":"Base","layer":"DEV"},{"name":"Custom","layer":"CUS"}]}),
         json!({"kind":"table","name":"SALES_Customer","app":"sales","model":"Base","layer":"DEV",
             "fields":[{"name":"name","type":"string","mandatory":true},
                       {"name":"creditMax","type":"real","default":0},

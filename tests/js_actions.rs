@@ -169,3 +169,86 @@ async fn a_script_error_never_shows_a_stack_or_path() {
         "{text}"
     );
 }
+
+#[tokio::test]
+async fn a_guest_gets_the_same_refusal_as_an_unknown_name_on_the_action_route() {
+    let (_dir, app, owner) = owner_site("js-guest").await;
+    publish(&app, &owner, add_function()).await;
+    let guest = send(
+        &app,
+        "POST",
+        "/api/action/SALES_Add",
+        Some(json!({"name": "x"})),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(guest.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn a_function_extension_wraps_its_base_and_may_call_next_once() {
+    let (_dir, app, owner) = owner_site("js-extension").await;
+    publish(
+        &app,
+        &owner,
+        function("SALES_Double", "return { value: args.n * 2 };"),
+    )
+    .await;
+    publish(
+        &app,
+        &owner,
+        json!({"kind":"functionExtension","name":"SALES_Double_Extension","app":"sales","model":"Custom","layer":"CUS",
+            "function":"SALES_Double",
+            "code":"const r = next({ n: args.n + 1 }); return { value: r.value + 100 };"}),
+    )
+    .await;
+    let reply = call(&app, &owner, "SALES_Double", json!({"n": 1})).await;
+    assert_eq!(
+        reply.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    assert_eq!(reply.json()["value"], 104);
+}
+
+#[tokio::test]
+async fn a_function_extension_that_calls_next_twice_fails_the_call() {
+    let (_dir, app, owner) = owner_site("js-extension-twice").await;
+    publish(&app, &owner, add_function()).await;
+    publish(
+        &app,
+        &owner,
+        json!({"kind":"functionExtension","name":"SALES_Add_Extension","app":"sales","model":"Custom","layer":"CUS",
+            "function":"SALES_Add",
+            "code":"next(args); next(args); return { id: 0 };"}),
+    )
+    .await;
+    let reply = call(&app, &owner, "SALES_Add", json!({"name": "twice"})).await;
+    assert_eq!(
+        reply.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    assert!(
+        reply.json()["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("called next() more than once")
+    );
+    let list = send(
+        &app,
+        "GET",
+        "/api/data/SALES_Customer",
+        None,
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert!(
+        list.json()["data"].as_array().unwrap().is_empty(),
+        "the base ran twice"
+    );
+}

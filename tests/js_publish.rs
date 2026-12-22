@@ -117,3 +117,16 @@ async fn a_new_revision_replaces_the_old_handlers_and_does_not_add_to_them() {
         String::from_utf8_lossy(&second.body)
     );
 }
+
+#[tokio::test]
+async fn an_async_event_handler_is_refused_at_publication() {
+    let message = refused(
+        "publish-async-event",
+        "kernel.events.on('SALES_Customer', 'onInserting', async (e) => { });",
+    )
+    .await;
+    assert!(
+        message.contains("SALES_Rules") && message.contains("line"),
+        "{message}"
+    );
+}
