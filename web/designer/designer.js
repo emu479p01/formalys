@@ -330,7 +330,8 @@ function openModelModal({ store, appName, existing = null, state, notify, reload
       if (body.layer === 'ISV' && vendorInput.value.trim()) {
         body.license = { vendor: vendorInput.value.trim() };
       }
-      const appArtifact = store.artifacts.find((a) => a.kind === 'app' && a.name === appName);
+      const appEntry = store.artifacts.find((a) => a.kind === 'app' && a.name === appName);
+      const appArtifact = appEntry?.artifact || appEntry;
       if (!appArtifact) {
         setErr(t('ui.designer.notFound'));
         return;
