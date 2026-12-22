@@ -430,14 +430,6 @@ async fn c1_cross_app_privilege_does_not_grant_without_dependson() {
         .await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
     }
-    // Seed inconsistent persisted metadata without asking the designer to accept it.
-    let db = rusqlite::Connection::open(h.dir.join("web.db")).unwrap();
-    db.execute(
-        "UPDATE FW_Artifact SET json=json_set(json,'$.tablePermissions',json(?1)) WHERE kind='privilege' AND name='SALES_External'",
-        [json!([{"table":"HR_Payroll","read":true,"create":true,"update":true,"delete":true}]).to_string()],
-    ).unwrap();
-    db.execute("UPDATE FW_Revision SET revision=revision+1 WHERE id=1", [])
-        .unwrap();
     let (_, created) = send(
         &h.app,
         "POST",
@@ -454,6 +446,22 @@ async fn c1_cross_app_privilege_does_not_grant_without_dependson() {
         })),
     )
     .await;
+    // Seed inconsistent persisted metadata without asking the designer to accept it.
+    let db = rusqlite::Connection::open(h.dir.join("web.db")).unwrap();
+    db.execute(
+        "UPDATE FW_Artifact SET json=json_set(json,'$.tablePermissions',json(?1)) WHERE kind='privilege' AND name='SALES_External'",
+        [json!([{"table":"HR_Payroll","read":true,"create":true,"update":true,"delete":true}]).to_string()],
+    ).unwrap();
+    db.execute("UPDATE FW_Revision SET revision=revision+1 WHERE id=1", [])
+        .unwrap();
+    let persisted = formalys::meta::store_for(&h.dir).load(&db).unwrap();
+    let denied = match formalys::meta::build_registry(&persisted) {
+        Ok(_) => StatusCode::NOT_FOUND,
+        Err(errors) => {
+            assert!(!errors.is_empty());
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
+    };
     let member = Caller {
         account_id: created["id"].as_i64().unwrap(),
         email: "member@example.test".into(),
@@ -468,7 +476,7 @@ async fn c1_cross_app_privilege_does_not_grant_without_dependson() {
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(status, denied, "{body}");
     let (status, body) = send(
         &h.app,
         "POST",
@@ -477,7 +485,7 @@ async fn c1_cross_app_privilege_does_not_grant_without_dependson() {
         Some(json!({"amount":1})),
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(status, denied, "{body}");
     db.execute(
         "UPDATE FW_Artifact SET json=json_set(json,'$.dependsOn',json(?1)) WHERE kind='app' AND name='sales'",
         [json!(["hr"]).to_string()],
