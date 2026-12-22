@@ -170,6 +170,7 @@ fn build_registry_inner(artifacts: &[Value]) -> (Registry, Vec<RegistryError>) {
     let mut extension_targets = HashSet::new();
     let mut extension_names = HashSet::new();
     let mut base_names: HashMap<String, String> = HashMap::new();
+    let mut base_apps: HashMap<(String, String), String> = HashMap::new();
     let mut table_owners: HashMap<String, Vec<(String, Layer)>> = HashMap::new();
 
     for artifact in ordered {
@@ -246,6 +247,31 @@ fn build_registry_inner(artifacts: &[Value]) -> (Registry, Vec<RegistryError>) {
                 name_of(&artifact).to_string(),
                 kind_of(&artifact).to_string(),
             );
+        }
+
+        if !is_extension_kind(kind_of(&artifact)) {
+            let key = (
+                kind_of(&artifact).to_string(),
+                name_of(&artifact).to_string(),
+            );
+            if let Some(existing_app) = base_apps.get(&key) {
+                if existing_app != &app {
+                    errors.push(err(
+                        kind_of(&artifact),
+                        name_of(&artifact),
+                        format!(
+                            "{} '{}' cannot be shared by different apps ('{}' and '{}')",
+                            kind_of(&artifact),
+                            name_of(&artifact),
+                            existing_app,
+                            app
+                        ),
+                    ));
+                    continue;
+                }
+            } else {
+                base_apps.insert(key, app.clone());
+            }
         }
 
         if is_extension_kind(kind_of(&artifact)) {

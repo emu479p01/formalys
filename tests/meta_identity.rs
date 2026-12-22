@@ -113,6 +113,22 @@ fn unrelated_apps_cannot_share_a_physical_table_name() {
 }
 
 #[test]
+fn unrelated_apps_cannot_share_a_base_artifact_name() {
+    let result = build_registry(&[
+        json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
+        json!({"kind":"app","name":"sales.ext","models":[{"name":"Custom","layer":"CUS"}]}),
+        json!({"kind":"form","name":"SALES_CustomerForm","app":"sales","model":"Custom","layer":"CUS","table":"SALES_Customer"}),
+        json!({"kind":"form","name":"SALES_CustomerForm","app":"sales.ext","model":"Custom","layer":"CUS","table":"SALES_Customer"}),
+    ]);
+    assert!(
+        result
+            .unwrap_err()
+            .iter()
+            .any(|error| error.error.contains("different apps"))
+    );
+}
+
+#[test]
 fn form_chart_parameter_bindings_follow_emu() {
     let base = vec![
         json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
