@@ -36,6 +36,67 @@ import { el, clearNode, renderBanner, openModal } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 
+/**
+ * Exact backend routes declared in src/access/classes.rs for each Part 2 feature.
+ * Used by tests/ui/work.test.mjs to ensure UNBUILT_PART2_FEATURES never contains
+ * a feature whose routes are already marked `built(...)` in src/access/classes.rs.
+ */
+export const PART2_FEATURE_ROUTES = Object.freeze({
+  attachments: [
+    ['GET', '/api/attachments/{table}/{id}'],
+    ['POST', '/api/attachments/{table}/{id}/file'],
+    ['POST', '/api/attachments/{table}/{id}/note'],
+    ['POST', '/api/attachments/{table}/{id}/url'],
+    ['GET', '/api/attachments/{attachmentId}/download'],
+    ['GET', '/api/attachments/{attachmentId}/preview'],
+    ['DELETE', '/api/attachments/{attachmentId}'],
+  ],
+  tableImport: [
+    ['POST', '/api/data/{table}/import/preview'],
+    ['POST', '/api/data/{table}/import/commit'],
+  ],
+  dataEntityImport: [
+    ['POST', '/api/data-entities/{name}/import/preview'],
+    ['POST', '/api/data-entities/{name}/import/commit'],
+    ['GET', '/api/data-entities/jobs/{jobId}/errors'],
+  ],
+  export: [
+    ['GET', '/api/data/{table}/export'],
+  ],
+  dataEntityExport: [
+    ['GET', '/api/data-entities/{name}/export'],
+  ],
+  action: [
+    ['POST', '/api/action/{name}'],
+  ],
+  charts: [
+    ['GET', '/api/charts/{name}'],
+    ['GET', '/api/views/{name}/data'],
+  ],
+  reportPdf: [
+    ['GET', '/api/report/{name}/pdf'],
+  ],
+});
+
+/**
+ * Single list of Part 2 features that are not built on this branch yet.
+ * Empty this list once branch w2 is merged and its routes are `built(...)` in src/access/classes.rs.
+ */
+export const UNBUILT_PART2_FEATURES = Object.freeze([
+  'attachments',
+  'tableImport',
+  'dataEntityImport',
+  'export',
+  'dataEntityExport',
+  'action',
+  'charts',
+  'reportPdf',
+]);
+
+export function isPart2FeatureBuilt(feature) {
+  return !UNBUILT_PART2_FEATURES.includes(feature);
+}
+
 function isUnavailable(err) {
   return err instanceof ApiError && (err.status === 404 || err.status === 501 || err.status === 405);
 }
@@ -86,6 +147,17 @@ export function renderAttachmentPanel({ tableName, recordId }) {
 
   if (!tableName || !recordId || recordId === 'new') {
     body.appendChild(el('p', { className: 'muted-text', text: t('ui.work.part2.attachmentsSaveFirst') }));
+    return host;
+  }
+
+  if (!isPart2FeatureBuilt('attachments')) {
+    body.appendChild(
+      renderNotAvailableCard({
+        title: t('ui.work.part2.attachmentsTitle'),
+        description: t('ui.work.part2.attachmentsPendingDesc'),
+        testId: 'attachments-not-available',
+      }),
+    );
     return host;
   }
 
@@ -274,6 +346,22 @@ export function renderAttachmentPanel({ tableName, recordId }) {
  *   -> { inserted, updated, skipped, failed: [{ row, error }] }
  */
 export function openImportDialog({ tableName, tableLabel, onImported }) {
+  if (!isPart2FeatureBuilt('tableImport')) {
+    let closeModal = () => {};
+    closeModal = openModal({
+      title: `${t('ui.work.part2.importTitle')} — ${tableLabel || tableName}`,
+      closeLabel: t('ui.common.close'),
+      body: renderNotAvailableCard({
+        title: t('ui.work.part2.importTitle'),
+        description: t('ui.work.part2.importPendingDesc'),
+        testId: 'import-not-available',
+      }),
+      footer: [
+        el('button', { type: 'button', className: 'btn', text: t('ui.common.close'), onClick: () => closeModal('close') }),
+      ],
+    });
+    return;
+  }
   const statusHost = el('div');
   const previewHost = el('div');
   let selectedFile = null;
@@ -418,6 +506,22 @@ export function openImportDialog({ tableName, tableLabel, onImported }) {
  * Error CSV: GET /api/data-entities/jobs/{jobId}/errors (via res.errorFile)
  */
 export function openDataEntityImportDialog({ entityName, entityLabel, onImported }) {
+  if (!isPart2FeatureBuilt('dataEntityImport')) {
+    let closeModal = () => {};
+    closeModal = openModal({
+      title: `${t('ui.work.part2.entityImportTitle')} — ${entityLabel || entityName}`,
+      closeLabel: t('ui.common.close'),
+      body: renderNotAvailableCard({
+        title: t('ui.work.part2.entityImportTitle'),
+        description: t('ui.work.part2.importPendingDesc'),
+        testId: 'entity-import-not-available',
+      }),
+      footer: [
+        el('button', { type: 'button', className: 'btn', text: t('ui.common.close'), onClick: () => closeModal('close') }),
+      ],
+    });
+    return;
+  }
   const statusHost = el('div');
   const previewHost = el('div');
   let previewId = null;
@@ -552,6 +656,10 @@ export function openDataEntityImportDialog({ entityName, entityLabel, onImported
  * GET /api/data/{table}/export?format=csv|xlsx
  */
 export async function triggerExport({ tableName, format = 'csv', queryParams = {}, notify }) {
+  if (!isPart2FeatureBuilt('export')) {
+    notify?.('info', t('ui.work.part2.exportNotAvailable'));
+    return false;
+  }
   const qs = new URLSearchParams({ ...queryParams, format }).toString();
   try {
     const res = await fetch(`/api/data/${encodeURIComponent(tableName)}/export?${qs}`, {
@@ -586,6 +694,10 @@ export async function triggerExport({ tableName, format = 'csv', queryParams = {
  * GET /api/data-entities/{name}/export?format=csv|xlsx
  */
 export async function triggerDataEntityExport({ entityName, format = 'xlsx', notify }) {
+  if (!isPart2FeatureBuilt('dataEntityExport')) {
+    notify?.('info', t('ui.work.part2.exportNotAvailable'));
+    return false;
+  }
   const qs = new URLSearchParams({ format }).toString();
   try {
     const res = await fetch(`/api/data-entities/${encodeURIComponent(entityName)}/export?${qs}`, {
@@ -624,6 +736,18 @@ export async function triggerDataEntityExport({ entityName, format = 'xlsx', not
 export function renderActionPage({ functionName, functions = [], notify }) {
   const fnMeta = functions.find((f) => f && f.name === functionName) || null;
   const title = fnMeta?.label || functionName || t('ui.work.part2.actionTitle');
+  if (!isPart2FeatureBuilt('action')) {
+    return el('div', { className: 'form-stack', 'data-testid': 'view-work-action' }, [
+      el('div', { className: 'page-header' }, [
+        el('h1', { className: 'page-title', text: title }),
+      ]),
+      renderNotAvailableCard({
+        title,
+        description: t('ui.work.part2.actionPendingDesc'),
+        testId: 'action-not-available',
+      }),
+    ]);
+  }
   const statusHost = el('div');
   const paramsHost = el('div', { className: 'form-stack' });
   const paramValues = {};
@@ -731,6 +855,17 @@ export function renderEmbeddedChart({ chartConfig, charts = [] }) {
   host.appendChild(el('h2', { className: 'card-title work-group-title', text: title }));
   host.appendChild(body);
 
+  if (!isPart2FeatureBuilt('charts')) {
+    body.appendChild(
+      renderNotAvailableCard({
+        title,
+        description: t('ui.work.part2.chartPendingDesc'),
+        testId: `chart-not-available-${chartName}`,
+      }),
+    );
+    return host;
+  }
+
   async function load() {
     clearNode(body);
     body.appendChild(el('p', { className: 'muted-text', text: t('ui.common.loading') }));
@@ -785,6 +920,18 @@ export function renderEmbeddedChart({ chartConfig, charts = [] }) {
 export function renderReportLaunchPage({ reportName, reports = [] }) {
   const reportMeta = reports.find((r) => r && r.name === reportName) || null;
   const title = reportMeta?.label || reportName || t('ui.work.part2.reportTitle');
+  if (!isPart2FeatureBuilt('reportPdf')) {
+    return el('div', { className: 'form-stack', 'data-testid': 'view-work-report' }, [
+      el('div', { className: 'page-header' }, [
+        el('h1', { className: 'page-title', text: title }),
+      ]),
+      renderNotAvailableCard({
+        title,
+        description: t('ui.work.part2.reportPendingDesc'),
+        testId: 'report-not-available',
+      }),
+    ]);
+  }
   const statusHost = el('div');
 
   const downloadBtn = el('button', {

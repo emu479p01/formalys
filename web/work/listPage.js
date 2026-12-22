@@ -15,7 +15,7 @@ import { t, getLocale } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 import { renderListLayout } from './formRenderer.js';
 import { buildListParams, filterOperatorsForField, resolveLookupLabels } from './logic.js';
-import { openImportDialog, triggerExport } from './part2.js';
+import { openImportDialog, triggerExport, isPart2FeatureBuilt } from './part2.js';
 
 export function mountListPage(container, context) {
   const { route, state, router, notify } = context;
@@ -552,7 +552,7 @@ export function mountListPage(container, context) {
     type: 'button',
     className: 'btn btn-sm',
     'data-testid': 'btn-export-csv',
-    hidden: true,
+    hidden: !isPart2FeatureBuilt('export'),
     text: t('ui.work.part2.exportCsv'),
     onClick: () => void triggerExport({
       tableName: table.name,
@@ -565,7 +565,7 @@ export function mountListPage(container, context) {
     type: 'button',
     className: 'btn btn-sm',
     'data-testid': 'btn-import-records',
-    hidden: true,
+    hidden: !isPart2FeatureBuilt('tableImport'),
     text: t('ui.work.part2.importTitle'),
     onClick: () => openImportDialog({
       tableName: table.name,
@@ -573,22 +573,6 @@ export function mountListPage(container, context) {
       onImported: () => void loadRecords(),
     }),
   });
-
-  // Hide Import and Export while their server routes answer 404
-  void (async () => {
-    try {
-      const resp = await fetch(`/api/data/${encodeURIComponent(table.name)}/export?format=csv`, {
-        method: 'HEAD',
-        credentials: 'same-origin',
-      });
-      if (!cancelled && resp.status !== 404) {
-        exportBtn.hidden = false;
-        importBtn.hidden = false;
-      }
-    } catch {
-      /* keep hidden when unreachable */
-    }
-  })();
 
   const actionButtons = [
     el('a', {

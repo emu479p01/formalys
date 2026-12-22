@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { PART2_FEATURE_ROUTES, UNBUILT_PART2_FEATURES, isPart2FeatureBuilt } from '../../web/work/part2.js';
 
 import {
   ENCRYPTED_FIELD_MASK,
@@ -260,4 +263,30 @@ test('resolveLookupLabels batches distinct page IDs via ids= and uses neutral fa
   assert.equal(lookups.Customer[10], 'Cached Ten');
   assert.equal(lookups.Customer[250], 'Customer Two Fifty');
   assert.equal(lookups.Customer[999], 'Record unavailable');
+});
+
+test('UNBUILT_PART2_FEATURES has no feature marked built(...) in src/access/classes.rs and listPage has no HEAD probe', () => {
+  const root = path.resolve(import.meta.dirname, '..', '..');
+  const classesRs = fs.readFileSync(path.join(root, 'src/access/classes.rs'), 'utf8');
+  const builtRoutes = new Set();
+  const re = /built\(\s*"([A-Z]+)"\s*,\s*"([^"]+)"/g;
+  for (const m of classesRs.matchAll(re)) {
+    builtRoutes.add(`${m[1]} ${m[2]}`);
+  }
+
+  for (const feature of UNBUILT_PART2_FEATURES) {
+    assert.equal(isPart2FeatureBuilt(feature), false, `Expected ${feature} to be unbuilt`);
+    const routes = PART2_FEATURE_ROUTES[feature];
+    assert.ok(Array.isArray(routes) && routes.length > 0, `Missing route mapping for ${feature}`);
+    for (const [method, routePath] of routes) {
+      assert.equal(
+        builtRoutes.has(`${method} ${routePath}`),
+        false,
+        `Feature '${feature}' is still in UNBUILT_PART2_FEATURES, but ${method} ${routePath} is built(...) in src/access/classes.rs`,
+      );
+    }
+  }
+
+  const listPageSrc = fs.readFileSync(path.join(root, 'web/work/listPage.js'), 'utf8');
+  assert.equal(/method:\s*['"]HEAD['"]/.test(listPageSrc), false, 'listPage.js must not probe export with HEAD');
 });
