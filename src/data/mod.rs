@@ -2,8 +2,12 @@
 //!
 //! Every public data function takes a [`DataPolicy`]. P5 replaces [`Grants`].
 //! P6 fills [`TableHooks`] and [`EventBus`]. P7 fills [`FileRefs`].
+pub mod appdata;
+pub mod archive;
 pub mod crypto;
 pub mod drafts;
+pub mod exchange;
+pub mod files;
 pub mod grants;
 pub mod hooks;
 pub mod orphans;

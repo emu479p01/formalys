@@ -31,7 +31,7 @@ enum Expect {
 }
 
 fn expected(persona: &str, action: &str, app: &str) -> Expect {
-    if matches!(action, "export" | "report" | "view" | "function") {
+    if matches!(action, "report" | "view" | "function") {
         return Expect::Pending;
     }
     match (persona, action, app) {
@@ -263,8 +263,7 @@ async fn permission_matrix_matches_the_expected_table() {
                 };
                 if matches!(expect, Expect::Pending) {
                     let path = match *action {
-                        "export" => format!("/api/data/{table}/export"),
-                        "report" => "/api/report/SALES_Report/pdf".into(),
+                        "report" => "/api/report/SALES_Report/pdf".to_string(),
                         "view" => "/api/views/SALES_View/data".into(),
                         "function" => "/api/action/SALES_Fn".into(),
                         _ => unreachable!(),
@@ -323,6 +322,16 @@ async fn permission_matrix_matches_the_expected_table() {
                             &app,
                             "DELETE",
                             &format!("/api/data/{table}/{}", created["id"]),
+                            cookie,
+                            None,
+                        )
+                        .await
+                    }
+                    "export" => {
+                        send_cookie(
+                            &app,
+                            "GET",
+                            &format!("/api/data/{table}/export"),
                             cookie,
                             None,
                         )

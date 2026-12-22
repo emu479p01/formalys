@@ -200,13 +200,13 @@ const ROUTES: &[RouteDecl] = &[
     ),
     built("GET", "/api/system/security/explain", AccessClass::Owner),
     pending("POST", "/api/action/{name}", AccessClass::AppData),
-    pending("GET", "/api/data/{table}/export", AccessClass::AppData),
-    pending(
+    built("GET", "/api/data/{table}/export", AccessClass::AppData),
+    built(
         "POST",
         "/api/data/{table}/import/preview",
         AccessClass::AppData,
     ),
-    pending(
+    built(
         "POST",
         "/api/data/{table}/import/commit",
         AccessClass::AppData,
@@ -241,8 +241,8 @@ const ROUTES: &[RouteDecl] = &[
         "/api/designer/packages/import/preview",
         AccessClass::AppDesign,
     ),
-    pending("GET", "/api/attachments/{table}/{id}", AccessClass::AppData),
-    pending(
+    built("GET", "/api/attachments/{table}/{id}", AccessClass::AppData),
+    built(
         "GET",
         "/api/data-entities/{name}/export",
         AccessClass::AppData,
@@ -284,107 +284,107 @@ const ROUTES: &[RouteDecl] = &[
         "/api/designer/ai-proposals/{id}",
         AccessClass::AppDesign,
     ),
-    pending("GET", "/api/system/app-data", AccessClass::Owner),
-    pending(
+    built("GET", "/api/system/app-data", AccessClass::Owner),
+    built(
         "GET",
         "/api/system/app-data/{app}/export",
         AccessClass::Owner,
     ),
-    pending(
+    built(
         "POST",
         "/api/system/app-data/{app}/import/preview",
         AccessClass::Owner,
     ),
-    pending(
+    built(
         "POST",
         "/api/system/app-data/{app}/import/replace",
         AccessClass::Owner,
     ),
-    pending("DELETE", "/api/system/app-data/{app}", AccessClass::Owner),
+    built("DELETE", "/api/system/app-data/{app}", AccessClass::Owner),
     pending("GET", "/api/system/apps-models", AccessClass::Owner),
     pending("PUT", "/api/system/licenses/customer", AccessClass::Owner),
     pending("POST", "/api/system/licenses/vendors", AccessClass::Owner),
     pending("POST", "/api/system/licenses/import", AccessClass::Owner),
-    pending("GET", "/api/system/archive/policies", AccessClass::Owner),
-    pending("GET", "/api/system/data-jobs", AccessClass::Owner),
-    pending(
+    built("GET", "/api/system/archive/policies", AccessClass::Owner),
+    built("GET", "/api/system/data-jobs", AccessClass::Owner),
+    built(
         "PUT",
         "/api/system/archive/policies/{entity}",
         AccessClass::Owner,
     ),
-    pending(
+    built(
         "DELETE",
         "/api/system/archive/policies/{entity}",
         AccessClass::Owner,
     ),
-    pending(
+    built(
         "GET",
         "/api/system/archive/{entity}/preview",
         AccessClass::Owner,
     ),
-    pending(
+    built(
         "POST",
         "/api/system/archive/{entity}/run",
         AccessClass::Owner,
     ),
-    pending("GET", "/api/system/archive/documents", AccessClass::Owner),
-    pending(
+    built("GET", "/api/system/archive/documents", AccessClass::Owner),
+    built(
         "GET",
         "/api/system/archive/documents/{archiveId}",
         AccessClass::Owner,
     ),
-    pending(
+    built(
         "GET",
         "/api/system/archive/documents/{archiveId}/files/{attachmentId}",
         AccessClass::Owner,
     ),
-    pending(
+    built(
         "POST",
         "/api/system/archive/documents/{archiveId}/restore",
         AccessClass::Owner,
     ),
-    pending("GET", "/api/system/storage", AccessClass::Owner),
-    pending(
+    built("GET", "/api/system/storage", AccessClass::Owner),
+    built(
         "POST",
         "/api/attachments/{table}/{id}/file",
         AccessClass::AppData,
     ),
-    pending(
+    built(
         "POST",
         "/api/attachments/{table}/{id}/note",
         AccessClass::AppData,
     ),
-    pending(
+    built(
         "POST",
         "/api/attachments/{table}/{id}/url",
         AccessClass::AppData,
     ),
-    pending(
+    built(
         "GET",
         "/api/attachments/{attachmentId}/download",
         AccessClass::AppData,
     ),
-    pending(
+    built(
         "GET",
         "/api/attachments/{attachmentId}/preview",
         AccessClass::AppData,
     ),
-    pending(
+    built(
         "DELETE",
         "/api/attachments/{attachmentId}",
         AccessClass::AppData,
     ),
-    pending(
+    built(
         "POST",
         "/api/data-entities/{name}/import/preview",
         AccessClass::AppData,
     ),
-    pending(
+    built(
         "POST",
         "/api/data-entities/{name}/import/commit",
         AccessClass::AppData,
     ),
-    pending(
+    built(
         "GET",
         "/api/data-entities/jobs/{jobId}/errors",
         AccessClass::AppData,
