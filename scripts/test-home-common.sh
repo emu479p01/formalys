@@ -9,8 +9,12 @@ p2_free_port() {
 }
 
 p2_build_env() {
-  # shellcheck disable=SC1091
-  source "$HOME/.local/share/formalys-build/env"
+  # The local toolchain file is optional: CI already has cargo on PATH.
+  # It must be sourced from inside the checkout, which selects the target directory.
+  if [[ -f $HOME/.local/share/formalys-build/env ]]; then
+    # shellcheck disable=SC1091
+    source "$HOME/.local/share/formalys-build/env"
+  fi
   export CARGO_INCREMENTAL=0
 }
 
@@ -39,21 +43,14 @@ p2_musl_env() {
 
 p2_build_web() {
   local dest=$1 version=$2 repo=$3
-  p2_musl_env
   (
     cd -- "$repo"
+    p2_musl_env
     export FORMALYS_BUILD_VERSION="$version"
     unset FORMALYS_BUILD_SCHEMA
     cargo build --locked --release --target x86_64-unknown-linux-musl --bin formalys-web
-  )
-  local built="${CARGO_TARGET_DIR:-$repo/target}/x86_64-unknown-linux-musl/release/formalys-web"
-  [[ -x $built ]] || p2_die "real formalys-web binary was not built"
-  # Copy out of the shared target directory before using the file.
-  local staged
-  staged=$(mktemp /tmp/formalys-p2-bin.XXXXXX)
-  install -m 0755 "$built" "$staged"
-  install -m 0755 "$staged" "$dest"
-  rm -f -- "$staged"
+    install -m 0755 "${CARGO_TARGET_DIR:-$repo/target}/x86_64-unknown-linux-musl/release/formalys-web" "$dest"
+  ) || p2_die "real formalys-web binary was not built"
   local about
   about=$("$dest" --about) || p2_die "built binary does not support --about"
   python3 -c 'import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if d.get("version")==sys.argv[2] and d.get("schema")==11 else 1)' "$about" "$version" \
@@ -132,16 +129,15 @@ p2_secret_scan() {
 }
 
 p2_refuse_build_override() {
-  local script=$1
+  local script=$1 name value out
   shift
-  if FORMALYS_BUILD_VERSION=9.9.9 "$script" "$@" > /tmp/formalys-p2-override.out 2> /tmp/formalys-p2-override.err; then
-    p2_die "$script ran while FORMALYS_BUILD_VERSION was set"
-  fi
-  grep -qi 'FORMALYS_BUILD_VERSION' /tmp/formalys-p2-override.err \
-    || p2_die "$script did not refuse FORMALYS_BUILD_VERSION"
-  if FORMALYS_BUILD_SCHEMA=11 "$script" "$@" > /tmp/formalys-p2-override.out 2> /tmp/formalys-p2-override.err; then
-    p2_die "$script ran while FORMALYS_BUILD_SCHEMA was set"
-  fi
-  grep -qi 'FORMALYS_BUILD_SCHEMA' /tmp/formalys-p2-override.err \
-    || p2_die "$script did not refuse FORMALYS_BUILD_SCHEMA"
+  for name in FORMALYS_BUILD_VERSION FORMALYS_BUILD_SCHEMA; do
+    value=9.9.9
+    [[ $name == FORMALYS_BUILD_VERSION ]] || value=11
+    if out=$(env "$name=$value" "$script" "$@" 2>&1); then
+      p2_die "$script ran while $name was set"
+    fi
+    grep -qF "refusing to run while $name is set" <<<"$out" \
+      || p2_die "$script did not refuse $name"
+  done
 }
