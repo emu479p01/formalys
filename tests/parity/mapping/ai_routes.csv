@@ -1,0 +1,14 @@
+Method,Path,test
+GET,/api/system/ai-tokens,tests/ai_routes.rs::live_token_limits_grants_expiration_revocation_and_scope
+POST,/api/system/ai-tokens,tests/ai_routes.rs::live_token_limits_grants_expiration_revocation_and_scope
+POST,/api/system/ai-tokens/:id/revoke,tests/ai_routes.rs::live_token_limits_grants_expiration_revocation_and_scope
+GET,/api/v1/ai/capabilities,tests/ai_routes.rs::credentials_are_separated_and_each_bearer_route_denies_a_session
+GET,/api/v1/ai/schemas/artifact,tests/ai_routes.rs::credentials_are_separated_and_each_bearer_route_denies_a_session
+GET,/api/v1/ai/schemas/change-set,tests/ai_routes.rs::credentials_are_separated_and_each_bearer_route_denies_a_session
+GET,/api/v1/ai/workspace,tests/ai_routes.rs::credentials_are_separated_and_each_bearer_route_denies_a_session
+POST,/api/v1/ai/change-sets/validate,tests/ai_routes.rs::credentials_are_separated_and_each_bearer_route_denies_a_session
+POST,/api/v1/ai/proposals,tests/ai_routes.rs::credentials_are_separated_and_each_bearer_route_denies_a_session
+GET,/api/designer/ai-proposals,tests/ai_routes.rs::proposal_requires_every_affected_app_and_cannot_apply_twice
+POST,/api/designer/ai-proposals/:id/approve,tests/ai_routes.rs::proposal_requires_every_affected_app_and_cannot_apply_twice
+POST,/api/designer/ai-proposals/:id/reject,tests/ai_routes.rs::proposal_requires_every_affected_app_and_cannot_apply_twice
+DELETE,/api/designer/ai-proposals/:id,tests/ai_routes.rs::proposal_requires_every_affected_app_and_cannot_apply_twice
