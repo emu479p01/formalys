@@ -4,6 +4,7 @@ use crate::{
     access::{self, DesignChange},
     ai::{
         bearer::{self, Bearer},
+        proposals::{self, Proposal},
         tokens::{self, CreateToken},
     },
     auth::{self, Caller, SessionBinding, client_address::ClientAddress},
@@ -11,16 +12,18 @@ use crate::{
         error::{ApiError, ApiResult},
         state::AppState,
     },
+    meta,
 };
 use axum::{
     Extension, Json, Router,
-    extract::{Path, Query, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::{HeaderMap, StatusCode},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use rusqlite::{Connection, TransactionBehavior};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -30,6 +33,22 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/ai/schemas/artifact", get(artifact_schema))
         .route("/api/v1/ai/schemas/change-set", get(change_set_schema))
         .route("/api/v1/ai/workspace", get(workspace))
+        .route("/api/designer/ai-proposals", get(list_proposals))
+        .route(
+            "/api/designer/ai-proposals/{id}/approve",
+            post(approve_proposal),
+        )
+        .route(
+            "/api/designer/ai-proposals/{id}/reject",
+            post(reject_proposal),
+        )
+        .route("/api/designer/ai-proposals/{id}", delete(delete_proposal))
+        .merge(
+            Router::new()
+                .route("/api/v1/ai/change-sets/validate", post(validate_change_set))
+                .route("/api/v1/ai/proposals", post(propose_change_set))
+                .layer(DefaultBodyLimit::max(designer::DESIGNER_BODY)),
+        )
 }
 
 async fn list_tokens(
@@ -351,4 +370,451 @@ async fn workspace(
         move |db, token| workspace_for(&context, db, token, query).map(Json),
     )
     .await
+}
+
+fn scoped_operation_apps(
+    body: &Value,
+    stored: &[Value],
+    scope: &BTreeSet<String>,
+) -> ApiResult<BTreeSet<String>> {
+    let mut apps = BTreeSet::new();
+    let Some(operations) = body["operations"].as_array() else {
+        return Ok(apps);
+    };
+    for operation in operations {
+        let kind = operation["kind"].as_str();
+        let name = operation["name"].as_str();
+        let existing = stored
+            .iter()
+            .filter(|artifact| artifact["name"].as_str() == name);
+        if operation["op"] == "upsert" {
+            let app = designer::artifact_app(&operation["artifact"]);
+            if !scope.contains(&app)
+                || existing.into_iter().any(|artifact| {
+                    !scope.contains(&designer::artifact_app(artifact))
+                        || artifact["kind"].as_str() != kind
+                })
+            {
+                return Err(ApiError::forbidden());
+            }
+            apps.insert(app);
+        } else if operation["op"] == "delete" {
+            let targets: Vec<_> = existing
+                .filter(|artifact| artifact["kind"].as_str() == kind)
+                .filter(|artifact| {
+                    meta::placed(
+                        artifact,
+                        operation["app"].as_str(),
+                        operation["model"].as_str(),
+                    )
+                })
+                .map(designer::artifact_app)
+                .collect();
+            if targets.is_empty() || targets.iter().any(|app| !scope.contains(app)) {
+                return Err(ApiError::forbidden());
+            }
+            apps.extend(targets);
+        }
+    }
+    Ok(apps)
+}
+
+fn changed_apps(before: &[Value], after: &[Value]) -> BTreeSet<String> {
+    let before_ids: std::collections::HashMap<_, _> = before
+        .iter()
+        .filter_map(|value| meta::ArtifactId::of(value).map(|id| (id.key(), value)))
+        .collect();
+    let after_ids: std::collections::HashMap<_, _> = after
+        .iter()
+        .filter_map(|value| meta::ArtifactId::of(value).map(|id| (id.key(), value)))
+        .collect();
+    before_ids
+        .iter()
+        .filter(|(id, value)| after_ids.get(*id) != Some(value))
+        .chain(
+            after_ids
+                .iter()
+                .filter(|(id, value)| before_ids.get(*id) != Some(value)),
+        )
+        .map(|(_, value)| designer::artifact_app(value))
+        .collect()
+}
+
+fn stage(
+    state: &AppState,
+    db: &Connection,
+    token: &Bearer,
+    change_set: Value,
+    persist: bool,
+) -> ApiResult<(StatusCode, Value)> {
+    proposals::enabled(state)?;
+    let caller = Caller {
+        account_id: token.account_id,
+        email: String::new(),
+        is_owner: token.owner,
+        signed_in_at: 0,
+    };
+    let stored = designer::store(state).load(db)?;
+    let mut apps = scoped_operation_apps(&change_set, &stored, &token.apps)?;
+    let mut preview = designer::ai_preview(state, db, &caller, &change_set, &stored, &token.apps)?;
+    if !preview.valid {
+        let code = if preview
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "stale_revision")
+        {
+            StatusCode::CONFLICT
+        } else {
+            StatusCode::UNPROCESSABLE_ENTITY
+        };
+        // An invalid candidate can inherit differences from its reduced diagnostic
+        // workspace. Never publish those diffs or schema effects.
+        preview.diff.clear();
+        preview.schema_effects.clear();
+        return Ok((code, json!(preview)));
+    }
+    apps.extend(changed_apps(&stored, &preview.candidate_artifacts));
+    if !apps.is_subset(&token.apps) {
+        return Err(ApiError::forbidden());
+    }
+    let affected_names: BTreeSet<_> = preview
+        .candidate_artifacts
+        .iter()
+        .filter(|artifact| apps.contains(&designer::artifact_app(artifact)))
+        .filter_map(|artifact| artifact["name"].as_str())
+        .collect();
+    preview.warnings.retain(|warning| {
+        affected_names.iter().any(|name| {
+            warning.path.starts_with(&format!("/artifacts/{name}/"))
+                || warning.path == format!("/operations/{name}")
+        })
+    });
+    if !persist {
+        return Ok((StatusCode::OK, json!(preview)));
+    }
+    if preview.diff.is_empty() || apps.is_empty() {
+        return Err(ApiError::invalid(
+            "empty_proposal",
+            "A proposal must change the workspace",
+        ));
+    }
+    let record = proposals::Preview {
+        revision: proposal_revision(&stored, &apps),
+        apps,
+        owner_only: meta::owner_only_diff(&stored, &preview.candidate_artifacts),
+        executable_changes: meta::executable_changes(&stored, &preview.candidate_artifacts),
+        public: preview,
+    };
+    let value = proposals::create(db, token.account_id, token.id, &change_set, &record)?;
+    Ok((StatusCode::CREATED, value))
+}
+
+fn proposal_revision(stored: &[Value], apps: &BTreeSet<String>) -> String {
+    proposals::revision(stored, apps, designer::artifact_app)
+}
+
+async fn validate_change_set(
+    State(state): State<AppState>,
+    source: ClientAddress,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let context = state.clone();
+    bearer_work(
+        &state,
+        headers,
+        source,
+        Some("validate"),
+        "ai.changeset.validate",
+        move |db, token| {
+            stage(&context, db, token, body, false).map(|(status, value)| (status, Json(value)))
+        },
+    )
+    .await
+}
+
+async fn propose_change_set(
+    State(state): State<AppState>,
+    source: ClientAddress,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let context = state.clone();
+    bearer_work(
+        &state,
+        headers,
+        source,
+        Some("propose"),
+        "ai.proposal.create",
+        move |db, token| {
+            stage(&context, db, token, body, true).map(|(status, value)| (status, Json(value)))
+        },
+    )
+    .await
+}
+
+fn can_review(state: &AppState, db: &Connection, caller: &Caller, proposal: &Proposal) -> bool {
+    !proposal.preview.apps.is_empty()
+        && proposal
+            .preview
+            .apps
+            .iter()
+            .all(|app| designer::may_change(state, db, caller, app, false, DesignChange::Edit))
+}
+
+fn proposal_for(
+    state: &AppState,
+    db: &Connection,
+    caller: &Caller,
+    id: i64,
+) -> ApiResult<Proposal> {
+    proposals::enabled(state)?;
+    let proposal = proposals::get(db, id)?;
+    if !can_review(state, db, caller, &proposal) {
+        return Err(ApiError::not_found());
+    }
+    Ok(proposal)
+}
+
+async fn list_proposals(
+    State(state): State<AppState>,
+    caller: Caller,
+    session: Option<Extension<SessionBinding>>,
+) -> ApiResult<Json<Value>> {
+    let context = state.clone();
+    session_work(
+        &state,
+        caller,
+        session,
+        "ai.proposal.list",
+        move |db, caller, owner| {
+            proposals::enabled(&context)?;
+            let stored = designer::store(&context).load(db)?;
+            let mut data = Vec::new();
+            proposals::list(db, |proposal| {
+                if !can_review(&context, db, caller, &proposal) {
+                    return;
+                }
+                let pending = proposal.pending();
+                let stale = pending
+                    && proposal.preview.revision
+                        != proposal_revision(&stored, &proposal.preview.apps);
+                let executable = if pending {
+                    proposal.preview.executable_changes
+                } else {
+                    Vec::new()
+                };
+                data.push(json!({
+                    "id": proposal.id,
+                    "tokenName": proposal.token_name,
+                    "createdBy": proposal.created_by,
+                    "status": proposal.status,
+                    "createdAt": proposal.created_at,
+                    "reviewedBy": proposal.reviewed_by,
+                    "reviewedAt": proposal.reviewed_at,
+                    "changeSet": proposal.change_set,
+                    "preview": proposal.preview.public,
+                    "executableChanges": executable,
+                    "canApprove": pending && !stale && (owner || !proposal.preview.owner_only),
+                    "stale": stale,
+                }));
+            })?;
+            Ok(Json(json!({"data":data})))
+        },
+    )
+    .await
+}
+
+async fn reject_proposal(
+    State(state): State<AppState>,
+    caller: Caller,
+    session: Option<Extension<SessionBinding>>,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<Value>> {
+    let context = state.clone();
+    session_work(
+        &state,
+        caller,
+        session,
+        "ai.proposal.reject",
+        move |db, caller, _| {
+            proposal_for(&context, db, caller, id)?.require_pending()?;
+            proposals::review(db, id, caller.account_id, "rejected", None)?;
+            Ok(Json(json!({"ok":true})))
+        },
+    )
+    .await
+}
+
+async fn delete_proposal(
+    State(state): State<AppState>,
+    caller: Caller,
+    session: Option<Extension<SessionBinding>>,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<Value>> {
+    let context = state.clone();
+    session_work(
+        &state,
+        caller,
+        session,
+        "ai.proposal.delete",
+        move |db, caller, _| {
+            if proposal_for(&context, db, caller, id)?.pending() {
+                return Err(ApiError::conflict(
+                    "pending",
+                    "Review the pending proposal before deleting it",
+                ));
+            }
+            db.execute("DELETE FROM FW_AiProposal WHERE id=?", [id])?;
+            Ok(Json(json!({"ok":true})))
+        },
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Approval {
+    confirmation: Option<bool>,
+    confirm_high_risk: Option<bool>,
+}
+
+fn stale_proposal() -> ApiError {
+    ApiError::conflict("stale_revision", "Workspace changed; submit a new proposal")
+}
+
+async fn approve_proposal(
+    State(state): State<AppState>,
+    mut caller: Caller,
+    session: Option<Extension<SessionBinding>>,
+    Path(id): Path<i64>,
+    Json(body): Json<Approval>,
+) -> ApiResult<Json<Value>> {
+    let context = state.clone();
+    state
+        .db(move |db| {
+            let binding = session.as_ref().map(|value| &value.0);
+            let result = (|| {
+                caller.is_owner = tokens::session_owner(db, &caller, binding)?;
+                let proposal = proposal_for(&context, db, &caller, id)?;
+                proposal.require_pending()?;
+                if proposal.preview.owner_only && !caller.is_owner {
+                    return Err(ApiError::forbidden());
+                }
+                if body.confirmation != Some(true) {
+                    return Err(ApiError::invalid(
+                        "confirmation",
+                        "Human confirmation is required",
+                    ));
+                }
+                let stored = designer::store(&context).load(db)?;
+                let revision = proposal_revision(&stored, &proposal.preview.apps);
+                if revision != proposal.preview.revision {
+                    return Err(stale_proposal());
+                }
+                let mut change_set = proposal.change_set.clone();
+                change_set["baseRevision"] = json!(revision);
+                scoped_operation_apps(&change_set, &stored, &proposal.preview.apps)
+                    .map_err(|_| stale_proposal())?;
+                let preview = designer::ai_preview(
+                    &context,
+                    db,
+                    &caller,
+                    &change_set,
+                    &stored,
+                    &proposal.preview.apps,
+                )
+                .map_err(|error| {
+                    if error.status.is_server_error() {
+                        error
+                    } else {
+                        stale_proposal()
+                    }
+                })?;
+                if !preview.valid
+                    || !changed_apps(&stored, &preview.candidate_artifacts)
+                        .is_subset(&proposal.preview.apps)
+                {
+                    return Err(stale_proposal());
+                }
+                if preview.diff.iter().any(|item| item.high_risk == Some(true))
+                    && body.confirm_high_risk != Some(true)
+                {
+                    return Err(ApiError::invalid(
+                        "high_risk",
+                        "High-risk changes require separate confirmation",
+                    ));
+                }
+                let response =
+                    json!({"ok":true, "revision": preview.next_revision, "diff":preview.diff});
+                auth::recheck::seam::run(&context.instance.state_dir, "ai_proposal", db);
+                designer::store(&context)
+                    .apply_checked_with(
+                        db,
+                        caller.account_id,
+                        "ai",
+                        &change_set,
+                        &preview,
+                        &|tx, before| {
+                            tokens::session_owner(tx, &caller, binding)
+                                .is_ok_and(|owner| owner == caller.is_owner)
+                                && proposals::get(tx, id).is_ok_and(|live| live.pending())
+                                && can_review(&context, tx, &caller, &proposal)
+                                && designer::still_allowed(
+                                    &context,
+                                    tx,
+                                    &caller,
+                                    before,
+                                    &preview.candidate_artifacts,
+                                    DesignChange::Edit,
+                                )
+                        },
+                        |tx| {
+                            proposals::review(
+                                tx,
+                                id,
+                                caller.account_id,
+                                "approved",
+                                Some(&response),
+                            )?;
+                            access::record_audit(
+                                tx,
+                                Some(caller.account_id),
+                                access::ActorVia::Ai,
+                                "",
+                                "ai.proposal.approve",
+                                "success",
+                            )
+                        },
+                    )
+                    .map_err(|error| match error {
+                        meta::ApplyError::StaleRevision => stale_proposal(),
+                        meta::ApplyError::Refused => ApiError::conflict(
+                            "proposal_changed",
+                            "Proposal or approval rights changed",
+                        ),
+                        meta::ApplyError::Script(_) => ApiError::new(
+                            StatusCode::UNPROCESSABLE_ENTITY,
+                            "script",
+                            "Executable metadata failed validation",
+                        ),
+                        _ => ApiError::internal(),
+                    })?;
+                Ok(Json(response))
+            })();
+            if let Err(err) = &result {
+                tokens::audit(
+                    db,
+                    Some(caller.account_id),
+                    "ai.proposal.approve",
+                    if err.status.is_server_error() {
+                        "failed"
+                    } else {
+                        "denied"
+                    },
+                )?;
+            }
+            result
+        })
+        .await
 }

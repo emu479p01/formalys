@@ -58,6 +58,28 @@ const ROUTES: &[RouteDecl] = &[
     built("GET", "/api/v1/ai/schemas/artifact", AccessClass::Public),
     built("GET", "/api/v1/ai/schemas/change-set", AccessClass::Public),
     built("GET", "/api/v1/ai/workspace", AccessClass::Public),
+    built(
+        "POST",
+        "/api/v1/ai/change-sets/validate",
+        AccessClass::Public,
+    ),
+    built("POST", "/api/v1/ai/proposals", AccessClass::Public),
+    built("GET", "/api/designer/ai-proposals", AccessClass::AppDesign),
+    built(
+        "POST",
+        "/api/designer/ai-proposals/{id}/approve",
+        AccessClass::AppDesign,
+    ),
+    built(
+        "POST",
+        "/api/designer/ai-proposals/{id}/reject",
+        AccessClass::AppDesign,
+    ),
+    built(
+        "DELETE",
+        "/api/designer/ai-proposals/{id}",
+        AccessClass::AppDesign,
+    ),
     // Signed updates through the host runner.
     built("GET", "/api/updates", AccessClass::Owner),
     built("POST", "/api/updates/check", AccessClass::Owner),
