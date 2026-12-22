@@ -548,7 +548,7 @@ export function mountListPage(container, context) {
     }
   });
 
-  const exportBtn = el('button', {
+  const exportCsvBtn = el('button', {
     type: 'button',
     className: 'btn btn-sm',
     'data-testid': 'btn-export-csv',
@@ -557,6 +557,19 @@ export function mountListPage(container, context) {
     onClick: () => void triggerExport({
       tableName: table.name,
       format: 'csv',
+      queryParams: buildListParams({ sortKey, sortDir, search, fieldFilters }),
+      notify,
+    }),
+  });
+  const exportXlsxBtn = el('button', {
+    type: 'button',
+    className: 'btn btn-sm',
+    'data-testid': 'btn-export-xlsx',
+    hidden: !isPart2FeatureBuilt('export'),
+    text: t('ui.work.part2.exportXlsx'),
+    onClick: () => void triggerExport({
+      tableName: table.name,
+      format: 'xlsx',
       queryParams: buildListParams({ sortKey, sortDir, search, fieldFilters }),
       notify,
     }),
@@ -570,6 +583,7 @@ export function mountListPage(container, context) {
     onClick: () => openImportDialog({
       tableName: table.name,
       tableLabel: table.label || table.name,
+      tableFields: table.fields || [],
       onImported: () => void loadRecords(),
     }),
   });
@@ -588,7 +602,8 @@ export function mountListPage(container, context) {
       text: t('ui.work.list.columns'),
       onClick: openColumnsModal,
     }),
-    exportBtn,
+    exportCsvBtn,
+    exportXlsxBtn,
     importBtn,
   ];
 

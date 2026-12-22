@@ -442,6 +442,28 @@ export function renderAttachmentPanel({ tableName, recordId }) {
   return host;
 }
 
+function csvCell(val) {
+  const s = val == null ? '' : String(val);
+  if (/[",\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+  return s;
+}
+
+function downloadFailedRowsCsv(tableName, failed = []) {
+  const lines = ['row,error'];
+  for (const item of failed) {
+    lines.push(`${csvCell(item?.row)},${csvCell(item?.error)}`);
+  }
+  const blob = new Blob([`\uFEFF${lines.join('\r\n')}\r\n`], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${tableName}-import-errors.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 /**
  * 2. Generic table import dialog (Emu ImportDialog.vue shape)
  * POST /api/data/{table}/import/preview (multipart: file)
@@ -449,7 +471,7 @@ export function renderAttachmentPanel({ tableName, recordId }) {
  * POST /api/data/{table}/import/commit  (multipart: file, mapping, mode, keyField?)
  *   -> { inserted, updated, skipped, failed: [{ row, error }] }
  */
-export function openImportDialog({ tableName, tableLabel, onImported }) {
+export function openImportDialog({ tableName, tableLabel, tableFields = [], onImported }) {
   if (!isPart2FeatureBuilt('tableImport')) {
     let closeModal = () => {};
     closeModal = openModal({
@@ -467,12 +489,15 @@ export function openImportDialog({ tableName, tableLabel, onImported }) {
     return;
   }
   const statusHost = el('div');
-  const previewHost = el('div');
+  const previewHost = el('div', { className: 'form-stack' });
+  const errorsHost = el('div', { className: 'form-stack' });
   let selectedFile = null;
   let mapping = {};
   let mode = 'insert';
   let keyField = '';
   let closeModal = () => {};
+
+  const usableFields = (tableFields || []).filter((f) => f && f.name && !f.readOnly);
 
   const fileInput = el('input', {
     id: 'work-import-file',
@@ -491,10 +516,23 @@ export function openImportDialog({ tableName, tableLabel, onImported }) {
     onClick: async () => {
       if (!selectedFile) return;
       clearNode(statusHost);
+      clearNode(errorsHost);
+      const activeMapping = {};
+      for (const [col, fieldName] of Object.entries(mapping)) {
+        if (fieldName) activeMapping[col] = fieldName;
+      }
+      if (Object.keys(activeMapping).length === 0) {
+        statusHost.appendChild(renderBanner({ type: 'warning', text: t('ui.work.part2.importNeedMapping') }));
+        return;
+      }
+      if (mode === 'upsert' && !keyField) {
+        statusHost.appendChild(renderBanner({ type: 'warning', text: t('ui.work.part2.importNeedKeyField') }));
+        return;
+      }
       applyBtn.disabled = true;
       const form = new FormData();
       form.append('file', selectedFile);
-      form.append('mapping', JSON.stringify(mapping));
+      form.append('mapping', JSON.stringify(activeMapping));
       form.append('mode', mode);
       if (mode === 'upsert' && keyField) {
         form.append('keyField', keyField);
@@ -511,7 +549,27 @@ export function openImportDialog({ tableName, tableLabel, onImported }) {
             }),
           }),
         );
-        if (failed.length === 0) {
+        if (failed.length > 0) {
+          errorsHost.appendChild(
+            el('div', { className: 'form-stack', 'data-testid': 'work-import-errors' }, [
+              el('h3', { className: 'review-subheading', text: t('ui.work.part2.importBadRowsHeading') }),
+              el('ul', { className: 'review-error-list' }, failed.map((item) =>
+                el('li', {
+                  text: `${t('ui.work.part2.importRowLabel', { row: item.row })}: ${item.error}`,
+                }),
+              )),
+              el('div', { className: 'row-actions' }, [
+                el('button', {
+                  type: 'button',
+                  className: 'btn btn-sm',
+                  'data-testid': 'work-import-download-errors',
+                  text: t('ui.work.part2.downloadErrors'),
+                  onClick: () => downloadFailedRowsCsv(tableName, failed),
+                }),
+              ]),
+            ]),
+          );
+        } else {
           closeModal('done');
         }
         onImported?.();
@@ -534,6 +592,7 @@ export function openImportDialog({ tableName, tableLabel, onImported }) {
     onClick: async () => {
       clearNode(statusHost);
       clearNode(previewHost);
+      clearNode(errorsHost);
       selectedFile = null;
       mapping = {};
       applyBtn.disabled = true;
@@ -547,7 +606,9 @@ export function openImportDialog({ tableName, tableLabel, onImported }) {
       try {
         const res = await api.postForm(`/api/data/${encodeURIComponent(tableName)}/import/preview`, form);
         selectedFile = file;
+        const columns = Array.isArray(res?.columns) ? res.columns : [];
         const suggested = Array.isArray(res?.suggestedMapping) ? res.suggestedMapping : [];
+        const sampleRows = Array.isArray(res?.sampleRows) ? res.sampleRows : [];
         mapping = {};
         for (const m of suggested) {
           if (m?.column && m?.field) {
@@ -556,16 +617,119 @@ export function openImportDialog({ tableName, tableLabel, onImported }) {
         }
         const rowCount = Number(res?.rowCount ?? 0);
         const mappedCount = Object.keys(mapping).length;
-        previewHost.appendChild(
-          renderBanner({
-            type: 'info',
-            text: t('ui.work.part2.importPreviewSummary', {
-              rows: rowCount,
-              mapped: mappedCount,
+        const summaryBannerHost = el('div');
+        const refreshSummary = () => {
+          clearNode(summaryBannerHost);
+          const count = Object.values(mapping).filter(Boolean).length;
+          summaryBannerHost.appendChild(
+            renderBanner({
+              type: 'info',
+              text: t('ui.work.part2.importPreviewSummary', {
+                rows: rowCount,
+                mapped: count,
+              }),
             }),
-          }),
-        );
-        applyBtn.disabled = false;
+          );
+        };
+        refreshSummary();
+        previewHost.appendChild(summaryBannerHost);
+
+        // Mode selector (insert / upsert)
+        const keyWrap = el('div', { className: 'field', hidden: mode !== 'upsert' });
+        const keySelect = el('select', {
+          id: 'work-import-key-field',
+          className: 'select',
+          'data-testid': 'work-import-key-field',
+          onChange: () => { keyField = keySelect.value; },
+        }, [
+          el('option', { value: '', text: t('ui.work.part2.importSkipColumn') }),
+          ...usableFields.map((f) => el('option', { value: f.name, text: f.label || f.name })),
+        ]);
+        keyWrap.appendChild(el('label', { for: 'work-import-key-field', text: t('ui.work.part2.importKeyFieldLabel') }));
+        keyWrap.appendChild(keySelect);
+
+        const modeSelect = el('select', {
+          id: 'work-import-mode',
+          className: 'select',
+          'data-testid': 'work-import-mode',
+          onChange: () => {
+            mode = modeSelect.value;
+            keyWrap.hidden = mode !== 'upsert';
+          },
+        }, [
+          el('option', { value: 'insert', text: t('ui.work.part2.importModeInsert') }),
+          el('option', { value: 'upsert', text: t('ui.work.part2.importModeUpsert') }),
+        ]);
+        previewHost.appendChild(el('div', { className: 'field' }, [
+          el('label', { for: 'work-import-mode', text: t('ui.work.part2.importModeLabel') }),
+          modeSelect,
+        ]));
+        previewHost.appendChild(keyWrap);
+
+        // Column mapping table
+        if (columns.length > 0) {
+          const mapRows = columns.map((col) => {
+            const select = el('select', {
+              className: 'select',
+              'aria-label': `${t('ui.work.part2.importTargetField')}: ${col}`,
+              'data-testid': `work-import-map-${col}`,
+              onChange: () => {
+                if (select.value) mapping[col] = select.value;
+                else delete mapping[col];
+                refreshSummary();
+              },
+            }, [
+              el('option', { value: '', text: t('ui.work.part2.importSkipColumn') }),
+              ...usableFields.map((f) => el('option', {
+                value: f.name,
+                text: f.label || f.name,
+                selected: mapping[col] === f.name,
+              })),
+            ]);
+            // If suggested field isn't in usableFields (e.g. caller didn't pass tableFields), keep it selectable
+            if (mapping[col] && !usableFields.some((f) => f.name === mapping[col])) {
+              select.appendChild(el('option', {
+                value: mapping[col],
+                text: mapping[col],
+                selected: true,
+              }));
+            }
+            return el('tr', null, [
+              el('td', { text: col }),
+              el('td', null, select),
+            ]);
+          });
+
+          previewHost.appendChild(el('div', { className: 'form-stack', 'data-testid': 'work-import-mapping' }, [
+            el('h3', { className: 'review-subheading', text: t('ui.work.part2.importMapHeading') }),
+            el('div', { className: 'table-scroll' }, [
+              el('table', { className: 'data-table' }, [
+                el('thead', null, el('tr', null, [
+                  el('th', { text: t('ui.work.part2.importFileColumn') }),
+                  el('th', { text: t('ui.work.part2.importTargetField') }),
+                ])),
+                el('tbody', null, mapRows),
+              ]),
+            ]),
+          ]));
+        }
+
+        // Sample rows preview
+        if (columns.length > 0 && sampleRows.length > 0) {
+          previewHost.appendChild(el('div', { className: 'form-stack', 'data-testid': 'work-import-sample' }, [
+            el('h3', { className: 'review-subheading', text: t('ui.work.part2.importSampleHeading') }),
+            el('div', { className: 'table-scroll' }, [
+              el('table', { className: 'data-table' }, [
+                el('thead', null, el('tr', null, columns.map((c) => el('th', { text: c })))),
+                el('tbody', null, sampleRows.slice(0, 5).map((row) =>
+                  el('tr', null, columns.map((c) => el('td', { text: row?.[c] ?? '' }))),
+                )),
+              ]),
+            ]),
+          ]));
+        }
+
+        applyBtn.disabled = mappedCount === 0 && columns.length === 0;
       } catch (err) {
         if (isUnavailable(err)) {
           statusHost.appendChild(
@@ -592,6 +756,7 @@ export function openImportDialog({ tableName, tableLabel, onImported }) {
         fileInput,
       ]),
       previewHost,
+      errorsHost,
     ]),
     footer: [
       el('button', { type: 'button', className: 'btn', text: t('ui.common.cancel'), onClick: () => closeModal('cancel') }),
@@ -776,6 +941,10 @@ export async function triggerExport({ tableName, format = 'csv', queryParams = {
     if (!res.ok) {
       notify?.('error', t('ui.work.part2.exportFailed'));
       return false;
+    }
+    const truncated = res.headers?.get?.('x-emu-export-truncated');
+    if (truncated) {
+      notify?.('warning', t('ui.work.part2.exportTruncated', { limit: truncated }));
     }
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
