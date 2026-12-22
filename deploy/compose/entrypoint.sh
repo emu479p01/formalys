@@ -118,9 +118,8 @@ case "$cmd" in
     [[ $# -eq 2 ]] || usage
     exec ./formalys-home recover-owner "$2"
     ;;
-  key-export)
-    [[ $# -eq 1 ]] || usage
-    exec ./formalys-home key-export
+  key-export|key-import|restore)
+    exec ./formalys-home "$@"
     ;;
   *)
     usage

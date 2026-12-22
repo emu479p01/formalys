@@ -1547,6 +1547,9 @@ def sanitize(root):
     with sqlite3.connect(root / "web.db") as db:
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("DELETE FROM FW_Session")
+        db.execute("DELETE FROM FW_OidcLogin")
+        db.execute("DELETE FROM FW_LinkIntent")
+        db.execute("UPDATE FW_PendingSetup SET setup_hash=NULL, setup_expires_at=NULL, setup_failures=0")
         db.execute("UPDATE FW_AuthConfig SET access_enabled=0, oidc_enabled=0")
         db.commit()
         db.execute("VACUUM")
@@ -1555,7 +1558,38 @@ def sanitize(root):
 
 def main():
     os.umask(0o077)
+    if mode == "key-import":
+        source = Path(name)
+        target = state.with_name(state.name + ".restore-key")
+        raw = read(source)
+        if len(raw) != 32:
+            raise Refused("encryption key must be 32 bytes")
+        with target.open("xb") as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        sync(target.parent)
+        return
+
+    if mode == "key-export":
+        key_id()
+        copy(state / "encryption.key", Path(name))
+        return
+
     identifier = key_id()
+    if mode == "restore":
+        source = Path(name)
+        paths = verify(source, identifier)
+        with tempfile.TemporaryDirectory(prefix=".verify-", dir=state) as scratch:
+            root = Path(scratch)
+            for rel in paths | {"manifest.json"}:
+                copy(source / rel, root / rel)
+            verify(root, identifier)
+            sanitize(root)
+            for rel in required | ({"files"} if (root / "files").exists() else set()):
+                os.rename(root / rel, state / rel)
+        return
+
     if mode == "backup":
         dest = Path(name)
         paths = required | {
@@ -1692,10 +1726,83 @@ cmd_key_export() {
   bind_state_paths
   with_lock
   require_initialized
-  [[ -f $KEY_FILE ]] || die "encryption key file is missing"
-  [[ $(file_mode "$KEY_FILE") == 600 ]] || die "encryption key file permissions are not 0600"
-  printf 'encryption key ID: %s\n' "$(tr -d '[:space:]' <"$KEY_ID_FILE")"
+  if [[ $# == 0 ]]; then
+    printf 'encryption key ID: %s\n' "$(tr -d '[:space:]' <"$KEY_ID_FILE")"
+    return
+  fi
+  [[ $# == 2 && $1 == --file ]] || die "usage: key-export --file PATH"
+  recovery key-export "$2"
+  printf 'Treat the exported encryption key as a secret. Store and transfer it separately from the backup.\n'
 }
+
+require_empty_restore_home() {
+  [[ ! -L $STATE ]] || die "restore destination must be a new directory"
+  if [[ -e $STATE ]]; then
+    [[ -d $STATE && -z $(ls -A -- "$STATE") ]] || die "restore destination must be empty"
+  fi
+}
+
+cmd_key_import() {
+  require_tools
+  bind_state_paths
+  require_empty_restore_home
+  mkdir -p -- "$(dirname -- "$STATE")"
+  recovery key-import "$1"
+  printf 'Encryption key imported for the next restore. Keep the key file secret.\n'
+}
+
+cmd_restore() (
+  require_linux_x86_64
+  require_tools
+  bind_state_paths
+  require_empty_restore_home
+  local dest=$STATE source imported stage
+  source=$(abs_path "$1")
+  imported="${dest}.restore-key"
+  [[ -f $imported && ! -L $imported && $(file_mode "$imported") == 600 ]] \
+    || die "import the separate encryption key before restoring"
+  exec 8<"$imported"
+  flock -n -x 8 || die "another restore is in progress"
+  stage=$(mktemp -d "$(dirname -- "$dest")/.formalys-restore.XXXXXX")
+  trap 'rm -rf -- "$stage"' EXIT
+  export FORMALYS_HOME=$stage
+  bind_state_paths
+  install -m 600 -- "$imported" "$KEY_FILE"
+  python3 - "$KEY_FILE" "$KEY_ID_FILE" <<'PYKEY'
+import hashlib, sys
+from pathlib import Path
+key = Path(sys.argv[1]).read_bytes()
+Path(sys.argv[2]).write_text(hashlib.sha256(key).hexdigest()[:16] + "\n")
+PYKEY
+  chmod 600 "$KEY_ID_FILE"
+  recovery restore "$source"
+  load_stored_runtime
+  generate_tls
+  write_config
+  ensure_private_dir "$FILES_DIR"
+  python3 - "$stage" "$dest" <<'PYPUBLISH'
+import os, sys
+from pathlib import Path
+
+stage, dest = map(Path, sys.argv[1:])
+for root, dirs, files in os.walk(stage, topdown=False):
+    for path in [*(Path(root) / name for name in files), Path(root)]:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+os.rename(stage, dest)
+fd = os.open(dest.parent, os.O_RDONLY | os.O_DIRECTORY)
+try:
+    os.fsync(fd)
+finally:
+    os.close(fd)
+PYPUBLISH
+  rm -- "$imported"
+  printf 'Restored into %s. Existing sessions ended and SSO is off.\n' "$dest"
+  printf 'Trust the new public CA at %s/tls/ca.crt. Stop the source instance, then run formalys-home start on this machine.\n' "$dest"
+)
 
 # instance serve holds instance.lock, so online update commands use the runner lock.
 cmd_versions() { bind_state_paths; require_runner; require_initialized; load_stored_runtime; run_runner versions "$@"; }
@@ -1711,6 +1818,9 @@ Usage: $(basename "$0") init [flags]
        $(basename "$0") start|serve|status|stop|backup|health|setup-code|key-export
        $(basename "$0") verify-backup NAME
        $(basename "$0") recover NAME
+       $(basename "$0") key-export --file PATH
+       $(basename "$0") key-import PATH
+       $(basename "$0") restore BACKUP
        $(basename "$0") recover-owner EMAIL
        $(basename "$0") move-origin NEW
        $(basename "$0") versions [--json]
@@ -1737,7 +1847,11 @@ main() {
     status) cmd_status ;;
     stop) cmd_stop ;;
     backup) cmd_backup ;;
-    key-export) cmd_key_export ;;
+    key-export) shift; cmd_key_export "$@" ;;
+    key-import|restore)
+      [[ $# == 2 ]] || { usage >&2; exit 2; }
+      if [[ $cmd == key-import ]]; then cmd_key_import "$2"; else cmd_restore "$2"; fi
+      ;;
     setup-code) cmd_setup_code ;;
     recover-owner)
       [[ $# -eq 2 ]] || { usage >&2; exit 2; }

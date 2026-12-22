@@ -52,9 +52,27 @@ printf 'payload-test' >"$FORMALYS_HOME/files/note-test"
 chmod 600 "$FORMALYS_HOME/files/note-test"
 printf 'provider-secret-test\n' >"$FORMALYS_HOME/oidc-secret"
 chmod 600 "$FORMALYS_HOME/oidc-secret"
-python3 - "$FORMALYS_HOME/web.db" <<'PY'
+printf 'private order note' | openssl enc -aes-256-cbc -pbkdf2 \
+  -pass "file:$FORMALYS_HOME/encryption.key" -out "$work/encrypted-field"
+"$pkg/formalys-home" start >/dev/null
+started=1
+code=$(p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" \
+  -c "$work/old-cookies" -o /dev/null -w '%{http_code}' \
+  -H 'Content-Type: application/json' -H "Origin: $FORMALYS_ORIGIN" \
+  --data '{"email":"alice.owner@example.test","password":"owner-password-test"}' \
+  "$FORMALYS_ORIGIN/api/login")
+[[ $code == 200 ]] || p2_die "source owner sign-in failed"
+"$pkg/formalys-home" stop >/dev/null
+started=0
+python3 - "$FORMALYS_HOME/web.db" "$work/encrypted-field" <<'PY'
 import sqlite3,sys
 db=sqlite3.connect(sys.argv[1])
+assert db.execute("SELECT count(*) FROM FW_Session").fetchone() == (1,)
+db.execute("CREATE TABLE recovery_test_orders(id INTEGER PRIMARY KEY, note BLOB)")
+db.execute("CREATE TABLE recovery_test_history(order_id INTEGER, status TEXT)")
+with open(sys.argv[2], "rb") as note:
+    db.execute("INSERT INTO recovery_test_orders VALUES (1, ?)", (note.read(),))
+db.execute("INSERT INTO recovery_test_history VALUES (1, 'order placed')")
 db.execute("UPDATE FW_AuthConfig SET oidc_enabled=1, oidc_issuer='https://idp.example.test', oidc_client_id='formalys-test'")
 db.commit()
 PY
@@ -121,16 +139,30 @@ assert row==(0,0)
 PY
 p2_pass "recover leaves live database unchanged"
 
-# Restore the recovered set onto a second machine directory and sign in.
+# Restore the original backup to a second machine directory using the supported commands.
 machine_b="$work/machine-b-test"
-mkdir -p -- "$machine_b"
-cp -a -- "$FORMALYS_HOME/recovered/$name/." "$machine_b/"
-install -m 0600 "$FORMALYS_HOME/encryption.key" "$machine_b/encryption.key"
-install -m 0600 "$FORMALYS_HOME/encryption.key-id" "$machine_b/encryption.key-id"
-mkdir -p -- "$machine_b/tls" "$machine_b/files" "$machine_b/run" "$machine_b/log" "$machine_b/backups"
-cp -a -- "$FORMALYS_HOME/tls/." "$machine_b/tls/"
-[[ ! -e $machine_b/oidc-secret ]] || p2_die "restored machine still has a provider secret"
+source_state=$FORMALYS_HOME
+"$pkg/formalys-home" key-export --file "$work/transfer-key" >/dev/null
+[[ $(stat -c '%a' "$work/transfer-key") == 600 ]] || p2_die "exported key is not 0600"
 export FORMALYS_HOME="$machine_b"
+"$pkg/formalys-home" key-import "$work/transfer-key" >/dev/null
+"$pkg/formalys-home" restore "$backup" >/dev/null
+[[ ! -e $machine_b/oidc-secret ]] || p2_die "restored machine still has a provider secret"
+[[ $(stat -c '%a' "$machine_b/files") == 700 ]] || p2_die "restored attachments folder is not private"
+[[ $(stat -c '%a' "$machine_b/files/note-test") == 600 ]] || p2_die "restored attachment is not private"
+[[ $(stat -c '%a' "$machine_b/web.db") == 600 ]] || p2_die "restored DB is not private"
+[[ $(cat "$machine_b/files/note-test") == payload-test ]] || p2_die "restored attachment differs"
+! cmp -s "$source_state/tls/ca.crt" "$machine_b/tls/ca.crt" || p2_die "old CA reused"
+python3 - "$machine_b/web.db" "$work/restored-encrypted-field" <<'PY'
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+assert db.execute("SELECT count(*) FROM FW_Session").fetchone() == (0,)
+assert db.execute("SELECT status FROM recovery_test_history WHERE order_id=1").fetchone() == ("order placed",)
+with open(sys.argv[2], "wb") as output:
+    output.write(db.execute("SELECT note FROM recovery_test_orders WHERE id=1").fetchone()[0])
+PY
+note=$(openssl enc -d -aes-256-cbc -pbkdf2 -pass "file:$machine_b/encryption.key" -in "$work/restored-encrypted-field")
+[[ $note == "private order note" ]] || p2_die "restored encrypted field did not decrypt"
 started=1
 "$pkg/formalys-home" start >/dev/null
 code=$(p2_curl "$FORMALYS_ORIGIN" "$machine_b/tls/ca.crt" \
