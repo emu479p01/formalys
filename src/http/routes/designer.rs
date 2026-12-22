@@ -59,14 +59,18 @@ pub fn router() -> Router<AppState> {
         .layer(DefaultBodyLimit::max(DESIGNER_BODY))
 }
 
-fn store(state: &AppState) -> Arc<MetaStore> {
+pub(super) fn store(state: &AppState) -> Arc<MetaStore> {
     crate::data::ensure_installed(&state.instance.state_dir);
     state.meta.clone()
 }
 
 /// Loads the registry for this caller. A non-owner never gets the stored
 /// reason: it can name an app or artifact they cannot see.
-fn load_registry(state: &AppState, db: &Connection, caller: &Caller) -> ApiResult<Arc<Registry>> {
+pub(super) fn load_registry(
+    state: &AppState,
+    db: &Connection,
+    caller: &Caller,
+) -> ApiResult<Arc<Registry>> {
     store(state).ensure_loaded(db).map_err(|errors| {
         let message = match errors.first() {
             Some(item) if caller.is_owner => item.error.clone(),
@@ -150,6 +154,7 @@ fn still_allowed(
     caller: &Caller,
     before: &[Value],
     after: &[Value],
+    change: DesignChange,
 ) -> bool {
     if !crate::access::account_enabled(db, caller.account_id) {
         return false;
@@ -160,7 +165,7 @@ fn still_allowed(
     }
     let may = |artifact: &Value| {
         let app = artifact_app(artifact);
-        may_change(state, db, caller, &app, false, DesignChange::Edit)
+        may_change(state, db, caller, &app, false, change)
     };
     let changed = |from: &[Value], to: &[Value]| {
         from.iter()
@@ -175,7 +180,7 @@ fn still_allowed(
 
 /// Policy check without audit. Use it to scope a request; refuse with
 /// [`refusal`] once, so a refused request writes one audit row.
-fn may_change(
+pub(super) fn may_change(
     state: &AppState,
     db: &Connection,
     caller: &Caller,
@@ -201,7 +206,7 @@ fn may_design(state: &AppState, db: &Connection, caller: &Caller, app: &str) -> 
 
 /// The one refusal every designer route returns. It is audited with the app
 /// the caller asked for, so "missing", "elsewhere" and "not allowed" log alike.
-fn refusal(db: &Connection, caller: &Caller, app: Option<&str>) -> ApiError {
+pub(super) fn refusal(db: &Connection, caller: &Caller, app: Option<&str>) -> ApiError {
     let _ = audit_designer(db, caller, app, "metadata.design", "denied");
     ApiError::forbidden()
 }
@@ -511,6 +516,7 @@ fn assert_change_operation(
     caller: &Caller,
     operation: &Value,
     stored: &[Value],
+    change: DesignChange,
 ) -> ApiResult<()> {
     let kind = operation.get("kind").and_then(Value::as_str).unwrap_or("");
     let name = operation.get("name").and_then(Value::as_str).unwrap_or("");
@@ -520,7 +526,16 @@ fn assert_change_operation(
         assert_placement(artifact)?;
     }
     let target_app = artifact.map(artifact_app);
-    assert_name_conflicts(state, db, caller, kind, name, target_app.as_deref(), stored)?;
+    assert_name_conflicts(
+        state,
+        db,
+        caller,
+        kind,
+        name,
+        target_app.as_deref(),
+        stored,
+        change,
+    )?;
     if let Some(artifact) = artifact {
         let existing = stored.iter().find(|item| {
             item.get("kind").and_then(Value::as_str) == Some(kind)
@@ -534,9 +549,9 @@ fn assert_change_operation(
             return Err(refusal(db, caller, target_app.as_deref()));
         }
         if let Some(stored_item) = existing {
-            require_design(state, db, caller, &artifact_app(stored_item), false)?;
+            require_design_change(state, db, caller, &artifact_app(stored_item), false, change)?;
         }
-        require_design(state, db, caller, &artifact_app(artifact), false)?;
+        require_design_change(state, db, caller, &artifact_app(artifact), false, change)?;
         if kind == "app" {
             assert_licensed_models(existing, artifact)?;
         }
@@ -550,12 +565,17 @@ fn assert_change_operation(
         .filter(|item| {
             item.get("kind").and_then(Value::as_str) == Some(kind)
                 && item.get("name").and_then(Value::as_str) == Some(name)
+                && meta::placed(
+                    item,
+                    operation.get("app").and_then(Value::as_str),
+                    operation.get("model").and_then(Value::as_str),
+                )
         })
         .collect();
     if !caller.is_owner
         && matches
             .iter()
-            .any(|item| !may_design(state, db, caller, &artifact_app(item)))
+            .any(|item| !may_change(state, db, caller, &artifact_app(item), false, change))
     {
         return Err(refusal(db, caller, None));
     }
@@ -569,7 +589,7 @@ fn assert_change_operation(
         .first()
         .map(|item| artifact_app(item))
         .unwrap_or_default();
-    require_design(state, db, caller, &app, false)
+    require_design_change(state, db, caller, &app, false, change)
 }
 
 /// Name conflicts for one write. A name used by another kind, or by another app
@@ -584,6 +604,7 @@ fn assert_name_conflicts(
     name: &str,
     target_app: Option<&str>,
     stored: &[Value],
+    change: DesignChange,
 ) -> ApiResult<()> {
     let conflicts: Vec<&Value> = stored
         .iter()
@@ -596,7 +617,7 @@ fn assert_name_conflicts(
     if !caller.is_owner
         && conflicts
             .iter()
-            .any(|item| !may_design(state, db, caller, &artifact_app(item)))
+            .any(|item| !may_change(state, db, caller, &artifact_app(item), false, change))
     {
         return Err(refusal(db, caller, target_app));
     }
@@ -1176,63 +1197,83 @@ async fn validate_change_set(
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let db_state = state.clone();
     state
-        .db(move |db| {
-            require_designer(&db_state, db, &caller)?;
-            let stored = store(&db_state).load(db)?;
-            let allow_scripts = body.get("source").and_then(Value::as_str) == Some("designer");
-            let registry = load_registry(&db_state, db, &caller)?;
-            let read = designer_read(&db_state, db, &caller, &registry)?;
-            if let Some(operations) = body.get("operations").and_then(Value::as_array) {
-                for operation in operations {
-                    assert_change_operation(&db_state, db, &caller, operation, &stored)?;
-                }
-            }
-            let mut preview =
-                preview_change_set_scoped(&stored, &body, allow_scripts, &|artifact| {
-                    read.visible(artifact)
-                });
-            if owner_only_diff(&stored, &preview.candidate_artifacts) && !caller.is_owner {
-                return Err(refusal(db, &caller, None));
-            }
-            if preview.valid || caller.is_owner {
-                preview.warnings =
-                    read.change_set_warnings(preview.warnings, &preview.candidate_artifacts);
-            } else {
-                // Everything in a refused preview comes from the caller's world.
-                preview = preview_change_set_scoped(
-                    &read.world(&stored),
-                    &body,
-                    allow_scripts,
-                    &|artifact| read.visible(artifact),
-                );
-                preview.registry_errors =
-                    read.own_errors(&preview.registry_errors, &preview.candidate_artifacts);
-                preview.warnings =
-                    read.change_set_warnings(preview.warnings, &preview.candidate_artifacts);
-                preview.next_revision = preview.base_revision.clone();
-                preview.valid = false;
-                if preview.registry_errors.is_empty() && preview.diagnostics.is_empty() {
-                    preview.diagnostics.push(meta::SchemaDiagnostic {
-                        path: "/".into(),
-                        code: "metadata_conflict".into(),
-                        message: OUTSIDE_CONFLICT.into(),
-                    });
-                }
-            }
-            if !preview.valid {
-                return Ok((
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    Json(serde_json::to_value(&preview).unwrap()),
-                ));
-            }
-            let (preview_id, expires_at) =
-                store(&db_state).remember_preview(caller.account_id, body, preview.clone());
-            let mut value = serde_json::to_value(&preview).unwrap();
-            value["previewId"] = json!(preview_id);
-            value["expiresAt"] = json!(expires_at);
-            Ok((StatusCode::OK, Json(value)))
-        })
+        .db(move |db| preview_for(&db_state, db, &caller, body, None))
         .await
+}
+
+/// Preview a change set and remember it for this account. A package import
+/// comes with its `package`: its rights and risks follow from that argument,
+/// which only the import route sets, never from the change set itself.
+pub(super) fn preview_for(
+    db_state: &AppState,
+    db: &mut Connection,
+    caller: &Caller,
+    mut body: Value,
+    package: Option<meta::PackageOrigin>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let change = change_of(package.as_ref());
+    require_designer_with(db_state, db, caller, change)?;
+    let stored = store(db_state).load(db)?;
+    let allow_scripts =
+        package.is_some() || body.get("source").and_then(Value::as_str) == Some("designer");
+    let registry = load_registry(db_state, db, caller)?;
+    let read = designer_read(db_state, db, caller, &registry)?;
+    if package.is_some() {
+        body["baseRevision"] = json!(read.revision(&stored));
+    }
+    if let Some(operations) = body.get("operations").and_then(Value::as_array) {
+        for operation in operations {
+            assert_change_operation(db_state, db, caller, operation, &stored, change)?;
+        }
+    }
+    let mut preview = preview_change_set_scoped(&stored, &body, allow_scripts, &|artifact| {
+        read.visible(artifact)
+    });
+    if owner_only_diff(&stored, &preview.candidate_artifacts) && !caller.is_owner {
+        return Err(refusal(db, caller, None));
+    }
+    if preview.valid || caller.is_owner {
+        preview.warnings = read.change_set_warnings(preview.warnings, &preview.candidate_artifacts);
+    } else {
+        // Everything in a refused preview comes from the caller's world.
+        preview =
+            preview_change_set_scoped(&read.world(&stored), &body, allow_scripts, &|artifact| {
+                read.visible(artifact)
+            });
+        preview.registry_errors =
+            read.own_errors(&preview.registry_errors, &preview.candidate_artifacts);
+        preview.warnings = read.change_set_warnings(preview.warnings, &preview.candidate_artifacts);
+        preview.next_revision = preview.base_revision.clone();
+        preview.valid = false;
+        if preview.registry_errors.is_empty() && preview.diagnostics.is_empty() {
+            preview.diagnostics.push(meta::SchemaDiagnostic {
+                path: "/".into(),
+                code: "metadata_conflict".into(),
+                message: OUTSIDE_CONFLICT.into(),
+            });
+        }
+    }
+    if !preview.valid {
+        return Ok((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::to_value(&preview).unwrap()),
+        ));
+    }
+    let (preview_id, expires_at) =
+        store(db_state).remember_preview(caller.account_id, body, preview.clone(), package);
+    let mut value = serde_json::to_value(&preview).unwrap();
+    value["previewId"] = json!(preview_id);
+    value["expiresAt"] = json!(expires_at);
+    Ok((StatusCode::OK, Json(value)))
+}
+
+/// Only a package import may change UAT and PROD.
+fn change_of(package: Option<&meta::PackageOrigin>) -> DesignChange {
+    if package.is_some() {
+        DesignChange::ConfirmedPackage
+    } else {
+        DesignChange::Edit
+    }
 }
 
 #[derive(Deserialize)]
@@ -1282,6 +1323,8 @@ async fn apply_change_set(
                     "High-risk changes require separate confirmation",
                 ));
             }
+            let package = store(&db_state).package_origin(&preview_id, caller.account_id);
+            let change = change_of(package.as_ref());
             let stored = store(&db_state).load(db)?;
             let registry = load_registry(&db_state, db, &caller)?;
             let read = designer_read(&db_state, db, &caller, &registry)?;
@@ -1298,8 +1341,8 @@ async fn apply_change_set(
             let preview = if metadata_revision(&stored) == preview.workspace_revision {
                 preview
             } else {
-                let allow_scripts =
-                    change_set.get("source").and_then(Value::as_str) == Some("designer");
+                let allow_scripts = package.is_some()
+                    || change_set.get("source").and_then(Value::as_str) == Some("designer");
                 let fresh =
                     preview_change_set_scoped(&stored, &change_set, allow_scripts, &|artifact| {
                         read.visible(artifact)
@@ -1314,13 +1357,15 @@ async fn apply_change_set(
             }
             if let Some(operations) = change_set.get("operations").and_then(Value::as_array) {
                 for operation in operations {
-                    assert_change_operation(&db_state, db, &caller, operation, &stored)?;
+                    assert_change_operation(&db_state, db, &caller, operation, &stored, change)?;
                 }
             }
-            let source = change_set
-                .get("source")
-                .and_then(Value::as_str)
-                .unwrap_or("designer");
+            // The audit says "package" only for a preview the server built from one.
+            let source = match change_set.get("source").and_then(Value::as_str) {
+                _ if package.is_some() => "package",
+                None => "designer",
+                Some(other) => other,
+            };
             seam::run(&db_state.instance.state_dir, "designer", db);
             let applied = store(&db_state).apply_checked(
                 db,
@@ -1329,12 +1374,24 @@ async fn apply_change_set(
                 &change_set,
                 &preview,
                 &|tx, stored| {
-                    still_allowed(&db_state, tx, &caller, stored, &preview.candidate_artifacts)
+                    let after = &preview.candidate_artifacts;
+                    still_allowed(&db_state, tx, &caller, stored, after, change)
                 },
             );
             match applied {
                 Ok(revision) => {
                     store(&db_state).drop_preview(&preview_id);
+                    if let Some(package) = &package {
+                        meta::license::record_package_audit(
+                            db,
+                            caller.account_id,
+                            "metadata.import",
+                            &package.app,
+                            &package.models,
+                            &package.checksum,
+                            "success",
+                        );
+                    }
                     Ok(Json(json!({
                         "ok": true,
                         "revision": revision,
@@ -1398,6 +1455,7 @@ async fn create_artifact(
                 name,
                 Some(&artifact_app(&artifact)),
                 &stored,
+                DesignChange::Edit,
             )?;
             if stored.iter().any(|item| same_identity(item, &artifact)) {
                 return Err(ApiError::conflict(
@@ -1484,6 +1542,7 @@ async fn upsert_artifact(
                 &name,
                 Some(&artifact_app(&artifact)),
                 &stored,
+                DesignChange::Edit,
             )?;
             let matches: Vec<&Value> = stored
                 .iter()
@@ -1971,7 +2030,10 @@ fn apply_candidate(
         "designer",
         &change_set,
         &preview,
-        &|tx, stored| still_allowed(state, tx, caller, stored, &preview.candidate_artifacts),
+        &|tx, stored| {
+            let after = &preview.candidate_artifacts;
+            still_allowed(state, tx, caller, stored, after, DesignChange::Edit)
+        },
     );
     applied.map_err(|error| match error {
         meta::ApplyError::Refused => refusal(db, caller, None),

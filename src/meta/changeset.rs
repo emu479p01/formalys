@@ -26,9 +26,14 @@ pub enum ChangeOp {
         name: String,
         artifact: Value,
     },
+    /// `app` and `model` pick one of several layers that share a name.
     Delete {
         kind: String,
         name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        app: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
     },
 }
 
@@ -143,6 +148,30 @@ fn named_matches<'a>(artifacts: &'a [Value], kind: &str, name: &str) -> Vec<&'a 
         .collect()
 }
 
+/// Whether an artifact is at the app and model a delete names, if it names any.
+pub fn placed(artifact: &Value, app: Option<&str>, model: Option<&str>) -> bool {
+    let at = |key: &str, wanted: Option<&str>| {
+        wanted.is_none_or(|wanted| artifact.get(key).and_then(Value::as_str) == Some(wanted))
+    };
+    at("app", app) && at("model", model)
+}
+
+/// The public wire schema knows deletes by kind and name only.
+fn without_delete_placement(change_set: &Value) -> Value {
+    let mut wire = change_set.clone();
+    if let Some(operations) = wire.get_mut("operations").and_then(Value::as_array_mut) {
+        for operation in operations {
+            if operation.get("op").and_then(Value::as_str) == Some("delete")
+                && let Some(operation) = operation.as_object_mut()
+            {
+                operation.remove("app");
+                operation.remove("model");
+            }
+        }
+    }
+    wire
+}
+
 /// Preview a change set against the current stored artifacts. Does not mutate inputs.
 pub fn preview_change_set(
     current: &[Value],
@@ -164,7 +193,7 @@ pub fn preview_change_set_scoped(
     let current: Vec<Value> = current.to_vec();
     let workspace_revision = metadata_revision(&current);
     let base_revision = scoped_revision(&current, visible);
-    let mut diagnostics = validate_change_set(change_set);
+    let mut diagnostics = validate_change_set(&without_delete_placement(change_set));
     let parsed: Result<ChangeSet, _> = serde_json::from_value(change_set.clone());
     let Ok(change_set) = parsed else {
         return ChangeSetPreview {
@@ -193,8 +222,14 @@ pub fn preview_change_set_scoped(
     let mut schema_effects = Vec::new();
     for operation in &change_set.operations {
         match operation {
-            ChangeOp::Delete { kind, name } => {
-                let matches = named_matches(&working, kind, name);
+            ChangeOp::Delete {
+                kind,
+                name,
+                app,
+                model,
+            } => {
+                let mut matches = named_matches(&working, kind, name);
+                matches.retain(|item| placed(item, app.as_deref(), model.as_deref()));
                 if matches.len() > 1 {
                     diagnostics.push(SchemaDiagnostic {
                         path: format!("/operations/{name}"),

@@ -26,8 +26,8 @@ mod types;
 mod validate;
 
 pub use changeset::{
-    ArtifactDiff, ChangeSet, ChangeSetPreview, SchemaEffect, metadata_revision, preview_change_set,
-    preview_change_set_scoped, scoped_revision,
+    ArtifactDiff, ChangeSet, ChangeSetPreview, SchemaEffect, metadata_revision, placed,
+    preview_change_set, preview_change_set_scoped, scoped_revision,
 };
 pub use executable::{executable_diff, owner_only_diff, security_diff};
 pub use license::{assert_app_writable, blocked_apps};
@@ -35,6 +35,6 @@ pub use locale::{LocaleResolver, locale_chain, normalize_locale, translation_dia
 pub use registry::{ApplyHook, HookRefusal, Registry};
 pub use report_layout::{ReportLayoutDiagnostic, validate_report_layout};
 pub use schema::{validate_artifact, validate_change_set};
-pub use store::{ApplyError, MetaStore, PreviewError, store_for};
+pub use store::{ApplyError, MetaStore, PackageOrigin, PreviewError, store_for};
 pub use types::*;
 pub use validate::{build_registry, preview_registry};

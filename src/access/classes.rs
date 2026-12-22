@@ -46,6 +46,30 @@ pub fn declared_routes() -> &'static [RouteDecl] {
 }
 
 const ROUTES: &[RouteDecl] = &[
+    built(
+        "GET",
+        "/api/designer/packages/app/{app}/export",
+        AccessClass::AppDesign,
+    ),
+    built(
+        "GET",
+        "/api/designer/packages/model/{app}/{model}/export",
+        AccessClass::AppDesign,
+    ),
+    built(
+        "POST",
+        "/api/designer/packages/models/{app}/export",
+        AccessClass::AppDesign,
+    ),
+    built(
+        "POST",
+        "/api/designer/packages/import/preview",
+        AccessClass::AppDesign,
+    ),
+    built("GET", "/api/system/apps-models", AccessClass::Owner),
+    built("PUT", "/api/system/licenses/customer", AccessClass::Owner),
+    built("POST", "/api/system/licenses/vendors", AccessClass::Owner),
+    built("POST", "/api/system/licenses/import", AccessClass::Owner),
     built("GET", "/api/health", AccessClass::Public),
     built("GET", "/api/context", AccessClass::Public),
     built("GET", "/api/setup/status", AccessClass::Public),
@@ -231,16 +255,6 @@ const ROUTES: &[RouteDecl] = &[
         AccessClass::Owner,
     ),
     pending("GET", "/api/v1/ai/capabilities", AccessClass::SignedIn),
-    pending(
-        "GET",
-        "/api/designer/packages/app/{app}/export",
-        AccessClass::AppDesign,
-    ),
-    pending(
-        "POST",
-        "/api/designer/packages/import/preview",
-        AccessClass::AppDesign,
-    ),
     pending("GET", "/api/attachments/{table}/{id}", AccessClass::AppData),
     pending(
         "GET",
@@ -301,10 +315,6 @@ const ROUTES: &[RouteDecl] = &[
         AccessClass::Owner,
     ),
     pending("DELETE", "/api/system/app-data/{app}", AccessClass::Owner),
-    pending("GET", "/api/system/apps-models", AccessClass::Owner),
-    pending("PUT", "/api/system/licenses/customer", AccessClass::Owner),
-    pending("POST", "/api/system/licenses/vendors", AccessClass::Owner),
-    pending("POST", "/api/system/licenses/import", AccessClass::Owner),
     pending("GET", "/api/system/archive/policies", AccessClass::Owner),
     pending("GET", "/api/system/data-jobs", AccessClass::Owner),
     pending(
@@ -388,16 +398,6 @@ const ROUTES: &[RouteDecl] = &[
         "GET",
         "/api/data-entities/jobs/{jobId}/errors",
         AccessClass::AppData,
-    ),
-    pending(
-        "GET",
-        "/api/designer/packages/model/{app}/{model}/export",
-        AccessClass::AppDesign,
-    ),
-    pending(
-        "POST",
-        "/api/designer/packages/models/{app}/export",
-        AccessClass::AppDesign,
     ),
     pending("GET", "/api/fonts", AccessClass::SignedIn),
     pending("GET", "/api/system/fonts/settings", AccessClass::Owner),

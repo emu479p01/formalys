@@ -38,7 +38,18 @@ pub fn store_for(state_dir: &Path) -> Arc<MetaStore> {
 const PREVIEW_TTL: Duration = Duration::from_secs(10 * 60);
 const PREVIEW_LIMIT: usize = 3;
 
+/// Where a preview built by the server from an uploaded package comes from.
+/// Only the server sets it, so no request body can claim the rights of a
+/// package import.
+#[derive(Debug, Clone)]
+pub struct PackageOrigin {
+    pub app: String,
+    pub models: String,
+    pub checksum: String,
+}
+
 struct StoredPreview {
+    package: Option<PackageOrigin>,
     id: String,
     account_id: i64,
     expires_at: Instant,
@@ -132,6 +143,7 @@ impl MetaStore {
         account_id: i64,
         change_set: Value,
         preview: ChangeSetPreview,
+        package: Option<PackageOrigin>,
     ) -> (String, String) {
         let mut previews = self.previews.lock().unwrap_or_else(|err| err.into_inner());
         Self::prune(&mut previews);
@@ -152,6 +164,7 @@ impl MetaStore {
             expires_at: Instant::now() + PREVIEW_TTL,
             change_set,
             preview,
+            package,
         });
         (id, iso8601(expires_unix))
     }
@@ -187,6 +200,15 @@ impl MetaStore {
             return Err(PreviewError::Foreign);
         }
         Ok((item.change_set.clone(), item.preview.clone()))
+    }
+
+    /// The package behind one of this account's previews, if any.
+    pub fn package_origin(&self, preview_id: &str, account_id: i64) -> Option<PackageOrigin> {
+        let previews = self.previews.lock().unwrap_or_else(|err| err.into_inner());
+        previews
+            .iter()
+            .find(|item| item.id == preview_id && item.account_id == account_id)
+            .and_then(|item| item.package.clone())
     }
 
     pub fn drop_preview(&self, preview_id: &str) {
