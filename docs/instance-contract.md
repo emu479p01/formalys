@@ -87,6 +87,16 @@ or Cloudflare Tunnel the connecting address is the proxy, so every client
 shares one source; that is a documented limit, and forwarded headers are not
 trusted.
 
+Password hashing is bounded. A locked or delayed source is refused without
+hashing. One source (an IPv4 address or an IPv6 /64) may have 4 hashes running
+or queued, part of the queue is kept for sources with none, and signed-in
+people have their own slot for changing a password or confirming a link.
+Behind a proxy that hides the source, all sign-ins count as one: a flood can
+then answer `busy` to other sign-ins, setup and invite acceptance, and repeated
+failures delay them. Sessions already signed in, password change and link
+confirmation still work. Limit the request rate at the proxy. Many sources
+attacking together can also fill the queue.
+
 Treat a 401 as unauthenticated, 403 as forbidden and 409 as a state conflict.
 An expired or rejected login cannot display the previous user's workspace.
 

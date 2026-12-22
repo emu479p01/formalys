@@ -202,51 +202,164 @@ pub fn dummy_verify(password: &str) {
     );
 }
 
-/// Callers allowed to wait for a hashing slot before new ones are turned away.
+/// Anonymous callers allowed to wait for a hashing slot before new ones are
+/// turned away.
 pub const HASH_MAX_WAITERS: usize = 64;
+/// Part of that queue kept for sources with no other hash in flight.
+pub const HASH_NEW_SOURCE_RESERVE: usize = 16;
+/// Hashes one source or one signed-in account may have running or queued.
+pub const HASH_PER_CLIENT: usize = 4;
+/// Extra hashing slot, and its queue, that only signed-in callers can use.
+pub const HASH_SIGNED_IN_SLOTS: usize = 1;
+pub const HASH_SIGNED_IN_WAITERS: usize = 16;
 
-static HASH_WAITERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Who asks for a hash. Decides which limits and which capacity apply.
+#[derive(Debug, Clone)]
+pub enum HashClient {
+    Anonymous(String),
+    SignedIn(i64),
+}
 
-fn hash_slots() -> &'static std::sync::Arc<tokio::sync::Semaphore> {
-    static SLOTS: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
-        std::sync::OnceLock::new();
+impl HashClient {
+    /// An IPv6 host usually owns a whole /64, so that counts as one source.
+    pub fn source(source: &str) -> Self {
+        let key = match source.parse() {
+            Ok(std::net::IpAddr::V6(ip)) if ip.to_ipv4_mapped().is_none() => {
+                let s = ip.segments();
+                format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+            }
+            _ => source.to_string(),
+        };
+        Self::Anonymous(key)
+    }
+}
+
+#[derive(Default)]
+struct HashLoad {
+    in_flight: std::collections::HashMap<String, usize>,
+    anonymous_waiting: usize,
+    signed_in_waiting: usize,
+}
+
+fn hash_load() -> std::sync::MutexGuard<'static, HashLoad> {
+    static LOAD: std::sync::OnceLock<std::sync::Mutex<HashLoad>> = std::sync::OnceLock::new();
+    LOAD.get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+}
+
+type Slots = std::sync::Arc<tokio::sync::Semaphore>;
+
+fn hash_slots() -> &'static Slots {
+    static SLOTS: std::sync::OnceLock<Slots> = std::sync::OnceLock::new();
     SLOTS.get_or_init(|| std::sync::Arc::new(tokio::sync::Semaphore::new(HASH_CONCURRENCY)))
 }
 
+fn signed_in_slots() -> &'static Slots {
+    static SLOTS: std::sync::OnceLock<Slots> = std::sync::OnceLock::new();
+    SLOTS.get_or_init(|| std::sync::Arc::new(tokio::sync::Semaphore::new(HASH_SIGNED_IN_SLOTS)))
+}
+
+/// One hash in flight for a client, also when the request is dropped.
+struct Seat {
+    key: String,
+    first: bool,
+}
+
+impl Seat {
+    fn take(client: &HashClient) -> Option<Self> {
+        let key = match client {
+            HashClient::Anonymous(source) => format!("source:{source}"),
+            HashClient::SignedIn(account) => format!("account:{account}"),
+        };
+        let mut load = hash_load();
+        let held = load.in_flight.entry(key.clone()).or_insert(0);
+        if *held >= HASH_PER_CLIENT {
+            return None;
+        }
+        *held += 1;
+        let first = *held == 1;
+        Some(Seat { key, first })
+    }
+}
+
+impl Drop for Seat {
+    fn drop(&mut self) {
+        let mut load = hash_load();
+        if let Some(held) = load.in_flight.get_mut(&self.key) {
+            *held -= 1;
+            if *held == 0 {
+                load.in_flight.remove(&self.key);
+            }
+        }
+    }
+}
+
 /// Counts one waiter, also when the waiting request is dropped.
-struct Waiter;
+struct Waiter {
+    signed_in: bool,
+}
 
 impl Waiter {
-    fn join() -> Option<Self> {
-        use std::sync::atomic::Ordering::SeqCst;
-        HASH_WAITERS
-            .try_update(SeqCst, SeqCst, |n| (n < HASH_MAX_WAITERS).then_some(n + 1))
-            .ok()
-            .map(|_| Waiter)
+    fn join(signed_in: bool, first: bool) -> Option<Self> {
+        let mut load = hash_load();
+        let (count, limit) = if signed_in {
+            (&mut load.signed_in_waiting, HASH_SIGNED_IN_WAITERS)
+        } else if first {
+            (&mut load.anonymous_waiting, HASH_MAX_WAITERS)
+        } else {
+            (
+                &mut load.anonymous_waiting,
+                HASH_MAX_WAITERS - HASH_NEW_SOURCE_RESERVE,
+            )
+        };
+        if *count >= limit {
+            return None;
+        }
+        *count += 1;
+        Some(Waiter { signed_in })
     }
 }
 
 impl Drop for Waiter {
     fn drop(&mut self) {
-        HASH_WAITERS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        let mut load = hash_load();
+        if self.signed_in {
+            load.signed_in_waiting -= 1;
+        } else {
+            load.anonymous_waiting -= 1;
+        }
     }
 }
 
 /// Wait on the async side, so a queue never occupies blocking threads.
-/// The permit is owned: it stays taken until the hashing itself ends.
-async fn acquire_hash_permit() -> Result<tokio::sync::OwnedSemaphorePermit, CryptoError> {
+/// Both values are held until the hashing itself ends.
+async fn acquire_hash_permit(
+    client: HashClient,
+) -> Result<(tokio::sync::OwnedSemaphorePermit, Seat), CryptoError> {
+    let seat = Seat::take(&client).ok_or(CryptoError)?;
     if let Ok(permit) = hash_slots().clone().try_acquire_owned() {
-        return Ok(permit);
+        return Ok((permit, seat));
     }
-    let _waiter = Waiter::join().ok_or(CryptoError)?;
-    hash_slots()
+    let signed_in = matches!(client, HashClient::SignedIn(_));
+    let slots = if signed_in {
+        if let Ok(permit) = signed_in_slots().clone().try_acquire_owned() {
+            return Ok((permit, seat));
+        }
+        signed_in_slots()
+    } else {
+        hash_slots()
+    };
+    let _waiter = Waiter::join(signed_in, seat.first).ok_or(CryptoError)?;
+    let permit = slots
         .clone()
         .acquire_owned()
         .await
-        .map_err(|_| CryptoError)
+        .map_err(|_| CryptoError)?;
+    Ok((permit, seat))
 }
 
-/// Take every hashing slot, so tests can see what runs before hashing.
+/// Take every shared hashing slot, so tests can see what runs before hashing.
 #[doc(hidden)]
 pub async fn hold_hash_slots() -> Vec<tokio::sync::OwnedSemaphorePermit> {
     let mut held = Vec::new();
@@ -259,9 +372,10 @@ pub async fn hold_hash_slots() -> Vec<tokio::sync::OwnedSemaphorePermit> {
 }
 
 async fn hash_job<T: Send + 'static>(
+    client: HashClient,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, CryptoError> {
-    let permit = acquire_hash_permit().await?;
+    let permit = acquire_hash_permit(client).await?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         work()
@@ -271,15 +385,22 @@ async fn hash_job<T: Send + 'static>(
 }
 
 /// Argon2id on a bounded blocking pool. Never call this while holding the database lock.
-pub async fn hash_password_async(password: String) -> Result<String, CryptoError> {
-    hash_job(move || hash_password(&password)).await?
+pub async fn hash_password_async(
+    client: HashClient,
+    password: String,
+) -> Result<String, CryptoError> {
+    hash_job(client, move || hash_password(&password)).await?
 }
 
 /// An error means the password was not checked; it is not a wrong password.
-pub async fn verify_password_async(password: String, stored: String) -> Result<bool, CryptoError> {
-    hash_job(move || verify_password(&password, &stored)).await
+pub async fn verify_password_async(
+    client: HashClient,
+    password: String,
+    stored: String,
+) -> Result<bool, CryptoError> {
+    hash_job(client, move || verify_password(&password, &stored)).await
 }
 
-pub async fn dummy_verify_async(password: String) -> Result<(), CryptoError> {
-    hash_job(move || dummy_verify(&password)).await
+pub async fn dummy_verify_async(client: HashClient, password: String) -> Result<(), CryptoError> {
+    hash_job(client, move || dummy_verify(&password)).await
 }

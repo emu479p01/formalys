@@ -2,7 +2,9 @@ use crate::{
     auth::{
         self, Caller,
         access::AccessIdentity,
-        cookie, crypto, oidc,
+        cookie,
+        crypto::{self, HashClient},
+        oidc,
         store::{self, SessionVia},
     },
     http::{
@@ -163,6 +165,7 @@ fn busy(_: crypto::CryptoError) -> ApiError {
 async fn setup_complete(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Source(source): Source,
     Json(body): Json<SetupComplete>,
 ) -> ApiResult<Response> {
     let email = crypto::normalize_email(&body.email)
@@ -241,7 +244,7 @@ async fn setup_complete(
         })
         .await;
     accepted?;
-    let password_hash = crypto::hash_password_async(body.password)
+    let password_hash = crypto::hash_password_async(HashClient::source(&source), body.password)
         .await
         .map_err(busy)?;
     let incoming = cookie::read_cookie(&headers, cookie::SESSION_COOKIE).map(str::to_string);
@@ -355,8 +358,8 @@ async fn login(
         })
         .await?;
     let (locked, source_wait, slow, account, hash) = lookup;
+    // No hashing: a refused source must not take capacity from anybody else.
     if locked || source_wait {
-        crypto::dummy_verify_async(password).await.map_err(busy)?;
         state
             .db({
                 let email = email.clone();
@@ -372,12 +375,13 @@ async fn login(
     if slow {
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
+    let client = HashClient::source(&source);
     let verified = if let Some(stored) = hash {
-        crypto::verify_password_async(password.clone(), stored)
+        crypto::verify_password_async(client, password.clone(), stored)
             .await
             .map_err(busy)?
     } else {
-        crypto::dummy_verify_async(password.clone())
+        crypto::dummy_verify_async(client, password.clone())
             .await
             .map_err(busy)?;
         false
@@ -988,6 +992,7 @@ struct AcceptInvite {
 async fn accept_invite(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Source(source): Source,
     Json(body): Json<AcceptInvite>,
 ) -> ApiResult<Response> {
     let email = crypto::normalize_email(&body.email)
@@ -1026,7 +1031,7 @@ async fn accept_invite(
             "The invite is not valid",
         ));
     }
-    let password_hash = crypto::hash_password_async(body.password)
+    let password_hash = crypto::hash_password_async(HashClient::source(&source), body.password)
         .await
         .map_err(busy)?;
     let incoming = cookie::read_cookie(&headers, cookie::SESSION_COOKIE).map(str::to_string);
@@ -1122,9 +1127,6 @@ async fn change_password(
         .await?;
     let (locked, stored) = lookup;
     if locked {
-        crypto::dummy_verify_async(body.current_password)
-            .await
-            .map_err(busy)?;
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "wrong_password",
@@ -1132,7 +1134,7 @@ async fn change_password(
         ));
     }
     let Some(stored) = stored else {
-        crypto::dummy_verify_async(body.current_password)
+        crypto::dummy_verify_async(HashClient::SignedIn(account_id), body.current_password)
             .await
             .map_err(busy)?;
         state
@@ -1157,7 +1159,8 @@ async fn change_password(
             "Current password is incorrect",
         ));
     };
-    if !crypto::verify_password_async(body.current_password, stored)
+    let client = HashClient::SignedIn(account_id);
+    if !crypto::verify_password_async(client.clone(), body.current_password, stored)
         .await
         .map_err(busy)?
     {
@@ -1192,7 +1195,7 @@ async fn change_password(
             }
         })
         .await?;
-    let password_hash = crypto::hash_password_async(body.new_password)
+    let password_hash = crypto::hash_password_async(client, body.new_password)
         .await
         .map_err(busy)?;
     let token = state
@@ -1695,13 +1698,11 @@ async fn start_link(
         .await?;
     let (locked, hash) = lookup;
     if locked {
-        crypto::dummy_verify_async(body.password)
-            .await
-            .map_err(busy)?;
         return Err(ApiError::unauthenticated());
     }
     let hash = hash.ok_or_else(ApiError::unauthenticated)?;
-    if !crypto::verify_password_async(body.password.clone(), hash)
+    let client = HashClient::SignedIn(caller.account_id);
+    if !crypto::verify_password_async(client, body.password.clone(), hash)
         .await
         .map_err(busy)?
     {
