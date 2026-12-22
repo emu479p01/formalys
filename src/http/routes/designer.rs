@@ -1232,8 +1232,8 @@ async fn create_artifact(
                 &db_state,
                 db,
                 &caller,
-                &kind,
-                &name,
+                kind,
+                name,
                 Some(&artifact_app(&artifact)),
                 &stored,
             )?;
