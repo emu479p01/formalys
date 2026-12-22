@@ -330,12 +330,45 @@
 
   // ---- load ----
   const loadErrors = [];
-  const fail = (kind, unit, label, error) =>
-    loadErrors.push({ kind, name: unit.name, error: `${label} '${unit.name}': ${error instanceof Error ? error.message : String(error)}` });
+  const fail = (kind, unit, label, error) => {
+    let message = error instanceof Error ? error.message : String(error);
+    if (program.authorizeCreate && !/^line \d+:/.test(message)) {
+      const match = error?.stack?.match(/<input>:(\d+)/);
+      const line = match ? Math.max(1, Number(match[1]) - 2) : 1;
+      message = `line ${line}: ${error instanceof SyntaxError ? 'Invalid JavaScript syntax' : 'Script initialization failed'}`;
+    }
+    loadErrors.push({ kind, name: unit.name, error: `${label} '${unit.name}': ${message}` });
+  };
+
+  // Product programs reject unsupported integrations at publication. Strip
+  // comments and quoted strings before scanning, preserving source line offsets.
+  function checkSource(unit) {
+    if (!program.authorizeCreate) return;
+    const tokens = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|[A-Za-z_$][\w$]*|[^\s]/g;
+]*|\/\*[\s\S]*?\*\/|"(?:\[\s\S]|[^"\])*"|'(?:\[\s\S]|[^'\])*'|[A-Za-z_$][\w$]*|[^\s]/g;
+    const source = Array.from(unit.code.matchAll(tokens)).filter(([text]) => !text.startsWith('//') && !text.startsWith('/*'));
+    const forbidden = new Set(['require', 'process', 'module', 'exports', 'import', 'fetch', 'XMLHttpRequest',
+      'WebSocket', 'fs', 'Buffer', 'setTimeout', 'setInterval', 'Intl', 'URL', 'TextEncoder',
+      'TextDecoder', 'structuredClone', 'crypto', 'eval', 'Function', 'globalThis']);
+    for (let i = 0; i < source.length; ++i) {
+      const { 0: token, index } = source[i];
+      const dot = source[i + 1]?.[0];
+      const property = source[i + 2]?.[0];
+      if (forbidden.has(token) || (token === 'kernel' && !(dot === '.' && ['actions', 'events', 'hooks'].includes(property)))) {
+        const line = unit.code.slice(0, index).split(/
+|
+|
+/).length;
+        const name = token === 'kernel' && dot === '.' ? `kernel.${property}` : token;
+        throw new ScriptUnsupportedError(`line ${line}: ${name} is not available in the isolated script runtime`);
+      }
+    }
+  }
 
   for (const script of program.scripts) {
     if (!script.code) continue;
     try {
+      checkSource(script);
       new Function('kernel', 'ValidationError', 'DataEventCancelled', script.code)(kernel, ValidationError, DataEventCancelled);
     } catch (error) {
       fail('script', script, 'Script', error);
@@ -347,11 +380,22 @@
     try {
       const mode = f.mode;
       const Constructor = mode === 'async' ? AsyncFunction : Function;
+      checkSource(f);
       const fn = new Constructor('ctx', 'args', 'kernel', 'services', f.code);
       let handler = (ctx, args, s) => fn(ctx, args, kernel, s);
       for (const extension of f.extensions) {
         if (!extension.code) continue;
-        const extensionFn = new Constructor('ctx', 'args', 'next', 'kernel', 'services', extension.code);
+        let extensionFn;
+        try {
+          checkSource(extension);
+          extensionFn = new Constructor('ctx', 'args', 'next', 'kernel', 'services', extension.code);
+        } catch (error) {
+          if (program.authorizeCreate) {
+            fail('functionExtension', extension, 'Function extension', error);
+            throw new ScriptUnsupportedError('Function extension did not compile');
+          }
+          throw error;
+        }
         const nextHandler = handler;
         const twice = () => new ValidationError(`Function extension '${extension.name}' called next() more than once`);
         const once = () => new ValidationError(`Function extension '${extension.name}' must call next() exactly once`);

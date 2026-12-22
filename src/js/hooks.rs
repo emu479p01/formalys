@@ -16,7 +16,7 @@ pub(crate) struct ScriptHooks<'a> {
 
 enum WorkerSource<'a> {
     Unloaded,
-    Owned(Option<Box<Worker>>),
+    Owned(Option<Box<worker::WorkerLease>>),
     Nested {
         worker: &'a mut Worker,
         target: Option<HookTarget<'a>>,
@@ -62,14 +62,14 @@ impl<'a> ScriptHooks<'a> {
             .map_err(|_| DataError::Internal)?;
         if matches!(*source, WorkerSource::Unloaded) {
             *source = WorkerSource::Owned(
-                worker::load(self.registry)
+                worker::load(self.registry, false)
                     .map_err(|_| DataError::Internal)?
                     .map(Box::new),
             );
         }
         let id = record.get("id").and_then(Value::as_i64);
         let (worker, handle) = match &mut *source {
-            WorkerSource::Owned(Some(worker)) => (worker.as_mut(), None),
+            WorkerSource::Owned(Some(worker)) => (&mut ***worker, None),
             WorkerSource::Owned(None) => return Ok(()),
             WorkerSource::Nested { worker, target } => {
                 let handle = target
