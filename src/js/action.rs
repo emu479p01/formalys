@@ -2,7 +2,11 @@ use super::{host_api::DataHost, worker};
 use crate::{
     access::{ActorVia, Environment, PolicyGrants, app_grant, eval, record_audit},
     auth::{Caller, SessionBinding, store},
-    data::{DataPolicy, FileRefs, NoFiles, live_registry, open_crypto},
+    data::DataError,
+    data::{
+        DataPolicy, FileRefs, NoFiles, live_registry, open_crypto,
+        secrets::{SecretScope, mask_text, mask_value},
+    },
     http::error::{ApiError, ApiResult},
     meta::Registry,
 };
@@ -10,6 +14,7 @@ use formalys_js::{Host, ScriptError, Worker};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 use std::{
+    cell::RefCell,
     collections::HashSet,
     path::{Path, PathBuf},
     sync::Arc,
@@ -78,6 +83,7 @@ impl Action {
             verified: &verified,
             connection: ActionConnection::Borrowed(db),
             level: 0,
+            disclosed: RefCell::new(Vec::new()),
         };
         self.invoke(&verified, &mut host).map(Prepared::Completed)
     }
@@ -120,9 +126,12 @@ impl Action {
         if !worker.actions().contains(&self.name) {
             return Err(ApiError::not_found());
         }
-        let result = worker
-            .invoke(host, &self.caller.email, &self.name, &self.args.to_string())
-            .map_err(|error| action_error(error, verified.owner))?;
+        let outcome = worker.invoke(host, &self.caller.email, &self.name, &self.args.to_string());
+        let disclosed = host.disclosed.borrow().clone();
+        let result = outcome.map_err(|mut error| {
+            error.message = mask_text(&error.message, &disclosed);
+            action_error(error, verified.owner)
+        })?;
         let db = host.connection.borrow()?;
         if !self.session.active(&db, self.caller.account_id) || revision(&db)? != verified.revision
         {
@@ -140,7 +149,13 @@ impl Action {
             )?;
         }
         match result.value {
-            Some(value) => serde_json::from_str(&value).map_err(|_| ApiError::internal()),
+            Some(value) => {
+                let mut value: Value =
+                    serde_json::from_str(&value).map_err(|_| ApiError::internal())?;
+                // Clear values read during this call never leave the server.
+                mask_value(&mut value, &disclosed);
+                Ok(value)
+            }
             None => Ok(json!({"ok": true})),
         }
     }
@@ -153,6 +168,7 @@ impl AsyncAction {
             verified: &self.verified,
             connection: ActionConnection::Idle(&self.database),
             level: 0,
+            disclosed: RefCell::new(Vec::new()),
         };
         self.action.invoke(&self.verified, &mut host)
     }
@@ -203,6 +219,8 @@ struct ActionHost<'a> {
     verified: &'a Authorized,
     connection: ActionConnection<'a>,
     level: u32,
+    /// Clear encrypted values this request handed to the function.
+    disclosed: RefCell<Vec<String>>,
 }
 
 impl ActionHost<'_> {
@@ -370,7 +388,18 @@ impl ActionHost<'_> {
             via: ActorVia::Script,
             grants: &grants,
         };
-        DataHost::new(db, registry, &policy, &crypto).call(worker, op, params)
+        // Grants are read on every host call, so a revocation applies to the next call.
+        let scope = SecretScope::load(
+            db,
+            registry,
+            self.action.caller.account_id,
+            &self.action.name,
+            &self.disclosed,
+        )
+        .map_err(|_| super::host_api::script_data_error(DataError::Internal))?;
+        DataHost::new(db, registry, &policy, &crypto)
+            .with_secrets(&scope)
+            .call(worker, op, params)
     }
 }
 
@@ -406,6 +435,9 @@ fn action_error(error: ScriptError, owner: bool) -> ApiError {
             "busy",
             "Script workers are busy",
         ),
+        "SecurityError" if owner && error.message != "Access denied" => {
+            ApiError::new(StatusCode::FORBIDDEN, "forbidden", error.message)
+        }
         "SecurityError" if owner => ApiError::forbidden(),
         "SecurityError" => ApiError::not_found(),
         "ValidationError" | "DataEventCancelled" => {
