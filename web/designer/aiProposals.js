@@ -14,6 +14,75 @@ import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 import { kindLabel } from './model.js';
 
+const SECURITY_ARTIFACT_KINDS = new Set(['privilege', 'duty', 'role']);
+const SENSITIVE_KEY_RE = /(permission|privilege|duty|duties|role|secret|encrypt|credential|password|token|key|auth|access|runas|timeout|exec|setting|security|grant|policy|scope|allowed)/i;
+
+export function isSensitiveDiffKey(kind, key) {
+  if (SECURITY_ARTIFACT_KINDS.has(String(kind || '').toLowerCase())) return true;
+  if (SENSITIVE_KEY_RE.test(String(key || ''))) return true;
+  return false;
+}
+
+export function formatDiffValue(val) {
+  if (val === undefined) return '—';
+  if (val === null) return 'null';
+  if (typeof val === 'string') return val;
+  if (typeof val === 'number' || typeof val === 'boolean') return String(val);
+  try {
+    return JSON.stringify(val, null, 2);
+  } catch {
+    return String(val);
+  }
+}
+
+function stableJson(val) {
+  if (val === undefined) return '__undefined__';
+  if (val === null || typeof val !== 'object') return JSON.stringify(val);
+  if (Array.isArray(val)) return `[${val.map(stableJson).join(',')}]`;
+  const keys = Object.keys(val).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableJson(val[k])}`).join(',')}}`;
+}
+
+export function diffArtifactProperties(before, after, kind = '') {
+  const b = before && typeof before === 'object' ? before : {};
+  const a = after && typeof after === 'object' ? after : {};
+  const keys = [...new Set([...Object.keys(b), ...Object.keys(a)])].sort();
+  const diffs = [];
+  for (const key of keys) {
+    const bv = Object.prototype.hasOwnProperty.call(b, key) ? b[key] : undefined;
+    const av = Object.prototype.hasOwnProperty.call(a, key) ? a[key] : undefined;
+    if (stableJson(bv) === stableJson(av)) continue;
+    diffs.push({
+      key,
+      before: bv,
+      after: av,
+      sensitive: isSensitiveDiffKey(kind, key),
+    });
+  }
+  return diffs;
+}
+
+export function hasPendingArtifactDiffs(proposal) {
+  if (!proposal || typeof proposal !== 'object') return false;
+  if (proposal.status !== 'pending') return true;
+  return Array.isArray(proposal.artifacts);
+}
+
+export function canApproveProposal(proposal) {
+  if (!proposal || typeof proposal !== 'object') return false;
+  if (proposal.status !== 'pending') return false;
+  if (!proposal.canApprove || proposal.stale) return false;
+  return Array.isArray(proposal.artifacts);
+}
+
+export function effectLabel(type, translate = t) {
+  if (type === 'orphan-table') return translate('ui.designer.review.effect.orphanTable');
+  if (type === 'create-table') return translate('ui.designer.review.effect.createTable');
+  if (type === 'add-field') return translate('ui.designer.review.effect.addField');
+  if (type === 'metadata-only') return translate('ui.designer.review.effect.metadataOnly');
+  return String(type || '');
+}
+
 export function proposalNeedsHighRiskConfirm(proposal) {
   if (!proposal || typeof proposal !== 'object') return false;
   const preview = proposal.preview && typeof proposal.preview === 'object' ? proposal.preview : {};
@@ -90,6 +159,100 @@ function renderDiffSection(preview) {
   ]);
 }
 
+function renderArtifactChangesSection(proposal) {
+  const isPending = proposal.status === 'pending';
+  const artifacts = Array.isArray(proposal.artifacts) ? proposal.artifacts : null;
+
+  if (artifacts !== null) {
+    if (artifacts.length === 0) return null;
+    return el('div', { className: 'review-section form-stack-tight', 'data-testid': 'ai-proposal-artifact-changes' }, [
+      el('h3', { className: 'review-subheading', text: t('ui.designer.aiProposals.artifactChangesHeading') }),
+      ...artifacts.map((entry) => {
+        const placement = [entry.app, entry.model].filter(Boolean).join(' / ') || '—';
+        const opClass = entry.op === 'delete'
+          ? 'badge badge-danger'
+          : entry.op === 'create'
+            ? 'badge badge-success'
+            : 'badge badge-owner';
+        const propDiffs = diffArtifactProperties(entry.before, entry.after, entry.kind);
+        const hasSensitive = propDiffs.some((d) => d.sensitive) || SECURITY_ARTIFACT_KINDS.has(String(entry.kind || '').toLowerCase());
+        return el('div', {
+          className: `form-stack-tight${hasSensitive ? ' high-risk-confirm-box' : ''}`,
+          'data-testid': `ai-proposal-artifact-${entry.kind}-${entry.name}`,
+        }, [
+          el('div', { className: 'row-actions' }, [
+            el('span', { className: opClass, text: opLabel(entry.op) }),
+            el('strong', { text: `${kindLabel(entry.kind, t)}: ` }),
+            el('span', { className: 'mono', text: String(entry.name || '') }),
+            el('span', { className: 'muted-text mono', text: `(${t('ui.designer.aiProposals.colPlacement')}: ${placement})` }),
+            hasSensitive
+              ? el('span', { className: 'badge badge-warning', text: t('ui.designer.aiProposals.sensitiveBadge') })
+              : null,
+          ]),
+          propDiffs.length > 0
+            ? el('div', { className: 'table-scroll' }, [
+                el('table', { className: 'data-table responsive-table' }, [
+                  el('thead', null, el('tr', null, [
+                    el('th', { text: t('ui.designer.aiProposals.colProperty') }),
+                    el('th', { text: t('ui.designer.aiProposals.colBefore') }),
+                    el('th', { text: t('ui.designer.aiProposals.colAfter') }),
+                  ])),
+                  el('tbody', null, propDiffs.map((d) => el('tr', {
+                    className: d.sensitive ? 'is-selected' : '',
+                  }, [
+                    el('td', { 'data-label': t('ui.designer.aiProposals.colProperty') }, [
+                      el('span', { className: 'mono', text: d.key }),
+                      d.sensitive ? ' ' : null,
+                      d.sensitive
+                        ? el('span', { className: 'badge badge-warning', text: t('ui.designer.aiProposals.sensitiveBadge') })
+                        : null,
+                    ]),
+                    el('td', { 'data-label': t('ui.designer.aiProposals.colBefore') },
+                      el('pre', { className: 'code-preview' }, el('code', { text: formatDiffValue(d.before) })),
+                    ),
+                    el('td', { 'data-label': t('ui.designer.aiProposals.colAfter') },
+                      el('pre', { className: 'code-preview' }, el('code', { text: formatDiffValue(d.after) })),
+                    ),
+                  ]))),
+                ]),
+              ])
+            : el('p', { className: 'muted-text', text: t('ui.designer.aiProposals.noPropertyDiff') }),
+        ]);
+      }),
+    ]);
+  }
+
+  if (isPending) {
+    return el('div', { className: 'review-section', 'data-testid': 'ai-proposal-artifacts-missing' }, [
+      renderBanner({ type: 'warning', text: t('ui.designer.aiProposals.artifactsMissingPending') }),
+    ]);
+  }
+
+  // Reviewed proposal without computed live artifacts: show submitted changeSet.operations.
+  const ops = Array.isArray(proposal.changeSet?.operations) ? proposal.changeSet.operations : [];
+  if (ops.length === 0) return null;
+  return el('div', { className: 'review-section form-stack-tight', 'data-testid': 'ai-proposal-submitted-ops' }, [
+    el('h3', { className: 'review-subheading', text: t('ui.designer.aiProposals.submittedOpsHeading') }),
+    ...ops.map((op) => {
+      const art = op?.artifact && typeof op.artifact === 'object' ? op.artifact : null;
+      const placement = art ? ([art.app, art.model].filter(Boolean).join(' / ') || '—') : '—';
+      const opKind = op?.op === 'delete' ? 'delete' : 'update';
+      const opClass = opKind === 'delete' ? 'badge badge-danger' : 'badge badge-owner';
+      return el('div', { className: 'form-stack-tight' }, [
+        el('div', { className: 'row-actions' }, [
+          el('span', { className: opClass, text: String(op?.op || '') }),
+          el('strong', { text: `${kindLabel(op?.kind, t)}: ` }),
+          el('span', { className: 'mono', text: String(op?.name || '') }),
+          el('span', { className: 'muted-text mono', text: `(${t('ui.designer.aiProposals.colPlacement')}: ${placement})` }),
+        ]),
+        art
+          ? el('pre', { className: 'code-preview' }, el('code', { text: formatDiffValue(art) }))
+          : null,
+      ]);
+    }),
+  ]);
+}
+
 function renderWarningsAndEffects(preview) {
   const warnings = Array.isArray(preview?.warnings) ? preview.warnings : [];
   const effects = Array.isArray(preview?.schemaEffects) ? preview.schemaEffects : [];
@@ -117,7 +280,7 @@ function renderWarningsAndEffects(preview) {
           el('li', { className: 'review-list-row' }, [
             el('span', {
               className: eff?.type === 'orphan-table' ? 'badge badge-danger' : 'badge badge-owner',
-              text: String(eff?.type || ''),
+              text: effectLabel(eff?.type, t),
             }),
             el('span', { className: 'mono', text: String(eff?.target || '') }),
           ]),
@@ -168,6 +331,7 @@ export function renderAiProposalsView({ store, notify, reloadMetadata, readOnly 
   let loading = true;
   let loadError = null;
   let busy = false;
+  let focusDetailHeading = false;
 
   const root = el('div', { className: 'form-stack', 'data-testid': 'designer-ai-proposals-view' });
 
@@ -205,6 +369,8 @@ export function renderAiProposalsView({ store, notify, reloadMetadata, readOnly 
     const preview = proposal.preview && typeof proposal.preview === 'object' ? proposal.preview : {};
     const changeSet = proposal.changeSet && typeof proposal.changeSet === 'object' ? proposal.changeSet : {};
     const isPending = proposal.status === 'pending';
+    const hasArtifactsForApproval = hasPendingArtifactDiffs(proposal);
+    const approveAllowed = canApproveProposal(proposal);
     const needsHighRisk = proposalNeedsHighRiskConfirm(proposal);
     const deletable = canDeleteProposal(proposal);
 
@@ -220,12 +386,28 @@ export function renderAiProposalsView({ store, notify, reloadMetadata, readOnly 
       text: t('ui.designer.aiProposals.approveBtn'),
     });
 
-    const syncApproveState = () => {
-      if (busy || !isPending || !proposal.canApprove || proposal.stale) {
-        approveBtn.disabled = true;
-        return;
-      }
-      approveBtn.disabled = !confirmChecked || (needsHighRisk && !highRiskChecked);
+    const rejectBtn = el('button', {
+      type: 'button',
+      className: 'btn btn-danger btn-sm',
+      disabled: busy || !isPending,
+      'data-testid': 'ai-proposal-reject-btn',
+      text: t('ui.designer.aiProposals.rejectBtn'),
+    });
+
+    const deleteBtn = deletable
+      ? el('button', {
+          type: 'button',
+          className: 'btn btn-sm',
+          disabled: busy,
+          'data-testid': 'ai-proposal-delete-btn',
+          text: t('ui.common.delete'),
+        })
+      : null;
+
+    const syncActionState = () => {
+      approveBtn.disabled = busy || !approveAllowed || !confirmChecked || (needsHighRisk && !highRiskChecked);
+      rejectBtn.disabled = busy || !isPending;
+      if (deleteBtn) deleteBtn.disabled = busy;
     };
 
     approveBtn.addEventListener('click', async () => {
@@ -233,9 +415,9 @@ export function renderAiProposalsView({ store, notify, reloadMetadata, readOnly 
         confirmation: confirmChecked,
         confirmHighRisk: highRiskChecked,
       });
-      if (!payload) return;
+      if (!payload || !approveAllowed) return;
       busy = true;
-      syncApproveState();
+      syncActionState();
       clearNode(errHost);
       try {
         await api.post(`/api/designer/ai-proposals/${encodeURIComponent(proposal.id)}/approve`, payload);
@@ -246,6 +428,8 @@ export function renderAiProposalsView({ store, notify, reloadMetadata, readOnly 
         if (typeof reloadMetadata === 'function') {
           try { await reloadMetadata(); } catch { /* ignore */ }
         }
+        // Clear busy BEFORE reloading/re-rendering so freshly rendered actions are enabled.
+        busy = false;
         await load();
       } catch (err) {
         errHost.appendChild(
@@ -253,30 +437,56 @@ export function renderAiProposalsView({ store, notify, reloadMetadata, readOnly 
         );
       } finally {
         busy = false;
-        syncApproveState();
+        syncActionState();
       }
     });
 
-    const rejectBtn = el('button', {
-      type: 'button',
-      className: 'btn btn-danger btn-sm',
-      disabled: busy || !isPending,
-      'data-testid': 'ai-proposal-reject-btn',
-      text: t('ui.designer.aiProposals.rejectBtn'),
-      onClick: async () => {
+    rejectBtn.addEventListener('click', async () => {
+      const ok = await confirmDialog({
+        title: t('ui.designer.aiProposals.rejectBtn'),
+        message: t('ui.designer.aiProposals.rejectConfirm'),
+        confirmLabel: t('ui.designer.aiProposals.rejectBtn'),
+        cancelLabel: t('ui.common.cancel'),
+        danger: true,
+      });
+      if (!ok) return;
+      busy = true;
+      syncActionState();
+      clearNode(errHost);
+      try {
+        await api.post(`/api/designer/ai-proposals/${encodeURIComponent(proposal.id)}/reject`, {});
+        notify('success', t('ui.designer.aiProposals.rejectedNotice'));
+        // Clear busy BEFORE reloading/re-rendering so the Delete button is immediately enabled.
+        busy = false;
+        await load();
+      } catch (err) {
+        errHost.appendChild(
+          renderBanner({ type: 'error', text: err instanceof ApiError ? err.message : String(err) }),
+        );
+      } finally {
+        busy = false;
+        syncActionState();
+      }
+    });
+
+    if (deleteBtn) {
+      deleteBtn.addEventListener('click', async () => {
         const ok = await confirmDialog({
-          title: t('ui.designer.aiProposals.rejectBtn'),
-          message: t('ui.designer.aiProposals.rejectConfirm'),
-          confirmLabel: t('ui.designer.aiProposals.rejectBtn'),
+          title: t('ui.common.delete'),
+          message: t('ui.designer.aiProposals.deleteConfirm'),
+          confirmLabel: t('ui.common.delete'),
           cancelLabel: t('ui.common.cancel'),
           danger: true,
         });
         if (!ok) return;
         busy = true;
+        syncActionState();
         clearNode(errHost);
         try {
-          await api.post(`/api/designer/ai-proposals/${encodeURIComponent(proposal.id)}/reject`, {});
-          notify('success', t('ui.designer.aiProposals.rejectedNotice'));
+          await api.delete(`/api/designer/ai-proposals/${encodeURIComponent(proposal.id)}`);
+          notify('success', t('ui.designer.aiProposals.deletedNotice'));
+          // Clear busy BEFORE reloading/re-rendering so actions on the next proposal are enabled.
+          busy = false;
           await load();
         } catch (err) {
           errHost.appendChild(
@@ -284,44 +494,12 @@ export function renderAiProposalsView({ store, notify, reloadMetadata, readOnly 
           );
         } finally {
           busy = false;
+          syncActionState();
         }
-      },
-    });
+      });
+    }
 
-    const deleteBtn = deletable
-      ? el('button', {
-          type: 'button',
-          className: 'btn btn-sm',
-          disabled: busy,
-          'data-testid': 'ai-proposal-delete-btn',
-          text: t('ui.common.delete'),
-          onClick: async () => {
-            const ok = await confirmDialog({
-              title: t('ui.common.delete'),
-              message: t('ui.designer.aiProposals.deleteConfirm'),
-              confirmLabel: t('ui.common.delete'),
-              cancelLabel: t('ui.common.cancel'),
-              danger: true,
-            });
-            if (!ok) return;
-            busy = true;
-            clearNode(errHost);
-            try {
-              await api.delete(`/api/designer/ai-proposals/${encodeURIComponent(proposal.id)}`);
-              notify('success', t('ui.designer.aiProposals.deletedNotice'));
-              await load();
-            } catch (err) {
-              errHost.appendChild(
-                renderBanner({ type: 'error', text: err instanceof ApiError ? err.message : String(err) }),
-              );
-            } finally {
-              busy = false;
-            }
-          },
-        })
-      : null;
-
-    const confirmControls = isPending && proposal.canApprove && !proposal.stale
+    const confirmControls = isPending && proposal.canApprove && !proposal.stale && hasArtifactsForApproval
       ? el('div', { className: 'form-stack-tight' }, [
           el('label', { className: 'checkbox-row' }, [
             el('input', {
@@ -329,7 +507,7 @@ export function renderAiProposalsView({ store, notify, reloadMetadata, readOnly 
               'data-testid': 'ai-proposal-confirm-check',
               onChange: (ev) => {
                 confirmChecked = Boolean(ev.currentTarget.checked);
-                syncApproveState();
+                syncActionState();
               },
             }),
             t('ui.designer.aiProposals.confirmCheck'),
@@ -341,7 +519,7 @@ export function renderAiProposalsView({ store, notify, reloadMetadata, readOnly 
                   'data-testid': 'ai-proposal-high-risk-check',
                   onChange: (ev) => {
                     highRiskChecked = Boolean(ev.currentTarget.checked);
-                    syncApproveState();
+                    syncActionState();
                   },
                 }),
                 t('ui.designer.review.highRiskCheck'),
@@ -361,11 +539,21 @@ export function renderAiProposalsView({ store, notify, reloadMetadata, readOnly 
       );
     }
 
+    const detailHeading = el('h2', {
+      className: 'card-title',
+      tabindex: '-1',
+      'data-testid': 'ai-proposal-detail-heading',
+      text: String(changeSet.description || proposal.tokenName || proposal.id),
+    });
+
     return el('section', { className: 'card form-stack', 'data-testid': `ai-proposal-detail-${proposal.id}` }, [
       el('div', { className: 'page-header' }, [
         el('div', null, [
+          changeSet.description
+            ? el('p', { className: 'page-eyebrow', text: t('ui.designer.aiProposals.aiDescriptionLabel') })
+            : null,
           el('div', { className: 'row-actions' }, [
-            el('h2', { className: 'card-title', text: String(changeSet.description || proposal.tokenName || proposal.id) }),
+            detailHeading,
             el('span', { className: st.cls, text: st.text }),
             proposal.stale
               ? el('span', { className: 'badge badge-danger', text: t('ui.designer.aiProposals.staleBadge') })
@@ -382,6 +570,7 @@ export function renderAiProposalsView({ store, notify, reloadMetadata, readOnly 
         ? renderBanner({ type: 'info', text: t('ui.designer.aiProposals.cannotApproveNotice') })
         : null,
       renderDiffSection(preview),
+      renderArtifactChangesSection(proposal),
       ...renderWarningsAndEffects(preview),
       renderCodeChanges(proposal.executableChanges),
       confirmControls,
@@ -474,6 +663,7 @@ export function renderAiProposalsView({ store, notify, reloadMetadata, readOnly 
                   text: summary,
                   onClick: () => {
                     selectedId = p.id;
+                    focusDetailHeading = true;
                     render();
                   },
                 }),
@@ -497,6 +687,13 @@ export function renderAiProposalsView({ store, notify, reloadMetadata, readOnly 
     root.appendChild(listCard);
     const activeProposal = proposals.find((p) => p.id === selectedId) || proposals[0];
     root.appendChild(renderDetail(activeProposal));
+    if (focusDetailHeading) {
+      focusDetailHeading = false;
+      const heading = root.querySelector('[data-testid="ai-proposal-detail-heading"]');
+      if (heading && typeof heading.focus === 'function') {
+        heading.focus();
+      }
+    }
   }
 
   void load();
