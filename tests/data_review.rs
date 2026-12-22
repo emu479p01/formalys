@@ -1743,4 +1743,58 @@ async fn r4c_malformed_record_id_is_audited_for_refused_callers() {
     assert_eq!(denied, 3);
 }
 
+#[tokio::test]
+async fn r4e_draft_retry_after_the_saved_record_is_deleted_is_a_conflict() {
+    let h = harness();
+    seed(
+        &h,
+        &[
+            json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
+            json!({"kind":"table","name":"SALES_Flag","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"label","type":"string"}]}),
+        ],
+    )
+    .await;
+    let (_, draft) = send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Flag/drafts",
+        Some(owner()),
+        Some(json!({"label":"A"})),
+    )
+    .await;
+    let token = draft["token"].as_str().unwrap().to_string();
+    let (status, saved) = send(
+        &h.app,
+        "POST",
+        &format!("/api/data/SALES_Flag/drafts/{token}/save"),
+        Some(owner()),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{saved}");
+    let id = saved["id"].as_i64().unwrap();
+    let (status, body) = send(
+        &h.app,
+        "DELETE",
+        &format!("/api/data/SALES_Flag/{id}"),
+        Some(owner()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, retry) = send(
+        &h.app,
+        "POST",
+        &format!("/api/data/SALES_Flag/drafts/{token}/save"),
+        Some(owner()),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{retry}");
+    assert_eq!(
+        retry["error"],
+        "The saved draft record is no longer available."
+    );
+}
+
 fn _keep(_: OwnerOnlyGrants) {}

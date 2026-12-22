@@ -85,7 +85,12 @@ impl<'a> Engine<'a> {
             ));
         }
         if let Some(id) = record_id {
-            return self.get(table, id);
+            return match self.get(table, id) {
+                Err(DataError::NotFound) => Err(DataError::Conflict(
+                    "The saved draft record is no longer available.".into(),
+                )),
+                other => other,
+            };
         }
         if revision != self.registry.revision() {
             return Err(DataError::Conflict(
