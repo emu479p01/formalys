@@ -175,7 +175,8 @@ export async function openChangeReviewModal({
   onReloadServer = null,
   onClosed = null,
 }) {
-  let currentBaseRevision = baseRevision || store.revision;
+  const originalBaseRevision = baseRevision || store.revision;
+  let currentBaseRevision = originalBaseRevision;
   let activeOperations = JSON.parse(JSON.stringify(operations));
   let preview = null;
   let validationErr = null;
@@ -480,8 +481,7 @@ export async function openChangeReviewModal({
           'data-testid': 'btn-revalidate-expired',
           text: t('ui.designer.review.revalidateBtn'),
           onClick: async () => {
-            const snap = await store.snapshot().catch(() => null);
-            await runValidate(snap?.revision || currentBaseRevision);
+            await runValidate(originalBaseRevision);
           },
         }),
       );

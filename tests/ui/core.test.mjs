@@ -40,7 +40,7 @@ import {
   prepareArtifactForSave,
   buildWizardArtifacts,
 } from '../../web/designer/model.js';
-import { diffArtifactFields, buildMergedArtifact } from '../../web/designer/changeFlow.js';
+import { diffArtifactFields, buildMergedArtifact, openChangeReviewModal } from '../../web/designer/changeFlow.js';
 import { flattenAnyOfBranches, detectMatchingBranch, renderSchemaEditor } from '../../web/designer/schemaEditor.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -64,22 +64,90 @@ function installMinimalDom() {
     }
     setAttribute(k, v) { this.attributes.set(k, String(v)); }
     getAttribute(k) { return this.attributes.get(k) ?? null; }
+    hasAttribute(k) { return this.attributes.has(k); }
+    removeAttribute(k) { this.attributes.delete(k); }
     addEventListener(evt, fn) {
       if (!this.listeners.has(evt)) this.listeners.set(evt, []);
       this.listeners.get(evt).push(fn);
     }
-    dispatch(evt) {
-      for (const fn of this.listeners.get(evt) || []) fn({ target: this, preventDefault() {}, stopPropagation() {} });
+    removeEventListener(evt, fn) {
+      const list = this.listeners.get(evt);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    }
+    dispatch(evt, extra = {}) {
+      const event = { target: this, preventDefault() {}, stopPropagation() {}, ...extra };
+      for (const fn of [...(this.listeners.get(evt) || [])]) fn(event);
     }
     appendChild(child) {
-      if (child && typeof child === 'object') child.parentNode = this;
+      if (child && typeof child === 'object') {
+        if (child.parentNode && typeof child.parentNode.removeChild === 'function') {
+          child.parentNode.removeChild(child);
+        }
+        child.parentNode = this;
+      }
       this.children.push(child);
       return child;
     }
+    removeChild(child) {
+      const idx = this.children.indexOf(child);
+      if (idx >= 0) {
+        this.children.splice(idx, 1);
+        if (child && typeof child === 'object') child.parentNode = null;
+      }
+      return child;
+    }
+    remove() {
+      if (this.parentNode && typeof this.parentNode.removeChild === 'function') {
+        this.parentNode.removeChild(this);
+      }
+    }
     replaceChildren(...nodes) {
+      for (const c of this.children) {
+        if (c && typeof c === 'object') c.parentNode = null;
+      }
       this.children = [];
       for (const n of nodes) this.appendChild(n);
     }
+    get firstChild() { return this.children[0] ?? null; }
+    get childNodes() { return this.children; }
+    get lastElementChild() { return this.children[this.children.length - 1] ?? null; }
+    contains(target) {
+      if (this === target) return true;
+      for (const c of this.children) {
+        if (c && typeof c.contains === 'function' && c.contains(target)) return true;
+      }
+      return false;
+    }
+    focus() {
+      if (globalThis.document) globalThis.document.activeElement = this;
+    }
+    matchesSelector(sel) {
+      if (!sel) return false;
+      const parts = sel.split(',').map((s) => s.trim());
+      return parts.some((p) => {
+        if (p.startsWith('#')) return this.id === p.slice(1);
+        if (p.startsWith('.')) return (this.className || '').split(/\s+/).includes(p.slice(1));
+        if (p.startsWith('[') && p.endsWith(']')) {
+          const inner = p.slice(1, -1);
+          const eq = inner.indexOf('=');
+          if (eq >= 0) {
+            const k = inner.slice(0, eq).trim();
+            const v = inner.slice(eq + 1).trim().replace(/^["']|["']$/g, '');
+            return this.getAttribute(k) === v;
+          }
+          return this.hasAttribute(inner);
+        }
+        return this.tagName === p.toUpperCase();
+      });
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      this.findAll((n) => n !== this && typeof n.matchesSelector === 'function' && n.matchesSelector(sel), out);
+      return out;
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] ?? null; }
     findAll(pred, out = []) {
       if (pred(this)) out.push(this);
       for (const c of this.children) {
@@ -87,13 +155,53 @@ function installMinimalDom() {
       }
       return out;
     }
+    get classList() {
+      const self = this;
+      const list = () => (self.className || '').split(/\s+/).filter(Boolean);
+      return {
+        add(...cls) { const s = new Set(list()); cls.forEach((c) => c && s.add(c)); self.className = [...s].join(' '); },
+        remove(...cls) { const s = new Set(list()); cls.forEach((c) => s.delete(c)); self.className = [...s].join(' '); },
+        contains(c) { return list().includes(c); },
+        toggle(c, force) {
+          const s = new Set(list());
+          const on = force === undefined ? !s.has(c) : Boolean(force);
+          if (on) s.add(c); else s.delete(c);
+          self.className = [...s].join(' ');
+          return on;
+        },
+      };
+    }
   }
   const prevDoc = globalThis.document;
+  const body = new FakeNode('body');
+  const modalRoot = new FakeNode('div');
+  modalRoot.id = 'modal-root';
+  body.appendChild(modalRoot);
+  const docListeners = new Map();
   globalThis.document = {
     documentElement: { lang: 'en' },
+    body,
+    activeElement: body,
     createElement: (tag) => new FakeNode(tag),
     createTextNode: (txt) => ({ nodeType: 3, textContent: String(txt) }),
-    getElementById: () => null,
+    getElementById: (id) => (id === 'modal-root' ? modalRoot : body.findAll((n) => n.id === id)[0] ?? null),
+    querySelector: (sel) => body.querySelector(sel),
+    querySelectorAll: (sel) => body.querySelectorAll(sel),
+    addEventListener: (evt, fn) => {
+      if (!docListeners.has(evt)) docListeners.set(evt, []);
+      docListeners.get(evt).push(fn);
+    },
+    removeEventListener: (evt, fn) => {
+      const list = docListeners.get(evt);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    },
+    dispatchEvent: (evt) => {
+      for (const fn of [...(docListeners.get(evt.type) || [])]) fn(evt);
+    },
+    _docListeners: docListeners,
+    _modalRoot: modalRoot,
   };
   return () => { globalThis.document = prevDoc; };
 }
@@ -676,6 +784,85 @@ test('P12 #2: property test — opening/saving parity fixtures and complex artif
     margin0.dispatch('input');
     assert.deepEqual(repDraft.page.margins, [25, 12, 15, 12]);
     assert.equal(typeof repDraft.page.margins[0], 'number');
+  } finally {
+    restoreDom();
+  }
+});
+
+test('Finding 1: revalidate after preview expiry uses ORIGINAL baseRevision and opens conflict screen on mismatch (upsert + delete)', async () => {
+  const restoreDom = installMinimalDom();
+  try {
+    setLocale('en');
+    const seenRevs = [];
+    let applyCount = 0;
+    const serverArt = {
+      kind: 'table',
+      name: 'SALES_Order',
+      app: 'sales',
+      model: 'core',
+      layer: 'DEV',
+      label: 'B concurrent label',
+    };
+    const store = {
+      revision: 'rev-1',
+      async validateChangeSet(payload) {
+        seenRevs.push(payload.baseRevision);
+        if (payload.baseRevision === 'rev-1' && seenRevs.length === 1) {
+          return { previewId: 'pv-1', valid: true, diff: [{ op: 'update', kind: 'table', name: 'SALES_Order' }], schemaEffects: [] };
+        }
+        if (payload.baseRevision === 'rev-1') {
+          throw new ApiError(409, 'stale_revision', 'Stale');
+        }
+        throw new Error(`Unexpected newer revision submitted: ${payload.baseRevision}`);
+      },
+      async applyChangeSet() {
+        applyCount += 1;
+        throw new ApiError(410, 'preview_expired', 'Expired');
+      },
+      async snapshot() {
+        return { revision: 'rev-2', artifacts: [serverArt] };
+      },
+      rememberOrphansFromEffects() {},
+    };
+
+    // Case A: upsert edit
+    await openChangeReviewModal({
+      store,
+      baseRevision: 'rev-1',
+      description: 'Edit label',
+      operations: [{ op: 'upsert', kind: 'table', name: 'SALES_Order', artifact: { ...serverArt, label: 'A draft label' } }],
+    });
+    const applyBtn = document._modalRoot.querySelector('[data-testid="btn-confirm-apply"]');
+    assert.ok(applyBtn);
+    applyBtn.dispatch('click');
+    await new Promise((r) => setTimeout(r, 10));
+
+    const revalBtn = document._modalRoot.querySelector('[data-testid="btn-revalidate-expired"]');
+    assert.ok(revalBtn, 'expired banner must offer revalidate button');
+    revalBtn.dispatch('click');
+    await new Promise((r) => setTimeout(r, 10));
+
+    assert.deepEqual(seenRevs, ['rev-1', 'rev-1'], 'revalidate must send ORIGINAL baseRevision, never rev-2');
+    assert.equal(applyCount, 1);
+    assert.ok(document._modalRoot.querySelector('[data-testid="stale-revision-compare"]'), 'must open conflict screen on revision mismatch');
+    assert.ok(document._modalRoot.querySelector('[data-testid="stale-merge-table"]'), 'must show field-by-field merge for upsert conflict');
+
+    // Case B: delete operation when server item changed
+    seenRevs.length = 0;
+    applyCount = 0;
+    document._modalRoot.replaceChildren();
+    await openChangeReviewModal({
+      store,
+      baseRevision: 'rev-1',
+      description: 'Delete table',
+      operations: [{ op: 'delete', kind: 'table', name: 'SALES_Order' }],
+    });
+    document._modalRoot.querySelector('[data-testid="btn-confirm-apply"]').dispatch('click');
+    await new Promise((r) => setTimeout(r, 10));
+    document._modalRoot.querySelector('[data-testid="btn-revalidate-expired"]').dispatch('click');
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(seenRevs, ['rev-1', 'rev-1'], 'delete revalidate must send ORIGINAL baseRevision');
+    assert.ok(document._modalRoot.querySelector('[data-testid="stale-revision-compare"]'), 'delete conflict must show changed server item');
   } finally {
     restoreDom();
   }
