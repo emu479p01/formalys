@@ -26,6 +26,34 @@ cleanup() {
 }
 trap cleanup EXIT
 
+limited_email="bob.limited@example.test"
+limited_password="limited-password-test"
+
+# A second account made through the real invite flow. It is not an owner, so
+# /api/me reports no invite capability and owner-only routes refuse it. This
+# branch has no app records or roles yet, so the test cannot check those.
+# Prints the account ID from /api/me.
+check_limited_account() {
+  local cookies=$1 cacert=$2 label=$3 code id
+  code=$(p2_curl "$FORMALYS_ORIGIN" "$cacert" -b "$cookies" -o "$work/limited-me.json" -w '%{http_code}' \
+    "$FORMALYS_ORIGIN/api/me")
+  [[ $code == 200 ]] || p2_die "$label: limited account session failed ($code)"
+  id=$(python3 - "$work/limited-me.json" "$limited_email" <<'PY' || p2_die "$label: limited account has the wrong access"
+import json, sys
+me = json.load(open(sys.argv[1]))
+assert me["email"] == sys.argv[2]
+assert me["isMasterAdmin"] is False
+assert me["capabilities"] == {"invite": False, "transferOwner": False}
+print(me["id"])
+PY
+)
+  code=$(p2_curl "$FORMALYS_ORIGIN" "$cacert" -b "$cookies" -o /dev/null -w '%{http_code}' \
+    -H 'Content-Type: application/json' -H "Origin: $FORMALYS_ORIGIN" \
+    --data '{"email":"carol.other@example.test"}' "$FORMALYS_ORIGIN/api/invites")
+  [[ $code == 403 ]] || p2_die "$label: limited account could invite someone ($code)"
+  printf '%s\n' "$id"
+}
+
 pkg="$work/kit-test"
 mkdir -- "$pkg"
 install -m 0755 "$repo/deploy/home/formalys-home" "$pkg/formalys-home"
@@ -62,12 +90,32 @@ code=$(p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" \
   --data '{"email":"alice.owner@example.test","password":"owner-password-test"}' \
   "$FORMALYS_ORIGIN/api/login")
 [[ $code == 200 ]] || p2_die "source owner sign-in failed"
+code=$(p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" -b "$work/old-cookies" \
+  -o "$work/owner-me.json" -w '%{http_code}' "$FORMALYS_ORIGIN/api/me")
+[[ $code == 200 ]] || p2_die "source owner session failed ($code)"
+python3 -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1]))["capabilities"]["invite"] is True else 1)' \
+  "$work/owner-me.json" || p2_die "owner does not have the invite capability"
+code=$(p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" -b "$work/old-cookies" \
+  -o "$work/invite.json" -w '%{http_code}' \
+  -H 'Content-Type: application/json' -H "Origin: $FORMALYS_ORIGIN" \
+  --data "{\"email\":\"$limited_email\"}" "$FORMALYS_ORIGIN/api/invites")
+[[ $code == 200 ]] || p2_die "owner could not invite a second account ($code)"
+invite_token=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["token"])' "$work/invite.json")
+code=$(p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" -c "$work/limited-cookies" \
+  -o /dev/null -w '%{http_code}' \
+  -H 'Content-Type: application/json' -H "Origin: $FORMALYS_ORIGIN" \
+  --data "$(python3 -c 'import json,sys; print(json.dumps({"token": sys.argv[1], "email": sys.argv[2], "password": sys.argv[3]}))' \
+    "$invite_token" "$limited_email" "$limited_password")" \
+  "$FORMALYS_ORIGIN/api/invites/accept")
+[[ $code == 200 ]] || p2_die "invited account could not accept its invite ($code)"
+source_limited_id=$(check_limited_account "$work/limited-cookies" "$FORMALYS_HOME/tls/ca.crt" "source")
+p2_pass "owner invited a second account; it has limited access on the source"
 "$pkg/formalys-home" stop >/dev/null
 started=0
 python3 - "$FORMALYS_HOME/web.db" "$work/encrypted-field" <<'PY'
 import sqlite3,sys
 db=sqlite3.connect(sys.argv[1])
-assert db.execute("SELECT count(*) FROM FW_Session").fetchone() == (1,)
+assert db.execute("SELECT count(*) FROM FW_Session").fetchone()[0] >= 1
 db.execute("CREATE TABLE recovery_test_orders(id INTEGER PRIMARY KEY, note BLOB)")
 db.execute("CREATE TABLE recovery_test_history(order_id INTEGER, status TEXT)")
 with open(sys.argv[2], "rb") as note:
@@ -199,6 +247,16 @@ p2_pass "key-import refused once an instance exists"
 [[ $(stat -c '%a' "$machine_b/files/note-test") == 600 ]] || p2_die "restored attachment is not private"
 [[ $(stat -c '%a' "$machine_b/web.db") == 600 ]] || p2_die "restored DB is not private"
 [[ $(cat "$machine_b/files/note-test") == payload-test ]] || p2_die "restored attachment differs"
+# Modes of the key, key ID, config and TLS key, and of the directories that hold them,
+# on the source and on the restored machine.
+for file_path in encryption.key encryption.key-id config tls/server.key; do
+  [[ $(stat -c '%a' "$source_state/$file_path") == 600 ]] || p2_die "source $file_path is not 0600"
+  [[ $(stat -c '%a' "$machine_b/$file_path") == 600 ]] || p2_die "restored $file_path is not 0600"
+done
+for dir_path in "$source_state" "$source_state/tls" "$machine_b" "$machine_b/tls"; do
+  [[ $(stat -c '%a' "$dir_path") == 700 ]] || p2_die "$dir_path is not 0700"
+done
+p2_pass "restored key, key ID, config, TLS key and directories keep private modes"
 ! cmp -s "$source_state/tls/ca.crt" "$machine_b/tls/ca.crt" || p2_die "old CA reused"
 python3 - "$machine_b/web.db" "$work/restored-encrypted-field" <<'PY'
 import sqlite3, sys
@@ -222,6 +280,15 @@ code=$(p2_curl "$FORMALYS_ORIGIN" "$machine_b/tls/ca.crt" \
   -b "$work/cookies" -o "$work/me.json" -w '%{http_code}' \
   "$FORMALYS_ORIGIN/api/me")
 [[ $code == 200 ]] || p2_die "restored owner session failed ($code)"
+code=$(p2_curl "$FORMALYS_ORIGIN" "$machine_b/tls/ca.crt" -c "$work/limited-restored-cookies" \
+  -o /dev/null -w '%{http_code}' \
+  -H 'Content-Type: application/json' -H "Origin: $FORMALYS_ORIGIN" \
+  --data "{\"email\":\"$limited_email\",\"password\":\"$limited_password\"}" \
+  "$FORMALYS_ORIGIN/api/login")
+[[ $code == 200 ]] || p2_die "restored limited account sign-in failed ($code)"
+restored_limited_id=$(check_limited_account "$work/limited-restored-cookies" "$machine_b/tls/ca.crt" "restored")
+[[ $restored_limited_id == "$source_limited_id" ]] || p2_die "restored limited account has a different ID"
+p2_pass "restored limited account keeps its access and is still refused owner routes"
 code=$(p2_curl "$FORMALYS_ORIGIN" "$machine_b/tls/ca.crt" \
   -o "$work/oidc.json" -w '%{http_code}' \
   "$FORMALYS_ORIGIN/api/auth/oidc/start")
