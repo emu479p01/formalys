@@ -809,7 +809,8 @@ fn finding2_key_id_is_derived_from_the_key() {
 
 #[test]
 fn finding2_wrong_key_permissions_and_symlink_are_refused() {
-    let dir = std::env::temp_dir().join(format!("formalys-key2-{:032x}", getrandom::u64().unwrap()));
+    let dir =
+        std::env::temp_dir().join(format!("formalys-key2-{:032x}", getrandom::u64().unwrap()));
     std::fs::create_dir(&dir).unwrap();
     let crypto = FieldEncryption::open(&dir, None).unwrap();
     let db = Connection::open_in_memory().unwrap();
@@ -919,6 +920,12 @@ async fn c2_unknown_and_refused_tables_look_the_same() {
     assert_eq!(unknown[0].1, "denied");
     assert_eq!(refused.len(), 4, "{refused:?}");
     assert!(refused.iter().all(|row| row.1 == "denied"));
+    let db = Connection::open(h.dir.join("web.db")).unwrap();
+    let distinct_apps: i64 = db.query_row(
+        "SELECT count(DISTINCT app) FROM FW_Audit WHERE outcome='denied' AND operation IN ('data.read:NO_SUCH_TABLE', 'data.read:SALES_Secret')",
+        [], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(distinct_apps, 1, "denials must not reveal the owning app");
 }
 
 #[tokio::test]
@@ -1113,6 +1120,28 @@ async fn c3_draft_save_uses_the_create_path() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{saved}");
     assert_eq!(saved["title"], "B");
+    let (status, empty_draft) = send(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Doc/drafts",
+        Some(owner()),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        &format!(
+            "/api/data/SALES_Doc/drafts/{}/save",
+            empty_draft["token"].as_str().unwrap()
+        ),
+        Some(owner()),
+        Some(json!({"secret":"••••••••"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+
     let raw = Connection::open(h.dir.join("web.db")).unwrap();
     let stored: String = raw
         .query_row("SELECT secret FROM SALES_Doc", [], |row| row.get(0))
@@ -1380,10 +1409,8 @@ async fn finding14_unsupported_operator_is_bad_request_and_unique_bool_ne_keeps_
 
 #[test]
 fn h7_initialize_sets_busy_timeout() {
-    let dir = std::env::temp_dir().join(format!(
-        "formalys-busy-{:032x}",
-        getrandom::u64().unwrap()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("formalys-busy-{:032x}", getrandom::u64().unwrap()));
     std::fs::create_dir(&dir).unwrap();
     let db = schema::initialize(
         &dir.join("web.db"),

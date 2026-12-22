@@ -71,31 +71,20 @@ impl<'a> Engine<'a> {
     /// become Forbidden so the HTTP layer cannot tell them apart. Query text
     /// is not inspected until this returns.
     pub(crate) fn enter(&self, table: &str, op: DataOp) -> Result<&TableMeta, DataError> {
-        let Some(meta) = self
+        let meta = self
             .registry
             .table(table)
-            .filter(|_| !table.starts_with("FW_"))
-        else {
-            let _ = crate::access::record_audit(
-                self.db,
-                Some(self.policy.account_id),
-                self.policy.via,
-                "",
-                &format!(
-                    "{}:{table}",
-                    match op {
-                        DataOp::Read => "data.read",
-                        DataOp::Create => "data.create",
-                        DataOp::Update => "data.update",
-                        DataOp::Delete => "data.delete",
-                    }
-                ),
-                "denied",
-            );
-            return Err(DataError::Forbidden);
-        };
-        self.authorize_pending(table, op)?;
-        Ok(meta)
+            .filter(|_| !table.starts_with("FW_"));
+        if let Some(meta) = meta
+            && self
+                .policy
+                .decide(self.db, self.owning_app(table), table, op)
+                != Decision::Deny
+        {
+            return Ok(meta);
+        }
+        self.audit(table, op, "denied")?;
+        Err(DataError::Forbidden)
     }
 
     fn owning_app(&self, table: &str) -> &str {
@@ -160,7 +149,11 @@ impl<'a> Engine<'a> {
             self.db,
             Some(self.policy.account_id),
             self.policy.via,
-            self.owning_app(table),
+            if outcome == "denied" {
+                ""
+            } else {
+                self.owning_app(table)
+            },
             &format!("{operation}:{table}"),
             outcome,
         )
@@ -179,14 +172,22 @@ impl<'a> Engine<'a> {
     pub fn create(&self, table: &str, body: &Value) -> Result<Record, DataError> {
         self.require_write_tx()?;
         let meta = self.enter(table, DataOp::Create)?;
-        if self.policy.owner {
-            self.audit(table, DataOp::Create, "success")?;
-        }
-        let mut record = self.new_record(meta, body)?;
+        let record = self.new_record(meta, body)?;
+        self.persist_create(meta, record, body)
+    }
+
+    pub(crate) fn persist_create(
+        &self,
+        meta: &TableMeta,
+        mut record: Record,
+        body: &Value,
+    ) -> Result<Record, DataError> {
         self.assert_row_scope(meta, &record)?;
         self.insert(meta, &mut record)?;
         self.save_lines(meta, &record, body)?;
-        self.public(meta, record)
+        let public = self.public(meta, record)?;
+        self.finish_audit(&meta.name, DataOp::Create)?;
+        Ok(public)
     }
 
     pub fn update(&self, table: &str, id: i64, body: &Value) -> Result<Record, DataError> {
@@ -230,7 +231,7 @@ impl<'a> Engine<'a> {
         self.delete_record(meta, &record, &mut HashSet::new())
     }
 
-    fn new_record(&self, table: &TableMeta, body: &Value) -> Result<Record, DataError> {
+    pub(crate) fn new_record(&self, table: &TableMeta, body: &Value) -> Result<Record, DataError> {
         let mut record = Map::new();
         for field in &table.fields {
             if let Some(default) = &field.default {
@@ -751,9 +752,7 @@ impl<'a> Engine<'a> {
                         self.delete(table_name, id)?;
                     } else {
                         if row.get("sys_version").and_then(Value::as_i64).is_none() {
-                            return Err(DataError::Conflict(
-                                "Record version is required".into(),
-                            ));
+                            return Err(DataError::Conflict("Record version is required".into()));
                         }
                         if let Some(object) = row.as_object_mut() {
                             object.remove(&ref_field.name);
@@ -994,25 +993,12 @@ impl<'a> Engine<'a> {
     ) -> Result<(), DataError> {
         self.apply_reference_rules(table, record)
     }
-    pub(crate) fn init_value_public(&self, table: &str, record: &mut Record) {
-        self.hooks.init_value(table, record);
-    }
-    pub(crate) fn insert_public(
-        &self,
-        table: &TableMeta,
-        record: &mut Record,
-    ) -> Result<(), DataError> {
-        self.insert(table, record)
-    }
     pub(crate) fn load_public(
         &self,
         table: &TableMeta,
         id: i64,
     ) -> Result<Option<Record>, DataError> {
         self.load(table, id)
-    }
-    pub(crate) fn audit_public(&self, table: &str, op: DataOp) -> Result<(), DataError> {
-        self.audit(table, op, "success")
     }
     pub(crate) fn finish_audit_public(&self, table: &str, op: DataOp) -> Result<(), DataError> {
         self.finish_audit(table, op)
@@ -1348,9 +1334,9 @@ fn valid_datetime(text: &str) -> bool {
 
 fn normalize_datetime(text: &str) -> Result<String, DataError> {
     let value = text.trim().replace(' ', "T");
-    let (date, rest) = value.split_once('T').ok_or_else(|| {
-        DataError::Invalid("datetime expects an ISO-8601 value".into())
-    })?;
+    let (date, rest) = value
+        .split_once('T')
+        .ok_or_else(|| DataError::Invalid("datetime expects an ISO-8601 value".into()))?;
     if !valid_date(date) {
         return Err(DataError::Invalid(
             "datetime expects an ISO-8601 value".into(),

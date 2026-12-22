@@ -1,7 +1,7 @@
 //! Generic record, lookup, draft and saved-filter routes.
 use crate::access::{ActorVia, Environment, PolicyGrants};
 use crate::auth::Caller;
-use crate::data::{DataError, DataPolicy, Engine, open_crypto, parse_list_query};
+use crate::data::{DataError, DataPolicy, Engine, open_crypto};
 use crate::http::error::{ApiError, ApiResult};
 use crate::http::state::AppState;
 use axum::extract::{Path, Query, State};
@@ -47,11 +47,9 @@ fn map_error(error: DataError) -> ApiError {
         }
         DataError::BadRequest(message) => ApiError::invalid("invalid", message),
         DataError::Internal => ApiError::internal(),
-        DataError::Key(message) => ApiError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "unavailable",
-            message,
-        ),
+        DataError::Key(message) => {
+            ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "unavailable", message)
+        }
     }
 }
 
@@ -88,13 +86,7 @@ async fn list_records(
                 };
                 let policy = policy(&db_state, &caller, &grants);
                 let engine = Engine::new(conn, &registry, &policy, &crypto);
-                let query = parse_list_query(&params)?;
-                if query.lookup {
-                    let data = engine.lookup(&table, &query)?;
-                    return Ok(Json(json!({ "data": data })));
-                }
-                let (data, total) = engine.list(&table, &query)?;
-                Ok(Json(json!({ "data": data, "total": total })))
+                engine.list_response(&table, &params).map(Json)
             })
             .map_err(map_error)
         })

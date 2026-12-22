@@ -23,6 +23,20 @@ pub struct LookupHit {
 }
 
 impl<'a> Engine<'a> {
+    pub fn list_response(
+        &self,
+        table: &str,
+        params: &HashMap<String, String>,
+    ) -> Result<Value, DataError> {
+        let meta = self.enter(table, DataOp::Read)?;
+        let query = parse_list_query(params)?;
+        if query.lookup {
+            return Ok(json!({ "data": self.lookup_after_enter(table, meta, &query)? }));
+        }
+        let (data, total) = self.list_after_enter(table, meta, &query)?;
+        Ok(json!({ "data": data, "total": total }))
+    }
+
     pub fn list(&self, table: &str, query: &ListQuery) -> Result<(Vec<Record>, i64), DataError> {
         let meta = self.enter(table, DataOp::Read)?;
         self.list_after_enter(table, meta, query)
@@ -30,6 +44,15 @@ impl<'a> Engine<'a> {
 
     pub fn lookup(&self, table: &str, query: &ListQuery) -> Result<Vec<Value>, DataError> {
         let meta = self.enter(table, DataOp::Read)?;
+        self.lookup_after_enter(table, meta, query)
+    }
+
+    fn lookup_after_enter(
+        &self,
+        table: &str,
+        meta: &TableMeta,
+        query: &ListQuery,
+    ) -> Result<Vec<Value>, DataError> {
         let mut lookup_query = ListQuery {
             limit: query.limit,
             offset: query.offset,
@@ -69,11 +92,7 @@ impl<'a> Engine<'a> {
             .map_err(|_| DataError::Internal)?;
         let rows = stmt
             .query_map(
-                rusqlite::params![
-                    self.policy.account_id,
-                    table,
-                    self.owning_app_public(table)
-                ],
+                rusqlite::params![self.policy.account_id, table, self.owning_app_public(table)],
                 |row| {
                     Ok(json!({
                         "id": row.get::<_, i64>(0)?,
@@ -222,9 +241,7 @@ impl<'a> Engine<'a> {
             let unique_boolean = boolean && unique_boolean(table, field);
             let falsy = raw == "false" || raw == "0" || raw.is_empty() || raw == "null";
             let truthy = raw == "true" || raw == "1";
-            if unique_boolean
-                && ((operator == "eq" && falsy) || (operator == "ne" && truthy))
-            {
+            if unique_boolean && ((operator == "eq" && falsy) || (operator == "ne" && truthy)) {
                 clauses.push(format!(
                     "({} IS NULL OR {} = 0)",
                     quote(&stored)?,
@@ -409,13 +426,11 @@ fn coerce_filter(
         .iter()
         .find(|item| item.name == field)
         .map(|item| item.field_type.as_str())
-        .unwrap_or(
-            if field == "id" || field == "sys_version" {
-                "int"
-            } else {
-                "string"
-            },
-        );
+        .unwrap_or(if field == "id" || field == "sys_version" {
+            "int"
+        } else {
+            "string"
+        });
     Ok(match field_type {
         "int" | "enum" | "reference" => rusqlite::types::Value::Integer(
             raw.parse()
