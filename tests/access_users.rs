@@ -1142,3 +1142,34 @@ async fn r2_form_charts_use_the_chart_own_view_and_app() {
         .collect();
     assert_eq!(top, vec!["SALES_Kpi".to_string()], "{meta}");
 }
+#[test]
+fn r3_effective_grants_cross_app_tables_only_with_depends_on() {
+    use formalys::access::eval::effective;
+    use formalys::meta::build_registry;
+    let build = |depends: Value| {
+        build_registry(&[
+            json!({"kind":"app","name":"hr","models":[{"name":"Custom","layer":"CUS"}]}),
+            json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}],"dependsOn":depends}),
+            json!({"kind":"table","name":"HR_Payroll","app":"hr","model":"Custom","layer":"CUS","fields":[{"name":"amount","type":"int"}]}),
+            json!({"kind":"privilege","name":"SALES_External","app":"sales","model":"Custom","layer":"CUS","tablePermissions":[{"table":"HR_Payroll","read":true,"create":true,"update":true,"delete":true}]}),
+            json!({"kind":"role","name":"SALES_Basic","app":"sales","model":"Custom","layer":"CUS","privileges":["SALES_External"]}),
+        ])
+        .unwrap()
+    };
+    let roles = ["SALES_Basic".to_string()];
+    // Without dependsOn the cross-app grant is ignored.
+    let refused = effective(&build(json!([])), &roles);
+    assert!(
+        refused.tables.get("HR_Payroll").is_none(),
+        "{:?}",
+        refused.tables
+    );
+    // Control: the same grant applies once sales declares dependsOn hr.
+    let granted = effective(&build(json!(["hr"])), &roles);
+    assert!(
+        granted
+            .tables
+            .get("HR_Payroll")
+            .is_some_and(|ops| ops.contains("read"))
+    );
+}

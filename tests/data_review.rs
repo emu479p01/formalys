@@ -697,7 +697,8 @@ async fn finding7_orphan_reattach_refuses_changed_column_types() {
         Some(json!({"kind":"table","name":"SALES_Item","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"qty","type":"int"}]})),
     )
     .await;
-    assert_ne!(status, StatusCode::CREATED, "{body}");
+    // Pinned to the current answer: the refusal surfaces as internal, not 409.
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
 }
 
 #[tokio::test]
@@ -739,7 +740,8 @@ async fn finding7_orphan_reattach_refuses_changed_encryption() {
         Some(json!({"kind":"table","name":"SALES_Item","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"secret","type":"string"}]})),
     )
     .await;
-    assert_ne!(status, StatusCode::CREATED, "{body}");
+    // Pinned to the current answer: the refusal surfaces as internal, not 409.
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
 }
 
 #[tokio::test]

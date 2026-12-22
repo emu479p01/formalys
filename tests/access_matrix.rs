@@ -44,6 +44,17 @@ fn expected(persona: &str, action: &str, app: &str) -> Expect {
     }
 }
 
+/// The exact status a refused request gets. Anonymous and disabled callers
+/// are rejected at sign-in; data routes answer Forbidden as not_found; the
+/// designer answers 403.
+fn denial_status(persona: &str, action: &str) -> StatusCode {
+    match persona {
+        "anonymous" | "disabled" => StatusCode::UNAUTHORIZED,
+        _ if action == "design" => StatusCode::FORBIDDEN,
+        _ => StatusCode::NOT_FOUND,
+    }
+}
+
 async fn send_cookie(
     app: &axum::Router,
     method: &str,
@@ -333,9 +344,10 @@ async fn permission_matrix_matches_the_expected_table() {
                         status.is_success(),
                         "{persona} {action} {app_name} => {status} {body}"
                     ),
-                    Expect::Deny => assert!(
-                        !status.is_success(),
-                        "{persona} {action} {app_name} => {status} {body}"
+                    Expect::Deny => assert_eq!(
+                        status,
+                        denial_status(persona, action),
+                        "{persona} {action} {app_name} => {body}"
                     ),
                     Expect::Pending => unreachable!(),
                 }

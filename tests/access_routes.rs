@@ -181,6 +181,26 @@ async fn built_routes_deny_the_persona_below_the_line_and_pending_stay_404() {
         assert_eq!(status, StatusCode::CREATED);
         let _ = builder;
     }
+    // Seed SALES_Customer id 1 so the member's row routes reach Engine::enter
+    // and a missing row cannot explain the refusal.
+    let seeded = send_body(
+        &app,
+        "POST",
+        "/api/data/SALES_Customer",
+        Some(owner()),
+        "{\"name\":\"Seed\"}",
+    )
+    .await;
+    assert_eq!(seeded, StatusCode::CREATED);
+    let rows: i64 = rusqlite::Connection::open(dir.join("web.db"))
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM SALES_Customer WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 1);
     for route in declared_routes() {
         let path = fill(route.path);
         match route.status {
