@@ -261,6 +261,7 @@ impl MetaStore {
                 Arc::new(build_registry(&stored).map_err(ApplyError::Registry)?)
             };
         }
+        crate::js::worker::validate_publication(&after).map_err(ApplyError::Script)?;
         persist_artifacts(&tx, &preview.candidate_artifacts).map_err(ApplyError::Database)?;
         record_orphans(&tx, preview).map_err(ApplyError::Database)?;
         {
@@ -311,6 +312,8 @@ pub enum ApplyError {
     Database(rusqlite::Error),
     Registry(Vec<RegistryError>),
     Hook(HookRefusal),
+    /// Script code in the candidate does not load. The message names the artifact and line.
+    Script(String),
     StaleRevision,
     /// The writer no longer has the right to make this change.
     Refused,

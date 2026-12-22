@@ -43,6 +43,7 @@ struct Run {
 impl Run {
     fn new(limits: Limits, scripts: Vec<Script>, functions: Vec<Function>) -> Self {
         let program = Program {
+            authorize_create: false,
             tables: tables(),
             scripts,
             functions,
@@ -506,6 +507,7 @@ fn a_broken_async_function_does_not_cost_an_action_its_transaction() {
     let script =
         format!(r#"kernel.actions.set("f", (ctx) => {{ {INSERT} throw new Error("no"); }});"#);
     let program = Program {
+        authorize_create: false,
         tables: tables(),
         scripts: vec![unit("s", &script)],
         functions: vec![function("f", Mode::Async, "((")],

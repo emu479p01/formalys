@@ -43,6 +43,7 @@ pub struct Engine<'a> {
     pub policy: &'a DataPolicy<'a>,
     pub crypto: &'a FieldEncryption,
     pub hooks: &'a dyn TableHooks,
+    pub(crate) script_hooks: crate::js::hooks::ScriptHooks<'a>,
     pub events: &'a dyn EventBus,
 }
 
@@ -60,6 +61,7 @@ impl<'a> Engine<'a> {
             crypto,
             hooks: &NoHooks,
             events: &NoEvents,
+            script_hooks: crate::js::hooks::ScriptHooks::new(db, registry, policy, crypto),
         }
     }
 
@@ -166,7 +168,7 @@ impl<'a> Engine<'a> {
     pub fn create(&self, table: &str, body: &Value) -> Result<Record, DataError> {
         self.require_write_tx()?;
         let meta = self.enter(table, DataOp::Create)?;
-        let record = self.new_record(meta, body)?;
+        let record = self.prepare_record(meta, body, true)?;
         self.persist_create(meta, record, body)
     }
 
@@ -226,6 +228,22 @@ impl<'a> Engine<'a> {
     }
 
     pub(crate) fn new_record(&self, table: &TableMeta, body: &Value) -> Result<Record, DataError> {
+        self.prepare_record(table, body, true)
+    }
+
+    pub(crate) fn script_insert(&self, table: &str, body: &Value) -> Result<Record, DataError> {
+        self.require_write_tx()?;
+        let meta = self.enter(table, DataOp::Create)?;
+        let record = self.prepare_record(meta, body, false)?;
+        self.persist_create(meta, record, body)
+    }
+
+    fn prepare_record(
+        &self,
+        table: &TableMeta,
+        body: &Value,
+        init: bool,
+    ) -> Result<Record, DataError> {
         let mut record = Map::new();
         for field in &table.fields {
             if let Some(default) = &field.default {
@@ -235,7 +253,11 @@ impl<'a> Engine<'a> {
             }
         }
         self.apply_body(table, &mut record, body, true)?;
-        self.hooks.init_value(&table.name, &mut record);
+        if init {
+            self.hooks.init_value(&table.name, &mut record);
+            self.script_hooks
+                .dispatch("init", None, &table.name, &mut record)?;
+        }
         self.apply_reference_rules(table, &mut record)?;
         Ok(record)
     }
@@ -445,7 +467,11 @@ impl<'a> Engine<'a> {
         self.hooks
             .validate_write(&table.name, record)
             .map_err(DataError::Invalid)?;
+        self.script_hooks
+            .dispatch("validateWrite", None, &table.name, record)?;
         self.emit(table, DataEvent::OnInserting, record)?;
+        self.apply_reference_rules(table, record)?;
+        self.validate_write(table, record, None)?;
         default_booleans(table, record);
         let now = now_iso();
         record.insert("createdAt".into(), json!(now));
@@ -496,8 +522,9 @@ impl<'a> Engine<'a> {
             .map_err(map_db)?;
         let id = self.db.last_insert_rowid();
         record.insert("id".into(), json!(id));
+        let saved = record.clone();
         self.emit(table, DataEvent::OnInserted, record)?;
-        self.history(table, record, "insert")?;
+        self.history(table, &saved, "insert")?;
         Ok(())
     }
 
@@ -517,7 +544,11 @@ impl<'a> Engine<'a> {
         self.hooks
             .validate_write(&table.name, record)
             .map_err(DataError::Invalid)?;
+        self.script_hooks
+            .dispatch("validateWrite", None, &table.name, record)?;
         self.emit(table, DataEvent::OnUpdating, record)?;
+        self.apply_reference_rules(table, record)?;
+        self.validate_write(table, record, Some(original))?;
         record.insert("id".into(), json!(id));
         if let Some(value) = original.get("createdAt").cloned() {
             record.insert("createdAt".into(), value);
@@ -570,8 +601,9 @@ impl<'a> Engine<'a> {
                 "Record was changed by someone else".into(),
             ));
         }
+        let saved = record.clone();
         self.emit(table, DataEvent::OnUpdated, record)?;
-        self.history(table, record, "update")?;
+        self.history(table, &saved, "update")?;
         Ok(())
     }
 
@@ -586,6 +618,13 @@ impl<'a> Engine<'a> {
         if !seen.insert(key) {
             return Ok(());
         }
+        let mut working = record.clone();
+        self.hooks
+            .validate_delete(&table.name, &working)
+            .map_err(DataError::Invalid)?;
+        self.script_hooks
+            .dispatch("validateDelete", None, &table.name, &mut working)?;
+        self.emit(table, DataEvent::OnDeleting, &mut working)?;
         for child in self.registry.all_tables() {
             for field in &child.fields {
                 if field.field_type != "reference"
@@ -666,11 +705,6 @@ impl<'a> Engine<'a> {
                 }
             }
         }
-        let mut working = record.clone();
-        self.hooks
-            .validate_delete(&table.name, &working)
-            .map_err(DataError::Invalid)?;
-        self.emit(table, DataEvent::OnDeleting, &mut working)?;
         self.db
             .execute(
                 &format!("DELETE FROM {} WHERE id = ?1", quote(&table.name)?),
@@ -1008,6 +1042,8 @@ impl<'a> Engine<'a> {
         self.events
             .emit(&table.name, event, record)
             .map_err(|cancel| DataError::Invalid(cancel.0))?;
+        self.script_hooks
+            .dispatch("event", Some(event), &table.name, record)?;
         Ok(())
     }
 }

@@ -230,7 +230,7 @@ const ROUTES: &[RouteDecl] = &[
         AccessClass::Owner,
     ),
     built("GET", "/api/system/security/explain", AccessClass::Owner),
-    pending("POST", "/api/action/{name}", AccessClass::AppData),
+    built("POST", "/api/action/{name}", AccessClass::AppData),
     pending("GET", "/api/data/{table}/export", AccessClass::AppData),
     pending(
         "POST",
@@ -384,14 +384,14 @@ const ROUTES: &[RouteDecl] = &[
         "/api/fonts/{family}/{variant}",
         AccessClass::SignedIn,
     ),
-    pending("GET", "/api/system/integrations/smtp", AccessClass::Owner),
-    pending("PUT", "/api/system/integrations/smtp", AccessClass::Owner),
-    pending(
+    built("GET", "/api/system/integrations/smtp", AccessClass::Owner),
+    built("PUT", "/api/system/integrations/smtp", AccessClass::Owner),
+    built(
         "POST",
         "/api/system/integrations/smtp/verify",
         AccessClass::Owner,
     ),
-    pending(
+    built(
         "POST",
         "/api/system/integrations/smtp/test",
         AccessClass::Owner,
