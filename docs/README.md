@@ -24,6 +24,7 @@ Find a page by what you want to do. [Project overview](../README.md) · [Changel
 | I want to | Page |
 |---|---|
 | Know the rules for reading and saving records | [Data engine](data-engine.md) |
+| Connect Claude Code, Codex or another AI tool | [AI tools](ai-tools.md) |
 | Let a function use an encrypted field | [Secret fields](secret-fields.md) |
 
 ## Develop Formalys

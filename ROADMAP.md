@@ -1,27 +1,13 @@
 # Roadmap
 
-What is planned after 1.0. The order can change and there are no fixed dates. Released versions are in the [changelog](CHANGELOG.md).
+What is planned after 1.1. The order can change and there are no fixed dates. Released versions are in the [changelog](CHANGELOG.md).
 
 | Version | Theme |
 |---|---|
-| [1.0.x](#10x-polish) | Polish |
-| [1.1](#11-connect-ai-tools) | Connect AI tools |
 | [1.2](#12-operate-from-the-browser) | Operate from the browser |
 | [1.3](#13-ai-assistant) | AI assistant |
 | [1.4](#14-ai-builder) | AI builder |
 | [Later](#later) | Not assigned to a version |
-
-## 1.0.x: Polish
-
-- [ ] Explain a refusal clearly when the Master Admin gets one
-- [ ] Lower the 65-second limit for functions that hold a database transaction
-- [ ] Rewrite the [public access recipes](docs/public-access.md) for the 1.0 kits
-
-## 1.1: Connect AI tools
-
-- [ ] Scoped AI tokens that a person can create and revoke
-- [ ] Change proposals: an AI tool proposes a design change, and a person reviews and approves it
-- [ ] An MCP server, so that people can connect tools such as Claude Code or Codex with their own rights at most
 
 ## 1.2: Operate from the browser
 
@@ -45,6 +31,7 @@ Until then, use the command line: see the [Home](deploy/home/README.md#back-up-a
 
 ## Later
 
+- Limit how long an asynchronous function may keep a database transaction open
 - Use a personal AI subscription through a connector on the person's own computer
 - Separate system users for the web server and the updater
 
