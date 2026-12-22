@@ -46,7 +46,7 @@ fn fill(path: &str) -> String {
         .replace("{variant}", "regular")
         .replace("{menuName}", "SALES_Menu")
         .replace("{itemId}", "c")
-        .replace("{archiveId}", "1")
+        .replace("{identityId}", "1")
 }
 
 async fn send(app: &axum::Router, method: &str, path: &str, caller: Option<Caller>) -> StatusCode {
@@ -261,5 +261,105 @@ async fn built_routes_deny_the_persona_below_the_line_and_pending_stay_404() {
         send(&app, "HEAD", "/api/health", Some(owner())).await,
         StatusCode::NOT_FOUND
     );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Every identity route w1 added must be declared, or the router answers 404
+/// before its handler runs. Each route is reached: anonymous gets 401 and a
+/// signed-in member gets 403 on owner routes, never 404.
+#[tokio::test]
+async fn identity_routes_are_declared_and_reached() {
+    let dir = std::env::temp_dir().join(format!(
+        "formalys-identity-routes-{:032x}",
+        getrandom::u64().unwrap()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let db = schema::initialize(
+        &dir.join("web.db"),
+        schema::Instance {
+            name: "test",
+            environment: "DEV",
+            origin: ORIGIN,
+        },
+        |tx| {
+            tx.execute(
+                "INSERT INTO FW_AuthConfig(id, owner_email) VALUES(1,'owner@example.test')",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO FW_Account(id, email, display_name) VALUES(1,'owner@example.test','Owner')",
+                [],
+            )?;
+            tx.execute("INSERT INTO FW_InstanceOwner(id, account_id) VALUES(1,1)", [])?;
+            tx.execute(
+                "INSERT INTO FW_Account(id, email, display_name) VALUES(2,'member@example.test','Member')",
+                [],
+            )?;
+            Ok(())
+        },
+    )
+    .unwrap();
+    let app = app::build(AppState::new(
+        InstanceInfo {
+            name: "test".into(),
+            environment: Environment::Dev,
+            origin: ORIGIN.into(),
+            state_dir: dir.clone(),
+        },
+        db,
+    ));
+    let identity_routes = [
+        ("GET", "/api/system/sign-in-policy", AccessClass::Owner),
+        ("PUT", "/api/system/sign-in-policy", AccessClass::Owner),
+        (
+            "POST",
+            "/api/system/sign-in-policy/test",
+            AccessClass::Owner,
+        ),
+        ("GET", "/api/account/identities", AccessClass::SignedIn),
+        (
+            "POST",
+            "/api/account/identities/link",
+            AccessClass::SignedIn,
+        ),
+        (
+            "DELETE",
+            "/api/account/identities/{id}",
+            AccessClass::SignedIn,
+        ),
+        (
+            "POST",
+            "/api/system/security/users/{id}/allow-sso-link",
+            AccessClass::Owner,
+        ),
+        (
+            "DELETE",
+            "/api/system/security/users/{id}/identities/{identityId}",
+            AccessClass::Owner,
+        ),
+    ];
+    for (method, template, class) in identity_routes {
+        let declared = declared_routes()
+            .iter()
+            .find(|route| route.method == method && route.path == template)
+            .unwrap_or_else(|| panic!("{method} {template} is not declared"));
+        let path = fill(template);
+        assert_eq!(declared.class, class, "{method} {path} has the wrong class");
+        assert_eq!(declared.status, RouteStatus::Built, "{method} {template}");
+        let anonymous = send(&app, method, &path, None).await;
+        assert_eq!(
+            anonymous,
+            StatusCode::UNAUTHORIZED,
+            "anonymous {method} {path} => {anonymous}"
+        );
+        if class == AccessClass::Owner {
+            let status = send(&app, method, &path, Some(member())).await;
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "member {method} {path} => {status}"
+            );
+        }
+    }
     let _ = std::fs::remove_dir_all(dir);
 }
