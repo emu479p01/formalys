@@ -1291,13 +1291,21 @@ function renderOverviewView({ store, state, route, router, isReadOnlyEnv, env, n
           'data-testid': 'btn-readonly-import-pkg',
           text: t('ui.home.importPackage'),
         })
-      : el('a', {
-          href: '/designer/wizard',
-          className: 'btn btn-primary',
-          'data-nav': 'true',
-          'data-testid': 'overview-launch-wizard',
-          text: t('ui.designer.wizardBtn'),
-        });
+      : isOwner
+        ? el('a', {
+            href: '/designer/wizard',
+            className: 'btn btn-primary',
+            'data-nav': 'true',
+            'data-testid': 'overview-launch-wizard',
+            text: t('ui.designer.wizardBtn'),
+          })
+        : el('a', {
+            href: '/designer/ai-proposals',
+            className: 'btn btn-primary',
+            'data-nav': 'true',
+            'data-testid': 'overview-ai-proposals',
+            text: t('ui.designer.aiProposalsBtn'),
+          });
 
     root.appendChild(
       el('section', { className: 'card form-stack', 'data-testid': 'designer-start-card' }, [
@@ -1466,7 +1474,7 @@ function mountDesignerArea(container, context) {
     // C2 & C5: Clean toolbar with NO raw revision hash and NO repeated Packages button on start page
     const toolbarActions = [];
     if (!isReadOnlyEnv) {
-      if (isSubView) {
+      if (isSubView && isOwner) {
         toolbarActions.push(
           el('a', {
             href: '/designer/wizard',
@@ -1666,9 +1674,21 @@ function mountDesignerArea(container, context) {
     }
 
     if (route.name === 'designer-wizard') {
-      const wiz = renderAppWizard({ store, state, router, notify, reloadMetadata, readOnly: isReadOnlyEnv, env });
-      contentPane.appendChild(wiz.element);
-      childCleanup = wiz.cleanup;
+      if (!isOwner) {
+        contentPane.appendChild(
+          el('section', { className: 'state-panel', role: 'alert', 'data-testid': 'designer-wizard-forbidden' }, [
+            el('h1', { text: t('ui.auth.forbiddenTitle') }),
+            el('p', { text: t('ui.designer.wizard.masterAdminOnly') }),
+            el('div', { className: 'state-panel-actions' }, [
+              el('a', { href: '/designer', className: 'btn btn-primary', 'data-nav': 'true', text: t('ui.common.back') }),
+            ]),
+          ]),
+        );
+      } else {
+        const wiz = renderAppWizard({ store, state, router, notify, reloadMetadata, readOnly: isReadOnlyEnv, env });
+        contentPane.appendChild(wiz.element);
+        childCleanup = wiz.cleanup;
+      }
     } else if (route.name === 'designer-packages') {
       contentPane.appendChild(
         renderPackagesView({ store, notify, reloadMetadata, readOnly: isReadOnlyEnv, env }),

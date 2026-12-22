@@ -780,6 +780,34 @@ export function buildModelManifestUpdate(appArtifact, modelName, body) {
  * Supports both full starter apps (App + Table + Form + Menu) and empty apps (App + Model only).
  * Never generates sample records. Picks a string-like field for titleField (never boolean, P12 #16).
  */
+export function findWizardNameCollisions(wizard) {
+  if (!wizard || wizard.emptyApp) return [];
+  const appName = String(wizard.appName || '').trim().toLowerCase();
+  const prefix = namePrefix(appName);
+  const cleanEntity = metadataNamePart(wizard.entityName || '');
+  if (!cleanEntity) return [];
+  const tableName = `${prefix}${cleanEntity}`;
+  const derivedNames = [
+    appName,
+    tableName,
+    `${tableName}Form`,
+    `${prefix}MainMenu`,
+    `${prefix}${cleanEntity}Use`,
+    `${prefix}User`,
+  ].filter(Boolean);
+  const seen = new Map();
+  const collisions = [];
+  for (const n of derivedNames) {
+    const key = n.toLowerCase();
+    if (seen.has(key)) {
+      if (!collisions.includes(n)) collisions.push(n);
+    } else {
+      seen.set(key, n);
+    }
+  }
+  return collisions;
+}
+
 export function buildWizardArtifacts(wizard) {
   const appName = String(wizard.appName || '').trim().toLowerCase();
   const appLabel = String(wizard.appLabel || '').trim() || appName;

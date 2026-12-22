@@ -20,6 +20,7 @@ import {
   suggestSlugFromLabel,
   suggestFieldNameFromLabel,
   labelToPascal,
+  findWizardNameCollisions,
   buildWizardArtifacts,
 } from './model.js';
 import { openChangeReviewModal } from './changeFlow.js';
@@ -83,6 +84,10 @@ export function renderAppWizard({ store, state, router, notify, reloadMetadata, 
     }
     if (!wizard.emptyApp && stepNum === 3) {
       if (!metadataNamePart(wizard.entityName)) return t('ui.designer.wizard.entityName');
+      const collisions = findWizardNameCollisions(wizard);
+      if (collisions.length > 0) {
+        return t('ui.designer.wizard.nameCollisionError', { name: collisions[0] });
+      }
     }
     if (!wizard.emptyApp && stepNum === 4) {
       if (wizard.fields.length === 0) return t('ui.designer.editor.fields');

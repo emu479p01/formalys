@@ -74,20 +74,64 @@ export function appsOpenWithoutRole(grants = [], selectedRoles = new Set(), cata
   return missing;
 }
 
-export function buildUserSavePayload({ email, displayName, enabled, selectedRoles, grants, existing, password, catalogAvailable }) {
+export function unknownAssignedRoles(existingRoles = [], catalogRoles = [], catalogApps = []) {
+  const knownRoles = new Set((catalogRoles || []).map((r) => r?.name).filter(Boolean));
+  const knownApps = new Set((catalogApps || []).map((a) => a?.name).filter(Boolean));
+  const unknown = [];
+  for (const rName of existingRoles || []) {
+    if (!rName || knownRoles.has(rName)) continue;
+    const m = /^([^:\s]+):admin$/.exec(rName);
+    if (m && knownApps.has(m[1])) continue;
+    if (!unknown.includes(rName)) unknown.push(rName);
+  }
+  return unknown;
+}
+
+export function unknownAppGrants(existingAppAccess = [], catalogApps = []) {
+  const knownApps = new Set((catalogApps || []).map((a) => a?.name).filter(Boolean));
+  const unknown = [];
+  for (const g of existingAppAccess || []) {
+    if (!g || !g.appName || knownApps.has(g.appName)) continue;
+    unknown.push({
+      appName: g.appName,
+      label: g.appName,
+      canOpen: Boolean(g.canOpen),
+      canCustomize: Boolean(g.canCustomize),
+      unknownApp: true,
+    });
+  }
+  return unknown;
+}
+
+export function buildUserSavePayload({
+  email,
+  displayName,
+  enabled,
+  selectedRoles,
+  grants,
+  existing,
+  password,
+  catalogAvailable,
+  rolesDirty = true,
+  appAccessDirty = true,
+}) {
   const payload = {
     email: String(email || '').trim(),
     username: String(email || '').trim(),
     displayName: String(displayName || '').trim(),
     enabled: Boolean(enabled),
   };
-  // P10 #12: When the roles/apps catalog failed to load, NEVER send empty roles/appAccess
-  // on an edit — omitting them preserves the user's existing access on the server.
+  // P10 #12 + 1.1.0 fix #4: When the roles/apps catalog failed to load, NEVER send empty
+  // roles/appAccess on an edit. On edit, also omit roles or appAccess unless that part changed.
   if (catalogAvailable) {
-    payload.roles = [...selectedRoles];
-    payload.appAccess = grants
-      .filter((g) => g.canOpen || g.canCustomize)
-      .map(({ appName, canOpen, canCustomize }) => ({ appName, canOpen, canCustomize }));
+    if (!existing || rolesDirty) {
+      payload.roles = [...selectedRoles];
+    }
+    if (!existing || appAccessDirty) {
+      payload.appAccess = grants
+        .filter((g) => g.canOpen || g.canCustomize)
+        .map(({ appName, canOpen, canCustomize }) => ({ appName, canOpen, canCustomize }));
+    }
   }
   if (!existing) {
     payload.password = password;
@@ -233,6 +277,7 @@ export function mountUsersSection(container, { state, notify }) {
     });
 
     const selectedRoles = new Set(existing?.roles || []);
+    const initialRolesKey = [...selectedRoles].sort().join('\0');
     const grants = catalog.apps.map((app) => {
       const found = (existing?.appAccess || []).find((g) => g.appName === app.name);
       return {
@@ -240,8 +285,20 @@ export function mountUsersSection(container, { state, notify }) {
         label: app.label || app.name,
         canOpen: Boolean(found?.canOpen),
         canCustomize: Boolean(found?.canCustomize),
+        unknownApp: false,
       };
     });
+    const staleGrants = existing ? unknownAppGrants(existing.appAccess, catalog.apps) : [];
+    for (const sg of staleGrants) {
+      grants.push(sg);
+    }
+    const snapshotAppAccess = () => grants
+      .filter((g) => g.canOpen || g.canCustomize)
+      .map((g) => `${g.appName}:${g.canOpen ? 1 : 0}:${g.canCustomize ? 1 : 0}`)
+      .sort()
+      .join('\0');
+    const initialAppAccessKey = snapshotAppAccess();
+    const staleRoles = existing ? unknownAssignedRoles(existing.roles, catalog.roles, catalog.apps) : [];
 
     let closeModal = () => {};
     const saveBtn = el('button', {
@@ -253,6 +310,8 @@ export function mountUsersSection(container, { state, notify }) {
         setErr('');
         saveBtn.disabled = true;
         try {
+          const rolesDirty = !existing || [...selectedRoles].sort().join('\0') !== initialRolesKey;
+          const appAccessDirty = !existing || snapshotAppAccess() !== initialAppAccessKey;
           const payload = buildUserSavePayload({
             email: emailInput.value,
             displayName: displayNameInput.value,
@@ -262,6 +321,8 @@ export function mountUsersSection(container, { state, notify }) {
             existing,
             password: passwordInput.value,
             catalogAvailable: !catalogError,
+            rolesDirty,
+            appAccessDirty,
           });
           if (existing) {
             await api.patch(`/api/system/security/users/${encodeURIComponent(existing.id)}`, payload);
@@ -295,6 +356,7 @@ export function mountUsersSection(container, { state, notify }) {
     };
 
     const generalRoles = filterGeneralRoles(catalog.roles, catalog.apps);
+    const hasRoleRows = generalRoles.length > 0 || staleRoles.length > 0;
     const rolesBlock = el('div', { className: 'field' }, [
       el('label', { text: t('ui.settings.users.colRoles') }),
       catalogError
@@ -304,33 +366,54 @@ export function mountUsersSection(container, { state, notify }) {
               error: catalogError instanceof ApiError ? catalogError.message : String(catalogError),
             }),
           })
-        : generalRoles.length
-          ? el('div', { className: 'tag-list' }, generalRoles.map((role) => {
-              const cb = el('input', {
-                type: 'checkbox',
-                checked: selectedRoles.has(role.name),
-                onChange: () => {
-                  if (cb.checked) selectedRoles.add(role.name);
-                  else selectedRoles.delete(role.name);
-                  updateOpenNoRoleWarnings();
-                },
-              });
-              return el('label', { className: 'checkbox-row' }, [
-                cb,
-                el('span', { className: 'role-pill' }, [
-                  el('span', { className: 'role-label', text: role.label || resolveRoleDisplay(role.name, catalog.roles).label }),
-                  role.label && role.label !== role.name
-                    ? el('span', { className: 'role-tech mono', text: role.name })
-                    : null,
-                ]),
-              ]);
-            }))
+        : hasRoleRows
+          ? el('div', { className: 'tag-list' }, [
+              ...generalRoles.map((role) => {
+                const cb = el('input', {
+                  type: 'checkbox',
+                  checked: selectedRoles.has(role.name),
+                  onChange: () => {
+                    if (cb.checked) selectedRoles.add(role.name);
+                    else selectedRoles.delete(role.name);
+                    updateOpenNoRoleWarnings();
+                  },
+                });
+                return el('label', { className: 'checkbox-row' }, [
+                  cb,
+                  el('span', { className: 'role-pill' }, [
+                    el('span', { className: 'role-label', text: role.label || resolveRoleDisplay(role.name, catalog.roles).label }),
+                    role.label && role.label !== role.name
+                      ? el('span', { className: 'role-tech mono', text: role.name })
+                      : null,
+                  ]),
+                ]);
+              }),
+              ...staleRoles.map((roleName) => {
+                const cb = el('input', {
+                  type: 'checkbox',
+                  checked: selectedRoles.has(roleName),
+                  'data-testid': `user-stale-role-${roleName}`,
+                  onChange: () => {
+                    if (cb.checked) selectedRoles.add(roleName);
+                    else selectedRoles.delete(roleName);
+                    updateOpenNoRoleWarnings();
+                  },
+                });
+                return el('label', { className: 'checkbox-row', 'data-testid': `user-stale-role-row-${roleName}` }, [
+                  cb,
+                  el('span', { className: 'role-pill' }, [
+                    el('span', { className: 'role-label mono', text: roleName }),
+                    el('span', { className: 'badge badge-warning', text: t('ui.settings.users.roleNoLongerExists') }),
+                  ]),
+                ]);
+              }),
+            ])
           : el('p', { className: 'field-hint', text: t('ui.settings.roles.noRoles') }),
     ]);
 
     const grantsBlock = grants.length
       ? el('div', { className: 'table-scroll' }, [
-          el('table', { className: 'data-table' }, [
+          el('table', { className: 'data-table responsive-table', 'data-testid': 'user-grants-table' }, [
             el('thead', null, el('tr', null, [
               el('th', { text: t('ui.header.appsGroup') }),
               el('th', { text: t('ui.settings.roles.openGrant') }),
@@ -339,7 +422,8 @@ export function mountUsersSection(container, { state, notify }) {
             ])),
             el('tbody', null, grants.map((g) => {
               const adminRoleName = `${g.appName}:admin`;
-              const isAdmin = selectedRoles.has(adminRoleName);
+              const isAdmin = !g.unknownApp && selectedRoles.has(adminRoleName);
+              const appAriaPrefix = `${g.label} (${g.appName})`;
               const openIncludedHint = el('span', {
                 className: 'muted-text',
                 hidden: !isAdmin,
@@ -349,6 +433,7 @@ export function mountUsersSection(container, { state, notify }) {
                 type: 'checkbox',
                 checked: isAdmin || g.canOpen,
                 disabled: isAdmin,
+                'aria-label': `${appAriaPrefix} — ${t('ui.settings.roles.openGrant')}`,
                 'data-testid': `user-grant-open-${g.appName}`,
                 onChange: () => {
                   g.canOpen = openCb.checked;
@@ -358,33 +443,46 @@ export function mountUsersSection(container, { state, notify }) {
               const custCb = el('input', {
                 type: 'checkbox',
                 checked: g.canCustomize,
+                'aria-label': `${appAriaPrefix} — ${t('ui.settings.roles.customizeGrant')}`,
                 'data-testid': `user-grant-customize-${g.appName}`,
                 onChange: () => { g.canCustomize = custCb.checked; },
               });
-              const adminCb = el('input', {
-                type: 'checkbox',
-                checked: isAdmin,
-                'data-testid': `user-grant-admin-${g.appName}`,
-                onChange: () => {
-                  if (adminCb.checked) {
-                    selectedRoles.add(adminRoleName);
-                    openCb.checked = true;
-                    openCb.disabled = true;
-                    openIncludedHint.hidden = false;
-                  } else {
-                    selectedRoles.delete(adminRoleName);
-                    openCb.disabled = false;
-                    openCb.checked = g.canOpen;
-                    openIncludedHint.hidden = true;
-                  }
-                  updateOpenNoRoleWarnings();
-                },
-              });
-              return el('tr', null, [
-                el('td', null, [el('strong', { text: g.label }), ' ', el('span', { className: 'muted-text mono', text: g.appName })]),
-                el('td', null, [openCb, openIncludedHint]),
-                el('td', null, custCb),
-                el('td', null, adminCb),
+              const adminCb = g.unknownApp
+                ? null
+                : el('input', {
+                    type: 'checkbox',
+                    checked: isAdmin,
+                    'aria-label': `${appAriaPrefix} — ${t('ui.settings.roles.appAdminGrant')}`,
+                    'data-testid': `user-grant-admin-${g.appName}`,
+                    onChange: () => {
+                      if (adminCb.checked) {
+                        selectedRoles.add(adminRoleName);
+                        openCb.checked = true;
+                        openCb.disabled = true;
+                        openIncludedHint.hidden = false;
+                      } else {
+                        selectedRoles.delete(adminRoleName);
+                        openCb.disabled = false;
+                        openCb.checked = g.canOpen;
+                        openIncludedHint.hidden = true;
+                      }
+                      updateOpenNoRoleWarnings();
+                    },
+                  });
+              return el('tr', { 'data-testid': g.unknownApp ? `user-stale-app-row-${g.appName}` : `user-grant-row-${g.appName}` }, [
+                el('td', { 'data-label': t('ui.header.appsGroup') }, [
+                  el('strong', { text: g.label }),
+                  g.unknownApp ? ' ' : el('span', { className: 'muted-text mono', text: ` ${g.appName}` }),
+                  g.unknownApp
+                    ? el('span', { className: 'badge badge-warning', text: t('ui.settings.users.appNoLongerExists') })
+                    : null,
+                  g.unknownApp
+                    ? el('div', { className: 'field-hint', text: t('ui.settings.users.appNoLongerExistsRemoveNote') })
+                    : null,
+                ]),
+                el('td', { 'data-label': t('ui.settings.roles.openGrant') }, [openCb, openIncludedHint]),
+                el('td', { 'data-label': t('ui.settings.roles.customizeGrant') }, custCb),
+                el('td', { 'data-label': t('ui.settings.roles.appAdminGrant') }, adminCb || el('span', { className: 'muted-text', text: '—' })),
               ]);
             })),
           ]),

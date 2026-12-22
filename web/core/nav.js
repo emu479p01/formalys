@@ -159,6 +159,14 @@ export function canViewDesigner(user, meta) {
   );
 }
 
+/**
+ * Shell gate for AI Tools (/account/ai-tools): available to anyone who may design
+ * (Customize on at least one app) or the Master Admin.
+ */
+export function canAccessAiTools(user, meta) {
+  return canViewDesigner(user, meta);
+}
+
 export function buildBreadcrumbs(route, state) {
   const crumbs = [{ label: t('ui.nav.home'), href: '/' }];
   const apps = state.meta?.apps ?? [];
@@ -626,7 +634,7 @@ function buildAccountMenu({ state, onNavigate, onChangeLocale, onSignOut }) {
           onNavigate('/account/password');
         },
       }),
-      canViewDesigner(user, state.meta)
+      canAccessAiTools(user, state.meta)
         ? el('button', {
             type: 'button',
             className: 'account-menu-item',
