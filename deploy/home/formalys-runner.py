@@ -979,23 +979,29 @@ def publish_release(st, version, binary_bytes, source, manifest_bytes=None, sig_
             die("version %s is already installed with a different digest" % version)
         verify_release_files(st, version)
         return existing
-    ensure_dir(dest_dir)
-    bin_path = os.path.join(dest_dir, "formalys-web")
-    write_regular(bin_path, binary_bytes, 0o500)
-    if source == "signed":
-        write_regular(os.path.join(dest_dir, "manifest.json"), manifest_bytes, 0o600)
-        write_regular(os.path.join(dest_dir, "manifest.sig"), sig_bytes, 0o600)
-    meta = {
-        "version": version,
-        "sha256": digest,
-        "source": source,
-        "installed_at": utc_now(),
-    }
-    write_regular(
-        os.path.join(dest_dir, "release.json"),
-        json.dumps(meta, separators=(",", ":"), sort_keys=True).encode("utf-8") + b"\n",
-        0o600,
-    )
+    scratch = tempfile.mkdtemp(prefix=".release-", dir=st.releases)
+    try:
+        bin_path = os.path.join(scratch, "formalys-web")
+        write_regular(bin_path, binary_bytes, 0o500)
+        if source == "signed":
+            write_regular(os.path.join(scratch, "manifest.json"), manifest_bytes, 0o600)
+            write_regular(os.path.join(scratch, "manifest.sig"), sig_bytes, 0o600)
+        meta = {
+            "version": version,
+            "sha256": digest,
+            "source": source,
+            "installed_at": utc_now(),
+        }
+        write_regular(
+            os.path.join(scratch, "release.json"),
+            json.dumps(meta, separators=(",", ":"), sort_keys=True).encode("utf-8") + b"\n",
+            0o600,
+        )
+        maybe_test_crash(st, "release-staging")
+        os.rename(scratch, dest_dir)
+        fsync_dir(st.releases)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
     return meta
 
 
@@ -1083,12 +1089,12 @@ def snapshot_db(st, txid, source_version, target_version):
     dest_dir = os.path.join(st.backup_updates, txid)
     if os.path.lexists(dest_dir):
         die("snapshot directory already exists")
-    ensure_dir(dest_dir)
     refuse_wal(st.db)
     info = read_db_info(st.db, st.instance, st.env, st.origin)
     sides = db_sidecars(st.db)
     scratch = tempfile.mkdtemp(prefix="formalys-snap-", dir=st.state)
-    os.chmod(scratch, 0o700)
+    staged = os.path.join(scratch, "snapshot")
+    os.mkdir(staged, 0o700)
     try:
         source_db = st.db
         if os.path.lexists(sides["journal"]):
@@ -1104,7 +1110,7 @@ def snapshot_db(st, txid, source_version, target_version):
             recover.close()
             source_db = os.path.join(scratch, "web.db")
         src = sqlite3.connect(source_db)
-        dst_path = os.path.join(dest_dir, "web.db")
+        dst_path = os.path.join(staged, "web.db")
         dst = sqlite3.connect(dst_path)
         try:
             src.backup(dst)
@@ -1125,11 +1131,17 @@ def snapshot_db(st, txid, source_version, target_version):
             "created": time.time_ns(),
         }
         write_regular(
-            os.path.join(dest_dir, "meta.json"),
+            os.path.join(staged, "meta.json"),
             json.dumps(meta, separators=(",", ":"), sort_keys=True).encode("utf-8") + b"\n",
             0o600,
         )
-        fsync_dir(dest_dir)
+        fsync_dir(staged)
+        require_disk(st, os.path.getsize(dst_path) + DISK_RESERVE)
+        maybe_test_crash(st, "snapshot")
+        os.rename(staged, dest_dir)
+        fsync_dir(st.backup_updates)
+        fsync_dir(os.path.dirname(st.backup_updates))
+        fsync_dir(st.state)
         return meta
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
@@ -1172,48 +1184,20 @@ def restore_snapshot(st, txid):
     meta = load_json_strict(read_regular(os.path.join(dest_dir, "meta.json"), MAX_META, "meta.json"), "meta.json")
     if sha256_file(snap) != meta["sha256"]:
         die("snapshot digest mismatch for transaction %s" % txid)
-    # Check the snapshot before the live database is touched.
-    read_db_info(snap, st.instance, st.env, st.origin)
-    sides = db_sidecars(st.db)
-    # Each restore keeps its own copy of the replaced database; none is overwritten.
-    failed_dir = os.path.join(dest_dir, "failed-%d" % time.time_ns())
-    if os.path.lexists(failed_dir):
-        die("restore folder already exists: %s" % failed_dir)
-    ensure_dir(failed_dir)
-    moved = []
-    try:
-        for path, name in (
-            (st.db, "web.db"),
-            (sides["journal"], "web.db-journal"),
-            (sides["wal"], "web.db-wal"),
-            (sides["shm"], "web.db-shm"),
-        ):
+    size = os.stat(snap, follow_symlinks=False).st_size
+    require_disk(st, size + DISK_RESERVE)
+    with tempfile.TemporaryDirectory(prefix=".restore-", dir=st.state) as scratch:
+        staged = os.path.join(scratch, "web.db")
+        copy_regular(snap, staged, 0o600, size, meta["sha256"])
+        read_db_info(staged, st.instance, st.env, st.origin)
+        # A durable trial/restoring record exists before sidecars are removed.
+        # The main database path always names a complete file.
+        for path in db_sidecars(st.db).values():
             if os.path.lexists(path):
-                target = os.path.join(failed_dir, name)
-                os.rename(path, target)
-                moved.append((path, target))
-        tmp = st.db + ".restore"
-        copy_regular(snap, tmp, 0o600, MAX_BINARY * 4, meta["sha256"])
-        os.rename(tmp, st.db)
-        os.chmod(st.db, 0o600)
-        fsync_path(st.db)
+                refuse_symlink(path, "database sidecar")
+                os.unlink(path)
+        os.replace(staged, st.db)
         fsync_dir(st.state)
-        read_db_info(st.db, st.instance, st.env, st.origin)
-    except BaseException:
-        # Put the live database back as it was.
-        leftovers = [st.db + ".restore"]
-        if any(path == st.db for path, _ in moved):
-            leftovers.append(st.db)
-        for leftover in leftovers:
-            if os.path.lexists(leftover):
-                try:
-                    os.remove(leftover)
-                except OSError:
-                    pass
-        for path, target in reversed(moved):
-            os.rename(target, path)
-        fsync_dir(st.state)
-        raise
 
 
 def schema_compatible(about, db_schema, manifest_schema=None):
@@ -1453,17 +1437,22 @@ def launch_gated(st, version, lease_fd, log_fd=None, detach=False, update_socket
     os.set_inheritable(lease_fd, True)
     args = serve_args(st, binary, pass_listen_flag(st))
     stdout = log_fd if log_fd is not None else None
-    proc = subprocess.Popen(
-        args,
-        stdin=subprocess.DEVNULL,
-        stdout=stdout,
-        stderr=stdout,
-        env=child_env(rfd, update_socket),
-        pass_fds=(rfd, lease_fd),
-        close_fds=True,
-        start_new_session=detach,
-    )
-    os.close(rfd)
+    try:
+        proc = subprocess.Popen(
+            args,
+            stdin=subprocess.DEVNULL,
+            stdout=stdout,
+            stderr=stdout,
+            env=child_env(rfd, update_socket),
+            pass_fds=(rfd, lease_fd),
+            close_fds=True,
+            start_new_session=detach,
+        )
+    except Exception:
+        close_gate(wfd)
+        raise
+    finally:
+        os.close(rfd)
     return proc, wfd, about
 
 
@@ -1508,8 +1497,13 @@ def pending_obj(txid, phase, target, frm, snapshot):
 
 def run_candidate(st, version, lease_fd, log_fd=None, detach=False, update_socket=None, expect_schema=None):
     proc, wfd, about = launch_gated(st, version, lease_fd, log_fd, detach, update_socket)
-    ok = wait_health(st, proc, expect_schema if expect_schema is not None else about["schema"])
-    return proc, wfd, ok and arm_activation(st, proc, wfd)
+    try:
+        ok = wait_health(st, proc, expect_schema if expect_schema is not None else about["schema"])
+        return proc, wfd, ok and arm_activation(st, proc, wfd)
+    except Exception:
+        close_gate(wfd)
+        stop_child(proc)
+        raise
 
 
 def commit_success(st, current, target, previous, highest):
@@ -1526,6 +1520,7 @@ def recover_pending(st, current, pending, lease_fd, log_fd, detach, update_socke
     current["pending"] = pending_obj(txid, "restoring", target, frm, snapshot)
     current["pending"]["restore"] = restore
     save_current(st, current)
+    maybe_test_crash(st, "restoring")
     restore_snapshot(st, txid)
     proc, wfd, ok = run_candidate(st, frm, lease_fd, log_fd, detach, update_socket)
     if on_child:
@@ -1564,57 +1559,44 @@ def execute_pending(st, lease_fd, log_fd=None, detach=False, update_socket=None,
     if phase in ("trial", "restoring"):
         return recover_pending(st, current, pending, lease_fd, log_fd, detach, update_socket, on_child)
 
-    # prepared
-    if restore:
-        source = find_snapshot_for(st, target, frm) or txid
-        try:
+    maybe_test_crash(st, "prepared")
+    proc = wfd = None
+    try:
+        current["pending"] = pending_obj(txid, "trial", target, frm, snapshot)
+        current["pending"]["restore"] = restore
+        if restore:
+            source = pending.get("restore_source") or find_snapshot_for(st, target, frm)
+            if source:
+                current["pending"]["restore_source"] = source
+        save_current(st, current)
+        if restore and source:
             restore_snapshot(st, source)
-        except RunnerError as exc:
-            # Cancel the transaction so the next start runs the current version.
-            current["pending"] = None
-            current["last"] = {
-                "txid": txid,
-                "result": "failed",
-                "from": frm,
-                "target": target,
-                "at": utc_now(),
-            }
-            save_current(st, current)
-            log_update(st, "rollback %s cancelled: %s" % (txid, exc))
-            die("rollback cancelled, the database is unchanged (%s); start again to run %s" % (exc, frm))
-    current["pending"] = pending_obj(txid, "trial", target, frm, snapshot)
-    current["pending"]["restore"] = restore
-    save_current(st, current)
-    maybe_test_crash(st, "trial")
-    proc, wfd, ok = run_candidate(st, target, lease_fd, log_fd, detach, update_socket)
-    if on_child:
-        on_child(proc)
-    if ok:
+        maybe_test_crash(st, "trial")
+        proc, wfd, ok = run_candidate(st, target, lease_fd, log_fd, detach, update_socket)
+        if on_child:
+            on_child(proc)
+        if not ok:
+            die("candidate did not acknowledge activation")
+        committed = dict(current)
+        committed["last"] = {
+            "txid": txid, "result": "success", "from": frm, "target": target, "at": utc_now(),
+        }
         highest = current["highest_healthy"]
         if version_gt(target, highest):
             highest = target
-        previous = frm
-        current["last"] = {
-            "txid": txid,
-            "result": "success",
-            "from": frm,
-            "target": target,
-            "at": utc_now(),
-        }
-        committed = dict(current)
-        commit_success(st, committed, target, previous, highest)
+        commit_success(st, committed, target, frm, highest)
         maybe_test_crash(st, "after-commit")
         try:
             activate(wfd)
-        except BrokenPipeError:
-            pass
-        else:
-            log_update(st, "update %s committed %s" % (txid, target))
-            return {"proc": proc, "wfd": None, "failed": False, "version": target, "txid": txid}
-
-    stop_child(proc)
-    close_gate(wfd)
-    return recover_pending(st, current, pending, lease_fd, log_fd, detach, update_socket, on_child)
+        finally:
+            wfd = None
+    except Exception:
+        stop_child(proc)
+        if wfd is not None:
+            close_gate(wfd)
+        return recover_pending(st, current, pending, lease_fd, log_fd, detach, update_socket, on_child)
+    log_update(st, "update %s committed %s" % (txid, target))
+    return {"proc": proc, "wfd": None, "failed": False, "version": target, "txid": txid}
 
 
 def start_selected(st, lease_fd, log_fd=None, detach=False, update_socket=None, on_child=None):
@@ -1988,7 +1970,7 @@ def snapshot_need(st):
             size = os.path.getsize(st.db)
         except OSError:
             size = 0
-    return size + DISK_RESERVE
+    return 2 * size + DISK_RESERVE
 
 
 def require_disk(st, need):
@@ -3252,19 +3234,6 @@ def supervisor_stop_child(sup):
     die("listener is still busy after stopping the server")
 
 
-def supervisor_start_version(sup, version):
-    proc, wfd, ok = run_candidate(
-        sup.st,
-        version,
-        sup.lease_fd,
-        sup.log_fd,
-        False,
-        sup.st.update_sock,
-    )
-    sup.set_child(proc)
-    return proc, wfd, ok
-
-
 def run_apply_job(sup, conn, req, rollback=False):
     st = sup.st
     current = load_current(st)
@@ -3273,8 +3242,8 @@ def run_apply_job(sup, conn, req, rollback=False):
     update_job(conn, req["id"], state="running", phase="stopping", at=utc_now(), from_ver=frm, target=target)
     conn.commit()
     lock_fd = acquire_control_lock(st)
-    restored = False
     txid = None
+    stopped = False
     try:
         generation = live_grant(st, conn, req["actor"]["account_id"])
         row = conn.execute("SELECT grant_generation FROM jobs WHERE id=?", (req["id"],)).fetchone()
@@ -3283,201 +3252,60 @@ def run_apply_job(sup, conn, req, rollback=False):
         current = load_current(st)
         if current.get("pending"):
             raise ProtocolError("busy")
-        if req["args"]["if_current"] != current["current"]:
+        frm = current["current"]
+        if req["args"]["if_current"] != frm:
             raise ProtocolError("stale_selection")
         browser_switch_guard(st, current, target, rollback=rollback)
         require_disk(st, snapshot_need(st))
+        stopped = True
         supervisor_stop_child(sup)
         txid = os.urandom(8).hex()
         update_job(conn, req["id"], phase="snapshot", txid=txid, at=utc_now())
         conn.commit()
-        try:
-            snapshot_db(st, txid, current["current"], target)
-        except Exception:
-            proc, wfd, ok = supervisor_start_version(sup, frm)
-            if ok:
-                activate(wfd)
-                wait_active_health(st, proc)
-            raise ProtocolError("snapshot_failed")
-        restore = False
-        if rollback:
-            about = about_binary(st.release_bin(target))
-            db_info = read_db_info(st.db, st.instance, st.env, st.origin)
-            restore = about["schema"] != db_info["schema"]
+        snapshot_db(st, txid, frm, target)
         current["pending"] = pending_obj(
             txid, "prepared", target, frm, "backups/updates/%s/web.db" % txid
         )
-        current["pending"]["restore"] = restore
         save_current(st, current)
         update_job(conn, req["id"], phase="trial", txid=txid, at=utc_now())
         conn.commit()
-        if restore:
-            source = find_snapshot_for(st, target, frm) or txid
-            restore_snapshot(st, source)
-        current["pending"] = pending_obj(txid, "trial", target, frm, current["pending"]["snapshot"])
-        current["pending"]["restore"] = restore
-        save_current(st, current)
-        maybe_test_crash(st, "trial")
-        proc, wfd, ok = supervisor_start_version(sup, target)
-        if ok:
-            highest = current["highest_healthy"]
-            if version_gt(target, highest):
-                highest = target
-            previous = frm if not rollback else current.get("previous")
-            if rollback:
-                previous = frm
-            current["last"] = {
-                "txid": txid,
-                "result": "success",
-                "from": frm,
-                "target": target,
-                "at": utc_now(),
-            }
-            committed = dict(current)
-            commit_success(st, committed, target, previous, highest)
-            maybe_test_crash(st, "after-commit")
+        result = execute_pending(st, sup.lease_fd, sup.log_fd, False, st.update_sock, sup.set_child)
+        stopped = False
+        version = result["version"]
+        error = "trial_failed" if result["failed"] else None
+        if not error:
+            rel = load_release_json(st, load_current(st)["highest_healthy"])
+            set_high_water_digest(st, conn, rel["sha256"])
+        update_job(
+            conn, req["id"], state="restored" if error else "succeeded", phase="done",
+            error=error, active_version=version, at=utc_now(),
+        )
+        audit_write(st, conn, {
+            "id": req["id"], "actor": web_actor(req["actor"]["account_id"]), "op": req["op"],
+            "phase": "done", "from": frm, "target": target, "txid": txid, "error": error,
+        })
+        conn.commit()
+    except Exception as exc:
+        code = exc.code if isinstance(exc, ProtocolError) else "storage"
+        if isinstance(exc, RunnerError):
+            code = map_runner_error(exc)
+        if stopped:
             try:
-                activate(wfd)
-            except BrokenPipeError:
-                pass
-            else:
-                current = committed
-                try:
-                    rel = load_release_json(st, highest)
-                    set_high_water_digest(st, conn, rel["sha256"])
-                except RunnerError:
-                    pass
-                update_job(
-                    conn,
-                    req["id"],
-                    state="succeeded",
-                    phase="done",
-                    error=None,
-                    active_version=target,
-                    at=utc_now(),
-                )
-                audit_write(
-                    st,
-                    conn,
-                    {
-                        "id": req["id"],
-                        "actor": web_actor(req["actor"]["account_id"]),
-                        "op": req["op"],
-                        "phase": "done",
-                        "from": frm,
-                        "target": target,
-                        "txid": txid,
-                        "error": None,
-                    },
-                )
-                conn.commit()
-                log_update(st, "browser %s %s committed %s" % (req["op"], txid, target))
-                return
-        stop_child(proc)
-        close_gate(wfd)
-        sup.set_child(None)
-        update_job(conn, req["id"], phase="restoring", at=utc_now())
-        conn.commit()
-        current["pending"] = pending_obj(txid, "restoring", target, frm, "backups/updates/%s/web.db" % txid)
-        current["pending"]["restore"] = restore
-        save_current(st, current)
-        try:
-            restore_snapshot(st, txid)
-        except Exception:
-            sup.blocked = True
-            update_job(
-                conn,
-                req["id"],
-                state="failed",
-                phase="done",
-                error="recovery_failed",
-                active_version=None,
-                at=utc_now(),
-            )
-            conn.commit()
-            raise ProtocolError("recovery_failed")
-        proc, wfd, ok = supervisor_start_version(sup, frm)
-        if not ok:
-            stop_child(proc)
-            close_gate(wfd)
-            sup.set_child(None)
-            sup.blocked = True
-            update_job(
-                conn,
-                req["id"],
-                state="failed",
-                phase="done",
-                error="recovery_failed",
-                active_version=None,
-                at=utc_now(),
-            )
-            conn.commit()
-            raise ProtocolError("recovery_failed")
-        current["last"] = {
-            "txid": txid,
-            "result": "failed",
-            "from": frm,
-            "target": target,
-            "at": utc_now(),
-        }
-        commit_success(st, current, frm, current.get("previous"), current["highest_healthy"])
-        activate(wfd)
-        wait_active_health(st, proc)
-        restored = True
+                supervisor_stop_child(sup)
+                # Before pending is published the original database is intact.
+                # After publication use the same restart path as a new supervisor.
+                start_selected(st, sup.lease_fd, sup.log_fd, False, st.update_sock, sup.set_child)
+            except Exception:
+                sup.blocked = True
+                code = "recovery_failed"
         update_job(
-            conn,
-            req["id"],
-            state="restored",
-            phase="done",
-            error="trial_failed",
-            active_version=frm,
-            at=utc_now(),
-        )
-        audit_write(
-            st,
-            conn,
-            {
-                "id": req["id"],
-                "actor": web_actor(req["actor"]["account_id"]),
-                "op": req["op"],
-                "phase": "done",
-                "from": frm,
-                "target": target,
-                "txid": txid,
-                "error": "trial_failed",
-            },
-        )
-        conn.commit()
-        log_update(st, "browser %s %s failed; restored %s" % (req["op"], txid, frm))
-    except ProtocolError as exc:
-        if not restored and current_job(conn, req["id"]) and current_job(conn, req["id"])["state"] in (
-            "queued",
-            "running",
-        ):
-            update_job(
-                conn,
-                req["id"],
-                state="failed",
-                phase="done",
-                error=exc.code if exc.code in ERROR_CODES else "storage",
-                active_version=load_current(st).get("current") if load_current(st) else None,
-                at=utc_now(),
-            )
-            conn.commit()
-        raise
-    except RunnerError as exc:
-        code = map_runner_error(exc)
-        update_job(
-            conn,
-            req["id"],
-            state="failed",
-            phase="done",
-            error=code if code in WORKER_CODES else "storage",
-            active_version=load_current(st).get("current") if load_current(st) else None,
+            conn, req["id"], state="failed", phase="done",
+            error=code if code in ERROR_CODES else "storage",
+            active_version=(load_current(st) or {}).get("current") if not sup.blocked else None,
             at=utc_now(),
         )
         conn.commit()
-        raise ProtocolError(code)
+        raise ProtocolError(code) from exc
     finally:
         os.close(lock_fd)
 

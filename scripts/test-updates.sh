@@ -272,6 +272,64 @@ with tarfile.open(sys.argv[1],'r:gz') as t:
 PY
 )
 
+# The fixture stands for already-accepted business data in the instance DB.
+# Install it offline and check it after every interruption.
+expect_crash() {
+  local point=$1 result=0
+  shift
+  FORMALYS_TEST_CRASH="$point" "$pkg/formalys-home" "$@" >"$work/crash.log" 2>&1 || result=$?
+  [[ $result == 99 ]] || { cat "$work/crash.log" >&2; p2_die "$point did not reach its crash hook ($result)"; }
+}
+
+check_preserved_data() {
+  python3 - "$FORMALYS_HOME" <<'PYDATA'
+from pathlib import Path
+import sqlite3, sys
+state = Path(sys.argv[1])
+with sqlite3.connect((state / "web.db").as_uri() + "?mode=ro", uri=True) as db:
+    assert db.execute("SELECT name FROM update_test_orders WHERE id=1").fetchone() == ("order placed",)
+assert (state / "files" / "receipt.txt").read_text() == "receipt before update"
+PYDATA
+}
+
+"$pkg/formalys-home" stop >/dev/null
+python3 - "$FORMALYS_HOME" <<'PYDATA'
+from pathlib import Path
+import sqlite3, sys
+state = Path(sys.argv[1])
+with sqlite3.connect(state / "web.db") as db:
+    db.execute("CREATE TABLE update_test_orders(id INTEGER PRIMARY KEY, name TEXT NOT NULL)")
+    db.execute("INSERT INTO update_test_orders VALUES (1, 'order placed')")
+(state / "files" / "receipt.txt").write_text("receipt before update")
+PYDATA
+expect_crash release-staging update-fetch --file "$bundle"
+assert_current "$a"
+check_preserved_data
+"$pkg/formalys-home" update-fetch --file "$bundle" >/dev/null
+expect_crash snapshot update-apply "$b"
+assert_current "$a"
+check_preserved_data
+"$pkg/formalys-home" update-apply "$b" >/dev/null
+expect_crash prepared serve
+check_preserved_data
+expect_crash trial serve
+check_preserved_data
+expect_crash restoring serve
+"$pkg/formalys-home" start >/dev/null
+assert_current "$a"
+check_preserved_data
+"$pkg/formalys-home" stop >/dev/null
+"$pkg/formalys-home" update-apply "$b" >/dev/null
+expect_crash after-commit serve
+"$pkg/formalys-home" start >/dev/null
+assert_current "$b"
+check_preserved_data
+"$pkg/formalys-home" stop >/dev/null
+"$pkg/formalys-home" rollback >/dev/null
+"$pkg/formalys-home" start >/dev/null
+assert_current "$a"
+p2_pass "update crash phases preserve the order and its attachment"
+
 "$pkg/formalys-home" update-fetch --file "$bundle" >/dev/null
 if "$pkg/formalys-home" update-apply "$b" >"$work/error" 2>&1; then
   p2_die 'apply while running succeeded'
