@@ -110,8 +110,12 @@ async fn login(app: &axum::Router, email: &str, password: &str) -> String {
     cookie.expect("session cookie")
 }
 
-#[tokio::test]
-async fn permission_matrix_matches_the_expected_table() {
+/// Creates the matrix instance: owner, one persona per row, and real session cookies.
+async fn matrix_app() -> (
+    axum::Router,
+    std::path::PathBuf,
+    std::collections::HashMap<&'static str, String>,
+) {
     let dir = std::env::temp_dir().join(format!(
         "formalys-matrix-{:032x}",
         getrandom::u64().unwrap()
@@ -234,6 +238,13 @@ async fn permission_matrix_matches_the_expected_table() {
         cookies.insert(persona, cookie);
     }
 
+    (app, dir, cookies)
+}
+
+#[tokio::test]
+async fn permission_matrix_matches_the_expected_table() {
+    let (app, dir, cookies) = matrix_app().await;
+    let owner = cookies["owner"].clone();
     let mut cells = 0;
     for persona in PERSONAS {
         for action in ACTIONS {
@@ -355,5 +366,75 @@ async fn permission_matrix_matches_the_expected_table() {
         }
     }
     assert_eq!(cells, 7 * 10 * 2);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The identity routes, by access class: owner-only system routes, and routes
+/// any signed-in person may use for their own account.
+const IDENTITY_ROUTES: &[(&str, &str, &str)] = &[
+    ("GET", "/api/system/sign-in-policy", "owner"),
+    ("PUT", "/api/system/sign-in-policy", "owner"),
+    ("POST", "/api/system/sign-in-policy/test", "owner"),
+    ("GET", "/api/account/identities", "signed_in"),
+    ("POST", "/api/account/identities/link", "signed_in"),
+    ("DELETE", "/api/account/identities/{id}", "signed_in"),
+    (
+        "POST",
+        "/api/system/security/users/{id}/allow-sso-link",
+        "owner",
+    ),
+    (
+        "DELETE",
+        "/api/system/security/users/{id}/identities/{identityId}",
+        "owner",
+    ),
+];
+
+/// The refusal each persona gets on an identity route, or None when the
+/// persona may use it. Anonymous and disabled callers are refused at sign-in.
+fn identity_expected(persona: &str, class: &str) -> Option<StatusCode> {
+    match (persona, class) {
+        ("anonymous" | "disabled", _) => Some(StatusCode::UNAUTHORIZED),
+        ("owner", _) => None,
+        (_, "owner") => Some(StatusCode::FORBIDDEN),
+        _ => None,
+    }
+}
+
+#[tokio::test]
+async fn identity_routes_follow_the_matrix() {
+    let (app, dir, cookies) = matrix_app().await;
+    for (method, template, class) in IDENTITY_ROUTES {
+        let path = template.replace("{id}", "1").replace("{identityId}", "1");
+        for persona in PERSONAS {
+            let cookie = if *persona == "anonymous" {
+                None
+            } else {
+                cookies.get(persona).map(String::as_str)
+            };
+            let (status, body, _) = send_cookie(&app, method, &path, cookie, Some(json!({}))).await;
+            match identity_expected(persona, class) {
+                Some(denial) => assert_eq!(
+                    status, denial,
+                    "{persona} {method} {template} => {status} {body}"
+                ),
+                None => {
+                    assert!(
+                        !matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN),
+                        "{persona} {method} {template} => {status} {body}"
+                    );
+                    // A DELETE of an identity that does not exist may answer 404
+                    // from the handler; any other 404 means the route is undeclared.
+                    if *method != "DELETE" {
+                        assert_ne!(
+                            status,
+                            StatusCode::NOT_FOUND,
+                            "{persona} {method} {template} is not reached: {body}"
+                        );
+                    }
+                }
+            }
+        }
+    }
     let _ = std::fs::remove_dir_all(dir);
 }
