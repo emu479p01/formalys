@@ -101,6 +101,131 @@ function fieldDisplayLabel(fieldMap, fieldName) {
   return info?.label || fieldName;
 }
 
+/**
+ * Ordered field picker showing human labels, preserving exact order, and keeping
+ * unknown fields visible with a warning badge instead of dropping them (P12 #13).
+ */
+export function renderOrderedFieldPicker({
+  values,
+  options = [],
+  readOnly = false,
+  testId = '',
+  onChange,
+  onMutate,
+}) {
+  const list = Array.isArray(values) ? values : [];
+  const optionMap = new Map(options.map((o) => [o.value, o]));
+  const wrap = el('div', {
+    className: 'ordered-field-picker',
+    'data-testid': testId || undefined,
+  });
+
+  const redraw = () => {
+    clearNode(wrap);
+    if (list.length === 0) {
+      wrap.appendChild(el('p', { className: 'muted-text', text: t('ui.designer.editor.noFieldsSelected') }));
+    } else {
+      const rows = el('div', { className: 'ordered-field-list' });
+      list.forEach((val, idx) => {
+        const opt = optionMap.get(val);
+        const isUnknown = !opt;
+        const row = el('div', {
+          className: isUnknown ? 'ordered-field-row is-unknown' : 'ordered-field-row',
+          'data-testid': testId ? `${testId}-row-${idx}` : undefined,
+        }, [
+          el('span', { className: 'ordered-field-label', text: opt ? opt.label : val }),
+          isUnknown
+            ? el('span', {
+                className: 'badge badge-warning',
+                'data-testid': testId ? `${testId}-unknown-${idx}` : undefined,
+                text: t('ui.designer.editor.unknownField'),
+              })
+            : null,
+          !readOnly
+            ? el('div', { className: 'row-actions' }, [
+                el('button', {
+                  type: 'button',
+                  className: 'btn btn-quiet btn-sm',
+                  disabled: idx === 0,
+                  'aria-label': t('ui.designer.editor.moveUp'),
+                  text: '↑',
+                  onClick: () => {
+                    const next = [...list];
+                    [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+                    list.splice(0, list.length, ...next);
+                    onChange(next);
+                    if (onMutate) onMutate();
+                    redraw();
+                  },
+                }),
+                el('button', {
+                  type: 'button',
+                  className: 'btn btn-quiet btn-sm',
+                  disabled: idx === list.length - 1,
+                  'aria-label': t('ui.designer.editor.moveDown'),
+                  text: '↓',
+                  onClick: () => {
+                    const next = [...list];
+                    [next[idx], next[idx + 1]] = [next[idx + 1], next[idx]];
+                    list.splice(0, list.length, ...next);
+                    onChange(next);
+                    if (onMutate) onMutate();
+                    redraw();
+                  },
+                }),
+                el('button', {
+                  type: 'button',
+                  className: 'btn btn-quiet btn-sm',
+                  text: t('ui.designer.editor.remove'),
+                  onClick: () => {
+                    const next = list.filter((_, j) => j !== idx);
+                    list.splice(0, list.length, ...next);
+                    onChange(next);
+                    if (onMutate) onMutate();
+                    redraw();
+                  },
+                }),
+              ])
+            : null,
+        ]);
+        rows.appendChild(row);
+      });
+      wrap.appendChild(rows);
+    }
+
+    if (!readOnly) {
+      const selectedSet = new Set(list);
+      const available = options.filter((o) => !selectedSet.has(o.value));
+      const addSel = el('select', {
+        className: 'select',
+        'data-testid': testId ? `${testId}-select` : undefined,
+      }, [
+        el('option', { value: '', text: t('ui.designer.editor.selectField') }),
+        ...available.map((o) => el('option', { value: o.value, text: o.label })),
+      ]);
+      const addBtn = el('button', {
+        type: 'button',
+        className: 'btn btn-sm',
+        'data-testid': testId ? `${testId}-add` : undefined,
+        text: `+ ${t('ui.designer.editor.addFieldToList')}`,
+        onClick: () => {
+          const v = addSel.value;
+          if (!v || list.includes(v)) return;
+          const next = [...list, v];
+          list.push(v);
+          onChange(next);
+          if (onMutate) onMutate();
+          redraw();
+        },
+      });
+      wrap.appendChild(el('div', { className: 'row-actions ordered-field-add-row' }, [addSel, addBtn]));
+    }
+  };
+
+  redraw();
+  return wrap;
+}
+
 function multiCheckGroup({ title, options, selected, inheritedSet = new Set(), readOnly, testIdPrefix, onChange }) {
   const selSet = new Set((selected || []).filter((v) => !inheritedSet.has(v)));
   const box = el('div', { className: 'multi-check-box' });
@@ -651,16 +776,19 @@ export function renderTableEditor({ draft: rawDraft, store, chain, isExtension, 
         value: indexObj.name || '',
         onInput: () => { indexObj.name = iName.value.trim(); onChange(); },
       });
-      const iFields = el('input', {
-        type: 'text',
-        className: 'input mono',
-        disabled: readOnly,
-        placeholder: t('ui.designer.editor.indexFieldsPlaceholder'),
-        value: (indexObj.fields || []).join(', '),
-        onInput: () => {
-          indexObj.fields = iFields.value.split(',').map((s) => s.trim()).filter(Boolean);
-          onChange();
+      const tableFieldOptions = (draft.fields || [])
+        .filter((f) => f && f.name)
+        .map((f) => ({ value: f.name, label: f.label || f.name, technicalName: f.name }));
+      if (!Array.isArray(indexObj.fields)) indexObj.fields = [];
+      const iFields = renderOrderedFieldPicker({
+        values: [...indexObj.fields],
+        options: tableFieldOptions,
+        readOnly,
+        testId: `table-index-fields-${i}`,
+        onChange: (next) => {
+          indexObj.fields = next;
         },
+        onMutate: onChange,
       });
       const iUnique = el('input', {
         type: 'checkbox',

@@ -24,6 +24,7 @@ import {
   stableId,
   createRenderDraft,
 } from './model.js';
+import { renderOrderedFieldPicker } from './editorsCore.js';
 
 const VIEW_OPERATORS = ['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'contains', 'in'];
 const PARAM_TYPES = ['string', 'int', 'real', 'boolean', 'date', 'datetime'];
@@ -328,8 +329,132 @@ export function renderViewEditor({ draft: rawDraft, store, chain, isExtension, r
         const nIn = el('input', { type: 'number', step: 'any', className: 'input', disabled: readOnly, value: String(flt.value ?? 0), onInput: () => { const n = Number(nIn.value); if (!Number.isNaN(n)) { flt.value = n; onChange(); } } });
         valCtrl = nIn;
       } else if (valKind === 'list') {
-        const lIn = el('input', { type: 'text', className: 'input', disabled: readOnly, value: (flt.value || []).join(', '), onInput: () => { flt.value = lIn.value.split(',').map((s) => s.trim()).filter(Boolean); onChange(); } });
-        valCtrl = lIn;
+        const items = Array.isArray(flt.value) ? flt.value : [];
+        flt.value = items;
+        const listHost = el('div', { className: 'typed-list-editor', 'data-testid': `view-filter-list-${idx}` });
+        const redrawList = () => {
+          clearNode(listHost);
+          if (items.length === 0) {
+            listHost.appendChild(el('p', { className: 'muted-text', text: t('ui.designer.editor.listEmpty') }));
+          }
+          items.forEach((item, ii) => {
+            const iKind = detectFilterValueKind(item);
+            const iKindSel = el('select', {
+              className: 'select',
+              disabled: readOnly,
+              'aria-label': t('ui.designer.editor.listItemKind'),
+              'data-testid': `view-filter-list-${idx}-kind-${ii}`,
+              onChange: () => {
+                const nk = iKindSel.value;
+                if (nk === 'number') items[ii] = 0;
+                else if (nk === 'boolean') items[ii] = true;
+                else if (nk === 'null') items[ii] = null;
+                else if (nk === 'parameter') items[ii] = { parameter: '' };
+                else items[ii] = '';
+                onChange();
+                redrawList();
+              },
+            }, ['text', 'number', 'boolean', 'null', 'parameter'].map((k) =>
+              el('option', { value: k, text: t(`ui.designer.editor.valueKind.${k}`), selected: k === iKind }),
+            ));
+
+            let iValCtrl;
+            if (iKind === 'null') {
+              iValCtrl = el('span', { className: 'muted-text mono', text: t('ui.designer.editor.valueKind.null') });
+            } else if (iKind === 'boolean') {
+              const bSel = el('select', {
+                className: 'select',
+                disabled: readOnly,
+                'data-testid': `view-filter-list-${idx}-val-${ii}`,
+                onChange: () => { items[ii] = bSel.value === 'true'; onChange(); },
+              }, [
+                el('option', { value: 'true', text: t('ui.common.yes'), selected: item === true }),
+                el('option', { value: 'false', text: t('ui.common.no'), selected: item === false }),
+              ]);
+              iValCtrl = bSel;
+            } else if (iKind === 'number') {
+              const nIn = el('input', {
+                type: 'number',
+                step: 'any',
+                className: 'input',
+                disabled: readOnly,
+                value: String(item ?? 0),
+                'data-testid': `view-filter-list-${idx}-val-${ii}`,
+                onInput: () => {
+                  const n = Number(nIn.value);
+                  if (!Number.isNaN(n)) { items[ii] = n; onChange(); }
+                },
+              });
+              iValCtrl = nIn;
+            } else if (iKind === 'parameter') {
+              const pIn = el('input', {
+                type: 'text',
+                className: 'input mono',
+                disabled: readOnly,
+                value: item?.parameter || '',
+                'data-testid': `view-filter-list-${idx}-val-${ii}`,
+                onInput: () => { items[ii] = { parameter: pIn.value.trim() }; onChange(); },
+              });
+              iValCtrl = pIn;
+            } else {
+              const sIn = el('input', {
+                type: 'text',
+                className: 'input',
+                disabled: readOnly,
+                value: String(item ?? ''),
+                'data-testid': `view-filter-list-${idx}-val-${ii}`,
+                onInput: () => { items[ii] = sIn.value; onChange(); },
+              });
+              iValCtrl = sIn;
+            }
+
+            listHost.appendChild(
+              el('div', { className: 'typed-list-row', 'data-testid': `view-filter-list-${idx}-row-${ii}` }, [
+                iKindSel,
+                iValCtrl,
+                !readOnly
+                  ? el('div', { className: 'row-actions' }, [
+                      el('button', {
+                        type: 'button',
+                        className: 'btn btn-quiet btn-sm',
+                        disabled: ii === 0,
+                        'aria-label': t('ui.designer.editor.moveUp'),
+                        text: '↑',
+                        onClick: () => { [items[ii - 1], items[ii]] = [items[ii], items[ii - 1]]; onChange(); redrawList(); },
+                      }),
+                      el('button', {
+                        type: 'button',
+                        className: 'btn btn-quiet btn-sm',
+                        disabled: ii === items.length - 1,
+                        'aria-label': t('ui.designer.editor.moveDown'),
+                        text: '↓',
+                        onClick: () => { [items[ii], items[ii + 1]] = [items[ii + 1], items[ii]]; onChange(); redrawList(); },
+                      }),
+                      el('button', {
+                        type: 'button',
+                        className: 'btn btn-quiet btn-sm',
+                        text: t('ui.designer.editor.remove'),
+                        onClick: () => { items.splice(ii, 1); onChange(); redrawList(); },
+                      }),
+                    ])
+                  : null,
+              ]),
+            );
+          });
+          if (!readOnly) {
+            listHost.appendChild(
+              el('button', {
+                type: 'button',
+                className: 'btn btn-sm',
+                'data-testid': `view-filter-list-${idx}-add`,
+                text: `+ ${t('ui.designer.editor.addListItem')}`,
+                onClick: () => { items.push(''); onChange(); redrawList(); },
+              }),
+            );
+          }
+        };
+        redrawList();
+        valCtrl = listHost;
       } else if (valKind === 'parameter') {
         const pIn = el('input', { type: 'text', className: 'input mono', disabled: readOnly, value: flt.value?.parameter || '', onInput: () => { flt.value = { parameter: pIn.value.trim() }; onChange(); } });
         valCtrl = pIn;
@@ -356,21 +481,44 @@ export function renderViewEditor({ draft: rawDraft, store, chain, isExtension, r
   redrawFilters();
   root.appendChild(filtersHost);
 
-  // GroupBy (base view, P12 #13)
+  // GroupBy (base view, P12 #13) — ordered field picker with labels & unknown-field warnings
   if (!isExtension) {
-    const gbIn = el('input', {
-      type: 'text',
-      className: 'input mono',
-      disabled: readOnly,
-      placeholder: t('ui.designer.editor.groupByPlaceholder'),
-      value: (draft.groupBy || []).join(', '),
-      'data-testid': 'view-groupby-input',
-      onInput: () => {
-        draft.groupBy = gbIn.value.split(',').map((s) => s.trim()).filter(Boolean);
-        onChange();
-      },
+    const groupByOptions = [];
+    const seenGb = new Set();
+    const addSourceOpts = (tableName, alias) => {
+      if (!tableName) return;
+      const tblOpts = buildTableFieldOptions(store.catalog, tableName, { showSystem: true });
+      for (const o of tblOpts) {
+        const refVal = alias ? `${alias}.${o.value}` : o.value;
+        if (seenGb.has(refVal)) continue;
+        seenGb.add(refVal);
+        groupByOptions.push({
+          value: refVal,
+          label: alias ? `${o.label} (${alias})` : o.label,
+        });
+      }
+    };
+    addSourceOpts(draft.source?.table, draft.source?.alias || '');
+    for (const jn of draft.joins || []) {
+      addSourceOpts(jn?.table, jn?.alias || '');
+    }
+    for (const col of draft.columns || []) {
+      const refVal = col.ref || col.name;
+      if (refVal && !seenGb.has(refVal)) {
+        seenGb.add(refVal);
+        groupByOptions.push({ value: refVal, label: col.label || refVal });
+      }
+    }
+    if (!Array.isArray(draft.groupBy)) draft.groupBy = [];
+    const gbPicker = renderOrderedFieldPicker({
+      values: [...draft.groupBy],
+      options: groupByOptions,
+      readOnly,
+      testId: 'view-groupby-picker',
+      onChange: (next) => { draft.groupBy = next; },
+      onMutate: onChange,
     });
-    root.appendChild(el('div', { className: 'field' }, [el('label', { text: t('ui.designer.editor.groupBy') }), gbIn]));
+    root.appendChild(el('div', { className: 'field' }, [el('label', { text: t('ui.designer.editor.groupBy') }), gbPicker]));
   }
 
   // OrderBy (base view & extension, P12 #13)
@@ -820,8 +968,24 @@ export function renderDataEntityEditor({ draft: rawDraft, store, chain, isExtens
         el('option', { value: '', text: t('ui.designer.editor.selectRefField') }),
         ...lnOpts.map((o) => el('option', { value: o.value, text: o.label, selected: o.value === ln.parentReference })),
       ]);
-      const lnFieldsIn = el('input', { type: 'text', className: 'input mono', disabled: readOnly, placeholder: t('ui.designer.editor.indexFieldsPlaceholder'), value: (ln.fields || []).join(', '), onInput: () => { ln.fields = lnFieldsIn.value.split(',').map((s) => s.trim()).filter(Boolean); onChange(); } });
-      const lnKeysIn = el('input', { type: 'text', className: 'input mono', disabled: readOnly, placeholder: t('ui.designer.editor.indexFieldsPlaceholder'), value: (ln.lineKeys || []).join(', '), onInput: () => { ln.lineKeys = lnKeysIn.value.split(',').map((s) => s.trim()).filter(Boolean); onChange(); } });
+      if (!Array.isArray(ln.fields)) ln.fields = [];
+      if (!Array.isArray(ln.lineKeys)) ln.lineKeys = [];
+      const lnFieldsIn = renderOrderedFieldPicker({
+        values: [...ln.fields],
+        options: lnOpts,
+        readOnly,
+        testId: `entity-line-${li}-fields`,
+        onChange: (next) => { ln.fields = next; },
+        onMutate: onChange,
+      });
+      const lnKeysIn = renderOrderedFieldPicker({
+        values: [...ln.lineKeys],
+        options: lnOpts,
+        readOnly,
+        testId: `entity-line-${li}-keys`,
+        onChange: (next) => { ln.lineKeys = next; },
+        onMutate: onChange,
+      });
 
       linesHost.appendChild(
         el('div', { className: 'editor-row-card' }, [

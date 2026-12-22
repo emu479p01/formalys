@@ -1079,3 +1079,59 @@
     padding-left: 6px;
   }
 }
+
+/* Ordered field picker & typed list editor (P12 #13) */
+.ordered-field-picker,
+.typed-list-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ordered-field-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ordered-field-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.ordered-field-row.is-unknown {
+  border-color: var(--warning-border, #f59e0b);
+  background: var(--warning-soft, #fffbeb);
+}
+
+.ordered-field-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.ordered-field-add-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.typed-list-row {
+  display: grid;
+  grid-template-columns: 140px minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+@media (max-width: 640px) {
+  .typed-list-row {
+    grid-template-columns: 1fr;
+  }
+}
