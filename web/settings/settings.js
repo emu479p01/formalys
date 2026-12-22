@@ -9,6 +9,8 @@ import { mountUsersSection } from './users.js';
 import { mountInvitesSection } from './invites.js';
 import { mountRolesSection } from './roles.js';
 import { mountSignInSection } from './signIn.js';
+import { mountMailSection } from './mail.js';
+import { mountDataSection } from './data.js';
 import { mountApplicationsSection } from './applications.js';
 import { mountInstanceSection } from './instance.js';
 import { mountUpdatesSection } from './updates.js';
@@ -19,6 +21,8 @@ const ALL_SECTIONS = [
   { id: 'invites', href: '/settings/invites', labelKey: 'ui.settings.tabInvites', mount: mountInvitesSection },
   { id: 'roles', href: '/settings/roles', labelKey: 'ui.settings.tabRoles', mount: mountRolesSection },
   { id: 'sign-in', href: '/settings/sign-in', labelKey: 'ui.settings.tabSignIn', mount: mountSignInSection, masterAdminOnly: true },
+  { id: 'mail', href: '/settings/mail', labelKey: 'ui.settings.tabMail', mount: mountMailSection, masterAdminOnly: true },
+  { id: 'data', href: '/settings/data', labelKey: 'ui.settings.tabData', mount: mountDataSection, masterAdminOnly: true },
   { id: 'applications', href: '/settings/applications', labelKey: 'ui.settings.tabApplications', mount: mountApplicationsSection },
   { id: 'instance', href: '/settings/instance', labelKey: 'ui.settings.tabInstance', mount: mountInstanceSection },
   { id: 'updates', href: '/settings/updates', labelKey: 'ui.settings.tabUpdates', mount: mountUpdatesSection },

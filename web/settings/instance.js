@@ -9,6 +9,23 @@ import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 import { runWithReauth } from './reauth.js';
 
+function formatBytesPlain(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n < 0) return String(bytes ?? '—');
+  if (n < 1024) return `${n} B`;
+  if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1073741824) return `${(n / 1048576).toFixed(1)} MB`;
+  return `${(n / 1073741824).toFixed(2)} GB`;
+}
+
+const STORAGE_LABEL_KEYS = {
+  dataDb: 'ui.settings.instance.storageDataDb',
+  dataWal: 'ui.settings.instance.storageDataWal',
+  backups: 'ui.settings.instance.storageBackups',
+  liveFiles: 'ui.settings.instance.storageLiveFiles',
+  archive: 'ui.settings.instance.storageArchive',
+};
+
 export function mountInstanceSection(container, { state, onSignedOut, notify }) {
   let cancelled = false;
   const diagHost = el('div');
@@ -75,20 +92,26 @@ export function mountInstanceSection(container, { state, onSignedOut, notify }) 
     if (storageRes.status === 'rejected') {
       const err = storageRes.reason;
       storageCard.appendChild(
-        renderBanner({ type: 'error', text: `/api/system/storage — ${err instanceof ApiError ? err.message : String(err)}` }),
+        renderBanner({ type: 'error', text: err instanceof ApiError ? err.message : String(err) }),
       );
     } else if (storageRes.value?.usage) {
       const dl = el('dl', { className: 'kv-list' });
       for (const [k, v] of Object.entries(storageRes.value.usage)) {
-        dl.appendChild(el('dt', { text: k }));
-        dl.appendChild(el('dd', { className: 'mono', text: String(v) }));
+        const label = STORAGE_LABEL_KEYS[k] ? t(STORAGE_LABEL_KEYS[k]) : k;
+        dl.appendChild(el('dt', { text: label }));
+        dl.appendChild(el('dd', { text: formatBytesPlain(v) }));
+      }
+      const dataSpace = storageRes.value?.filesystem?.data;
+      if (dataSpace && dataSpace.free != null) {
+        dl.appendChild(el('dt', { text: t('ui.settings.instance.storageFreeSpace') }));
+        dl.appendChild(el('dd', { text: formatBytesPlain(dataSpace.free) }));
       }
       storageCard.appendChild(dl);
     }
     if (dbRes.status === 'rejected') {
       const err = dbRes.reason;
       storageCard.appendChild(
-        renderBanner({ type: 'error', text: `/api/system/database/diagnostics — ${err instanceof ApiError ? err.message : String(err)}` }),
+        renderBanner({ type: 'error', text: err instanceof ApiError ? err.message : String(err) }),
       );
     } else if (dbRes.value) {
       storageCard.appendChild(el('pre', { className: 'mono', text: JSON.stringify(dbRes.value, null, 2) }));
