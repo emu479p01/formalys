@@ -2235,22 +2235,34 @@ fn archive_entity_check(registry: &crate::meta::Registry, name: &str) -> ApiResu
     Ok(())
 }
 
-async fn archive_policies(
-    State(state): State<AppState>,
-    _caller: Caller,
-) -> ApiResult<Json<Value>> {
+async fn archive_policies(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Value>> {
     let db_state = state.clone();
+    let account = caller.account_id;
     state
         .db(move |db| {
             let registry = app_data_registry(&db_state, db)?;
+            // Labels follow the caller's locale, as Emu's localizeArchiveEntities does, with the
+            // same fallback chain as every other resource. The stored label, then the name, is last.
+            let locale: String = db
+                .query_row(
+                    "SELECT locale FROM FW_Account WHERE id = ?1",
+                    [account],
+                    |row| row.get(0),
+                )
+                .unwrap_or_else(|_| "en".into());
+            let resolver = crate::meta::LocaleResolver::new(&registry);
             let eligible: Vec<Value> = registry
                 .all_data_entities()
                 .into_iter()
                 .filter(|entity| entity.archive_eligible == Some(true))
                 .map(|entity| {
+                    let key = format!("dataEntity.{}.label", entity.name);
+                    let translated = resolver.resolve(&key, entity.app.as_deref(), &locale);
                     json!({
                         "name": entity.name,
-                        "label": entity.label,
+                        "label": translated
+                            .or_else(|| entity.label.clone())
+                            .unwrap_or_else(|| entity.name.clone()),
                         "businessDateField": entity.business_date_field,
                     })
                 })

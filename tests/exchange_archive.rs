@@ -709,3 +709,51 @@ async fn the_last_run_is_stored_and_shown_as_iso_text() {
     );
     assert_eq!(formalys::data::archive::parse_run_time(None), None);
 }
+
+#[tokio::test]
+async fn archive_entity_labels_follow_the_callers_locale() {
+    let h = harness().await;
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"translation","name":"SALES_Th","app":"sales","model":"Custom","layer":"CUS","locale":"th","resources":{"dataEntity.SALES_OrderEntity.label":"ใบสั่งซื้อ"}})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let label_for = |locale: &str| {
+        rusqlite::Connection::open(h.dir.join("web.db"))
+            .unwrap()
+            .execute("UPDATE FW_Account SET locale = ?1 WHERE id = 1", [locale])
+            .unwrap();
+    };
+    let shown = |app: axum::Router| async move {
+        let (status, body) = send(
+            &app,
+            "GET",
+            "/api/system/archive/policies",
+            Some(owner()),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["eligibleEntities"][0]["label"]
+            .as_str()
+            .unwrap_or("")
+            .to_string()
+    };
+    label_for("en");
+    let english = shown(h.app.clone()).await;
+    label_for("th");
+    assert_eq!(shown(h.app.clone()).await, "ใบสั่งซื้อ");
+    // A locale without a translation falls back to the owner's default, then to the stored label.
+    label_for("fr");
+    assert_eq!(shown(h.app.clone()).await, english);
+    assert_eq!(
+        english, "SALES_OrderEntity",
+        "no stored label: the entity name"
+    );
+}
