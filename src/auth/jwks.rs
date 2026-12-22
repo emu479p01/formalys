@@ -55,8 +55,8 @@ fn cache() -> &'static Mutex<HashMap<String, Cached>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn discovery_cache() -> &'static Mutex<HashMap<String, DiscoveryCache>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, DiscoveryCache>>> = OnceLock::new();
+fn discovery_cache() -> &'static Mutex<HashMap<(String, bool), DiscoveryCache>> {
+    static CACHE: OnceLock<Mutex<HashMap<(String, bool), DiscoveryCache>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -72,17 +72,36 @@ pub fn decoding_key(
         return Ok(key);
     }
     if cache_fresh(jwks_url) {
-        if unknown_cooldown_active(jwks_url) {
-            return cached_key(jwks_url, kid, true).ok_or(JwksError);
+        // Claimed before the request, so failures and concurrent callers count.
+        if claim_unknown_refresh(jwks_url) {
+            refresh(http, jwks_url)?;
         }
-        refresh(http, jwks_url)?;
-        mark_unknown_refresh(jwks_url);
         return cached_key(jwks_url, kid, true).ok_or(JwksError);
     }
-    match refresh(http, jwks_url) {
-        Ok(()) => cached_key(jwks_url, kid, true).ok_or(JwksError),
-        Err(_) => cached_key(jwks_url, kid, false).ok_or(JwksError),
+    // No usable keys. Concurrent first requests may each fetch, but a failure
+    // pauses further attempts.
+    if recently_failed(jwks_url) {
+        return Err(JwksError);
     }
+    if refresh(http, jwks_url).is_err() {
+        if let Ok(mut map) = failures().lock() {
+            map.insert(jwks_url.to_string(), Instant::now());
+        }
+        return Err(JwksError);
+    }
+    cached_key(jwks_url, kid, true).ok_or(JwksError)
+}
+
+fn failures() -> &'static Mutex<HashMap<String, Instant>> {
+    static FAILURES: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    FAILURES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn recently_failed(jwks_url: &str) -> bool {
+    failures().lock().ok().is_some_and(|map| {
+        map.get(jwks_url)
+            .is_some_and(|t| t.elapsed() < REFETCH_COOLDOWN)
+    })
 }
 
 fn cache_fresh(jwks_url: &str) -> bool {
@@ -96,25 +115,22 @@ fn cache_fresh(jwks_url: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn unknown_cooldown_active(jwks_url: &str) -> bool {
-    cache()
-        .lock()
-        .ok()
-        .and_then(|map| {
-            map.get(jwks_url).and_then(|e| {
-                e.last_unknown_refresh
-                    .map(|t| t.elapsed() < REFETCH_COOLDOWN)
-            })
-        })
-        .unwrap_or(false)
-}
-
-fn mark_unknown_refresh(jwks_url: &str) {
-    if let Ok(mut map) = cache().lock()
-        && let Some(entry) = map.get_mut(jwks_url)
+/// True for exactly one caller per cooldown.
+fn claim_unknown_refresh(jwks_url: &str) -> bool {
+    let Ok(mut map) = cache().lock() else {
+        return false;
+    };
+    let Some(entry) = map.get_mut(jwks_url) else {
+        return false;
+    };
+    if entry
+        .last_unknown_refresh
+        .is_some_and(|t| t.elapsed() < REFETCH_COOLDOWN)
     {
-        entry.last_unknown_refresh = Some(Instant::now());
+        return false;
     }
+    entry.last_unknown_refresh = Some(Instant::now());
+    true
 }
 
 fn cached_key(jwks_url: &str, kid: &str, allow_stale: bool) -> Option<DecodingKey> {
@@ -204,7 +220,7 @@ pub fn resolve_jwks_url(
     loopback_ok: bool,
 ) -> Result<String, JwksError> {
     let issuer = issuer.trim_end_matches('/');
-    if let Some(cached) = cached_discovery(issuer) {
+    if let Some(cached) = cached_discovery(issuer, mode_access) {
         return Ok(cached);
     }
     let jwks_uri = if mode_access {
@@ -215,7 +231,7 @@ pub fn resolve_jwks_url(
     http::validate_discovered_url(&jwks_uri, loopback_ok).map_err(|_| JwksError)?;
     if let Ok(mut map) = discovery_cache().lock() {
         map.insert(
-            issuer.to_string(),
+            (issuer.to_string(), mode_access),
             DiscoveryCache {
                 fetched_at: Instant::now(),
                 jwks_uri: jwks_uri.clone(),
@@ -225,9 +241,9 @@ pub fn resolve_jwks_url(
     Ok(jwks_uri)
 }
 
-fn cached_discovery(issuer: &str) -> Option<String> {
+fn cached_discovery(issuer: &str, mode_access: bool) -> Option<String> {
     let map = discovery_cache().lock().ok()?;
-    let entry = map.get(issuer)?;
+    let entry = map.get(&(issuer.to_string(), mode_access))?;
     (entry.fetched_at.elapsed() <= CACHE_TTL).then(|| entry.jwks_uri.clone())
 }
 

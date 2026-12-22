@@ -1,7 +1,10 @@
 #[path = "common/auth.rs"]
 mod auth;
 
-use formalys::auth::http::{HttpClient, LoopbackClient, UreqClient, is_public_ip};
+use formalys::auth::{
+    http::{HttpClient, HttpError, LoopbackClient, UreqClient, is_public_ip},
+    jwks,
+};
 use std::{
     net::{IpAddr, SocketAddr},
     sync::{
@@ -144,4 +147,65 @@ fn old_pending_claim_table_is_removed_by_design() {
     let text = String::from_utf8_lossy(&out.stdout);
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines, ["False", "True", "False"], "{text}");
+}
+
+/// Answers the first `good` requests, then fails; counts every request.
+struct FlakyIssuer {
+    good: usize,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl FlakyIssuer {
+    fn new(good: usize) -> Self {
+        Self {
+            good,
+            calls: Default::default(),
+        }
+    }
+    fn calls(&self) -> usize {
+        self.calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl HttpClient for FlakyIssuer {
+    fn get(&self, url: &str) -> Result<Vec<u8>, HttpError> {
+        if self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= self.good {
+            return Err(HttpError);
+        }
+        Ok(if url.ends_with("openid-configuration") {
+            br#"{"jwks_uri":"https://idp.example.com/oidc-keys"}"#.to_vec()
+        } else {
+            br#"{"keys":[{"kty":"RSA","kid":"a","n":"sXchbm9kdWx1cw","e":"AQAB"}]}"#.to_vec()
+        })
+    }
+    fn post_form(&self, _: &str, _: &str) -> Result<Vec<u8>, HttpError> {
+        Err(HttpError)
+    }
+}
+
+#[test]
+fn unknown_key_ids_do_not_flood_a_failing_issuer() {
+    let http = FlakyIssuer::new(1);
+    let url = "https://flaky.example.com/keys";
+    assert!(jwks::decoding_key(&http, url, "a").is_ok());
+    assert!(jwks::decoding_key(&http, url, "x").is_err());
+    assert!(jwks::decoding_key(&http, url, "y").is_err());
+    assert_eq!(http.calls(), 2);
+    assert!(jwks::decoding_key(&http, url, "a").is_ok());
+
+    let down = FlakyIssuer::new(0);
+    let url = "https://down.example.com/keys";
+    assert!(jwks::decoding_key(&down, url, "x").is_err());
+    assert!(jwks::decoding_key(&down, url, "y").is_err());
+    assert_eq!(down.calls(), 1);
+}
+
+#[test]
+fn discovery_is_cached_per_sign_in_mode() {
+    let http = FlakyIssuer::new(9);
+    let issuer = "https://modes.example.com";
+    let access = jwks::resolve_jwks_url(&http, issuer, true, false).unwrap();
+    let oidc = jwks::resolve_jwks_url(&http, issuer, false, false).unwrap();
+    assert!(access.ends_with("/cdn-cgi/access/certs"), "{access}");
+    assert_eq!(oidc, "https://idp.example.com/oidc-keys");
 }

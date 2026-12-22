@@ -126,22 +126,14 @@ fn unlinked() -> ApiError {
 
 async fn setup_status(
     State(state): State<AppState>,
-    req_headers: HeaderMap,
+    MaybeAccess(identity): MaybeAccess,
 ) -> ApiResult<Json<Value>> {
     let config = load_config(&state).await?;
     let required = state
         .db(|db| Ok(store::pending_email(db)?.is_some()))
         .await?;
-    let mut access_ready = false;
-    if config.access_enabled
-        && crate::http::guard::single(
-            &req_headers,
-            axum::http::HeaderName::from_static("cf-access-jwt-assertion"),
-        )
-        .is_some()
-    {
-        access_ready = verified_access(&state, &config, &req_headers).await.is_ok();
-    }
+    // `identify` already verified the assertion for this request.
+    let access_ready = config.access_enabled && identity.is_some();
     Ok(Json(json!({
         "required": required,
         "branding": {"title": config.branding_title},
