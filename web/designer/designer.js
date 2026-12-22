@@ -306,6 +306,7 @@ function openModelModal({ store, appName, existing = null, state, notify, reload
         setErr(t('ui.designer.modelName'));
         return;
       }
+      let confirmedDiscard = false;
       if (state.scoped.hasDirty()) {
         const proceed = await confirmDialog({
           title: t('ui.dirty.title'),
@@ -315,7 +316,7 @@ function openModelModal({ store, appName, existing = null, state, notify, reload
           danger: true,
         });
         if (!proceed) return;
-        state.scoped._dirtyGuards.clear();
+        confirmedDiscard = true;
       }
       const body = {
         label: labelInput.value.trim() || modelName,
@@ -341,6 +342,7 @@ function openModelModal({ store, appName, existing = null, state, notify, reload
           : t('ui.designer.review.modelCreateDesc', { name: modelName, layer: body.layer, app: appName }),
         operations: [{ op: 'upsert', kind: 'app', name: appName, artifact: nextManifest }],
         onApplied: async () => {
+          if (confirmedDiscard) state.scoped._dirtyGuards.clear();
           notify('success', t('ui.designer.savedOk'));
           await reloadMetadata();
           if (onSaved) await onSaved(modelName);
@@ -1435,6 +1437,7 @@ function mountDesignerArea(container, context) {
           text: t('ui.designer.reloadBtn'),
           onClick: async () => {
             // P12 #6: Confirm before discarding unsaved editor work on refresh!
+            let shouldClearDirty = false;
             if (state.scoped.hasDirty()) {
               const ok = await confirmDialog({
                 title: t('ui.dirty.title'),
@@ -1444,10 +1447,12 @@ function mountDesignerArea(container, context) {
                 danger: true,
               });
               if (!ok) return;
-              state.scoped._dirtyGuards.clear();
+              shouldClearDirty = true;
             }
             try {
               await store.reload();
+              // Finding 8: clear dirty guards only after reload succeeds.
+              if (shouldClearDirty) state.scoped._dirtyGuards.clear();
               notify('success', t('ui.designer.reloadedOk'));
               renderWorkspace();
             } catch (err) {

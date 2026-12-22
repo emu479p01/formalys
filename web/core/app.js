@@ -198,6 +198,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
       return;
     }
 
+    let ok = true;
     try {
       const saved = await api.patch('/api/me/locale', { locale: normalized });
       if (state.user) state.user.locale = saved?.locale || normalized;
@@ -210,10 +211,16 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
         state.localeReloadFailed = true;
       }
     } catch (err) {
+      ok = false;
       if (err instanceof ApiError && err.status === 401) return;
       setLocale(prev);
       updateSkipLink();
       state.banner = { type: 'error', text: err instanceof ApiError ? err.message : String(err) };
+    }
+    if (ok && state.scoped.hasDirty()) {
+      // Finding 8: preserve the mounted editor, its draft, and its dirty guards on language switch.
+      updateDocumentTitle(router.current());
+      return;
     }
     renderCurrent();
   }
@@ -427,6 +434,38 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
         .catch(() => {});
     };
 
+    const syncDrawerAndSidebar = () => {
+      const sidebarEl = rootElement.querySelector('.shell-sidebar');
+      const bodyEl = rootElement.querySelector('.shell-body');
+      const toggleEl = rootElement.querySelector('[data-testid="nav-toggle"]');
+      const isMobile = window.innerWidth <= 900;
+      if (sidebarEl) {
+        sidebarEl.classList.toggle('is-open', Boolean(state.mobileDrawerOpen));
+        sidebarEl.classList.toggle('is-collapsed', Boolean(state.sidebarCollapsed));
+      }
+      if (toggleEl) {
+        toggleEl.setAttribute('aria-expanded', String(isMobile ? Boolean(state.mobileDrawerOpen) : !state.sidebarCollapsed));
+      }
+      if (bodyEl) {
+        const existingBackdrop = bodyEl.querySelector('.drawer-backdrop');
+        if (state.mobileDrawerOpen && !existingBackdrop) {
+          bodyEl.insertBefore(
+            el('div', {
+              className: 'drawer-backdrop',
+              'aria-hidden': 'true',
+              onClick: () => {
+                state.mobileDrawerOpen = false;
+                syncDrawerAndSidebar();
+              },
+            }),
+            sidebarEl || bodyEl.firstChild,
+          );
+        } else if (!state.mobileDrawerOpen && existingBackdrop) {
+          existingBackdrop.remove();
+        }
+      }
+    };
+
     const header = renderHeader({
       state,
       route,
@@ -439,7 +478,8 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
         } else {
           state.sidebarCollapsed = !state.sidebarCollapsed;
         }
-        renderCurrent();
+        // Finding 8: toggle drawer/sidebar in place so mounted editor and its draft are preserved.
+        syncDrawerAndSidebar();
       },
     });
 
@@ -456,7 +496,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
           'aria-hidden': 'true',
           onClick: () => {
             state.mobileDrawerOpen = false;
-            renderCurrent();
+            syncDrawerAndSidebar();
           },
         })
       : null;

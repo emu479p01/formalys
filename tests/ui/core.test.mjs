@@ -1033,3 +1033,16 @@ test('Finding 3: Design editors of ALL 27 kinds preserve untouched properties (d
     restoreDom();
   }
 });
+
+test('Finding 8: shell drawer/locale redraws preserve mounted editor and dirty guards clear only after success', () => {
+  const appSrc = fs.readFileSync(path.join(REPO_ROOT, 'web/core/app.js'), 'utf8');
+  const designerSrc = fs.readFileSync(path.join(REPO_ROOT, 'web/designer/designer.js'), 'utf8');
+
+  assert.ok(appSrc.includes('syncDrawerAndSidebar'), 'drawer/sidebar toggle must update classes in place without remounting');
+  assert.ok(appSrc.includes('if (ok && state.scoped.hasDirty())'), 'locale change must preserve mounted dirty editor');
+  // In designer.js, neither model modal nor reload button may clear _dirtyGuards before the async op succeeds
+  assert.ok(!/if \(!proceed\) return;\s*state\.scoped\._dirtyGuards\.clear/.test(designerSrc), 'model modal must not clear dirty guards before apply succeeds');
+  assert.ok(!/if \(!ok\) return;\s*state\.scoped\._dirtyGuards\.clear/.test(designerSrc), 'reload must not clear dirty guards before reload succeeds');
+  assert.ok(designerSrc.includes('if (shouldClearDirty) state.scoped._dirtyGuards.clear()'), 'reload clears dirty guards only after store.reload() succeeds');
+  assert.ok(designerSrc.includes('if (confirmedDiscard) state.scoped._dirtyGuards.clear()'), 'model modal clears dirty guards only after onApplied succeeds');
+});
