@@ -10,7 +10,7 @@
 import { el, clearNode, renderBanner, openModal, confirmDialog } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
-import { canViewDesigner } from '../core/nav.js';
+import { canAccessAiTools } from '../core/nav.js';
 import { runWithReauth } from './reauth.js';
 
 export const AI_TOKEN_SCOPES = ['inspect', 'validate', 'propose'];
@@ -44,20 +44,39 @@ export function availableAiApps(state) {
   return Array.from(byName.values()).sort((a, b) => a.name.localeCompare(b.name));
 }
 
+export function parseExpiryDays(raw) {
+  if (raw === undefined || raw === null) return DEFAULT_EXPIRES_IN_DAYS;
+  const text = String(raw).trim();
+  if (text === '') return DEFAULT_EXPIRES_IN_DAYS;
+  if (!/^\d+$/.test(text)) return null;
+  const parsed = Number(text);
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > MAX_EXPIRES_IN_DAYS) {
+    return null;
+  }
+  return parsed;
+}
+
 export function buildAiTokenCreatePayload({ name, apps, scopes, expiresInDays }) {
   const cleanName = String(name || '').trim();
   const cleanApps = Array.isArray(apps) ? [...new Set(apps.filter(Boolean))] : [];
   const cleanScopes = Array.isArray(scopes) ? [...new Set(scopes.filter((s) => AI_TOKEN_SCOPES.includes(s)))] : [];
-  const parsedDays = Number.parseInt(String(expiresInDays ?? DEFAULT_EXPIRES_IN_DAYS), 10);
-  const clampedDays = Number.isFinite(parsedDays)
-    ? Math.min(MAX_EXPIRES_IN_DAYS, Math.max(1, parsedDays))
-    : DEFAULT_EXPIRES_IN_DAYS;
+  const days = parseExpiryDays(expiresInDays);
+  if (days === null) {
+    return null;
+  }
   return {
     name: cleanName,
     apps: cleanApps,
     scopes: cleanScopes,
-    expiresInDays: clampedDays,
+    expiresInDays: days,
   };
+}
+
+export function formatTokenScopes(scopes, translate = t) {
+  if (!Array.isArray(scopes) || scopes.length === 0) return translate('ui.common.none');
+  return scopes
+    .map((s) => (AI_TOKEN_SCOPES.includes(s) ? translate(`ui.aiTools.scope.${s}`) : String(s)))
+    .join(', ');
 }
 
 export function mcpEndpointUrl(origin = '') {
@@ -103,8 +122,56 @@ async function copyText(text, notify) {
 export function mountAiToolsView(container, { state, notify }) {
   let cancelled = false;
   let tokens = [];
+  const mountedAccount = typeof state?.scoped?.activeAccount === 'function'
+    ? state.scoped.activeAccount()
+    : null;
+  const activeModals = new Set();
+  const secretClearers = new Set();
 
-  const canUse = canViewDesigner(state.user, state.meta);
+  const isAlive = () => {
+    if (cancelled) return false;
+    if (typeof state?.scoped?.activeAccount === 'function') {
+      return state.scoped.activeAccount() === mountedAccount;
+    }
+    return true;
+  };
+
+  const trackModal = (closeFn, clearSecretFn = null) => {
+    if (clearSecretFn) secretClearers.add(clearSecretFn);
+    const wrapped = (reason) => {
+      if (clearSecretFn) {
+        clearSecretFn();
+        secretClearers.delete(clearSecretFn);
+      }
+      activeModals.delete(wrapped);
+      closeFn(reason);
+    };
+    activeModals.add(wrapped);
+    return wrapped;
+  };
+
+  const teardownAll = () => {
+    cancelled = true;
+    for (const clearSecret of [...secretClearers]) {
+      try { clearSecret(); } catch { /* ignore */ }
+    }
+    secretClearers.clear();
+    for (const closeFn of [...activeModals]) {
+      try { closeFn('teardown'); } catch { /* ignore */ }
+    }
+    activeModals.clear();
+  };
+
+  const unsubClear = typeof state?.scoped?.onClear === 'function'
+    ? state.scoped.onClear(teardownAll)
+    : () => {};
+
+  const cleanup = () => {
+    unsubClear();
+    teardownAll();
+  };
+
+  const canUse = canAccessAiTools(state.user, state.meta);
   const isMasterAdmin = Boolean(state.user?.isMasterAdmin);
   const ownerEmail = state.user?.email || '';
   const mcpUrl = mcpEndpointUrl();
@@ -121,6 +188,7 @@ export function mountAiToolsView(container, { state, notify }) {
   };
 
   function showTokenOnceModal(tokenValue, tokenName) {
+    if (!isAlive()) return;
     let secret = String(tokenValue || '');
     const tokenInput = el('input', {
       type: 'text',
@@ -139,13 +207,19 @@ export function mountAiToolsView(container, { state, notify }) {
       'data-testid': 'ai-token-mcp-url',
     });
 
+    const clearSecret = () => {
+      tokenInput.value = '';
+      secret = '';
+    };
+
     let closeModal = () => {};
-    closeModal = openModal({
+    const rawClose = openModal({
       title: t('ui.aiTools.tokenCreatedTitle', { name: tokenName }),
       closeLabel: t('ui.common.close'),
       onClose: () => {
-        tokenInput.value = '';
-        secret = '';
+        clearSecret();
+        secretClearers.delete(clearSecret);
+        activeModals.delete(closeModal);
       },
       body: el('div', { className: 'form-stack', 'data-testid': 'ai-token-once-modal' }, [
         renderBanner({ type: 'warning', text: t('ui.aiTools.tokenShownOnceWarning') }),
@@ -186,6 +260,7 @@ export function mountAiToolsView(container, { state, notify }) {
         }),
       ],
     });
+    closeModal = trackModal(rawClose, clearSecret);
   }
 
   function openCreateTokenModal() {
@@ -226,13 +301,19 @@ export function mountAiToolsView(container, { state, notify }) {
       text: t('ui.aiTools.createBtn'),
       onClick: async () => {
         setErr('');
+        const expiryDays = parseExpiryDays(expiryInput.value);
+        if (expiryDays === null) {
+          setErr(t('ui.aiTools.errorExpiryInvalid', { max: MAX_EXPIRES_IN_DAYS }));
+          expiryInput.focus();
+          return;
+        }
         const payload = buildAiTokenCreatePayload({
           name: nameInput.value,
           apps: [...selectedApps],
           scopes: [...selectedScopes],
-          expiresInDays: expiryInput.value,
+          expiresInDays: expiryDays,
         });
-        if (!payload.name) {
+        if (!payload || !payload.name) {
           setErr(t('ui.aiTools.errorNameRequired'));
           nameInput.focus();
           return;
@@ -251,12 +332,23 @@ export function mountAiToolsView(container, { state, notify }) {
           const res = await runWithReauth(ownerEmail, () =>
             api.post('/api/system/ai-tokens', payload),
           );
-          const tokenText = res?.token || '';
+          let tokenText = res?.token || '';
+          if (!isAlive()) {
+            tokenText = '';
+            return;
+          }
           closeModal('created');
-          await load();
+          // Show the one-time token BEFORE refreshing the list so it is never lost
+          // if the reload fails, navigates away, or expires the session.
           showTokenOnceModal(tokenText, payload.name);
+          tokenText = '';
+          if (isAlive()) {
+            await load();
+          }
         } catch (err) {
-          setErr(err instanceof ApiError ? err.message : String(err));
+          if (isAlive()) {
+            setErr(err instanceof ApiError ? err.message : String(err));
+          }
         } finally {
           createBtn.disabled = false;
         }
@@ -304,9 +396,12 @@ export function mountAiToolsView(container, { state, notify }) {
       })),
     ]);
 
-    closeModal = openModal({
+    const rawClose = openModal({
       title: t('ui.aiTools.createModalTitle'),
       closeLabel: t('ui.common.close'),
+      onClose: () => {
+        activeModals.delete(closeModal);
+      },
       body: el('div', { className: 'form-stack' }, [
         el('p', { className: 'card-desc', text: t('ui.aiTools.createModalDesc') }),
         errBox,
@@ -327,6 +422,7 @@ export function mountAiToolsView(container, { state, notify }) {
         createBtn,
       ],
     });
+    closeModal = trackModal(rawClose);
   }
 
   function renderTokens() {
@@ -343,7 +439,7 @@ export function mountAiToolsView(container, { state, notify }) {
       const canRevoke = !tok.revokedAt && (tok.mine || isMasterAdmin);
       const ownerLabel = tok.owner?.displayName || tok.owner?.id || '—';
       const appList = Array.isArray(tok.apps) && tok.apps.length > 0 ? tok.apps.join(', ') : t('ui.common.none');
-      const scopeList = Array.isArray(tok.scopes) && tok.scopes.length > 0 ? tok.scopes.join(', ') : t('ui.common.none');
+      const scopeList = formatTokenScopes(tok.scopes, t);
 
       return el('tr', { 'data-testid': `ai-token-row-${tok.id}` }, [
         el('td', { 'data-label': t('ui.aiTools.colName') }, [
@@ -353,7 +449,7 @@ export function mountAiToolsView(container, { state, notify }) {
             : null,
         ]),
         el('td', { 'data-label': t('ui.aiTools.colApps'), className: 'mono', text: appList }),
-        el('td', { 'data-label': t('ui.aiTools.colScopes'), className: 'mono', text: scopeList }),
+        el('td', { 'data-label': t('ui.aiTools.colScopes'), text: scopeList }),
         el('td', { 'data-label': t('ui.aiTools.colExpires'), className: 'mono', text: formatDateTime(tok.expiresAt) }),
         el('td', { 'data-label': t('ui.aiTools.colLastUsed'), className: 'mono', text: formatDateTime(tok.lastUsedAt) }),
         el('td', { 'data-label': t('ui.aiTools.colStatus') }, el('span', { className: st.cls, text: t(st.key) })),
@@ -371,14 +467,15 @@ export function mountAiToolsView(container, { state, notify }) {
                   cancelLabel: t('ui.common.cancel'),
                   danger: true,
                 });
-                if (!ok) return;
+                if (!ok || !isAlive()) return;
                 setError(null);
                 try {
                   await api.post(`/api/system/ai-tokens/${encodeURIComponent(tok.id)}/revoke`, {});
+                  if (!isAlive()) return;
                   notify('success', t('ui.aiTools.revokedNotice'));
                   await load();
                 } catch (err) {
-                  setError(err);
+                  if (isAlive()) setError(err);
                 }
               },
             })
@@ -405,17 +502,17 @@ export function mountAiToolsView(container, { state, notify }) {
   }
 
   async function load() {
-    if (!canUse) return;
+    if (!canUse || !isAlive()) return;
     setError(null);
     clearNode(listHost);
     listHost.appendChild(el('p', { className: 'muted-text', text: t('ui.common.loading') }));
     try {
       const res = await api.get('/api/system/ai-tokens');
-      if (cancelled) return;
+      if (!isAlive()) return;
       tokens = Array.isArray(res?.data) ? res.data : [];
       renderTokens();
     } catch (err) {
-      if (cancelled) return;
+      if (!isAlive()) return;
       clearNode(listHost);
       setError(err);
     }
@@ -431,7 +528,7 @@ export function mountAiToolsView(container, { state, notify }) {
         ]),
       ]),
     );
-    return () => { cancelled = true; };
+    return cleanup;
   }
 
   const root = el('div', { 'data-testid': 'view-ai-tools' }, [
@@ -472,5 +569,5 @@ export function mountAiToolsView(container, { state, notify }) {
 
   container.appendChild(root);
   void load();
-  return () => { cancelled = true; };
+  return cleanup;
 }

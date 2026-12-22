@@ -17,6 +17,7 @@ import {
   canAccessSettings,
   canAccessSettingsSection,
   canViewDesigner,
+  canAccessAiTools,
 } from './nav.js';
 import { renderSetupView } from '../auth/setup.js';
 import { renderLoginView } from '../auth/login.js';
@@ -578,6 +579,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
     };
 
     const isAccountRoute = route.name === 'account' || route.name === 'account-password';
+    const isAiToolsRoute = route.name === 'account-ai-tools';
 
     if (route.area === 'home') {
       areaHost.appendChild(
@@ -594,6 +596,13 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
           },
         }),
       );
+    } else if (isAiToolsRoute) {
+      // AI Tools has its own shell gate: may design, or Master Admin.
+      if (!canAccessAiTools(state.user, state.meta)) {
+        areaHost.appendChild(renderForbiddenView());
+      } else {
+        activeCleanup = mountSettingsView(areaHost, areaContext) || null;
+      }
     } else if (route.area === 'settings') {
       // Gate System Settings routes (P10 #11): My account is for every signed-in user;
       // System Settings is gated per section; Sign-in policy requires Master Admin.
