@@ -209,6 +209,58 @@ fn upsert_diagnostics(kind: &str, name: &str, artifact: &Value) -> Vec<SchemaDia
     diagnostics
 }
 
+fn remove_children(
+    working: &mut Vec<Value>,
+    app: &str,
+    removed_model: impl Fn(&str) -> bool,
+    diff: &mut Vec<ArtifactDiff>,
+    effects: &mut Vec<SchemaEffect>,
+) {
+    let mut children = Vec::new();
+    working.retain(|value| {
+        let child = value["kind"] != "app"
+            && value["app"] == app
+            && removed_model(value["model"].as_str().unwrap_or_default());
+        if child {
+            children.push(value.clone());
+        }
+        !child
+    });
+    for child in children {
+        let kind = child["kind"].as_str().unwrap_or_default();
+        let name = child["name"].as_str().unwrap_or_default();
+        let orphan = kind == "table"
+            && !working
+                .iter()
+                .any(|value| value["kind"] == "table" && value["name"] == name);
+        diff.push(ArtifactDiff {
+            op: "delete".into(),
+            kind: kind.into(),
+            name: name.into(),
+            high_risk: Some(kind == "table" || is_executable_kind(kind) || is_security_kind(kind)),
+            before: Some(placement(&child)),
+            after: None,
+        });
+        effects.push(SchemaEffect {
+            effect_type: if orphan {
+                "orphan-table"
+            } else {
+                "metadata-only"
+            }
+            .into(),
+            target: name.into(),
+        });
+    }
+}
+
+fn has_model(manifest: &Value, name: &str) -> bool {
+    manifest["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|model| model["name"] == name)
+}
+
 /// Preview a change set against the current stored artifacts. Does not mutate inputs.
 pub fn preview_change_set(
     current: &[Value],
@@ -312,48 +364,7 @@ pub fn preview_change_set_scoped(
                     target: name.clone(),
                 });
                 if kind == "app" {
-                    let children: Vec<Value> = working
-                        .iter()
-                        .filter(|artifact| {
-                            artifact.get("kind").and_then(Value::as_str) != Some("app")
-                                && artifact.get("app").and_then(Value::as_str) == Some(name)
-                        })
-                        .cloned()
-                        .collect();
-                    for child in children {
-                        let child_name = child
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string();
-                        let child_kind = child
-                            .get("kind")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string();
-                        let child_id = ArtifactId::of(&child);
-                        working.retain(|artifact| ArtifactId::of(artifact) != child_id);
-                        diff.push(ArtifactDiff {
-                            op: "delete".into(),
-                            kind: child_kind.clone(),
-                            name: child_name.clone(),
-                            high_risk: Some(
-                                child_kind == "table"
-                                    || is_executable_kind(&child_kind)
-                                    || is_security_kind(&child_kind),
-                            ),
-                            before: Some(placement(&child)),
-                            after: None,
-                        });
-                        schema_effects.push(SchemaEffect {
-                            effect_type: if child_kind == "table" {
-                                "orphan-table".into()
-                            } else {
-                                "metadata-only".into()
-                            },
-                            target: child_name,
-                        });
-                    }
+                    remove_children(&mut working, name, |_| true, &mut diff, &mut schema_effects);
                 }
             }
             ChangeOp::Upsert {
@@ -395,6 +406,17 @@ pub fn preview_change_set_scoped(
                     before: existing.as_ref().map(placement),
                     after: Some(placement(artifact)),
                 });
+                if kind == "app"
+                    && let Some(previous) = existing.as_ref()
+                {
+                    remove_children(
+                        &mut working,
+                        name,
+                        |model| has_model(previous, model) && !has_model(artifact, model),
+                        &mut diff,
+                        &mut schema_effects,
+                    );
+                }
                 if kind == "table" {
                     let physical_exists = current.iter().any(|item| {
                         item.get("kind").and_then(Value::as_str) == Some("table")

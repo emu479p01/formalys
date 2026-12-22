@@ -854,3 +854,83 @@ async fn only_the_owner_sees_live_encrypted_field_warnings_for_pending_proposals
         );
     }
 }
+
+#[tokio::test]
+async fn pending_proposals_show_redacted_values_and_indirect_deletions() {
+    let h = Harness::new(Environment::Dev);
+    let (_, token) = h.mint(1, &["sales"], &["inspect", "propose"]).await;
+    let table = json!({"kind":"table","name":"SALES_Customer","app":"sales","model":"Base","layer":"DEV",
+        "fields":[{"name":"Name","type":"string"},{"name":"token","type":"string","encrypted":true}]});
+    let setup = h.submit(&token, vec![code(), table]).await;
+    let (status, response) = h.approve(1, setup).await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    let mut changed = code();
+    changed["executionMode"] = json!("async");
+    let update = h.submit(&token, vec![changed]).await;
+    let mut set = h.change_set(&token, vec![]).await;
+    set["operations"] = json!([{"op":"delete","kind":"app","name":"sales"}]);
+    let (status, response) = h.call("POST", PROPOSE, None, Some(&token), set).await;
+    assert_eq!(status, StatusCode::CREATED, "{response}");
+    let deletion = response["id"].as_i64().unwrap();
+    let (status, response) = h.call("GET", INBOX, Some(1), None, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    let artifacts = |id| {
+        &response["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == id)
+            .unwrap()["artifacts"]
+    };
+    assert!(artifacts(setup).is_null());
+    let change = &artifacts(update)[0];
+    assert_eq!(change["op"], "update");
+    assert_eq!(change["before"]["code"], change["after"]["code"]);
+    assert_eq!(change["after"]["executionMode"], "async");
+    let deleted = artifacts(deletion).as_array().unwrap();
+    assert_eq!(deleted.len(), 3, "{deleted:?}");
+    let table = deleted.iter().find(|item| item["kind"] == "table").unwrap();
+    assert_eq!(table["op"], "delete");
+    assert_eq!(table["app"], "sales");
+    assert_eq!(table["model"], "Base");
+    assert!(table["after"].is_null());
+    assert!(
+        table["before"]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|field| field["name"] == "Name")
+    );
+    assert!(!table["before"].to_string().contains("token"));
+}
+
+#[tokio::test]
+async fn removing_a_model_shows_its_artifacts_as_pending_deletions() {
+    let h = Harness::new(Environment::Dev);
+    let (_, token) = h.mint(1, &["sales"], &["inspect", "propose"]).await;
+    let manifest = |models| json!({"kind":"app","name":"sales","models":models});
+    let base = json!({"name":"Base","layer":"DEV"});
+    let extra = json!({"name":"Extra","layer":"DEV"});
+    let mut child = enumeration("sales", "SALES_Extra");
+    child["model"] = json!("Extra");
+    let setup = h
+        .submit(&token, vec![manifest(json!([base, extra])), child])
+        .await;
+    let (status, response) = h.approve(1, setup).await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    let id = h.submit(&token, vec![manifest(json!([base]))]).await;
+    let (status, response) = h.call("GET", INBOX, Some(1), None, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    let changes = response["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == id)
+        .unwrap()["artifacts"]
+        .as_array()
+        .unwrap();
+    assert_eq!(changes.len(), 2, "{changes:?}");
+    assert!(changes.iter().any(|item| item["op"] == "delete"
+        && item["name"] == "SALES_Extra"
+        && item["model"] == "Extra"));
+}

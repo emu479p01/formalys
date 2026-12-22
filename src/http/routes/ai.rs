@@ -434,25 +434,59 @@ fn scoped_operation_apps(
     Ok(apps)
 }
 
-fn changed_apps(before: &[Value], after: &[Value]) -> BTreeSet<String> {
-    let before_ids: std::collections::HashMap<_, _> = before
-        .iter()
-        .filter_map(|value| meta::ArtifactId::of(value).map(|id| (id.key(), value)))
-        .collect();
-    let after_ids: std::collections::HashMap<_, _> = after
-        .iter()
-        .filter_map(|value| meta::ArtifactId::of(value).map(|id| (id.key(), value)))
-        .collect();
-    before_ids
-        .iter()
-        .filter(|(id, value)| after_ids.get(*id) != Some(value))
-        .chain(
-            after_ids
-                .iter()
-                .filter(|(id, value)| before_ids.get(*id) != Some(value)),
-        )
-        .map(|(_, value)| designer::artifact_app(value))
+fn artifact_changes<'a>(
+    before: &'a [Value],
+    after: &'a [Value],
+) -> Vec<(meta::ArtifactId, Option<&'a Value>, Option<&'a Value>)> {
+    let index = |values: &'a [Value]| -> std::collections::BTreeMap<_, _> {
+        values
+            .iter()
+            .filter_map(|value| meta::ArtifactId::of(value).map(|id| (id.key(), (id, value))))
+            .collect()
+    };
+    let before = index(before);
+    let after = index(after);
+    before
+        .keys()
+        .chain(after.keys())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter_map(|key| {
+            let old = before.get(key);
+            let new = after.get(key);
+            if old == new {
+                return None;
+            }
+            let id = new.or(old)?.0.clone();
+            Some((
+                id,
+                old.map(|(_, value)| *value),
+                new.map(|(_, value)| *value),
+            ))
+        })
         .collect()
+}
+
+fn changed_apps(before: &[Value], after: &[Value]) -> BTreeSet<String> {
+    artifact_changes(before, after)
+        .into_iter()
+        .map(|(id, _, _)| id.app)
+        .collect()
+}
+
+fn review_artifacts(before: &[Value], after: &[Value]) -> Value {
+    Value::Array(artifact_changes(before, after).into_iter().map(|(id, old, new)| {
+        let op = match (old, new) {
+            (None, _) => "create",
+            (_, None) => "delete",
+            _ => "update",
+        };
+        json!({
+            "op": op, "kind": id.kind, "name": id.name, "app": id.app,
+            "model": (!id.model.is_empty()).then_some(id.model),
+            "before": old.map(designer::safe_artifact), "after": new.map(designer::safe_artifact),
+        })
+    }).collect())
 }
 
 fn stage(
@@ -626,9 +660,21 @@ async fn list_proposals(
                     return Ok(());
                 }
                 let pending = proposal.pending();
-                let stale = pending
+                let mut stale = pending
                     && proposal.preview.revision
                         != proposal_revision(&stored, &proposal.preview.apps);
+                let artifacts = if pending {
+                    match live_proposal_preview(&context, db, caller, &proposal, &stored) {
+                        Ok(preview) => review_artifacts(&stored, &preview.candidate_artifacts),
+                        Err(error) if error.status.is_server_error() => return Err(error),
+                        Err(_) => {
+                            stale = true;
+                            json!([])
+                        }
+                    }
+                } else {
+                    Value::Null
+                };
                 if pending && owner {
                     designer::mark_secret_functions(db, &mut proposal.preview.public, true)?;
                 }
@@ -648,6 +694,7 @@ async fn list_proposals(
                     "changeSet": proposal.change_set,
                     "preview": proposal.preview.public,
                     "executableChanges": executable,
+                    "artifacts": artifacts,
                     "canApprove": pending && !stale && (owner || !proposal.preview.owner_only),
                     "stale": stale,
                 }));
@@ -717,6 +764,40 @@ fn stale_proposal() -> ApiError {
     ApiError::conflict("stale_revision", "Workspace changed; submit a new proposal")
 }
 
+fn live_proposal_preview(
+    state: &AppState,
+    db: &Connection,
+    caller: &Caller,
+    proposal: &Proposal,
+    stored: &[Value],
+) -> ApiResult<meta::ChangeSetPreview> {
+    let mut change_set = proposal.change_set.clone();
+    change_set["baseRevision"] = json!(proposal_revision(stored, &proposal.preview.apps));
+    scoped_operation_apps(&change_set, stored, &proposal.preview.apps)
+        .map_err(|_| stale_proposal())?;
+    let preview = designer::ai_preview(
+        state,
+        db,
+        caller,
+        &change_set,
+        stored,
+        &proposal.preview.apps,
+    )
+    .map_err(|error| {
+        if error.status.is_server_error() {
+            error
+        } else {
+            stale_proposal()
+        }
+    })?;
+    if !preview.valid
+        || !changed_apps(stored, &preview.candidate_artifacts).is_subset(&proposal.preview.apps)
+    {
+        return Err(stale_proposal());
+    }
+    Ok(preview)
+}
+
 async fn approve_proposal(
     State(state): State<AppState>,
     mut caller: Caller,
@@ -746,31 +827,9 @@ async fn approve_proposal(
                 if revision != proposal.preview.revision {
                     return Err(stale_proposal());
                 }
+                let preview = live_proposal_preview(&context, db, &caller, &proposal, &stored)?;
                 let mut change_set = proposal.change_set.clone();
                 change_set["baseRevision"] = json!(revision);
-                scoped_operation_apps(&change_set, &stored, &proposal.preview.apps)
-                    .map_err(|_| stale_proposal())?;
-                let preview = designer::ai_preview(
-                    &context,
-                    db,
-                    &caller,
-                    &change_set,
-                    &stored,
-                    &proposal.preview.apps,
-                )
-                .map_err(|error| {
-                    if error.status.is_server_error() {
-                        error
-                    } else {
-                        stale_proposal()
-                    }
-                })?;
-                if !preview.valid
-                    || !changed_apps(&stored, &preview.candidate_artifacts)
-                        .is_subset(&proposal.preview.apps)
-                {
-                    return Err(stale_proposal());
-                }
                 if preview.diff.iter().any(|item| item.high_risk == Some(true))
                     && body.confirm_high_risk != Some(true)
                 {
