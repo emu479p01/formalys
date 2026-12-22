@@ -166,11 +166,13 @@ pub fn parse_package(input: &[u8]) -> Result<Value, String> {
 
 fn validate_model_package(pkg: &Value) -> Result<(), String> {
     let scope = &pkg["scope"];
-    if !matches!(scope.get("mode").and_then(Value::as_str), Some("vendor" | "promotion"))
-        || !scope
-            .get("models")
-            .and_then(Value::as_array)
-            .is_some_and(|models| !models.is_empty())
+    if !matches!(
+        scope.get("mode").and_then(Value::as_str),
+        Some("vendor" | "promotion")
+    ) || !scope
+        .get("models")
+        .and_then(Value::as_array)
+        .is_some_and(|models| !models.is_empty())
     {
         return Err("Select at least one model and a valid deployment mode".into());
     }
@@ -204,7 +206,12 @@ fn validate_model_package(pkg: &Value) -> Result<(), String> {
     }
     let model_map: std::collections::HashMap<&str, &Value> = models
         .iter()
-        .filter_map(|model| model.get("name").and_then(Value::as_str).map(|name| (name, model)))
+        .filter_map(|model| {
+            model
+                .get("name")
+                .and_then(Value::as_str)
+                .map(|name| (name, model))
+        })
         .collect();
     let mut names = std::collections::HashSet::new();
     for artifact in &artifacts {
@@ -217,9 +224,7 @@ fn validate_model_package(pkg: &Value) -> Result<(), String> {
         }
         let model_name = artifact.get("model").and_then(Value::as_str).unwrap_or("");
         let Some(model) = model_map.get(model_name) else {
-            return Err(format!(
-                "Artifact '{name}' is outside the selected models"
-            ));
+            return Err(format!("Artifact '{name}' is outside the selected models"));
         };
         if artifact.get("app") != scope.get("app")
             || artifact
@@ -227,9 +232,7 @@ fn validate_model_package(pkg: &Value) -> Result<(), String> {
                 .and_then(Value::as_str)
                 .is_some_and(|layer| Some(layer) != model.get("layer").and_then(Value::as_str))
         {
-            return Err(format!(
-                "Artifact '{name}' is outside the selected models"
-            ));
+            return Err(format!("Artifact '{name}' is outside the selected models"));
         }
     }
     Ok(())
@@ -247,7 +250,13 @@ pub fn unsigned_package(
     } else {
         1
     };
-    json_object(framework_version, schema_version, scope, artifacts, exported_at)
+    json_object(
+        framework_version,
+        schema_version,
+        scope,
+        artifacts,
+        exported_at,
+    )
 }
 
 fn json_object(
@@ -277,7 +286,8 @@ pub fn merge_app_manifest(existing: Option<&Value>, incoming: &Value) -> Value {
     if incoming.get("kind").and_then(Value::as_str) != Some("app") {
         return incoming.clone();
     }
-    let Some(existing) = existing.filter(|item| item.get("kind").and_then(Value::as_str) == Some("app"))
+    let Some(existing) =
+        existing.filter(|item| item.get("kind").and_then(Value::as_str) == Some("app"))
     else {
         return incoming.clone();
     };
@@ -363,7 +373,12 @@ pub fn model_package_operations(pkg: &Value, current: &[Value]) -> Result<Vec<Va
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|model| model.get("name").and_then(Value::as_str).map(str::to_string))
+        .filter_map(|model| {
+            model
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
         .collect();
     let existing = current.iter().find(|artifact| {
         artifact.get("kind").and_then(Value::as_str) == Some("app")
@@ -401,7 +416,8 @@ pub fn model_package_operations(pkg: &Value, current: &[Value]) -> Result<Vec<Va
         }
     }
     let merged = merge_app_manifest(existing, incoming);
-    let manifest = if let Some(existing) = existing.filter(|item| item.get("kind").and_then(Value::as_str) == Some("app"))
+    let manifest = if let Some(existing) =
+        existing.filter(|item| item.get("kind").and_then(Value::as_str) == Some("app"))
         && merged.get("kind").and_then(Value::as_str) == Some("app")
     {
         let mut kept = existing.clone();
@@ -465,7 +481,11 @@ pub fn model_package_operations(pkg: &Value, current: &[Value]) -> Result<Vec<Va
     Ok(operations)
 }
 
-pub fn export_artifacts(stored: &[Value], app: &str, model: Option<&str>) -> Result<Vec<Value>, String> {
+pub fn export_artifacts(
+    stored: &[Value],
+    app: &str,
+    model: Option<&str>,
+) -> Result<Vec<Value>, String> {
     let Some(manifest) = stored.iter().find(|artifact| {
         artifact.get("kind").and_then(Value::as_str) == Some("app")
             && artifact.get("name").and_then(Value::as_str) == Some(app)
@@ -486,11 +506,16 @@ pub fn export_artifacts(stored: &[Value], app: &str, model: Option<&str>) -> Res
         let mut scoped = manifest.clone();
         scoped["models"] = Value::Array(vec![definition]);
         let mut artifacts = vec![scoped];
-        artifacts.extend(stored.iter().filter(|artifact| {
-            artifact.get("kind").and_then(Value::as_str) != Some("app")
-                && artifact.get("app").and_then(Value::as_str) == Some(app)
-                && artifact.get("model").and_then(Value::as_str) == Some(model)
-        }).cloned());
+        artifacts.extend(
+            stored
+                .iter()
+                .filter(|artifact| {
+                    artifact.get("kind").and_then(Value::as_str) != Some("app")
+                        && artifact.get("app").and_then(Value::as_str) == Some(app)
+                        && artifact.get("model").and_then(Value::as_str) == Some(model)
+                })
+                .cloned(),
+        );
         return Ok(artifacts);
     }
     Ok(stored
@@ -557,10 +582,7 @@ mod tests {
             "dependsOn": ["base", "base"],
             "models": []
         });
-        assert_eq!(
-            merge_app_manifest(Some(&manifest), &manifest),
-            manifest
-        );
+        assert_eq!(merge_app_manifest(Some(&manifest), &manifest), manifest);
         let existing = serde_json::json!({
             "kind": "app",
             "name": "sales",

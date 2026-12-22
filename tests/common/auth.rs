@@ -155,6 +155,18 @@ pub async fn send(
     cookie: Option<&str>,
     assertion: Option<&str>,
 ) -> Reply {
+    send_from(app, method, path, body, cookie, assertion, None).await
+}
+
+pub async fn send_from(
+    app: &axum::Router,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+    cookie: Option<&str>,
+    assertion: Option<&str>,
+    source: Option<&str>,
+) -> Reply {
     let mut builder = Request::builder()
         .method(method)
         .uri(path)
@@ -168,7 +180,7 @@ pub async fn send(
     if let Some(assertion) = assertion {
         builder = builder.header("cf-access-jwt-assertion", assertion);
     }
-    let request = if let Some(body) = body {
+    let mut request = if let Some(body) = body {
         builder = builder.header("content-type", "application/json");
         builder.body(Body::from(body.to_string())).unwrap()
     } else if method != "GET" {
@@ -177,6 +189,14 @@ pub async fn send(
     } else {
         builder.body(Body::empty()).unwrap()
     };
+    // Tests share one process, and hashing is limited per source.
+    let source = source.map_or_else(test_source, str::to_string);
+    {
+        let addr: std::net::SocketAddr = format!("{source}:40000").parse().unwrap();
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(addr));
+    }
     let response = app.clone().oneshot(request).await.unwrap();
     let status = response.status();
     let headers = response.headers().clone();
@@ -189,6 +209,16 @@ pub async fn send(
         headers,
         body,
     }
+}
+
+/// One address per test thread, so parallel tests are separate sources.
+fn test_source() -> String {
+    use std::sync::atomic::{AtomicU16, Ordering};
+    static NEXT: AtomicU16 = AtomicU16::new(1);
+    thread_local! {
+        static SOURCE: u16 = NEXT.fetch_add(1, Ordering::SeqCst);
+    }
+    SOURCE.with(|n| format!("10.1.{}.{}", n / 256, n % 256))
 }
 
 pub async fn send_cookies(

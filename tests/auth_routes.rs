@@ -2,8 +2,11 @@
 mod auth;
 
 use auth::*;
+use axum::body::Body;
+use axum::http::Request;
 use axum::http::StatusCode;
 use serde_json::json;
+use tower::ServiceExt;
 
 async fn unauthenticated(
     app: &axum::Router,
@@ -156,4 +159,30 @@ async fn anonymous_logout_clears_the_cookie_without_a_session() {
     let out = send(&app, "POST", "/api/logout", Some(json!({})), None, None).await;
     assert_eq!(out.status, StatusCode::OK);
     assert!(out.cleared_session());
+}
+
+/// Another site cannot sign a person out: the request is refused before the
+/// handler and the session stays.
+#[tokio::test]
+async fn cross_origin_logout_is_refused_and_keeps_the_session() {
+    let dir = Dir::new("logout-cross-origin");
+    init_local_password(dir.path());
+    let app = app(dir.path());
+    let cookie = login_owner(&app).await;
+    for origin in ["https://evil.example.test", "null"] {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/logout")
+            .header("host", HOST)
+            .header("origin", origin)
+            .header("cookie", format!("__Host-formalys={cookie}"))
+            .header("content-type", "application/json")
+            .body(Body::from("{}"))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{origin}");
+        assert!(response.headers().get("set-cookie").is_none(), "{origin}");
+    }
+    let me = send(&app, "GET", "/api/me", None, Some(&cookie), None).await;
+    assert_eq!(me.status, StatusCode::OK);
 }

@@ -145,7 +145,8 @@ pub fn license_bytes(payload: &Value) -> Result<Vec<u8>, LicenseError> {
     for key in keys {
         ordered.insert(key.clone(), object[key].clone());
     }
-    serde_json::to_vec(&Value::Object(ordered)).map_err(|_| LicenseError::new("Invalid license payload"))
+    serde_json::to_vec(&Value::Object(ordered))
+        .map_err(|_| LicenseError::new("Invalid license payload"))
 }
 
 fn uuid_v4() -> String {
@@ -441,9 +442,7 @@ fn install_inner(
     if let Some((old_sequence, _)) = &old
         && sequence <= *old_sequence
     {
-        return Err(LicenseError::new(
-            "License renewal sequence must increase",
-        ));
+        return Err(LicenseError::new("License renewal sequence must increase"));
     }
     if old.is_some() && start.unwrap() > now {
         return Err(LicenseError::new(
@@ -516,8 +515,7 @@ fn inspect(
             expires_at: None,
         });
     };
-    let signed: Value =
-        serde_json::from_str(&json).map_err(|_| LicenseError::new("invalid"))?;
+    let signed: Value = serde_json::from_str(&json).map_err(|_| LicenseError::new("invalid"))?;
     let payload = &signed["payload"];
     let trusted: Option<String> = db
         .query_row(
@@ -528,7 +526,10 @@ fn inspect(
         .optional()
         .map_err(|_| LicenseError::new("Licence store is unavailable"))?;
     let (installation_id, customer) = ensure_identity(db)?;
-    let signature = signed.get("signature").and_then(Value::as_str).unwrap_or("");
+    let signature = signed
+        .get("signature")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     let valid = trusted.as_deref().is_some_and(|key| {
         payload["vendor"].as_str() == Some(vendor.as_str())
             && payload["app"].as_str() == Some(app)

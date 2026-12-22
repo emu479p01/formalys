@@ -760,6 +760,7 @@ dependencies = [
  "indexmap",
  "jsonschema",
  "jsonwebtoken",
+ "libc",
  "ring",
  "rusqlite",
  "ryu-js",

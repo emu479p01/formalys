@@ -104,7 +104,10 @@ async fn send(
 }
 
 fn node_sign(payload: &Value) -> (String, Value) {
-    let dir = std::env::temp_dir().join(format!("formalys-lic-key-{:032x}", getrandom::u64().unwrap()));
+    let dir = std::env::temp_dir().join(format!(
+        "formalys-lic-key-{:032x}",
+        getrandom::u64().unwrap()
+    ));
     std::fs::create_dir(&dir).unwrap();
     let payload_path = dir.join("payload.json");
     std::fs::write(&payload_path, payload.to_string()).unwrap();
@@ -168,9 +171,23 @@ async fn licence_admin_is_owner_only_and_inventory_lists_models() {
     seed_licensed(&h).await;
     let (status, _) = send(&h.app, "GET", "/api/system/apps-models", None, None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let (status, _) = send(&h.app, "GET", "/api/system/apps-models", Some(member()), None).await;
+    let (status, _) = send(
+        &h.app,
+        "GET",
+        "/api/system/apps-models",
+        Some(member()),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let (status, body) = send(&h.app, "GET", "/api/system/apps-models", Some(owner()), None).await;
+    let (status, body) = send(
+        &h.app,
+        "GET",
+        "/api/system/apps-models",
+        Some(owner()),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body["identity"]["installationId"].as_str().unwrap().len() > 8);
     let app = body["apps"]
@@ -188,7 +205,14 @@ async fn licence_admin_is_owner_only_and_inventory_lists_models() {
 async fn licence_import_rejects_tampering_wrong_customer_and_expiry() {
     let h = harness();
     seed_licensed(&h).await;
-    let (status, overview) = send(&h.app, "GET", "/api/system/apps-models", Some(owner()), None).await;
+    let (status, overview) = send(
+        &h.app,
+        "GET",
+        "/api/system/apps-models",
+        Some(owner()),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{overview}");
     let installation = overview["identity"]["installationId"]
         .as_str()
@@ -284,7 +308,14 @@ async fn licence_import_rejects_tampering_wrong_customer_and_expiry() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let (status, overview) = send(&h.app, "GET", "/api/system/apps-models", Some(owner()), None).await;
+    let (status, overview) = send(
+        &h.app,
+        "GET",
+        "/api/system/apps-models",
+        Some(owner()),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{overview}");
     let app = overview["apps"]
         .as_array()
@@ -311,7 +342,14 @@ async fn licence_import_rejects_tampering_wrong_customer_and_expiry() {
 async fn packages_do_not_transfer_licences_or_installation_identity() {
     let h = harness();
     seed_licensed(&h).await;
-    let (status, overview) = send(&h.app, "GET", "/api/system/apps-models", Some(owner()), None).await;
+    let (status, overview) = send(
+        &h.app,
+        "GET",
+        "/api/system/apps-models",
+        Some(owner()),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     let installation = overview["identity"]["installationId"].as_str().unwrap();
     let request = Request::get("/api/designer/packages/app/licensed/export")
@@ -343,7 +381,14 @@ async fn missing_licence_does_not_delete_stored_metadata() {
         )
         .unwrap();
     assert_eq!(count, 1);
-    let (status, overview) = send(&h.app, "GET", "/api/system/apps-models", Some(owner()), None).await;
+    let (status, overview) = send(
+        &h.app,
+        "GET",
+        "/api/system/apps-models",
+        Some(owner()),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{overview}");
     let count_after: i64 = rusqlite::Connection::open(h.dir.join("web.db"))
         .unwrap()

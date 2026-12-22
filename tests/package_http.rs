@@ -187,7 +187,12 @@ async fn export_app(h: &Harness) -> Vec<u8> {
         Vec::new(),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&bytes));
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
     bytes
 }
 
@@ -205,7 +210,12 @@ async fn preview_bytes(h: &Harness, caller: Caller, bytes: Vec<u8>) -> (StatusCo
     (status, value)
 }
 
-async fn apply(h: &Harness, caller: Caller, preview_id: &str, high_risk: bool) -> (StatusCode, Value) {
+async fn apply(
+    h: &Harness,
+    caller: Caller,
+    preview_id: &str,
+    high_risk: bool,
+) -> (StatusCode, Value) {
     send(
         &h.app,
         "POST",
@@ -257,7 +267,9 @@ async fn package_routes_deny_anonymous_and_uncustomized_callers() {
         let body = if method == "GET" {
             None
         } else {
-            Some(json!({"mode":"vendor","models":["Core"],"customer":"buyer","vendor":"seller","publicKey":"x"}))
+            Some(
+                json!({"mode":"vendor","models":["Core"],"customer":"buyer","vendor":"seller","publicKey":"x"}),
+            )
         };
         let (status, _) = send(&h.app, method, path, None, body.clone()).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
@@ -408,7 +420,8 @@ async fn two_people_cannot_apply_each_others_previews() {
     assert_eq!(status, StatusCode::OK, "{preview}");
     let (status, _) = apply(&h, other(), preview["previewId"].as_str().unwrap(), false).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let (status, applied) = apply(&h, member(), preview["previewId"].as_str().unwrap(), false).await;
+    let (status, applied) =
+        apply(&h, member(), preview["previewId"].as_str().unwrap(), false).await;
     assert_eq!(status, StatusCode::OK, "{applied}");
 }
 
@@ -538,7 +551,9 @@ async fn vendor_update_keeps_customer_models_and_promotion_replaces_selected_mod
         "/api/designer/packages/models/sample/export",
         Some(owner()),
         Some("application/json"),
-        json!({"mode":"vendor","models":["Base"]}).to_string().into_bytes(),
+        json!({"mode":"vendor","models":["Base"]})
+            .to_string()
+            .into_bytes(),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&raw));
@@ -568,9 +583,11 @@ async fn vendor_update_keeps_customer_models_and_promotion_replaces_selected_mod
         .await
         .1;
     let artifacts = snapshot["artifacts"].as_array().unwrap();
-    assert!(artifacts.iter().any(|item| {
-        item["name"] == "SAMPLE_Row" && item["label"] == "Updated"
-    }));
+    assert!(
+        artifacts
+            .iter()
+            .any(|item| { item["name"] == "SAMPLE_Row" && item["label"] == "Updated" })
+    );
     assert!(artifacts.iter().any(|item| {
         item["kind"] == "app" && item["name"] == "sample" && item["label"] == "Production label"
     }));
@@ -651,7 +668,9 @@ async fn vendor_export_rejects_cus_and_import_rejects_missing_base() {
         "/api/designer/packages/models/sample/export",
         Some(owner()),
         Some("application/json"),
-        json!({"mode":"vendor","models":["Base"]}).to_string().into_bytes(),
+        json!({"mode":"vendor","models":["Base"]})
+            .to_string()
+            .into_bytes(),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -674,13 +693,8 @@ async fn uat_accepts_confirmed_package_import() {
     let uat = harness("UAT");
     let (status, preview) = preview_bytes(&uat, owner(), exported).await;
     assert_eq!(status, StatusCode::OK, "{preview}");
-    let (status, applied) = apply(
-        &uat,
-        owner(),
-        preview["previewId"].as_str().unwrap(),
-        true,
-    )
-    .await;
+    let (status, applied) =
+        apply(&uat, owner(), preview["previewId"].as_str().unwrap(), true).await;
     assert_eq!(status, StatusCode::OK, "{applied}");
 }
 
@@ -785,7 +799,9 @@ async fn stale_preview_is_rejected_after_a_concurrent_change() {
         "/api/designer/packages/models/sample/export",
         Some(owner()),
         Some("application/json"),
-        json!({"mode":"vendor","models":["Base"]}).to_string().into_bytes(),
+        json!({"mode":"vendor","models":["Base"]})
+            .to_string()
+            .into_bytes(),
     )
     .await;
     assert_eq!(status, StatusCode::OK);

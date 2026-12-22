@@ -2,6 +2,7 @@
 use crate::{
     access::Environment,
     auth::{
+        client_address::{ClientHeader, ProxyTrust, TrustedRange},
         crypto::{self, hash_password, hash_setup_code, normalize_email, password_ok},
         store::{self},
     },
@@ -9,6 +10,7 @@ use crate::{
     origin,
     schema::{self, Instance},
 };
+use axum::Extension;
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use serde_json::json;
 use std::{
@@ -19,8 +21,6 @@ use std::{
 };
 
 const USAGE: &str = "formalys-web instance init|check|serve|setup-code|recover-owner ...";
-#[cfg(unix)]
-const O_NOFOLLOW: i32 = 0x20000;
 
 pub async fn instance(args: &[String]) -> Result<(), (u8, String)> {
     let Some(cmd) = args.first().map(String::as_str) else {
@@ -255,7 +255,17 @@ fn check_cmd(args: &[String]) -> Result<String, (u8, String)> {
     if owners == 1 {
         Ok("owner: present".into())
     } else if pending.as_ref().is_some_and(|p| p.setup_hash.is_some()) {
-        Ok("owner: pending\nsetup-code: pending".into())
+        let pending = pending.unwrap();
+        if pending.failures >= crypto::SETUP_MAX_FAILURES
+            || pending.expires_at.is_none_or(|t| t <= crypto::now())
+        {
+            Ok(format!(
+                "owner: pending\nsetup-code: pending\nsetup-code: reissue with formalys-web instance setup-code --state-dir {}",
+                dir.display()
+            ))
+        } else {
+            Ok("owner: pending\nsetup-code: pending".into())
+        }
     } else {
         Ok("owner: pending".into())
     }
@@ -338,7 +348,7 @@ fn setup_code(args: &[String]) -> Result<String, (u8, String)> {
     if updated != 1 {
         return Err((1, "the owner setup is not pending".into()));
     }
-    store::audit(&tx, None, "setup.code", "success");
+    store::audit(&tx, None, "setup.code", "success", None);
     tx.commit()
         .map_err(|_| (1, "could not store setup code".into()))?;
     Ok(code)
@@ -390,9 +400,10 @@ fn recover_owner(args: &[String]) -> Result<String, (u8, String)> {
         None
     };
     let tx = db
-        .transaction()
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|_| (1, "could not recover owner".into()))?;
     store::clear_all_login_locks(&tx).map_err(|_| (1, "could not recover owner".into()))?;
+    store::clear_all_pending_auth(&tx).map_err(|_| (1, "could not recover owner".into()))?;
     tx.execute(
         "UPDATE FW_AuthConfig SET owner_email=? WHERE id=1",
         [&email],
@@ -402,6 +413,12 @@ fn recover_owner(args: &[String]) -> Result<String, (u8, String)> {
         .map_err(|_| (1, "could not recover owner".into()))?
         .is_some()
     {
+        if password_hash.is_some() {
+            return Err((
+                1,
+                "owner setup is still pending; use --setup-code, not --password-file".into(),
+            ));
+        }
         tx.execute("UPDATE FW_PendingSetup SET email=? WHERE id=1", [&email])
             .map_err(|_| (1, "could not recover owner".into()))?;
         if let Some(code) = &setup_plain {
@@ -455,6 +472,13 @@ fn recover_owner(args: &[String]) -> Result<String, (u8, String)> {
                 "recovered owner has no password; pass --password-file".into(),
             ));
         }
+        // Recovery may follow a stolen SSO identity: the owner links again.
+        for id in [owner_id, target_id] {
+            tx.execute("DELETE FROM FW_Identity WHERE account_id=?", [id])
+                .map_err(|_| (1, "could not recover owner".into()))?;
+            tx.execute("DELETE FROM FW_SsoLinkAllow WHERE account_id=?", [id])
+                .map_err(|_| (1, "could not recover owner".into()))?;
+        }
         store::delete_account_sessions(&tx, owner_id)
             .map_err(|_| (1, "could not recover owner".into()))?;
         store::delete_account_sessions(&tx, target_id)
@@ -462,7 +486,7 @@ fn recover_owner(args: &[String]) -> Result<String, (u8, String)> {
         tx.execute("DELETE FROM FW_Session", [])
             .map_err(|_| (1, "could not recover owner".into()))?;
     }
-    store::audit(&tx, None, "owner.recover", "success");
+    store::audit(&tx, None, "owner.recover", "success", None);
     tx.commit()
         .map_err(|_| (1, "could not recover owner".into()))?;
     Ok(setup_plain.unwrap_or_default())
@@ -473,6 +497,8 @@ async fn serve(args: &[String]) -> Result<(), (u8, String)> {
     let mut listen = None;
     let mut cert = None;
     let mut key = None;
+    let mut proxies = Vec::new();
+    let mut client_header = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -480,10 +506,34 @@ async fn serve(args: &[String]) -> Result<(), (u8, String)> {
             "--listen" => listen = Some(need(args, i, "--listen")?.to_string()),
             "--tls-cert" => cert = Some(PathBuf::from(need(args, i, "--tls-cert")?)),
             "--tls-key" => key = Some(PathBuf::from(need(args, i, "--tls-key")?)),
+            "--trusted-proxy" => {
+                let text = need(args, i, "--trusted-proxy")?;
+                proxies.push(TrustedRange::parse(text).map_err(|e| (2, e))?);
+            }
+            "--client-address-header" => {
+                let text = need(args, i, "--client-address-header")?;
+                client_header = Some(ClientHeader::parse(text).ok_or((
+                    2,
+                    "expected --client-address-header cf-connecting-ip or x-forwarded-for".into(),
+                ))?);
+            }
             other => return Err((2, format!("unknown setting {other}"))),
         }
         i += 2;
     }
+    let trust = match (proxies.is_empty(), client_header) {
+        (true, None) => ProxyTrust::default(),
+        (false, Some(header)) => ProxyTrust {
+            ranges: proxies,
+            header: Some(header),
+        },
+        _ => {
+            return Err((
+                2,
+                "--trusted-proxy and --client-address-header must be given together".into(),
+            ));
+        }
+    };
     let dir = state_dir.ok_or((2, "missing setting --state-dir".into()))?;
     let listen = listen.ok_or((2, "missing setting --listen".into()))?;
     let cert = cert.ok_or((2, "missing setting --tls-cert".into()))?;
@@ -506,7 +556,11 @@ async fn serve(args: &[String]) -> Result<(), (u8, String)> {
     );
     axum_server::tls_rustls::bind_rustls(addr, config)
         .first_request_timeout(Duration::from_secs(10))
-        .serve(app::build(state).into_make_service_with_connect_info::<std::net::SocketAddr>())
+        .serve(
+            app::build(state)
+                .layer(Extension(trust))
+                .into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
         .await
         .map_err(|_| (1, "HTTPS server failed".into()))?;
     Ok(())
@@ -627,7 +681,7 @@ fn acquire_lock(dir: &Path, create: bool) -> Result<File, (u8, String)> {
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
-        options.custom_flags(O_NOFOLLOW);
+        options.custom_flags(libc::O_NOFOLLOW);
     }
     let file = options
         .open(&path)
@@ -655,7 +709,7 @@ fn read_secret_file(path: &Path) -> Result<String, (u8, String)> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(O_NOFOLLOW);
+        options.custom_flags(libc::O_NOFOLLOW);
     }
     let file = options
         .open(path)
@@ -683,7 +737,7 @@ fn write_ready_marker(dir: &Path, bytes: &[u8]) -> Result<(), (u8, String)> {
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
-        options.custom_flags(O_NOFOLLOW);
+        options.custom_flags(libc::O_NOFOLLOW);
     }
     let mut file = options
         .open(&tmp)

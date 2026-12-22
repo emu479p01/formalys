@@ -24,10 +24,7 @@ const FRAMEWORK_VERSION: &str = "1.0.0";
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route(
-            "/api/designer/packages/app/{app}/export",
-            get(export_app),
-        )
+        .route("/api/designer/packages/app/{app}/export", get(export_app))
         .route(
             "/api/designer/packages/model/{app}/{model}/export",
             get(export_model),
@@ -168,9 +165,8 @@ fn pack_export(scope: Value, artifacts: Vec<Value>) -> ApiResult<(String, String
     let warnings = meta::license::duplicate_name_warnings(&artifacts);
     let safe: Vec<Value> = artifacts.iter().map(safe_artifact).collect();
     let unsigned = meta::package::unsigned_package(FRAMEWORK_VERSION, scope, safe, &exported_at());
-    let packed = meta::package::pack(unsigned).map_err(|error| {
-        ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "package", error)
-    })?;
+    let packed = meta::package::pack(unsigned)
+        .map_err(|error| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "package", error))?;
     let checksum = meta::package::package_checksum(&packed);
     Ok((packed, checksum, warnings))
 }
@@ -209,13 +205,14 @@ async fn export_app(
             }
             require_design(&db_state, db, &caller, &app, false)?;
             let stored = store(&db_state).load(db)?;
-            let artifacts = meta::package::export_artifacts(&stored, &app, None).map_err(|error| {
-                if error.contains("file-based") {
-                    ApiError::conflict("file_based", error)
-                } else {
-                    ApiError::not_found()
-                }
-            })?;
+            let artifacts =
+                meta::package::export_artifacts(&stored, &app, None).map_err(|error| {
+                    if error.contains("file-based") {
+                        ApiError::conflict("file_based", error)
+                    } else {
+                        ApiError::not_found()
+                    }
+                })?;
             if artifacts.is_empty() {
                 return Err(ApiError::not_found());
             }
@@ -225,7 +222,8 @@ async fn export_app(
                 .and_then(|item| item.get("models"))
                 .cloned()
                 .unwrap_or(json!([]));
-            let (packed, checksum, warnings) = pack_export(json!({"type":"app","app": app}), artifacts)?;
+            let (packed, checksum, warnings) =
+                pack_export(json!({"type":"app","app": app}), artifacts)?;
             meta::license::record_package_audit(
                 db,
                 caller.account_id,
@@ -305,9 +303,10 @@ async fn export_models(
         .db(move |db| {
             require_design(&db_state, db, &caller, &app, false)?;
             let stored = store(&db_state).load(db)?;
-            let artifacts = meta::package::export_artifacts(&stored, &app, None).map_err(|error| {
-                ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "package", error)
-            })?;
+            let artifacts =
+                meta::package::export_artifacts(&stored, &app, None).map_err(|error| {
+                    ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "package", error)
+                })?;
             let Some(manifest) = artifacts
                 .iter()
                 .find(|item| item.get("kind").and_then(Value::as_str) == Some("app"))
@@ -451,7 +450,11 @@ fn multipart_file(content_type: &str, body: &[u8]) -> Result<Vec<u8>, ApiError> 
 fn find_from(haystack: &[u8], needle: &[u8], start: usize) -> Option<usize> {
     haystack
         .get(start..)
-        .and_then(|slice| slice.windows(needle.len()).position(|window| window == needle))
+        .and_then(|slice| {
+            slice
+                .windows(needle.len())
+                .position(|window| window == needle)
+        })
         .map(|index| start + index)
 }
 
@@ -958,14 +961,10 @@ async fn set_customer(
     state
         .db(move |db| {
             require_owner(&caller)?;
-            meta::license::set_customer(
-                db,
-                body.customer.as_deref().unwrap_or(""),
-                &caller.email,
-            )
-            .map_err(|error| {
-                ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "license", error.message)
-            })?;
+            meta::license::set_customer(db, body.customer.as_deref().unwrap_or(""), &caller.email)
+                .map_err(|error| {
+                    ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "license", error.message)
+                })?;
             Ok(Json(json!({ "ok": true })))
         })
         .await

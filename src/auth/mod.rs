@@ -1,10 +1,12 @@
 //! Account identity. Areas receive a `Caller` and never read cookies.
 pub mod access;
+pub mod client_address;
 pub mod cookie;
 pub mod crypto;
 pub mod http;
 pub mod jwks;
 pub mod oidc;
+pub mod recheck;
 pub mod store;
 
 use crate::http::{
@@ -50,6 +52,30 @@ enum Resolved {
     Caller(Caller, SessionVia),
     None,
     Cleared,
+    /// The session may still be good, but the provider cannot confirm it now.
+    Unavailable,
+}
+
+/// What the Access assertion of this request showed.
+enum AccessCheck {
+    Valid(access::AccessIdentity),
+    Missing,
+    Invalid,
+    Unavailable,
+}
+
+/// 503 that asks to retry. It never touches the session or its cookie.
+pub fn issuer_unavailable() -> Response {
+    let mut response = ApiError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "issuer_unavailable",
+        "The identity provider is temporarily unavailable. Try again shortly",
+    )
+    .into_response();
+    response
+        .headers_mut()
+        .insert(header::RETRY_AFTER, header::HeaderValue::from_static("5"));
+    response
 }
 
 /// Resolve the caller before routing.
@@ -59,6 +85,7 @@ pub async fn identify(State(state): State<AppState>, mut req: Request, next: Nex
         return next.run(req).await;
     }
     let headers = req.headers().clone();
+    let source = client_address::key_from_request(req.extensions(), &headers);
     let loaded = match state
         .db(|db| {
             let config = store::load_config(db)?;
@@ -95,7 +122,7 @@ pub async fn identify(State(state): State<AppState>, mut req: Request, next: Nex
         None
     };
 
-    let mut access_identity = None;
+    let mut check = AccessCheck::Missing;
     if config.access_enabled
         && let Some(assertion) = assertion.clone()
     {
@@ -106,18 +133,21 @@ pub async fn identify(State(state): State<AppState>, mut req: Request, next: Nex
             access::verify_assertion(http.as_ref(), &config_clone, &assertion, loopback)
         })
         .await;
-        if let Ok(Ok(identity)) = verified {
-            req.extensions_mut().insert(identity.clone());
-            access_identity = Some(identity);
-        }
+        check = match verified {
+            Ok(Ok(identity)) => {
+                req.extensions_mut().insert(identity.clone());
+                AccessCheck::Valid(identity)
+            }
+            Ok(Err(jwks::JwksError::Invalid)) => AccessCheck::Invalid,
+            Ok(Err(jwks::JwksError::Unavailable)) | Err(_) => AccessCheck::Unavailable,
+        };
     }
 
     if let Some(token) = token {
-        let identity = access_identity.clone();
         let config_clone = config.clone();
         let resolved = state
             .db(move |db| {
-                resolve_caller(db, &config_clone, &token, identity.as_ref()).map_err(ApiError::from)
+                resolve_caller(db, &config_clone, &token, &check, &source).map_err(ApiError::from)
             })
             .await;
         match resolved {
@@ -126,7 +156,20 @@ pub async fn identify(State(state): State<AppState>, mut req: Request, next: Nex
                 req.extensions_mut().insert(via);
             }
             Ok(Resolved::None) => {}
+            // Unauthenticated: only the routes that need no caller go on.
+            Ok(Resolved::Unavailable) => {
+                if !matches!(
+                    path.as_str(),
+                    "/api/setup/status" | "/api/login" | "/api/logout"
+                ) {
+                    return issuer_unavailable();
+                }
+            }
             Ok(Resolved::Cleared) => {
+                // The sign-in page must still load with a stale cookie.
+                if path == "/api/setup/status" || path == "/api/login" {
+                    return clear_stale(next.run(req).await);
+                }
                 if path != "/api/logout" && path != "/api/auth/access/session" {
                     return clear_unauth();
                 }
@@ -141,7 +184,8 @@ fn resolve_caller(
     db: &rusqlite::Connection,
     config: &AuthConfig,
     token: &str,
-    identity: Option<&access::AccessIdentity>,
+    check: &AccessCheck,
+    source: &str,
 ) -> rusqlite::Result<Resolved> {
     let Some(session) = store::lookup_session(db, token)? else {
         return Ok(Resolved::None);
@@ -159,18 +203,23 @@ fn resolve_caller(
                 Some(session.account.id),
                 "session.sso_disabled",
                 "denied",
+                Some(source),
             );
             return Ok(Resolved::Cleared);
         }
     }
     if session.via == SessionVia::Access {
-        let Some(identity) = identity else {
+        if matches!(check, AccessCheck::Unavailable) {
+            return Ok(Resolved::Unavailable);
+        }
+        let AccessCheck::Valid(identity) = check else {
             store::delete_session(db, token)?;
             store::audit(
                 db,
                 Some(session.account.id),
                 "session.identity_change",
                 "denied",
+                Some(source),
             );
             return Ok(Resolved::Cleared);
         };
@@ -183,6 +232,7 @@ fn resolve_caller(
                 Some(session.account.id),
                 "session.identity_change",
                 "denied",
+                Some(source),
             );
             return Ok(Resolved::Cleared);
         }
@@ -196,6 +246,24 @@ fn resolve_caller(
         },
         session.via,
     ))
+}
+
+/// Expire the old cookie unless the handler just set a new one.
+fn clear_stale(mut response: Response) -> Response {
+    let issued = response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .any(|v| {
+            v.to_str()
+                .is_ok_and(|v| v.split('=').next() == Some(cookie::SESSION_COOKIE))
+        });
+    if !issued {
+        response
+            .headers_mut()
+            .append(header::SET_COOKIE, cookie::clear_session());
+    }
+    response
 }
 
 fn clear_unauth() -> Response {
@@ -240,8 +308,9 @@ pub fn fresh_sign_in(caller: &Caller, via: SessionVia) -> ApiResult<()> {
     }
 }
 
-pub fn request_via(parts_via: Option<&SessionVia>) -> SessionVia {
-    parts_via.copied().unwrap_or(SessionVia::Password)
+/// A caller without a session kind is refused, never assumed to be a password.
+pub fn request_via(parts_via: Option<&SessionVia>) -> ApiResult<SessionVia> {
+    parts_via.copied().ok_or_else(ApiError::unauthenticated)
 }
 
 pub fn require_owner(caller: &Caller) -> ApiResult<()> {

@@ -11,6 +11,13 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use tower::ServiceExt;
 
+/// The instance owner exists as an enabled account, as on every real instance.
+/// The route gate checks the account and the owner row before any handler runs.
+const OWNER_SEED: &str =
+    "INSERT INTO FW_Account(id, email, display_name) VALUES(1,'owner@example.test','Owner');
+     INSERT INTO FW_InstanceOwner(id, account_id) VALUES(1,1);
+     INSERT INTO FW_AuthConfig(id, owner_email) VALUES(1,'owner@example.test');";
+
 const ORIGIN: &str = "https://forms.example.test";
 
 fn owner() -> Caller {
@@ -51,7 +58,10 @@ fn harness(environment: &str) -> Harness {
         environment,
         origin: ORIGIN,
     };
-    let db = schema::initialize(&dir.join("web.db"), instance, |_| Ok(())).unwrap();
+    let db = schema::initialize(&dir.join("web.db"), instance, |tx| {
+        tx.execute_batch(OWNER_SEED)
+    })
+    .unwrap();
     let env = match environment {
         "UAT" => Environment::Uat,
         "PROD" => Environment::Prod,
@@ -679,7 +689,10 @@ async fn panicking_apply_hook_rolls_back_and_later_requests_succeed() {
         environment: "DEV",
         origin: ORIGIN,
     };
-    let db = schema::initialize(&dir.join("web.db"), instance, |_| Ok(())).unwrap();
+    let db = schema::initialize(&dir.join("web.db"), instance, |tx| {
+        tx.execute_batch(OWNER_SEED)
+    })
+    .unwrap();
     let state = AppState::new(
         InstanceInfo {
             name: "test".into(),
@@ -805,8 +818,8 @@ impl ApplyHook for FailHook {
         _tx: &Transaction<'_>,
         _before: &Registry,
         _after: &Registry,
-    ) -> Result<(), String> {
-        Err("interrupted".into())
+    ) -> Result<(), formalys::meta::HookRefusal> {
+        Err("interrupted".to_string().into())
     }
 }
 
@@ -830,8 +843,14 @@ async fn interrupted_apply_leaves_metadata_revision_and_audit_unchanged() {
     let artifacts_before: i64 = before
         .query_row("SELECT count(*) FROM FW_Artifact", [], |row| row.get(0))
         .unwrap();
+    // Owner access rows are written before the attempt; only metadata.apply
+    // rows record a change, so that is what must stay unchanged.
     let audit_before: i64 = before
-        .query_row("SELECT count(*) FROM FW_Audit", [], |row| row.get(0))
+        .query_row(
+            "SELECT count(*) FROM FW_Audit WHERE operation = 'metadata.apply'",
+            [],
+            |row| row.get(0),
+        )
         .unwrap();
     let change_audit_before: i64 = before
         .query_row("SELECT count(*) FROM FW_ChangeSetAudit", [], |row| {
@@ -857,7 +876,11 @@ async fn interrupted_apply_leaves_metadata_revision_and_audit_unchanged() {
         .query_row("SELECT count(*) FROM FW_Artifact", [], |row| row.get(0))
         .unwrap();
     let audit_after: i64 = after
-        .query_row("SELECT count(*) FROM FW_Audit", [], |row| row.get(0))
+        .query_row(
+            "SELECT count(*) FROM FW_Audit WHERE operation = 'metadata.apply'",
+            [],
+            |row| row.get(0),
+        )
         .unwrap();
     let change_audit_after: i64 = after
         .query_row("SELECT count(*) FROM FW_ChangeSetAudit", [], |row| {
@@ -1122,7 +1145,7 @@ async fn designer_audit_records_updates_and_redacts_secrets() {
     let db = rusqlite::Connection::open(h.dir.join("web.db")).unwrap();
     let (app, change_set): (Option<String>, String) = db
         .query_row(
-            "SELECT a.app, c.change_set_json FROM FW_Audit a JOIN FW_ChangeSetAudit c ON c.account_id = a.account_id ORDER BY c.id DESC LIMIT 1",
+            "SELECT a.app, c.change_set_json FROM FW_Audit a JOIN FW_ChangeSetAudit c ON c.account_id = a.account_id WHERE a.operation = 'metadata.apply' ORDER BY c.id DESC LIMIT 1",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -1251,9 +1274,9 @@ async fn apply_rebuilds_stale_before_snapshot_and_purge_is_case_insensitive() {
             _tx: &Transaction<'_>,
             before: &Registry,
             _after: &Registry,
-        ) -> Result<(), String> {
+        ) -> Result<(), formalys::meta::HookRefusal> {
             if before.table("SALES_Order").is_none() {
-                return Err("stale before snapshot".into());
+                return Err("stale before snapshot".to_string().into());
             }
             Ok(())
         }
@@ -1304,4 +1327,188 @@ async fn apply_rebuilds_stale_before_snapshot_and_purge_is_case_insensitive() {
             .any(|item| item["name"] == "SALES_Customer" && item["app"] == "sales"),
         "{listed}"
     );
+}
+
+fn audit_outcome_count(dir: &std::path::Path, account_id: i64, outcome: &str) -> i64 {
+    rusqlite::Connection::open(dir.join("web.db"))
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM FW_Audit WHERE account_id = ?1 AND outcome = ?2",
+            rusqlite::params![account_id, outcome],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+fn audit_count(dir: &std::path::Path, account_id: i64, operation: &str, outcome: &str) -> i64 {
+    rusqlite::Connection::open(dir.join("web.db"))
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM FW_Audit WHERE account_id = ?1 AND operation = ?2 AND outcome = ?3",
+            rusqlite::params![account_id, operation, outcome],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+#[tokio::test]
+async fn refusals_and_owner_access_are_audited_once_per_request() {
+    let h = harness("DEV");
+    for artifact in [sales_app(), sales_table()] {
+        let (status, body) = send(
+            &h.app,
+            "POST",
+            "/api/designer/artifacts",
+            Some(owner()),
+            Some(artifact),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+
+    // A member with no grants is refused once, however many apps and artifacts exist.
+    // The route gate refuses before the handler runs and writes that one row, so
+    // the count is by outcome: the designer adds no second row for the same request.
+    let denied_before = audit_outcome_count(&h.dir, 2, "denied");
+    let (status, body) = send(
+        &h.app,
+        "GET",
+        "/api/designer/artifacts",
+        Some(member()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(audit_outcome_count(&h.dir, 2, "denied") - denied_before, 1);
+
+    // The owner's read and write are each recorded once.
+    let read_before = audit_count(&h.dir, 1, "metadata.read", "success");
+    let (status, body) = send(
+        &h.app,
+        "GET",
+        "/api/designer/artifacts",
+        Some(owner()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        audit_count(&h.dir, 1, "metadata.read", "success") - read_before,
+        1
+    );
+    let create_before = audit_count(&h.dir, 1, "metadata.create", "success");
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"table","name":"SALES_Other","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(
+        audit_count(&h.dir, 1, "metadata.create", "success") - create_before,
+        1
+    );
+
+    // A forbidden catalog scope is audited, not returned silently.
+    // The route gate refuses before the handler runs and writes that one row, so
+    // the count is by outcome: the designer adds no second row for the same request.
+    let denied_before = audit_outcome_count(&h.dir, 2, "denied");
+    let (status, _) = send(
+        &h.app,
+        "GET",
+        "/api/designer/catalog?app=sales",
+        Some(member()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(audit_outcome_count(&h.dir, 2, "denied") - denied_before, 1);
+}
+
+#[tokio::test]
+async fn every_request_starts_outside_a_transaction() {
+    let dir = std::env::temp_dir().join(format!(
+        "formalys-meta-tx-{:032x}",
+        getrandom::u64().unwrap()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let instance = schema::Instance {
+        name: "test",
+        environment: "DEV",
+        origin: ORIGIN,
+    };
+    let db = schema::initialize(&dir.join("web.db"), instance, |tx| {
+        tx.execute_batch(OWNER_SEED)
+    })
+    .unwrap();
+    let info = InstanceInfo {
+        name: "test".into(),
+        environment: Environment::Dev,
+        origin: ORIGIN.into(),
+        state_dir: dir.clone(),
+    };
+    let state = AppState::new(info, db);
+    // A request that leaves a transaction open, as after a failed ROLLBACK.
+    state
+        .db(|db| {
+            db.execute_batch("BEGIN")
+                .map_err(|_| formalys::http::error::ApiError::internal())
+        })
+        .await
+        .unwrap();
+    let autocommit = state.db(|db| Ok(db.is_autocommit())).await.unwrap();
+    assert!(
+        autocommit,
+        "the next request must not run inside a transaction"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn designer_responses_are_never_stored_by_shared_caches() {
+    let h = harness("DEV");
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(sales_app()),
+    )
+    .await;
+    let (status, _, headers) = send_full(
+        &h.app,
+        "GET",
+        "/api/designer/artifacts",
+        Some(owner()),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers.get("cache-control").unwrap(), "no-store");
+    let etag = headers.get("etag").unwrap().to_str().unwrap().to_string();
+    let (status, _, headers) = send_full(
+        &h.app,
+        "GET",
+        "/api/designer/artifacts",
+        Some(owner()),
+        None,
+        &[("if-none-match", etag.as_str())],
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    assert_eq!(headers.get("cache-control").unwrap(), "no-store");
+    let (status, _, headers) = send_full(
+        &h.app,
+        "GET",
+        "/api/designer/artifacts",
+        Some(member()),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(headers.get("cache-control").unwrap(), "no-store");
 }

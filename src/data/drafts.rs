@@ -1,0 +1,166 @@
+//! Record drafts: encrypted snapshots, account-bound tokens, 24h expiry.
+use super::crypto::ENCRYPTED_FIELD_MASK;
+use super::record::{DataError, Engine, Record};
+use rusqlite::{OptionalExtension, params};
+use serde_json::{Value, json};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+impl<'a> Engine<'a> {
+    pub fn create_draft(&self, table: &str, body: &Value) -> Result<Value, DataError> {
+        self.require_write_tx_public()?;
+        let record = self.create_preview(table, body)?;
+        let token = random_token();
+        let expires = now_ms() + 24 * 60 * 60 * 1000;
+        let snapshot = self
+            .crypto
+            .encrypt(&Value::Object(record.clone()).to_string())
+            .map_err(|_| DataError::Internal)?;
+        self.db
+            .execute(
+                "DELETE FROM FW_RecordDraft WHERE expiresAt < ?1",
+                params![now_ms()],
+            )
+            .map_err(|_| DataError::Internal)?;
+        let app = self.owning_app_public(table);
+        self.db
+            .execute(
+                "INSERT INTO FW_RecordDraft(token, owner, account_id, app, tableName, revision, expiresAt, snapshot, recordId) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL)",
+                params![
+                    token,
+                    self.policy.email,
+                    self.policy.account_id,
+                    app,
+                    table,
+                    self.registry.revision(),
+                    expires,
+                    snapshot
+                ],
+            )
+            .map_err(|_| DataError::Internal)?;
+        let meta = self.registry.table(table).ok_or(DataError::NotFound)?;
+        Ok(json!({
+            "token": token,
+            "expiresAt": iso_from_ms(expires),
+            "record": Value::Object(self.public(meta, record)?),
+        }))
+    }
+
+    pub fn save_draft(&self, table: &str, token: &str, body: &Value) -> Result<Record, DataError> {
+        self.require_write_tx_public()?;
+        let meta = self.enter(table, super::grants::DataOp::Create)?;
+        let draft = self
+            .db
+            .query_row(
+                "SELECT account_id, app, tableName, revision, expiresAt, snapshot, recordId FROM FW_RecordDraft WHERE token=?1",
+                params![token],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, i64>(4)?,
+                        row.get::<_, String>(5)?,
+                        row.get::<_, Option<i64>>(6)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|_| DataError::Internal)?;
+        let Some((account_id, app, table_name, revision, expires, snapshot, record_id)) = draft
+        else {
+            return Err(DataError::Conflict(
+                "Draft expired or unavailable. Open a new draft; your entered values have not been saved."
+                    .into(),
+            ));
+        };
+        if account_id != self.policy.account_id
+            || table_name != table
+            || app != self.owning_app_public(table)
+            || expires < now_ms()
+        {
+            return Err(DataError::Conflict(
+                "Draft expired or unavailable. Open a new draft; your entered values have not been saved."
+                    .into(),
+            ));
+        }
+        if let Some(id) = record_id {
+            return match self.get(table, id) {
+                Err(DataError::NotFound) => Err(DataError::Conflict(
+                    "The saved draft record is no longer available.".into(),
+                )),
+                other => other,
+            };
+        }
+        if revision != self.registry.revision() {
+            return Err(DataError::Conflict(
+                "Metadata changed. Open a new draft before saving; keep your entered values."
+                    .into(),
+            ));
+        }
+        let plain = if snapshot.is_empty() {
+            "{}".into()
+        } else {
+            self.crypto
+                .decrypt(&snapshot)
+                .map_err(|_| DataError::Internal)?
+        };
+        let mut record: Record = serde_json::from_str(&plain).map_err(|_| DataError::Internal)?;
+        let mut editable = body.clone();
+        if let Some(extra) = editable.as_object_mut() {
+            extra.retain(|key, value| {
+                meta.fields
+                    .iter()
+                    .find(|field| field.name == *key)
+                    .is_none_or(|field| {
+                        !(field.is_encrypted()
+                            && record
+                                .get(key)
+                                .and_then(Value::as_str)
+                                .is_some_and(|value| !value.is_empty())
+                            && (value.as_str() == Some(ENCRYPTED_FIELD_MASK)
+                                || value.is_null()
+                                || value.as_str() == Some("")))
+                    })
+            });
+        }
+        self.apply_body_public(meta, &mut record, &editable, true)?;
+        self.apply_reference_rules_public(meta, &mut record)?;
+        let public = self.persist_create(meta, record, body)?;
+        let id = public.get("id").and_then(Value::as_i64);
+        self.db
+            .execute(
+                "UPDATE FW_RecordDraft SET recordId=?1, snapshot='' WHERE token=?2",
+                params![id, token],
+            )
+            .map_err(|_| DataError::Internal)?;
+        Ok(public)
+    }
+
+    fn create_preview(&self, table: &str, body: &Value) -> Result<Record, DataError> {
+        let meta = self.enter(table, super::grants::DataOp::Create)?;
+        let record = self.new_record(meta, body)?;
+        self.assert_row_scope_public(meta, &record)?;
+        self.finish_audit_public(table, super::grants::DataOp::Create)?;
+        Ok(record)
+    }
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+fn iso_from_ms(ms: i64) -> String {
+    let secs = ms.div_euclid(1000);
+    let millis = ms.rem_euclid(1000) as u32;
+    super::record::format_utc_public(secs, millis)
+}
+
+fn random_token() -> String {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).expect("draft token");
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}

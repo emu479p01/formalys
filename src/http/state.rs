@@ -31,6 +31,7 @@ impl AppState {
     pub fn new(instance: InstanceInfo, db: Connection) -> Self {
         let meta = store_for(&instance.state_dir);
         let _ = meta.rebuild(&db);
+        let _ = db.busy_timeout(std::time::Duration::from_millis(5000));
         Self {
             instance: Arc::new(instance),
             meta,
@@ -45,20 +46,23 @@ impl AppState {
         let writer = self.writer.clone();
         let meta = self.meta.clone();
         tokio::task::spawn_blocking(move || {
-            let mut db = match writer.lock() {
-                Ok(guard) => guard,
+            let (mut db, recovered) = match writer.lock() {
+                Ok(guard) => (guard, false),
                 Err(poisoned) => {
                     writer.clear_poison();
-                    let guard = poisoned.into_inner();
-                    if !guard.is_autocommit() {
-                        guard
-                            .execute_batch("ROLLBACK")
-                            .map_err(|_| ApiError::internal())?;
-                    }
-                    let _ = meta.rebuild(&guard);
-                    guard
+                    (poisoned.into_inner(), true)
                 }
             };
+            // Every request starts outside a transaction. A transaction left open
+            // by a panic, or by an earlier ROLLBACK that failed, is rolled back
+            // here; if that fails, the request fails and no work runs on it.
+            if !db.is_autocommit() {
+                db.execute_batch("ROLLBACK")
+                    .map_err(|_| ApiError::internal())?;
+            }
+            if recovered {
+                let _ = meta.rebuild(&db);
+            }
             work(&mut db)
         })
         .await

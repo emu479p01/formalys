@@ -141,10 +141,13 @@ pub fn exchange_code(
     if claims.get("email_verified").and_then(|v| v.as_bool()) != Some(true) {
         return Err(OidcError);
     }
-    if let Some(aud) = claims.get("aud")
-        && aud.as_array().is_some_and(|a| a.len() > 1)
-        && claims.get("azp").and_then(|v| v.as_str()) != Some(client_id)
-    {
+    // OIDC Core 3.1.3.7: a present azp must name us; several audiences require it.
+    let many = claims
+        .get("aud")
+        .and_then(|aud| aud.as_array())
+        .is_some_and(|a| a.len() > 1);
+    let azp = claims.get("azp");
+    if (many || azp.is_some()) && azp.and_then(|v| v.as_str()) != Some(client_id) {
         return Err(OidcError);
     }
     let email = claims
@@ -198,6 +201,17 @@ pub fn read_secret(state_dir: &std::path::Path) -> Result<String, OidcError> {
     Ok(value)
 }
 
+pub fn secret_digest(secret: &str) -> Vec<u8> {
+    // The same trimming as `read_secret`.
+    crypto::sha256(secret.trim_end_matches(['\n', '\r']).as_bytes()).to_vec()
+}
+
+/// The secret file holds the secret the settings were saved with.
+pub fn secret_matches(state_dir: &std::path::Path, config: &AuthConfig) -> bool {
+    read_secret(state_dir)
+        .is_ok_and(|secret| Some(secret_digest(&secret)) == config.oidc_secret_digest)
+}
+
 pub fn write_secret(state_dir: &std::path::Path, secret: &str) -> Result<(), OidcError> {
     let path = state_dir.join("oidc-secret");
     if std::fs::symlink_metadata(&path)
@@ -206,8 +220,10 @@ pub fn write_secret(state_dir: &std::path::Path, secret: &str) -> Result<(), Oid
     {
         return Err(OidcError);
     }
-    let tmp = state_dir.join("oidc-secret.tmp");
-    let _ = std::fs::remove_file(&tmp);
+    let tmp = state_dir.join(format!(
+        "oidc-secret.{}.tmp",
+        crypto::random_token().map_err(|_| OidcError)?
+    ));
     #[cfg(unix)]
     {
         use std::io::Write;
@@ -216,7 +232,7 @@ pub fn write_secret(state_dir: &std::path::Path, secret: &str) -> Result<(), Oid
             .create_new(true)
             .write(true)
             .mode(0o600)
-            .custom_flags(0x20000)
+            .custom_flags(libc::O_NOFOLLOW)
             .open(&tmp)
             .map_err(|_| OidcError)?;
         file.write_all(secret.as_bytes()).map_err(|_| OidcError)?;
@@ -227,5 +243,43 @@ pub fn write_secret(state_dir: &std::path::Path, secret: &str) -> Result<(), Oid
         std::fs::write(&tmp, secret).map_err(|_| OidcError)?;
     }
     std::fs::rename(&tmp, &path).map_err(|_| OidcError)?;
+    std::fs::File::open(state_dir)
+        .and_then(|dir| dir.sync_all())
+        .map_err(|_| OidcError)?;
     Ok(())
+}
+
+pub fn test_client(
+    http: &dyn HttpClient,
+    config: &AuthConfig,
+    secret: &str,
+    loopback_ok: bool,
+) -> Result<(), OidcError> {
+    let issuer = config.oidc_issuer.as_deref().ok_or(OidcError)?;
+    let client_id = config.oidc_client_id.as_deref().ok_or(OidcError)?;
+    if secret.is_empty() {
+        return Err(OidcError);
+    }
+    let (_, _, token_endpoint, jwks_uri) = discover(http, issuer, loopback_ok)?;
+    let jwks = http.get(&jwks_uri).map_err(|_| OidcError)?;
+    jwks::jwks_has_rs256_key(&jwks).map_err(|_| OidcError)?;
+    let body = format!(
+        "grant_type=authorization_code&code=formalys-test&redirect_uri={}&client_id={}&client_secret={}&code_verifier=formalys-test",
+        urlencoding("https://formalys.invalid/api/auth/oidc/callback"),
+        urlencoding(client_id),
+        urlencoding(secret)
+    );
+    let (status, response) = http
+        .post_form_any_status(&token_endpoint, &body)
+        .map_err(|_| OidcError)?;
+    // The code is made up. Only a complaint about the code itself shows that
+    // the provider got past authenticating the client. Some answer it with 403.
+    let error = serde_json::from_slice::<serde_json::Value>(&response)
+        .ok()
+        .and_then(|value| value.get("error")?.as_str().map(str::to_string));
+    if matches!(status, 400 | 403) && error.as_deref() == Some("invalid_grant") {
+        Ok(())
+    } else {
+        Err(OidcError)
+    }
 }

@@ -170,7 +170,10 @@ fn build_registry_inner(artifacts: &[Value]) -> (Registry, Vec<RegistryError>) {
     let mut extension_targets = HashSet::new();
     let mut extension_names = HashSet::new();
     let mut base_names: HashMap<String, String> = HashMap::new();
-    let mut table_owners: HashMap<String, Vec<(String, Layer)>> = HashMap::new();
+    let mut base_apps: HashMap<(String, String), String> = HashMap::new();
+    // SQLite compares identifiers case-insensitively, so table owners are keyed
+    // by the lowercase name. Each entry keeps the name as written.
+    let mut table_owners: HashMap<String, Vec<(String, Layer, String)>> = HashMap::new();
 
     for artifact in ordered {
         if kind_of(&artifact) == "app" {
@@ -210,9 +213,13 @@ fn build_registry_inner(artifacts: &[Value]) -> (Registry, Vec<RegistryError>) {
         }
         if kind_of(&artifact) == "table" {
             table_owners
-                .entry(name_of(&artifact).to_string())
+                .entry(name_of(&artifact).to_ascii_lowercase())
                 .or_default()
-                .push((app.clone(), layer_of(&artifact)));
+                .push((
+                    app.clone(),
+                    layer_of(&artifact),
+                    name_of(&artifact).to_string(),
+                ));
         }
         if is_extension_kind(kind_of(&artifact)) {
             if !extension_names.insert(name_of(&artifact).to_string()) {
@@ -246,6 +253,29 @@ fn build_registry_inner(artifacts: &[Value]) -> (Registry, Vec<RegistryError>) {
                 name_of(&artifact).to_string(),
                 kind_of(&artifact).to_string(),
             );
+        }
+
+        if !is_extension_kind(kind_of(&artifact)) {
+            let key = (
+                kind_of(&artifact).to_string(),
+                name_of(&artifact).to_string(),
+            );
+            if let Some(existing_app) = base_apps.get(&key) {
+                if existing_app != &app {
+                    errors.push(err(
+                        kind_of(&artifact),
+                        name_of(&artifact),
+                        format!(
+                            "{} '{}' cannot be shared by different apps",
+                            kind_of(&artifact),
+                            name_of(&artifact),
+                        ),
+                    ));
+                    continue;
+                }
+            } else {
+                base_apps.insert(key, app.clone());
+            }
         }
 
         if is_extension_kind(kind_of(&artifact)) {
@@ -627,7 +657,7 @@ fn register_extension(
     artifact_app: &OwnerMap,
     apps: &HashMap<String, AppManifest>,
     extension_targets: &mut HashSet<String>,
-    warnings: &mut Vec<String>,
+    warnings: &mut Vec<RegistryWarning>,
 ) -> Result<(), String> {
     let kind = kind_of(artifact);
     let field = extension_target_field(kind).unwrap();
@@ -669,22 +699,25 @@ fn register_extension(
     }
     let canonical = canonical_extension_name(app, model_of(artifact), target_name);
     if name_of(artifact) != canonical {
-        warnings.push(format!(
-            "Extension '{}' uses a legacy name; canonical name is '{canonical}'",
-            name_of(artifact)
-        ));
+        warnings.push(RegistryWarning {
+            app: app.to_string(),
+            message: format!(
+                "Extension '{}' uses a legacy name; canonical name is '{canonical}'",
+                name_of(artifact)
+            ),
+        });
     }
     Ok(())
 }
 
 fn reject_unrelated_table_collisions(
-    table_owners: &HashMap<String, Vec<(String, Layer)>>,
+    table_owners: &HashMap<String, Vec<(String, Layer, String)>>,
     apps: &HashMap<String, AppManifest>,
     errors: &mut Vec<RegistryError>,
 ) {
-    for (name, owners) in table_owners {
-        for (index, (app, layer)) in owners.iter().enumerate() {
-            for (other_app, other_layer) in owners.iter().skip(index + 1) {
+    for owners in table_owners.values() {
+        for (index, (app, layer, name)) in owners.iter().enumerate() {
+            for (other_app, other_layer, _) in owners.iter().skip(index + 1) {
                 if app == other_app {
                     if layer == other_layer {
                         errors.push(err(
