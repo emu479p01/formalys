@@ -6,6 +6,7 @@ pub mod http;
 pub mod meta;
 #[path = "web/origin.rs"]
 pub mod origin;
+pub mod output;
 mod package;
 pub mod schema;
 pub mod server;
