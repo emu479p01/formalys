@@ -31,6 +31,7 @@ impl AppState {
     pub fn new(instance: InstanceInfo, db: Connection) -> Self {
         let meta = store_for(&instance.state_dir);
         let _ = meta.rebuild(&db);
+        let _ = db.busy_timeout(std::time::Duration::from_millis(5000));
         Self {
             instance: Arc::new(instance),
             meta,

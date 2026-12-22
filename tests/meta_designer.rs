@@ -11,6 +11,13 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use tower::ServiceExt;
 
+/// The instance owner exists as an enabled account, as on every real instance.
+/// The route gate checks the account and the owner row before any handler runs.
+const OWNER_SEED: &str =
+    "INSERT INTO FW_Account(id, email, display_name) VALUES(1,'owner@example.test','Owner');
+     INSERT INTO FW_InstanceOwner(id, account_id) VALUES(1,1);
+     INSERT INTO FW_AuthConfig(id, owner_email) VALUES(1,'owner@example.test');";
+
 const ORIGIN: &str = "https://forms.example.test";
 
 fn owner() -> Caller {
@@ -51,7 +58,10 @@ fn harness(environment: &str) -> Harness {
         environment,
         origin: ORIGIN,
     };
-    let db = schema::initialize(&dir.join("web.db"), instance, |_| Ok(())).unwrap();
+    let db = schema::initialize(&dir.join("web.db"), instance, |tx| {
+        tx.execute_batch(OWNER_SEED)
+    })
+    .unwrap();
     let env = match environment {
         "UAT" => Environment::Uat,
         "PROD" => Environment::Prod,
@@ -679,7 +689,10 @@ async fn panicking_apply_hook_rolls_back_and_later_requests_succeed() {
         environment: "DEV",
         origin: ORIGIN,
     };
-    let db = schema::initialize(&dir.join("web.db"), instance, |_| Ok(())).unwrap();
+    let db = schema::initialize(&dir.join("web.db"), instance, |tx| {
+        tx.execute_batch(OWNER_SEED)
+    })
+    .unwrap();
     let state = AppState::new(
         InstanceInfo {
             name: "test".into(),
@@ -1316,6 +1329,17 @@ async fn apply_rebuilds_stale_before_snapshot_and_purge_is_case_insensitive() {
     );
 }
 
+fn audit_outcome_count(dir: &std::path::Path, account_id: i64, outcome: &str) -> i64 {
+    rusqlite::Connection::open(dir.join("web.db"))
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM FW_Audit WHERE account_id = ?1 AND outcome = ?2",
+            rusqlite::params![account_id, outcome],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
 fn audit_count(dir: &std::path::Path, account_id: i64, operation: &str, outcome: &str) -> i64 {
     rusqlite::Connection::open(dir.join("web.db"))
         .unwrap()
@@ -1343,7 +1367,9 @@ async fn refusals_and_owner_access_are_audited_once_per_request() {
     }
 
     // A member with no grants is refused once, however many apps and artifacts exist.
-    let denied_before = audit_count(&h.dir, 2, "metadata.design", "denied");
+    // The route gate refuses before the handler runs and writes that one row, so
+    // the count is by outcome: the designer adds no second row for the same request.
+    let denied_before = audit_outcome_count(&h.dir, 2, "denied");
     let (status, body) = send(
         &h.app,
         "GET",
@@ -1353,10 +1379,7 @@ async fn refusals_and_owner_access_are_audited_once_per_request() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-    assert_eq!(
-        audit_count(&h.dir, 2, "metadata.design", "denied") - denied_before,
-        1
-    );
+    assert_eq!(audit_outcome_count(&h.dir, 2, "denied") - denied_before, 1);
 
     // The owner's read and write are each recorded once.
     let read_before = audit_count(&h.dir, 1, "metadata.read", "success");
@@ -1389,7 +1412,9 @@ async fn refusals_and_owner_access_are_audited_once_per_request() {
     );
 
     // A forbidden catalog scope is audited, not returned silently.
-    let denied_before = audit_count(&h.dir, 2, "metadata.design", "denied");
+    // The route gate refuses before the handler runs and writes that one row, so
+    // the count is by outcome: the designer adds no second row for the same request.
+    let denied_before = audit_outcome_count(&h.dir, 2, "denied");
     let (status, _) = send(
         &h.app,
         "GET",
@@ -1399,10 +1424,7 @@ async fn refusals_and_owner_access_are_audited_once_per_request() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(
-        audit_count(&h.dir, 2, "metadata.design", "denied") - denied_before,
-        1
-    );
+    assert_eq!(audit_outcome_count(&h.dir, 2, "denied") - denied_before, 1);
 }
 
 #[tokio::test]
@@ -1417,7 +1439,10 @@ async fn every_request_starts_outside_a_transaction() {
         environment: "DEV",
         origin: ORIGIN,
     };
-    let db = schema::initialize(&dir.join("web.db"), instance, |_| Ok(())).unwrap();
+    let db = schema::initialize(&dir.join("web.db"), instance, |tx| {
+        tx.execute_batch(OWNER_SEED)
+    })
+    .unwrap();
     let info = InstanceInfo {
         name: "test".into(),
         environment: Environment::Dev,

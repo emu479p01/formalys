@@ -59,6 +59,7 @@ pub fn router() -> Router<AppState> {
 }
 
 fn store(state: &AppState) -> Arc<MetaStore> {
+    crate::data::ensure_installed(&state.instance.state_dir);
     state.meta.clone()
 }
 
@@ -69,23 +70,7 @@ fn load_registry(state: &AppState, db: &Connection) -> ApiResult<Arc<Registry>> 
 }
 
 fn grant_for(db: &Connection, account_id: i64, app: &str, owner: bool) -> AppGrant {
-    if owner {
-        return AppGrant {
-            open: true,
-            customize: true,
-        };
-    }
-    db.query_row(
-        "SELECT can_open, can_customize FROM FW_AppAccess WHERE account_id = ?1 AND app = ?2",
-        rusqlite::params![account_id, app],
-        |row| {
-            Ok(AppGrant {
-                open: row.get::<_, i64>(0)? == 1,
-                customize: row.get::<_, i64>(1)? == 1,
-            })
-        },
-    )
-    .unwrap_or_default()
+    crate::access::app_grant(db, account_id, app, owner)
 }
 
 fn require_designer(state: &AppState, db: &Connection, caller: &Caller) -> ApiResult<()> {
@@ -1637,33 +1622,17 @@ async fn list_orphans(State(state): State<AppState>, caller: Caller) -> ApiResul
             if db_state.instance.environment != crate::access::Environment::Dev {
                 return Err(refusal(db, &caller, None));
             }
-            let mut stmt =
-                db.prepare("SELECT name, app, recorded_at FROM FW_OrphanTable ORDER BY name")?;
-            let rows = stmt.query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                    row.get::<_, i64>(2)?,
-                ))
-            })?;
-            let mut orphans = Vec::new();
-            for row in rows {
-                let (name, app, recorded_at) = row?;
-                let row_count: i64 = if is_table_ident(&name) {
-                    db.query_row(&format!("SELECT count(*) FROM \"{name}\""), [], |count| {
-                        count.get(0)
+            let orphans: Vec<Value> = crate::data::orphans::list_orphans(db)?
+                .into_iter()
+                .map(|orphan| {
+                    json!({
+                        "name": orphan.name,
+                        "app": orphan.app,
+                        "recordedAt": orphan.recorded_at,
+                        "rowCount": orphan.row_count,
                     })
-                    .unwrap_or(0)
-                } else {
-                    0
-                };
-                orphans.push(json!({
-                    "name": name,
-                    "app": app,
-                    "recordedAt": recorded_at,
-                    "rowCount": row_count,
-                }));
-            }
+                })
+                .collect();
             Ok(Json(json!({ "orphans": orphans })))
         })
         .await
@@ -1684,7 +1653,7 @@ async fn purge_orphan(
             if db_state.instance.environment != crate::access::Environment::Dev {
                 return Err(refusal(db, &caller, None));
             }
-            if !is_table_ident(&table) || is_protected_table(&table) {
+            if !crate::data::orphans::is_plain_ident(&table) || is_protected_table(&table) {
                 return Err(ApiError::invalid(
                     "framework",
                     "Framework tables cannot be purged",
@@ -1726,7 +1695,7 @@ async fn purge_orphan(
                 [&table],
                 |row| row.get(0),
             )?;
-            tx.execute(&format!("DROP TABLE IF EXISTS \"{table}\""), [])?;
+            crate::data::orphans::drop_orphan_table(&tx, &table)?;
             tx.execute(
                 "DELETE FROM FW_OrphanTable WHERE name = ?1 COLLATE NOCASE",
                 [&table],
@@ -1739,12 +1708,6 @@ async fn purge_orphan(
             Ok(Json(json!({ "ok": true, "droppedTables": [table] })))
         })
         .await
-}
-
-fn is_table_ident(name: &str) -> bool {
-    let mut chars = name.chars();
-    matches!(chars.next(), Some(first) if first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 fn is_protected_table(name: &str) -> bool {

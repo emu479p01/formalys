@@ -1,5 +1,58 @@
 //! A request-scoped decision for one server-resolved application.
 //! Never construct a grant from client-provided role names or a cached session.
+pub mod classes;
+pub mod eval;
+pub mod explain;
+pub mod grants;
+pub mod metadata;
+pub mod users;
+
+pub use classes::{AccessClass, RouteDecl, RouteStatus, declared_routes};
+pub use eval::{
+    account_enabled, app_grant, assigned_roles, has_any_customize, roles_of, sso_linked,
+};
+pub use explain::explain_access;
+pub use grants::PolicyGrants;
+pub use metadata::{runtime_metadata, runtime_metadata_in};
+
+/// How the actor reached the server. 1.0.0 records this; AI features are not built.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActorVia {
+    Session,
+    Token,
+    Job,
+    Script,
+    Ai,
+}
+
+impl ActorVia {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Session => "session",
+            Self::Token => "token",
+            Self::Job => "job",
+            Self::Script => "script",
+            Self::Ai => "ai",
+        }
+    }
+}
+
+/// Write one audit row with the actor. Never include secrets or private values.
+pub fn record_audit(
+    db: &rusqlite::Connection,
+    account_id: Option<i64>,
+    via: ActorVia,
+    app: &str,
+    operation: &str,
+    outcome: &str,
+) -> rusqlite::Result<()> {
+    db.execute(
+        "INSERT INTO FW_Audit(account_id, app, operation, revision, outcome, via) VALUES(?1, ?2, ?3, (SELECT revision FROM FW_Revision WHERE id=1), ?4, ?5)",
+        rusqlite::params![account_id, app, operation, outcome, via.as_str()],
+    )?;
+    Ok(())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Environment {
     Dev,

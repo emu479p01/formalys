@@ -8,6 +8,13 @@ use formalys::schema;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
+/// The instance owner exists as an enabled account, as on every real instance.
+/// The route gate checks the account and the owner row before any handler runs.
+const OWNER_SEED: &str =
+    "INSERT INTO FW_Account(id, email, display_name) VALUES(1,'owner@example.test','Owner');
+     INSERT INTO FW_InstanceOwner(id, account_id) VALUES(1,1);
+     INSERT INTO FW_AuthConfig(id, owner_email) VALUES(1,'owner@example.test');";
+
 const ORIGIN: &str = "https://forms.example.test";
 
 fn owner() -> Caller {
@@ -48,7 +55,10 @@ fn harness() -> Harness {
         environment: "DEV",
         origin: ORIGIN,
     };
-    let db = schema::initialize(&dir.join("web.db"), instance, |_| Ok(())).unwrap();
+    let db = schema::initialize(&dir.join("web.db"), instance, |tx| {
+        tx.execute_batch(OWNER_SEED)
+    })
+    .unwrap();
     let info = InstanceInfo {
         name: "test".into(),
         environment: Environment::Dev,

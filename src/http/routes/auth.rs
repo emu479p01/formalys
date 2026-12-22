@@ -36,7 +36,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/auth/access/session", post(access_session))
         .route("/api/auth/oidc/start", get(oidc_start))
         .route("/api/auth/oidc/callback", get(oidc_callback))
-        .route("/api/invites", post(create_invite))
+        .route("/api/invites", get(list_invites).post(create_invite))
+        .route("/api/metadata", get(metadata))
         .route("/api/invites/accept", post(accept_invite))
         .route("/api/owner/transfer", post(transfer_owner))
         .route(
@@ -375,21 +376,32 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<
 
 async fn me(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Value>> {
     let account_id = caller.account_id;
+    let environment = state.instance.environment;
     state
         .db(move |db| {
             let account =
                 store::account_by_id(db, account_id)?.ok_or_else(ApiError::unauthenticated)?;
+            if !account.enabled {
+                return Err(ApiError::unauthenticated());
+            }
             let owner = store::is_owner(db, account.id)?;
+            let roles = crate::access::roles_of(db, account.id).unwrap_or_default();
+            let designer = crate::access::has_any_customize(db, account.id, owner)
+                && environment == crate::access::Environment::Dev;
             Ok(Json(json!({
                 "id": account.id,
                 "email": account.email,
+                "username": account.email,
                 "displayName": account.display_name,
                 "locale": account.locale,
-                "roles": [],
+                "roles": roles,
                 "isMasterAdmin": owner,
+                "ssoLinked": crate::access::sso_linked(db, account.id),
                 "capabilities": {
                     "invite": owner,
                     "transferOwner": owner,
+                    "designer": designer,
+                    "securityAdmin": owner,
                     "changePassword": true
                 }
             })))
@@ -420,6 +432,9 @@ async fn set_locale(
     let account_id = caller.account_id;
     state
         .db(move |db| {
+            if !crate::access::account_enabled(db, account_id) {
+                return Err(ApiError::forbidden());
+            }
             db.execute(
                 "UPDATE FW_Account SET locale=? WHERE id=?",
                 params![locale, account_id],
@@ -836,6 +851,76 @@ fn attach_identity(
 #[serde(deny_unknown_fields)]
 struct InviteBody {
     email: String,
+}
+
+async fn list_invites(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Value>> {
+    if !caller.is_owner {
+        let account_id = caller.account_id;
+        let _ = state
+            .db(move |db| {
+                crate::access::record_audit(
+                    db,
+                    Some(account_id),
+                    crate::access::ActorVia::Session,
+                    "system",
+                    "invites.list",
+                    "denied",
+                )
+                .map_err(|_| ApiError::internal())
+            })
+            .await;
+        return Err(ApiError::forbidden());
+    }
+    state
+        .db(move |db| {
+            let data = crate::access::users::list_invites(db).map_err(|_| ApiError::internal())?;
+            crate::access::record_audit(
+                db,
+                Some(caller.account_id),
+                crate::access::ActorVia::Session,
+                "system",
+                "invites.list",
+                "success",
+            )
+            .map_err(|_| ApiError::internal())?;
+            Ok(Json(json!({ "data": data })))
+        })
+        .await
+}
+
+async fn metadata(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Value>> {
+    let db_state = state.clone();
+    let account_id = caller.account_id;
+    let owner = caller.is_owner;
+    let design_allowed = state.instance.environment == crate::access::Environment::Dev;
+    state
+        .db(move |db| {
+            let tx = db
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(|_| ApiError::internal())?;
+            let owner =
+                owner && store::is_owner(&tx, account_id).map_err(|_| ApiError::internal())?;
+            let body = crate::access::metadata::runtime_metadata_in(
+                &tx,
+                &db_state.instance.state_dir,
+                account_id,
+                owner,
+                design_allowed,
+            )
+            .map_err(|_| ApiError::internal())?;
+            crate::access::record_audit(
+                &tx,
+                Some(account_id),
+                crate::access::ActorVia::Session,
+                "system",
+                "metadata.read",
+                "success",
+            )
+            .map_err(|_| ApiError::internal())?;
+            tx.commit().map_err(|_| ApiError::internal())?;
+            Ok(Json(body))
+        })
+        .await
 }
 
 async fn create_invite(

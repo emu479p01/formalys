@@ -1,0 +1,359 @@
+//! Generated permission matrix. Expected results come from EXPECTED, not from the engine.
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use formalys::access::Environment;
+use formalys::http::{app, state::*};
+use formalys::schema;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+const ORIGIN: &str = "https://forms.example.test";
+const PERSONAS: &[&str] = &[
+    "owner",
+    "member_access",
+    "open_only",
+    "privilege_only",
+    "customize_only",
+    "disabled",
+    "anonymous",
+];
+const ACTIONS: &[&str] = &[
+    "read", "create", "update", "delete", "lookup", "export", "report", "view", "function",
+    "design",
+];
+const APPS: &[&str] = &["same", "other"];
+
+#[derive(Clone, Copy, Debug)]
+enum Expect {
+    Allow,
+    Deny,
+    Pending,
+}
+
+fn expected(persona: &str, action: &str, app: &str) -> Expect {
+    if matches!(action, "export" | "report" | "view" | "function") {
+        return Expect::Pending;
+    }
+    match (persona, action, app) {
+        ("owner", _, _) => Expect::Allow,
+        ("member_access", "design", _) => Expect::Deny,
+        ("member_access", _, "same") => Expect::Allow,
+        ("member_access", _, "other") => Expect::Deny,
+        ("customize_only", "design", "same") => Expect::Allow,
+        _ => Expect::Deny,
+    }
+}
+
+/// The exact status a refused request gets. Anonymous and disabled callers
+/// are rejected at sign-in; data routes answer Forbidden as not_found; the
+/// designer answers 403.
+fn denial_status(persona: &str, action: &str) -> StatusCode {
+    match persona {
+        "anonymous" | "disabled" => StatusCode::UNAUTHORIZED,
+        _ if action == "design" => StatusCode::FORBIDDEN,
+        _ => StatusCode::NOT_FOUND,
+    }
+}
+
+async fn send_cookie(
+    app: &axum::Router,
+    method: &str,
+    path: &str,
+    cookie: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value, Option<String>) {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("host", "forms.example.test");
+    if method != "GET" {
+        builder = builder
+            .header("origin", ORIGIN)
+            .header("content-type", "application/json");
+    }
+    if let Some(cookie) = cookie {
+        builder = builder.header(header::COOKIE, cookie);
+    }
+    let request = builder
+        .body(
+            body.map(|value| Body::from(value.to_string()))
+                .unwrap_or_else(Body::empty),
+        )
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let set_cookie = response
+        .headers()
+        .get(header::SET_COOKIE)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.split(';').next().unwrap_or("").to_string());
+    let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        set_cookie,
+    )
+}
+
+async fn login(app: &axum::Router, email: &str, password: &str) -> String {
+    let (status, body, cookie) = send_cookie(
+        app,
+        "POST",
+        "/api/login",
+        None,
+        Some(json!({"email": email, "password": password})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    cookie.expect("session cookie")
+}
+
+#[tokio::test]
+async fn permission_matrix_matches_the_expected_table() {
+    let dir = std::env::temp_dir().join(format!(
+        "formalys-matrix-{:032x}",
+        getrandom::u64().unwrap()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let owner_hash = formalys::auth::crypto::hash_password("owner-password-12").unwrap();
+    let db = schema::initialize(
+        &dir.join("web.db"),
+        schema::Instance {
+            name: "test",
+            environment: "DEV",
+            origin: ORIGIN,
+        },
+        |tx| {
+            tx.execute(
+                "INSERT INTO FW_AuthConfig(id, owner_email) VALUES(1,'owner@example.test')",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO FW_Account(id, email, display_name) VALUES(1,'owner@example.test','Owner')",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO FW_Credential(account_id, password_hash) VALUES(1, ?1)",
+                [owner_hash],
+            )?;
+            tx.execute("INSERT INTO FW_InstanceOwner(id, account_id) VALUES(1,1)", [])?;
+            Ok(())
+        },
+    )
+    .unwrap();
+    let app = app::build(AppState::new(
+        InstanceInfo {
+            name: "test".into(),
+            environment: Environment::Dev,
+            origin: ORIGIN.into(),
+            state_dir: dir.clone(),
+        },
+        db,
+    ));
+    let owner = login(&app, "owner@example.test", "owner-password-12").await;
+    for artifact in [
+        json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
+        json!({"kind":"app","name":"stock","models":[{"name":"Custom","layer":"CUS"}]}),
+        json!({"kind":"table","name":"SALES_Customer","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"}]}),
+        json!({"kind":"table","name":"STOCK_Item","app":"stock","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"}]}),
+        json!({"kind":"privilege","name":"SALES_All","app":"sales","model":"Custom","layer":"CUS","tablePermissions":[{"table":"SALES_Customer","read":true,"create":true,"update":true,"delete":true}]}),
+        json!({"kind":"role","name":"SALES_Role","app":"sales","model":"Custom","layer":"CUS","privileges":["SALES_All"]}),
+    ] {
+        let (status, body, _) = send_cookie(
+            &app,
+            "POST",
+            "/api/designer/artifacts",
+            Some(&owner),
+            Some(artifact),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+    let _ = send_cookie(
+        &app,
+        "POST",
+        "/api/data/STOCK_Item",
+        Some(&owner),
+        Some(json!({"name":"B"})),
+    )
+    .await;
+
+    let mut cookies = std::collections::HashMap::new();
+    cookies.insert("owner", owner.clone());
+    for (persona, roles, access) in [
+        (
+            "member_access",
+            json!(["SALES_Role"]),
+            json!([{"appName":"sales","canOpen":true,"canCustomize":false}]),
+        ),
+        (
+            "open_only",
+            json!([]),
+            json!([{"appName":"sales","canOpen":true,"canCustomize":false}]),
+        ),
+        ("privilege_only", json!(["SALES_Role"]), json!([])),
+        (
+            "customize_only",
+            json!([]),
+            json!([{"appName":"sales","canOpen":false,"canCustomize":true}]),
+        ),
+        (
+            "disabled",
+            json!(["SALES_Role"]),
+            json!([{"appName":"sales","canOpen":true,"canCustomize":false}]),
+        ),
+    ] {
+        let password = format!("{persona}-password-12");
+        let (status, created, _) = send_cookie(
+            &app,
+            "POST",
+            "/api/system/security/users",
+            Some(&owner),
+            Some(json!({
+                "email": format!("{persona}@example.test"),
+                "password": password,
+                "roles": roles,
+                "appAccess": access
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let cookie = login(&app, &format!("{persona}@example.test"), &password).await;
+        if persona == "disabled" {
+            let _ = send_cookie(
+                &app,
+                "PATCH",
+                &format!("/api/system/security/users/{}", created["id"]),
+                Some(&owner),
+                Some(json!({"enabled": false})),
+            )
+            .await;
+        }
+        cookies.insert(persona, cookie);
+    }
+
+    let mut cells = 0;
+    for persona in PERSONAS {
+        for action in ACTIONS {
+            for app_name in APPS {
+                cells += 1;
+                let expect = expected(persona, action, app_name);
+                let table = if *app_name == "same" {
+                    "SALES_Customer"
+                } else {
+                    "STOCK_Item"
+                };
+                let cookie = if *persona == "anonymous" {
+                    None
+                } else {
+                    cookies.get(persona).map(String::as_str)
+                };
+                if matches!(expect, Expect::Pending) {
+                    let path = match *action {
+                        "export" => format!("/api/data/{table}/export"),
+                        "report" => "/api/report/SALES_Report/pdf".into(),
+                        "view" => "/api/views/SALES_View/data".into(),
+                        "function" => "/api/action/SALES_Fn".into(),
+                        _ => unreachable!(),
+                    };
+                    let method = if *action == "function" { "POST" } else { "GET" };
+                    let (status, _, _) = send_cookie(&app, method, &path, cookie, None).await;
+                    assert_eq!(
+                        status,
+                        StatusCode::NOT_FOUND,
+                        "pending {persona} {action} {app_name} {path}"
+                    );
+                    continue;
+                }
+                let (status, body, _) = match *action {
+                    "read" => {
+                        send_cookie(&app, "GET", &format!("/api/data/{table}"), cookie, None).await
+                    }
+                    "create" => {
+                        send_cookie(
+                            &app,
+                            "POST",
+                            &format!("/api/data/{table}"),
+                            cookie,
+                            Some(json!({"name":"N"})),
+                        )
+                        .await
+                    }
+                    "update" => {
+                        let (_, created, _) = send_cookie(
+                            &app,
+                            "POST",
+                            &format!("/api/data/{table}"),
+                            Some(&owner),
+                            Some(json!({"name":"U0"})),
+                        )
+                        .await;
+                        send_cookie(
+                            &app,
+                            "PATCH",
+                            &format!("/api/data/{table}/{}", created["id"]),
+                            cookie,
+                            Some(json!({"sys_version":1,"name":"U"})),
+                        )
+                        .await
+                    }
+                    "delete" => {
+                        let (_, created, _) = send_cookie(
+                            &app,
+                            "POST",
+                            &format!("/api/data/{table}"),
+                            Some(&owner),
+                            Some(json!({"name":"D0"})),
+                        )
+                        .await;
+                        send_cookie(
+                            &app,
+                            "DELETE",
+                            &format!("/api/data/{table}/{}", created["id"]),
+                            cookie,
+                            None,
+                        )
+                        .await
+                    }
+                    "lookup" => {
+                        send_cookie(
+                            &app,
+                            "GET",
+                            &format!("/api/data/{table}?lookup=1"),
+                            cookie,
+                            None,
+                        )
+                        .await
+                    }
+                    "design" => {
+                        send_cookie(
+                            &app,
+                            "GET",
+                            &format!("/api/designer/customization/table/{table}"),
+                            cookie,
+                            None,
+                        )
+                        .await
+                    }
+                    other => panic!("unknown action {other}"),
+                };
+                match expect {
+                    Expect::Allow => assert!(
+                        status.is_success(),
+                        "{persona} {action} {app_name} => {status} {body}"
+                    ),
+                    Expect::Deny => assert_eq!(
+                        status,
+                        denial_status(persona, action),
+                        "{persona} {action} {app_name} => {body}"
+                    ),
+                    Expect::Pending => unreachable!(),
+                }
+            }
+        }
+    }
+    assert_eq!(cells, 7 * 10 * 2);
+    let _ = std::fs::remove_dir_all(dir);
+}
