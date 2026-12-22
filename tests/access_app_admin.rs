@@ -272,6 +272,8 @@ async fn app_admin_opens_the_app_covers_new_screens_and_never_customizes() {
 #[tokio::test]
 async fn the_catalog_and_the_explanation_name_the_role() {
     let h = harness().await;
+    h.create(json!({"kind":"role","name":"SALES_User","app":"sales","model":"Custom","layer":"CUS","privileges":[]}))
+        .await;
     let (status, catalog) = h.send("GET", "/api/system/security/catalog", 1, None).await;
     assert_eq!(status, StatusCode::OK, "{catalog}");
     let admins: Vec<&Value> = catalog["roles"]
@@ -284,6 +286,15 @@ async fn the_catalog_and_the_explanation_name_the_role() {
     assert_eq!(admins[0]["name"], "sales:admin");
     assert_eq!(admins[0]["label"], "Sales Admin");
     assert_eq!(admins[0]["app"], "sales");
+    // The user editor warns about an open app without a role, so it needs the app.
+    assert!(
+        catalog["roles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|role| role["name"] == "SALES_User" && role["app"] == "sales"),
+        "{catalog}"
+    );
 
     h.grant(json!(["sales:admin"]), json!([])).await;
     let (status, explained) = h

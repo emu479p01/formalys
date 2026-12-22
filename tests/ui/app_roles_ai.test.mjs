@@ -24,6 +24,7 @@ import {
   availableAiApps,
   buildAiTokenCreatePayload,
   mcpEndpointUrl,
+  tokenStatus,
   DEFAULT_EXPIRES_IN_DAYS,
   MAX_EXPIRES_IN_DAYS,
 } from '../../web/settings/aiTools.js';
@@ -265,4 +266,11 @@ test('C6: routes and EN/TH locale parity for all 1.1.0 keys', () => {
   const missingInEn = thKeys.filter((k) => !(k in en));
   assert.deepEqual(missingInTh, [], `Keys missing in th.js: ${missingInTh.join(', ')}`);
   assert.deepEqual(missingInEn, [], `Keys missing in en.js: ${missingInEn.join(', ')}`);
+});
+
+test('C4: token status reads the server time in Unix seconds', () => {
+  const now = Math.floor(Date.now() / 1000);
+  assert.equal(tokenStatus({ expiresAt: now - 60 }).key, 'ui.aiTools.statusExpired');
+  assert.equal(tokenStatus({ expiresAt: now + 60 }).key, 'ui.aiTools.statusActive');
+  assert.equal(tokenStatus({ expiresAt: now + 60, revokedAt: now }).key, 'ui.aiTools.statusRevoked');
 });

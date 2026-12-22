@@ -65,16 +65,21 @@ export function mcpEndpointUrl(origin = '') {
   return base ? `${base}/mcp` : '/mcp';
 }
 
+/** The server sends Unix seconds. */
+function toMs(raw) {
+  return typeof raw === 'number' ? raw * 1000 : Date.parse(raw);
+}
+
 function formatDateTime(raw) {
   if (!raw) return '—';
-  const ms = typeof raw === 'number' ? (raw > 1e12 ? raw : raw * 1000) : Date.parse(raw);
+  const ms = toMs(raw);
   if (Number.isNaN(ms)) return String(raw);
   return new Date(ms).toLocaleString();
 }
 
-function tokenStatus(tok) {
+export function tokenStatus(tok) {
   if (tok.revokedAt) return { key: 'ui.aiTools.statusRevoked', cls: 'badge badge-danger' };
-  const expMs = tok.expiresAt ? Date.parse(tok.expiresAt) : NaN;
+  const expMs = tok.expiresAt ? toMs(tok.expiresAt) : NaN;
   if (!Number.isNaN(expMs) && expMs <= Date.now()) {
     return { key: 'ui.aiTools.statusExpired', cls: 'badge badge-warning' };
   }

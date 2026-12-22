@@ -498,6 +498,7 @@ pub fn catalog(registry: &Registry) -> Value {
             json!({
                 "name": role.name,
                 "label": role.label.clone().unwrap_or_else(|| role.name.clone()),
+                "app": role.app,
                 "legacy": false,
             })
         })
