@@ -678,7 +678,12 @@ impl Engine<'_> {
         let mut bytes = 0;
         while let Some(row) = rows.next().map_err(|_| DataError::Internal)? {
             let record = super::record::hydrate_row(table, row, self.crypto)?;
-            let record = self.public(table, record)?;
+            let mut record = self.public(table, record)?;
+            for field in &table.fields {
+                if field.is_encrypted() {
+                    record.remove(&field.name);
+                }
+            }
             bytes += serde_json::to_vec(&record)
                 .map_err(|_| DataError::Internal)?
                 .len()

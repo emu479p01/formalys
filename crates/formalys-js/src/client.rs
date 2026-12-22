@@ -430,8 +430,8 @@ impl Worker {
                 "ScriptUnsupportedError",
                 "services are only available in async functions, outside transactions",
             )),
-            "authorizeCreate" | "insert" | "update" | "delete" | "query" | "count"
-            | "existsBeyond" | "http" | "email" => host.call(self, op, params),
+            "authorizeRead" | "authorizeCreate" | "insert" | "update" | "delete" | "query"
+            | "count" | "existsBeyond" | "http" | "email" => host.call(self, op, params),
             _ => Err(self.kill(fatal("ProtocolError", "unknown host operation"))),
         }
     }

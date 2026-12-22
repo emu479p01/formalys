@@ -61,6 +61,10 @@ impl<'a> ScriptHooks<'a> {
             .try_borrow_mut()
             .map_err(|_| DataError::Internal)?;
         if matches!(*source, WorkerSource::Unloaded) {
+            if self.registry.all_scripts().is_empty() {
+                *source = WorkerSource::Owned(None);
+                return Ok(());
+            }
             *source = WorkerSource::Owned(
                 worker::load(self.registry, false)
                     .map_err(|_| DataError::Internal)?

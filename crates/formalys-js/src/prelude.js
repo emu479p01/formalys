@@ -188,13 +188,24 @@
       });
     }
     get id() { return this.#values.get('id') ?? null; }
-    get(field) { assertField(this.table, field); return this.#values.get(storageField(field)) ?? null; }
-    set(field, value) { assertField(this.table, field); this.#values.set(storageField(field), value); return this; }
+    get(field) {
+      assertField(this.table, field);
+      if (program.authorizeCreate && this.table.fields.some((item) => item.name === field && item.encrypted)) return null;
+      return this.#values.get(storageField(field)) ?? null;
+    }
+    set(field, value) {
+      assertField(this.table, field);
+      if (program.authorizeCreate && this.table.fields.some((item) => item.name === field && item.encrypted)) {
+        throw new SecurityError('Encrypted fields are not available to scripts');
+      }
+      this.#values.set(storageField(field), value);
+      return this;
+    }
     setMany(data) { for (const [k, v] of Object.entries(data)) this.set(k, v); return this; }
     toObject() {
       const out = {};
       for (const name of SYSTEM_FIELDS) out[name] = this.get(name);
-      for (const f of this.table.fields) out[f.name] = this.#values.get(f.name) ?? null;
+      for (const f of this.table.fields) out[f.name] = this.get(f.name);
       return out;
     }
     insert() { return this.#write('insert'); }
@@ -272,13 +283,16 @@
       this.hooks = hooks;
     }
     newRecord(name, initial = {}) {
-      const table = tableNamed(name);
       if (program.authorizeCreate) host('authorizeCreate', { table: name });
-      return initRecord(this, table, initial);
+      const table = tableNamed(name);
+      return initRecord(this, table, initial, false);
     }
     get registry() { return unsupported('ctx.registry')(); }
     get policy() { return unsupported('ctx.policy')(); }
-    select(name) { return new Query(this, tableNamed(name)); }
+    select(name) {
+      if (program.authorizeCreate) host('authorizeRead', { table: name });
+      return new Query(this, tableNamed(name));
+    }
     find(name, id) { return this.select(name).where('id', '=', id).firstOnly(); }
     tts(fn) {
       host('tts.begin', {});
@@ -295,10 +309,13 @@
     }
   }
 
-  function initRecord(ctx, table, initial) {
+  function initRecord(ctx, table, initial, fromHost) {
       const record = new Record(ctx, table);
-      for (const field of table.fields) if (field.default !== undefined) record.set(field.name, field.default);
-      record.setMany(initial);
+      for (const field of table.fields) {
+        if (field.default !== undefined && !(program.authorizeCreate && field.encrypted)) record.set(field.name, field.default);
+      }
+      if (fromHost) record.load(initial);
+      else record.setMany(initial);
       for (const set of hookSets.get(table.name) ?? []) {
         assertSynchronous(set.initValue?.(record, ctx), table.name + '.initValue');
       }
@@ -432,7 +449,7 @@
     const ctx = new DataContext(request.user);
     let record = frame.handle != null ? records.get(frame.handle) : undefined;
     if (!record || record.table !== table) {
-      if (frame.kind === 'init') record = initRecord(ctx, table, frame.values);
+      if (frame.kind === 'init') record = initRecord(ctx, table, frame.values, true);
       else record = new Record(ctx, table).load(frame.values);
       if (frame.handle != null) record.adopt(frame.handle);
     } else {

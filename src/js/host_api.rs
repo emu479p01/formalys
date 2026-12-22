@@ -96,11 +96,20 @@ impl Host for DataHost<'_> {
             });
         engine.script_hooks.bind(worker, target);
         match op {
-            "authorizeCreate" => params
+            "authorizeRead" | "authorizeCreate" => params
                 .get("table")
                 .and_then(Value::as_str)
                 .ok_or(DataError::Forbidden)
-                .and_then(|table| engine.enter(table, DataOp::Create))
+                .and_then(|table| {
+                    engine.enter(
+                        table,
+                        if op == "authorizeRead" {
+                            DataOp::Read
+                        } else {
+                            DataOp::Create
+                        },
+                    )
+                })
                 .map(|_| Value::Null),
             "insert" | "update" | "delete" => nested(self.db, |_| write(&engine, op, &params)),
             _ => {
@@ -137,10 +146,25 @@ fn write(engine: &Engine<'_>, op: &str, params: &Value) -> Result<Value, DataErr
     // The record RPC is for one record. Header and line changes must go through
     // their own policy-checked calls and receive their own worker handles.
     values.remove(crate::data::LINES_KEY);
+    let permission = match op {
+        "insert" => DataOp::Create,
+        "update" => DataOp::Update,
+        _ => DataOp::Delete,
+    };
+    let metadata = engine.enter(table, permission)?;
+    for field in &metadata.fields {
+        if field.is_encrypted() {
+            if let Some(value) = values.remove(&field.name)
+                && !value.is_null()
+            {
+                return Err(DataError::Forbidden);
+            }
+        }
+    }
     if op == "insert" {
         return engine
             .script_insert(table, &Value::Object(values))
-            .map(|record| json!({"values": record}));
+            .map(|record| json!({"values": without_encrypted(metadata, record)}));
     }
     let id = values
         .get("id")
@@ -155,7 +179,19 @@ fn write(engine: &Engine<'_>, op: &str, params: &Value) -> Result<Value, DataErr
     values.retain(|key, value| key == "sys_version" || original.get(key) != Some(value));
     engine
         .update(table, id, &Value::Object(values))
-        .map(|record| json!({"values": record}))
+        .map(|record| json!({"values": without_encrypted(metadata, record)}))
+}
+
+fn without_encrypted(
+    metadata: &crate::meta::TableMeta,
+    mut record: crate::data::Record,
+) -> crate::data::Record {
+    for field in &metadata.fields {
+        if field.is_encrypted() {
+            record.remove(&field.name);
+        }
+    }
+    record
 }
 
 fn database_error(_: rusqlite::Error) -> ScriptError {
