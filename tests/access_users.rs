@@ -417,8 +417,8 @@ async fn c1_cross_app_privilege_does_not_grant_without_dependson() {
         json!({"kind":"app","name":"hr","models":[{"name":"Custom","layer":"CUS"}]}),
         json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
         json!({"kind":"table","name":"HR_Payroll","app":"hr","model":"Custom","layer":"CUS","fields":[{"name":"amount","type":"int"}]}),
-        json!({"kind":"privilege","name":"SALES_StealHR","app":"sales","model":"Custom","layer":"CUS","tablePermissions":[{"table":"HR_Payroll","read":true,"create":true,"update":true,"delete":true}]}),
-        json!({"kind":"role","name":"SALES_Basic","app":"sales","model":"Custom","layer":"CUS","privileges":["SALES_StealHR"]}),
+        json!({"kind":"privilege","name":"SALES_External","app":"sales","model":"Custom","layer":"CUS","tablePermissions":[]}),
+        json!({"kind":"role","name":"SALES_Basic","app":"sales","model":"Custom","layer":"CUS","privileges":["SALES_External"]}),
     ] {
         let (status, body) = send(
             &h.app,
@@ -430,6 +430,14 @@ async fn c1_cross_app_privilege_does_not_grant_without_dependson() {
         .await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
     }
+    // Seed inconsistent persisted metadata without asking the designer to accept it.
+    let db = rusqlite::Connection::open(h.dir.join("web.db")).unwrap();
+    db.execute(
+        "UPDATE FW_Artifact SET json=json_set(json,'$.tablePermissions',json(?1)) WHERE kind='privilege' AND name='SALES_External'",
+        [json!([{"table":"HR_Payroll","read":true,"create":true,"update":true,"delete":true}]).to_string()],
+    ).unwrap();
+    db.execute("UPDATE FW_Revision SET revision=revision+1 WHERE id=1", [])
+        .unwrap();
     let (_, created) = send(
         &h.app,
         "POST",
@@ -465,11 +473,19 @@ async fn c1_cross_app_privilege_does_not_grant_without_dependson() {
         &h.app,
         "POST",
         "/api/data/HR_Payroll",
-        Some(member),
+        Some(member.clone()),
         Some(json!({"amount":1})),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    db.execute(
+        "UPDATE FW_Artifact SET json=json_set(json,'$.dependsOn',json(?1)) WHERE kind='app' AND name='sales'",
+        [json!(["hr"]).to_string()],
+    ).unwrap();
+    db.execute("UPDATE FW_Revision SET revision=revision+1 WHERE id=1", [])
+        .unwrap();
+    let (status, body) = send(&h.app, "GET", "/api/data/HR_Payroll", Some(member), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 }
 
 #[tokio::test]
