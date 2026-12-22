@@ -20,6 +20,23 @@ instance name, owner email or password. Installation never asks for SSO.
 The Compose project and volume default to `formalys-<instance>`, so a new
 instance does not reuse another volume.
 
+The first start creates the instance, so choose one of these before it.
+
+- Password file: the container does not see host files by itself. Mount the file
+  read-only with a `compose.override.yaml`, and make it readable by the
+  container user (`chown 10001` and `chmod 600`). Then set
+  `FORMALYS_PASSWORD_FILE=/run/formalys-owner-password`.
+
+  ```yaml
+  services:
+    formalys:
+      volumes:
+        - ./owner-password:/run/formalys-owner-password:ro
+  ```
+
+- Setup code: set `FORMALYS_SETUP_CODE=1`. The one-time code is printed once in
+  `docker compose logs formalys`.
+
 ## Operation
 
 ```bash

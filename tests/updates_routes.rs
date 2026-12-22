@@ -79,13 +79,18 @@ fn fixture() -> Fixture {
                 "INSERT INTO FW_Account(email, display_name) VALUES('other@example.test','other')",
                 [],
             )?;
-            tx.execute("INSERT INTO FW_InstanceOwner(id, account_id) VALUES(1,?)", [owner])?;
+            tx.execute(
+                "INSERT INTO FW_InstanceOwner(id, account_id) VALUES(1,?)",
+                [owner],
+            )?;
             Ok(())
         },
     )
     .unwrap();
-    let owner_token = store::create_session(&db, 1, store::SessionVia::Password, None, None).unwrap();
-    let other_token = store::create_session(&db, 2, store::SessionVia::Password, None, None).unwrap();
+    let owner_token =
+        store::create_session(&db, 1, store::SessionVia::Password, None, None).unwrap();
+    let other_token =
+        store::create_session(&db, 2, store::SessionVia::Password, None, None).unwrap();
     let info = InstanceInfo {
         name: "test".into(),
         environment: Environment::Dev,
