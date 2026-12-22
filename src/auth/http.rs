@@ -1,9 +1,14 @@
 //! Injectable outbound HTTP for JWKS and OIDC. Tests bind a loopback issuer.
+#[cfg(debug_assertions)]
 use std::{
     collections::HashMap,
+    path::PathBuf,
+    sync::{Mutex, OnceLock},
+};
+use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
-    path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock},
+    path::Path,
+    sync::Arc,
     time::Duration,
 };
 use ureq::unversioned::{
@@ -119,12 +124,14 @@ impl HttpClient for UreqClient {
     }
 }
 
-/// Loopback HTTP is available only through this client. Production `serve` never
-/// installs it, and a release binary has no other path that constructs it.
+/// Loopback HTTP is available only through this client. It exists in debug
+/// builds for tests; a release build does not contain it.
+#[cfg(debug_assertions)]
 pub struct LoopbackClient {
     agent: ureq::Agent,
 }
 
+#[cfg(debug_assertions)]
 impl LoopbackClient {
     pub fn new() -> Self {
         let agent = ureq::Agent::config_builder()
@@ -140,12 +147,14 @@ impl LoopbackClient {
     }
 }
 
+#[cfg(debug_assertions)]
 impl Default for LoopbackClient {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(debug_assertions)]
 impl HttpClient for LoopbackClient {
     fn get(&self, url: &str) -> Result<Vec<u8>, HttpError> {
         validate_loopback_http(url)?;
@@ -218,9 +227,12 @@ pub fn parse_https_url(url: &str) -> Result<Url, HttpError> {
 }
 
 pub fn validate_discovered_url(url: &str, loopback_ok: bool) -> Result<(), HttpError> {
+    #[cfg(debug_assertions)]
     if loopback_ok && validate_loopback_http(url).is_ok() {
         return Ok(());
     }
+    #[cfg(not(debug_assertions))]
+    let _ = loopback_ok;
     validate_public_https(url)
 }
 
@@ -235,6 +247,7 @@ fn validate_public_https(url: &str) -> Result<(), HttpError> {
     }
 }
 
+#[cfg(debug_assertions)]
 fn validate_loopback_http(url: &str) -> Result<(), HttpError> {
     let parsed = Url::parse(url).map_err(|_| HttpError)?;
     if parsed.scheme() != "http" && parsed.scheme() != "https" {
@@ -304,13 +317,14 @@ fn is_public_v6(ip: Ipv6Addr) -> bool {
     true
 }
 
+#[cfg(debug_assertions)]
 fn registry() -> &'static Mutex<HashMap<PathBuf, Arc<dyn HttpClient>>> {
     static REGISTRY: OnceLock<Mutex<HashMap<PathBuf, Arc<dyn HttpClient>>>> = OnceLock::new();
     REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Bind a client for one state directory. Production uses [`UreqClient`].
-/// Tests install [`LoopbackClient`]. A release `serve` never calls this.
+/// Bind a test client for one state directory. Debug builds only.
+#[cfg(debug_assertions)]
 pub fn install(state_dir: &Path, client: Arc<dyn HttpClient>) {
     if let Ok(mut map) = registry().lock() {
         map.insert(state_dir.to_path_buf(), client);
@@ -318,17 +332,29 @@ pub fn install(state_dir: &Path, client: Arc<dyn HttpClient>) {
 }
 
 pub fn client_for(state_dir: &Path) -> Arc<dyn HttpClient> {
+    #[cfg(debug_assertions)]
     if let Ok(map) = registry().lock()
         && let Some(client) = map.get(state_dir)
     {
         return client.clone();
     }
+    #[cfg(not(debug_assertions))]
+    let _ = state_dir;
     Arc::new(UreqClient::new())
 }
 
+/// Always false in a release build.
 pub fn loopback_allowed(state_dir: &Path) -> bool {
-    registry()
-        .lock()
-        .ok()
-        .is_some_and(|map| map.contains_key(state_dir))
+    #[cfg(debug_assertions)]
+    {
+        registry()
+            .lock()
+            .ok()
+            .is_some_and(|map| map.contains_key(state_dir))
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = state_dir;
+        false
+    }
 }
