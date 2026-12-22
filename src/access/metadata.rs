@@ -215,9 +215,6 @@ pub(super) fn runtime_metadata_for(
                 }
             })
             .collect();
-        if menus.is_empty() && !owner {
-            continue;
-        }
         apps.push(json!({
             "name": app.name,
             "label": app.label.clone().unwrap_or_else(|| app.name.clone()),
