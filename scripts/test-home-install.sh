@@ -117,6 +117,21 @@ for kit in Home Compose; do
         done
         [[ $ready == 1 ]] || p2_die "row $row_no entrypoint serve did not become ready"
         init_out=$(cat "$work/init.out")
+        if [[ $cred == setup-code ]]; then
+          ! grep -qi 'setup code:' "$work/init.out" "$work/init.err" || p2_die "entrypoint logged a setup code"
+          kill -TERM "$serve_pid"
+          wait "$serve_pid" || true
+          serve_pid=""
+          init_out="setup code: $("$pkg/entrypoint.sh" setup-code)"
+          (cd -- "$pkg" && exec ./entrypoint.sh serve) >>"$work/init.out" 2>>"$work/init.err" &
+          serve_pid=$!
+          for _ in $(seq 1 80); do
+            if p2_curl "$origin" "$state/tls/ca.crt" -o /dev/null "$origin/api/health" 2>/dev/null; then
+              break
+            fi
+            sleep 0.25
+          done
+        fi
       else
         init_args=(init --unattended --instance "test${row_no}" --env "$env" --origin "$origin" --owner-email owner@example.test)
         if [[ $cred == password ]]; then

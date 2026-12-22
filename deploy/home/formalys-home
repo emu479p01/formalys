@@ -103,7 +103,7 @@ LISTEN_HTTP=""
 MOVE_ORIGIN_TO=""
 INIT_LOCK=""
 UNATTENDED=0
-INIT_TEMP_PASSWORD=0
+PRIVATE_SETUP=0
 
 STATE=""
 DB=""
@@ -445,6 +445,7 @@ parse_init_args() {
       --owner-email) OWNER_EMAIL=${2:-}; shift 2 ;;
       --password-file) PASSWORD_FILE=${2:-}; shift 2 ;;
       --setup-code) SETUP_CODE=1; shift ;;
+      --private-setup) PRIVATE_SETUP=1; shift ;;
       --listen) LISTEN=${2:-}; shift 2 ;;
       --listen-mode) MODE=${2:-}; shift 2 ;;
       *) die "unknown init argument: $1" ;;
@@ -513,8 +514,6 @@ collect_init_settings() {
         prompt_secret "Confirm password: " confirm
         [[ $password == "$confirm" ]] || die "passwords do not match"
         [[ ${#password} -ge 12 ]] || die "password must be at least 12 characters"
-        PASSWORD_FILE=$(python3 -c 'import os,tempfile; fd,path=tempfile.mkstemp(prefix="formalys-password-"); os.close(fd); print(path)')
-        INIT_TEMP_PASSWORD=1
         ;;
       *) die "Master Admin setup must be password or code" ;;
     esac
@@ -522,7 +521,7 @@ collect_init_settings() {
       INIT_PASSWORD=$password
     fi
   fi
-  if [[ -n $PASSWORD_FILE && ! -f $PASSWORD_FILE && $INIT_TEMP_PASSWORD -eq 0 ]]; then
+  if [[ -n $PASSWORD_FILE && ! -f $PASSWORD_FILE ]]; then
     die "password file is missing"
   fi
 }
@@ -723,6 +722,9 @@ run_instance_init() {
     --owner-email "$OWNER_EMAIL")
   if (( SETUP_CODE )); then
     cmd+=(--setup-code)
+  elif [[ -n ${INIT_PASSWORD:-} ]]; then
+    printf '%s\n' "$INIT_PASSWORD" | "${cmd[@]}" --password-stdin
+    return
   else
     cmd+=(--password-file "$PASSWORD_FILE")
   fi
@@ -758,22 +760,11 @@ cmd_init() {
 
   # P1 instance init refuses a nonempty directory and takes instance.lock itself.
   # Create TLS, keys and config only after that command succeeds.
-  if [[ -n ${INIT_PASSWORD:-} ]]; then
-    printf '%s\n' "$INIT_PASSWORD" >"$PASSWORD_FILE"
-    chmod 600 "$PASSWORD_FILE"
-    unset INIT_PASSWORD
-  fi
-
   local init_out=""
   if ! init_out=$(run_instance_init); then
-    if (( INIT_TEMP_PASSWORD )); then
-      discard_secret_file "$PASSWORD_FILE"
-    fi
     die "formalys-web instance init failed"
   fi
-  if (( INIT_TEMP_PASSWORD )); then
-    discard_secret_file "$PASSWORD_FILE"
-  fi
+  unset INIT_PASSWORD
 
   INIT_LOCK=1
   with_lock
@@ -794,7 +785,7 @@ cmd_init() {
   fi
 
   print_init_summary
-  if (( SETUP_CODE )) && [[ -n $init_out ]]; then
+  if (( SETUP_CODE && ! PRIVATE_SETUP )) && [[ -n $init_out ]]; then
     printf 'setup code: %s\n' "$init_out"
   fi
 }

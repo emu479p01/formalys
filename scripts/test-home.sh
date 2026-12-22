@@ -55,6 +55,17 @@ password_file="$work/owner-password-test"
 printf 'owner-password-test\n' >"$password_file"
 chmod 600 "$password_file"
 
+chmod 644 "$password_file"
+if FORMALYS_HOME="$work/insecure-password-state" "$pkg/formalys-home" init --unattended \
+  --instance test --env DEV --origin "$FORMALYS_ORIGIN" \
+  --owner-email owner@example.test --password-file "$password_file" \
+  >"$work/insecure.out" 2>"$work/insecure.err"; then
+  p2_die "world-readable password file was accepted"
+fi
+grep -q 'secret file must be private' "$work/insecure.err"
+chmod 600 "$password_file"
+p2_pass "password file permissions enforced"
+
 legacy="$work/legacy-test"
 mkdir -- "$legacy"
 printf 'legacy-bytes' >"$legacy/formalys.db"

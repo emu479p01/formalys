@@ -50,7 +50,7 @@ init_args() {
   if [[ -n ${FORMALYS_PASSWORD_FILE:-} ]]; then
     args+=(--password-file "$FORMALYS_PASSWORD_FILE")
   elif [[ ${FORMALYS_SETUP_CODE:-} == 1 ]]; then
-    args+=(--setup-code)
+    args+=(--setup-code --private-setup)
   else
     echo "missing setting: password file or setup code" >&2
     exit 1
