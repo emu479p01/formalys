@@ -6,7 +6,7 @@
 //! the removal still restores. Parent access is the same as record access: a
 //! refused or missing parent looks the same to the caller.
 use super::grants::DataOp;
-use super::hooks::FileRef;
+use super::hooks::{FileRef, FileRefs};
 use super::record::{DataError, Engine};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -409,6 +409,15 @@ pub fn collect_retired(
         }
     }
     Ok(removed)
+}
+
+/// The FileRefs hook of the engine: the attachments a record owns, read from the database.
+pub struct DbFiles;
+
+impl FileRefs for DbFiles {
+    fn files_for(&self, db: &Connection, table: &str, record_id: i64) -> Vec<FileRef> {
+        file_refs(db, table, record_id)
+    }
 }
 
 /// The attachments a record owns. Used by record-level cleanup and the FileRefs hook.

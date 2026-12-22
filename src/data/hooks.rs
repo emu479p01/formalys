@@ -1,4 +1,5 @@
 //! Documented hook points for P6 scripts and P7 file references.
+use rusqlite::Connection;
 use serde_json::{Map, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,9 +60,10 @@ pub struct FileRef {
     pub name: String,
 }
 
-/// P7 file-reference interface. P4 stores no attachments.
+/// P7 file-reference interface. The engine asks it for the attachments of a
+/// record before the record is deleted, inside the same transaction.
 pub trait FileRefs: Send + Sync {
-    fn files_for(&self, _table: &str, _record_id: i64) -> Vec<FileRef> {
+    fn files_for(&self, _db: &Connection, _table: &str, _record_id: i64) -> Vec<FileRef> {
         Vec::new()
     }
 }
