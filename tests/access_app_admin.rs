@@ -463,3 +463,18 @@ async fn an_own_screen_over_a_dependency_table_gives_no_rows() {
         assert!(!meta.contains(hidden), "{hidden}: {meta}");
     }
 }
+
+#[tokio::test]
+async fn deleting_a_role_while_keeping_its_app_removes_its_assignments() {
+    let h = harness().await;
+    h.create(json!({"kind":"role","name":"SALES_User","app":"sales","model":"Custom","layer":"CUS","privileges":[]})).await;
+    let (status, response) = h
+        .grant(json!(["SALES_User", "sales:admin"]), json!([]))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    let (status, response) = h
+        .send("DELETE", "/api/designer/artifacts/role/SALES_User", 1, None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    assert_eq!(h.role_rows(), ["sales:admin"]);
+}

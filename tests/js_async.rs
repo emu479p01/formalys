@@ -143,3 +143,32 @@ async fn revoking_the_session_during_a_wait_stops_the_next_write() {
         "a write happened after revocation"
     );
 }
+
+#[tokio::test]
+async fn a_timed_out_transaction_reports_its_limit_and_rolls_back() {
+    let (_dir, app, owner) = owner_site("action-timeout").await;
+    publish(&app, &owner, json!({
+        "kind":"function","name":"SALES_Timeout","app":"sales","model":"Base","layer":"DEV",
+        "code":"ctx.newRecord('SALES_Customer', { name: 'discarded' }).insert(); while (true) {}"
+    })).await;
+    let response = call(&app, &owner, "SALES_Timeout", json!({})).await;
+    assert_eq!(response.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        response.json(),
+        json!({
+            "code":"script_timeout",
+            "error":"The function exceeded its 2-second CPU time limit. Nothing was saved for this transaction."
+        })
+    );
+    let records = send(
+        &app,
+        "GET",
+        "/api/data/SALES_Customer",
+        None,
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(records.status, StatusCode::OK);
+    assert!(!records.json().to_string().contains("discarded"));
+}

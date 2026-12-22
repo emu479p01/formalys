@@ -430,7 +430,7 @@ fn caller_scope(
     }
 }
 
-const OUTSIDE_CONFLICT: &str = "The change conflicts with metadata outside your apps";
+pub(super) const OUTSIDE_CONFLICT: &str = "The change conflicts with metadata outside your apps";
 
 /// The answer for a reference a non-owner cannot resolve. It names their own
 /// artifact and field, never the target.
@@ -1234,7 +1234,7 @@ async fn validate_change_set(
 /// A change of code, or a removal, of a function that holds named encrypted
 /// fields is high risk. The warning names the fields, so the reviewer sees what
 /// the function may reach. Package imports go through the same preview.
-fn mark_secret_functions(
+pub(super) fn mark_secret_functions(
     db: &Connection,
     preview: &mut meta::ChangeSetPreview,
     owner: bool,

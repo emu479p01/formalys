@@ -56,6 +56,10 @@ fn read_app_grants(
     db: &Connection,
     account_id: i64,
 ) -> rusqlite::Result<HashMap<String, AppGrant>> {
+    let known_apps: HashSet<String> = db
+        .prepare("SELECT name FROM FW_Artifact WHERE kind='app' AND name<>'system'")?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
     let mut stmt =
         db.prepare("SELECT app, can_open, can_customize FROM FW_AppAccess WHERE account_id=?1")?;
     let mut grants = stmt
@@ -69,8 +73,11 @@ fn read_app_grants(
             ))
         })?
         .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+    grants.retain(|app, _| known_apps.contains(app));
     for role in assigned_roles(db, account_id)? {
-        if let Some(app) = admin_role_app(&role) {
+        if let Some(app) = admin_role_app(&role)
+            && known_apps.contains(app)
+        {
             grants.entry(app.to_string()).or_default().open = true;
         }
     }

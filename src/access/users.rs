@@ -135,7 +135,7 @@ pub fn create_user(
         .unwrap_or(email.split('@').next().unwrap_or(&email))
         .to_string();
     let enabled = body.get("enabled").and_then(Value::as_bool).unwrap_or(true);
-    let assignments = validate_assignments(registry, body)?;
+    let assignments = validate_assignments(registry, body, &[], &[])?;
     let hash = crypto::hash_password(password)
         .map_err(|_| UserError::invalid("The account could not be created"))?;
     db.execute(
@@ -203,36 +203,30 @@ pub fn update_user(
         .and_then(Value::as_str)
         .map(|value| value.trim().to_string())
         .unwrap_or(account.display_name.clone());
-    let current_roles = assigned_roles(db, id).unwrap_or_default();
-    let current_access = app_access_of(db, id).unwrap_or_default();
+    let update_failed = |_| UserError::invalid("The account could not be updated");
     let assignments = if body.get("roles").is_some() || body.get("appAccess").is_some() {
-        validate_assignments(
+        let current_roles = assigned_roles(db, id).map_err(update_failed)?;
+        let current_access = app_access_of(db, id).map_err(update_failed)?;
+        Some(validate_assignments(
             registry,
             &json!({
-                "roles": body.get("roles").cloned().unwrap_or(json!(current_roles)),
-                "appAccess": body.get("appAccess").cloned().unwrap_or(json!(current_access)),
+                "roles": body.get("roles").cloned().unwrap_or_else(|| json!(current_roles)),
+                "appAccess": body.get("appAccess").cloned().unwrap_or_else(|| json!(current_access)),
             }),
-        )?
+            &current_roles,
+            &current_access,
+        )?)
     } else {
-        Assignments {
-            roles: current_roles,
-            app_access: current_access
-                .iter()
-                .map(|row| AppGrantIn {
-                    app: row["appName"].as_str().unwrap_or("").to_string(),
-                    open: row["canOpen"].as_bool().unwrap_or(false),
-                    customize: row["canCustomize"].as_bool().unwrap_or(false),
-                })
-                .collect(),
-        }
+        None
     };
     db.execute(
         "UPDATE FW_Account SET display_name=?1, enabled=?2 WHERE id=?3",
         params![display, if enabled { 1 } else { 0 }, id],
     )
     .map_err(|_| UserError::invalid("The account could not be updated"))?;
-    replace_assignments(db, id, &assignments, actor)
-        .map_err(|_| UserError::invalid("The account could not be updated"))?;
+    if let Some(assignments) = assignments {
+        replace_assignments(db, id, &assignments, actor).map_err(update_failed)?;
+    }
     if !enabled {
         store::delete_account_sessions(db, id)
             .and_then(|()| store::clear_pending_auth(db, id))
@@ -353,7 +347,12 @@ struct AppGrantIn {
     customize: bool,
 }
 
-fn validate_assignments(registry: &Registry, body: &Value) -> Result<Assignments, UserError> {
+fn validate_assignments(
+    registry: &Registry,
+    body: &Value,
+    current_roles: &[String],
+    current_access: &[Value],
+) -> Result<Assignments, UserError> {
     let mut roles = Vec::new();
     if let Some(value) = body.get("roles")
         && !value.is_array()
@@ -375,7 +374,10 @@ fn validate_assignments(registry: &Registry, body: &Value) -> Result<Assignments
             return Err(UserError::invalid("roles must be an array of names"));
         };
         let app_admin = admin_role_app(role).is_some_and(|app| registry.app(app).is_some());
-        if registry.role(role).is_none() && !app_admin {
+        if registry.role(role).is_none()
+            && !app_admin
+            && !current_roles.iter().any(|name| name == role)
+        {
             return Err(UserError::invalid(format!("Unknown role '{role}'")));
         }
         if !roles.iter().any(|item| item == role) {
@@ -401,7 +403,14 @@ fn validate_assignments(registry: &Registry, body: &Value) -> Result<Assignments
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        if !known_apps.iter().any(|name| name == &app) {
+        let open = grant["canOpen"].as_bool().unwrap_or(false);
+        let customize = grant["canCustomize"].as_bool().unwrap_or(false);
+        let retained = current_access.iter().any(|previous| {
+            previous["appName"] == app
+                && previous["canOpen"] == open
+                && previous["canCustomize"] == customize
+        });
+        if !known_apps.iter().any(|name| name == &app) && !retained {
             return Err(UserError::invalid(format!("Unknown app '{app}'")));
         }
         if seen.iter().any(|name| name == &app) {
@@ -410,14 +419,8 @@ fn validate_assignments(registry: &Registry, body: &Value) -> Result<Assignments
         seen.push(app.clone());
         app_access.push(AppGrantIn {
             app,
-            open: grant
-                .get("canOpen")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            customize: grant
-                .get("canCustomize")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
+            open,
+            customize,
         });
     }
     Ok(Assignments { roles, app_access })

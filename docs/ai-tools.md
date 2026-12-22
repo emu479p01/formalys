@@ -70,3 +70,5 @@ If a client cannot send service-token headers, a path-specific **Bypass** policy
 ## Revoke a token
 
 Open **AI Tools**, find the token and select **Revoke**. The next request using that token is refused. If the token was exposed, also remove it from the client’s environment before issuing a replacement.
+
+Pending proposals show the affected artifacts with their previous and proposed metadata, including artifacts removed with an app or model. The inbox derives these values from the current workspace and applies the designer's redaction rules. Reviewers can see changes to settings such as a function's execution mode even when its code stays the same.

@@ -172,6 +172,93 @@ fn without_delete_placement(change_set: &Value) -> Value {
     wire
 }
 
+pub(crate) fn validate_change_set_operations(change_set: &Value) -> Vec<SchemaDiagnostic> {
+    let mut diagnostics = validate_change_set(&without_delete_placement(change_set));
+    if let Ok(parsed) = serde_json::from_value::<ChangeSet>(change_set.clone()) {
+        for operation in &parsed.operations {
+            if let ChangeOp::Upsert {
+                kind,
+                name,
+                artifact,
+            } = operation
+            {
+                diagnostics.extend(upsert_diagnostics(kind, name, artifact));
+            }
+        }
+    } else if diagnostics.is_empty() {
+        diagnostics.push(SchemaDiagnostic {
+            path: "/operations".into(),
+            code: "invalid_operation".into(),
+            message: "Provide valid change-set operations".into(),
+        });
+    }
+    diagnostics
+}
+
+fn upsert_diagnostics(kind: &str, name: &str, artifact: &Value) -> Vec<SchemaDiagnostic> {
+    let mut diagnostics = validate_artifact(artifact);
+    if artifact.get("kind").and_then(Value::as_str) != Some(kind)
+        || artifact.get("name").and_then(Value::as_str) != Some(name)
+    {
+        diagnostics.push(SchemaDiagnostic {
+            path: format!("/operations/{name}"),
+            code: "identity_mismatch".into(),
+            message: "Operation kind/name must match the artifact".into(),
+        });
+    }
+    diagnostics
+}
+
+fn remove_children(
+    working: &mut Vec<Value>,
+    app: &str,
+    remove: impl Fn(&Value) -> bool,
+    diff: &mut Vec<ArtifactDiff>,
+    effects: &mut Vec<SchemaEffect>,
+) {
+    let mut children = Vec::new();
+    working.retain(|value| {
+        let child = value["kind"] != "app" && value["app"] == app && remove(value);
+        if child {
+            children.push(value.clone());
+        }
+        !child
+    });
+    for child in children {
+        let kind = child["kind"].as_str().unwrap_or_default();
+        let name = child["name"].as_str().unwrap_or_default();
+        let orphan = kind == "table"
+            && !working
+                .iter()
+                .any(|value| value["kind"] == "table" && value["name"] == name);
+        diff.push(ArtifactDiff {
+            op: "delete".into(),
+            kind: kind.into(),
+            name: name.into(),
+            high_risk: Some(kind == "table" || is_executable_kind(kind) || is_security_kind(kind)),
+            before: Some(placement(&child)),
+            after: None,
+        });
+        effects.push(SchemaEffect {
+            effect_type: if orphan {
+                "orphan-table"
+            } else {
+                "metadata-only"
+            }
+            .into(),
+            target: name.into(),
+        });
+    }
+}
+
+fn has_model(manifest: &Value, name: &str) -> bool {
+    manifest["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|model| model["name"] == name)
+}
+
 /// Preview a change set against the current stored artifacts. Does not mutate inputs.
 pub fn preview_change_set(
     current: &[Value],
@@ -275,48 +362,7 @@ pub fn preview_change_set_scoped(
                     target: name.clone(),
                 });
                 if kind == "app" {
-                    let children: Vec<Value> = working
-                        .iter()
-                        .filter(|artifact| {
-                            artifact.get("kind").and_then(Value::as_str) != Some("app")
-                                && artifact.get("app").and_then(Value::as_str) == Some(name)
-                        })
-                        .cloned()
-                        .collect();
-                    for child in children {
-                        let child_name = child
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string();
-                        let child_kind = child
-                            .get("kind")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string();
-                        let child_id = ArtifactId::of(&child);
-                        working.retain(|artifact| ArtifactId::of(artifact) != child_id);
-                        diff.push(ArtifactDiff {
-                            op: "delete".into(),
-                            kind: child_kind.clone(),
-                            name: child_name.clone(),
-                            high_risk: Some(
-                                child_kind == "table"
-                                    || is_executable_kind(&child_kind)
-                                    || is_security_kind(&child_kind),
-                            ),
-                            before: Some(placement(&child)),
-                            after: None,
-                        });
-                        schema_effects.push(SchemaEffect {
-                            effect_type: if child_kind == "table" {
-                                "orphan-table".into()
-                            } else {
-                                "metadata-only".into()
-                            },
-                            target: child_name,
-                        });
-                    }
+                    remove_children(&mut working, name, |_| true, &mut diff, &mut schema_effects);
                 }
             }
             ChangeOp::Upsert {
@@ -325,16 +371,7 @@ pub fn preview_change_set_scoped(
                 artifact,
             } => {
                 let before_len = diagnostics.len();
-                diagnostics.extend(validate_artifact(artifact));
-                if artifact.get("kind").and_then(Value::as_str) != Some(kind)
-                    || artifact.get("name").and_then(Value::as_str) != Some(name)
-                {
-                    diagnostics.push(SchemaDiagnostic {
-                        path: format!("/operations/{name}"),
-                        code: "identity_mismatch".into(),
-                        message: "Operation kind/name must match the artifact".into(),
-                    });
-                }
+                diagnostics.extend(upsert_diagnostics(kind, name, artifact));
                 if !allow_scripts && is_executable_kind(kind) {
                     diagnostics.push(SchemaDiagnostic {
                         path: format!("/operations/{name}"),
@@ -415,6 +452,35 @@ pub fn preview_change_set_scoped(
                     });
                 }
             }
+        }
+    }
+
+    // Resolve model removals after the explicit operations so each child can
+    // also be deleted directly, in either order. Newly written artifacts still
+    // go through registry validation if they target a removed model.
+    for manifest in current.iter().filter(|value| value["kind"] == "app") {
+        let Some(app) = manifest["name"].as_str() else {
+            continue;
+        };
+        let Some(next) = named_matches(&working, "app", app)
+            .first()
+            .map(|item| (*item).clone())
+        else {
+            continue;
+        };
+        if manifest["models"] != next["models"] {
+            remove_children(
+                &mut working,
+                app,
+                |child| {
+                    let model = child["model"].as_str().unwrap_or_default();
+                    has_model(manifest, model)
+                        && !has_model(&next, model)
+                        && current.contains(child)
+                },
+                &mut diff,
+                &mut schema_effects,
+            );
         }
     }
 

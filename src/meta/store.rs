@@ -280,8 +280,6 @@ impl MetaStore {
         }
         crate::js::worker::validate_publication(&after).map_err(ApplyError::Script)?;
         persist_artifacts(&tx, &preview.candidate_artifacts).map_err(ApplyError::Database)?;
-        drop_app_access(&tx, &stored, &preview.candidate_artifacts)
-            .map_err(ApplyError::Database)?;
         record_orphans(&tx, preview).map_err(ApplyError::Database)?;
         {
             let hooks = self.hooks.lock().unwrap_or_else(|err| err.into_inner());
@@ -332,6 +330,9 @@ impl MetaStore {
         )
         .map_err(ApplyError::Database)?;
         finish(&tx).map_err(ApplyError::Database)?;
+        // A coordinated approval is already reviewed by this point.
+        drop_app_access(&tx, &stored, &preview.candidate_artifacts, account_id)
+            .map_err(ApplyError::Database)?;
         tx.commit().map_err(ApplyError::Database)?;
         *self.snapshot.write().unwrap_or_else(|err| err.into_inner()) = Arc::new(after);
         self.loaded.store(true, Ordering::SeqCst);
@@ -426,48 +427,82 @@ fn drop_app_access(
     tx: &Transaction<'_>,
     before: &[Value],
     after: &[Value],
+    account_id: i64,
 ) -> rusqlite::Result<()> {
-    let text = |item: &Value, key: &str| item.get(key).and_then(Value::as_str).map(str::to_string);
-    let named = |artifacts: &[Value], kind: &str| -> Vec<Value> {
+    let old: HashSet<_> = before
+        .iter()
+        .filter_map(ArtifactId::of)
+        .filter(|id| id.kind == "app")
+        .map(|id| id.name)
+        .collect();
+    let new: HashSet<_> = after
+        .iter()
+        .filter_map(ArtifactId::of)
+        .filter(|id| id.kind == "app")
+        .map(|id| id.name)
+        .collect();
+    let roles = |artifacts: &[Value]| -> Vec<ArtifactId> {
         artifacts
             .iter()
-            .filter(|item| item.get("kind").and_then(Value::as_str) == Some(kind))
-            .cloned()
+            .filter_map(ArtifactId::of)
+            .filter(|id| id.kind == "role")
             .collect()
     };
-    let apps = |artifacts: &[Value]| -> HashSet<String> {
-        named(artifacts, "app")
-            .iter()
-            .filter_map(|item| text(item, "name"))
-            .collect()
-    };
-    let (old, new) = (apps(before), apps(after));
+    let (old_roles, new_roles) = (roles(before), roles(after));
+    let current_names: HashSet<_> = new_roles.iter().map(|role| role.name.as_str()).collect();
     let kept = |app: &str| old.contains(app) && new.contains(app);
-    for (table, column) in [
-        ("FW_AppAccess", "app"),
-        ("FW_AppAccessOrigin", "app"),
-        ("FW_UserRole", "role"),
+    let now = crate::auth::crypto::now();
+    for app in old.symmetric_difference(&new) {
+        tx.execute(
+            "UPDATE FW_AiToken
+             SET apps_json=(SELECT json_group_array(value) FROM json_each(apps_json) WHERE value<>?1),
+                 revoked_at=CASE
+                     WHEN NOT EXISTS (SELECT 1 FROM json_each(apps_json) WHERE value<>?1)
+                     THEN COALESCE(revoked_at, ?2) ELSE revoked_at END
+             WHERE EXISTS (SELECT 1 FROM json_each(apps_json) WHERE value=?1)",
+            params![app, now],
+        )?;
+        tx.execute(
+            "UPDATE FW_AiProposal SET status='rejected', reviewed_at=?2, reviewed_by=?3
+             WHERE status='pending' AND EXISTS
+                 (SELECT 1 FROM json_each(preview_json, '$.apps') WHERE value=?1)",
+            params![app, now, account_id],
+        )?;
+    }
+    for (select, delete) in [
+        (
+            "SELECT DISTINCT app FROM FW_AppAccess",
+            "DELETE FROM FW_AppAccess WHERE app=?1",
+        ),
+        (
+            "SELECT DISTINCT app FROM FW_AppAccessOrigin",
+            "DELETE FROM FW_AppAccessOrigin WHERE app=?1",
+        ),
     ] {
         let names: Vec<String> = tx
-            .prepare(&format!("SELECT DISTINCT {column} FROM {table}"))?
+            .prepare(select)?
             .query_map([], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?;
-        for name in names {
-            let gone = if column == "app" {
-                !kept(&name)
-            } else if let Some(app) = crate::access::admin_role_app(&name) {
-                !kept(app)
-            } else {
-                named(before, "role")
-                    .iter()
-                    .chain(&named(after, "role"))
-                    .filter(|role| text(role, "name").as_deref() == Some(name.as_str()))
-                    .filter_map(|role| text(role, "app"))
-                    .any(|app| !kept(&app))
-            };
-            if gone {
-                tx.execute(&format!("DELETE FROM {table} WHERE {column}=?1"), [&name])?;
-            }
+        for app in names.into_iter().filter(|app| !kept(app)) {
+            tx.execute(delete, [app])?;
+        }
+    }
+    let names: Vec<String> = tx
+        .prepare("SELECT DISTINCT role FROM FW_UserRole")?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for name in names {
+        let gone = if let Some(app) = crate::access::admin_role_app(&name) {
+            !kept(app)
+        } else {
+            old_roles
+                .iter()
+                .chain(&new_roles)
+                .filter(|role| role.name == name)
+                .any(|role| !kept(&role.app) || !current_names.contains(name.as_str()))
+        };
+        if gone {
+            tx.execute("DELETE FROM FW_UserRole WHERE role=?1", [&name])?;
         }
     }
     Ok(())

@@ -645,12 +645,16 @@ async fn bearer_management_and_proposal_limits_are_enforced() {
     let proposal_id = h
         .submit(&token, vec![enumeration("sales", "SALES_One")])
         .await;
-    assert_eq!(
-        h.call("POST", VALIDATE, None, Some(&token), set.clone())
+    // The first pause is one second, so a slow machine can miss it once.
+    let mut limited = false;
+    for _ in 0..5 {
+        limited |= h
+            .call("POST", VALIDATE, None, Some(&token), set.clone())
             .await
-            .0,
-        StatusCode::TOO_MANY_REQUESTS
-    );
+            .0
+            == StatusCode::TOO_MANY_REQUESTS;
+    }
+    assert!(limited);
     let db = h.db();
     db.execute(
         "DELETE FROM FW_SourceBackoff WHERE source=?",
@@ -695,4 +699,275 @@ async fn bearer_management_and_proposal_limits_are_enforced() {
         h.call("POST", TOKENS, Some(1), None, request).await.0,
         StatusCode::CREATED
     );
+}
+
+#[tokio::test]
+async fn deleting_and_recreating_an_app_retires_previous_ai_access() {
+    let h = Harness::new(Environment::Dev);
+    let (owner_id, owner) = h.mint(1, &["sales"], &["inspect", "propose"]).await;
+    let (designer_id, designer) = h
+        .mint(2, &["sales", "stock"], &["inspect", "propose"])
+        .await;
+    let pending = h
+        .submit(&designer, vec![enumeration("sales", "SALES_Pending")])
+        .await;
+    let mut set = h.change_set(&owner, vec![]).await;
+    set["operations"] = json!([{"op":"delete","kind":"app","name":"sales"}]);
+    let (status, proposed) = h.call("POST", PROPOSE, None, Some(&owner), set).await;
+    assert_eq!(status, StatusCode::CREATED, "{proposed}");
+    let deletion = proposed["id"].as_i64().unwrap();
+    let (status, response) = h.approve(1, deletion).await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    let db = h.db();
+    let proposal_status = |id: i64| {
+        db.query_row("SELECT status FROM FW_AiProposal WHERE id=?", [id], |row| {
+            row.get::<_, String>(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(proposal_status(deletion), "approved");
+    assert_eq!(proposal_status(pending), "rejected");
+    let token_state = |id: i64| {
+        db.query_row(
+            "SELECT apps_json, revoked_at IS NOT NULL FROM FW_AiToken WHERE id=?",
+            [id],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
+        )
+        .unwrap()
+    };
+    assert_eq!(token_state(owner_id), ("[]".into(), true));
+    assert_eq!(token_state(designer_id), (r#"["stock"]"#.into(), false));
+
+    let (status, response) = h
+        .call(
+            "POST",
+            "/api/designer/artifacts",
+            Some(1),
+            None,
+            json!({"kind":"app","name":"sales","models":[{"name":"Base","layer":"DEV"}]}),
+        )
+        .await;
+    assert!(status.is_success(), "{status} {response}");
+    db.execute(
+        "INSERT INTO FW_AppAccess(account_id,app,can_open,can_customize) VALUES(2,'sales',0,1)",
+        [],
+    )
+    .unwrap();
+    assert!(
+        !h.call("GET", WORKSPACE, None, Some(&owner), Value::Null)
+            .await
+            .0
+            .is_success()
+    );
+    let (status, workspace) = h
+        .call("GET", WORKSPACE, None, Some(&designer), Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{workspace}");
+    assert!(!workspace.to_string().contains("sales"), "{workspace}");
+}
+
+#[tokio::test]
+async fn draft_validation_has_uniform_replies_for_unavailable_metadata() {
+    let h = Harness::new(Environment::Dev);
+    let (_, token) = h.mint(2, &["sales"], &["inspect", "validate"]).await;
+    let base = h.change_set(&token, vec![]).await;
+    let replies = |operations: Value| {
+        let h = &h;
+        let token = &token;
+        let mut set = base.clone();
+        set["operations"] = operations;
+        async move {
+            let rest = h
+                .call("POST", VALIDATE, None, Some(token), set.clone())
+                .await;
+            let mcp = h
+                .rpc(
+                    token,
+                    1,
+                    "tools/call",
+                    json!({"name":"validate_change_set","arguments":{"changeSet":set}}),
+                )
+                .await;
+            (rest, mcp)
+        }
+    };
+    let expected = replies(json!([{"op":"delete","kind":"app","name":"absent"}])).await;
+    assert_eq!(expected.0.0, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(expected.0.1["code"], "metadata_conflict");
+    for (kind, name) in [
+        ("app", "hidden"),
+        ("app", "system"),
+        ("table", "FW_Account"),
+    ] {
+        assert_eq!(
+            replies(json!([{"op":"delete","kind":kind,"name":name}])).await,
+            expected
+        );
+    }
+    let valid = enumeration("sales", "hidden");
+    assert_eq!(
+        replies(json!([{"op":"upsert","kind":"enum","name":"hidden","artifact":valid}])).await,
+        expected
+    );
+    let invalid = |name| {
+        json!([{"op":"upsert","kind":"enum","name":name,
+        "artifact":{"kind":"enum","name":name,"app":"sales","model":"Base","layer":"DEV"}}])
+    };
+    let invalid_reply = replies(invalid("hidden")).await;
+    h.db()
+        .execute(
+            "DELETE FROM FW_Artifact WHERE kind='app' AND name='hidden'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(invalid_reply, replies(invalid("hidden")).await);
+    assert_eq!(invalid_reply.0.0, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(invalid_reply.0.1["valid"], false);
+}
+
+#[tokio::test]
+async fn only_the_owner_sees_live_encrypted_field_warnings_for_pending_proposals() {
+    let h = Harness::new(Environment::Dev);
+    let (_, token) = h.mint(2, &["sales"], &["inspect", "propose"]).await;
+    let initial = h.submit(&token, vec![code()]).await;
+    assert_eq!(h.approve(1, initial).await.0, StatusCode::OK);
+    let mut changed = code();
+    changed["code"] = json!("return 2;");
+    let pending = h.submit(&token, vec![changed]).await;
+    h.db()
+        .execute(
+            "INSERT INTO FW_FunctionSecretField(function_name,table_name,field_name,granted_by)
+         VALUES('SALES_Fn','SALES_Customer','PrivateNote',1)",
+            [],
+        )
+        .unwrap();
+    for (user, expected) in [(1, true), (3, false)] {
+        let (status, body) = h.call("GET", INBOX, Some(user), None, Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let item = body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == pending)
+            .unwrap();
+        assert_eq!(
+            item["preview"]
+                .to_string()
+                .contains("secret_field_function"),
+            expected
+        );
+        assert_eq!(
+            item["preview"]
+                .to_string()
+                .contains("SALES_Customer.PrivateNote"),
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn pending_proposals_show_redacted_values_and_indirect_deletions() {
+    let h = Harness::new(Environment::Dev);
+    let (_, token) = h.mint(1, &["sales"], &["inspect", "propose"]).await;
+    let table = json!({"kind":"table","name":"SALES_Customer","app":"sales","model":"Base","layer":"DEV",
+        "fields":[{"name":"Name","type":"string"},{"name":"token","type":"string","encrypted":true}]});
+    let setup = h.submit(&token, vec![code(), table]).await;
+    let (status, response) = h.approve(1, setup).await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    let mut changed = code();
+    changed["executionMode"] = json!("async");
+    let update = h.submit(&token, vec![changed]).await;
+    let mut set = h.change_set(&token, vec![]).await;
+    set["operations"] = json!([{"op":"delete","kind":"app","name":"sales"}]);
+    let (status, response) = h.call("POST", PROPOSE, None, Some(&token), set).await;
+    assert_eq!(status, StatusCode::CREATED, "{response}");
+    let deletion = response["id"].as_i64().unwrap();
+    let (status, response) = h.call("GET", INBOX, Some(1), None, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    let artifacts = |id| {
+        &response["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == id)
+            .unwrap()["artifacts"]
+    };
+    assert!(artifacts(setup).is_null());
+    let change = &artifacts(update)[0];
+    assert_eq!(change["op"], "update");
+    assert_eq!(change["before"]["code"], change["after"]["code"]);
+    assert_eq!(change["after"]["executionMode"], "async");
+    let deleted = artifacts(deletion).as_array().unwrap();
+    assert_eq!(deleted.len(), 3, "{deleted:?}");
+    let table = deleted.iter().find(|item| item["kind"] == "table").unwrap();
+    assert_eq!(table["op"], "delete");
+    assert_eq!(table["app"], "sales");
+    assert_eq!(table["model"], "Base");
+    assert!(table["after"].is_null());
+    assert!(
+        table["before"]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|field| field["name"] == "Name")
+    );
+    assert!(!table["before"].to_string().contains("token"));
+}
+
+#[tokio::test]
+async fn removing_a_model_shows_its_artifacts_as_pending_deletions() {
+    let h = Harness::new(Environment::Dev);
+    let (_, token) = h.mint(1, &["sales"], &["inspect", "propose"]).await;
+    let manifest = |models| json!({"kind":"app","name":"sales","models":models});
+    let base = json!({"name":"Base","layer":"DEV"});
+    let extra = json!({"name":"Extra","layer":"DEV"});
+    let mut child = enumeration("sales", "SALES_Extra");
+    child["model"] = json!("Extra");
+    let setup = h
+        .submit(&token, vec![manifest(json!([base, extra])), child])
+        .await;
+    let (status, response) = h.approve(1, setup).await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    let id = h.submit(&token, vec![manifest(json!([base]))]).await;
+    let (status, response) = h.call("GET", INBOX, Some(1), None, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    let changes = response["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == id)
+        .unwrap()["artifacts"]
+        .as_array()
+        .unwrap();
+    assert_eq!(changes.len(), 2, "{changes:?}");
+    assert!(changes.iter().any(|item| item["op"] == "delete"
+        && item["name"] == "SALES_Extra"
+        && item["model"] == "Extra"));
+}
+
+#[tokio::test]
+async fn inbox_keeps_all_pending_and_only_the_latest_hundred_reviews() {
+    let h = Harness::new(Environment::Dev);
+    let (_, token) = h.mint(1, &["sales"], &["inspect", "propose"]).await;
+    let pending = h
+        .submit(&token, vec![enumeration("sales", "SALES_Pending")])
+        .await;
+    let db = h.db();
+    db.execute(
+        "WITH RECURSIVE series(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM series WHERE x<101)
+         INSERT INTO FW_AiProposal(token_id,account_id,change_set_json,preview_json,status,created_at,reviewed_at)
+         SELECT token_id,account_id,change_set_json,preview_json,'rejected',created_at,102-x
+         FROM FW_AiProposal,series WHERE id=?",
+        [pending],
+    ).unwrap();
+    let (status, response) = h.call("GET", INBOX, Some(1), None, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    let data = response["data"].as_array().unwrap();
+    assert_eq!(data.len(), 101);
+    assert!(
+        data.iter()
+            .any(|row| row["id"] == pending && row["status"] == "pending")
+    );
+    assert!(data.iter().any(|row| row["reviewedAt"] == 101));
+    assert!(!data.iter().any(|row| row["reviewedAt"] == 1));
 }

@@ -77,11 +77,19 @@ pub(crate) fn get(db: &Connection, id: i64) -> ApiResult<Proposal> {
     Proposal::from_row(rows.next()?.ok_or_else(ApiError::not_found)?)
 }
 
-pub(crate) fn list(db: &Connection, mut visit: impl FnMut(Proposal)) -> ApiResult<()> {
-    let mut stmt = db.prepare(&format!("{SELECT} ORDER BY p.id DESC"))?;
+pub(crate) fn list(
+    db: &Connection,
+    mut visit: impl FnMut(Proposal) -> ApiResult<()>,
+) -> ApiResult<()> {
+    let mut stmt = db.prepare(&format!(
+        "{SELECT} WHERE p.status='pending' OR p.id IN (
+            SELECT id FROM FW_AiProposal WHERE status<>'pending'
+            ORDER BY reviewed_at DESC, id DESC LIMIT 100
+        ) ORDER BY p.id DESC"
+    ))?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
-        visit(Proposal::from_row(row)?);
+        visit(Proposal::from_row(row)?)?;
     }
     Ok(())
 }
