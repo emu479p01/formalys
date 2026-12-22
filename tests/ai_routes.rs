@@ -934,3 +934,30 @@ async fn removing_a_model_shows_its_artifacts_as_pending_deletions() {
         && item["name"] == "SALES_Extra"
         && item["model"] == "Extra"));
 }
+
+#[tokio::test]
+async fn inbox_keeps_all_pending_and_only_the_latest_hundred_reviews() {
+    let h = Harness::new(Environment::Dev);
+    let (_, token) = h.mint(1, &["sales"], &["inspect", "propose"]).await;
+    let pending = h
+        .submit(&token, vec![enumeration("sales", "SALES_Pending")])
+        .await;
+    let db = h.db();
+    db.execute(
+        "WITH RECURSIVE series(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM series WHERE x<101)
+         INSERT INTO FW_AiProposal(token_id,account_id,change_set_json,preview_json,status,created_at,reviewed_at)
+         SELECT token_id,account_id,change_set_json,preview_json,'rejected',created_at,102-x
+         FROM FW_AiProposal,series WHERE id=?",
+        [pending],
+    ).unwrap();
+    let (status, response) = h.call("GET", INBOX, Some(1), None, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    let data = response["data"].as_array().unwrap();
+    assert_eq!(data.len(), 101);
+    assert!(
+        data.iter()
+            .any(|row| row["id"] == pending && row["status"] == "pending")
+    );
+    assert!(data.iter().any(|row| row["reviewedAt"] == 101));
+    assert!(!data.iter().any(|row| row["reviewedAt"] == 1));
+}
