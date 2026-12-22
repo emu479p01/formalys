@@ -499,6 +499,8 @@ def test_ai_token(page, server, origin):
     page.click(tid("ai-token-copy-btn"))
     page.wait_for_timeout(200)
     check(page.evaluate("navigator.clipboard.readText()") == token, "e: copy did not copy token")
+    check(page.input_value(tid("ai-token-once-value")) == token, "e: copying closed the dialog")
+    check(page.inner_text(tid("ai-token-copy-status")) != "", "e: copying gave no message")
     shot(page, "ai-token-once-en-desktop")
     page.click(tid("ai-token-once-done"))
     page.wait_for_selector(tid("ai-token-once-value"), state="detached")

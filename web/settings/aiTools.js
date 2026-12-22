@@ -212,6 +212,11 @@ export function mountAiToolsView(container, { state, notify }) {
       secret = '';
     };
 
+    // Shown inside the dialog: a page notification draws the page again, which closes this dialog
+    // and the token with it.
+    const copyStatus = el('p', { className: 'muted-text', role: 'status', 'data-testid': 'ai-token-copy-status' });
+    const showCopyResult = (_type, text) => { copyStatus.textContent = text; };
+
     let closeModal = () => {};
     const rawClose = openModal({
       title: t('ui.aiTools.tokenCreatedTitle', { name: tokenName }),
@@ -232,7 +237,7 @@ export function mountAiToolsView(container, { state, notify }) {
               className: 'btn btn-primary btn-sm',
               'data-testid': 'ai-token-copy-btn',
               text: t('ui.aiTools.copyToken'),
-              onClick: () => { void copyText(secret, notify); },
+              onClick: () => { void copyText(secret, showCopyResult); },
             }),
           ]),
         ]),
@@ -245,10 +250,11 @@ export function mountAiToolsView(container, { state, notify }) {
               className: 'btn btn-sm',
               'data-testid': 'ai-mcp-copy-btn',
               text: t('ui.aiTools.copyMcp'),
-              onClick: () => { void copyText(mcpUrl, notify); },
+              onClick: () => { void copyText(mcpUrl, showCopyResult); },
             }),
           ]),
         ]),
+        copyStatus,
       ]),
       footer: [
         el('button', {
@@ -448,10 +454,10 @@ export function mountAiToolsView(container, { state, notify }) {
             ? el('div', { className: 'muted-text', text: ownerLabel })
             : null,
         ]),
-        el('td', { 'data-label': t('ui.aiTools.colApps'), className: 'mono', text: appList }),
+        el('td', { 'data-label': t('ui.aiTools.colApps'), text: appList }),
         el('td', { 'data-label': t('ui.aiTools.colScopes'), text: scopeList }),
-        el('td', { 'data-label': t('ui.aiTools.colExpires'), className: 'mono', text: formatDateTime(tok.expiresAt) }),
-        el('td', { 'data-label': t('ui.aiTools.colLastUsed'), className: 'mono', text: formatDateTime(tok.lastUsedAt) }),
+        el('td', { 'data-label': t('ui.aiTools.colExpires'), text: formatDateTime(tok.expiresAt) }),
+        el('td', { 'data-label': t('ui.aiTools.colLastUsed'), text: formatDateTime(tok.lastUsedAt) }),
         el('td', { 'data-label': t('ui.aiTools.colStatus') }, el('span', { className: st.cls, text: t(st.key) })),
         el('td', { 'data-label': t('ui.settings.users.colActions') }, canRevoke
           ? el('button', {
