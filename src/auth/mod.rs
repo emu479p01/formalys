@@ -312,7 +312,10 @@ pub fn fresh_sign_in(caller: &Caller, via: SessionVia) -> ApiResult<()> {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "reauth_required",
-            "Sign in again to continue",
+            reauth_message(
+                caller,
+                "This change needs a password sign-in. Sign in with your password, then try again.",
+            ),
         ));
     }
     if crypto::now() - caller.signed_in_at <= crypto::FRESH_SIGNIN_SECS {
@@ -321,8 +324,23 @@ pub fn fresh_sign_in(caller: &Caller, via: SessionVia) -> ApiResult<()> {
         Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "reauth_required",
-            "Sign in again to continue",
+            reauth_message(
+                caller,
+                &format!(
+                    "This change needs a password sign-in from the last {} minutes. Sign in again with your password, then try again.",
+                    crypto::FRESH_SIGNIN_SECS / 60
+                ),
+            ),
         ))
+    }
+}
+
+/// Says which rule applies to the Master Admin. Everyone else keeps the neutral text.
+fn reauth_message(caller: &Caller, rule: &str) -> String {
+    if caller.is_owner {
+        rule.to_owned()
+    } else {
+        "Sign in again to continue".to_owned()
     }
 }
 
@@ -336,5 +354,54 @@ pub fn require_owner(caller: &Caller) -> ApiResult<()> {
         Ok(())
     } else {
         Err(ApiError::forbidden())
+    }
+}
+
+#[cfg(test)]
+mod fresh_sign_in_tests {
+    use super::*;
+
+    fn caller(is_owner: bool, signed_in_at: i64) -> Caller {
+        Caller {
+            account_id: 1,
+            email: "person@example.test".into(),
+            is_owner,
+            signed_in_at,
+        }
+    }
+
+    fn message(result: ApiResult<()>) -> String {
+        result.unwrap_err().message
+    }
+
+    #[test]
+    fn master_admin_is_told_which_sign_in_is_missing() {
+        let stale = message(fresh_sign_in(&caller(true, 1), SessionVia::Password));
+        assert!(stale.contains("last 5 minutes"), "{stale}");
+        let not_password = message(fresh_sign_in(
+            &caller(true, crypto::now()),
+            SessionVia::Oidc,
+        ));
+        assert!(not_password.contains("password sign-in"), "{not_password}");
+    }
+
+    #[test]
+    fn other_people_keep_the_neutral_text() {
+        assert_eq!(
+            message(fresh_sign_in(&caller(false, 1), SessionVia::Password)),
+            "Sign in again to continue"
+        );
+        assert_eq!(
+            message(fresh_sign_in(
+                &caller(false, crypto::now()),
+                SessionVia::Oidc
+            )),
+            "Sign in again to continue"
+        );
+    }
+
+    #[test]
+    fn a_recent_password_sign_in_passes() {
+        assert!(fresh_sign_in(&caller(true, crypto::now()), SessionVia::Password).is_ok());
     }
 }

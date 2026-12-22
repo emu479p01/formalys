@@ -206,9 +206,36 @@ fn may_design(state: &AppState, db: &Connection, caller: &Caller, app: &str) -> 
 
 /// The one refusal every designer route returns. It is audited with the app
 /// the caller asked for, so "missing", "elsewhere" and "not allowed" log alike.
+/// The Master Admin is told which rule refused the change; everyone else gets
+/// the neutral text, so a refusal never shows what exists.
 pub(super) fn refusal(db: &Connection, caller: &Caller, app: Option<&str>) -> ApiError {
     let _ = audit_designer(db, caller, app, "metadata.design", "denied");
+    if caller.is_owner
+        && let Some(message) = owner_refusal_message(db, app)
+    {
+        return ApiError::new(StatusCode::FORBIDDEN, "forbidden", message);
+    }
     ApiError::forbidden()
+}
+
+/// The rule that refuses the Master Admin: the system app, or an instance that
+/// is not DEV. `None` keeps the neutral text.
+fn owner_refusal_message(db: &Connection, app: Option<&str>) -> Option<String> {
+    if app == Some("system") {
+        return Some(
+            "The system app belongs to Formalys and cannot be changed in the Designer.".into(),
+        );
+    }
+    let env: String = db
+        .query_row("SELECT env FROM web_identity WHERE id = 1", [], |row| {
+            row.get(0)
+        })
+        .ok()?;
+    (env != "DEV").then(|| {
+        format!(
+            "This instance is {env}, and the Designer changes objects only in DEV. Make the change in DEV, then move it with a package."
+        )
+    })
 }
 
 /// Owner access is audited once per request. Reads through [`designer_read`]
