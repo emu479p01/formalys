@@ -11,3 +11,6 @@ The compatibility check reads each envelope with Rust unpack, changes the
 frameworkVersion to 1.0.0, serializes with pack, and passes the new JSON through
 Emu's parseMetadataPackage. This tests transport only. The separate runtime
 gate requires import, application, reload and actual artifact use.
+
+`unicode.json` is an app export with decimals, Unicode text and numeric-looking
+keys, written by the same pinned code with synthetic data.

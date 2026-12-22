@@ -215,6 +215,12 @@ impl Worker {
         !self.dead
     }
 
+    pub fn remaining_time(&self) -> Duration {
+        self.running.as_ref().map_or(Duration::ZERO, |request| {
+            request.deadline.saturating_duration_since(Instant::now())
+        })
+    }
+
     pub fn actions(&self) -> &[String] {
         &self.actions
     }
@@ -424,8 +430,8 @@ impl Worker {
                 "ScriptUnsupportedError",
                 "services are only available in async functions, outside transactions",
             )),
-            "insert" | "update" | "delete" | "query" | "count" | "existsBeyond" | "http"
-            | "email" => host.call(self, op, params),
+            "authorizeRead" | "authorizeCreate" | "insert" | "update" | "delete" | "query"
+            | "count" | "existsBeyond" | "http" | "email" => host.call(self, op, params),
             _ => Err(self.kill(fatal("ProtocolError", "unknown host operation"))),
         }
     }

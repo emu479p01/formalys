@@ -478,22 +478,9 @@ Native: `(. ./dev.env && ./formalys-home status)`. Compose: `docker compose ps`
 must show the service as healthy in that copy.
 
 **What each environment allows.** `FORMALYS_ENV` sets which rules apply to an
-instance. It does not change how the instance is reached. The rules are the
-ones already in the docs:
-
-- `DEV`: designers can change form definitions, catalog settings and records,
-  and app admins can manage viewers. Layer changes are allowed only in `DEV`
-  (see [portable cores](portable-cores.md)).
-- `UAT` and `PROD`: read-only. Users can still read forms and records, and run
-  reports and exports. Designers cannot save form or catalog changes, and
-  records cannot be created, changed, deleted or imported. See the capability
-  table in [web guide roles and permissions](web.md#roles-and-permissions), the read-only notes in
-  [shared form cores](shared-form-cores.md) and the contract in
-  [records](records.md).
-
-The sandbox labels `DEV`, `UAT` and `PROD` are simulation labels, as described
-in [the web guide](web.md). The sandbox limits apply to every instance: synthetic
-data only.
+instance. It does not change how the instance is reached. In `DEV` people with
+Designer rights change tables, forms, scripts and reports. In `UAT` and `PROD`
+the Designer cannot edit them. They arrive as a package made in `DEV`.
 
 **Checklist for each instance.**
 

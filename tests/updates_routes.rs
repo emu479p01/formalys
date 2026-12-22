@@ -1,0 +1,496 @@
+//! Owner-only browser update routes against a mock runner socket.
+use axum::{
+    body::Body,
+    http::{Request, StatusCode},
+};
+use formalys::{
+    access::Environment,
+    auth::{cookie, store},
+    http::{app, state::*},
+    schema,
+};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    net::UnixListener,
+    sync::Mutex,
+};
+use tower::ServiceExt;
+
+const ORIGIN: &str = "https://forms.example.test";
+
+fn env_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(Mutex::default)
+}
+
+fn scratch() -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "formalys-updates-{:032x}",
+        getrandom::u64().unwrap()
+    ));
+    fs::create_dir(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    dir
+}
+
+fn update_id() -> String {
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    format!("{seconds}-{:032x}", getrandom::u64().unwrap() as u128)
+}
+
+struct Fixture {
+    dir: PathBuf,
+    app: axum::Router,
+    owner_token: String,
+    other_token: String,
+}
+
+fn fixture() -> Fixture {
+    let dir = scratch();
+    let db_path = dir.join("web.db");
+    let db = schema::initialize(
+        &db_path,
+        schema::Instance {
+            name: "test",
+            environment: "DEV",
+            origin: ORIGIN,
+        },
+        |tx| {
+            tx.execute(
+                "INSERT INTO FW_AuthConfig(id, owner_email) VALUES(1,'owner@example.test')",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO FW_Account(email, display_name) VALUES('owner@example.test','owner')",
+                [],
+            )?;
+            let owner = tx.last_insert_rowid();
+            tx.execute(
+                "INSERT INTO FW_Account(email, display_name) VALUES('other@example.test','other')",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO FW_InstanceOwner(id, account_id) VALUES(1,?)",
+                [owner],
+            )?;
+            Ok(())
+        },
+    )
+    .unwrap();
+    let owner_token =
+        store::create_session(&db, 1, store::SessionVia::Password, None, None, None).unwrap();
+    let other_token =
+        store::create_session(&db, 2, store::SessionVia::Password, None, None, None).unwrap();
+    let info = InstanceInfo {
+        name: "test".into(),
+        environment: Environment::Dev,
+        origin: ORIGIN.into(),
+        state_dir: dir.clone(),
+    };
+    Fixture {
+        app: app::build(AppState::new(info, db)),
+        dir,
+        owner_token,
+        other_token,
+    }
+}
+
+async fn start_runner(dir: &Path) -> PathBuf {
+    let sock = dir.join("update.sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    fs::set_permissions(&sock, fs::Permissions::from_mode(0o600)).unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(stream);
+                let mut line = String::new();
+                if reader.read_line(&mut line).await.is_err() {
+                    return;
+                }
+                let req: Value = serde_json::from_str(line.trim()).unwrap();
+                let id = req["id"].as_str().unwrap().to_owned();
+                let op = req["op"].as_str().unwrap();
+                let mut stream = reader.into_inner();
+                if op == "upload" {
+                    let ready =
+                        json!({"v":1,"id":id,"ok":true,"result":{"ready":true},"error":null});
+                    stream.write_all(format!("{ready}\n").as_bytes()).await.ok();
+                    let mut buf = vec![0; req["args"]["size"].as_u64().unwrap() as usize];
+                    let _ = tokio::io::AsyncReadExt::read_exact(&mut stream, &mut buf).await;
+                }
+                let result = if op == "status" {
+                    json!({
+                        "runner":"1.0.0","current":"1.0.0","previous":null,"highest_healthy":"1.0.0",
+                        "latest":null,"staged":[],"last_switch":null,"job":null,"now":1
+                    })
+                } else {
+                    json!({"id": id, "op": op, "state": "queued"})
+                };
+                let reply = json!({"v":1,"id":id,"ok":true,"result":result,"error":null});
+                stream.write_all(format!("{reply}\n").as_bytes()).await.ok();
+            });
+        }
+    });
+    sock
+}
+
+fn request(
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: Body,
+    headers: &[(&str, &str)],
+) -> Request<Body> {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("host", "forms.example.test");
+    if method != "GET" {
+        builder = builder.header("origin", ORIGIN);
+    }
+    if let Some(token) = token {
+        builder = builder.header("cookie", format!("{}={token}", cookie::SESSION_COOKIE));
+    }
+    for (k, v) in headers {
+        builder = builder.header(*k, *v);
+    }
+    builder.body(body).unwrap()
+}
+
+async fn send(app: &axum::Router, req: Request<Body>) -> (StatusCode, Value) {
+    let response = app.clone().oneshot(req).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let value = serde_json::from_slice(&bytes).unwrap_or(json!({}));
+    (status, value)
+}
+
+#[tokio::test]
+async fn owner_can_use_every_update_route() {
+    let _guard = env_lock().lock().await;
+    let fixture = fixture();
+    let sock = start_runner(&fixture.dir).await;
+    unsafe { std::env::set_var("FORMALYS_UPDATE_SOCKET", &sock) };
+    let id = update_id();
+
+    let (status, body) = send(
+        &fixture.app,
+        request(
+            "GET",
+            "/api/updates",
+            Some(&fixture.owner_token),
+            Body::empty(),
+            &[],
+        ),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+
+    for (path, payload) in [
+        ("/api/updates/check", json!({})),
+        ("/api/updates/fetch", json!({"version":"1.0.1"})),
+        (
+            "/api/updates/apply",
+            json!({"version":"1.0.1","if_current":"1.0.0","confirm":true}),
+        ),
+        (
+            "/api/updates/rollback",
+            json!({"version":"1.0.0","if_current":"1.0.1","confirm":true}),
+        ),
+    ] {
+        let (status, body) = send(
+            &fixture.app,
+            request(
+                "POST",
+                path,
+                Some(&fixture.owner_token),
+                Body::from(payload.to_string()),
+                &[
+                    ("content-type", "application/json"),
+                    ("x-formalys-update-id", &id),
+                ],
+            ),
+        )
+        .await;
+        assert_eq!(status, 202, "{path} {body}");
+    }
+
+    let (status, body) = send(
+        &fixture.app,
+        request(
+            "POST",
+            "/api/updates/upload",
+            Some(&fixture.owner_token),
+            Body::from("bundle-bytes"),
+            &[
+                ("content-type", "application/octet-stream"),
+                ("content-length", "12"),
+                ("x-formalys-update-id", &update_id()),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(status, 202, "{body}");
+    unsafe { std::env::remove_var("FORMALYS_UPDATE_SOCKET") };
+    fs::remove_dir_all(fixture.dir).unwrap();
+}
+
+#[tokio::test]
+async fn invalid_input_is_rejected_on_each_route() {
+    let _guard = env_lock().lock().await;
+    let fixture = fixture();
+    let sock = start_runner(&fixture.dir).await;
+    unsafe { std::env::set_var("FORMALYS_UPDATE_SOCKET", &sock) };
+
+    let (status, _) = send(
+        &fixture.app,
+        request(
+            "GET",
+            "/api/updates?id=bad",
+            Some(&fixture.owner_token),
+            Body::empty(),
+            &[],
+        ),
+    )
+    .await;
+    assert_eq!(status, 400);
+
+    let (status, _) = send(
+        &fixture.app,
+        request(
+            "POST",
+            "/api/updates/check",
+            Some(&fixture.owner_token),
+            Body::from("[]"),
+            &[
+                ("content-type", "application/json"),
+                ("x-formalys-update-id", &update_id()),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(status, 400);
+
+    let (status, _) = send(
+        &fixture.app,
+        request(
+            "POST",
+            "/api/updates/fetch",
+            Some(&fixture.owner_token),
+            Body::from(json!({"version":"nope"}).to_string()),
+            &[
+                ("content-type", "application/json"),
+                ("x-formalys-update-id", &update_id()),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(status, 400);
+
+    let (status, _) = send(
+        &fixture.app,
+        request(
+            "POST",
+            "/api/updates/upload",
+            Some(&fixture.owner_token),
+            Body::from("x"),
+            &[
+                ("content-type", "application/json"),
+                ("content-length", "1"),
+                ("x-formalys-update-id", &update_id()),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(status, 415);
+
+    let (status, _) = send(
+        &fixture.app,
+        request(
+            "POST",
+            "/api/updates/apply",
+            Some(&fixture.owner_token),
+            Body::from(json!({"version":"1.0.1","if_current":"1.0.0","confirm":false}).to_string()),
+            &[
+                ("content-type", "application/json"),
+                ("x-formalys-update-id", &update_id()),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(status, 400);
+
+    let (status, _) = send(
+        &fixture.app,
+        request(
+            "POST",
+            "/api/updates/rollback",
+            Some(&fixture.owner_token),
+            Body::from(json!({"version":"1.0.0","if_current":"1.0.1"}).to_string()),
+            &[
+                ("content-type", "application/json"),
+                ("x-formalys-update-id", &update_id()),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(status, 400);
+
+    unsafe { std::env::remove_var("FORMALYS_UPDATE_SOCKET") };
+    fs::remove_dir_all(fixture.dir).unwrap();
+}
+
+#[tokio::test]
+async fn missing_session_and_non_owner_are_denied_on_each_route() {
+    let _guard = env_lock().lock().await;
+    let fixture = fixture();
+    let sock = start_runner(&fixture.dir).await;
+    unsafe { std::env::set_var("FORMALYS_UPDATE_SOCKET", &sock) };
+    let id = update_id();
+    let posts = [
+        ("/api/updates/check", "{}", "application/json"),
+        (
+            "/api/updates/fetch",
+            r#"{"version":"1.0.1"}"#,
+            "application/json",
+        ),
+        ("/api/updates/upload", "x", "application/octet-stream"),
+        (
+            "/api/updates/apply",
+            r#"{"version":"1.0.1","if_current":"1.0.0","confirm":true}"#,
+            "application/json",
+        ),
+        (
+            "/api/updates/rollback",
+            r#"{"version":"1.0.0","if_current":"1.0.1","confirm":true}"#,
+            "application/json",
+        ),
+    ];
+    let (status, _) = send(
+        &fixture.app,
+        request("GET", "/api/updates", None, Body::empty(), &[]),
+    )
+    .await;
+    assert_eq!(status, 401, "anonymous status");
+    for (path, payload, media) in posts {
+        let (status, _) = send(
+            &fixture.app,
+            request(
+                "POST",
+                path,
+                None,
+                Body::from(payload),
+                &[
+                    ("content-type", media),
+                    ("content-length", &payload.len().to_string()),
+                    ("x-formalys-update-id", id.as_str()),
+                ],
+            ),
+        )
+        .await;
+        assert_eq!(status, 401, "{path} anonymous");
+        let (status, _) = send(
+            &fixture.app,
+            request(
+                "POST",
+                path,
+                Some(&fixture.other_token),
+                Body::from(payload),
+                &[
+                    ("content-type", media),
+                    ("content-length", &payload.len().to_string()),
+                    ("x-formalys-update-id", id.as_str()),
+                ],
+            ),
+        )
+        .await;
+        assert_eq!(status, 403, "{path} non-owner");
+    }
+
+    let (status, _) = send(
+        &fixture.app,
+        request(
+            "GET",
+            "/api/updates",
+            Some(&fixture.other_token),
+            Body::empty(),
+            &[],
+        ),
+    )
+    .await;
+    assert_eq!(status, 403);
+
+    unsafe { std::env::remove_var("FORMALYS_UPDATE_SOCKET") };
+    fs::remove_dir_all(fixture.dir).unwrap();
+}
+
+#[tokio::test]
+async fn transferred_owner_loses_update_rights_at_once() {
+    let _guard = env_lock().lock().await;
+    let fixture = fixture();
+    let sock = start_runner(&fixture.dir).await;
+    unsafe { std::env::set_var("FORMALYS_UPDATE_SOCKET", &sock) };
+
+    let (status, _) = send(
+        &fixture.app,
+        request(
+            "GET",
+            "/api/updates",
+            Some(&fixture.owner_token),
+            Body::empty(),
+            &[],
+        ),
+    )
+    .await;
+    assert_eq!(status, 200);
+
+    let db = rusqlite::Connection::open(fixture.dir.join("web.db")).unwrap();
+    db.execute("UPDATE FW_InstanceOwner SET account_id=2 WHERE id=1", [])
+        .unwrap();
+    drop(db);
+
+    let (status, _) = send(
+        &fixture.app,
+        request(
+            "GET",
+            "/api/updates",
+            Some(&fixture.owner_token),
+            Body::empty(),
+            &[],
+        ),
+    )
+    .await;
+    assert_eq!(status, 403);
+
+    let (status, body) = send(
+        &fixture.app,
+        request(
+            "GET",
+            "/api/updates",
+            Some(&fixture.other_token),
+            Body::empty(),
+            &[],
+        ),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+
+    unsafe { std::env::remove_var("FORMALYS_UPDATE_SOCKET") };
+    fs::remove_dir_all(fixture.dir).unwrap();
+}

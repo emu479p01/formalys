@@ -1,35 +1,12 @@
 #!/usr/bin/env bash
-# Formalys: portable Linux x86-64 launcher for a synthetic instance.
-# Default origin is https://formalys.test:18443 in TLS mode on IPv4 loopback.
-# FORMALYS_INSTANCE, FORMALYS_ENV (DEV|UAT|PROD), FORMALYS_ORIGIN,
-# FORMALYS_MODE (tls|proxy) and FORMALYS_LISTEN are read at init and stored
-# in $STATE/config; later commands use the stored values.
+# Formalys 1.0 fresh-install launcher for Linux x86-64.
+# Init asks for instance, environment, origin and owner email.
+# The Master Admin is created with a password or a one-time setup code.
+# There is no default name, email or password, and no access key is issued.
+# Installation never asks for SSO.
 set -euo pipefail
 
 umask 077
-
-DEFAULT_INSTANCE="home"
-DEFAULT_ENV="DEV"
-INSTANCE="$DEFAULT_INSTANCE"
-ENV_NAME="$DEFAULT_ENV"
-DEFAULT_ORIGIN="https://formalys.test:18443"
-DEFAULT_MODE="tls"
-DEFAULT_LISTEN="127.0.0.1:18443"
-HOST="formalys.test"
-PORT="18443"
-ORIGIN="$DEFAULT_ORIGIN"
-MODE="$DEFAULT_MODE"
-LISTEN="$DEFAULT_LISTEN"
-AUTHORITY="formalys.test:18443"
-ORIGIN_PORT="18443"
-LISTEN_HOST="127.0.0.1"
-LISTEN_PORT="18443"
-LISTEN_HTTP="127.0.0.1:18443"
-MOVE_ORIGIN_TO=""
-INIT_LOCK=""
-DESIGNER_USER="alice"
-DESIGNER_ROLE="designer"
-DESIGNER_APP="inventory"
 
 die() {
   printf '%s\n' "$*" >&2
@@ -38,6 +15,21 @@ die() {
 
 need_cmd() {
   command -v "$1" >/dev/null 2>&1 || die "missing required command: $1"
+}
+
+script_dir() {
+  local src=${BASH_SOURCE[0]}
+  local dir
+  dir=$(cd "$(dirname "$src")" && pwd -P)
+  printf '%s\n' "$dir"
+}
+
+KIT_DIR="$(script_dir)"
+BIN="${KIT_DIR}/formalys-web"
+RUNNER="${KIT_DIR}/formalys-runner.py"
+
+abs_path() {
+  python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$1"
 }
 
 require_ident() {
@@ -56,50 +48,17 @@ sys.exit(0 if ok else 1)
 require_env_name() {
   case $1 in
     DEV|UAT|PROD) ;;
-    *) die "FORMALYS_ENV must be DEV, UAT or PROD" ;;
+    *) die "environment must be DEV, UAT or PROD" ;;
   esac
 }
 
-check_identity_env_syntax() {
-  if [[ -n ${FORMALYS_INSTANCE+x} ]]; then
-    [[ -n ${FORMALYS_INSTANCE} ]] || die "FORMALYS_INSTANCE is set but empty"
-    require_ident "$FORMALYS_INSTANCE"
-  fi
-  if [[ -n ${FORMALYS_ENV+x} ]]; then
-    [[ -n ${FORMALYS_ENV} ]] || die "FORMALYS_ENV is set but empty"
-    require_env_name "$FORMALYS_ENV"
-  fi
-}
-
-requested_instance() {
-  if [[ -n ${FORMALYS_INSTANCE+x} ]]; then
-    printf '%s\n' "$FORMALYS_INSTANCE"
-  else
-    printf '%s\n' "$DEFAULT_INSTANCE"
-  fi
-}
-
-requested_env() {
-  if [[ -n ${FORMALYS_ENV+x} ]]; then
-    printf '%s\n' "$FORMALYS_ENV"
-  else
-    printf '%s\n' "$DEFAULT_ENV"
-  fi
-}
-
-script_dir() {
-  local src=${BASH_SOURCE[0]}
-  local dir
-  dir=$(cd "$(dirname "$src")" && pwd -P)
-  printf '%s\n' "$dir"
-}
-
-KIT_DIR="$(script_dir)"
-BIN="${KIT_DIR}/formalys-web"
-RUNNER="${KIT_DIR}/formalys-runner.py"
-
-abs_path() {
-  python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$1"
+require_email() {
+  python3 -c '
+import sys
+s = sys.argv[1]
+ok = "@" in s and " " not in s and len(s) <= 254 and s == s.strip()
+sys.exit(0 if ok else 1)
+' "$1" || die "invalid owner email"
 }
 
 state_root() {
@@ -109,37 +68,91 @@ state_root() {
     root=$FORMALYS_HOME
   else
     [[ -n ${HOME:-} ]] || die "HOME is unset"
-    inst=$(requested_instance)
-    if [[ $inst == "$DEFAULT_INSTANCE" ]]; then
-      root="${HOME}/.local/share/formalys-home"
-    else
-      root="${HOME}/.local/share/formalys-${inst}"
-    fi
+    inst=${INSTANCE:-${FORMALYS_INSTANCE:-}}
+    [[ -n $inst ]] || die "missing setting: instance name (set FORMALYS_INSTANCE or FORMALYS_HOME)"
+    root="${HOME}/.local/share/formalys-${inst}"
   fi
   abs_path "$root"
 }
 
-check_identity_env_syntax
-STATE=$(state_root)
-DB="${STATE}/formalys.db"
-TLS_DIR="${STATE}/tls"
-CA_CRT="${TLS_DIR}/ca.crt"
-SERVER_CRT="${TLS_DIR}/server.crt"
-SERVER_KEY="${TLS_DIR}/server.key"
-KEY_FILE="${STATE}/alice-designer.key"
-CONFIG_FILE="${STATE}/config"
-RUN_DIR="${STATE}/run"
-PID_FILE="${RUN_DIR}/server.pid"
-STARTTIME_FILE="${RUN_DIR}/server.starttime"
-EXE_FILE="${RUN_DIR}/server.exe"
-DB_FILE="${RUN_DIR}/server.db"
-KIT_FILE="${RUN_DIR}/server.kit"
-INSTANCE_FILE="${RUN_DIR}/server.instance"
-LOG_DIR="${STATE}/log"
-LOG_FILE="${LOG_DIR}/serve.log"
-BACKUP_DIR="${STATE}/backups"
-LOCK_FILE="${STATE}/lock"
-LEASE_FILE="${RUN_DIR}/service.lease"
+volume_label() {
+  if [[ -n ${FORMALYS_VOLUME:-} ]]; then
+    printf '%s\n' "$FORMALYS_VOLUME"
+  elif [[ -n ${FORMALYS_HOME+x} ]]; then
+    printf '%s\n' "$FORMALYS_HOME"
+  else
+    printf '%s\n' "$STATE"
+  fi
+}
+
+INSTANCE=""
+ENV_NAME=""
+ORIGIN=""
+LISTEN=""
+OWNER_EMAIL=""
+PASSWORD_FILE=""
+SETUP_CODE=0
+HOST=""
+PORT=""
+AUTHORITY=""
+ORIGIN_PORT=""
+LISTEN_HOST=""
+LISTEN_PORT=""
+LISTEN_HTTP=""
+MOVE_ORIGIN_TO=""
+INIT_LOCK=""
+UNATTENDED=0
+PRIVATE_SETUP=0
+
+STATE=""
+DB=""
+TLS_DIR=""
+CA_CRT=""
+SERVER_CRT=""
+SERVER_KEY=""
+CONFIG_FILE=""
+RUN_DIR=""
+PID_FILE=""
+STARTTIME_FILE=""
+EXE_FILE=""
+DB_FILE=""
+KIT_FILE=""
+INSTANCE_FILE=""
+LOG_DIR=""
+LOG_FILE=""
+BACKUP_DIR=""
+LOCK_FILE=""
+LEASE_FILE=""
+READY_FILE=""
+KEY_FILE=""
+KEY_ID_FILE=""
+FILES_DIR=""
+
+bind_state_paths() {
+  STATE=$(state_root)
+  DB="${STATE}/web.db"
+  TLS_DIR="${STATE}/tls"
+  CA_CRT="${TLS_DIR}/ca.crt"
+  SERVER_CRT="${TLS_DIR}/server.crt"
+  SERVER_KEY="${TLS_DIR}/server.key"
+  CONFIG_FILE="${STATE}/config"
+  RUN_DIR="${STATE}/run"
+  PID_FILE="${RUN_DIR}/server.pid"
+  STARTTIME_FILE="${RUN_DIR}/server.starttime"
+  EXE_FILE="${RUN_DIR}/server.exe"
+  DB_FILE="${RUN_DIR}/server.db"
+  KIT_FILE="${RUN_DIR}/server.kit"
+  INSTANCE_FILE="${RUN_DIR}/server.instance"
+  LOG_DIR="${STATE}/log"
+  LOG_FILE="${LOG_DIR}/serve.log"
+  BACKUP_DIR="${STATE}/backups"
+  LOCK_FILE="${STATE}/instance.lock"
+  LEASE_FILE="${RUN_DIR}/service.lease"
+  READY_FILE="${STATE}/instance.json"
+  KEY_FILE="${STATE}/encryption.key"
+  KEY_ID_FILE="${STATE}/encryption.key-id"
+  FILES_DIR="${STATE}/files"
+}
 
 require_linux_x86_64() {
   local sys mach
@@ -174,9 +187,7 @@ run_runner() {
     --instance "$INSTANCE" \
     --env "$ENV_NAME" \
     --origin "$ORIGIN" \
-    --mode "$MODE" \
     --listen "$LISTEN" \
-    --listen-http "$LISTEN_HTTP" \
     --listen-host "$LISTEN_HOST" \
     --listen-port "$LISTEN_PORT" \
     --host "$HOST" \
@@ -190,55 +201,56 @@ run_runner() {
     "$@"
 }
 
-selected_exe() {
-  python3 -I - "$STATE" "$BIN" <<'PY'
-import json, os, sys
-state, bundled = sys.argv[1], sys.argv[2]
-path = os.path.join(state, "current.json")
-if os.path.isfile(path) and not os.path.islink(path):
-    with open(path, encoding="utf-8") as fh:
-        current = json.load(fh).get("current")
-    if isinstance(current, str) and current:
-        print(os.path.realpath(os.path.join(state, "releases", current, "formalys-web")))
-        sys.exit(0)
-print(os.path.realpath(bundled))
-PY
-}
-
 ensure_private_dir() {
   local dir=$1
   mkdir -p "$dir"
   chmod 700 "$dir"
 }
 
-with_lock() {
-  # Only init may create a state directory; other commands must not leave an
-  # empty one behind for a mistyped instance name.
-  [[ -d $STATE || ${INIT_LOCK-} == 1 ]] || die "not initialized: $STATE does not exist"
-  ensure_private_dir "$STATE"
-  if [[ -L $LOCK_FILE ]] || { [[ -e $LOCK_FILE ]] && [[ ! -f $LOCK_FILE ]]; }; then
-    die "lock file is not a regular file: $LOCK_FILE"
+legacy_state_reason() {
+  python3 - "$STATE" <<'PY'
+import os, sqlite3, sys
+state = sys.argv[1]
+if not os.path.isdir(state):
+    sys.exit(1)
+markers = []
+for name in ("formalys.db", "alice-designer.key"):
+    if os.path.lexists(os.path.join(state, name)):
+        markers.append(name)
+ready = os.path.join(state, "instance.json")
+current = os.path.join(state, "current.json")
+if os.path.lexists(current) and not os.path.lexists(ready):
+    markers.append("current.json")
+db = os.path.join(state, "web.db")
+if os.path.isfile(db) and not os.path.islink(db):
+    try:
+        conn = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        conn.close()
+        if isinstance(version, int) and version < 11:
+            markers.append("web.db schema %s" % version)
+    except sqlite3.Error:
+        markers.append("web.db")
+if markers:
+    print(",".join(markers))
+    sys.exit(0)
+sys.exit(1)
+PY
+}
+
+refuse_legacy_before_write() {
+  local reason
+  if reason=$(legacy_state_reason); then
+    die "refusing 0.32 state in $(volume_label); found ${reason}. Choose a new folder or volume. The old state was not changed."
   fi
-  exec 9>"$LOCK_FILE"
-  chmod 600 "$LOCK_FILE"
-  flock -x 9 || die "could not lock state directory"
-}
-
-file_mode() {
-  python3 -c 'import os,sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777)[2:])' "$1"
-}
-
-is_complete_init() {
-  [[ -f $DB && -f $CA_CRT && -f $SERVER_CRT && -f $SERVER_KEY && -f $KEY_FILE ]]
 }
 
 foreign_state_dir() {
-  # A new state dir must be missing, empty, or hold only our lock file.
   [[ -d $STATE ]] || return 1
   local entry
   for entry in "$STATE"/* "$STATE"/.[!.]* "$STATE"/..?*; do
     [[ -e $entry || -L $entry ]] || continue
-    if [[ $entry == "$STATE/lock" && -f $entry && ! -L $entry ]]; then
+    if [[ $entry == "$LOCK_FILE" && -f $entry && ! -L $entry ]]; then
       continue
     fi
     return 0
@@ -246,18 +258,32 @@ foreign_state_dir() {
   return 1
 }
 
-any_init_artifact() {
-  [[ -e $DB || -e $CA_CRT || -e $SERVER_CRT || -e $SERVER_KEY || -e $KEY_FILE || -d $TLS_DIR || -e $CONFIG_FILE ]]
+is_complete_init() {
+  [[ -f $STATE/ready && ! -L $STATE/ready && -f $READY_FILE && -f $DB && -f $CONFIG_FILE && -f $CA_CRT && -f $SERVER_CRT && -f $SERVER_KEY && -f $KEY_FILE && -f $KEY_ID_FILE ]]
 }
 
-ca_private_leftovers() {
-  local f
-  shopt -s nullglob
-  for f in "$TLS_DIR"/ca.key "$TLS_DIR"/ca.srl "$TLS_DIR"/*.csr "$STATE"/ca.key; do
-    [[ -e $f ]] && return 0
-  done
-  shopt -u nullglob
-  return 1
+open_lock() {
+  [[ -d $STATE || ${INIT_LOCK-} == 1 ]] || die "not initialized: $STATE does not exist"
+  ensure_private_dir "$STATE"
+  if [[ -L $LOCK_FILE ]] || { [[ -e $LOCK_FILE ]] && [[ ! -f $LOCK_FILE ]]; }; then
+    die "lock file is not a regular file: $LOCK_FILE"
+  fi
+  exec 9>"$LOCK_FILE"
+  chmod 600 "$LOCK_FILE"
+}
+
+with_lock() {
+  open_lock
+  flock -n -x 9 || die "state directory is locked; stop the service first"
+}
+
+try_lock() {
+  open_lock
+  flock -n -x 9
+}
+
+file_mode() {
+  python3 -c 'import os,sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777)[2:])' "$1"
 }
 
 parse_origin() {
@@ -307,9 +333,9 @@ PY
 
 parse_listen() {
   local parsed
-  parsed=$(python3 - "$1" "$2" <<'PY'
+  parsed=$(python3 - "$1" <<'PY'
 import ipaddress, sys
-listen, mode = sys.argv[1], sys.argv[2]
+listen = sys.argv[1]
 host = ""
 port = ""
 if listen.startswith("["):
@@ -324,7 +350,6 @@ if listen.startswith("["):
         sys.exit(1)
     host_out = str(addr)
     http = f"[{host_out}]:{port}"
-    family = "ipv6"
 else:
     if listen.count(":") != 1:
         sys.exit(1)
@@ -335,26 +360,17 @@ else:
         sys.exit(1)
     host_out = str(addr)
     http = f"{host_out}:{port}"
-    family = "ipv4"
 if not port or port[0] == "0" or not port.isdigit():
     sys.exit(1)
 n = int(port)
 if n < 1024 or n > 65535 or str(n) != port:
     sys.exit(1)
-if mode == "proxy" and not addr.is_loopback:
-    sys.exit(2)
 print(host_out)
 print(port)
 print(http)
-print(family)
-print("1" if addr.is_loopback else "0")
 PY
   ) || {
-    local rc=$?
-    if [[ $rc -eq 2 ]]; then
-      die "proxy mode listens on loopback only"
-    fi
-    die "invalid FORMALYS_LISTEN; expected ADDR:PORT with port >= 1024"
+    die "invalid listen address; expected ADDR:PORT with port >= 1024"
   }
   LISTEN_HOST=$(printf '%s\n' "$parsed" | sed -n '1p')
   LISTEN_PORT=$(printf '%s\n' "$parsed" | sed -n '2p')
@@ -363,8 +379,137 @@ PY
 
 apply_origin_listen() {
   parse_origin "$ORIGIN"
-  [[ $MODE == tls || $MODE == proxy ]] || die "FORMALYS_MODE must be tls or proxy"
-  parse_listen "$LISTEN" "$MODE"
+  parse_listen "$LISTEN"
+}
+
+prompt() {
+  local label=$1
+  local dest=$2
+  local value=""
+  if [[ -t 0 ]]; then
+    printf '%s' "$label" >&2
+    IFS= read -r value || true
+  elif [[ -t 2 && -r /dev/tty ]]; then
+    printf '%s' "$label" >/dev/tty
+    IFS= read -r value </dev/tty || true
+  else
+    die "missing setting: ${dest}"
+  fi
+  printf -v "$dest" '%s' "$value"
+}
+
+prompt_secret() {
+  local label=$1
+  local dest=$2
+  local value=""
+  if [[ -t 0 ]]; then
+    printf '%s' "$label" >&2
+    IFS= read -r -s value || true
+    printf '\n' >&2
+  elif [[ -r /dev/tty ]]; then
+    printf '%s' "$label" >/dev/tty
+    IFS= read -r -s value </dev/tty || true
+    printf '\n' >/dev/tty
+  else
+    die "missing setting: password or setup code"
+  fi
+  printf -v "$dest" '%s' "$value"
+}
+
+flag_or_env() {
+  local flag=$1 envname=$2
+  if [[ -n $flag ]]; then
+    printf '%s\n' "$flag"
+  elif [[ -n ${!envname+x} ]]; then
+    printf '%s\n' "${!envname}"
+  fi
+}
+
+parse_init_args() {
+  while [[ $# -gt 0 ]]; do
+    case $1 in
+      --unattended) UNATTENDED=1; shift ;;
+      --instance) INSTANCE=${2:-}; shift 2 ;;
+      --env) ENV_NAME=${2:-}; shift 2 ;;
+      --origin) ORIGIN=${2:-}; shift 2 ;;
+      --owner-email) OWNER_EMAIL=${2:-}; shift 2 ;;
+      --password-file) PASSWORD_FILE=${2:-}; shift 2 ;;
+      --setup-code) SETUP_CODE=1; shift ;;
+      --private-setup) PRIVATE_SETUP=1; shift ;;
+      --listen) LISTEN=${2:-}; shift 2 ;;
+      *) die "unknown init argument: $1" ;;
+    esac
+  done
+}
+
+collect_init_settings() {
+  INSTANCE=${INSTANCE:-$(flag_or_env "" FORMALYS_INSTANCE)}
+  ENV_NAME=${ENV_NAME:-$(flag_or_env "" FORMALYS_ENV)}
+  ORIGIN=${ORIGIN:-$(flag_or_env "" FORMALYS_ORIGIN)}
+  OWNER_EMAIL=${OWNER_EMAIL:-$(flag_or_env "" FORMALYS_OWNER_EMAIL)}
+  PASSWORD_FILE=${PASSWORD_FILE:-$(flag_or_env "" FORMALYS_PASSWORD_FILE)}
+  if [[ -z $LISTEN ]]; then
+    LISTEN=$(flag_or_env "" FORMALYS_LISTEN)
+  fi
+  if [[ ${FORMALYS_SETUP_CODE:-} == 1 ]]; then
+    SETUP_CODE=1
+  fi
+
+  if (( UNATTENDED == 0 )); then
+    [[ -n $INSTANCE ]] || prompt "Instance name: " INSTANCE
+    [[ -n $ENV_NAME ]] || prompt "Environment (DEV/UAT/PROD): " ENV_NAME
+    [[ -n $ORIGIN ]] || prompt "HTTPS origin: " ORIGIN
+    [[ -n $OWNER_EMAIL ]] || prompt "Owner email: " OWNER_EMAIL
+  fi
+
+  [[ -n $INSTANCE ]] || die "missing setting: instance name"
+  [[ -n $ENV_NAME ]] || die "missing setting: environment"
+  [[ -n $ORIGIN ]] || die "missing setting: origin"
+  [[ -n $OWNER_EMAIL ]] || die "missing setting: owner email"
+  require_ident "$INSTANCE"
+  require_env_name "$ENV_NAME"
+  require_email "$OWNER_EMAIL"
+  bind_state_paths
+
+  parse_origin "$ORIGIN"
+  if [[ -z $LISTEN ]]; then
+    if [[ -n $ORIGIN_PORT ]]; then
+      (( ORIGIN_PORT >= 1024 )) || die "missing setting: listen address"
+      LISTEN="127.0.0.1:${ORIGIN_PORT}"
+    else
+      die "missing setting: listen address"
+    fi
+  fi
+  apply_origin_listen
+
+  if [[ -n $PASSWORD_FILE && $SETUP_CODE -eq 1 ]]; then
+    die "choose a password file or a setup code, not both"
+  fi
+  if [[ -z $PASSWORD_FILE && $SETUP_CODE -eq 0 ]]; then
+    if (( UNATTENDED )); then
+      die "missing setting: password file or setup code"
+    fi
+    local choice="" password="" confirm=""
+    prompt "Master Admin setup (password/code): " choice
+    case $choice in
+      code|setup-code)
+        SETUP_CODE=1
+        ;;
+      password|"")
+        prompt_secret "Owner password: " password
+        prompt_secret "Confirm password: " confirm
+        [[ $password == "$confirm" ]] || die "passwords do not match"
+        [[ ${#password} -ge 12 ]] || die "password must be at least 12 characters"
+        ;;
+      *) die "Master Admin setup must be password or code" ;;
+    esac
+    if [[ -n ${password:-} ]]; then
+      INIT_PASSWORD=$password
+    fi
+  fi
+  if [[ -n $PASSWORD_FILE && ! -f $PASSWORD_FILE ]]; then
+    die "password file is missing"
+  fi
 }
 
 read_config_file() {
@@ -382,395 +527,52 @@ try:
             if "=" not in line:
                 sys.exit(1)
             key, value = line.split("=", 1)
-            if key not in ("origin", "mode", "listen", "instance", "env") or key in vals or not value:
+            if key not in ("origin", "listen", "instance", "env", "owner_email") or key in vals or not value:
                 sys.exit(1)
             vals[key] = value
 except OSError:
     sys.exit(1)
-if not {"origin", "mode", "listen"} <= set(vals):
-    sys.exit(1)
-has_instance = "instance" in vals
-has_env = "env" in vals
-if has_instance != has_env:
-    sys.exit(1)
-instance = vals.get("instance", "home")
-env = vals.get("env", "DEV")
-if not (
-    1 <= len(instance) <= 48
-    and instance[0] in "abcdefghijklmnopqrstuvwxyz"
-    and all(c in "abcdefghijklmnopqrstuvwxyz0123456789_-" for c in instance)
-):
-    sys.exit(1)
-if env not in ("DEV", "UAT", "PROD"):
+need = {"origin", "listen", "instance", "env", "owner_email"}
+if set(vals) != need:
     sys.exit(1)
 print(vals["origin"])
-print(vals["mode"])
 print(vals["listen"])
-print(instance)
-print(env)
+print(vals["instance"])
+print(vals["env"])
+print(vals["owner_email"])
 PY
   ) || die "state config is missing or invalid: $CONFIG_FILE"
   ORIGIN=$(printf '%s\n' "$parsed" | sed -n '1p')
-  MODE=$(printf '%s\n' "$parsed" | sed -n '2p')
-  LISTEN=$(printf '%s\n' "$parsed" | sed -n '3p')
-  INSTANCE=$(printf '%s\n' "$parsed" | sed -n '4p')
-  ENV_NAME=$(printf '%s\n' "$parsed" | sed -n '5p')
-}
-
-default_listen_for_origin() {
-  if [[ -n $ORIGIN_PORT ]]; then
-    printf '127.0.0.1:%s\n' "$ORIGIN_PORT"
-  else
-    printf '%s\n' "$DEFAULT_LISTEN"
-  fi
-}
-
-check_env_against_stored() {
-  # move-origin accepts FORMALYS_ORIGIN equal to the old or the new origin,
-  # so Compose users may edit .env before or after the move.
-  if [[ -n ${FORMALYS_ORIGIN+x} && ${MOVE_ORIGIN_TO-} != "${FORMALYS_ORIGIN}" ]]; then
-    [[ -n ${FORMALYS_ORIGIN} ]] || die "FORMALYS_ORIGIN is set but empty"
-    if [[ $FORMALYS_ORIGIN != "$ORIGIN" ]]; then
-      die "FORMALYS_ORIGIN does not match the stored origin; use $(basename "$0") move-origin NEW to change it"
-    fi
-  fi
-  if [[ -n ${FORMALYS_MODE+x} ]]; then
-    [[ -n ${FORMALYS_MODE} ]] || die "FORMALYS_MODE is set but empty"
-    if [[ $FORMALYS_MODE != "$MODE" ]]; then
-      die "FORMALYS_MODE does not match the stored mode"
-    fi
-  fi
-  if [[ -n ${FORMALYS_LISTEN+x} ]]; then
-    [[ -n ${FORMALYS_LISTEN} ]] || die "FORMALYS_LISTEN is set but empty"
-    if [[ $FORMALYS_LISTEN != "$LISTEN" ]]; then
-      die "FORMALYS_LISTEN does not match the stored listen address"
-    fi
-  fi
-  if [[ -n ${FORMALYS_INSTANCE+x} ]]; then
-    [[ -n ${FORMALYS_INSTANCE} ]] || die "FORMALYS_INSTANCE is set but empty"
-    if [[ $FORMALYS_INSTANCE != "$INSTANCE" ]]; then
-      die "FORMALYS_INSTANCE does not match the stored instance; instance cannot be changed after init"
-    fi
-  fi
-  if [[ -n ${FORMALYS_ENV+x} ]]; then
-    [[ -n ${FORMALYS_ENV} ]] || die "FORMALYS_ENV is set but empty"
-    if [[ $FORMALYS_ENV != "$ENV_NAME" ]]; then
-      die "FORMALYS_ENV does not match the stored environment; env cannot be changed after init"
-    fi
-  fi
-}
-
-load_stored_runtime() {
-  if [[ -f $CONFIG_FILE ]]; then
-    [[ $(file_mode "$CONFIG_FILE") == 600 ]] || die "state config permissions are not 0600"
-    read_config_file
-  else
-    ORIGIN=$DEFAULT_ORIGIN
-    MODE=$DEFAULT_MODE
-    LISTEN=$DEFAULT_LISTEN
-    INSTANCE=$DEFAULT_INSTANCE
-    ENV_NAME=$DEFAULT_ENV
-  fi
-  apply_origin_listen
-  check_env_against_stored
-}
-
-resolve_init_runtime() {
-  INSTANCE=$(requested_instance)
-  ENV_NAME=$(requested_env)
-  require_ident "$INSTANCE"
-  require_env_name "$ENV_NAME"
-  if [[ -n ${FORMALYS_ORIGIN+x} ]]; then
-    [[ -n ${FORMALYS_ORIGIN} ]] || die "FORMALYS_ORIGIN is set but empty"
-    ORIGIN=$FORMALYS_ORIGIN
-  else
-    ORIGIN=$DEFAULT_ORIGIN
-  fi
-  if [[ -n ${FORMALYS_MODE+x} ]]; then
-    [[ -n ${FORMALYS_MODE} ]] || die "FORMALYS_MODE is set but empty"
-    MODE=$FORMALYS_MODE
-  else
-    MODE=$DEFAULT_MODE
-  fi
-  parse_origin "$ORIGIN"
-  if [[ -n ${FORMALYS_LISTEN+x} ]]; then
-    [[ -n ${FORMALYS_LISTEN} ]] || die "FORMALYS_LISTEN is set but empty"
-    LISTEN=$FORMALYS_LISTEN
-  elif [[ -n $ORIGIN_PORT ]]; then
-    if (( ORIGIN_PORT < 1024 )); then
-      die "FORMALYS_LISTEN is required when the origin port is below 1024"
-    fi
-    LISTEN=$(default_listen_for_origin)
-  else
-    die "FORMALYS_LISTEN is required when the origin has no port"
-  fi
-  apply_origin_listen
+  LISTEN=$(printf '%s\n' "$parsed" | sed -n '2p')
+  INSTANCE=$(printf '%s\n' "$parsed" | sed -n '3p')
+  ENV_NAME=$(printf '%s\n' "$parsed" | sed -n '4p')
+  OWNER_EMAIL=$(printf '%s\n' "$parsed" | sed -n '5p')
 }
 
 write_config() {
   local target=${1:-$CONFIG_FILE}
   local tmp="${STATE}/config.tmp"
-  printf 'origin=%s\nmode=%s\nlisten=%s\ninstance=%s\nenv=%s\n' \
-    "$ORIGIN" "$MODE" "$LISTEN" "$INSTANCE" "$ENV_NAME" >"$tmp"
+  printf 'origin=%s\nlisten=%s\ninstance=%s\nenv=%s\nowner_email=%s\n' \
+    "$ORIGIN" "$LISTEN" "$INSTANCE" "$ENV_NAME" "$OWNER_EMAIL" >"$tmp"
   chmod 600 "$tmp"
   mv "$tmp" "$target"
   chmod 600 "$target"
 }
 
-pass_listen_flag() {
-  if [[ -z $ORIGIN_PORT ]]; then
-    return 0
+load_stored_runtime() {
+  [[ -f $CONFIG_FILE ]] || die "state config is missing: $CONFIG_FILE"
+  [[ $(file_mode "$CONFIG_FILE") == 600 ]] || die "state config permissions are not 0600"
+  read_config_file
+  apply_origin_listen
+  if [[ -n ${FORMALYS_ORIGIN+x} && ${MOVE_ORIGIN_TO-} != "${FORMALYS_ORIGIN}" ]]; then
+    [[ $FORMALYS_ORIGIN == "$ORIGIN" ]] || die "FORMALYS_ORIGIN does not match the stored origin; use move-origin"
   fi
-  [[ $LISTEN != "127.0.0.1:${ORIGIN_PORT}" ]]
-}
-
-read_pidfile() {
-  [[ -f $PID_FILE ]] || return 1
-  local pid
-  pid=$(tr -d '[:space:]' <"$PID_FILE")
-  [[ $pid =~ ^[1-9][0-9]*$ ]] || return 1
-  printf '%s\n' "$pid"
-}
-
-proc_alive() {
-  python3 - "$1" <<'PY'
-import os, sys
-pid = sys.argv[1]
-sys.exit(0 if os.path.exists(f"/proc/{pid}") else 1)
-PY
-}
-
-owned_server_matches() {
-  python3 - "$1" "$(id -u)" "${2:-}" "${3:-}" "${4:-}" <<'PY'
-import os, sys
-pid, expect_uid, expect_start, expect_exe, expect_db = sys.argv[1:]
-base = f"/proc/{pid}"
-try:
-    with open(f"{base}/stat", "r", encoding="utf-8") as fh:
-        data = fh.read()
-    fields = data[data.rfind(")") + 2 :].split()
-    starttime = fields[19]
-    uid = None
-    with open(f"{base}/status", "r", encoding="utf-8") as fh:
-        for line in fh:
-            if line.startswith("Uid:"):
-                uid = line.split()[1]
-                break
-    exe = os.readlink(f"{base}/exe")
-    if exe.endswith(" (deleted)"):
-        exe = exe[: -len(" (deleted)")]
-    exe = os.path.realpath(exe)
-    with open(f"{base}/cmdline", "rb") as fh:
-        args = [a.decode("utf-8", "surrogateescape") for a in fh.read().split(b"\0") if a]
-except (FileNotFoundError, ProcessLookupError, IndexError, PermissionError, OSError):
-    sys.exit(1)
-if uid != expect_uid:
-    sys.exit(1)
-if expect_start and starttime != expect_start:
-    sys.exit(1)
-if expect_exe and exe != expect_exe:
-    sys.exit(1)
-if len(args) < 3 or args[1] not in ("serve", "serve-proxy"):
-    sys.exit(1)
-if expect_db and args[2] != expect_db:
-    sys.exit(1)
-print(starttime)
-PY
-}
-
-owned_supervisor_matches() {
-  python3 - "$1" "$(id -u)" "${2:-}" "${3:-}" "${4:-}" "${5:-}" "${6:-}" <<'PY'
-import os, sys
-pid, expect_uid, expect_start, expect_runner, expect_state, expect_kit, expect_instance = sys.argv[1:]
-base = f"/proc/{pid}"
-try:
-    with open(f"{base}/stat", "r", encoding="utf-8") as fh:
-        data = fh.read()
-    fields = data[data.rfind(")") + 2 :].split()
-    starttime = fields[19]
-    uid = None
-    with open(f"{base}/status", "r", encoding="utf-8") as fh:
-        for line in fh:
-            if line.startswith("Uid:"):
-                uid = line.split()[1]
-                break
-    with open(f"{base}/cmdline", "rb") as fh:
-        args = [a.decode("utf-8", "surrogateescape") for a in fh.read().split(b"\0") if a]
-except (FileNotFoundError, ProcessLookupError, IndexError, PermissionError, OSError):
-    sys.exit(1)
-if uid != expect_uid:
-    sys.exit(1)
-if expect_start and starttime != expect_start:
-    sys.exit(1)
-if expect_runner and expect_runner not in args:
-    sys.exit(1)
-if not args or args[-1] not in ("start-native", "serve", "supervise"):
-    sys.exit(1)
-if expect_state:
-    try:
-        idx = args.index("--state")
-        got = os.path.abspath(args[idx + 1])
-    except (ValueError, IndexError):
-        sys.exit(1)
-    if got != os.path.abspath(expect_state):
-        sys.exit(1)
-if expect_kit:
-    try:
-        idx = args.index("--kit")
-        got = os.path.realpath(args[idx + 1])
-    except (ValueError, IndexError, OSError):
-        sys.exit(1)
-    if got != os.path.realpath(expect_kit):
-        sys.exit(1)
-if expect_instance:
-    try:
-        idx = args.index("--instance")
-        got = args[idx + 1]
-    except (ValueError, IndexError):
-        sys.exit(1)
-    if got != expect_instance:
-        sys.exit(1)
-print(starttime)
-PY
-}
-
-current_exe() {
-  if runner_present; then
-    python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$RUNNER"
-  elif [[ -f ${STATE}/current.json ]]; then
-    selected_exe
-  else
-    python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$BIN"
+  if [[ -n ${FORMALYS_INSTANCE+x} && $FORMALYS_INSTANCE != "$INSTANCE" ]]; then
+    die "FORMALYS_INSTANCE does not match the stored instance"
   fi
-}
-
-current_db() {
-  python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$DB"
-}
-
-load_run_identity() {
-  RUN_PID=""
-  RUN_STARTTIME=""
-  RUN_EXE=""
-  RUN_DB=""
-  RUN_KIT=""
-  RUN_INSTANCE=""
-  RUN_PID=$(read_pidfile) || return 1
-  [[ -f $STARTTIME_FILE && -f $EXE_FILE && -f $DB_FILE ]] || return 1
-  RUN_STARTTIME=$(tr -d '[:space:]' <"$STARTTIME_FILE")
-  RUN_EXE=$(tr -d '\n' <"$EXE_FILE")
-  RUN_DB=$(tr -d '\n' <"$DB_FILE")
-  [[ -n $RUN_STARTTIME && -n $RUN_EXE && -n $RUN_DB ]] || return 1
-  if [[ -f $KIT_FILE ]]; then
-    RUN_KIT=$(tr -d '\n' <"$KIT_FILE")
+  if [[ -n ${FORMALYS_ENV+x} && $FORMALYS_ENV != "$ENV_NAME" ]]; then
+    die "FORMALYS_ENV does not match the stored environment"
   fi
-  if [[ -f $INSTANCE_FILE ]]; then
-    RUN_INSTANCE=$(tr -d '\n' <"$INSTANCE_FILE")
-  fi
-}
-
-identity_matches() {
-  local pid=$1 start=$2 exe=$3 db=$4
-  if runner_present; then
-    owned_supervisor_matches "$pid" "$start" "$exe" "$STATE" "${RUN_KIT:-$KIT_DIR}" "${RUN_INSTANCE:-$INSTANCE}" >/dev/null
-  else
-    owned_server_matches "$pid" "$start" "$exe" "$db" >/dev/null
-  fi
-}
-
-verified_running_pid() {
-  load_run_identity || return 1
-  identity_matches "$RUN_PID" "$RUN_STARTTIME" "$RUN_EXE" "$RUN_DB" || return 1
-  printf '%s\n' "$RUN_PID"
-}
-
-clear_run_files() {
-  rm -f "$PID_FILE" "$STARTTIME_FILE" "$EXE_FILE" "$DB_FILE" "$KIT_FILE" "$INSTANCE_FILE"
-}
-
-https_context() {
-  local resolve_port=${ORIGIN_PORT:-443}
-  if [[ $LISTEN_PORT != "$resolve_port" ]]; then
-    curl --silent --show-error --fail \
-      --proto '=https' \
-      --resolve "${HOST}:${resolve_port}:${LISTEN_HOST}" \
-      --connect-to "${HOST}:${resolve_port}:${LISTEN_HOST}:${LISTEN_PORT}" \
-      --noproxy '*' \
-      --cacert "$CA_CRT" \
-      --connect-timeout 2 \
-      --max-time 5 \
-      "${ORIGIN}/api/context"
-  else
-    curl --silent --show-error --fail \
-      --proto '=https' \
-      --resolve "${HOST}:${resolve_port}:${LISTEN_HOST}" \
-      --noproxy '*' \
-      --cacert "$CA_CRT" \
-      --connect-timeout 2 \
-      --max-time 5 \
-      "${ORIGIN}/api/context"
-  fi
-}
-
-proxy_context() {
-  curl --silent --show-error --fail \
-    --noproxy '*' \
-    --connect-timeout 2 \
-    --max-time 5 \
-    -H "Host: ${AUTHORITY}" \
-    "http://${LISTEN_HTTP}/api/context"
-}
-
-server_context() {
-  if [[ $MODE == proxy ]]; then
-    proxy_context
-  else
-    https_context
-  fi
-}
-
-context_matches() {
-  python3 -c '
-import json,sys
-got=json.load(sys.stdin)
-want={"env":sys.argv[2],"instance":sys.argv[3],"origin":sys.argv[1]}
-sys.exit(0 if got==want else 1)
-' "$ORIGIN" "$ENV_NAME" "$INSTANCE"
-}
-
-wait_for_ready() {
-  local i
-  for i in $(seq 1 40); do
-    if server_context 2>/dev/null | context_matches; then
-      return 0
-    fi
-    sleep 0.25
-  done
-  return 1
-}
-
-port_listener() {
-  python3 - "$LISTEN_HOST" "$LISTEN_PORT" <<'PY'
-import ipaddress, socket, sys
-host, port = sys.argv[1], int(sys.argv[2])
-family = socket.AF_INET6 if ipaddress.ip_address(host).version == 6 else socket.AF_INET
-s = socket.socket(family, socket.SOCK_STREAM)
-# A full accept queue can make connect time out on a live server.
-# Probe the bind instead and treat any failure as occupied.
-try:
-    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    s.bind((host, port))
-except OSError:
-    sys.exit(0)
-else:
-    sys.exit(1)
-finally:
-    s.close()
-PY
-}
-
-listen_busy_message() {
-  printf '%s is already in use; another instance may use it\n' "$LISTEN_HTTP"
 }
 
 discard_secret_file() {
@@ -804,7 +606,7 @@ generate_tls() {
 
   openssl req -x509 -newkey rsa:2048 -sha256 -days 3650 -nodes \
     -keyout "$ca_key" -out "${tmp}/ca.crt" \
-    -subj "/CN=Formalys Home local CA" \
+    -subj "/CN=Formalys local CA" \
     -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
     -addext "keyUsage=critical,keyCertSign,cRLSign" \
     >/dev/null 2>&1 || {
@@ -860,101 +662,353 @@ EOF
   chmod 644 "$SERVER_CRT"
   chmod 600 "$SERVER_KEY"
   rm -rf "$tmp"
-
-  [[ ! -e ${TLS_DIR}/ca.key ]] || die "CA private key was not discarded"
 }
 
-write_key_file() {
-  local key=$1
-  [[ $key =~ ^[0-9a-f]{64}$ ]] || die "designer key issue returned an unexpected value"
-  printf '%s\n' "$key" >"$KEY_FILE"
-  chmod 600 "$KEY_FILE"
+write_encryption_key() {
+  python3 - "$KEY_FILE" "$KEY_ID_FILE" <<'PY'
+import hashlib, os, sys
+from pathlib import Path
+
+key, identifier = map(Path, sys.argv[1:])
+
+def publish(path, data):
+    scratch = path.with_suffix(path.suffix + ".tmp")
+    with scratch.open("wb") as output:
+        output.write(data)
+        output.flush()
+        os.fsync(output.fileno())
+    os.replace(scratch, path)
+
+raw = key.read_bytes() if key.exists() else b""
+if len(raw) != 32:
+    raw = os.urandom(32)
+    publish(key, raw)
+publish(identifier, (hashlib.sha256(raw).hexdigest()[:16] + "\n").encode("ascii"))
+PY
 }
 
 print_init_summary() {
-  local verb=$1
-  printf '%s\n' "$verb"
+  printf 'initialized\n'
   printf 'state: %s\n' "$STATE"
+  printf 'instance: %s\n' "$INSTANCE"
+  printf 'environment: %s\n' "$ENV_NAME"
   printf 'origin: %s\n' "$ORIGIN"
+  printf 'sign-in: password\n'
   printf 'public CA: %s\n' "$CA_CRT"
-  printf 'retrieve the designer key with: %s key\n' "$(basename "$0")"
+  printf 'encryption key ID: %s\n' "$(tr -d '[:space:]' <"$KEY_ID_FILE")"
 }
 
-cmd_init() {
+run_instance_init() {
+  local -a cmd
+  cmd=("$BIN" instance init
+    --state-dir "$STATE"
+    --instance "$INSTANCE"
+    --env "$ENV_NAME"
+    --origin "$ORIGIN"
+    --owner-email "$OWNER_EMAIL")
+  if (( SETUP_CODE )); then
+    cmd+=(--setup-code)
+  elif [[ -n ${INIT_PASSWORD:-} ]]; then
+    printf '%s\n' "$INIT_PASSWORD" | "${cmd[@]}" --password-stdin
+    return
+  else
+    cmd+=(--password-file "$PASSWORD_FILE")
+  fi
+  "${cmd[@]}"
+}
+
+cmd_init() (
+  parse_init_args "$@"
   require_linux_x86_64
   require_tools
-  # Checked before the lock, which would create and chmod the directory.
-  if ! any_init_artifact && foreign_state_dir; then
-    die "refusing init: $STATE is not empty and has no Formalys config or database (leftover backups, logs or other files); move them away, or choose FORMALYS_HOME or another instance name"
+  INSTANCE=${INSTANCE:-${FORMALYS_INSTANCE:-}}
+  if [[ -n ${FORMALYS_HOME+x} || -n $INSTANCE ]]; then
+    bind_state_paths
+    refuse_legacy_before_write
   fi
-  INIT_LOCK=1
-  with_lock
-
+  collect_init_settings
+  refuse_legacy_before_write
   if is_complete_init; then
-    if ca_private_leftovers; then
-      die "refusing reinit: leftover CA private material is present"
-    fi
-    # An unset FORMALYS_INSTANCE re-runs init on the stored instance; a
-    # different one is refused by the stored-identity check.
+    with_lock
     load_stored_runtime
-    print_init_summary "already initialized"
-    return 0
+    "$BIN" instance check --state-dir "$STATE" || die "existing instance failed the ready check"
+    printf 'already initialized\nstate: %s\n' "$STATE"
+    return
   fi
 
-  if any_init_artifact; then
-    die "refusing reinit: incomplete or existing state would be overwritten; inspect $STATE"
+  local dest=$STATE workspace="${STATE}.installing" stage="${STATE}.installing/state"
+  require_parent_writable "$STATE"
+  require_empty_restore_home
+  mkdir -p -- "$(dirname -- "$workspace")"
+  if mkdir -m 700 -- "$workspace" 2>/dev/null; then
+    printf 'formalys first install\n' >"$workspace/install"
   fi
+  [[ -d $workspace && ! -L $workspace && -O $workspace && $(file_mode "$workspace") == 700 \
+     && -f $workspace/install && ! -L $workspace/install ]] || die "unrecognized install working directory"
+  exec 8<"$workspace"
+  flock -n -x 8 || die "another install is in progress"
+  require_empty_restore_home
+  export FORMALYS_HOME=$stage
+  bind_state_paths
 
-  resolve_init_runtime
+  local init_out=""
+  if [[ -f $READY_FILE ]]; then
+    "$BIN" instance check --state-dir "$STATE" || die "interrupted install state failed the ready check"
+    python3 - "$READY_FILE" "$INSTANCE" "$ENV_NAME" "$ORIGIN" <<'PYIDENTITY'
+import json, sys
+marker = json.load(open(sys.argv[1]))
+if [marker[key] for key in ("instance", "env", "origin")] != sys.argv[2:]:
+    sys.exit("interrupted install belongs to another instance")
+PYIDENTITY
+    if (( SETUP_CODE && ! PRIVATE_SETUP )); then
+      init_out=$("$BIN" instance setup-code --state-dir "$STATE")
+    fi
+  else
+    if [[ -e $stage ]]; then
+      rm -rf -- "$stage"
+    fi
+    init_out=$(run_instance_init) || die "formalys-web instance init failed"
+  fi
+  unset INIT_PASSWORD
 
-  ensure_private_dir "$STATE"
-  ensure_private_dir "$TLS_DIR"
   ensure_private_dir "$RUN_DIR"
   ensure_private_dir "$LOG_DIR"
   ensure_private_dir "$BACKUP_DIR"
-
-  generate_tls
-
-  # The config goes in before the database, so a complete state with a custom
-  # origin always has its config. A state without one keeps the old defaults.
+  ensure_private_dir "$FILES_DIR"
+  if [[ ! -f $CA_CRT || ! -f $SERVER_CRT || ! -f $SERVER_KEY ]]; then
+    generate_tls
+  fi
+  write_encryption_key
   write_config
-
-  "$BIN" init "$DB" "$INSTANCE" "$ENV_NAME" "$ORIGIN" \
-    || die "formalys-web init failed"
-  chmod 600 "$DB"
-
-  local key
-  key=$("$BIN" issue "$DB" "$INSTANCE" "$ENV_NAME" "$ORIGIN" \
-    "$DESIGNER_USER" "$DESIGNER_ROLE" "$DESIGNER_APP") \
-    || die "formalys-web issue failed"
-  write_key_file "$key"
-  unset key
-
-  # Record the kit's binary as the first release, so versions and updates
-  # work right after init.
+  "$BIN" instance check --state-dir "$STATE" || die "instance check failed after init"
   if runner_present; then
     run_runner adopt >/dev/null || die "could not record the bundled release"
   fi
-
-  print_init_summary "initialized"
-}
+  publish_ready_state "$stage" "$dest"
+  rm -- "$workspace/install"
+  rmdir -- "$workspace"
+  export FORMALYS_HOME=$dest
+  bind_state_paths
+  print_init_summary
+  if (( SETUP_CODE && ! PRIVATE_SETUP )) && [[ -n $init_out ]]; then
+    printf 'setup code: %s\n' "$init_out"
+  fi
+)
 
 require_initialized() {
   is_complete_init || die "not initialized; run init first"
-  [[ -f $CA_CRT ]] || die "public CA certificate is missing"
-  if ca_private_leftovers; then
-    die "leftover CA private material is present"
+}
+
+read_pidfile() {
+  [[ -f $PID_FILE ]] || return 1
+  local pid
+  pid=$(tr -d '[:space:]' <"$PID_FILE")
+  [[ $pid =~ ^[1-9][0-9]*$ ]] || return 1
+  printf '%s\n' "$pid"
+}
+
+proc_alive() {
+  python3 - "$1" <<'PY'
+import os, sys
+sys.exit(0 if os.path.exists("/proc/%s" % sys.argv[1]) else 1)
+PY
+}
+
+owned_supervisor_matches() {
+  python3 - "$1" "$(id -u)" "${2:-}" "${3:-}" "${4:-}" "${5:-}" <<'PY'
+import os, sys
+pid, expect_uid, expect_start, expect_runner, expect_state, expect_instance = sys.argv[1:]
+base = "/proc/%s" % pid
+try:
+    with open("%s/stat" % base, "r", encoding="utf-8") as fh:
+        data = fh.read()
+    fields = data[data.rfind(")") + 2 :].split()
+    starttime = fields[19]
+    uid = None
+    with open("%s/status" % base, "r", encoding="utf-8") as fh:
+        for line in fh:
+            if line.startswith("Uid:"):
+                uid = line.split()[1]
+                break
+    with open("%s/cmdline" % base, "rb") as fh:
+        args = [a.decode("utf-8", "surrogateescape") for a in fh.read().split(b"\0") if a]
+except (FileNotFoundError, ProcessLookupError, IndexError, PermissionError, OSError):
+    sys.exit(1)
+if uid != expect_uid:
+    sys.exit(1)
+if expect_start and starttime != expect_start:
+    sys.exit(1)
+if expect_runner and expect_runner not in args:
+    sys.exit(1)
+if not args or args[-1] not in ("start-native", "serve", "supervise"):
+    sys.exit(1)
+if expect_state:
+    try:
+        idx = args.index("--state")
+        got = os.path.abspath(args[idx + 1])
+    except (ValueError, IndexError):
+        sys.exit(1)
+    if got != os.path.abspath(expect_state):
+        sys.exit(1)
+if expect_instance:
+    try:
+        idx = args.index("--instance")
+        got = args[idx + 1]
+    except (ValueError, IndexError):
+        sys.exit(1)
+    if got != expect_instance:
+        sys.exit(1)
+print(starttime)
+PY
+}
+
+owned_server_matches() {
+  python3 - "$1" "$(id -u)" "${2:-}" "${3:-}" <<'PY'
+import os, sys
+pid, expect_uid, expect_start, expect_state = sys.argv[1:]
+base = "/proc/%s" % pid
+try:
+    with open("%s/stat" % base, "r", encoding="utf-8") as fh:
+        data = fh.read()
+    fields = data[data.rfind(")") + 2 :].split()
+    starttime = fields[19]
+    uid = None
+    with open("%s/status" % base, "r", encoding="utf-8") as fh:
+        for line in fh:
+            if line.startswith("Uid:"):
+                uid = line.split()[1]
+                break
+    with open("%s/cmdline" % base, "rb") as fh:
+        args = [a.decode("utf-8", "surrogateescape") for a in fh.read().split(b"\0") if a]
+except (FileNotFoundError, ProcessLookupError, IndexError, PermissionError, OSError):
+    sys.exit(1)
+if uid != expect_uid:
+    sys.exit(1)
+if expect_start and starttime != expect_start:
+    sys.exit(1)
+if len(args) < 4 or args[1] != "instance" or args[2] != "serve":
+    sys.exit(1)
+try:
+    idx = args.index("--state-dir")
+    got = os.path.abspath(args[idx + 1])
+except (ValueError, IndexError):
+    sys.exit(1)
+if expect_state and got != os.path.abspath(expect_state):
+    sys.exit(1)
+print(starttime)
+PY
+}
+
+current_exe() {
+  if runner_present; then
+    python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$RUNNER"
+  else
+    python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$BIN"
   fi
 }
 
-start_detached() {
-  local pass_listen=0
-  if pass_listen_flag; then
-    pass_listen=1
+load_run_identity() {
+  RUN_PID=""
+  RUN_STARTTIME=""
+  RUN_EXE=""
+  RUN_PID=$(read_pidfile) || return 1
+  [[ -f $STARTTIME_FILE && -f $EXE_FILE ]] || return 1
+  RUN_STARTTIME=$(tr -d '[:space:]' <"$STARTTIME_FILE")
+  RUN_EXE=$(tr -d '\n' <"$EXE_FILE")
+  [[ -n $RUN_STARTTIME && -n $RUN_EXE ]] || return 1
+}
+
+identity_matches() {
+  local pid=$1 start=$2 exe=$3
+  if runner_present; then
+    owned_supervisor_matches "$pid" "$start" "$exe" "$STATE" "$INSTANCE" >/dev/null
+  else
+    owned_server_matches "$pid" "$start" "$STATE" >/dev/null
   fi
-  python3 - "$BIN" "$DB" "$INSTANCE" "$ENV_NAME" "$ORIGIN" "$MODE" "$LISTEN" "$pass_listen" "$SERVER_CRT" "$SERVER_KEY" "$LOG_FILE" <<'PY'
+}
+
+verified_running_pid() {
+  load_run_identity || return 1
+  identity_matches "$RUN_PID" "$RUN_STARTTIME" "$RUN_EXE" || return 1
+  printf '%s\n' "$RUN_PID"
+}
+
+clear_run_files() {
+  rm -f "$PID_FILE" "$STARTTIME_FILE" "$EXE_FILE" "$DB_FILE" "$KIT_FILE" "$INSTANCE_FILE"
+}
+
+https_context() {
+  local resolve_port=${ORIGIN_PORT:-443}
+  if [[ $LISTEN_PORT != "$resolve_port" ]]; then
+    curl --silent --show-error --fail \
+      --proto '=https' \
+      --resolve "${HOST}:${resolve_port}:${LISTEN_HOST}" \
+      --connect-to "${HOST}:${resolve_port}:${LISTEN_HOST}:${LISTEN_PORT}" \
+      --noproxy '*' \
+      --cacert "$CA_CRT" \
+      --connect-timeout 2 \
+      --max-time 5 \
+      "${ORIGIN}/api/context"
+  else
+    curl --silent --show-error --fail \
+      --proto '=https' \
+      --resolve "${HOST}:${resolve_port}:${LISTEN_HOST}" \
+      --noproxy '*' \
+      --cacert "$CA_CRT" \
+      --connect-timeout 2 \
+      --max-time 5 \
+      "${ORIGIN}/api/context"
+  fi
+}
+
+server_context() { https_context; }
+
+context_matches() {
+  python3 -c '
+import json,sys
+got=json.load(sys.stdin)
+want={"env":sys.argv[2],"instance":sys.argv[3],"origin":sys.argv[1]}
+sys.exit(0 if got==want else 1)
+' "$ORIGIN" "$ENV_NAME" "$INSTANCE"
+}
+
+wait_for_ready() {
+  local i
+  for i in $(seq 1 40); do
+    if server_context 2>/dev/null | context_matches; then
+      return 0
+    fi
+    sleep 0.25
+  done
+  return 1
+}
+
+port_listener() {
+  python3 - "$LISTEN_HOST" "$LISTEN_PORT" <<'PY'
+import ipaddress, socket, sys
+host, port = sys.argv[1], int(sys.argv[2])
+family = socket.AF_INET6 if ipaddress.ip_address(host).version == 6 else socket.AF_INET
+s = socket.socket(family, socket.SOCK_STREAM)
+try:
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind((host, port))
+except OSError:
+    sys.exit(0)
+else:
+    sys.exit(1)
+finally:
+    s.close()
+PY
+}
+
+start_detached() {
+  # Trusted-proxy settings are built only by formalys-runner.py. Refuse rather than drop them.
+  if [[ -n ${FORMALYS_TRUSTED_PROXY:-} || -n ${FORMALYS_CLIENT_ADDRESS_HEADER:-} ]]; then
+    die "trusted proxy settings need formalys-runner.py beside formalys-home"
+  fi
+  python3 - "$BIN" "$STATE" "$LISTEN" "$SERVER_CRT" "$SERVER_KEY" "$LOG_FILE" <<'PY'
 import os, sys
-binary, db, instance, env, origin, mode, listen, pass_listen, cert, key, log = sys.argv[1:]
+binary, state, listen, cert, key, log = sys.argv[1:]
 r, w = os.pipe()
 pid = os.fork()
 if pid > 0:
@@ -985,26 +1039,21 @@ for fd in range(3, min(int(maxfd), 1024)):
         os.close(fd)
     except OSError:
         pass
-if mode == "proxy":
-    args = [binary, "serve-proxy", db, instance, env, origin]
-else:
-    args = [binary, "serve", db, instance, env, origin, cert, key]
-if pass_listen == "1":
-    args.extend(["--listen", listen])
+args = [binary, "instance", "serve", "--state-dir", state, "--listen", listen]
+args.extend(["--tls-cert", cert, "--tls-key", key])
 os.execv(binary, args)
 PY
 }
 
 record_run_identity() {
   local pid=$1
-  local start="" exe db i
+  local start="" exe i
   exe=$(current_exe)
-  db=$(current_db)
   for i in $(seq 1 40); do
     if runner_present; then
-      start=$(owned_supervisor_matches "$pid" "" "$exe" "$STATE" "$KIT_DIR" "$INSTANCE") || start=""
+      start=$(owned_supervisor_matches "$pid" "" "$exe" "$STATE" "$INSTANCE") || start=""
     else
-      start=$(owned_server_matches "$pid" "" "$exe" "$db") || start=""
+      start=$(owned_server_matches "$pid" "" "$STATE") || start=""
     fi
     [[ -n $start ]] && break
     sleep 0.05
@@ -1013,7 +1062,7 @@ record_run_identity() {
   printf '%s\n' "$pid" >"$PID_FILE"
   printf '%s\n' "$start" >"$STARTTIME_FILE"
   printf '%s\n' "$exe" >"$EXE_FILE"
-  printf '%s\n' "$db" >"$DB_FILE"
+  printf '%s\n' "$DB" >"$DB_FILE"
   printf '%s\n' "$KIT_DIR" >"$KIT_FILE"
   printf '%s\n' "$INSTANCE" >"$INSTANCE_FILE"
   chmod 600 "$PID_FILE" "$STARTTIME_FILE" "$EXE_FILE" "$DB_FILE" "$KIT_FILE" "$INSTANCE_FILE"
@@ -1022,7 +1071,17 @@ record_run_identity() {
 cmd_start() {
   require_linux_x86_64
   require_tools
-  with_lock
+  bind_state_paths
+  if ! try_lock; then
+    require_initialized
+    load_stored_runtime
+    if pid=$(verified_running_pid) && server_context 2>/dev/null | context_matches; then
+      printf 'already running pid %s\n' "$pid"
+      printf 'origin: %s\n' "$ORIGIN"
+      return 0
+    fi
+    die "state directory is locked"
+  fi
   require_initialized
   load_stored_runtime
   ensure_private_dir "$RUN_DIR"
@@ -1035,17 +1094,13 @@ cmd_start() {
       printf 'origin: %s\n' "$ORIGIN"
       return 0
     fi
-    if [[ $MODE == proxy ]]; then
-      die "recorded process is running but proxy context check failed"
-    fi
-    die "recorded process is running but HTTPS context check failed"
+    die "recorded process is running but context check failed"
   fi
 
   if [[ -f $PID_FILE ]]; then
-    if load_run_identity && identity_matches "$RUN_PID" "$RUN_STARTTIME" "$RUN_EXE" "$RUN_DB"; then
+    if load_run_identity && identity_matches "$RUN_PID" "$RUN_STARTTIME" "$RUN_EXE"; then
       die "recorded process is running but could not be confirmed"
     fi
-    # Stale pid file after reboot or crash: do not signal anyone.
     if pid=$(read_pidfile) && proc_alive "$pid"; then
       die "pid file points at a live process that is not the owned Formalys server"
     fi
@@ -1057,8 +1112,11 @@ cmd_start() {
   fi
 
   if port_listener; then
-    die "$(listen_busy_message)"
+    die "${LISTEN_HTTP} is already in use; another instance may use it"
   fi
+
+  # P1 instance serve takes instance.lock in the child process.
+  exec 9>&-
 
   : >>"$LOG_FILE"
   chmod 600 "$LOG_FILE"
@@ -1075,13 +1133,10 @@ cmd_start() {
   record_run_identity "$pid"
 
   if ! wait_for_ready; then
-    if identity_matches "$pid" "$(tr -d '[:space:]' <"$STARTTIME_FILE")" "$(current_exe)" "$(current_db)"; then
+    if identity_matches "$pid" "$(tr -d '[:space:]' <"$STARTTIME_FILE")" "$(current_exe)"; then
       kill -TERM "$pid" 2>/dev/null || true
     fi
-    if [[ $MODE == proxy ]]; then
-      die "server started but proxy /api/context did not become ready"
-    fi
-    die "server started but verified HTTPS /api/context did not become ready"
+    die "server started but /api/context did not become ready"
   fi
 
   printf 'running pid %s\n' "$pid"
@@ -1099,6 +1154,7 @@ cmd_serve() {
   require_linux_x86_64
   require_tools
   require_runner
+  bind_state_paths
   with_lock
   require_initialized
   load_stored_runtime
@@ -1106,8 +1162,6 @@ cmd_serve() {
   ensure_private_dir "$LOG_DIR"
   : >>"$LOG_FILE"
   chmod 600 "$LOG_FILE"
-  # Replace this shell so Compose SIGTERM reaches the runner, which forwards
-  # it to the child and keeps the service lease for the child lifetime.
   exec 9>&-
   exec python3 -I "$RUNNER" \
     --kit "$KIT_DIR" \
@@ -1116,9 +1170,7 @@ cmd_serve() {
     --instance "$INSTANCE" \
     --env "$ENV_NAME" \
     --origin "$ORIGIN" \
-    --mode "$MODE" \
     --listen "$LISTEN" \
-    --listen-http "$LISTEN_HTTP" \
     --listen-host "$LISTEN_HOST" \
     --listen-port "$LISTEN_PORT" \
     --host "$HOST" \
@@ -1135,42 +1187,43 @@ cmd_serve() {
 cmd_status() {
   require_linux_x86_64
   require_tools
+  bind_state_paths
   if [[ ! -d $STATE ]]; then
     printf 'stopped\n'
     printf 'not initialized\n'
     return 1
   fi
-  with_lock
+  if ! try_lock; then
+    if ! is_complete_init; then
+      printf 'stopped\n'
+      printf 'not initialized\n'
+      return 1
+    fi
+    load_stored_runtime
+    local pid body
+    if pid=$(verified_running_pid); then
+      body=$(server_context) || die "running pid ${pid} but /api/context failed"
+      printf '%s\n' "$body" | context_matches || die "/api/context did not match this instance"
+      printf 'running pid %s\n' "$pid"
+      printf '%s\n' "$body"
+      return 0
+    fi
+    die "state directory is locked"
+  fi
   if ! is_complete_init; then
     printf 'stopped\n'
     printf 'not initialized\n'
     return 1
   fi
   load_stored_runtime
-
   local pid body
   if pid=$(verified_running_pid); then
-    if [[ $MODE == proxy ]]; then
-      body=$(server_context) || die "running pid ${pid} but proxy /api/context failed"
-      printf '%s\n' "$body" | context_matches || die "proxy /api/context did not match this instance"
-    else
-      body=$(server_context) || die "running pid ${pid} but verified HTTPS /api/context failed"
-      printf '%s\n' "$body" | context_matches || die "HTTPS /api/context did not match this instance"
-    fi
+    body=$(server_context) || die "running pid ${pid} but /api/context failed"
+    printf '%s\n' "$body" | context_matches || die "/api/context did not match this instance"
     printf 'running pid %s\n' "$pid"
     printf '%s\n' "$body"
-    if runner_present && [[ -f ${STATE}/current.json ]]; then
-      python3 -I - "$STATE/current.json" <<'PY'
-import json, sys
-with open(sys.argv[1], encoding="utf-8") as fh:
-    cur = json.load(fh)
-print("app: %s" % cur.get("current"))
-print("runner: 0.32.0")
-PY
-    fi
     return 0
   fi
-
   printf 'stopped\n'
   return 1
 }
@@ -1191,23 +1244,20 @@ wait_for_exit() {
 cmd_stop() {
   require_linux_x86_64
   require_tools
+  bind_state_paths
   if [[ ! -d $STATE ]]; then
     printf 'already stopped\n'
     return 0
   fi
-  with_lock
+  try_lock || true
   if is_complete_init; then
     load_stored_runtime
   else
-    ORIGIN=$DEFAULT_ORIGIN
-    MODE=$DEFAULT_MODE
-    LISTEN=$DEFAULT_LISTEN
-    INSTANCE=$DEFAULT_INSTANCE
-    ENV_NAME=$DEFAULT_ENV
-    apply_origin_listen
+    printf 'already stopped\n'
+    return 0
   fi
 
-  local pid start exe db
+  local pid start exe
   if ! load_run_identity; then
     if port_listener && is_complete_init; then
       die "no owned pid record, but ${LISTEN_HTTP} is in use"
@@ -1220,7 +1270,6 @@ cmd_stop() {
   pid=$RUN_PID
   start=$RUN_STARTTIME
   exe=$RUN_EXE
-  db=$RUN_DB
 
   if ! proc_alive "$pid"; then
     clear_run_files
@@ -1228,15 +1277,13 @@ cmd_stop() {
     return 0
   fi
 
-  identity_matches "$pid" "$start" "$exe" "$db" \
-    || die "refusing to signal pid ${pid}: owned PID, start time, executable or database did not match"
+  identity_matches "$pid" "$start" "$exe" \
+    || die "refusing to signal pid ${pid}: owned PID, start time or executable did not match"
 
   kill -TERM "$pid" || die "failed to signal owned pid ${pid}"
-  # Never wait for supervisor exit while holding the control lock.
   exec 9>&-
-  # Up to 90 seconds: a running update finishes before the supervisor stops.
   if ! wait_for_exit "$pid" 360; then
-    identity_matches "$pid" "$start" "$exe" "$db" \
+    identity_matches "$pid" "$start" "$exe" \
       || die "pid ${pid} changed identity before a second signal"
     kill -KILL "$pid" || die "failed to kill owned pid ${pid}"
     wait_for_exit "$pid" || die "owned pid ${pid} did not exit"
@@ -1244,55 +1291,8 @@ cmd_stop() {
   if runner_present; then
     run_runner recover-orphan >/dev/null || true
   fi
-
   clear_run_files
   printf 'stopped\n'
-}
-
-copy_if_present() {
-  local src=$1 dest=$2
-  [[ -e $src ]] || return 0
-  cp -p "$src" "$dest"
-  chmod 600 "$dest"
-}
-
-cmd_backup() {
-  require_linux_x86_64
-  require_tools
-  with_lock
-  require_initialized
-  load_stored_runtime
-
-  if verified_running_pid >/dev/null; then
-    die "refusing backup while the server is running; stop it first"
-  fi
-  if load_run_identity && proc_alive "$RUN_PID"; then
-    die "refusing backup: pid file still points at a live process"
-  fi
-  if port_listener; then
-    die "refusing backup: ${LISTEN_HTTP} is still in use"
-  fi
-  with_service_lease
-  require_idle_update
-
-  ensure_private_dir "$BACKUP_DIR"
-  local stamp dest
-  stamp=$(date -u +%Y%m%dT%H%M%SZ)
-  dest="${BACKUP_DIR}/formalys-${stamp}"
-  [[ ! -e $dest ]] || dest="${dest}-$$"
-  mkdir "$dest"
-  chmod 700 "$dest"
-  copy_if_present "$DB" "${dest}/formalys.db"
-  copy_if_present "${DB}-journal" "${dest}/formalys.db-journal"
-  copy_if_present "${DB}-wal" "${dest}/formalys.db-wal"
-  copy_if_present "${DB}-shm" "${dest}/formalys.db-shm"
-  printf 'backup: %s\n' "$dest"
-}
-
-require_backup_name() {
-  local LC_ALL=C
-  [[ $1 =~ ^formalys-[0-9]{8}T[0-9]{6}Z(-[0-9]+)?$ ]] \
-    || die "invalid backup name; expected formalys-YYYYMMDDTHHMMSSZ[-digits]"
 }
 
 require_stopped() {
@@ -1318,198 +1318,341 @@ with_service_lease() {
 }
 
 require_idle_update() {
-  if runner_present && [[ -f ${STATE}/current.json ]]; then
+  if runner_present && [[ -f ${STATE}/releases/current.json ]]; then
     run_runner require-idle || exit 1
   fi
 }
 
-# Checks a private copy of one offline backup; "recover" also publishes a new
-# cleaned copy. The backup and the live database are never opened for writing.
-# Messages stay generic so that no stored value or key material is printed.
-recovery() {
-  python3 -I - "$1" "$2" "$STATE" "$BIN" "$INSTANCE" "$ENV_NAME" "$ORIGIN" \
-    "$DESIGNER_USER" "$DESIGNER_ROLE" "$DESIGNER_APP" <<'PY'
-import hashlib, json, os, re, shutil, signal, sqlite3, stat, subprocess, sys, tempfile
+cmd_backup() {
+  require_linux_x86_64
+  require_tools
+  bind_state_paths
+  try_lock || die "refusing while the server is running; stop it first"
+  require_initialized
+  load_stored_runtime
+  require_stopped
+  with_service_lease
+  require_idle_update
 
-mode, name, state, binary, instance, env, origin, user, role, app = sys.argv[1:]
-DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+  ensure_private_dir "$BACKUP_DIR"
+  local stamp dest
+  stamp=$(date -u +%Y%m%dT%H%M%SZ)
+  dest="${BACKUP_DIR}/formalys-${stamp}"
+  [[ ! -e $dest ]] || dest="${dest}-$$"
+  recovery backup "$dest"
+  printf 'backup: %s\n' "$dest"
+}
+
+require_backup_name() {
+  local LC_ALL=C
+  [[ $1 =~ ^formalys-[0-9]{8}T[0-9]{6}Z(-[0-9]+)?$ ]] \
+    || die "invalid backup name; expected formalys-YYYYMMDDTHHMMSSZ[-digits]"
+}
+
+recovery() {
+  python3 -I - "$1" "$2" "$STATE" "$BIN" <<'PY'
+import fcntl, hashlib, json, os, shutil, sqlite3, stat, subprocess, sys, tempfile
+from pathlib import Path, PurePosixPath
+
+mode, name, state, binary = sys.argv[1:]
+state = Path(state)
+required = {"web.db", "config", "instance.json"}
 
 
 class Refused(Exception):
     pass
 
 
-def interrupted(signum, frame):
-    raise Refused("interrupted")
+def secret_name(name):
+    lower = name.lower()
+    reserved = {"encryption.key", "oidc-secret", "oidc-secret.tmp", "provider-secret", "secrets"}
+    return lower in reserved or lower.endswith(".secret") or "client-secret" in lower or "client_secret" in lower
 
 
-def open_at(path, flags, parent, what):
+def open_private(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    stream = os.fdopen(fd, "rb")
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1:
+        stream.close()
+        raise Refused("backup files and keys must be private regular files")
+    return stream
+
+
+def read(path):
+    with open_private(path) as stream:
+        return stream.read()
+
+
+def read_key_file(path):
+    # An imported key may be 0600 (a copy) or 0400 (made read-only for transfer).
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) not in (0o400, 0o600) or info.st_nlink != 1:
+            raise Refused("key file must be a regular file with mode 0400 or 0600")
+        return stream.read()
+
+
+def replace_restore_key(target, raw):
+    # A wrong import must be replaceable, so the imported key is swapped
+    # atomically. This is refused once an instance exists or a restore holds the
+    # imported key's lock. Restore holds that lock from before it reads the key
+    # until it removes the file.
+    if os.path.islink(state) or (os.path.lexists(state) and (not state.is_dir() or any(state.iterdir()))):
+        raise Refused("an instance already exists here; key-import needs an empty restore destination")
+    holder = None
+    if os.path.lexists(target):
+        holder = os.open(target, os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(holder)
+            raise Refused("a restore is in progress; the imported key cannot be replaced now")
+    scratch_fd, scratch = tempfile.mkstemp(prefix=target.name + ".", suffix=".tmp", dir=target.parent)
     try:
-        return os.open(path, flags, dir_fd=parent)
-    except OSError:
-        raise Refused(what + " is missing, a symlink or the wrong type") from None
+        with os.fdopen(scratch_fd, "wb") as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(scratch, target)
+    except BaseException:
+        if os.path.lexists(scratch):
+            os.unlink(scratch)
+        raise
+    finally:
+        if holder is not None:
+            os.close(holder)
+    sync(target.parent)
 
 
-def regular(path, parent, what):
-    fd = open_at(path, FILE, parent, what)
-    if not stat.S_ISREG(os.fstat(fd).st_mode):
-        raise Refused(what + " is not a regular file")
-    return os.fdopen(fd, "rb")
+def sha256(path):
+    digest = hashlib.sha256()
+    with open_private(path) as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
-def connect(path, how):
-    db = sqlite3.connect(f"file:{path}?mode={how}", uri=True, isolation_level=None)
-    db.execute("PRAGMA trusted_schema=OFF")
-    db.execute("PRAGMA temp_store=MEMORY")
-    return db
+def copy(src, dest):
+    dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with open_private(src) as source, dest.open("xb") as target:
+        shutil.copyfileobj(source, target)
+        target.flush()
+        os.fsync(target.fileno())
 
 
-def schema(db):
-    rows = db.execute("SELECT type,name,tbl_name,sql FROM sqlite_master")
-    return sorted((t, n, on, " ".join((sql or "").split())) for t, n, on, sql in rows)
+def directory(path):
+    if not stat.S_ISDIR(path.lstat().st_mode) or stat.S_IMODE(path.lstat().st_mode) != 0o700:
+        raise Refused("backup directories must be private directories")
 
 
-def copy_backup(state_fd, target):
-    backups = open_at("backups", DIR, state_fd, "backup directory")
-    source = open_at(name, DIR, backups, "backup")
-    if os.listdir(source) != ["formalys.db"]:
-        raise Refused("backup must hold only formalys.db (clean offline copy)")
-    with regular("formalys.db", source, "backup database") as src:
-        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "wb") as out:
-            shutil.copyfileobj(src, out)
+def attachments(root, exclude_secrets=False):
+    directory(root)
+    for path in sorted(root.iterdir()):
+        if secret_name(path.name):
+            if exclude_secrets:
+                continue
+            raise Refused("backup contains a secret file or directory")
+        if "\\" in path.name or any(ord(char) < 32 for char in path.name):
+            raise Refused("backup attachment name is invalid")
+        if stat.S_ISDIR(path.lstat().st_mode):
+            yield from attachments(path, exclude_secrets)
+        else:
+            yield path
 
 
-def verify(state_fd, copy, reference):
-    with regular("alice-designer.key", state_fd, "designer key file") as fh:
-        key = fh.read(256).strip()
-    if not re.fullmatch(rb"[0-9a-f]{64}", key):
-        raise Refused("designer key file is invalid")
+def payload(root):
+    directory(root)
+    top = {path.name for path in root.iterdir()}
+    if not required | {"manifest.json"} <= top or top - required - {"manifest.json", "files"}:
+        raise Refused("backup payload is incomplete or has unexpected files")
+    paths = set(required)
+    if "files" in top:
+        paths.update(path.relative_to(root).as_posix() for path in attachments(root / "files"))
+    return paths
 
-    # The expected schema is whatever the sibling binary creates today.
-    made = subprocess.run(
-        [binary, "init", reference, instance, env, origin],
+
+def key_id():
+    identifier = read(state / "encryption.key-id").decode().strip()
+    if sha256(state / "encryption.key")[:16] != identifier:
+        raise Refused("encryption key ID does not match the key")
+    return identifier
+
+
+def identity(root):
+    config = {}
+    for line in read(root / "config").decode().splitlines():
+        key, value = line.split("=", 1)
+        if key in config or not value:
+            raise Refused("backup configuration is invalid")
+        config[key] = value
+    marker = json.loads(read(root / "instance.json"))
+    fields = ("instance", "env", "origin")
+    expected = tuple(config[key] for key in fields)
+    if marker.get("schema") != 11 or tuple(marker.get(key) for key in fields) != expected:
+        raise Refused("backup configuration and instance marker disagree")
+    uri = (root / "web.db").absolute().as_uri() + "?mode=ro&immutable=1"
+    with sqlite3.connect(uri, uri=True) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        if db.execute("PRAGMA user_version").fetchone() != (11,):
+            raise Refused("database is not schema version 11")
+        if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+            raise Refused("database failed the integrity check")
+        if db.execute("SELECT id,instance,env,origin FROM web_identity").fetchall() != [(1, *expected)]:
+            raise Refused("database identity does not match the backup configuration")
+    return dict(zip(fields, expected))
+
+
+def metadata(root, identifier):
+    return {
+        "format": 1, "schema": 11, **identity(root), "key_id": identifier,
+        "encryption_key": "excluded", "provider_secret_files": "excluded",
+    }
+
+
+def verify(root, identifier):
+    paths = payload(root)
+    manifest = json.loads(read(root / "manifest.json"))
+    recorded = {}
+    for entry in manifest.pop("files"):
+        rel = entry["path"]
+        path = PurePosixPath(rel)
+        if (path.is_absolute() or path.as_posix() != rel or ".." in path.parts
+                or rel not in paths or rel in recorded):
+            raise Refused("backup manifest contains an invalid or duplicate path")
+        recorded[rel] = entry["sha256"]
+    if recorded.keys() != paths:
+        raise Refused("backup manifest does not describe every payload file")
+    for rel, digest in recorded.items():
+        if sha256(root / rel) != digest:
+            raise Refused("backup file checksum mismatch")
+    if manifest != metadata(root, identifier):
+        raise Refused("backup manifest, key ID and instance identity disagree")
+    check = subprocess.run(
+        [binary, "instance", "check", "--state-dir", str(root)],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        timeout=30,
     )
-    if made.returncode != 0:
-        raise Refused("could not build the reference schema")
-    ref = connect(reference, "ro")
-    expected = schema(ref)
-    version = ref.execute("PRAGMA user_version").fetchone()
-    ref.close()
-
-    db = connect(copy, "ro")
-    schema_n = version[0] if version else None
-    if db.execute("PRAGMA user_version").fetchone() != version:
-        raise Refused(f"database is not schema version {schema_n}")
-    if schema(db) != expected:
-        raise Refused(f"database tables do not match schema version {schema_n}")
-    if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
-        raise Refused("database failed the integrity check")
-    if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
-        raise Refused("database failed the foreign key check")
-    identity = db.execute("SELECT id,instance,env,origin FROM web_identity").fetchall()
-    if len(identity) != 1 or identity[0][:3] != (1, instance, env):
-        raise Refused("database belongs to a different instance")
-    if identity[0][3] != origin:
-        # A backup taken before move-origin keeps its old origin.
-        print(
-            f"note: backup origin {identity[0][3]!r} differs from the current origin {origin};"
-            " run formalys-web origin-move on a recovered copy before serving it",
-            file=sys.stderr,
-        )
-    found = db.execute(
-        "SELECT role,app,digest FROM principals WHERE user=?", (user,)
-    ).fetchall()
-    if found != [(role, app, hashlib.sha256(key).digest())]:
-        raise Refused("designer account does not match this home's key")
-    for form_app, body in db.execute("SELECT app,body FROM forms").fetchall():
-        latest = db.execute(
-            "SELECT revision,body FROM form_history WHERE app=?"
-            " ORDER BY revision DESC LIMIT 1",
-            (form_app,),
-        ).fetchone()
-        form = json.loads(body)
-        if latest is None or latest[0] != form["revision"] or json.loads(latest[1]) != form:
-            raise Refused("form history does not match the current forms")
-    db.close()
+    if check.returncode:
+        raise Refused("instance check refused this backup")
+    return paths
 
 
-def private_dir(path, parent):
+def write_manifest(root, paths, identifier):
+    manifest = metadata(root, identifier)
+    manifest["files"] = [{"path": rel, "sha256": sha256(root / rel)} for rel in sorted(paths)]
+    with (root / "manifest.json").open("x") as stream:
+        json.dump(manifest, stream, separators=(",", ":"), sort_keys=True)
+        stream.write("\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def sync(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     try:
-        os.mkdir(path, 0o700, dir_fd=parent)
-        os.fsync(parent)
-    except FileExistsError:
-        pass
-    fd = open_at(path, DIR, parent, "recovery directory")
-    os.fchmod(fd, 0o700)
-    return fd
-
-
-def exists(path, parent):
-    try:
-        os.stat(path, dir_fd=parent, follow_symlinks=False)
-    except FileNotFoundError:
-        return False
-    return True
-
-
-def publish(state_fd, scratch, copy):
-    db = connect(copy, "rw")
-    db.execute("PRAGMA foreign_keys=ON")
-    db.execute("BEGIN IMMEDIATE")
-    db.execute("DELETE FROM sessions")
-    db.execute("DELETE FROM import_previews")
-    if db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='change_previews'"
-    ).fetchone():
-        db.execute("DELETE FROM change_previews")
-    db.execute("COMMIT")
-    # Rebuild the file so deleted session and preview bytes do not remain.
-    db.execute("VACUUM")
-    db.close()
-
-    staged = os.path.join(scratch, "publish")
-    os.mkdir(staged, 0o700)
-    result = os.path.join(staged, "formalys.db")
-    os.rename(copy, result)
-    os.chmod(result, 0o600)
-    for path in (result, staged):
-        fd = os.open(path, os.O_RDONLY)
         os.fsync(fd)
+    finally:
         os.close(fd)
 
-    recovered = private_dir("recovered", state_fd)
-    # The launcher lock is held, and the whole directory appears in one rename.
-    if exists(name, recovered):
-        raise Refused("recovered copy already exists; refusing to overwrite")
-    os.rename(staged, name, dst_dir_fd=recovered)
-    os.fsync(recovered)
+
+def publish(root, target):
+    for directory_path, _, _ in os.walk(root, topdown=False):
+        sync(directory_path)
+    if os.path.lexists(target):
+        raise Refused("destination already exists")
+    os.rename(root, target)
+    sync(target.parent)
+    sync(target.parent.parent)
+
+
+def sanitize(root):
+    with sqlite3.connect(root / "web.db") as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("DELETE FROM FW_Session")
+        db.execute("DELETE FROM FW_OidcLogin")
+        db.execute("DELETE FROM FW_LinkIntent")
+        db.execute("UPDATE FW_PendingSetup SET setup_hash=NULL, setup_expires_at=NULL, setup_failures=0")
+        db.execute("UPDATE FW_AuthConfig SET access_enabled=0, oidc_enabled=0")
+        db.commit()
+        db.execute("VACUUM")
+    sync(root / "web.db")
 
 
 def main():
     os.umask(0o077)
-    for signum in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
-        signal.signal(signum, interrupted)
-    state_fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY)
-    scratch = tempfile.mkdtemp(prefix="recovery-tmp-", dir=state)
-    try:
-        copy = os.path.join(scratch, "formalys.db")
-        copy_backup(state_fd, copy)
-        verify(state_fd, copy, os.path.join(scratch, "reference.db"))
-        if mode == "recover":
-            publish(state_fd, scratch, copy)
-    finally:
-        shutil.rmtree(scratch, ignore_errors=True)
+    if mode == "key-import":
+        source = Path(name)
+        target = state.with_name(state.name + ".restore-key")
+        raw = read_key_file(source)
+        if len(raw) != 32:
+            raise Refused("encryption key must be 32 bytes")
+        replace_restore_key(target, raw)
+        print("encryption key ID: %s" % hashlib.sha256(raw).hexdigest()[:16])
+        return
+
+    if mode == "key-export":
+        key_id()
+        copy(state / "encryption.key", Path(name))
+        return
+
+    identifier = key_id()
+    if mode == "restore":
+        source = Path(name)
+        paths = verify(source, identifier)
+        with tempfile.TemporaryDirectory(prefix=".verify-", dir=state) as scratch:
+            root = Path(scratch)
+            for rel in paths | {"manifest.json"}:
+                copy(source / rel, root / rel)
+            verify(root, identifier)
+            sanitize(root)
+            for rel in required | ({"files"} if (root / "files").exists() else set()):
+                os.rename(root / rel, state / rel)
+        return
+
+    if mode == "backup":
+        dest = Path(name)
+        paths = required | {
+            path.relative_to(state).as_posix() for path in attachments(state / "files", exclude_secrets=True)
+        }
+        if any(os.path.lexists(state / ("web.db" + suffix)) for suffix in ("-journal", "-wal", "-shm")):
+            raise Refused("database has an unfinished transaction; start and stop the instance before backing up")
+        with tempfile.TemporaryDirectory(prefix=".backup-", dir=dest.parent) as scratch:
+            root = Path(scratch) / "set"
+            for rel in paths:
+                copy(state / rel, root / rel)
+            write_manifest(root, paths, identifier)
+            verify(root, identifier)
+            publish(root, dest)
+        return
+
+    source = state / "backups" / name
+    directory(source.parent)
+    paths = verify(source, identifier)
+    if identity(source) != identity(state):
+        raise Refused("backup belongs to a different instance")
+    if mode == "recover":
+        recovered = state / "recovered"
+        recovered.mkdir(mode=0o700, exist_ok=True)
+        directory(recovered)
+        with tempfile.TemporaryDirectory(prefix=".recover-", dir=recovered) as scratch:
+            root = Path(scratch) / "set"
+            for rel in paths | {"manifest.json"}:
+                copy(source / rel, root / rel)
+            verify(root, identifier)
+            sanitize(root)
+            (root / "manifest.json").unlink()
+            write_manifest(root, paths, identifier)
+            publish(root, recovered / name)
 
 
 try:
     main()
 except Refused as why:
-    sys.exit(f"{mode} failed: {why}")
-except Exception:
-    sys.exit(f"{mode} failed: backup is unreadable or corrupt, or storage failed")
+    sys.exit("%s failed: %s" % (mode, why))
+except (OSError, ValueError, KeyError, TypeError, sqlite3.Error, subprocess.SubprocessError):
+    sys.exit("%s failed: backup is unreadable or corrupt, or storage failed" % mode)
 PY
 }
 
@@ -1518,17 +1661,18 @@ cmd_recovery() {
   require_backup_name "$name"
   require_linux_x86_64
   require_tools
+  bind_state_paths
   with_lock
   require_initialized
   load_stored_runtime
   require_stopped
   with_service_lease
   require_idle_update
-
   recovery "$mode" "$name" || exit 1
   if [[ $mode == recover ]]; then
-    printf 'recovered: %s\n' "${STATE}/recovered/${name}/formalys.db"
+    printf 'recovered: %s\n' "${STATE}/recovered/${name}"
     printf 'live database unchanged; nothing was swapped\n'
+    printf 'SSO is off after recovery; provider client secrets were not restored. Sign in with the owner password.\n'
   else
     printf 'verified: %s\n' "$name"
   fi
@@ -1536,51 +1680,44 @@ cmd_recovery() {
 
 cmd_move_origin() {
   local new_origin=$1
-  local old_host
   require_linux_x86_64
   require_tools
+  bind_state_paths
   with_lock
   require_initialized
   MOVE_ORIGIN_TO=$new_origin
   load_stored_runtime
-  [[ ! -e ${STATE}/config.new ]] \
-    || die "an earlier move-origin was interrupted; check the database origin and rename ${STATE}/config.new to ${CONFIG_FILE} if it moved"
   require_stopped
   with_service_lease
   require_idle_update
-
   parse_origin "$new_origin"
-  local new_host=$HOST
-  ORIGIN_PORT=""
-  parse_origin "$ORIGIN"
-  old_host=$HOST
   [[ $new_origin != "$ORIGIN" ]] || die "new origin must differ from the current origin"
-
-  local old_origin=$ORIGIN
   ORIGIN=$new_origin
   apply_origin_listen
-  # Stage the new config first; it replaces the old one only after the
-  # database has moved, so a failure leaves the two in step.
-  write_config "${STATE}/config.new"
-  if ! "$BIN" origin-move "$DB" "$INSTANCE" "$ENV_NAME" "$old_origin" "$new_origin"; then
-    rm -f "${STATE}/config.new"
-    die "formalys-web origin-move failed"
-  fi
-  mv "${STATE}/config.new" "$CONFIG_FILE" \
-    || die "database moved to ${new_origin} but the config was not updated; rename ${STATE}/config.new to ${CONFIG_FILE}"
+  python3 - "$DB" "$READY_FILE" "$ORIGIN" <<'PY'
+import json, os, sqlite3, sys
+from pathlib import Path
 
-  if [[ $MODE == tls && $new_host != "$old_host" ]]; then
-    generate_tls
-    printf 'moved origin to %s\n' "$ORIGIN"
-    printf 'public CA: %s\n' "$CA_CRT"
-    return 0
-  fi
-
+db_path, marker_path, origin = sys.argv[1:]
+marker = Path(marker_path)
+identity = json.loads(marker.read_bytes())
+identity["origin"] = origin
+scratch = marker.with_suffix(".move-origin")
+with scratch.open("w") as writer:
+    json.dump(identity, writer, separators=(",", ":"))
+    writer.flush()
+    os.fsync(writer.fileno())
+with sqlite3.connect(db_path) as db:
+    db.execute("UPDATE web_identity SET origin=? WHERE id=1", (origin,))
+os.replace(scratch, marker)
+PY
+  write_config
   printf 'moved origin to %s\n' "$ORIGIN"
 }
 
 cmd_health() {
-  # Container healthcheck: no lock, no pid checks, just the live context.
+  bind_state_paths
+  require_tools
   require_initialized
   load_stored_runtime
   if runner_present; then
@@ -1589,146 +1726,209 @@ cmd_health() {
   server_context 2>/dev/null | context_matches 2>/dev/null
 }
 
-cmd_versions() {
+cmd_setup_code() {
   require_linux_x86_64
   require_tools
-  require_runner
+  bind_state_paths
   with_lock
   require_initialized
   load_stored_runtime
-  run_runner versions "$@"
+  "$BIN" instance setup-code --state-dir "$STATE"
 }
 
-cmd_update_check() {
+cmd_recover_owner() {
+  local email=$1
   require_linux_x86_64
   require_tools
-  require_runner
-  with_lock
-  require_initialized
-  load_stored_runtime
-  run_runner update-check
-}
-
-cmd_update_fetch() {
-  require_linux_x86_64
-  require_tools
-  require_runner
-  with_lock
-  require_initialized
-  load_stored_runtime
-  run_runner update-fetch "$@"
-}
-
-cmd_update_apply() {
-  local version=$1
-  require_linux_x86_64
-  require_tools
-  require_runner
+  bind_state_paths
   with_lock
   require_initialized
   load_stored_runtime
   require_stopped
-  with_service_lease
-  run_runner update-apply "$version"
+  require_email "$email"
+  # P1 recover-owner takes instance.lock itself.
+  exec 9>&-
+  "$BIN" instance recover-owner --state-dir "$STATE" --owner-email "$email"
 }
 
-cmd_rollback() {
+cmd_key_export() {
   require_linux_x86_64
   require_tools
-  require_runner
+  bind_state_paths
   with_lock
   require_initialized
+  if [[ $# == 0 ]]; then
+    printf 'encryption key ID: %s\n' "$(tr -d '[:space:]' <"$KEY_ID_FILE")"
+    return
+  fi
+  [[ $# == 2 && $1 == --file ]] || die "usage: key-export --file PATH"
+  recovery key-export "$2"
+  printf 'Treat the exported encryption key as a secret. Store and transfer it separately from the backup.\n'
+}
+
+# init, key-import and restore create working paths beside FORMALYS_HOME (${STATE}.installing,
+# ${STATE}.restore-key, .formalys-restore.*). Its parent must be writable by the user who runs
+# this launcher, which is the service user on a server. A path that is only mounted, or whose
+# parent is root-owned, fails later with Permission denied or EXDEV, so refuse it here.
+require_parent_writable() {
+  local parent
+  parent=$(dirname -- "$1")
+  if [[ -e $parent ]]; then
+    [[ -d $parent && -w $parent && -x $parent ]] \
+      || die "the parent directory of FORMALYS_HOME must be writable by this user: $parent. Use a path inside a directory this user owns, such as $parent/home"
+  fi
+}
+
+require_empty_restore_home() {
+  [[ ! -L $STATE ]] || die "restore destination must be a new directory"
+  if [[ -e $STATE ]]; then
+    [[ -d $STATE && -z $(ls -A -- "$STATE") ]] || die "restore destination must be empty"
+  fi
+}
+
+cmd_key_import() {
+  require_tools
+  bind_state_paths
+  require_empty_restore_home
+  require_parent_writable "$STATE"
+  mkdir -p -- "$(dirname -- "$STATE")"
+  recovery key-import "$1"
+  printf 'Encryption key imported for the next restore. The key itself is not printed; keep the key file secret.\n'
+  printf 'Compare the key ID above with the key_id in the backup manifest.json before restoring. Restore refuses a mismatch.\n'
+  printf 'A wrong import can be replaced with key-import again until restore starts.\n'
+}
+
+publish_ready_state() {
+  python3 - "$1" "$2" <<'PYPUBLISH'
+import os, sys
+from pathlib import Path
+
+stage, dest = map(Path, sys.argv[1:])
+for root, dirs, files in os.walk(stage, topdown=False):
+    for path in [*(Path(root) / name for name in files), Path(root)]:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+marker = stage / "ready"
+with marker.open("w") as stream:
+    stream.write("Formalys 1.0\n")
+    stream.flush()
+    os.fsync(stream.fileno())
+directory = os.open(stage, os.O_RDONLY | os.O_DIRECTORY)
+try:
+    os.fsync(directory)
+finally:
+    os.close(directory)
+os.rename(stage, dest)
+fd = os.open(dest.parent, os.O_RDONLY | os.O_DIRECTORY)
+try:
+    os.fsync(fd)
+finally:
+    os.close(fd)
+PYPUBLISH
+}
+
+cmd_restore() (
+  require_linux_x86_64
+  require_tools
+  bind_state_paths
+  require_empty_restore_home
+  require_parent_writable "$STATE"
+  local dest=$STATE source imported stage
+  source=$(abs_path "$1")
+  imported="${dest}.restore-key"
+  [[ -f $imported && ! -L $imported && $(file_mode "$imported") == 600 ]] \
+    || die "import the separate encryption key before restoring"
+  exec 8<"$imported"
+  flock -n -x 8 || die "another restore is in progress"
+  stage=$(mktemp -d "$(dirname -- "$dest")/.formalys-restore.XXXXXX")
+  trap 'rm -rf -- "$stage"' EXIT
+  export FORMALYS_HOME=$stage
+  bind_state_paths
+  install -m 600 -- "$imported" "$KEY_FILE"
+  python3 - "$KEY_FILE" "$KEY_ID_FILE" <<'PYKEY'
+import hashlib, sys
+from pathlib import Path
+key = Path(sys.argv[1]).read_bytes()
+Path(sys.argv[2]).write_text(hashlib.sha256(key).hexdigest()[:16] + "\n")
+PYKEY
+  chmod 600 "$KEY_ID_FILE"
+  recovery restore "$source"
   load_stored_runtime
-  require_stopped
-  with_service_lease
-  run_runner rollback "$@"
-}
+  generate_tls
+  write_config
+  ensure_private_dir "$FILES_DIR"
+  publish_ready_state "$stage" "$dest"
+  rm -- "$imported"
+  printf 'Restored into %s. Existing sessions ended and SSO is off.\n' "$dest"
+  printf 'Trust the new public CA at %s/tls/ca.crt. Stop the source instance, then run formalys-home start on this machine.\n' "$dest"
+)
 
-cmd_update_operator() {
-  require_linux_x86_64
-  require_tools
-  require_runner
-  with_lock
-  require_initialized
-  load_stored_runtime
-  run_runner update-operator "$@"
-}
-
-cmd_key() {
-  require_linux_x86_64
-  require_tools
-  with_lock
-  require_initialized
-  [[ -f $KEY_FILE ]] || die "designer key file is missing"
-  [[ $(file_mode "$KEY_FILE") == 600 ]] || die "designer key file permissions are not 0600"
-  local key
-  key=$(tr -d '[:space:]' <"$KEY_FILE")
-  [[ $key =~ ^[0-9a-f]{64}$ ]] || die "designer key file is invalid"
-  printf '%s\n' "$key"
-}
+# instance serve holds instance.lock, so online update commands use the runner lock.
+cmd_versions() { bind_state_paths; require_runner; require_initialized; load_stored_runtime; run_runner versions "$@"; }
+cmd_update_check() { bind_state_paths; require_runner; require_initialized; load_stored_runtime; run_runner update-check; }
+cmd_update_fetch() { bind_state_paths; require_runner; require_initialized; load_stored_runtime; run_runner update-fetch "$@"; }
+cmd_update_apply() { bind_state_paths; require_runner; with_lock; require_initialized; load_stored_runtime; require_stopped; with_service_lease; run_runner update-apply "$1"; }
+cmd_rollback() { bind_state_paths; require_runner; with_lock; require_initialized; load_stored_runtime; require_stopped; with_service_lease; run_runner rollback "$@"; }
+cmd_update_operator() { bind_state_paths; require_runner; require_initialized; load_stored_runtime; run_runner update-operator "$@"; }
 
 usage() {
   cat <<EOF
-Usage: $(basename "$0") init|start|status|stop|backup|key|health
+Usage: $(basename "$0") init [flags]
+       $(basename "$0") start|serve|status|stop|backup|health|setup-code|key-export
        $(basename "$0") verify-backup NAME
        $(basename "$0") recover NAME
+       $(basename "$0") key-export --file PATH
+       $(basename "$0") key-import PATH
+       $(basename "$0") restore BACKUP
+       $(basename "$0") recover-owner EMAIL
        $(basename "$0") move-origin NEW
        $(basename "$0") versions [--json]
        $(basename "$0") update-check
        $(basename "$0") update-fetch VERSION | --file PATH | --file -
        $(basename "$0") update-apply VERSION
        $(basename "$0") rollback [--restore-backup]
-       $(basename "$0") update-operator grant USER APP | revoke USER APP | list
+       $(basename "$0") update-operator grant|revoke|list
 
-NAME is a backup directory name: formalys-YYYYMMDDTHHMMSSZ[-digits].
-recover writes a new copy under recovered/NAME and never swaps the live database.
-move-origin changes the stored origin while the server is stopped.
-update-apply and rollback require a stopped server and record a pending switch.
-update-operator grants browser update access to a designer principal.
-
-Synthetic instance. Default origin ${DEFAULT_ORIGIN} in TLS mode on IPv4 loopback.
-Set FORMALYS_INSTANCE, FORMALYS_ENV=DEV|UAT|PROD, FORMALYS_ORIGIN,
-FORMALYS_MODE=tls|proxy and FORMALYS_LISTEN at init.
-State directory: \$FORMALYS_HOME, else \$HOME/.local/share/formalys-home
-for instance home, else \$HOME/.local/share/formalys-<instance>
+init asks for instance, environment, origin and owner email, then a password
+or a one-time setup code. Installation never asks for SSO.
+Unattended init uses flags or FORMALYS_* variables and files. There is no
+default name, email or password, and no access key is issued.
+0.32 state is refused before any write.
 EOF
 }
 
 main() {
   local cmd=${1:-}
   case $cmd in
-    init) cmd_init ;;
+    init) shift; cmd_init "$@" ;;
     start) cmd_start ;;
     serve) cmd_serve ;;
     status) cmd_status ;;
     stop) cmd_stop ;;
     backup) cmd_backup ;;
-    key) cmd_key ;;
+    key-export) shift; cmd_key_export "$@" ;;
+    key-import|restore)
+      [[ $# == 2 ]] || { usage >&2; exit 2; }
+      if [[ $cmd == key-import ]]; then cmd_key_import "$2"; else cmd_restore "$2"; fi
+      ;;
+    setup-code) cmd_setup_code ;;
+    recover-owner)
+      [[ $# -eq 2 ]] || { usage >&2; exit 2; }
+      cmd_recover_owner "$2"
+      ;;
     health) cmd_health ;;
-    versions)
-      shift
-      cmd_versions "$@"
-      ;;
-    update-check)
-      [[ $# -eq 1 ]] || { usage >&2; exit 2; }
-      cmd_update_check
-      ;;
-    update-fetch)
-      shift
-      cmd_update_fetch "$@"
-      ;;
+    versions) shift; cmd_versions "$@" ;;
+    update-check) cmd_update_check ;;
+    update-fetch) shift; cmd_update_fetch "$@" ;;
     update-apply)
       [[ $# -eq 2 ]] || { usage >&2; exit 2; }
       cmd_update_apply "$2"
       ;;
-    rollback)
-      shift
-      cmd_rollback "$@"
-      ;;
-    update-operator)
-      shift
-      cmd_update_operator "$@"
-      ;;
+    rollback) shift; cmd_rollback "$@" ;;
+    update-operator) shift; cmd_update_operator "$@" ;;
     verify-backup|recover)
       [[ $# -eq 2 ]] || { usage >&2; exit 2; }
       cmd_recovery "$cmd" "$2"

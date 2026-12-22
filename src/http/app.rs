@@ -9,7 +9,7 @@ use axum::{
 };
 
 pub fn build(state: AppState) -> Router {
-    routes::all()
+    routes::all(state.clone())
         .fallback(|| async { ApiError::not_found() })
         .layer(DefaultBodyLimit::max(limits::SMALL_JSON))
         .layer(middleware::from_fn_with_state(
@@ -35,7 +35,8 @@ async fn boundary(State(state): State<AppState>, req: Request, next: Next) -> Re
         }
     };
     let headers = response.headers_mut();
-    if api {
+    // The font files set their own private lifetime.
+    if api && !headers.contains_key(header::CACHE_CONTROL) {
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
     headers.insert(

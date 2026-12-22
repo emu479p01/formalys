@@ -32,6 +32,9 @@ pub struct Function {
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Program {
+    /// Have the host authorize record initialization before handlers run.
+    #[serde(rename = "authorizeCreate")]
+    pub authorize_create: bool,
     /// `{ name, fields: [{ name, type, default?, encrypted? }] }` of effective tables.
     pub tables: Vec<Value>,
     pub scripts: Vec<Script>,
@@ -123,6 +126,7 @@ impl Program {
             .collect();
 
         Ok(Self {
+            authorize_create: false,
             tables,
             scripts,
             functions,

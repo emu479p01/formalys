@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Formalys 0.31 signed-release runner. Python 3 stdlib only.
+# Formalys 1.0 signed-release runner. Python 3 stdlib only.
 # OpenSSL CLI verifies Ed25519. No environment or CLI key override.
 from __future__ import print_function
 
@@ -8,6 +8,7 @@ import errno
 import fcntl
 import gzip
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -23,9 +24,10 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from urllib.parse import quote, urlparse
 
-RUNNER_VERSION = "0.32.0"
+RUNNER_VERSION = "1.0.0"
 PROJECT = "formalys"
 TARGET = "x86_64-unknown-linux-musl"
 REPO = "emu479p01/formalys"
@@ -92,7 +94,7 @@ STAGED_LIMIT = 20
 ID_RE = re.compile(r"^(0|[1-9][0-9]*)-[0-9a-f]{32}$")
 ACTOR_RE = re.compile(r"^[a-z][a-z0-9_-]{0,47}$")
 REQUEST_KEYS = ("v", "id", "op", "actor", "args")
-ACTOR_KEYS = ("user", "app")
+ACTOR_KEYS = ("account_id",)
 JOB_OPS = ("check", "fetch", "upload", "apply", "rollback")
 ALL_OPS = ("status",) + JOB_OPS
 JOB_STATES = ("queued", "running", "succeeded", "failed", "restored")
@@ -282,7 +284,9 @@ def write_regular(path, data, mode):
         os.remove(tmp)
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
     try:
-        os.write(fd, data)
+        with os.fdopen(os.dup(fd), "wb") as stream:
+            stream.write(data)
+            stream.flush()
         os.fsync(fd)
     finally:
         os.close(fd)
@@ -308,7 +312,7 @@ def copy_regular(src, dest, mode, max_size, expect_sha=None):
         fd_out = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
         digest = hashlib.sha256()
         total = 0
-        try:
+        with os.fdopen(fd_out, "wb") as target:
             while True:
                 chunk = os.read(fd_in, 1024 * 1024)
                 if not chunk:
@@ -317,10 +321,9 @@ def copy_regular(src, dest, mode, max_size, expect_sha=None):
                 if total > max_size:
                     die("source exceeds size limit")
                 digest.update(chunk)
-                os.write(fd_out, chunk)
-            os.fsync(fd_out)
-        finally:
-            os.close(fd_out)
+                target.write(chunk)
+            target.flush()
+            os.fsync(target.fileno())
         got = digest.hexdigest()
         if expect_sha and got != expect_sha:
             os.remove(tmp)
@@ -797,9 +800,7 @@ class State(object):
         self.instance = args.instance
         self.env = args.env
         self.origin = args.origin
-        self.mode = args.mode
         self.listen = args.listen
-        self.listen_http = args.listen_http
         self.listen_host = args.listen_host
         self.listen_port = args.listen_port
         self.host = args.host
@@ -811,7 +812,9 @@ class State(object):
         self.log = args.log
         self.bundled = os.path.abspath(args.bundled)
         self.releases = os.path.join(self.state, "releases")
-        self.current_path = os.path.join(self.state, "current.json")
+        # Keep the 1.0 update pointer out of the state root. P1 refuses a
+        # root current.json as 0.32 legacy state, even after instance.json exists.
+        self.current_path = os.path.join(self.state, "releases", "current.json")
         self.backup_updates = os.path.join(self.state, "backups", "updates")
         self.log_dir = os.path.join(self.state, "log")
         self.update_log = os.path.join(self.log_dir, "update.log")
@@ -824,7 +827,6 @@ class State(object):
         self.updater_db = os.path.join(self.updater_dir, "state.sqlite3")
         self.child_pid_path = os.path.join(self.run_dir, "child.pid")
         self.child_start_path = os.path.join(self.run_dir, "child.starttime")
-        self.compat_cache = {}
         self.quiet = False
         self.last_check = None
 
@@ -882,6 +884,7 @@ def load_current(st):
 
 
 def save_current(st, obj):
+    ensure_dir(st.releases)
     payload = json.dumps(obj, separators=(",", ":"), sort_keys=True).encode("utf-8") + b"\n"
     write_regular(st.current_path, payload, 0o600)
 
@@ -900,18 +903,35 @@ def load_release_json(st, version):
     return obj
 
 
-def about_binary(path):
-    refuse_symlink(path, "executable")
-    st = os.lstat(path)
-    if not stat.S_ISREG(st.st_mode) or not os.access(path, os.X_OK):
-        die("executable is missing or not executable")
-    proc = subprocess.run(
-        [path, "--about"],
+@contextmanager
+def sealed_executable(blob):
+    # Every probe and launch uses the same immutable bytes.
+    fd = os.memfd_create("formalys-web", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+    try:
+        with os.fdopen(os.dup(fd), "wb") as stream:
+            stream.write(blob)
+        os.fchmod(fd, 0o500)
+        fcntl.fcntl(fd, fcntl.F_ADD_SEALS,
+                    fcntl.F_SEAL_WRITE | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SEAL)
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def probe_executable(fd, flag):
+    return subprocess.run(
+        ["formalys-web", flag],
+        executable="/proc/self/fd/%d" % fd,
+        pass_fds=(fd,),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         timeout=10,
     )
+
+
+def about_binary(fd):
+    proc = probe_executable(fd, "--about")
     if proc.returncode != 0:
         die("executable does not support --about")
     line = proc.stdout.decode("utf-8", "replace").strip().splitlines()
@@ -931,8 +951,8 @@ def about_binary(path):
     return {"version": version, "schema": schema, "gate": gate}
 
 
-def verify_release_files(st, version, rehash=True):
-    rel = load_release_json(st, version)
+@contextmanager
+def verified_release(st, version):
     binary = st.release_bin(version)
     refuse_symlink(st.release_dir(version), "release directory")
     refuse_symlink(binary, "release executable")
@@ -944,10 +964,10 @@ def verify_release_files(st, version, rehash=True):
     dir_mode = os.lstat(st.release_dir(version))
     if (dir_mode.st_mode & 0o777) != 0o700:
         die("release directory mode is not 0700")
-    if rehash:
-        digest = sha256_file(binary)
-        if digest != rel["sha256"]:
-            die("release executable digest mismatch")
+    rel = load_release_json(st, version)
+    blob = read_regular(binary, MAX_BINARY, "release executable")
+    if sha256_bytes(blob) != rel["sha256"]:
+        die("release executable digest mismatch")
     if rel["source"] == "signed":
         man = read_regular(
             os.path.join(st.release_dir(version), "manifest.json"), MAX_MANIFEST, "manifest.json"
@@ -955,14 +975,23 @@ def verify_release_files(st, version, rehash=True):
         sig = read_regular(
             os.path.join(st.release_dir(version), "manifest.sig"), MAX_SIG, "manifest.sig"
         )
-        blob = read_regular(binary, MAX_BINARY, "release executable")
         parsed = verify_signed_release(st.kit, man, sig, blob, version)
         if parsed["binary"]["sha256"] != rel["sha256"]:
             die("signed release digest mismatch")
-    about = about_binary(binary)
+    with sealed_executable(blob) as fd:
+        yield rel, fd
+
+
+def release_about(fd, version):
+    about = about_binary(fd)
     if about["version"] != version:
         die("release --about version mismatch")
-    return rel, about
+    return about
+
+
+def verify_release_files(st, version):
+    with verified_release(st, version) as (rel, fd):
+        return rel, release_about(fd, version)
 
 
 def publish_release(st, version, binary_bytes, source, manifest_bytes=None, sig_bytes=None):
@@ -976,30 +1005,37 @@ def publish_release(st, version, binary_bytes, source, manifest_bytes=None, sig_
             die("version %s is already installed with a different digest" % version)
         verify_release_files(st, version)
         return existing
-    ensure_dir(dest_dir)
-    bin_path = os.path.join(dest_dir, "formalys-web")
-    write_regular(bin_path, binary_bytes, 0o500)
-    if source == "signed":
-        write_regular(os.path.join(dest_dir, "manifest.json"), manifest_bytes, 0o600)
-        write_regular(os.path.join(dest_dir, "manifest.sig"), sig_bytes, 0o600)
-    meta = {
-        "version": version,
-        "sha256": digest,
-        "source": source,
-        "installed_at": utc_now(),
-    }
-    write_regular(
-        os.path.join(dest_dir, "release.json"),
-        json.dumps(meta, separators=(",", ":"), sort_keys=True).encode("utf-8") + b"\n",
-        0o600,
-    )
+    scratch = tempfile.mkdtemp(prefix=".release-", dir=st.releases)
+    try:
+        bin_path = os.path.join(scratch, "formalys-web")
+        write_regular(bin_path, binary_bytes, 0o500)
+        if source == "signed":
+            write_regular(os.path.join(scratch, "manifest.json"), manifest_bytes, 0o600)
+            write_regular(os.path.join(scratch, "manifest.sig"), sig_bytes, 0o600)
+        meta = {
+            "version": version,
+            "sha256": digest,
+            "source": source,
+            "installed_at": utc_now(),
+        }
+        write_regular(
+            os.path.join(scratch, "release.json"),
+            json.dumps(meta, separators=(",", ":"), sort_keys=True).encode("utf-8") + b"\n",
+            0o600,
+        )
+        maybe_test_crash(st, "release-staging")
+        os.rename(scratch, dest_dir)
+        fsync_dir(st.releases)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
     return meta
 
 
 def adopt_bundled(st):
-    about = about_binary(st.bundled)
-    version = about["version"]
+    # The host operator trusts the installed kit.
     blob = read_regular(st.bundled, MAX_BINARY, "bundled executable")
+    with sealed_executable(blob) as fd:
+        version = about_binary(fd)["version"]
     current = load_current(st)
     if current is None:
         publish_release(st, version, blob, "bundled")
@@ -1080,28 +1116,28 @@ def snapshot_db(st, txid, source_version, target_version):
     dest_dir = os.path.join(st.backup_updates, txid)
     if os.path.lexists(dest_dir):
         die("snapshot directory already exists")
-    ensure_dir(dest_dir)
     refuse_wal(st.db)
     info = read_db_info(st.db, st.instance, st.env, st.origin)
     sides = db_sidecars(st.db)
     scratch = tempfile.mkdtemp(prefix="formalys-snap-", dir=st.state)
-    os.chmod(scratch, 0o700)
+    staged = os.path.join(scratch, "snapshot")
+    os.mkdir(staged, 0o700)
     try:
         source_db = st.db
         if os.path.lexists(sides["journal"]):
             refuse_symlink(sides["journal"], "journal")
-            copy_regular(st.db, os.path.join(scratch, "formalys.db"), 0o600, MAX_BINARY * 4)
+            copy_regular(st.db, os.path.join(scratch, "web.db"), 0o600, MAX_BINARY * 4)
             copy_regular(
                 sides["journal"],
-                os.path.join(scratch, "formalys.db-journal"),
+                os.path.join(scratch, "web.db-journal"),
                 0o600,
                 MAX_BINARY * 4,
             )
-            recover = sqlite3.connect(os.path.join(scratch, "formalys.db"))
+            recover = sqlite3.connect(os.path.join(scratch, "web.db"))
             recover.close()
-            source_db = os.path.join(scratch, "formalys.db")
+            source_db = os.path.join(scratch, "web.db")
         src = sqlite3.connect(source_db)
-        dst_path = os.path.join(dest_dir, "formalys.db")
+        dst_path = os.path.join(staged, "web.db")
         dst = sqlite3.connect(dst_path)
         try:
             src.backup(dst)
@@ -1122,11 +1158,17 @@ def snapshot_db(st, txid, source_version, target_version):
             "created": time.time_ns(),
         }
         write_regular(
-            os.path.join(dest_dir, "meta.json"),
+            os.path.join(staged, "meta.json"),
             json.dumps(meta, separators=(",", ":"), sort_keys=True).encode("utf-8") + b"\n",
             0o600,
         )
-        fsync_dir(dest_dir)
+        fsync_dir(staged)
+        require_disk(st, os.path.getsize(dst_path) + DISK_RESERVE)
+        maybe_test_crash(st, "snapshot")
+        os.rename(staged, dest_dir)
+        fsync_dir(st.backup_updates)
+        fsync_dir(os.path.dirname(st.backup_updates))
+        fsync_dir(st.state)
         return meta
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
@@ -1155,7 +1197,7 @@ def find_snapshot_for(st, frm, target):
         if created <= newest:
             continue
         try:
-            read_db_info(os.path.join(st.backup_updates, name, "formalys.db"), st.instance, st.env, st.origin)
+            read_db_info(os.path.join(st.backup_updates, name, "web.db"), st.instance, st.env, st.origin)
         except RunnerError:
             continue
         found = name
@@ -1165,52 +1207,34 @@ def find_snapshot_for(st, frm, target):
 
 def restore_snapshot(st, txid):
     dest_dir = os.path.join(st.backup_updates, txid)
-    snap = os.path.join(dest_dir, "formalys.db")
+    snap = os.path.join(dest_dir, "web.db")
     meta = load_json_strict(read_regular(os.path.join(dest_dir, "meta.json"), MAX_META, "meta.json"), "meta.json")
     if sha256_file(snap) != meta["sha256"]:
         die("snapshot digest mismatch for transaction %s" % txid)
-    # Check the snapshot before the live database is touched.
-    read_db_info(snap, st.instance, st.env, st.origin)
-    sides = db_sidecars(st.db)
-    # Each restore keeps its own copy of the replaced database; none is overwritten.
-    failed_dir = os.path.join(dest_dir, "failed-%d" % time.time_ns())
-    if os.path.lexists(failed_dir):
-        die("restore folder already exists: %s" % failed_dir)
-    ensure_dir(failed_dir)
-    moved = []
-    try:
-        for path, name in (
-            (st.db, "formalys.db"),
-            (sides["journal"], "formalys.db-journal"),
-            (sides["wal"], "formalys.db-wal"),
-            (sides["shm"], "formalys.db-shm"),
-        ):
+    size = os.stat(snap, follow_symlinks=False).st_size
+    require_disk(st, size + DISK_RESERVE)
+    with tempfile.TemporaryDirectory(prefix=".restore-", dir=st.state) as scratch:
+        staged = os.path.join(scratch, "web.db")
+        copy_regular(snap, staged, 0o600, size, meta["sha256"])
+        read_db_info(staged, st.instance, st.env, st.origin)
+        # A durable trial/restoring record exists before sidecars are removed.
+        # The main database path always names a complete file.
+        for path in db_sidecars(st.db).values():
             if os.path.lexists(path):
-                target = os.path.join(failed_dir, name)
-                os.rename(path, target)
-                moved.append((path, target))
-        tmp = st.db + ".restore"
-        copy_regular(snap, tmp, 0o600, MAX_BINARY * 4, meta["sha256"])
-        os.rename(tmp, st.db)
-        os.chmod(st.db, 0o600)
-        fsync_path(st.db)
+                refuse_symlink(path, "database sidecar")
+                os.unlink(path)
+        os.replace(staged, st.db)
         fsync_dir(st.state)
-        read_db_info(st.db, st.instance, st.env, st.origin)
-    except BaseException:
-        # Put the live database back as it was.
-        leftovers = [st.db + ".restore"]
-        if any(path == st.db for path, _ in moved):
-            leftovers.append(st.db)
-        for leftover in leftovers:
-            if os.path.lexists(leftover):
-                try:
-                    os.remove(leftover)
-                except OSError:
-                    pass
-        for path, target in reversed(moved):
-            os.rename(target, path)
-        fsync_dir(st.state)
-        raise
+
+
+BROWSER_SCHEMA_MESSAGE = (
+    "Browser updates require schema 11. Run formalys-home update-apply VERSION on the host "
+    "for a schema-changing update or formalys-home rollback --restore-backup for a schema-changing rollback."
+)
+
+
+def browser_schema_ok(schema):
+    return schema["input_min"] <= 11 <= schema["input_max"] and schema["output"] == 11
 
 
 def schema_compatible(about, db_schema, manifest_schema=None):
@@ -1249,6 +1273,9 @@ def child_env(activation_fd, update_socket=None):
     else:
         env.pop("FORMALYS_UPDATE_SOCKET", None)
     env.pop("FORMALYS_TEST_CRASH", None)
+    env.pop("FORMALYS_TEST_UNACKNOWLEDGED", None)
+    env.pop("FORMALYS_TEST_RELEASE_DIR", None)
+    env.pop("FORMALYS_TEST_FREE_BYTES", None)
     # Drop any inherited key override attempts; runner never reads them.
     for name in list(env):
         if name.startswith("FORMALYS_RELEASE_KEY") or name.startswith("FORMALYS_TRUST"):
@@ -1256,136 +1283,68 @@ def child_env(activation_fd, update_socket=None):
     return env
 
 
-def serve_args(st, binary, pass_listen):
-    if st.mode == "proxy":
-        args = [binary, "serve-proxy", st.db, st.instance, st.env, st.origin]
-    else:
-        args = [binary, "serve", st.db, st.instance, st.env, st.origin, st.cert, st.key]
-    if pass_listen:
-        args.extend(["--listen", st.listen])
-    return args
+PROXY_HEADERS = ("cf-connecting-ip", "x-forwarded-for")
 
 
-def pass_listen_flag(st):
-    if not st.origin_port:
-        return True
-    return st.listen != "127.0.0.1:%s" % st.origin_port
+def proxy_args():
+    """Reverse-proxy or tunnel trust, passed only when the operator set it.
+
+    FORMALYS_TRUSTED_PROXY is a comma-separated list of IP addresses or CIDR
+    ranges that the proxy connects from. FORMALYS_CLIENT_ADDRESS_HEADER names the
+    header the proxy sets with the visitor's address. Both are needed together.
+    A wrong value lets visitors fake the address they appear to come from.
+    """
+    ranges = os.environ.get("FORMALYS_TRUSTED_PROXY", "").strip()
+    header = os.environ.get("FORMALYS_CLIENT_ADDRESS_HEADER", "").strip()
+    if not ranges and not header:
+        return []
+    if not ranges or not header:
+        die("FORMALYS_TRUSTED_PROXY and FORMALYS_CLIENT_ADDRESS_HEADER must be set together")
+    if header not in PROXY_HEADERS:
+        die("FORMALYS_CLIENT_ADDRESS_HEADER must be cf-connecting-ip or x-forwarded-for")
+    args = []
+    for item in ranges.split(","):
+        item = item.strip()
+        try:
+            ipaddress.ip_network(item, strict=True)
+        except ValueError:
+            die("FORMALYS_TRUSTED_PROXY entry is not an IP address or CIDR range: %s" % item)
+        args += ["--trusted-proxy", item]
+    return args + ["--client-address-header", header]
+
+
+def serve_args(st, binary):
+    return [
+        binary, "instance", "serve", "--state-dir", st.state, "--listen", st.listen,
+        "--tls-cert", st.cert, "--tls-key", st.key,
+    ] + proxy_args()
+
+
+def https_probe(st, path):
+    port = st.origin_port or "443"
+    host = "[%s]" % st.listen_host if ":" in st.listen_host else st.listen_host
+    cmd = [
+        "curl", "--silent", "--show-error", "--fail", "--proto", "=https",
+        "--connect-to", "%s:%s:%s:%s" % (st.host, port, host, st.listen_port),
+        "--noproxy", "*", "--cacert", st.ca, "--connect-timeout", "2", "--max-time", "5",
+        st.origin + path,
+    ]
+    proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if proc.returncode != 0:
+        return None
+    try:
+        return json.loads(proc.stdout)
+    except ValueError:
+        return None
 
 
 def probe_context(st):
-    curl = shutil.which("curl")
-    if st.mode == "proxy":
-        cmd = [
-            curl,
-            "--silent",
-            "--show-error",
-            "--fail",
-            "--noproxy",
-            "*",
-            "--connect-timeout",
-            "2",
-            "--max-time",
-            "5",
-            "-H",
-            "Host: %s" % st.authority,
-            "http://%s/api/context" % st.listen_http,
-        ]
-    else:
-        resolve_port = st.origin_port or "443"
-        cmd = [
-            curl,
-            "--silent",
-            "--show-error",
-            "--fail",
-            "--proto",
-            "=https",
-            "--resolve",
-            "%s:%s:%s" % (st.host, resolve_port, st.listen_host),
-            "--noproxy",
-            "*",
-            "--cacert",
-            st.ca,
-            "--connect-timeout",
-            "2",
-            "--max-time",
-            "5",
-        ]
-        if st.listen_port != resolve_port:
-            cmd.extend(
-                [
-                    "--connect-to",
-                    "%s:%s:%s:%s" % (st.host, resolve_port, st.listen_host, st.listen_port),
-                ]
-            )
-        cmd.append("%s/api/context" % st.origin)
-    proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    if proc.returncode != 0:
-        return False
-    try:
-        got = json.loads(proc.stdout.decode("utf-8"))
-    except ValueError:
-        return False
-    return got == {"env": st.env, "instance": st.instance, "origin": st.origin}
+    return https_probe(st, "/api/context") == {"env": st.env, "instance": st.instance, "origin": st.origin}
 
 
-def probe_root(st):
-    curl = shutil.which("curl")
-    if st.mode == "proxy":
-        cmd = [
-            curl,
-            "--silent",
-            "--show-error",
-            "--fail",
-            "--noproxy",
-            "*",
-            "--connect-timeout",
-            "2",
-            "--max-time",
-            "5",
-            "-o",
-            "/dev/null",
-            "-w",
-            "%{http_code}",
-            "-H",
-            "Host: %s" % st.authority,
-            "http://%s/" % st.listen_http,
-        ]
-    else:
-        resolve_port = st.origin_port or "443"
-        cmd = [
-            curl,
-            "--silent",
-            "--show-error",
-            "--fail",
-            "--proto",
-            "=https",
-            "--resolve",
-            "%s:%s:%s" % (st.host, resolve_port, st.listen_host),
-            "--noproxy",
-            "*",
-            "--cacert",
-            st.ca,
-            "--connect-timeout",
-            "2",
-            "--max-time",
-            "5",
-            "-o",
-            "/dev/null",
-            "-w",
-            "%{http_code}",
-        ]
-        if st.listen_port != resolve_port:
-            cmd.extend(
-                [
-                    "--connect-to",
-                    "%s:%s:%s:%s" % (st.host, resolve_port, st.listen_host, st.listen_port),
-                ]
-            )
-        cmd.append("%s/" % st.origin)
-    proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    if proc.returncode != 0:
-        return False
-    return proc.stdout.decode("ascii", "replace").strip() == "200"
+def probe_root(st, activation=None):
+    health = https_probe(st, "/api/health")
+    return isinstance(health, dict) and health.get("ok") is True and health.get("activation") == activation
 
 
 def listener_free(st):
@@ -1415,31 +1374,17 @@ def wait_active_health(st, proc):
     return False
 
 
-def wait_health(st, proc, version, expect_schema=None):
-    deadline = time.time() + PROBE_SECONDS
-    while time.time() < deadline:
+def wait_health(st, proc, expect_schema):
+    deadline = time.monotonic() + PROBE_SECONDS
+    while time.monotonic() < deadline:
         if proc.poll() is not None:
             return False
-        if probe_context(st):
-            try:
-                about = about_binary(st.release_bin(version))
-            except RunnerError:
-                return False
-            if about["version"] != version:
-                return False
+        if probe_root(st, "trial"):
             try:
                 info = read_db_info(st.db, st.instance, st.env, st.origin)
             except RunnerError:
-                time.sleep(0.25)
-                continue
-            if info["schema"] < 1:
                 return False
-            if expect_schema is not None and info["schema"] != expect_schema:
-                return False
-            if about["schema"] != info["schema"] and expect_schema is None:
-                # Same-schema browser switches require the live schema to match --about.
-                pass
-            return True
+            return info["schema"] == expect_schema
         time.sleep(0.25)
     return False
 
@@ -1460,34 +1405,48 @@ def stop_child(proc):
 
 
 def launch_gated(st, version, lease_fd, log_fd=None, detach=False, update_socket=None):
-    rel, about = verify_release_files(st, version)
-    binary = st.release_bin(version)
-    digest = sha256_file(binary)
-    if digest != rel["sha256"]:
-        die("release executable digest mismatch")
-    rfd, wfd = os.pipe()
-    os.set_inheritable(rfd, True)
-    os.set_inheritable(wfd, False)
-    os.set_inheritable(lease_fd, True)
-    args = serve_args(st, binary, pass_listen_flag(st))
-    stdout = log_fd if log_fd is not None else None
-    proc = subprocess.Popen(
-        args,
-        stdin=subprocess.DEVNULL,
-        stdout=stdout,
-        stderr=stdout,
-        env=child_env(rfd, update_socket),
-        pass_fds=(rfd, lease_fd),
-        close_fds=True,
-        start_new_session=detach,
-    )
-    os.close(rfd)
+    with verified_release(st, version) as (_, executable):
+        about = release_about(executable, version)
+        rfd, wfd = os.pipe()
+        try:
+            proc = subprocess.Popen(
+                serve_args(st, st.release_bin(version)),
+                executable="/proc/self/fd/%d" % executable,
+                stdin=subprocess.DEVNULL,
+                stdout=log_fd,
+                stderr=log_fd,
+                env=child_env(rfd, update_socket),
+                pass_fds=(rfd, lease_fd, executable),
+                start_new_session=detach,
+            )
+        except Exception:
+            close_gate(wfd)
+            raise
+        finally:
+            os.close(rfd)
     return proc, wfd, about
 
 
+def arm_activation(st, proc, wfd):
+    try:
+        os.write(wfd, b"A")
+    except BrokenPipeError:
+        return False
+    deadline = time.monotonic() + PROBE_SECONDS
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            return False
+        if probe_root(st, "armed"):
+            return True
+        time.sleep(0.25)
+    return False
+
+
 def activate(wfd):
-    os.write(wfd, b"A")
-    os.close(wfd)
+    try:
+        os.write(wfd, b"B")
+    finally:
+        os.close(wfd)
 
 
 def close_gate(wfd):
@@ -1509,8 +1468,16 @@ def pending_obj(txid, phase, target, frm, snapshot):
 
 def run_candidate(st, version, lease_fd, log_fd=None, detach=False, update_socket=None, expect_schema=None):
     proc, wfd, about = launch_gated(st, version, lease_fd, log_fd, detach, update_socket)
-    ok = wait_health(st, proc, version, expect_schema if expect_schema is not None else about.get("schema"))
-    return proc, wfd, ok
+    try:
+        ok = wait_health(st, proc, expect_schema if expect_schema is not None else about["schema"])
+        if ok and test_build_enabled(st.kit) and os.environ.get("FORMALYS_TEST_UNACKNOWLEDGED") == version:
+            stop_child(proc)
+            ok = False
+        return proc, wfd, ok and arm_activation(st, proc, wfd)
+    except Exception:
+        close_gate(wfd)
+        stop_child(proc)
+        raise
 
 
 def commit_success(st, current, target, previous, highest):
@@ -1519,6 +1486,37 @@ def commit_success(st, current, target, previous, highest):
     current["highest_healthy"] = highest
     current["pending"] = None
     save_current(st, current)
+
+
+def recover_pending(st, current, pending, lease_fd, log_fd, detach, update_socket, on_child):
+    txid, target, frm, snapshot = (pending[key] for key in ("txid", "target", "from", "snapshot"))
+    restore = bool(pending.get("restore"))
+    current["pending"] = pending_obj(txid, "restoring", target, frm, snapshot)
+    current["pending"]["restore"] = restore
+    save_current(st, current)
+    maybe_test_crash(st, "restoring")
+    restore_snapshot(st, txid)
+    proc, wfd, ok = run_candidate(st, frm, lease_fd, log_fd, detach, update_socket)
+    if on_child:
+        on_child(proc)
+    if not ok:
+        stop_child(proc)
+        close_gate(wfd)
+        die("failed to restore the previous version after an interrupted update")
+    current["last"] = {
+        "txid": txid,
+        "result": "failed",
+        "from": frm,
+        "target": target,
+        "at": utc_now(),
+    }
+    commit_success(st, current, frm, current.get("previous"), current["highest_healthy"])
+    activate(wfd)
+    if not wait_active_health(st, proc):
+        stop_child(proc)
+        die("restored release did not become healthy")
+    log_update(st, "interrupted update %s restored %s" % (txid, frm))
+    return {"proc": proc, "wfd": None, "failed": True, "version": frm, "txid": txid}
 
 
 def execute_pending(st, lease_fd, log_fd=None, detach=False, update_socket=None, on_child=None):
@@ -1533,99 +1531,51 @@ def execute_pending(st, lease_fd, log_fd=None, detach=False, update_socket=None,
     snapshot = pending["snapshot"]
     restore = bool(pending.get("restore"))
     if phase in ("trial", "restoring"):
-        current["pending"] = pending_obj(txid, "restoring", target, frm, snapshot)
+        return recover_pending(st, current, pending, lease_fd, log_fd, detach, update_socket, on_child)
+
+    maybe_test_crash(st, "prepared")
+    proc = wfd = None
+    try:
+        current["pending"] = pending_obj(txid, "trial", target, frm, snapshot)
         current["pending"]["restore"] = restore
+        if restore:
+            source = pending.get("restore_source") or find_snapshot_for(st, target, frm)
+            if source:
+                current["pending"]["restore_source"] = source
         save_current(st, current)
-        restore_snapshot(st, txid)
-        proc, wfd, ok = run_candidate(st, frm, lease_fd, log_fd, detach, update_socket)
+        if restore and source:
+            restore_snapshot(st, source)
+        maybe_test_crash(st, "trial")
+        proc, wfd, ok = run_candidate(st, target, lease_fd, log_fd, detach, update_socket)
         if on_child:
             on_child(proc)
         if not ok:
-            stop_child(proc)
-            close_gate(wfd)
-            die("failed to restore the previous version after an interrupted update")
-        current["last"] = {
-            "txid": txid,
-            "result": "failed",
-            "from": frm,
-            "target": target,
-            "at": utc_now(),
+            die("candidate did not acknowledge activation")
+        committed = dict(current)
+        committed["last"] = {
+            "txid": txid, "result": "success", "from": frm, "target": target, "at": utc_now(),
         }
-        commit_success(st, current, frm, current.get("previous"), current["highest_healthy"])
-        activate(wfd)
-        wait_active_health(st, proc)
-        log_update(st, "interrupted update %s restored %s" % (txid, frm))
-        return {"proc": proc, "wfd": None, "failed": True, "version": frm, "txid": txid}
-
-    # prepared
-    if restore:
-        source = find_snapshot_for(st, target, frm) or txid
-        try:
-            restore_snapshot(st, source)
-        except RunnerError as exc:
-            # Cancel the transaction so the next start runs the current version.
-            current["pending"] = None
-            current["last"] = {
-                "txid": txid,
-                "result": "failed",
-                "from": frm,
-                "target": target,
-                "at": utc_now(),
-            }
-            save_current(st, current)
-            log_update(st, "rollback %s cancelled: %s" % (txid, exc))
-            die("rollback cancelled, the database is unchanged (%s); start again to run %s" % (exc, frm))
-    current["pending"] = pending_obj(txid, "trial", target, frm, snapshot)
-    current["pending"]["restore"] = restore
-    save_current(st, current)
-    maybe_test_crash(st, "trial")
-    proc, wfd, ok = run_candidate(st, target, lease_fd, log_fd, detach, update_socket)
-    if on_child:
-        on_child(proc)
-    if ok:
         highest = current["highest_healthy"]
         if version_gt(target, highest):
             highest = target
-        previous = frm
-        current["last"] = {
-            "txid": txid,
-            "result": "success",
-            "from": frm,
-            "target": target,
-            "at": utc_now(),
-        }
-        commit_success(st, current, target, previous, highest)
+        commit_success(st, committed, target, frm, highest)
         maybe_test_crash(st, "after-commit")
-        activate(wfd)
-        wait_active_health(st, proc)
-        log_update(st, "update %s committed %s" % (txid, target))
-        return {"proc": proc, "wfd": None, "failed": False, "version": target, "txid": txid}
-
-    stop_child(proc)
-    close_gate(wfd)
-    current["pending"] = pending_obj(txid, "restoring", target, frm, snapshot)
-    current["pending"]["restore"] = restore
-    save_current(st, current)
-    restore_snapshot(st, txid)
-    proc, wfd, ok = run_candidate(st, frm, lease_fd, log_fd, detach, update_socket)
-    if on_child:
-        on_child(proc)
-    if not ok:
+        try:
+            activate(wfd)
+        finally:
+            wfd = None
+    except Exception:
         stop_child(proc)
-        close_gate(wfd)
-        die("update failed and the previous version did not become healthy")
-    current["last"] = {
-        "txid": txid,
-        "result": "failed",
-        "from": frm,
-        "target": target,
-        "at": utc_now(),
-    }
-    commit_success(st, current, frm, current.get("previous"), current["highest_healthy"])
-    activate(wfd)
-    wait_active_health(st, proc)
-    log_update(st, "update %s failed; restored %s" % (txid, frm))
-    return {"proc": proc, "wfd": None, "failed": True, "version": frm, "txid": txid}
+        if wfd is not None:
+            close_gate(wfd)
+        return recover_pending(st, current, pending, lease_fd, log_fd, detach, update_socket, on_child)
+    # A child that received B may already have accepted durable writes. If
+    # it crashes, restart the selected release against its live state.
+    if not wait_active_health(st, proc):
+        stop_child(proc)
+        die("the selected release did not become healthy after opening its gate")
+    log_update(st, "update %s committed %s" % (txid, target))
+    return {"proc": proc, "wfd": None, "failed": False, "version": target, "txid": txid}
 
 
 def start_selected(st, lease_fd, log_fd=None, detach=False, update_socket=None, on_child=None):
@@ -1642,7 +1592,9 @@ def start_selected(st, lease_fd, log_fd=None, detach=False, update_socket=None, 
         close_gate(wfd)
         die("server started but did not become healthy")
     activate(wfd)
-    wait_active_health(st, proc)
+    if not wait_active_health(st, proc):
+        stop_child(proc)
+        die("server activation did not become healthy")
     return {"proc": proc, "wfd": None, "failed": False, "version": version, "txid": None}
 
 
@@ -1714,13 +1666,26 @@ def cmd_versions(st, as_json):
     return 0
 
 
+def fetch_release_file(st, url, dest, limit):
+    fixture = os.environ.get("FORMALYS_TEST_RELEASE_DIR")
+    if fixture and test_build_enabled(st.kit):
+        name = os.path.basename(dest)
+        if name == "formalys-web":
+            name = url.rsplit("/", 1)[-1]
+        path = os.path.join(fixture, name)
+        raw = read_regular(path, limit, "test release file")
+        write_regular(dest, raw, 0o600)
+        return raw
+    return curl_fetch(url, dest, limit)
+
+
 def cmd_update_check(st):
     adopt_bundled(st)
     current = load_current(st)
     ensure_dir(st.staging)
     meta_path = os.path.join(st.staging, "latest.json")
     url = "https://api.github.com/repos/%s/releases/latest" % REPO
-    raw = curl_fetch(url, meta_path, MAX_META)
+    raw = fetch_release_file(st, url, meta_path, MAX_META)
     meta = load_json_strict(raw, "release metadata")
     if not isinstance(meta, dict):
         raise NetworkError("release metadata is invalid")
@@ -1731,8 +1696,8 @@ def cmd_update_check(st):
     parse_version(version)
     man_url = "https://github.com/%s/releases/download/%s/manifest.json" % (REPO, tag)
     sig_url = "https://github.com/%s/releases/download/%s/manifest.sig" % (REPO, tag)
-    man = curl_fetch(man_url, os.path.join(st.staging, "manifest.json"), MAX_MANIFEST)
-    sig = curl_fetch(sig_url, os.path.join(st.staging, "manifest.sig"), MAX_SIG)
+    man = fetch_release_file(st, man_url, os.path.join(st.staging, "manifest.json"), MAX_MANIFEST)
+    sig = fetch_release_file(st, sig_url, os.path.join(st.staging, "manifest.sig"), MAX_SIG)
     if len(sig) != MAX_SIG:
         raise VerifyError("signature must be 64 bytes")
     parsed = parse_manifest(man, version)
@@ -1764,23 +1729,14 @@ def cmd_update_check(st):
     return 0
 
 
-def publish_verified(st, manifest, sig, binary, version):
+def publish_verified(st, manifest, sig, binary, version, browser=False):
     parsed = verify_signed_release(st.kit, manifest, sig, binary, version)
-    about_tmp = None
-    # Write the binary privately, run --about, then publish.
-    ensure_dir(st.staging)
-    tmp_bin = os.path.join(st.staging, "candidate-web")
-    write_regular(tmp_bin, binary, 0o500)
-    try:
-        about = about_binary(tmp_bin)
-        if about["version"] != parsed["version"]:
-            raise VerifyError("executable --about version does not match the manifest")
-        db_schema = read_db_info(st.db, st.instance, st.env, st.origin)["schema"]
-        schema_compatible(about, db_schema, parsed["schema"])
-    finally:
-        if os.path.lexists(tmp_bin):
-            os.chmod(tmp_bin, 0o700)
-            os.remove(tmp_bin)
+    if browser and not browser_schema_ok(parsed["schema"]):
+        die(BROWSER_SCHEMA_MESSAGE)
+    with sealed_executable(binary) as fd:
+        about = release_about(fd, parsed["version"])
+    db_schema = read_db_info(st.db, st.instance, st.env, st.origin)["schema"]
+    schema_compatible(about, db_schema, parsed["schema"])
     dest_dir = st.release_dir(parsed["version"])
     if os.path.lexists(dest_dir):
         existing = load_release_json(st, parsed["version"])
@@ -1806,7 +1762,7 @@ def publish_verified(st, manifest, sig, binary, version):
     return 0
 
 
-def cmd_update_fetch(st, version, file_path):
+def cmd_update_fetch(st, version, file_path, browser=False):
     adopt_bundled(st)
     ensure_dir(st.staging)
     if file_path is not None:
@@ -1815,26 +1771,29 @@ def cmd_update_fetch(st, version, file_path):
         else:
             raw = read_regular(os.path.abspath(file_path), MAX_BUNDLE, "offline bundle")
         manifest, sig, binary, bundle_version = parse_ustar_bundle(raw)
-        return publish_verified(st, manifest, sig, binary, bundle_version)
+        return publish_verified(st, manifest, sig, binary, bundle_version, browser=browser)
     parse_version(version)
     tag = "v" + version
-    man = curl_fetch(
+    man = fetch_release_file(
+        st,
         "https://github.com/%s/releases/download/%s/manifest.json" % (REPO, tag),
         os.path.join(st.staging, "manifest.json"),
         MAX_MANIFEST,
     )
-    sig = curl_fetch(
+    sig = fetch_release_file(
+        st,
         "https://github.com/%s/releases/download/%s/manifest.sig" % (REPO, tag),
         os.path.join(st.staging, "manifest.sig"),
         MAX_SIG,
     )
-    binary = curl_fetch(
+    binary = fetch_release_file(
+        st,
         "https://github.com/%s/releases/download/%s/%s"
         % (REPO, tag, expected_binary_name(version)),
         os.path.join(st.staging, "formalys-web"),
         MAX_BINARY,
     )
-    return publish_verified(st, man, sig, binary, version)
+    return publish_verified(st, man, sig, binary, version, browser=browser)
 
 
 def cmd_update_apply(st, version):
@@ -1850,13 +1809,8 @@ def cmd_update_apply(st, version):
         return 0
     if version_gt(current["highest_healthy"], version):
         die("refusing downgrade below highest_healthy; use rollback")
-    verify_release_files(st, version)
-    rel = load_release_json(st, version)
-    if rel["source"] != "signed" and version != current["current"]:
-        # Bundled newer kits may be applied after they were staged.
-        about_binary(st.release_bin(version))
+    rel, about = verify_release_files(st, version)
     db_schema = read_db_info(st.db, st.instance, st.env, st.origin)["schema"]
-    about = about_binary(st.release_bin(version))
     if rel["source"] == "signed":
         man = parse_manifest(
             read_regular(
@@ -1873,7 +1827,7 @@ def cmd_update_apply(st, version):
     txid = os.urandom(8).hex()
     snapshot_db(st, txid, current["current"], version)
     current["pending"] = pending_obj(
-        txid, "prepared", version, current["current"], "backups/updates/%s/formalys.db" % txid
+        txid, "prepared", version, current["current"], "backups/updates/%s/web.db" % txid
     )
     save_current(st, current)
     log_update(st, "pending update %s to %s" % (txid, version))
@@ -1889,26 +1843,25 @@ def cmd_rollback(st, restore_backup):
     previous = current.get("previous")
     if not previous:
         die("no previous version to roll back to")
-    verify_release_files(st, previous)
+    _, about = verify_release_files(st, previous)
     db_info = read_db_info(st.db, st.instance, st.env, st.origin)
-    # A release without --about and the readiness gate (0.30 and older) cannot
-    # be run by the runner; that path is a 0.30 kit reinstall plus a backup.
-    try:
-        about = about_binary(st.release_bin(previous))
-    except RunnerError:
-        die("rollback to 0.30 is not supported; reinstall the 0.30 kit and restore a backup")
     schema_changed = about["schema"] != db_info["schema"]
     if schema_changed and not restore_backup:
         die("schema-changing rollback requires --restore-backup")
-    if schema_changed and find_snapshot_for(st, previous, current["current"]) is None:
-        die("no usable update snapshot for this rollback; restore a backup instead")
+    restore_source = None
+    if restore_backup:
+        restore_source = find_snapshot_for(st, previous, current["current"])
+        if restore_source is None:
+            die("no usable update snapshot for this rollback; restore a backup instead")
     require_disk(st, snapshot_need(st))
     txid = os.urandom(8).hex()
     snapshot_db(st, txid, current["current"], previous)
     current["pending"] = pending_obj(
-        txid, "prepared", previous, current["current"], "backups/updates/%s/formalys.db" % txid
+        txid, "prepared", previous, current["current"], "backups/updates/%s/web.db" % txid
     )
-    current["pending"]["restore"] = bool(schema_changed or restore_backup)
+    current["pending"]["restore"] = restore_source is not None
+    if restore_source:
+        current["pending"]["restore_source"] = restore_source
     save_current(st, current)
     log_update(st, "pending rollback %s to %s" % (txid, previous))
     print("pending: %s" % txid)
@@ -1953,9 +1906,7 @@ def build_parser():
     parser.add_argument("--instance", required=True)
     parser.add_argument("--env", required=True)
     parser.add_argument("--origin", required=True)
-    parser.add_argument("--mode", required=True)
     parser.add_argument("--listen", required=True)
-    parser.add_argument("--listen-http", required=True)
     parser.add_argument("--listen-host", required=True)
     parser.add_argument("--listen-port", required=True)
     parser.add_argument("--host", required=True)
@@ -1986,8 +1937,7 @@ def build_parser():
     sub.add_parser("recover-orphan")
     p_op = sub.add_parser("update-operator")
     p_op.add_argument("action", choices=("grant", "revoke", "list"))
-    p_op.add_argument("user", nargs="?")
-    p_op.add_argument("app", nargs="?")
+    p_op.add_argument("account_id", nargs="?")
     return parser
 
 
@@ -1998,15 +1948,25 @@ def snapshot_need(st):
             size = os.path.getsize(st.db)
         except OSError:
             size = 0
-    return size + DISK_RESERVE
+    return 2 * size + DISK_RESERVE
+
+
+def free_bytes(st):
+    # Test builds only: a stubbed free-space value, so no test fills a real disk.
+    stub = os.environ.get("FORMALYS_TEST_FREE_BYTES")
+    if stub is not None and test_build_enabled(st.kit):
+        try:
+            return int(stub)
+        except ValueError:
+            die("FORMALYS_TEST_FREE_BYTES must be an integer")
+    try:
+        return shutil.disk_usage(st.state).free
+    except OSError:
+        die("not enough free disk space")
 
 
 def require_disk(st, need):
-    try:
-        free = shutil.disk_usage(st.state).free
-    except OSError:
-        die("not enough free disk space")
-    if free < need:
+    if free_bytes(st) < need:
         die("not enough free disk space")
 
 
@@ -2085,13 +2045,14 @@ def web_process_matches(st, pid, expect_start=None):
     if expect_start and start != expect_start:
         return False
     args = proc_cmdline(pid)
-    if len(args) < 3 or args[1] not in ("serve", "serve-proxy"):
+    if len(args) < 4 or args[1] != "instance" or args[2] != "serve":
         return False
     try:
-        db = os.path.realpath(args[2])
-    except OSError:
+        idx = args.index("--state-dir")
+        state = os.path.realpath(args[idx + 1])
+    except (ValueError, IndexError, OSError):
         return False
-    return db == os.path.realpath(st.db)
+    return state == os.path.realpath(st.state)
 
 
 def find_web_pids(st):
@@ -2196,11 +2157,18 @@ def acquire_lease_recovering(st):
         return acquire_lease(st, True)
 
 
-def acquire_control_lock(st):
+def acquire_control_lock(st, wait=True):
+    """Serializes every writer of staging/ and releases/. Browser jobs wait for
+    it; CLI callers pass wait=False and are refused at once when it is held."""
     refuse_symlink(st.lock_path, "lock")
     fd = os.open(st.lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     os.chmod(st.lock_path, 0o600)
-    fcntl.flock(fd, fcntl.LOCK_EX)
+    flags = fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB
+    try:
+        fcntl.flock(fd, flags)
+    except BlockingIOError:
+        os.close(fd)
+        die("another update is running")
     return fd
 
 
@@ -2221,12 +2189,9 @@ def updater_connect(st):
             """
             CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS grants(
-                user TEXT NOT NULL,
-                app TEXT NOT NULL,
-                digest TEXT NOT NULL,
+                account_id INTEGER NOT NULL PRIMARY KEY,
                 generation INTEGER NOT NULL,
-                granted_at TEXT NOT NULL,
-                PRIMARY KEY(user, app)
+                granted_at TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS jobs(
                 id TEXT PRIMARY KEY,
@@ -2340,8 +2305,8 @@ def cli_actor():
     return {"kind": "cli", "uid": os.getuid(), "user": None, "app": None}
 
 
-def web_actor(user, app):
-    return {"kind": "web", "uid": None, "user": user, "app": app}
+def web_actor(account_id):
+    return {"kind": "web", "uid": None, "account_id": account_id}
 
 
 FORBIDDEN_AUDIT_INTERVAL = 60
@@ -2352,7 +2317,7 @@ _forbidden_lock = threading.Lock()
 def audit_forbidden(st, conn, req_id, actor, op, target):
     """Record a refused request, at most once a minute per actor and op, so
     a signed-in user without a grant cannot flood the audit table."""
-    key = (actor.get("user"), actor.get("app"), op)
+    key = (actor.get("account_id"), op)
     now = time.monotonic()
     with _forbidden_lock:
         last = _forbidden_seen.get(key)
@@ -2367,7 +2332,7 @@ def audit_forbidden(st, conn, req_id, actor, op, target):
             conn,
             {
                 "id": req_id,
-                "actor": web_actor(actor.get("user"), actor.get("app")),
+                "actor": web_actor(actor.get("account_id")),
                 "op": op,
                 "phase": "queued",
                 "from": None,
@@ -2402,7 +2367,7 @@ def audit_job_outcome(st, conn, job_id):
         conn,
         {
             "id": job_id,
-            "actor": web_actor(actor.get("user"), actor.get("app")),
+            "actor": web_actor(actor.get("account_id")),
             "op": row["op"],
             "phase": "done",
             "from": row["from_ver"],
@@ -2436,55 +2401,57 @@ def audit_cli(st, op, frm, target, txid, error=None, phase="done"):
         conn.close()
 
 
-def principal_digest(st, user, app):
-    if not ACTOR_RE.fullmatch(user or "") or not ACTOR_RE.fullmatch(app or ""):
-        return None
+def owner_account_id(st):
     refuse_wal(st.db)
     conn = sqlite3.connect("file:%s?mode=ro" % quote(st.db), uri=True)
     try:
         conn.execute("PRAGMA trusted_schema=OFF")
         row = conn.execute(
-            "SELECT role, app, digest FROM principals WHERE user=?",
-            (user,),
+            "SELECT account_id FROM FW_InstanceOwner WHERE id=1"
         ).fetchone()
+    except sqlite3.Error as exc:
+        die("owner account lookup failed: %s" % exc)
     finally:
         conn.close()
-    if row is None:
+    if row is None or row[0] is None:
         return None
-    role, got_app, digest = row
-    if role != "designer" or got_app != app:
+    try:
+        account_id = int(row[0])
+    except (TypeError, ValueError):
         return None
-    if isinstance(digest, memoryview):
-        digest = digest.tobytes()
-    if not isinstance(digest, (bytes, bytearray)) or len(digest) != 32:
+    if account_id < 1:
         return None
-    return bytes(digest).hex()
+    return account_id
 
 
-def cmd_update_operator(st, action, user, app):
+def cmd_update_operator(st, action, account_id):
     conn = updater_connect(st)
     try:
         if action == "list":
             rows = conn.execute(
-                "SELECT user, app, generation, granted_at FROM grants ORDER BY user, app"
+                "SELECT account_id, generation, granted_at FROM grants ORDER BY account_id"
             ).fetchall()
             if not rows:
                 print("no update operators")
                 return 0
             for row in rows:
                 print(
-                    "%s %s generation=%s granted_at=%s"
-                    % (row["user"], row["app"], row["generation"], row["granted_at"])
+                    "account_id=%s generation=%s granted_at=%s"
+                    % (row["account_id"], row["generation"], row["granted_at"])
                 )
             return 0
-        if not user or not app:
-            die("update-operator %s requires USER APP" % action)
+        owner = owner_account_id(st)
+        if owner is None:
+            die("grant requires a claimed owner account")
+        if account_id is None or account_id == "":
+            account_id = owner
+        try:
+            account_id = int(account_id)
+        except (TypeError, ValueError):
+            die("update-operator %s requires the owner account ID" % action)
+        if account_id != owner:
+            die("update rights belong to the owner account ID")
         if action == "grant":
-            digest = principal_digest(st, user, app)
-            if digest is None:
-                die("grant requires an existing designer principal in that app")
-            # One counter for the whole instance, kept in meta, so a revoke
-            # followed by a new grant never reuses an old generation.
             prev = conn.execute("SELECT value FROM meta WHERE key='grant_generation'").fetchone()
             top = conn.execute("SELECT MAX(generation) AS g FROM grants").fetchone()
             generation = max(int(prev["value"]) if prev else 0, int(top["g"] or 0)) + 1
@@ -2493,16 +2460,10 @@ def cmd_update_operator(st, action, user, app):
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 (str(generation),),
             )
+            conn.execute("DELETE FROM grants")
             conn.execute(
-                """
-                INSERT INTO grants(user, app, digest, generation, granted_at)
-                VALUES(?,?,?,?,?)
-                ON CONFLICT(user, app) DO UPDATE SET
-                    digest=excluded.digest,
-                    generation=excluded.generation,
-                    granted_at=excluded.granted_at
-                """,
-                (user, app, digest, generation, utc_now()),
+                "INSERT INTO grants(account_id, generation, granted_at) VALUES(?,?,?)",
+                (account_id, generation, utc_now()),
             )
             audit_write(
                 st,
@@ -2513,16 +2474,16 @@ def cmd_update_operator(st, action, user, app):
                     "op": "grant",
                     "phase": "done",
                     "from": None,
-                    "target": "%s/%s" % (user, app),
+                    "target": str(account_id),
                     "txid": None,
                     "error": None,
                 },
             )
             conn.commit()
-            print("granted: %s %s generation=%s" % (user, app, generation))
+            print("granted: account_id=%s generation=%s" % (account_id, generation))
             return 0
         if action == "revoke":
-            conn.execute("DELETE FROM grants WHERE user=? AND app=?", (user, app))
+            conn.execute("DELETE FROM grants WHERE account_id=?", (account_id,))
             audit_write(
                 st,
                 conn,
@@ -2532,13 +2493,13 @@ def cmd_update_operator(st, action, user, app):
                     "op": "revoke",
                     "phase": "done",
                     "from": None,
-                    "target": "%s/%s" % (user, app),
+                    "target": str(account_id),
                     "txid": None,
                     "error": None,
                 },
             )
             conn.commit()
-            print("revoked: %s %s" % (user, app))
+            print("revoked: account_id=%s" % account_id)
             return 0
         die("unknown update-operator action")
     finally:
@@ -2546,57 +2507,32 @@ def cmd_update_operator(st, action, user, app):
     return 2
 
 
-def live_grant(st, conn, user, app):
-    digest = principal_digest(st, user, app)
-    if digest is None:
+def live_grant(st, conn, account_id):
+    owner = owner_account_id(st)
+    if owner is None or int(account_id) != owner:
         return None
     row = conn.execute(
-        "SELECT digest, generation FROM grants WHERE user=? AND app=?",
-        (user, app),
+        "SELECT account_id, generation FROM grants WHERE account_id=?",
+        (owner,),
     ).fetchone()
-    if row is None or row["digest"] != digest:
+    if row is None:
         return None
     return int(row["generation"])
 
 
-def update_protocol_ok(st, version):
-    key = version
-    cached = st.compat_cache.get(key)
+def update_protocol_ok(st, version, signed_only=False):
     try:
-        rel = load_release_json(st, version)
-    except RunnerError:
+        with verified_release(st, version) as (rel, fd):
+            if signed_only and rel["source"] != "signed":
+                return False
+            proc = probe_executable(fd, "--update-protocol")
+            return proc.returncode == 0 and proc.stdout.strip() == b'{"v":1}'
+    except (RunnerError, OSError, subprocess.TimeoutExpired):
         return False
-    token = rel["sha256"]
-    if cached and cached.get("sha256") == token:
-        return bool(cached.get("protocol"))
-    path = st.release_bin(version)
-    ok = False
-    try:
-        proc = subprocess.run(
-            [path, "--update-protocol"],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=10,
-        )
-        if proc.returncode == 0:
-            line = proc.stdout.decode("utf-8", "replace").strip()
-            ok = line == '{"v":1}'
-    except (OSError, subprocess.TimeoutExpired):
-        ok = False
-    st.compat_cache[key] = {"sha256": token, "protocol": ok}
-    return ok
 
 
 def version_eligible(st, version, current, for_rollback=False):
-    try:
-        rel = load_release_json(st, version)
-        verify_release_files(st, version, rehash=False)
-    except RunnerError:
-        return False
-    if rel["source"] != "signed":
-        return False
-    if not update_protocol_ok(st, version):
+    if not update_protocol_ok(st, version, signed_only=True):
         return False
     if current and not update_protocol_ok(st, current["current"]):
         return False
@@ -2620,6 +2556,7 @@ def job_from_row(row):
         "txid": row["txid"],
         "at": row["at"],
         "error": row["error"],
+        "message": BROWSER_SCHEMA_MESSAGE if row["error"] == "incompatible" else None,
         "active_version": row["active_version"],
     }
 
@@ -2922,17 +2859,14 @@ def parse_request(line):
         require_keys(actor, ACTOR_KEYS, "actor")
     except RunnerError:
         raise ProtocolError("bad_request", req_id)
-    user = actor.get("user")
-    app = actor.get("app")
-    if not isinstance(user, str) or not isinstance(app, str):
-        raise ProtocolError("bad_request", req_id)
-    if not ACTOR_RE.fullmatch(user) or not ACTOR_RE.fullmatch(app):
+    account_id = actor.get("account_id")
+    if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id < 1:
         raise ProtocolError("bad_request", req_id)
     args = obj.get("args")
     if not isinstance(args, dict):
         raise ProtocolError("bad_request", req_id)
     parse_op_args(op, args, req_id)
-    return {"v": 1, "id": req_id, "op": op, "actor": {"user": user, "app": app}, "args": args}
+    return {"v": 1, "id": req_id, "op": op, "actor": {"account_id": account_id}, "args": args}
 
 
 def parse_op_args(op, args, req_id):
@@ -3218,11 +3152,11 @@ def browser_switch_guard(st, current, target, rollback=False):
         rel = load_release_json(st, target)
     except RunnerError:
         raise ProtocolError("not_found")
-    if rel["source"] != "signed" and not rollback:
+    if rel["source"] != "signed":
         raise ProtocolError("legacy_target")
     if not update_protocol_ok(st, target):
         raise ProtocolError("legacy_target")
-    about = about_binary(st.release_bin(target))
+    _, about = verify_release_files(st, target)
     db_schema = read_db_info(st.db, st.instance, st.env, st.origin)["schema"]
     man = None
     if rel["source"] == "signed":
@@ -3234,13 +3168,9 @@ def browser_switch_guard(st, current, target, rollback=False):
             ),
             target,
         )
-        if (
-            man["schema"]["input_min"] != 10
-            or man["schema"]["input_max"] != 10
-            or man["schema"]["output"] != 10
-        ):
+        if not browser_schema_ok(man["schema"]):
             raise ProtocolError("incompatible")
-    if about["schema"] != 10 or db_schema != 10:
+    if db_schema != 11 or about["schema"] != 11:
         raise ProtocolError("incompatible")
     schema_compatible(about, db_schema, man["schema"] if man else None)
     if rollback:
@@ -3273,19 +3203,6 @@ def supervisor_stop_child(sup):
     die("listener is still busy after stopping the server")
 
 
-def supervisor_start_version(sup, version):
-    proc, wfd, ok = run_candidate(
-        sup.st,
-        version,
-        sup.lease_fd,
-        sup.log_fd,
-        False,
-        sup.st.update_sock,
-    )
-    sup.set_child(proc)
-    return proc, wfd, ok
-
-
 def run_apply_job(sup, conn, req, rollback=False):
     st = sup.st
     current = load_current(st)
@@ -3294,207 +3211,70 @@ def run_apply_job(sup, conn, req, rollback=False):
     update_job(conn, req["id"], state="running", phase="stopping", at=utc_now(), from_ver=frm, target=target)
     conn.commit()
     lock_fd = acquire_control_lock(st)
-    restored = False
     txid = None
+    stopped = False
     try:
-        generation = live_grant(st, conn, req["actor"]["user"], req["actor"]["app"])
+        generation = live_grant(st, conn, req["actor"]["account_id"])
         row = conn.execute("SELECT grant_generation FROM jobs WHERE id=?", (req["id"],)).fetchone()
         if generation is None or row is None or int(row["grant_generation"]) != generation:
             raise ProtocolError("forbidden")
         current = load_current(st)
         if current.get("pending"):
             raise ProtocolError("busy")
-        if req["args"]["if_current"] != current["current"]:
+        frm = current["current"]
+        if req["args"]["if_current"] != frm:
             raise ProtocolError("stale_selection")
         browser_switch_guard(st, current, target, rollback=rollback)
         require_disk(st, snapshot_need(st))
+        stopped = True
         supervisor_stop_child(sup)
         txid = os.urandom(8).hex()
         update_job(conn, req["id"], phase="snapshot", txid=txid, at=utc_now())
         conn.commit()
-        try:
-            snapshot_db(st, txid, current["current"], target)
-        except Exception:
-            proc, wfd, ok = supervisor_start_version(sup, frm)
-            if ok:
-                activate(wfd)
-                wait_active_health(st, proc)
-            raise ProtocolError("snapshot_failed")
-        restore = False
-        if rollback:
-            about = about_binary(st.release_bin(target))
-            db_info = read_db_info(st.db, st.instance, st.env, st.origin)
-            restore = about["schema"] != db_info["schema"]
+        snapshot_db(st, txid, frm, target)
         current["pending"] = pending_obj(
-            txid, "prepared", target, frm, "backups/updates/%s/formalys.db" % txid
+            txid, "prepared", target, frm, "backups/updates/%s/web.db" % txid
         )
-        current["pending"]["restore"] = restore
         save_current(st, current)
         update_job(conn, req["id"], phase="trial", txid=txid, at=utc_now())
         conn.commit()
-        if restore:
-            source = find_snapshot_for(st, target, frm) or txid
-            restore_snapshot(st, source)
-        current["pending"] = pending_obj(txid, "trial", target, frm, current["pending"]["snapshot"])
-        current["pending"]["restore"] = restore
-        save_current(st, current)
-        maybe_test_crash(st, "trial")
-        proc, wfd, ok = supervisor_start_version(sup, target)
-        if ok:
-            highest = current["highest_healthy"]
-            if version_gt(target, highest):
-                highest = target
-            previous = frm if not rollback else current.get("previous")
-            if rollback:
-                previous = frm
-            current["last"] = {
-                "txid": txid,
-                "result": "success",
-                "from": frm,
-                "target": target,
-                "at": utc_now(),
-            }
-            commit_success(st, current, target, previous, highest)
+        result = execute_pending(st, sup.lease_fd, sup.log_fd, False, st.update_sock, sup.set_child)
+        stopped = False
+        version = result["version"]
+        error = "trial_failed" if result["failed"] else None
+        if not error:
+            rel = load_release_json(st, load_current(st)["highest_healthy"])
+            set_high_water_digest(st, conn, rel["sha256"])
+        update_job(
+            conn, req["id"], state="restored" if error else "succeeded", phase="done",
+            error=error, active_version=version, at=utc_now(),
+        )
+        audit_write(st, conn, {
+            "id": req["id"], "actor": web_actor(req["actor"]["account_id"]), "op": req["op"],
+            "phase": "done", "from": frm, "target": target, "txid": txid, "error": error,
+        })
+        conn.commit()
+    except Exception as exc:
+        code = exc.code if isinstance(exc, ProtocolError) else "storage"
+        if isinstance(exc, RunnerError):
+            code = map_runner_error(exc)
+        if stopped:
             try:
-                rel = load_release_json(st, highest)
-                set_high_water_digest(st, conn, rel["sha256"])
-            except RunnerError:
-                pass
-            maybe_test_crash(st, "after-commit")
-            activate(wfd)
-            wait_active_health(st, proc)
-            update_job(
-                conn,
-                req["id"],
-                state="succeeded",
-                phase="done",
-                error=None,
-                active_version=target,
-                at=utc_now(),
-            )
-            audit_write(
-                st,
-                conn,
-                {
-                    "id": req["id"],
-                    "actor": web_actor(req["actor"]["user"], req["actor"]["app"]),
-                    "op": req["op"],
-                    "phase": "done",
-                    "from": frm,
-                    "target": target,
-                    "txid": txid,
-                    "error": None,
-                },
-            )
-            conn.commit()
-            log_update(st, "browser %s %s committed %s" % (req["op"], txid, target))
-            return
-        stop_child(proc)
-        close_gate(wfd)
-        sup.set_child(None)
-        update_job(conn, req["id"], phase="restoring", at=utc_now())
-        conn.commit()
-        current = load_current(st)
-        current["pending"] = pending_obj(txid, "restoring", target, frm, "backups/updates/%s/formalys.db" % txid)
-        current["pending"]["restore"] = restore
-        save_current(st, current)
-        try:
-            restore_snapshot(st, txid)
-        except Exception:
-            sup.blocked = True
-            update_job(
-                conn,
-                req["id"],
-                state="failed",
-                phase="done",
-                error="recovery_failed",
-                active_version=None,
-                at=utc_now(),
-            )
-            conn.commit()
-            raise ProtocolError("recovery_failed")
-        proc, wfd, ok = supervisor_start_version(sup, frm)
-        if not ok:
-            stop_child(proc)
-            close_gate(wfd)
-            sup.set_child(None)
-            sup.blocked = True
-            update_job(
-                conn,
-                req["id"],
-                state="failed",
-                phase="done",
-                error="recovery_failed",
-                active_version=None,
-                at=utc_now(),
-            )
-            conn.commit()
-            raise ProtocolError("recovery_failed")
-        current["last"] = {
-            "txid": txid,
-            "result": "failed",
-            "from": frm,
-            "target": target,
-            "at": utc_now(),
-        }
-        commit_success(st, current, frm, current.get("previous"), current["highest_healthy"])
-        activate(wfd)
-        wait_active_health(st, proc)
-        restored = True
+                supervisor_stop_child(sup)
+                # Before pending is published the original database is intact.
+                # After publication use the same restart path as a new supervisor.
+                start_selected(st, sup.lease_fd, sup.log_fd, False, st.update_sock, sup.set_child)
+            except Exception:
+                sup.blocked = True
+                code = "recovery_failed"
         update_job(
-            conn,
-            req["id"],
-            state="restored",
-            phase="done",
-            error="trial_failed",
-            active_version=frm,
-            at=utc_now(),
-        )
-        audit_write(
-            st,
-            conn,
-            {
-                "id": req["id"],
-                "actor": web_actor(req["actor"]["user"], req["actor"]["app"]),
-                "op": req["op"],
-                "phase": "done",
-                "from": frm,
-                "target": target,
-                "txid": txid,
-                "error": "trial_failed",
-            },
-        )
-        conn.commit()
-        log_update(st, "browser %s %s failed; restored %s" % (req["op"], txid, frm))
-    except ProtocolError as exc:
-        if not restored and current_job(conn, req["id"]) and current_job(conn, req["id"])["state"] in (
-            "queued",
-            "running",
-        ):
-            update_job(
-                conn,
-                req["id"],
-                state="failed",
-                phase="done",
-                error=exc.code if exc.code in ERROR_CODES else "storage",
-                active_version=load_current(st).get("current") if load_current(st) else None,
-                at=utc_now(),
-            )
-            conn.commit()
-        raise
-    except RunnerError as exc:
-        code = map_runner_error(exc)
-        update_job(
-            conn,
-            req["id"],
-            state="failed",
-            phase="done",
-            error=code if code in WORKER_CODES else "storage",
-            active_version=load_current(st).get("current") if load_current(st) else None,
+            conn, req["id"], state="failed", phase="done",
+            error=code if code in ERROR_CODES else "storage",
+            active_version=(load_current(st) or {}).get("current") if not sup.blocked else None,
             at=utc_now(),
         )
         conn.commit()
-        raise ProtocolError(code)
+        raise ProtocolError(code) from exc
     finally:
         os.close(lock_fd)
 
@@ -3504,7 +3284,7 @@ def run_stage_job(sup, conn, req, upload_bytes=None):
     st.quiet = True
     lock_fd = acquire_control_lock(st)
     try:
-        generation = live_grant(st, conn, req["actor"]["user"], req["actor"]["app"])
+        generation = live_grant(st, conn, req["actor"]["account_id"])
         row = conn.execute("SELECT grant_generation FROM jobs WHERE id=?", (req["id"],)).fetchone()
         if generation is None or row is None or int(row["grant_generation"]) != generation:
             raise ProtocolError("forbidden")
@@ -3521,14 +3301,14 @@ def run_stage_job(sup, conn, req, upload_bytes=None):
             update_job(conn, req["id"], state="running", phase="downloading", at=utc_now(), target=req["args"]["version"])
             conn.commit()
             require_disk(st, MAX_BUNDLE + DISK_RESERVE)
-            cmd_update_fetch(st, req["args"]["version"], None)
+            cmd_update_fetch(st, req["args"]["version"], None, browser=True)
             target = req["args"]["version"]
         else:
             update_job(conn, req["id"], state="running", phase="verifying", at=utc_now())
             conn.commit()
             require_disk(st, len(upload_bytes) + DISK_RESERVE)
             manifest, sig, binary, version = parse_ustar_bundle(upload_bytes)
-            publish_verified(st, manifest, sig, binary, version)
+            publish_verified(st, manifest, sig, binary, version, browser=True)
             target = version
         update_job(
             conn,
@@ -3545,7 +3325,7 @@ def run_stage_job(sup, conn, req, upload_bytes=None):
             conn,
             {
                 "id": req["id"],
-                "actor": web_actor(req["actor"]["user"], req["actor"]["app"]),
+                "actor": web_actor(req["actor"]["account_id"]),
                 "op": req["op"],
                 "phase": "done",
                 "from": frm,
@@ -3555,10 +3335,8 @@ def run_stage_job(sup, conn, req, upload_bytes=None):
             },
         )
         conn.commit()
-    except ProtocolError:
-        raise
-    except RunnerError as exc:
-        code = map_runner_error(exc)
+    except (ProtocolError, RunnerError) as exc:
+        code = exc.code if isinstance(exc, ProtocolError) else map_runner_error(exc)
         update_job(
             conn,
             req["id"],
@@ -3583,7 +3361,7 @@ def admit_job(sup, conn, req, upload_sha=None):
         stored = conn.execute("SELECT result FROM requests WHERE id=?", (req["id"],)).fetchone()
         if stored is None:
             raise ProtocolError("id_expired", req["id"])
-    generation = live_grant(st=sup.st, conn=conn, user=req["actor"]["user"], app=req["actor"]["app"])
+    generation = live_grant(sup.st, conn, req["actor"]["account_id"])
     if generation is None:
         audit_forbidden(sup.st, conn, req["id"], req["actor"], req["op"], req["args"].get("version"))
         raise ProtocolError("forbidden", req["id"])
@@ -3598,7 +3376,7 @@ def admit_job(sup, conn, req, upload_sha=None):
             conn,
             {
                 "id": req["id"],
-                "actor": web_actor(req["actor"]["user"], req["actor"]["app"]),
+                "actor": web_actor(req["actor"]["account_id"]),
                 "op": req["op"],
                 "phase": "queued",
                 "from": frm,
@@ -3615,7 +3393,7 @@ def admit_job(sup, conn, req, upload_sha=None):
 
 
 def handle_status(sup, conn_db, req):
-    generation = live_grant(sup.st, conn_db, req["actor"]["user"], req["actor"]["app"])
+    generation = live_grant(sup.st, conn_db, req["actor"]["account_id"])
     if generation is None:
         raise ProtocolError("forbidden", req["id"])
     payload = status_payload(sup.st, conn_db, req["args"].get("id"))
@@ -3672,7 +3450,7 @@ def dispatch_connection(sup, conn):
                         or row["args"] != canonical_json(req["args"])
                     ):
                         raise ProtocolError("id_conflict", req_id)
-                generation = live_grant(sup.st, db, req["actor"]["user"], req["actor"]["app"])
+                generation = live_grant(sup.st, db, req["actor"]["account_id"])
                 if generation is None:
                     audit_forbidden(sup.st, db, req_id, req["actor"], "upload", None)
                     raise ProtocolError("forbidden", req_id)
@@ -3692,7 +3470,7 @@ def dispatch_connection(sup, conn):
                                 db,
                                 {
                                     "id": req_id,
-                                    "actor": web_actor(req["actor"]["user"], req["actor"]["app"]),
+                                    "actor": web_actor(req["actor"]["account_id"]),
                                     "op": "upload",
                                     "phase": "done",
                                     "from": None,
@@ -3711,7 +3489,7 @@ def dispatch_connection(sup, conn):
                         raise ProtocolError("id_conflict", req_id)
                     send_reply(conn, reply_ok(req_id, json.loads(row["result"])))
                     return
-                generation = live_grant(sup.st, db, req["actor"]["user"], req["actor"]["app"])
+                generation = live_grant(sup.st, db, req["actor"]["account_id"])
                 if generation is None:
                     sup.release_job()
                     raise ProtocolError("forbidden", req_id)
@@ -3732,7 +3510,7 @@ def dispatch_connection(sup, conn):
                     return
                 sup.release_job()
                 return
-            if live_grant(sup.st, db, req["actor"]["user"], req["actor"]["app"]) is None:
+            if live_grant(sup.st, db, req["actor"]["account_id"]) is None:
                 audit_forbidden(sup.st, db, req_id, req["actor"], req["op"], req["args"].get("version"))
                 raise ProtocolError("forbidden", req_id)
             existing = lookup_dedup(db, req, None)
@@ -3985,9 +3763,42 @@ def main(argv):
         raise exc
 
 
+UPDATE_CLI_COMMANDS = ("update-check", "update-fetch", "update-apply", "rollback")
+
+
 def dispatch_cli(st, args):
     if args.cmd == "versions":
         return cmd_versions(st, args.json)
+    if args.cmd in UPDATE_CLI_COMMANDS:
+        # The shell already holds instance.lock and the service lease for
+        # update-apply and rollback. This is a different file (state/lock), and
+        # no code below takes it again, so nothing here waits on itself.
+        lock_fd = acquire_control_lock(st, wait=False)
+        try:
+            return dispatch_update_cli(st, args)
+        finally:
+            os.close(lock_fd)
+    if args.cmd == "start-native":
+        return cmd_start_native(st)
+    if args.cmd in ("serve", "supervise"):
+        return cmd_serve(st)
+    if args.cmd == "activation-ready":
+        return cmd_activation_ready(st)
+    if args.cmd == "require-idle":
+        return cmd_require_idle(st)
+    if args.cmd == "adopt":
+        adopt_bundled(st)
+        return 0
+    if args.cmd == "recover-orphan":
+        recover_orphan(st)
+        return 0
+    if args.cmd == "update-operator":
+        return cmd_update_operator(st, args.action, args.account_id)
+    die("unknown command")
+    return 2
+
+
+def dispatch_update_cli(st, args):
     if args.cmd == "update-check":
         rc = cmd_update_check(st)
         audit_cli(st, "check", None, None, None)
@@ -4022,22 +3833,6 @@ def dispatch_cli(st, args):
             frm = current["pending"].get("from")
         audit_cli(st, "rollback", frm, target, txid)
         return rc
-    if args.cmd == "start-native":
-        return cmd_start_native(st)
-    if args.cmd in ("serve", "supervise"):
-        return cmd_serve(st)
-    if args.cmd == "activation-ready":
-        return cmd_activation_ready(st)
-    if args.cmd == "require-idle":
-        return cmd_require_idle(st)
-    if args.cmd == "adopt":
-        adopt_bundled(st)
-        return 0
-    if args.cmd == "recover-orphan":
-        recover_orphan(st)
-        return 0
-    if args.cmd == "update-operator":
-        return cmd_update_operator(st, args.action, args.user, args.app)
     die("unknown command")
     return 2
 
