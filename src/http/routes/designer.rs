@@ -430,7 +430,7 @@ fn caller_scope(
     }
 }
 
-const OUTSIDE_CONFLICT: &str = "The change conflicts with metadata outside your apps";
+pub(super) const OUTSIDE_CONFLICT: &str = "The change conflicts with metadata outside your apps";
 
 /// The answer for a reference a non-owner cannot resolve. It names their own
 /// artifact and field, never the target.

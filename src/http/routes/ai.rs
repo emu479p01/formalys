@@ -377,6 +377,14 @@ async fn workspace(
     .await
 }
 
+fn outside_conflict() -> ApiError {
+    ApiError::new(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "metadata_conflict",
+        designer::OUTSIDE_CONFLICT,
+    )
+}
+
 fn scoped_operation_apps(
     body: &Value,
     stored: &[Value],
@@ -389,18 +397,20 @@ fn scoped_operation_apps(
     for operation in operations {
         let kind = operation["kind"].as_str();
         let name = operation["name"].as_str();
+        if name.is_some_and(|name| name.to_ascii_uppercase().starts_with("FW_")) {
+            return Err(outside_conflict());
+        }
         let existing = stored
             .iter()
             .filter(|artifact| artifact["name"].as_str() == name);
         if operation["op"] == "upsert" {
             let app = designer::artifact_app(&operation["artifact"]);
             if !scope.contains(&app)
-                || existing.into_iter().any(|artifact| {
-                    !scope.contains(&designer::artifact_app(artifact))
-                        || artifact["kind"].as_str() != kind
-                })
+                || existing
+                    .into_iter()
+                    .any(|artifact| !scope.contains(&designer::artifact_app(artifact)))
             {
-                return Err(ApiError::forbidden());
+                return Err(outside_conflict());
             }
             apps.insert(app);
         } else if operation["op"] == "delete" {
@@ -416,7 +426,7 @@ fn scoped_operation_apps(
                 .map(designer::artifact_app)
                 .collect();
             if targets.is_empty() || targets.iter().any(|app| !scope.contains(app)) {
-                return Err(ApiError::forbidden());
+                return Err(outside_conflict());
             }
             apps.extend(targets);
         }
@@ -460,6 +470,18 @@ fn stage(
         signed_in_at: 0,
     };
     let stored = designer::store(state).load(db)?;
+    let diagnostics = meta::validate_change_set_operations(&change_set);
+    if !diagnostics.is_empty() {
+        let revision = proposal_revision(&stored, &token.apps);
+        return Ok((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!({
+                "valid": false, "baseRevision": revision, "nextRevision": revision,
+                "diagnostics": diagnostics, "registryErrors": [], "warnings": [],
+                "diff": [], "schemaEffects": [], "destructive": false
+            }),
+        ));
+    }
     let mut apps = scoped_operation_apps(&change_set, &stored, &token.apps)?;
     let mut preview = designer::ai_preview(state, db, &caller, &change_set, &stored, &token.apps)?;
     if !preview.valid {
@@ -471,7 +493,7 @@ fn stage(
     }
     apps.extend(changed_apps(&stored, &preview.candidate_artifacts));
     if !apps.is_subset(&token.apps) {
-        return Err(ApiError::forbidden());
+        return Err(outside_conflict());
     }
     let affected_names: BTreeSet<_> = preview
         .candidate_artifacts

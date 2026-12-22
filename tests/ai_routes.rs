@@ -761,3 +761,56 @@ async fn deleting_and_recreating_an_app_retires_previous_ai_access() {
     assert_eq!(status, StatusCode::OK, "{workspace}");
     assert!(!workspace.to_string().contains("sales"), "{workspace}");
 }
+
+#[tokio::test]
+async fn draft_validation_has_uniform_replies_for_unavailable_metadata() {
+    let h = Harness::new(Environment::Dev);
+    let (_, token) = h.mint(2, &["sales"], &["inspect", "validate"]).await;
+    let base = h.change_set(&token, vec![]).await;
+    let replies = |operations: Value| {
+        let h = &h;
+        let token = &token;
+        let mut set = base.clone();
+        set["operations"] = operations;
+        async move {
+            let rest = h
+                .call("POST", VALIDATE, None, Some(token), set.clone())
+                .await;
+            let mcp = h
+                .rpc(
+                    token,
+                    1,
+                    "tools/call",
+                    json!({"name":"validate_change_set","arguments":{"changeSet":set}}),
+                )
+                .await;
+            (rest, mcp)
+        }
+    };
+    let expected = replies(json!([{"op":"delete","kind":"app","name":"absent"}])).await;
+    assert_eq!(expected.0.0, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(expected.0.1["code"], "metadata_conflict");
+    for (kind, name) in [
+        ("app", "hidden"),
+        ("app", "system"),
+        ("table", "FW_Account"),
+    ] {
+        assert_eq!(
+            replies(json!([{"op":"delete","kind":kind,"name":name}])).await,
+            expected
+        );
+    }
+    let valid = enumeration("sales", "hidden");
+    assert_eq!(
+        replies(json!([{"op":"upsert","kind":"enum","name":"hidden","artifact":valid}])).await,
+        expected
+    );
+    let invalid = |name| {
+        json!([{"op":"upsert","kind":"enum","name":name,
+        "artifact":{"kind":"enum","name":name,"app":"sales","model":"Base","layer":"DEV"}}])
+    };
+    let invalid_reply = replies(invalid("hidden")).await;
+    assert_eq!(invalid_reply, replies(invalid("absent")).await);
+    assert_eq!(invalid_reply.0.0, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(invalid_reply.0.1["valid"], false);
+}

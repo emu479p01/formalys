@@ -25,6 +25,7 @@ mod store;
 mod types;
 mod validate;
 
+pub(crate) use changeset::validate_change_set_operations;
 pub use changeset::{
     ArtifactDiff, ChangeSet, ChangeSetPreview, SchemaEffect, metadata_revision, placed,
     preview_change_set, preview_change_set_scoped, scoped_revision,

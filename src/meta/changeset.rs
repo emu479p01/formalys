@@ -172,6 +172,43 @@ fn without_delete_placement(change_set: &Value) -> Value {
     wire
 }
 
+pub(crate) fn validate_change_set_operations(change_set: &Value) -> Vec<SchemaDiagnostic> {
+    let mut diagnostics = validate_change_set(&without_delete_placement(change_set));
+    if let Ok(parsed) = serde_json::from_value::<ChangeSet>(change_set.clone()) {
+        for operation in &parsed.operations {
+            if let ChangeOp::Upsert {
+                kind,
+                name,
+                artifact,
+            } = operation
+            {
+                diagnostics.extend(upsert_diagnostics(kind, name, artifact));
+            }
+        }
+    } else if diagnostics.is_empty() {
+        diagnostics.push(SchemaDiagnostic {
+            path: "/operations".into(),
+            code: "invalid_operation".into(),
+            message: "Provide valid change-set operations".into(),
+        });
+    }
+    diagnostics
+}
+
+fn upsert_diagnostics(kind: &str, name: &str, artifact: &Value) -> Vec<SchemaDiagnostic> {
+    let mut diagnostics = validate_artifact(artifact);
+    if artifact.get("kind").and_then(Value::as_str) != Some(kind)
+        || artifact.get("name").and_then(Value::as_str) != Some(name)
+    {
+        diagnostics.push(SchemaDiagnostic {
+            path: format!("/operations/{name}"),
+            code: "identity_mismatch".into(),
+            message: "Operation kind/name must match the artifact".into(),
+        });
+    }
+    diagnostics
+}
+
 /// Preview a change set against the current stored artifacts. Does not mutate inputs.
 pub fn preview_change_set(
     current: &[Value],
@@ -325,16 +362,7 @@ pub fn preview_change_set_scoped(
                 artifact,
             } => {
                 let before_len = diagnostics.len();
-                diagnostics.extend(validate_artifact(artifact));
-                if artifact.get("kind").and_then(Value::as_str) != Some(kind)
-                    || artifact.get("name").and_then(Value::as_str) != Some(name)
-                {
-                    diagnostics.push(SchemaDiagnostic {
-                        path: format!("/operations/{name}"),
-                        code: "identity_mismatch".into(),
-                        message: "Operation kind/name must match the artifact".into(),
-                    });
-                }
+                diagnostics.extend(upsert_diagnostics(kind, name, artifact));
                 if !allow_scripts && is_executable_kind(kind) {
                     diagnostics.push(SchemaDiagnostic {
                         path: format!("/operations/{name}"),
