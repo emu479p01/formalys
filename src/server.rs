@@ -398,7 +398,7 @@ fn recover_owner(args: &[String]) -> Result<String, (u8, String)> {
         None
     };
     let tx = db
-        .transaction()
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|_| (1, "could not recover owner".into()))?;
     store::clear_all_login_locks(&tx).map_err(|_| (1, "could not recover owner".into()))?;
     store::clear_all_pending_auth(&tx).map_err(|_| (1, "could not recover owner".into()))?;

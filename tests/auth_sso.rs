@@ -1921,3 +1921,53 @@ async fn provider_test_accepts_only_proof_of_the_client_secret() {
         assert_eq!(test().await.status, StatusCode::OK, "{accepted}");
     }
 }
+
+/// Another connection (a CLI command) writes the conflicting row while the
+/// request runs. Check and insert are one transaction, so the answer is 409.
+#[tokio::test]
+async fn invite_and_link_permission_check_and_insert_together() {
+    let dir = Dir::new("immediate");
+    init_local_password(dir.path());
+    let app = app(dir.path());
+    let cookie = login_owner(&app).await;
+    let db_path = dir.path().join("web.db");
+    let db = rusqlite::Connection::open(&db_path).unwrap();
+    db.execute_batch(
+        "INSERT INTO FW_Account(id, email, display_name) VALUES(2,'two@example.test','two'), (3,'three@example.test','three');",
+    )
+    .unwrap();
+    for (path, body, rival) in [
+        (
+            "/api/invites",
+            json!({"email": "new@example.test"}),
+            "INSERT INTO FW_Invite(email, token_hash, created_by, expires_at) VALUES('new@example.test', x'01', 2, unixepoch()+600)",
+        ),
+        (
+            "/api/system/security/users/2/allow-sso-link",
+            json!({"email": "sso@example.test"}),
+            "INSERT INTO FW_SsoLinkAllow(account_id, expected_email, expires_at) VALUES(3,'sso@example.test', unixepoch()+600)",
+        ),
+    ] {
+        let path_owned = db_path.clone();
+        let (locked, wait) = std::sync::mpsc::channel();
+        let other = std::thread::spawn(move || {
+            let db = rusqlite::Connection::open(path_owned).unwrap();
+            db.execute_batch(&format!(
+                "PRAGMA busy_timeout=5000; BEGIN IMMEDIATE; {rival};"
+            ))
+            .unwrap();
+            locked.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(700));
+            db.execute_batch("COMMIT").unwrap();
+        });
+        wait.recv().unwrap();
+        let reply = send(&app, "POST", path, Some(body), Some(&cookie), None).await;
+        other.join().unwrap();
+        assert_eq!(
+            reply.status,
+            StatusCode::CONFLICT,
+            "{path}: {}",
+            String::from_utf8_lossy(&reply.body)
+        );
+    }
+}

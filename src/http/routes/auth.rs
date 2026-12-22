@@ -964,13 +964,14 @@ async fn create_invite(
         .db({
             let email = email.clone();
             move |db| {
-                if store::account_by_email(db, &email)?.is_some() {
+                let db = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                if store::account_by_email(&db, &email)?.is_some() {
                     return Err(ApiError::conflict(
                         "invite_exists",
                         "That person already has an account",
                     ));
                 }
-                if store::invite_valid(db, &email)? {
+                if store::invite_valid(&db, &email)? {
                     return Err(ApiError::conflict(
                         "invite_pending",
                         "An invite is already pending",
@@ -980,7 +981,8 @@ async fn create_invite(
                     "INSERT INTO FW_Invite(email, token_hash, created_by, expires_at) VALUES(?,?,?,?)",
                     params![email, token_hash, owner_id, crypto::now() + crypto::INVITE_TTL_SECS],
                 )?;
-                store::audit(db, Some(owner_id), "invite.create", "success");
+                store::audit(&db, Some(owner_id), "invite.create", "success");
+                db.commit()?;
                 Ok(())
             }
         })
@@ -1806,14 +1808,15 @@ async fn allow_sso_link(
     let owner_id = caller.account_id;
     state
         .db(move |db| {
-            let Some(account) = store::account_by_id(db, id)? else {
+            let db = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let Some(account) = store::account_by_id(&db, id)? else {
                 return Err(ApiError::not_found());
             };
             if !account.enabled {
                 return Err(ApiError::not_found());
             }
-            store::prune_expired(db)?;
-            if store::active_allow_email_taken(db, &email, id)? {
+            store::prune_expired(&db)?;
+            if store::active_allow_email_taken(&db, &email, id)? {
                 return Err(ApiError::conflict(
                     "link_email_taken",
                     "That expected email is already allowed for another account",
@@ -1824,7 +1827,8 @@ async fn allow_sso_link(
                  ON CONFLICT(account_id) DO UPDATE SET expected_email=excluded.expected_email, expires_at=excluded.expires_at, used_at=NULL",
                 params![id, email, crypto::now() + crypto::LINK_ALLOW_SECS],
             )?;
-            store::audit(db, Some(owner_id), "sso.link.allow", "success");
+            store::audit(&db, Some(owner_id), "sso.link.allow", "success");
+            db.commit()?;
             Ok(Json(json!({"ok": true})))
         })
         .await
