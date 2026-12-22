@@ -50,7 +50,7 @@ fn business_sql_stays_in_the_data_engine() {
 
 fn allowed_table(name: &str) -> bool {
     let trimmed = name.trim_matches('"');
-    trimmed.starts_with("FW_")
+    trimmed.to_ascii_lowercase().starts_with("fw_")
         || trimmed.eq_ignore_ascii_case("web_identity")
         || trimmed.to_ascii_lowercase().starts_with("sqlite_")
         || trimmed == "test_owner"
@@ -85,6 +85,11 @@ fn string_literals(source: &str) -> Vec<String> {
 
 fn table_names(source: &str) -> Vec<String> {
     let mut names = Vec::new();
+    // Pad to match keywords at the very start of the SQL, including UPDATE.
+    let source = format!(
+        " {}",
+        source.split_whitespace().collect::<Vec<_>>().join(" ")
+    );
     let lowered = source.to_ascii_lowercase();
     for keyword in [
         " from ",
@@ -110,7 +115,11 @@ fn table_names(source: &str) -> Vec<String> {
 }
 
 fn looks_like_sql(literal: &str) -> bool {
-    let lowered = literal.to_ascii_lowercase();
+    let lowered = literal
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
     lowered.contains("select ")
         || lowered.contains("insert ")
         || lowered.contains("update ")
@@ -121,8 +130,7 @@ fn looks_like_sql(literal: &str) -> bool {
 
 fn looks_like_table(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
-    name.chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         && name.chars().any(|c| c.is_ascii_alphabetic())
         && !matches!(
             upper.as_str(),
@@ -140,9 +148,18 @@ fn read_ident(source: &str) -> Option<String> {
         .chars()
         .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
         .collect();
-    if ident.is_empty() {
-        None
-    } else {
-        Some(ident)
+    if ident.is_empty() { None } else { Some(ident) }
+}
+
+#[test]
+fn source_check_detects_escaped_quotes_and_multiple_sql_spellings() {
+    let source = r#"let a = "select name from "Business_Table"";
+                    let b = "uPdAtE Business_Table SET name=?1";
+                    let c = "select name
+                               from Business_Table";
+                    let d = "delete from Business_Table";"#;
+    for literal in string_literals(source) {
+        assert!(looks_like_sql(&literal));
+        assert_eq!(table_names(&literal), ["Business_Table"]);
     }
 }
