@@ -97,7 +97,7 @@ pub fn issuer_unavailable() -> Response {
 /// Resolve the caller before routing.
 pub async fn identify(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
     let path = req.uri().path().to_string();
-    if public_path(&path) {
+    if public_path(&path) || guard::ai_bearer_path(&path) {
         return next.run(req).await;
     }
     let headers = req.headers().clone();
