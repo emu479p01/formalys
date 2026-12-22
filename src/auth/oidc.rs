@@ -218,7 +218,7 @@ pub fn write_secret(state_dir: &std::path::Path, secret: &str) -> Result<(), Oid
             .create_new(true)
             .write(true)
             .mode(0o600)
-            .custom_flags(0x20000)
+            .custom_flags(libc::O_NOFOLLOW)
             .open(&tmp)
             .map_err(|_| OidcError)?;
         file.write_all(secret.as_bytes()).map_err(|_| OidcError)?;

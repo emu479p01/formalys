@@ -19,8 +19,6 @@ use std::{
 };
 
 const USAGE: &str = "formalys-web instance init|check|serve|setup-code|recover-owner ...";
-#[cfg(unix)]
-const O_NOFOLLOW: i32 = 0x20000;
 
 pub async fn instance(args: &[String]) -> Result<(), (u8, String)> {
     let Some(cmd) = args.first().map(String::as_str) else {
@@ -413,6 +411,12 @@ fn recover_owner(args: &[String]) -> Result<String, (u8, String)> {
         .map_err(|_| (1, "could not recover owner".into()))?
         .is_some()
     {
+        if password_hash.is_some() {
+            return Err((
+                1,
+                "owner setup is still pending; use --setup-code, not --password-file".into(),
+            ));
+        }
         tx.execute("UPDATE FW_PendingSetup SET email=? WHERE id=1", [&email])
             .map_err(|_| (1, "could not recover owner".into()))?;
         if let Some(code) = &setup_plain {
@@ -465,6 +469,13 @@ fn recover_owner(args: &[String]) -> Result<String, (u8, String)> {
                 1,
                 "recovered owner has no password; pass --password-file".into(),
             ));
+        }
+        // Recovery may follow a stolen SSO identity: the owner links again.
+        for id in [owner_id, target_id] {
+            tx.execute("DELETE FROM FW_Identity WHERE account_id=?", [id])
+                .map_err(|_| (1, "could not recover owner".into()))?;
+            tx.execute("DELETE FROM FW_SsoLinkAllow WHERE account_id=?", [id])
+                .map_err(|_| (1, "could not recover owner".into()))?;
         }
         store::delete_account_sessions(&tx, owner_id)
             .map_err(|_| (1, "could not recover owner".into()))?;
@@ -638,7 +649,7 @@ fn acquire_lock(dir: &Path, create: bool) -> Result<File, (u8, String)> {
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
-        options.custom_flags(O_NOFOLLOW);
+        options.custom_flags(libc::O_NOFOLLOW);
     }
     let file = options
         .open(&path)
@@ -666,7 +677,7 @@ fn read_secret_file(path: &Path) -> Result<String, (u8, String)> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(O_NOFOLLOW);
+        options.custom_flags(libc::O_NOFOLLOW);
     }
     let file = options
         .open(path)
@@ -694,7 +705,7 @@ fn write_ready_marker(dir: &Path, bytes: &[u8]) -> Result<(), (u8, String)> {
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
-        options.custom_flags(O_NOFOLLOW);
+        options.custom_flags(libc::O_NOFOLLOW);
     }
     let mut file = options
         .open(&tmp)

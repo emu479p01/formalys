@@ -27,6 +27,10 @@ formalys-web instance setup-code --state-dir D
 formalys-web instance recover-owner --state-dir D --owner-email E [--password-file F | --setup-code]
 ```
 
+`recover-owner` needs the service stopped. It ends every session, clears login
+locks and pending sign-ins, and unlinks the SSO identities of the old and new
+owner. While owner setup is pending it accepts `--setup-code` only.
+
 `--mode`, `--access-issuer`, `--access-aud`, `--oidc-issuer`, `--oidc-client-id`
 and `--oidc-secret-file` are removed. `instance check` exits 0 only for valid
 1.0 state and prints `owner: present` or `owner: pending` plus

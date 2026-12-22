@@ -286,3 +286,51 @@ async fn non_owner_cannot_invite_or_transfer() {
     .await;
     assert_eq!(denied_transfer.status, StatusCode::FORBIDDEN);
 }
+
+#[test]
+fn recover_owner_refuses_a_password_while_setup_is_pending() {
+    let dir = Dir::new("recover-pending");
+    init_local_code(dir.path());
+    let pw = dir.path().with_extension("recover-password");
+    write_secret(&pw, "recovered-password-1");
+    let err = run_cmd(&[
+        "recover-owner",
+        "--state-dir",
+        dir.path().to_str().unwrap(),
+        "--owner-email",
+        OWNER,
+        "--password-file",
+        pw.to_str().unwrap(),
+    ])
+    .unwrap_err();
+    assert!(err.contains("--setup-code"), "{err}");
+}
+
+#[test]
+fn recover_owner_unlinks_the_owner_identities() {
+    let dir = Dir::new("recover-unlink");
+    init_local_password(dir.path());
+    let db = rusqlite::Connection::open(dir.path().join("web.db")).unwrap();
+    db.execute_batch(
+        "INSERT INTO FW_Identity(account_id, issuer, subject, email, provider)
+           SELECT account_id, 'https://idp.example.test', 'stolen', 'x@example.test', 'oidc'
+           FROM FW_InstanceOwner;
+         INSERT INTO FW_SsoLinkAllow(account_id, expected_email, expires_at)
+           SELECT account_id, 'x@example.test', 9999999999 FROM FW_InstanceOwner;",
+    )
+    .unwrap();
+    run_cmd(&[
+        "recover-owner",
+        "--state-dir",
+        dir.path().to_str().unwrap(),
+        "--owner-email",
+        OWNER,
+    ])
+    .unwrap();
+    for table in ["FW_Identity", "FW_SsoLinkAllow"] {
+        let rows: i64 = db
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 0, "{table}");
+    }
+}
