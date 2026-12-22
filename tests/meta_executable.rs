@@ -277,6 +277,53 @@ async fn change_set_validation_gates_before_artifact_lookup() {
 }
 
 #[tokio::test]
+async fn change_set_conflicts_outside_the_callers_apps_look_like_refusals() {
+    let h = harness();
+    seed_two_apps(&h).await;
+    let body_for = |kind: &str, name: &str, app: &str, model: &str| {
+        json!({
+            "version": 1,
+            "baseRevision": "ignored",
+            "operations": [{
+                "op": "upsert",
+                "kind": kind,
+                "name": name,
+                "artifact": {"kind": kind, "name": name, "app": app, "model": model, "layer": "CUS", "fields": [{"name": "x", "type": "string"}]}
+            }]
+        })
+    };
+    let probes = [
+        // Exists in hr, which sales may not design.
+        body_for("table", "HR_Salary", "sales", "Custom"),
+        // Missing, in an app sales may not design.
+        body_for("table", "HR_Missing", "hr", "Base"),
+        // Exists in hr, in hr.
+        body_for("table", "HR_Salary", "hr", "Base"),
+        // Exists in hr under another kind.
+        body_for("form", "HR_Salary", "sales", "Custom"),
+    ];
+    let mut answers = Vec::new();
+    for body in probes {
+        answers.push(
+            send(
+                &h.app,
+                "POST",
+                "/api/designer/change-sets/validate",
+                customizer(),
+                Some(body),
+            )
+            .await,
+        );
+    }
+    for (status, body) in &answers {
+        assert_eq!(*status, StatusCode::FORBIDDEN, "{body}");
+    }
+    assert_eq!(answers[0], answers[1]);
+    assert_eq!(answers[0], answers[2]);
+    assert_eq!(answers[0], answers[3]);
+}
+
+#[tokio::test]
 async fn customization_warnings_are_scoped_to_customized_apps() {
     let h = harness();
     seed_two_apps(&h).await;

@@ -106,14 +106,13 @@ fn require_designer_with(
         return Ok(());
     }
     let stored = store(state).load(db)?;
-    let allowed = stored.iter().any(|artifact| {
-        require_design_change(state, db, caller, &artifact_app(artifact), false, change).is_ok()
-    });
+    let allowed = stored
+        .iter()
+        .any(|artifact| may_change(state, db, caller, &artifact_app(artifact), false, change));
     if allowed {
         Ok(())
     } else {
-        let _ = audit_designer(db, caller, None, "metadata.design", "denied");
-        Err(ApiError::forbidden())
+        Err(refusal(db, caller, None))
     }
 }
 
@@ -127,22 +126,6 @@ fn require_design(
     require_design_change(state, db, caller, app, executable, DesignChange::Edit)
 }
 
-fn require_design_read(
-    state: &AppState,
-    db: &Connection,
-    caller: &Caller,
-    app: &str,
-) -> ApiResult<()> {
-    require_design_change(
-        state,
-        db,
-        caller,
-        app,
-        false,
-        DesignChange::ConfirmedPackage,
-    )
-}
-
 fn require_design_change(
     state: &AppState,
     db: &Connection,
@@ -151,8 +134,25 @@ fn require_design_change(
     executable: bool,
     change: DesignChange,
 ) -> ApiResult<()> {
+    if may_change(state, db, caller, app, executable, change) {
+        Ok(())
+    } else {
+        Err(refusal(db, caller, Some(app).filter(|app| !app.is_empty())))
+    }
+}
+
+/// Policy check without audit. Use it to scope a request; refuse with
+/// [`refusal`] once, so a refused request writes one audit row.
+fn may_change(
+    state: &AppState,
+    db: &Connection,
+    caller: &Caller,
+    app: &str,
+    executable: bool,
+    change: DesignChange,
+) -> bool {
     if app.is_empty() {
-        return Err(ApiError::forbidden());
+        return false;
     }
     let policy = Policy {
         environment: state.instance.environment,
@@ -160,13 +160,18 @@ fn require_design_change(
         app,
         grant: grant_for(db, caller.account_id, app, caller.is_owner),
     };
-    match policy.design(app, change, executable) {
-        Decision::Deny => {
-            let _ = audit_designer(db, caller, Some(app), "metadata.design", "denied");
-            Err(ApiError::forbidden())
-        }
-        Decision::Permit | Decision::AuditOwner => Ok(()),
-    }
+    !matches!(policy.design(app, change, executable), Decision::Deny)
+}
+
+fn may_design(state: &AppState, db: &Connection, caller: &Caller, app: &str) -> bool {
+    may_change(state, db, caller, app, false, DesignChange::Edit)
+}
+
+/// The one refusal every designer route returns. It is audited with the app
+/// the caller asked for, so "missing", "elsewhere" and "not allowed" log alike.
+fn refusal(db: &Connection, caller: &Caller, app: Option<&str>) -> ApiError {
+    let _ = audit_designer(db, caller, app, "metadata.design", "denied");
+    ApiError::forbidden()
 }
 
 fn audit_designer(
@@ -266,7 +271,14 @@ fn designer_read(
     }
     let mut customize = HashSet::new();
     for app in registry.loaded_apps() {
-        if require_design_read(state, db, caller, &app.name).is_ok() {
+        if may_change(
+            state,
+            db,
+            caller,
+            &app.name,
+            false,
+            DesignChange::ConfirmedPackage,
+        ) {
             customize.insert(app.name);
         }
     }
@@ -356,44 +368,61 @@ fn assert_change_operation(
 ) -> ApiResult<()> {
     let kind = operation.get("kind").and_then(Value::as_str).unwrap_or("");
     let name = operation.get("name").and_then(Value::as_str).unwrap_or("");
-    if stored.iter().any(|item| {
-        item.get("name").and_then(Value::as_str) == Some(name)
-            && item.get("kind").and_then(Value::as_str) != Some(kind)
-    }) {
+    let upsert = operation.get("op").and_then(Value::as_str) == Some("upsert");
+    let artifact = operation.get("artifact").filter(|_| upsert);
+    if let Some(artifact) = artifact {
+        assert_placement(artifact)?;
+    }
+    let target_app = artifact.map(artifact_app);
+    // Name conflicts are compared only after the caller has been checked against
+    // the apps involved. A conflict the caller may not see is refused exactly
+    // like a missing or forbidden target.
+    let conflicts: Vec<&Value> = stored
+        .iter()
+        .filter(|item| {
+            item.get("name").and_then(Value::as_str) == Some(name)
+                && (item.get("kind").and_then(Value::as_str) != Some(kind)
+                    || (upsert
+                        && target_app
+                            .as_deref()
+                            .is_some_and(|app| artifact_app(item) != app)))
+        })
+        .collect();
+    if !caller.is_owner
+        && conflicts
+            .iter()
+            .any(|item| !may_design(state, db, caller, &artifact_app(item)))
+    {
+        return Err(refusal(db, caller, target_app.as_deref()));
+    }
+    if conflicts
+        .iter()
+        .any(|item| item.get("kind").and_then(Value::as_str) != Some(kind))
+    {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "kind",
             format!("Artifact '{name}' cannot change kind"),
         ));
     }
-    let existing = stored.iter().find(|item| {
-        item.get("kind").and_then(Value::as_str) == Some(kind)
-            && item.get("name").and_then(Value::as_str) == Some(name)
-            && operation.get("artifact").is_none_or(|artifact| {
-                artifact_app(item) == artifact_app(artifact)
-                    && (kind == "app"
-                        || artifact.get("model").and_then(Value::as_str)
-                            == item.get("model").and_then(Value::as_str)
-                        || artifact.get("model").is_none())
-            })
-    });
-    if operation.get("op").and_then(Value::as_str) == Some("upsert")
-        && let Some(artifact) = operation.get("artifact")
-    {
-        assert_placement(artifact)?;
-        if stored.iter().any(|item| {
+    if upsert && !conflicts.is_empty() {
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "app",
+            format!("Artifact '{name}' cannot move across apps"),
+        ));
+    }
+    if let Some(artifact) = artifact {
+        let existing = stored.iter().find(|item| {
             item.get("kind").and_then(Value::as_str) == Some(kind)
                 && item.get("name").and_then(Value::as_str) == Some(name)
-                && artifact_app(item) != artifact_app(artifact)
-        }) {
-            return Err(ApiError::new(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "app",
-                format!("Artifact '{name}' cannot move across apps"),
-            ));
-        }
+                && (kind == "app"
+                    || artifact.get("model").and_then(Value::as_str)
+                        == item.get("model").and_then(Value::as_str)
+                    || artifact.get("model").is_none())
+        });
         if kind == "app" && existing.is_none() && !caller.is_owner {
-            return Err(ApiError::forbidden());
+            return Err(refusal(db, caller, target_app.as_deref()));
         }
         if let Some(stored_item) = existing {
             require_design(state, db, caller, &artifact_app(stored_item), false)?;
@@ -405,7 +434,7 @@ fn assert_change_operation(
         return Ok(());
     }
     if kind == "app" && !caller.is_owner {
-        return Err(ApiError::forbidden());
+        return Err(refusal(db, caller, Some(name)));
     }
     let matches: Vec<&Value> = stored
         .iter()
@@ -414,6 +443,13 @@ fn assert_change_operation(
                 && item.get("name").and_then(Value::as_str) == Some(name)
         })
         .collect();
+    if !caller.is_owner
+        && matches
+            .iter()
+            .any(|item| !may_design(state, db, caller, &artifact_app(item)))
+    {
+        return Err(refusal(db, caller, None));
+    }
     if matches.len() > 1 {
         return Err(ApiError::conflict(
             "ambiguous",
