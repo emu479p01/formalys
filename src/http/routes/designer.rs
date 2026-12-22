@@ -898,6 +898,7 @@ async fn validate_change_set(
     let db_state = state.clone();
     state
         .db(move |db| {
+            require_designer(&db_state, db, &caller)?;
             let stored = store(&db_state).load(db)?;
             let allow_scripts = body.get("source").and_then(Value::as_str) == Some("designer");
             if let Some(operations) = body.get("operations").and_then(Value::as_array) {

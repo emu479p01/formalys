@@ -216,6 +216,43 @@ async fn customizer_cannot_change_app_dependencies() {
 }
 
 #[tokio::test]
+async fn change_set_validation_gates_before_artifact_lookup() {
+    let h = harness();
+    seed(&h).await;
+    let denied = Caller {
+        account_id: 3,
+        email: "denied@example.test".into(),
+        is_owner: false,
+        signed_in_at: 1,
+    };
+    let make_body = |name: &str| {
+        json!({
+            "version": 1,
+            "baseRevision": "ignored",
+            "operations": [{"op":"delete","kind":"table","name":name}]
+        })
+    };
+    let (existing_status, existing) = send(
+        &h.app,
+        "POST",
+        "/api/designer/change-sets/validate",
+        denied.clone(),
+        Some(make_body("SALES_Customer")),
+    )
+    .await;
+    let (missing_status, missing) = send(
+        &h.app,
+        "POST",
+        "/api/designer/change-sets/validate",
+        denied,
+        Some(make_body("SALES_Missing")),
+    )
+    .await;
+    assert_eq!(existing_status, missing_status);
+    assert_eq!(existing, missing);
+}
+
+#[tokio::test]
 async fn delete_under_another_kind_does_not_remove_executable() {
     let h = harness();
     seed(&h).await;
