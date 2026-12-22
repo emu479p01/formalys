@@ -22,10 +22,14 @@ setup must never cause automatic reinitialization.
 formalys-web instance init --state-dir D --instance N --env DEV|UAT|PROD --origin URL --owner-email E --password-file F
 formalys-web instance init --state-dir D --instance N --env DEV|UAT|PROD --origin URL --owner-email E --setup-code
 formalys-web instance check --state-dir D
-formalys-web instance serve --state-dir D --listen ADDR --tls-cert F --tls-key F
+formalys-web instance serve --state-dir D --listen ADDR --tls-cert F --tls-key F [--trusted-proxy ADDR_OR_CIDR]... --client-address-header NAME
 formalys-web instance setup-code --state-dir D
 formalys-web instance recover-owner --state-dir D --owner-email E [--password-file F | --setup-code]
 ```
+
+`recover-owner` needs the service stopped. It ends every session, clears login
+locks and pending sign-ins, and unlinks the SSO identities of the old and new
+owner. While owner setup is pending it accepts `--setup-code` only.
 
 `--mode`, `--access-issuer`, `--access-aud`, `--oidc-issuer`, `--oidc-client-id`
 and `--oidc-secret-file` are removed. `instance check` exits 0 only for valid
@@ -71,10 +75,70 @@ An error response has a stable code and a user-safe error string.
 
 Password sessions do not depend on the Cloudflare assertion. An Access session
 needs a valid assertion for the same issuer and subject on every request; a
-missing or different one ends the session and clears the cookie. When Access
-is off, the assertion header is ignored. Provider client secrets live in a
-0600 file in the state directory, never in the database, API responses or
-backups.
+missing or different one ends the session and clears the cookie. If the
+provider's keys cannot be fetched, the request is answered 503 with
+`Retry-After`; the session and cookie stay and nobody is signed in by it.
+When Access is off, the assertion header is ignored. The OIDC client secret lives in
+`<state_dir>/oidc-secret` (mode 0600), never in the database or API responses.
+Backups must exclude that file.
+
+Password lockout is keyed by the pair of email and client address. A source
+has its own progressive delay. Failures on one address never refuse a correct
+password from an address that has not failed. The client address is the TCP
+peer, unless a trusted proxy is configured (see "Behind a proxy"). IPv4-mapped
+IPv6 addresses count as IPv4, and an IPv6 address counts by its /64, in every
+limit, including the database lock keys.
+
+Password hashing is bounded. A locked or delayed source is refused without
+hashing. One source (an IPv4 address or an IPv6 /64) may have 16 hashes running
+or queued, part of the queue is kept for sources with none, and signed-in
+people have their own slot for changing a password or confirming a link.
+Waiting in the queue is normal; `busy` means the queue is full. An office behind
+one address can therefore sign in together. Many sources attacking together can
+still fill the queue; limit the request rate at the proxy.
+
+## Behind a proxy
+
+Without a trusted proxy, every request behind Cloudflare Tunnel or a reverse
+proxy has the proxy's address, so all people share one source: one stranger's
+wrong passwords delay everybody. Configure the proxy as trusted:
+
+```
+--trusted-proxy ADDR_OR_CIDR     (repeat for each proxy; 127.0.0.1 or ::1 or a CIDR)
+--client-address-header NAME     cf-connecting-ip or x-forwarded-for
+```
+
+The two options must be given together. A range that covers every address
+(`0.0.0.0/0` or `::/0`) is refused at start. The header is read only when the
+TCP peer is inside a trusted range; from any other peer it is ignored.
+
+- `cf-connecting-ip`: exactly one header with one valid address is used.
+  Missing, repeated or invalid, the TCP peer is used.
+- `x-forwarded-for`: all header lines are joined in order and read from the
+  right; the first address that is not a trusted proxy is the client. An
+  invalid entry, or no untrusted entry, means the TCP peer is used.
+
+Cloudflare Tunnel, plain steps:
+
+1. Run `cloudflared` on the same host as Formalys, and point the tunnel at the
+   loopback listen address of Formalys (for example `https://127.0.0.1:8443`).
+   Formalys serves its own certificate, so give cloudflared the name on that
+   certificate (`originServerName`) and keep certificate verification on.
+2. Start Formalys with the loopback proxy addresses and the Cloudflare header:
+   `instance serve ... --listen 127.0.0.1:8443 --trusted-proxy 127.0.0.1 --trusted-proxy ::1 --client-address-header cf-connecting-ip`
+3. Keep the listen address on loopback or a private interface. Do not open the
+   port to the internet directly.
+
+nginx, plain steps:
+
+1. Terminate TLS in nginx and proxy to Formalys on loopback.
+2. In the location block, set the header to the real peer, replacing any value
+   the client sent: `proxy_set_header X-Forwarded-For $remote_addr;`
+3. Start Formalys with `--trusted-proxy 127.0.0.1 --client-address-header x-forwarded-for`.
+   If nginx is on another host, name that host's address instead of 127.0.0.1.
+
+Check after setup: a wrong password from one browser must not block a correct
+sign-in from another browser on another network.
 
 Treat a 401 as unauthenticated, 403 as forbidden and 409 as a state conflict.
 An expired or rejected login cannot display the previous user's workspace.

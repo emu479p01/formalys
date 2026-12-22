@@ -12,7 +12,9 @@ CREATE TABLE FW_AuthConfig (
     oidc_issuer TEXT,
     oidc_client_id TEXT,
     access_tested_at INTEGER,
-    oidc_tested_at INTEGER
+    oidc_tested_at INTEGER,
+    -- SHA-256 of the client secret the settings expect in the secret file.
+    oidc_secret_digest BLOB
 ) STRICT;
 CREATE TABLE FW_Account (
     id INTEGER PRIMARY KEY,
@@ -67,16 +69,31 @@ CREATE TABLE FW_Invite (
     accepted_account_id INTEGER REFERENCES FW_Account(id)
 ) STRICT;
 CREATE TABLE FW_LoginLock (
-    email TEXT PRIMARY KEY,
+    email TEXT NOT NULL,
+    source TEXT NOT NULL,
     failures INTEGER NOT NULL,
     last_failure_at INTEGER NOT NULL,
-    locked_until INTEGER
+    locked_until INTEGER,
+    PRIMARY KEY (email, source)
+) STRICT;
+CREATE TABLE FW_AccountBackoff (
+    email TEXT PRIMARY KEY,
+    failures INTEGER NOT NULL,
+    last_failure_at INTEGER NOT NULL
 ) STRICT;
 CREATE TABLE FW_SourceBackoff (
     source TEXT PRIMARY KEY,
     failures INTEGER NOT NULL,
     last_failure_at INTEGER NOT NULL,
     locked_until INTEGER
+) STRICT;
+CREATE TABLE FW_ConfirmLock (
+    account_id INTEGER NOT NULL REFERENCES FW_Account(id),
+    session_key TEXT NOT NULL,
+    failures INTEGER NOT NULL,
+    last_failure_at INTEGER NOT NULL,
+    locked_until INTEGER,
+    PRIMARY KEY (account_id, session_key)
 ) STRICT;
 CREATE TABLE FW_OidcLogin (
     state TEXT PRIMARY KEY,
@@ -92,6 +109,8 @@ CREATE TABLE FW_SsoLinkAllow (
     expires_at INTEGER NOT NULL,
     used_at INTEGER
 ) STRICT;
+CREATE UNIQUE INDEX FW_SsoLinkAllow_expected_active
+    ON FW_SsoLinkAllow(expected_email) WHERE used_at IS NULL;
 CREATE TABLE FW_LinkIntent (
     account_id INTEGER PRIMARY KEY REFERENCES FW_Account(id),
     provider TEXT NOT NULL CHECK(provider IN ('access', 'oidc')),
@@ -103,5 +122,6 @@ CREATE TABLE FW_AuthAudit (
     account_id INTEGER,
     via TEXT,
     operation TEXT NOT NULL,
-    outcome TEXT NOT NULL CHECK(outcome IN ('success', 'denied', 'failed'))
+    outcome TEXT NOT NULL CHECK(outcome IN ('success', 'denied', 'failed')),
+    source TEXT
 ) STRICT;

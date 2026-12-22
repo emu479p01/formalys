@@ -223,6 +223,28 @@ fn invalid_email_and_short_password_do_not_create_state() {
     assert!(err.contains("12"), "{err}");
     assert!(!dir.path().join("web.db").exists());
     assert!(!dir.path().join("instance.lock").exists());
+
+    write_secret(&pw, PASSWORD);
+    for email in ["owner", "owner@", "@example.test", "o wner@example.test"] {
+        let err = run_cmd(&[
+            "init",
+            "--state-dir",
+            dir.path().to_str().unwrap(),
+            "--instance",
+            "test",
+            "--env",
+            "DEV",
+            "--origin",
+            ORIGIN,
+            "--owner-email",
+            email,
+            "--password-file",
+            pw.to_str().unwrap(),
+        ])
+        .unwrap_err();
+        assert!(err.contains("email"), "{email}: {err}");
+        assert!(!dir.path().join("web.db").exists(), "{email}");
+    }
 }
 
 #[tokio::test]
