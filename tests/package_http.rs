@@ -1142,3 +1142,30 @@ async fn a_package_cannot_name_an_app_the_caller_cannot_customize() {
     assert_eq!(existing.0, StatusCode::FORBIDDEN);
     assert_eq!(existing, missing);
 }
+
+#[tokio::test]
+async fn a_foreign_app_manifest_in_a_package_reveals_nothing() {
+    let h = harness("DEV");
+    seed_sales(&h).await;
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"app","name":"secret","models":[{"name":"Core","layer":"CUS"}]})),
+    )
+    .await;
+    grant_customize(&h.dir, 2, "sales");
+    let mut answers = Vec::new();
+    for name in ["secret", "nothing"] {
+        let mut pkg: Value = serde_json::from_slice(&export_app(&h).await).unwrap();
+        pkg["artifacts"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"kind":"app","name":name}));
+        let (status, body) = preview_bytes(&h, member(), repack(pkg)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        answers.push(body);
+    }
+    assert_eq!(answers[0], answers[1]);
+}

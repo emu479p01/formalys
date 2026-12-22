@@ -521,6 +521,17 @@ async fn import_preview(
             } else {
                 let mut incoming_ids = std::collections::HashSet::new();
                 for raw in pkg["artifacts"].as_array().into_iter().flatten() {
+                    // Before any merge: another app's stored manifest must not
+                    // shape the answer.
+                    if raw.get("kind").and_then(Value::as_str) == Some("app")
+                        && raw.get("name").and_then(Value::as_str) != Some(app.as_str())
+                    {
+                        return Err(ApiError::new(
+                            StatusCode::UNPROCESSABLE_ENTITY,
+                            "scope",
+                            "App manifest does not match package scope",
+                        ));
+                    }
                     let artifact = if raw.get("kind").and_then(Value::as_str) == Some("app") {
                         let existing = stored.iter().find(|item| {
                             item.get("kind").and_then(Value::as_str) == Some("app")
@@ -554,13 +565,6 @@ async fn import_preview(
                         ));
                     }
                     if artifact.get("kind").and_then(Value::as_str) == Some("app") {
-                        if artifact.get("name").and_then(Value::as_str) != Some(app.as_str()) {
-                            return Err(ApiError::new(
-                                StatusCode::UNPROCESSABLE_ENTITY,
-                                "scope",
-                                "App manifest does not match package scope",
-                            ));
-                        }
                         if stored.iter().all(|item| {
                             item.get("kind").and_then(Value::as_str) != Some("app")
                                 || item.get("name").and_then(Value::as_str) != Some(app.as_str())
