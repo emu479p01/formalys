@@ -1,0 +1,226 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  ENCRYPTED_FIELD_MASK,
+  parseDecimal,
+  decimalToString,
+  addDecimal,
+  mulDecimal,
+  divDecimalByInt,
+  compareDecimal,
+  formatDecimalLocale,
+  parseDecimalLocale,
+  formatIntLocale,
+  parseIntLocale,
+  formatDateLocale,
+  formatFieldValue,
+  computeAggregates,
+} from '../../web/work/format.js';
+import {
+  buildWritablePayload,
+  validateRecord,
+  buildConflictEntries,
+  resolveConflictRecord,
+  saveDraftRef,
+  loadDraftRef,
+  clearDraftRef,
+  filterOperatorsForField,
+  buildListParams,
+  describeDeleteImpact,
+  describeHistoryEntry,
+} from '../../web/work/logic.js';
+import { ScopedStateStore } from '../../web/core/state.js';
+import { t, setLocale } from '../../web/core/i18n.js';
+
+test('exact decimal arithmetic avoids IEEE-754 drift', () => {
+  // 0.1 + 0.2 === 0.3 (not 0.30000000000000004)
+  assert.equal(addDecimal('0.1', '0.2'), '0.3');
+  assert.equal(addDecimal('9999999999999999999.01', '0.02'), '9999999999999999999.03');
+  assert.equal(addDecimal('-1.50', '0.25'), '-1.25');
+  assert.equal(mulDecimal('19.99', '3'), '59.97');
+  assert.equal(divDecimalByInt('10', 3, 4), '3.3333');
+  assert.equal(divDecimalByInt('10', 4, 4), '2.5');
+  assert.equal(compareDecimal('1.20', '1.2'), 0);
+  assert.equal(compareDecimal('1.201', '1.2'), 1);
+  assert.equal(compareDecimal('-2', '-1'), -1);
+
+  const parsed = parseDecimal('1.23e-4');
+  assert.equal(decimalToString(parsed), '0.000123');
+});
+
+test('locale decimal and integer formatting/parsing never use parseFloat', () => {
+  assert.equal(formatDecimalLocale('1234567.890', 'en'), '1,234,567.89');
+  assert.equal(formatDecimalLocale('9007199254740993.12345', 'en'), '9,007,199,254,740,993.12345');
+  assert.equal(parseDecimalLocale('1,234,567.8900', 'en'), '1234567.8900');
+  assert.equal(parseDecimalLocale('not-a-number', 'en'), null);
+  assert.equal(formatIntLocale('1234567', 'en'), '1,234,567');
+  assert.equal(parseIntLocale('1,234,567', 'en'), 1234567);
+  assert.equal(parseIntLocale('12.3', 'en'), null);
+  const enDate = formatDateLocale('2026-12-22', 'en', false);
+  const thDate = formatDateLocale('2026-12-22', 'th', false);
+  assert.ok(enDate.includes('2026'));
+  assert.ok(thDate.includes('2569') || thDate.includes('2026'));
+});
+
+test('formatFieldValue handles enum labels, lookups, booleans, encrypted mask', () => {
+  const enums = [{ name: 'Status', values: [{ value: 1, name: 'open', label: 'Open' }, { value: 2, name: 'closed', label: 'Closed' }] }];
+  const lookups = { Customer: { 42: 'Acme Corp' } };
+  assert.equal(formatFieldValue({ name: 'status', type: 'enum', enumName: 'Status' }, 1, { enums }), 'Open');
+  assert.equal(formatFieldValue({ name: 'cust', type: 'reference', reference: { table: 'Customer' } }, 42, { lookups }), 'Acme Corp');
+  assert.equal(formatFieldValue({ name: 'active', type: 'boolean' }, true, { yesLabel: 'Yes', noLabel: 'No' }), 'Yes');
+  assert.equal(formatFieldValue({ name: 'secret', type: 'string', encrypted: true }, 'anything'), ENCRYPTED_FIELD_MASK);
+  assert.equal(formatFieldValue({ name: 'secret', type: 'string', encrypted: true }, ''), '');
+});
+
+test('computeAggregates computes exact count, sum, avg on active lines only', () => {
+  const rows = [
+    { amount: '0.1', _delete: false },
+    { amount: '0.2', _delete: false },
+    { amount: '100.0', _delete: true },
+  ];
+  const aggs = computeAggregates(rows, [
+    { fn: 'count' },
+    { fn: 'sum', field: 'amount' },
+    { fn: 'avg', field: 'amount' },
+  ], 'en');
+  assert.equal(aggs[0].raw, '2');
+  assert.equal(aggs[1].raw, '0.3');
+  assert.equal(aggs[2].raw, '0.15');
+});
+
+test('buildWritablePayload omits unchanged encrypted mask, readOnly, and attaches sys_version + _fw_lines', () => {
+  const table = {
+    name: 'Order',
+    fields: [
+      { name: 'title', type: 'string' },
+      { name: 'code', type: 'string', readOnly: true },
+      { name: 'apiSecret', type: 'string', encrypted: true },
+      { name: 'amount', type: 'real' },
+    ],
+  };
+  const payload = buildWritablePayload({
+    table,
+    record: { id: 7, sys_version: 3, title: 'SO-1', code: 'AUTO', apiSecret: ENCRYPTED_FIELD_MASK, amount: '' },
+    createMode: false,
+    linesPayload: { OrderLine: [{ qty: 2 }] },
+  });
+  assert.deepEqual(payload, {
+    title: 'SO-1',
+    amount: null,
+    sys_version: 3,
+    _fw_lines: { OrderLine: [{ qty: 2 }] },
+  });
+  assert.equal('apiSecret' in payload, false);
+  assert.equal('code' in payload, false);
+});
+
+test('validateRecord flags required, integer, decimal, and maxLength issues', () => {
+  setLocale('en');
+  const table = {
+    name: 'Order',
+    fields: [
+      { name: 'title', type: 'string', label: 'Title', mandatory: true, maxLength: 5 },
+      { name: 'qty', type: 'int', label: 'Quantity' },
+      { name: 'price', type: 'real', label: 'Price' },
+    ],
+  };
+  const { errors } = validateRecord({
+    table,
+    record: { title: '', qty: '3.5', price: 'abc' },
+    createMode: true,
+    locale: 'en',
+    t,
+  });
+  assert.equal(errors.length, 3);
+  assert.equal(errors[0].field, 'title');
+  assert.equal(errors[1].field, 'qty');
+  assert.equal(errors[2].field, 'price');
+});
+
+test('conflict detection compares base, local, and server and preserves sys_version', () => {
+  const table = {
+    name: 'Order',
+    fields: [
+      { name: 'title', type: 'string', label: 'Title' },
+      { name: 'note', type: 'string', label: 'Note' },
+      { name: 'apiSecret', type: 'string', label: 'Secret', encrypted: true },
+    ],
+  };
+  const base = { title: 'A', note: 'Old', apiSecret: ENCRYPTED_FIELD_MASK, sys_version: 1 };
+  const local = { title: 'Mine', note: 'Old', apiSecret: ENCRYPTED_FIELD_MASK, sys_version: 1 };
+  const server = { title: 'Theirs', note: 'ServerNote', apiSecret: ENCRYPTED_FIELD_MASK, sys_version: 2 };
+
+  const entries = buildConflictEntries({ table, baseRecord: base, localRecord: local, serverRecord: server });
+  assert.equal(entries.length, 2);
+  assert.equal(entries.find((e) => e.field === 'title').defaultChoice, 'local');
+  assert.equal(entries.find((e) => e.field === 'note').defaultChoice, 'server');
+
+  const merged = resolveConflictRecord({
+    table,
+    serverRecord: server,
+    localRecord: local,
+    choices: { title: 'local', note: 'server' },
+  });
+  assert.equal(merged.title, 'Mine');
+  assert.equal(merged.note, 'ServerNote');
+  assert.equal(merged.sys_version, 2);
+  assert.equal(merged.apiSecret, ENCRYPTED_FIELD_MASK);
+});
+
+test('draft references are partitioned by account and app', () => {
+  const scoped = new ScopedStateStore();
+  scoped.syncAccount({ id: 1, email: 'a@example.test' });
+  saveDraftRef(scoped, { app: 'sales', form: 'OrderForm', recordId: 'new', token: 'tok-1', table: 'Order', values: { title: 'Draft A' } });
+  assert.equal(loadDraftRef(scoped, { app: 'sales', form: 'OrderForm', recordId: 'new' }).token, 'tok-1');
+  assert.equal(loadDraftRef(scoped, { app: 'hr', form: 'OrderForm', recordId: 'new' }), null);
+
+  scoped.syncAccount({ id: 2, email: 'b@example.test' });
+  assert.equal(loadDraftRef(scoped, { app: 'sales', form: 'OrderForm', recordId: 'new' }), null);
+
+  scoped.syncAccount({ id: 1, email: 'a@example.test' });
+  clearDraftRef(scoped, { app: 'sales', form: 'OrderForm', recordId: 'new' });
+  assert.equal(loadDraftRef(scoped, { app: 'sales', form: 'OrderForm', recordId: 'new' }), null);
+});
+
+test('filter operators exclude encrypted fields and buildListParams encodes query', () => {
+  assert.deepEqual(filterOperatorsForField({ type: 'string', encrypted: true }), []);
+  assert.deepEqual(filterOperatorsForField({ type: 'string' }), ['contains', 'eq', 'ne']);
+  assert.deepEqual(filterOperatorsForField({ type: 'boolean' }), ['eq', 'ne']);
+
+  const params = buildListParams({
+    limit: 25,
+    offset: 50,
+    sortKey: 'amount',
+    sortDir: 'asc',
+    search: 'inv',
+    fieldFilters: [{ field: 'status', operator: 'eq', value: '1' }],
+  });
+  assert.deepEqual(params, {
+    limit: '25',
+    offset: '50',
+    sort: 'amount:asc',
+    search: 'inv',
+    'filter.status.eq': '1',
+  });
+});
+
+test('describeDeleteImpact categorizes restrict, cascade, and setNull references', () => {
+  const table = { name: 'Order', label: 'Order' };
+  const tables = [
+    table,
+    { name: 'OrderLine', label: 'Order line', fields: [{ name: 'orderId', label: 'Order', type: 'reference', reference: { table: 'Order', onDelete: 'cascade' } }] },
+    { name: 'Payment', label: 'Payment', fields: [{ name: 'orderId', label: 'Order', type: 'reference', reference: { table: 'Order', onDelete: 'restrict' } }] },
+    { name: 'Note', label: 'Note', fields: [{ name: 'orderId', label: 'Order', type: 'reference', reference: { table: 'Order', onDelete: 'setNull' } }] },
+  ];
+  const impact = describeDeleteImpact({ table, tables });
+  assert.equal(impact.cascades.length, 1);
+  assert.equal(impact.blockedBy.length, 1);
+  assert.equal(impact.clears.length, 1);
+});
+
+test('describeHistoryEntry produces plain-language summaries', () => {
+  setLocale('en');
+  const desc = describeHistoryEntry({ action: 'insert', actor: 'owner@example.test', at: '2026-12-22T10:00:00Z' }, { table: null, t });
+  assert.equal(desc.summary, 'Created by owner@example.test');
+});

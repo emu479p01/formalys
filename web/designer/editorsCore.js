@@ -1058,12 +1058,14 @@ function renderFormPreviewPanel({ draft, tableName, fieldMap, catalog, previewMo
         enums: catalog?.enums || [],
         preview: true,
         linesRenderer: () => {
-          const frag = document.createDocumentFragment();
-          for (const ln of draft.lines || []) {
+          const lines = draft.lines || [];
+          if (lines.length === 0) return null;
+          const wrap = el('div', { className: 'preview-lines-wrap' });
+          for (const ln of lines) {
             const lnOpts = buildTableFieldOptions(catalog, ln.table, { showSystem: false });
             const lnMap = new Map(lnOpts.map((o) => [o.value, o]));
             const cols = (ln.fields || []).length ? ln.fields : lnOpts.slice(0, 3).map((o) => o.value);
-            frag.appendChild(
+            wrap.appendChild(
               el('div', { className: 'preview-section-card' }, [
                 el('div', { className: 'preview-section-title', text: ln.label || ln.table || t('ui.designer.editor.elementKind.line') }),
                 cols.length
@@ -1077,7 +1079,7 @@ function renderFormPreviewPanel({ draft, tableName, fieldMap, catalog, previewMo
               ]),
             );
           }
-          return frag.childNodes.length > 0 ? frag : null;
+          return wrap;
         },
       }),
     );
