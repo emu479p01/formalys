@@ -194,6 +194,60 @@ chmod 600 "$password_file"
 "$pkg/formalys-home" init --unattended \
   --instance test --env DEV --origin "$FORMALYS_ORIGIN" \
   --owner-email owner@example.test --password-file "$password_file" >/dev/null
+python3 - "$pkg/formalys-web" <<'PYGATE'
+import json, os, subprocess, sys, time
+from urllib.parse import urlsplit
+
+home, origin, listen = (os.environ[key] for key in
+                        ("FORMALYS_HOME", "FORMALYS_ORIGIN", "FORMALYS_LISTEN"))
+host, port = urlsplit(origin).hostname, urlsplit(origin).port
+read_fd, write_fd = os.pipe()
+with subprocess.Popen(
+    [sys.argv[1], "instance", "serve", "--state-dir", home, "--listen", listen,
+     "--tls-cert", home + "/tls/server.crt", "--tls-key", home + "/tls/server.key"],
+    env=dict(os.environ, FORMALYS_ACTIVATION_FD=str(read_fd)), pass_fds=(read_fd,),
+) as server:
+    os.close(read_fd)
+
+    def request(path, method="GET"):
+        return subprocess.run(
+            ["curl", "-s", "--max-time", "1", "--noproxy", "*", "--resolve",
+             f"{host}:{port}:127.0.0.1", "--cacert", home + "/tls/ca.crt",
+             "-X", method, "-w", "\n%{http_code}", origin + path],
+            capture_output=True, text=True,
+        ).stdout.rpartition("\n")[::2]
+
+    def wait_for(check):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if check():
+                return
+            assert server.poll() is None
+            time.sleep(0.1)
+        raise AssertionError("activation phase never became ready")
+
+    def health(phase):
+        body, status = request("/api/health")
+        return status == "200" and json.loads(body).get("activation") == phase
+
+    try:
+        wait_for(lambda: health("trial"))
+        assert request("/api/context")[1] == "503"
+        assert request("/api/login", "POST")[1] == "503"
+        assert request("/api/health", "POST")[1] == "503"
+        os.write(write_fd, b"A")
+        wait_for(lambda: health("armed"))
+        assert request("/api/context")[1] == "503"
+        assert request("/api/login", "POST")[1] == "503"
+        os.write(write_fd, b"B")
+        wait_for(lambda: request("/api/context")[1] == "200")
+    finally:
+        os.close(write_fd)
+        server.terminate()
+        server.wait(timeout=5)
+PYGATE
+p2_pass "installed server gates application traffic until activation"
+
 "$pkg/formalys-home" update-operator grant >/dev/null
 "$pkg/formalys-home" start >/dev/null
 p2_pass "fresh init and start"

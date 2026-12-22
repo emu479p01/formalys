@@ -1328,7 +1328,7 @@ def probe_context(st):
     return got == {"env": st.env, "instance": st.instance, "origin": st.origin}
 
 
-def probe_root(st):
+def probe_root(st, activation=None):
     curl = shutil.which("curl")
     if st.mode == "proxy":
         cmd = [
@@ -1342,10 +1342,6 @@ def probe_root(st):
             "2",
             "--max-time",
             "5",
-            "-o",
-            "/dev/null",
-            "-w",
-            "%{http_code}",
             "-H",
             "Host: %s" % st.authority,
             "http://%s/api/health" % st.listen_http,
@@ -1369,10 +1365,6 @@ def probe_root(st):
             "2",
             "--max-time",
             "5",
-            "-o",
-            "/dev/null",
-            "-w",
-            "%{http_code}",
         ]
         if st.listen_port != resolve_port:
             cmd.extend(
@@ -1385,7 +1377,11 @@ def probe_root(st):
     proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if proc.returncode != 0:
         return False
-    return proc.stdout.decode("ascii", "replace").strip() == "200"
+    try:
+        health = json.loads(proc.stdout)
+    except ValueError:
+        return False
+    return isinstance(health, dict) and health.get("ok") is True and health.get("activation") == activation
 
 
 def listener_free(st):
@@ -1415,31 +1411,17 @@ def wait_active_health(st, proc):
     return False
 
 
-def wait_health(st, proc, version, expect_schema=None):
-    deadline = time.time() + PROBE_SECONDS
-    while time.time() < deadline:
+def wait_health(st, proc, expect_schema):
+    deadline = time.monotonic() + PROBE_SECONDS
+    while time.monotonic() < deadline:
         if proc.poll() is not None:
             return False
-        if probe_context(st):
-            try:
-                about = about_binary(st.release_bin(version))
-            except RunnerError:
-                return False
-            if about["version"] != version:
-                return False
+        if probe_root(st, "trial"):
             try:
                 info = read_db_info(st.db, st.instance, st.env, st.origin)
             except RunnerError:
-                time.sleep(0.25)
-                continue
-            if info["schema"] < 1:
                 return False
-            if expect_schema is not None and info["schema"] != expect_schema:
-                return False
-            if about["schema"] != info["schema"] and expect_schema is None:
-                # Same-schema browser switches require the live schema to match --about.
-                pass
-            return True
+            return info["schema"] == expect_schema
         time.sleep(0.25)
     return False
 
@@ -1485,9 +1467,26 @@ def launch_gated(st, version, lease_fd, log_fd=None, detach=False, update_socket
     return proc, wfd, about
 
 
+def arm_activation(st, proc, wfd):
+    try:
+        os.write(wfd, b"A")
+    except BrokenPipeError:
+        return False
+    deadline = time.monotonic() + PROBE_SECONDS
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            return False
+        if probe_root(st, "armed"):
+            return True
+        time.sleep(0.25)
+    return False
+
+
 def activate(wfd):
-    os.write(wfd, b"A")
-    os.close(wfd)
+    try:
+        os.write(wfd, b"B")
+    finally:
+        os.close(wfd)
 
 
 def close_gate(wfd):
@@ -1509,8 +1508,8 @@ def pending_obj(txid, phase, target, frm, snapshot):
 
 def run_candidate(st, version, lease_fd, log_fd=None, detach=False, update_socket=None, expect_schema=None):
     proc, wfd, about = launch_gated(st, version, lease_fd, log_fd, detach, update_socket)
-    ok = wait_health(st, proc, version, expect_schema if expect_schema is not None else about.get("schema"))
-    return proc, wfd, ok
+    ok = wait_health(st, proc, expect_schema if expect_schema is not None else about["schema"])
+    return proc, wfd, ok and arm_activation(st, proc, wfd)
 
 
 def commit_success(st, current, target, previous, highest):
@@ -1519,6 +1518,36 @@ def commit_success(st, current, target, previous, highest):
     current["highest_healthy"] = highest
     current["pending"] = None
     save_current(st, current)
+
+
+def recover_pending(st, current, pending, lease_fd, log_fd, detach, update_socket, on_child):
+    txid, target, frm, snapshot = (pending[key] for key in ("txid", "target", "from", "snapshot"))
+    restore = bool(pending.get("restore"))
+    current["pending"] = pending_obj(txid, "restoring", target, frm, snapshot)
+    current["pending"]["restore"] = restore
+    save_current(st, current)
+    restore_snapshot(st, txid)
+    proc, wfd, ok = run_candidate(st, frm, lease_fd, log_fd, detach, update_socket)
+    if on_child:
+        on_child(proc)
+    if not ok:
+        stop_child(proc)
+        close_gate(wfd)
+        die("failed to restore the previous version after an interrupted update")
+    current["last"] = {
+        "txid": txid,
+        "result": "failed",
+        "from": frm,
+        "target": target,
+        "at": utc_now(),
+    }
+    commit_success(st, current, frm, current.get("previous"), current["highest_healthy"])
+    activate(wfd)
+    if not wait_active_health(st, proc):
+        stop_child(proc)
+        die("restored release did not become healthy")
+    log_update(st, "interrupted update %s restored %s" % (txid, frm))
+    return {"proc": proc, "wfd": None, "failed": True, "version": frm, "txid": txid}
 
 
 def execute_pending(st, lease_fd, log_fd=None, detach=False, update_socket=None, on_child=None):
@@ -1533,29 +1562,7 @@ def execute_pending(st, lease_fd, log_fd=None, detach=False, update_socket=None,
     snapshot = pending["snapshot"]
     restore = bool(pending.get("restore"))
     if phase in ("trial", "restoring"):
-        current["pending"] = pending_obj(txid, "restoring", target, frm, snapshot)
-        current["pending"]["restore"] = restore
-        save_current(st, current)
-        restore_snapshot(st, txid)
-        proc, wfd, ok = run_candidate(st, frm, lease_fd, log_fd, detach, update_socket)
-        if on_child:
-            on_child(proc)
-        if not ok:
-            stop_child(proc)
-            close_gate(wfd)
-            die("failed to restore the previous version after an interrupted update")
-        current["last"] = {
-            "txid": txid,
-            "result": "failed",
-            "from": frm,
-            "target": target,
-            "at": utc_now(),
-        }
-        commit_success(st, current, frm, current.get("previous"), current["highest_healthy"])
-        activate(wfd)
-        wait_active_health(st, proc)
-        log_update(st, "interrupted update %s restored %s" % (txid, frm))
-        return {"proc": proc, "wfd": None, "failed": True, "version": frm, "txid": txid}
+        return recover_pending(st, current, pending, lease_fd, log_fd, detach, update_socket, on_child)
 
     # prepared
     if restore:
@@ -1594,38 +1601,20 @@ def execute_pending(st, lease_fd, log_fd=None, detach=False, update_socket=None,
             "target": target,
             "at": utc_now(),
         }
-        commit_success(st, current, target, previous, highest)
+        committed = dict(current)
+        commit_success(st, committed, target, previous, highest)
         maybe_test_crash(st, "after-commit")
-        activate(wfd)
-        wait_active_health(st, proc)
-        log_update(st, "update %s committed %s" % (txid, target))
-        return {"proc": proc, "wfd": None, "failed": False, "version": target, "txid": txid}
+        try:
+            activate(wfd)
+        except BrokenPipeError:
+            pass
+        else:
+            log_update(st, "update %s committed %s" % (txid, target))
+            return {"proc": proc, "wfd": None, "failed": False, "version": target, "txid": txid}
 
     stop_child(proc)
     close_gate(wfd)
-    current["pending"] = pending_obj(txid, "restoring", target, frm, snapshot)
-    current["pending"]["restore"] = restore
-    save_current(st, current)
-    restore_snapshot(st, txid)
-    proc, wfd, ok = run_candidate(st, frm, lease_fd, log_fd, detach, update_socket)
-    if on_child:
-        on_child(proc)
-    if not ok:
-        stop_child(proc)
-        close_gate(wfd)
-        die("update failed and the previous version did not become healthy")
-    current["last"] = {
-        "txid": txid,
-        "result": "failed",
-        "from": frm,
-        "target": target,
-        "at": utc_now(),
-    }
-    commit_success(st, current, frm, current.get("previous"), current["highest_healthy"])
-    activate(wfd)
-    wait_active_health(st, proc)
-    log_update(st, "update %s failed; restored %s" % (txid, frm))
-    return {"proc": proc, "wfd": None, "failed": True, "version": frm, "txid": txid}
+    return recover_pending(st, current, pending, lease_fd, log_fd, detach, update_socket, on_child)
 
 
 def start_selected(st, lease_fd, log_fd=None, detach=False, update_socket=None, on_child=None):
@@ -1642,7 +1631,9 @@ def start_selected(st, lease_fd, log_fd=None, detach=False, update_socket=None, 
         close_gate(wfd)
         die("server started but did not become healthy")
     activate(wfd)
-    wait_active_health(st, proc)
+    if not wait_active_health(st, proc):
+        stop_child(proc)
+        die("server activation did not become healthy")
     return {"proc": proc, "wfd": None, "failed": False, "version": version, "txid": None}
 
 
@@ -3342,47 +3333,51 @@ def run_apply_job(sup, conn, req, rollback=False):
                 "target": target,
                 "at": utc_now(),
             }
-            commit_success(st, current, target, previous, highest)
-            try:
-                rel = load_release_json(st, highest)
-                set_high_water_digest(st, conn, rel["sha256"])
-            except RunnerError:
-                pass
+            committed = dict(current)
+            commit_success(st, committed, target, previous, highest)
             maybe_test_crash(st, "after-commit")
-            activate(wfd)
-            wait_active_health(st, proc)
-            update_job(
-                conn,
-                req["id"],
-                state="succeeded",
-                phase="done",
-                error=None,
-                active_version=target,
-                at=utc_now(),
-            )
-            audit_write(
-                st,
-                conn,
-                {
-                    "id": req["id"],
-                    "actor": web_actor(req["actor"]["account_id"]),
-                    "op": req["op"],
-                    "phase": "done",
-                    "from": frm,
-                    "target": target,
-                    "txid": txid,
-                    "error": None,
-                },
-            )
-            conn.commit()
-            log_update(st, "browser %s %s committed %s" % (req["op"], txid, target))
-            return
+            try:
+                activate(wfd)
+            except BrokenPipeError:
+                pass
+            else:
+                current = committed
+                try:
+                    rel = load_release_json(st, highest)
+                    set_high_water_digest(st, conn, rel["sha256"])
+                except RunnerError:
+                    pass
+                update_job(
+                    conn,
+                    req["id"],
+                    state="succeeded",
+                    phase="done",
+                    error=None,
+                    active_version=target,
+                    at=utc_now(),
+                )
+                audit_write(
+                    st,
+                    conn,
+                    {
+                        "id": req["id"],
+                        "actor": web_actor(req["actor"]["account_id"]),
+                        "op": req["op"],
+                        "phase": "done",
+                        "from": frm,
+                        "target": target,
+                        "txid": txid,
+                        "error": None,
+                    },
+                )
+                conn.commit()
+                log_update(st, "browser %s %s committed %s" % (req["op"], txid, target))
+                return
         stop_child(proc)
         close_gate(wfd)
         sup.set_child(None)
         update_job(conn, req["id"], phase="restoring", at=utc_now())
         conn.commit()
-        current = load_current(st)
         current["pending"] = pending_obj(txid, "restoring", target, frm, "backups/updates/%s/web.db" % txid)
         current["pending"]["restore"] = restore
         save_current(st, current)
