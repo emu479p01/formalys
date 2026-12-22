@@ -55,6 +55,8 @@ fn allowed_table(name: &str) -> bool {
         || trimmed.to_ascii_lowercase().starts_with("sqlite_")
         // SQLite's own page statistics, read for the storage report.
         || trimmed.eq_ignore_ascii_case("dbstat")
+        // SQLite's table-valued JSON iterator operates on the supplied value.
+        || trimmed.eq_ignore_ascii_case("json_each")
         || trimmed == "test_owner"
 }
 

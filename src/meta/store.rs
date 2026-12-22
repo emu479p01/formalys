@@ -469,30 +469,40 @@ fn drop_app_access(
             params![app, now, account_id],
         )?;
     }
-    for (table, column) in [
-        ("FW_AppAccess", "app"),
-        ("FW_AppAccessOrigin", "app"),
-        ("FW_UserRole", "role"),
+    for (select, delete) in [
+        (
+            "SELECT DISTINCT app FROM FW_AppAccess",
+            "DELETE FROM FW_AppAccess WHERE app=?1",
+        ),
+        (
+            "SELECT DISTINCT app FROM FW_AppAccessOrigin",
+            "DELETE FROM FW_AppAccessOrigin WHERE app=?1",
+        ),
     ] {
         let names: Vec<String> = tx
-            .prepare(&format!("SELECT DISTINCT {column} FROM {table}"))?
+            .prepare(select)?
             .query_map([], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?;
-        for name in names {
-            let gone = if column == "app" {
-                !kept(&name)
-            } else if let Some(app) = crate::access::admin_role_app(&name) {
-                !kept(app)
-            } else {
-                old_roles
-                    .iter()
-                    .chain(&new_roles)
-                    .filter(|role| role.name == name)
-                    .any(|role| !kept(&role.app) || !current_names.contains(name.as_str()))
-            };
-            if gone {
-                tx.execute(&format!("DELETE FROM {table} WHERE {column}=?1"), [&name])?;
-            }
+        for app in names.into_iter().filter(|app| !kept(app)) {
+            tx.execute(delete, [app])?;
+        }
+    }
+    let names: Vec<String> = tx
+        .prepare("SELECT DISTINCT role FROM FW_UserRole")?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for name in names {
+        let gone = if let Some(app) = crate::access::admin_role_app(&name) {
+            !kept(app)
+        } else {
+            old_roles
+                .iter()
+                .chain(&new_roles)
+                .filter(|role| role.name == name)
+                .any(|role| !kept(&role.app) || !current_names.contains(name.as_str()))
+        };
+        if gone {
+            tx.execute("DELETE FROM FW_UserRole WHERE role=?1", [&name])?;
         }
     }
     Ok(())
