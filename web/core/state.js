@@ -25,6 +25,13 @@ export class ScopedStateStore {
     this._activeAccount = null;
     this._buckets = new Map();
     this._dirtyGuards = new Map();
+    this._clearListeners = new Set();
+  }
+
+  onClear(fn) {
+    if (typeof fn !== 'function') return () => {};
+    this._clearListeners.add(fn);
+    return () => this._clearListeners.delete(fn);
   }
 
   activeAccount() {
@@ -51,6 +58,9 @@ export class ScopedStateStore {
     this._buckets.clear();
     this._dirtyGuards.clear();
     this._activeAccount = null;
+    for (const fn of this._clearListeners) {
+      try { fn(); } catch { /* ignore cleanup error */ }
+    }
   }
 
   _requireAccount() {

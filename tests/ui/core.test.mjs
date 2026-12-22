@@ -1046,3 +1046,24 @@ test('Finding 8: shell drawer/locale redraws preserve mounted editor and dirty g
   assert.ok(designerSrc.includes('if (shouldClearDirty) state.scoped._dirtyGuards.clear()'), 'reload clears dirty guards only after store.reload() succeeds');
   assert.ok(designerSrc.includes('if (confirmedDiscard) state.scoped._dirtyGuards.clear()'), 'model modal clears dirty guards only after onApplied succeeds');
 });
+
+test('Finding 5: ScopedStateStore notifies onClear listeners on clearAll (sign-out/401) and designer clears store before mount', () => {
+  const st = createAppState();
+  let cleared = 0;
+  const unsub = st.scoped.onClear(() => { cleared += 1; });
+  st.scoped.syncAccount({ id: 'u1', email: 'u1@example.test', role: 'owner' });
+  const clearedAfterFirst = cleared;
+  st.scoped.set({ app: 'sales', model: 'core', object: 't1' }, { secret: 1 });
+  st.scoped.syncAccount({ id: 'u2', email: 'u2@example.test', role: 'member' });
+  assert.equal(cleared, clearedAfterFirst + 1, 'identity change via syncAccount must trigger onClear listener');
+  st.clearPrivate();
+  assert.equal(cleared, clearedAfterFirst + 2, 'clearPrivate must trigger onClear listener to wipe Designer store');
+  unsub();
+  st.clearPrivate();
+  assert.equal(cleared, clearedAfterFirst + 2, 'unsubscribed listener must not fire');
+
+  const designerSrc = fs.readFileSync(path.join(REPO_ROOT, 'web/designer/designer.js'), 'utf8');
+  assert.ok(designerSrc.includes('export function clearDesignerStore()'), 'designer.js must export clearDesignerStore');
+  assert.ok(/clearDesignerStore\(\);\s*const store = storeForAccount/.test(designerSrc), 'mountDesignerArea must clear store before mounting');
+  assert.ok(designerSrc.includes('state.scoped.onClear(clearDesignerStore)'), 'designer.js must hook into session teardown');
+});

@@ -71,6 +71,11 @@ import { renderPackagesView, renderOrphansView } from './packages.js';
 let cachedAccount = null;
 let sharedStore = createDesignerStore();
 
+export function clearDesignerStore() {
+  cachedAccount = null;
+  sharedStore = createDesignerStore();
+}
+
 function storeForAccount(accountKey) {
   if (cachedAccount !== accountKey) {
     cachedAccount = accountKey;
@@ -1380,7 +1385,13 @@ function renderOverviewView({ store, state, route, router, isReadOnlyEnv, env, n
 
 function mountDesignerArea(container, context) {
   const { route, state, router, notify, reloadMetadata } = context;
+  // Finding 5: clear cached Designer store on session teardown, identity change,
+  // and before mounting so a revoked grant never leaves stale design data visible.
+  clearDesignerStore();
   const store = storeForAccount(state.scoped.activeAccount());
+  const unsubClear = typeof state.scoped?.onClear === 'function'
+    ? state.scoped.onClear(clearDesignerStore)
+    : () => {};
   const env = String(state.context?.env || 'DEV').toUpperCase();
   const isReadOnlyEnv = env !== 'DEV';
   const isOwner = Boolean(state.user?.isMasterAdmin);
@@ -1660,6 +1671,7 @@ function mountDesignerArea(container, context) {
 
   return () => {
     cancelled = true;
+    unsubClear();
     if (typeof childCleanup === 'function') childCleanup();
   };
 }
