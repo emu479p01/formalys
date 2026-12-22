@@ -39,6 +39,7 @@ import {
   blankArtifact,
   prepareArtifactForSave,
   buildWizardArtifacts,
+  buildModelManifestUpdate,
 } from '../../web/designer/model.js';
 import { diffArtifactFields, buildMergedArtifact, openChangeReviewModal } from '../../web/designer/changeFlow.js';
 import { flattenAnyOfBranches, detectMatchingBranch, renderSchemaEditor } from '../../web/designer/schemaEditor.js';
@@ -866,4 +867,30 @@ test('Finding 1: revalidate after preview expiry uses ORIGINAL baseRevision and 
   } finally {
     restoreDom();
   }
+});
+
+test('Finding 2: model create/update uses app manifest change-set helper and designer.js no longer calls openModelReviewModal', () => {
+  const original = {
+    kind: 'app',
+    name: 'sales',
+    label: 'Sales',
+    defaultLocale: 'en',
+    models: [
+      { name: 'core', label: 'Core', layer: 'STD', extraProp: 'keep-me' },
+    ],
+  };
+  const created = buildModelManifestUpdate(original, 'custom', { label: 'Custom Ext', layer: 'CUS' });
+  assert.equal(created.models.length, 2);
+  assert.deepEqual(created.models[0], { name: 'core', label: 'Core', layer: 'STD', extraProp: 'keep-me' });
+  assert.deepEqual(created.models[1], { name: 'custom', label: 'Custom Ext', layer: 'CUS' });
+  assert.equal(original.models.length, 1, 'must not mutate input manifest');
+
+  const updated = buildModelManifestUpdate(created, 'core', { label: 'Core v2', layer: 'STD' });
+  assert.deepEqual(updated.models[0], { name: 'core', label: 'Core v2', layer: 'STD', extraProp: 'keep-me' });
+  assert.deepEqual(updated.models[1], { name: 'custom', label: 'Custom Ext', layer: 'CUS' });
+
+  const designerSrc = fs.readFileSync(path.join(REPO_ROOT, 'web/designer/designer.js'), 'utf8');
+  assert.ok(!designerSrc.includes('openModelReviewModal'), 'designer.js must not use plain-PUT model review');
+  assert.ok(!designerSrc.includes('.saveModel('), 'designer.js must not call plain PUT saveModel');
+  assert.ok(designerSrc.includes('buildModelManifestUpdate'), 'designer.js must build app manifest change set');
 });

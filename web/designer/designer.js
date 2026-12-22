@@ -42,9 +42,10 @@ import {
   suggestTechnicalNameFromLabel,
   blankArtifact,
   prepareArtifactForSave,
+  buildModelManifestUpdate,
 } from './model.js';
 import { createDesignerStore } from './store.js';
-import { openChangeReviewModal, openModelReviewModal } from './changeFlow.js';
+import { openChangeReviewModal } from './changeFlow.js';
 import { renderSchemaEditor } from './schemaEditor.js';
 import {
   renderAppEditor,
@@ -323,18 +324,26 @@ function openModelModal({ store, appName, existing = null, state, notify, reload
       if (body.layer === 'ISV' && vendorInput.value.trim()) {
         body.license = { vendor: vendorInput.value.trim() };
       }
+      const appArtifact = store.artifacts.find((a) => a.kind === 'app' && a.name === appName);
+      if (!appArtifact) {
+        setErr(t('ui.designer.notFound'));
+        return;
+      }
+      const nextManifest = buildModelManifestUpdate(appArtifact, modelName, body);
+      const baseRevision = store.revision;
       close('review');
-      // P12 #9: Model create/edit goes through the same review & confirm step!
-      openModelReviewModal({
+      // Finding 2 + P12 #9: Model create/edit goes through the unified revision-bound change-set review flow.
+      await openChangeReviewModal({
         store,
-        appName,
-        modelName,
-        existing,
-        body,
-        onApplied: async (savedModelName) => {
+        baseRevision,
+        description: existing
+          ? t('ui.designer.review.modelUpdateDesc', { name: modelName, layer: body.layer, app: appName })
+          : t('ui.designer.review.modelCreateDesc', { name: modelName, layer: body.layer, app: appName }),
+        operations: [{ op: 'upsert', kind: 'app', name: appName, artifact: nextManifest }],
+        onApplied: async () => {
           notify('success', t('ui.designer.savedOk'));
           await reloadMetadata();
-          if (onSaved) await onSaved(savedModelName);
+          if (onSaved) await onSaved(modelName);
         },
       });
     },

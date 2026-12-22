@@ -672,6 +672,32 @@ export function prepareArtifactForSave(raw, { app, model, layer, isNew = false }
 }
 
 /**
+ * Pure helper: produces a cloned app manifest artifact with the given model created or updated.
+ * Used so model create/edit goes through the same revision-bound change-set review flow (Finding 2).
+ */
+export function buildModelManifestUpdate(appArtifact, modelName, body) {
+  const manifest = JSON.parse(JSON.stringify(appArtifact || { kind: 'app', models: [] }));
+  const models = Array.isArray(manifest.models) ? manifest.models : [];
+  const nextModels = models.map((m) => (m && typeof m === 'object' ? { ...m } : m));
+  const idx = nextModels.findIndex((m) => m && m.name === modelName);
+  if (idx >= 0) {
+    const updated = { ...nextModels[idx], label: body.label, layer: body.layer };
+    if (body.layer === 'ISV' && body.license?.vendor) {
+      updated.license = { ...(updated.license || {}), vendor: body.license.vendor };
+    }
+    nextModels[idx] = updated;
+  } else {
+    const created = { name: modelName, label: body.label, layer: body.layer };
+    if (body.layer === 'ISV' && body.license?.vendor) {
+      created.license = { vendor: body.license.vendor };
+    }
+    nextModels.push(created);
+  }
+  manifest.models = nextModels;
+  return manifest;
+}
+
+/**
  * Builds the 1–4 artifacts for the Create-Application Wizard.
  * Supports both full starter apps (App + Table + Form + Menu) and empty apps (App + Model only).
  * Never generates sample records. Picks a string-like field for titleField (never boolean, P12 #16).
