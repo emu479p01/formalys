@@ -132,6 +132,7 @@ export function canAccessSettingsSection(user, meta, section) {
   const secAdmin = Boolean(user?.capabilities?.securityAdmin || meta?.capabilities?.securityAdmin);
   const maint = Boolean(user?.capabilities?.maintenance || meta?.capabilities?.maintenance);
   if (section === 'updates' || section === 'instance') return maint || secAdmin;
+  if (section === 'mail' || section === 'data') return false;
   if (section === 'users' || section === 'invites' || section === 'roles' || section === 'sign-in' || section === 'applications') {
     return secAdmin;
   }
@@ -261,6 +262,8 @@ export function buildBreadcrumbs(route, state) {
       invites: 'ui.settings.tabInvites',
       roles: 'ui.settings.tabRoles',
       'sign-in': 'ui.settings.tabSignIn',
+      mail: 'ui.settings.tabMail',
+      data: 'ui.settings.tabData',
       applications: 'ui.settings.tabApplications',
       instance: 'ui.settings.tabInstance',
       updates: 'ui.settings.tabUpdates',
