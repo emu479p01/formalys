@@ -119,7 +119,7 @@ def main():
             # Click align right button
             page.get_by_test_id("report-align-right").click()
 
-            # Test Preview button (server has no P8 PDF route yet -> plain-word status, no fake PDF)
+            # Test Preview button before the first save: it asks to save
             page.get_by_test_id("report-preview-btn").click()
             page.wait_for_timeout(400)
             preview_text = page.get_by_test_id("report-preview-status").inner_text()
@@ -145,6 +145,14 @@ def main():
             reloaded_mouse = find_artifact(page, "report", "RPTAPP_RPT_MouseSales")
             assert reloaded_mouse == saved_mouse, "Reloaded report does not match saved report"
             print("  PASS: Mouse report reload round-trip matches")
+
+            # The saved report opens as a PDF from the server
+            with page.expect_response("**/api/report/RPTAPP_RPT_MouseSales/pdf") as pdf:
+                page.get_by_test_id("report-preview-btn").click()
+            assert pdf.value.status == 200, pdf.value.text()
+            assert pdf.value.headers["content-type"].startswith("application/pdf")
+            page.get_by_test_id("report-preview-status").locator(".banner-success").wait_for(timeout=5000)
+            print("  PASS: Saved report previews as a PDF")
 
             # 4. KEYBOARD run: build and manipulate a report using keyboard shortcuts
             page.goto(f"{base_url}/designer/app/rptapp/model/core/new/report", wait_until="networkidle")

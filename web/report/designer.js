@@ -324,22 +324,20 @@ export function renderReportDesigner({ draft, store, readOnly = false, onChange 
       });
       const ct = resp.headers.get('content-type') || '';
       let msg = '';
+      if (resp.ok) {
+        window.open(URL.createObjectURL(await resp.blob()), '_blank', 'noopener');
+        previewStatus = { kind: 'success', message: t('ui.report.preview.ok') };
+        redrawPreviewBox();
+        return;
+      }
       if (ct.includes('application/json')) {
         const body = await resp.json().catch(() => null);
         msg = body?.error || body?.message || '';
       } else {
         msg = (await resp.text().catch(() => '')).trim().slice(0, 200);
       }
-      if (resp.ok) {
-        previewStatus = {
-          kind: 'success',
-          message: msg || t('ui.report.preview.ok', { status: String(resp.status) }),
-        };
-      } else if (resp.status === 404 || resp.status === 501) {
-        previewStatus = {
-          kind: 'warning',
-          message: t('ui.report.preview.notReady', { status: String(resp.status) }),
-        };
+      if (resp.status === 404) {
+        previewStatus = { kind: 'warning', message: t('ui.report.preview.saveFirst') };
       } else {
         previewStatus = {
           kind: 'warning',

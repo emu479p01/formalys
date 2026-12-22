@@ -74,10 +74,12 @@ def confirm_change_modal(page, expect_op=None, high_risk=False):
     if expect_op:
         rows = page.locator(f'[data-testid="changeset-diff-table"] tr[data-op="{expect_op}"]')
         assert rows.count() > 0, f"Expected op '{expect_op}' in diff table"
+    # The server decides what is high risk, for example a new privilege.
+    cb = page.locator('[data-testid="confirm-high-risk"]')
     if high_risk:
-        cb = page.locator('[data-testid="confirm-high-risk"]')
-        if cb.count() > 0:
-            cb.check()
+        assert cb.count() > 0, "Expected the high-risk confirmation"
+    if cb.count() > 0:
+        cb.check()
     btn = page.locator('[data-testid="btn-confirm-apply"]')
     page.wait_for_function("() => !document.querySelector('[data-testid=\"btn-confirm-apply\"]')?.disabled")
     btn.click()
@@ -873,12 +875,13 @@ def run_all_tests():
             phone_ctx.close()
 
             # -----------------------------------------------------------------
-            # Test Package screen (real 404 error when P9 not built)
+            # Export an app from the package screen
             # -----------------------------------------------------------------
             page.goto(f"{base_url}/designer/packages", wait_until="networkidle")
             page.wait_for_selector('[data-testid="designer-packages"]')
-            page.click('[data-testid="pkg-export-app-btn"]')
-            page.wait_for_selector('[data-testid="pkg-export-card"] .banner-error')
+            with page.expect_download() as download:
+                page.click('[data-testid="pkg-export-app-btn"]')
+            assert Path(download.value.path()).stat().st_size > 0
 
             # -----------------------------------------------------------------
             # Delete ALL 27 artifact kinds through the UI in reverse dependency order
