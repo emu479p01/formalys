@@ -53,6 +53,11 @@ const ROUTES: &[RouteDecl] = &[
         "/api/system/ai-tokens/{id}/revoke",
         AccessClass::AppDesign,
     ),
+    // AI bearer routes enforce their own credentials in the metadata transaction.
+    built("GET", "/api/v1/ai/capabilities", AccessClass::Public),
+    built("GET", "/api/v1/ai/schemas/artifact", AccessClass::Public),
+    built("GET", "/api/v1/ai/schemas/change-set", AccessClass::Public),
+    built("GET", "/api/v1/ai/workspace", AccessClass::Public),
     // Signed updates through the host runner.
     built("GET", "/api/updates", AccessClass::Owner),
     built("POST", "/api/updates/check", AccessClass::Owner),

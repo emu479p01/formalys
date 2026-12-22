@@ -494,7 +494,7 @@ fn scoped_catalog_item(
     }
 }
 
-fn artifact_app(artifact: &Value) -> String {
+pub(super) fn artifact_app(artifact: &Value) -> String {
     if artifact.get("kind").and_then(Value::as_str) == Some("app") {
         artifact
             .get("name")
@@ -802,7 +802,7 @@ fn secret_field(name: &str) -> bool {
     matches!(name, "passwordHash" | "password" | "tokenHash" | "token")
 }
 
-fn safe_artifact(artifact: &Value) -> Value {
+pub(super) fn safe_artifact(artifact: &Value) -> Value {
     if artifact.get("kind").and_then(Value::as_str) != Some("table") {
         return artifact.clone();
     }
