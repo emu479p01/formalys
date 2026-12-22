@@ -1594,4 +1594,78 @@ fn h7_initialize_sets_busy_timeout() {
 }
 
 #[allow(dead_code)]
+#[tokio::test]
+async fn r1_save_lines_checks_every_line_key_before_lookup() {
+    let h = harness();
+    seed(
+        &h,
+        &[
+            json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
+            json!({"kind":"table","name":"SALES_Order","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"code","type":"string"}]}),
+            json!({"kind":"table","name":"SALES_OrderLine","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"order","type":"reference","reference":{"table":"SALES_Order"}},{"name":"item","type":"string"}]}),
+        ],
+    )
+    .await;
+    Connection::open(h.dir.join("web.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO FW_Account(id, email, display_name) VALUES(2,'member@example.test','Member')",
+            [],
+        )
+        .unwrap();
+    formalys::data::ensure_installed(&h.dir);
+    let db = Connection::open(h.dir.join("web.db")).unwrap();
+    let registry = store_for(&h.dir).rebuild(&db).unwrap();
+    let crypto = FieldEncryption::open(&h.dir, Some(&db)).unwrap();
+    // The member may create SALES_Order and nothing else.
+    let grants = TableGrant {
+        table: "SALES_Order",
+        delete: false,
+        update: false,
+    };
+    let policy = DataPolicy {
+        environment: Environment::Dev,
+        owner: false,
+        account_id: 2,
+        email: "member@example.test",
+        via: formalys::access::ActorVia::Session,
+        grants: &grants,
+    };
+    // Unknown table, refused table; empty array and non-array value.
+    let probes = [
+        ("NO_SUCH_TABLE", json!([])),
+        ("NO_SUCH_TABLE", json!(1)),
+        ("SALES_OrderLine", json!([])),
+        ("SALES_OrderLine", json!(1)),
+    ];
+    for (table, lines) in &probes {
+        let mut body = json!({"code":"A"});
+        body["_fw_lines"] = json!({});
+        body["_fw_lines"][*table] = lines.clone();
+        let result = nested(&db, |conn| {
+            Engine::new(conn, &registry, &policy, &crypto).create("SALES_Order", &body)
+        });
+        assert!(
+            matches!(result, Err(formalys::data::DataError::Forbidden)),
+            "{table} {lines}: {result:?}"
+        );
+    }
+    let headers: i64 = db
+        .query_row("SELECT count(*) FROM SALES_Order", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(headers, 0);
+    // Line keys without a write op are entered as Read, so their denials are data.read.
+    let denied = audit_rows(&h.dir, "data.read");
+    assert_eq!(denied.len(), probes.len(), "{denied:?}");
+    assert!(denied.iter().all(|row| row.1 == "denied"));
+    let identifiable_denials: i64 = db
+        .query_row(
+            "SELECT count(*) FROM FW_Audit WHERE outcome='denied' AND (app <> '' OR operation LIKE 'data.create:%')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(identifiable_denials, 0);
+}
+
 fn _keep(_: OwnerOnlyGrants) {}

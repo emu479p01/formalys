@@ -694,6 +694,12 @@ impl<'a> Engine<'a> {
             if creating {
                 self.enter(table_name, DataOp::Create)?;
             }
+            // Every key is entered before any table lookup, including empty
+            // arrays and non-array values, so unknown and refused tables fail
+            // the same way and each denial is audited.
+            if !(deleting || updating || creating) {
+                self.enter(table_name, DataOp::Read)?;
+            }
             let line_table = self.table(table_name)?;
             let ref_field = line_table
                 .fields
