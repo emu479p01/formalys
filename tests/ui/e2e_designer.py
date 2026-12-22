@@ -102,6 +102,10 @@ def verify_advanced_tab(page):
 
 def save_reload_assert_prop(page, base_url, kind, name, edit_fn, assert_after_reload_fn, high_risk=False):
     """P12 #7: Edits a KIND-SPECIFIC property, saves, reloads from SQLite, and verifies it persisted."""
+    page.wait_for_function(
+        "n => (document.querySelector('[data-testid=\"artifact-name-input\"]')?.value || '') === n",
+        arg=name,
+    )
     edit_fn(page)
     verify_advanced_tab(page)
     page.click('[data-testid="btn-validate-save"]')
@@ -422,6 +426,7 @@ def run_all_tests():
             save_reload_assert_prop(
                 page, base_url, "report", "SALES_OrderReport",
                 lambda pg: (
+                    pg.select_option('[data-testid="report-unit-select"]', "pt"),
                     pg.select_option('[data-testid="report-page-size"]', "Custom"),
                     pg.fill('[data-testid="report-custom-width"]', "215"),
                     pg.fill('[data-testid="report-margin-0"]', "25"),
@@ -759,35 +764,59 @@ def run_all_tests():
 
             # -----------------------------------------------------------------
             # Test P12 #15 (non-owner without Customize gets forbidden) +
-            # Security Kinds read-only for non-Master-Admin with Customize grant
+            # non-owner WITH Customize grant (real accounts via invite & grant API)
             # -----------------------------------------------------------------
-            # 1) Non-owner with NO customize grant -> Forbidden (real user via API)
-            viewer_res = page_api(
-                page,
-                "POST",
-                "/api/system/security/users",
-                {
-                    "email": "viewer@example.test",
-                    "displayName": "Viewer",
-                    "password": "ViewerPassphrase123!",
-                    "enabled": True,
-                    "roles": [],
-                    "appAccess": [],
-                },
-            )
-            assert viewer_res["status"] == 201, viewer_res
+            # 1) Non-owner with NO customize grant -> Forbidden (invited via API)
+            inv_viewer = page_api(page, "POST", "/api/invites", {"email": "viewer@example.test"})
+            assert inv_viewer["status"] == 200 and inv_viewer["json"].get("token"), inv_viewer
             v_ctx = browser.new_context(viewport={"width": 1280, "height": 800}, ignore_https_errors=True)
             v_page = v_ctx.new_page()
-            v_page.goto(f"{base_url}/login")
-            v_page.get_by_test_id("login-email").fill("viewer@example.test")
-            v_page.get_by_test_id("login-password").fill("ViewerPassphrase123!")
-            v_page.get_by_test_id("login-submit").click()
+            v_page.goto(f"{base_url}/login", wait_until="networkidle")
+            v_acc = page_api(v_page, "POST", "/api/invites/accept", {
+                "token": inv_viewer["json"]["token"],
+                "email": "viewer@example.test",
+                "password": "ViewerPassphrase123!",
+            })
+            assert v_acc["status"] == 200, v_acc
+            v_page.goto(f"{base_url}/", wait_until="networkidle")
             v_page.get_by_test_id("view-home").wait_for(timeout=10000)
             v_page.goto(f"{base_url}/designer/app/sales/model/core/table/SALES_Customer", wait_until="networkidle")
             v_page.wait_for_selector('[data-testid="view-forbidden"], .banner-error')
             assert v_page.locator('[data-testid="view-forbidden"], .banner-error').count() >= 1, "Non-owner without Customize must see a forbidden state"
             assert v_page.locator('[data-testid="btn-validate-save"]').count() == 0, "Non-owner without Customize must be blocked"
             v_ctx.close()
+
+            # 2) Non-owner WITH Customize grant on `sales` -> can open Designer & edit non-security artifact,
+            #    while security kinds (role) stay read-only
+            inv_custom = page_api(page, "POST", "/api/invites", {"email": "customizer@example.test"})
+            assert inv_custom["status"] == 200 and inv_custom["json"].get("token"), inv_custom
+            c_ctx = browser.new_context(viewport={"width": 1280, "height": 800}, ignore_https_errors=True)
+            c_page = c_ctx.new_page()
+            c_page.goto(f"{base_url}/login", wait_until="networkidle")
+            c_acc = page_api(c_page, "POST", "/api/invites/accept", {
+                "token": inv_custom["json"]["token"],
+                "email": "customizer@example.test",
+                "password": "CustomPassphrase123!",
+            })
+            assert c_acc["status"] == 200, c_acc
+            users_res = page_api(page, "GET", "/api/system/security/users")
+            assert users_res["status"] == 200, users_res
+            custom_user = next(u for u in users_res["json"]["data"] if u["email"] == "customizer@example.test")
+            grant_res = page_api(
+                page,
+                "PATCH",
+                f"/api/system/security/users/{custom_user['id']}",
+                {"appAccess": [{"appName": "sales", "canOpen": True, "canCustomize": True}]},
+            )
+            assert grant_res["status"] == 200, grant_res
+            c_page.goto(f"{base_url}/designer/app/sales/model/core/table/SALES_Customer", wait_until="networkidle")
+            c_page.wait_for_selector('[data-testid="editor-table"]', timeout=10000)
+            assert c_page.locator('[data-testid="btn-validate-save"]').count() >= 1, "Non-owner with Customize grant must be able to save table edits"
+            # Security kinds must be read-only for non-Master-Admin with Customize grant
+            c_page.goto(f"{base_url}/designer/app/sales/model/core/role/SALES_OrderRole", wait_until="networkidle")
+            c_page.wait_for_selector('[data-testid="editor-role"]', timeout=10000)
+            assert c_page.locator('[data-testid="btn-validate-save"]').count() == 0, "Security kinds must be read-only for non-Master-Admin"
+            c_ctx.close()
 
             # -----------------------------------------------------------------
             # 360px Phone Designer (C8 list/editor views + Back button + screenshots EN & TH)
