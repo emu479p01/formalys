@@ -85,6 +85,14 @@ async fn declared_access(State(state): State<AppState>, req: Request, next: Next
         return next.run(req).await;
     }
     let Some(caller) = req.extensions().get::<Caller>() else {
+        // A view token is checked by the view handler itself.
+        if route.path.starts_with("/api/views/")
+            && req
+                .headers()
+                .contains_key(axum::http::header::AUTHORIZATION)
+        {
+            return next.run(req).await;
+        }
         return ApiError::unauthenticated().into_response();
     };
     let account_id = caller.account_id;
