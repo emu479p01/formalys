@@ -14,12 +14,13 @@ use std::{
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::OnceLock,
     time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::UnixListener,
+    sync::Mutex,
 };
 use tower::ServiceExt;
 
@@ -27,7 +28,7 @@ const ORIGIN: &str = "https://forms.example.test";
 
 fn env_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
+    LOCK.get_or_init(Mutex::default)
 }
 
 fn scratch() -> PathBuf {
@@ -182,7 +183,7 @@ async fn send(app: &axum::Router, req: Request<Body>) -> (StatusCode, Value) {
 
 #[tokio::test]
 async fn owner_can_use_every_update_route() {
-    let _guard = env_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = env_lock().lock().await;
     let fixture = fixture();
     let sock = start_runner(&fixture.dir).await;
     unsafe { std::env::set_var("FORMALYS_UPDATE_SOCKET", &sock) };
@@ -252,7 +253,7 @@ async fn owner_can_use_every_update_route() {
 
 #[tokio::test]
 async fn invalid_input_is_rejected_on_each_route() {
-    let _guard = env_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = env_lock().lock().await;
     let fixture = fixture();
     let sock = start_runner(&fixture.dir).await;
     unsafe { std::env::set_var("FORMALYS_UPDATE_SOCKET", &sock) };
@@ -357,7 +358,7 @@ async fn invalid_input_is_rejected_on_each_route() {
 
 #[tokio::test]
 async fn missing_session_and_non_owner_are_denied_on_each_route() {
-    let _guard = env_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = env_lock().lock().await;
     let fixture = fixture();
     let sock = start_runner(&fixture.dir).await;
     unsafe { std::env::set_var("FORMALYS_UPDATE_SOCKET", &sock) };
@@ -441,7 +442,7 @@ async fn missing_session_and_non_owner_are_denied_on_each_route() {
 
 #[tokio::test]
 async fn transferred_owner_loses_update_rights_at_once() {
-    let _guard = env_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = env_lock().lock().await;
     let fixture = fixture();
     let sock = start_runner(&fixture.dir).await;
     unsafe { std::env::set_var("FORMALYS_UPDATE_SOCKET", &sock) };
