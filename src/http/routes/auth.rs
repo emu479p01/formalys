@@ -161,6 +161,15 @@ struct SetupComplete {
     password: String,
 }
 
+/// Hashing is saturated or failed: nothing was checked or recorded.
+fn busy(_: crypto::CryptoError) -> ApiError {
+    ApiError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "busy",
+        "The server is busy. Try again shortly",
+    )
+}
+
 async fn setup_complete(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -244,7 +253,7 @@ async fn setup_complete(
     accepted?;
     let password_hash = crypto::hash_password_async(body.password)
         .await
-        .map_err(|_| ApiError::internal())?;
+        .map_err(busy)?;
     let incoming = cookie::read_cookie(&headers, cookie::SESSION_COOKIE).map(str::to_string);
     let token = state
         .db(move |db| {
@@ -357,7 +366,7 @@ async fn login(
         .await?;
     let (locked, source_wait, slow, account, hash) = lookup;
     if locked || source_wait {
-        crypto::dummy_verify_async(password).await;
+        crypto::dummy_verify_async(password).await.map_err(busy)?;
         state
             .db({
                 let email = email.clone();
@@ -374,9 +383,13 @@ async fn login(
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
     let verified = if let Some(stored) = hash {
-        crypto::verify_password_async(password.clone(), stored).await
+        crypto::verify_password_async(password.clone(), stored)
+            .await
+            .map_err(busy)?
     } else {
-        crypto::dummy_verify_async(password.clone()).await;
+        crypto::dummy_verify_async(password.clone())
+            .await
+            .map_err(busy)?;
         false
     };
     let incoming = cookie::read_cookie(&headers, cookie::SESSION_COOKIE).map(str::to_string);
@@ -1020,7 +1033,7 @@ async fn accept_invite(
     }
     let password_hash = crypto::hash_password_async(body.password)
         .await
-        .map_err(|_| ApiError::internal())?;
+        .map_err(busy)?;
     let incoming = cookie::read_cookie(&headers, cookie::SESSION_COOKIE).map(str::to_string);
     let session = state
         .db(move |db| {
@@ -1114,7 +1127,9 @@ async fn change_password(
         .await?;
     let (locked, stored) = lookup;
     if locked {
-        crypto::dummy_verify_async(body.current_password).await;
+        crypto::dummy_verify_async(body.current_password)
+            .await
+            .map_err(busy)?;
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "wrong_password",
@@ -1122,7 +1137,9 @@ async fn change_password(
         ));
     }
     let Some(stored) = stored else {
-        crypto::dummy_verify_async(body.current_password).await;
+        crypto::dummy_verify_async(body.current_password)
+            .await
+            .map_err(busy)?;
         state
             .db({
                 let session_key = session_key.clone();
@@ -1145,7 +1162,10 @@ async fn change_password(
             "Current password is incorrect",
         ));
     };
-    if !crypto::verify_password_async(body.current_password, stored).await {
+    if !crypto::verify_password_async(body.current_password, stored)
+        .await
+        .map_err(busy)?
+    {
         state
             .db({
                 let session_key = session_key.clone();
@@ -1179,7 +1199,7 @@ async fn change_password(
         .await?;
     let password_hash = crypto::hash_password_async(body.new_password)
         .await
-        .map_err(|_| ApiError::internal())?;
+        .map_err(busy)?;
     let token = state
         .db(move |db| {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1680,11 +1700,16 @@ async fn start_link(
         .await?;
     let (locked, hash) = lookup;
     if locked {
-        crypto::dummy_verify_async(body.password).await;
+        crypto::dummy_verify_async(body.password)
+            .await
+            .map_err(busy)?;
         return Err(ApiError::unauthenticated());
     }
     let hash = hash.ok_or_else(ApiError::unauthenticated)?;
-    if !crypto::verify_password_async(body.password.clone(), hash).await {
+    if !crypto::verify_password_async(body.password.clone(), hash)
+        .await
+        .map_err(busy)?
+    {
         let id = caller.account_id;
         state
             .db(move |db| {

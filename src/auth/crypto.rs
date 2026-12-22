@@ -202,38 +202,84 @@ pub fn dummy_verify(password: &str) {
     );
 }
 
-fn hash_slots() -> &'static tokio::sync::Semaphore {
-    static SLOTS: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
-    SLOTS.get_or_init(|| tokio::sync::Semaphore::new(HASH_CONCURRENCY))
+/// Callers allowed to wait for a hashing slot before new ones are turned away.
+pub const HASH_MAX_WAITERS: usize = 64;
+
+static HASH_WAITERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn hash_slots() -> &'static std::sync::Arc<tokio::sync::Semaphore> {
+    static SLOTS: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
+        std::sync::OnceLock::new();
+    SLOTS.get_or_init(|| std::sync::Arc::new(tokio::sync::Semaphore::new(HASH_CONCURRENCY)))
 }
 
-async fn acquire_hash_permit() -> Result<tokio::sync::SemaphorePermit<'static>, CryptoError> {
-    hash_slots().acquire().await.map_err(|_| CryptoError)
+/// Counts one waiter, also when the waiting request is dropped.
+struct Waiter;
+
+impl Waiter {
+    fn join() -> Option<Self> {
+        use std::sync::atomic::Ordering::SeqCst;
+        HASH_WAITERS
+            .try_update(SeqCst, SeqCst, |n| (n < HASH_MAX_WAITERS).then_some(n + 1))
+            .ok()
+            .map(|_| Waiter)
+    }
+}
+
+impl Drop for Waiter {
+    fn drop(&mut self) {
+        HASH_WAITERS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Wait on the async side, so a queue never occupies blocking threads.
+/// The permit is owned: it stays taken until the hashing itself ends.
+async fn acquire_hash_permit() -> Result<tokio::sync::OwnedSemaphorePermit, CryptoError> {
+    if let Ok(permit) = hash_slots().clone().try_acquire_owned() {
+        return Ok(permit);
+    }
+    let _waiter = Waiter::join().ok_or(CryptoError)?;
+    hash_slots()
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|_| CryptoError)
+}
+
+/// Take every hashing slot, so tests can see what runs before hashing.
+#[doc(hidden)]
+pub async fn hold_hash_slots() -> Vec<tokio::sync::OwnedSemaphorePermit> {
+    let mut held = Vec::new();
+    for _ in 0..HASH_CONCURRENCY {
+        if let Ok(permit) = hash_slots().clone().acquire_owned().await {
+            held.push(permit);
+        }
+    }
+    held
+}
+
+async fn hash_job<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, CryptoError> {
+    let permit = acquire_hash_permit().await?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        work()
+    })
+    .await
+    .map_err(|_| CryptoError)
 }
 
 /// Argon2id on a bounded blocking pool. Never call this while holding the database lock.
 pub async fn hash_password_async(password: String) -> Result<String, CryptoError> {
-    let _permit = acquire_hash_permit().await?;
-    tokio::task::spawn_blocking(move || hash_password(&password))
-        .await
-        .map_err(|_| CryptoError)?
+    hash_job(move || hash_password(&password)).await?
 }
 
-pub async fn verify_password_async(password: String, stored: String) -> bool {
-    let Ok(_permit) = acquire_hash_permit().await else {
-        return false;
-    };
-    tokio::task::spawn_blocking(move || verify_password(&password, &stored))
-        .await
-        .unwrap_or(false)
+/// An error means the password was not checked; it is not a wrong password.
+pub async fn verify_password_async(password: String, stored: String) -> Result<bool, CryptoError> {
+    hash_job(move || verify_password(&password, &stored)).await
 }
 
-pub async fn dummy_verify_async(password: String) {
-    let Ok(_permit) = acquire_hash_permit().await else {
-        return;
-    };
-    let _ = tokio::task::spawn_blocking(move || {
-        dummy_verify(&password);
-    })
-    .await;
+pub async fn dummy_verify_async(password: String) -> Result<(), CryptoError> {
+    hash_job(move || dummy_verify(&password)).await
 }
