@@ -429,21 +429,27 @@ fn drop_app_access(
     after: &[Value],
     account_id: i64,
 ) -> rusqlite::Result<()> {
-    let text = |item: &Value, key: &str| item.get(key).and_then(Value::as_str).map(str::to_string);
-    let named = |artifacts: &[Value], kind: &str| -> Vec<Value> {
+    let old: HashSet<_> = before
+        .iter()
+        .filter_map(ArtifactId::of)
+        .filter(|id| id.kind == "app")
+        .map(|id| id.name)
+        .collect();
+    let new: HashSet<_> = after
+        .iter()
+        .filter_map(ArtifactId::of)
+        .filter(|id| id.kind == "app")
+        .map(|id| id.name)
+        .collect();
+    let roles = |artifacts: &[Value]| -> Vec<ArtifactId> {
         artifacts
             .iter()
-            .filter(|item| item.get("kind").and_then(Value::as_str) == Some(kind))
-            .cloned()
+            .filter_map(ArtifactId::of)
+            .filter(|id| id.kind == "role")
             .collect()
     };
-    let apps = |artifacts: &[Value]| -> HashSet<String> {
-        named(artifacts, "app")
-            .iter()
-            .filter_map(|item| text(item, "name"))
-            .collect()
-    };
-    let (old, new) = (apps(before), apps(after));
+    let (old_roles, new_roles) = (roles(before), roles(after));
+    let current_names: HashSet<_> = new_roles.iter().map(|role| role.name.as_str()).collect();
     let kept = |app: &str| old.contains(app) && new.contains(app);
     let now = crate::auth::crypto::now();
     for app in old.symmetric_difference(&new) {
@@ -478,12 +484,11 @@ fn drop_app_access(
             } else if let Some(app) = crate::access::admin_role_app(&name) {
                 !kept(app)
             } else {
-                named(before, "role")
+                old_roles
                     .iter()
-                    .chain(&named(after, "role"))
-                    .filter(|role| text(role, "name").as_deref() == Some(name.as_str()))
-                    .filter_map(|role| text(role, "app"))
-                    .any(|app| !kept(&app))
+                    .chain(&new_roles)
+                    .filter(|role| role.name == name)
+                    .any(|role| !kept(&role.app) || !current_names.contains(name.as_str()))
             };
             if gone {
                 tx.execute(&format!("DELETE FROM {table} WHERE {column}=?1"), [&name])?;
