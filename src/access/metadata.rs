@@ -128,6 +128,14 @@ pub(super) fn runtime_metadata_for(
             })
     };
 
+    // One rule for top-level charts and form charts: the chart's own app and view.
+    let can_chart = |chart: &crate::meta::ChartMeta| {
+        (owner || eval.views.contains(&chart.view))
+            && can_view(&chart.view)
+            && can_open_app(chart.app.as_deref().unwrap_or(""))
+    };
+    let can_chart_named = |name: &str| registry.chart(name).is_some_and(&can_chart);
+
     let forms: Vec<Value> = registry
         .all_forms()
         .into_iter()
@@ -141,6 +149,7 @@ pub(super) fn runtime_metadata_for(
                 &can_function,
                 &can_report,
                 &can_read,
+                &can_chart_named,
             );
             value
         })
@@ -223,7 +232,7 @@ pub(super) fn runtime_metadata_for(
         "forms": forms,
         "reports": registry.all_reports().into_iter().filter(|report| can_report(&report.name)).collect::<Vec<_>>(),
         "views": registry.all_views().into_iter().filter(|view| can_view(&view.name)).collect::<Vec<_>>(),
-        "charts": registry.all_charts().into_iter().filter(|chart| (owner || eval.views.contains(&chart.view)) && can_view(&chart.view) && can_open_app(chart.app.as_deref().unwrap_or(""))).collect::<Vec<_>>(),
+        "charts": registry.all_charts().into_iter().filter(|chart| can_chart(chart)).collect::<Vec<_>>(),
         "privileges": if owner { registry.all_privileges() } else { Vec::new() },
         "duties": if owner { registry.all_duties() } else { Vec::new() },
         "roles": if owner { registry.all_roles() } else { Vec::new() },
@@ -252,6 +261,7 @@ fn filter_form_actions(
     can_function: &dyn Fn(&str) -> bool,
     can_report: &dyn Fn(&str) -> bool,
     can_read: &dyn Fn(&str) -> bool,
+    can_chart: &dyn Fn(&str) -> bool,
 ) {
     let keep = |action: &Value| {
         if owner {
@@ -286,11 +296,10 @@ fn filter_form_actions(
     }
     if let Some(charts) = form.get_mut("charts").and_then(Value::as_array_mut) {
         charts.retain(|chart| {
-            owner
-                || chart
-                    .get("chart")
-                    .and_then(Value::as_str)
-                    .is_some_and(|name| eval.views.contains(name) || can_function(name))
+            chart
+                .get("chart")
+                .and_then(Value::as_str)
+                .is_some_and(can_chart)
         });
     }
     if let Some(lines) = form.get_mut("lines").and_then(Value::as_array_mut) {

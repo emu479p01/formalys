@@ -1065,3 +1065,80 @@ async fn refusals_and_owner_reads_write_audit_rows() {
         .unwrap();
     assert!(denied >= 1);
 }
+
+#[tokio::test]
+async fn r2_form_charts_use_the_chart_own_view_and_app() {
+    let h = harness();
+    seed_sales(&h).await;
+    for artifact in [
+        json!({"kind":"view","name":"SALES_CustomerView","app":"sales","model":"Custom","layer":"CUS","source":{"table":"SALES_Customer","alias":"c"},"columns":[{"name":"name","expression":{"type":"field","ref":"c.name"}}]}),
+        json!({"kind":"view","name":"SALES_HiddenView","app":"sales","model":"Custom","layer":"CUS","source":{"table":"SALES_Customer","alias":"c"},"columns":[{"name":"name","expression":{"type":"field","ref":"c.name"}}]}),
+        // Allowed chart whose name differs from its view.
+        json!({"kind":"chart","name":"SALES_Kpi","app":"sales","model":"Custom","layer":"CUS","type":"kpi","view":"SALES_CustomerView","measures":[{"field":"name"}]}),
+        // Refused chart that carries the same name as an allowed view.
+        json!({"kind":"chart","name":"SALES_CustomerView","app":"sales","model":"Custom","layer":"CUS","type":"kpi","view":"SALES_HiddenView","measures":[{"field":"name"}]}),
+        json!({"kind":"form","name":"SALES_ChartForm","app":"sales","model":"Custom","layer":"CUS","table":"SALES_Customer","charts":[{"chart":"SALES_Kpi"},{"chart":"SALES_CustomerView"}]}),
+    ] {
+        let (status, body) = send(
+            &h.app,
+            "POST",
+            "/api/designer/artifacts",
+            Some(owner()),
+            Some(artifact),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+    let (_, created) = send(
+        &h.app,
+        "POST",
+        "/api/system/security/users",
+        Some(owner()),
+        Some(json!({
+            "email":"member@example.test",
+            "password":"member-password-12",
+            "roles":["SALES_Role"],
+            "appAccess":[{"appName":"sales","canOpen":true,"canCustomize":false}]
+        })),
+    )
+    .await;
+    let (status, priv_put) = send(
+        &h.app,
+        "PUT",
+        "/api/designer/artifacts/privilege/SALES_Read",
+        Some(owner()),
+        Some(json!({"kind":"privilege","name":"SALES_Read","app":"sales","model":"Custom","layer":"CUS","tablePermissions":[{"table":"SALES_Customer","read":true,"create":true,"update":true,"delete":true}],"forms":["SALES_CustomerForm","SALES_ChartForm"],"views":["SALES_CustomerView"]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{priv_put}");
+    let member = Caller {
+        account_id: created["id"].as_i64().unwrap(),
+        email: "member@example.test".into(),
+        is_owner: false,
+        signed_in_at: 1,
+    };
+    let (status, meta) = send(&h.app, "GET", "/api/metadata", Some(member), None).await;
+    assert_eq!(status, StatusCode::OK, "{meta}");
+    let form = meta["forms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|form| form["name"] == "SALES_ChartForm")
+        .cloned()
+        .expect("chart form");
+    let form_charts: Vec<_> = form["charts"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|chart| chart["chart"].as_str().map(str::to_string))
+        .collect();
+    assert_eq!(form_charts, vec!["SALES_Kpi".to_string()], "{form}");
+    let top: Vec<_> = meta["charts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|chart| chart["name"].as_str().map(str::to_string))
+        .collect();
+    assert_eq!(top, vec!["SALES_Kpi".to_string()], "{meta}");
+}
