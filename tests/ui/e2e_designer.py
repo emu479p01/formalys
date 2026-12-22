@@ -305,8 +305,8 @@ def run_all_tests():
             page.fill('[data-testid="model-modal-name"]', "custom")
             page.select_option('[data-testid="model-modal-layer"]', "CUS")
             page.click('[data-testid="model-modal-save"]')
-            page.wait_for_selector('[data-testid="model-review-modal"]')
-            page.click('[data-testid="model-review-confirm"]')
+            # Finding 2 + P12 #9: model create goes through the unified revision-bound change-set review modal!
+            confirm_change_modal(page, expect_op="update")
             page.wait_for_selector('[data-testid="tree-model-sales-custom"]')
 
             # -----------------------------------------------------------------
