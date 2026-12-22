@@ -55,26 +55,77 @@ function summarizeVal(val) {
   return text.length > 180 ? `${text.slice(0, 177)}…` : text;
 }
 
+function isPlainObject(val) {
+  return Boolean(val && typeof val === 'object' && !Array.isArray(val));
+}
+
+function itemIdentityKey(item) {
+  if (!isPlainObject(item)) return null;
+  if (typeof item.id === 'string' && item.id) return `id:${item.id}`;
+  if (typeof item.name === 'string' && item.name) return `name:${item.name}`;
+  return null;
+}
+
+function isKeyedObjectArray(arr) {
+  return Array.isArray(arr) && arr.length > 0 && arr.every((x) => itemIdentityKey(x) !== null);
+}
+
 /**
- * Pure helper: computes top-level differing keys between user draft and server artifact,
- * and produces a merged artifact given a map of `{ [key]: 'mine' | 'server' }`.
+ * Pure helper: computes differing fields between user draft and server artifact.
+ * P12 #1: compares inside plain objects by key (e.g. `resources.label_a`) and inside
+ * arrays of objects carrying `id` or `name` by item identity (e.g. `fields[name=code]`).
  */
 export function diffArtifactFields(draftArt, serverArt) {
   const skip = new Set(['kind', 'name', 'app', 'model', 'layer']);
+  const diffs = [];
   const keys = new Set([
     ...Object.keys(draftArt || {}),
     ...Object.keys(serverArt || {}),
   ]);
-  const diffs = [];
   for (const k of keys) {
     if (skip.has(k)) continue;
-    if (stableJson(draftArt?.[k]) !== stableJson(serverArt?.[k])) {
-      diffs.push({
-        key: k,
-        mine: draftArt?.[k],
-        server: serverArt?.[k],
-      });
+    const mine = draftArt?.[k];
+    const server = serverArt?.[k];
+    if (stableJson(mine) === stableJson(server)) continue;
+
+    if (isPlainObject(mine) && isPlainObject(server)) {
+      const subKeys = new Set([...Object.keys(mine), ...Object.keys(server)]);
+      for (const sk of subKeys) {
+        if (stableJson(mine[sk]) !== stableJson(server[sk])) {
+          diffs.push({
+            key: `${k}.${sk}`,
+            mine: mine[sk],
+            server: server[sk],
+          });
+        }
+      }
+      continue;
     }
+
+    if (
+      (Array.isArray(mine) || Array.isArray(server)) &&
+      (isKeyedObjectArray(mine) || isKeyedObjectArray(server)) &&
+      (Array.isArray(mine) ? mine.every((x) => itemIdentityKey(x) !== null) : mine === undefined) &&
+      (Array.isArray(server) ? server.every((x) => itemIdentityKey(x) !== null) : server === undefined)
+    ) {
+      const mMap = new Map((mine || []).map((x) => [itemIdentityKey(x), x]));
+      const sMap = new Map((server || []).map((x) => [itemIdentityKey(x), x]));
+      const idKeys = new Set([...mMap.keys(), ...sMap.keys()]);
+      for (const ik of idKeys) {
+        const mv = mMap.get(ik);
+        const sv = sMap.get(ik);
+        if (stableJson(mv) !== stableJson(sv)) {
+          diffs.push({
+            key: `${k}[${ik}]`,
+            mine: mv,
+            server: sv,
+          });
+        }
+      }
+      continue;
+    }
+
+    diffs.push({ key: k, mine, server });
   }
   return diffs;
 }
@@ -82,12 +133,47 @@ export function diffArtifactFields(draftArt, serverArt) {
 export function buildMergedArtifact(draftArt, serverArt, choices) {
   const base = JSON.parse(JSON.stringify(serverArt || {}));
   for (const [key, choice] of Object.entries(choices || {})) {
-    if (choice === 'mine') {
-      if (draftArt && Object.prototype.hasOwnProperty.call(draftArt, key) && draftArt[key] !== undefined) {
-        base[key] = JSON.parse(JSON.stringify(draftArt[key]));
+    if (choice !== 'mine') continue;
+
+    // Nested plain object field: `parent.child`
+    const dotIdx = key.indexOf('.');
+    const bracketIdx = key.indexOf('[');
+    if (dotIdx > 0 && (bracketIdx === -1 || dotIdx < bracketIdx)) {
+      const parentKey = key.slice(0, dotIdx);
+      const childKey = key.slice(dotIdx + 1);
+      const mineParent = draftArt?.[parentKey];
+      if (!isPlainObject(base[parentKey])) base[parentKey] = {};
+      if (isPlainObject(mineParent) && Object.prototype.hasOwnProperty.call(mineParent, childKey) && mineParent[childKey] !== undefined) {
+        base[parentKey][childKey] = JSON.parse(JSON.stringify(mineParent[childKey]));
       } else {
-        delete base[key];
+        delete base[parentKey][childKey];
       }
+      continue;
+    }
+
+    // Keyed array item: `arr[id:foo]` or `arr[name:bar]`
+    const arrMatch = /^([^[]+)\[((?:id|name):[^\]]+)\]$/.exec(key);
+    if (arrMatch) {
+      const arrKey = arrMatch[1];
+      const ik = arrMatch[2];
+      const mineArr = Array.isArray(draftArt?.[arrKey]) ? draftArt[arrKey] : [];
+      const mineItem = mineArr.find((x) => itemIdentityKey(x) === ik);
+      if (!Array.isArray(base[arrKey])) base[arrKey] = [];
+      const existingIdx = base[arrKey].findIndex((x) => itemIdentityKey(x) === ik);
+      if (mineItem !== undefined) {
+        const cloned = JSON.parse(JSON.stringify(mineItem));
+        if (existingIdx >= 0) base[arrKey][existingIdx] = cloned;
+        else base[arrKey].push(cloned);
+      } else if (existingIdx >= 0) {
+        base[arrKey].splice(existingIdx, 1);
+      }
+      continue;
+    }
+
+    if (draftArt && Object.prototype.hasOwnProperty.call(draftArt, key) && draftArt[key] !== undefined) {
+      base[key] = JSON.parse(JSON.stringify(draftArt[key]));
+    } else {
+      delete base[key];
     }
   }
   return base;
@@ -659,6 +745,9 @@ export function openPackagePreviewModal({ store, preview, onApplied, onRevalidat
             : `${t('ui.designer.review.staleTitle')}: ${t('ui.designer.review.staleDesc')}`,
         }),
       );
+      if (errorText) {
+        bodyHost.appendChild(renderBanner({ type: 'error', text: errorText }));
+      }
       footerHost.appendChild(
         el('button', { type: 'button', className: 'btn', text: t('ui.common.cancel'), onClick: () => closeModal('cancel') }),
       );

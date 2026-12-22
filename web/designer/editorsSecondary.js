@@ -576,6 +576,19 @@ export function renderChartEditor({ draft: rawDraft, store, chain, isExtension, 
       }
     }
 
+    // P12 #10: exclude fields already defined on inherited chart measures so Add never duplicates them.
+    const inheritedMeasureFields = new Set();
+    if (isExtension && chain) {
+      for (const l of (Array.isArray(chain.layers) ? chain.layers : [])) {
+        if (l?.artifact?.name === draft.name) continue;
+        for (const im of (l?.artifact?.measures || [])) {
+          if (im?.field) inheritedMeasureFields.add(im.field);
+        }
+      }
+    }
+    const availableOwnCols = cols.filter((c) => !inheritedMeasureFields.has(c.value));
+    const colsForPicker = isExtension ? availableOwnCols : cols;
+
     // Own measures
     bodyHost.appendChild(
       el('div', { className: 'schema-section-head' }, [
@@ -585,9 +598,10 @@ export function renderChartEditor({ draft: rawDraft, store, chain, isExtension, 
               type: 'button',
               className: 'btn btn-sm',
               'data-testid': 'chart-add-measure',
+              disabled: isExtension && colsForPicker.length === 0,
               text: `+ ${t('ui.designer.editor.addMeasure')}`,
               onClick: () => {
-                draft.measures.push({ field: cols[0]?.value || '', label: '', color: '' });
+                draft.measures.push({ field: colsForPicker[0]?.value || '', label: '', color: '' });
                 onChange();
                 redraw();
               },
@@ -596,7 +610,7 @@ export function renderChartEditor({ draft: rawDraft, store, chain, isExtension, 
       ]),
     );
     draft.measures.forEach((m, i) => {
-      const mField = cols.length
+      const mField = colsForPicker.length
         ? el('select', {
             className: 'select',
             disabled: readOnly,
@@ -1196,7 +1210,7 @@ export function renderReportEditor({ draft: rawDraft, store, readOnly, onChange 
       el('div', { className: 'field' }, [el('label', { text: t('ui.designer.editor.validateReport') }), valBtn]),
     ];
 
-    // P12 #19: Custom page size exposes width & height
+    // P12 #19: Custom page size exposes width & height; fallback matches src/meta/report_layout.rs (595 × 842).
     if (draft.page.size === 'Custom') {
       const wIn = el('input', {
         type: 'number',
@@ -1204,7 +1218,7 @@ export function renderReportEditor({ draft: rawDraft, store, readOnly, onChange 
         min: '1',
         className: 'input',
         disabled: readOnly,
-        value: String(draft.page.width ?? 210),
+        value: String(draft.page.width ?? 595),
         'data-testid': 'report-custom-width',
         onInput: () => { const n = Number(wIn.value); if (n > 0) { draft.page.width = n; onChange(); } },
       });
@@ -1214,7 +1228,7 @@ export function renderReportEditor({ draft: rawDraft, store, readOnly, onChange 
         min: '1',
         className: 'input',
         disabled: readOnly,
-        value: String(draft.page.height ?? 297),
+        value: String(draft.page.height ?? 842),
         'data-testid': 'report-custom-height',
         onInput: () => { const n = Number(hIn.value); if (n > 0) { draft.page.height = n; onChange(); } },
       });

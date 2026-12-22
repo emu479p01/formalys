@@ -18,6 +18,7 @@ import {
   canAccessDesigner,
   canViewDesigner,
   canAccessSettings,
+  canAccessSettingsSection,
   resolveRoleDisplay,
 } from '../../web/core/nav.js';
 import { registerArea, getArea, unregisterArea, listAreas } from '../../web/core/registry.js';
@@ -610,12 +611,12 @@ test('P12 #1: stale conflict field-by-field merge preserves concurrent server ed
   };
 
   const diffs = diffArtifactFields(myDraft, serverArtifact);
-  assert.deepEqual(diffs.map((d) => d.key).sort(), ['label', 'resources']);
+  assert.deepEqual(diffs.map((d) => d.key).sort(), ['label', 'resources.label.added']);
 
-  // Keep server label, keep mine resources -> concurrent edit survives!
+  // Keep server label, keep mine resources.label.added -> concurrent edit survives!
   const merged = buildMergedArtifact(myDraft, serverArtifact, {
     label: 'server',
-    resources: 'mine',
+    'resources.label.added': 'mine',
   });
   assert.equal(merged.label, 'Concurrent Server Edit');
   assert.deepEqual(merged.resources, { 'label.existing': 'เดิม', 'label.added': 'เพิ่มใหม่' });
@@ -1175,4 +1176,62 @@ test('P10 #12 + Finding 10: failed catalog omits roles/appAccess on edit; access
   assert.match(EN_MESSAGES['ui.designer.access.grantedVia'], /Permissions that include this item/i);
   assert.ok(!/Also accessible via/i.test(EN_MESSAGES['ui.designer.access.grantedVia']));
   assert.match(TH_MESSAGES['ui.designer.access.grantedVia'], /สิทธิ์ที่รวมรายการนี้ไว้/);
+});
+
+test('Item 9: P12 #1 deep object/array-by-ID diff+merge, P12 #14 retry error, P12 #19 Custom 595x842, P10 #4/#11/#21', () => {
+  // P12 #1: nested object keys compared individually
+  const serverTrans = {
+    kind: 'translation', name: 'SALES_TH', app: 'sales', model: 'core', layer: 'DEV',
+    label: 'TH', resources: { a: 'server-a', b: 'same' },
+  };
+  const draftTrans = {
+    kind: 'translation', name: 'SALES_TH', app: 'sales', model: 'core', layer: 'DEV',
+    label: 'TH', resources: { a: 'same-old', b: 'same', c: 'mine-c' },
+  };
+  const transDiffs = diffArtifactFields(draftTrans, serverTrans);
+  assert.deepEqual(transDiffs.map((d) => d.key).sort(), ['resources.a', 'resources.c']);
+  const mergedTrans = buildMergedArtifact(draftTrans, serverTrans, { 'resources.a': 'server', 'resources.c': 'mine' });
+  assert.deepEqual(mergedTrans.resources, { a: 'server-a', b: 'same', c: 'mine-c' });
+
+  // P12 #1: array of objects matched by id/name
+  const serverTbl = {
+    kind: 'table', name: 'SALES_Order', app: 'sales', model: 'core', layer: 'DEV',
+    fields: [
+      { name: 'code', type: 'string', label: 'Code (server)' },
+      { name: 'note', type: 'string', label: 'Note' },
+    ],
+  };
+  const draftTbl = {
+    kind: 'table', name: 'SALES_Order', app: 'sales', model: 'core', layer: 'DEV',
+    fields: [
+      { name: 'code', type: 'string', label: 'Code' },
+      { name: 'note', type: 'string', label: 'Note (mine)' },
+    ],
+  };
+  const tblDiffs = diffArtifactFields(draftTbl, serverTbl);
+  assert.deepEqual(tblDiffs.map((d) => d.key).sort(), ['fields[name:code]', 'fields[name:note]']);
+  const mergedTbl = buildMergedArtifact(draftTbl, serverTbl, { 'fields[name:code]': 'server', 'fields[name:note]': 'mine' });
+  assert.equal(mergedTbl.fields.find((f) => f.name === 'code').label, 'Code (server)');
+  assert.equal(mergedTbl.fields.find((f) => f.name === 'note').label, 'Note (mine)');
+
+  // P10 #4: invite view never reads query-string token
+  const inviteSrc = fs.readFileSync(path.join(REPO_ROOT, 'web/auth/invite.js'), 'utf8');
+  assert.ok(!inviteSrc.includes("route.query.get('token')"), 'invite.js must not accept legacy query-string token');
+
+  // P10 #21: bare /settings preserves fullPath including query/hash
+  const matchedSettings = matchRoute('/settings?tab=1#top');
+  assert.equal(matchedSettings.fullPath, '/settings?tab=1#top');
+
+  // P10 #11: maintenance capability enters updates/instance, NOT users/roles/sign-in
+  const maintUser = { isMasterAdmin: false, capabilities: { maintenance: true, securityAdmin: false } };
+  assert.equal(canAccessSettingsSection(maintUser, null, 'updates'), true);
+  assert.equal(canAccessSettingsSection(maintUser, null, 'instance'), true);
+  assert.equal(canAccessSettingsSection(maintUser, null, 'users'), false);
+  assert.equal(canAccessSettingsSection(maintUser, null, 'roles'), false);
+  assert.equal(canAccessSettingsSection(maintUser, null, 'sign-in'), false);
+
+  // P12 #19: Custom report size fallback matches server 595 x 842
+  const secSrc = fs.readFileSync(path.join(REPO_ROOT, 'web/designer/editorsSecondary.js'), 'utf8');
+  assert.ok(secSrc.includes('draft.page.width ?? 595'), 'Custom report width fallback must be 595');
+  assert.ok(secSrc.includes('draft.page.height ?? 842'), 'Custom report height fallback must be 842');
 });

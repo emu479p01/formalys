@@ -61,7 +61,7 @@ export function matchRoute(fullUrl) {
 
   // System Settings
   if (pathname === '/settings') {
-    return { name: 'settings', area: 'settings', public: false, path: '/settings/users', fullPath: '/settings/users', params: { section: 'users' }, query };
+    return { name: 'settings', area: 'settings', public: false, path: '/settings/users', fullPath, params: { section: 'users' }, query };
   }
   const settingsMatch = /^\/settings\/(users|invites|roles|sign-in|applications|instance|updates)$/.exec(pathname);
   if (settingsMatch) {

@@ -15,6 +15,7 @@ import {
   renderSidebar,
   renderBreadcrumbs,
   canAccessSettings,
+  canAccessSettingsSection,
   canViewDesigner,
 } from './nav.js';
 import { renderSetupView } from '../auth/setup.js';
@@ -591,8 +592,8 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
       );
     } else if (route.area === 'settings') {
       // Gate System Settings routes (P10 #11): My account is for every signed-in user;
-      // System Settings requires admin capability; Sign-in policy requires Master Admin.
-      if (!isAccountRoute && !canAccessSettings(state.user, state.meta)) {
+      // System Settings is gated per section; Sign-in policy requires Master Admin.
+      if (!isAccountRoute && !canAccessSettingsSection(state.user, state.meta, route.params?.section)) {
         areaHost.appendChild(renderForbiddenView());
       } else if (route.params?.section === 'sign-in' && !state.user?.isMasterAdmin) {
         areaHost.appendChild(renderForbiddenView());

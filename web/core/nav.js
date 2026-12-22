@@ -123,6 +123,21 @@ export function canAccessSettings(user, meta) {
   );
 }
 
+/**
+ * P10 #11: per-section Settings capability gate so maintenance capability only
+ * enters maintenance sections (updates, instance), not user/role/sign-in admin.
+ */
+export function canAccessSettingsSection(user, meta, section) {
+  if (user?.isMasterAdmin) return true;
+  const secAdmin = Boolean(user?.capabilities?.securityAdmin || meta?.capabilities?.securityAdmin);
+  const maint = Boolean(user?.capabilities?.maintenance || meta?.capabilities?.maintenance);
+  if (section === 'updates' || section === 'instance') return maint || secAdmin;
+  if (section === 'users' || section === 'invites' || section === 'roles' || section === 'sign-in' || section === 'applications') {
+    return secAdmin;
+  }
+  return secAdmin || maint;
+}
+
 export function canAccessDesigner(user, meta, env) {
   const devEnv = String(env || '').toUpperCase() === 'DEV';
   const hasCap = Boolean(

@@ -3,9 +3,7 @@
  *
  * Security & P1 contract:
  *  - Collects token, invited email, and password; POSTs strictly `{ token, email, password }`.
- *  - If a token was passed in URL query or hash, reads it once into memory and immediately
- *    strips it from the URL and history via `history.replaceState` so tokens never remain
- *    in the address bar or browser history (P10 #4).
+ *  - Fresh installs only: invite tokens are NEVER accepted from URL query strings (P10 #4).
  */
 
 import { el, renderBanner, clearNode } from '../core/dom.js';
@@ -13,24 +11,24 @@ import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 import { renderAuthShell } from './chrome.js';
 
-function consumeInviteTokenFromUrl(route) {
-  let token = route.query.get('token') || '';
-  if (!token && typeof window !== 'undefined' && window.location.hash) {
+function consumeInviteTokenFromHash() {
+  let token = '';
+  if (typeof window !== 'undefined' && window.location.hash) {
     const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
     token = hashParams.get('token') || '';
-  }
-  if (typeof window !== 'undefined' && (window.location.search.includes('token=') || window.location.hash.includes('token='))) {
-    try {
-      window.history.replaceState({}, '', '/invite');
-    } catch {
-      /* ignore history API restriction */
+    if (window.location.hash.includes('token=')) {
+      try {
+        window.history.replaceState({}, '', '/invite');
+      } catch {
+        /* ignore history API restriction */
+      }
     }
   }
   return token;
 }
 
-export function renderInviteView({ state, route, onChangeLocale, onNavigate }) {
-  const initialToken = consumeInviteTokenFromUrl(route);
+export function renderInviteView({ state, onChangeLocale, onNavigate }) {
+  const initialToken = consumeInviteTokenFromHash();
   const errorHost = el('div');
 
   const showError = (msg) => {

@@ -1757,6 +1757,20 @@ export function renderMenuEditor({ draft: rawDraft, store, chain, isExtension, r
       const inhItems = [];
       for (const l of getInheritedLayers(chain, draft.name)) {
         collectItems(l.artifact?.items, l.layer, [], [], inhItems);
+        // P12 #12: include folders contributed by other layers' insertions.
+        for (const ins of (l.artifact?.insertions || [])) {
+          const parentPath = Array.isArray(ins?.parentPath)
+            ? ins.parentPath
+            : (ins?.parentId ? [ins.parentId] : []);
+          const item = ins?.item;
+          if (item) {
+            const parentLabels = parentPath.map((pid) => inhItems.find((x) => x.item.id === pid)?.item.label || pid);
+            collectItems([item], l.layer, parentPath, parentLabels, inhItems);
+          }
+        }
+      }
+      if (Array.isArray(chain.effective?.items)) {
+        collectItems(chain.effective.items, 'effective', [], [], inhItems);
       }
       if (!inhItems.length) return;
       inhHost.appendChild(el('h3', { className: 'review-subheading', text: t('ui.designer.editor.inheritedMenuItems') }));

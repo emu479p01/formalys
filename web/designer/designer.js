@@ -634,6 +634,22 @@ function renderArtifactEditorView({
   const appAllowed = canEditApp(state, appName);
   const readOnly = isReadOnlyEnv || execBlocked || secBlocked || isSystemTarget || !appAllowed;
 
+  // P12 #15: do not mount an editor for a forbidden app deep link.
+  if (!appAllowed && !isReadOnlyEnv && appName) {
+    const denied = el('section', { className: 'card', 'data-testid': 'designer-forbidden-app' }, [
+      renderBanner({ type: 'error', text: t('ui.designer.appReadOnly') }),
+      el('div', { className: 'row-actions' }, [
+        el('a', {
+          href: '/designer',
+          className: 'btn btn-sm',
+          'data-nav': 'true',
+          text: t('ui.designer.backToList'),
+        }),
+      ]),
+    ]);
+    return { element: denied, cleanup: () => {} };
+  }
+
   const existingEntry = isNew ? null : store.getArtifact(kind, artifactName, appName, modelName);
   const scopeKey = {
     app: appName || '_designer',
@@ -653,6 +669,7 @@ function renderArtifactEditorView({
   let activeTab = 'design'; // 'design' | 'advanced'
   let advancedSubTab = 'schema'; // 'schema' | 'json'
   let chain = null;
+  let chainError = null;
   let jsonText = JSON.stringify(draft, null, 2);
   let jsonError = '';
   let dirty = false;
@@ -676,19 +693,45 @@ function renderArtifactEditorView({
 
   async function fetchChainIfExtension() {
     chain = null;
+    chainError = null;
     if (!isExt) return;
     const targetField = EXT_TARGET_FIELD[kind];
     const targetName = draft[targetField];
     if (!targetName) return;
     try {
       chain = await store.customization(BASE_KIND_FOR_EXT[kind], targetName, appName, modelName);
-    } catch {
+    } catch (err) {
       chain = null;
+      chainError = err;
     }
   }
 
   function renderPurposeBuiltEditor() {
-    const common = { draft, store, chain, isExtension: isExt, kind, readOnly, onChange: markDirty };
+    const extReadOnly = readOnly || Boolean(isExt && chainError);
+    const common = { draft, store, chain, isExtension: isExt, kind, readOnly: extReadOnly, onChange: markDirty };
+    const wrapWithChainError = (node) => {
+      if (!isExt || !chainError) return node;
+      return el('div', { className: 'form-stack', 'data-testid': 'chain-error-wrap' }, [
+        renderBanner({
+          type: 'error',
+          text: chainError instanceof ApiError ? chainError.message : String(chainError),
+          actions: [
+            el('button', {
+              type: 'button',
+              className: 'btn btn-sm',
+              'data-testid': 'chain-retry-btn',
+              text: t('ui.common.retry'),
+              onClick: async () => {
+                await fetchChainIfExtension();
+                renderFull();
+              },
+            }),
+          ],
+        }),
+        node,
+      ]);
+    };
+    const build = () => {
     switch (kind) {
       case 'app':
         return renderAppEditor(common);
@@ -732,8 +775,10 @@ function renderArtifactEditorView({
       case 'report':
         return renderReportEditor(common);
       default:
-        return renderSchemaEditor({ schema: store.getSchemaForKind(kind), draft, readOnly, onChange: markDirty });
+        return renderSchemaEditor({ schema: store.getSchemaForKind(kind), draft, readOnly: extReadOnly, onChange: markDirty });
     }
+    };
+    return wrapWithChainError(build());
   }
 
   function renderTabBody() {
