@@ -304,14 +304,29 @@ impl Host for ActionHost<'_> {
             }
             let input = serde_json::from_value(params).map_err(|_| smtp_failed())?;
             let account_id = self.action.caller.account_id;
-            let prepared = super::mail::prepare_send(
-                &db,
-                &self.action.state_dir,
-                account_id,
-                ActorVia::Script,
-                input,
-            )
-            .map_err(|_| smtp_failed())?;
+            // The caller's right and the send reservation are read and written
+            // in one transaction. The refusal audit is kept either way.
+            let prepared = if db.is_autocommit() {
+                db.execute_batch("BEGIN IMMEDIATE")
+                    .map_err(|_| tx_failed())?;
+                let reserved = self.authorize(&db).map(drop).and_then(|()| {
+                    super::mail::prepare_send(
+                        &db,
+                        &self.action.state_dir,
+                        account_id,
+                        ActorVia::Script,
+                        input,
+                    )
+                    .map_err(|_| smtp_failed())
+                });
+                db.execute_batch("COMMIT").map_err(|_| tx_failed())?;
+                reserved?
+            } else {
+                return Err(ScriptError::new(
+                    "ScriptUnsupportedError",
+                    "Services cannot run in a transaction",
+                ));
+            };
             drop(db);
             let result =
                 tokio::runtime::Handle::current().block_on(prepared.send(worker.remaining_time()));
