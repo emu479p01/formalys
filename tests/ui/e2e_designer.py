@@ -698,11 +698,16 @@ def run_all_tests():
                         lambda pg, art: assert_true("phone" in art.get("listFields", []) and "name" not in art.get("listFields", []), "formExtension.listFields"),
                     )
                 elif ext_kind == "menuExtension":
-                    # P12 #12: test deep insertion into inherited folder!
+                    # P12 #12: test deep insertion into inherited folder and verify label + placement!
                     save_reload_assert_prop(
                         page, base_url, ext_kind, expected_name,
                         lambda pg: (pg.click('[data-testid="menu-ext-add-insertion"]'), pg.fill('[data-testid="menu-ext-insertions"] input[type="text"]', "Inserted Item")),
-                        lambda pg, art: assert_true(len(art.get("insertions", [])) == 1, "menuExtension.insertions"),
+                        lambda pg, art: assert_true(
+                            len(art.get("insertions", [])) == 1
+                            and (art["insertions"][0].get("item") or {}).get("label") == "Inserted Item"
+                            and isinstance(art["insertions"][0].get("parentPath"), list),
+                            "menuExtension.insertions label and parentPath",
+                        ),
                     )
                 elif ext_kind == "privilegeExtension":
                     save_reload_assert_prop(

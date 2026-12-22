@@ -814,10 +814,13 @@ def run_tests():
             # Unlink own identity
             page.click('[data-testid="btn-unlink-identity-10"]')
             page.wait_for_selector('[data-testid="modal-confirm"]')
-            # Verify P10 #18 modal focus trap (Tab stays inside modal-card)
-            page.keyboard.press("Tab")
-            inside_modal = page.evaluate("() => Boolean(document.activeElement?.closest('.modal-card'))")
-            assert inside_modal, "Tab focus escaped modal dialog"
+            # Verify P10 #18 modal focus trap wraps at both ends (forward Tab & Shift+Tab)
+            for _ in range(6):
+                page.keyboard.press("Tab")
+                assert page.evaluate("() => Boolean(document.activeElement?.closest('.modal-card'))"), "Tab focus escaped modal dialog"
+            for _ in range(6):
+                page.keyboard.press("Shift+Tab")
+                assert page.evaluate("() => Boolean(document.activeElement?.closest('.modal-card'))"), "Shift+Tab focus escaped modal dialog"
             page.click('[data-testid="modal-confirm"]')
             page.wait_for_selector('[data-testid="account-identities-empty"]')
 
@@ -852,9 +855,15 @@ def run_tests():
             assert issued_token == "one-time-invite-xyz"
             assert "?token=" not in page.text_content('[data-testid="invite-issued-box"]')
 
-            # 8. Updates (P10 #7): apply + rollback with {version, if_current, confirm: true} & SECONDS-HEX32 header
+            # 8. Updates (P10 #7 + Finding 6): real {version, source, eligible} objects, no [object Object]
             page.click('[data-testid="settings-tab-updates"]')
             page.wait_for_selector('[data-testid="btn-updates-apply"]')
+            updates_text = page.text_content('[data-testid="settings-panel-updates"]') or ""
+            assert "[object Object]" not in updates_text, "Update status rendered [object Object]"
+            ineligible_disabled = page.evaluate(
+                "() => Boolean(document.querySelector('[data-testid=\"updates-staged-select\"] option[value=\"0.9.8\"]')?.disabled)"
+            )
+            assert ineligible_disabled, "Ineligible staged release 0.9.8 must be disabled"
             page.click('[data-testid="btn-updates-apply"]')
             page.wait_for_selector('[data-testid="modal-confirm"]')
             page.click('[data-testid="modal-confirm"]')
@@ -866,6 +875,8 @@ def run_tests():
             assert len(STATE.update_actions) >= 2
             apply_call = next(x for x in STATE.update_actions if x[0] == "/api/updates/apply")
             assert apply_call[1] == {"version": "1.0.1", "if_current": "1.0.0", "confirm": True}
+            rollback_call = next(x for x in STATE.update_actions if x[0] == "/api/updates/rollback")
+            assert rollback_call[1] == {"version": "0.9.9", "if_current": "1.0.0", "confirm": True}
             rollback_call = next(x for x in STATE.update_actions if x[0] == "/api/updates/rollback")
             assert rollback_call[1] == {"version": "0.9.9", "if_current": "1.0.0", "confirm": True}
 
