@@ -255,7 +255,17 @@ fn check_cmd(args: &[String]) -> Result<String, (u8, String)> {
     if owners == 1 {
         Ok("owner: present".into())
     } else if pending.as_ref().is_some_and(|p| p.setup_hash.is_some()) {
-        Ok("owner: pending\nsetup-code: pending".into())
+        let pending = pending.unwrap();
+        if pending.failures >= crypto::SETUP_MAX_FAILURES
+            || pending.expires_at.is_none_or(|t| t <= crypto::now())
+        {
+            Ok(format!(
+                "owner: pending\nsetup-code: pending\nsetup-code: reissue with formalys-web instance setup-code --state-dir {}",
+                dir.display()
+            ))
+        } else {
+            Ok("owner: pending\nsetup-code: pending".into())
+        }
     } else {
         Ok("owner: pending".into())
     }

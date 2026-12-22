@@ -202,62 +202,37 @@ pub fn dummy_verify(password: &str) {
     );
 }
 
-struct HashPool {
-    free: std::sync::Mutex<usize>,
-    cv: std::sync::Condvar,
+fn hash_slots() -> &'static tokio::sync::Semaphore {
+    static SLOTS: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
+    SLOTS.get_or_init(|| tokio::sync::Semaphore::new(HASH_CONCURRENCY))
 }
 
-fn hash_pool() -> &'static HashPool {
-    static POOL: std::sync::OnceLock<HashPool> = std::sync::OnceLock::new();
-    POOL.get_or_init(|| HashPool {
-        free: std::sync::Mutex::new(HASH_CONCURRENCY),
-        cv: std::sync::Condvar::new(),
-    })
-}
-
-struct HashPermit;
-impl Drop for HashPermit {
-    fn drop(&mut self) {
-        let pool = hash_pool();
-        if let Ok(mut free) = pool.free.lock() {
-            *free += 1;
-            pool.cv.notify_one();
-        }
-    }
-}
-
-fn acquire_hash_permit() -> HashPermit {
-    let pool = hash_pool();
-    let mut free = pool.free.lock().unwrap_or_else(|e| e.into_inner());
-    while *free == 0 {
-        free = pool.cv.wait(free).unwrap_or_else(|e| e.into_inner());
-    }
-    *free -= 1;
-    HashPermit
+async fn acquire_hash_permit() -> Result<tokio::sync::SemaphorePermit<'static>, CryptoError> {
+    hash_slots().acquire().await.map_err(|_| CryptoError)
 }
 
 /// Argon2id on a bounded blocking pool. Never call this while holding the database lock.
 pub async fn hash_password_async(password: String) -> Result<String, CryptoError> {
-    tokio::task::spawn_blocking(move || {
-        let _permit = acquire_hash_permit();
-        hash_password(&password)
-    })
-    .await
-    .map_err(|_| CryptoError)?
+    let _permit = acquire_hash_permit().await?;
+    tokio::task::spawn_blocking(move || hash_password(&password))
+        .await
+        .map_err(|_| CryptoError)?
 }
 
 pub async fn verify_password_async(password: String, stored: String) -> bool {
-    tokio::task::spawn_blocking(move || {
-        let _permit = acquire_hash_permit();
-        verify_password(&password, &stored)
-    })
-    .await
-    .unwrap_or(false)
+    let Ok(_permit) = acquire_hash_permit().await else {
+        return false;
+    };
+    tokio::task::spawn_blocking(move || verify_password(&password, &stored))
+        .await
+        .unwrap_or(false)
 }
 
 pub async fn dummy_verify_async(password: String) {
+    let Ok(_permit) = acquire_hash_permit().await else {
+        return;
+    };
     let _ = tokio::task::spawn_blocking(move || {
-        let _permit = acquire_hash_permit();
         dummy_verify(&password);
     })
     .await;

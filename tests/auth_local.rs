@@ -178,6 +178,16 @@ async fn setup_code_exhaustion_and_reissue_and_short_password() {
     )
     .await;
     assert_eq!(exhausted.status, StatusCode::GONE);
+    let exhausted_body = String::from_utf8_lossy(&exhausted.body);
+    assert!(
+        !exhausted_body.contains("setup-code") && !exhausted_body.contains("instance"),
+        "{exhausted_body}"
+    );
+    let checked = run_cmd(&["check", "--state-dir", dir.path().to_str().unwrap()]).unwrap();
+    assert!(
+        checked.contains("formalys-web instance setup-code --state-dir"),
+        "{checked}"
+    );
     let reissued = run_cmd(&["setup-code", "--state-dir", dir.path().to_str().unwrap()]).unwrap();
     assert!(!reissued.is_empty());
     let short = send(

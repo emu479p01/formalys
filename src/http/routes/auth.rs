@@ -196,10 +196,55 @@ async fn setup_complete(
             "The setup code is no longer valid",
         ));
     }
+    let code_hash = crypto::hash_setup_code(&body.code);
+    let accepted = state
+        .db({
+            let email = email.clone();
+            let code_hash = code_hash.clone();
+            move |db| {
+                let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let Some(pending) = store::pending_setup(&tx)? else {
+                    return Err(ApiError::conflict(
+                        "setup_closed",
+                        "Setup is already complete",
+                    ));
+                };
+                let Some(setup_hash) = pending.setup_hash else {
+                    return Err(ApiError::conflict(
+                        "setup_closed",
+                        "Setup is already complete",
+                    ));
+                };
+                if pending.failures >= crypto::SETUP_MAX_FAILURES
+                    || pending.expires_at.is_none_or(|t| t <= crypto::now())
+                {
+                    store::audit(&tx, None, "setup.complete", "denied");
+                    tx.commit()?;
+                    return Err(ApiError::new(
+                        StatusCode::GONE,
+                        "setup_expired",
+                        "The setup code is no longer valid",
+                    ));
+                }
+                if pending.email != email || !crypto::constant_eq(&setup_hash, &code_hash) {
+                    store::bump_setup_failure(&tx)?;
+                    store::audit(&tx, None, "setup.complete", "denied");
+                    tx.commit()?;
+                    return Err(ApiError::new(
+                        StatusCode::FORBIDDEN,
+                        "invalid_code",
+                        "The setup code is not valid",
+                    ));
+                }
+                tx.commit()?;
+                Ok(())
+            }
+        })
+        .await;
+    accepted?;
     let password_hash = crypto::hash_password_async(body.password)
         .await
         .map_err(|_| ApiError::internal())?;
-    let code_hash = crypto::hash_setup_code(&body.code);
     let incoming = cookie::read_cookie(&headers, cookie::SESSION_COOKIE).map(str::to_string);
     let token = state
         .db(move |db| {
