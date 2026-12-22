@@ -31,7 +31,7 @@ enum Expect {
 }
 
 fn expected(persona: &str, action: &str, app: &str) -> Expect {
-    if matches!(action, "report" | "function") {
+    if action == "function" {
         return Expect::Pending;
     }
     match (persona, action, app) {
@@ -164,7 +164,9 @@ async fn matrix_app() -> (
         json!({"kind":"table","name":"STOCK_Item","app":"stock","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"}]}),
         json!({"kind":"view","name":"SALES_View","app":"sales","model":"Custom","layer":"CUS","source":{"table":"SALES_Customer","alias":"c"},"columns":[{"name":"name","expression":{"type":"field","ref":"c.name"}}]}),
         json!({"kind":"view","name":"STOCK_View","app":"stock","model":"Custom","layer":"CUS","source":{"table":"STOCK_Item","alias":"i"},"columns":[{"name":"name","expression":{"type":"field","ref":"i.name"}}]}),
-        json!({"kind":"privilege","name":"SALES_All","app":"sales","model":"Custom","layer":"CUS","views":["SALES_View"],"tablePermissions":[{"table":"SALES_Customer","read":true,"create":true,"update":true,"delete":true}]}),
+        json!({"kind":"report","name":"SALES_Report","app":"sales","model":"Custom","layer":"CUS","dataSource":"SALES_Customer","bands":[{"kind":"detail","height":20,"elements":[]}]}),
+        json!({"kind":"report","name":"STOCK_Report","app":"stock","model":"Custom","layer":"CUS","dataSource":"STOCK_Item","bands":[{"kind":"detail","height":20,"elements":[]}]}),
+        json!({"kind":"privilege","name":"SALES_All","app":"sales","model":"Custom","layer":"CUS","views":["SALES_View"],"reports":["SALES_Report"],"tablePermissions":[{"table":"SALES_Customer","read":true,"create":true,"update":true,"delete":true}]}),
         json!({"kind":"role","name":"SALES_Role","app":"sales","model":"Custom","layer":"CUS","privileges":["SALES_All"]}),
     ] {
         let (status, body, _) = send_cookie(
@@ -264,13 +266,8 @@ async fn permission_matrix_matches_the_expected_table() {
                     cookies.get(persona).map(String::as_str)
                 };
                 if matches!(expect, Expect::Pending) {
-                    let path = match *action {
-                        "report" => "/api/report/SALES_Report/pdf".to_string(),
-                        "function" => "/api/action/SALES_Fn".into(),
-                        _ => unreachable!(),
-                    };
-                    let method = if *action == "function" { "POST" } else { "GET" };
-                    let (status, _, _) = send_cookie(&app, method, &path, cookie, None).await;
+                    let (method, path) = ("POST", "/api/action/SALES_Fn");
+                    let (status, _, _) = send_cookie(&app, method, path, cookie, None).await;
                     assert_eq!(
                         status,
                         StatusCode::NOT_FOUND,
@@ -323,6 +320,21 @@ async fn permission_matrix_matches_the_expected_table() {
                             &app,
                             "DELETE",
                             &format!("/api/data/{table}/{}", created["id"]),
+                            cookie,
+                            None,
+                        )
+                        .await
+                    }
+                    "report" => {
+                        let report = if *app_name == "same" {
+                            "SALES_Report"
+                        } else {
+                            "STOCK_Report"
+                        };
+                        send_cookie(
+                            &app,
+                            "GET",
+                            &format!("/api/report/{report}/pdf"),
                             cookie,
                             None,
                         )
