@@ -16,6 +16,7 @@ pub mod query;
 pub mod record;
 pub mod sync;
 pub mod tx;
+pub mod validation;
 pub mod view;
 
 use crate::meta::{MetaStore, Registry, store_for};
