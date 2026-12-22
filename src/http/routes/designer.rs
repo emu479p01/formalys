@@ -1716,6 +1716,51 @@ fn is_protected_table(name: &str) -> bool {
         || name.len() >= 7 && name[..7].eq_ignore_ascii_case("sqlite_")
 }
 
+/// Strings a non-owner may already read: every string inside an artifact in an
+/// app the caller may customize. Names from other apps are never in this set.
+fn visible_strings(
+    state: &AppState,
+    db: &Connection,
+    caller: &Caller,
+    before: &[Value],
+    after: &[Value],
+) -> std::collections::HashSet<String> {
+    fn collect(value: &Value, out: &mut std::collections::HashSet<String>) {
+        match value {
+            Value::String(text) => {
+                out.insert(text.clone());
+            }
+            Value::Array(items) => items.iter().for_each(|item| collect(item, out)),
+            Value::Object(map) => map.values().for_each(|item| collect(item, out)),
+            _ => {}
+        }
+    }
+    let mut out = std::collections::HashSet::new();
+    for artifact in before.iter().chain(after.iter()) {
+        if may_design(state, db, caller, &artifact_app(artifact)) {
+            collect(artifact, &mut out);
+        }
+    }
+    out
+}
+
+/// A validation reason, unchanged when every quoted name in it is one the caller
+/// may already see. Otherwise the reason is replaced: it may name an app or
+/// artifact the caller cannot see, so a generic refusal says nothing more.
+fn caller_visible_message(reason: &str, visible: &std::collections::HashSet<String>) -> String {
+    // Quoted names are the odd parts after splitting on the quote character.
+    let all_visible = reason
+        .split('\'')
+        .enumerate()
+        .filter(|(index, _)| index % 2 == 1)
+        .all(|(_, name)| visible.contains(name));
+    if all_visible {
+        reason.to_string()
+    } else {
+        "The change refers to an app or artifact you cannot change".into()
+    }
+}
+
 fn apply_candidate(
     state: &AppState,
     db: &mut Connection,
@@ -1726,16 +1771,23 @@ fn apply_candidate(
     if owner_only_diff(&before, &after) && !caller.is_owner {
         return Err(refusal(db, caller, None));
     }
-    meta::build_registry(&after).map_err(|errors| {
-        ApiError::new(
+    if let Err(errors) = meta::build_registry(&after) {
+        let reason = errors
+            .first()
+            .map(|item| item.error.clone())
+            .unwrap_or_else(|| "Invalid metadata".into());
+        let message = if caller.is_owner {
+            reason
+        } else {
+            let visible = visible_strings(state, db, caller, &before, &after);
+            caller_visible_message(&reason, &visible)
+        };
+        return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "metadata",
-            errors
-                .first()
-                .map(|item| item.error.clone())
-                .unwrap_or_else(|| "Invalid metadata".into()),
-        )
-    })?;
+            message,
+        ));
+    }
     let change_set = json!({
         "version": 1,
         "baseRevision": metadata_revision(&before),

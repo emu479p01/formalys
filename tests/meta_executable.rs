@@ -1163,3 +1163,56 @@ async fn artifact_cannot_move_across_apps_with_the_same_prefix() {
         "{preview}"
     );
 }
+
+#[tokio::test]
+async fn extension_errors_never_name_an_app_the_customizer_cannot_see() {
+    let h = harness();
+    seed_two_apps(&h).await;
+    // stock is not in sales' dependsOn, and the customizer has no access to it.
+    for artifact in [
+        json!({"kind":"app","name":"stock","models":[{"name":"Base","layer":"DEV"}]}),
+        json!({"kind":"table","name":"STOCK_Item","app":"stock","model":"Base","layer":"DEV","fields":[{"name":"qty","type":"int"}]}),
+    ] {
+        let (status, body) = send(
+            &h.app,
+            "POST",
+            "/api/designer/artifacts",
+            owner(),
+            Some(artifact),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+    let form = json!({"kind":"form","name":"SALES_StockForm","app":"sales","model":"Custom","layer":"CUS","table":"STOCK_Item"});
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        customizer(),
+        Some(form.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let message = body["error"].as_str().unwrap_or_default();
+    assert!(
+        !message.contains("stock") && !message.contains("STOCK_Item"),
+        "{body}"
+    );
+    // The owner still gets the precise reason.
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        owner(),
+        Some(form),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("must depend on 'stock'"),
+        "{body}"
+    );
+}
