@@ -906,8 +906,11 @@ def run_tests():
             unlinked_msg = page.text_content('.banner-error')
             assert "link" in unlinked_msg.lower() and "password" in unlinked_msg.lower()
 
-            # 11. Invite accept (P10 #1 & #4): URL token stripped immediately, POSTs {token,email,password}
-            page.goto(f"{base_url}/invite?token=inv-token-2026", wait_until="networkidle")
+            # 11. Invite accept (P10 #1 & #4): legacy query token ignored; hash token consumed & stripped; POSTs {token,email,password}
+            page.goto(f"{base_url}/invite?token=legacy-ignored", wait_until="networkidle")
+            page.wait_for_selector('[data-testid="view-invite"]')
+            assert page.input_value('[data-testid="invite-token"]') == "", "Legacy query token must not be accepted"
+            page.goto(f"{base_url}/invite#token=inv-token-2026", wait_until="networkidle")
             page.wait_for_selector('[data-testid="view-invite"]')
             assert "token=" not in page.url, f"Invite token leaked in URL: {page.url}"
             assert page.input_value('[data-testid="invite-token"]') == "inv-token-2026"
