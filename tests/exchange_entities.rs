@@ -557,3 +557,41 @@ async fn an_interrupted_entity_import_says_where_to_continue_and_a_rerun_creates
     );
     assert_eq!(saved(), DOCS as i64, "no duplicates");
 }
+
+/// A preview made by someone else looks exactly like a missing one: same status, same text.
+#[tokio::test]
+async fn another_persons_entity_preview_looks_missing() {
+    let h = harness().await;
+    create_order(&h, "ONE", "pen").await;
+    let bytes = export_zip(&h).await;
+    let (status, body) = preview(&h, owner(), "orders.zip", &bytes).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let preview_id = body["previewId"].as_str().unwrap().to_string();
+    let other = Caller {
+        account_id: 1,
+        email: "other@example.test".into(),
+        is_owner: true,
+        signed_in_at: 1,
+    };
+    let (other_status, other_body) = send(
+        &h.app,
+        "POST",
+        "/api/data-entities/SALES_OrderEntity/import/commit",
+        Some(other),
+        Some(json!({"previewId": preview_id})),
+        None,
+    )
+    .await;
+    let (missing_status, missing_body) = send(
+        &h.app,
+        "POST",
+        "/api/data-entities/SALES_OrderEntity/import/commit",
+        Some(owner()),
+        Some(json!({"previewId": "0".repeat(32)})),
+        None,
+    )
+    .await;
+    assert_eq!(other_status, StatusCode::GONE, "{other_body}");
+    assert_eq!(other_status, missing_status);
+    assert_eq!(other_body, missing_body);
+}

@@ -790,3 +790,128 @@ async fn storage_reports_the_database_backups_and_usage_by_app() {
         "{body}"
     );
 }
+
+// ---- Deleting a schedule (P7 item 7 of round 2) ----
+
+#[tokio::test]
+async fn deleting_a_policy_removes_its_schedule_and_its_last_run_date() {
+    let h = harness().await;
+    make_order(&h, "OLD-DEL", "2001-01-01").await;
+    let (status, body) = send(
+        &h.app,
+        "PUT",
+        "/api/system/archive/policies/SALES_OrderEntity",
+        Some(owner()),
+        Some(json!({"ageDays": 0, "timezone": "UTC"})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/system/archive/SALES_OrderEntity/run",
+        Some(owner()),
+        None,
+        None,
+    )
+    .await;
+    assert!(status.is_success(), "{status} {body}");
+
+    let (status, body) = send(
+        &h.app,
+        "DELETE",
+        "/api/system/archive/policies/SALES_OrderEntity",
+        Some(owner()),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, listed) = send(
+        &h.app,
+        "GET",
+        "/api/system/archive/policies",
+        Some(owner()),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(listed["policies"], json!([]), "{listed}");
+
+    // A new schedule starts with no last run: the old date does not come back.
+    let (status, body) = send(
+        &h.app,
+        "PUT",
+        "/api/system/archive/policies/SALES_OrderEntity",
+        Some(owner()),
+        Some(json!({"ageDays": 30})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["lastRunAt"].is_null(), "{body}");
+}
+
+/// A scheduled run acts for the account that last saved its schedule. The rights of that
+/// account are read again inside each archiving transaction, so a disabled grantor archives
+/// nothing, and the run stops at the first refusal.
+#[tokio::test]
+async fn a_scheduled_run_re_reads_the_grantors_rights_inside_each_write() {
+    let h = harness().await;
+    make_order(&h, "OLD-1", "2001-01-01").await;
+    make_order(&h, "OLD-2", "2001-01-02").await;
+    let (status, body) = send(
+        &h.app,
+        "PUT",
+        "/api/system/archive/policies/SALES_OrderEntity",
+        Some(owner()),
+        Some(json!({"ageDays": 0})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    h.state
+        .db(|db| {
+            db.execute("UPDATE FW_Account SET enabled = 0 WHERE id = 1", [])
+                .map_err(|_| formalys::http::error::ApiError::internal())?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let refused = formalys::http::routes::run_scheduled_entity(
+        &h.state,
+        "SALES_OrderEntity",
+        "owner@example.test",
+    )
+    .await
+    .unwrap();
+    assert_eq!(refused["archived"], 0, "{refused}");
+    assert_eq!(refused["failed"], 1, "{refused}");
+    let live: i64 = h
+        .state
+        .db(|db| {
+            db.query_row("SELECT COUNT(*) FROM SALES_Order", [], |row| row.get(0))
+                .map_err(|_| formalys::http::error::ApiError::internal())
+        })
+        .await
+        .unwrap();
+    assert_eq!(live, 2, "a refused run archives nothing");
+
+    h.state
+        .db(|db| {
+            db.execute("UPDATE FW_Account SET enabled = 1 WHERE id = 1", [])
+                .map_err(|_| formalys::http::error::ApiError::internal())?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let allowed = formalys::http::routes::run_scheduled_entity(
+        &h.state,
+        "SALES_OrderEntity",
+        "owner@example.test",
+    )
+    .await
+    .unwrap();
+    assert_eq!(allowed["archived"], 2, "{allowed}");
+}
