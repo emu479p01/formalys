@@ -519,6 +519,13 @@ fn stage(
     let mut apps = scoped_operation_apps(&change_set, &stored, &token.apps)?;
     let mut preview = designer::ai_preview(state, db, &caller, &change_set, &stored, &token.apps)?;
     if !preview.valid {
+        if preview
+            .diagnostics
+            .iter()
+            .all(|item| item.code == "metadata_conflict")
+        {
+            return Err(outside_conflict());
+        }
         // An invalid candidate can inherit differences from its reduced diagnostic
         // workspace. Never publish those diffs or schema effects.
         preview.diff.clear();

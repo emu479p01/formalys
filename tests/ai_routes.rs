@@ -810,7 +810,13 @@ async fn draft_validation_has_uniform_replies_for_unavailable_metadata() {
         "artifact":{"kind":"enum","name":name,"app":"sales","model":"Base","layer":"DEV"}}])
     };
     let invalid_reply = replies(invalid("hidden")).await;
-    assert_eq!(invalid_reply, replies(invalid("absent")).await);
+    h.db()
+        .execute(
+            "DELETE FROM FW_Artifact WHERE kind='app' AND name='hidden'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(invalid_reply, replies(invalid("hidden")).await);
     assert_eq!(invalid_reply.0.0, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(invalid_reply.0.1["valid"], false);
 }
