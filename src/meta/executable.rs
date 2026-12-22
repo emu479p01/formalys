@@ -192,6 +192,49 @@ pub fn owner_only_diff(before: &[Value], after: &[Value]) -> bool {
     executable_diff(before, after)
         || security_diff(before, after)
         || app_identity_diff(before, after)
+        || layer_diff(before, after)
+}
+
+/// A layer change on an artifact, or on a model it belongs to, decides which
+/// same-named artifact wins. Only the Master Admin may make one.
+fn layer_diff(before: &[Value], after: &[Value]) -> bool {
+    let previous = layer_states(before);
+    let next = layer_states(after);
+    previous
+        .iter()
+        .any(|(key, layer)| next.get(key).is_some_and(|other| other != layer))
+}
+
+fn layer_states(artifacts: &[Value]) -> HashMap<String, String> {
+    let manifests = manifests(artifacts);
+    let mut states = HashMap::new();
+    for artifact in artifacts {
+        if artifact.get("kind").and_then(Value::as_str) == Some("app") {
+            let app = artifact.get("name").and_then(Value::as_str).unwrap_or("");
+            for model in artifact
+                .get("models")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let model_name = model.get("name").and_then(Value::as_str);
+                let layer = model.get("layer").and_then(Value::as_str);
+                if let (Some(model_name), Some(layer)) = (model_name, layer) {
+                    states.insert(format!("model:{app}:{model_name}"), layer.to_string());
+                }
+            }
+        } else if let Some(id) = ArtifactId::of(artifact) {
+            // A stored layer is compared as written, so an artifact cannot be
+            // re-labelled even where the model decides the effective layer.
+            let layer = artifact
+                .get("layer")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| resolved_layer(artifact, &manifests));
+            states.insert(id.key(), layer);
+        }
+    }
+    states
 }
 
 fn app_identity_diff(before: &[Value], after: &[Value]) -> bool {

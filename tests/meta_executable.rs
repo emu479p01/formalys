@@ -201,6 +201,30 @@ async fn customizer_can_relabel_function_and_edit_plain_table() {
 }
 
 #[tokio::test]
+async fn customizer_cannot_change_any_artifact_or_model_layer() {
+    let h = harness();
+    seed_two_apps(&h).await;
+    let (status, body) = send(
+        &h.app,
+        "PUT",
+        "/api/designer/artifacts/table/SALES_Customer?app=sales&model=Custom",
+        customizer(),
+        Some(json!({"kind":"table","name":"SALES_Customer","app":"sales","model":"Custom","layer":"DEV","fields":[{"name":"name","type":"string"}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let (status, body) = send(
+        &h.app,
+        "PUT",
+        "/api/designer/artifacts/model/sales/Custom",
+        customizer(),
+        Some(json!({"layer":"DEV"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+}
+
+#[tokio::test]
 async fn customizer_cannot_change_app_dependencies() {
     let h = harness();
     seed_two_apps(&h).await;
