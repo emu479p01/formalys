@@ -253,6 +253,59 @@ async fn change_set_validation_gates_before_artifact_lookup() {
 }
 
 #[tokio::test]
+async fn customization_warnings_are_scoped_to_customized_apps() {
+    let h = harness();
+    seed_two_apps(&h).await;
+    for artifact in [
+        json!({"kind":"app","name":"ops","dependsOn":["hr"],"models":[{"name":"Legacy","layer":"CUS"}]}),
+        json!({"kind":"tableExtension","name":"OPS_Old_Extension","app":"ops","model":"Legacy","table":"HR_Salary","fields":[{"name":"note","type":"string"}]}),
+    ] {
+        let (status, body) = send(
+            &h.app,
+            "POST",
+            "/api/designer/artifacts",
+            owner(),
+            Some(artifact),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+    let (status, owner_body) = send(
+        &h.app,
+        "GET",
+        "/api/designer/customization/table/HR_Salary",
+        owner(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{owner_body}");
+    assert!(
+        owner_body["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|warning| warning.as_str().unwrap().contains("OPS_Old_Extension")),
+        "{owner_body}"
+    );
+    let (status, body) = send(
+        &h.app,
+        "GET",
+        "/api/designer/customization/table/SALES_Customer?app=sales",
+        customizer(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|warning| !warning.as_str().unwrap().contains("OPS_Old_Extension"))
+    );
+}
+
+#[tokio::test]
 async fn delete_under_another_kind_does_not_remove_executable() {
     let h = harness();
     seed(&h).await;

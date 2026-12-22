@@ -653,7 +653,7 @@ fn register_extension(
     artifact_app: &OwnerMap,
     apps: &HashMap<String, AppManifest>,
     extension_targets: &mut HashSet<String>,
-    warnings: &mut Vec<String>,
+    warnings: &mut Vec<RegistryWarning>,
 ) -> Result<(), String> {
     let kind = kind_of(artifact);
     let field = extension_target_field(kind).unwrap();
@@ -695,10 +695,13 @@ fn register_extension(
     }
     let canonical = canonical_extension_name(app, model_of(artifact), target_name);
     if name_of(artifact) != canonical {
-        warnings.push(format!(
-            "Extension '{}' uses a legacy name; canonical name is '{canonical}'",
-            name_of(artifact)
-        ));
+        warnings.push(RegistryWarning {
+            app: app.to_string(),
+            message: format!(
+                "Extension '{}' uses a legacy name; canonical name is '{canonical}'",
+                name_of(artifact)
+            ),
+        });
     }
     Ok(())
 }

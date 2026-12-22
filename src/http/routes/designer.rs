@@ -196,6 +196,57 @@ impl DesignerRead {
     fn can_reference(&self, app: &str) -> bool {
         self.can_customize(app) || self.references.contains(app)
     }
+
+    /// Registry errors for artifacts the caller may customize. Returns the
+    /// visible errors and whether any error was hidden from the caller.
+    fn registry_errors(
+        &self,
+        errors: &[meta::RegistryError],
+        artifacts: &[Value],
+    ) -> (Vec<meta::RegistryError>, bool) {
+        let visible: Vec<meta::RegistryError> = errors
+            .iter()
+            .filter(|error| {
+                self.owner
+                    || artifacts.iter().any(|artifact| {
+                        artifact.get("kind").and_then(Value::as_str) == Some(error.kind.as_str())
+                            && artifact.get("name").and_then(Value::as_str)
+                                == Some(error.name.as_str())
+                            && self.can_customize(&artifact_app(artifact))
+                    })
+            })
+            .cloned()
+            .collect();
+        let hidden = visible.len() < errors.len();
+        (visible, hidden)
+    }
+
+    fn registry_warnings(&self, registry: &Registry) -> Vec<String> {
+        registry
+            .warnings()
+            .iter()
+            .filter(|warning| self.can_customize(&warning.app))
+            .map(|warning| warning.message.clone())
+            .collect()
+    }
+
+    /// Change-set warnings name an artifact by path; keep only the caller's.
+    fn change_set_warnings(
+        &self,
+        warnings: Vec<meta::SchemaDiagnostic>,
+        artifacts: &[Value],
+    ) -> Vec<meta::SchemaDiagnostic> {
+        warnings
+            .into_iter()
+            .filter(|warning| {
+                artifacts.iter().any(|artifact| {
+                    let name = artifact.get("name").and_then(Value::as_str).unwrap_or("");
+                    warning.path == format!("/artifacts/{name}/name")
+                        && self.can_customize(&artifact_app(artifact))
+                })
+            })
+            .collect()
+    }
 }
 
 fn designer_read(
@@ -760,7 +811,7 @@ async fn customization(
                 "target": { "kind": kind, "name": name, "app": target_app },
                 "layers": layers,
                 "effective": effective,
-                "warnings": registry.warnings(),
+                "warnings": read.registry_warnings(&registry),
             })))
         })
         .await
@@ -906,7 +957,21 @@ async fn validate_change_set(
                     assert_change_operation(&db_state, db, &caller, operation, &stored)?;
                 }
             }
-            let preview = preview_change_set(&stored, &body, allow_scripts);
+            let mut preview = preview_change_set(&stored, &body, allow_scripts);
+            let registry = load_registry(&db_state, db)?;
+            let read = designer_read(&db_state, db, &caller, &registry)?;
+            let (visible_errors, hidden_errors) =
+                read.registry_errors(&preview.registry_errors, &preview.candidate_artifacts);
+            if hidden_errors && visible_errors.is_empty() {
+                preview.diagnostics.push(meta::SchemaDiagnostic {
+                    path: "/".into(),
+                    code: "metadata_conflict".into(),
+                    message: "The change conflicts with metadata outside your apps".into(),
+                });
+            }
+            preview.registry_errors = visible_errors;
+            preview.warnings =
+                read.change_set_warnings(preview.warnings, &preview.candidate_artifacts);
             if owner_only_diff(&stored, &preview.candidate_artifacts) && !caller.is_owner {
                 return Err(ApiError::forbidden());
             }
@@ -1748,4 +1813,38 @@ fn schema_effects(before: &[Value], after: &[Value]) -> Vec<meta::SchemaEffect> 
         }
     }
     effects
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registry_errors_hide_other_apps_for_customizers() {
+        let read = DesignerRead {
+            owner: false,
+            customize: HashSet::from(["sales".to_string()]),
+            references: HashSet::new(),
+        };
+        let artifacts = vec![
+            json!({"kind":"form","name":"SALES_Form","app":"sales"}),
+            json!({"kind":"form","name":"HR_Form","app":"hr"}),
+        ];
+        let errors = vec![
+            meta::RegistryError {
+                kind: "form".into(),
+                name: "HR_Form".into(),
+                error: "hidden".into(),
+            },
+            meta::RegistryError {
+                kind: "form".into(),
+                name: "SALES_Form".into(),
+                error: "visible".into(),
+            },
+        ];
+        let (visible, hidden) = read.registry_errors(&errors, &artifacts);
+        assert!(hidden);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].error, "visible");
+    }
 }

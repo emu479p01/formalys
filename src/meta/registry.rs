@@ -46,7 +46,7 @@ pub(crate) struct RegistryInner {
     translations: HashMap<String, TranslationMeta>,
     artifact_app: HashMap<(String, String), String>,
     sources: Vec<Value>,
-    warnings: Vec<String>,
+    warnings: Vec<RegistryWarning>,
 }
 
 impl Registry {
@@ -59,7 +59,7 @@ impl Registry {
         &self.inner.revision
     }
 
-    pub fn warnings(&self) -> &[String] {
+    pub fn warnings(&self) -> &[RegistryWarning] {
         &self.inner.warnings
     }
 
@@ -340,7 +340,7 @@ pub(crate) struct RegistryParts {
     pub translations: HashMap<String, TranslationMeta>,
     pub artifact_app: HashMap<(String, String), String>,
     pub sources: Vec<Value>,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<RegistryWarning>,
 }
 
 impl From<RegistryParts> for RegistryInner {

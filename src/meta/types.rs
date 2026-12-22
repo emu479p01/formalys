@@ -719,3 +719,10 @@ pub struct RegistryError {
     pub name: String,
     pub error: String,
 }
+
+/// Non-fatal registry finding, owned by the app that produced it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegistryWarning {
+    pub app: String,
+    pub message: String,
+}
