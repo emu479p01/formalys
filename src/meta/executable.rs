@@ -189,5 +189,31 @@ pub fn security_diff(before: &[Value], after: &[Value]) -> bool {
 
 /// Executable or security metadata may be changed only by the Master Admin.
 pub fn owner_only_diff(before: &[Value], after: &[Value]) -> bool {
-    executable_diff(before, after) || security_diff(before, after)
+    executable_diff(before, after)
+        || security_diff(before, after)
+        || app_identity_diff(before, after)
+}
+
+fn app_identity_diff(before: &[Value], after: &[Value]) -> bool {
+    fn restricted_apps(artifacts: &[Value]) -> HashMap<String, Value> {
+        artifacts
+            .iter()
+            .filter(|item| item.get("kind").and_then(Value::as_str) == Some("app"))
+            .map(|item| {
+                let name = item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let state = serde_json::json!({
+                    "name": item.get("name"),
+                    "id": item.get("id"),
+                    "layer": item.get("layer"),
+                    "dependsOn": item.get("dependsOn"),
+                });
+                (name, state)
+            })
+            .collect()
+    }
+    restricted_apps(before) != restricted_apps(after)
 }

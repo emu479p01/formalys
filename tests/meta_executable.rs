@@ -201,6 +201,21 @@ async fn customizer_can_relabel_function_and_edit_plain_table() {
 }
 
 #[tokio::test]
+async fn customizer_cannot_change_app_dependencies() {
+    let h = harness();
+    seed_two_apps(&h).await;
+    let (status, body) = send(
+        &h.app,
+        "PUT",
+        "/api/designer/artifacts/app/sales",
+        customizer(),
+        Some(json!({"kind":"app","name":"sales","dependsOn":[],"label":"Sales","models":[{"name":"Custom","layer":"CUS"}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+}
+
+#[tokio::test]
 async fn delete_under_another_kind_does_not_remove_executable() {
     let h = harness();
     seed(&h).await;
