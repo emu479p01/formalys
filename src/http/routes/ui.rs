@@ -130,6 +130,11 @@ const ASSETS: &[Asset] = &[
         body: include_bytes!("../../../web/settings/applications.js"),
     },
     Asset {
+        path: "settings/data.js",
+        content_type: JS,
+        body: include_bytes!("../../../web/settings/data.js"),
+    },
+    Asset {
         path: "settings/instance.js",
         content_type: JS,
         body: include_bytes!("../../../web/settings/instance.js"),
@@ -138,6 +143,11 @@ const ASSETS: &[Asset] = &[
         path: "settings/invites.js",
         content_type: JS,
         body: include_bytes!("../../../web/settings/invites.js"),
+    },
+    Asset {
+        path: "settings/mail.js",
+        content_type: JS,
+        body: include_bytes!("../../../web/settings/mail.js"),
     },
     Asset {
         path: "settings/reauth.js",
