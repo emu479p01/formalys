@@ -1,5 +1,7 @@
 # Data engine contract
 
+[Documentation index](README.md)
+
 Formalys keeps Emu's record API except for two reserved names.
 
 - Optimistic versions use the physical column `FW_RowVersion` and the JSON key

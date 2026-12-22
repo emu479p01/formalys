@@ -29,14 +29,10 @@ scripts/package-home.sh "${CARGO_TARGET_DIR:-target}/x86_64-unknown-linux-musl/r
 
 ## Documentation
 
-- [Instance contract](docs/instance-contract.md): what one installation is, and its commands
-- [Data engine](docs/data-engine.md) and [secret fields](docs/secret-fields.md)
-- [Public access](docs/public-access.md): tunnel, proxy and direct HTTPS recipes
-- [Upgrades](docs/upgrades.md) and [releases](docs/releases.md)
-- [Testing](docs/testing.md): what runs where
-- [Legacy CLI sandbox](docs/cli.md) and its [command contract](CONTRACT.md)
+The [documentation index](docs/README.md) lists every page by task.
 
-Every version is listed in [CHANGELOG.md](CHANGELOG.md).
+- [Changelog](CHANGELOG.md): every version and its release notes
+- [Roadmap](ROADMAP.md): what is planned next
 
 ## License
 
