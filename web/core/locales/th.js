@@ -1001,6 +1001,7 @@ export const TH_MESSAGES = {
   'ui.work.lookup.clear': 'ล้างค่า',
   'ui.work.lookup.openRecord': 'เปิดรายการ',
   'ui.work.form.newTitle': 'สร้าง{form}ใหม่',
+  'ui.work.form.newBreadcrumb': 'รายการใหม่',
   'ui.work.form.created': 'สร้างรายการแล้ว',
   'ui.work.form.saved': 'บันทึกการเปลี่ยนแปลงแล้ว',
   'ui.work.validation.summaryTitle': 'กรุณาแก้ไข {count} รายการก่อนบันทึก:',

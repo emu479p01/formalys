@@ -169,21 +169,30 @@ export function buildBreadcrumbs(route, state) {
     const appName = route.params.app;
     if (appName) {
       const appObj = apps.find((a) => a.name === appName);
-      const appLabel = appObj?.label || appName;
-      crumbs.push({ label: appLabel, href: `/app/${encodeURIComponent(appName)}` });
+      if (!appObj) {
+        crumbs.push({ label: t('ui.work.states.noPermissionTitle'), href: null });
+        return crumbs;
+      }
+      crumbs.push({ label: appObj.label || appName, href: `/app/${encodeURIComponent(appName)}` });
     }
     if (route.params.form) {
       const formObj = (state.meta?.forms ?? []).find((f) => f.name === route.params.form);
-      const formLabel = formObj?.label || route.params.form;
+      if (!formObj) {
+        crumbs.push({ label: t('ui.work.states.noPermissionTitle'), href: null });
+        return crumbs;
+      }
       crumbs.push({
-        label: formLabel,
+        label: formObj.label || route.params.form,
         href: route.params.id
           ? `/app/${encodeURIComponent(appName)}/form/${encodeURIComponent(route.params.form)}`
           : null,
       });
     }
     if (route.params.id) {
-      crumbs.push({ label: `#${route.params.id}`, href: null });
+      const idLabel = route.params.id === 'new'
+        ? t('ui.work.form.newBreadcrumb')
+        : `#${route.params.id}`;
+      crumbs.push({ label: idLabel, href: null });
     }
     if (route.name === 'work-action') {
       crumbs.push({ label: route.params.name, href: null });

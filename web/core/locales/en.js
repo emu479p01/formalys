@@ -1001,6 +1001,7 @@ export const EN_MESSAGES = {
   'ui.work.lookup.clear': 'Clear',
   'ui.work.lookup.openRecord': 'Open record',
   'ui.work.form.newTitle': 'New {form}',
+  'ui.work.form.newBreadcrumb': 'New',
   'ui.work.form.created': 'Record created.',
   'ui.work.form.saved': 'Changes saved.',
   'ui.work.validation.summaryTitle': 'Please fix {count} issue(s) before saving:',
