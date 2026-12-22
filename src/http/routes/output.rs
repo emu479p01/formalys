@@ -2,7 +2,7 @@
 use crate::auth::Caller;
 use crate::http::error::{ApiError, ApiResult};
 use crate::http::state::AppState;
-use crate::output::{self, Who, view};
+use crate::output::{self, Who, report, view};
 use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -16,6 +16,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/views/{name}/data", get(view_data))
         .route("/api/views/{name}/export", get(view_export))
         .route("/api/charts/{name}", get(chart))
+        .route("/api/report/{name}/pdf", get(report_pdf))
 }
 
 /// Each query parameter may be supplied once.
@@ -127,4 +128,52 @@ async fn chart(
     })
     .await
     .map(|chart| Json(chart).into_response())
+}
+
+/// PDFs laid out at the same time. Layout runs after the database is closed.
+static RENDERERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+async fn report_pdf(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(name): Path<String>,
+    Query(params): Params,
+) -> ApiResult<Response> {
+    let params = single(params)?;
+    let _slot = RENDERERS
+        .acquire()
+        .await
+        .map_err(|_| ApiError::internal())?;
+    let prepared = output::read(state, Who::Session(caller), move |ctx, audit| {
+        report::prepare(ctx, audit, &name, &params)
+    })
+    .await?;
+    let document = match prepared {
+        report::Prepared::Preflight { truncated } => {
+            return Ok(
+                Json(serde_json::json!({ "truncated": truncated, "cap": report::ROW_CAP }))
+                    .into_response(),
+            );
+        }
+        report::Prepared::Document(document) => document,
+    };
+    let (bytes, document) = tokio::task::spawn_blocking(move || (document.render(), document))
+        .await
+        .map_err(|_| ApiError::internal())?;
+    let bytes = bytes.map_err(|error| ApiError::from(output::OutputError::from(error)))?;
+    let mut response = download(
+        "application/pdf",
+        format!(
+            "inline; filename*=UTF-8''{}.pdf",
+            crate::data::files::encode_filename(&document.name)
+        ),
+        document.truncated.then_some(report::ROW_CAP),
+        bytes,
+    );
+    if document.warnings > 0 {
+        response
+            .headers_mut()
+            .insert("x-emu-report-warnings", document.warnings.into());
+    }
+    Ok(response)
 }

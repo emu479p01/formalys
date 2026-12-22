@@ -214,7 +214,7 @@ const ROUTES: &[RouteDecl] = &[
     built("GET", "/api/views/{name}/schema", AccessClass::AppData),
     built("GET", "/api/views/{name}/data", AccessClass::AppData),
     built("GET", "/api/views/{name}/export", AccessClass::AppData),
-    pending("GET", "/api/report/{name}/pdf", AccessClass::AppData),
+    built("GET", "/api/report/{name}/pdf", AccessClass::AppData),
     built("GET", "/api/charts/{name}", AccessClass::AppData),
     pending("GET", "/api/system/view-tokens", AccessClass::Owner),
     pending("POST", "/api/system/view-tokens", AccessClass::Owner),
