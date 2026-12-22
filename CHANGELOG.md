@@ -2,6 +2,15 @@
 
 Older upgrade steps (schemas 5 to 7 and the 0.7 backup checks) are in [docs/upgrades.md](docs/upgrades.md). Each entry lists what changed in that version.
 
+## 1.0.1 — 2026-12-22
+
+Faster GitHub Actions. The server behaves as in 1.0.0.
+
+- A push to `develop` runs lint and all tests with cached dependencies. The installer, update, recovery and Docker suites run only when the push changes what they cover.
+- A documentation or release commit starts no run on `develop`, a newer push stops the older run, and `master` no longer repeats checks that already passed.
+- A release tag still runs every check from an empty cache.
+- Password hashing is optimized in test builds, so account tests finish sooner.
+
 ## 1.0.0 — 2026-12-22
 
 The first stable line: a new server that replaces the 0.x form studio.
