@@ -77,11 +77,17 @@ async fn send_body(
 }
 
 fn api_csv_pairs() -> HashSet<(String, String)> {
-    let text = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/parity/reference/inputs/API.csv"),
-    )
-    .unwrap();
+    route_pairs("tests/parity/reference/inputs/API.csv")
+}
+
+/// API.csv routes moved to a later version, each with its reason.
+fn deferred_pairs() -> HashSet<(String, String)> {
+    route_pairs("tests/parity/mapping/deferred_routes.csv")
+}
+
+fn route_pairs(file: &str) -> HashSet<(String, String)> {
+    let text = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(file))
+        .unwrap();
     text.lines()
         .skip(1)
         .filter(|line| !line.is_empty())
@@ -113,9 +119,18 @@ fn every_api_csv_row_has_an_access_class() {
         .iter()
         .map(|route| (route.method.to_string(), route.path.to_string()))
         .collect();
-    for pair in api_csv_pairs() {
+    let deferred = deferred_pairs();
+    for pair in &deferred {
         assert!(
-            declared.contains(&pair),
+            !declared.contains(pair),
+            "deferred route {} {} is still declared",
+            pair.0,
+            pair.1
+        );
+    }
+    for pair in api_csv_pairs().difference(&deferred) {
+        assert!(
+            declared.contains(pair),
             "API.csv route {} {} has no access class",
             pair.0,
             pair.1

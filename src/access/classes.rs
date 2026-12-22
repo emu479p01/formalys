@@ -247,14 +247,6 @@ const ROUTES: &[RouteDecl] = &[
         "/api/system/view-tokens/{id}/revoke",
         AccessClass::Owner,
     ),
-    pending("GET", "/api/system/ai-tokens", AccessClass::Owner),
-    pending("POST", "/api/system/ai-tokens", AccessClass::Owner),
-    pending(
-        "POST",
-        "/api/system/ai-tokens/{id}/revoke",
-        AccessClass::Owner,
-    ),
-    pending("GET", "/api/v1/ai/capabilities", AccessClass::SignedIn),
     pending("GET", "/api/attachments/{table}/{id}", AccessClass::AppData),
     pending(
         "GET",
@@ -269,35 +261,6 @@ const ROUTES: &[RouteDecl] = &[
     pending("GET", "/api/system/info", AccessClass::Owner),
     pending("GET", "/api/system/backup/export", AccessClass::Owner),
     pending("POST", "/api/system/backup/restore", AccessClass::Owner),
-    pending("GET", "/api/v1/ai/schemas/artifact", AccessClass::SignedIn),
-    pending(
-        "GET",
-        "/api/v1/ai/schemas/change-set",
-        AccessClass::SignedIn,
-    ),
-    pending("GET", "/api/v1/ai/workspace", AccessClass::SignedIn),
-    pending(
-        "POST",
-        "/api/v1/ai/change-sets/validate",
-        AccessClass::SignedIn,
-    ),
-    pending("POST", "/api/v1/ai/proposals", AccessClass::SignedIn),
-    pending("GET", "/api/designer/ai-proposals", AccessClass::AppDesign),
-    pending(
-        "POST",
-        "/api/designer/ai-proposals/{id}/approve",
-        AccessClass::AppDesign,
-    ),
-    pending(
-        "POST",
-        "/api/designer/ai-proposals/{id}/reject",
-        AccessClass::AppDesign,
-    ),
-    pending(
-        "DELETE",
-        "/api/designer/ai-proposals/{id}",
-        AccessClass::AppDesign,
-    ),
     pending("GET", "/api/system/app-data", AccessClass::Owner),
     pending(
         "GET",
