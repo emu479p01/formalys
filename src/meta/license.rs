@@ -430,7 +430,7 @@ fn install_inner(
         return Err(LicenseError::new("License dates are invalid or expired"));
     }
     let sequence = payload.get("sequence").and_then(Value::as_i64).unwrap_or(0);
-    if sequence < 1 || sequence > 9_007_199_254_740_991 {
+    if !(1..=9_007_199_254_740_991).contains(&sequence) {
         return Err(LicenseError::new("Invalid renewal sequence"));
     }
     let old: Option<(i64, String)> = db

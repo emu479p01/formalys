@@ -592,6 +592,7 @@ fn assert_change_operation(
     require_design_change(state, db, caller, &app, false, change)
 }
 
+#[allow(clippy::too_many_arguments)]
 /// Name conflicts for one write. A name used by another kind, or by another app
 /// for the same kind, is refused. When the conflicting artifact is in an app the
 /// caller may not design, the answer is the same refusal as a missing target,
