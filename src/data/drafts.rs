@@ -47,7 +47,7 @@ impl<'a> Engine<'a> {
 
     pub fn save_draft(&self, table: &str, token: &str, body: &Value) -> Result<Record, DataError> {
         self.require_write_tx_public()?;
-        self.enter(table, super::grants::DataOp::Create)?;
+        let meta = self.enter(table, super::grants::DataOp::Create)?;
         let draft = self
             .db
             .query_row(
@@ -100,9 +100,7 @@ impl<'a> Engine<'a> {
                 .decrypt(&snapshot)
                 .map_err(|_| DataError::Internal)?
         };
-        let merged: Value = serde_json::from_str(&plain).unwrap_or(json!({}));
-        let meta = self.registry.table(table).ok_or(DataError::NotFound)?;
-        let mut record = merged.as_object().cloned().unwrap_or_default();
+        let mut record: Record = serde_json::from_str(&plain).map_err(|_| DataError::Internal)?;
         let mut editable = body.clone();
         if let Some(extra) = editable.as_object_mut() {
             extra.retain(|key, value| {
@@ -111,6 +109,10 @@ impl<'a> Engine<'a> {
                     .find(|field| field.name == *key)
                     .is_none_or(|field| {
                         !(field.is_encrypted()
+                            && record
+                                .get(key)
+                                .and_then(Value::as_str)
+                                .is_some_and(|value| !value.is_empty())
                             && (value.as_str() == Some(ENCRYPTED_FIELD_MASK)
                                 || value.is_null()
                                 || value.as_str() == Some("")))
@@ -119,11 +121,7 @@ impl<'a> Engine<'a> {
         }
         self.apply_body_public(meta, &mut record, &editable, true)?;
         self.apply_reference_rules_public(meta, &mut record)?;
-        self.insert_public(meta, &mut record)?;
-        let public = self.public(meta, record)?;
-        if self.policy.owner {
-            self.audit_public(table, super::grants::DataOp::Create)?;
-        }
+        let public = self.persist_create(meta, record, body)?;
         let id = public.get("id").and_then(Value::as_i64);
         self.db
             .execute(
@@ -136,19 +134,9 @@ impl<'a> Engine<'a> {
 
     fn create_preview(&self, table: &str, body: &Value) -> Result<Record, DataError> {
         let meta = self.enter(table, super::grants::DataOp::Create)?;
-        if self.policy.owner {
-            self.audit_public(table, super::grants::DataOp::Create)?;
-        }
-        let mut record = serde_json::Map::new();
-        for field in &meta.fields {
-            record.insert(
-                field.name.clone(),
-                field.default.clone().unwrap_or(Value::Null),
-            );
-        }
-        self.apply_body_public(meta, &mut record, body, true)?;
-        self.init_value_public(table, &mut record);
-        self.apply_reference_rules_public(meta, &mut record)?;
+        let record = self.new_record(meta, body)?;
+        self.assert_row_scope_public(meta, &record)?;
+        self.finish_audit_public(table, super::grants::DataOp::Create)?;
         Ok(record)
     }
 
