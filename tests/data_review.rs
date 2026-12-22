@@ -798,6 +798,25 @@ async fn finding15_system_tables_stay_hidden() {
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{table} {body}");
     }
+    let db = Connection::open(h.dir.join("web.db")).unwrap();
+    let grants = OwnerOnlyGrants;
+    let policy = DataPolicy {
+        environment: Environment::Dev,
+        owner: true,
+        account_id: 1,
+        email: "owner@example.test",
+        via: formalys::access::ActorVia::Session,
+        grants: &grants,
+    };
+    assert_eq!(
+        policy.decide(
+            &db,
+            "system",
+            "NonPrefixedTable",
+            formalys::data::DataOp::Read
+        ),
+        formalys::access::Decision::Deny,
+    );
 }
 
 #[test]
