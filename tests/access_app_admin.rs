@@ -234,6 +234,11 @@ async fn app_admin_opens_the_app_covers_new_screens_and_never_customizes() {
     assert_eq!(meta["forms"][0]["name"], "SALES_CustomerForm", "{meta}");
     assert_eq!(meta["customizeApps"], json!([]), "{meta}");
     assert_eq!(meta["capabilities"]["designer"], false, "{meta}");
+    assert_eq!(
+        meta["tables"][0]["allowed"],
+        json!({"create": true, "update": true, "delete": true}),
+        "{meta}"
+    );
 
     // A table added later needs no edit of any role.
     h.create(sales_table("SALES_Order")).await;

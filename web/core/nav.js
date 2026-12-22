@@ -864,8 +864,8 @@ export function renderSidebar({ state, route, onItemOpen, onToggleFavorite }) {
     canAccessSettings(user, state.meta)
       ? el('li', null, el('a', {
           href: '/settings/users',
-          className: route.area === 'settings' && route.name !== 'account' && route.name !== 'account-password' ? 'nav-link active' : 'nav-link',
-          'aria-current': route.area === 'settings' && route.name !== 'account' && route.name !== 'account-password' ? 'page' : null,
+          className: route.area === 'settings' && !['account', 'account-password', 'account-ai-tools'].includes(route.name) ? 'nav-link active' : 'nav-link',
+          'aria-current': route.area === 'settings' && !['account', 'account-password', 'account-ai-tools'].includes(route.name) ? 'page' : null,
           'data-nav': 'true',
           text: t('ui.nav.settings'),
         }))

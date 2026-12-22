@@ -1154,3 +1154,9 @@
 .data-table tr.is-selected {
   background: var(--surface-hover, rgba(59, 130, 246, 0.08));
 }
+
+.btn-wrap {
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+}

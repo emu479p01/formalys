@@ -267,13 +267,15 @@ export function mountListPage(container, context) {
               },
             })
           : null,
-        el('a', {
-          href: `/app/${encodeURIComponent(appName)}/form/${encodeURIComponent(formName)}/new`,
-          className: 'btn btn-primary',
-          'data-nav': 'true',
-          'data-testid': 'btn-empty-new-record',
-          text: t('ui.work.list.newRecord'),
-        }),
+        table?.allowed?.create !== false
+          ? el('a', {
+              href: `/app/${encodeURIComponent(appName)}/form/${encodeURIComponent(formName)}/new`,
+              className: 'btn btn-primary',
+              'data-nav': 'true',
+              'data-testid': 'btn-empty-new-record',
+              text: t('ui.work.list.newRecord'),
+            })
+          : null,
       ]),
     ]);
 
@@ -589,13 +591,15 @@ export function mountListPage(container, context) {
   });
 
   const actionButtons = [
-    el('a', {
-      href: `/app/${encodeURIComponent(appName)}/form/${encodeURIComponent(formName)}/new`,
-      className: 'btn btn-primary btn-sm',
-      'data-nav': 'true',
-      'data-testid': 'btn-new-record',
-      text: t('ui.work.list.newRecord'),
-    }),
+    table?.allowed?.create !== false
+      ? el('a', {
+          href: `/app/${encodeURIComponent(appName)}/form/${encodeURIComponent(formName)}/new`,
+          className: 'btn btn-primary btn-sm',
+          'data-nav': 'true',
+          'data-testid': 'btn-new-record',
+          text: t('ui.work.list.newRecord'),
+        })
+      : null,
     el('button', {
       type: 'button',
       className: 'btn btn-sm',

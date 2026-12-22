@@ -452,15 +452,11 @@ def test_starter_role(page, person, origin):
     record_id = create_record(person, origin, ORDER_URL, "User order")
     read_and_update(person, origin, "SALES_Order", ORDER_URL, record_id, "User order 2")
     visit(person, origin, f"{ORDER_URL}/{record_id}", "view-work-form")
-    if person.locator(tid("btn-delete-record")).count():
-        # The button is there for everybody; the server must refuse it and keep the record.
-        person.click(tid("btn-delete-record"))
-        person.wait_for_selector(tid("delete-confirm-dialog"))
-        with person.expect_response(lambda r: r.request.method == "DELETE") as info:
-            person.click(tid("confirm-delete-btn"))
-        check(info.value.status in REFUSED, f"d: delete answered {info.value.status}")
-        shot(person, "starter-delete-refused-en-desktop")
-        person.keyboard.press("Escape")
+    check(
+        person.locator(tid("btn-delete-record")).count() == 0,
+        "d: Delete is offered without the delete right",
+    )
+    shot(person, "starter-no-delete-en-desktop")
     status = api(person, "DELETE", f"/api/data/SALES_Order/{record_id}")["status"]
     check(status in REFUSED, f"d: delete answered {status}")
     kept = api(person, "GET", f"/api/data/SALES_Order/{record_id}")["status"]

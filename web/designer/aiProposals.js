@@ -10,7 +10,7 @@
  */
 
 import { el, clearNode, renderBanner, confirmDialog } from '../core/dom.js';
-import { t } from '../core/i18n.js';
+import { getLocale, t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 import { kindLabel } from './model.js';
 
@@ -110,7 +110,7 @@ function formatDateTime(raw) {
   if (!raw) return '—';
   const ms = typeof raw === 'number' ? (raw > 1e12 ? raw : raw * 1000) : Date.parse(raw);
   if (Number.isNaN(ms)) return String(raw);
-  return new Date(ms).toLocaleString();
+  return new Date(ms).toLocaleString(getLocale());
 }
 
 function statusBadge(status) {
@@ -658,7 +658,7 @@ export function renderAiProposalsView({ store, notify, reloadMetadata, readOnly 
               el('td', { 'data-label': t('ui.designer.aiProposals.colSummary') }, [
                 el('button', {
                   type: 'button',
-                  className: 'btn btn-quiet btn-sm',
+                  className: 'btn btn-quiet btn-sm btn-wrap',
                   'aria-pressed': String(selected),
                   text: summary,
                   onClick: () => {
@@ -674,10 +674,10 @@ export function renderAiProposalsView({ store, notify, reloadMetadata, readOnly 
                   ? el('span', { className: 'badge badge-danger', text: t('ui.designer.aiProposals.staleBadge') })
                   : null,
               ]),
-              el('td', { 'data-label': t('ui.designer.aiProposals.colToken'), className: 'mono', text: String(p.tokenName || '—') }),
+              el('td', { 'data-label': t('ui.designer.aiProposals.colToken'), text: String(p.tokenName || '—') }),
               el('td', { 'data-label': t('ui.designer.aiProposals.colAuthor'), text: String(p.createdBy || '—') }),
               el('td', { 'data-label': t('ui.designer.aiProposals.colStatus') }, el('span', { className: st.cls, text: st.text })),
-              el('td', { 'data-label': t('ui.designer.aiProposals.colCreated'), className: 'mono', text: formatDateTime(p.createdAt) }),
+              el('td', { 'data-label': t('ui.designer.aiProposals.colCreated'), text: formatDateTime(p.createdAt) }),
             ]);
           })),
         ]),

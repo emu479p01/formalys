@@ -52,6 +52,9 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
   let activeCleanup = null;
   let activeAreaHandler = null;
   let handlingUnauthorized = false;
+  // While a sign-out is under way a 401 is expected: remember it instead of showing "session expired".
+  let signingOut = false;
+  let missedExpiry = false;
   let metaLoadGen = 0;
   let navPrefGen = 0;
   let mountGen = 0;
@@ -255,6 +258,18 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
     await router.replace('/signed-out', { skipGuard: true });
   }
 
+  /** Runs work that ends the session itself, such as an owner transfer followed by sign-out. */
+  async function endingSession(work) {
+    signingOut = true;
+    missedExpiry = false;
+    try {
+      return await work();
+    } finally {
+      signingOut = false;
+      if (missedExpiry && state.user) await handleExpiredSession();
+    }
+  }
+
   async function handleExpiredSession() {
     // Synchronously wipe private state and clear DOM so old workspace never flashes (P10 #8)
     unmountActive();
@@ -274,6 +289,12 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
   }
 
   setUnauthorizedHandler(async () => {
+    if (signingOut) {
+      missedExpiry = true;
+      return;
+    }
+    // A late answer to a request sent before signing out.
+    if (!state.user) return;
     await handleExpiredSession();
   });
 
@@ -576,6 +597,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
       },
       refreshSetupStatus,
       onSignedOut: () => handleSignOut(),
+      endingSession,
     };
 
     const isAccountRoute = route.name === 'account' || route.name === 'account-password';

@@ -26,7 +26,7 @@ const STORAGE_LABEL_KEYS = {
   archive: 'ui.settings.instance.storageArchive',
 };
 
-export function mountInstanceSection(container, { state, onSignedOut, notify }) {
+export function mountInstanceSection(container, { state, onSignedOut, endingSession = (work) => work(), notify }) {
   let cancelled = false;
   const diagHost = el('div');
   const ctx = state.context ?? { instance: '—', env: '', origin: window.location.origin };
@@ -160,11 +160,13 @@ export function mountInstanceSection(container, { state, onSignedOut, notify }) 
           try {
             const email = targetEmailInput.value.trim();
             // Matches P1 TransferBody { email } with deny_unknown_fields + fresh_sign_in (P10 #3)
-            await runWithReauth(ownerEmail, () =>
-              api.post('/api/owner/transfer', { email }),
-            );
-            notify('success', t('ui.settings.instance.transferDone'));
-            await onSignedOut();
+            await endingSession(async () => {
+              await runWithReauth(ownerEmail, () =>
+                api.post('/api/owner/transfer', { email }),
+              );
+              notify('success', t('ui.settings.instance.transferDone'));
+              await onSignedOut();
+            });
           } catch (err) {
             errBox.appendChild(renderBanner({ type: 'error', text: err instanceof ApiError ? err.message : String(err) }));
             syncEnabled();

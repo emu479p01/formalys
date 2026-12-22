@@ -8,7 +8,7 @@
  */
 
 import { el, clearNode, renderBanner, openModal, confirmDialog } from '../core/dom.js';
-import { t } from '../core/i18n.js';
+import { getLocale, t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 import { canAccessAiTools } from '../core/nav.js';
 import { runWithReauth } from './reauth.js';
@@ -93,7 +93,7 @@ function formatDateTime(raw) {
   if (!raw) return '—';
   const ms = toMs(raw);
   if (Number.isNaN(ms)) return String(raw);
-  return new Date(ms).toLocaleString();
+  return new Date(ms).toLocaleString(getLocale());
 }
 
 export function tokenStatus(tok) {

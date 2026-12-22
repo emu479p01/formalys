@@ -173,7 +173,23 @@ pub(super) fn runtime_metadata_for(
         .into_iter()
         .filter(|table| !table.name.starts_with("FW_"))
         .filter(|table| can_read(&table.name) || used_tables.contains(&table.name))
-        .map(|table| serde_json::to_value(table).unwrap_or(Value::Null))
+        .map(|table| {
+            let mut value = serde_json::to_value(table).unwrap_or(Value::Null);
+            let app_open = can_open_app(table.app.as_deref().unwrap_or(""));
+            let may = |op| owner || (app_open && can_table(&eval, &table.name, op));
+            // Lets the browser hide buttons the server would refuse. The server still decides.
+            if let Some(object) = value.as_object_mut() {
+                object.insert(
+                    "allowed".into(),
+                    json!({
+                        "create": may(DataOp::Create),
+                        "update": may(DataOp::Update),
+                        "delete": may(DataOp::Delete),
+                    }),
+                );
+            }
+            value
+        })
         .collect();
     let visible_enums: HashSet<String> = tables
         .iter()
