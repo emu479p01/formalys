@@ -362,6 +362,7 @@ export const EN_MESSAGES = {
   'ui.designer.nonOwnerNotice': 'Showing only applications you have permission to customize. Access rules, event rules, and business actions require Master Admin.',
   'ui.designer.execReadOnly': 'Only the Master Admin may create, edit, or delete event rules and business actions.',
   'ui.designer.securityReadOnly': 'Only the Master Admin may create, edit, or delete roles, permission groups, and permissions.',
+  'ui.designer.appReadOnly': 'You do not have permission to customize this application. Ask your Master Admin for Customize access.',
   'ui.designer.treeSearch': 'Search applications and items…',
   'ui.designer.treeEmptyDev': 'No applications yet. Click Create application to build your first one.',
   'ui.designer.treeEmptyReadOnly': 'No applications installed in {env} yet. Import a reviewed package to install one.',

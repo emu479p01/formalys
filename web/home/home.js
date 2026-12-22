@@ -315,7 +315,11 @@ export function renderHomeView({ state, onRetryMetadata, onReloadMetadata, notif
       }),
     ];
 
-    if (allowDesigner || app.canCustomize) {
+    const canCustomizeApp = Boolean(
+      app.canCustomize ||
+      (Array.isArray(state.meta?.customizeApps) && state.meta.customizeApps.includes(app.name)),
+    );
+    if (allowDesigner || canCustomizeApp) {
       const firstModel = app.models?.[0]?.name;
       const designerHref = firstModel
         ? `/designer/app/${encodeURIComponent(app.name)}/model/${encodeURIComponent(firstModel)}`

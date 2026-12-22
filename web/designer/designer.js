@@ -96,9 +96,11 @@ function layerBadgeClass(layer) {
 function canEditApp(state, appName) {
   if (state.user?.isMasterAdmin) return true;
   if (!appName) return true;
+  if (Array.isArray(state.meta?.customizeApps) && state.meta.customizeApps.includes(appName)) {
+    return true;
+  }
   const appMeta = (state.meta?.apps || []).find((a) => a.name === appName);
-  if (!appMeta) return false;
-  return Boolean(appMeta.canCustomize);
+  return Boolean(appMeta?.canCustomize);
 }
 
 /**
@@ -1623,9 +1625,9 @@ function mountDesignerArea(container, context) {
             className: 'btn btn-sm',
             'data-testid': 'designer-mobile-back',
             text: t('ui.designer.backToList'),
-            onClick: () => {
+            onClick: (ev) => {
               mobileView = 'list';
-              const splitEl = wrapper.querySelector('.designer-split');
+              const splitEl = ev.currentTarget.closest('.designer-split') || wrapper.querySelector('.designer-split');
               if (splitEl) {
                 splitEl.classList.remove('mobile-show-content');
                 splitEl.classList.add('mobile-show-tree');
@@ -1641,9 +1643,9 @@ function mountDesignerArea(container, context) {
             className: 'btn btn-primary btn-sm',
             'data-testid': 'designer-mobile-return-editor',
             text: t('ui.designer.showItem'),
-            onClick: () => {
+            onClick: (ev) => {
               mobileView = 'editor';
-              const splitEl = wrapper.querySelector('.designer-split');
+              const splitEl = ev.currentTarget.closest('.designer-split') || wrapper.querySelector('.designer-split');
               if (splitEl) {
                 splitEl.classList.remove('mobile-show-tree');
                 splitEl.classList.add('mobile-show-content');

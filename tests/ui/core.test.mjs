@@ -1234,6 +1234,10 @@ test('Item 9: P12 #1 deep object/array-by-ID diff+merge, P12 #14 retry error, P1
   const secSrc = fs.readFileSync(path.join(REPO_ROOT, 'web/designer/editorsSecondary.js'), 'utf8');
   assert.ok(secSrc.includes('draft.page.width ?? 595'), 'Custom report width fallback must be 595');
   assert.ok(secSrc.includes('draft.page.height ?? 842'), 'Custom report height fallback must be 842');
+
+  // Customize grant from real /api/metadata shape uses top-level `customizeApps`
+  assert.equal(canViewDesigner({ isMasterAdmin: false }, { apps: [], customizeApps: ['sales'] }), true);
+  assert.equal(canViewDesigner({ isMasterAdmin: false }, { apps: [], customizeApps: [] }), false);
 });
 
 test('normalizePreviewResponse never lets an unrecognized response render silently', () => {

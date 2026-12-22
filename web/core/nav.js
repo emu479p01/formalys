@@ -153,6 +153,7 @@ export function canViewDesigner(user, meta) {
     user?.isMasterAdmin ||
     user?.capabilities?.designer ||
     meta?.capabilities?.designer ||
+    (Array.isArray(meta?.customizeApps) && meta.customizeApps.length > 0) ||
     (Array.isArray(meta?.apps) && meta.apps.some((a) => a && a.canCustomize)),
   );
 }
