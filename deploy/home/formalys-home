@@ -737,6 +737,7 @@ cmd_init() (
   fi
 
   local dest=$STATE workspace="${STATE}.installing" stage="${STATE}.installing/state"
+  require_parent_writable "$STATE"
   require_empty_restore_home
   mkdir -p -- "$(dirname -- "$workspace")"
   if mkdir -m 700 -- "$workspace" 2>/dev/null; then
@@ -1761,6 +1762,19 @@ cmd_key_export() {
   printf 'Treat the exported encryption key as a secret. Store and transfer it separately from the backup.\n'
 }
 
+# init, key-import and restore create working paths beside FORMALYS_HOME (${STATE}.installing,
+# ${STATE}.restore-key, .formalys-restore.*). Its parent must be writable by the user who runs
+# this launcher, which is the service user on a server. A path that is only mounted, or whose
+# parent is root-owned, fails later with Permission denied or EXDEV, so refuse it here.
+require_parent_writable() {
+  local parent
+  parent=$(dirname -- "$1")
+  if [[ -e $parent ]]; then
+    [[ -d $parent && -w $parent && -x $parent ]] \
+      || die "the parent directory of FORMALYS_HOME must be writable by this user: $parent. Use a path inside a directory this user owns, such as $parent/home"
+  fi
+}
+
 require_empty_restore_home() {
   [[ ! -L $STATE ]] || die "restore destination must be a new directory"
   if [[ -e $STATE ]]; then
@@ -1772,6 +1786,7 @@ cmd_key_import() {
   require_tools
   bind_state_paths
   require_empty_restore_home
+  require_parent_writable "$STATE"
   mkdir -p -- "$(dirname -- "$STATE")"
   recovery key-import "$1"
   printf 'Encryption key imported for the next restore. The key itself is not printed; keep the key file secret.\n'
@@ -1816,6 +1831,7 @@ cmd_restore() (
   require_tools
   bind_state_paths
   require_empty_restore_home
+  require_parent_writable "$STATE"
   local dest=$STATE source imported stage
   source=$(abs_path "$1")
   imported="${dest}.restore-key"

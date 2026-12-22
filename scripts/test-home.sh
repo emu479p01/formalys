@@ -100,6 +100,23 @@ timeout 20 "$pkg/formalys-web" instance init --state-dir "$work/rust-fifo-state"
 [[ $rust_status != 0 && $rust_status != 124 ]] || p2_die "web binary read a FIFO password file or hung"
 p2_pass "symlinked and FIFO password files refused"
 
+# Review finding 5: a FORMALYS_HOME whose parent this user cannot write is refused by init.
+if [[ $(id -u) == 0 ]]; then
+  p2_pass "parent-writable check not exercised: root ignores directory permissions"
+else
+  mkdir -- "$work/ro-parent"
+  chmod 500 "$work/ro-parent"
+  if FORMALYS_HOME="$work/ro-parent/home" "$pkg/formalys-home" init --unattended \
+    --instance test --env DEV --origin "$FORMALYS_ORIGIN" \
+    --owner-email owner@example.test --password-file "$password_file" \
+    >"$work/ro-parent.out" 2>"$work/ro-parent.err"; then
+    p2_die "init ran with a parent directory it cannot write"
+  fi
+  chmod 700 "$work/ro-parent"
+  grep -q 'must be writable by this user' "$work/ro-parent.err" || p2_die "init did not explain the unwritable parent"
+  p2_pass "init refuses a parent directory this user cannot write"
+fi
+
 legacy="$work/legacy-test"
 mkdir -- "$legacy"
 printf 'legacy-bytes' >"$legacy/formalys.db"

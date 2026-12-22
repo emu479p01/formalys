@@ -304,6 +304,20 @@ grep -q 'restore destination must be empty' "$work/nonempty.out" || p2_die "rest
 p2_pass "restore refuses an existing instance and leaves it unchanged"
 p2_pass "restore refuses a wrong key and works with the right one"
 p2_pass "key-import refused once an instance exists"
+# Review finding 5: key-import also needs a writable parent (it writes ${STATE}.restore-key there).
+if [[ $(id -u) == 0 ]]; then
+  p2_pass "parent-writable check not exercised for key-import: root ignores directory permissions"
+else
+  mkdir -- "$work/ro-import-parent"
+  chmod 500 "$work/ro-import-parent"
+  if FORMALYS_HOME="$work/ro-import-parent/home" "$pkg/formalys-home" key-import "$work/transfer-key" \
+    >"$work/ro-import.out" 2>"$work/ro-import.err"; then
+    p2_die "key-import ran with a parent directory it cannot write"
+  fi
+  chmod 700 "$work/ro-import-parent"
+  grep -q 'must be writable by this user' "$work/ro-import.err" || p2_die "key-import did not explain the unwritable parent"
+  p2_pass "key-import refuses a parent directory this user cannot write"
+fi
 [[ ! -e $machine_b/oidc-secret ]] || p2_die "restored machine still has a provider secret"
 [[ $(stat -c '%a' "$machine_b/files") == 700 ]] || p2_die "restored attachments folder is not private"
 [[ $(stat -c '%a' "$machine_b/files/note-test") == 600 ]] || p2_die "restored attachment is not private"

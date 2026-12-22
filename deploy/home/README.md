@@ -17,6 +17,12 @@ export FORMALYS_HOME="$HOME/.local/share/formalys-records"
 ./formalys-home status
 ```
 
+`FORMALYS_HOME` must be a directory whose parent folder this user can write,
+because `init`, `key-import` and `restore` create working folders beside it.
+For example, `/var/lib/formalys/home` works when `/var/lib/formalys` belongs to
+the service user. A volume mounted directly at `FORMALYS_HOME` does not work.
+`init`, `key-import` and `restore` refuse a parent they cannot write and say so.
+
 Choose a name, an environment (`DEV`, `UAT` or `PROD`), an HTTPS origin
 and the owner email address. For local use, choose a hostname with an explicit
 port above 1023, such as `https://formalys.test:18443`. If your origin uses
