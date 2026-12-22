@@ -285,12 +285,31 @@ fn designer_read(
     })
 }
 
+/// What a caller may see of an app they only reference: identity, label and
+/// field shape. Everything else (code, grants, reports, roles) stays hidden.
 fn reference_artifact(artifact: &Value) -> Value {
-    let mut item = safe_artifact(artifact);
-    if let Some(object) = item.as_object_mut() {
-        object.remove("code");
+    fn pick(source: &Value, keys: &[&str]) -> serde_json::Map<String, Value> {
+        keys.iter()
+            .filter_map(|key| {
+                source
+                    .get(*key)
+                    .map(|value| ((*key).to_string(), value.clone()))
+            })
+            .collect()
     }
-    item
+    let mut item = pick(artifact, &["kind", "name", "app", "model", "label"]);
+    if let Some(fields) = artifact.get("fields").and_then(Value::as_array) {
+        item.insert(
+            "fields".into(),
+            Value::Array(
+                fields
+                    .iter()
+                    .map(|field| Value::Object(pick(field, &["name", "label", "type"])))
+                    .collect(),
+            ),
+        );
+    }
+    Value::Object(item)
 }
 
 fn scoped_catalog_item(

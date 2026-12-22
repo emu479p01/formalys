@@ -513,6 +513,15 @@ fn catalog_names(catalog: &Value, key: &str) -> Vec<String> {
 async fn customizer_reads_are_scoped_to_customize_and_depends_on() {
     let h = harness();
     seed_two_apps(&h).await;
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        owner(),
+        Some(json!({"kind":"privilege","name":"HR_Read","app":"hr","model":"Base","layer":"DEV","label":"Read HR","tablePermissions":[{"table":"HR_Salary","read":true}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
 
     let (status, catalog) = send(&h.app, "GET", "/api/designer/catalog", customizer(), None).await;
     assert_eq!(status, StatusCode::OK, "{catalog}");
@@ -534,6 +543,23 @@ async fn customizer_reads_are_scoped_to_customize_and_depends_on() {
         "{hr_fn}"
     );
     assert_eq!(hr_fn["label"], "Pay");
+
+    let (status, catalog_privileges) =
+        send(&h.app, "GET", "/api/designer/catalog", customizer(), None).await;
+    assert_eq!(status, StatusCode::OK, "{catalog_privileges}");
+    let reference = catalog_privileges["catalog"]["privileges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["name"] == "HR_Read")
+        .expect("hr privilege is referenced by sales");
+    assert_eq!(reference["label"], "Read HR");
+    for key in reference.as_object().unwrap().keys() {
+        assert!(
+            ["kind", "name", "app", "model", "label", "fields"].contains(&key.as_str()),
+            "reference leaked '{key}': {reference}"
+        );
+    }
 
     let (status, listed) = send(&h.app, "GET", "/api/designer/artifacts", customizer(), None).await;
     assert_eq!(status, StatusCode::OK, "{listed}");
