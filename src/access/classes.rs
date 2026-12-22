@@ -147,6 +147,13 @@ const ROUTES: &[RouteDecl] = &[
         "/api/system/security/users/{id}/identities/{identityId}",
         AccessClass::Owner,
     ),
+    built("GET", "/api/navigation/preferences", AccessClass::SignedIn),
+    built("POST", "/api/navigation/recent", AccessClass::SignedIn),
+    built(
+        "PUT",
+        "/api/navigation/favorites/{menuName}/{itemId}",
+        AccessClass::SignedIn,
+    ),
     built("GET", "/api/data/{table}", AccessClass::AppData),
     built("POST", "/api/data/{table}", AccessClass::AppData),
     built("GET", "/api/data/{table}/{id}", AccessClass::AppData),

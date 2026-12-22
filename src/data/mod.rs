@@ -11,6 +11,7 @@ pub mod files;
 pub mod gates;
 pub mod grants;
 pub mod hooks;
+pub mod navigation;
 pub mod orphans;
 pub mod query;
 pub mod record;

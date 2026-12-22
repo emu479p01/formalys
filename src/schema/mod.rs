@@ -3,7 +3,7 @@ use rusqlite::{Connection, OpenFlags, Transaction, params};
 use std::{fs::OpenOptions, path::Path};
 
 pub const VERSION: i64 = 11;
-const BASELINE: [&str; 9] = [
+const BASELINE: [&str; 10] = [
     include_str!("00_instance.sql"),
     include_str!("10_auth.sql"),
     include_str!("20_meta.sql"),
@@ -13,6 +13,7 @@ const BASELINE: [&str; 9] = [
     include_str!("60_output.sql"),
     include_str!("70_exchange_meta.sql"),
     include_str!("80_integrations.sql"),
+    include_str!("90_system.sql"),
 ];
 pub struct Instance<'a> {
     pub name: &'a str,
