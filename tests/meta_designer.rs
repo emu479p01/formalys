@@ -830,8 +830,14 @@ async fn interrupted_apply_leaves_metadata_revision_and_audit_unchanged() {
     let artifacts_before: i64 = before
         .query_row("SELECT count(*) FROM FW_Artifact", [], |row| row.get(0))
         .unwrap();
+    // Owner access rows are written before the attempt; only metadata.apply
+    // rows record a change, so that is what must stay unchanged.
     let audit_before: i64 = before
-        .query_row("SELECT count(*) FROM FW_Audit", [], |row| row.get(0))
+        .query_row(
+            "SELECT count(*) FROM FW_Audit WHERE operation = 'metadata.apply'",
+            [],
+            |row| row.get(0),
+        )
         .unwrap();
     let change_audit_before: i64 = before
         .query_row("SELECT count(*) FROM FW_ChangeSetAudit", [], |row| {
@@ -857,7 +863,11 @@ async fn interrupted_apply_leaves_metadata_revision_and_audit_unchanged() {
         .query_row("SELECT count(*) FROM FW_Artifact", [], |row| row.get(0))
         .unwrap();
     let audit_after: i64 = after
-        .query_row("SELECT count(*) FROM FW_Audit", [], |row| row.get(0))
+        .query_row(
+            "SELECT count(*) FROM FW_Audit WHERE operation = 'metadata.apply'",
+            [],
+            |row| row.get(0),
+        )
         .unwrap();
     let change_audit_after: i64 = after
         .query_row("SELECT count(*) FROM FW_ChangeSetAudit", [], |row| {
@@ -1122,7 +1132,7 @@ async fn designer_audit_records_updates_and_redacts_secrets() {
     let db = rusqlite::Connection::open(h.dir.join("web.db")).unwrap();
     let (app, change_set): (Option<String>, String) = db
         .query_row(
-            "SELECT a.app, c.change_set_json FROM FW_Audit a JOIN FW_ChangeSetAudit c ON c.account_id = a.account_id ORDER BY c.id DESC LIMIT 1",
+            "SELECT a.app, c.change_set_json FROM FW_Audit a JOIN FW_ChangeSetAudit c ON c.account_id = a.account_id WHERE a.operation = 'metadata.apply' ORDER BY c.id DESC LIMIT 1",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -1303,5 +1313,94 @@ async fn apply_rebuilds_stale_before_snapshot_and_purge_is_case_insensitive() {
             .iter()
             .any(|item| item["name"] == "SALES_Customer" && item["app"] == "sales"),
         "{listed}"
+    );
+}
+
+fn audit_count(dir: &std::path::Path, account_id: i64, operation: &str, outcome: &str) -> i64 {
+    rusqlite::Connection::open(dir.join("web.db"))
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM FW_Audit WHERE account_id = ?1 AND operation = ?2 AND outcome = ?3",
+            rusqlite::params![account_id, operation, outcome],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+#[tokio::test]
+async fn refusals_and_owner_access_are_audited_once_per_request() {
+    let h = harness("DEV");
+    for artifact in [sales_app(), sales_table()] {
+        let (status, body) = send(
+            &h.app,
+            "POST",
+            "/api/designer/artifacts",
+            Some(owner()),
+            Some(artifact),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+
+    // A member with no grants is refused once, however many apps and artifacts exist.
+    let denied_before = audit_count(&h.dir, 2, "metadata.design", "denied");
+    let (status, body) = send(
+        &h.app,
+        "GET",
+        "/api/designer/artifacts",
+        Some(member()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(
+        audit_count(&h.dir, 2, "metadata.design", "denied") - denied_before,
+        1
+    );
+
+    // The owner's read and write are each recorded once.
+    let read_before = audit_count(&h.dir, 1, "metadata.read", "success");
+    let (status, body) = send(
+        &h.app,
+        "GET",
+        "/api/designer/artifacts",
+        Some(owner()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        audit_count(&h.dir, 1, "metadata.read", "success") - read_before,
+        1
+    );
+    let create_before = audit_count(&h.dir, 1, "metadata.create", "success");
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"table","name":"SALES_Other","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(
+        audit_count(&h.dir, 1, "metadata.create", "success") - create_before,
+        1
+    );
+
+    // A forbidden catalog scope is audited, not returned silently.
+    let denied_before = audit_count(&h.dir, 2, "metadata.design", "denied");
+    let (status, _) = send(
+        &h.app,
+        "GET",
+        "/api/designer/catalog?app=sales",
+        Some(member()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        audit_count(&h.dir, 2, "metadata.design", "denied") - denied_before,
+        1
     );
 }

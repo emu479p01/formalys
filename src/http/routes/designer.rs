@@ -174,6 +174,14 @@ fn refusal(db: &Connection, caller: &Caller, app: Option<&str>) -> ApiError {
     ApiError::forbidden()
 }
 
+/// Owner access is audited once per request. Reads through [`designer_read`]
+/// log their own row; writes call this on entry.
+fn owner_access(db: &Connection, caller: &Caller, operation: &str) {
+    if caller.is_owner {
+        let _ = audit_designer(db, caller, None, operation, "success");
+    }
+}
+
 fn audit_designer(
     db: &Connection,
     caller: &Caller,
@@ -723,7 +731,7 @@ async fn catalog(
             if let Some(app) = &query.app
                 && !read.can_customize(app)
             {
-                return Err(ApiError::forbidden());
+                return Err(refusal(db, &caller, Some(app)));
             }
             let catalog = catalog_for_read(
                 &registry,
@@ -897,6 +905,7 @@ async fn capabilities(State(state): State<AppState>, caller: Caller) -> ApiResul
     state
         .db(move |db| {
             require_designer_read(&db_state, db, &caller)?;
+            owner_access(db, &caller, "metadata.read");
             let stored = store(&db_state).load(db)?;
             let schema: Value = serde_json::from_str(include_str!(
                 "../../../tests/parity/reference/inputs/EMU-schema.json"
@@ -1048,7 +1057,7 @@ async fn validate_change_set(
             preview.warnings =
                 read.change_set_warnings(preview.warnings, &preview.candidate_artifacts);
             if owner_only_diff(&stored, &preview.candidate_artifacts) && !caller.is_owner {
-                return Err(ApiError::forbidden());
+                return Err(refusal(db, &caller, None));
             }
             if !preview.valid {
                 return Ok((
@@ -1100,7 +1109,7 @@ async fn apply_change_set(
                             "Preview expired; validate the change set again",
                         ));
                     }
-                    Err(PreviewError::Foreign) => return Err(ApiError::forbidden()),
+                    Err(PreviewError::Foreign) => return Err(refusal(db, &caller, None)),
                 };
             if preview.diff.iter().any(|item| item.high_risk == Some(true))
                 && body.confirm_high_risk != Some(true)
@@ -1118,7 +1127,7 @@ async fn apply_change_set(
                 ));
             }
             if owner_only_diff(&stored, &preview.candidate_artifacts) && !caller.is_owner {
-                return Err(ApiError::forbidden());
+                return Err(refusal(db, &caller, None));
             }
             if let Some(operations) = change_set.get("operations").and_then(Value::as_array) {
                 for operation in operations {
@@ -1168,9 +1177,10 @@ async fn create_artifact(
             let kind = artifact.get("kind").and_then(Value::as_str).unwrap_or("");
             let name = artifact.get("name").and_then(Value::as_str).unwrap_or("");
             if kind == "app" && !caller.is_owner {
-                return Err(ApiError::forbidden());
+                return Err(refusal(db, &caller, Some(name)));
             }
             require_design(&db_state, db, &caller, &artifact_app(&artifact), false)?;
+            owner_access(db, &caller, "metadata.create");
             if !meta::ARTIFACT_KINDS.contains(&kind) {
                 return Err(ApiError::invalid(
                     "kind",
@@ -1258,9 +1268,10 @@ async fn upsert_artifact(
                     .iter()
                     .all(|item| item.get("name").and_then(Value::as_str) != Some(name.as_str()))
             {
-                return Err(ApiError::forbidden());
+                return Err(refusal(db, &caller, Some(name.as_str())));
             }
             require_design(&db_state, db, &caller, &artifact_app(&artifact), false)?;
+            owner_access(db, &caller, "metadata.upsert");
             let diagnostics = validate_artifact(&artifact);
             if !diagnostics.is_empty() {
                 return Ok((
@@ -1325,6 +1336,7 @@ async fn delete_artifact(
                 return Err(ApiError::invalid("system", "Cannot delete system app"));
             }
             require_designer(&db_state, db, &caller)?;
+            owner_access(db, &caller, "metadata.delete");
             let stored = store(&db_state).load(db)?;
             let matches: Vec<&Value> = stored
                 .iter()
@@ -1422,6 +1434,7 @@ async fn put_model(
                 return Err(ApiError::invalid("system", "Cannot modify system models"));
             }
             require_design(&db_state, db, &caller, &app, false)?;
+            owner_access(db, &caller, "metadata.model");
             let layer = body.layer.ok_or_else(|| ApiError::invalid("layer", "layer is required"))?;
             if meta::Layer::parse(&layer).is_none() {
                 return Err(ApiError::invalid("layer", format!("Invalid layer '{layer}'")));
@@ -1508,6 +1521,7 @@ async fn delete_model(
                 return Err(ApiError::invalid("system", "Cannot modify system models"));
             }
             require_design(&db_state, db, &caller, &app, false)?;
+            owner_access(db, &caller, "metadata.model");
             let stored = store(&db_state).load(db)?;
             if stored.iter().any(|artifact| {
                 artifact.get("kind").and_then(Value::as_str) == Some("app")
@@ -1563,8 +1577,9 @@ async fn reload(State(state): State<AppState>, caller: Caller) -> ApiResult<Json
     state
         .db(move |db| {
             if !caller.is_owner {
-                return Err(ApiError::forbidden());
+                return Err(refusal(db, &caller, None));
             }
+            owner_access(db, &caller, "metadata.reload");
             let registry = store(&db_state)
                 .rebuild(db)
                 .map_err(|errors| ApiError::invalid("metadata", errors[0].error.clone()))?;
@@ -1587,10 +1602,10 @@ async fn list_orphans(State(state): State<AppState>, caller: Caller) -> ApiResul
     state
         .db(move |db| {
             if !caller.is_owner {
-                return Err(ApiError::forbidden());
+                return Err(refusal(db, &caller, None));
             }
             if db_state.instance.environment != crate::access::Environment::Dev {
-                return Err(ApiError::forbidden());
+                return Err(refusal(db, &caller, None));
             }
             let mut stmt =
                 db.prepare("SELECT name, app, recorded_at FROM FW_OrphanTable ORDER BY name")?;
@@ -1634,10 +1649,10 @@ async fn purge_orphan(
     state
         .db(move |db| {
             if !caller.is_owner {
-                return Err(ApiError::forbidden());
+                return Err(refusal(db, &caller, None));
             }
             if db_state.instance.environment != crate::access::Environment::Dev {
-                return Err(ApiError::forbidden());
+                return Err(refusal(db, &caller, None));
             }
             if !is_table_ident(&table) || is_protected_table(&table) {
                 return Err(ApiError::invalid(
@@ -1716,7 +1731,7 @@ fn apply_candidate(
     after: Vec<Value>,
 ) -> ApiResult<()> {
     if owner_only_diff(&before, &after) && !caller.is_owner {
-        return Err(ApiError::forbidden());
+        return Err(refusal(db, caller, None));
     }
     meta::build_registry(&after).map_err(|errors| {
         ApiError::new(
