@@ -139,7 +139,11 @@ jobs:
             jq -cs --arg tag "$tag" '[.[][] | select(.tag_name == $tag)]')
           jq -e 'length <= 1 and all(.[]; .draft)' <<< "$releases"
           if [[ $(jq 'length' <<< "$releases") == 0 ]]; then
-            gh release create "$tag" --draft --verify-tag --title "$tag" --generate-notes
+            # Skip the title and date lines, and point relative links at this tag.
+            notes="$RUNNER_TEMP/release-notes.md"
+            tail -n +5 "docs/releases/$VERSION.md" |
+              sed "s#](\.\./#](https://github.com/$GITHUB_REPOSITORY/blob/$tag/docs/#g" > "$notes"
+            gh release create "$tag" --draft --verify-tag --title "$tag" --notes-file "$notes" --generate-notes
           fi
           assets=$(gh release view "$tag" --json isDraft,assets)
           jq -e '.isDraft' <<< "$assets"

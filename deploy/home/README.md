@@ -18,6 +18,12 @@ you obtained through a trusted channel. The command prints
 openssl pkeyutl -verify -rawin -pubin -inkey PUBLIC_KEY.pem -in manifest.json -sigfile manifest.sig
 ```
 
+## Contents
+
+- [Start your instance](#start-your-instance)
+- [Back up and restore](#back-up-and-restore)
+- [Update](#update)
+
 ## Start your instance
 
 Choose one folder for your instance's data and make it the `FORMALYS_HOME` in

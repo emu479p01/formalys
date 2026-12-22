@@ -18,6 +18,12 @@ key you obtained through a trusted channel. The command prints
 openssl pkeyutl -verify -rawin -pubin -inkey PUBLIC_KEY.pem -in manifest.json -sigfile manifest.sig
 ```
 
+## Contents
+
+- [Start your instance](#start-your-instance)
+- [Back up and recover](#back-up-and-recover)
+- [Apply an offline update](#apply-an-offline-update)
+
 ## Start your instance
 
 Copy the example settings and fill them in:

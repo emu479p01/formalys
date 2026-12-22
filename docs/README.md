@@ -1,0 +1,41 @@
+# Documentation
+
+Find a page by what you want to do. [Project overview](../README.md) · [Changelog](../CHANGELOG.md) · [Roadmap](../ROADMAP.md)
+
+## Contents
+
+- [Install and run](#install-and-run)
+- [Build apps and use the API](#build-apps-and-use-the-api)
+- [Develop Formalys](#develop-formalys)
+- [Versions](#versions)
+
+## Install and run
+
+| I want to | Page |
+|---|---|
+| Install, back up, restore or update without Docker | [Home kit](../deploy/home/README.md) |
+| Do the same with Docker Compose | [Compose kit](../deploy/compose/README.md) |
+| Run Formalys behind Cloudflare Tunnel or nginx | [Behind a proxy](instance-contract.md#behind-a-proxy) |
+| See the older recipes for Tunnel, Tailscale, Caddy and several instances | [Public access](public-access.md) (written for 0.30) |
+| Move to a newer version, or verify a signed release | [Upgrades](upgrades.md) |
+
+## Build apps and use the API
+
+| I want to | Page |
+|---|---|
+| Know the rules for reading and saving records | [Data engine](data-engine.md) |
+| Let a function use an encrypted field | [Secret fields](secret-fields.md) |
+
+## Develop Formalys
+
+| I want to | Page |
+|---|---|
+| Know what an installation is, its commands and its sign-in API | [Instance contract](instance-contract.md) |
+| Know which checks run where | [Testing](testing.md) |
+| Publish a version | [Releasing](releasing.md) |
+| Use the old command-line sandbox | [CLI sandbox](cli.md) and its [command contract](../CONTRACT.md) |
+
+## Versions
+
+- [Changelog](../CHANGELOG.md): every version, with a link to its release notes
+- [Roadmap](../ROADMAP.md): what is planned next

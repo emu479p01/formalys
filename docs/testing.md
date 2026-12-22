@@ -1,5 +1,7 @@
 # Testing
 
+[Documentation index](README.md)
+
 Every check runs once, at the place listed here. Do not repeat a check whose result is already reported for the same commit.
 
 | Where | What |

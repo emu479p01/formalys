@@ -65,6 +65,8 @@ jobs:
           [[ $version =~ ^$component\.$component\.$component$ ]]
           if [[ $RELEASE_BUILD == true ]]; then
             [[ $GITHUB_REF == "refs/tags/v$version" && $(cat VERSION) == "$version" ]]
+            [[ $(wc -l < "docs/releases/$version.md") -gt 4 ]]
+            grep -qF "(docs/releases/$version.md)" CHANGELOG.md
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"

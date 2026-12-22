@@ -1,5 +1,7 @@
 # Legacy CLI sandbox
 
+[Documentation index](README.md)
+
 The original DEV tool still accepts simulated actors. Anyone running it can select any role. Its HTTPS name is an identifier, and it has no network listener. The CLI cannot open a web database. Neither database format provides at-rest encryption or protection against a local owner modifying files.
 
 The command surface is in [CONTRACT.md](../CONTRACT.md).
