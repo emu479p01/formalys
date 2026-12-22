@@ -1270,3 +1270,100 @@ fn r3_effective_grants_cross_app_tables_only_with_depends_on() {
             .is_some_and(|ops| ops.contains("read"))
     );
 }
+
+/// A non-owner gets the visibility-aware message from the registry loader, the
+/// same as a refused change. A hidden app's name never appears in the answer.
+#[tokio::test]
+async fn non_owner_registry_errors_never_name_a_hidden_app() {
+    let mut h = harness();
+    seed_sales(&h).await;
+    for artifact in [
+        json!({"kind":"app","name":"hr","models":[{"name":"Custom","layer":"CUS"}]}),
+        json!({"kind":"table","name":"HR_Payroll","app":"hr","model":"Custom","layer":"CUS","fields":[{"name":"amount","type":"string"}]}),
+        json!({"kind":"privilege","name":"HR_Admin","app":"hr","model":"Custom","layer":"CUS","tablePermissions":[{"table":"HR_Payroll","read":true,"create":true,"update":true,"delete":true}]}),
+    ] {
+        let (status, body) = send(
+            &h.app,
+            "POST",
+            "/api/designer/artifacts",
+            Some(owner()),
+            Some(artifact),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+    let (status, created) = send(
+        &h.app,
+        "POST",
+        "/api/system/security/users",
+        Some(owner()),
+        Some(json!({
+            "email":"member@example.test",
+            "password":"member-password-12",
+            "roles":["SALES_Role"],
+            "appAccess":[{"appName":"sales","canOpen":true,"canCustomize":true}]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    // Persisted metadata that the registry rejects: a visible privilege names a
+    // table that exists only in the hidden app.
+    let db = rusqlite::Connection::open(h.dir.join("web.db")).unwrap();
+    db.execute(
+        "UPDATE FW_Artifact SET json=json_set(json,'$.tablePermissions',json(?1)) WHERE kind='privilege' AND name='SALES_Read'",
+        [json!([{"table":"HR_Payroll","read":true,"create":true,"update":true,"delete":true}]).to_string()],
+    )
+    .unwrap();
+    db.execute("UPDATE FW_Revision SET revision=revision+1 WHERE id=1", [])
+        .unwrap();
+    // Restart on the same database, so the registry is rebuilt from the bad rows.
+    drop(db);
+    // Release the running server so its metadata snapshot is not reused.
+    h.app = axum::Router::new();
+    let reopened = rusqlite::Connection::open(h.dir.join("web.db")).unwrap();
+    reopened
+        .execute_batch(
+            "PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=5000;",
+        )
+        .unwrap();
+    let restarted = app::build(AppState::new(
+        InstanceInfo {
+            name: "test".into(),
+            environment: Environment::Dev,
+            origin: ORIGIN.into(),
+            state_dir: h.dir.clone(),
+        },
+        reopened,
+    ));
+    let (owner_status, owner_body) = send(
+        &restarted,
+        "GET",
+        "/api/designer/snapshot",
+        Some(owner()),
+        None,
+    )
+    .await;
+    let (member_status, member_body) = send(
+        &restarted,
+        "GET",
+        "/api/designer/snapshot",
+        Some(member()),
+        None,
+    )
+    .await;
+    assert_eq!(owner_status, StatusCode::BAD_REQUEST, "{owner_body}");
+    assert!(
+        owner_body.to_string().contains("HR_Payroll"),
+        "{owner_body}"
+    );
+    assert_eq!(member_status, StatusCode::BAD_REQUEST, "{member_body}");
+    assert_eq!(
+        member_body["error"], "The change refers to an app or artifact you cannot change",
+        "{member_body}"
+    );
+    assert!(
+        !member_body.to_string().contains("HR_Payroll"),
+        "{member_body}"
+    );
+    assert!(!member_body.to_string().contains("'hr'"), "{member_body}");
+}

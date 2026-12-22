@@ -63,10 +63,24 @@ fn store(state: &AppState) -> Arc<MetaStore> {
     state.meta.clone()
 }
 
-fn load_registry(state: &AppState, db: &Connection) -> ApiResult<Arc<Registry>> {
-    store(state)
-        .ensure_loaded(db)
-        .map_err(|errors| ApiError::invalid("metadata", errors[0].error.clone()))
+/// Loads the registry for this caller. A non-owner gets the same
+/// visibility-aware message as a refused change: a reason that names an app or
+/// artifact the caller cannot see is replaced, so the name never leaks.
+fn load_registry(state: &AppState, db: &Connection, caller: &Caller) -> ApiResult<Arc<Registry>> {
+    store(state).ensure_loaded(db).map_err(|errors| {
+        let reason = errors
+            .first()
+            .map(|item| item.error.clone())
+            .unwrap_or_else(|| "Invalid metadata".into());
+        let message = if caller.is_owner {
+            reason
+        } else {
+            let stored = store(state).load(db).unwrap_or_default();
+            let visible = visible_strings(state, db, caller, &stored, &[]);
+            caller_visible_message(&reason, &visible)
+        };
+        ApiError::invalid("metadata", message)
+    })
 }
 
 fn grant_for(db: &Connection, account_id: i64, app: &str, owner: bool) -> AppGrant {
@@ -565,7 +579,7 @@ async fn list_artifacts(
     let db_state = state.clone();
     state
         .db(move |db| {
-            let registry = load_registry(&db_state, db)?;
+            let registry = load_registry(&db_state, db, &caller)?;
             let read = designer_read(&db_state, db, &caller, &registry)?;
             let stored = store(&db_state).load(db)?;
             let mut rows: Vec<Value> = stored
@@ -721,7 +735,7 @@ async fn catalog(
     let db_state = state.clone();
     state
         .db(move |db| {
-            let registry = load_registry(&db_state, db)?;
+            let registry = load_registry(&db_state, db, &caller)?;
             let read = designer_read(&db_state, db, &caller, &registry)?;
             if let Some(app) = &query.app
                 && !read.can_customize(app)
@@ -798,7 +812,7 @@ async fn customization(
     let db_state = state.clone();
     state
         .db(move |db| {
-            let registry = load_registry(&db_state, db)?;
+            let registry = load_registry(&db_state, db, &caller)?;
             let read = designer_read(&db_state, db, &caller, &registry)?;
             let mut lookup = registry.resolve_lookup(
                 &kind,
@@ -899,7 +913,7 @@ async fn capabilities(State(state): State<AppState>, caller: Caller) -> ApiResul
     let db_state = state.clone();
     state
         .db(move |db| {
-            let registry = load_registry(&db_state, db)?;
+            let registry = load_registry(&db_state, db, &caller)?;
             let read = designer_read(&db_state, db, &caller, &registry)?;
             let stored = store(&db_state).load(db)?;
             let schema: Value = serde_json::from_str(include_str!(
@@ -925,7 +939,7 @@ async fn translation_diag(State(state): State<AppState>, caller: Caller) -> ApiR
     let db_state = state.clone();
     state
         .db(move |db| {
-            let registry = load_registry(&db_state, db)?;
+            let registry = load_registry(&db_state, db, &caller)?;
             let read = designer_read(&db_state, db, &caller, &registry)?;
             let diagnostics: Vec<_> = translation_diagnostics(&registry)
                 .into_iter()
@@ -972,7 +986,13 @@ async fn validate_report(
             if let Some(item) = error
                 && let Some(list) = reported.as_array_mut()
             {
-                list.push(json!({ "path": "/", "code": "metadata", "message": item.error, "severity": "error" }));
+                let message = if caller.is_owner {
+                    item.error.clone()
+                } else {
+                    let visible = visible_strings(&db_state, db, &caller, &candidates, &[]);
+                    caller_visible_message(&item.error, &visible)
+                };
+                list.push(json!({ "path": "/", "code": "metadata", "message": message, "severity": "error" }));
             }
             let layout_invalid = layout.iter().any(|item| item.severity == "error");
             Ok(Json(json!({
@@ -997,7 +1017,7 @@ async fn snapshot(
     let db_state = state.clone();
     state
         .db(move |db| {
-            let registry = load_registry(&db_state, db)?;
+            let registry = load_registry(&db_state, db, &caller)?;
             let read = designer_read(&db_state, db, &caller, &registry)?;
             let stored = store(&db_state).load(db)?;
             let artifacts: Vec<Value> = stored
@@ -1031,7 +1051,7 @@ async fn validate_change_set(
             require_designer(&db_state, db, &caller)?;
             let stored = store(&db_state).load(db)?;
             let allow_scripts = body.get("source").and_then(Value::as_str) == Some("designer");
-            let registry = load_registry(&db_state, db)?;
+            let registry = load_registry(&db_state, db, &caller)?;
             let read = designer_read(&db_state, db, &caller, &registry)?;
             if let Some(operations) = body.get("operations").and_then(Value::as_array) {
                 for operation in operations {
@@ -1118,7 +1138,7 @@ async fn apply_change_set(
                 ));
             }
             let stored = store(&db_state).load(db)?;
-            let registry = load_registry(&db_state, db)?;
+            let registry = load_registry(&db_state, db, &caller)?;
             let read = designer_read(&db_state, db, &caller, &registry)?;
             let stale = || {
                 ApiError::conflict(
