@@ -324,6 +324,56 @@ async fn change_set_conflicts_outside_the_callers_apps_look_like_refusals() {
 }
 
 #[tokio::test]
+async fn create_conflicts_outside_the_callers_apps_look_like_refusals() {
+    let h = harness();
+    seed_two_apps(&h).await;
+    // Shares the SALES_ prefix with sales, so the name is valid for both.
+    for artifact in [
+        json!({"kind":"app","name":"sales.ext","models":[{"name":"Custom","layer":"CUS"}]}),
+        json!({"kind":"table","name":"SALES_Ext_Table","app":"sales.ext","model":"Custom","layer":"CUS","fields":[{"name":"x","type":"string"}]}),
+    ] {
+        let (status, body) = send(
+            &h.app,
+            "POST",
+            "/api/designer/artifacts",
+            owner(),
+            Some(artifact),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+    let probes = [
+        // Exists in sales.ext, which sales may not design.
+        json!({"kind":"table","name":"SALES_Ext_Table","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"x","type":"string"}]}),
+        // Missing, in an app sales may not design.
+        json!({"kind":"table","name":"SALES_Missing","app":"sales.ext","model":"Custom","layer":"CUS","fields":[{"name":"x","type":"string"}]}),
+        // Exists in sales.ext under another kind.
+        json!({"kind":"function","name":"SALES_Ext_Table","app":"sales","model":"Custom","layer":"CUS","label":"Fn","code":"return 1;"}),
+        // Exists in sales.ext, in sales.ext.
+        json!({"kind":"table","name":"SALES_Ext_Table","app":"sales.ext","model":"Custom","layer":"CUS","fields":[{"name":"x","type":"string"}]}),
+    ];
+    let mut answers = Vec::new();
+    for body in probes {
+        answers.push(
+            send(
+                &h.app,
+                "POST",
+                "/api/designer/artifacts",
+                customizer(),
+                Some(body),
+            )
+            .await,
+        );
+    }
+    for (status, body) in &answers {
+        assert_eq!(*status, StatusCode::FORBIDDEN, "{body}");
+    }
+    assert_eq!(answers[0], answers[1]);
+    assert_eq!(answers[0], answers[2]);
+    assert_eq!(answers[0], answers[3]);
+}
+
+#[tokio::test]
 async fn customization_warnings_are_scoped_to_customized_apps() {
     let h = harness();
     seed_two_apps(&h).await;

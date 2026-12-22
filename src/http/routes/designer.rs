@@ -374,44 +374,7 @@ fn assert_change_operation(
         assert_placement(artifact)?;
     }
     let target_app = artifact.map(artifact_app);
-    // Name conflicts are compared only after the caller has been checked against
-    // the apps involved. A conflict the caller may not see is refused exactly
-    // like a missing or forbidden target.
-    let conflicts: Vec<&Value> = stored
-        .iter()
-        .filter(|item| {
-            item.get("name").and_then(Value::as_str) == Some(name)
-                && (item.get("kind").and_then(Value::as_str) != Some(kind)
-                    || (upsert
-                        && target_app
-                            .as_deref()
-                            .is_some_and(|app| artifact_app(item) != app)))
-        })
-        .collect();
-    if !caller.is_owner
-        && conflicts
-            .iter()
-            .any(|item| !may_design(state, db, caller, &artifact_app(item)))
-    {
-        return Err(refusal(db, caller, target_app.as_deref()));
-    }
-    if conflicts
-        .iter()
-        .any(|item| item.get("kind").and_then(Value::as_str) != Some(kind))
-    {
-        return Err(ApiError::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "kind",
-            format!("Artifact '{name}' cannot change kind"),
-        ));
-    }
-    if upsert && !conflicts.is_empty() {
-        return Err(ApiError::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "app",
-            format!("Artifact '{name}' cannot move across apps"),
-        ));
-    }
+    assert_name_conflicts(state, db, caller, kind, name, target_app.as_deref(), stored)?;
     if let Some(artifact) = artifact {
         let existing = stored.iter().find(|item| {
             item.get("kind").and_then(Value::as_str) == Some(kind)
@@ -461,6 +424,54 @@ fn assert_change_operation(
         .map(|item| artifact_app(item))
         .unwrap_or_default();
     require_design(state, db, caller, &app, false)
+}
+
+/// Name conflicts for one write. A name used by another kind, or by another app
+/// for the same kind, is refused. When the conflicting artifact is in an app the
+/// caller may not design, the answer is the same refusal as a missing target,
+/// so it does not show that the name exists.
+fn assert_name_conflicts(
+    state: &AppState,
+    db: &Connection,
+    caller: &Caller,
+    kind: &str,
+    name: &str,
+    target_app: Option<&str>,
+    stored: &[Value],
+) -> ApiResult<()> {
+    let conflicts: Vec<&Value> = stored
+        .iter()
+        .filter(|item| {
+            item.get("name").and_then(Value::as_str) == Some(name)
+                && (item.get("kind").and_then(Value::as_str) != Some(kind)
+                    || target_app.is_some_and(|app| artifact_app(item) != app))
+        })
+        .collect();
+    if !caller.is_owner
+        && conflicts
+            .iter()
+            .any(|item| !may_design(state, db, caller, &artifact_app(item)))
+    {
+        return Err(refusal(db, caller, target_app));
+    }
+    if conflicts
+        .iter()
+        .any(|item| item.get("kind").and_then(Value::as_str) != Some(kind))
+    {
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "kind",
+            format!("Artifact '{name}' cannot change kind"),
+        ));
+    }
+    if target_app.is_some() && !conflicts.is_empty() {
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "app",
+            format!("Artifact '{name}' cannot move across apps"),
+        ));
+    }
+    Ok(())
 }
 
 fn assert_licensed_models(previous: Option<&Value>, next: &Value) -> ApiResult<()> {
@@ -1168,6 +1179,15 @@ async fn create_artifact(
                 ));
             }
             let stored = store(&db_state).load(db)?;
+            assert_name_conflicts(
+                &db_state,
+                db,
+                &caller,
+                &kind,
+                &name,
+                Some(&artifact_app(&artifact)),
+                &stored,
+            )?;
             if stored.iter().any(|item| same_identity(item, &artifact)) {
                 return Err(ApiError::conflict(
                     "exists",
@@ -1244,27 +1264,15 @@ async fn upsert_artifact(
                     .into_response());
             }
             let stored = store(&db_state).load(db)?;
-            if stored.iter().any(|item| {
-                item.get("name").and_then(Value::as_str) == Some(name.as_str())
-                    && item.get("kind").and_then(Value::as_str) != Some(kind.as_str())
-            }) {
-                return Err(ApiError::new(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "kind",
-                    format!("Artifact '{name}' cannot change kind"),
-                ));
-            }
-            if stored.iter().any(|item| {
-                item.get("kind").and_then(Value::as_str) == Some(kind.as_str())
-                    && item.get("name").and_then(Value::as_str) == Some(name.as_str())
-                    && artifact_app(item) != artifact_app(&artifact)
-            }) {
-                return Err(ApiError::new(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "app",
-                    format!("Artifact '{name}' cannot move across apps"),
-                ));
-            }
+            assert_name_conflicts(
+                &db_state,
+                db,
+                &caller,
+                &kind,
+                &name,
+                Some(&artifact_app(&artifact)),
+                &stored,
+            )?;
             let matches: Vec<&Value> = stored
                 .iter()
                 .filter(|item| {

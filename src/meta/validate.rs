@@ -260,11 +260,9 @@ fn build_registry_inner(artifacts: &[Value]) -> (Registry, Vec<RegistryError>) {
                         kind_of(&artifact),
                         name_of(&artifact),
                         format!(
-                            "{} '{}' cannot be shared by different apps ('{}' and '{}')",
+                            "{} '{}' cannot be shared by different apps",
                             kind_of(&artifact),
                             name_of(&artifact),
-                            existing_app,
-                            app
                         ),
                     ));
                     continue;
