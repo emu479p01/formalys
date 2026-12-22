@@ -244,6 +244,51 @@ const ASSETS: &[Asset] = &[
         content_type: JS,
         body: include_bytes!("../../../web/report/designer.js"),
     },
+    Asset {
+        path: "work/work.css",
+        content_type: CSS,
+        body: include_bytes!("../../../web/work/work.css"),
+    },
+    Asset {
+        path: "work/format.js",
+        content_type: JS,
+        body: include_bytes!("../../../web/work/format.js"),
+    },
+    Asset {
+        path: "work/logic.js",
+        content_type: JS,
+        body: include_bytes!("../../../web/work/logic.js"),
+    },
+    Asset {
+        path: "work/formRenderer.js",
+        content_type: JS,
+        body: include_bytes!("../../../web/work/formRenderer.js"),
+    },
+    Asset {
+        path: "work/lineGrid.js",
+        content_type: JS,
+        body: include_bytes!("../../../web/work/lineGrid.js"),
+    },
+    Asset {
+        path: "work/part2.js",
+        content_type: JS,
+        body: include_bytes!("../../../web/work/part2.js"),
+    },
+    Asset {
+        path: "work/listPage.js",
+        content_type: JS,
+        body: include_bytes!("../../../web/work/listPage.js"),
+    },
+    Asset {
+        path: "work/formPage.js",
+        content_type: JS,
+        body: include_bytes!("../../../web/work/formPage.js"),
+    },
+    Asset {
+        path: "work/work.js",
+        content_type: JS,
+        body: include_bytes!("../../../web/work/work.js"),
+    },
 ];
 
 pub fn router() -> Router<AppState> {
