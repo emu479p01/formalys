@@ -46,6 +46,13 @@ pub fn declared_routes() -> &'static [RouteDecl] {
 }
 
 const ROUTES: &[RouteDecl] = &[
+    // Signed updates through the host runner.
+    built("GET", "/api/updates", AccessClass::Owner),
+    built("POST", "/api/updates/check", AccessClass::Owner),
+    built("POST", "/api/updates/fetch", AccessClass::Owner),
+    built("POST", "/api/updates/upload", AccessClass::Owner),
+    built("POST", "/api/updates/apply", AccessClass::Owner),
+    built("POST", "/api/updates/rollback", AccessClass::Owner),
     built(
         "GET",
         "/api/designer/packages/app/{app}/export",

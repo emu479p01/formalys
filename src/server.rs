@@ -60,6 +60,7 @@ struct InitArgs {
     origin: String,
     owner_email: String,
     password_file: Option<PathBuf>,
+    password_stdin: bool,
     setup_code: bool,
 }
 
@@ -81,8 +82,12 @@ fn init(args: &[String]) -> Result<String, (u8, String)> {
             ),
         ));
     }
-    let password_hash = if let Some(path) = &parsed.password_file {
-        let password = read_secret_file(path)?;
+    let password = match &parsed.password_file {
+        Some(path) => Some(read_secret_file(path)?),
+        None if parsed.password_stdin => Some(read_secret(std::io::stdin().lock())?),
+        None => None,
+    };
+    let password_hash = if let Some(password) = password {
         if !password_ok(&password) {
             return Err((1, "password must be at least 12 characters".into()));
         }
@@ -176,6 +181,7 @@ fn parse_init(args: &[String]) -> Result<InitArgs, (u8, String)> {
     let mut owner_email = None;
     let mut password_file = None;
     let mut setup_code = false;
+    let mut password_stdin = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -186,6 +192,11 @@ fn parse_init(args: &[String]) -> Result<InitArgs, (u8, String)> {
             "--owner-email" => owner_email = Some(need(args, i, "--owner-email")?.to_string()),
             "--password-file" => {
                 password_file = Some(PathBuf::from(need(args, i, "--password-file")?))
+            }
+            "--password-stdin" => {
+                password_stdin = true;
+                i += 1;
+                continue;
             }
             "--setup-code" => {
                 setup_code = true;
@@ -222,7 +233,7 @@ fn parse_init(args: &[String]) -> Result<InitArgs, (u8, String)> {
     }
     let owner_email =
         normalize_email(&owner_email).ok_or((2, "invalid setting --owner-email".into()))?;
-    if password_file.is_some() == setup_code {
+    if u8::from(password_file.is_some()) + u8::from(password_stdin) + u8::from(setup_code) != 1 {
         return Err((2, "missing setting --password-file or --setup-code".into()));
     }
     Ok(InitArgs {
@@ -232,6 +243,7 @@ fn parse_init(args: &[String]) -> Result<InitArgs, (u8, String)> {
         origin,
         owner_email,
         password_file,
+        password_stdin,
         setup_code,
     })
 }
@@ -545,6 +557,7 @@ async fn serve(args: &[String]) -> Result<(), (u8, String)> {
     ))?;
     let _lock = acquire_lock(&dir, false)?;
     let state = load_app(&dir).map_err(|e| (1, e))?;
+    let router = gated_router(&state)?;
     let config = axum_server::tls_rustls::RustlsConfig::from_pem_file(&cert, &key)
         .await
         .map_err(|_| (1, "could not load TLS certificate and key".into()))?;
@@ -557,13 +570,87 @@ async fn serve(args: &[String]) -> Result<(), (u8, String)> {
     axum_server::tls_rustls::bind_rustls(addr, config)
         .first_request_timeout(Duration::from_secs(10))
         .serve(
-            app::build(state)
+            router
                 .layer(Extension(trust))
                 .into_make_service_with_connect_info::<std::net::SocketAddr>(),
         )
         .await
         .map_err(|_| (1, "HTTPS server failed".into()))?;
     Ok(())
+}
+
+// The runner arms the gate, confirms readiness, then durably selects this
+// release before allowing application traffic.
+fn gated_router(state: &AppState) -> Result<axum::Router, (u8, String)> {
+    let router = app::build(state.clone());
+    let Some(value) = std::env::var_os("FORMALYS_ACTIVATION_FD") else {
+        return Ok(router);
+    };
+    #[cfg(unix)]
+    {
+        use std::os::fd::FromRawFd;
+        use std::sync::{Arc, atomic::AtomicU8};
+        let fd = value
+            .to_str()
+            .and_then(|value| value.parse::<i32>().ok())
+            .filter(|fd| *fd >= 3)
+            .ok_or((2, "invalid activation descriptor".into()))?;
+        // The runner transfers ownership of the read end of its activation pipe.
+        let mut pipe = unsafe { File::from_raw_fd(fd) };
+        let phase = Arc::new(AtomicU8::new(0));
+        let signal = Arc::clone(&phase);
+        std::thread::spawn(move || {
+            use std::sync::atomic::Ordering;
+            for (byte, phase) in [(b'A', 1), (b'B', 2)] {
+                let mut received = [0];
+                if pipe.read_exact(&mut received).is_err() || received[0] != byte {
+                    std::process::exit(3);
+                }
+                signal.store(phase, Ordering::Release);
+            }
+        });
+        Ok(router.layer(axum::middleware::from_fn(
+            move |request: axum::extract::Request, next: axum::middleware::Next| {
+                let phase = Arc::clone(&phase);
+                async move {
+                    gated_request(
+                        phase.load(std::sync::atomic::Ordering::Acquire),
+                        request,
+                        next,
+                    )
+                    .await
+                }
+            },
+        )))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = value;
+        Err((
+            2,
+            "activation descriptor is unsupported on this platform".into(),
+        ))
+    }
+}
+
+#[cfg(unix)]
+async fn gated_request(
+    phase: u8,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::{
+        http::{Method, StatusCode},
+        response::IntoResponse,
+    };
+    if phase == 2 {
+        next.run(request).await
+    } else if request.method() == Method::GET && request.uri().path() == "/api/health" {
+        axum::Json(json!({"ok": true, "activation": if phase == 1 { "armed" } else { "trial" }}))
+            .into_response()
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE.into_response()
+    }
 }
 
 pub fn load_app(dir: &Path) -> Result<AppState, String> {
@@ -709,15 +796,43 @@ fn read_secret_file(path: &Path) -> Result<String, (u8, String)> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW);
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     let file = options
         .open(path)
         .map_err(|_| (1, "could not read secret file".into()))?;
+    let metadata = file
+        .metadata()
+        .map_err(|_| (1, "could not read secret file".into()))?;
+    if !metadata.is_file() {
+        return Err((1, "secret file must be a regular file".into()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        unsafe extern "C" {
+            fn geteuid() -> u32;
+        }
+        // geteuid has no preconditions.
+        if metadata.uid() != unsafe { geteuid() } || metadata.mode() & 0o077 != 0 {
+            return Err((
+                1,
+                "secret file must be private and owned by the service user".into(),
+            ));
+        }
+    }
+    read_secret(file)
+}
+
+fn read_secret(reader: impl Read) -> Result<String, (u8, String)> {
     let mut buf = String::new();
-    file.take(4096)
+    reader
+        .take(4097)
         .read_to_string(&mut buf)
         .map_err(|_| (1, "could not read secret file".into()))?;
+    if buf.len() > 4096 {
+        return Err((1, "secret exceeds size limit".into()));
+    }
     let value = buf.trim_end_matches(['\n', '\r']).to_string();
     if value.is_empty() {
         return Err((1, "secret file is empty".into()));

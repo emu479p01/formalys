@@ -75,13 +75,6 @@ type Shared = Arc<Runtime>;
 const COOKIE: &str = "__Host-formalys";
 const MAX_BODY: usize = formalys::http::limits::SMALL_JSON;
 pub const WEB_SCHEMA_VERSION: u32 = 10;
-pub fn about_json() -> String {
-    format!(
-        r#"{{"version":"{}","schema":{},"gate":1}}"#,
-        env!("CARGO_PKG_VERSION"),
-        WEB_SCHEMA_VERSION
-    )
-}
 const USAGE: &str = "formalys-web COMMAND DB INSTANCE DEV|UAT|PROD https://HOST[:PORT] [ARGS...]
   init
   issue USER designer|viewer|app-admin APP

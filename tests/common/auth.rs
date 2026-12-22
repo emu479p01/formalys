@@ -47,6 +47,27 @@ pub fn run_cmd(args: &[&str]) -> Result<String, String> {
     server::command(&owned).map_err(|e| e.1)
 }
 
+/// Writes a password fixture with owner-only mode, as the server requires of
+/// secret files (`read_secret_file` refuses any group or world bits).
+#[cfg(unix)]
+pub fn write_secret(path: &Path, value: &str) {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)
+        .unwrap();
+    file.write_all(format!("{value}\n").as_bytes()).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(
+        fs::metadata(path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}
+
+#[cfg(not(unix))]
 pub fn write_secret(path: &Path, value: &str) {
     fs::write(path, format!("{value}\n")).unwrap();
 }

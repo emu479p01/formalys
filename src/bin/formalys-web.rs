@@ -1,3 +1,4 @@
+#[cfg(debug_assertions)]
 #[path = "../web/mod.rs"]
 mod web;
 
@@ -20,7 +21,7 @@ async fn run_server() -> std::process::ExitCode {
         .collect::<Option<Vec<_>>>();
     let args = args.unwrap_or_default();
     if args == ["--about"] {
-        println!("{}", web::about_json());
+        println!("{}", about_json());
         return std::process::ExitCode::SUCCESS;
     }
     if args == ["--update-protocol"] {
@@ -36,15 +37,32 @@ async fn run_server() -> std::process::ExitCode {
             }
         };
     }
-    match web::run(&args).await {
-        Ok(()) => std::process::ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("{}", e.1);
-            if e.1.starts_with("FORMALYS_ACTIVATION_FD") {
-                std::process::ExitCode::from(2)
-            } else {
-                std::process::ExitCode::FAILURE
+    #[cfg(debug_assertions)]
+    {
+        match web::run(&args).await {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{}", e.1);
+                if e.1.starts_with("FORMALYS_ACTIVATION_FD") {
+                    std::process::ExitCode::from(2)
+                } else {
+                    std::process::ExitCode::FAILURE
+                }
             }
         }
     }
+
+    #[cfg(not(debug_assertions))]
+    {
+        eprintln!("usage: formalys-web --about | --update-protocol | instance ...");
+        std::process::ExitCode::from(2)
+    }
+}
+
+fn about_json() -> String {
+    // Schema comes from the 1.0 library. A version override is test-only:
+    // packaging and signing refuse to run while FORMALYS_BUILD_VERSION is set.
+    let version = option_env!("FORMALYS_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
+    let schema = formalys::schema::VERSION;
+    format!(r#"{{"version":"{version}","schema":{schema},"gate":1}}"#)
 }

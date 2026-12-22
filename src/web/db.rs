@@ -124,7 +124,7 @@ pub fn open_readonly(path: &Path, c: &Context) -> Result<Connection> {
         return Err(Error(400, "web database identity mismatch"));
     }
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if !matches!(version, 9 | 10) {
+    if version != 9 && version != i64::from(super::WEB_SCHEMA_VERSION) {
         return Err(Error(400, "unsupported web schema version"));
     }
     Ok(db)
