@@ -22,7 +22,9 @@ cleanup() {
   for project in "${projects[@]}"; do
     if (( rc != 0 )); then
       docker compose --project-directory "$project" --env-file "$project/.env" \
-        -f "$project/compose.yaml" -f "$project/compose.override.yaml" logs --no-color >"$work/failure.log" 2>&1 || true
+        -f "$project/compose.yaml" -f "$project/compose.override.yaml" logs --no-color --tail 80 >&2 || true
+      docker compose --project-directory "$project" --env-file "$project/.env" \
+        -f "$project/compose.yaml" -f "$project/compose.override.yaml" ps --all >&2 || true
     fi
     docker compose --project-directory "$project" --env-file "$project/.env" \
       -f "$project/compose.yaml" -f "$project/compose.override.yaml" down --volumes --remove-orphans >/dev/null 2>&1 || true
@@ -38,7 +40,7 @@ mapfile -t compose_files < <(find "$work/extract" -type f -name compose.yaml)
 [[ ${#compose_files[@]} == 1 ]] || p2_die "packaged kit must have one compose.yaml"
 kit=$(dirname "${compose_files[0]}")
 password='temporary-test-owner-password'
-printf '%s\n' "$password" >"$work/password"
+printf '%s\n' "$password" >"$work/owner-password-test"
 
 compose() {
   docker compose --project-directory "$project" --env-file "$project/.env" \
@@ -64,13 +66,13 @@ SETTINGS
   projects+=("$project")
   if [[ $credential == password ]]; then
     compose build formalys
-    docker run --rm --user 0 --entrypoint chown -v "$work/password:/fixture" "$image" 10001:10001 /fixture
+    docker run --rm --user 0 --entrypoint chown -v "$work/owner-password-test:/fixture" "$image" 10001:10001 /fixture
     printf 'FORMALYS_PASSWORD_FILE=/run/test-owner-password\n' >>"$project/.env"
     cat >"$project/compose.override.yaml" <<MOUNT
 services:
   formalys:
     volumes:
-      - "$work/password:/run/test-owner-password:ro"
+      - "$work/owner-password-test:/run/test-owner-password:ro"
 MOUNT
   else
     printf 'FORMALYS_SETUP_CODE=1\n' >>"$project/.env"
