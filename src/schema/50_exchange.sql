@@ -69,3 +69,34 @@ CREATE TABLE FW_DataPreview (
     expiresAt INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX FW_DataPreview_expires ON FW_DataPreview(expiresAt);
+
+-- Archive policy per entity, and the archive catalogue in the main database.
+CREATE TABLE FW_ArchivePolicy (
+    entityName TEXT PRIMARY KEY,
+    enabled INTEGER NOT NULL CHECK(enabled IN (0, 1)),
+    businessDateField TEXT NOT NULL,
+    ageDays INTEGER NOT NULL CHECK(ageDays >= 0),
+    batchSize INTEGER NOT NULL CHECK(batchSize BETWEEN 1 AND 10000),
+    includeAttachments INTEGER NOT NULL CHECK(includeAttachments IN (0, 1)),
+    schedule TEXT NOT NULL CHECK(schedule IN ('daily', 'weekly')),
+    weekday INTEGER NOT NULL CHECK(weekday BETWEEN 0 AND 6),
+    timezone TEXT NOT NULL,
+    lastRunAt INTEGER,
+    createdAt INTEGER NOT NULL DEFAULT(unixepoch()),
+    createdBy TEXT NOT NULL,
+    modifiedAt INTEGER NOT NULL DEFAULT(unixepoch()),
+    modifiedBy TEXT NOT NULL
+) STRICT;
+CREATE TABLE FW_ArchiveDocument (
+    archiveId TEXT PRIMARY KEY CHECK(length(archiveId) = 32),
+    entityName TEXT NOT NULL,
+    businessKey TEXT NOT NULL,
+    businessDate TEXT,
+    payloadPath TEXT NOT NULL UNIQUE,
+    checksum TEXT NOT NULL CHECK(length(checksum) = 64),
+    bytes INTEGER NOT NULL CHECK(bytes >= 0),
+    createdAt INTEGER NOT NULL,
+    createdBy TEXT NOT NULL,
+    restoredAt INTEGER
+) STRICT;
+CREATE INDEX FW_ArchiveDocument_entity ON FW_ArchiveDocument(entityName, businessDate);

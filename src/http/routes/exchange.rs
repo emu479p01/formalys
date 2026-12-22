@@ -55,6 +55,28 @@ pub fn router() -> Router<AppState> {
             post(app_data_replace),
         )
         .route("/api/system/app-data/{app}", delete(app_data_delete))
+        .route("/api/system/archive/policies", get(archive_policies))
+        .route("/api/system/data-jobs", get(data_jobs))
+        .route(
+            "/api/system/archive/policies/{entity}",
+            axum::routing::put(put_policy).delete(delete_policy),
+        )
+        .route("/api/system/archive/{entity}/preview", get(policy_preview))
+        .route("/api/system/archive/{entity}/run", post(run_policy))
+        .route("/api/system/archive/documents", get(archive_documents))
+        .route(
+            "/api/system/archive/documents/{archiveId}",
+            get(archive_document),
+        )
+        .route(
+            "/api/system/archive/documents/{archiveId}/files/{attachmentId}",
+            get(archive_document_file),
+        )
+        .route(
+            "/api/system/archive/documents/{archiveId}/restore",
+            post(restore_document),
+        )
+        .route("/api/system/storage", get(storage_report))
         .route(
             "/api/data/{table}/import/preview",
             post(import_preview).layer(DefaultBodyLimit::max(IMPORT_BODY_LIMIT)),
@@ -182,7 +204,7 @@ async fn upload_file(
     State(state): State<AppState>,
     caller: Caller,
     Path((table, id)): Path<(String, String)>,
-    mut multipart: Multipart,
+    multipart: Result<Multipart, axum::extract::multipart::MultipartRejection>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let (table, id) = parent_of(table, id)?;
     let actor = caller.email.clone();
@@ -194,6 +216,8 @@ async fn upload_file(
     let root = files::root(&state.instance.state_dir);
     let tmp_dir = files::tmp_dir(&root);
     std::fs::create_dir_all(&tmp_dir).map_err(|_| ApiError::internal())?;
+    let mut multipart =
+        multipart.map_err(|_| ApiError::invalid("multipart", "The upload could not be read"))?;
     let staged = stage_upload(&mut multipart, &tmp_dir)
         .await
         .map_err(upload_error)?;
@@ -344,6 +368,11 @@ async fn add_note(
     body: Option<Json<Value>>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let (table, id) = parent_of(table, id)?;
+    let check_table = table.clone();
+    with_engine(&state, caller.clone(), move |engine, _| {
+        files::ensure_parent(engine, &check_table, id, true)
+    })
+    .await?;
     let body = body.map(|Json(value)| value).unwrap_or(json!({}));
     let text = body
         .get("text")
@@ -389,6 +418,11 @@ async fn add_url(
     body: Option<Json<Value>>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let (table, id) = parent_of(table, id)?;
+    let check_table = table.clone();
+    with_engine(&state, caller.clone(), move |engine, _| {
+        files::ensure_parent(engine, &check_table, id, true)
+    })
+    .await?;
     let body = body.map(|Json(value)| value).unwrap_or(json!({}));
     let raw = body.get("url").and_then(Value::as_str).unwrap_or("");
     let parsed = url::Url::parse(raw)
@@ -772,9 +806,11 @@ async fn import_preview(
     State(state): State<AppState>,
     caller: Caller,
     Path(table): Path<String>,
-    mut multipart: Multipart,
+    multipart: Result<Multipart, axum::extract::multipart::MultipartRejection>,
 ) -> ApiResult<Json<Value>> {
     check_import_access(&state, caller.clone(), table.clone()).await?;
+    let mut multipart =
+        multipart.map_err(|_| ApiError::invalid("multipart", "The upload could not be read"))?;
     let upload = read_upload(&mut multipart).await?;
     if upload.bytes.is_empty() {
         return Err(ApiError::invalid("missing_file", "No file uploaded"));
@@ -817,8 +853,11 @@ async fn import_commit(
     State(state): State<AppState>,
     caller: Caller,
     Path(table): Path<String>,
-    mut multipart: Multipart,
+    multipart: Result<Multipart, axum::extract::multipart::MultipartRejection>,
 ) -> ApiResult<Json<Value>> {
+    check_import_access(&state, caller.clone(), table.clone()).await?;
+    let mut multipart =
+        multipart.map_err(|_| ApiError::invalid("multipart", "The upload could not be read"))?;
     let mut upload = read_upload(&mut multipart).await?;
     let mapping: HashMap<String, String> = match upload.fields.get("mapping") {
         Some(text) if !text.is_empty() => serde_json::from_str::<Value>(text)
@@ -1297,7 +1336,7 @@ async fn entity_preview(
     State(state): State<AppState>,
     caller: Caller,
     Path(name): Path<String>,
-    mut multipart: Multipart,
+    multipart: Result<Multipart, axum::extract::multipart::MultipartRejection>,
 ) -> ApiResult<Json<Value>> {
     let check = name.clone();
     let def = with_engine(&state, caller.clone(), move |engine, _| {
@@ -1306,6 +1345,8 @@ async fn entity_preview(
         Ok(def)
     })
     .await?;
+    let mut multipart =
+        multipart.map_err(|_| ApiError::invalid("multipart", "The upload could not be read"))?;
     let upload = read_upload(&mut multipart).await?;
     if upload.bytes.is_empty() {
         return Err(ApiError::invalid("missing_file", "No file uploaded"));
@@ -1402,9 +1443,6 @@ async fn entity_commit(
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    if !files::valid_id(&preview_id) {
-        return Err(gone());
-    }
     let check = name.clone();
     let def = with_engine(&state, caller.clone(), move |engine, _| {
         let def = entity_of(engine, &check)?;
@@ -1412,6 +1450,9 @@ async fn entity_commit(
         Ok(def)
     })
     .await?;
+    if !files::valid_id(&preview_id) {
+        return Err(gone());
+    }
     let actor = caller.email.clone();
     let claim_id = preview_id.clone();
     let claim_name = name.clone();
@@ -1861,8 +1902,10 @@ async fn app_data_preview(
     State(state): State<AppState>,
     caller: Caller,
     Path(app): Path<String>,
-    mut multipart: Multipart,
+    multipart: Result<Multipart, axum::extract::multipart::MultipartRejection>,
 ) -> ApiResult<Json<Value>> {
+    let mut multipart =
+        multipart.map_err(|_| ApiError::invalid("multipart", "The upload could not be read"))?;
     let upload = read_upload_limited(
         &mut multipart,
         crate::data::appdata::MAX_PACKAGE_BYTES,
@@ -2012,4 +2055,566 @@ async fn app_data_delete(
             })))
         })
         .await
+}
+
+// ---- Archive, data jobs and storage (P7 part 5). Master Admin only (route class Owner). ----
+
+/// Entities with a run in progress in this process.
+static ARCHIVE_RUNNING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// The scheduler starts once per process, on the first archive or job request.
+static SCHEDULER: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+
+/// Starts the hourly scheduler in this process. It runs due policies and marks
+/// archive jobs left running by an earlier process as failed. No second process is used.
+fn ensure_scheduler(state: &AppState) {
+    SCHEDULER.get_or_init(|| {
+        let scheduled = state.clone();
+        tokio::spawn(async move {
+            let _ = scheduled
+                .db(|db| xch::recover_jobs(db).map_err(map_error))
+                .await;
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(60 * 60)).await;
+                scheduled_pass(&scheduled).await;
+            }
+        });
+    });
+}
+
+async fn scheduled_pass(state: &AppState) {
+    let db_state = state.clone();
+    let now = files::now_secs();
+    let due = state
+        .db(move |db| {
+            let registry = app_data_registry(&db_state, db)?;
+            let names: Vec<String> = crate::data::archive::list_policies(db)
+                .map_err(map_error)?
+                .iter()
+                .filter_map(|row| {
+                    row.get("entityName")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+                .collect();
+            let mut out = Vec::new();
+            for name in names {
+                let loaded = crate::data::archive::load_policy(db, &name).map_err(map_error)?;
+                if let Some((policy, last)) =
+                    loaded.filter(|_| registry.data_entity(&name).is_some())
+                    && crate::data::archive::run_due(&policy, last, now)
+                {
+                    out.push(name);
+                }
+            }
+            Ok(out)
+        })
+        .await
+        .unwrap_or_default();
+    for entity in due {
+        let _ = run_entity(state, &entity, "archive-scheduler").await;
+    }
+}
+
+fn archive_entity_check(registry: &crate::meta::Registry, name: &str) -> ApiResult<()> {
+    let meta = registry.data_entity(name).ok_or_else(|| {
+        ApiError::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            format!("Unknown data entity '{name}'"),
+        )
+    })?;
+    if meta.archive_eligible != Some(true) {
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid",
+            format!("Data Entity '{name}' is not eligible for archive"),
+        ));
+    }
+    Ok(())
+}
+
+async fn archive_policies(
+    State(state): State<AppState>,
+    _caller: Caller,
+) -> ApiResult<Json<Value>> {
+    ensure_scheduler(&state);
+    let db_state = state.clone();
+    state
+        .db(move |db| {
+            let registry = app_data_registry(&db_state, db)?;
+            let eligible: Vec<Value> = registry
+                .all_data_entities()
+                .into_iter()
+                .filter(|entity| entity.archive_eligible == Some(true))
+                .map(|entity| {
+                    json!({
+                        "name": entity.name,
+                        "label": entity.label,
+                        "businessDateField": entity.business_date_field,
+                    })
+                })
+                .collect();
+            let policies = crate::data::archive::list_policies(db).map_err(map_error)?;
+            Ok(Json(
+                json!({"eligibleEntities": eligible, "policies": policies}),
+            ))
+        })
+        .await
+}
+
+async fn data_jobs(
+    State(state): State<AppState>,
+    _caller: Caller,
+    Query(params): Query<HashMap<String, String>>,
+) -> ApiResult<Json<Value>> {
+    ensure_scheduler(&state);
+    let kind = params.get("type").cloned();
+    let limit = params
+        .get("limit")
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| value.is_finite())
+        .map(|value| value.trunc() as i64)
+        .unwrap_or(100)
+        .clamp(1, 500);
+    state
+        .db(move |db| {
+            let mut stmt = db
+                .prepare(
+                    "SELECT jobId, type, entityName, status, requestedBy, summaryJson, error, createdAt, modifiedAt
+                     FROM FW_DataJob WHERE (?1 IS NULL OR type = ?1) ORDER BY createdAt DESC, jobId LIMIT ?2",
+                )
+                .map_err(|_| ApiError::internal())?;
+            let items = stmt
+                .query_map(rusqlite::params![kind, limit], |row| {
+                    let summary: Option<String> = row.get(5)?;
+                    Ok(json!({
+                        "jobId": row.get::<_, String>(0)?,
+                        "type": row.get::<_, String>(1)?,
+                        "entityName": row.get::<_, String>(2)?,
+                        "status": row.get::<_, String>(3)?,
+                        "requestedBy": row.get::<_, String>(4)?,
+                        "summaryJson": summary,
+                        "error": row.get::<_, Option<String>>(6)?,
+                        "createdAt": row.get::<_, i64>(7)?,
+                        "modifiedAt": row.get::<_, i64>(8)?,
+                    }))
+                })
+                .map_err(|_| ApiError::internal())?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|_| ApiError::internal())?;
+            Ok(Json(json!({"items": items})))
+        })
+        .await
+}
+
+async fn put_policy(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(entity): Path<String>,
+    Json(body): Json<Value>,
+) -> ApiResult<Json<Value>> {
+    ensure_scheduler(&state);
+    let actor = caller.email.clone();
+    let now = files::now_secs();
+    let db_state = state.clone();
+    state
+        .db(move |db| {
+            let registry = app_data_registry(&db_state, db)?;
+            archive_entity_check(&registry, &entity)?;
+            let policy = crate::data::archive::validate_policy(&registry, &entity, &body)
+                .map_err(map_error)?;
+            crate::data::archive::save_policy(db, &policy, &actor, now).map_err(map_error)?;
+            Ok(Json(json!({
+                "ok": true,
+                "entity": policy.entity,
+                "enabled": policy.enabled,
+                "businessDateField": policy.business_date_field,
+                "ageDays": policy.age_days,
+                "batchSize": policy.batch_size,
+                "includeAttachments": policy.include_attachments,
+                "schedule": policy.schedule,
+                "weekday": policy.weekday,
+                "timezone": policy.timezone,
+            })))
+        })
+        .await
+}
+
+async fn delete_policy(
+    State(state): State<AppState>,
+    _caller: Caller,
+    Path(entity): Path<String>,
+) -> ApiResult<Json<Value>> {
+    state
+        .db(move |db| {
+            db.execute(
+                "DELETE FROM FW_ArchivePolicy WHERE entityName = ?1",
+                [&entity],
+            )
+            .map_err(|_| ApiError::internal())?;
+            Ok(Json(json!({"ok": true})))
+        })
+        .await
+}
+
+async fn policy_preview(
+    State(state): State<AppState>,
+    _caller: Caller,
+    Path(entity): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let db_state = state.clone();
+    let now = files::now_secs();
+    state
+        .db(move |db| {
+            let registry = app_data_registry(&db_state, db)?;
+            archive_entity_check(&registry, &entity)?;
+            let (policy, _) = crate::data::archive::load_policy(db, &entity)
+                .map_err(map_error)?
+                .ok_or_else(|| {
+                    ApiError::conflict("conflict", "No archive policy exists for this entity")
+                })?;
+            let value = crate::data::archive::preview(db, &registry, &entity, &policy, now)
+                .map_err(map_error)?;
+            Ok(Json(value))
+        })
+        .await
+}
+
+async fn run_policy(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(entity): Path<String>,
+) -> ApiResult<Json<Value>> {
+    ensure_scheduler(&state);
+    let actor = caller.email.clone();
+    run_entity(&state, &entity, &actor).await.map(Json)
+}
+
+/// Releases the entity's run slot on drop, whatever the outcome.
+struct RunSlot(String);
+
+impl Drop for RunSlot {
+    fn drop(&mut self) {
+        if let Ok(mut running) = ARCHIVE_RUNNING.lock() {
+            running.retain(|name| name != &self.0);
+        }
+    }
+}
+
+/// One archive run for an entity: a single batch of the oldest eligible documents.
+/// Each document is archived in its own short transaction. Failures are collected.
+async fn run_entity(state: &AppState, entity: &str, actor: &str) -> ApiResult<Value> {
+    let claim = entity.to_string();
+    let who = actor.to_string();
+    let db_state = state.clone();
+    let now = files::now_secs();
+    // One run at a time per entity and per instance directory.
+    let slot_key = format!("{}::{entity}", state.instance.state_dir.display());
+    let (policy, job, ids) = state
+        .db(move |db| {
+            let registry = app_data_registry(&db_state, db)?;
+            archive_entity_check(&registry, &claim)?;
+            let policy = match crate::data::archive::load_policy(db, &claim).map_err(map_error)? {
+                Some((policy, _)) if policy.enabled => policy,
+                _ => {
+                    return Err(ApiError::conflict(
+                        "conflict",
+                        "An enabled archive policy is required",
+                    ));
+                }
+            };
+            {
+                let mut running = ARCHIVE_RUNNING.lock().map_err(|_| ApiError::internal())?;
+                if running.iter().any(|name| name == &slot_key) {
+                    return Err(ApiError::conflict(
+                        "conflict",
+                        "Archive already running for this entity",
+                    ));
+                }
+                running.push(slot_key.clone());
+            }
+            let slot = RunSlot(slot_key.clone());
+            let job = xch::start_job(db, "archive", &claim, &who).map_err(map_error)?;
+            let ids =
+                crate::data::archive::candidates(db, &registry, &policy, now).map_err(map_error)?;
+            std::mem::forget(slot);
+            Ok((policy, job, ids))
+        })
+        .await?;
+    // The slot is released when the run ends; the closure above forgot its guard on success.
+    let _release = RunSlot(format!("{}::{entity}", state.instance.state_dir.display()));
+    let (mut archived, mut skipped, mut failed) = (0_i64, 0_i64, 0_i64);
+    let mut errors: Vec<Value> = Vec::new();
+    for id in &ids {
+        let policy_copy = policy.clone();
+        let who = actor.to_string();
+        let state_dir = state.instance.state_dir.clone();
+        let id = *id;
+        let outcome = state
+            .db(move |db| {
+                crate::data::archive::archive_one(
+                    db,
+                    &state_dir,
+                    &policy_copy,
+                    id,
+                    &who,
+                    files::now_secs(),
+                )
+                .map_err(map_error)
+            })
+            .await;
+        match outcome {
+            Ok(crate::data::archive::Outcome::Archived) => archived += 1,
+            Ok(crate::data::archive::Outcome::Skipped) => skipped += 1,
+            Ok(crate::data::archive::Outcome::Failed(key, error)) => {
+                failed += 1;
+                errors.push(json!({"key": key, "error": error}));
+            }
+            Err(error) => {
+                failed += 1;
+                errors.push(json!({"key": id.to_string(), "error": error.message.clone()}));
+            }
+        }
+    }
+    let summary = json!({
+        "considered": ids.len(),
+        "archived": archived,
+        "skipped": skipped,
+        "failed": failed,
+        "errors": errors,
+    });
+    let finish_job = job.clone();
+    let finish_entity = entity.to_string();
+    let finish_summary = summary.clone();
+    state
+        .db(move |db| {
+            xch::finish_job(db, &finish_job, "completed", Some(&finish_summary), None)
+                .map_err(map_error)?;
+            db.execute(
+                "UPDATE FW_ArchivePolicy SET lastRunAt = ?2 WHERE entityName = ?1",
+                rusqlite::params![finish_entity, files::now_secs()],
+            )
+            .map_err(|_| ApiError::internal())?;
+            Ok(())
+        })
+        .await?;
+    Ok(json!({
+        "jobId": job,
+        "considered": ids.len(),
+        "archived": archived,
+        "skipped": skipped,
+        "failed": failed,
+        "errors": errors,
+    }))
+}
+
+async fn archive_documents(
+    State(state): State<AppState>,
+    _caller: Caller,
+    Query(params): Query<HashMap<String, String>>,
+) -> ApiResult<Json<Value>> {
+    ensure_scheduler(&state);
+    let limit = params
+        .get("limit")
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| value.is_finite())
+        .map(|value| value.trunc() as i64)
+        .unwrap_or(100)
+        .clamp(1, 500);
+    state
+        .db(move |db| {
+            let items = crate::data::archive::list_documents(db, limit).map_err(map_error)?;
+            Ok(Json(json!({"items": items})))
+        })
+        .await
+}
+
+async fn archive_document(
+    State(state): State<AppState>,
+    _caller: Caller,
+    Path(archive_id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let state_dir = state.instance.state_dir.clone();
+    state
+        .db(move |db| {
+            if !files::valid_id(&archive_id) {
+                return Err(ApiError::new(
+                    StatusCode::NOT_FOUND,
+                    "not_found",
+                    "Archived document was not found",
+                ));
+            }
+            let stored = crate::data::archive::read_document(db, &state_dir, &archive_id)
+                .map_err(map_error)?
+                .ok_or_else(|| {
+                    ApiError::new(
+                        StatusCode::NOT_FOUND,
+                        "not_found",
+                        "Archived document was not found",
+                    )
+                })?;
+            Ok(Json(stored.payload))
+        })
+        .await
+}
+
+async fn archive_document_file(
+    State(state): State<AppState>,
+    _caller: Caller,
+    Path((archive_id, attachment_id)): Path<(String, String)>,
+) -> ApiResult<Response> {
+    let state_dir = state.instance.state_dir.clone();
+    let missing = || {
+        ApiError::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "Archived file was not found",
+        )
+    };
+    let (rel, mime, name) = state
+        .db(move |db| {
+            if !files::valid_id(&archive_id) {
+                return Err(ApiError::new(
+                    StatusCode::NOT_FOUND,
+                    "not_found",
+                    "Archived document was not found",
+                ));
+            }
+            let stored = crate::data::archive::read_document(db, &state_dir, &archive_id)
+                .map_err(map_error)?
+                .ok_or_else(|| {
+                    ApiError::new(
+                        StatusCode::NOT_FOUND,
+                        "not_found",
+                        "Archived document was not found",
+                    )
+                })?;
+            let item = stored
+                .payload
+                .get("attachments")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .find(|item| {
+                    item.get("archivedId").and_then(Value::as_str) == Some(attachment_id.as_str())
+                })
+                .cloned()
+                .ok_or_else(missing)?;
+            let rel = item
+                .get("archivedBlob")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .ok_or_else(missing)?;
+            let mime = item
+                .get("mimeType")
+                .and_then(Value::as_str)
+                .unwrap_or("application/octet-stream")
+                .to_string();
+            let name = item
+                .get("originalName")
+                .or_else(|| item.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or("file")
+                .to_string();
+            Ok((rel, mime, name))
+        })
+        .await?;
+    let state_dir = state.instance.state_dir.clone();
+    let bytes = tokio::task::spawn_blocking(move || {
+        let path = crate::data::archive::root(&state_dir)
+            .join(crate::data::archive::safe_relative(&rel).map_err(map_error)?);
+        std::fs::read(path).map_err(|_| ApiError::internal())
+    })
+    .await
+    .map_err(|_| ApiError::internal())??;
+    let mut response = Response::new(Body::from(bytes.clone()));
+    let headers = response.headers_mut();
+    if let Ok(value) = HeaderValue::from_str(&mime) {
+        headers.insert(header::CONTENT_TYPE, value);
+    }
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::CONTENT_LENGTH, HeaderValue::from(bytes.len()));
+    if let Ok(value) = HeaderValue::from_str(&format!(
+        "attachment; filename*=UTF-8''{}",
+        files::encode_filename(&name)
+    )) {
+        headers.insert(header::CONTENT_DISPOSITION, value);
+    }
+    Ok(response)
+}
+
+async fn restore_document(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(archive_id): Path<String>,
+) -> ApiResult<Response> {
+    let actor = caller.email.clone();
+    let state_dir = state.instance.state_dir.clone();
+    let now = files::now_secs();
+    let result = state
+        .db(move |db| {
+            if !files::valid_id(&archive_id) {
+                return Err(ApiError::new(
+                    StatusCode::NOT_FOUND,
+                    "not_found",
+                    "Archived document was not found",
+                ));
+            }
+            crate::data::archive::restore(db, &state_dir, &archive_id, &actor, now).map_err(
+                |error| match error {
+                    DataError::NotFound => ApiError::new(
+                        StatusCode::NOT_FOUND,
+                        "not_found",
+                        "Archived document was not found",
+                    ),
+                    other => map_error(other),
+                },
+            )
+        })
+        .await?;
+    let status = if result.get("skipped") == Some(&Value::Bool(true)) {
+        StatusCode::CONFLICT
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(result)).into_response())
+}
+
+async fn storage_report(State(state): State<AppState>, _caller: Caller) -> ApiResult<Json<Value>> {
+    let state_dir = state.instance.state_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        let files_path = files::root(&state_dir);
+        let archive_path = crate::data::archive::root(&state_dir);
+        let space = |path: &std::path::Path| {
+            let probe = if path.exists() {
+                path.to_path_buf()
+            } else {
+                state_dir.clone()
+            };
+            crate::data::archive::filesystem(&probe)
+                .map(|(total, free)| json!({"total": total, "free": free}))
+                .unwrap_or(Value::Null)
+        };
+        Json(json!({
+            "filesystem": {
+                "data": space(&state_dir),
+                "files": space(&files_path),
+                "archive": space(&archive_path),
+            },
+            "usage": {
+                "liveFiles": crate::data::archive::size_of(&files_path),
+                "archive": crate::data::archive::size_of(&archive_path),
+            },
+            "paths": {
+                "files": files_path.to_string_lossy(),
+                "archive": archive_path.to_string_lossy(),
+            },
+            "warnings": [],
+        }))
+    })
+    .await
+    .map_err(|_| ApiError::internal())
 }

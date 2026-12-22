@@ -277,45 +277,45 @@ const ROUTES: &[RouteDecl] = &[
     pending("PUT", "/api/system/licenses/customer", AccessClass::Owner),
     pending("POST", "/api/system/licenses/vendors", AccessClass::Owner),
     pending("POST", "/api/system/licenses/import", AccessClass::Owner),
-    pending("GET", "/api/system/archive/policies", AccessClass::Owner),
-    pending("GET", "/api/system/data-jobs", AccessClass::Owner),
-    pending(
+    built("GET", "/api/system/archive/policies", AccessClass::Owner),
+    built("GET", "/api/system/data-jobs", AccessClass::Owner),
+    built(
         "PUT",
         "/api/system/archive/policies/{entity}",
         AccessClass::Owner,
     ),
-    pending(
+    built(
         "DELETE",
         "/api/system/archive/policies/{entity}",
         AccessClass::Owner,
     ),
-    pending(
+    built(
         "GET",
         "/api/system/archive/{entity}/preview",
         AccessClass::Owner,
     ),
-    pending(
+    built(
         "POST",
         "/api/system/archive/{entity}/run",
         AccessClass::Owner,
     ),
-    pending("GET", "/api/system/archive/documents", AccessClass::Owner),
-    pending(
+    built("GET", "/api/system/archive/documents", AccessClass::Owner),
+    built(
         "GET",
         "/api/system/archive/documents/{archiveId}",
         AccessClass::Owner,
     ),
-    pending(
+    built(
         "GET",
         "/api/system/archive/documents/{archiveId}/files/{attachmentId}",
         AccessClass::Owner,
     ),
-    pending(
+    built(
         "POST",
         "/api/system/archive/documents/{archiveId}/restore",
         AccessClass::Owner,
     ),
-    pending("GET", "/api/system/storage", AccessClass::Owner),
+    built("GET", "/api/system/storage", AccessClass::Owner),
     built(
         "POST",
         "/api/attachments/{table}/{id}/file",

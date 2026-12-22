@@ -771,7 +771,16 @@ mod tests {
         assert_eq!(safe_text("plain"), "plain");
         assert_eq!(unescape_text("'=1+2", false), "=1+2");
         assert_eq!(unescape_text("'quoted", false), "'quoted");
-        assert_eq!(unescape_text("'quoted", true), "quoted");
+        assert_eq!(
+            unescape_text("'quoted", true),
+            "'quoted",
+            "never escaped, so kept"
+        );
+        assert_eq!(
+            unescape_text("''quoted", true),
+            "'quoted",
+            "one escape removed"
+        );
         assert_eq!(unescape_text("''x", true), "'x");
     }
 

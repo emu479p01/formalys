@@ -70,7 +70,7 @@ pub fn hex(bytes: &[u8]) -> String {
 }
 
 /// Physical column names of a table, in declaration order.
-fn columns_of(db: &Connection, table: &str) -> Result<Vec<String>, DataError> {
+pub(crate) fn columns_of(db: &Connection, table: &str) -> Result<Vec<String>, DataError> {
     let mut stmt = db
         .prepare(&format!("PRAGMA table_info(\"{}\")", safe_ident(table)?))
         .map_err(|_| DataError::Internal)?;
@@ -82,7 +82,7 @@ fn columns_of(db: &Connection, table: &str) -> Result<Vec<String>, DataError> {
     Ok(names)
 }
 
-fn safe_ident(name: &str) -> Result<&str, DataError> {
+pub(crate) fn safe_ident(name: &str) -> Result<&str, DataError> {
     if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         Ok(name)
     } else {
@@ -100,7 +100,7 @@ pub fn row_count(db: &Connection, table: &str) -> Result<i64, DataError> {
     .map_err(|_| DataError::Internal)
 }
 
-fn sql_to_json(value: rusqlite::types::ValueRef<'_>) -> Value {
+pub(crate) fn sql_to_json(value: rusqlite::types::ValueRef<'_>) -> Value {
     use rusqlite::types::ValueRef;
     match value {
         ValueRef::Null | ValueRef::Blob(_) => Value::Null,
