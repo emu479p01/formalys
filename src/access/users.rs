@@ -235,6 +235,13 @@ pub fn update_user(
         .map_err(|_| UserError::invalid("The account could not be updated"))?;
     if !enabled {
         store::delete_account_sessions(db, id)
+            .and_then(|()| store::clear_pending_auth(db, id))
+            .and_then(|()| {
+                db.execute(
+                    "DELETE FROM FW_SsoLinkAllow WHERE account_id=?1 AND used_at IS NULL",
+                    [id],
+                )
+            })
             .map_err(|_| UserError::invalid("The account could not be updated"))?;
     }
     let created: i64 = db
@@ -278,6 +285,19 @@ pub fn delete_user(db: &Connection, id: i64) -> Result<(), UserError> {
         .ok();
     db.execute("DELETE FROM FW_SavedFilter WHERE account_id=?1", [id])
         .ok();
+    // Every other table that refers to the account. What the audit needs is in
+    // the audit tables, which keep the account number and refer to nothing.
+    // An invite cannot lose its author, so those a former owner made go too.
+    for statement in [
+        "DELETE FROM FW_ConfirmLock WHERE account_id=?1",
+        "DELETE FROM FW_OidcLogin WHERE account_id=?1",
+        "DELETE FROM FW_SsoLinkAllow WHERE account_id=?1",
+        "DELETE FROM FW_LinkIntent WHERE account_id=?1",
+        "DELETE FROM FW_Invite WHERE created_by=?1",
+    ] {
+        db.execute(statement, [id])
+            .map_err(|_| UserError::invalid("The account could not be deleted"))?;
+    }
     db.execute("DELETE FROM FW_Account WHERE id=?1", [id])
         .map_err(|_| UserError::invalid("The account could not be deleted"))?;
     let _ = account;
@@ -313,6 +333,7 @@ pub fn reset_password(db: &Connection, id: i64, password: &str) -> Result<(), Us
     )
     .map_err(|_| UserError::invalid("The password could not be stored"))?;
     store::delete_account_sessions(db, id)
+        .and_then(|()| store::clear_pending_auth(db, id))
         .map_err(|_| UserError::invalid("The password could not be stored"))?;
     Ok(())
 }
