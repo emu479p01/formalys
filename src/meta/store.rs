@@ -6,7 +6,7 @@ use super::validate::build_registry;
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use serde_json::Value;
 use sha2::Digest;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
@@ -263,7 +263,7 @@ impl MetaStore {
         }
         crate::js::worker::validate_publication(&after).map_err(ApplyError::Script)?;
         persist_artifacts(&tx, &preview.candidate_artifacts).map_err(ApplyError::Database)?;
-        drop_admin_roles(&tx, &stored, &preview.candidate_artifacts)
+        drop_app_access(&tx, &stored, &preview.candidate_artifacts)
             .map_err(ApplyError::Database)?;
         record_orphans(&tx, preview).map_err(ApplyError::Database)?;
         {
@@ -382,29 +382,56 @@ fn persist_artifacts(tx: &Transaction<'_>, artifacts: &[Value]) -> rusqlite::Res
     Ok(())
 }
 
-/// An `<app>:admin` assignment lives only as long as its app. A row for an app
-/// this change removes, or creates, goes in the same transaction, so a new app
-/// gives nobody access. Every change to artifacts commits through here.
-fn drop_admin_roles(
+/// Access to an app lives only as long as the app. For an app this change removes
+/// or creates, every grant, `<app>:admin` assignment and assignment of a role the
+/// app owns goes in the same transaction, so an app that takes an old name gives
+/// nobody access. Every change to artifacts commits through here.
+fn drop_app_access(
     tx: &Transaction<'_>,
     before: &[Value],
     after: &[Value],
 ) -> rusqlite::Result<()> {
-    let has_app = |artifacts: &[Value], app: &str| {
-        artifacts.iter().any(|item| {
-            item.get("kind").and_then(Value::as_str) == Some("app")
-                && item.get("name").and_then(Value::as_str) == Some(app)
-        })
+    let text = |item: &Value, key: &str| item.get(key).and_then(Value::as_str).map(str::to_string);
+    let named = |artifacts: &[Value], kind: &str| -> Vec<Value> {
+        artifacts
+            .iter()
+            .filter(|item| item.get("kind").and_then(Value::as_str) == Some(kind))
+            .cloned()
+            .collect()
     };
-    let roles: Vec<String> = tx
-        .prepare("SELECT DISTINCT role FROM FW_UserRole")?
-        .query_map([], |row| row.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    for role in roles {
-        if let Some(app) = crate::access::admin_role_app(&role)
-            && !(has_app(before, app) && has_app(after, app))
-        {
-            tx.execute("DELETE FROM FW_UserRole WHERE role=?1", [&role])?;
+    let apps = |artifacts: &[Value]| -> HashSet<String> {
+        named(artifacts, "app")
+            .iter()
+            .filter_map(|item| text(item, "name"))
+            .collect()
+    };
+    let (old, new) = (apps(before), apps(after));
+    let kept = |app: &str| old.contains(app) && new.contains(app);
+    for (table, column) in [
+        ("FW_AppAccess", "app"),
+        ("FW_AppAccessOrigin", "app"),
+        ("FW_UserRole", "role"),
+    ] {
+        let names: Vec<String> = tx
+            .prepare(&format!("SELECT DISTINCT {column} FROM {table}"))?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for name in names {
+            let gone = if column == "app" {
+                !kept(&name)
+            } else if let Some(app) = crate::access::admin_role_app(&name) {
+                !kept(app)
+            } else {
+                named(before, "role")
+                    .iter()
+                    .chain(&named(after, "role"))
+                    .filter(|role| text(role, "name").as_deref() == Some(name.as_str()))
+                    .filter_map(|role| text(role, "app"))
+                    .any(|app| !kept(&app))
+            };
+            if gone {
+                tx.execute(&format!("DELETE FROM {table} WHERE {column}=?1"), [&name])?;
+            }
         }
     }
     Ok(())

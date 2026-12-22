@@ -376,6 +376,35 @@ async fn deleting_an_app_removes_its_admin_role_rows() {
     }
 }
 
+/// Open, Customize and the app's own roles end with the app too. Other apps keep theirs.
+#[tokio::test]
+async fn deleting_an_app_ends_every_grant_on_it() {
+    let h = harness().await;
+    h.create(json!({"kind":"app","name":"stock","models":[{"name":"Custom","layer":"CUS"}]}))
+        .await;
+    for (app, role) in [("sales", "SALES_User"), ("stock", "STOCK_User")] {
+        h.create(json!({"kind":"role","name":role,"app":app,"model":"Custom","layer":"CUS","privileges":[]}))
+            .await;
+    }
+    let grant = |app: &str| json!({"appName":app,"canOpen":true,"canCustomize":true});
+    let (status, body) = h
+        .grant(
+            json!(["SALES_User", "STOCK_User"]),
+            json!([grant("sales"), grant("stock")]),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = h
+        .send("DELETE", "/api/designer/artifacts/app/sales", 1, None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    h.create(sales_app()).await;
+    let meta = h.metadata().await;
+    assert_eq!(meta["customizeApps"], json!(["stock"]), "{meta}");
+    assert!(!meta.to_string().contains("sales"), "{meta}");
+    assert_eq!(h.role_rows(), ["STOCK_User"]);
+}
+
 /// A 1.0.x runner does not remove the rows, so a rollback can leave some behind.
 #[tokio::test]
 async fn a_new_app_never_inherits_left_over_admin_rows() {
