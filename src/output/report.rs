@@ -870,6 +870,7 @@ fn read(
     })
     .collect();
     report.note = (!notes.is_empty()).then(|| notes.join("\n"));
+    report.fonts = super::fonts::faces(ctx.db, &ctx.state.instance.state_dir, &original);
 
     let diagnostics = validate_report_layout(&original);
     let errors: Vec<&str> = diagnostics

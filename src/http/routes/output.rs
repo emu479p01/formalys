@@ -2,11 +2,11 @@
 use crate::auth::Caller;
 use crate::http::error::{ApiError, ApiResult};
 use crate::http::state::AppState;
-use crate::output::{self, OutputError, Who, report, token, validation, view};
+use crate::output::{self, OutputError, Who, fonts, report, token, validation, view};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Extension, Json, Router};
 use std::collections::HashMap;
 
@@ -23,6 +23,15 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/system/view-tokens/{id}/revoke", post(revoke_token))
         .route("/api/system/data-validation-report", get(validation_report))
+        .route("/api/fonts", get(font_list))
+        .route("/api/fonts/{family}/{variant}", get(font_file))
+        .route(
+            "/api/system/fonts/settings",
+            get(font_settings).put(save_font_settings),
+        )
+        .route("/api/system/fonts/catalog", get(font_catalog))
+        .route("/api/system/fonts/{family}", delete(remove_font))
+        .route("/api/system/fonts/{family}/install", post(install_font))
 }
 
 /// Each query parameter may be supplied once.
@@ -244,4 +253,68 @@ async fn validation_report(
 ) -> ApiResult<Response> {
     let value = validation::report(state, caller, single(params)?).await?;
     Ok(Json(value).into_response())
+}
+
+async fn font_list(State(state): State<AppState>, caller: Caller) -> ApiResult<Response> {
+    Ok(Json(fonts::list(state, caller).await?).into_response())
+}
+
+async fn font_file(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path((family, variant)): Path<(String, String)>,
+) -> ApiResult<Response> {
+    let data = fonts::file(state, caller, family, variant).await?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "font/ttf"),
+            (header::CACHE_CONTROL, "private, max-age=86400"),
+        ],
+        data,
+    )
+        .into_response())
+}
+
+async fn font_settings(State(state): State<AppState>, caller: Caller) -> ApiResult<Response> {
+    Ok(Json(fonts::settings(state, caller).await?).into_response())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FontSettings {
+    #[serde(default)]
+    api_key: Option<String>,
+}
+
+async fn save_font_settings(
+    State(state): State<AppState>,
+    caller: Caller,
+    Json(body): Json<FontSettings>,
+) -> ApiResult<Response> {
+    let key = body.api_key.unwrap_or_default();
+    Ok(Json(fonts::save_settings(state, caller, key).await?).into_response())
+}
+
+async fn font_catalog(State(state): State<AppState>, caller: Caller) -> ApiResult<Response> {
+    Ok(Json(fonts::catalog(state, caller).await?).into_response())
+}
+
+async fn install_font(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(family): Path<String>,
+) -> ApiResult<Response> {
+    Ok(Json(fonts::install(state, caller, family).await?).into_response())
+}
+
+async fn remove_font(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(family): Path<String>,
+) -> ApiResult<Response> {
+    let directory = state.instance.state_dir.clone();
+    let registry = state
+        .db(move |db| crate::data::live_registry(&directory, db).map_err(|_| ApiError::internal()))
+        .await?;
+    Ok(Json(fonts::remove(state, caller, registry, family).await?).into_response())
 }

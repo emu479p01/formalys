@@ -203,16 +203,18 @@ struct Cursor {
 
 impl Engine<'_> {
     fn style(&self, style: Option<&Style>, default_size: f64, bold: bool) -> TextStyle {
+        let named =
+            |name: &str| Family::from_name(name).or_else(|| self.report.fonts.get(name).copied());
         let default = self
             .report
             .default_font
             .as_deref()
-            .and_then(Family::from_name)
+            .and_then(named)
             .unwrap_or(Family::Roboto);
         TextStyle {
             family: style
                 .and_then(|s| s.font_family.as_deref())
-                .and_then(Family::from_name)
+                .and_then(named)
                 .unwrap_or(default),
             size: style.and_then(|s| s.font_size).unwrap_or(default_size),
             bold: style.and_then(|s| s.bold).unwrap_or(bold),

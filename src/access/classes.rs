@@ -399,17 +399,17 @@ const ROUTES: &[RouteDecl] = &[
         "/api/designer/packages/models/{app}/export",
         AccessClass::AppDesign,
     ),
-    pending("GET", "/api/fonts", AccessClass::SignedIn),
-    pending("GET", "/api/system/fonts/settings", AccessClass::Owner),
-    pending("PUT", "/api/system/fonts/settings", AccessClass::Owner),
-    pending("GET", "/api/system/fonts/catalog", AccessClass::Owner),
-    pending(
+    built("GET", "/api/fonts", AccessClass::SignedIn),
+    built("GET", "/api/system/fonts/settings", AccessClass::Owner),
+    built("PUT", "/api/system/fonts/settings", AccessClass::Owner),
+    built("GET", "/api/system/fonts/catalog", AccessClass::Owner),
+    built(
         "POST",
         "/api/system/fonts/{family}/install",
         AccessClass::Owner,
     ),
-    pending("DELETE", "/api/system/fonts/{family}", AccessClass::Owner),
-    pending(
+    built("DELETE", "/api/system/fonts/{family}", AccessClass::Owner),
+    built(
         "GET",
         "/api/fonts/{family}/{variant}",
         AccessClass::SignedIn,

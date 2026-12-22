@@ -12,7 +12,7 @@ mod pdf;
 mod plan;
 mod text;
 
-pub use fonts::Family;
+pub use fonts::{FaceId, Family, bundled_face, install_face, usable_face};
 pub use layout::{Area, Layout, Page, PlacedPicture, Rgb, Rule, Span, TextLine, layout};
 pub use model::*;
 pub use pdf::render;

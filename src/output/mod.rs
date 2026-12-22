@@ -4,6 +4,7 @@
 //! rights, the metadata and the rows come from the same moment and a long report
 //! does not hold the writer. Audit rows are written through the writer before
 //! the answer leaves.
+pub mod fonts;
 pub mod report;
 pub mod token;
 pub mod validation;

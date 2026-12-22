@@ -115,6 +115,9 @@ pub struct Report {
     pub bands: Vec<Band>,
     #[serde(default)]
     pub line_sources: Vec<LineSource>,
+    /// Installed families by the name layouts use; see [`crate::install_face`].
+    #[serde(skip)]
+    pub fonts: std::collections::BTreeMap<String, crate::Family>,
     /// Printed after the last body item, such as the notice that rows were cut.
     #[serde(skip)]
     pub note: Option<String>,

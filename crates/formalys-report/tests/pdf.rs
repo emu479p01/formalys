@@ -212,3 +212,43 @@ fn refuses_a_row_that_is_taller_than_the_page() {
     let error = layout(&report, &[record], Wrap::Emu).unwrap_err();
     assert!(matches!(error, Error::CannotFit { .. }), "{error}");
 }
+
+#[test]
+fn an_installed_face_is_used_by_the_name_the_layout_gives() {
+    let bundled = formalys_report::bundled_face(formalys_report::Family::NotoSansThai, true);
+    let face = formalys_report::install_face("sample", bundled.unwrap().to_vec()).unwrap();
+    assert_eq!(
+        formalys_report::install_face("sample", Vec::new()),
+        Some(face)
+    );
+    assert!(!formalys_report::usable_face(b"not a font"));
+    assert_eq!(
+        formalys_report::install_face("other", b"OTTO".to_vec()),
+        None
+    );
+
+    let report = json!({"name":"R","defaultFont":"Sample","bands":[{"kind":"detail","height":20,
+        "elements":[{"id":"t","type":"text","x":0,"y":0,"width":200,"height":16,"text":"Hello"}]}]});
+    let mut report: Report = serde_json::from_value(report).unwrap();
+    report.fonts.insert(
+        "Sample".into(),
+        formalys_report::Family::Installed {
+            regular: face,
+            bold: face,
+        },
+    );
+    let records = [Record::default()];
+    let bytes = render(&layout(&report, &records, Wrap::Grapheme).unwrap()).unwrap();
+    let document = Document::load_mem(&bytes).unwrap();
+    let names: Vec<String> = document
+        .objects
+        .values()
+        .filter_map(|object| object.as_dict().ok()?.get(b"BaseFont").ok()?.as_name().ok())
+        .map(|name| String::from_utf8_lossy(name).into_owned())
+        .collect();
+    assert!(
+        names.iter().any(|n| n.contains("NotoSansThai-Bold")),
+        "{names:?}"
+    );
+    assert!(!names.iter().any(|n| n.contains("Roboto")), "{names:?}");
+}

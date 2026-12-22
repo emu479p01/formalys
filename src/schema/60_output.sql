@@ -19,3 +19,10 @@ CREATE TABLE FW_ViewTokenScope (
     viewName TEXT NOT NULL,
     PRIMARY KEY(tokenId, viewName)
 ) STRICT;
+
+-- Fonts the owner installed. The files are in the state directory, by hash.
+CREATE TABLE FW_Font (
+    family TEXT PRIMARY KEY,
+    json TEXT NOT NULL,
+    installedAt INTEGER NOT NULL DEFAULT(unixepoch())
+) STRICT;
