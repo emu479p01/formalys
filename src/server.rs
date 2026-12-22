@@ -561,9 +561,6 @@ async fn serve(args: &[String]) -> Result<(), (u8, String)> {
     let config = axum_server::tls_rustls::RustlsConfig::from_pem_file(&cert, &key)
         .await
         .map_err(|_| (1, "could not load TLS certificate and key".into()))?;
-    // Background work starts once, here, before requests are served. Requests never start it.
-    // The activation gate of a later package goes here too: no background work before activation.
-    crate::http::routes::start_background(&state);
     eprintln!(
         "Formalys {} | {} | {} | listen {addr} (tls)",
         state.instance.environment.as_str(),
@@ -586,7 +583,10 @@ async fn serve(args: &[String]) -> Result<(), (u8, String)> {
 // release before allowing application traffic.
 fn gated_router(state: &AppState) -> Result<axum::Router, (u8, String)> {
     let router = app::build(state.clone());
+    // Background work starts once and never from a request. A release on trial
+    // starts it only after activation, so it writes nothing before that.
     let Some(value) = std::env::var_os("FORMALYS_ACTIVATION_FD") else {
+        crate::http::routes::start_background(state);
         return Ok(router);
     };
     #[cfg(unix)]
@@ -602,6 +602,8 @@ fn gated_router(state: &AppState) -> Result<axum::Router, (u8, String)> {
         let mut pipe = unsafe { File::from_raw_fd(fd) };
         let phase = Arc::new(AtomicU8::new(0));
         let signal = Arc::clone(&phase);
+        let background = state.clone();
+        let runtime = tokio::runtime::Handle::current();
         std::thread::spawn(move || {
             use std::sync::atomic::Ordering;
             for (byte, phase) in [(b'A', 1), (b'B', 2)] {
@@ -611,6 +613,8 @@ fn gated_router(state: &AppState) -> Result<axum::Router, (u8, String)> {
                 }
                 signal.store(phase, Ordering::Release);
             }
+            let _entered = runtime.enter();
+            crate::http::routes::start_background(&background);
         });
         Ok(router.layer(axum::middleware::from_fn(
             move |request: axum::extract::Request, next: axum::middleware::Next| {

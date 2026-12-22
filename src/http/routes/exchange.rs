@@ -2210,11 +2210,13 @@ pub async fn scheduled_pass(state: &AppState) {
                     loaded.filter(|_| registry.data_entity(&name).is_some())
                     && crate::data::archive::run_due(&policy, last, now)
                 {
-                    // The schedule runs for the account that last saved it.
+                    // The schedule runs for the current Master Admin, so an owner
+                    // transfer does not stop it.
                     let grantor: String = db
                         .query_row(
-                            "SELECT modifiedBy FROM FW_ArchivePolicy WHERE entityName = ?1",
-                            rusqlite::params![name],
+                            "SELECT a.email FROM FW_InstanceOwner o \
+                             JOIN FW_Account a ON a.id = o.account_id WHERE o.id = 1",
+                            [],
                             |row| row.get(0),
                         )
                         .map_err(|_| ApiError::internal())?;
@@ -2230,7 +2232,7 @@ pub async fn scheduled_pass(state: &AppState) {
     }
 }
 
-/// One scheduled run of an entity, for the account `grantor` that set its schedule. The
+/// One scheduled run of an entity, for the account `grantor`. The
 /// grantor's rights are read again inside each archiving transaction.
 pub async fn run_scheduled_entity(
     state: &AppState,
