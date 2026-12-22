@@ -944,7 +944,7 @@ dependencies = [
 
 [[package]]
 name = "formalys"
-version = "0.32.0"
+version = "1.0.0"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -982,7 +982,7 @@ dependencies = [
 
 [[package]]
 name = "formalys-js"
-version = "0.32.0"
+version = "1.0.0"
 dependencies = [
  "libc",
  "rquickjs",
@@ -993,7 +993,7 @@ dependencies = [
 
 [[package]]
 name = "formalys-report"
-version = "0.32.0"
+version = "1.0.0"
 dependencies = [
  "harfrust",
  "krilla",
