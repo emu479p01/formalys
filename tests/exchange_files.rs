@@ -553,3 +553,169 @@ fn sha2_digest(data: &[u8]) -> [u8; 32] {
     use sha2::{Digest, Sha256};
     Sha256::digest(data).into()
 }
+
+// ---- Record delete takes its attachments (P7 item 2 of round 2) ----
+
+async fn order_tables(app: &axum::Router) {
+    for artifact in [
+        json!({"kind":"table","name":"SALES_Order","app":"sales","model":"Custom","layer":"CUS","titleField":"code","fields":[{"name":"code","type":"string","mandatory":true}]}),
+        json!({"kind":"table","name":"SALES_OrderLine","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"order","type":"reference","reference":{"table":"SALES_Order","onDelete":"cascade"}},{"name":"item","type":"string"}]}),
+        // Sorts after SALES_OrderLine, so a delete reaches it only after the cascade ran.
+        json!({"kind":"table","name":"SALES_OrderNote","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"order","type":"reference","reference":{"table":"SALES_Order","onDelete":"restrict"}},{"name":"text","type":"string"}]}),
+    ] {
+        let (status, body) = send(
+            app,
+            "POST",
+            "/api/designer/artifacts",
+            Some(owner()),
+            Some(artifact),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+}
+
+async fn create_row(app: &axum::Router, table: &str, body: Value) -> i64 {
+    let (status, row) = send(
+        app,
+        "POST",
+        &format!("/api/data/{table}"),
+        Some(owner()),
+        Some(body),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{row}");
+    row["id"].as_i64().unwrap()
+}
+
+async fn attach(app: &axum::Router, table: &str, id: i64, name: &str, data: &[u8]) {
+    let (content_type, body) = multipart(name, "text/plain", data);
+    let (status, _, bytes) = raw(
+        app,
+        "POST",
+        &format!("/api/attachments/{table}/{id}/file"),
+        Some(owner()),
+        Some(content_type),
+        body,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+}
+
+fn count(dir: &std::path::Path, sql: &str) -> i64 {
+    rusqlite::Connection::open(dir.join("web.db"))
+        .unwrap()
+        .query_row(sql, [], |row| row.get(0))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn deleting_a_record_takes_its_attachments_and_retires_their_files() {
+    let h = harness().await;
+    order_tables(&h.app).await;
+    let order = create_row(&h.app, "SALES_Order", json!({"code": "O-1"})).await;
+    let line = create_row(
+        &h.app,
+        "SALES_OrderLine",
+        json!({"order": order, "item": "pen"}),
+    )
+    .await;
+    attach(&h.app, "SALES_Order", order, "head.txt", b"header file").await;
+    attach(&h.app, "SALES_OrderLine", line, "line.txt", b"line file").await;
+    assert_eq!(count(&h.dir, "SELECT count(*) FROM FW_Attachment"), 2);
+
+    // The header delete cascades to the line; both attachments go in the same transaction.
+    let (status, body) = send(
+        &h.app,
+        "DELETE",
+        &format!("/api/data/SALES_Order/{order}"),
+        Some(owner()),
+        None,
+        None,
+    )
+    .await;
+    assert!(status.is_success(), "{status} {body}");
+    assert_eq!(count(&h.dir, "SELECT count(*) FROM FW_Attachment"), 0);
+    assert_eq!(count(&h.dir, "SELECT count(*) FROM FW_BlobRetired"), 2);
+    // The bytes stay on disk until the retention period has passed.
+    let shas: Vec<String> = {
+        let db = rusqlite::Connection::open(h.dir.join("web.db")).unwrap();
+        let mut stmt = db.prepare("SELECT sha256 FROM FW_Blob").unwrap();
+        stmt.query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    assert_eq!(shas.len(), 2);
+    for sha in shas {
+        assert!(h.dir.join("files").join(&sha[0..2]).join(&sha).exists());
+    }
+}
+
+#[tokio::test]
+async fn a_refused_delete_keeps_the_attachments_it_had_already_reached() {
+    let h = harness().await;
+    order_tables(&h.app).await;
+    let order = create_row(&h.app, "SALES_Order", json!({"code": "O-2"})).await;
+    let line = create_row(
+        &h.app,
+        "SALES_OrderLine",
+        json!({"order": order, "item": "pad"}),
+    )
+    .await;
+    create_row(
+        &h.app,
+        "SALES_OrderNote",
+        json!({"order": order, "text": "blocks the delete"}),
+    )
+    .await;
+    attach(
+        &h.app,
+        "SALES_OrderLine",
+        line,
+        "kept.txt",
+        b"kept line file",
+    )
+    .await;
+    attach(
+        &h.app,
+        "SALES_Order",
+        order,
+        "kept-head.txt",
+        b"kept header file",
+    )
+    .await;
+
+    // The cascade removes the line's attachment first; the restricted note then refuses the
+    // delete, and the rollback must put the attachment back.
+    let (status, body) = send(
+        &h.app,
+        "DELETE",
+        &format!("/api/data/SALES_Order/{order}"),
+        Some(owner()),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(count(&h.dir, "SELECT count(*) FROM FW_Attachment"), 2);
+    assert_eq!(count(&h.dir, "SELECT count(*) FROM FW_BlobRetired"), 0);
+    let (status, list) = send(
+        &h.app,
+        "GET",
+        &format!("/api/attachments/SALES_OrderLine/{line}"),
+        Some(owner()),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(list["items"].as_array().map(Vec::len), Some(1), "{list}");
+}

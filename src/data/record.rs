@@ -1,6 +1,6 @@
 //! Record read and write path. Encrypted values never enter history or errors.
 use super::crypto::{ENCRYPTED_FIELD_MASK, FieldEncryption};
-use super::files::DbFiles;
+use super::files::{self, DbFiles};
 use super::grants::{DataOp, DataPolicy};
 use super::hooks::{DataEvent, EventBus, FileRefs, NoEvents, NoHooks, TableHooks};
 use crate::access::Decision;
@@ -659,6 +659,11 @@ impl<'a> Engine<'a> {
             .validate_delete(&table.name, &working)
             .map_err(DataError::Invalid)?;
         self.emit(table, DataEvent::OnDeleting, &mut working)?;
+        // Attachments go with the record, in this transaction. Their files are retired, not
+        // removed, so a rolled back delete keeps both the rows and the files.
+        for file in self.files.files_for(self.db, &table.name, id) {
+            files::remove_row(self.db, &file.id, files::now_secs())?;
+        }
         self.db
             .execute(
                 &format!("DELETE FROM {} WHERE id = ?1", quote(&table.name)?),
