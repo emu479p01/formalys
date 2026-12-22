@@ -771,6 +771,6 @@ mod tests {
         assert!(newer_than_current("999.0.0"));
         assert!(!newer_than_current(env!("CARGO_PKG_VERSION")));
         assert!(!newer_than_current("0.1"));
-        assert!(newer_than_current("v0.99.0.1"));
+        assert!(newer_than_current("v999.0.0.1"));
     }
 }
