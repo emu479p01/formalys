@@ -1,8 +1,13 @@
-use crate::data::{DataError, DataPolicy, Engine, FieldEncryption, nested};
+use crate::data::{DataError, DataOp, DataPolicy, Engine, FieldEncryption, nested};
 use crate::meta::Registry;
 use formalys_js::{Host, ScriptError, Worker};
 use rusqlite::Connection;
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use super::hooks::HookTarget;
+
+static SAVEPOINT_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Database access bound to one actor and registry snapshot. RPC frames supply
 /// operands only and are never used to construct a policy or a SQL statement.
@@ -12,6 +17,7 @@ pub struct DataHost<'a> {
     pub policy: &'a DataPolicy<'a>,
     pub crypto: &'a FieldEncryption,
     level: u32,
+    savepoint_id: u64,
 }
 
 impl<'a> DataHost<'a> {
@@ -27,6 +33,7 @@ impl<'a> DataHost<'a> {
             policy,
             crypto,
             level: 0,
+            savepoint_id: SAVEPOINT_ID.fetch_add(1, Ordering::Relaxed),
         }
     }
 
@@ -37,7 +44,7 @@ impl<'a> DataHost<'a> {
                 "No script transaction is open",
             ));
         }
-        let name = format!("js_tts_{}", self.level);
+        let name = format!("js_{}_{}", self.savepoint_id, self.level);
         if rollback {
             self.db
                 .execute_batch(&format!("ROLLBACK TO {name}"))
@@ -55,7 +62,7 @@ impl Host for DataHost<'_> {
     fn begin(&mut self) -> Result<(), ScriptError> {
         let level = self.level + 1;
         self.db
-            .execute_batch(&format!("SAVEPOINT js_tts_{level}"))
+            .execute_batch(&format!("SAVEPOINT js_{}_{level}", self.savepoint_id))
             .map_err(database_error)?;
         self.level = level;
         Ok(())
@@ -69,16 +76,33 @@ impl Host for DataHost<'_> {
         self.savepoint(true)
     }
 
-    fn call(
-        &mut self,
-        _worker: &mut Worker,
-        op: &str,
-        params: Value,
-    ) -> Result<Value, ScriptError> {
-        let engine = Engine::new(self.db, self.registry, self.policy, self.crypto);
+    fn call(&mut self, worker: &mut Worker, op: &str, params: Value) -> Result<Value, ScriptError> {
+        let mut engine = Engine::new(self.db, self.registry, self.policy, self.crypto);
+        if matches!(op, "query" | "count" | "existsBeyond") {
+            return engine.script_query(op, params).map_err(script_data_error);
+        }
+        let target = params
+            .get("handle")
+            .and_then(Value::as_u64)
+            .and_then(|handle| {
+                Some(HookTarget {
+                    table: params.get("table")?.as_str()?,
+                    id: params
+                        .get("values")
+                        .and_then(|values| values.get("id"))
+                        .and_then(Value::as_i64),
+                    handle,
+                })
+            });
+        engine.script_hooks.bind(worker, target);
         match op {
-            "query" | "count" | "existsBeyond" => engine.script_query(op, params),
-            "insert" | "update" | "delete" => nested(self.db, |_| write(&engine, op, params)),
+            "authorizeCreate" => params
+                .get("table")
+                .and_then(Value::as_str)
+                .ok_or(DataError::Forbidden)
+                .and_then(|table| engine.enter(table, DataOp::Create))
+                .map(|_| Value::Null),
+            "insert" | "update" | "delete" => nested(self.db, |_| write(&engine, op, &params)),
             _ => {
                 return Err(ScriptError::new(
                     "ScriptUnsupportedError",
@@ -100,7 +124,7 @@ impl Drop for DataHost<'_> {
     }
 }
 
-fn write(engine: &Engine<'_>, op: &str, params: Value) -> Result<Value, DataError> {
+fn write(engine: &Engine<'_>, op: &str, params: &Value) -> Result<Value, DataError> {
     let table = params
         .get("table")
         .and_then(Value::as_str)
@@ -115,7 +139,7 @@ fn write(engine: &Engine<'_>, op: &str, params: Value) -> Result<Value, DataErro
     values.remove(crate::data::LINES_KEY);
     if op == "insert" {
         return engine
-            .create(table, &Value::Object(values))
+            .script_insert(table, &Value::Object(values))
             .map(|record| json!({"values": record}));
     }
     let id = values

@@ -273,11 +273,8 @@
     }
     newRecord(name, initial = {}) {
       const table = tableNamed(name);
-      const record = new Record(this, table);
-      for (const field of table.fields) if (field.default !== undefined) record.set(field.name, field.default);
-      record.setMany(initial);
-      for (const set of hookSets.get(name) ?? []) assertSynchronous(set.initValue?.(record, this), name + '.initValue');
-      return record;
+      if (program.authorizeCreate) host('authorizeCreate', { table: name });
+      return initRecord(this, table, initial);
     }
     get registry() { return unsupported('ctx.registry')(); }
     get policy() { return unsupported('ctx.policy')(); }
@@ -296,6 +293,16 @@
       host('tts.commit', {});
       return result;
     }
+  }
+
+  function initRecord(ctx, table, initial) {
+      const record = new Record(ctx, table);
+      for (const field of table.fields) if (field.default !== undefined) record.set(field.name, field.default);
+      record.setMany(initial);
+      for (const set of hookSets.get(table.name) ?? []) {
+        assertSynchronous(set.initValue?.(record, ctx), table.name + '.initValue');
+      }
+      return record;
   }
 
   const kernel = new Proxy(Object.freeze({ actions, events, hooks }), {
@@ -385,7 +392,7 @@
     const ctx = new DataContext(request.user);
     let record = frame.handle != null ? records.get(frame.handle) : undefined;
     if (!record || record.table !== table) {
-      if (frame.kind === 'init') record = ctx.newRecord(table.name, frame.values);
+      if (frame.kind === 'init') record = initRecord(ctx, table, frame.values);
       else record = new Record(ctx, table).load(frame.values);
       if (frame.handle != null) record.adopt(frame.handle);
     } else {

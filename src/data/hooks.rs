@@ -13,6 +13,18 @@ pub enum DataEvent {
 }
 
 impl DataEvent {
+    pub(crate) fn script_name(self) -> &'static str {
+        match self {
+            Self::OnValidating => "onValidating",
+            Self::OnInserting => "onInserting",
+            Self::OnInserted => "onInserted",
+            Self::OnUpdating => "onUpdating",
+            Self::OnUpdated => "onUpdated",
+            Self::OnDeleting => "onDeleting",
+            Self::OnDeleted => "onDeleted",
+        }
+    }
+
     pub fn cancellable(self) -> bool {
         matches!(
             self,
