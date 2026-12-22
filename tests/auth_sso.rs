@@ -1714,3 +1714,105 @@ async fn sign_in_policy_is_owner_only_fresh_audited_and_keeps_its_secret() {
     assert_eq!(off.json()["oidc"]["issuer"], issuer.issuer.as_str());
     assert_eq!(off.json()["oidc"]["secretSet"], true);
 }
+
+async fn put_policy(app: &axum::Router, cookie: &str, body: serde_json::Value) -> Reply {
+    send(
+        app,
+        "PUT",
+        "/api/system/sign-in-policy",
+        Some(body),
+        Some(cookie),
+        None,
+    )
+    .await
+}
+
+/// A refused change writes no secret, and a secret file that differs from the
+/// saved settings (a crash between commit and write) counts as not tested.
+#[tokio::test]
+async fn an_untested_client_secret_is_never_written_or_enabled() {
+    let issuer = Loopback::start();
+    let dir = Dir::new("secret-order");
+    init_local_password(dir.path());
+    install_loopback_client(dir.path());
+    let app = app(dir.path());
+    let cookie = login_owner(&app).await;
+    enable_oidc(&app, &cookie, &issuer.issuer).await;
+    let off = put_policy(&app, &cookie, json!({"oidc": {"enabled": false}})).await;
+    assert_eq!(off.status, StatusCode::OK);
+    let file = dir.path().join("oidc-secret");
+    let refused = put_policy(
+        &app,
+        &cookie,
+        json!({"oidc": {"clientSecret": "new-untested", "enabled": true}}),
+    )
+    .await;
+    assert_eq!(refused.status, StatusCode::CONFLICT);
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "oidc-client-secret"
+    );
+    std::fs::write(&file, "left-behind").unwrap();
+    let enabled = put_policy(&app, &cookie, json!({"oidc": {"enabled": true}})).await;
+    assert_eq!(enabled.status, StatusCode::CONFLICT);
+    let saved = put_policy(&app, &cookie, json!({"oidc": {"clientSecret": "next"}})).await;
+    assert_eq!(saved.status, StatusCode::OK);
+    assert!(
+        saved.json()["oidc"]["testedAt"].is_null(),
+        "{}",
+        saved.json()
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "next");
+    let body = String::from_utf8_lossy(&saved.body).to_lowercase();
+    assert!(!body.contains("digest") && !body.contains("next"), "{body}");
+}
+
+/// The secret changes while the test talks to the provider.
+#[tokio::test]
+async fn a_secret_changed_during_the_test_is_not_marked_tested() {
+    use formalys::auth::http::{self, HttpClient, HttpError, LoopbackClient};
+    struct ChangeDuringTest(std::path::PathBuf);
+    impl HttpClient for ChangeDuringTest {
+        fn get(&self, url: &str) -> Result<Vec<u8>, HttpError> {
+            LoopbackClient::new().get(url)
+        }
+        fn post_form(&self, url: &str, body: &str) -> Result<Vec<u8>, HttpError> {
+            LoopbackClient::new().post_form(url, body)
+        }
+        fn post_form_any_status(&self, url: &str, body: &str) -> Result<(u16, Vec<u8>), HttpError> {
+            let db = rusqlite::Connection::open(&self.0).unwrap();
+            db.execute(
+                "UPDATE FW_AuthConfig SET oidc_secret_digest=x'00', oidc_tested_at=NULL",
+                [],
+            )
+            .unwrap();
+            LoopbackClient::new().post_form_any_status(url, body)
+        }
+    }
+    let issuer = Loopback::start();
+    let dir = Dir::new("secret-race");
+    init_local_password(dir.path());
+    http::install(
+        dir.path(),
+        std::sync::Arc::new(ChangeDuringTest(dir.path().join("web.db"))),
+    );
+    let app = app(dir.path());
+    let cookie = login_owner(&app).await;
+    let saved = put_policy(
+        &app,
+        &cookie,
+        json!({"oidc": {"issuer": issuer.issuer, "clientId": "formalys-parity-client", "clientSecret": "oidc-client-secret", "enabled": false}}),
+    )
+    .await;
+    assert_eq!(saved.status, StatusCode::OK);
+    let tested = send(
+        &app,
+        "POST",
+        "/api/system/sign-in-policy/test",
+        Some(json!({"provider": "oidc"})),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(tested.status, StatusCode::CONFLICT);
+}

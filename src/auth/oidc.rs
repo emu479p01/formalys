@@ -201,6 +201,17 @@ pub fn read_secret(state_dir: &std::path::Path) -> Result<String, OidcError> {
     Ok(value)
 }
 
+pub fn secret_digest(secret: &str) -> Vec<u8> {
+    // The same trimming as `read_secret`.
+    crypto::sha256(secret.trim_end_matches(['\n', '\r']).as_bytes()).to_vec()
+}
+
+/// The secret file holds the secret the settings were saved with.
+pub fn secret_matches(state_dir: &std::path::Path, config: &AuthConfig) -> bool {
+    read_secret(state_dir)
+        .is_ok_and(|secret| Some(secret_digest(&secret)) == config.oidc_secret_digest)
+}
+
 pub fn write_secret(state_dir: &std::path::Path, secret: &str) -> Result<(), OidcError> {
     let path = state_dir.join("oidc-secret");
     if std::fs::symlink_metadata(&path)

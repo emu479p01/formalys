@@ -43,6 +43,8 @@ pub struct AuthConfig {
     pub oidc_client_id: Option<String>,
     pub access_tested_at: Option<i64>,
     pub oidc_tested_at: Option<i64>,
+    /// Never leaves the server.
+    pub oidc_secret_digest: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone)]
@@ -81,7 +83,7 @@ pub fn load_config(db: &Connection) -> rusqlite::Result<Option<AuthConfig>> {
         return Ok(None);
     }
     db.query_row(
-        "SELECT owner_email, branding_title, access_enabled, oidc_enabled, access_issuer, access_aud, oidc_issuer, oidc_client_id, access_tested_at, oidc_tested_at FROM FW_AuthConfig WHERE id=1",
+        "SELECT owner_email, branding_title, access_enabled, oidc_enabled, access_issuer, access_aud, oidc_issuer, oidc_client_id, access_tested_at, oidc_tested_at, oidc_secret_digest FROM FW_AuthConfig WHERE id=1",
         [],
         |r| {
             Ok(AuthConfig {
@@ -95,6 +97,7 @@ pub fn load_config(db: &Connection) -> rusqlite::Result<Option<AuthConfig>> {
                 oidc_client_id: r.get(7)?,
                 access_tested_at: r.get(8)?,
                 oidc_tested_at: r.get(9)?,
+                oidc_secret_digest: r.get(10)?,
             })
         },
     )

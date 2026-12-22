@@ -1370,59 +1370,6 @@ async fn put_sign_in_policy(
             return Err(ApiError::invalid("invalid_secret", "Enter a client secret"));
         }
     }
-    let current = load_config(&state).await?;
-    if current.access_enabled
-        && let Some(access) = body.access.as_ref()
-    {
-        let changing = access
-            .issuer
-            .as_ref()
-            .is_some_and(|issuer| current.access_issuer.as_deref() != Some(issuer.as_str()))
-            || access
-                .aud
-                .as_ref()
-                .is_some_and(|aud| current.access_aud.as_deref() != Some(aud.as_str()));
-        if changing && access.enabled != Some(false) {
-            return Err(ApiError::conflict(
-                "test_required",
-                "Switch the provider off before changing its settings",
-            ));
-        }
-    }
-    if current.oidc_enabled
-        && let Some(oidc_body) = body.oidc.as_ref()
-    {
-        let changing = oidc_body
-            .issuer
-            .as_ref()
-            .is_some_and(|issuer| current.oidc_issuer.as_deref() != Some(issuer.as_str()))
-            || oidc_body.client_id.as_ref().is_some_and(|client_id| {
-                current.oidc_client_id.as_deref() != Some(client_id.as_str())
-            })
-            || oidc_body.client_secret.is_some();
-        if changing && oidc_body.enabled != Some(false) {
-            return Err(ApiError::conflict(
-                "test_required",
-                "Switch the provider off before changing its settings",
-            ));
-        }
-    }
-    if body.oidc.as_ref().and_then(|oidc_body| oidc_body.enabled) == Some(true)
-        && oidc::read_secret(&state.instance.state_dir).is_err()
-        && body
-            .oidc
-            .as_ref()
-            .and_then(|oidc_body| oidc_body.client_secret.as_deref())
-            .is_none()
-    {
-        return Err(ApiError::conflict(
-            "test_required",
-            "Test the connection before enabling",
-        ));
-    }
-    if let Some(secret) = body.oidc.as_ref().and_then(|o| o.client_secret.as_deref()) {
-        oidc::write_secret(&state.instance.state_dir, secret).map_err(|_| ApiError::internal())?;
-    }
     let access = body.access;
     let oidc_body = body.oidc;
     let state_dir = state.instance.state_dir.clone();
@@ -1430,6 +1377,43 @@ async fn put_sign_in_policy(
         .db(move |db| {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let mut config = store::load_config(&tx)?.ok_or_else(ApiError::internal)?;
+            // Every check reads the settings this transaction holds.
+            let switch_off_first = || {
+                ApiError::conflict(
+                    "test_required",
+                    "Switch the provider off before changing its settings",
+                )
+            };
+            if config.access_enabled
+                && let Some(access) = access.as_ref()
+                && access.enabled != Some(false)
+                && (access
+                    .issuer
+                    .as_ref()
+                    .is_some_and(|v| config.access_issuer.as_ref() != Some(v))
+                    || access
+                        .aud
+                        .as_ref()
+                        .is_some_and(|v| config.access_aud.as_ref() != Some(v)))
+            {
+                return Err(switch_off_first());
+            }
+            if config.oidc_enabled
+                && let Some(oidc_body) = oidc_body.as_ref()
+                && oidc_body.enabled != Some(false)
+                && (oidc_body
+                    .issuer
+                    .as_ref()
+                    .is_some_and(|v| config.oidc_issuer.as_ref() != Some(v))
+                    || oidc_body
+                        .client_id
+                        .as_ref()
+                        .is_some_and(|v| config.oidc_client_id.as_ref() != Some(v))
+                    || oidc_body.client_secret.is_some())
+            {
+                return Err(switch_off_first());
+            }
+            let mut new_secret = None;
             if let Some(access) = access {
                 if let Some(issuer) = access.issuer {
                     validate_issuer(&issuer, loopback)?;
@@ -1474,15 +1458,17 @@ async fn put_sign_in_policy(
                     config.oidc_client_id = Some(client_id);
                     config.oidc_tested_at = None;
                 }
-                if oidc_body.client_secret.is_some() {
+                if let Some(secret) = oidc_body.client_secret {
+                    config.oidc_secret_digest = Some(oidc::secret_digest(&secret));
                     config.oidc_tested_at = None;
+                    new_secret = Some(secret);
                 }
                 if let Some(enabled) = oidc_body.enabled {
                     if enabled {
                         if config.oidc_tested_at.is_none()
                             || config.oidc_issuer.is_none()
                             || config.oidc_client_id.is_none()
-                            || oidc::read_secret(&state_dir).is_err()
+                            || !oidc::secret_matches(&state_dir, &config)
                         {
                             return Err(ApiError::conflict(
                                 "test_required",
@@ -1497,7 +1483,7 @@ async fn put_sign_in_policy(
                 }
             }
             tx.execute(
-                "UPDATE FW_AuthConfig SET access_enabled=?, oidc_enabled=?, access_issuer=?, access_aud=?, oidc_issuer=?, oidc_client_id=?, access_tested_at=?, oidc_tested_at=? WHERE id=1",
+                "UPDATE FW_AuthConfig SET access_enabled=?, oidc_enabled=?, access_issuer=?, access_aud=?, oidc_issuer=?, oidc_client_id=?, access_tested_at=?, oidc_tested_at=?, oidc_secret_digest=? WHERE id=1",
                 params![
                     config.access_enabled as i64,
                     config.oidc_enabled as i64,
@@ -1506,11 +1492,18 @@ async fn put_sign_in_policy(
                     config.oidc_issuer,
                     config.oidc_client_id,
                     config.access_tested_at,
-                    config.oidc_tested_at
+                    config.oidc_tested_at,
+                    config.oidc_secret_digest
                 ],
             )?;
             store::audit(&tx, Some(owner_id), "signin.policy", "success");
             tx.commit()?;
+            // Replaced only once "not tested" is durable. If this does not
+            // happen, the digest keeps the old file from being tested or used.
+            // Still under the writer lock, so two changes cannot interleave.
+            if let Some(secret) = new_secret {
+                oidc::write_secret(&state_dir, &secret).map_err(|_| ApiError::internal())?;
+            }
             Ok(())
         })
         .await?;
@@ -1579,6 +1572,7 @@ async fn test_sign_in_policy(
     } else {
         None
     };
+    let tested_digest = secret.as_deref().map(oidc::secret_digest);
     tokio::task::spawn_blocking(move || match provider.as_str() {
         "access" => {
             let issuer = config_clone.access_issuer.as_deref().ok_or(())?;
@@ -1617,12 +1611,12 @@ async fn test_sign_in_policy(
         .db(move |db| {
             let updated = match provider.as_str() {
                 "access" => db.execute(
-                    "UPDATE FW_AuthConfig SET access_tested_at=? WHERE id=1 AND access_issuer=? AND access_aud=?",
+                    "UPDATE FW_AuthConfig SET access_tested_at=? WHERE id=1 AND access_issuer IS ? AND access_aud IS ?",
                     params![now, access_issuer, access_aud],
                 )?,
                 "oidc" => db.execute(
-                    "UPDATE FW_AuthConfig SET oidc_tested_at=? WHERE id=1 AND oidc_issuer=? AND oidc_client_id=?",
-                    params![now, oidc_issuer, oidc_client_id],
+                    "UPDATE FW_AuthConfig SET oidc_tested_at=? WHERE id=1 AND oidc_issuer IS ? AND oidc_client_id IS ? AND oidc_secret_digest IS ?",
+                    params![now, oidc_issuer, oidc_client_id, tested_digest],
                 )?,
                 _ => 0,
             };

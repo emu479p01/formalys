@@ -12,7 +12,9 @@ CREATE TABLE FW_AuthConfig (
     oidc_issuer TEXT,
     oidc_client_id TEXT,
     access_tested_at INTEGER,
-    oidc_tested_at INTEGER
+    oidc_tested_at INTEGER,
+    -- SHA-256 of the client secret the settings expect in the secret file.
+    oidc_secret_digest BLOB
 ) STRICT;
 CREATE TABLE FW_Account (
     id INTEGER PRIMARY KEY,
