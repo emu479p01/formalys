@@ -1,6 +1,6 @@
 //! Persistence, per-account previews and atomic apply.
 use super::changeset::ChangeSetPreview;
-use super::registry::{ApplyHook, Registry};
+use super::registry::{ApplyHook, HookRefusal, Registry};
 use super::types::{is_executable_kind, *};
 use super::validate::build_registry;
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
@@ -270,7 +270,7 @@ pub enum PreviewError {
 pub enum ApplyError {
     Database(rusqlite::Error),
     Registry(Vec<RegistryError>),
-    Hook(String),
+    Hook(HookRefusal),
     StaleRevision,
 }
 

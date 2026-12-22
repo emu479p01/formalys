@@ -30,7 +30,7 @@ pub use changeset::{
 };
 pub use executable::{executable_diff, owner_only_diff, security_diff};
 pub use locale::{LocaleResolver, locale_chain, normalize_locale, translation_diagnostics};
-pub use registry::{ApplyHook, Registry};
+pub use registry::{ApplyHook, HookRefusal, Registry};
 pub use report_layout::{ReportLayoutDiagnostic, validate_report_layout};
 pub use schema::{validate_artifact, validate_change_set};
 pub use store::{ApplyError, MetaStore, PreviewError, store_for};

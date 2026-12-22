@@ -698,8 +698,13 @@ async fn finding7_orphan_reattach_refuses_changed_column_types() {
         Some(json!({"kind":"table","name":"SALES_Item","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"qty","type":"int"}]})),
     )
     .await;
-    // Pinned to the current answer: the refusal surfaces as internal, not 409.
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    // The orphan still holds rows of another shape: a conflict that names the
+    // table, the reason and the fix, not an internal error.
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "orphan", "{body}");
+    let message = body["error"].as_str().unwrap_or_default();
+    assert!(message.contains("SALES_Item"), "{body}");
+    assert!(message.contains("purge the orphan first"), "{body}");
 }
 
 #[tokio::test]
@@ -741,8 +746,13 @@ async fn finding7_orphan_reattach_refuses_changed_encryption() {
         Some(json!({"kind":"table","name":"SALES_Item","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"secret","type":"string"}]})),
     )
     .await;
-    // Pinned to the current answer: the refusal surfaces as internal, not 409.
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    // The orphan still holds rows of another shape: a conflict that names the
+    // table, the reason and the fix, not an internal error.
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "orphan", "{body}");
+    let message = body["error"].as_str().unwrap_or_default();
+    assert!(message.contains("SALES_Item"), "{body}");
+    assert!(message.contains("purge the orphan first"), "{body}");
 }
 
 #[tokio::test]

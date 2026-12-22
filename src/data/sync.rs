@@ -1,6 +1,6 @@
 //! Additive physical table sync. Runs inside the metadata apply transaction.
 use super::crypto::FieldEncryption;
-use crate::meta::{ApplyHook, FieldMeta, Registry, TableMeta};
+use crate::meta::{ApplyHook, FieldMeta, HookRefusal, Registry, TableMeta};
 use rusqlite::{OptionalExtension, Transaction, params};
 use std::path::PathBuf;
 
@@ -14,7 +14,7 @@ impl ApplyHook for TableSyncHook {
         tx: &Transaction<'_>,
         before: &Registry,
         after: &Registry,
-    ) -> Result<(), String> {
+    ) -> Result<(), HookRefusal> {
         let crypto = FieldEncryption::open(&self.state_dir, Some(tx))?;
         let recorded: Option<String> = tx
             .query_row(
@@ -28,6 +28,7 @@ impl ApplyHook for TableSyncHook {
             Some(existing) if existing != crypto.key_id() => {
                 return Err(
                     "The field encryption key file field-encryption.key does not match the key recorded for this instance"
+                        .to_string()
                         .into(),
                 );
             }
@@ -118,7 +119,7 @@ fn preflight_aliases(tx: &Transaction<'_>, table: &str) -> Result<(), String> {
     }
 }
 
-fn assert_reattachable(tx: &Transaction<'_>, table: &TableMeta) -> Result<(), String> {
+fn assert_reattachable(tx: &Transaction<'_>, table: &TableMeta) -> Result<(), HookRefusal> {
     let ident = quote(&table.name)?;
     let mut stmt = tx
         .prepare(&format!("PRAGMA table_info({ident})"))
@@ -133,19 +134,19 @@ fn assert_reattachable(tx: &Transaction<'_>, table: &TableMeta) -> Result<(), St
             continue;
         };
         if !sql_ty.eq_ignore_ascii_case(sql_type(field)) {
-            return Err(format!(
+            return Err(HookRefusal::conflict(format!(
                 "Table '{}' cannot be reattached because column types changed; purge the orphan first",
                 table.name
-            ));
+            )));
         }
         let encrypted_now = field.is_encrypted();
         let held = column_holds_ciphertext_flag(tx, &table.name, &field.name)?;
         let plain = column_holds_plaintext(tx, &table.name, &field.name)?;
         if (encrypted_now && plain) || (!encrypted_now && held) {
-            return Err(format!(
+            return Err(HookRefusal::conflict(format!(
                 "Table '{}' cannot be reattached because encryption changed; purge the orphan first",
                 table.name
-            ));
+            )));
         }
     }
     Ok(())
@@ -247,7 +248,7 @@ fn sync_table(
     table: &TableMeta,
     before: Option<&TableMeta>,
     crypto: &FieldEncryption,
-) -> Result<(), String> {
+) -> Result<(), HookRefusal> {
     let ident = quote(&table.name)?;
     if !table_exists(tx, &table.name)? {
         let mut cols = vec![

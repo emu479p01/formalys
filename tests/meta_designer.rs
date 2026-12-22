@@ -818,8 +818,8 @@ impl ApplyHook for FailHook {
         _tx: &Transaction<'_>,
         _before: &Registry,
         _after: &Registry,
-    ) -> Result<(), String> {
-        Err("interrupted".into())
+    ) -> Result<(), formalys::meta::HookRefusal> {
+        Err("interrupted".to_string().into())
     }
 }
 
@@ -1274,9 +1274,9 @@ async fn apply_rebuilds_stale_before_snapshot_and_purge_is_case_insensitive() {
             _tx: &Transaction<'_>,
             before: &Registry,
             _after: &Registry,
-        ) -> Result<(), String> {
+        ) -> Result<(), formalys::meta::HookRefusal> {
             if before.table("SALES_Order").is_none() {
-                return Err("stale before snapshot".into());
+                return Err("stale before snapshot".to_string().into());
             }
             Ok(())
         }

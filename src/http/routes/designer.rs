@@ -1762,6 +1762,11 @@ fn apply_candidate(
                 "stale_revision",
                 "Workspace changed; validate the change set again",
             ),
+            // A stored orphan table that no longer fits the artifact: the message
+            // names the table, the reason and the fix.
+            meta::ApplyError::Hook(refusal) if refusal.conflict => {
+                ApiError::conflict("orphan", refusal.message)
+            }
             _ => ApiError::internal(),
         })?;
     Ok(())
