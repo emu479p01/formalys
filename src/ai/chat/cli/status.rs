@@ -213,13 +213,13 @@ fn config_dir_check(config: &Path) -> Check {
 fn self_test(home: &Path, launcher: &Path) -> Check {
     let result = run_probe(home, launcher);
     match result {
-        Ok(true) => Check::new("self_test", true, "ok"),
-        Ok(false) => Check::new("self_test", false, "check_failed"),
+        Ok(failed) if failed.is_empty() => Check::new("self_test", true, "ok"),
+        Ok(failed) => Check::new("self_test", false, format!("failed:{}", failed.join(","))),
         Err(reason) => Check::new("self_test", false, reason),
     }
 }
 
-fn run_probe(home: &Path, launcher: &Path) -> Result<bool, &'static str> {
+fn run_probe(home: &Path, launcher: &Path) -> Result<Vec<String>, &'static str> {
     let work_root = home.join("work");
     private_dir(&work_root).map_err(|_| "work_dir")?;
     let work = work_root.join(format!("probe-{}", std::process::id()));
@@ -240,6 +240,7 @@ fn run_probe(home: &Path, launcher: &Path) -> Result<bool, &'static str> {
             ..Spec::default()
         };
         let mut child = Command::new(launcher)
+            .arg("ai-launch")
             .args(spec.to_args())
             .current_dir(&work)
             .env_clear()
@@ -258,7 +259,11 @@ fn run_probe(home: &Path, launcher: &Path) -> Result<bool, &'static str> {
             .read_to_string(&mut text)
             .map_err(|_| "no_output")?;
         drop((other, proxy));
-        Ok(status.success() && probe_passed(&text))
+        let mut failed = probe_failures(&text);
+        if !status.success() {
+            failed.push("exit_status".into());
+        }
+        Ok(failed)
     })();
     let _ = fs::remove_file(&secret);
     let _ = fs::remove_dir_all(&work);
@@ -278,13 +283,21 @@ fn write_secret(path: &Path) -> Result<(), &'static str> {
     file.write_all(&bytes).map_err(|_| "secret_file")
 }
 
-/// The probe prints `{"checks":[{"id","ok"}]}`. It passes only when every check is present and ok.
-fn probe_passed(text: &str) -> bool {
+/// The probe prints `{"checks":[{"id","ok"}]}`. Returns the ids that failed; empty means every check passed.
+fn probe_failures(text: &str) -> Vec<String> {
     let Ok(value) = serde_json::from_str::<Value>(text.trim()) else {
-        return false;
+        return vec!["unreadable".into()];
     };
     let checks = value["checks"].as_array().cloned().unwrap_or_default();
-    checks.len() >= 10 && checks.iter().all(|check| check["ok"] == true)
+    let mut failed: Vec<String> = checks
+        .iter()
+        .filter(|check| check["ok"] != true)
+        .filter_map(|check| check["id"].as_str().map(str::to_string))
+        .collect();
+    if checks.len() < 10 {
+        failed.push("too_few_checks".into());
+    }
+    failed
 }
 
 fn wait_for(child: &mut std::process::Child, limit: Duration) -> Option<std::process::ExitStatus> {
@@ -333,14 +346,36 @@ mod tests {
     }
 
     #[test]
-    fn probe_output_must_list_every_check_as_ok() {
+    fn probe_output_names_every_failed_check() {
         let all = r#"{"checks":[{"id":"a","ok":true},{"id":"b","ok":true},{"id":"c","ok":true},{"id":"d","ok":true},{"id":"e","ok":true},{"id":"f","ok":true},{"id":"g","ok":true},{"id":"h","ok":true},{"id":"i","ok":true},{"id":"j","ok":true}]}"#;
-        assert!(probe_passed(all));
-        assert!(!probe_passed(
-            &all.replace(r#""id":"j","ok":true"#, r#""id":"j","ok":false"#)
-        ));
-        assert!(!probe_passed(r#"{"checks":[]}"#));
-        assert!(!probe_passed("garbage"));
+        assert!(probe_failures(all).is_empty());
+        let one_failed = all.replace(r#""id":"j","ok":true"#, r#""id":"j","ok":false"#);
+        assert_eq!(probe_failures(&one_failed), vec!["j".to_string()]);
+        assert!(probe_failures(r#"{"checks":[]}"#).contains(&"too_few_checks".to_string()));
+        assert_eq!(probe_failures("garbage"), vec!["unreadable".to_string()]);
+    }
+
+    #[test]
+    fn status_passes_the_self_test_when_claude_is_installed() {
+        if find_binary().is_err() {
+            eprintln!("skipped: no claude on PATH");
+            return;
+        }
+        let launcher = std::env::current_exe().ok().and_then(|exe| {
+            exe.ancestors()
+                .take(6)
+                .map(|dir| dir.join("formalys-web"))
+                .find(|path| path.is_file())
+        });
+        let Some(launcher) = launcher else {
+            eprintln!("skipped: formalys-web is not built next to the test binary");
+            return;
+        };
+        let home = std::env::temp_dir().join(format!("formalys-status-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let readiness = evaluate(&home, &launcher);
+        let _ = fs::remove_dir_all(&home);
+        assert!(readiness.ready, "{}", readiness.report);
     }
 
     #[test]

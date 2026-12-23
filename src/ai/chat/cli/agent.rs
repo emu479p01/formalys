@@ -71,6 +71,7 @@ impl Claude {
             ..Spec::default()
         };
         let mut child = Command::new(&self.launcher)
+            .arg("ai-launch")
             .args(spec.to_args())
             .current_dir(work)
             .env_clear()
@@ -429,7 +430,7 @@ mod tests {
         fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     }
 
-    const FAKE_LAUNCHER: &str = "#!/bin/bash\nwhile [ \"$#\" -gt 0 ] && [ \"$1\" != \"--\" ]; do shift; done\n[ \"$#\" -gt 0 ] && shift\nexec \"$@\"\n";
+    const FAKE_LAUNCHER: &str = "#!/bin/bash\n[ \"$1\" = ai-launch ] || exit 2\nshift\nwhile [ \"$#\" -gt 0 ] && [ \"$1\" != \"--\" ]; do shift; done\n[ \"$#\" -gt 0 ] && shift\nexec \"$@\"\n";
 
     /// Picks a mode from the conversation. Posts to the run's `/hook` and `/mcp` with the secret from `hooks.json`.
     const FAKE_CLAUDE: &str = r#"#!/bin/bash
