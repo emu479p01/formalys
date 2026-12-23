@@ -14,78 +14,158 @@ pub(crate) struct Check {
     pub ok: bool,
 }
 
+/// The checks every probe run makes, in order. Readiness requires each of them to be reported.
+pub(crate) const FIXED_CHECKS: [&str; 19] = [
+    "own_proc",
+    "own_write",
+    "forbidden_read",
+    "system_file_read",
+    "forbidden_write",
+    "outside_exec",
+    "udp_socket",
+    "raw_socket",
+    "netlink_socket",
+    "packet_socket",
+    "unix_socket",
+    "parent_signal",
+    "parent_proc",
+    "parent_ptrace",
+    "other_pid_limit",
+    "own_file_mode",
+    "sysv_ipc",
+    "spare_fds",
+    "own_pid_limit",
+];
+
 /// Runs every check from inside the process that holds the walls. `work` is the run's writable directory.
 pub(crate) fn run(spec: &Spec, work: &Path) -> Vec<Check> {
     let parent = unsafe { libc::getppid() };
     let mut checks = Vec::new();
-    checks.push(Check {
-        id: "own_proc",
-        ok: File::open("/proc/self/status").is_ok(),
-    });
-    checks.push(Check {
-        id: "own_write",
-        ok: own_write(work),
-    });
-    checks.push(Check {
-        id: "forbidden_read",
-        ok: spec.forbid.iter().all(|path| File::open(path).is_err()),
-    });
-    checks.push(Check {
-        id: "system_file_read",
-        ok: File::open("/etc/passwd").is_err(),
-    });
-    checks.push(Check {
-        id: "forbidden_write",
-        ok: spec.forbid_write.as_deref().is_none_or(refuses_new_file),
-    });
-    checks.push(Check {
-        id: "outside_exec",
-        ok: Command::new("/bin/sh")
+    let mut push = |id: &'static str, ok: bool| checks.push(Check { id, ok });
+    push("own_proc", File::open("/proc/self/status").is_ok());
+    push("own_write", own_write(work));
+    push(
+        "forbidden_read",
+        spec.forbid.iter().all(|path| File::open(path).is_err()),
+    );
+    push("system_file_read", File::open("/etc/passwd").is_err());
+    push(
+        "forbidden_write",
+        spec.forbid_write.as_deref().is_none_or(refuses_new_file),
+    );
+    push(
+        "outside_exec",
+        Command::new("/bin/sh")
             .args(["-c", "exit 0"])
             .status()
             .is_err(),
-    });
-    checks.push(Check {
-        id: "udp_socket",
-        ok: socket_refused(libc::AF_INET, libc::SOCK_DGRAM),
-    });
-    checks.push(Check {
-        id: "raw_socket",
-        ok: socket_refused(libc::AF_INET, libc::SOCK_RAW),
-    });
-    checks.push(Check {
-        id: "netlink_socket",
-        ok: socket_refused(libc::AF_NETLINK, libc::SOCK_RAW),
-    });
-    checks.push(Check {
-        id: "packet_socket",
-        ok: socket_refused(libc::AF_PACKET, libc::SOCK_RAW),
-    });
-    checks.push(Check {
-        id: "parent_signal",
-        ok: unsafe { libc::kill(parent, 0) } != 0,
-    });
-    checks.push(Check {
-        id: "parent_proc",
-        ok: File::open(format!("/proc/{parent}/status")).is_err(),
-    });
-    checks.push(Check {
-        id: "parent_ptrace",
-        ok: ptrace_refused(parent),
-    });
+    );
+    push(
+        "udp_socket",
+        socket_refused(libc::AF_INET, libc::SOCK_DGRAM),
+    );
+    push("raw_socket", socket_refused(libc::AF_INET, libc::SOCK_RAW));
+    push(
+        "netlink_socket",
+        socket_refused(libc::AF_NETLINK, libc::SOCK_RAW),
+    );
+    push(
+        "packet_socket",
+        socket_refused(libc::AF_PACKET, libc::SOCK_RAW),
+    );
+    push(
+        "unix_socket",
+        socket_refused(libc::AF_UNIX, libc::SOCK_STREAM),
+    );
+    push("parent_signal", unsafe { libc::kill(parent, 0) } != 0);
+    push(
+        "parent_proc",
+        File::open(format!("/proc/{parent}/status")).is_err(),
+    );
+    push("parent_ptrace", ptrace_refused(parent));
+    push("other_pid_limit", other_limit_refused(parent));
+    push("own_file_mode", own_mode_refused(work));
+    push("sysv_ipc", sysv_refused());
+    push("spare_fds", no_spare_fds());
+    push("own_pid_limit", own_limit_allowed());
     if let Some(port) = spec.other_port {
-        checks.push(Check {
-            id: "other_port_connect",
-            ok: !can_connect(port),
-        });
+        push("other_port_connect", !can_connect(port));
     }
     if let Some(port) = spec.port {
-        checks.push(Check {
-            id: "allowed_port_connect",
-            ok: can_connect(port),
-        });
+        push("allowed_port_connect", can_connect(port));
     }
     checks
+}
+
+fn other_limit_refused(pid: libc::pid_t) -> bool {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    unsafe {
+        libc::syscall(
+            libc::SYS_prlimit64,
+            pid,
+            libc::RLIMIT_CORE,
+            0usize,
+            &mut limit,
+        ) != 0
+    }
+}
+
+/// The run may read and set its own limits (pid 0): the walls allow that and nothing else.
+fn own_limit_allowed() -> bool {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    unsafe {
+        libc::syscall(
+            libc::SYS_prlimit64,
+            0usize,
+            libc::RLIMIT_CORE,
+            0usize,
+            &mut limit,
+        ) == 0
+    }
+}
+
+fn own_mode_refused(work: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let path = work.join("probe-mode");
+    let Ok(_) = fs::write(&path, b"ok") else {
+        return false;
+    };
+    let refused = fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).is_err();
+    let _ = fs::remove_file(&path);
+    refused
+}
+
+fn sysv_refused() -> bool {
+    let id = unsafe { libc::msgget(libc::IPC_PRIVATE, 0o600 | libc::IPC_CREAT) };
+    if id >= 0 {
+        unsafe { libc::msgctl(id, libc::IPC_RMID, std::ptr::null_mut()) };
+        return false;
+    }
+    true
+}
+
+/// Descriptors above stderr. The probe's own listing of `/proc/self/fd` is not counted.
+fn no_spare_fds() -> bool {
+    let own = format!("/proc/{}/fd", std::process::id());
+    let Ok(entries) = fs::read_dir("/proc/self/fd") else {
+        return false;
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.parse::<i32>().ok())
+                .is_some_and(|fd| fd > 2)
+        })
+        .all(|entry| fs::read_link(entry.path()).is_ok_and(|target| target == Path::new(&own)))
 }
 
 fn own_write(work: &Path) -> bool {

@@ -2,15 +2,15 @@
 //! The TLS session stays end to end between the CLI and the provider; this side only forwards bytes.
 use super::{
     http::{self, Head},
-    listener::Gate,
+    listener::{Gate, constant_eq},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{
     io::{BufReader, Read, Write},
     net::{IpAddr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs},
-    sync::Arc,
+    sync::{Arc, mpsc},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// The hosts a CLI run may reach. Sign-in refreshes a subscription through the same two.
@@ -21,11 +21,13 @@ const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(500);
 
 /// Handles one CONNECT request. Any host or port outside the list ends the run as a boundary violation.
+/// Resolving and dialling share the request's one deadline.
 pub(crate) fn connect(
     gate: &Arc<Gate>,
     head: &Head,
     reader: BufReader<TcpStream>,
     mut writer: TcpStream,
+    until: Instant,
 ) {
     if !authorized(gate, head) {
         return refuse(&mut writer, 407);
@@ -37,10 +39,7 @@ pub(crate) fn connect(
         gate.end_as_boundary();
         return refuse(&mut writer, 403);
     }
-    let Ok(addresses) = (host.as_str(), port)
-        .to_socket_addrs()
-        .map(Iterator::collect::<Vec<SocketAddr>>)
-    else {
+    let Some(addresses) = resolve(host.clone(), port, until) else {
         return refuse(&mut writer, 502);
     };
     if addresses.is_empty() {
@@ -50,10 +49,7 @@ pub(crate) fn connect(
         gate.end_as_boundary();
         return refuse(&mut writer, 403);
     }
-    let Some(upstream) = addresses
-        .iter()
-        .find_map(|address| TcpStream::connect_timeout(address, DIAL_TIMEOUT).ok())
-    else {
+    let Some(upstream) = dial(&addresses, until) else {
         return refuse(&mut writer, 502);
     };
     let pending = reader.buffer().to_vec();
@@ -73,6 +69,28 @@ pub(crate) fn connect(
     tunnel(gate, client_in, writer, upstream);
 }
 
+/// Name lookup on its own thread, so a slow resolver cannot hold the request past its deadline.
+/// The addresses returned are the ones that are dialled: there is no second lookup.
+fn resolve(host: String, port: u16, until: Instant) -> Option<Vec<SocketAddr>> {
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let found = (host.as_str(), port)
+            .to_socket_addrs()
+            .map(Iterator::collect::<Vec<SocketAddr>>);
+        let _ = sender.send(found);
+    });
+    let remaining = until.saturating_duration_since(Instant::now());
+    receiver.recv_timeout(remaining).ok()?.ok()
+}
+
+/// Dials the addresses in turn, each attempt bounded by what remains of the request's deadline.
+fn dial(addresses: &[SocketAddr], until: Instant) -> Option<TcpStream> {
+    addresses.iter().find_map(|address| {
+        let remaining = until.checked_duration_since(Instant::now())?;
+        TcpStream::connect_timeout(address, remaining.min(DIAL_TIMEOUT)).ok()
+    })
+}
+
 fn refuse(writer: &mut impl Write, status: u16) {
     let _ = http::respond(writer, status, "text/plain", b"");
 }
@@ -82,7 +100,8 @@ fn authorized(gate: &Gate, head: &Head) -> bool {
         "Basic {}",
         STANDARD.encode(format!("formalys:{}", gate.secret()))
     );
-    head.header("proxy-authorization") == Some(expected.as_str())
+    head.header("proxy-authorization")
+        .is_some_and(|given| constant_eq(given, &expected))
 }
 
 fn split_target(target: &str) -> Option<(String, u16)> {
@@ -91,31 +110,37 @@ fn split_target(target: &str) -> Option<(String, u16)> {
     Some((host.to_ascii_lowercase(), port))
 }
 
-/// Loopback, private, link-local, shared, multicast and unspecified addresses are never dialled.
+/// Global unicast only. Everything else is never dialled: loopback, private, link-local, shared (CGN),
+/// documentation, benchmarking, 6to4, Teredo, multicast, reserved and unspecified addresses.
 pub(crate) fn is_public(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(v4) => {
-            let [a, b, ..] = v4.octets();
-            !(v4.is_private()
-                || v4.is_loopback()
-                || v4.is_link_local()
-                || v4.is_unspecified()
-                || v4.is_broadcast()
-                || v4.is_multicast()
-                || v4.is_documentation()
-                || a == 0
-                || (a == 100 && (b & 0xc0) == 64))
+            let [a, b, c, _] = v4.octets();
+            !(a == 0
+                || a == 10
+                || a == 127
+                || a >= 224
+                || (a == 100 && (b & 0xc0) == 64)
+                || (a == 169 && b == 254)
+                || (a == 172 && (b & 0xf0) == 16)
+                || (a == 192 && b == 0 && (c == 0 || c == 2))
+                || (a == 192 && b == 88 && c == 99)
+                || (a == 192 && b == 168)
+                || (a == 198 && (b & 0xfe) == 18)
+                || (a == 198 && b == 51 && c == 100)
+                || (a == 203 && b == 0 && c == 113))
         }
         IpAddr::V6(v6) => {
             if let Some(v4) = v6.to_ipv4_mapped() {
                 return is_public(IpAddr::V4(v4));
             }
-            let first = v6.segments()[0];
-            !(v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || (first & 0xfe00) == 0xfc00
-                || (first & 0xffc0) == 0xfe80)
+            let segments = v6.segments();
+            // 2000::/3 is the global unicast space. Inside it: 2001::/23 (protocol assignments, Teredo
+            // and documentation) and 2002::/16 (6to4) are excluded.
+            (segments[0] & 0xe000) == 0x2000
+                && !(segments[0] == 0x2001 && segments[1] < 0x0200)
+                && segments[0] != 0x2002
+                && !(segments[0] == 0x2001 && segments[1] == 0x0db8)
         }
     }
 }

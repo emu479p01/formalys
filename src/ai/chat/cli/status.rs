@@ -1,19 +1,25 @@
 //! What the server reports about the CLI, and the self-test that decides whether a run may start.
-//! Not ready when any check fails. The result is cached for 60 seconds.
+//! Not ready when any check fails. A check runs at most once at a time, never under the database
+//! writer and never while the cache lock is held; its result is kept for 60 seconds.
 use super::{
     agent::private_dir,
     launcher::Spec,
+    listener::{finish_group, leader_exited},
+    probe::FIXED_CHECKS,
     sandbox::{self, LANDLOCK_ABI},
 };
 use serde_json::{Value, json};
 use std::{
-    fs::{self, DirBuilder, OpenOptions},
+    fs::{self, OpenOptions},
     io::{Read, Write},
     net::{Ipv4Addr, TcpListener},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    os::unix::{
+        fs::{MetadataExt, OpenOptionsExt},
+        process::CommandExt,
+    },
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::Mutex,
+    sync::{Mutex, MutexGuard},
     thread,
     time::{Duration, Instant},
 };
@@ -23,12 +29,29 @@ pub(crate) const MIN_VERSION: [u32; 3] = [2, 1, 295];
 const CACHE_TTL: Duration = Duration::from_secs(60);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
+const OUTPUT_CAP: usize = 16 * 1024;
 const PATH: &str = "/usr/local/bin:/usr/bin:/bin";
+/// Managed policy the run cannot override with its own settings. Its presence means not ready.
+const MANAGED_SETTINGS: [&str; 2] = [
+    "/etc/claude-code/managed-settings.json",
+    "/etc/claude-code/managed-settings.d",
+];
+/// Memory of one run, summed over its process group every 2 seconds. Above it the run ends.
+pub(crate) const MEMORY_LIMIT_BYTES: u64 = 2 << 30;
+/// Checks that exist only for a run with its own server and proxy listeners.
+const PORT_CHECKS: [&str; 2] = ["other_port_connect", "allowed_port_connect"];
+
+/// The CLI executable as checked: its resolved path and the device and inode that were checked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Binary {
+    pub path: PathBuf,
+    pub id: (u64, u64),
+}
 
 #[derive(Clone)]
 pub(crate) struct Readiness {
     pub ready: bool,
-    pub binary: Option<PathBuf>,
+    pub binary: Option<Binary>,
     pub report: Value,
 }
 
@@ -48,34 +71,86 @@ impl Check {
     }
 }
 
-static CACHE: Mutex<Option<(PathBuf, Instant, Readiness)>> = Mutex::new(None);
+#[derive(Default)]
+struct Cache {
+    slot: Option<(PathBuf, Instant, Readiness)>,
+    checking: bool,
+}
 
-/// The readiness of the CLI for this instance, from the cache when it is fresh.
-pub(crate) fn check(home: &Path, launcher: &Path) -> Readiness {
-    let mut cache = CACHE
+static CACHE: Mutex<Cache> = Mutex::new(Cache {
+    slot: None,
+    checking: false,
+});
+
+fn cache() -> MutexGuard<'static, Cache> {
+    CACHE
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some((key, at, readiness)) = cache.as_ref()
-        && key == home
-        && at.elapsed() < CACHE_TTL
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The readiness for this home. A fresh value is returned as it is. Otherwise one check runs, outside
+/// every lock; a caller that finds a check running gets the last value for this home, or "checking".
+pub(crate) fn check(home: &Path, launcher: &Path) -> Readiness {
     {
-        return readiness.clone();
+        let mut cache = cache();
+        if let Some((key, at, readiness)) = &cache.slot
+            && key == home
+            && at.elapsed() < CACHE_TTL
+        {
+            return readiness.clone();
+        }
+        if cache.checking {
+            return cache
+                .slot
+                .as_ref()
+                .filter(|(key, _, _)| key == home)
+                .map_or_else(checking, |(_, _, readiness)| readiness.clone());
+        }
+        cache.checking = true;
     }
     let fresh = evaluate(home, launcher);
-    *cache = Some((home.to_path_buf(), Instant::now(), fresh.clone()));
+    let mut cache = cache();
+    cache.checking = false;
+    cache.slot = Some((home.to_path_buf(), Instant::now(), fresh.clone()));
     fresh
 }
 
+/// The last readiness for this home, whatever its age. Never runs a check, so it is safe under locks.
+pub(crate) fn last(home: &Path) -> Option<Readiness> {
+    cache()
+        .slot
+        .as_ref()
+        .filter(|(key, _, _)| key == home)
+        .map(|(_, _, readiness)| readiness.clone())
+}
+
+fn checking() -> Readiness {
+    Readiness {
+        ready: false,
+        binary: None,
+        report: json!({
+            "claude": {"installed": null, "version": null, "supported": null, "signedIn": null,
+                "state": "checking", "checks": [], "ready": false, "signInCommand": ""},
+            "codex": {"installed": false, "supported": false, "reason": "not_supported"},
+        }),
+    }
+}
+
 fn evaluate(home: &Path, launcher: &Path) -> Readiness {
-    let _ = DirBuilder::new().recursive(true).mode(0o700).create(home);
+    let _ = private_dir(home);
     let config = home.join("claude");
+    // The launcher opens the config directory for every run, the version run included.
+    let _ = private_dir(&config);
     let binary = find_binary();
     let mut checks = vec![Check::new(
         "binary",
         binary.is_ok(),
         binary.as_ref().err().copied().unwrap_or("ok"),
     )];
-    let version = binary.as_ref().ok().and_then(|path| version_of(path, home));
+    let version = binary
+        .as_ref()
+        .ok()
+        .and_then(|found| version_of(found, home, launcher));
     let parsed = version.as_deref().and_then(parse_version);
     checks.push(match parsed {
         None => Check::new("version", false, "unknown"),
@@ -99,16 +174,14 @@ fn evaluate(home: &Path, launcher: &Path) -> Readiness {
             None => "missing".to_string(),
         },
     ));
+    let seccomp = sandbox::seccomp_supported();
     checks.push(Check::new(
         "seccomp",
-        sandbox::seccomp_supported(),
-        if sandbox::seccomp_supported() {
-            "ok"
-        } else {
-            "missing"
-        },
+        seccomp,
+        if seccomp { "ok" } else { "missing" },
     ));
     checks.push(config_dir_check(&config));
+    checks.push(managed_check());
     checks.push(match binary.as_ref() {
         Ok(_) => self_test(home, launcher),
         Err(_) => Check::new("self_test", false, "skipped"),
@@ -116,7 +189,7 @@ fn evaluate(home: &Path, launcher: &Path) -> Readiness {
     let ready = checks.iter().all(|check| check.ok);
     let installed = binary.is_ok();
     let supported = parsed.is_some_and(|found| found >= MIN_VERSION);
-    let sign_in = sign_in_command(&config, binary.as_deref().ok());
+    let sign_in = sign_in_command(&config, binary.as_ref().ok());
     let report = json!({
         "claude": {
             "installed": installed,
@@ -124,6 +197,12 @@ fn evaluate(home: &Path, launcher: &Path) -> Readiness {
             "supported": supported,
             "landlockAbi": abi.unwrap_or(0),
             "signedIn": null,
+            "limits": {
+                "processLimits": ["core", "nofile", "fsize", "cpu"],
+                "memoryPerRunBytes": MEMORY_LIMIT_BYTES,
+                "cgroup": false,
+            },
+            "toolApproval": "one-time ticket per call",
             "checks": checks.iter().map(|check| json!({"id": check.id, "ok": check.ok, "detailCode": check.detail})).collect::<Vec<_>>(),
             "ready": ready,
             "signInCommand": sign_in,
@@ -145,8 +224,9 @@ pub(crate) fn unavailable() -> Value {
     })
 }
 
-/// The first existing `claude`, or `FORMALYS_CLAUDE_BIN`. Symlinks are resolved; a file that group or others can write is refused.
-fn find_binary() -> Result<PathBuf, &'static str> {
+/// The first existing `claude`, or `FORMALYS_CLAUDE_BIN`. The file and every directory above it must be
+/// owned by root or by this user and not writable by group or others.
+fn find_binary() -> Result<Binary, &'static str> {
     let candidate = match std::env::var_os("FORMALYS_CLAUDE_BIN") {
         Some(path) => PathBuf::from(path),
         None => std::env::var_os("PATH")
@@ -158,38 +238,46 @@ fn find_binary() -> Result<PathBuf, &'static str> {
             .ok_or("missing")?,
     };
     let resolved = fs::canonicalize(&candidate).map_err(|_| "missing")?;
+    let owner = unsafe { libc::geteuid() };
     let meta = fs::metadata(&resolved).map_err(|_| "missing")?;
     if !meta.is_file() {
         return Err("not_a_file");
     }
-    if meta.permissions().mode() & 0o022 != 0 {
-        return Err("writable_by_others");
+    if !trusted(&meta, owner) {
+        return Err("untrusted_file");
     }
-    Ok(resolved)
+    for dir in resolved.ancestors().skip(1) {
+        let meta = fs::metadata(dir).map_err(|_| "missing")?;
+        if !meta.is_dir() || !trusted(&meta, owner) {
+            return Err("untrusted_directory");
+        }
+    }
+    Ok(Binary {
+        path: resolved,
+        id: (meta.dev(), meta.ino()),
+    })
 }
 
-fn version_of(binary: &Path, home: &Path) -> Option<String> {
-    let config = home.join("claude");
-    let mut child = Command::new(binary)
-        .arg("--version")
-        .env_clear()
-        .env("PATH", PATH)
-        .env("HOME", &config)
-        .env("CLAUDE_CONFIG_DIR", &config)
-        .env("DISABLE_AUTOUPDATER", "1")
-        .env("DISABLE_TELEMETRY", "1")
-        .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let status = wait_for(&mut child, VERSION_TIMEOUT)?;
-    if !status.success() {
+fn trusted(meta: &fs::Metadata, owner: u32) -> bool {
+    (meta.uid() == 0 || meta.uid() == owner) && meta.mode() & 0o022 == 0
+}
+
+/// The version, from `--version` run through the launcher: the walls and no network apply to it too.
+fn version_of(binary: &Binary, home: &Path, launcher: &Path) -> Option<String> {
+    let work = scratch(home, "version").ok()?;
+    let spec = Spec {
+        config_dir: home.join("claude"),
+        work: work.clone(),
+        binary_id: Some(binary.id),
+        program: vec![binary.path.as_os_str().to_owned(), "--version".into()],
+        ..Spec::default()
+    };
+    let outcome = run_launcher(launcher, &spec, VERSION_TIMEOUT);
+    let _ = fs::remove_dir_all(&work);
+    let (ok, text) = outcome?;
+    if !ok {
         return None;
     }
-    let mut text = String::new();
-    child.stdout.take()?.read_to_string(&mut text).ok()?;
     text.split_whitespace().next().map(str::to_string)
 }
 
@@ -199,10 +287,7 @@ fn parse_version(text: &str) -> Option<[u32; 3]> {
 }
 
 fn config_dir_check(config: &Path) -> Check {
-    let usable = private_dir(config).is_ok()
-        && fs::metadata(config).is_ok_and(|meta| {
-            meta.is_dir() && meta.mode() & 0o077 == 0 && meta.uid() == unsafe { libc::geteuid() }
-        });
+    let usable = private_dir(config).is_ok() && sandbox::open_private(config).is_ok();
     Check::new(
         "config_dir",
         usable,
@@ -210,10 +295,18 @@ fn config_dir_check(config: &Path) -> Check {
     )
 }
 
-/// Runs the probe through the launcher, with the walls on. Every probe check must pass.
+fn managed_check() -> Check {
+    let present = MANAGED_SETTINGS.iter().any(|path| Path::new(path).exists());
+    Check::new(
+        "managed_settings",
+        !present,
+        if present { "present" } else { "ok" },
+    )
+}
+
+/// Runs the probe through the launcher, with the walls on. Every required check must pass.
 fn self_test(home: &Path, launcher: &Path) -> Check {
-    let result = run_probe(home, launcher);
-    match result {
+    match run_probe(home, launcher) {
         Ok(failed) if failed.is_empty() => Check::new("self_test", true, "ok"),
         Ok(failed) => Check::new("self_test", false, format!("failed:{}", failed.join(","))),
         Err(reason) => Check::new("self_test", false, reason),
@@ -221,11 +314,8 @@ fn self_test(home: &Path, launcher: &Path) -> Check {
 }
 
 fn run_probe(home: &Path, launcher: &Path) -> Result<Vec<String>, &'static str> {
-    let work_root = home.join("work");
-    private_dir(&work_root).map_err(|_| "work_dir")?;
-    let work = work_root.join(format!("probe-{}", std::process::id()));
-    private_dir(&work).map_err(|_| "work_dir")?;
-    let secret = home.join("probe-secret");
+    let work = scratch(home, "probe")?;
+    let secret = home.join(format!("probe-secret-{}", random_name()?));
     let outcome = (|| {
         write_secret(&secret)?;
         let other = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_| "listener")?;
@@ -240,28 +330,10 @@ fn run_probe(home: &Path, launcher: &Path) -> Result<Vec<String>, &'static str> 
             probe: true,
             ..Spec::default()
         };
-        let mut child = Command::new(launcher)
-            .arg("ai-launch")
-            .args(spec.to_args())
-            .current_dir(&work)
-            .env_clear()
-            .env("PATH", PATH)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| "launch_failed")?;
-        let status = wait_for(&mut child, PROBE_TIMEOUT).ok_or("timeout")?;
-        let mut text = String::new();
-        child
-            .stdout
-            .take()
-            .ok_or("no_output")?
-            .read_to_string(&mut text)
-            .map_err(|_| "no_output")?;
+        let (ok, text) = run_launcher(launcher, &spec, PROBE_TIMEOUT).ok_or("timeout")?;
         drop((other, proxy));
         let mut failed = probe_failures(&text);
-        if !status.success() {
+        if !ok {
             failed.push("exit_status".into());
         }
         Ok(failed)
@@ -271,55 +343,100 @@ fn run_probe(home: &Path, launcher: &Path) -> Result<Vec<String>, &'static str> 
     outcome
 }
 
+/// Runs the launcher with the run's environment and returns (succeeded, stdout). The launcher leads
+/// its own process group; the group is killed before the leader is reaped, and after that nothing is
+/// signalled. Output is read in full but only the first `OUTPUT_CAP` bytes are kept.
+fn run_launcher(launcher: &Path, spec: &Spec, limit: Duration) -> Option<(bool, String)> {
+    let config = spec.config_dir.to_string_lossy().into_owned();
+    let mut command = Command::new(launcher);
+    command
+        .arg("ai-launch")
+        .args(spec.to_args())
+        .current_dir(&spec.work)
+        .env_clear()
+        .env("PATH", PATH)
+        .env("HOME", &config)
+        .env("CLAUDE_CONFIG_DIR", &config)
+        .env("DISABLE_AUTOUPDATER", "1")
+        .env("DISABLE_TELEMETRY", "1")
+        .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0);
+    let mut child = command.spawn().ok()?;
+    let pid = i32::try_from(child.id()).ok()?;
+    let mut stdout = child.stdout.take()?;
+    let reader = thread::spawn(move || {
+        let mut kept = Vec::new();
+        let mut chunk = [0u8; 4096];
+        while let Ok(read) = stdout.read(&mut chunk) {
+            if read == 0 {
+                break;
+            }
+            let room = OUTPUT_CAP.saturating_sub(kept.len());
+            kept.extend_from_slice(&chunk[..read.min(room)]);
+        }
+        kept
+    });
+    let exited = leader_exited(pid, Instant::now() + limit);
+    let status = finish_group(&mut child);
+    let text = reader.join().unwrap_or_default();
+    Some((
+        exited && status.is_some_and(|status| status.success()),
+        String::from_utf8_lossy(&text).into_owned(),
+    ))
+}
+
+/// A new directory of this instance's work root with a random name, private to this user.
+fn scratch(home: &Path, prefix: &str) -> Result<PathBuf, &'static str> {
+    let root = home.join("work");
+    private_dir(&root).map_err(|_| "work_dir")?;
+    let dir = root.join(format!("{prefix}-{}", random_name()?));
+    private_dir(&dir).map_err(|_| "work_dir")?;
+    Ok(dir)
+}
+
+fn random_name() -> Result<String, &'static str> {
+    let mut bytes = [0u8; 8];
+    getrandom::fill(&mut bytes).map_err(|_| "random")?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
 fn write_secret(path: &Path) -> Result<(), &'static str> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|_| "random")?;
     let mut file = OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .mode(0o600)
         .open(path)
         .map_err(|_| "secret_file")?;
     file.write_all(&bytes).map_err(|_| "secret_file")
 }
 
-/// The probe prints `{"checks":[{"id","ok"}]}`. Returns the ids that failed; empty means every check passed.
+/// The probe prints `{"checks":[{"id","ok"}]}`. Returns the failed ids. Every required id must be
+/// present and passing: a missing id is a failure too.
 fn probe_failures(text: &str) -> Vec<String> {
     let Ok(value) = serde_json::from_str::<Value>(text.trim()) else {
         return vec!["unreadable".into()];
     };
     let checks = value["checks"].as_array().cloned().unwrap_or_default();
-    let mut failed: Vec<String> = checks
-        .iter()
-        .filter(|check| check["ok"] != true)
-        .filter_map(|check| check["id"].as_str().map(str::to_string))
-        .collect();
-    if checks.len() < 10 {
-        failed.push("too_few_checks".into());
+    let mut failed = Vec::new();
+    for id in FIXED_CHECKS.iter().chain(PORT_CHECKS.iter()) {
+        match checks.iter().find(|check| check["id"] == *id) {
+            None => failed.push(format!("missing:{id}")),
+            Some(check) if check["ok"] != true => failed.push((*id).to_string()),
+            Some(_) => {}
+        }
     }
     failed
 }
 
-fn wait_for(child: &mut std::process::Child, limit: Duration) -> Option<std::process::ExitStatus> {
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Some(status),
-            Ok(None) if started.elapsed() < limit => thread::sleep(Duration::from_millis(20)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
-    }
-}
-
-fn sign_in_command(config: &Path, binary: Option<&Path>) -> String {
+fn sign_in_command(config: &Path, binary: Option<&Binary>) -> String {
     let program = binary.map_or_else(
         || "claude".to_string(),
-        |path| quote(&path.to_string_lossy()),
+        |found| quote(&found.path.to_string_lossy()),
     );
     format!(
         "CLAUDE_CONFIG_DIR={} {program} auth login",
@@ -334,6 +451,7 @@ fn quote(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn parses_the_version_line() {
@@ -346,20 +464,49 @@ mod tests {
         assert!([2, 1, 294] < MIN_VERSION);
     }
 
+    fn passing_report(omit: Option<&str>, fail: Option<&str>) -> String {
+        let checks: Vec<Value> = FIXED_CHECKS
+            .iter()
+            .chain(PORT_CHECKS.iter())
+            .filter(|id| Some(**id) != omit)
+            .map(|id| json!({"id": id, "ok": Some(*id) != fail}))
+            .collect();
+        json!({"checks": checks}).to_string()
+    }
+
     #[test]
-    fn probe_output_names_every_failed_check() {
-        let all = r#"{"checks":[{"id":"a","ok":true},{"id":"b","ok":true},{"id":"c","ok":true},{"id":"d","ok":true},{"id":"e","ok":true},{"id":"f","ok":true},{"id":"g","ok":true},{"id":"h","ok":true},{"id":"i","ok":true},{"id":"j","ok":true}]}"#;
-        assert!(probe_failures(all).is_empty());
-        let one_failed = all.replace(r#""id":"j","ok":true"#, r#""id":"j","ok":false"#);
-        assert_eq!(probe_failures(&one_failed), vec!["j".to_string()]);
-        assert!(probe_failures(r#"{"checks":[]}"#).contains(&"too_few_checks".to_string()));
+    fn probe_output_must_name_every_required_check() {
+        assert!(probe_failures(&passing_report(None, None)).is_empty());
+        assert_eq!(
+            probe_failures(&passing_report(None, Some("unix_socket"))),
+            vec!["unix_socket".to_string()]
+        );
+        assert_eq!(
+            probe_failures(&passing_report(Some("sysv_ipc"), None)),
+            vec!["missing:sysv_ipc".to_string()]
+        );
         assert_eq!(probe_failures("garbage"), vec!["unreadable".to_string()]);
+        assert!(probe_failures(r#"{"checks":[]}"#).len() > 1);
+    }
+
+    #[test]
+    fn a_binary_writable_by_others_is_not_trusted() {
+        let dir = std::env::temp_dir().join(format!("formalys-trust-{}", random_name().unwrap()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("claude");
+        fs::write(&file, b"x").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+        let owner = unsafe { libc::geteuid() };
+        assert!(trusted(&fs::metadata(&file).unwrap(), owner));
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o775)).unwrap();
+        assert!(!trusted(&fs::metadata(&file).unwrap(), owner));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn status_passes_the_self_test_when_claude_is_installed() {
         if find_binary().is_err() {
-            eprintln!("skipped: no claude on PATH");
+            eprintln!("skipped: no trusted claude on PATH");
             return;
         }
         let launcher = std::env::current_exe().ok().and_then(|exe| {
@@ -372,7 +519,7 @@ mod tests {
             eprintln!("skipped: formalys-web is not built next to the test binary");
             return;
         };
-        let home = std::env::temp_dir().join(format!("formalys-status-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("formalys-status-{}", random_name().unwrap()));
         let _ = fs::remove_dir_all(&home);
         let readiness = evaluate(&home, &launcher);
         let _ = fs::remove_dir_all(&home);
@@ -381,7 +528,11 @@ mod tests {
 
     #[test]
     fn sign_in_command_quotes_paths() {
-        let command = sign_in_command(Path::new("/a b/claude"), Some(Path::new("/bin/it's")));
+        let binary = Binary {
+            path: PathBuf::from("/bin/it's"),
+            id: (1, 2),
+        };
+        let command = sign_in_command(Path::new("/a b/claude"), Some(&binary));
         assert_eq!(
             command,
             "CLAUDE_CONFIG_DIR='/a b/claude' '/bin/it'\\''s' auth login"

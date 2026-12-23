@@ -258,6 +258,7 @@ async fn list_connections(
     session: Option<Extension<SessionBinding>>,
     via: Option<Extension<SessionVia>>,
 ) -> ApiResult<Json<Value>> {
+    warm_cli(&state).await;
     let context = state.clone();
     work(
         &state,
@@ -514,6 +515,15 @@ fn create_in(
     connection_json(state, db, &saved, ctx.caller.account_id, owner)
 }
 
+/// Runs the command-line readiness check before any transaction, on a blocking thread. The check
+/// reads files and runs the launcher, so it never runs under the database writer.
+async fn warm_cli(state: &AppState) {
+    let config = chat::connector::CliConfig {
+        home: state.instance.state_dir.join("ai-cli"),
+    };
+    let _ = tokio::task::spawn_blocking(move || chat::cli::warm(&config)).await;
+}
+
 async fn create_connection(
     State(state): State<AppState>,
     caller: Caller,
@@ -522,6 +532,7 @@ async fn create_connection(
     body: Result<Json<ConnectionInput>, JsonRejection>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let input = parse(body)?;
+    warm_cli(&state).await;
     let context = state.clone();
     let value = work(
         &state,
@@ -547,6 +558,7 @@ async fn update_connection(
     body: Result<Json<ConnectionInput>, JsonRejection>,
 ) -> ApiResult<Json<Value>> {
     let input = parse(body)?;
+    warm_cli(&state).await;
     let context = state.clone();
     let (value, stop) = work(
         &state,
@@ -859,6 +871,7 @@ async fn cli_status(
     via: Option<Extension<SessionVia>>,
 ) -> ApiResult<Json<Value>> {
     let directory = state.instance.state_dir.clone();
+    warm_cli(&state).await;
     work(
         &state,
         ctx(caller, session, via),
@@ -1153,6 +1166,7 @@ async fn send_message(
     let account = caller.account_id;
     let binding = binding_of(session)?;
     ready(&state).await?;
+    warm_cli(&state).await;
     // Admission and the driver run in one task, so a request that goes away cannot leave a run
     // without its driver.
     let admit = state.clone();
