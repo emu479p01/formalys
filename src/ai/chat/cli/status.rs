@@ -181,6 +181,7 @@ fn evaluate(home: &Path, launcher: &Path) -> Readiness {
         if seccomp { "ok" } else { "missing" },
     ));
     checks.push(config_dir_check(&config));
+    checks.push(openat2_check(home));
     checks.push(managed_check());
     checks.push(match binary.as_ref() {
         Ok(_) => self_test(home, launcher),
@@ -292,6 +293,21 @@ fn config_dir_check(config: &Path) -> Check {
         "config_dir",
         usable,
         if usable { "ok" } else { "not_private" },
+    )
+}
+
+/// The per-directory symlink check is `openat2` with `RESOLVE_NO_SYMLINKS`. A kernel without it is not ready:
+/// there is no fallback that could prove a path is symlink-free.
+fn openat2_check(home: &Path) -> Check {
+    let usable = sandbox::open_no_symlinks(home, libc::O_PATH | libc::O_DIRECTORY).is_ok();
+    Check::new(
+        "openat2",
+        usable,
+        if usable {
+            "ok"
+        } else {
+            "unavailable_or_symlink"
+        },
     )
 }
 

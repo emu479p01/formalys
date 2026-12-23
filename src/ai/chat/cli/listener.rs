@@ -17,13 +17,15 @@ use std::{
     process::{Child, ExitStatus},
     sync::{
         Arc, Mutex, MutexGuard,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     thread,
     time::{Duration, Instant},
 };
 
 const MAX_CONNECTIONS: usize = 16;
+/// Resolver threads a gate may have running at once. A lookup that outlives its request keeps its slot.
+pub(crate) const MAX_RESOLVERS: usize = 4;
 /// One absolute deadline for each local request, from its first byte to its answer.
 pub(crate) const REQUEST_DEADLINE: Duration = Duration::from_secs(10);
 /// How long a closed gate waits for its handlers to return.
@@ -50,8 +52,12 @@ pub(crate) struct Gate {
     /// The one closed flag: set when the run ends. Admission, dispatch and tool calls all check it.
     stopped: AtomicBool,
     next_id: AtomicU64,
-    /// Accepted connections still open, by id. A clone is kept so `stop` can shut them down.
+    /// Open sockets by id: accepted connections and the upstream sockets of tunnels. Clones are kept so
+    /// `close` can shut every one of them down, which also wakes a blocked read or write.
     sockets: Mutex<HashMap<u64, TcpStream>>,
+    /// Accepted connections whose handler is running. Only these count against `MAX_CONNECTIONS`.
+    handlers: AtomicUsize,
+    resolvers: AtomicUsize,
     tickets: Mutex<Vec<Ticket>>,
 }
 
@@ -76,6 +82,8 @@ impl Gate {
             stopped: AtomicBool::new(false),
             next_id: AtomicU64::new(0),
             sockets: Mutex::new(HashMap::new()),
+            handlers: AtomicUsize::new(0),
+            resolvers: AtomicUsize::new(0),
             tickets: Mutex::new(Vec::new()),
         });
         let accepting = Arc::clone(&gate);
@@ -96,9 +104,10 @@ impl Gate {
         self.boundary.load(Ordering::SeqCst)
     }
 
-    /// A call or connection left the boundary: the run ends now, with the whole group.
+    /// A call or connection left the boundary: the run ends now. The gate closes at once, then the group goes.
     pub(crate) fn end_as_boundary(&self) {
         self.boundary.store(true, Ordering::SeqCst);
+        self.close();
         self.kill_group();
     }
 
@@ -120,18 +129,49 @@ impl Gate {
         status
     }
 
-    /// Closes the gate: no new connection, no dispatch, no tool call. Open connections are shut down and
-    /// their handlers get a bounded time to return.
-    pub(crate) fn stop(&self) {
+    /// Closes the gate at once: no new connection, no dispatch, no tool call, and every open socket is
+    /// shut down, so blocked reads and writes return. Does not wait; safe to call from a handler.
+    pub(crate) fn close(&self) {
         self.stopped.store(true, Ordering::SeqCst);
         self.host.close();
         for socket in locked(&self.sockets).values() {
             let _ = socket.shutdown(Shutdown::Both);
         }
+    }
+
+    /// Closes the gate, then waits a bounded time for the handlers and tunnels to return.
+    pub(crate) fn stop(&self) {
+        self.close();
         let until = Instant::now() + DRAIN;
         while !locked(&self.sockets).is_empty() && Instant::now() < until {
             thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// A resolver slot, or None when `MAX_RESOLVERS` lookups are already running for this gate.
+    pub(crate) fn acquire_resolver(self: &Arc<Self>) -> Option<ResolverSlot> {
+        self.resolvers
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |running| {
+                (running < MAX_RESOLVERS).then_some(running + 1)
+            })
+            .ok()
+            .map(|_| ResolverSlot(Arc::clone(self)))
+    }
+
+    /// Tracks an upstream socket, so closing the gate shuts it down. None when the gate is already closed.
+    pub(crate) fn track(&self, stream: &TcpStream) -> Option<u64> {
+        let copy = stream.try_clone().ok()?;
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        locked(&self.sockets).insert(id, copy);
+        if self.stopped() {
+            self.untrack(id);
+            return None;
+        }
+        Some(id)
+    }
+
+    pub(crate) fn untrack(&self, id: u64) {
+        locked(&self.sockets).remove(&id);
     }
 
     /// True once the run ended or was cancelled.
@@ -147,17 +187,19 @@ impl Gate {
 
     fn register(&self, stream: &TcpStream) -> Option<u64> {
         let mut sockets = locked(&self.sockets);
-        if self.stopped() || sockets.len() >= MAX_CONNECTIONS {
+        if self.stopped() || self.handlers.load(Ordering::SeqCst) >= MAX_CONNECTIONS {
             return None;
         }
         let copy = stream.try_clone().ok()?;
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         sockets.insert(id, copy);
+        self.handlers.fetch_add(1, Ordering::SeqCst);
         Some(id)
     }
 
     fn unregister(&self, id: u64) {
         locked(&self.sockets).remove(&id);
+        self.handlers.fetch_sub(1, Ordering::SeqCst);
     }
 
     /// Adds a ticket for one call the hook allowed.
@@ -218,6 +260,15 @@ impl Gate {
             Ok((payload, is_error)) => mcp::tool_result(id, payload, is_error),
             Err(_) => mcp::error(id, -32603, "Tool failed"),
         }
+    }
+}
+
+/// One running resolver of a gate. Dropping it frees the slot.
+pub(crate) struct ResolverSlot(Arc<Gate>);
+
+impl Drop for ResolverSlot {
+    fn drop(&mut self) {
+        self.0.resolvers.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -356,12 +407,14 @@ fn hook_route(
             gate.allow(tool.name(), arguments);
             decision("allow", "Formalys tool")
         }
-        None => {
-            gate.end_as_boundary();
-            decision("deny", "Outside the boundary")
-        }
+        None => decision("deny", "Outside the boundary"),
     };
-    http::respond_json(writer, 200, &decision).map_err(|_| 500)
+    let answered = http::respond_json(writer, 200, &decision).map_err(|_| 500);
+    if known.is_none() {
+        // Answer first: ending the run closes this socket.
+        gate.end_as_boundary();
+    }
+    answered
 }
 
 fn decision(verdict: &str, reason: &str) -> Value {
@@ -438,6 +491,30 @@ mod tests {
         assert!(!known("mcp__formalys__delete_everything"));
         assert!(!known("Bash"));
         assert!(!known("mcp__other__list_artifacts"));
+    }
+
+    #[test]
+    fn a_boundary_decision_closes_the_gate_at_once() {
+        let (gate, _port) = Gate::start(Arc::new(Silent), Cancel::default()).unwrap();
+        assert!(!gate.stopped());
+        gate.end_as_boundary();
+        assert!(
+            gate.stopped(),
+            "the gate must be closed before any grace or drain"
+        );
+        assert!(gate.boundary());
+    }
+
+    #[test]
+    fn at_most_four_resolvers_run_per_gate() {
+        let (gate, _port) = Gate::start(Arc::new(Silent), Cancel::default()).unwrap();
+        let slots: Vec<_> = (0..MAX_RESOLVERS)
+            .map(|_| gate.acquire_resolver().expect("a slot"))
+            .collect();
+        assert!(gate.acquire_resolver().is_none());
+        drop(slots);
+        assert!(gate.acquire_resolver().is_some());
+        gate.stop();
     }
 
     #[test]

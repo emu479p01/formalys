@@ -193,6 +193,13 @@ fn the_probe_refuses_every_forbidden_action() {
         "own_pid_limit",
         "other_port_connect",
         "allowed_port_connect",
+        "utimensat_own",
+        "fchmodat2_own",
+        "xattr_own",
+        "setxattrat_refused",
+        "file_setattr_refused",
+        "ioctl_flags_refused",
+        "ioctl_other_passes",
     ] {
         assert!(
             ids.contains(required),
@@ -219,6 +226,13 @@ fn the_probe_refuses_pathname_sockets_metadata_ipc_and_other_processes() {
         "sysv_ipc",
         "spare_fds",
         "own_pid_limit",
+        "utimensat_own",
+        "fchmodat2_own",
+        "xattr_own",
+        "setxattrat_refused",
+        "file_setattr_refused",
+        "ioctl_flags_refused",
+        "ioctl_other_passes",
     ] {
         // Each check is true when the wall holds: refused, or for `own_pid_limit`, allowed for the run itself.
         let ok = checks
@@ -386,4 +400,30 @@ fn the_launcher_refuses_bad_arguments() {
         .unwrap();
     assert_eq!(output.status.code(), Some(125));
     assert!(String::from_utf8_lossy(&output.stderr).contains("unknown_argument"));
+}
+
+#[test]
+fn the_launcher_refuses_a_symlinked_config_directory() {
+    if !boundary_available() {
+        return;
+    }
+    // The kernel refuses any symlink in the path (openat2 RESOLVE_NO_SYMLINKS), before any wall is up.
+    let tree = Tree::new("symlink");
+    let link = tree.home().join("linked");
+    std::os::unix::fs::symlink(tree.config(), &link).unwrap();
+    let output = Command::new(LAUNCHER)
+        .arg("ai-launch")
+        .arg("--config-dir")
+        .arg(&link)
+        .arg("--work")
+        .arg(tree.work())
+        .arg("--probe")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(125));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("path_has_symlink"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
