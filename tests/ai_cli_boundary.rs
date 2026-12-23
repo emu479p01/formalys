@@ -21,6 +21,27 @@ fn boundary_available() -> bool {
         eprintln!("skipped: this kernel has no Landlock in its LSM list");
         return false;
     }
+    // The launcher refuses kernels whose Landlock is older than ABI 6 (Linux 6.12). That is fail-closed, not a skip.
+    let scratch =
+        std::env::temp_dir().join(format!("formalys-boundary-abi-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&scratch);
+    fs::create_dir_all(scratch.join("claude")).unwrap();
+    fs::create_dir_all(scratch.join("work")).unwrap();
+    let output = Command::new(LAUNCHER)
+        .args(["ai-launch", "--config-dir"])
+        .arg(scratch.join("claude"))
+        .arg("--work")
+        .arg(scratch.join("work"))
+        .arg("--probe")
+        .output()
+        .unwrap();
+    let _ = fs::remove_dir_all(&scratch);
+    if String::from_utf8_lossy(&output.stderr).contains("landlock_abi_too_low") {
+        eprintln!(
+            "skipped: this kernel's Landlock is older than ABI 6, so the launcher refuses to start"
+        );
+        return false;
+    }
     true
 }
 
