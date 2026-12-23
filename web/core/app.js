@@ -595,9 +595,10 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
         ? (state.meta?.apps ?? []).find((a) => a.name === route.params.app) ?? null
         : null,
       notify,
-      reloadMetadata: async () => {
+      announce,
+      reloadMetadata: async (opts = {}) => {
         await loadMetadata();
-        renderCurrent();
+        if (opts?.render !== false) renderCurrent();
       },
       refreshSetupStatus,
       onSignedOut: () => handleSignOut({ sessionEnded: true }),

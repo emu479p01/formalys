@@ -112,7 +112,7 @@ def make_mock_state():
         "retentionDays": 30,
         "connections": [
             {
-                "id": "conn-org-1",
+                "id": 1,
                 "scope": "organization",
                 "provider": "anthropic",
                 "name": "Company Claude",
@@ -131,7 +131,7 @@ def make_mock_state():
                 "warningAcknowledged": False,
             },
             {
-                "id": "conn-cli-1",
+                "id": 2,
                 "scope": "organization",
                 "provider": "claude_cli",
                 "name": "Server Claude CLI",
@@ -150,7 +150,7 @@ def make_mock_state():
                 "warningAcknowledged": False,
             },
             {
-                "id": "conn-personal-1",
+                "id": 3,
                 "scope": "personal",
                 "provider": "openai",
                 "name": "My OpenAI Key",
@@ -171,10 +171,10 @@ def make_mock_state():
         ],
         "conversations": [
             {
-                "id": "conv-1",
+                "id": 10,
                 "app": "sales",
                 "title": "Add priority field",
-                "connectionId": "conn-org-1",
+                "connectionId": 1,
                 "updatedAt": now - 120,
                 "activeRunId": None,
                 "messages": [],
@@ -183,9 +183,9 @@ def make_mock_state():
         "runs": {},
         "proposals": [
             {
-                "id": "prop-1",
+                "id": 100,
                 "tokenName": "AI chat",
-                "conversationId": "conv-1",
+                "conversationId": 10,
                 "createdBy": "owner@example.test",
                 "status": "pending",
                 "createdAt": now - 60,
@@ -221,6 +221,7 @@ def make_mock_state():
         ],
         "approvedCount": 0,
         "snapshotCalls": 0,
+        "failNextSend": False,
     }
 
 
@@ -363,7 +364,7 @@ def install_mock_routes(page, state):
         if path.startswith("/api/ai/connections/") and path.endswith("/consent") and method == "POST":
             cid = path.split("/")[4]
             for c in state["connections"]:
-                if c["id"] == cid:
+                if str(c["id"]) == str(cid):
                     c["consented"] = True
             return respond(route, {"ok": True})
         if path.startswith("/api/ai/connections/") and path.endswith("/test") and method == "POST":
@@ -371,7 +372,7 @@ def install_mock_routes(page, state):
         if path.startswith("/api/ai/connections/") and method == "PATCH":
             cid = path.split("/")[4]
             for c in state["connections"]:
-                if c["id"] == cid:
+                if str(c["id"]) == str(cid):
                     for k in ("name", "model", "enabled", "baseUrl", "dailyTokensPerson", "dailyTokensTotal", "dailyRuns"):
                         if k in body:
                             c[k] = body[k]
@@ -384,7 +385,7 @@ def install_mock_routes(page, state):
             return respond(route, {"error": "Not found", "code": "not_found"}, status=404)
         if path.startswith("/api/ai/connections/") and method == "DELETE":
             cid = path.split("/")[4]
-            state["connections"] = [c for c in state["connections"] if c["id"] != cid]
+            state["connections"] = [c for c in state["connections"] if str(c["id"]) != str(cid)]
             return respond(route, {"ok": True})
 
         if path == "/api/ai/settings" and method == "GET":
@@ -435,7 +436,7 @@ def install_mock_routes(page, state):
             })
         if path == "/api/ai/conversations" and method == "POST":
             new_conv = {
-                "id": f"conv-{len(state['conversations']) + 1}",
+                "id": 10 + len(state["conversations"]) + 1,
                 "app": body.get("app", "sales"),
                 "title": "New chat",
                 "connectionId": body.get("connectionId"),
@@ -446,30 +447,33 @@ def install_mock_routes(page, state):
             state["conversations"].insert(0, new_conv)
             return respond(route, new_conv, status=201)
         if path.startswith("/api/ai/conversations/") and path.endswith("/messages") and method == "POST":
+            if state.get("failNextSend"):
+                state["failNextSend"] = False
+                return respond(route, {"error": "Daily limit reached", "code": "daily_limit"}, status=429)
             cid = path.split("/")[4]
             text = body.get("text", "")
-            run_id = f"run-{int(time.time() * 1000)}"
+            run_id = int(time.time() * 1000) % 1000000
             for c in state["conversations"]:
-                if c["id"] == cid:
+                if str(c["id"]) == str(cid):
                     c["messages"].append({
-                        "id": f"m-{len(c['messages']) + 1}",
+                        "id": len(c["messages"]) + 1,
                         "role": "user",
                         "runId": run_id,
                         "content": {"text": text},
                         "createdAt": int(time.time()),
                     })
                     c["activeRunId"] = run_id
-            state["runs"][run_id] = {"convId": cid, "step": 0}
+            state["runs"][str(run_id)] = {"convId": cid, "step": 0}
             return respond(route, {"runId": run_id}, status=202)
         if path.startswith("/api/ai/conversations/") and method == "GET":
             cid = path.split("/")[4]
             for c in state["conversations"]:
-                if c["id"] == cid:
+                if str(c["id"]) == str(cid):
                     return respond(route, c)
             return respond(route, {"error": "Not found", "code": "not_found"}, status=404)
         if path.startswith("/api/ai/conversations/") and method == "DELETE":
             cid = path.split("/")[4]
-            state["conversations"] = [c for c in state["conversations"] if c["id"] != cid]
+            state["conversations"] = [c for c in state["conversations"] if str(c["id"]) != str(cid)]
             return respond(route, {"ok": True})
 
         if path.startswith("/api/ai/runs/") and path.endswith("/stop") and method == "POST":
@@ -479,33 +483,43 @@ def install_mock_routes(page, state):
             return respond(route, {"ok": True})
         if path.startswith("/api/ai/runs/") and method == "GET":
             rid = path.split("/")[4]
-            run = state["runs"].get(rid)
+            run = state["runs"].get(str(rid))
             if not run:
                 return respond(route, {"error": "Not found", "code": "not_found"}, status=404)
             after = int(qs.get("after", ["0"])[0])
-            events = [
-                {"seq": 0, "type": "tool", "callId": "t1", "name": "list_artifacts", "state": "done"},
-                {"seq": 1, "type": "text", "text": "I checked your app. Here is a proposal <img src=x onerror=alert(1)>:\n```json\n{\"field\": \"priority\"}\n```"},
-                {"seq": 2, "type": "tool", "callId": "t2", "name": "propose_changes", "state": "done", "proposalId": "prop-1"},
-                {"seq": 3, "type": "end", "status": "done", "reason": "completed"},
+            # 1-based seq and exclusive `after` cursor matching w1 src/ai/chat/runs.rs.
+            all_events = [
+                {"seq": 1, "type": "tool", "callId": "t1", "name": "list_artifacts", "state": "done"},
+                {"seq": 2, "type": "text", "text": "I checked your app. Here is a proposal <img src=x onerror=alert(1)>:\n```json\n{\"field\": \"priority\"}\n```"},
+                {"seq": 3, "type": "tool", "callId": "t2", "name": "propose_change_set", "state": "done", "proposalId": 100},
+                {"seq": 4, "type": "end", "status": "done", "reason": "completed"},
             ]
-            # Deliver in two quick batches to exercise long-poll streaming loop.
-            if after == 0:
-                return respond(route, {"id": rid, "status": "running", "reason": None, "events": events[:2], "next": 2, "usage": {"inputTokens": 300, "outputTokens": 80}})
-            conv = next((c for c in state["conversations"] if c["id"] == run["convId"]), None)
-            if conv:
-                conv["activeRunId"] = None
-                conv["messages"].append({"id": "m-t1", "role": "tool", "runId": rid, "content": {"name": "list_artifacts", "ok": True, "summary": "1 table found"}, "createdAt": int(time.time())})
-                conv["messages"].append({"id": "m-a1", "role": "assistant", "runId": rid, "content": {"text": events[1]["text"]}, "createdAt": int(time.time())})
-                conv["messages"].append({"id": "m-t2", "role": "tool", "runId": rid, "content": {"name": "propose_changes", "ok": True, "summary": "Add Priority field", "proposalId": "prop-1"}, "createdAt": int(time.time())})
-            return respond(route, {"id": rid, "status": "done", "reason": "completed", "events": events[2:], "next": 4, "usage": {"inputTokens": 450, "outputTokens": 120}})
+            remaining = [ev for ev in all_events if ev["seq"] > after]
+            batch = remaining[:2] if after == 0 else remaining
+            next_seq = batch[-1]["seq"] if batch else after
+            done = any(ev["type"] == "end" for ev in batch)
+            if done:
+                conv = next((c for c in state["conversations"] if str(c["id"]) == str(run["convId"])), None)
+                if conv and not any(m.get("id") == 9001 for m in conv["messages"]):
+                    conv["activeRunId"] = None
+                    conv["messages"].append({"id": 9001, "role": "tool", "runId": int(rid), "content": {"callId": "t1", "name": "list_artifacts", "ok": True, "summary": "1 table found"}, "createdAt": int(time.time())})
+                    conv["messages"].append({"id": 9002, "role": "assistant", "runId": int(rid), "content": {"text": all_events[1]["text"]}, "createdAt": int(time.time())})
+                    conv["messages"].append({"id": 9003, "role": "tool", "runId": int(rid), "content": {"callId": "t2", "name": "propose_change_set", "ok": True, "summary": "Add Priority field", "proposalId": 100}, "createdAt": int(time.time())})
+            return respond(route, {
+                "id": int(rid),
+                "status": "done" if done else "running",
+                "reason": "completed" if done else None,
+                "events": batch,
+                "next": next_seq,
+                "usage": {"inputTokens": 450, "outputTokens": 120},
+            })
 
         if path == "/api/designer/ai-proposals" and method == "GET":
             return respond(route, {"data": state["proposals"]})
         if path.startswith("/api/designer/ai-proposals/") and path.endswith("/approve") and method == "POST":
             pid = path.split("/")[4]
             for p in state["proposals"]:
-                if p["id"] == pid:
+                if str(p["id"]) == str(pid):
                     p["status"] = "approved"
                     p["reviewedBy"] = "owner@example.test"
                     p["reviewedAt"] = int(time.time())
@@ -514,7 +528,7 @@ def install_mock_routes(page, state):
         if path.startswith("/api/designer/ai-proposals/") and path.endswith("/reject") and method == "POST":
             pid = path.split("/")[4]
             for p in state["proposals"]:
-                if p["id"] == pid:
+                if str(p["id"]) == str(pid):
                     p["status"] = "rejected"
             return respond(route, {"ok": True})
 
@@ -540,7 +554,14 @@ def run_mock_suite():
             ctx = browser.new_context(viewport=DESKTOP, color_scheme="light")
             page = ctx.new_page()
             page.on("pageerror", lambda err: console_errors.append(f"pageerror: {err}"))
-            page.on("console", lambda msg: console_errors.append(f"console.{msg.type}: {msg.text}") if msg.type == "error" else None)
+            def on_console(msg):
+                if msg.type != "error":
+                    return
+                if state.get("ignore429Log") and "status of 429" in msg.text:
+                    state["ignore429Log"] = False
+                    return
+                console_errors.append(f"console.{msg.type}: {msg.text}")
+            page.on("console", on_console)
             install_mock_routes(page, state)
 
             step("1. Open Designer artifact & open AI chat panel (1440 light en)")
@@ -552,33 +573,53 @@ def run_mock_suite():
             check(page.locator(tid("ai-chat-consent-card")).is_visible(), "consent card shown before first use")
             check(page.locator(tid("ai-chat-send-btn")).is_disabled(), "send disabled before consent")
 
-            step("2. Accept consent and send message -> streaming long-poll + tool steps + proposal card")
+            step("2. Accept consent, verify 429 keeps prompt, then send message -> 1-based cursor + tool steps + proposal card")
             page.click(tid("ai-chat-consent-accept"))
             page.wait_for_selector(tid("ai-chat-consent-card"), state="hidden")
+            state["failNextSend"] = True
+            state["ignore429Log"] = True
             page.fill(tid("ai-chat-input"), "Please propose adding a priority field")
             page.click(tid("ai-chat-send-btn"))
-            page.wait_for_selector(tid("ai-chat-proposal-prop-1"))
+            page.wait_for_timeout(300)
+            check(
+                page.input_value(tid("ai-chat-input")) == "Please propose adding a priority field",
+                "unsent prompt preserved after HTTP 429 daily_limit",
+            )
+            page.click(tid("ai-chat-send-btn"))
+            page.wait_for_selector(tid("ai-chat-proposal-100"))
 
             # Untrusted HTML must NOT inject an <img> element inside chat messages
             injected_imgs = page.locator(f'{tid("ai-chat-messages")} img').count()
             check(injected_imgs == 0, f"expected 0 injected <img> nodes, got {injected_imgs}")
             msg_text = page.locator(tid("ai-chat-messages")).inner_text()
-            check("<img src=x onerror=alert(1)>" in msg_text, "untrusted HTML rendered strictly as text")
-            check(page.locator(tid("ai-chat-tool-list_artifacts")).is_visible(), "list_artifacts tool step visible")
-            check(page.locator(tid("ai-chat-tool-propose_changes")).is_visible(), "propose_changes tool step visible")
+            check("<img src=x onerror=alert(1)>" in msg_text, "untrusted HTML rendered strictly as text (seq 2 not skipped!)")
+            check(page.locator(tid("ai-chat-tool-list_artifacts")).count() == 1, "exactly 1 list_artifacts tool step (no dup)")
+            check(page.locator(tid("ai-chat-tool-propose_change_set")).count() == 1, "exactly 1 propose_change_set tool step (no dup)")
 
             page.screenshot(path=str(SCREENSHOT_DIR / "ai_chat_desktop_1440_light_en.png"))
 
-            step("3. Approve proposal card inside chat")
-            approve_btn = page.locator(tid("ai-chat-proposal-approve-prop-1"))
+            step("3. Unsaved Designer draft is preserved when approving a proposal inside chat")
+            page.fill(tid("artifact-label-input"), "Order (Unsaved Draft)")
+            approve_btn = page.locator(tid("ai-chat-proposal-approve-100"))
             check(approve_btn.is_disabled(), "approve disabled until confirmation checked")
-            page.check(tid("ai-chat-proposal-confirm-prop-1"))
+            page.check(tid("ai-chat-proposal-confirm-100"))
             check(approve_btn.is_enabled(), "approve enabled after confirmation checked")
             before_snap = state["snapshotCalls"]
             approve_btn.click()
             page.wait_for_timeout(400)
             check(state["approvedCount"] == 1, "proposal approve route called once")
             check(state["snapshotCalls"] > before_snap, "Designer store reloaded after approval")
+            check(
+                page.input_value(tid("artifact-label-input")) == "Order (Unsaved Draft)",
+                "unsaved Designer draft preserved after approving proposal",
+            )
+
+            step("3b. Close and reopen chat panel")
+            page.click(tid("ai-chat-close-btn"))
+            page.wait_for_selector(tid("ai-chat-panel"), state="hidden")
+            page.click(tid("toolbar-ai-chat-btn"))
+            page.wait_for_selector(tid("ai-chat-panel"))
+            page.wait_for_selector(tid("ai-chat-tool-propose_change_set"))
 
             step("4. System Settings -> AI chat (1440 light en)")
             page.goto(f"{origin}/settings/ai", wait_until="networkidle")
@@ -589,7 +630,7 @@ def run_mock_suite():
             check(page.locator(tid("ai-cli-codex-status")).is_visible(), "Codex CLI status visible")
 
             # Verify CLI enable requires warning tick
-            page.click(tid("ai-conn-toggle-conn-cli-1"))
+            page.click(tid("ai-conn-toggle-2"))
             page.wait_for_selector(tid("ai-conn-cli-warning"))
             check(page.locator(tid("ai-conn-warning-ack")).is_visible(), "CLI warning checkbox visible")
             page.keyboard.press("Escape")
@@ -687,7 +728,48 @@ def run_real_suite():
             page.check(tid("ai-conn-enabled"))
             page.click(tid("ai-conn-save"))
             page.wait_for_selector(tid("ai-org-conns-table"))
-            page.screenshot(path=str(SCREENSHOT_DIR / "real_ai_settings_1440.png"))
+
+            # Seed a starter app via API, open Designer, accept consent, run fake connector with "propose".
+            page.evaluate(
+                """async () => {
+                    const v = await fetch('/api/designer/change-sets/validate', {
+                        method: 'POST',
+                        credentials: 'same-origin',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            description: 'Seed sales app for AI chat E2E',
+                            operations: [{
+                                op: 'upsert',
+                                kind: 'app',
+                                name: 'sales',
+                                artifact: {
+                                    kind: 'app',
+                                    name: 'sales',
+                                    label: 'Sales',
+                                    models: [{ name: 'core', label: 'Core', layer: 'DEV' }],
+                                },
+                            }],
+                        }),
+                    }).then(r => r.json());
+                    if (v && v.previewId) {
+                        await fetch('/api/designer/change-sets/apply', {
+                            method: 'POST',
+                            credentials: 'same-origin',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ previewId: v.previewId, confirmation: true }),
+                        });
+                    }
+                }"""
+            )
+            page.goto(f"{srv.origin}/designer/app/sales", wait_until="networkidle")
+            page.wait_for_selector(tid("toolbar-ai-chat-btn"))
+            page.click(tid("toolbar-ai-chat-btn"))
+            page.wait_for_selector(tid("ai-chat-consent-accept"))
+            page.click(tid("ai-chat-consent-accept"))
+            page.fill(tid("ai-chat-input"), "Please propose a small change")
+            page.click(tid("ai-chat-send-btn"))
+            page.wait_for_selector(tid("ai-chat-tool-propose_change_set"), timeout=20000)
+            page.screenshot(path=str(SCREENSHOT_DIR / "real_ai_chat_1440.png"))
             browser.close()
 
 

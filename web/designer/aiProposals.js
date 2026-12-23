@@ -325,7 +325,22 @@ export function renderCodeChanges(executableChanges) {
   ]);
 }
 
-export function renderProposalCard({ proposal, notify, store, reloadMetadata, onUpdated }) {
+export function proposalFingerprint(proposal) {
+  if (!proposal || typeof proposal !== 'object') return '';
+  return JSON.stringify({
+    id: proposal.id,
+    status: proposal.status,
+    stale: Boolean(proposal.stale),
+    canApprove: Boolean(proposal.canApprove),
+    diff: proposal.preview?.diff || null,
+    warnings: proposal.preview?.warnings || null,
+    effects: proposal.preview?.schemaEffects || null,
+    artifacts: proposal.artifacts || null,
+    exec: proposal.executableChanges || null,
+  });
+}
+
+export function renderProposalCard({ proposal, notify, onNotice, store, reloadMetadata, onUpdated }) {
   if (!proposal || typeof proposal !== 'object') return null;
 
   const st = statusBadge(proposal.status);
@@ -373,7 +388,9 @@ export function renderProposalCard({ proposal, notify, store, reloadMetadata, on
     clearNode(errHost);
     try {
       await api.post(`/api/designer/ai-proposals/${encodeURIComponent(proposal.id)}/approve`, payload);
-      notify?.('success', t('ui.designer.aiProposals.approvedNotice'));
+      const noticeMsg = t('ui.designer.aiProposals.approvedNotice');
+      if (typeof onNotice === 'function') onNotice('success', noticeMsg);
+      else notify?.('success', noticeMsg);
       if (typeof onUpdated === 'function') {
         await onUpdated('approved', proposal);
       } else {
@@ -408,7 +425,9 @@ export function renderProposalCard({ proposal, notify, store, reloadMetadata, on
     clearNode(errHost);
     try {
       await api.post(`/api/designer/ai-proposals/${encodeURIComponent(proposal.id)}/reject`, {});
-      notify?.('success', t('ui.designer.aiProposals.rejectedNotice'));
+      const noticeMsg = t('ui.designer.aiProposals.rejectedNotice');
+      if (typeof onNotice === 'function') onNotice('success', noticeMsg);
+      else notify?.('success', noticeMsg);
       if (typeof onUpdated === 'function') {
         await onUpdated('rejected', proposal);
       }

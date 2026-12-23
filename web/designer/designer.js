@@ -1444,7 +1444,7 @@ function renderOverviewView({ store, state, route, router, isReadOnlyEnv, env, n
 }
 
 function mountDesignerArea(container, context) {
-  const { route, state, router, notify, reloadMetadata } = context;
+  const { route, state, router, notify, announce, reloadMetadata } = context;
   // Finding 5: clear cached Designer store on session teardown, identity change,
   // and before mounting so a revoked grant never leaves stale design data visible.
   clearDesignerStore();
@@ -1489,8 +1489,11 @@ function mountDesignerArea(container, context) {
       chatBtnEl.className = chatPanelOpen ? 'btn btn-primary btn-sm' : 'btn btn-sm';
     }
     if (!chatPanelOpen || isReadOnlyEnv) {
-      if (chatPanel && chatPanel.element.parentNode) {
-        chatPanel.element.parentNode.removeChild(chatPanel.element);
+      if (chatPanel) {
+        chatPanel.pause();
+        if (chatPanel.element.parentNode) {
+          chatPanel.element.parentNode.removeChild(chatPanel.element);
+        }
       }
       layoutEl.classList.remove('has-ai-chat');
       return;
@@ -1503,17 +1506,21 @@ function mountDesignerArea(container, context) {
         appName: appInfo.name,
         appLabel: appInfo.label,
         notify,
-        reloadMetadata,
-        onProposalApproved: async () => {
-          const hadDirty = Boolean(state.scoped?.hasDirty?.());
+        announce,
+        reloadMetadata: (opts) => reloadMetadata(opts ?? { render: false }),
+        onProposalApproved: async (_proposal, { onNotice } = {}) => {
+          const hadDirtyBefore = Boolean(state.scoped?.hasDirty?.());
           if (typeof store?.reload === 'function') {
             try { await store.reload(); } catch { /* ignore */ }
           }
           if (typeof reloadMetadata === 'function') {
-            try { await reloadMetadata(); } catch { /* ignore */ }
+            try { await reloadMetadata({ render: false }); } catch { /* ignore */ }
           }
-          if (hadDirty) {
-            notify('info', t('ui.aiChat.approvedKeepDraft'));
+          const hasDirtyNow = Boolean(state.scoped?.hasDirty?.());
+          if (hadDirtyBefore || hasDirtyNow) {
+            const msg = t('ui.aiChat.approvedKeepDraft');
+            if (typeof onNotice === 'function') onNotice('success', msg);
+            else if (typeof announce === 'function') announce(msg);
             return;
           }
           renderWorkspace();
@@ -1529,6 +1536,7 @@ function mountDesignerArea(container, context) {
       });
     } else {
       chatPanel.setApp(appInfo.name, appInfo.label);
+      chatPanel.resume();
     }
     if (chatPanel.element.parentNode !== layoutEl) {
       layoutEl.appendChild(chatPanel.element);

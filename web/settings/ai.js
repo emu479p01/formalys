@@ -147,12 +147,32 @@ export function openAiConnectionModal({
   existing = null,
   ownerEmail = '',
   cliStatus = null,
+  state = null,
+  isAlive: externalIsAlive = null,
+  trackModal = null,
   onSaved,
 }) {
   const isOrg = scope === 'organization';
   const isEdit = Boolean(existing);
   const providers = isOrg ? ORG_PROVIDERS : PERSONAL_PROVIDERS;
   const errHost = el('div');
+  const expectedAccount = typeof state?.scoped?.activeAccount === 'function'
+    ? state.scoped.activeAccount()
+    : null;
+  let modalClosed = false;
+
+  const isAlive = () => {
+    if (modalClosed) return false;
+    if (typeof externalIsAlive === 'function' && !externalIsAlive()) return false;
+    if (typeof state?.scoped?.activeAccount === 'function') {
+      return state.scoped.activeAccount() === expectedAccount;
+    }
+    return true;
+  };
+
+  const clearSecret = () => {
+    secretInput.value = '';
+  };
 
   const setErr = (err) => {
     clearNode(errHost);
@@ -338,16 +358,33 @@ export function openAiConnectionModal({
         return;
       }
 
+      if (!isAlive()) {
+        clearSecret();
+        closeModal('account-changed');
+        return;
+      }
       saveBtn.disabled = true;
       try {
-        const exec = () => (isEdit
-          ? api.patch(`/api/ai/connections/${encodeURIComponent(existing.id)}`, payload)
-          : api.post('/api/ai/connections', payload));
+        const exec = () => {
+          if (!isAlive()) throw new ApiError(0, 'aborted', 'Session changed.');
+          return isEdit
+            ? api.patch(`/api/ai/connections/${encodeURIComponent(existing.id)}`, payload)
+            : api.post('/api/ai/connections', payload);
+        };
         const saved = isOrg ? await runWithReauth(ownerEmail, exec) : await exec();
-        secretInput.value = '';
+        clearSecret();
+        if (!isAlive()) {
+          closeModal('account-changed');
+          return;
+        }
         closeModal('saved');
         if (typeof onSaved === 'function') await onSaved(saved);
       } catch (err) {
+        if (!isAlive()) {
+          clearSecret();
+          closeModal('account-changed');
+          return;
+        }
         setErr(err);
       } finally {
         saveBtn.disabled = false;
@@ -381,7 +418,7 @@ export function openAiConnectionModal({
     ]),
   ]);
 
-  closeModal = openModal({
+  const rawClose = openModal({
     title: isEdit
       ? t('ui.aiSettings.editConnTitle')
       : isOrg
@@ -389,15 +426,20 @@ export function openAiConnectionModal({
         : t('ui.aiSettings.addPersonalConnTitle'),
     closeLabel: t('ui.common.close'),
     body,
+    onClose: () => {
+      modalClosed = true;
+      clearSecret();
+    },
     footer: [
       el('button', { type: 'button', className: 'btn', text: t('ui.common.cancel'), onClick: () => closeModal('cancel') }),
       saveBtn,
     ],
   });
+  closeModal = typeof trackModal === 'function' ? trackModal(rawClose, clearSecret) : rawClose;
   return closeModal;
 }
 
-export function renderConnectionRow(conn, { isOrg, ownerEmail, cliStatus, notify, onChanged, onError }) {
+export function renderConnectionRow(conn, { isOrg, ownerEmail, cliStatus, state = null, isAlive = null, trackModal = null, notify, onChanged, onError }) {
   const usage = conn.usageToday || { runs: 0, inputTokens: 0, outputTokens: 0 };
   const statusBadge = conn.usable
     ? el('span', { className: 'badge badge-success', text: t('ui.aiSettings.statusUsable') })
@@ -447,6 +489,9 @@ export function renderConnectionRow(conn, { isOrg, ownerEmail, cliStatus, notify
           existing: { ...conn, enabled: true },
           ownerEmail,
           cliStatus,
+          state,
+          isAlive,
+          trackModal,
           onSaved: async () => {
             notify?.('success', t('ui.aiSettings.savedNotice'));
             await onChanged?.();
@@ -482,6 +527,9 @@ export function renderConnectionRow(conn, { isOrg, ownerEmail, cliStatus, notify
         existing: conn,
         ownerEmail,
         cliStatus,
+        state,
+        isAlive,
+        trackModal,
         onSaved: async () => {
           notify?.('success', t('ui.aiSettings.savedNotice'));
           await onChanged?.();
@@ -580,6 +628,49 @@ export function mountAiSettingsSection(container, { state, notify }) {
   let settings = { retentionDays: 30, canManage: false };
   let cliStatus = null;
   const ownerEmail = state.user?.email || '';
+  const mountedAccount = typeof state?.scoped?.activeAccount === 'function'
+    ? state.scoped.activeAccount()
+    : null;
+  const activeModals = new Set();
+  const secretClearers = new Set();
+
+  const isAlive = () => {
+    if (cancelled) return false;
+    if (typeof state?.scoped?.activeAccount === 'function') {
+      return state.scoped.activeAccount() === mountedAccount;
+    }
+    return true;
+  };
+
+  const trackModal = (closeFn, clearSecretFn = null) => {
+    if (clearSecretFn) secretClearers.add(clearSecretFn);
+    const wrapped = (reason) => {
+      if (clearSecretFn) {
+        try { clearSecretFn(); } catch { /* ignore */ }
+        secretClearers.delete(clearSecretFn);
+      }
+      activeModals.delete(wrapped);
+      closeFn(reason);
+    };
+    activeModals.add(wrapped);
+    return wrapped;
+  };
+
+  const teardownAll = () => {
+    cancelled = true;
+    for (const clearSecret of [...secretClearers]) {
+      try { clearSecret(); } catch { /* ignore */ }
+    }
+    secretClearers.clear();
+    for (const closeFn of [...activeModals]) {
+      try { closeFn('teardown'); } catch { /* ignore */ }
+    }
+    activeModals.clear();
+  };
+
+  const unsubClear = typeof state?.scoped?.onClear === 'function'
+    ? state.scoped.onClear(teardownAll)
+    : () => {};
 
   const errHost = el('div');
   const connHost = el('div');
@@ -620,6 +711,9 @@ export function mountAiSettingsSection(container, { state, notify }) {
             isOrg: true,
             ownerEmail,
             cliStatus,
+            state,
+            isAlive,
+            trackModal,
             notify,
             onChanged: load,
             onError: setError,
@@ -813,6 +907,9 @@ export function mountAiSettingsSection(container, { state, notify }) {
                   scope: 'organization',
                   ownerEmail,
                   cliStatus,
+                  state,
+                  isAlive,
+                  trackModal,
                   onSaved: async () => {
                     notify?.('success', t('ui.aiSettings.savedNotice'));
                     await load();
@@ -842,5 +939,8 @@ export function mountAiSettingsSection(container, { state, notify }) {
   );
 
   void load();
-  return () => { cancelled = true; };
+  return () => {
+    unsubClear();
+    teardownAll();
+  };
 }

@@ -20,12 +20,13 @@
 import { el, clearNode, renderBanner, confirmDialog } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
-import { renderProposalCard } from './aiProposals.js';
+import { renderProposalCard, proposalFingerprint } from './aiProposals.js';
 
 export const LONG_POLL_WAIT_SECONDS = 15;
 export const HIDDEN_PAUSE_MS = 30_000;
 export const MAX_POLL_ERRORS = 5;
 export const POLL_BACKOFF_MS = [1000, 2000, 4000, 8000, 15000];
+export const SHEET_BREAKPOINT_PX = 1024;
 
 export const AI_END_REASONS = [
   'completed',
@@ -45,6 +46,27 @@ export const AI_END_REASONS = [
   'server_restart',
 ];
 
+export const AI_TOOL_NAMES = [
+  'get_capabilities',
+  'get_artifact_schema',
+  'get_change_set_schema',
+  'list_artifacts',
+  'validate_change_set',
+  'propose_change_set',
+  'get_proposal_status',
+];
+
+export function idKey(value) {
+  if (value === null || value === undefined || value === '') return '';
+  return String(value);
+}
+
+export function findById(list, rawId) {
+  const key = idKey(rawId);
+  if (!key || !Array.isArray(list)) return null;
+  return list.find((item) => item && idKey(item.id) === key) || null;
+}
+
 export function endReasonLabel(reason, translate = t) {
   if (!reason) return '';
   const key = `ui.aiChat.reason.${reason}`;
@@ -57,6 +79,55 @@ export function toolDisplayName(name, translate = t) {
   const key = `ui.aiChat.tool.${name}`;
   const label = translate(key);
   return label === key ? String(name) : label;
+}
+
+/**
+ * Applies a long-poll batch using the server's exclusive `after` / `next` cursor.
+ * Returns accepted (non-duplicate) events and the next cursor verbatim from `serverNext`.
+ */
+export function advanceRunCursor(prevCursor, events, serverNext, seenSeqs) {
+  const accepted = [];
+  let maxSeen = Number.isFinite(prevCursor) ? prevCursor : 0;
+  for (const ev of Array.isArray(events) ? events : []) {
+    if (!ev || typeof ev !== 'object') continue;
+    const seq = typeof ev.seq === 'number' && Number.isFinite(ev.seq) ? ev.seq : null;
+    if (seq !== null) {
+      if (seenSeqs && seenSeqs.has(seq)) continue;
+      if (seenSeqs) seenSeqs.add(seq);
+      if (seq > maxSeen) maxSeen = seq;
+    }
+    accepted.push(ev);
+  }
+  const nextCursor =
+    typeof serverNext === 'number' && Number.isFinite(serverNext) && serverNext >= prevCursor
+      ? serverNext
+      : maxSeen;
+  return { accepted, nextCursor };
+}
+
+/**
+ * Reconciles persisted tool messages with replayed live tool events so reopening
+ * an active conversation never displays duplicate tool or proposal cards.
+ */
+export function reconcileToolSteps(savedMessages, liveTools, liveRunId = null) {
+  const liveKeys = new Set();
+  for (const step of Array.isArray(liveTools) ? liveTools : []) {
+    if (step.callId) liveKeys.add(`${idKey(liveRunId)}:${step.callId}`);
+    if (step.proposalId) liveKeys.add(`prop:${idKey(step.proposalId)}`);
+  }
+  const filteredSaved = [];
+  for (const msg of Array.isArray(savedMessages) ? savedMessages : []) {
+    if (msg?.role === 'tool') {
+      const c = msg.content || {};
+      const callKey = c.callId ? `${idKey(msg.runId)}:${c.callId}` : '';
+      const propKey = c.proposalId ? `prop:${idKey(c.proposalId)}` : '';
+      if ((callKey && liveKeys.has(callKey)) || (propKey && liveKeys.has(propKey))) {
+        continue;
+      }
+    }
+    filteredSaved.push(msg);
+  }
+  return { saved: filteredSaved, live: Array.isArray(liveTools) ? liveTools : [] };
 }
 
 /**
@@ -118,17 +189,25 @@ export function nextPollBackoffMs(errorCount) {
   return POLL_BACKOFF_MS[idx];
 }
 
+function isSheetViewport() {
+  return typeof window !== 'undefined' && window.innerWidth <= SHEET_BREAKPOINT_PX;
+}
+
 export function createAiChatPanel({
   state,
   store,
   appName,
   appLabel,
   notify,
+  announce,
   reloadMetadata,
   onProposalApproved,
   onClose,
 }) {
   let destroyed = false;
+  let openState = true;
+  let viewGen = 0;
+
   let connections = [];
   let conversations = [];
   let retentionDays = 30;
@@ -136,21 +215,32 @@ export function createAiChatPanel({
   let activeConversationId = null;
   let activeConversation = null;
   let proposalsById = new Map();
+  let mountedProposalCards = new Map(); // propKey -> { fingerprint, node }
+  let draftsByConv = new Map(); // convKey -> string
 
   let currentApp = appName || '';
   let currentAppLabel = appLabel || appName || '';
 
   let activeRunId = null;
   let lastSeq = 0;
+  let seenSeqs = new Set();
   let polling = false;
+  let pollToken = 0;
+  let activeAbort = null;
   let pollErrorCount = 0;
   let pollTimer = null;
+
+  let streamingRunId = null;
   let streamingText = '';
   let streamingTools = [];
+  let streamingBubbleEl = null;
+
   let lastEndReason = null;
   let sending = false;
   let loading = false;
+  let convLoading = false;
   let errorText = '';
+  let noticeText = '';
   let hiddenSince = null;
   let hiddenPaused = false;
   let pausedRunId = null;
@@ -194,10 +284,35 @@ export function createAiChatPanel({
   root.appendChild(composerHost);
   root.appendChild(liveAnswerRegion);
 
+  function draftKeyFor(convId, app) {
+    const ck = idKey(convId);
+    return ck ? `conv:${ck}` : `new:${app || ''}`;
+  }
+
+  function currentDraftKey() {
+    return draftKeyFor(activeConversationId, currentApp);
+  }
+
+  function syncModalSemantics() {
+    const sheet = openState && isSheetViewport();
+    if (sheet) {
+      root.setAttribute('role', 'dialog');
+      root.setAttribute('aria-modal', 'true');
+    } else {
+      root.setAttribute('role', 'region');
+      root.removeAttribute('aria-modal');
+    }
+  }
+
   function stopPolling({ keepPausedRun = false } = {}) {
+    pollToken += 1;
     if (pollTimer) {
       clearTimeout(pollTimer);
       pollTimer = null;
+    }
+    if (activeAbort) {
+      try { activeAbort.abort(); } catch { /* ignore */ }
+      activeAbort = null;
     }
     polling = false;
     pollErrorCount = 0;
@@ -207,12 +322,12 @@ export function createAiChatPanel({
     }
   }
 
-  function schedulePoll(runId, delayMs) {
-    if (destroyed || hiddenPaused || activeRunId !== runId) return;
+  function schedulePoll(runId, token, delayMs) {
+    if (destroyed || !openState || hiddenPaused || activeRunId !== runId || token !== pollToken) return;
     if (pollTimer) clearTimeout(pollTimer);
     pollTimer = setTimeout(() => {
       pollTimer = null;
-      void pollOnce(runId);
+      void pollOnce(runId, token);
     }, delayMs);
   }
 
@@ -223,43 +338,86 @@ export function createAiChatPanel({
       return;
     }
     hiddenSince = null;
-    if (hiddenPaused && pausedRunId && !destroyed) {
+    if (hiddenPaused && pausedRunId && !destroyed && openState) {
       hiddenPaused = false;
       const resumeId = pausedRunId;
       pausedRunId = null;
-      activeRunId = resumeId;
-      void pollOnce(resumeId);
+      startPolling(resumeId, lastSeq, { keepBuffer: true });
     }
+  }
+
+  function onDocKeydown(event) {
+    if (destroyed || !openState) return;
+    const sheet = isSheetViewport();
+    if (event.key === 'Escape' && (sheet || root.contains(document.activeElement))) {
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+      return;
+    }
+    if (sheet && event.key === 'Tab') {
+      const focusable = root.querySelectorAll(
+        'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
+      );
+      if (focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (!root.contains(document.activeElement)) {
+        event.preventDefault();
+        first.focus();
+      } else if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+  }
+
+  function onResize() {
+    syncModalSemantics();
   }
 
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', onVisibilityChange);
+    document.addEventListener('keydown', onDocKeydown);
   }
-
-  function onKeydown(event) {
-    if (event.key === 'Escape') {
-      event.stopPropagation();
-      close();
-    }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('resize', onResize);
   }
-  root.addEventListener('keydown', onKeydown);
-
-  function selectedConnection() {
-    if (!selectedConnectionId) return null;
-    return connections.find((c) => c.id === selectedConnectionId) || null;
-  }
+  syncModalSemantics();
 
   function usableConnections() {
     return connections.filter((c) => c.usable);
   }
 
-  async function refreshProposals() {
+  function effectiveConnection() {
+    if (activeConversation && activeConversation.connectionId !== undefined && activeConversation.connectionId !== null) {
+      return findById(connections, activeConversation.connectionId);
+    }
+    return findById(connections, selectedConnectionId);
+  }
+
+  function showInPlaceNotice(type, text) {
+    if (type === 'error') {
+      errorText = String(text || '');
+      noticeText = '';
+    } else {
+      noticeText = String(text || '');
+    }
+    if (typeof announce === 'function') announce(text);
+    renderBanners();
+  }
+
+  async function refreshProposals(expectedGen = viewGen) {
     try {
       const res = await api.get('/api/designer/ai-proposals');
+      if (destroyed || !openState || expectedGen !== viewGen) return;
       const list = Array.isArray(res?.data) ? res.data : [];
       const next = new Map();
       for (const p of list) {
-        if (p && p.id) next.set(String(p.id), p);
+        if (p && p.id !== undefined && p.id !== null) next.set(idKey(p.id), p);
       }
       proposalsById = next;
     } catch {
@@ -267,21 +425,23 @@ export function createAiChatPanel({
     }
   }
 
-  async function loadConnections() {
+  async function loadConnections(expectedGen = viewGen) {
     const res = await api.get('/api/ai/connections');
+    if (destroyed || !openState || expectedGen !== viewGen) return;
     connections = Array.isArray(res?.data) ? res.data : [];
     const usable = usableConnections();
-    if (!selectedConnectionId || !connections.some((c) => c.id === selectedConnectionId)) {
+    if (!findById(connections, selectedConnectionId)) {
       selectedConnectionId = usable[0]?.id ?? connections[0]?.id ?? null;
     }
   }
 
-  async function loadConversations() {
-    if (!currentApp) {
-      conversations = [];
+  async function loadConversations(expectedGen = viewGen, targetApp = currentApp) {
+    if (!targetApp) {
+      if (expectedGen === viewGen) conversations = [];
       return;
     }
-    const res = await api.get(`/api/ai/conversations?app=${encodeURIComponent(currentApp)}`);
+    const res = await api.get(`/api/ai/conversations?app=${encodeURIComponent(targetApp)}`);
+    if (destroyed || !openState || expectedGen !== viewGen || targetApp !== currentApp) return;
     conversations = Array.isArray(res?.data) ? res.data : [];
     if (typeof res?.retentionDays === 'number' && res.retentionDays > 0) {
       retentionDays = res.retentionDays;
@@ -289,55 +449,97 @@ export function createAiChatPanel({
   }
 
   async function openConversation(convId) {
+    const gen = ++viewGen;
     stopPolling();
+    streamingRunId = null;
     streamingText = '';
     streamingTools = [];
+    streamingBubbleEl = null;
     lastEndReason = null;
     lastSeq = 0;
+    seenSeqs = new Set();
     errorText = '';
-    activeConversationId = convId;
-    if (!convId) {
+    noticeText = '';
+    mountedProposalCards.clear();
+
+    const targetApp = currentApp;
+    const targetConvKey = idKey(convId);
+    activeConversationId = targetConvKey ? convId : null;
+
+    if (!targetConvKey) {
       activeConversation = null;
+      convLoading = false;
       render();
       return;
     }
+
+    activeConversation = null;
+    convLoading = true;
+    render();
+
     try {
       const conv = await api.get(`/api/ai/conversations/${encodeURIComponent(convId)}`);
-      if (destroyed || activeConversationId !== convId) return;
+      if (destroyed || !openState || gen !== viewGen || targetApp !== currentApp || idKey(activeConversationId) !== targetConvKey) {
+        return;
+      }
       activeConversation = conv;
-      if (conv?.connectionId && connections.some((c) => c.id === conv.connectionId)) {
-        selectedConnectionId = conv.connectionId;
+      activeConversationId = conv?.id ?? convId;
+      if (conv?.connectionId !== undefined && conv?.connectionId !== null) {
+        const bound = findById(connections, conv.connectionId);
+        if (bound) selectedConnectionId = bound.id;
       }
       const needsProposals = (conv?.messages || []).some((m) => m?.role === 'tool' && m?.content?.proposalId);
       if (needsProposals) {
-        await refreshProposals();
+        await refreshProposals(gen);
+        if (destroyed || !openState || gen !== viewGen) return;
       }
+      convLoading = false;
+      render();
       if (conv?.activeRunId) {
         startPolling(conv.activeRunId, 0);
       }
     } catch (err) {
-      if (destroyed) return;
+      if (destroyed || !openState || gen !== viewGen) return;
+      convLoading = false;
       errorText = err instanceof ApiError ? err.message : String(err);
+      render();
     }
-    render();
   }
 
-  function startPolling(runId, afterSeq = 0) {
-    if (!runId || destroyed) return;
+  function startPolling(runId, afterSeq = 0, { keepBuffer = false } = {}) {
+    if (!runId || destroyed || !openState) return;
     stopPolling();
     activeRunId = runId;
+    const myToken = pollToken;
     lastSeq = afterSeq;
+    if (!keepBuffer) {
+      seenSeqs = new Set();
+      streamingRunId = runId;
+      streamingText = '';
+      streamingTools = [];
+      streamingBubbleEl = null;
+    }
     pollErrorCount = 0;
     hiddenPaused = false;
     pausedRunId = null;
     renderComposer();
-    void pollOnce(runId);
+    void pollOnce(runId, myToken);
   }
 
-  async function pollOnce(runId) {
-    if (destroyed || polling || activeRunId !== runId) return;
+  function updateStreamingBubbleInPlace() {
+    if (!streamingText) return false;
+    if (streamingBubbleEl && streamingBubbleEl.parentNode === messagesHost) {
+      clearNode(streamingBubbleEl);
+      streamingBubbleEl.appendChild(renderSafeMessageText(streamingText));
+      messagesHost.scrollTop = messagesHost.scrollHeight;
+      return true;
+    }
+    return false;
+  }
 
-    // Pause long-polling when the tab/page has been hidden for a long time.
+  async function pollOnce(runId, myToken) {
+    if (destroyed || !openState || polling || activeRunId !== runId || myToken !== pollToken) return;
+
     if (typeof document !== 'undefined' && document.hidden && hiddenSince !== null) {
       if (Date.now() - hiddenSince >= HIDDEN_PAUSE_MS) {
         hiddenPaused = true;
@@ -347,33 +549,45 @@ export function createAiChatPanel({
       }
     }
 
+    const myGen = viewGen;
+    const myConvId = activeConversationId;
+    const myConvKey = idKey(myConvId);
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    activeAbort = controller;
     polling = true;
+
     try {
       const url = `/api/ai/runs/${encodeURIComponent(runId)}?after=${encodeURIComponent(lastSeq)}&wait=${LONG_POLL_WAIT_SECONDS}`;
-      const res = await api.get(url);
-      if (destroyed || activeRunId !== runId) {
-        polling = false;
+      const res = await api.get(url, controller ? { signal: controller.signal } : undefined);
+
+      if (destroyed || !openState || myToken !== pollToken || activeRunId !== runId || myGen !== viewGen) {
         return;
       }
+
+      if (activeAbort === controller) activeAbort = null;
+      polling = false;
       pollErrorCount = 0;
 
-      const events = Array.isArray(res?.events) ? res.events : [];
+      const { accepted, nextCursor } = advanceRunCursor(lastSeq, res?.events, res?.next, seenSeqs);
+      lastSeq = nextCursor;
+
       let ended = false;
       let sawProposal = false;
+      let sawText = false;
+      let sawTool = false;
 
-      for (const ev of events) {
-        if (typeof ev?.seq === 'number' && ev.seq >= lastSeq) {
-          lastSeq = ev.seq + 1;
-        }
+      for (const ev of accepted) {
         if (ev?.type === 'text' && typeof ev.text === 'string') {
           streamingText += ev.text;
+          sawText = true;
         } else if (ev?.type === 'tool') {
+          sawTool = true;
           const existingIdx = streamingTools.findIndex((x) => x.callId && x.callId === ev.callId);
           const item = {
             callId: ev.callId || `${ev.name}-${streamingTools.length}`,
             name: ev.name || '',
             state: ev.state || 'started',
-            proposalId: ev.proposalId || null,
+            proposalId: ev.proposalId ?? null,
             code: ev.code || null,
           };
           if (existingIdx >= 0) {
@@ -381,27 +595,22 @@ export function createAiChatPanel({
           } else {
             streamingTools.push(item);
           }
-          if (ev.proposalId) sawProposal = true;
+          if (ev.proposalId !== undefined && ev.proposalId !== null) sawProposal = true;
         } else if (ev?.type === 'end') {
           ended = true;
           lastEndReason = ev.reason || res?.reason || null;
         }
       }
 
-      if (typeof res?.next === 'number' && res.next > lastSeq) {
-        lastSeq = res.next;
-      }
-
       if (sawProposal) {
-        await refreshProposals();
+        await refreshProposals(myGen);
+        if (destroyed || !openState || myToken !== pollToken || myGen !== viewGen) return;
       }
 
       if (res?.status && res.status !== 'running') {
         ended = true;
         if (!lastEndReason && res.reason) lastEndReason = res.reason;
       }
-
-      polling = false;
 
       if (ended) {
         const finishedAnswer = streamingText.trim();
@@ -410,31 +619,50 @@ export function createAiChatPanel({
           liveAnswerRegion.textContent = '';
           liveAnswerRegion.textContent = finishedAnswer;
         }
-        // Refresh full conversation so persisted messages replace the streaming buffer.
-        if (activeConversationId) {
-          const convId = activeConversationId;
+        // Only clear streaming buffer if the matching persisted transcript succeeds.
+        let refreshedOk = false;
+        if (myConvKey) {
           try {
-            const conv = await api.get(`/api/ai/conversations/${encodeURIComponent(convId)}`);
-            if (!destroyed && activeConversationId === convId) {
+            const conv = await api.get(`/api/ai/conversations/${encodeURIComponent(myConvId)}`);
+            if (!destroyed && openState && myGen === viewGen && idKey(activeConversationId) === myConvKey) {
               activeConversation = conv;
               const needsProposals = (conv?.messages || []).some((m) => m?.role === 'tool' && m?.content?.proposalId);
-              if (needsProposals) await refreshProposals();
+              if (needsProposals) await refreshProposals(myGen);
+              refreshedOk = true;
             }
           } catch {
-            /* keep displayed buffer */
+            if (!destroyed && openState && myGen === viewGen) {
+              errorText = t('ui.aiChat.pollFailed');
+            }
           }
         }
-        streamingText = '';
-        streamingTools = [];
+        if (refreshedOk && !destroyed && openState && myGen === viewGen) {
+          streamingRunId = null;
+          streamingText = '';
+          streamingTools = [];
+          streamingBubbleEl = null;
+        }
         render();
         return;
       }
 
-      renderMessages();
-      schedulePoll(runId, 0);
+      if (sawText && !sawTool && !sawProposal && updateStreamingBubbleInPlace()) {
+        schedulePoll(runId, myToken, 0);
+        return;
+      }
+      if (sawText || sawTool || sawProposal) {
+        renderMessages();
+      }
+      schedulePoll(runId, myToken, 0);
     } catch (err) {
+      if (activeAbort === controller) activeAbort = null;
+      if (myToken !== pollToken || destroyed || !openState || activeRunId !== runId || myGen !== viewGen) {
+        return;
+      }
       polling = false;
-      if (destroyed || activeRunId !== runId) return;
+      if (err instanceof ApiError && err.code === 'aborted') {
+        return;
+      }
 
       const status = err instanceof ApiError ? err.status : 0;
       if (status === 401 || status === 403 || status === 404) {
@@ -451,7 +679,7 @@ export function createAiChatPanel({
         render();
         return;
       }
-      schedulePoll(runId, nextPollBackoffMs(pollErrorCount));
+      schedulePoll(runId, myToken, nextPollBackoffMs(pollErrorCount));
     }
   }
 
@@ -461,6 +689,7 @@ export function createAiChatPanel({
     try {
       await api.post(`/api/ai/runs/${encodeURIComponent(runId)}/stop`, {});
     } catch (err) {
+      if (destroyed || !openState) return;
       errorText = err instanceof ApiError ? err.message : String(err);
       renderBanners();
     }
@@ -468,46 +697,63 @@ export function createAiChatPanel({
 
   async function handleAcceptConsent(conn) {
     if (!conn) return;
+    const myGen = viewGen;
     errorText = '';
     try {
       await api.post(`/api/ai/connections/${encodeURIComponent(conn.id)}/consent`, { accept: true });
+      if (destroyed || !openState || myGen !== viewGen) return;
       conn.consented = true;
       render();
     } catch (err) {
+      if (destroyed || !openState || myGen !== viewGen) return;
       errorText = err instanceof ApiError ? err.message : String(err);
       renderBanners();
     }
   }
 
   async function handleNewConversation() {
-    if (!currentApp) return;
-    const conn = selectedConnection();
+    if (!currentApp || convLoading) return;
+    const conn = findById(connections, selectedConnectionId);
     if (!conn || !conn.usable) {
       errorText = t('ui.aiChat.noUsableConnectionTitle');
       renderBanners();
       return;
     }
+    const gen = ++viewGen;
+    const targetApp = currentApp;
+    const targetConnId = conn.id;
+    stopPolling();
+    convLoading = true;
     errorText = '';
+    noticeText = '';
+    render();
     try {
       const created = await api.post('/api/ai/conversations', {
-        app: currentApp,
-        connectionId: conn.id,
+        app: targetApp,
+        connectionId: targetConnId,
       });
-      await loadConversations();
-      if (created?.id) {
+      if (destroyed || !openState || gen !== viewGen || targetApp !== currentApp) return;
+      await loadConversations(gen, targetApp);
+      if (destroyed || !openState || gen !== viewGen) return;
+      convLoading = false;
+      if (created?.id !== undefined && created?.id !== null) {
         await openConversation(created.id);
       } else {
         render();
       }
     } catch (err) {
+      if (destroyed || !openState || gen !== viewGen) return;
+      convLoading = false;
       errorText = err instanceof ApiError ? err.message : String(err);
-      renderBanners();
+      render();
     }
   }
 
   async function handleDeleteConversation() {
-    if (!activeConversationId) return;
-    const conv = conversations.find((c) => c.id === activeConversationId) || activeConversation;
+    if (activeConversationId === null || activeConversationId === undefined || convLoading) return;
+    const targetId = activeConversationId;
+    const targetKey = idKey(targetId);
+    const conv = findById(conversations, targetId) || activeConversation;
     const ok = await confirmDialog({
       title: t('ui.aiChat.deleteConvTitle'),
       message: t('ui.aiChat.deleteConvConfirm', { title: conv?.title || t('ui.aiChat.untitledConv') }),
@@ -515,38 +761,48 @@ export function createAiChatPanel({
       cancelLabel: t('ui.common.cancel'),
       danger: true,
     });
-    if (!ok || destroyed) return;
-    const id = activeConversationId;
+    if (!ok || destroyed || !openState || idKey(activeConversationId) !== targetKey) return;
+    const gen = ++viewGen;
     stopPolling();
+    convLoading = true;
+    render();
     try {
-      await api.delete(`/api/ai/conversations/${encodeURIComponent(id)}`);
+      await api.delete(`/api/ai/conversations/${encodeURIComponent(targetId)}`);
+      if (destroyed || !openState || gen !== viewGen) return;
+      draftsByConv.delete(draftKeyFor(targetId, currentApp));
       activeConversationId = null;
       activeConversation = null;
+      streamingRunId = null;
       streamingText = '';
       streamingTools = [];
+      streamingBubbleEl = null;
       lastEndReason = null;
-      await loadConversations();
+      await loadConversations(gen, currentApp);
+      if (destroyed || !openState || gen !== viewGen) return;
+      convLoading = false;
       if (conversations.length > 0) {
         await openConversation(conversations[0].id);
       } else {
         render();
       }
     } catch (err) {
+      if (destroyed || !openState || gen !== viewGen) return;
+      convLoading = false;
       errorText = err instanceof ApiError ? err.message : String(err);
-      renderBanners();
+      render();
     }
   }
 
   async function handleSend(textRaw) {
     const text = String(textRaw || '').trim();
-    if (!text || sending || activeRunId) return;
+    if (!text || sending || convLoading || activeRunId) return;
     if (!currentApp) {
       errorText = t('ui.aiChat.selectAppFirst');
       renderBanners();
       return;
     }
 
-    const conn = selectedConnection();
+    const conn = effectiveConnection();
     if (!conn || !conn.usable) {
       errorText = t('ui.aiChat.noUsableConnectionTitle');
       renderBanners();
@@ -558,62 +814,83 @@ export function createAiChatPanel({
       return;
     }
 
+    const sendGen = viewGen;
+    const targetApp = currentApp;
+    const origDraftKey = currentDraftKey();
+    draftsByConv.set(origDraftKey, String(textRaw || ''));
+
     sending = true;
     errorText = '';
+    noticeText = '';
     lastEndReason = null;
     renderComposer();
     renderBanners();
 
     try {
-      if (!activeConversationId) {
+      let targetConvId = activeConversationId;
+      let targetConvObj = activeConversation;
+      if (targetConvId === null || targetConvId === undefined) {
         const created = await api.post('/api/ai/conversations', {
-          app: currentApp,
+          app: targetApp,
           connectionId: conn.id,
         });
-        activeConversationId = created?.id || null;
-        activeConversation = created || null;
-        await loadConversations();
+        if (destroyed || !openState || sendGen !== viewGen || targetApp !== currentApp) return;
+        targetConvId = created?.id ?? null;
+        targetConvObj = created || null;
+        activeConversationId = targetConvId;
+        activeConversation = targetConvObj;
+        draftsByConv.set(draftKeyFor(targetConvId, targetApp), String(textRaw || ''));
+        await loadConversations(sendGen, targetApp);
+        if (destroyed || !openState || sendGen !== viewGen || targetApp !== currentApp) return;
       }
-      if (!activeConversationId) {
-        sending = false;
-        renderComposer();
+      if (targetConvId === null || targetConvId === undefined) {
         return;
       }
 
+      const targetConvKey = idKey(targetConvId);
       const res = await api.post(
-        `/api/ai/conversations/${encodeURIComponent(activeConversationId)}/messages`,
+        `/api/ai/conversations/${encodeURIComponent(targetConvId)}/messages`,
         { text },
       );
 
-      // Optimistically show the user's message immediately.
+      // Clear draft ONLY after the server accepts the message.
+      draftsByConv.delete(origDraftKey);
+      draftsByConv.delete(draftKeyFor(targetConvId, targetApp));
+
+      if (destroyed || !openState || sendGen !== viewGen || targetApp !== currentApp || idKey(activeConversationId) !== targetConvKey) {
+        return;
+      }
+
       if (activeConversation) {
         if (!Array.isArray(activeConversation.messages)) activeConversation.messages = [];
         activeConversation.messages.push({
           id: `local-${Date.now()}`,
           role: 'user',
+          runId: res?.runId ?? null,
           content: { text },
           createdAt: Math.floor(Date.now() / 1000),
         });
       }
 
+      streamingRunId = res?.runId ?? null;
       streamingText = '';
       streamingTools = [];
-      const composerEl = composerHost.querySelector('textarea');
-      if (composerEl) composerEl.value = '';
+      streamingBubbleEl = null;
 
       if (res?.runId) {
         startPolling(res.runId, 0);
       }
       render();
     } catch (err) {
+      if (destroyed || !openState || sendGen !== viewGen) return;
       if (err instanceof ApiError) {
         if (err.code === 'consent_required') {
-          await loadConnections().catch(() => {});
+          await loadConnections(sendGen).catch(() => {});
           errorText = t('ui.aiChat.consentRequiredNotice');
         } else if (err.code === 'busy') {
           errorText = t('ui.aiChat.errorBusy');
         } else if (err.code === 'connection_unavailable') {
-          await loadConnections().catch(() => {});
+          await loadConnections(sendGen).catch(() => {});
           errorText = t('ui.aiChat.errorConnectionUnavailable');
         } else if (err.code === 'daily_limit') {
           errorText = t('ui.aiChat.errorDailyLimit');
@@ -625,8 +902,10 @@ export function createAiChatPanel({
       }
       render();
     } finally {
-      sending = false;
-      renderComposer();
+      if (sendGen === viewGen) {
+        sending = false;
+        if (!destroyed && openState) renderComposer();
+      }
     }
   }
 
@@ -665,18 +944,26 @@ export function createAiChatPanel({
     const usable = usableConnections();
     if (usable.length === 0) return;
 
+    const boundConn = activeConversation ? findById(connections, activeConversation.connectionId) : null;
+    const isBound = Boolean(activeConversation && activeConversation.connectionId !== undefined && activeConversation.connectionId !== null);
+    const connOptions = isBound && boundConn && !usable.some((c) => idKey(c.id) === idKey(boundConn.id))
+      ? [boundConn, ...usable]
+      : usable;
+
     const connSel = el('select', {
       className: 'select ai-chat-select',
       'aria-label': t('ui.aiChat.connectionLabel'),
       'data-testid': 'ai-chat-connection-select',
+      disabled: isBound || convLoading || Boolean(activeRunId),
       onChange: (ev) => {
-        selectedConnectionId = ev.currentTarget.value || null;
+        const picked = findById(connections, ev.currentTarget.value);
+        selectedConnectionId = picked ? picked.id : null;
         renderBanners();
         renderComposer();
       },
-    }, usable.map((c) => el('option', {
-      value: c.id,
-      selected: c.id === selectedConnectionId,
+    }, connOptions.map((c) => el('option', {
+      value: idKey(c.id),
+      selected: isBound ? idKey(c.id) === idKey(activeConversation.connectionId) : idKey(c.id) === idKey(selectedConnectionId),
       text: `${c.name} (${c.model})`,
     })));
 
@@ -684,15 +971,15 @@ export function createAiChatPanel({
       className: 'select ai-chat-select',
       'aria-label': t('ui.aiChat.conversationLabel'),
       'data-testid': 'ai-chat-conversation-select',
-      disabled: !currentApp || conversations.length === 0,
+      disabled: !currentApp || convLoading || conversations.length === 0,
       onChange: (ev) => {
-        const nextId = ev.currentTarget.value || null;
-        void openConversation(nextId);
+        const picked = findById(conversations, ev.currentTarget.value);
+        if (picked) void openConversation(picked.id);
       },
     }, conversations.length > 0
       ? conversations.map((c) => el('option', {
-          value: c.id,
-          selected: c.id === activeConversationId,
+          value: idKey(c.id),
+          selected: idKey(c.id) === idKey(activeConversationId),
           text: c.title || t('ui.aiChat.untitledConv'),
         }))
       : [el('option', { value: '', text: t('ui.aiChat.noConversations') })]);
@@ -706,7 +993,7 @@ export function createAiChatPanel({
         el('button', {
           type: 'button',
           className: 'btn btn-sm',
-          disabled: !currentApp,
+          disabled: !currentApp || convLoading,
           'data-testid': 'ai-chat-new-conv-btn',
           text: t('ui.aiChat.newBtn'),
           onClick: () => { void handleNewConversation(); },
@@ -714,7 +1001,7 @@ export function createAiChatPanel({
         el('button', {
           type: 'button',
           className: 'btn btn-quiet btn-sm',
-          disabled: !activeConversationId,
+          disabled: activeConversationId === null || activeConversationId === undefined || convLoading,
           'data-testid': 'ai-chat-delete-conv-btn',
           'aria-label': t('ui.common.delete'),
           text: t('ui.common.delete'),
@@ -733,8 +1020,9 @@ export function createAiChatPanel({
   function renderBanners() {
     clearNode(bannerHost);
     const usable = usableConnections();
+    const conn = effectiveConnection();
 
-    if (!loading && usable.length === 0) {
+    if (!loading && usable.length === 0 && !conn) {
       const links = [];
       if (isMasterAdmin) {
         links.push(el('a', {
@@ -764,7 +1052,6 @@ export function createAiChatPanel({
       return;
     }
 
-    const conn = selectedConnection();
     if (conn && conn.usable && !conn.consented) {
       bannerHost.appendChild(
         el('div', { className: 'ai-chat-consent-card form-stack-tight', 'data-testid': 'ai-chat-consent-card' }, [
@@ -789,6 +1076,10 @@ export function createAiChatPanel({
       );
     }
 
+    if (noticeText) {
+      bannerHost.appendChild(renderBanner({ type: 'success', text: noticeText }));
+    }
+
     if (errorText) {
       bannerHost.appendChild(renderBanner({ type: 'error', text: errorText }));
     }
@@ -800,6 +1091,31 @@ export function createAiChatPanel({
         ]),
       );
     }
+  }
+
+  function getOrBuildProposalCard(proposal) {
+    const pKey = idKey(proposal.id);
+    const fp = proposalFingerprint(proposal);
+    const cached = mountedProposalCards.get(pKey);
+    if (cached && cached.fingerprint === fp) {
+      return cached.node;
+    }
+    const cardNode = renderProposalCard({
+      proposal,
+      notify,
+      onNotice: showInPlaceNotice,
+      store,
+      reloadMetadata: (opts) => reloadMetadata?.(opts ?? { render: false }),
+      onUpdated: async (action) => {
+        await refreshProposals(viewGen);
+        if (action === 'approved' && typeof onProposalApproved === 'function') {
+          await onProposalApproved(proposal, { onNotice: showInPlaceNotice });
+        }
+        if (!destroyed && openState) renderMessages();
+      },
+    });
+    if (cardNode) mountedProposalCards.set(pKey, { fingerprint: fp, node: cardNode });
+    return cardNode;
   }
 
   function renderToolStep(step) {
@@ -825,24 +1141,11 @@ export function createAiChatPanel({
       nodes.push(el('div', { className: 'muted-text ai-chat-tool-summary', text: String(step.summary) }));
     }
 
-    if (step.proposalId) {
-      const proposal = proposalsById.get(String(step.proposalId));
+    if (step.proposalId !== undefined && step.proposalId !== null) {
+      const proposal = proposalsById.get(idKey(step.proposalId));
       if (proposal) {
-        nodes.push(
-          renderProposalCard({
-            proposal,
-            notify,
-            store,
-            reloadMetadata,
-            onUpdated: async (action) => {
-              await refreshProposals();
-              if (action === 'approved' && typeof onProposalApproved === 'function') {
-                await onProposalApproved(proposal);
-              }
-              renderMessages();
-            },
-          }),
-        );
+        const card = getOrBuildProposalCard(proposal);
+        if (card) nodes.push(card);
       } else {
         nodes.push(
           el('a', {
@@ -863,20 +1166,26 @@ export function createAiChatPanel({
 
   function renderMessages() {
     clearNode(messagesHost);
-    if (loading) {
+    streamingBubbleEl = null;
+    if (loading || convLoading) {
       messagesHost.appendChild(el('p', { className: 'muted-text', text: t('ui.common.loading') }));
       return;
     }
 
-    const msgs = Array.isArray(activeConversation?.messages) ? activeConversation.messages : [];
-    if (msgs.length === 0 && !streamingText && streamingTools.length === 0) {
+    const { saved, live } = reconcileToolSteps(
+      activeConversation?.messages || [],
+      streamingTools,
+      streamingRunId,
+    );
+
+    if (saved.length === 0 && !streamingText && live.length === 0) {
       messagesHost.appendChild(
         el('p', { className: 'muted-text ai-chat-empty-msg', text: t('ui.aiChat.emptyMessages') }),
       );
       return;
     }
 
-    for (const msg of msgs) {
+    for (const msg of saved) {
       if (msg.role === 'user') {
         messagesHost.appendChild(
           el('div', { className: 'ai-chat-bubble ai-chat-bubble-user', 'data-testid': 'ai-chat-msg-user' }, [
@@ -895,26 +1204,25 @@ export function createAiChatPanel({
             name: msg.content?.name || '',
             state: msg.content?.ok === false ? 'failed' : 'done',
             summary: msg.content?.summary || '',
-            proposalId: msg.content?.proposalId || null,
+            proposalId: msg.content?.proposalId ?? null,
           }),
         );
       }
     }
 
-    for (const step of streamingTools) {
+    for (const step of live) {
       messagesHost.appendChild(renderToolStep(step));
     }
 
     if (streamingText) {
-      messagesHost.appendChild(
-        el('div', {
-          className: 'ai-chat-bubble ai-chat-bubble-assistant is-streaming',
-          'data-testid': 'ai-chat-streaming-bubble',
-        }, [renderSafeMessageText(streamingText)]),
-      );
+      streamingBubbleEl = el('div', {
+        className: 'ai-chat-bubble ai-chat-bubble-assistant is-streaming',
+        'data-testid': 'ai-chat-streaming-bubble',
+      }, [renderSafeMessageText(streamingText)]);
+      messagesHost.appendChild(streamingBubbleEl);
     }
 
-    if (activeRunId && !streamingText && streamingTools.length === 0) {
+    if (activeRunId && !streamingText && live.length === 0) {
       messagesHost.appendChild(
         el('p', { className: 'muted-text ai-chat-thinking', text: t('ui.aiChat.thinking') }),
       );
@@ -925,16 +1233,20 @@ export function createAiChatPanel({
 
   function renderComposer() {
     clearNode(composerHost);
-    const conn = selectedConnection();
-    const canSendNow = Boolean(currentApp && conn && conn.usable && conn.consented && !activeRunId && !sending);
+    const conn = effectiveConnection();
+    const canSendNow = Boolean(currentApp && conn && conn.usable && conn.consented && !activeRunId && !sending && !convLoading);
+    const draftKey = currentDraftKey();
 
     const textarea = el('textarea', {
       className: 'textarea ai-chat-textarea',
       rows: '2',
       placeholder: t('ui.aiChat.composerPlaceholder'),
       'aria-label': t('ui.aiChat.composerPlaceholder'),
-      disabled: !currentApp || !conn || !conn.usable || !conn.consented || Boolean(activeRunId) || sending,
+      disabled: !currentApp || !conn || !conn.usable || !conn.consented || Boolean(activeRunId) || sending || convLoading,
       'data-testid': 'ai-chat-input',
+      onInput: (ev) => {
+        draftsByConv.set(draftKey, ev.currentTarget.value);
+      },
       onKeydown: (ev) => {
         if (shouldSendOnComposerKey(ev)) {
           ev.preventDefault();
@@ -942,6 +1254,7 @@ export function createAiChatPanel({
         }
       },
     });
+    textarea.value = draftsByConv.get(draftKey) || '';
 
     const sendBtn = el('button', {
       type: 'button',
@@ -980,39 +1293,80 @@ export function createAiChatPanel({
   }
 
   async function init() {
+    const gen = ++viewGen;
     loading = true;
     render();
     try {
-      await loadConnections();
-      await loadConversations();
+      await loadConnections(gen);
+      if (destroyed || !openState || gen !== viewGen) return;
+      await loadConversations(gen, currentApp);
+      if (destroyed || !openState || gen !== viewGen) return;
       if (conversations.length > 0) {
-        await openConversation(conversations[0].id);
+        const prev = findById(conversations, activeConversationId);
+        loading = false;
+        await openConversation(prev ? prev.id : conversations[0].id);
+        return;
       }
+      activeConversationId = null;
+      activeConversation = null;
     } catch (err) {
+      if (destroyed || !openState || gen !== viewGen) return;
       errorText = err instanceof ApiError ? err.message : String(err);
     } finally {
-      loading = false;
-      render();
+      if (gen === viewGen) {
+        loading = false;
+        if (!destroyed && openState) render();
+      }
     }
   }
 
   function setApp(nextApp, nextLabel) {
     if (nextApp === currentApp) return;
+    const gen = ++viewGen;
     currentApp = nextApp || '';
     currentAppLabel = nextLabel || nextApp || '';
     activeConversationId = null;
     activeConversation = null;
+    mountedProposalCards.clear();
     stopPolling();
+    streamingRunId = null;
     streamingText = '';
     streamingTools = [];
+    streamingBubbleEl = null;
     lastEndReason = null;
-    void loadConversations().then(async () => {
+    errorText = '';
+    noticeText = '';
+    if (!openState) return;
+    convLoading = true;
+    render();
+    void loadConversations(gen, currentApp).then(async () => {
+      if (destroyed || !openState || gen !== viewGen) return;
+      convLoading = false;
       if (conversations.length > 0) {
         await openConversation(conversations[0].id);
       } else {
         render();
       }
-    }).catch(() => render());
+    }).catch(() => {
+      if (gen === viewGen) {
+        convLoading = false;
+        if (!destroyed && openState) render();
+      }
+    });
+  }
+
+  function pause() {
+    openState = false;
+    viewGen += 1;
+    stopPolling();
+    syncModalSemantics();
+  }
+
+  function resume() {
+    if (destroyed) return;
+    openState = true;
+    syncModalSemantics();
+    void init();
   }
 
   function focus() {
@@ -1026,17 +1380,22 @@ export function createAiChatPanel({
   }
 
   function close() {
-    stopPolling();
+    pause();
     if (typeof onClose === 'function') onClose();
   }
 
   function destroy() {
     destroyed = true;
+    openState = false;
+    viewGen += 1;
     stopPolling();
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      document.removeEventListener('keydown', onDocKeydown);
     }
-    root.removeEventListener('keydown', onKeydown);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('resize', onResize);
+    }
   }
 
   void init();
@@ -1044,6 +1403,8 @@ export function createAiChatPanel({
   return {
     element: root,
     setApp,
+    pause,
+    resume,
     focus,
     destroy,
   };

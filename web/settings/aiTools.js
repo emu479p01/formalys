@@ -571,6 +571,9 @@ export function mountAiToolsView(container, { state, notify }) {
             isOrg: false,
             ownerEmail,
             cliStatus: null,
+            state,
+            isAlive,
+            trackModal,
             notify,
             onChanged: loadPersonalConns,
             onError: (err) => {
@@ -624,6 +627,9 @@ export function mountAiToolsView(container, { state, notify }) {
         scope: 'personal',
         ownerEmail,
         cliStatus: null,
+        state,
+        isAlive,
+        trackModal,
         onSaved: async () => {
           notify('success', t('ui.aiSettings.savedNotice'));
           await loadPersonalConns();

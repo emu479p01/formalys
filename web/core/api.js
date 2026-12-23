@@ -85,6 +85,7 @@ export async function request(method, url, options = {}) {
     headers = {},
     notifyUnauthorized = true,
     rawBody = false,
+    signal = undefined,
   } = options;
 
   const reqHeaders = { ...headers };
@@ -103,8 +104,12 @@ export async function request(method, url, options = {}) {
       headers: reqHeaders,
       body: fetchBody,
       credentials: 'same-origin',
+      signal,
     });
-  } catch {
+  } catch (err) {
+    if (err?.name === 'AbortError' || signal?.aborted) {
+      throw new ApiError(0, 'aborted', 'Request aborted.');
+    }
     throw new ApiError(0, 'network', 'Could not reach the server. Check your connection and retry.');
   }
 
