@@ -34,3 +34,8 @@ pub(crate) fn status(config: &CliConfig) -> Value {
         Err(_) => status::unavailable(),
     }
 }
+
+/// Work directories a crash left behind. No run is active when the server starts.
+pub(crate) fn clear_work(state_dir: &std::path::Path) {
+    let _ = std::fs::remove_dir_all(state_dir.join("ai-cli").join("work"));
+}

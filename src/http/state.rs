@@ -35,6 +35,7 @@ impl AppState {
         let recovered = crate::ai::chat::store::recover_runs(&db).is_ok();
         crate::ai::chat::runs::store_for(&instance.state_dir).set_recovered(recovered);
         let _ = crate::ai::chat::store::purge(&db, crate::auth::crypto::now());
+        crate::ai::chat::cli::clear_work(&instance.state_dir);
         let _ = db.busy_timeout(std::time::Duration::from_millis(5000));
         Self {
             instance: Arc::new(instance),
