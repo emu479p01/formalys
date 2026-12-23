@@ -244,6 +244,17 @@ export function mountUpdatesSection(container, { notify }) {
             el('p', { className: 'muted-text', text: t('ui.settings.updates.notConnectedDesc') }),
           ]),
         );
+      } else if (err instanceof ApiError && err.code === 'updates_not_granted') {
+        summaryHost.appendChild(
+          el('div', { className: 'form-stack', 'data-testid': 'updates-not-granted' }, [
+            renderBanner({ type: 'info', text: t('ui.settings.updates.notGrantedTitle') }),
+            el('p', { className: 'muted-text', text: t('ui.settings.updates.notGrantedDesc') }),
+            el('p', { text: t('ui.settings.updates.grantHomeLabel') }),
+            el('code', { className: 'mono', text: t('ui.settings.updates.grantHomeCommand') }),
+            el('p', { text: t('ui.settings.updates.grantComposeLabel') }),
+            el('code', { className: 'mono', text: t('ui.settings.updates.grantComposeCommand') }),
+          ]),
+        );
       } else if (err instanceof ApiError && err.status === 403) {
         summaryHost.appendChild(
           renderBanner({ type: 'info', text: t('ui.settings.updates.ownerOnlyDesc') }),

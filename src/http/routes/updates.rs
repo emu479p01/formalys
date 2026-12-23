@@ -609,6 +609,10 @@ fn decode_reply<T: DeserializeOwned>(bytes: &[u8], id: &str) -> ApiResult<T> {
     match (reply.ok, reply.result, reply.error) {
         (true, Some(result), None) if echoed == Some(id) => Ok(result),
         (false, None, Some(err)) if echoed.is_none() || echoed == Some(id) => {
+            // Without an id the runner refused this process before it read the call.
+            if echoed.is_none() && err.code == "forbidden" {
+                return Err(unavailable());
+            }
             Err(socket_error(&err.code))
         }
         _ => Err(unavailable()),
@@ -617,7 +621,12 @@ fn decode_reply<T: DeserializeOwned>(bytes: &[u8], id: &str) -> ApiResult<T> {
 
 fn socket_error(code: &str) -> ApiError {
     match code {
-        "forbidden" => ApiError::forbidden(),
+        // The caller is already known to be the owner, so the host has not granted browser updates.
+        "forbidden" => ApiError::new(
+            StatusCode::FORBIDDEN,
+            "updates_not_granted",
+            "Browser updates are not allowed on this server yet",
+        ),
         "not_found" => ApiError::not_found(),
         "too_large" => ApiError::new(
             StatusCode::PAYLOAD_TOO_LARGE,

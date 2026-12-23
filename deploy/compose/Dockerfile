@@ -4,7 +4,7 @@
 FROM debian:trixie-slim@sha256:353279db7fe205451ab3aaf24621c31ce51c344b72fc8a1e9e8003dc03833747
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl openssl python3 util-linux \
+    && apt-get install -y --no-install-recommends ca-certificates curl openssl python3 util-linux \
     && rm -rf /var/lib/apt/lists/*
 
 # A new named volume copies this directory's owner and mode on first mount, so
