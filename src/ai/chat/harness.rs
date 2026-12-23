@@ -428,17 +428,16 @@ async fn model_loop(
             Ok(reply) => reply,
             Err(failure) => {
                 let partial = live.take_text();
-                if !partial.is_empty() {
-                    if let Err(end) = save(
+                if !partial.is_empty()
+                    && let Err(end) = save(
                         state,
                         live,
                         "assistant",
                         json!({"text": partial, "calls": []}),
                     )
                     .await
-                    {
-                        return end;
-                    }
+                {
+                    return end;
                 }
                 return End::because(failure_reason(failure, live));
             }
