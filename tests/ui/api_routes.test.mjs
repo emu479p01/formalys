@@ -131,3 +131,12 @@ test('every /api/ path in web/** matches API.csv or src/access/classes.rs', () =
   // Sanity check that we actually checked a meaningful set of paths.
   assert.ok(allowed.size > 100, `Expected >100 allowed routes, got ${allowed.size}`);
 });
+
+test('the server embeds every script and stylesheet in web/**', () => {
+  const ui = fs.readFileSync(path.join(ROOT, 'src/http/routes/ui.rs'), 'utf8');
+  const missing = walkFiles(path.join(ROOT, 'web'))
+    .map((file) => path.relative(ROOT, file).replace(/\\/g, '/'))
+    .filter((rel) => /\.(js|css)$/.test(rel) && !OLD_SERVER_FILES.has(rel))
+    .filter((rel) => !ui.includes(`include_bytes!("../../../${rel}")`));
+  assert.deepEqual(missing, []);
+});

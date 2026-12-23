@@ -180,6 +180,11 @@ const ASSETS: &[Asset] = &[
         body: include_bytes!("../../../web/settings/aiTools.js"),
     },
     Asset {
+        path: "settings/ai.js",
+        content_type: JS,
+        body: include_bytes!("../../../web/settings/ai.js"),
+    },
+    Asset {
         path: "settings/users.js",
         content_type: JS,
         body: include_bytes!("../../../web/settings/users.js"),
@@ -228,6 +233,11 @@ const ASSETS: &[Asset] = &[
         path: "designer/aiProposals.js",
         content_type: JS,
         body: include_bytes!("../../../web/designer/aiProposals.js"),
+    },
+    Asset {
+        path: "designer/aiChat.js",
+        content_type: JS,
+        body: include_bytes!("../../../web/designer/aiChat.js"),
     },
     Asset {
         path: "designer/packages.js",
