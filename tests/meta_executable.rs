@@ -158,6 +158,8 @@ async fn seed(h: &Harness) {
         .await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
     }
+    // After the app: creating an app clears every older grant on its name.
+    grant_customize(&h.dir, 2, "sales");
 }
 
 #[tokio::test]
@@ -789,6 +791,8 @@ async fn seed_two_apps(h: &Harness) {
         .await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
     }
+    // After the app: creating an app clears every older grant on its name.
+    grant_customize(&h.dir, 2, "sales");
 }
 
 fn catalog_names(catalog: &Value, key: &str) -> Vec<String> {

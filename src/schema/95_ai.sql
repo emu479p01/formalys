@@ -13,7 +13,8 @@ CREATE TABLE IF NOT EXISTS FW_AiToken (
 
 CREATE TABLE IF NOT EXISTS FW_AiProposal (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    token_id INTEGER NOT NULL REFERENCES FW_AiToken(id) ON DELETE CASCADE,
+    -- NULL is kept for proposals that do not come from a token. This version never writes it and does not list it.
+    token_id INTEGER REFERENCES FW_AiToken(id) ON DELETE CASCADE,
     account_id INTEGER NOT NULL REFERENCES FW_Account(id) ON DELETE CASCADE,
     change_set_json TEXT NOT NULL,
     preview_json TEXT NOT NULL,

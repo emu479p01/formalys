@@ -48,6 +48,8 @@ The switch happens on the next start. If the new version fails its health check,
 
 To roll back, stop the instance, run `./formalys-home rollback`, then start it. For Compose use `docker compose run --rm formalys rollback` while stopped, then `docker compose up -d --wait`. Same-schema rollback keeps live data. A schema-changing rollback requires `--restore-backup` and discards records written after the snapshot. The runner cannot roll back to 0.30: reinstall the 0.30 kit and restore a backup.
 
+The browser can roll back only to a release that was itself installed as a signed update. If the older version came from the kit, use the command line.
+
 Releases use Ed25519 signatures. The runner and kit fix the trusted public key; no environment variable or option adds a key. Its ID is `781da968342b1480`; its SHA-256 DER fingerprint is `781da968342b14803b90549c881e38b57b4570c65c771144a52e5b42c10943b8`. Downloads use HTTPS from GitHub Releases of `emu479p01/formalys`; images come from `ghcr.io`. A person who can write files as the service Unix user can tamper with the installation. Signatures protect downloads, not a compromised account.
 
 Each release contains `formalys-web-X.Y.Z-linux-x86_64`, Home and Compose kits with `.sha256` files, `manifest.json`, `manifest.sig`, `SHA256SUMS`, and `formalys-update-X.Y.Z-linux-x86_64.tar.gz` for offline use. The ghcr image is pinned by digest. With the trusted public key and release files in the current directory, verify manually:
