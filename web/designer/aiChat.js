@@ -666,7 +666,12 @@ export function createAiChatPanel({
 
       const status = err instanceof ApiError ? err.status : 0;
       if (status === 401 || status === 403 || status === 404) {
-        errorText = err instanceof ApiError ? err.message : String(err);
+        // The server refuses the poll once a right or the session is gone.
+        lastEndReason = status === 401 ? 'signed_out' : 'access_lost';
+        streamingRunId = null;
+        streamingText = '';
+        streamingTools = [];
+        streamingBubbleEl = null;
         stopPolling();
         render();
         return;
