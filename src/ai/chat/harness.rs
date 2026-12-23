@@ -285,8 +285,8 @@ pub(crate) async fn finish(state: &AppState, live: &Arc<Live>, end: End) {
                 account,
                 ActorVia::Ai,
                 &shared.scope.app,
-                "ai.run.end",
-                end.reason,
+                &format!("ai.run.end.{}", end.reason),
+                run_outcome(end),
             )?;
             if end.reason == "boundary_violation" {
                 access::record_audit(
@@ -302,6 +302,16 @@ pub(crate) async fn finish(state: &AppState, live: &Arc<Live>, end: End) {
         })
         .await;
     runs::store_for(&state.instance.state_dir).forget_stale();
+}
+
+/// The audit outcome of a run end. The reason is part of the operation name, because an
+/// audit outcome is one of success, denied or failed.
+fn run_outcome(end: End) -> &'static str {
+    match end.reason {
+        "completed" | "stopped_by_user" => "success",
+        "signed_out" | "access_lost" | "connection_disabled" => "denied",
+        _ => "failed",
+    }
 }
 
 /// The reason to end with, or None when the run may make its next call.

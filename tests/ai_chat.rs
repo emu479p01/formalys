@@ -1,0 +1,387 @@
+//! Chat in Designer: a whole conversation, every reason a run can end, and stop.
+#[path = "common/chat.rs"]
+mod chat;
+
+use axum::http::StatusCode;
+use chat::*;
+use serde_json::{Value, json};
+use std::time::{Duration, Instant};
+
+fn event_types(body: &Value) -> Vec<String> {
+    body["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| {
+            format!(
+                "{}:{}",
+                event["type"].as_str().unwrap_or(""),
+                event["state"].as_str().unwrap_or("")
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn whole_conversation_proposes_a_change_that_the_approval_route_applies() {
+    let h = Harness::new();
+    let connection = h.fake_connection().await;
+    h.consent(AUTHOR, connection).await;
+    let conversation = h.conversation(AUTHOR, "sales", connection).await;
+    let run = h
+        .send(AUTHOR, conversation, "[propose] add a small enum")
+        .await;
+    let body = h.until_ended(AUTHOR, run).await;
+    assert_eq!(body["status"], "done", "{body}");
+    assert_eq!(body["reason"], "completed", "{body}");
+    let kinds = event_types(&body);
+    assert!(kinds.contains(&"tool:started".to_string()), "{kinds:?}");
+    assert!(kinds.contains(&"tool:done".to_string()), "{kinds:?}");
+    let failed = body["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| event["state"] == "failed")
+        .cloned();
+    assert!(failed.is_none(), "{failed:?}");
+    let proposed = body["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| event["name"] == "propose_change_set" && event["state"] == "done")
+        .expect("propose event");
+    let proposal = proposed["proposalId"].as_i64().expect("proposal id");
+
+    let (status, view) = h
+        .call(
+            "GET",
+            &format!("/api/ai/conversations/{conversation}"),
+            Some(AUTHOR),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    let roles: Vec<&str> = view["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["role"].as_str().unwrap())
+        .collect();
+    assert_eq!(roles.first(), Some(&"user"), "{roles:?}");
+    assert!(roles.contains(&"tool"), "{roles:?}");
+    let tool = view["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "tool" && m["content"]["proposalId"].is_number());
+    assert_eq!(tool.unwrap()["content"]["proposalId"], proposal);
+    assert!(view["messages"].to_string().find("sk-test").is_none());
+
+    let (status, inbox) = h
+        .call(
+            "GET",
+            "/api/designer/ai-proposals",
+            Some(AUTHOR),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{inbox}");
+    let item = inbox["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == proposal)
+        .expect("in inbox");
+    assert_eq!(item["tokenName"], "AI chat");
+    assert_eq!(item["conversationId"], conversation);
+
+    // Only the author sees the conversation link; the owner sees the proposal without it.
+    let (status, owner_inbox) = h
+        .call(
+            "GET",
+            "/api/designer/ai-proposals",
+            Some(OWNER),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{owner_inbox}");
+    let seen = owner_inbox["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == proposal)
+        .expect("owner sees it");
+    assert!(seen["conversationId"].is_null(), "{seen}");
+
+    let (status, other_inbox) = h
+        .call(
+            "GET",
+            "/api/designer/ai-proposals",
+            Some(OTHER),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{other_inbox}");
+    assert!(
+        other_inbox["data"]
+            .to_string()
+            .find(&format!("\"id\":{proposal},"))
+            .is_none(),
+        "{other_inbox}"
+    );
+
+    let (status, approved) = h
+        .call(
+            "POST",
+            &format!("/api/designer/ai-proposals/{proposal}/approve"),
+            Some(OWNER),
+            json!({"confirmation":true}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{approved}");
+    let count: i64 = h
+        .db()
+        .query_row(
+            "SELECT count(*) FROM FW_Artifact WHERE name='SALES_Chat' AND app='sales'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 1);
+}
+
+#[tokio::test]
+async fn a_plain_question_uses_the_inspection_tools_and_completes() {
+    let h = Harness::new();
+    let connection = h.fake_connection().await;
+    h.consent(AUTHOR, connection).await;
+    let conversation = h.conversation(AUTHOR, "sales", connection).await;
+    let run = h.send(AUTHOR, conversation, "what is in this app?").await;
+    let body = h.until_ended(AUTHOR, run).await;
+    assert_eq!(body["reason"], "completed", "{body}");
+    assert_eq!(h.run_row(run), ("done".into(), Some("completed".into())));
+    assert_eq!(h.audit_count("ai.tool.get_capabilities", "success"), 1);
+    assert_eq!(h.audit_count("ai.tool.list_artifacts", "success"), 1);
+    assert_eq!(h.audit_count("ai.run.end.completed", "success"), 1);
+}
+
+#[tokio::test]
+async fn provider_failures_end_with_their_codes_and_no_provider_text() {
+    let cases = [
+        ("[fail:auth]", "provider_auth", "failed"),
+        ("[fail:rate]", "provider_rate_limit", "failed"),
+        ("[fail:down]", "provider_unavailable", "failed"),
+        ("[fail:refused]", "provider_refused", "failed"),
+        ("[fail:other]", "provider_error", "failed"),
+        ("[fail:boundary]", "boundary_violation", "failed"),
+    ];
+    let h = Harness::new();
+    let connection = h.fake_connection().await;
+    h.consent(AUTHOR, connection).await;
+    for (text, reason, status) in cases {
+        let conversation = h.conversation(AUTHOR, "sales", connection).await;
+        let run = h.send(AUTHOR, conversation, text).await;
+        let body = h.until_ended(AUTHOR, run).await;
+        assert_eq!(body["reason"], reason, "{body}");
+        assert_eq!(body["status"], status, "{body}");
+        assert_eq!(h.run_row(run).1.as_deref(), Some(reason));
+        assert!(!body.to_string().contains("sk-test"), "{body}");
+    }
+    assert_eq!(h.audit_count("ai.boundary", "denied"), 1);
+}
+
+#[tokio::test]
+async fn a_looping_model_stops_at_the_call_limit() {
+    let h = Harness::new();
+    let connection = h.fake_connection().await;
+    h.consent(AUTHOR, connection).await;
+    let conversation = h.conversation(AUTHOR, "sales", connection).await;
+    let run = h.send(AUTHOR, conversation, "[loop] keep looking").await;
+    let body = h.until_ended(AUTHOR, run).await;
+    assert_eq!(body["reason"], "limit_calls", "{body}");
+    assert_eq!(body["status"], "stopped", "{body}");
+}
+
+#[tokio::test]
+async fn very_large_usage_ends_the_run_at_the_token_limit() {
+    let h = Harness::new();
+    let connection = h.fake_connection().await;
+    h.consent(AUTHOR, connection).await;
+    let conversation = h.conversation(AUTHOR, "sales", connection).await;
+    let run = h.send(AUTHOR, conversation, "[tokens] big answer").await;
+    let body = h.until_ended(AUTHOR, run).await;
+    assert_eq!(body["reason"], "limit_tokens", "{body}");
+    assert!(
+        body["usage"]["inputTokens"].as_i64().unwrap() >= 5_000_000,
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn stop_ends_a_waiting_run_within_three_seconds() {
+    let h = Harness::new();
+    let connection = h.fake_connection().await;
+    h.consent(AUTHOR, connection).await;
+    let conversation = h.conversation(AUTHOR, "sales", connection).await;
+    let run = h.send(AUTHOR, conversation, "[wait] take your time").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let started = Instant::now();
+    let (status, body) = h
+        .call(
+            "POST",
+            &format!("/api/ai/runs/{run}/stop"),
+            Some(AUTHOR),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let ended = h.until_ended(AUTHOR, run).await;
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "stop took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(ended["reason"], "stopped_by_user", "{ended}");
+    assert_eq!(ended["status"], "stopped", "{ended}");
+}
+
+#[tokio::test]
+async fn a_second_message_while_a_run_is_active_is_busy() {
+    let h = Harness::new();
+    let connection = h.fake_connection().await;
+    h.consent(AUTHOR, connection).await;
+    let conversation = h.conversation(AUTHOR, "sales", connection).await;
+    let run = h.send(AUTHOR, conversation, "[wait] hold").await;
+    let (status, body) = h
+        .call(
+            "POST",
+            &format!("/api/ai/conversations/{conversation}/messages"),
+            Some(AUTHOR),
+            json!({"text":"again"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "busy");
+    h.call(
+        "POST",
+        &format!("/api/ai/runs/{run}/stop"),
+        Some(AUTHOR),
+        Value::Null,
+    )
+    .await;
+    h.until_ended(AUTHOR, run).await;
+}
+
+#[tokio::test]
+async fn signing_out_ends_the_run_as_signed_out() {
+    let h = Harness::new();
+    let connection = h.fake_connection().await;
+    h.consent(AUTHOR, connection).await;
+    let conversation = h.conversation(AUTHOR, "sales", connection).await;
+    let run = h.send(AUTHOR, conversation, "[wait] hold").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (status, _) = h
+        .call("POST", "/api/logout", Some(AUTHOR), Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while h.run_row(run).0 == "running" && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        h.run_row(run),
+        ("stopped".into(), Some("signed_out".into()))
+    );
+}
+
+#[tokio::test]
+async fn losing_customize_ends_the_run_as_access_lost() {
+    let h = Harness::new();
+    let connection = h.fake_connection().await;
+    h.consent(AUTHOR, connection).await;
+    let conversation = h.conversation(AUTHOR, "sales", connection).await;
+    let run = h.send(AUTHOR, conversation, "[wait] hold").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    h.db()
+        .execute(
+            "UPDATE FW_AppAccess SET can_customize=0 WHERE account_id=2 AND app='sales'",
+            [],
+        )
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while h.run_row(run).0 == "running" && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        h.run_row(run),
+        ("stopped".into(), Some("access_lost".into()))
+    );
+}
+
+#[tokio::test]
+async fn disabling_the_connection_ends_its_runs() {
+    let h = Harness::new();
+    let connection = h.fake_connection().await;
+    h.consent(AUTHOR, connection).await;
+    let conversation = h.conversation(AUTHOR, "sales", connection).await;
+    let run = h.send(AUTHOR, conversation, "[wait] hold").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (status, body) = h
+        .call(
+            "PATCH",
+            &format!("/api/ai/connections/{connection}"),
+            Some(OWNER),
+            json!({"enabled":false}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        h.run_row(run),
+        ("stopped".into(), Some("connection_disabled".into()))
+    );
+}
+
+#[tokio::test]
+async fn a_restart_ends_runs_that_were_left_running() {
+    let mut h = Harness::new();
+    let connection = h.fake_connection().await;
+    h.consent(AUTHOR, connection).await;
+    let conversation = h.conversation(AUTHOR, "sales", connection).await;
+    h.db()
+        .execute(
+            "INSERT INTO FW_AiRun(conversation_id,account_id,connection_id,status,started_at) VALUES(?,2,?,'running',1)",
+            [conversation, connection],
+        )
+        .unwrap();
+    let run: i64 = h
+        .db()
+        .query_row("SELECT max(id) FROM FW_AiRun", [], |row| row.get(0))
+        .unwrap();
+    h.restart();
+    assert_eq!(
+        h.run_row(run),
+        ("stopped".into(), Some("server_restart".into()))
+    );
+}
+
+#[tokio::test]
+async fn a_completed_run_stays_readable_with_its_events_while_remembered() {
+    let h = Harness::new();
+    let connection = h.fake_connection().await;
+    h.consent(AUTHOR, connection).await;
+    let conversation = h.conversation(AUTHOR, "sales", connection).await;
+    let run = h.send(AUTHOR, conversation, "hello").await;
+    let body = h.until_ended(AUTHOR, run).await;
+    let next = body["next"].as_u64().unwrap();
+    let (status, again) = h
+        .call(
+            "GET",
+            &format!("/api/ai/runs/{run}?after={next}&wait=0"),
+            Some(AUTHOR),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["events"].as_array().unwrap().len(), 0);
+    assert_eq!(again["status"], "done");
+}

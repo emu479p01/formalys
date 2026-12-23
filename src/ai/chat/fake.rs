@@ -72,8 +72,9 @@ fn proposal(results: &[String]) -> Option<ToolCall> {
         .as_str()?
         .to_string();
     let revision = listed["revision"].as_str()?.to_string();
+    let name = format!("{}_Chat", app.to_uppercase());
     let artifact = json!({
-        "kind": "enum", "name": "CHAT_One", "app": app, "model": "Base", "layer": "DEV",
+        "kind": "enum", "name": name, "app": app, "model": "Base", "layer": "DEV",
         "values": [{"name": "First", "value": 1}],
     });
     Some(call(
@@ -81,7 +82,7 @@ fn proposal(results: &[String]) -> Option<ToolCall> {
         "propose_change_set",
         json!({"changeSet": {
             "version": 1, "baseRevision": revision,
-            "operations": [{"op": "upsert", "kind": "enum", "name": "CHAT_One", "artifact": artifact}],
+            "operations": [{"op": "upsert", "kind": "enum", "name": name, "artifact": artifact}],
         }}),
     ))
 }
