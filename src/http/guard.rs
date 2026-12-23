@@ -6,6 +6,10 @@ pub fn single(h: &HeaderMap, name: header::HeaderName) -> Option<&str> {
     values.next().is_none().then_some(first)
 }
 
+pub(crate) fn ai_bearer_path(path: &str) -> bool {
+    path == "/mcp" || path.starts_with("/api/v1/ai/")
+}
+
 /// Cookie-authenticated browser routes require an exact origin on every
 /// mutation. Never infer the public hostname from forwarded headers.
 pub fn check_browser_origin(
@@ -22,9 +26,13 @@ pub fn check_browser_origin(
     {
         return Err("unexpected host");
     }
-    if (!method.is_safe() || headers.contains_key(header::ORIGIN))
-        && single(headers, header::ORIGIN) != Some(origin)
-    {
+    let path = uri.path();
+    let needs_origin = if ai_bearer_path(path) {
+        path == "/mcp" && headers.contains_key(header::ORIGIN)
+    } else {
+        !method.is_safe() || headers.contains_key(header::ORIGIN)
+    };
+    if needs_origin && single(headers, header::ORIGIN) != Some(origin) {
         return Err("unexpected origin");
     }
     Ok(())

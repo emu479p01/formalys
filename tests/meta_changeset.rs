@@ -163,3 +163,25 @@ fn identity_mismatch_is_reported() {
             .any(|item| item.code == "identity_mismatch")
     );
 }
+
+#[test]
+fn a_manifest_update_can_explicitly_delete_a_model_artifact_in_the_same_change_set() {
+    let mut manifest = app();
+    manifest["models"] =
+        json!([{"name":"Customizations","layer":"CUS"}, {"name":"Base","layer":"DEV"}]);
+    let current = vec![manifest.clone(), table()];
+    manifest["models"] = json!([{"name":"Base","layer":"DEV"}]);
+    let preview = preview_change_set(
+        &current,
+        &json!({
+            "version":1, "baseRevision":metadata_revision(&current),
+            "operations":[
+                {"op":"upsert","kind":"app","name":"sales","artifact":manifest},
+                {"op":"delete","kind":"table","name":"SALES_Customer"}
+            ]
+        }),
+        true,
+    );
+    assert!(preview.valid, "{preview:?}");
+    assert_eq!(preview.candidate_artifacts, vec![manifest]);
+}

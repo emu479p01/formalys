@@ -3,7 +3,7 @@ name: CI
 'on':
   # A push to develop runs lint and tests. The installer suites follow when the
   # push touches what they cover. A release tag always runs everything, through
-  # release.yml. master only receives commits that were already checked.
+  # release.yml. Jobs that do not need each other run side by side. master only receives commits that were already checked.
   push:
     branches:
       - develop
@@ -22,9 +22,9 @@ name: CI
         default: false
     outputs:
       version:
-        value: ${{ jobs.tests.outputs.version }}
+        value: ${{ jobs.scope.outputs.version }}
       commit:
-        value: ${{ jobs.tests.outputs.commit }}
+        value: ${{ jobs.scope.outputs.commit }}
 
 permissions: {}
 
@@ -43,7 +43,7 @@ defaults:
     shell: bash
 
 jobs:
-  tests:
+  scope:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -86,6 +86,16 @@ jobs:
               <<< "$changed" || kits=false
           fi
           echo "kits=$kits" | tee -a "$GITHUB_OUTPUT"
+
+  tests:
+    needs: scope
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
       - run: rustup component add rustfmt clippy
       # Dependencies only. A release builds from nothing.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -93,9 +103,32 @@ jobs:
       - run: scripts/check.sh lint
       - run: scripts/check.sh test
 
-  kits:
-    needs: tests
-    if: needs.tests.outputs.kits == 'true'
+  workers:
+    needs: scope
+    if: needs.scope.outputs.kits == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      CC_x86_64_unknown_linux_musl: musl-gcc
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          rustup target add x86_64-unknown-linux-musl
+      # Dependencies only. A release builds from nothing.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: ${{ !inputs.release }}
+      - run: cargo test --locked --release --target x86_64-unknown-linux-musl -p formalys-js -p formalys-report
+
+  # One build. Every installer job below tests these same files.
+  build:
+    needs: scope
+    if: needs.scope.outputs.kits == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -108,60 +141,54 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y musl-tools
           rustup target add x86_64-unknown-linux-musl
+      # Dependencies only. A release builds from nothing.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: ${{ !inputs.release }}
-      - name: Build and test packaged distribution
+      - name: Build the server, the kits and the update fixtures
         env:
-          VERSION: ${{ needs.tests.outputs.version }}
-          COMMIT: ${{ needs.tests.outputs.commit }}
+          VERSION: ${{ needs.scope.outputs.version }}
+          COMMIT: ${{ needs.scope.outputs.commit }}
           RELEASE_BUILD: ${{ inputs.release || false }}
           CC_x86_64_unknown_linux_musl: musl-gcc
         run: |
           target=x86_64-unknown-linux-musl
-          cargo test --locked --release --target "$target" -p formalys-js -p formalys-report
+          built="target/$target/release/formalys-web"
+          work="$RUNNER_TEMP/fixtures"
+          binary="$work/formalys-web"
+          mkdir -- "$work" "$work/healthy" "$work/failing"
+
           cargo build --locked --release --target "$target" --bin formalys-web
-          binary="target/$target/release/formalys-web"
+          install -m 0755 "$built" "$binary"
           test -f deploy/home/formalys-runner.py
           "$binary" --about | jq -e --arg version "$VERSION" \
             '. == {version: $version, schema: 11, gate: 1}'
 
-          work=$(mktemp -d -- "$RUNNER_TEMP/formalys-ci.XXXXXXXX")
-          trap 'rm -rf -- "$work"' EXIT
+          # A throwaway key. Only the "-test" kits trust it.
           (umask 077; openssl genpkey -algorithm ED25519 -out "$work/private.pem")
           openssl pkey -in "$work/private.pem" -pubout -out "$work/public.pem"
-
           for kit in home compose; do
             "scripts/package-$kit.sh" "$binary" "$VERSION" "$work/kits" --test-key "$work/public.pem"
-            "scripts/test-$kit.sh" "$work/kits/formalys-$kit-$VERSION-linux-x86_64-test.tar.gz"
           done
-          scripts/test-home-install.sh "$binary"
-          scripts/test-recovery.sh "$binary"
-
           if [[ $RELEASE_BUILD == true ]]; then
             mkdir dist
             install -m 0755 "$binary" "dist/formalys-web-$VERSION-linux-x86_64"
             for kit in home compose; do
               "scripts/package-$kit.sh" "$binary" "$VERSION" dist
-              "scripts/test-$kit.sh" "dist/formalys-$kit-$VERSION-linux-x86_64.tar.gz"
             done
           fi
 
-          if [[ -f scripts/test-updates.sh ]]; then
-            IFS=. read -r major minor patch <<< "$VERSION"
-            healthy="$major.$minor.$((patch + 1))"
-            failing="$major.$minor.$((patch + 2))"
+          IFS=. read -r major minor patch <<< "$VERSION"
+          healthy="$major.$minor.$((patch + 1))"
+          failing="$major.$minor.$((patch + 2))"
+          # The healthy fixture is the same server with a higher --about version.
+          # Dependencies are not compiled again.
+          FORMALYS_BUILD_VERSION="$healthy" \
+            cargo build --locked --release --target "$target" --bin formalys-web
+          install -m 0755 "$built" "$work/healthy/formalys-web-$healthy-linux-x86_64"
+          install -m 0755 "$binary" "$built"
 
-            mkdir -- "$work/healthy" "$work/failing"
-            install -m 0755 "$binary" "$work/current-web"
-            # The healthy fixture is the same server with a higher --about version.
-            # Dependencies are not compiled again.
-            FORMALYS_BUILD_VERSION="$healthy" \
-              cargo build --locked --release --target "$target" --bin formalys-web
-            install -m 0755 "$binary" "$work/healthy/formalys-web-$healthy-linux-x86_64"
-            install -m 0755 "$work/current-web" "$binary"
-
-            # The failing fixture reports valid metadata, then exits on server launch.
-            musl-gcc -static -o "$work/failing/formalys-web-$failing-linux-x86_64" -x c - <<EOF_C
+          # The failing fixture reports valid metadata, then exits on server launch.
+          musl-gcc -static -o "$work/failing/formalys-web-$failing-linux-x86_64" -x c - <<EOF_C
           #include <stdio.h>
           #include <string.h>
           int main(int argc, char **argv) {
@@ -176,49 +203,78 @@ jobs:
               return 1;
           }
           EOF_C
-            for fixture in healthy failing; do
-              candidate=${!fixture}
-              fixture_dir="$work/$fixture"
-              fixture_binary="$fixture_dir/formalys-web-$candidate-linux-x86_64"
-              for kit in home compose; do
-                "scripts/package-$kit.sh" "$fixture_binary" "$candidate" "$fixture_dir" --test-key "$work/public.pem"
-              done
-              scripts/release-sign.sh "$candidate" "$fixture_dir" "$COMMIT" "$work/private.pem" --test-key "$work/public.pem"
+          for fixture in healthy failing; do
+            candidate=${!fixture}
+            fixture_dir="$work/$fixture"
+            fixture_binary="$fixture_dir/formalys-web-$candidate-linux-x86_64"
+            for kit in home compose; do
+              "scripts/package-$kit.sh" "$fixture_binary" "$candidate" "$fixture_dir" --test-key "$work/public.pem"
             done
-            bash scripts/test-updates.sh \
-              "$work/kits/formalys-home-$VERSION-linux-x86_64-test.tar.gz" \
-              "$work/healthy/formalys-update-$healthy-linux-x86_64.tar.gz" \
-              "$work/failing/formalys-update-$failing-linux-x86_64.tar.gz" "$work/private.pem"
-            mkdir -p "$RUNNER_TEMP/compose-fixtures"
-            cp "$work/kits/formalys-compose-$VERSION-linux-x86_64-test.tar.gz" "$RUNNER_TEMP/compose-fixtures/"
-          else
-            echo "scripts/test-updates.sh is absent"
-          fi
+            scripts/release-sign.sh "$candidate" "$fixture_dir" "$COMMIT" "$work/private.pem" --test-key "$work/public.pem"
+          done
+          # A tar file keeps the modes, which an artifact does not.
+          tar -C "$RUNNER_TEMP" -cf "$RUNNER_TEMP/fixtures.tar" fixtures
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: installer-fixtures
+          path: ${{ runner.temp }}/fixtures.tar
+          if-no-files-found: error
+          retention-days: 1
+      # Published only after every job in this workflow has passed.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: inputs.release
         with:
           name: formalys-release
           path: dist/
           if-no-files-found: error
-      - name: Upload disposable Compose fixtures
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: compose-test-fixtures
-          path: ${{ runner.temp }}/compose-fixtures/
-          if-no-files-found: error
-          retention-days: 1
-  compose-live:
-    needs: kits
+
+  installers:
+    needs: [scope, build]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [kits, install, updates, compose-live]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: compose-test-fixtures
-          path: fixtures
-      - name: Run the packaged Compose kit on Docker
-        run: scripts/test-compose-live.sh fixtures/formalys-compose-*-test.tar.gz
+          name: installer-fixtures
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: inputs.release && matrix.suite == 'kits'
+        with:
+          name: formalys-release
+          path: dist
+      - name: Test the packaged distribution
+        env:
+          SUITE: ${{ matrix.suite }}
+          VERSION: ${{ needs.scope.outputs.version }}
+          RELEASE_BUILD: ${{ inputs.release || false }}
+        run: |
+          work="$RUNNER_TEMP/fixtures"
+          tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/fixtures.tar"
+          kit() { echo "$work/kits/formalys-$1-$VERSION-linux-x86_64-test.tar.gz"; }
+          case $SUITE in
+            kits)
+              for kit in home compose; do
+                "scripts/test-$kit.sh" "$(kit "$kit")"
+                if [[ $RELEASE_BUILD == true ]]; then
+                  "scripts/test-$kit.sh" "dist/formalys-$kit-$VERSION-linux-x86_64.tar.gz"
+                fi
+              done
+              scripts/test-recovery.sh "$work/formalys-web"
+              ;;
+            install) scripts/test-home-install.sh "$work/formalys-web" ;;
+            updates)
+              bash scripts/test-updates.sh "$(kit home)" \
+                "$work"/healthy/formalys-update-*-linux-x86_64.tar.gz \
+                "$work"/failing/formalys-update-*-linux-x86_64.tar.gz "$work/private.pem"
+              ;;
+            compose-live) scripts/test-compose-live.sh "$(kit compose)" ;;
+            *) exit 2 ;;
+          esac

@@ -10,7 +10,7 @@ use crate::{
     http::error::{ApiError, ApiResult},
     meta::Registry,
 };
-use formalys_js::{Host, ScriptError, Worker};
+use formalys_js::{Host, Limits, ScriptError, Worker};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 use std::{
@@ -120,8 +120,13 @@ impl Action {
     }
 
     fn invoke(&self, verified: &Authorized, host: &mut ActionHost<'_>) -> ApiResult<Value> {
-        let mut worker = worker::load(&verified.registry, true)
-            .map_err(|error| action_error(error, verified.owner))?
+        let budget = if verified.asynchronous {
+            worker::Budget::Async
+        } else {
+            worker::Budget::Transaction
+        };
+        let mut worker = worker::load(&verified.registry, budget)
+            .map_err(|error| action_error(error, verified.owner, budget))?
             .ok_or_else(ApiError::not_found)?;
         if !worker.actions().contains(&self.name) {
             return Err(ApiError::not_found());
@@ -130,7 +135,7 @@ impl Action {
         let disclosed = host.disclosed.borrow().clone();
         let result = outcome.map_err(|mut error| {
             error.message = mask_text(&error.message, &disclosed);
-            action_error(error, verified.owner)
+            action_error(error, verified.owner, budget)
         })?;
         let db = host.connection.borrow()?;
         if !self.session.active(&db, self.caller.account_id) || revision(&db)? != verified.revision
@@ -427,7 +432,7 @@ fn revision(db: &Connection) -> rusqlite::Result<i64> {
     })
 }
 
-fn action_error(error: ScriptError, owner: bool) -> ApiError {
+fn action_error(error: ScriptError, owner: bool, budget: worker::Budget) -> ApiError {
     use axum::http::StatusCode;
     match error.name.as_str() {
         "WorkerBusy" => ApiError::new(
@@ -435,6 +440,28 @@ fn action_error(error: ScriptError, owner: bool) -> ApiError {
             "busy",
             "Script workers are busy",
         ),
+        "Timeout" if error.token.is_none() => {
+            let limit = match error.message.as_str() {
+                "CPU time limit exceeded" => {
+                    format!("{}-second CPU time", Limits::default().cpu_ms / 1_000)
+                }
+                "elapsed time limit exceeded" => {
+                    format!("{}-second elapsed time", budget.wall_ms() / 1_000)
+                }
+                "host call limit exceeded" => format!("{} host call", Limits::default().host_calls),
+                _ => return ApiError::internal(),
+            };
+            let rollback = if budget == worker::Budget::Transaction {
+                " Nothing was saved for this transaction."
+            } else {
+                ""
+            };
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "script_timeout",
+                format!("The function exceeded its {limit} limit.{rollback}"),
+            )
+        }
         "SecurityError" if owner && error.message != "Access denied" => {
             ApiError::new(StatusCode::FORBIDDEN, "forbidden", error.message)
         }

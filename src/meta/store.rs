@@ -6,7 +6,7 @@ use super::validate::build_registry;
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use serde_json::Value;
 use sha2::Digest;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
@@ -241,6 +241,23 @@ impl MetaStore {
         preview: &ChangeSetPreview,
         allowed: &dyn Fn(&Connection, &[Value]) -> bool,
     ) -> Result<String, ApplyError> {
+        self.apply_checked_with(db, account_id, source, change_set, preview, allowed, |_| {
+            Ok(())
+        })
+    }
+
+    /// Finish a coordinated write in the metadata transaction.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn apply_checked_with(
+        &self,
+        db: &mut Connection,
+        account_id: i64,
+        source: &str,
+        change_set: &Value,
+        preview: &ChangeSetPreview,
+        allowed: &dyn Fn(&Connection, &[Value]) -> bool,
+        finish: impl FnOnce(&Connection) -> rusqlite::Result<()>,
+    ) -> Result<String, ApplyError> {
         self.ensure_loaded(db).map_err(ApplyError::Registry)?;
         let mut before = self.snapshot();
         let after = build_registry(&preview.candidate_artifacts).map_err(ApplyError::Registry)?;
@@ -270,6 +287,22 @@ impl MetaStore {
                 hook.apply(&tx, &before, &after).map_err(ApplyError::Hook)?;
             }
         }
+        // AI proposals already retain the change set in the separately authorized
+        // inbox. Keep user-supplied text and code out of shared audit records.
+        let ai = source == "ai";
+        let description = (!ai)
+            .then(|| change_set.get("description").and_then(Value::as_str))
+            .flatten();
+        let payload = if ai {
+            "{}".into()
+        } else {
+            redact_audit_payload(change_set).to_string()
+        };
+        let result = if ai {
+            serde_json::json!({"operations": preview.diff.len()})
+        } else {
+            serde_json::json!({"diff": preview.diff, "schemaEffects": preview.schema_effects})
+        };
         tx.execute(
             "INSERT INTO FW_ChangeSetAudit(account_id, source, base_revision, next_revision, description, change_set_json, result_json)
              VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -278,22 +311,28 @@ impl MetaStore {
                 source,
                 preview.base_revision,
                 preview.next_revision,
-                change_set.get("description").and_then(Value::as_str),
-                redact_audit_payload(change_set).to_string(),
-                serde_json::json!({"diff": preview.diff, "schemaEffects": preview.schema_effects}).to_string(),
+                description,
+                payload,
+                result.to_string(),
             ],
         )
         .map_err(ApplyError::Database)?;
-        tx.execute(
-            "INSERT INTO FW_Audit(account_id, app, operation, revision, outcome) VALUES(?1, ?2, 'metadata.apply', (SELECT revision FROM FW_Revision WHERE id=1) + 1, 'success')",
-            params![account_id, audit_app(change_set, preview)],
-        )
-        .map_err(ApplyError::Database)?;
+        if !ai {
+            tx.execute(
+                "INSERT INTO FW_Audit(account_id, app, operation, revision, outcome) VALUES(?1, ?2, 'metadata.apply', (SELECT revision FROM FW_Revision WHERE id=1) + 1, 'success')",
+                params![account_id, audit_app(change_set, preview)],
+            )
+            .map_err(ApplyError::Database)?;
+        }
         tx.execute(
             "UPDATE FW_Revision SET revision = revision + 1 WHERE id = 1",
             [],
         )
         .map_err(ApplyError::Database)?;
+        finish(&tx).map_err(ApplyError::Database)?;
+        // A coordinated approval is already reviewed by this point.
+        drop_app_access(&tx, &stored, &preview.candidate_artifacts, account_id)
+            .map_err(ApplyError::Database)?;
         tx.commit().map_err(ApplyError::Database)?;
         *self.snapshot.write().unwrap_or_else(|err| err.into_inner()) = Arc::new(after);
         self.loaded.store(true, Ordering::SeqCst);
@@ -376,6 +415,95 @@ fn persist_artifacts(tx: &Transaction<'_>, artifacts: &[Value]) -> rusqlite::Res
              ON CONFLICT(kind, name, app, model) DO UPDATE SET layer=excluded.layer, json=excluded.json",
             params![id.kind, id.name, id.app, id.model, layer, artifact.to_string()],
         )?;
+    }
+    Ok(())
+}
+
+/// Access to an app lives only as long as the app. For an app this change removes
+/// or creates, every grant, `<app>:admin` assignment and assignment of a role the
+/// app owns goes in the same transaction, so an app that takes an old name gives
+/// nobody access. Every change to artifacts commits through here.
+fn drop_app_access(
+    tx: &Transaction<'_>,
+    before: &[Value],
+    after: &[Value],
+    account_id: i64,
+) -> rusqlite::Result<()> {
+    let old: HashSet<_> = before
+        .iter()
+        .filter_map(ArtifactId::of)
+        .filter(|id| id.kind == "app")
+        .map(|id| id.name)
+        .collect();
+    let new: HashSet<_> = after
+        .iter()
+        .filter_map(ArtifactId::of)
+        .filter(|id| id.kind == "app")
+        .map(|id| id.name)
+        .collect();
+    let roles = |artifacts: &[Value]| -> Vec<ArtifactId> {
+        artifacts
+            .iter()
+            .filter_map(ArtifactId::of)
+            .filter(|id| id.kind == "role")
+            .collect()
+    };
+    let (old_roles, new_roles) = (roles(before), roles(after));
+    let current_names: HashSet<_> = new_roles.iter().map(|role| role.name.as_str()).collect();
+    let kept = |app: &str| old.contains(app) && new.contains(app);
+    let now = crate::auth::crypto::now();
+    for app in old.symmetric_difference(&new) {
+        tx.execute(
+            "UPDATE FW_AiToken
+             SET apps_json=(SELECT json_group_array(value) FROM json_each(apps_json) WHERE value<>?1),
+                 revoked_at=CASE
+                     WHEN NOT EXISTS (SELECT 1 FROM json_each(apps_json) WHERE value<>?1)
+                     THEN COALESCE(revoked_at, ?2) ELSE revoked_at END
+             WHERE EXISTS (SELECT 1 FROM json_each(apps_json) WHERE value=?1)",
+            params![app, now],
+        )?;
+        tx.execute(
+            "UPDATE FW_AiProposal SET status='rejected', reviewed_at=?2, reviewed_by=?3
+             WHERE status='pending' AND EXISTS
+                 (SELECT 1 FROM json_each(preview_json, '$.apps') WHERE value=?1)",
+            params![app, now, account_id],
+        )?;
+    }
+    for (select, delete) in [
+        (
+            "SELECT DISTINCT app FROM FW_AppAccess",
+            "DELETE FROM FW_AppAccess WHERE app=?1",
+        ),
+        (
+            "SELECT DISTINCT app FROM FW_AppAccessOrigin",
+            "DELETE FROM FW_AppAccessOrigin WHERE app=?1",
+        ),
+    ] {
+        let names: Vec<String> = tx
+            .prepare(select)?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for app in names.into_iter().filter(|app| !kept(app)) {
+            tx.execute(delete, [app])?;
+        }
+    }
+    let names: Vec<String> = tx
+        .prepare("SELECT DISTINCT role FROM FW_UserRole")?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for name in names {
+        let gone = if let Some(app) = crate::access::admin_role_app(&name) {
+            !kept(app)
+        } else {
+            old_roles
+                .iter()
+                .chain(&new_roles)
+                .filter(|role| role.name == name)
+                .any(|role| !kept(&role.app) || !current_names.contains(name.as_str()))
+        };
+        if gone {
+            tx.execute("DELETE FROM FW_UserRole WHERE role=?1", [&name])?;
+        }
     }
     Ok(())
 }

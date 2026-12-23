@@ -16,12 +16,15 @@ const PERSONAS: &[&str] = &[
     "customize_only",
     "disabled",
     "anonymous",
+    "app_admin",
+    "app_admin_disabled",
 ];
 const ACTIONS: &[&str] = &[
     "read", "create", "update", "delete", "lookup", "export", "report", "view", "function",
     "design",
 ];
-const APPS: &[&str] = &["same", "other"];
+/// `dependency` is an app that the `sales` app depends on.
+const APPS: &[&str] = &["same", "other", "dependency"];
 
 #[derive(Clone, Copy, Debug)]
 enum Expect {
@@ -36,6 +39,8 @@ fn expected(persona: &str, action: &str, app: &str) -> Expect {
         ("member_access", _, "same") => Expect::Allow,
         ("member_access", _, "other") => Expect::Deny,
         ("customize_only", "design", "same") => Expect::Allow,
+        ("app_admin", "design", _) => Expect::Deny,
+        ("app_admin", _, "same") => Expect::Allow,
         _ => Expect::Deny,
     }
 }
@@ -45,7 +50,7 @@ fn expected(persona: &str, action: &str, app: &str) -> Expect {
 /// designer answers 403.
 fn denial_status(persona: &str, action: &str) -> StatusCode {
     match persona {
-        "anonymous" | "disabled" => StatusCode::UNAUTHORIZED,
+        "anonymous" | "disabled" | "app_admin_disabled" => StatusCode::UNAUTHORIZED,
         _ if action == "design" => StatusCode::FORBIDDEN,
         _ => StatusCode::NOT_FOUND,
     }
@@ -154,7 +159,12 @@ async fn matrix_app() -> (
     ));
     let owner = login(&app, "owner@example.test", "owner-password-12").await;
     for artifact in [
-        json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
+        json!({"kind":"app","name":"base","models":[{"name":"Custom","layer":"CUS"}]}),
+        json!({"kind":"app","name":"sales","dependsOn":["base"],"models":[{"name":"Custom","layer":"CUS"}]}),
+        json!({"kind":"table","name":"BASE_Unit","app":"base","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"}]}),
+        json!({"kind":"function","name":"BASE_Fn","app":"base","model":"Custom","layer":"CUS","label":"Fn","code":"return { ok: true };","executionMode":"transactional"}),
+        json!({"kind":"view","name":"BASE_View","app":"base","model":"Custom","layer":"CUS","source":{"table":"BASE_Unit","alias":"u"},"columns":[{"name":"name","expression":{"type":"field","ref":"u.name"}}]}),
+        json!({"kind":"report","name":"BASE_Report","app":"base","model":"Custom","layer":"CUS","dataSource":"BASE_Unit","bands":[{"kind":"detail","height":20,"elements":[]}]}),
         json!({"kind":"app","name":"stock","models":[{"name":"Custom","layer":"CUS"}]}),
         json!({"kind":"table","name":"SALES_Customer","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"}]}),
         json!({"kind":"table","name":"STOCK_Item","app":"stock","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"}]}),
@@ -210,6 +220,8 @@ async fn matrix_app() -> (
             json!(["SALES_Role"]),
             json!([{"appName":"sales","canOpen":true,"canCustomize":false}]),
         ),
+        ("app_admin", json!(["sales:admin"]), json!([])),
+        ("app_admin_disabled", json!(["sales:admin"]), json!([])),
     ] {
         let password = format!("{persona}-password-12");
         let (status, created, _) = send_cookie(
@@ -227,7 +239,7 @@ async fn matrix_app() -> (
         .await;
         assert_eq!(status, StatusCode::CREATED, "{created}");
         let cookie = login(&app, &format!("{persona}@example.test"), &password).await;
-        if persona == "disabled" {
+        if persona.ends_with("disabled") {
             let _ = send_cookie(
                 &app,
                 "PATCH",
@@ -253,11 +265,7 @@ async fn permission_matrix_matches_the_expected_table() {
             for app_name in APPS {
                 cells += 1;
                 let expect = expected(persona, action, app_name);
-                let table = if *app_name == "same" {
-                    "SALES_Customer"
-                } else {
-                    "STOCK_Item"
-                };
+                let [table, report, view, function] = objects(app_name);
                 let cookie = if *persona == "anonymous" {
                     None
                 } else {
@@ -314,11 +322,6 @@ async fn permission_matrix_matches_the_expected_table() {
                         .await
                     }
                     "report" => {
-                        let report = if *app_name == "same" {
-                            "SALES_Report"
-                        } else {
-                            "STOCK_Report"
-                        };
                         send_cookie(
                             &app,
                             "GET",
@@ -329,11 +332,6 @@ async fn permission_matrix_matches_the_expected_table() {
                         .await
                     }
                     "view" => {
-                        let view = if *app_name == "same" {
-                            "SALES_View"
-                        } else {
-                            "STOCK_View"
-                        };
                         send_cookie(
                             &app,
                             "GET",
@@ -364,15 +362,10 @@ async fn permission_matrix_matches_the_expected_table() {
                         .await
                     }
                     "function" => {
-                        let name = if *app_name == "same" {
-                            "SALES_Fn"
-                        } else {
-                            "STOCK_Fn"
-                        };
                         send_cookie(
                             &app,
                             "POST",
-                            &format!("/api/action/{name}"),
+                            &format!("/api/action/{function}"),
                             cookie,
                             Some(json!({})),
                         )
@@ -404,8 +397,62 @@ async fn permission_matrix_matches_the_expected_table() {
             }
         }
     }
-    assert_eq!(cells, 7 * 10 * 2);
+    assert_eq!(cells, 9 * 10 * 3);
+
+    // The role is read on every request, also for a session that is already open.
+    let admin = cookies["app_admin"].clone();
+    let (_, users, _) = send_cookie(
+        &app,
+        "GET",
+        "/api/system/security/users",
+        Some(&owner),
+        None,
+    )
+    .await;
+    let id = users["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|user| user["email"] == "app_admin@example.test")
+        .unwrap()["id"]
+        .clone();
+    let (status, body, _) = send_cookie(
+        &app,
+        "PATCH",
+        &format!("/api/system/security/users/{id}"),
+        Some(&owner),
+        Some(json!({"roles": []})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for path in [
+        "/api/data/SALES_Customer",
+        "/api/data/SALES_Customer/export",
+        "/api/report/SALES_Report/pdf",
+        "/api/views/SALES_View/data",
+    ] {
+        let (status, body, _) = send_cookie(&app, "GET", path, Some(&admin), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path} => {body}");
+    }
+    let (status, body, _) = send_cookie(
+        &app,
+        "POST",
+        "/api/action/SALES_Fn",
+        Some(&admin),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Table, report, view and function of each column.
+fn objects(app: &str) -> [&'static str; 4] {
+    match app {
+        "same" => ["SALES_Customer", "SALES_Report", "SALES_View", "SALES_Fn"],
+        "other" => ["STOCK_Item", "STOCK_Report", "STOCK_View", "STOCK_Fn"],
+        _ => ["BASE_Unit", "BASE_Report", "BASE_View", "BASE_Fn"],
+    }
 }
 
 /// The identity routes, by access class: owner-only system routes, and routes
@@ -435,7 +482,7 @@ const IDENTITY_ROUTES: &[(&str, &str, &str, u16)] = &[
 /// persona may use it. Anonymous and disabled callers are refused at sign-in.
 fn identity_expected(persona: &str, class: &str) -> Option<StatusCode> {
     match (persona, class) {
-        ("anonymous" | "disabled", _) => Some(StatusCode::UNAUTHORIZED),
+        ("anonymous" | "disabled" | "app_admin_disabled", _) => Some(StatusCode::UNAUTHORIZED),
         ("owner", _) => None,
         (_, "owner") => Some(StatusCode::FORBIDDEN),
         _ => None,

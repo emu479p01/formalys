@@ -159,6 +159,14 @@ export function canViewDesigner(user, meta) {
   );
 }
 
+/**
+ * Shell gate for AI Tools (/account/ai-tools): available to anyone who may design
+ * (Customize on at least one app) or the Master Admin.
+ */
+export function canAccessAiTools(user, meta) {
+  return canViewDesigner(user, meta);
+}
+
 export function buildBreadcrumbs(route, state) {
   const crumbs = [{ label: t('ui.nav.home'), href: '/' }];
   const apps = state.meta?.apps ?? [];
@@ -220,6 +228,10 @@ export function buildBreadcrumbs(route, state) {
       crumbs.push({ label: t('ui.designer.orphans.title'), href: null });
       return crumbs;
     }
+    if (route.name === 'designer-ai-proposals') {
+      crumbs.push({ label: t('ui.designer.aiProposals.title'), href: null });
+      return crumbs;
+    }
     if (route.params.app) {
       const appObj = apps.find((a) => a.name === route.params.app);
       crumbs.push({
@@ -254,6 +266,11 @@ export function buildBreadcrumbs(route, state) {
   if (route.area === 'settings') {
     if (route.name === 'account' || route.name === 'account-password') {
       crumbs.push({ label: t('ui.nav.myAccount'), href: null });
+      return crumbs;
+    }
+    if (route.name === 'account-ai-tools') {
+      crumbs.push({ label: t('ui.nav.myAccount'), href: '/account/security' });
+      crumbs.push({ label: t('ui.aiTools.title'), href: null });
       return crumbs;
     }
     crumbs.push({ label: t('ui.nav.settings'), href: '/settings/users' });
@@ -617,6 +634,18 @@ function buildAccountMenu({ state, onNavigate, onChangeLocale, onSignOut }) {
           onNavigate('/account/password');
         },
       }),
+      canAccessAiTools(user, state.meta)
+        ? el('button', {
+            type: 'button',
+            className: 'account-menu-item',
+            'data-testid': 'account-menu-ai-tools',
+            text: t('ui.nav.aiTools'),
+            onClick: () => {
+              closeMenu(false);
+              onNavigate('/account/ai-tools');
+            },
+          })
+        : null,
       el('button', {
         type: 'button',
         className: 'account-menu-item account-menu-item-danger',
@@ -835,8 +864,8 @@ export function renderSidebar({ state, route, onItemOpen, onToggleFavorite }) {
     canAccessSettings(user, state.meta)
       ? el('li', null, el('a', {
           href: '/settings/users',
-          className: route.area === 'settings' && route.name !== 'account' && route.name !== 'account-password' ? 'nav-link active' : 'nav-link',
-          'aria-current': route.area === 'settings' && route.name !== 'account' && route.name !== 'account-password' ? 'page' : null,
+          className: route.area === 'settings' && !['account', 'account-password', 'account-ai-tools'].includes(route.name) ? 'nav-link active' : 'nav-link',
+          'aria-current': route.area === 'settings' && !['account', 'account-password', 'account-ai-tools'].includes(route.name) ? 'page' : null,
           'data-nav': 'true',
           text: t('ui.nav.settings'),
         }))

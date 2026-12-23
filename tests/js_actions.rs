@@ -9,6 +9,7 @@ use auth::*;
 use axum::http::StatusCode;
 use js::*;
 use serde_json::{Value, json};
+use std::time::{Duration, Instant};
 
 const RUN: &str = "SALES_Run";
 
@@ -149,6 +150,54 @@ async fn a_throwing_function_leaves_no_row_behind() {
         0,
         "{}",
         String::from_utf8_lossy(&list.body)
+    );
+}
+
+/// A transactional function holds its transaction for the whole call and never
+/// returns. The worker must stop it, its write must roll back, and the next
+/// writer must not be blocked. The CPU limit (2 s) stops a pure loop before the
+/// 10 s wall limit, so this test does not observe the wall limit itself; the
+/// budget values are checked in `src/js/worker.rs`.
+#[tokio::test]
+async fn a_transactional_function_that_never_returns_is_stopped_and_its_write_rolls_back() {
+    let (_dir, app, owner) = owner_site("js-spin").await;
+    publish(
+        &app,
+        &owner,
+        function(
+            "SALES_Spin",
+            "ctx.newRecord('SALES_Customer', { name: 'spin' }).insert(); for (;;) {}",
+        ),
+    )
+    .await;
+    let started = Instant::now();
+    let reply = call(&app, &owner, "SALES_Spin", json!({})).await;
+    let elapsed = started.elapsed();
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        elapsed < Duration::from_secs(40),
+        "a transactional call ran for {elapsed:?}"
+    );
+    let list = send(
+        &app,
+        "GET",
+        "/api/data/SALES_Customer",
+        None,
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(
+        list.json()["rows"].as_array().map_or(0, Vec::len),
+        0,
+        "the write of the stopped call must roll back"
+    );
+    let after = record(&app, &owner, "SALES_Customer", json!({"name": "after"})).await;
+    assert_eq!(
+        after.status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&after.body)
     );
 }
 

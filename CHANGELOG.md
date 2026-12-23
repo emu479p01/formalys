@@ -10,6 +10,7 @@ Every released version, newest first. Each version links to its release notes.
 
 | Version | Date | Summary |
 |---|---|---|
+| [1.1.0](docs/releases/1.1.0.md) | 2026-12-23 | App Admin and starter roles, and AI tools that propose app changes for a person to approve. |
 | [1.0.1](docs/releases/1.0.1.md) | 2026-12-22 | Faster GitHub Actions. The server behaves as in 1.0.0. |
 | [1.0.0](docs/releases/1.0.0.md) | 2026-12-22 | First stable line: a new server with accounts, roles, Designer, records, scripts and reports. Fresh installs only. |
 

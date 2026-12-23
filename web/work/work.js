@@ -44,10 +44,22 @@ function renderAppOverview(container, context) {
   ]);
 
   if (leaves.length === 0) {
+    const isMasterAdmin = Boolean(state.user?.isMasterAdmin);
     root.appendChild(
-      el('section', { className: 'state-panel', 'data-testid': 'work-app-empty' }, [
-        el('h2', { text: t('ui.work.states.noMenusTitle') }),
-        el('p', { text: t('ui.work.states.noMenusDesc') }),
+      el('section', {
+        className: 'state-panel',
+        'data-testid': isMasterAdmin ? 'work-app-empty' : 'work-app-no-role-screen',
+      }, [
+        el('h2', {
+          text: isMasterAdmin
+            ? t('ui.work.states.noMenusTitle')
+            : t('ui.work.states.noRoleScreenTitle'),
+        }),
+        el('p', {
+          text: isMasterAdmin
+            ? t('ui.work.states.noMenusDesc')
+            : t('ui.work.states.noRoleScreenDesc'),
+        }),
       ]),
     );
   } else {

@@ -780,6 +780,34 @@ export function buildModelManifestUpdate(appArtifact, modelName, body) {
  * Supports both full starter apps (App + Table + Form + Menu) and empty apps (App + Model only).
  * Never generates sample records. Picks a string-like field for titleField (never boolean, P12 #16).
  */
+export function findWizardNameCollisions(wizard) {
+  if (!wizard || wizard.emptyApp) return [];
+  const appName = String(wizard.appName || '').trim().toLowerCase();
+  const prefix = namePrefix(appName);
+  const cleanEntity = metadataNamePart(wizard.entityName || '');
+  if (!cleanEntity) return [];
+  const tableName = `${prefix}${cleanEntity}`;
+  const derivedNames = [
+    appName,
+    tableName,
+    `${tableName}Form`,
+    `${prefix}MainMenu`,
+    `${prefix}${cleanEntity}Use`,
+    `${prefix}User`,
+  ].filter(Boolean);
+  const seen = new Map();
+  const collisions = [];
+  for (const n of derivedNames) {
+    const key = n.toLowerCase();
+    if (seen.has(key)) {
+      if (!collisions.includes(n)) collisions.push(n);
+    } else {
+      seen.set(key, n);
+    }
+  }
+  return collisions;
+}
+
 export function buildWizardArtifacts(wizard) {
   const appName = String(wizard.appName || '').trim().toLowerCase();
   const appLabel = String(wizard.appLabel || '').trim() || appName;
@@ -806,6 +834,8 @@ export function buildWizardArtifacts(wizard) {
   const tableName = `${prefix}${cleanEntity}`;
   const formName = `${tableName}Form`;
   const menuName = `${prefix}MainMenu`;
+  const privilegeName = `${prefix}${cleanEntity}Use`;
+  const roleName = `${prefix}User`;
   const common = { app: appName, model: modelName, layer };
 
   const fields = (wizard.fields || [])
@@ -863,6 +893,29 @@ export function buildWizardArtifacts(wizard) {
           target: { type: 'form', name: formName },
         },
       ],
+    },
+    {
+      kind: 'privilege',
+      name: privilegeName,
+      ...common,
+      label: `Use ${entityLabel}`,
+      tablePermissions: [
+        {
+          table: tableName,
+          read: true,
+          create: true,
+          update: true,
+          delete: false,
+        },
+      ],
+      forms: [formName],
+    },
+    {
+      kind: 'role',
+      name: roleName,
+      ...common,
+      label: `${appLabel} User`,
+      privileges: [privilegeName],
     },
   ];
 }
