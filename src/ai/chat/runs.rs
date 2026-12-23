@@ -216,6 +216,16 @@ impl Live {
         first
     }
 
+    /// Frees the slot without publishing an end, after a finish that could not be written. The
+    /// row keeps its status until the next startup recovers it.
+    pub(crate) fn abandon(&self) {
+        let mut progress = locked(&self.progress);
+        progress.released = true;
+        progress.ended_at = Some(Instant::now());
+        drop(progress);
+        self.cancel.cancel();
+    }
+
     /// Frees the slot. Called once, after the driver has finished every write.
     pub(crate) fn release(&self) {
         locked(&self.progress).released = true;
@@ -296,10 +306,13 @@ impl Live {
     }
 }
 
+/// A connection test: its connection, the destination it was admitted with, and its cancel.
+type Probe = (i64, (String, String), Cancel);
+
 #[derive(Default)]
 pub(crate) struct Runs {
     live: Mutex<HashMap<i64, Arc<Live>>>,
-    probes: Mutex<HashMap<u64, (i64, Cancel)>>,
+    probes: Mutex<HashMap<u64, Probe>>,
     next_probe: AtomicU64,
     tested: Mutex<HashMap<i64, Instant>>,
     purged: Mutex<Option<Instant>>,
@@ -365,13 +378,26 @@ impl Runs {
             .collect()
     }
 
-    /// Asks every run on the connection to end, and cancels its probes. Each run ends itself.
-    pub(crate) fn end_connection(&self, connection: i64, end: End) {
+    /// Asks the runs on the connection to end, and cancels its probes. With `change`, only the
+    /// runs and probes admitted with a different destination end. Each run ends itself.
+    pub(crate) fn end_connection(
+        &self,
+        connection: i64,
+        change: Option<(String, String)>,
+        end: End,
+    ) {
+        let differs =
+            |destination: &(String, String)| change.as_ref().is_none_or(|new| new != destination);
         for live in self.for_connection(connection) {
-            live.request_end(end);
+            if differs(&live.scope.destination) {
+                live.request_end(end);
+            }
         }
         let probes = locked(&self.probes);
-        for (_, cancel) in probes.values().filter(|(id, _)| *id == connection) {
+        for (_, _, cancel) in probes
+            .values()
+            .filter(|(id, destination, _)| *id == connection && differs(destination))
+        {
             cancel.cancel();
         }
     }
@@ -396,15 +422,20 @@ impl Runs {
         }
     }
 
-    /// A slot for one connection test, or None when too many are running.
-    pub(crate) fn start_probe(&self, connection: i64) -> Option<(u64, Cancel)> {
+    /// A slot for one connection test, or None when too many are running. The slot is held
+    /// until `finish_probe`, so the caller must own it to the end, even if it is dropped.
+    pub(crate) fn start_probe(
+        &self,
+        connection: i64,
+        destination: (String, String),
+    ) -> Option<(u64, Cancel)> {
         let mut probes = locked(&self.probes);
         if probes.len() >= MAX_PROBES {
             return None;
         }
         let id = self.next_probe.fetch_add(1, Ordering::SeqCst);
         let cancel = Cancel::default();
-        probes.insert(id, (connection, cancel.clone()));
+        probes.insert(id, (connection, destination, cancel.clone()));
         Some((id, cancel))
     }
 

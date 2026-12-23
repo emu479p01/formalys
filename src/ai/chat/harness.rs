@@ -39,6 +39,7 @@ pub(crate) const MAX_TEXT: usize = 8000;
 /// Newest stored messages read for a conversation's history.
 pub(crate) const HISTORY_ROWS: usize = 300;
 const MAX_OUTPUT_TOKENS: u32 = 8192;
+const MIN_OUTPUT_TOKENS: u32 = 1024;
 const HISTORY_BYTES: usize = 200 * 1024;
 const RESULT_BYTES: usize = 200 * 1024;
 /// Stored diagnostics of a refused or failed tool call.
@@ -93,12 +94,16 @@ pub(crate) fn begin(
     // The app is checked before the connection, so the answer does not depend on the connection.
     let conversation = policy::authorize(state, &tx, account, binding, conversation_id)?;
     let connection_id = conversation.connection_id.ok_or_else(unavailable)?;
+    let destination = store::connection(&tx, connection_id)?
+        .map(|row| row.destination())
+        .unwrap_or_default();
     let scope = Scope {
         account,
         conversation: conversation_id,
         connection: connection_id,
         app: conversation.app.clone(),
         binding: binding.clone(),
+        destination,
     };
     if policy::lost(state, &tx, &scope)?.is_some() {
         return Err(unavailable());
@@ -155,6 +160,15 @@ pub(crate) fn begin(
     )?;
     let (rows, _) = store::recent_messages(&tx, conversation_id, HISTORY_ROWS)?;
     let messages = history(&rows);
+    // A turn the daily room cannot fund is refused here, and the transaction is not committed.
+    let need = input_estimate(&messages, &mcp::tools()["tools"]) + i64::from(MIN_OUTPUT_TOKENS);
+    if matches!(policy::room(state, &tx, account, connection_id)?, Ok(room) if room < need) {
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "daily_limit",
+            "The daily limit for this connection has been reached",
+        ));
+    }
     tx.commit()?;
     if purge {
         registry.mark_purged();
@@ -240,7 +254,11 @@ pub(crate) fn history(rows: &[store::MessageRow]) -> Vec<Message> {
                 } else {
                     (Vec::new(), Vec::new())
                 };
-                *size += text.len();
+                let call_bytes: usize = calls
+                    .iter()
+                    .map(|call| call.name.len() + call.arguments.to_string().len())
+                    .sum();
+                *size += text.len() + call_bytes;
                 let mut replayed = Vec::new();
                 for (call, result) in calls.iter().zip(results) {
                     if let Some((summary, ok)) = result {
@@ -312,31 +330,28 @@ fn window(row: &store::ConnectionRow) -> Duration {
     if row.is_cli() { CLI_TIME } else { API_TIME }
 }
 
-/// Bytes of one model request, before the provider's own format.
-fn request_bytes(turn: &Turn) -> usize {
-    turn.system.len()
-        + turn.tools.to_string().len()
-        + turn
-            .messages
-            .iter()
-            .map(|message| match message {
-                Message::User(text) => text.len(),
-                Message::Assistant { text, calls, .. } => {
-                    text.len()
-                        + calls
-                            .iter()
-                            .map(|call| call.name.len() + call.arguments.to_string().len())
-                            .sum::<usize>()
-                }
-                Message::ToolResult { content, .. } => content.len(),
-            })
-            .sum::<usize>()
+/// Bytes of the messages of one model request.
+fn messages_bytes(messages: &[Message]) -> usize {
+    messages
+        .iter()
+        .map(|message| match message {
+            Message::User(text) => text.len(),
+            Message::Assistant { text, calls, .. } => {
+                text.len()
+                    + calls
+                        .iter()
+                        .map(|call| call.name.len() + call.arguments.to_string().len())
+                        .sum::<usize>()
+            }
+            Message::ToolResult { content, .. } => content.len(),
+        })
+        .sum()
 }
 
-/// Tokens one call may use: its request at about four bytes a token, plus its output limit.
-fn estimate_next(turn: &Turn) -> i64 {
-    let input = i64::try_from(request_bytes(turn) / 4).unwrap_or(i64::MAX);
-    input.saturating_add(i64::from(MAX_OUTPUT_TOKENS))
+/// Input tokens of one model request, at about four bytes a token.
+fn input_estimate(messages: &[Message], tools: &Value) -> i64 {
+    let bytes = SYSTEM.len() + tools.to_string().len() + messages_bytes(messages);
+    i64::try_from(bytes / 4).unwrap_or(i64::MAX)
 }
 
 /// Runs the turn to its end. The run always ends with one reason, and then frees its slot.
@@ -362,59 +377,79 @@ async fn watch(state: AppState, live: Arc<Live>) {
         if live.is_released() || live.wanted().is_some() {
             return;
         }
-        if let Some(end) = gate(&state, &live, 0).await {
+        if let Some(end) = gate(&state, &live).await {
             live.request_end(end);
             return;
         }
     }
 }
 
-/// Writes the run's totals, its end and its audit row in one transaction, then publishes the
-/// end and frees the slot. Only the driver calls this, once per run.
+/// Writes the run's status, totals and audit rows in one transaction, then publishes the end and
+/// frees the slot. Only the driver calls this, once per run. A deleted connection or account gets
+/// its status but no usage row. A write that fails twice is logged by code; the end is not
+/// published, so the stored row and the live run never disagree.
 pub(crate) async fn finish(state: &AppState, live: &Arc<Live>, end: End) {
-    let shared = live.clone();
-    let _ = state
-        .db(move |db| {
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let (input, output) = shared.usage();
-            let seconds = (now() - shared.started_at).max(0);
-            let account = Some(shared.scope.account);
-            store::end_run(&tx, shared.id, end.status, end.reason, input, output)?;
-            store::add_usage(
-                &tx,
-                &store::day(now()),
-                shared.scope.account,
-                shared.scope.connection,
-                0,
-                (input, output),
-                seconds,
-            )?;
+    let registry = runs::store_for(&state.instance.state_dir);
+    for attempt in 1..=2 {
+        let shared = live.clone();
+        match state.db(move |db| write_end(db, &shared, end)).await {
+            Ok(()) => {
+                live.end(end);
+                live.release();
+                registry.forget_stale();
+                return;
+            }
+            Err(_) => eprintln!(
+                "AI chat run {} was not finished (attempt {attempt}): run_finish_failed",
+                live.id
+            ),
+        }
+    }
+    live.abandon();
+    registry.forget_stale();
+}
+
+fn write_end(db: &mut Connection, live: &Live, end: End) -> ApiResult<()> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let (input, output) = live.usage();
+    let seconds = (now() - live.started_at).max(0);
+    let account = live.scope.account;
+    let account_alive = store::account_exists(&tx, account)?;
+    store::end_run(&tx, live.id, end.status, end.reason, input, output)?;
+    if account_alive && store::connection(&tx, live.scope.connection)?.is_some() {
+        store::add_usage(
+            &tx,
+            &store::day(now()),
+            account,
+            live.scope.connection,
+            0,
+            (input, output),
+            seconds,
+        )?;
+    }
+    if account_alive {
+        access::record_audit(
+            &tx,
+            Some(account),
+            ActorVia::Ai,
+            &live.scope.app,
+            &format!("ai.run.end.{}", end.reason),
+            run_outcome(end),
+        )?;
+        if end.reason == "boundary_violation" {
             access::record_audit(
                 &tx,
-                account,
+                Some(account),
                 ActorVia::Ai,
-                &shared.scope.app,
-                &format!("ai.run.end.{}", end.reason),
-                run_outcome(end),
+                &live.scope.app,
+                "ai.boundary",
+                "denied",
             )?;
-            if end.reason == "boundary_violation" {
-                access::record_audit(
-                    &tx,
-                    account,
-                    ActorVia::Ai,
-                    &shared.scope.app,
-                    "ai.boundary",
-                    "denied",
-                )?;
-            }
-            tx.commit()?;
-            shared.mark_charged();
-            Ok(())
-        })
-        .await;
-    live.end(end);
-    live.release();
-    runs::store_for(&state.instance.state_dir).forget_stale();
+        }
+    }
+    tx.commit()?;
+    live.mark_charged();
+    Ok(())
 }
 
 /// The audit outcome of a run end. The reason is part of the operation name, because an
@@ -427,35 +462,62 @@ fn run_outcome(end: End) -> &'static str {
     }
 }
 
-/// The reason to end with, or None when the run may make its next call. `next` is the tokens
-/// the next call may use; they count against the budget before the call starts.
-pub(crate) async fn gate(state: &AppState, live: &Arc<Live>, next: i64) -> Option<End> {
+/// The reason the run must end now, if any. Checks its wait, deadline, rights, the destination
+/// it was admitted with, and the daily budget. Runs inside a writer closure.
+pub(crate) fn check(state: &AppState, db: &Connection, live: &Live) -> ApiResult<Option<End>> {
     if let Some(end) = live.wanted() {
-        return Some(end);
+        return Ok(Some(end));
     }
     if Instant::now() >= live.deadline {
-        return Some(End::because("limit_time"));
+        return Ok(Some(End::because("limit_time")));
     }
+    if let Some(reason) = policy::lost(state, db, &live.scope)? {
+        return Ok(Some(End::because(reason)));
+    }
+    if policy::changed(db, &live.scope)? {
+        return Ok(Some(End::because("connection_disabled")));
+    }
+    let budget = policy::budget(state, db, live.scope.account, live.scope.connection, 0)?;
+    Ok(budget.map(End::because))
+}
+
+/// The reason to end with, or None when the run may go on.
+pub(crate) async fn gate(state: &AppState, live: &Arc<Live>) -> Option<End> {
+    let context = state.clone();
+    let shared = live.clone();
+    match state.db(move |db| check(&context, db, &shared)).await {
+        Ok(end) => end,
+        Err(_) => Some(End::because("provider_error")),
+    }
+}
+
+/// Checks the run and holds the tokens of its next call, in one writer operation. The call may
+/// use at most 8192 output tokens, and no more than the daily room leaves; at least 1024.
+async fn admit(state: &AppState, live: &Arc<Live>, input: i64) -> Result<u32, End> {
     let context = state.clone();
     let shared = live.clone();
     let checked = state
         .db(move |db| {
-            if let Some(reason) = policy::lost(&context, db, &shared.scope)? {
-                return Ok(Some(reason));
+            if let Some(end) = check(&context, db, &shared)? {
+                return Ok(Err(end));
             }
-            policy::budget(
-                &context,
-                db,
-                shared.scope.account,
-                shared.scope.connection,
-                next,
-            )
+            let room =
+                match policy::room(&context, db, shared.scope.account, shared.scope.connection)? {
+                    Ok(room) => room,
+                    Err(reason) => return Ok(Err(End::because(reason))),
+                };
+            let output = i64::from(MAX_OUTPUT_TOKENS).min(room.saturating_sub(input));
+            if output < i64::from(MIN_OUTPUT_TOKENS) {
+                return Ok(Err(End::because("limit_tokens")));
+            }
+            shared.reserve(input + output);
+            Ok(Ok(u32::try_from(output).unwrap_or(MAX_OUTPUT_TOKENS)))
         })
         .await;
     match checked {
-        Ok(Some(reason)) => Some(End::because(reason)),
-        Ok(None) => None,
-        Err(_) => Some(End::because("provider_error")),
+        Ok(Ok(output)) => Ok(output),
+        Ok(Err(end)) => Err(end),
+        Err(_) => Err(End::because("provider_error")),
     }
 }
 
@@ -528,24 +590,24 @@ async fn model_loop(
     let definitions = mcp::tools()["tools"].clone();
     let (mut calls, mut tool_calls) = (0_u32, 0_u32);
     loop {
+        if calls == MAX_MODEL_CALLS {
+            return End::because("limit_calls");
+        }
+        let input = input_estimate(&messages, &definitions);
+        let max_output = match admit(state, live, input).await {
+            Ok(max) => max,
+            Err(end) => return end,
+        };
+        calls += 1;
+        let sent = u64::try_from(input).unwrap_or(0);
         let turn = Turn {
             system: SYSTEM.into(),
             messages: messages.clone(),
             tools: definitions.clone(),
             model: model.clone(),
-            max_output_tokens: MAX_OUTPUT_TOKENS,
+            max_output_tokens: max_output,
             deadline: live.deadline,
         };
-        let estimate = estimate_next(&turn);
-        if let Some(end) = gate(state, live, estimate).await {
-            return end;
-        }
-        if calls == MAX_MODEL_CALLS {
-            return End::because("limit_calls");
-        }
-        calls += 1;
-        let sent = request_bytes(&turn) as u64 / 4;
-        live.reserve(estimate);
         let shared = live.clone();
         let joined = tokio::task::spawn_blocking(move || {
             let cancel: Cancel = shared.cancel.clone();
@@ -565,7 +627,7 @@ async fn model_loop(
         let reply = match result {
             Ok(reply) => reply,
             Err(failure) => {
-                // A failed call may still have been billed: charge an estimate.
+                // A failed call may still have been billed: charge the estimate.
                 let partial = live.take_text();
                 live.settle(sent, partial.len() as u64 / 4);
                 if !partial.is_empty()
@@ -641,16 +703,21 @@ async fn agent_run(
         refused: Mutex::new(None),
     });
     let shared_host: Arc<dyn Host> = host.clone();
+    let tools = mcp::tools()["tools"].clone();
+    let input = input_estimate(&messages, &tools);
+    let max_output = match admit(state, live, input).await {
+        Ok(max) => max,
+        Err(end) => return end,
+    };
     let turn = Turn {
         system: SYSTEM.into(),
         messages,
-        tools: mcp::tools()["tools"].clone(),
+        tools,
         model,
-        max_output_tokens: MAX_OUTPUT_TOKENS,
+        max_output_tokens: max_output,
         deadline: live.deadline,
     };
-    let sent = request_bytes(&turn) as u64 / 4;
-    live.reserve(estimate_next(&turn));
+    let sent = u64::try_from(input).unwrap_or(0);
     let cancel = live.cancel.clone();
     let joined = tokio::task::spawn_blocking(move || agent.run(&turn, &cancel, shared_host)).await;
     let text = live.take_text();
@@ -743,6 +810,10 @@ pub(crate) async fn run_tool(
     live: &Arc<Live>,
     call: &ToolCall,
 ) -> Result<ToolOutput, End> {
+    // A call that comes after the run was asked to end runs nothing and saves nothing.
+    if let Some(end) = live.wanted() {
+        return Err(end);
+    }
     let name = Tool::from_name(&call.name).map_or("unknown", Tool::name);
     live.event(
         "tool",
@@ -802,6 +873,9 @@ pub(crate) async fn run_tool(
         stored["code"] = json!(code);
         stored["diagnostics"] = json!(cut(diagnostics, DIAGNOSTIC_BYTES));
     }
+    if let Some(end) = live.wanted() {
+        return Err(end);
+    }
     save(state, live, "tool", stored).await?;
     Ok(ToolOutput {
         ok,
@@ -829,6 +903,9 @@ fn execute(
     }
     if let Some(end) = live.wanted() {
         return Ok(Step::Ended(end));
+    }
+    if policy::changed(&tx, &live.scope)? {
+        return Ok(Step::Ended(End::because("connection_disabled")));
     }
     if Instant::now() >= live.deadline {
         return Ok(Step::Ended(End::because("limit_time")));
@@ -934,6 +1011,44 @@ mod tests {
             content,
             created_at: 0,
         }
+    }
+
+    #[test]
+    fn the_replay_budget_counts_tool_arguments() {
+        let big = json!({"x": "a".repeat(150 * 1024)});
+        let rows = vec![
+            row(1, "user", Some(1), json!({"text": "old"})),
+            row(
+                2,
+                "assistant",
+                Some(1),
+                json!({"text": "", "calls": [
+                {"id": "c1", "name": "list_artifacts", "arguments": big}]}),
+            ),
+            row(
+                3,
+                "tool",
+                Some(1),
+                json!({"callId": "c1", "name": "list_artifacts", "ok": true, "summary": "list_artifacts: ok"}),
+            ),
+            row(4, "user", Some(2), json!({"text": "new"})),
+            row(
+                5,
+                "assistant",
+                Some(2),
+                json!({"text": "ok", "calls": [
+                {"id": "c2", "name": "list_artifacts", "arguments": big}]}),
+            ),
+            row(
+                6,
+                "tool",
+                Some(2),
+                json!({"callId": "c2", "name": "list_artifacts", "ok": true, "summary": "s"}),
+            ),
+        ];
+        let out = history(&rows);
+        assert_eq!(out[0], Message::User("new".into()));
+        assert_eq!(out.len(), 3, "the older turn does not fit");
     }
 
     #[test]

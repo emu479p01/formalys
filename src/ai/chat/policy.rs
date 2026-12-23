@@ -25,6 +25,8 @@ pub(crate) struct Scope {
     pub connection: i64,
     pub app: String,
     pub binding: SessionBinding,
+    /// The provider and address the run was admitted with.
+    pub destination: (String, String),
 }
 
 /// The rights to read or change one conversation, read now. Every chat request that names a
@@ -113,17 +115,28 @@ pub(crate) fn bearer(
     }))
 }
 
-/// `limit_tokens` when the person or the connection would exceed its daily tokens with `next`
-/// more. Tokens of every live run on the connection count, used or held, until they are written.
-pub(crate) fn budget(
+/// True when the connection's provider or address differs from the run's admitted one, or the
+/// person's consent is gone, or the connection is gone. Checked with every admission and call.
+pub(crate) fn changed(db: &Connection, scope: &Scope) -> ApiResult<bool> {
+    let Some(connection) = store::connection(db, scope.connection)? else {
+        return Ok(true);
+    };
+    if connection.destination() != scope.destination {
+        return Ok(true);
+    }
+    Ok(!store::consented(db, scope.account, scope.connection)?)
+}
+
+/// The tokens the person and the connection can still spend today, the smaller of the two, or
+/// the reason no tokens are left. Live runs count, used or held, until their totals are written.
+pub(crate) fn room(
     state: &AppState,
     db: &Connection,
     account: i64,
     connection_id: i64,
-    next: i64,
-) -> ApiResult<Option<&'static str>> {
+) -> ApiResult<Result<i64, &'static str>> {
     let Some(connection) = store::connection(db, connection_id)? else {
-        return Ok(Some("connection_disabled"));
+        return Ok(Err("connection_disabled"));
     };
     let day = store::day(now());
     let (_, input, output) = store::usage_person(db, &day, account, connection_id)?;
@@ -134,18 +147,24 @@ pub(crate) fn budget(
         .map(|(_, tokens)| *tokens)
         .sum();
     let total_live: i64 = live.iter().map(|(_, tokens)| *tokens).sum();
-    let person = input
-        .saturating_add(output)
-        .saturating_add(person_live)
-        .saturating_add(next);
-    if person >= connection.daily_tokens_person {
-        return Ok(Some("limit_tokens"));
+    let person_used = input.saturating_add(output).saturating_add(person_live);
+    let total_used = store::usage_total(db, &day, connection_id)?.saturating_add(total_live);
+    let person_left = connection.daily_tokens_person.saturating_sub(person_used);
+    let total_left = connection.daily_tokens_total.saturating_sub(total_used);
+    Ok(Ok(person_left.min(total_left).max(0)))
+}
+
+/// `limit_tokens` when the person or the connection cannot fund `next` more tokens today.
+pub(crate) fn budget(
+    state: &AppState,
+    db: &Connection,
+    account: i64,
+    connection_id: i64,
+    next: i64,
+) -> ApiResult<Option<&'static str>> {
+    match room(state, db, account, connection_id)? {
+        Err(reason) => Ok(Some(reason)),
+        Ok(left) if left <= next => Ok(Some("limit_tokens")),
+        Ok(_) => Ok(None),
     }
-    let total = store::usage_total(db, &day, connection_id)?
-        .saturating_add(total_live)
-        .saturating_add(next);
-    if total >= connection.daily_tokens_total {
-        return Ok(Some("limit_tokens"));
-    }
-    Ok(None)
 }
