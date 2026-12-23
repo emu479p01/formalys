@@ -149,8 +149,7 @@ pub(crate) fn begin(
     )?;
     let messages = history(&store::messages(&tx, conversation_id)?);
     tx.commit()?;
-    let window = if row.is_cli() { CLI_TIME } else { API_TIME };
-    let live = Arc::new(Live::new(run_id, scope, Instant::now() + window));
+    let live = Arc::new(Live::new(run_id, scope, Instant::now() + window(&row)));
     registry.register(live.clone());
     Ok(Start {
         live,
@@ -227,6 +226,15 @@ fn calls_of(content: &Value) -> Vec<ToolCall> {
             arguments: call["arguments"].clone(),
         })
         .collect()
+}
+
+/// How long a run may take. The test fake can ask for a short one.
+fn window(row: &store::ConnectionRow) -> Duration {
+    #[cfg(feature = "js-test-seam")]
+    if let Some(short) = super::fake::short_window(row.base_url.as_deref()) {
+        return short;
+    }
+    if row.is_cli() { CLI_TIME } else { API_TIME }
 }
 
 /// Runs the turn to its end. The run always ends with one reason.

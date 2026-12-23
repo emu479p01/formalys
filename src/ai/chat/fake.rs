@@ -7,9 +7,17 @@ use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
 pub(crate) const BASE_URL: &str = "http://127.0.0.1/fake";
+/// The same fake, with a run time of one second, for the time limit.
+pub(crate) const SHORT_URL: &str = "http://127.0.0.1/fake-short";
 
 pub(crate) fn enabled(base_url: Option<&str>) -> bool {
-    base_url == Some(BASE_URL) && std::env::var("FORMALYS_TEST_AI").as_deref() == Ok("1")
+    matches!(base_url, Some(BASE_URL | SHORT_URL))
+        && std::env::var("FORMALYS_TEST_AI").as_deref() == Ok("1")
+}
+
+/// The run time of a fake connection, when it is the short one.
+pub(crate) fn short_window(base_url: Option<&str>) -> Option<Duration> {
+    (enabled(base_url) && base_url == Some(SHORT_URL)).then_some(Duration::from_secs(1))
 }
 
 pub(crate) struct Fake;

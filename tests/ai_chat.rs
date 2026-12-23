@@ -4,6 +4,7 @@ mod chat;
 
 use axum::http::StatusCode;
 use chat::*;
+use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
@@ -148,6 +149,45 @@ async fn whole_conversation_proposes_a_change_that_the_approval_route_applies() 
         )
         .unwrap();
     assert_eq!(count, 1);
+}
+
+/// An instance from 1.1.1 has the AI tables of 1.1.0 and 1.1.1 and nothing of chat.
+#[tokio::test]
+async fn an_upgraded_1_1_1_database_gets_the_chat_tables() {
+    let dir = new_dir();
+    let db = formalys::schema::initialize(
+        &dir.join("web.db"),
+        formalys::schema::Instance { name: "test", environment: "DEV", origin: ORIGIN },
+        |tx| {
+            tx.execute_batch("INSERT INTO FW_Account(id,email,display_name) VALUES(1,'owner@example.test','Owner');
+                 INSERT INTO FW_InstanceOwner VALUES(1,1);
+                 INSERT INTO FW_AuthConfig(id,owner_email) VALUES(1,'owner@example.test');")
+        },
+    )
+    .unwrap();
+    db.execute_batch("DROP TABLE FW_AiUsageDay; DROP TABLE FW_AiProposalChat; DROP TABLE FW_AiMessage;
+        DROP TABLE FW_AiRun; DROP TABLE FW_AiConversation; DROP TABLE FW_AiConsent; DROP TABLE FW_AiConnection;
+        DROP TABLE FW_AiChatSettings;")
+        .unwrap();
+    drop(db);
+    std::fs::write(
+        dir.join("instance.json"),
+        r#"{"schema":11,"instance":"test","env":"DEV","origin":"https://forms.example.test"}"#,
+    )
+    .unwrap();
+    let loaded = formalys::server::load_app(&dir).unwrap();
+    drop(loaded);
+    let db = Connection::open(dir.join("web.db")).unwrap();
+    let tables: i64 = db
+        .query_row("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN ('FW_AiConnection','FW_AiConversation','FW_AiRun','FW_AiMessage','FW_AiUsageDay')", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(tables, 5);
+    let version: i64 = db
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 11);
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[tokio::test]
@@ -362,6 +402,28 @@ async fn a_restart_ends_runs_that_were_left_running() {
         h.run_row(run),
         ("stopped".into(), Some("server_restart".into()))
     );
+}
+
+#[tokio::test]
+async fn a_run_that_takes_too_long_ends_at_the_time_limit() {
+    let h = Harness::new();
+    let (status, body) = h
+        .call(
+            "POST",
+            "/api/ai/connections",
+            Some(OWNER),
+            json!({"scope":"organization","provider":"openai_compatible","name":"Short",
+                   "model":"fake-1","baseUrl":"http://127.0.0.1/fake-short","secret":KEY,"enabled":true}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let connection = body["id"].as_i64().unwrap();
+    h.consent(AUTHOR, connection).await;
+    let conversation = h.conversation(AUTHOR, "sales", connection).await;
+    let run = h.send(AUTHOR, conversation, "[wait] slow").await;
+    let ended = h.until_ended(AUTHOR, run).await;
+    assert_eq!(ended["reason"], "limit_time", "{ended}");
+    assert_eq!(ended["status"], "stopped", "{ended}");
 }
 
 #[tokio::test]
