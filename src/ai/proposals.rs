@@ -1,3 +1,4 @@
+use super::bearer::Source;
 use crate::{
     auth::crypto,
     http::error::{ApiError, ApiResult},
@@ -27,6 +28,8 @@ pub(crate) struct Proposal {
     pub reviewed_at: Option<i64>,
     pub change_set: Value,
     pub preview: Preview,
+    /// The chat conversation that made the proposal, if any, and its author.
+    pub conversation: Option<(i64, i64)>,
 }
 
 fn parse<T: serde::de::DeserializeOwned>(value: String) -> ApiResult<T> {
@@ -45,6 +48,10 @@ impl Proposal {
             reviewed_at: row.get(6)?,
             change_set: parse(row.get(7)?)?,
             preview: parse(row.get(8)?)?,
+            conversation: match row.get::<_, Option<i64>>(9)? {
+                Some(conversation) => Some((conversation, row.get(10)?)),
+                None => None,
+            },
         })
     }
 
@@ -65,11 +72,14 @@ impl Proposal {
 }
 
 const SELECT: &str = "
-    SELECT p.id,p.status,t.name,a.display_name,p.created_at,
-           r.display_name,p.reviewed_at,p.change_set_json,p.preview_json
-    FROM FW_AiProposal p JOIN FW_AiToken t ON t.id=p.token_id
+    SELECT p.id,p.status,COALESCE(t.name,'AI chat'),a.display_name,p.created_at,
+           r.display_name,p.reviewed_at,p.change_set_json,p.preview_json,
+           c.conversation_id,conv.account_id
+    FROM FW_AiProposal p LEFT JOIN FW_AiToken t ON t.id=p.token_id
     JOIN FW_Account a ON a.id=p.account_id
-    LEFT JOIN FW_Account r ON r.id=p.reviewed_by";
+    LEFT JOIN FW_Account r ON r.id=p.reviewed_by
+    LEFT JOIN FW_AiProposalChat c ON c.proposal_id=p.id
+    LEFT JOIN FW_AiConversation conv ON conv.id=c.conversation_id";
 
 pub(crate) fn get(db: &Connection, id: i64) -> ApiResult<Proposal> {
     let mut stmt = db.prepare(&format!("{SELECT} WHERE p.id=?"))?;
@@ -97,7 +107,7 @@ pub(crate) fn list(
 pub(crate) fn create(
     db: &Connection,
     account: i64,
-    token_id: i64,
+    source: Source,
     change_set: &Value,
     preview: &Preview,
 ) -> ApiResult<Value> {
@@ -112,13 +122,40 @@ pub(crate) fn create(
             "At most 50 pending AI proposals are allowed",
         ));
     }
+    // Chat proposals may take at most 20 of the 50 places. 1.1.1 counts every pending proposal
+    // toward its 50 but hides the chat ones. So after a rollback, 1.1.1 still has 30 places.
+    if matches!(source, Source::Chat(_)) {
+        let chat_pending: i64 = db.query_row(
+            "SELECT count(*) FROM FW_AiProposal
+             WHERE account_id=? AND status='pending' AND token_id IS NULL",
+            [account],
+            |row| row.get(0),
+        )?;
+        if chat_pending >= 20 {
+            return Err(ApiError::conflict(
+                "proposal_limit",
+                "At most 20 pending chat proposals are allowed",
+            ));
+        }
+    }
     let stored = serde_json::to_string(preview).map_err(|_| ApiError::internal())?;
+    let token_id = match source {
+        Source::Token(id) => Some(id),
+        Source::Chat(_) => None,
+    };
     db.execute(
         "INSERT INTO FW_AiProposal(token_id,account_id,change_set_json,preview_json,status,created_at)
          VALUES(?,?,?,?,'pending',?)",
         params![token_id, account, change_set.to_string(), stored, crypto::now()],
     )?;
-    Ok(json!({"id": db.last_insert_rowid(), "status":"pending", "preview":preview.public}))
+    let id = db.last_insert_rowid();
+    if let Source::Chat(conversation) = source {
+        db.execute(
+            "INSERT INTO FW_AiProposalChat(proposal_id, conversation_id) VALUES(?,?)",
+            params![id, conversation],
+        )?;
+    }
+    Ok(json!({"id": id, "status":"pending", "preview":preview.public}))
 }
 
 pub(crate) fn review(
@@ -162,20 +199,38 @@ pub(crate) fn revision(
 }
 
 pub(crate) fn status(db: &Connection, token: &super::bearer::Bearer, id: i64) -> ApiResult<Value> {
-    let mut stmt = db.prepare(
-        "SELECT status,created_at,reviewed_at,preview_json
-         FROM FW_AiProposal WHERE id=? AND token_id=?",
-    )?;
-    let mut rows = stmt.query(params![id, token.id])?;
-    let row = rows.next()?.ok_or_else(ApiError::not_found)?;
-    let preview: Preview = parse(row.get(3)?)?;
+    let owned = match token.source {
+        Source::Token(token_id) => db
+            .prepare(
+                "SELECT status,created_at,reviewed_at,preview_json
+             FROM FW_AiProposal WHERE id=? AND token_id=?",
+            )?
+            .query_map(params![id, token_id], status_row)?
+            .next(),
+        Source::Chat(conversation) => db
+            .prepare(
+                "SELECT p.status,p.created_at,p.reviewed_at,p.preview_json
+             FROM FW_AiProposal p JOIN FW_AiProposalChat c ON c.proposal_id=p.id
+             WHERE p.id=? AND c.conversation_id=?",
+            )?
+            .query_map(params![id, conversation], status_row)?
+            .next(),
+    };
+    let (status, created_at, reviewed_at, preview) = owned.ok_or_else(ApiError::not_found)??;
+    let preview: Preview = parse(preview)?;
     if !preview.apps.is_subset(&token.apps) {
         return Err(ApiError::not_found());
     }
     Ok(json!({
         "id":id,
-        "status":row.get::<_, String>(0)?,
-        "createdAt":row.get::<_, i64>(1)?,
-        "reviewedAt":row.get::<_, Option<i64>>(2)?,
+        "status":status,
+        "createdAt":created_at,
+        "reviewedAt":reviewed_at,
     }))
+}
+
+type StatusRow = (String, i64, Option<i64>, String);
+
+fn status_row(row: &Row<'_>) -> rusqlite::Result<StatusRow> {
+    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
 }

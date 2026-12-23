@@ -11,8 +11,15 @@ use axum::http::{HeaderMap, header};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::BTreeSet;
 
+/// Who is calling a metadata tool: a token (`/mcp`, `/api/v1/ai`) or a chat conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Source {
+    Token(i64),
+    Chat(i64),
+}
+
 pub(crate) struct Bearer {
-    pub id: i64,
+    pub source: Source,
     pub account_id: i64,
     pub apps: BTreeSet<String>,
     pub scopes: BTreeSet<String>,
@@ -100,7 +107,7 @@ impl Credential {
             return Err(ApiError::forbidden());
         }
         Ok(Bearer {
-            id: self.id,
+            source: Source::Token(self.id),
             account_id: self.account_id,
             apps,
             scopes,
@@ -111,10 +118,12 @@ impl Credential {
 
 impl Bearer {
     pub(crate) fn mark_used(&self, db: &Connection) -> ApiResult<()> {
-        db.execute(
-            "UPDATE FW_AiToken SET last_used_at=? WHERE id=?",
-            params![crypto::now(), self.id],
-        )?;
+        if let Source::Token(id) = self.source {
+            db.execute(
+                "UPDATE FW_AiToken SET last_used_at=? WHERE id=?",
+                params![crypto::now(), id],
+            )?;
+        }
         Ok(())
     }
 }
