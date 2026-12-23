@@ -66,6 +66,9 @@ SETTINGS
   projects+=("$project")
   if [[ $credential == password ]]; then
     compose build formalys
+    # update-check and update-fetch reach GitHub over HTTPS from inside the image.
+    docker run --rm --entrypoint test "$image" -s /etc/ssl/certs/ca-certificates.crt \
+      || p2_die "the image has no CA certificates"
     docker run --rm --user 0 --entrypoint chown -v "$work/owner-password-test:/fixture" "$image" 10001:10001 /fixture
     printf 'FORMALYS_PASSWORD_FILE=/run/test-owner-password\n' >>"$project/.env"
     cat >"$project/compose.override.yaml" <<MOUNT

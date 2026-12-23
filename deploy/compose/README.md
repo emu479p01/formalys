@@ -194,6 +194,10 @@ docker compose run --rm --no-deps formalys update-apply VERSION
 docker compose up -d --wait
 ```
 
-Browser updates and rollbacks require signed releases. After owner transfer,
-grant the new owner browser update access from the host using
-`docker compose run --rm --no-deps formalys update-operator grant`.
+Browser updates and rollbacks require signed releases. To allow them, run
+`docker compose run --rm --no-deps formalys update-operator grant` once on the
+host. Run it again after ownership is transferred.
+
+The 1.0 and 1.1.0 images have no CA certificates, so they cannot download a
+release. Add `ca-certificates` to the `apt-get install` line of the `Dockerfile`
+and run `docker compose up -d --build --wait`, or apply an offline update.

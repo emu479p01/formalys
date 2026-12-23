@@ -617,7 +617,12 @@ fn decode_reply<T: DeserializeOwned>(bytes: &[u8], id: &str) -> ApiResult<T> {
 
 fn socket_error(code: &str) -> ApiError {
     match code {
-        "forbidden" => ApiError::forbidden(),
+        // The caller is already known to be the owner, so the host has not granted browser updates.
+        "forbidden" => ApiError::new(
+            StatusCode::FORBIDDEN,
+            "updates_not_granted",
+            "Browser updates are not allowed on this server yet",
+        ),
         "not_found" => ApiError::not_found(),
         "too_large" => ApiError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
