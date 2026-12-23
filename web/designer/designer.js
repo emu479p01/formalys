@@ -68,13 +68,16 @@ import {
 import { renderAppWizard } from './wizard.js';
 import { renderPackagesView, renderOrphansView } from './packages.js';
 import { renderAiProposalsView } from './aiProposals.js';
+import { createAiChatPanel } from './aiChat.js';
 
 let cachedAccount = null;
 let sharedStore = createDesignerStore();
+let chatPanelOpen = false;
 
 export function clearDesignerStore() {
   cachedAccount = null;
   sharedStore = createDesignerStore();
+  chatPanelOpen = false;
 }
 
 function storeForAccount(accountKey) {
@@ -1441,7 +1444,7 @@ function renderOverviewView({ store, state, route, router, isReadOnlyEnv, env, n
 }
 
 function mountDesignerArea(container, context) {
-  const { route, state, router, notify, reloadMetadata } = context;
+  const { route, state, router, notify, announce, reloadMetadata } = context;
   // Finding 5: clear cached Designer store on session teardown, identity change,
   // and before mounting so a revoked grant never leaves stale design data visible.
   clearDesignerStore();
@@ -1455,13 +1458,95 @@ function mountDesignerArea(container, context) {
   let cancelled = false;
   let searchQuery = '';
   let childCleanup = null;
+  let chatPanel = null;
+  let chatBtnEl = null;
+
+  const wrapper = el('div', { className: 'designer-workspace', 'data-testid': 'view-designer' });
+  container.appendChild(wrapper);
+
+  function resolveChatApp() {
+    const paramApp = route.params?.app || '';
+    if (paramApp) {
+      const obj = (store.apps || []).find((a) => a.name === paramApp);
+      return { name: paramApp, label: obj?.label || paramApp };
+    }
+    const first = (store.apps || []).find((a) => a && a.name && a.name !== 'system');
+    if (first) return { name: first.name, label: first.label || first.name };
+    return { name: '', label: '' };
+  }
+
+  function destroyChatPanel() {
+    if (chatPanel) {
+      try { chatPanel.destroy(); } catch { /* ignore */ }
+      chatPanel = null;
+    }
+  }
+
+  function syncChatPanel(layoutEl) {
+    if (!layoutEl) return;
+    if (chatBtnEl) {
+      chatBtnEl.setAttribute('aria-expanded', String(chatPanelOpen));
+      chatBtnEl.className = chatPanelOpen ? 'btn btn-primary btn-sm' : 'btn btn-sm';
+    }
+    if (!chatPanelOpen || isReadOnlyEnv) {
+      if (chatPanel) {
+        chatPanel.pause();
+        if (chatPanel.element.parentNode) {
+          chatPanel.element.parentNode.removeChild(chatPanel.element);
+        }
+      }
+      layoutEl.classList.remove('has-ai-chat');
+      return;
+    }
+    const appInfo = resolveChatApp();
+    if (!chatPanel) {
+      chatPanel = createAiChatPanel({
+        state,
+        store,
+        appName: appInfo.name,
+        appLabel: appInfo.label,
+        notify,
+        announce,
+        reloadMetadata: (opts) => reloadMetadata(opts ?? { render: false }),
+        onProposalApproved: async (_proposal, { onNotice } = {}) => {
+          const hadDirtyBefore = Boolean(state.scoped?.hasDirty?.());
+          if (typeof store?.reload === 'function') {
+            try { await store.reload(); } catch { /* ignore */ }
+          }
+          if (typeof reloadMetadata === 'function') {
+            try { await reloadMetadata({ render: false }); } catch { /* ignore */ }
+          }
+          const hasDirtyNow = Boolean(state.scoped?.hasDirty?.());
+          if (hadDirtyBefore || hasDirtyNow) {
+            const msg = t('ui.aiChat.approvedKeepDraft');
+            if (typeof onNotice === 'function') onNotice('success', msg);
+            else if (typeof announce === 'function') announce(msg);
+            return;
+          }
+          renderWorkspace();
+        },
+        onClose: () => {
+          chatPanelOpen = false;
+          const activeLayout = wrapper.querySelector('.designer-chat-layout');
+          syncChatPanel(activeLayout);
+          if (chatBtnEl && typeof chatBtnEl.focus === 'function') {
+            chatBtnEl.focus();
+          }
+        },
+      });
+    } else {
+      chatPanel.setApp(appInfo.name, appInfo.label);
+      chatPanel.resume();
+    }
+    if (chatPanel.element.parentNode !== layoutEl) {
+      layoutEl.appendChild(chatPanel.element);
+    }
+    layoutEl.classList.add('has-ai-chat');
+  }
 
   // C8: Mobile view mode ('list' vs 'editor')
   const isSubView = route.name !== 'designer-root';
   let mobileView = isSubView ? 'editor' : 'list';
-
-  const wrapper = el('div', { className: 'designer-workspace', 'data-testid': 'view-designer' });
-  container.appendChild(wrapper);
 
   function renderWorkspace() {
     if (cancelled) return;
@@ -1485,7 +1570,23 @@ function mountDesignerArea(container, context) {
           }),
         );
       }
+      chatBtnEl = el('button', {
+        type: 'button',
+        className: chatPanelOpen ? 'btn btn-primary btn-sm' : 'btn btn-sm',
+        'aria-expanded': String(chatPanelOpen),
+        'data-testid': 'toolbar-ai-chat-btn',
+        text: t('ui.aiChat.toolbarBtn'),
+        onClick: () => {
+          chatPanelOpen = !chatPanelOpen;
+          const activeLayout = wrapper.querySelector('.designer-chat-layout');
+          syncChatPanel(activeLayout);
+          if (chatPanelOpen && chatPanel) {
+            chatPanel.focus();
+          }
+        },
+      });
       toolbarActions.push(
+        chatBtnEl,
         el('a', {
           href: '/designer/packages',
           className: route.name === 'designer-packages' ? 'btn btn-primary btn-sm' : 'btn btn-sm',
@@ -1737,7 +1838,11 @@ function mountDesignerArea(container, context) {
         ? 'designer-split mobile-show-content'
         : 'designer-split mobile-show-tree';
 
-    wrapper.appendChild(el('div', { className: splitClass }, [treePane, contentPane]));
+    const layoutEl = el('div', { className: 'designer-chat-layout' }, [
+      el('div', { className: splitClass }, [treePane, contentPane]),
+    ]);
+    wrapper.appendChild(layoutEl);
+    syncChatPanel(layoutEl);
   }
 
   function syncBreadcrumbLabels() {
@@ -1779,6 +1884,7 @@ function mountDesignerArea(container, context) {
   return () => {
     cancelled = true;
     unsubClear();
+    destroyChatPanel();
     if (typeof childCleanup === 'function') childCleanup();
   };
 }
