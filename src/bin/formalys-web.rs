@@ -6,6 +6,11 @@ fn main() -> std::process::ExitCode {
     {
         return formalys_js::worker_main();
     }
+    // Hidden: the AI command-line boundary. It applies its walls before any thread exists.
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() == Some(std::ffi::OsStr::new("ai-launch")) {
+        return formalys::run_ai_launcher(&args.collect::<Vec<_>>());
+    }
     run_server()
 }
 
