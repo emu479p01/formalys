@@ -537,6 +537,32 @@ def install_mock_routes(page, state):
     page.route("**/api/**", handle)
 
 
+# TEST-ONLY WORKAROUND (remove when fixed): the embedded UI table in
+# src/http/routes/ui.rs does not list these two modules, so the real server
+# answers 404 and the whole UI stays on "Loading". Serve them from web/ instead.
+# Product fault recorded in the 1.2.0-tester report. The probe in run_real_suite
+# still records it as a failure, so the workaround does not hide it.
+UNEMBEDDED_UI_MODULES = ("designer/aiChat.js", "settings/ai.js")
+
+
+def serve_unembedded_ui_modules(context):
+    for name in UNEMBEDDED_UI_MODULES:
+        context.route(f"**/ui/{name}", unembedded_handler(WEB_DIR / name))
+
+
+def probe_unembedded_ui_modules(page, origin):
+    """Fails while the server does not serve the modules itself (product fault)."""
+    for name in UNEMBEDDED_UI_MODULES:
+        status = page.request.get(f"{origin}/ui/{name}", ignore_https_errors=True).status
+        check(status == 200, f"FAULT ui: /ui/{name} answers {status} on the real server (not embedded)")
+
+
+def unembedded_handler(path: Path):
+    def fulfill(route):
+        route.fulfill(path=str(path), content_type="text/javascript")
+    return fulfill
+
+
 def run_mock_suite():
     SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
     server = QuietServer(("127.0.0.1", 0), StaticUiHandler)
@@ -703,6 +729,47 @@ def run_mock_suite():
         server.shutdown()
 
 
+def api_json(page, method, path, body=None):
+    """Calls the server as the signed-in owner and returns status and parsed JSON."""
+    return page.evaluate(
+        """async ({method, path, body}) => {
+            const opts = { method, credentials: 'same-origin', headers: {} };
+            if (body !== null) {
+                opts.headers['Content-Type'] = 'application/json';
+                opts.body = JSON.stringify(body);
+            }
+            const res = await fetch(path, opts);
+            const text = await res.text();
+            let json = null;
+            try { json = JSON.parse(text); } catch {}
+            return { status: res.status, json, text };
+        }""",
+        {"method": method, "path": path, "body": body},
+    )
+
+
+def seed_sales_app(page):
+    """Creates the sales app through the real designer change-set pipeline."""
+    snapshot = api_json(page, "GET", "/api/designer/snapshot")
+    assert snapshot["status"] == 200, snapshot["text"]
+    operations = [{
+        "op": "upsert", "kind": "app", "name": "sales",
+        "artifact": {
+            "kind": "app", "name": "sales", "label": "Sales Orders",
+            "models": [{"name": "Base", "label": "Base", "layer": "DEV"}],
+        },
+    }]
+    validated = api_json(page, "POST", "/api/designer/change-sets/validate", {
+        "version": 1, "baseRevision": snapshot["json"]["revision"], "source": "designer",
+        "description": "Seed sales app for AI chat E2E", "operations": operations,
+    })
+    assert validated["status"] == 200 and validated["json"].get("valid") is not False, validated["text"]
+    applied = api_json(page, "POST", "/api/designer/change-sets/apply", {
+        "previewId": validated["json"]["previewId"], "confirmation": True, "confirmHighRisk": True,
+    })
+    assert applied["status"] == 200, applied["text"]
+
+
 def run_real_suite():
     """Ready for the real server once w1 is merged and built with FORMALYS_TEST_AI=1."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -711,13 +778,15 @@ def run_real_suite():
     os.environ["FORMALYS_TEST_AI"] = "1"
     SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
     binary = find_web_binary()
-    with RealFormalysServer(binary=binary, instance="ai-chat-e2e") as srv:
+    with RealFormalysServer(binary=binary, instance="ai-chat-e2e") as origin:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
             ctx = browser.new_context(viewport=DESKTOP, ignore_https_errors=True)
+            serve_unembedded_ui_modules(ctx)
             page = ctx.new_page()
-            login_owner(page, srv.origin)
-            page.goto(f"{srv.origin}/settings/ai", wait_until="networkidle")
+            probe_unembedded_ui_modules(page, origin)
+            login_owner(page, origin)
+            page.goto(f"{origin}/settings/ai", wait_until="networkidle")
             page.wait_for_selector(tid("settings-ai-view"))
             page.click(tid("btn-add-ai-connection"))
             page.select_option(tid("ai-conn-provider"), "openai_compatible")
@@ -729,48 +798,271 @@ def run_real_suite():
             page.click(tid("ai-conn-save"))
             page.wait_for_selector(tid("ai-org-conns-table"))
 
-            # Seed a starter app via API, open Designer, accept consent, run fake connector with "propose".
-            page.evaluate(
-                """async () => {
-                    const v = await fetch('/api/designer/change-sets/validate', {
-                        method: 'POST',
-                        credentials: 'same-origin',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
-                            description: 'Seed sales app for AI chat E2E',
-                            operations: [{
-                                op: 'upsert',
-                                kind: 'app',
-                                name: 'sales',
-                                artifact: {
-                                    kind: 'app',
-                                    name: 'sales',
-                                    label: 'Sales',
-                                    models: [{ name: 'core', label: 'Core', layer: 'DEV' }],
-                                },
-                            }],
-                        }),
-                    }).then(r => r.json());
-                    if (v && v.previewId) {
-                        await fetch('/api/designer/change-sets/apply', {
-                            method: 'POST',
-                            credentials: 'same-origin',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ previewId: v.previewId, confirmation: true }),
-                        });
-                    }
-                }"""
-            )
-            page.goto(f"{srv.origin}/designer/app/sales", wait_until="networkidle")
+            seed_sales_app(page)
+            page.goto(f"{origin}/designer/app/sales", wait_until="networkidle")
             page.wait_for_selector(tid("toolbar-ai-chat-btn"))
             page.click(tid("toolbar-ai-chat-btn"))
             page.wait_for_selector(tid("ai-chat-consent-accept"))
             page.click(tid("ai-chat-consent-accept"))
-            page.fill(tid("ai-chat-input"), "Please propose a small change")
+            page.fill(tid("ai-chat-input"), "Please propose a small change [propose]")
             page.click(tid("ai-chat-send-btn"))
             page.wait_for_selector(tid("ai-chat-tool-propose_change_set"), timeout=20000)
             page.screenshot(path=str(SCREENSHOT_DIR / "real_ai_chat_1440.png"))
+            run_real_scenarios(browser, origin, page)
             browser.close()
+
+
+PERSON_EMAIL = "person@example.test"
+PERSON_PASSWORD = "PersonPassphrase123!"
+
+
+def real_errors(page, who):
+    page.on("pageerror", lambda err: console_errors.append(f"{who} pageerror: {err}"))
+
+    def on_console(msg):
+        if msg.type == "error" and not msg.text.startswith("Failed to load resource"):
+            console_errors.append(f"{who} console.error: {msg.text}")
+
+    page.on("console", on_console)
+
+
+def create_person(owner, origin):
+    """The owner creates a person with Open and Customize on the sales app (no App Admin)."""
+    owner.goto(f"{origin}/settings/users", wait_until="networkidle")
+    owner.wait_for_selector(tid("btn-new-user"))
+    owner.click(tid("btn-new-user"))
+    owner.fill(tid("user-form-email"), PERSON_EMAIL)
+    owner.fill(tid("user-form-display-name"), "Test Person")
+    owner.fill(tid("user-form-password"), PERSON_PASSWORD)
+    owner.check(tid("user-grant-open-sales"))
+    owner.check(tid("user-grant-customize-sales"))
+    owner.click(tid("user-form-save"))
+    owner.wait_for_selector(tid("user-form-save"), state="detached")
+
+
+def sign_in_person(browser, origin, who):
+    ctx = browser.new_context(viewport=DESKTOP, ignore_https_errors=True)
+    serve_unembedded_ui_modules(ctx)
+    page = ctx.new_page()
+    real_errors(page, who)
+    page.goto(f"{origin}/login")
+    page.get_by_test_id("login-email").fill(PERSON_EMAIL)
+    page.get_by_test_id("login-password").fill(PERSON_PASSWORD)
+    page.get_by_test_id("login-submit").click()
+    page.get_by_test_id("view-home").wait_for(timeout=10000)
+    return ctx, page
+
+
+def open_chat(page, origin):
+    page.goto(f"{origin}/designer/app/sales", wait_until="networkidle")
+    page.wait_for_selector(tid("toolbar-ai-chat-btn"), timeout=15000)
+    page.click(tid("toolbar-ai-chat-btn"))
+    page.wait_for_selector(tid("ai-chat-panel"))
+
+
+def accept_consent_if_asked(page):
+    page.wait_for_selector(f'{tid("ai-chat-consent-accept")}, {tid("ai-chat-input")}', timeout=15000)
+    if page.locator(tid("ai-chat-consent-accept")).count():
+        page.click(tid("ai-chat-consent-accept"))
+        page.wait_for_selector(tid("ai-chat-consent-card"), state="hidden")
+    page.wait_for_selector(tid("ai-chat-input"), timeout=10000)
+
+
+def send_chat(page, text):
+    page.fill(tid("ai-chat-input"), text)
+    page.click(tid("ai-chat-send-btn"))
+
+
+def stop_hidden(page):
+    """True once no run is streaming: the Stop button is gone or hidden."""
+    stop = page.locator(tid("ai-chat-stop-btn"))
+    try:
+        stop.wait_for(state="hidden", timeout=10000)
+        return True
+    except Exception:
+        return False
+
+
+def streaming_length(page):
+    bubble = page.locator(tid("ai-chat-streaming-bubble"))
+    return len(bubble.inner_text()) if bubble.count() else 0
+
+
+def scenario_person_proposal_and_stop(person, origin):
+    step("R1. Person (Customize, no App Admin): consent, send, tool steps, proposal card, cannot approve")
+    open_chat(person, origin)
+    accept_consent_if_asked(person)
+    send_chat(person, "Please propose a small change [propose] first")
+    person.wait_for_selector(tid("ai-chat-tool-propose_change_set"), timeout=20000)
+    cards = person.locator('[data-testid^="ai-chat-proposal-approve-"]')
+    check(cards.count() >= 1, "R1: proposal card shown to the author")
+    check(cards.first.is_disabled(), "R1: person without Master Admin can approve (should be disabled)")
+    person.screenshot(path=str(SCREENSHOT_DIR / "real_person_proposal_1440_en.png"))
+
+    step("R2. Text grows while the run streams; Stop ends it with stopped_by_user")
+    send_chat(person, "[wait] stream this")
+    person.wait_for_selector(tid("ai-chat-streaming-bubble"), timeout=10000)
+    first = streaming_length(person)
+    person.wait_for_timeout(1200)
+    second = streaming_length(person)
+    check(second > first, f"R2: streaming text did not grow ({first} -> {second})")
+    person.click(tid("ai-chat-stop-btn"))
+    person.wait_for_selector(tid("ai-chat-end-reason"), timeout=10000)
+    check("stopp" in person.locator(tid("ai-chat-end-reason")).inner_text().lower()
+          or "stop" in person.locator(tid("ai-chat-end-reason")).inner_text().lower(),
+          "R2: end reason after Stop is not the stopped text")
+
+    step("R3. The next message in the same conversation works after a stop")
+    send_chat(person, "Please propose a second change [propose] after stop")
+    person.wait_for_function(
+        "() => document.querySelectorAll('[data-testid=\"ai-chat-tool-propose_change_set\"]').length >= 2",
+        timeout=20000,
+    )
+    check(stop_hidden(person), "R3: stop button still shown after the second run ended")
+
+
+def scenario_loop_stop(person):
+    step("R4. Stop during a [loop] run, then the next message works")
+    send_chat(person, "[loop] keep going")
+    person.wait_for_selector(tid("ai-chat-tool-list_artifacts"), timeout=20000)
+    person.click(tid("ai-chat-stop-btn"))
+    person.wait_for_selector(tid("ai-chat-end-reason"), timeout=10000)
+    send_chat(person, "Hello again, one more note")
+    person.wait_for_selector(tid("ai-chat-msg-assistant"), timeout=15000)
+
+
+def scenario_owner_approve_reject(owner, origin):
+    step("R5. Owner approves one person proposal and rejects the other in Designer proposals")
+    listed = api_json(owner, "GET", "/api/designer/ai-proposals")
+    pending = [p for p in listed["json"]["data"] if p.get("status") == "pending"]
+    check(len(pending) >= 3, f"R5: expected the owner's and two person proposals, got {len(pending)}")
+    if len(pending) < 3:
+        return
+    newest = sorted(pending, key=lambda p: int(p["id"]))[-2:]
+    approve_id, reject_id = newest[0]["id"], newest[1]["id"]
+    visit_proposal(owner, origin, approve_id)
+    owner.check(tid("ai-proposal-confirm-check"))
+    owner.click(tid("ai-proposal-approve-btn"))
+    owner.wait_for_selector(tid("ai-proposal-approve-btn"), state="detached", timeout=10000)
+    visit_proposal(owner, origin, reject_id)
+    owner.click(tid("ai-proposal-reject-btn"))
+    owner.click(tid("modal-confirm"))
+    owner.wait_for_timeout(800)
+    after = {p["id"]: p["status"] for p in api_json(owner, "GET", "/api/designer/ai-proposals")["json"]["data"]}
+    check(after.get(approve_id) == "approved", f"R5: approved proposal status {after.get(approve_id)}")
+    check(after.get(reject_id) == "rejected", f"R5: rejected proposal status {after.get(reject_id)}")
+    snapshot = api_json(owner, "GET", "/api/designer/snapshot")["json"]
+    chat_enum = [a for a in snapshot["artifacts"] if a.get("kind") == "enum" and a.get("name") == "SALES_Chat"]
+    check(len(chat_enum) == 1, "R5: approved change is not in the app (SALES_Chat missing)")
+
+
+def visit_proposal(page, origin, proposal_id):
+    page.goto(f"{origin}/designer/ai-proposals", wait_until="networkidle")
+    page.wait_for_selector(tid(f"ai-proposal-row-{proposal_id}"))
+    page.locator(f'{tid(f"ai-proposal-row-{proposal_id}")} button').click()
+    page.wait_for_selector(tid(f"ai-proposal-detail-{proposal_id}"))
+
+
+def select_conversation(page, title_part):
+    select = page.locator(tid("ai-chat-conversation-select"))
+    option = select.locator("option", has_text=title_part).first
+    select.select_option(option.get_attribute("value"))
+
+
+def scenario_switch_and_reopen(person, origin):
+    step("R6. Switch conversation during a run; close and reopen during a run")
+    send_chat(person, "[wait] in first chat")
+    person.wait_for_selector(tid("ai-chat-streaming-bubble"), timeout=10000)
+    person.click(tid("ai-chat-new-conv-btn"))
+    person.wait_for_timeout(500)
+    check("in first chat" not in person.locator(tid("ai-chat-messages")).inner_text(),
+          "R6: first chat text visible in the new conversation")
+    select_conversation(person, "Please propose")
+    person.wait_for_selector(tid("ai-chat-streaming-bubble"), timeout=10000)
+    person.click(tid("ai-chat-close-btn"))
+    person.wait_for_selector(tid("ai-chat-panel"), state="hidden")
+    person.click(tid("toolbar-ai-chat-btn"))
+    person.wait_for_selector(tid("ai-chat-panel"))
+    person.wait_for_selector(tid("ai-chat-streaming-bubble"), timeout=10000)
+    person.click(tid("ai-chat-stop-btn"))
+    person.wait_for_selector(tid("ai-chat-end-reason"), timeout=10000)
+
+
+def scenario_delete_and_retention(owner, person, origin):
+    step("R7. Delete a conversation; retention set by owner, refused for the person")
+    before = person.locator(f'{tid("ai-chat-conversation-select")} option').count()
+    person.click(tid("ai-chat-delete-conv-btn"))
+    person.click(tid("modal-confirm"))
+    person.wait_for_timeout(800)
+    after = person.locator(f'{tid("ai-chat-conversation-select")} option').count()
+    check(after < before, f"R7: delete did not remove a conversation ({before} -> {after})")
+    owner.goto(f"{origin}/settings/ai", wait_until="networkidle")
+    owner.wait_for_selector(tid("ai-retention-days"))
+    owner.fill(tid("ai-retention-days"), "60")
+    owner.click(tid("ai-retention-save"))
+    owner.wait_for_timeout(800)
+    got = api_json(owner, "GET", "/api/ai/settings")["json"]
+    check(got.get("retentionDays") == 60, f"R7: owner retention not saved: {got}")
+    refused = api_json(person, "PUT", "/api/ai/settings", {"retentionDays": 10})
+    check(refused["status"] in (403, 404), f"R7: person could change retention ({refused['status']})")
+    owner.fill(tid("ai-retention-days"), "30")
+    owner.click(tid("ai-retention-save"))
+    owner.wait_for_timeout(500)
+
+
+def scenario_revoked_right_ends_run(owner, person, origin):
+    step("R8. Revoking Customize ends a running run on the person's screen")
+    open_chat(person, origin)
+    send_chat(person, "[wait] revoke me")
+    person.wait_for_selector(tid("ai-chat-streaming-bubble"), timeout=10000)
+    owner.goto(f"{origin}/settings/users", wait_until="networkidle")
+    owner.wait_for_selector(tid("users-table"))
+    owner.locator(f'{tid("users-table")} tbody tr', has_text=PERSON_EMAIL).get_by_role(
+        "button", name="Edit", exact=True).click()
+    owner.wait_for_selector(tid("user-form-save"))
+    owner.uncheck(tid("user-grant-open-sales"))
+    owner.uncheck(tid("user-grant-customize-sales"))
+    owner.click(tid("user-form-save"))
+    owner.wait_for_selector(tid("user-form-save"), state="detached")
+    ended = person.locator(tid("ai-chat-end-reason"))
+    try:
+        ended.wait_for(state="visible", timeout=12000)
+    except Exception:
+        check(False, "R8 FAULT: revoked right did not end the run on screen; the stream stays on "
+                     "'streaming' and the page shows 'Not found' (run poll answers 404)")
+        return
+    check(stop_hidden(person), "R8: stop button still shown after rights were lost")
+
+
+def scenario_narrow_screen(person, origin):
+    step("R9. Narrow 360 px screen and th locale: no horizontal overflow, screenshots")
+    person.set_viewport_size(NARROW)
+    open_chat(person, origin)
+    send_chat(person, "Please propose a narrow change [propose] narrow")
+    person.wait_for_selector(tid("ai-chat-tool-propose_change_set"), timeout=20000)
+    check(not has_horizontal_overflow(person), "R9: horizontal overflow at 360 px (en)")
+    person.screenshot(path=str(SCREENSHOT_DIR / "real_person_chat_360_en.png"))
+    locale = api_json(person, "PATCH", "/api/me/locale", {"locale": "th"})
+    check(locale["status"] == 200, f"R9: locale change refused: {locale['status']}")
+    person.reload(wait_until="networkidle")
+    open_chat(person, origin)
+    person.wait_for_selector(tid("ai-chat-msg-user"), timeout=15000)
+    check(not has_horizontal_overflow(person), "R9: horizontal overflow at 360 px (th)")
+    person.screenshot(path=str(SCREENSHOT_DIR / "real_person_chat_360_th.png"))
+    api_json(person, "PATCH", "/api/me/locale", {"locale": "en"})
+
+
+def run_real_scenarios(browser, origin, owner):
+    create_person(owner, origin)
+    person_ctx, person = sign_in_person(browser, origin, "person")
+    scenario_person_proposal_and_stop(person, origin)
+    scenario_loop_stop(person)
+    scenario_owner_approve_reject(owner, origin)
+    scenario_switch_and_reopen(person, origin)
+    scenario_delete_and_retention(owner, person, origin)
+    scenario_narrow_screen(person, origin)
+    scenario_revoked_right_ends_run(owner, person, origin)
+    person_ctx.close()
 
 
 if __name__ == "__main__":
