@@ -314,13 +314,13 @@ fn apply(
     if let Some(provider) = &input.provider {
         row.provider = provider_of(provider)?.to_string();
     }
+    if !row.is_organization() && !matches!(row.provider.as_str(), "anthropic" | "openai") {
+        return Err(invalid_connection());
+    }
     let cli = row.is_cli();
     let needs_owner = cli || row.provider == "openai_compatible" || row.is_organization();
     if needs_owner && !owner {
         return Err(ApiError::forbidden());
-    }
-    if !row.is_organization() && !matches!(row.provider.as_str(), "anthropic" | "openai") {
-        return Err(invalid_connection());
     }
     if let Some(name) = &input.name {
         row.name = short_text(name, 80)?;

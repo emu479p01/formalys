@@ -140,8 +140,9 @@ impl Harness {
             .uri(path)
             .header("host", "forms.example.test")
             .header("content-type", "application/json");
+        request = request.header("origin", ORIGIN);
         if let Some(user) = user {
-            request = request.header("origin", ORIGIN).header(
+            request = request.header(
                 "cookie",
                 format!("{SESSION_COOKIE}={}", self.sessions[user - 1]),
             );
