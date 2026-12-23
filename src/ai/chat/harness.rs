@@ -695,7 +695,14 @@ impl Host for ChatHost {
         self.live.push_text(delta);
     }
 
+    fn close(&self) {
+        self.live.close();
+    }
+
     fn tool(&self, name: &str, arguments: Value) -> Result<(Value, bool), Failure> {
+        if self.live.is_closed() {
+            return Err(Failure::Cancelled);
+        }
         let call = ToolCall {
             id: format!("cli-{}", self.live.last_seq() + 1),
             name: name.to_string(),
@@ -813,6 +820,13 @@ fn execute(
     arguments: Value,
 ) -> ApiResult<Step> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // The run's listener is closed: this call came after the run ended, so it does not run.
+    if live.is_closed() {
+        return Ok(Step::Refused(ApiError::conflict(
+            "run_closed",
+            "The run has ended",
+        )));
+    }
     if let Some(end) = live.wanted() {
         return Ok(Step::Ended(end));
     }

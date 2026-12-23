@@ -104,6 +104,8 @@ pub(crate) trait Host: Send + Sync {
     fn text(&self, delta: &str);
     /// Checks rights and limits, runs the tool, records it. `Ok((payload, is_error))`.
     fn tool(&self, name: &str, arguments: Value) -> Result<(Value, bool), Failure>;
+    /// Called once when the run's listener closes. From then on no tool call may run.
+    fn close(&self) {}
 }
 
 /// An AI command-line tool on the server.

@@ -50,6 +50,8 @@ pub(crate) struct Spec {
     /// Probe only: a loopback port that must not accept a connection.
     pub other_port: Option<u16>,
     pub probe: bool,
+    /// The program's device and inode, from the check made before the launch. Required with a program.
+    pub binary_id: Option<(u64, u64)>,
     /// The program and its arguments, after `--`.
     pub program: Vec<OsString>,
 }
@@ -77,6 +79,9 @@ impl Spec {
         if self.probe {
             args.push("--probe".into());
         }
+        if let Some((device, inode)) = self.binary_id {
+            args.extend(["--binary".into(), format!("{device}:{inode}").into()]);
+        }
         if !self.program.is_empty() {
             args.push("--".into());
             args.extend(self.program.iter().cloned());
@@ -100,6 +105,7 @@ impl Spec {
                 Some("--other-port") => spec.other_port = Some(number(&mut iter)?),
                 Some("--forbid") => spec.forbid.push(value(&mut iter)?.into()),
                 Some("--forbid-write") => spec.forbid_write = Some(value(&mut iter)?.into()),
+                Some("--binary") => spec.binary_id = Some(identity(&mut iter)?),
                 _ => return Err("unknown_argument".into()),
             }
         }
@@ -109,12 +115,23 @@ impl Spec {
         if spec.probe == !spec.program.is_empty() {
             return Err("probe_or_program".into());
         }
+        if !spec.program.is_empty() && spec.binary_id.is_none() {
+            return Err("missing_binary_id".into());
+        }
         Ok(spec)
     }
 }
 
 fn value<'a>(iter: &mut impl Iterator<Item = &'a OsString>) -> Result<&'a OsString, String> {
     iter.next().ok_or_else(|| "missing_value".to_string())
+}
+
+fn identity<'a>(iter: &mut impl Iterator<Item = &'a OsString>) -> Result<(u64, u64), String> {
+    let text = value(iter)?.to_str().ok_or("invalid_binary_id")?;
+    let (device, inode) = text.split_once(':').ok_or("invalid_binary_id")?;
+    let device = device.parse().map_err(|_| "invalid_binary_id")?;
+    let inode = inode.parse().map_err(|_| "invalid_binary_id")?;
+    Ok((device, inode))
 }
 
 fn number<'a>(iter: &mut impl Iterator<Item = &'a OsString>) -> Result<u16, String> {
@@ -137,30 +154,38 @@ pub fn run(args: &[OsString]) -> ExitCode {
 
 fn launch(args: &[OsString]) -> Result<ExitCode, String> {
     let spec = Spec::parse(args)?;
-    let config = canonical(&spec.config_dir)?;
-    let work = canonical(&spec.work)?;
-    let mut rules = vec![(config, Grant::ReadWrite), (work.clone(), Grant::ReadWrite)];
-    let program = match spec.program.first() {
-        Some(name) => Some(canonical(Path::new(name))?),
-        None => None,
-    };
-    if let Some(program) = &program {
-        rules.push((program.clone(), Grant::Exec));
+    // Private directories are opened here, without following symlinks, and the rules bind to them.
+    let config = sandbox::open_private(&spec.config_dir)?;
+    let work = sandbox::open_private(&spec.work)?;
+    let mut rules = vec![(config, Grant::ReadWrite), (work, Grant::ReadWrite)];
+    if let Some(name) = spec.program.first() {
+        let program = canonical(Path::new(name))?;
+        let (fd, identity) = sandbox::open_program(&program)?;
+        // The identity the status check saw must be the one that runs. The Exec rule is bound to this
+        // inode, so a file swapped in later could not run inside the walls either.
+        if spec.binary_id != Some(identity) {
+            return Err("binary_changed".into());
+        }
+        rules.push((fd, Grant::Exec));
     }
-    rules.extend(sandbox::system_rules());
-    sandbox::apply(&Policy {
+    for (path, grant) in sandbox::system_rules() {
+        if let Some(fd) = sandbox::open_optional(&path)? {
+            rules.push((fd, grant));
+        }
+    }
+    sandbox::apply(Policy {
         rules,
         connect_port: spec.port,
     })?;
     if spec.probe {
-        return Ok(report(&probe::run(&spec, &work)));
+        return Ok(report(&probe::run(&spec, &spec.work)));
     }
-    let program = program.ok_or("no_program")?;
+    let program = spec.program.first().ok_or("no_program")?;
     let kept: Vec<(OsString, OsString)> = std::env::vars_os()
         .filter(|(name, _)| ENV_NAMES.iter().any(|allowed| name == allowed))
         .collect();
-    let error = Command::new(&program)
-        .arg0(&spec.program[0])
+    let error = Command::new(canonical(Path::new(program))?)
+        .arg0(program)
         .args(&spec.program[1..])
         .env_clear()
         .envs(kept)
@@ -198,6 +223,7 @@ mod tests {
             config_dir: "/s/claude".into(),
             work: "/s/work/1".into(),
             port: Some(4000),
+            binary_id: Some((7, 9)),
             program: vec!["/usr/bin/claude".into(), "-p".into()],
             ..Spec::default()
         };
