@@ -1,7 +1,8 @@
 //! One listener per run, inside our process, on 127.0.0.1 with a random port and secret.
-//! `/mcp` serves the tools, `/hook` decides every tool call, and a CONNECT proxy reaches the provider.
+//! `/hook` decides every tool call and leaves a one-time ticket; `/mcp` runs only a call that has a
+//! matching fresh ticket; a CONNECT proxy reaches the provider. The gate also owns the run's process group.
 use super::{
-    http::{self, Head},
+    http::{self, Bounds, Head},
     proxy,
 };
 use crate::ai::{
@@ -10,29 +11,54 @@ use crate::ai::{
 };
 use serde_json::{Value, json};
 use std::{
-    io::{BufReader, Read},
-    net::{Ipv4Addr, TcpListener, TcpStream},
+    collections::HashMap,
+    io::BufReader,
+    net::{Ipv4Addr, Shutdown, TcpListener, TcpStream},
+    process::{Child, ExitStatus},
     sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering},
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const MAX_CONNECTIONS: usize = 16;
+/// One absolute deadline for each local request, from its first byte to its answer.
+pub(crate) const REQUEST_DEADLINE: Duration = Duration::from_secs(10);
+/// How long a closed gate waits for its handlers to return.
+const DRAIN: Duration = Duration::from_secs(2);
+/// How long a one-time ticket stays valid after the hook allowed the call.
+const TICKET_TTL: Duration = Duration::from_secs(60);
 /// The name the CLI gives a tool of our MCP server: `mcp__<server>__<tool>`.
 pub(crate) const TOOL_PREFIX: &str = "mcp__formalys__";
+
+struct Ticket {
+    tool: &'static str,
+    arguments: Value,
+    at: Instant,
+}
 
 /// The state one run shares with its listener.
 pub(crate) struct Gate {
     secret: String,
     host: Arc<dyn Host>,
     cancel: Cancel,
-    group: AtomicI32,
+    /// The run's process group leader while it is unreaped. Signals go to the group only through here.
+    leader: Mutex<Option<i32>>,
     boundary: AtomicBool,
+    /// The one closed flag: set when the run ends. Admission, dispatch and tool calls all check it.
     stopped: AtomicBool,
-    connections: AtomicUsize,
+    next_id: AtomicU64,
+    /// Accepted connections still open, by id. A clone is kept so `stop` can shut them down.
+    sockets: Mutex<HashMap<u64, TcpStream>>,
+    tickets: Mutex<Vec<Ticket>>,
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 impl Gate {
@@ -45,10 +71,12 @@ impl Gate {
             secret: random_secret()?,
             host,
             cancel,
-            group: AtomicI32::new(0),
+            leader: Mutex::new(None),
             boundary: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
-            connections: AtomicUsize::new(0),
+            next_id: AtomicU64::new(0),
+            sockets: Mutex::new(HashMap::new()),
+            tickets: Mutex::new(Vec::new()),
         });
         let accepting = Arc::clone(&gate);
         thread::spawn(move || accept_loop(&listener, &accepting));
@@ -59,9 +87,9 @@ impl Gate {
         &self.secret
     }
 
-    /// The process group of the run, so a violation can stop the whole group.
-    pub(crate) fn set_group(&self, group: i32) {
-        self.group.store(group, Ordering::SeqCst);
+    /// Records the run's process group leader right after it is started.
+    pub(crate) fn set_group(&self, leader: i32) {
+        *locked(&self.leader) = Some(leader);
     }
 
     pub(crate) fn boundary(&self) -> bool {
@@ -74,18 +102,39 @@ impl Gate {
         self.kill_group();
     }
 
+    /// Kills the run's process group while its leader is unreaped, so the id cannot have been reused.
     pub(crate) fn kill_group(&self) {
-        let group = self.group.load(Ordering::SeqCst);
-        if group > 0 {
-            unsafe { libc::killpg(group, libc::SIGKILL) };
+        if let Some(leader) = *locked(&self.leader) {
+            unsafe { libc::killpg(leader, libc::SIGKILL) };
         }
     }
 
-    pub(crate) fn stop(&self) {
-        self.stopped.store(true, Ordering::SeqCst);
+    /// Ends the group and reaps the leader, under the same lock as `kill_group`. No signal follows the reap.
+    pub(crate) fn finish(&self, child: &mut Child) -> Option<ExitStatus> {
+        let mut leader = locked(&self.leader);
+        if let Some(pid) = *leader {
+            unsafe { libc::killpg(pid, libc::SIGKILL) };
+        }
+        let status = child.wait().ok();
+        *leader = None;
+        status
     }
 
-    /// True once the run ended or was cancelled. Tunnels and the accept loop look at this.
+    /// Closes the gate: no new connection, no dispatch, no tool call. Open connections are shut down and
+    /// their handlers get a bounded time to return.
+    pub(crate) fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        self.host.close();
+        for socket in locked(&self.sockets).values() {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+        let until = Instant::now() + DRAIN;
+        while !locked(&self.sockets).is_empty() && Instant::now() < until {
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// True once the run ended or was cancelled.
     pub(crate) fn stopped(&self) -> bool {
         self.stopped.load(Ordering::SeqCst) || self.cancel.cancelled()
     }
@@ -96,8 +145,53 @@ impl Gate {
             .is_some_and(|given| constant_eq(given, &expected))
     }
 
+    fn register(&self, stream: &TcpStream) -> Option<u64> {
+        let mut sockets = locked(&self.sockets);
+        if self.stopped() || sockets.len() >= MAX_CONNECTIONS {
+            return None;
+        }
+        let copy = stream.try_clone().ok()?;
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        sockets.insert(id, copy);
+        Some(id)
+    }
+
+    fn unregister(&self, id: u64) {
+        locked(&self.sockets).remove(&id);
+    }
+
+    /// Adds a ticket for one call the hook allowed.
+    fn allow(&self, tool: &'static str, arguments: Value) {
+        let mut tickets = locked(&self.tickets);
+        tickets.retain(|ticket| ticket.at.elapsed() < TICKET_TTL);
+        tickets.push(Ticket {
+            tool,
+            arguments,
+            at: Instant::now(),
+        });
+    }
+
+    /// Spends the ticket of a call: it must match the tool and its arguments and be fresh. One use only.
+    fn spend(&self, tool: &str, arguments: &Value) -> bool {
+        let mut tickets = locked(&self.tickets);
+        tickets.retain(|ticket| ticket.at.elapsed() < TICKET_TTL);
+        match tickets
+            .iter()
+            .position(|ticket| ticket.tool == tool && ticket.arguments == *arguments)
+        {
+            Some(index) => {
+                tickets.remove(index);
+                true
+            }
+            None => false,
+        }
+    }
+
     fn dispatch(&self, request: mcp::Request) -> Option<Value> {
         let id = request.id?;
+        if self.stopped() {
+            return Some(mcp::error(id, -32000, "Run closed"));
+        }
         Some(match request.method.as_str() {
             "initialize" => mcp::result(id, initialize(&request.params)),
             "ping" => mcp::result(id, json!({})),
@@ -115,11 +209,46 @@ impl Gate {
             .get("arguments")
             .cloned()
             .unwrap_or_else(|| json!({}));
+        // The second wall: a call the hook did not approve, or approved for other arguments, ends the run.
+        if !self.spend(tool.name(), &arguments) {
+            self.end_as_boundary();
+            return mcp::error(id, -32001, "Not approved");
+        }
         match self.host.tool(tool.name(), arguments) {
             Ok((payload, is_error)) => mcp::tool_result(id, payload, is_error),
             Err(_) => mcp::error(id, -32603, "Tool failed"),
         }
     }
+}
+
+/// Waits until the process with this id has exited, without reaping it, or until the limit passes.
+pub(crate) fn leader_exited(pid: i32, until: Instant) -> bool {
+    loop {
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let rc = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT | libc::WNOHANG,
+            )
+        };
+        if rc == 0 && unsafe { info.si_pid() } != 0 {
+            return true;
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Ends a group that has no gate: kill, then reap. Used where a run has no listener.
+pub(crate) fn finish_group(child: &mut Child) -> Option<ExitStatus> {
+    if let Ok(pid) = i32::try_from(child.id()) {
+        unsafe { libc::killpg(pid, libc::SIGKILL) };
+    }
+    child.wait().ok()
 }
 
 fn accept_loop(listener: &TcpListener, gate: &Arc<Gate>) {
@@ -133,35 +262,38 @@ fn accept_loop(listener: &TcpListener, gate: &Arc<Gate>) {
 
 fn admit(gate: &Arc<Gate>, stream: TcpStream) {
     let _ = stream.set_nonblocking(false);
-    if gate.connections.load(Ordering::SeqCst) >= MAX_CONNECTIONS {
-        let mut stream = stream;
+    let mut stream = stream;
+    let Some(id) = gate.register(&stream) else {
         let _ = http::respond(&mut stream, 503, "text/plain", b"");
         return;
-    }
-    gate.connections.fetch_add(1, Ordering::SeqCst);
+    };
     let serving = Arc::clone(gate);
     thread::spawn(move || {
         serve(&serving, stream);
-        serving.connections.fetch_sub(1, Ordering::SeqCst);
+        serving.unregister(id);
     });
 }
 
 fn serve(gate: &Arc<Gate>, stream: TcpStream) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let until = Instant::now() + REQUEST_DEADLINE;
+    http::poll_reads(&stream);
+    let _ = stream.set_write_timeout(Some(REQUEST_DEADLINE));
     let Ok(mut writer) = stream.try_clone() else {
         return;
     };
     let mut reader = BufReader::new(stream);
-    let head = match http::read_head(&mut reader) {
+    let stop = || gate.stopped();
+    let bounds = Bounds { until, stop: &stop };
+    let head = match http::read_head(&mut reader, &bounds) {
         Ok(head) => head,
         Err(code) => return refuse(&mut writer, code),
     };
     if head.method == "CONNECT" {
-        return proxy::connect(gate, &head, reader, writer);
+        return proxy::connect(gate, &head, reader, writer, until);
     }
     let routed = match (head.method.as_str(), head.target.as_str()) {
-        ("POST", "/mcp") => mcp_route(gate, &head, &mut reader, &mut writer),
-        ("POST", "/hook") => hook_route(gate, &head, &mut reader, &mut writer),
+        ("POST", "/mcp") => mcp_route(gate, &head, &mut reader, &mut writer, &bounds),
+        ("POST", "/hook") => hook_route(gate, &head, &mut reader, &mut writer, &bounds),
         _ => Err(404),
     };
     if let Err(code) = routed {
@@ -176,13 +308,14 @@ fn refuse(writer: &mut impl std::io::Write, code: u16) {
 fn mcp_route(
     gate: &Gate,
     head: &Head,
-    reader: &mut impl Read,
+    reader: &mut impl std::io::BufRead,
     writer: &mut impl std::io::Write,
+    bounds: &Bounds,
 ) -> Result<(), u16> {
     if !gate.authorized(head) {
         return Err(401);
     }
-    let body = http::read_body(reader, head)?;
+    let body = http::read_body(reader, head, bounds)?;
     let reply = match serde_json::from_slice::<Value>(&body) {
         Err(_) => mcp::error(Value::Null, -32700, "Parse error"),
         Ok(value) => match mcp::Request::parse(value) {
@@ -196,28 +329,37 @@ fn mcp_route(
     http::respond_json(writer, 200, &reply).map_err(|_| 500)
 }
 
-/// Every tool call of the CLI comes here first. Only our own tools pass; anything else ends the run.
+/// Every tool call of the CLI comes here first. Only our own tools pass, and each pass leaves a ticket;
+/// anything else ends the run.
 fn hook_route(
     gate: &Gate,
     head: &Head,
-    reader: &mut impl Read,
+    reader: &mut impl std::io::BufRead,
     writer: &mut impl std::io::Write,
+    bounds: &Bounds,
 ) -> Result<(), u16> {
-    if !gate.authorized(head) {
+    if !gate.authorized(head) || gate.stopped() {
         return Err(401);
     }
-    let body = http::read_body(reader, head)?;
+    let body = http::read_body(reader, head, bounds)?;
     let value: Value = serde_json::from_slice(&body).map_err(|_| 400u16)?;
     let known = value["tool_name"]
         .as_str()
         .and_then(|name| name.strip_prefix(TOOL_PREFIX))
-        .and_then(Tool::from_name)
-        .is_some();
-    let decision = if known {
-        decision("allow", "Formalys tool")
-    } else {
-        gate.end_as_boundary();
-        decision("deny", "Outside the boundary")
+        .and_then(Tool::from_name);
+    let decision = match known {
+        Some(tool) => {
+            let arguments = value
+                .get("tool_input")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            gate.allow(tool.name(), arguments);
+            decision("allow", "Formalys tool")
+        }
+        None => {
+            gate.end_as_boundary();
+            decision("deny", "Outside the boundary")
+        }
     };
     http::respond_json(writer, 200, &decision).map_err(|_| 500)
 }
@@ -249,13 +391,16 @@ fn random_secret() -> std::io::Result<String> {
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-fn constant_eq(left: &str, right: &str) -> bool {
-    left.len() == right.len()
-        && left
-            .bytes()
-            .zip(right.bytes())
-            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
-            == 0
+/// Compares every byte, whatever the first difference is. Shared by both local routes and CONNECT.
+pub(crate) fn constant_eq(left: &str, right: &str) -> bool {
+    let (left, right) = (left.as_bytes(), right.as_bytes());
+    let mut difference = left.len() ^ right.len();
+    for index in 0..left.len().max(right.len()) {
+        let a = left.get(index).copied().unwrap_or(0);
+        let b = right.get(index).copied().unwrap_or(0);
+        difference |= usize::from(a ^ b);
+    }
+    difference == 0
 }
 
 #[cfg(test)]
@@ -279,6 +424,7 @@ mod tests {
         assert!(constant_eq("abc", "abc"));
         assert!(!constant_eq("abc", "abd"));
         assert!(!constant_eq("abc", "ab"));
+        assert!(!constant_eq("", "a"));
     }
 
     #[test]
@@ -292,6 +438,16 @@ mod tests {
         assert!(!known("mcp__formalys__delete_everything"));
         assert!(!known("Bash"));
         assert!(!known("mcp__other__list_artifacts"));
+    }
+
+    #[test]
+    fn a_ticket_is_spent_once_and_only_for_the_same_arguments() {
+        let (gate, _port) = Gate::start(Arc::new(Silent), Cancel::default()).unwrap();
+        gate.allow("list_artifacts", json!({"app": "x"}));
+        assert!(!gate.spend("list_artifacts", &json!({"app": "y"})));
+        assert!(gate.spend("list_artifacts", &json!({"app": "x"})));
+        assert!(!gate.spend("list_artifacts", &json!({"app": "x"})));
+        gate.stop();
     }
 
     /// Records nothing: these tests only look at the boundary.

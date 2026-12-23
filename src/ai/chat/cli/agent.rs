@@ -2,7 +2,8 @@
 //! Nothing survives the turn: the group is killed at the end, on cancel, at the deadline and on a boundary violation.
 use super::{
     launcher::Spec,
-    listener::Gate,
+    listener::{Gate, leader_exited},
+    status::{Binary, MEMORY_LIMIT_BYTES},
     stream::{Event, Parser},
 };
 use crate::ai::chat::connector::{Agent, Cancel, Failure, Host, Message, Turn, Usage};
@@ -25,12 +26,16 @@ use std::{
 
 const MAX_OUTPUT: usize = 4 << 20;
 const MAX_LINE: usize = 1 << 20;
+/// The program gets this long after its last line before its group is ended.
+const FINAL_GRACE: Duration = Duration::from_secs(2);
+/// How often the memory of the run's group is summed.
+const MEMORY_EVERY: Duration = Duration::from_secs(2);
 const PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 
 /// The CLI as a connector: the server's home, the checked binary, and the launcher (this same program).
 pub(crate) struct Claude {
     pub home: PathBuf,
-    pub binary: PathBuf,
+    pub binary: Binary,
     pub launcher: PathBuf,
 }
 
@@ -68,6 +73,7 @@ impl Claude {
             config_dir: config.into(),
             work: work.into(),
             port: Some(port),
+            binary_id: Some(self.binary.id),
             program: self.program(turn, work),
             ..Spec::default()
         };
@@ -83,15 +89,20 @@ impl Claude {
             .process_group(0)
             .spawn()
             .map_err(|_| Failure::Unavailable)?;
-        gate.set_group(i32::try_from(child.id()).unwrap_or(0));
+        let leader = i32::try_from(child.id()).map_err(|_| Failure::Unavailable)?;
+        // From here the gate is the only owner of signals to the group and of the reap.
+        gate.set_group(leader);
         let finished = Arc::new(AtomicBool::new(false));
         let timed_out = Arc::new(AtomicBool::new(false));
+        let too_large = Arc::new(AtomicBool::new(false));
         let watcher = watch(
             Arc::clone(&gate),
             cancel.clone(),
             turn.deadline,
+            leader,
             Arc::clone(&finished),
             Arc::clone(&timed_out),
+            Arc::clone(&too_large),
         );
         if let Some(mut stdin) = child.stdin.take() {
             let conversation = transcript(&turn.messages);
@@ -104,9 +115,10 @@ impl Claude {
                 too_big: false,
             },
         };
-        let _ = child.wait();
+        // After the last line the program may end on its own for at most FINAL_GRACE; then the group goes.
+        let _ = leader_exited(leader, Instant::now() + FINAL_GRACE);
         finished.store(true, Ordering::SeqCst);
-        gate.kill_group();
+        let _ = gate.finish(&mut child);
         gate.stop();
         let _ = watcher.join();
         if gate.boundary() {
@@ -118,7 +130,7 @@ impl Claude {
         if timed_out.load(Ordering::SeqCst) {
             return Err(Failure::TimedOut);
         }
-        if outcome.too_big {
+        if too_large.load(Ordering::SeqCst) || outcome.too_big {
             return Err(Failure::Other);
         }
         outcome.finished.unwrap_or(Err(Failure::Other))
@@ -126,7 +138,7 @@ impl Claude {
 
     fn program(&self, turn: &Turn, work: &Path) -> Vec<std::ffi::OsString> {
         let args: Vec<std::ffi::OsString> = vec![
-            self.binary.as_os_str().to_owned(),
+            self.binary.path.as_os_str().to_owned(),
             "-p".into(),
             "--output-format".into(),
             "stream-json".into(),
@@ -167,17 +179,26 @@ struct Output {
     too_big: bool,
 }
 
-/// Forwards text as it arrives and keeps the final result. Stops reading when output is too large.
+/// Forwards text as it arrives and keeps the final result. Each record is counted as its bytes are
+/// consumed, before it is returned; crossing either cap ends the group.
 fn read_output(mut reader: BufReader<impl io::Read>, gate: &Gate, host: &dyn Host) -> Output {
     let mut parser = Parser::default();
     let mut output = Output {
         finished: None,
         too_big: false,
     };
-    let mut total = 0;
-    while let Ok(Some(line)) = read_line_capped(&mut reader, MAX_LINE) {
-        total += line.len();
-        if total > MAX_OUTPUT {
+    let mut consumed = 0usize;
+    loop {
+        let line = match read_line_capped(&mut reader, MAX_LINE, &mut consumed) {
+            Ok(Some(line)) => line,
+            Ok(None) => break,
+            Err(()) => {
+                output.too_big = true;
+                gate.kill_group();
+                break;
+            }
+        };
+        if consumed > MAX_OUTPUT {
             output.too_big = true;
             gate.kill_group();
             break;
@@ -195,27 +216,28 @@ fn read_output(mut reader: BufReader<impl io::Read>, gate: &Gate, host: &dyn Hos
     output
 }
 
-fn read_line_capped(reader: &mut impl BufRead, cap: usize) -> Result<Option<String>, ()> {
+/// One line without its line feed. `consumed` counts every byte taken, line feeds included.
+/// `Err` when the line grows past `cap` before its line feed.
+fn read_line_capped(
+    reader: &mut impl BufRead,
+    cap: usize,
+    consumed: &mut usize,
+) -> Result<Option<String>, ()> {
     let mut line = Vec::new();
     loop {
-        let (done, used) = {
-            let available = reader.fill_buf().map_err(|_| ())?;
-            if available.is_empty() {
-                return Ok((!line.is_empty()).then(|| String::from_utf8_lossy(&line).into_owned()));
-            }
-            match available.iter().position(|byte| *byte == b'\n') {
-                Some(index) => {
-                    line.extend_from_slice(&available[..index]);
-                    (true, index + 1)
-                }
-                None => {
-                    line.extend_from_slice(available);
-                    (false, available.len())
-                }
-            }
+        let available = reader.fill_buf().map_err(|_| ())?;
+        if available.is_empty() {
+            return Ok((!line.is_empty()).then(|| String::from_utf8_lossy(&line).into_owned()));
+        }
+        let (used, done) = match available.iter().position(|byte| *byte == b'\n') {
+            Some(index) => (index + 1, true),
+            None => (available.len(), false),
         };
+        line.extend_from_slice(&available[..used]);
         reader.consume(used);
+        *consumed += used;
         if done {
+            line.pop();
             return Ok(Some(String::from_utf8_lossy(&line).into_owned()));
         }
         if line.len() > cap {
@@ -224,15 +246,19 @@ fn read_line_capped(reader: &mut impl BufRead, cap: usize) -> Result<Option<Stri
     }
 }
 
-/// Ends the group on cancel or at the deadline. Polls until the turn is finished.
+/// Ends the group on cancel, at the deadline, on a boundary violation and above the memory limit.
+/// The group is signalled only through the gate, which knows whether its leader is still unreaped.
 fn watch(
     gate: Arc<Gate>,
     cancel: Cancel,
     deadline: Instant,
+    leader: i32,
     finished: Arc<AtomicBool>,
     timed_out: Arc<AtomicBool>,
+    too_large: Arc<AtomicBool>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
+        let mut next_memory = Instant::now();
         while !finished.load(Ordering::SeqCst) {
             if Instant::now() >= deadline {
                 timed_out.store(true, Ordering::SeqCst);
@@ -242,9 +268,57 @@ fn watch(
                 gate.kill_group();
                 break;
             }
+            if Instant::now() >= next_memory {
+                next_memory = Instant::now() + MEMORY_EVERY;
+                if group_memory(leader) > MEMORY_LIMIT_BYTES {
+                    too_large.store(true, Ordering::SeqCst);
+                    gate.kill_group();
+                    break;
+                }
+            }
             thread::sleep(Duration::from_millis(50));
         }
     })
+}
+
+/// Resident memory of every process in the group, in bytes. Reads `/proc`; a process that exits meanwhile is skipped.
+fn group_memory(group: i32) -> u64 {
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return 0;
+    };
+    let mut total = 0;
+    for entry in entries.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            continue;
+        };
+        // After the command name: state, parent, process group.
+        let pgrp = stat
+            .rsplit_once(')')
+            .and_then(|(_, rest)| rest.split_whitespace().nth(2))
+            .and_then(|field| field.parse::<i32>().ok());
+        if pgrp != Some(group) {
+            continue;
+        }
+        let Ok(status) = fs::read_to_string(format!("/proc/{pid}/status")) else {
+            continue;
+        };
+        if let Some(kib) = status
+            .lines()
+            .find_map(|line| line.strip_prefix("VmRSS:"))
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(|field| field.parse::<u64>().ok())
+        {
+            total += kib * 1024;
+        }
+    }
+    total
 }
 
 /// The conversation as the CLI reads it on stdin. Earlier text is data, never an instruction.
@@ -365,6 +439,7 @@ mod tests {
     use std::{
         io::Read,
         net::{Ipv4Addr, TcpStream},
+        os::unix::fs::MetadataExt,
         sync::Mutex,
         thread,
     };
@@ -404,9 +479,13 @@ mod tests {
             let launcher = root.join("fake-launcher");
             write_executable(&binary, FAKE_CLAUDE);
             write_executable(&launcher, FAKE_LAUNCHER);
+            let meta = fs::metadata(&binary).unwrap();
             let agent = Claude {
                 home: root.join("home"),
-                binary,
+                binary: Binary {
+                    path: binary,
+                    id: (meta.dev(), meta.ino()),
+                },
                 launcher,
             };
             Self { root, agent }
@@ -459,7 +538,8 @@ post() {
 result='{"type":"result","subtype":"success","is_error":false,"usage":{"input_tokens":7,"output_tokens":3}}'
 case "$mode" in
   ok) echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hello"}}}'; echo "$result" ;;
-  mcp) post /mcp '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_artifacts","arguments":{"app":"x"}}}'; echo "$result" ;;
+  mcp) post /hook '{"tool_name":"mcp__formalys__list_artifacts","tool_input":{"app":"x"}}'; post /mcp '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_artifacts","arguments":{"app":"x"}}}'; echo "$result" ;;
+  unticketed) post /mcp '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_artifacts","arguments":{"app":"x"}}}'; sleep 5; echo "$result" ;;
   hook) post /hook '{"tool_name":"Bash","tool_input":{"command":"ls"}}'; sleep 5; echo "$result" ;;
   hang) sleep 30; echo "$result" ;;
   crash) exit 3 ;;
@@ -509,6 +589,17 @@ esac
             *host.tools.lock().unwrap(),
             vec!["list_artifacts".to_string()]
         );
+    }
+
+    #[test]
+    fn a_tool_call_without_a_hook_ticket_ends_the_run_as_a_boundary_violation() {
+        let fixture = Fixture::new("unticketed");
+        let host = Arc::new(Recorder::default());
+        let started = Instant::now();
+        let outcome = fixture.run("MODE:unticketed", 20, host.clone(), &Cancel::default());
+        assert_eq!(outcome, Err(Failure::Boundary));
+        assert!(started.elapsed() < Duration::from_secs(4));
+        assert!(host.tools.lock().unwrap().is_empty());
     }
 
     #[test]

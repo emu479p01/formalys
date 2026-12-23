@@ -5,8 +5,11 @@ use std::{
     fs,
     io::Read,
     net::{Ipv4Addr, TcpListener},
-    os::unix::process::CommandExt,
-    path::PathBuf,
+    os::unix::{
+        fs::{DirBuilderExt, MetadataExt},
+        process::CommandExt,
+    },
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
@@ -14,32 +17,28 @@ use std::{
 
 const LAUNCHER: &str = env!("CARGO_BIN_EXE_formalys-web");
 
-/// Returns false, with the reason printed, when the boundary cannot be tested on this kernel.
+/// Decides with the kernel itself whether the boundary can be tested here. Returns false, with the reason
+/// printed, only when the kernel lacks a wall the launcher needs; a capable kernel always runs the tests.
 fn boundary_available() -> bool {
-    let lsm = fs::read_to_string("/sys/kernel/security/lsm").unwrap_or_default();
-    if !lsm.split(',').any(|name| name.trim() == "landlock") {
-        eprintln!("skipped: this kernel has no Landlock in its LSM list");
+    // Landlock: the ABI query (version flag) answers with the ABI number, or fails when Landlock is off.
+    let abi = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            std::ptr::null::<u8>(),
+            0usize,
+            1u32,
+        )
+    };
+    if abi <= 0 {
+        eprintln!("skipped: the kernel has no Landlock (landlock_create_ruleset is refused)");
         return false;
     }
-    // The launcher refuses kernels whose Landlock is older than ABI 6 (Linux 6.12). That is fail-closed, not a skip.
-    let scratch =
-        std::env::temp_dir().join(format!("formalys-boundary-abi-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&scratch);
-    fs::create_dir_all(scratch.join("claude")).unwrap();
-    fs::create_dir_all(scratch.join("work")).unwrap();
-    let output = Command::new(LAUNCHER)
-        .args(["ai-launch", "--config-dir"])
-        .arg(scratch.join("claude"))
-        .arg("--work")
-        .arg(scratch.join("work"))
-        .arg("--probe")
-        .output()
-        .unwrap();
-    let _ = fs::remove_dir_all(&scratch);
-    if String::from_utf8_lossy(&output.stderr).contains("landlock_abi_too_low") {
-        eprintln!(
-            "skipped: this kernel's Landlock is older than ABI 6, so the launcher refuses to start"
-        );
+    if abi < 6 {
+        eprintln!("skipped: the kernel's Landlock is ABI {abi}; the walls need ABI 6 (Linux 6.12)");
+        return false;
+    }
+    if unsafe { libc::prctl(libc::PR_GET_SECCOMP, 0, 0, 0, 0) } < 0 {
+        eprintln!("skipped: the kernel refuses seccomp filters");
         return false;
     }
     true
@@ -52,11 +51,26 @@ struct Tree {
 
 impl Tree {
     fn new(name: &str) -> Self {
-        let root =
-            std::env::temp_dir().join(format!("formalys-boundary-{name}-{}", std::process::id()));
+        // Unique per test and per run: tests run in parallel and must not share a tree.
+        let unique = format!(
+            "{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |time| time.as_nanos())
+        );
+        let root = std::env::temp_dir().join(format!("formalys-boundary-{unique}"));
         let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(root.join("state/ai-cli/claude")).unwrap();
-        fs::create_dir_all(root.join("state/ai-cli/work/run")).unwrap();
+        // Private like the server's own directories: mode 0700, owned by this user.
+        let private = || {
+            let mut builder = fs::DirBuilder::new();
+            builder.recursive(true).mode(0o700);
+            builder
+        };
+        private().create(root.join("state/ai-cli/claude")).unwrap();
+        private()
+            .create(root.join("state/ai-cli/work/run"))
+            .unwrap();
         fs::write(root.join("state/secret"), "TOP-SECRET").unwrap();
         Self { root }
     }
@@ -78,6 +92,15 @@ impl Tree {
     }
 
     fn launch(&self, extra: &[&str]) -> Command {
+        // A program needs its device and inode, as the server passes them: the check is the same here.
+        let mut identity = Vec::new();
+        if let Some(position) = extra.iter().position(|arg| *arg == "--") {
+            let meta = fs::metadata(extra[position + 1]).unwrap();
+            identity = vec![
+                "--binary".to_string(),
+                format!("{}:{}", meta.dev(), meta.ino()),
+            ];
+        }
         let mut command = Command::new(LAUNCHER);
         command
             .arg("ai-launch")
@@ -85,6 +108,7 @@ impl Tree {
             .arg(self.config())
             .arg("--work")
             .arg(self.work())
+            .args(identity)
             .args(extra)
             .current_dir(self.work())
             .env_clear()
@@ -145,10 +169,87 @@ fn the_probe_refuses_every_forbidden_action() {
     let checks = probe_checks(&String::from_utf8_lossy(&output.stdout));
     let failed: Vec<_> = checks.iter().filter(|(_, ok)| !ok).collect();
     assert!(failed.is_empty(), "checks that did not hold: {failed:?}");
+    // Every check the readiness requires must be present: a missing id is a failure, not a pass.
+    let ids: BTreeSet<&str> = checks.iter().map(|(id, _)| id.as_str()).collect();
+    for required in [
+        "own_proc",
+        "own_write",
+        "forbidden_read",
+        "system_file_read",
+        "forbidden_write",
+        "outside_exec",
+        "udp_socket",
+        "raw_socket",
+        "netlink_socket",
+        "packet_socket",
+        "unix_socket",
+        "parent_signal",
+        "parent_proc",
+        "parent_ptrace",
+        "other_pid_limit",
+        "own_file_mode",
+        "sysv_ipc",
+        "spare_fds",
+        "own_pid_limit",
+        "other_port_connect",
+        "allowed_port_connect",
+    ] {
+        assert!(
+            ids.contains(required),
+            "the probe did not report {required}"
+        );
+    }
+}
+
+#[test]
+fn the_probe_refuses_pathname_sockets_metadata_ipc_and_other_processes() {
+    if !boundary_available() {
+        return;
+    }
+    let tree = Tree::new("probe-blockers");
+    let output = tree
+        .launch(&["--probe", "--forbid-write", tree.home().to_str().unwrap()])
+        .output()
+        .unwrap();
+    let checks = probe_checks(&String::from_utf8_lossy(&output.stdout));
+    for id in [
+        "unix_socket",
+        "own_file_mode",
+        "other_pid_limit",
+        "sysv_ipc",
+        "spare_fds",
+        "own_pid_limit",
+    ] {
+        // Each check is true when the wall holds: refused, or for `own_pid_limit`, allowed for the run itself.
+        let ok = checks
+            .iter()
+            .find(|(name, _)| name == id)
+            .map(|(_, ok)| *ok);
+        assert_eq!(ok, Some(true), "{id} reported {ok:?}");
+    }
+}
+
+#[test]
+fn an_inherited_descriptor_does_not_reach_the_program() {
+    if !boundary_available() {
+        return;
+    }
+    // A file opened by the server without close-on-exec must be gone once the walls are up.
+    let tree = Tree::new("fd");
+    let file = fs::File::open(tree.state().join("secret")).unwrap();
+    let source = std::os::unix::io::AsRawFd::as_raw_fd(&file);
+    let mut command = tree.launch(&["--probe"]);
+    unsafe {
+        command.pre_exec(move || {
+            libc::dup2(source, 9);
+            Ok(())
+        });
+    }
+    let output = command.output().unwrap();
+    let checks = probe_checks(&String::from_utf8_lossy(&output.stdout));
     assert!(
-        checks.len() >= 15,
-        "the probe ran only {} checks",
-        checks.len()
+        checks.contains(&("spare_fds".to_string(), true)),
+        "{checks:?}"
     );
 }
 
@@ -266,21 +367,15 @@ fn a_child_left_running_is_killed_with_its_group() {
     while process_alive(pid) && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(50));
     }
-    assert!(!process_alive(pid), "a child outlived its group");
+    assert!(
+        !process_alive(pid),
+        "a child outlived its group, or was not reaped"
+    );
 }
 
+/// True while the process has not been reaped: a zombie counts as alive, because it still has to be reaped.
 fn process_alive(pid: i32) -> bool {
-    let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
-        return false;
-    };
-    let state = stat
-        .rsplit(')')
-        .next()
-        .unwrap_or_default()
-        .trim_start()
-        .chars()
-        .next();
-    state.is_some_and(|state| state != 'Z')
+    Path::new(&format!("/proc/{pid}")).exists()
 }
 
 #[test]
