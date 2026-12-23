@@ -13,12 +13,13 @@ use std::{
 };
 
 /// The only environment names the launched program receives. The server sets these.
-pub(crate) const ENV_NAMES: [&str; 19] = [
+pub(crate) const ENV_NAMES: [&str; 20] = [
     "PATH",
     "LANG",
     "LC_ALL",
     "HOME",
     "TMPDIR",
+    "CLAUDE_CODE_TMPDIR",
     "CLAUDE_CONFIG_DIR",
     "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
     "CLAUDE_CODE_CERT_STORE",

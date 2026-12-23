@@ -59,6 +59,7 @@ impl Claude {
     ) -> Result<Usage, Failure> {
         let (gate, port) =
             Gate::start(host.clone(), cancel.clone()).map_err(|_| Failure::Unavailable)?;
+        let _run = RunGuard(Arc::clone(&gate));
         write_private(&work.join("mcp.json"), &mcp_config(port, gate.secret()))
             .map_err(|_| Failure::Unavailable)?;
         write_private(&work.join("hooks.json"), &hook_config(port, gate.secret()))
@@ -148,6 +149,16 @@ impl Claude {
             "--no-session-persistence".into(),
         ];
         args
+    }
+}
+
+/// Stops the listener and kills the group when the turn ends, however it ends.
+struct RunGuard(Arc<Gate>);
+
+impl Drop for RunGuard {
+    fn drop(&mut self) {
+        self.0.stop();
+        self.0.kill_group();
     }
 }
 
@@ -302,6 +313,7 @@ fn run_env(
         ("HOME", config.clone()),
         ("CLAUDE_CONFIG_DIR", config),
         ("TMPDIR", work.to_string_lossy().into_owned()),
+        ("CLAUDE_CODE_TMPDIR", work.to_string_lossy().into_owned()),
         (
             "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
             turn.max_output_tokens.to_string(),

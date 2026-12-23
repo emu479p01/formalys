@@ -354,6 +354,9 @@ fn denied_syscalls() -> Vec<libc::c_long> {
         libc::SYS_perf_event_open,
         libc::SYS_kexec_load,
         libc::SYS_kexec_file_load,
+        // Leaving the run's process group would make the group kill miss a process.
+        libc::SYS_setsid,
+        libc::SYS_setpgid,
     ]
 }
 
@@ -414,6 +417,14 @@ fn install_seccomp() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_filter_refuses_leaving_the_process_group() {
+        let denied = denied_syscalls();
+        assert!(denied.contains(&libc::SYS_setsid));
+        assert!(denied.contains(&libc::SYS_setpgid));
+        assert!(denied.contains(&libc::SYS_ptrace));
+    }
 
     #[test]
     fn filter_jumps_stay_inside_the_program() {

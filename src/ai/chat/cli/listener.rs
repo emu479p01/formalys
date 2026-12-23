@@ -261,6 +261,10 @@ fn constant_eq(left: &str, right: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ai::chat::connector::Failure;
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use std::io::{Read, Write};
+    use std::net::Ipv4Addr;
 
     #[test]
     fn secrets_are_random_hex() {
@@ -288,5 +292,66 @@ mod tests {
         assert!(!known("mcp__formalys__delete_everything"));
         assert!(!known("Bash"));
         assert!(!known("mcp__other__list_artifacts"));
+    }
+
+    /// Records nothing: these tests only look at the boundary.
+    struct Silent;
+
+    impl Host for Silent {
+        fn text(&self, _delta: &str) {}
+
+        fn tool(&self, _name: &str, _arguments: Value) -> Result<(Value, bool), Failure> {
+            Err(Failure::Other)
+        }
+    }
+
+    fn connect_request(port: u16, target: &str, auth: Option<&str>) -> String {
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        let header = auth.map_or(String::new(), |value| {
+            format!("Proxy-Authorization: {value}\r\n")
+        });
+        stream
+            .write_all(
+                format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n{header}\r\n").as_bytes(),
+            )
+            .unwrap();
+        let mut answer = String::new();
+        let _ = stream.read_to_string(&mut answer);
+        answer
+    }
+
+    #[test]
+    fn a_connect_to_another_host_ends_the_run() {
+        let (gate, port) = Gate::start(Arc::new(Silent), Cancel::default()).unwrap();
+        let auth = format!(
+            "Basic {}",
+            STANDARD.encode(format!("formalys:{}", gate.secret()))
+        );
+        let answer = connect_request(port, "evil.example:443", Some(&auth));
+        assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+        assert!(gate.boundary());
+        gate.stop();
+    }
+
+    #[test]
+    fn a_connect_to_another_port_ends_the_run() {
+        let (gate, port) = Gate::start(Arc::new(Silent), Cancel::default()).unwrap();
+        let auth = format!(
+            "Basic {}",
+            STANDARD.encode(format!("formalys:{}", gate.secret()))
+        );
+        let answer = connect_request(port, "api.anthropic.com:80", Some(&auth));
+        assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+        assert!(gate.boundary());
+        gate.stop();
+    }
+
+    #[test]
+    fn a_connect_without_the_secret_is_refused_quietly() {
+        let (gate, port) = Gate::start(Arc::new(Silent), Cancel::default()).unwrap();
+        let answer = connect_request(port, "api.anthropic.com:443", None);
+        assert!(answer.starts_with("HTTP/1.1 407"), "{answer}");
+        assert!(!gate.boundary());
+        gate.stop();
     }
 }
