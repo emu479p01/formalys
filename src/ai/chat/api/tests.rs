@@ -373,7 +373,7 @@ fn garbage_is_an_error_not_a_panic() {
         serve(stream("\u{0}\u{ff} not events at all")),
         user(),
     );
-    assert_eq!(result.unwrap_err(), Failure::Other);
+    assert_eq!(result.unwrap_err(), Failure::Unavailable);
     let (result, _) = run(
         ApiKind::OpenAiCompatible,
         serve(stream("data: {oops\n\n")),
@@ -577,7 +577,7 @@ fn chat_completions_errors_and_missing_finish_fail() {
         "[DONE]",
     ]);
     let (result, _) = run(ApiKind::OpenAiCompatible, serve(stream(&body)), user());
-    assert_eq!(result.unwrap_err(), Failure::Other);
+    assert_eq!(result.unwrap_err(), Failure::Unavailable);
 }
 
 #[test]
@@ -712,4 +712,168 @@ fn an_openai_compatible_address_is_required() {
         })
         .is_err()
     );
+}
+
+/// Like `serve`, but a silent reply reports whether the client closed the connection.
+fn serve_observed(response: Option<Vec<u8>>) -> (String, std::sync::mpsc::Receiver<bool>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (closed_tx, closed_rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let Ok((mut socket, _)) = listener.accept() else {
+            return;
+        };
+        read_request(&mut socket);
+        match response {
+            Some(bytes) => {
+                let _ = socket.write_all(&bytes);
+            }
+            None => {
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(10)))
+                    .unwrap();
+                let mut buffer = [0u8; 64];
+                let closed = loop {
+                    match socket.read(&mut buffer) {
+                        Ok(0) => break true,
+                        Ok(_) => continue,
+                        Err(error) => {
+                            break !matches!(
+                                error.kind(),
+                                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                            );
+                        }
+                    }
+                };
+                let _ = closed_tx.send(closed);
+            }
+        }
+    });
+    (format!("http://{address}"), closed_rx)
+}
+
+#[test]
+fn cancel_while_silent_returns_fast_and_the_server_sees_the_close() {
+    let (base, closed) = serve_observed(None);
+    let cancel = Cancel::default();
+    let trigger = cancel.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(200));
+        trigger.cancel();
+    });
+    let model = model_for(ApiKind::Anthropic, base);
+    let started = std::time::Instant::now();
+    let result = model.call(&turn(user()), &cancel, &mut |_| {});
+    assert_eq!(result.unwrap_err(), Failure::Cancelled);
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert_eq!(closed.recv_timeout(Duration::from_secs(2)), Ok(true));
+}
+
+#[test]
+fn no_request_is_sent_after_an_early_cancel() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let cancel = Cancel::default();
+    cancel.cancel();
+    let model = model_for(ApiKind::OpenAi, base);
+    let result = model.call(&turn(user()), &cancel, &mut |_| {});
+    assert_eq!(result.unwrap_err(), Failure::Cancelled);
+    listener.set_nonblocking(true).unwrap();
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+fn an_anthropic_stream_cut_before_message_stop_is_unavailable() {
+    let body = named(&[
+        ANTHROPIC_START,
+        (
+            "content_block_start",
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#,
+        ),
+        (
+            "content_block_delta",
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Half"}}"#,
+        ),
+    ]);
+    let (result, streamed) = run(ApiKind::Anthropic, serve(stream(&body)), user());
+    assert_eq!(result.unwrap_err(), Failure::Unavailable);
+    assert_eq!(streamed, "Half");
+}
+
+#[test]
+fn a_tool_block_without_its_stop_is_a_broken_stream() {
+    let mut events: Vec<(&str, String)> = vec![
+        ("content_block_start", r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_a","name":"inspect","input":{}}}"#.into()),
+        ("content_block_delta", r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}}"#.into()),
+    ];
+    events.extend(anthropic_end("tool_use", 9));
+    let (result, _) = run(ApiKind::Anthropic, serve(anthropic_body(events)), user());
+    assert_eq!(result.unwrap_err(), Failure::Other);
+}
+
+#[test]
+fn an_unfinished_call_at_a_token_cut_is_dropped_even_with_valid_json() {
+    let mut events: Vec<(&str, String)> = vec![
+        ("content_block_start", r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_a","name":"inspect","input":{}}}"#.into()),
+        ("content_block_delta", r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}}"#.into()),
+    ];
+    events.extend(anthropic_end("max_tokens", 256));
+    let (result, _) = run(ApiKind::Anthropic, serve(anthropic_body(events)), user());
+    assert!(result.unwrap().calls.is_empty());
+}
+
+#[test]
+fn a_completed_call_with_no_arguments_gets_an_empty_object() {
+    let mut events = anthropic_tool(0, "toolu_a", "inspect", &[]);
+    events.extend(anthropic_end("tool_use", 5));
+    let (result, _) = run(ApiKind::Anthropic, serve(anthropic_body(events)), user());
+    let calls = result.unwrap().calls;
+    assert_eq!(calls[0].arguments, json!({}));
+}
+
+#[test]
+fn a_responses_stream_without_completion_is_unavailable() {
+    let body = named(&[(
+        "response.output_text.delta",
+        r#"{"type":"response.output_text.delta","output_index":0,"delta":"Half"}"#,
+    )]);
+    let (result, _) = run(ApiKind::OpenAi, serve(stream(&body)), user());
+    assert_eq!(result.unwrap_err(), Failure::Unavailable);
+}
+
+#[test]
+fn a_responses_call_without_its_done_event_is_not_completed() {
+    let body = named(&[
+        (
+            "response.output_item.added",
+            r#"{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_a","name":"inspect","arguments":""}}"#,
+        ),
+        (
+            "response.function_call_arguments.delta",
+            r#"{"type":"response.function_call_arguments.delta","item_id":"fc_1","output_index":0,"delta":"{}"}"#,
+        ),
+        (
+            "response.completed",
+            r#"{"type":"response.completed","response":{"id":"resp_1","status":"completed","usage":{"input_tokens":1,"output_tokens":1}}}"#,
+        ),
+    ]);
+    let (result, _) = run(ApiKind::OpenAi, serve(stream(&body)), user());
+    assert_eq!(result.unwrap_err(), Failure::Other);
+}
+
+#[test]
+fn chat_finish_without_a_usage_trailer_estimates_usage() {
+    let body = data(&[
+        r#"{"choices":[{"index":0,"delta":{"content":"Hello there friend"},"finish_reason":null}]}"#,
+        r#"{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#,
+    ]);
+    let (result, _) = run(ApiKind::OpenAiCompatible, serve(stream(&body)), user());
+    let reply = result.unwrap();
+    assert_eq!(reply.text, "Hello there friend");
+    assert_eq!(reply.usage.output_tokens, 18 / 4);
+    assert!(reply.usage.input_tokens > 0);
 }

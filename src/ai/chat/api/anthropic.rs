@@ -21,6 +21,8 @@ enum Block {
         id: String,
         name: String,
         args: String,
+        /// Set by the provider's `content_block_stop`.
+        done: bool,
     },
     /// A thinking block as the API sent it, signature included, for the next call.
     Thinking(Value),
@@ -61,6 +63,7 @@ impl Dialect for Messages {
             "message_start" => self.usage(&data["message"]["usage"]),
             "content_block_start" => self.start(data, on_text),
             "content_block_delta" => self.delta(data, on_text),
+            "content_block_stop" => self.stop_block(data),
             "message_delta" => {
                 self.stop = data["delta"]["stop_reason"].as_str().map(str::to_owned);
                 self.usage(&data["usage"]);
@@ -77,9 +80,9 @@ impl Dialect for Messages {
         Ok(Flow::Continue)
     }
 
-    fn finish(&mut self) -> Result<Reply, Failure> {
+    fn finish(&mut self, _sent: usize) -> Result<Reply, Failure> {
         if !self.done {
-            return Err(Failure::Other);
+            return Err(Failure::Unavailable);
         }
         let cut = match self.stop.as_deref() {
             Some("end_turn" | "stop_sequence" | "tool_use") => false,
@@ -93,19 +96,27 @@ impl Dialect for Messages {
         for block in std::mem::take(&mut self.blocks).into_values() {
             match block {
                 Block::Text(part) => text.push_str(&part),
-                Block::Call { id, name, args } => match parse_arguments(&args) {
-                    Some(arguments) => calls.push(ToolCall {
+                Block::Call {
+                    id,
+                    name,
+                    args,
+                    done,
+                } => {
+                    let parsed = parse_arguments(&args);
+                    if !done && !cut {
+                        return Err(Failure::Other);
+                    }
+                    // At a token cut-off only a finished call with whole arguments is kept.
+                    if cut && (!done || parsed.is_none()) {
+                        continue;
+                    }
+                    let arguments = parsed.unwrap_or_else(|| json!({}));
+                    calls.push(ToolCall {
                         id,
                         name,
                         arguments,
-                    }),
-                    None if cut => {}
-                    None => calls.push(ToolCall {
-                        id,
-                        name,
-                        arguments: json!({}),
-                    }),
-                },
+                    });
+                }
                 Block::Thinking(block) => opaque.push(block),
             }
         }
@@ -153,6 +164,7 @@ impl Messages {
                 id: block["id"].as_str().unwrap_or("").to_owned(),
                 name: block["name"].as_str().unwrap_or("").to_owned(),
                 args: String::new(),
+                done: false,
             },
             Some("thinking") => {
                 Block::Thinking(json!({"type": "thinking", "thinking": "", "signature": ""}))
@@ -161,6 +173,13 @@ impl Messages {
             _ => return,
         };
         self.blocks.insert(index, started);
+    }
+
+    fn stop_block(&mut self, data: &Value) {
+        let index = data["index"].as_u64().unwrap_or(0);
+        if let Some(Block::Call { done, .. }) = self.blocks.get_mut(&index) {
+            *done = true;
+        }
     }
 
     fn delta(&mut self, data: &Value, on_text: &mut dyn FnMut(&str)) {

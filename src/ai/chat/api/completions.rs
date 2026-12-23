@@ -9,7 +9,7 @@ pub(super) struct Completions {
     text: String,
     calls: BTreeMap<u64, Call>,
     finish: Option<String>,
-    usage: Usage,
+    usage: Option<Usage>,
 }
 
 #[derive(Default)]
@@ -85,43 +85,48 @@ impl Dialect for Completions {
             self.finish = Some(reason.to_owned());
         }
         if data["usage"].is_object() {
-            self.usage = usage(&data["usage"]);
+            self.usage = Some(usage(&data["usage"]));
         }
         Ok(Flow::Continue)
     }
 
-    fn finish(&mut self) -> Result<Reply, Failure> {
-        let cut = match self.finish.take().ok_or(Failure::Other)?.as_str() {
+    fn finish(&mut self, sent: usize) -> Result<Reply, Failure> {
+        // A stream without a finish reason ended early.
+        let reason = self.finish.take().ok_or(Failure::Unavailable)?;
+        let cut = match reason.as_str() {
             "stop" | "tool_calls" | "function_call" => false,
             "length" => true,
             "content_filter" => return Err(Failure::Refused),
             _ => return Err(Failure::Other),
         };
-        let mut calls = Vec::new();
-        for (index, call) in std::mem::take(&mut self.calls) {
-            let id = if call.id.is_empty() {
-                format!("call_{index}")
-            } else {
-                call.id
-            };
-            match parse_arguments(&call.args) {
-                Some(arguments) => calls.push(ToolCall {
-                    id,
+        let text = std::mem::take(&mut self.text);
+        let raw = std::mem::take(&mut self.calls);
+        // Compatible servers often send no usage trailer. Estimate it from sizes instead.
+        let written = text.len() + raw.values().map(|call| call.args.len()).sum::<usize>();
+        let usage = self.usage.take().unwrap_or(Usage {
+            input_tokens: (sent / 4) as u64,
+            output_tokens: (written / 4) as u64,
+        });
+        // Chat Completions marks no single call as finished, so a cut-off keeps none.
+        let calls = if cut {
+            Vec::new()
+        } else {
+            raw.into_iter()
+                .map(|(index, call)| ToolCall {
+                    id: if call.id.is_empty() {
+                        format!("call_{index}")
+                    } else {
+                        call.id
+                    },
                     name: call.name,
-                    arguments,
-                }),
-                None if cut => {}
-                None => calls.push(ToolCall {
-                    id,
-                    name: call.name,
-                    arguments: json!({}),
-                }),
-            }
-        }
+                    arguments: parse_arguments(&call.args).unwrap_or_else(|| json!({})),
+                })
+                .collect()
+        };
         Ok(Reply {
-            text: std::mem::take(&mut self.text),
+            text,
             calls,
-            usage: self.usage,
+            usage,
             opaque: None,
         })
     }

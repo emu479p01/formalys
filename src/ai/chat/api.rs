@@ -48,7 +48,8 @@ pub(super) trait Dialect: Send {
     fn headers(&self, secret: Option<&str>) -> Result<Vec<(&'static str, String)>, Failure>;
     fn body(&self, turn: &Turn) -> Value;
     fn event(&mut self, data: &Value, on_text: &mut dyn FnMut(&str)) -> Result<Flow, Failure>;
-    fn finish(&mut self) -> Result<Reply, Failure>;
+    /// Called once the stream has ended. `sent` is the request size in bytes.
+    fn finish(&mut self, sent: usize) -> Result<Reply, Failure>;
 }
 
 /// Holds the key. It has no Debug, so a key can never be printed through it.

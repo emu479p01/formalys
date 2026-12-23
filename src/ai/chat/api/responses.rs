@@ -19,6 +19,8 @@ struct Call {
     call_id: String,
     name: String,
     args: String,
+    /// Set by the provider's `output_item.done` with a completed status.
+    done: bool,
 }
 
 enum Outcome {
@@ -102,8 +104,8 @@ impl Dialect for Responses {
         Ok(Flow::Continue)
     }
 
-    fn finish(&mut self) -> Result<Reply, Failure> {
-        let outcome = self.outcome.take().ok_or(Failure::Other)?;
+    fn finish(&mut self, _sent: usize) -> Result<Reply, Failure> {
+        let outcome = self.outcome.take().ok_or(Failure::Unavailable)?;
         if self.refused {
             return Err(Failure::Refused);
         }
@@ -117,19 +119,18 @@ impl Dialect for Responses {
         };
         let mut calls = Vec::new();
         for call in std::mem::take(&mut self.calls).into_values() {
-            match parse_arguments(&call.args) {
-                Some(arguments) => calls.push(ToolCall {
-                    id: call.call_id,
-                    name: call.name,
-                    arguments,
-                }),
-                None if cut => {}
-                None => calls.push(ToolCall {
-                    id: call.call_id,
-                    name: call.name,
-                    arguments: json!({}),
-                }),
+            let parsed = parse_arguments(&call.args);
+            if !call.done && !cut {
+                return Err(Failure::Other);
             }
+            if cut && (!call.done || parsed.is_none()) {
+                continue;
+            }
+            calls.push(ToolCall {
+                id: call.call_id,
+                name: call.name,
+                arguments: parsed.unwrap_or_else(|| json!({})),
+            });
         }
         Ok(Reply {
             text: std::mem::take(&mut self.text),
@@ -162,6 +163,7 @@ impl Responses {
                 if !finished.args.is_empty() {
                     call.args = finished.args;
                 }
+                call.done = item["status"].as_str().unwrap_or("completed") == "completed";
             }
             Some("message") => self.message_done(item, on_text),
             _ => {}
@@ -189,6 +191,7 @@ fn call(item: &Value) -> Call {
         call_id: item["call_id"].as_str().unwrap_or("").to_owned(),
         name: item["name"].as_str().unwrap_or("").to_owned(),
         args: item["arguments"].as_str().unwrap_or("").to_owned(),
+        done: false,
     }
 }
 
