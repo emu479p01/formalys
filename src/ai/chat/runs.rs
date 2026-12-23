@@ -80,6 +80,8 @@ pub(crate) struct Live {
     pub deadline: Instant,
     pub started_at: i64,
     pub cancel: Cancel,
+    /// Set when the run's listener closes: no tool call starts after it.
+    closed: std::sync::atomic::AtomicBool,
     progress: Mutex<Progress>,
 }
 
@@ -128,6 +130,7 @@ impl Live {
             deadline,
             started_at: now(),
             cancel: Cancel::default(),
+            closed: std::sync::atomic::AtomicBool::new(false),
             progress: Mutex::new(Progress::default()),
         }
     }
@@ -150,6 +153,15 @@ impl Live {
 
     pub(crate) fn take_text(&self) -> String {
         std::mem::take(&mut locked(&self.progress).text)
+    }
+
+    /// Closes tool admission for this run. Only ever set, never cleared.
+    pub(crate) fn close(&self) {
+        self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// The reason the run has ended, or the reason it must end.
