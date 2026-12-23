@@ -537,30 +537,15 @@ def install_mock_routes(page, state):
     page.route("**/api/**", handle)
 
 
-# TEST-ONLY WORKAROUND (remove when fixed): the embedded UI table in
-# src/http/routes/ui.rs does not list these two modules, so the real server
-# answers 404 and the whole UI stays on "Loading". Serve them from web/ instead.
-# Product fault recorded in the 1.2.0-tester report. The probe in run_real_suite
-# still records it as a failure, so the workaround does not hide it.
+# The two modules the real server must serve itself (probed in run_real_suite).
 UNEMBEDDED_UI_MODULES = ("designer/aiChat.js", "settings/ai.js")
 
 
-def serve_unembedded_ui_modules(context):
-    for name in UNEMBEDDED_UI_MODULES:
-        context.route(f"**/ui/{name}", unembedded_handler(WEB_DIR / name))
-
-
 def probe_unembedded_ui_modules(page, origin):
-    """Fails while the server does not serve the modules itself (product fault)."""
+    """The real server must serve these modules itself."""
     for name in UNEMBEDDED_UI_MODULES:
         status = page.request.get(f"{origin}/ui/{name}", ignore_https_errors=True).status
-        check(status == 200, f"FAULT ui: /ui/{name} answers {status} on the real server (not embedded)")
-
-
-def unembedded_handler(path: Path):
-    def fulfill(route):
-        route.fulfill(path=str(path), content_type="text/javascript")
-    return fulfill
+        check(status == 200, f"ui: /ui/{name} answers {status} on the real server (not embedded)")
 
 
 def run_mock_suite():
@@ -782,7 +767,6 @@ def run_real_suite():
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
             ctx = browser.new_context(viewport=DESKTOP, ignore_https_errors=True)
-            serve_unembedded_ui_modules(ctx)
             page = ctx.new_page()
             probe_unembedded_ui_modules(page, origin)
             login_owner(page, origin)
@@ -842,7 +826,6 @@ def create_person(owner, origin):
 
 def sign_in_person(browser, origin, who):
     ctx = browser.new_context(viewport=DESKTOP, ignore_https_errors=True)
-    serve_unembedded_ui_modules(ctx)
     page = ctx.new_page()
     real_errors(page, who)
     page.goto(f"{origin}/login")
