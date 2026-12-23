@@ -160,13 +160,12 @@ export function mountInstanceSection(container, { state, onSignedOut, endingSess
           try {
             const email = targetEmailInput.value.trim();
             // Matches P1 TransferBody { email } with deny_unknown_fields + fresh_sign_in (P10 #3)
-            await endingSession(async () => {
-              await runWithReauth(ownerEmail, () =>
-                api.post('/api/owner/transfer', { email }),
-              );
+            // Not around the sign-in prompt: an expiry while it waits must still clear the page.
+            await runWithReauth(ownerEmail, () => endingSession(async () => {
+              await api.post('/api/owner/transfer', { email });
               notify('success', t('ui.settings.instance.transferDone'));
               await onSignedOut();
-            });
+            }));
           } catch (err) {
             errBox.appendChild(renderBanner({ type: 'error', text: err instanceof ApiError ? err.message : String(err) }));
             syncEnabled();

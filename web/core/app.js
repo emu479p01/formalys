@@ -179,6 +179,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
     recheckInFlight = true;
     try {
       const me = await api.get('/api/me', { notifyUnauthorized: false });
+      if (!state.user) return;
       const afterKey = accountIdentityKey(me);
       if (beforeKey && afterKey !== beforeKey) {
         // Identity switched (e.g. Cloudflare Access user change) -> wipe workspace immediately (P10 #16)
@@ -186,7 +187,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
       }
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
-        await handleExpiredSession();
+        await handleUnauthorized();
       }
     } finally {
       recheckInFlight = false;
@@ -233,8 +234,9 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
     renderCurrent();
   }
 
-  async function handleSignOut() {
-    if (state.scoped.hasDirty()) {
+  async function handleSignOut({ sessionEnded = false } = {}) {
+    // Nothing can be saved any more once the server has ended the session.
+    if (!sessionEnded && state.scoped.hasDirty()) {
       const leave = await confirmDialog({
         title: t('ui.dirty.title'),
         message: t('ui.dirty.message'),
@@ -288,7 +290,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
     }
   }
 
-  setUnauthorizedHandler(async () => {
+  async function handleUnauthorized() {
     if (signingOut) {
       missedExpiry = true;
       return;
@@ -296,7 +298,9 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
     // A late answer to a request sent before signing out.
     if (!state.user) return;
     await handleExpiredSession();
-  });
+  }
+
+  setUnauthorizedHandler(handleUnauthorized);
 
   async function onSignedIn(rawRedirect) {
     await refreshSetupStatus();
@@ -596,7 +600,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
         renderCurrent();
       },
       refreshSetupStatus,
-      onSignedOut: () => handleSignOut(),
+      onSignedOut: () => handleSignOut({ sessionEnded: true }),
       endingSession,
     };
 

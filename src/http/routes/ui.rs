@@ -604,7 +604,7 @@ mod tests {
     }
 
     #[test]
-    fn every_web_script_and_stylesheet_is_embedded() {
+    fn every_web_file_is_embedded() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("web");
         let listed: HashSet<&str> = ASSETS.iter().map(|a| a.path).collect();
         let mut dirs = vec![root.clone()];
@@ -616,15 +616,12 @@ mod tests {
                     dirs.push(path);
                     continue;
                 }
-                let served = path
-                    .extension()
-                    .is_some_and(|extension| extension == "js" || extension == "css");
                 let name = path
                     .strip_prefix(&root)
                     .unwrap()
                     .to_string_lossy()
                     .into_owned();
-                if served && !listed.contains(name.as_str()) {
+                if name != "shell.html" && !listed.contains(name.as_str()) {
                     missing.push(name);
                 }
             }
