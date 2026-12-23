@@ -134,6 +134,11 @@ fn state_registry(
         .map_err(|_| ApiError::forbidden())
 }
 
+/// True when the app exists in this instance's registry.
+pub(crate) fn app_exists(state: &AppState, db: &Connection, app: &str) -> bool {
+    state_registry(state, db).is_ok_and(|registry| registry.app(app).is_some())
+}
+
 async fn session_work<T: Send + 'static>(
     state: &AppState,
     mut caller: Caller,
@@ -564,7 +569,7 @@ fn stage(
         executable_changes: meta::executable_changes(&stored, &preview.candidate_artifacts),
         public: preview,
     };
-    let value = proposals::create(db, token.account_id, token.id, &change_set, &record)?;
+    let value = proposals::create(db, token.account_id, token.source, &change_set, &record)?;
     Ok((StatusCode::CREATED, value))
 }
 
@@ -692,6 +697,7 @@ async fn list_proposals(
                 };
                 data.push(json!({
                     "id": proposal.id,
+                    "conversationId": proposal.conversation.filter(|(_, author)| *author == caller.account_id).map(|(id, _)| id),
                     "tokenName": proposal.token_name,
                     "createdBy": proposal.created_by,
                     "status": proposal.status,
@@ -1033,7 +1039,7 @@ async fn mcp_post(
     response
 }
 
-fn call_tool(
+pub(crate) fn call_tool(
     state: &AppState,
     db: &Connection,
     token: &Bearer,
