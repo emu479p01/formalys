@@ -111,6 +111,23 @@ fn referring(db: &Connection) -> BTreeSet<(String, String)> {
 /// entry here and fails the test until deletion is known to handle it.
 const ROWS: &[(&str, &str, &str)] = &[
     (
+        "FW_AiToken",
+        "account_id",
+        "INSERT INTO FW_AiToken(id, account_id, name, token_hash, apps_json, scopes_json, expires_at, created_at) VALUES(2,2,'t',randomblob(32),'[]','[]',9999999999,1)",
+    ),
+    (
+        "FW_AiProposal",
+        "account_id",
+        "INSERT INTO FW_AiProposal(token_id, account_id, change_set_json, preview_json, status, created_at) VALUES(2,2,'{}','{}','pending',1)",
+    ),
+    // Somebody else's proposal, reviewed by account 2: it stays without the name.
+    (
+        "FW_AiProposal",
+        "reviewed_by",
+        "INSERT INTO FW_AiToken(id, account_id, name, token_hash, apps_json, scopes_json, expires_at, created_at) VALUES(1,1,'t',randomblob(32),'[]','[]',9999999999,1);
+         INSERT INTO FW_AiProposal(token_id, account_id, change_set_json, preview_json, status, created_at, reviewed_by) VALUES(1,1,'{}','{}','approved',1,2)",
+    ),
+    (
         "FW_AppAccess",
         "account_id",
         "INSERT INTO FW_AppAccess(account_id, app, can_open, can_customize) VALUES(2,'a',1,0)",
@@ -187,7 +204,7 @@ const OWNER_ONLY: &str = "FW_InstanceOwner";
 
 fn seed_all(db: &Connection) {
     for (_, _, sql) in ROWS {
-        db.execute(sql, []).unwrap();
+        db.execute_batch(sql).unwrap();
     }
 }
 
@@ -223,6 +240,7 @@ async fn deleting_an_account_clears_every_table_that_refers_to_it() {
         let sql = format!("SELECT count(*) FROM {table} WHERE {column}=2");
         assert_eq!(h.count(&sql), 0, "{table}.{column}");
     }
+    assert_eq!(h.count("SELECT count(*) FROM FW_AiProposal"), 1);
     assert_eq!(
         h.count("SELECT count(*) FROM FW_AuthAudit WHERE account_id=2"),
         1

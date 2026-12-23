@@ -175,6 +175,11 @@ const ASSETS: &[Asset] = &[
         body: include_bytes!("../../../web/settings/updates.js"),
     },
     Asset {
+        path: "settings/aiTools.js",
+        content_type: JS,
+        body: include_bytes!("../../../web/settings/aiTools.js"),
+    },
+    Asset {
         path: "settings/users.js",
         content_type: JS,
         body: include_bytes!("../../../web/settings/users.js"),
@@ -218,6 +223,11 @@ const ASSETS: &[Asset] = &[
         path: "designer/wizard.js",
         content_type: JS,
         body: include_bytes!("../../../web/designer/wizard.js"),
+    },
+    Asset {
+        path: "designer/aiProposals.js",
+        content_type: JS,
+        body: include_bytes!("../../../web/designer/aiProposals.js"),
     },
     Asset {
         path: "designer/packages.js",
@@ -591,6 +601,32 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn every_web_file_is_embedded() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("web");
+        let listed: HashSet<&str> = ASSETS.iter().map(|a| a.path).collect();
+        let mut dirs = vec![root.clone()];
+        let mut missing = Vec::new();
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                    continue;
+                }
+                let name = path
+                    .strip_prefix(&root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
+                if name != "shell.html" && !listed.contains(name.as_str()) {
+                    missing.push(name);
+                }
+            }
+        }
+        assert!(missing.is_empty(), "not listed in ASSETS: {missing:?}");
     }
 
     fn resolve_relative(base_dir: &str, spec: &str) -> String {

@@ -25,10 +25,12 @@ mod store;
 mod types;
 mod validate;
 
+pub(crate) use changeset::validate_change_set_operations;
 pub use changeset::{
     ArtifactDiff, ChangeSet, ChangeSetPreview, SchemaEffect, metadata_revision, placed,
     preview_change_set, preview_change_set_scoped, scoped_revision,
 };
+pub(crate) use executable::executable_changes;
 pub use executable::{executable_diff, owner_only_diff, security_diff};
 pub use license::{assert_app_writable, blocked_apps};
 pub use locale::{LocaleResolver, locale_chain, normalize_locale, translation_diagnostics};

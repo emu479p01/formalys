@@ -1391,3 +1391,54 @@ async fn non_owner_registry_errors_never_name_a_hidden_app() {
     );
     assert!(!member_body.to_string().contains("'hr'"), "{member_body}");
 }
+
+#[tokio::test]
+async fn legacy_assignments_can_only_be_saved_for_the_account_that_holds_them() {
+    let h = harness();
+    let db = rusqlite::Connection::open(h.dir.join("web.db")).unwrap();
+    db.execute_batch(
+        "INSERT INTO FW_Account(id,email,display_name) VALUES
+            (2,'member@example.test','Member'),(3,'other@example.test','Other');
+         INSERT INTO FW_UserRole(account_id,role) VALUES(2,'LegacyRole'),(2,'gone:admin');
+         INSERT INTO FW_AppAccess(account_id,app,can_open,can_customize) VALUES(2,'gone',1,1);",
+    )
+    .unwrap();
+    let roles = json!(["LegacyRole", "gone:admin"]);
+    let access = json!([{"appName":"gone","canOpen":true,"canCustomize":true}]);
+    let (status, response) = send(
+        &h.app,
+        "PATCH",
+        "/api/system/security/users/2",
+        Some(owner()),
+        Some(json!({"displayName":"Updated","roles":roles,"appAccess":access})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    assert_eq!(response["roles"], roles);
+    assert_eq!(response["appAccess"], access);
+    assert_eq!(response["displayName"], "Updated");
+    for body in [json!({"roles":roles}), json!({"appAccess":access})] {
+        let (status, response) = send(
+            &h.app,
+            "PATCH",
+            "/api/system/security/users/3",
+            Some(owner()),
+            Some(body),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
+    }
+    assert!(!formalys::access::app_grant(&db, 2, "gone", false).open);
+    assert!(!formalys::access::has_any_customize(&db, 2, false));
+    let (status, response) = send(
+        &h.app,
+        "PATCH",
+        "/api/system/security/users/2",
+        Some(owner()),
+        Some(json!({"roles":[],"appAccess":[]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    assert_eq!(response["roles"], json!([]));
+    assert_eq!(response["appAccess"], json!([]));
+}

@@ -15,6 +15,16 @@ const BASELINE: [&str; 10] = [
     include_str!("80_integrations.sql"),
     include_str!("90_system.sql"),
 ];
+fn install_ai_tables(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(include_str!("95_ai.sql"))
+}
+
+pub(crate) fn ensure_additions(db: &mut Connection) -> rusqlite::Result<()> {
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    install_ai_tables(&tx)?;
+    tx.commit()
+}
+
 pub struct Instance<'a> {
     pub name: &'a str,
     pub environment: &'a str,
@@ -77,6 +87,7 @@ pub fn initialize(
         "INSERT INTO web_identity VALUES(1,?,?,?)",
         params![instance.name, instance.environment, instance.origin],
     )?;
+    install_ai_tables(&tx)?;
     provision(&tx)?;
     tx.pragma_update(None, "user_version", VERSION)?;
     tx.commit()?;

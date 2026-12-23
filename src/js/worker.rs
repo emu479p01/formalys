@@ -93,7 +93,43 @@ fn program(registry: &Registry) -> Result<Program, ScriptError> {
     Ok(program)
 }
 
-pub(crate) fn load(registry: &Registry, action: bool) -> Result<Option<WorkerLease>, ScriptError> {
+/// What one worker request may hold while it runs. The budget is the wall-clock
+/// limit of that request, and it follows from whether the request holds the
+/// database write lock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Budget {
+    /// Record hooks and publication checks. They run inside the caller's own
+    /// write transaction, so they get the short limit.
+    Hook,
+    /// A function that does not call outside services. The worker runs it inside
+    /// one transaction from start to finish, so it holds the write lock for the
+    /// whole call. A long call would block every other writer, so the limit is short.
+    Transaction,
+    /// An async function. It starts outside any transaction and may call outside
+    /// services, which can take most of a minute, so it gets the long limit. The
+    /// worker refuses services while a transaction it opened is open.
+    Async,
+}
+
+impl Budget {
+    pub(crate) const fn wall_ms(self) -> u64 {
+        match self {
+            Self::Hook => 5_000,
+            Self::Transaction => 10_000,
+            Self::Async => 65_000,
+        }
+    }
+
+    /// Action budgets draw from the action slots, not the lifecycle slot.
+    fn is_action(self) -> bool {
+        self != Self::Hook
+    }
+}
+
+pub(crate) fn load(
+    registry: &Registry,
+    budget: Budget,
+) -> Result<Option<WorkerLease>, ScriptError> {
     let program = program(registry)?;
     if !program
         .scripts
@@ -107,14 +143,14 @@ pub(crate) fn load(registry: &Registry, action: bool) -> Result<Option<WorkerLea
     {
         return Ok(None);
     }
-    let slot = Slot::acquire(action)?;
+    let slot = Slot::acquire(budget.is_action())?;
     let command = WorkerCommand {
         program: worker_program()?,
         args: vec!["--js-worker".into()],
         time_zone: None,
     };
     let limits = Limits {
-        wall_ms: if action { 65_000 } else { 5_000 },
+        wall_ms: budget.wall_ms(),
         ..Limits::default()
     };
     let (worker, errors) = Worker::spawn(&command, &program, limits).map_err(|_| load_failed())?;
@@ -130,7 +166,7 @@ pub(crate) fn load(registry: &Registry, action: bool) -> Result<Option<WorkerLea
 /// Refuses a publication whose script code does not load. The message names
 /// the artifact and the line, as the script loader reports it.
 pub(crate) fn validate_publication(registry: &Registry) -> Result<(), String> {
-    load(registry, false)
+    load(registry, Budget::Hook)
         .map(drop)
         .map_err(|error| error.message)
 }
@@ -158,4 +194,18 @@ fn worker_program() -> Result<PathBuf, ScriptError> {
 
 fn load_failed() -> ScriptError {
     ScriptError::new("ScriptLoadError", "The script program could not be loaded")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Budget;
+
+    #[test]
+    fn only_a_call_outside_a_transaction_gets_the_long_budget() {
+        assert_eq!(Budget::Async.wall_ms(), 65_000);
+        assert_eq!(Budget::Transaction.wall_ms(), 10_000);
+        assert_eq!(Budget::Hook.wall_ms(), 5_000);
+        assert!(Budget::Transaction.is_action() && Budget::Async.is_action());
+        assert!(!Budget::Hook.is_action());
+    }
 }

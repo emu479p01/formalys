@@ -670,7 +670,7 @@ export function mountFormPage(container, context) {
         text: a.label || target,
       });
     })),
-    !isNew
+    !isNew && table?.allowed?.delete !== false
       ? el('button', {
           type: 'button',
           className: 'btn btn-quiet btn-sm',
