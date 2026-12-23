@@ -122,6 +122,7 @@ fn evaluate(home: &Path, launcher: &Path) -> Readiness {
             "installed": installed,
             "version": version,
             "supported": supported,
+            "landlockAbi": abi.unwrap_or(0),
             "signedIn": null,
             "checks": checks.iter().map(|check| json!({"id": check.id, "ok": check.ok, "detailCode": check.detail})).collect::<Vec<_>>(),
             "ready": ready,
