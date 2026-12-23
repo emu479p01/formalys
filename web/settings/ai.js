@@ -636,7 +636,7 @@ export function mountAiSettingsSection(container, { state, notify }) {
       type: 'number',
       min: '1',
       max: '3650',
-      className: 'input',
+      className: 'input ai-retention-input',
       value: String(settings.retentionDays ?? 30),
       'data-testid': 'ai-retention-days',
     });
