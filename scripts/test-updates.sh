@@ -512,6 +512,11 @@ export FORMALYS_PASSWORD_FILE="$password_file"
 
 compose_start
 (cd -- "$compose_pkg" && ./entrypoint.sh update-fetch --file "$baseline_bundle") >/dev/null
+[[ $(browser_login) == 200 ]] || p2_die "Compose-layout sign-in before the grant failed"
+p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" -b "$work/cookies" -o "$work/no-grant.json" \
+  "$FORMALYS_ORIGIN/api/updates"
+grep -q '"updates_not_granted"' "$work/no-grant.json" || p2_die "the missing browser grant is not explained"
+p2_pass "the owner is told that browser updates are not allowed yet"
 (cd -- "$compose_pkg" && ./entrypoint.sh update-operator grant) >/dev/null
 (cd -- "$compose_pkg" && ./entrypoint.sh update-fetch --file "$bundle") >/dev/null
 compose_stop

@@ -162,5 +162,5 @@ Stop the service before applying a staged update or rolling back.
 An operator with shell access can also install a trusted local kit without a
 signature, run `versions` from that kit to stage it, then select it with
 `update-apply`. Browser updates and rollbacks require a signed release.
-After ownership is transferred, run `./formalys-home update-operator grant`
-on the host to grant browser update access to the new owner.
+To allow browser updates, run `./formalys-home update-operator grant` once on
+the host. Run it again after ownership is transferred.
