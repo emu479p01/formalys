@@ -399,10 +399,14 @@ export function mountUpdatesSection(container, { notify }) {
       id,
       isStopped: stopped,
       onRestarting: () => {
+        if (live.restarting) return;
         live.restarting = true;
         renderProgress();
       },
       onStatus: (data) => {
+        const same = !live.restarting && JSON.stringify(data) === JSON.stringify(statusData);
+        // An unchanged answer must not redraw: it would move focus and repeat the announcement.
+        if (same && live.job) return;
         statusData = data;
         live.restarting = false;
         live.job = data?.job ?? null;
