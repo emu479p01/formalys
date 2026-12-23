@@ -5,7 +5,10 @@ mod chat;
 
 use axum::http::StatusCode;
 use chat::*;
+use formalys::access::Environment;
+use rusqlite::params;
 use serde_json::{Value, json};
+use std::time::Duration;
 
 fn ids(list: &Value) -> Vec<i64> {
     list["data"]
@@ -457,7 +460,9 @@ async fn the_daily_token_limit_stops_new_runs() {
             "PATCH",
             &format!("/api/ai/connections/{connection}"),
             Some(OWNER),
-            json!({"dailyTokensPerson":1000}),
+            // A call may hold its output limit (8192 tokens) before it runs, so the limit
+            // must cover one call; the first call then reports its large usage.
+            json!({"dailyTokensPerson":20000}),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -709,4 +714,392 @@ async fn an_unavailable_connection_cannot_start_a_conversation() {
         .await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["code"], "connection_unavailable");
+}
+
+fn tool_rows(h: &Harness, conversation: i64) -> i64 {
+    h.db()
+        .query_row(
+            "SELECT count(*) FROM FW_AiMessage WHERE conversation_id=?1 AND role='tool'",
+            [conversation],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+/// A member who loses customize on one app keeps nothing of its runs or conversations, even
+/// with customize on another app. Writes to the lost app do not reach the connection either.
+#[tokio::test]
+async fn losing_an_app_closes_its_runs_and_conversations_to_the_member() {
+    let h = Harness::new();
+    let connection = h.fake_connection().await;
+    h.consent(AUTHOR, connection).await;
+    let conversation = h.conversation(AUTHOR, "sales", connection).await;
+    let run = h.send(AUTHOR, conversation, "[wait] hold").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    h.db()
+        .execute_batch(
+            "UPDATE FW_AppAccess SET can_customize=0 WHERE account_id=2 AND app='sales';
+             INSERT INTO FW_AppAccess(account_id,app,can_open,can_customize) VALUES(2,'stock',0,1);",
+        )
+        .unwrap();
+    let (status, _) = h
+        .call(
+            "GET",
+            &format!("/api/ai/runs/{run}?after=0"),
+            Some(AUTHOR),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = h
+        .call(
+            "POST",
+            &format!("/api/ai/runs/{run}/stop"),
+            Some(AUTHOR),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = h
+        .call(
+            "GET",
+            &format!("/api/ai/conversations/{conversation}"),
+            Some(AUTHOR),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = h
+        .call(
+            "DELETE",
+            &format!("/api/ai/conversations/{conversation}"),
+            Some(AUTHOR),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let kept: i64 = h
+        .db()
+        .query_row(
+            "SELECT count(*) FROM FW_AiConversation WHERE id=?1",
+            [conversation],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept, 1, "a refused delete removes nothing");
+    // The app is checked before the connection: a detached conversation is "not found", not
+    // "connection unavailable".
+    h.db()
+        .execute(
+            "UPDATE FW_AiConversation SET connection_id=NULL WHERE id=?1",
+            [conversation],
+        )
+        .unwrap();
+    let (status, body) = h
+        .call(
+            "POST",
+            &format!("/api/ai/conversations/{conversation}/messages"),
+            Some(AUTHOR),
+            json!({"text": "hello"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(
+        h.wait_row(run).await,
+        ("stopped".into(), Some("access_lost".into()))
+    );
+}
+
+/// A waiting poll returns nothing once its session is signed out, even though the run runs on.
+#[tokio::test]
+async fn a_waiting_poll_is_refused_after_sign_out() {
+    let h = Harness::new();
+    let connection = h.fake_connection().await;
+    h.consent(AUTHOR, connection).await;
+    let conversation = h.conversation(AUTHOR, "sales", connection).await;
+    let run = h.send(AUTHOR, conversation, "[wait] hold").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Past the last event, so the poll waits for the whole time.
+    let poll_path = format!("/api/ai/runs/{run}?after=1000000&wait=3");
+    let (poll, logout) = tokio::join!(
+        h.call("GET", &poll_path, Some(AUTHOR), Value::Null),
+        async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            h.call("POST", "/api/logout", Some(AUTHOR), Value::Null)
+                .await
+        }
+    );
+    assert_eq!(logout.0, StatusCode::OK);
+    assert_eq!(poll.0, StatusCode::UNAUTHORIZED, "{}", poll.1);
+    assert_eq!(
+        h.wait_row(run).await,
+        ("stopped".into(), Some("signed_out".into()))
+    );
+}
+
+/// Outside DEV every chat route is refused, for the owner and for a member alike, and nothing
+/// is written.
+#[tokio::test]
+async fn chat_is_refused_on_every_route_outside_dev() {
+    let h = Harness::new_in(Environment::Uat);
+    let routes = [
+        ("GET", "/api/ai/connections"),
+        ("POST", "/api/ai/connections"),
+        ("PATCH", "/api/ai/connections/1"),
+        ("DELETE", "/api/ai/connections/1"),
+        ("POST", "/api/ai/connections/1/test"),
+        ("POST", "/api/ai/connections/1/consent"),
+        ("GET", "/api/ai/settings"),
+        ("PUT", "/api/ai/settings"),
+        ("GET", "/api/ai/cli-status"),
+        ("GET", "/api/ai/conversations?app=sales"),
+        ("POST", "/api/ai/conversations"),
+        ("GET", "/api/ai/conversations/1"),
+        ("DELETE", "/api/ai/conversations/1"),
+        ("POST", "/api/ai/conversations/1/messages"),
+        ("GET", "/api/ai/runs/1?after=0"),
+        ("POST", "/api/ai/runs/1/stop"),
+    ];
+    for user in [OWNER, AUTHOR] {
+        for (method, path) in routes {
+            let (status, body) = h
+                .call(
+                    method,
+                    path,
+                    Some(user),
+                    json!({
+                        "scope": "personal", "provider": "openai_compatible", "name": "x",
+                        "model": "m", "baseUrl": FAKE, "secret": KEY, "enabled": true,
+                        "accept": true, "text": "x", "app": "sales", "connectionId": 1,
+                    }),
+                )
+                .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}: {body}");
+        }
+    }
+    let connections: i64 = h
+        .db()
+        .query_row("SELECT count(*) FROM FW_AiConnection", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(connections, 0);
+}
+
+/// A new address or provider needs a new key in the same request. Until then nothing changes,
+/// and after it the consent is gone and the runs on the connection end.
+#[tokio::test]
+async fn a_new_address_or_provider_needs_a_new_key_and_ends_its_runs() {
+    let h = Harness::new();
+    let connection = h.fake_connection().await;
+    h.consent(AUTHOR, connection).await;
+    let conversation = h.conversation(AUTHOR, "sales", connection).await;
+    let run = h.send(AUTHOR, conversation, "[wait] hold").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let path = format!("/api/ai/connections/{connection}");
+    let (status, body) = h
+        .call(
+            "PATCH",
+            &path,
+            Some(OWNER),
+            json!({"provider": "anthropic"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["code"], "secret_required");
+    let (status, body) = h
+        .call(
+            "PATCH",
+            &path,
+            Some(OWNER),
+            json!({"baseUrl": "https://example.test/v1"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["code"], "secret_required");
+    assert_eq!(h.run_row(run).0, "running", "a refused change ends nothing");
+    let (status, body) = h
+        .call(
+            "PATCH",
+            &path,
+            Some(OWNER),
+            json!({"baseUrl": "https://example.test/v1", "secret": "sk-test-new-0000"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let consents: i64 = h
+        .db()
+        .query_row(
+            "SELECT count(*) FROM FW_AiConsent WHERE connection_id=?1",
+            [connection],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(consents, 0, "the old consent is withdrawn");
+    assert_eq!(
+        h.wait_row(run).await,
+        ("stopped".into(), Some("connection_disabled".into()))
+    );
+}
+
+/// After a stop, the run makes no further tool calls. Its tool rows stop growing at its end.
+/// The run may finish on its own first; either way its rows stop when it ends.
+#[tokio::test]
+async fn a_stopped_run_makes_no_further_tool_calls() {
+    let h = Harness::new();
+    let connection = h.fake_connection().await;
+    h.consent(AUTHOR, connection).await;
+    let conversation = h.conversation(AUTHOR, "sales", connection).await;
+    let run = h.send(AUTHOR, conversation, "[loop] go").await;
+    let (status, _) = h
+        .call(
+            "POST",
+            &format!("/api/ai/runs/{run}/stop"),
+            Some(AUTHOR),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (state, reason) = h.wait_row(run).await;
+    assert_eq!(state, "stopped");
+    assert!(
+        matches!(reason.as_deref(), Some("stopped_by_user" | "limit_calls")),
+        "{reason:?}"
+    );
+    let at_end = tool_rows(&h, conversation);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(tool_rows(&h, conversation), at_end);
+}
+
+/// Two members on one connection share its daily tokens. A run holds its tokens for the call in
+/// progress, so a second run cannot start a call that would pass the limit.
+#[tokio::test]
+async fn two_runs_on_one_connection_share_the_daily_token_budget() {
+    let h = Harness::new();
+    let connection = h.fake_connection().await;
+    let (status, body) = h
+        .call(
+            "PATCH",
+            &format!("/api/ai/connections/{connection}"),
+            Some(OWNER),
+            json!({"dailyTokensTotal": 12000}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    h.consent(AUTHOR, connection).await;
+    h.consent(OWNER, connection).await;
+    let author_conversation = h.conversation(AUTHOR, "sales", connection).await;
+    let owner_conversation = h.conversation(OWNER, "sales", connection).await;
+    let author_run = h.send(AUTHOR, author_conversation, "[wait] a").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let owner_run = h.send(OWNER, owner_conversation, "[wait] b").await;
+    assert_eq!(
+        h.wait_row(owner_run).await,
+        ("stopped".into(), Some("limit_tokens".into()))
+    );
+    h.call(
+        "POST",
+        &format!("/api/ai/runs/{author_run}/stop"),
+        Some(AUTHOR),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(h.wait_row(author_run).await.0, "stopped");
+}
+
+/// At most 20 pending chat proposals per person. The 1.1.1 rollback still has 30 places of its
+/// 50, because it counts chat proposals it cannot show.
+#[tokio::test]
+async fn chat_proposals_stop_at_twenty_pending() {
+    let h = Harness::new();
+    let connection = h.fake_connection().await;
+    h.consent(AUTHOR, connection).await;
+    let conversation = h.conversation(AUTHOR, "sales", connection).await;
+    {
+        let db = h.db();
+        for _ in 0..20 {
+            db.execute(
+                "INSERT INTO FW_AiProposal(token_id,account_id,change_set_json,preview_json,status,created_at)
+                 VALUES(NULL,2,'{}','{}','pending',1)",
+                [],
+            )
+            .unwrap();
+        }
+    }
+    let run = h.send(AUTHOR, conversation, "[propose] add a value").await;
+    let body = h.until_ended(AUTHOR, run).await;
+    let refused = body["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|event| event["type"] == "tool" && event["code"] == "proposal_limit");
+    assert!(refused, "{body}");
+}
+
+/// The connection test is limited to one every few seconds, and a person cannot test another
+/// person's connection.
+#[tokio::test]
+async fn the_connection_test_is_throttled_and_private() {
+    let h = Harness::new();
+    let connection = h.fake_connection().await;
+    let path = format!("/api/ai/connections/{connection}/test");
+    let (status, body) = h.call("POST", &path, Some(OWNER), Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], true);
+    let (status, body) = h.call("POST", &path, Some(OWNER), Value::Null).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(body["code"], "throttled");
+    let (status, created) = h
+        .call(
+            "POST",
+            "/api/ai/connections",
+            Some(AUTHOR),
+            json!({"scope": "personal", "provider": "anthropic", "name": "Mine",
+                   "model": "m", "secret": KEY, "enabled": false}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let mine = created["id"].as_i64().unwrap();
+    let (status, body) = h
+        .call(
+            "POST",
+            &format!("/api/ai/connections/{mine}/test"),
+            Some(OWNER),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+}
+
+/// Old conversations are purged by any chat request, not only by a send. Read-only traffic is
+/// enough.
+#[tokio::test]
+async fn read_only_chat_traffic_runs_the_retention_purge() {
+    let h = Harness::new();
+    let connection = h.fake_connection().await;
+    let old = chrono_free_now() - 90 * 86_400;
+    h.db()
+        .execute(
+            "INSERT INTO FW_AiConversation(account_id,app,connection_id,title,created_at,updated_at)
+             VALUES(2,'sales',?1,'old',?2,?2)",
+            params![connection, old],
+        )
+        .unwrap();
+    let old_id = h.db().last_insert_rowid();
+    let (status, body) = h
+        .call(
+            "GET",
+            "/api/ai/conversations?app=sales",
+            Some(AUTHOR),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let left: i64 = h
+        .db()
+        .query_row(
+            "SELECT count(*) FROM FW_AiConversation WHERE id=?1",
+            [old_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
 }

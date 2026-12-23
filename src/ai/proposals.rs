@@ -122,6 +122,22 @@ pub(crate) fn create(
             "At most 50 pending AI proposals are allowed",
         ));
     }
+    // Chat proposals may take at most 20 of the 50 places. 1.1.1 counts every pending proposal
+    // toward its 50 but hides the chat ones. So after a rollback, 1.1.1 still has 30 places.
+    if matches!(source, Source::Chat(_)) {
+        let chat_pending: i64 = db.query_row(
+            "SELECT count(*) FROM FW_AiProposal
+             WHERE account_id=? AND status='pending' AND token_id IS NULL",
+            [account],
+            |row| row.get(0),
+        )?;
+        if chat_pending >= 20 {
+            return Err(ApiError::conflict(
+                "proposal_limit",
+                "At most 20 pending chat proposals are allowed",
+            ));
+        }
+    }
     let stored = serde_json::to_string(preview).map_err(|_| ApiError::internal())?;
     let token_id = match source {
         Source::Token(id) => Some(id),

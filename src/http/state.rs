@@ -31,7 +31,10 @@ impl AppState {
     pub fn new(instance: InstanceInfo, db: Connection) -> Self {
         let meta = store_for(&instance.state_dir);
         let _ = meta.rebuild(&db);
-        let _ = crate::ai::chat::store::startup(&db);
+        // Chat refuses until startup recovery succeeds; it is retried on first use.
+        let recovered = crate::ai::chat::store::recover_runs(&db).is_ok();
+        crate::ai::chat::runs::store_for(&instance.state_dir).set_recovered(recovered);
+        let _ = crate::ai::chat::store::purge(&db, crate::auth::crypto::now());
         let _ = db.busy_timeout(std::time::Duration::from_millis(5000));
         Self {
             instance: Arc::new(instance),

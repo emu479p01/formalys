@@ -23,12 +23,6 @@ pub(crate) fn day(at: i64) -> String {
         .to_string()
 }
 
-/// Runs at server start: runs left by a stopped server end, and old rows are purged.
-pub(crate) fn startup(db: &Connection) -> ApiResult<()> {
-    recover_runs(db)?;
-    purge(db, now())
-}
-
 pub(crate) fn retention_days(db: &Connection) -> ApiResult<i64> {
     let days = db
         .query_row(
@@ -293,24 +287,34 @@ pub(crate) struct MessageRow {
     pub created_at: i64,
 }
 
-pub(crate) fn messages(db: &Connection, conversation: i64) -> ApiResult<Vec<MessageRow>> {
+fn message_from(row: &Row<'_>) -> rusqlite::Result<MessageRow> {
+    let raw: String = row.get(3)?;
+    Ok(MessageRow {
+        id: row.get(0)?,
+        role: row.get(1)?,
+        run_id: row.get(2)?,
+        content: serde_json::from_str(&raw).unwrap_or(Value::Null),
+        created_at: row.get(4)?,
+    })
+}
+
+/// The newest `limit` messages, oldest first. The flag says whether older ones exist.
+pub(crate) fn recent_messages(
+    db: &Connection,
+    conversation: i64,
+    limit: usize,
+) -> ApiResult<(Vec<MessageRow>, bool)> {
     let mut stmt = db.prepare(
         "SELECT id,role,run_id,content_json,created_at FROM FW_AiMessage
-         WHERE conversation_id=? ORDER BY id",
+         WHERE conversation_id=? ORDER BY id DESC LIMIT ?",
     )?;
-    let rows = stmt
-        .query_map([conversation], |row| {
-            let raw: String = row.get(3)?;
-            Ok(MessageRow {
-                id: row.get(0)?,
-                role: row.get(1)?,
-                run_id: row.get(2)?,
-                content: serde_json::from_str(&raw).unwrap_or(Value::Null),
-                created_at: row.get(4)?,
-            })
-        })?
+    let mut rows = stmt
+        .query_map(params![conversation, limit as i64 + 1], message_from)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows)
+    let truncated = rows.len() > limit;
+    rows.truncate(limit);
+    rows.reverse();
+    Ok((rows, truncated))
 }
 
 pub(crate) fn add_message(

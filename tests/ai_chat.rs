@@ -4,7 +4,7 @@ mod chat;
 
 use axum::http::StatusCode;
 use chat::*;
-use rusqlite::Connection;
+use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
@@ -376,7 +376,7 @@ async fn disabling_the_connection_ends_its_runs() {
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
-        h.run_row(run),
+        h.wait_row(run).await,
         ("stopped".into(), Some("connection_disabled".into()))
     );
 }
@@ -446,4 +446,123 @@ async fn a_completed_run_stays_readable_with_its_events_while_remembered() {
     assert_eq!(status, StatusCode::OK, "{again}");
     assert_eq!(again["events"].as_array().unwrap().len(), 0);
     assert_eq!(again["status"], "done");
+}
+
+/// A long conversation returns its newest 200 messages, and a stored tool result keeps only its
+/// summary, not the payload it showed the model.
+#[tokio::test]
+async fn a_long_conversation_returns_its_newest_messages_and_tools_keep_no_payload() {
+    let h = Harness::new();
+    let connection = h.fake_connection().await;
+    h.consent(AUTHOR, connection).await;
+    let conversation = h.conversation(AUTHOR, "sales", connection).await;
+    {
+        let db = h.db();
+        for n in 0..250 {
+            db.execute(
+                "INSERT INTO FW_AiMessage(conversation_id,run_id,role,content_json,created_at)
+                 VALUES(?1,NULL,'user',?2,1)",
+                params![conversation, json!({"text": format!("m{n}")}).to_string()],
+            )
+            .unwrap();
+        }
+    }
+    let (status, body) = h
+        .call(
+            "GET",
+            &format!("/api/ai/conversations/{conversation}"),
+            Some(AUTHOR),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let messages = body["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 200);
+    assert_eq!(body["truncated"], true);
+    assert_eq!(messages[0]["content"]["text"], "m50");
+    assert_eq!(messages[199]["content"]["text"], "m249");
+    let run = h.send(AUTHOR, conversation, "[propose] add a value").await;
+    h.until_ended(AUTHOR, run).await;
+    let raw: String = h
+        .db()
+        .query_row(
+            "SELECT content_json FROM FW_AiMessage
+             WHERE conversation_id=?1 AND role='tool' LIMIT 1",
+            [conversation],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let stored: Value = serde_json::from_str(&raw).unwrap();
+    assert!(stored.get("payload").is_none(), "{raw}");
+    assert!(stored["summary"].is_string(), "{raw}");
+}
+
+/// Streamed text is joined into a few events, not one event per delta.
+#[tokio::test]
+async fn streamed_text_is_joined_into_few_events() {
+    let h = Harness::new();
+    let connection = h.fake_connection().await;
+    h.consent(AUTHOR, connection).await;
+    let conversation = h.conversation(AUTHOR, "sales", connection).await;
+    let run = h.send(AUTHOR, conversation, "[wait] hold").await;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    h.call(
+        "POST",
+        &format!("/api/ai/runs/{run}/stop"),
+        Some(AUTHOR),
+        Value::Null,
+    )
+    .await;
+    let body = h.until_ended(AUTHOR, run).await;
+    let events = body["events"].as_array().unwrap();
+    let texts: Vec<&Value> = events
+        .iter()
+        .filter(|event| event["type"] == "text")
+        .collect();
+    assert!(texts.len() <= 3, "{} text events", texts.len());
+    let total: usize = texts
+        .iter()
+        .map(|event| event["text"].as_str().unwrap().len())
+        .sum();
+    assert!(total >= 10, "{body}");
+}
+
+/// Chat refuses, with 503, while startup recovery has failed. It is retried on the next use.
+#[tokio::test]
+async fn chat_refuses_until_startup_recovery_succeeds() {
+    let mut h = Harness::new();
+    let connection = h.fake_connection().await;
+    h.consent(AUTHOR, connection).await;
+    let conversation = h.conversation(AUTHOR, "sales", connection).await;
+    let run = {
+        let db = h.db();
+        db.execute(
+            "INSERT INTO FW_AiRun(conversation_id,account_id,connection_id,status,started_at)
+             VALUES(?1,2,?2,'running',1)",
+            params![conversation, connection],
+        )
+        .unwrap();
+        db.last_insert_rowid()
+    };
+    h.db()
+        .execute_batch(
+            "CREATE TRIGGER block_recovery BEFORE UPDATE ON FW_AiRun
+             BEGIN SELECT RAISE(ABORT, 'blocked'); END;",
+        )
+        .unwrap();
+    h.restart();
+    let (status, body) = h
+        .call("GET", "/api/ai/settings", Some(OWNER), Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["code"], "chat_unavailable");
+    h.db().execute_batch("DROP TRIGGER block_recovery").unwrap();
+    let (status, body) = h
+        .call("GET", "/api/ai/settings", Some(OWNER), Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        h.run_row(run),
+        ("stopped".into(), Some("server_restart".into()))
+    );
 }

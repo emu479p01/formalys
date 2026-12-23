@@ -1,5 +1,6 @@
-//! The rights of one chat run. Read from the database again before every model and tool call.
-use super::store;
+//! The rights of one chat run, and of each request that names a conversation. Read from the
+//! database again before every model and tool call, and again after every wait.
+use super::{runs, store};
 use crate::{
     access,
     ai::{
@@ -7,7 +8,11 @@ use crate::{
         proposals,
     },
     auth::{SessionBinding, crypto::now, store as auth_store},
-    http::{error::ApiResult, routes::ai as tools, state::AppState},
+    http::{
+        error::{ApiError, ApiResult},
+        routes::ai as tools,
+        state::AppState,
+    },
 };
 use rusqlite::Connection;
 use std::collections::BTreeSet;
@@ -20,6 +25,32 @@ pub(crate) struct Scope {
     pub connection: i64,
     pub app: String,
     pub binding: SessionBinding,
+}
+
+/// The rights to read or change one conversation, read now. Every chat request that names a
+/// conversation or a run uses this, before and after any wait. The app is checked before the
+/// connection, so a person who lost the app learns nothing about the connection.
+pub(crate) fn authorize(
+    state: &AppState,
+    db: &Connection,
+    account: i64,
+    binding: &SessionBinding,
+    conversation: i64,
+) -> ApiResult<store::ConversationRow> {
+    if !binding.active(db, account) || !access::account_enabled(db, account) {
+        return Err(ApiError::unauthenticated());
+    }
+    proposals::enabled(state).map_err(|_| ApiError::forbidden())?;
+    let owner = auth_store::is_owner(db, account)?;
+    let row = store::conversation(db, conversation)?
+        .filter(|row| row.account_id == account)
+        .ok_or_else(ApiError::not_found)?;
+    if !tools::app_exists(state, db, &row.app)
+        || !access::app_grant(db, account, &row.app, owner).customize
+    {
+        return Err(ApiError::not_found());
+    }
+    Ok(row)
 }
 
 /// The reason the run must end now, if any right is gone.
@@ -82,24 +113,38 @@ pub(crate) fn bearer(
     }))
 }
 
-/// `limit_tokens` when this person or the connection is over its daily tokens.
+/// `limit_tokens` when the person or the connection would exceed its daily tokens with `next`
+/// more. Tokens of every live run on the connection count, used or held, until they are written.
 pub(crate) fn budget(
+    state: &AppState,
     db: &Connection,
-    scope: &Scope,
-    run_tokens: (i64, i64),
+    account: i64,
+    connection_id: i64,
+    next: i64,
 ) -> ApiResult<Option<&'static str>> {
-    let Some(connection) = store::connection(db, scope.connection)? else {
+    let Some(connection) = store::connection(db, connection_id)? else {
         return Ok(Some("connection_disabled"));
     };
     let day = store::day(now());
-    let run = run_tokens.0.saturating_add(run_tokens.1);
-    let (_, input, output) = store::usage_person(db, &day, scope.account, scope.connection)?;
-    if input.saturating_add(output).saturating_add(run) >= connection.daily_tokens_person {
+    let (_, input, output) = store::usage_person(db, &day, account, connection_id)?;
+    let live = runs::store_for(&state.instance.state_dir).pending_on(connection_id);
+    let person_live: i64 = live
+        .iter()
+        .filter(|(owner, _)| *owner == account)
+        .map(|(_, tokens)| *tokens)
+        .sum();
+    let total_live: i64 = live.iter().map(|(_, tokens)| *tokens).sum();
+    let person = input
+        .saturating_add(output)
+        .saturating_add(person_live)
+        .saturating_add(next);
+    if person >= connection.daily_tokens_person {
         return Ok(Some("limit_tokens"));
     }
-    if store::usage_total(db, &day, scope.connection)?.saturating_add(run)
-        >= connection.daily_tokens_total
-    {
+    let total = store::usage_total(db, &day, connection_id)?
+        .saturating_add(total_live)
+        .saturating_add(next);
+    if total >= connection.daily_tokens_total {
         return Ok(Some("limit_tokens"));
     }
     Ok(None)

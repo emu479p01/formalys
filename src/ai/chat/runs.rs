@@ -1,18 +1,31 @@
-//! Live runs in this process: the events that long-polls read, the cancel flag and the
-//! concurrency limits. Kept per state directory, like the metadata store.
+//! Live runs in this process: the events that long-polls read, the cancel flags, the slots and
+//! the connection probes. Kept per state directory, like the metadata store.
+//!
+//! A run keeps its slot until its driver has finished: the connector has returned and every
+//! write is done. Stop and the other reasons only ask the run to end; the driver ends it.
 use super::{connector::Cancel, policy::Scope};
 use crate::auth::crypto::now;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 pub(crate) const MAX_ACTIVE_PER_INSTANCE: usize = 2;
+pub(crate) const MAX_PROBES: usize = 4;
+/// Events kept for one run. Past this, events are left out and a resync event says so.
 const MAX_EVENTS: usize = 20_000;
-const KEEP_ENDED: Duration = Duration::from_secs(600);
+/// Bytes of events kept for one run.
+const MAX_EVENT_BYTES: usize = 2 * 1024 * 1024;
+/// Text deltas are joined into one event of about this size.
+const TEXT_CHUNK: usize = 1024;
+/// An ended run stays in memory this long for long-polls; its rows stay in the database.
+const KEEP_ENDED: Duration = Duration::from_secs(120);
 const TEST_EVERY: Duration = Duration::from_secs(10);
 const PURGE_EVERY: Duration = Duration::from_secs(3600);
 
@@ -42,10 +55,21 @@ impl End {
 #[derive(Default)]
 struct Progress {
     events: Vec<Value>,
+    bytes: usize,
+    /// Text not yet written as an event. It is written before any other event and on read.
+    pending: String,
+    /// Events were left out, so the client must read the stored transcript again.
+    dropped: bool,
+    /// The reason asked for by stop, a lost right or a limit. The driver ends the run with it.
+    wanted: Option<End>,
     end: Option<End>,
     ended_at: Option<Instant>,
+    released: bool,
+    charged: bool,
     input: i64,
     output: i64,
+    /// Tokens held for the model call in progress, counted against the daily budget.
+    reserved: i64,
     /// Text of the model call in progress. Kept only so a stopped call can be stored.
     text: String,
 }
@@ -65,6 +89,37 @@ fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Adds an event unless the run has ended. Past a cap the event is left out and marked.
+fn admit(progress: &mut Progress, kind: &str, fields: Value) {
+    if progress.end.is_some() {
+        return;
+    }
+    let size = fields.to_string().len();
+    // Two slots stay free for the resync and end events.
+    if progress.events.len() + 2 > MAX_EVENTS || progress.bytes + size > MAX_EVENT_BYTES {
+        progress.dropped = true;
+        return;
+    }
+    push(progress, kind, fields);
+}
+
+fn push(progress: &mut Progress, kind: &str, fields: Value) {
+    let mut event = fields;
+    event["seq"] = json!(progress.events.len() + 1);
+    event["type"] = json!(kind);
+    progress.bytes += event.to_string().len();
+    progress.events.push(event);
+}
+
+/// Writes the pending text as one event.
+fn flush(progress: &mut Progress) {
+    if progress.pending.is_empty() {
+        return;
+    }
+    let text = std::mem::take(&mut progress.pending);
+    admit(progress, "text", json!({ "text": text }));
+}
+
 impl Live {
     pub(crate) fn new(id: i64, scope: Scope, deadline: Instant) -> Self {
         Self {
@@ -80,22 +135,27 @@ impl Live {
     /// Appends one event. Nothing is added after the run has ended.
     pub(crate) fn event(&self, kind: &str, fields: Value) {
         let mut progress = locked(&self.progress);
-        if progress.end.is_some() || progress.events.len() >= MAX_EVENTS {
-            return;
-        }
-        let mut event = fields;
-        event["seq"] = json!(progress.events.len() + 1);
-        event["type"] = json!(kind);
-        progress.events.push(event);
+        flush(&mut progress);
+        admit(&mut progress, kind, fields);
     }
 
     pub(crate) fn push_text(&self, delta: &str) {
-        locked(&self.progress).text.push_str(delta);
-        self.event("text", json!({"text": delta}));
+        let mut progress = locked(&self.progress);
+        progress.text.push_str(delta);
+        progress.pending.push_str(delta);
+        if progress.pending.len() >= TEXT_CHUNK {
+            flush(&mut progress);
+        }
     }
 
     pub(crate) fn take_text(&self) -> String {
         std::mem::take(&mut locked(&self.progress).text)
+    }
+
+    /// The reason the run has ended, or the reason it must end.
+    pub(crate) fn wanted(&self) -> Option<End> {
+        let progress = locked(&self.progress);
+        progress.end.or(progress.wanted)
     }
 
     pub(crate) fn end_state(&self) -> Option<End> {
@@ -106,19 +166,37 @@ impl Live {
         self.end_state().is_some()
     }
 
-    /// Ends the run once. Returns false when it had already ended.
+    /// Asks the run to end with this reason. The driver ends it at its next check, or when
+    /// its connector returns. Only the first reason counts.
+    pub(crate) fn request_end(&self, end: End) {
+        {
+            let mut progress = locked(&self.progress);
+            if progress.end.is_none() && progress.wanted.is_none() {
+                progress.wanted = Some(end);
+            }
+        }
+        self.cancel.cancel();
+    }
+
+    /// Publishes the end. Called by the driver after its writes. Returns false when it had
+    /// already ended.
     pub(crate) fn end(&self, end: End) -> bool {
         let first = {
             let mut progress = locked(&self.progress);
             if progress.end.is_some() {
                 false
             } else {
+                flush(&mut progress);
+                if progress.dropped {
+                    push(&mut progress, "resync", json!({}));
+                }
+                push(
+                    &mut progress,
+                    "end",
+                    json!({"status": end.status, "reason": end.reason}),
+                );
                 progress.end = Some(end);
                 progress.ended_at = Some(Instant::now());
-                let seq = progress.events.len() + 1;
-                progress.events.push(json!({
-                    "seq": seq, "type": "end", "status": end.status, "reason": end.reason,
-                }));
                 true
             }
         };
@@ -126,8 +204,30 @@ impl Live {
         first
     }
 
-    pub(crate) fn add_usage(&self, input: u64, output: u64) {
+    /// Frees the slot. Called once, after the driver has finished every write.
+    pub(crate) fn release(&self) {
+        locked(&self.progress).released = true;
+    }
+
+    pub(crate) fn is_released(&self) -> bool {
+        locked(&self.progress).released
+    }
+
+    /// Marks the run's totals as written to the database. Returns false when already marked.
+    pub(crate) fn mark_charged(&self) -> bool {
         let mut progress = locked(&self.progress);
+        !std::mem::replace(&mut progress.charged, true)
+    }
+
+    /// Holds tokens for the call that is about to start.
+    pub(crate) fn reserve(&self, tokens: i64) {
+        locked(&self.progress).reserved = tokens;
+    }
+
+    /// Ends the hold and adds the tokens the call used. A failed call passes an estimate.
+    pub(crate) fn settle(&self, input: u64, output: u64) {
+        let mut progress = locked(&self.progress);
+        progress.reserved = 0;
         progress.input = progress
             .input
             .saturating_add(i64::try_from(input).unwrap_or(i64::MAX));
@@ -141,9 +241,23 @@ impl Live {
         (progress.input, progress.output)
     }
 
+    /// Tokens this run still counts against the daily budget: used or held, until written.
+    pub(crate) fn pending_tokens(&self) -> i64 {
+        let progress = locked(&self.progress);
+        if progress.charged {
+            0
+        } else {
+            progress
+                .input
+                .saturating_add(progress.output)
+                .saturating_add(progress.reserved)
+        }
+    }
+
     /// Events after `after`, at most `limit`, and the sequence number to ask for next.
     pub(crate) fn snapshot(&self, after: u64, limit: usize) -> (Vec<Value>, u64) {
-        let progress = locked(&self.progress);
+        let mut progress = locked(&self.progress);
+        flush(&mut progress);
         let events: Vec<Value> = progress
             .events
             .iter()
@@ -156,21 +270,28 @@ impl Live {
     }
 
     pub(crate) fn last_seq(&self) -> u64 {
-        locked(&self.progress).events.len() as u64
+        let mut progress = locked(&self.progress);
+        flush(&mut progress);
+        progress.events.len() as u64
     }
 
     fn stale(&self, now: Instant) -> bool {
-        locked(&self.progress)
-            .ended_at
-            .is_some_and(|at| now.duration_since(at) > KEEP_ENDED)
+        let progress = locked(&self.progress);
+        progress.released
+            && progress
+                .ended_at
+                .is_some_and(|at| now.duration_since(at) > KEEP_ENDED)
     }
 }
 
 #[derive(Default)]
 pub(crate) struct Runs {
     live: Mutex<HashMap<i64, Arc<Live>>>,
+    probes: Mutex<HashMap<u64, (i64, Cancel)>>,
+    next_probe: AtomicU64,
     tested: Mutex<HashMap<i64, Instant>>,
     purged: Mutex<Option<Instant>>,
+    recovered: Mutex<bool>,
 }
 
 static STORES: Mutex<Option<HashMap<PathBuf, Arc<Runs>>>> = Mutex::new(None);
@@ -189,10 +310,11 @@ impl Runs {
         locked(&self.live).get(&id).cloned()
     }
 
+    /// Runs that still hold a slot: running, or ended but not yet finished.
     pub(crate) fn active(&self) -> Vec<Arc<Live>> {
         locked(&self.live)
             .values()
-            .filter(|live| !live.is_ended())
+            .filter(|live| !live.is_released())
             .cloned()
             .collect()
     }
@@ -223,35 +345,79 @@ impl Runs {
             .find(|live| live.scope.conversation == conversation)
     }
 
+    /// The account and the tokens each live run on this connection still counts.
+    pub(crate) fn pending_on(&self, connection: i64) -> Vec<(i64, i64)> {
+        self.for_connection(connection)
+            .iter()
+            .map(|live| (live.scope.account, live.pending_tokens()))
+            .collect()
+    }
+
+    /// Asks every run on the connection to end, and cancels its probes. Each run ends itself.
+    pub(crate) fn end_connection(&self, connection: i64, end: End) {
+        for live in self.for_connection(connection) {
+            live.request_end(end);
+        }
+        let probes = locked(&self.probes);
+        for (_, cancel) in probes.values().filter(|(id, _)| *id == connection) {
+            cancel.cancel();
+        }
+    }
+
     /// Forgets ended runs after a while; their rows stay in the database.
     pub(crate) fn forget_stale(&self) {
         let at = Instant::now();
         locked(&self.live).retain(|_, live| !live.stale(at));
     }
 
-    /// One connection test per connection every few seconds.
+    /// One connection test per connection every few seconds. Old entries are dropped.
     pub(crate) fn test_allowed(&self, connection: i64) -> bool {
         let mut tested = locked(&self.tested);
         let at = Instant::now();
+        tested.retain(|_, last| at.duration_since(*last) < TEST_EVERY);
         match tested.get(&connection) {
-            Some(last) if at.duration_since(*last) < TEST_EVERY => false,
-            _ => {
+            Some(_) => false,
+            None => {
                 tested.insert(connection, at);
                 true
             }
         }
     }
 
-    /// Retention purge runs at most once an hour while chat is used.
-    pub(crate) fn purge_due(&self) -> bool {
-        let mut purged = locked(&self.purged);
-        let at = Instant::now();
-        match *purged {
-            Some(last) if at.duration_since(last) < PURGE_EVERY => false,
-            _ => {
-                *purged = Some(at);
-                true
-            }
+    /// A slot for one connection test, or None when too many are running.
+    pub(crate) fn start_probe(&self, connection: i64) -> Option<(u64, Cancel)> {
+        let mut probes = locked(&self.probes);
+        if probes.len() >= MAX_PROBES {
+            return None;
         }
+        let id = self.next_probe.fetch_add(1, Ordering::SeqCst);
+        let cancel = Cancel::default();
+        probes.insert(id, (connection, cancel.clone()));
+        Some((id, cancel))
+    }
+
+    pub(crate) fn finish_probe(&self, id: u64) {
+        locked(&self.probes).remove(&id);
+    }
+
+    /// True when the retention purge is due. The purge marks it done after it commits.
+    pub(crate) fn purge_due(&self) -> bool {
+        match *locked(&self.purged) {
+            Some(last) => Instant::now().duration_since(last) >= PURGE_EVERY,
+            None => true,
+        }
+    }
+
+    pub(crate) fn mark_purged(&self) {
+        *locked(&self.purged) = Some(Instant::now());
+    }
+
+    /// False until startup recovery has succeeded. Chat refuses until then.
+    pub(crate) fn recovered(&self) -> bool {
+        *locked(&self.recovered)
+    }
+
+    pub(crate) fn set_recovered(&self, value: bool) {
+        *locked(&self.recovered) = value;
     }
 }

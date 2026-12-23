@@ -61,6 +61,11 @@ pub fn new_dir() -> PathBuf {
 
 impl Harness {
     pub fn new() -> Self {
+        Self::new_in(Environment::Dev)
+    }
+
+    /// The same instance in another environment. Chat must refuse there.
+    pub fn new_in(environment: Environment) -> Self {
         fake_env();
         let dir = new_dir();
         let db = schema::initialize(
@@ -95,7 +100,7 @@ impl Harness {
         let state = AppState::new(
             InstanceInfo {
                 name: "test".into(),
-                environment: Environment::Dev,
+                environment,
                 origin: ORIGIN.into(),
                 state_dir: dir.clone(),
             },
@@ -241,6 +246,19 @@ impl Harness {
                 started.elapsed() < Duration::from_secs(30),
                 "run did not end: {body}"
             );
+        }
+    }
+
+    /// The run's row once it is no longer running, or the last seen one after ten seconds.
+    /// Async, so the runtime keeps running the run's own tasks meanwhile.
+    pub async fn wait_row(&self, run: i64) -> (String, Option<String>) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let row = self.run_row(run);
+            if row.0 != "running" || Instant::now() >= deadline {
+                return row;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
 
