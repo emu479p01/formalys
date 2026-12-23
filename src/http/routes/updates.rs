@@ -609,6 +609,10 @@ fn decode_reply<T: DeserializeOwned>(bytes: &[u8], id: &str) -> ApiResult<T> {
     match (reply.ok, reply.result, reply.error) {
         (true, Some(result), None) if echoed == Some(id) => Ok(result),
         (false, None, Some(err)) if echoed.is_none() || echoed == Some(id) => {
+            // Without an id the runner refused this process before it read the call.
+            if echoed.is_none() && err.code == "forbidden" {
+                return Err(unavailable());
+            }
             Err(socket_error(&err.code))
         }
         _ => Err(unavailable()),

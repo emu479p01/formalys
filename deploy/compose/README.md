@@ -198,6 +198,26 @@ Browser updates and rollbacks require signed releases. To allow them, run
 `docker compose run --rm --no-deps formalys update-operator grant` once on the
 host. Run it again after ownership is transferred.
 
-The 1.0 and 1.1.0 images have no CA certificates, so they cannot download a
-release. Add `ca-certificates` to the `apt-get install` line of the `Dockerfile`
-and run `docker compose up -d --build --wait`, or apply an offline update.
+### Images before 1.1.1
+
+These images have no CA certificates, so they cannot check for or download a
+release. An update changes the server inside the volume, not the image, so
+replace the image once.
+
+If you build from the kit (`FORMALYS_IMAGE` is empty), add `ca-certificates` to
+the `apt-get install` line of the `Dockerfile`, then run:
+
+```bash
+docker compose up -d --build --wait
+```
+
+If `FORMALYS_IMAGE` names a published image, set it to
+`ghcr.io/emu479p01/formalys:v1.1.1` in `.env`. The new image does not change the
+selected version by itself, so apply it too:
+
+```bash
+docker compose pull formalys
+docker compose stop formalys
+docker compose run --rm --no-deps formalys update-apply 1.1.1
+docker compose up -d --no-build --wait
+```

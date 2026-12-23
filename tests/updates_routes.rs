@@ -498,35 +498,44 @@ async fn transferred_owner_loses_update_rights_at_once() {
 /// The runner refuses the owner until `update-operator grant` has run on the host.
 /// The page must not answer that only the Master Admin may update.
 #[tokio::test]
-async fn an_owner_without_a_host_grant_is_told_so_and_others_are_not() {
+async fn a_missing_host_grant_is_told_to_the_owner_only() {
     let _guard = env_lock().lock().await;
     let fixture = fixture();
     let sock = fixture.dir.join("update.sock");
     let listener = UnixListener::bind(&sock).unwrap();
     fs::set_permissions(&sock, fs::Permissions::from_mode(0o600)).unwrap();
     tokio::spawn(async move {
+        let mut calls = 0;
         while let Ok((stream, _)) = listener.accept().await {
             let mut reader = BufReader::new(stream);
             let mut line = String::new();
             reader.read_line(&mut line).await.unwrap();
             let req: Value = serde_json::from_str(line.trim()).unwrap();
-            let reply = json!({"v":1,"id":req["id"],"ok":false,"result":null,
+            // The second owner call is refused like a process the runner does not know.
+            calls += 1;
+            let id = if calls == 1 {
+                req["id"].clone()
+            } else {
+                Value::Null
+            };
+            let reply = json!({"v":1,"id":id,"ok":false,"result":null,
                 "error":{"code":"forbidden"}});
             let mut stream = reader.into_inner();
             stream.write_all(format!("{reply}\n").as_bytes()).await.ok();
         }
     });
     unsafe { std::env::set_var("FORMALYS_UPDATE_SOCKET", &sock) };
-    for (token, code) in [
-        (&fixture.owner_token, "updates_not_granted"),
-        (&fixture.other_token, "forbidden"),
+    for (token, expected, code) in [
+        (&fixture.owner_token, 403, "updates_not_granted"),
+        (&fixture.owner_token, 503, "unavailable"),
+        (&fixture.other_token, 403, "forbidden"),
     ] {
         let (status, body) = send(
             &fixture.app,
             request("GET", "/api/updates", Some(token), Body::empty(), &[]),
         )
         .await;
-        assert_eq!(status, 403, "{body}");
+        assert_eq!(status, expected, "{body}");
         assert_eq!(body["code"], code, "{body}");
     }
     unsafe { std::env::remove_var("FORMALYS_UPDATE_SOCKET") };
