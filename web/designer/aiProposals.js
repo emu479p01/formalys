@@ -113,7 +113,7 @@ function formatDateTime(raw) {
   return new Date(ms).toLocaleString(getLocale());
 }
 
-function statusBadge(status) {
+export function statusBadge(status) {
   const s = String(status || 'pending').toLowerCase();
   if (s === 'approved') return { cls: 'badge badge-success', text: t('ui.designer.aiProposals.statusApproved') };
   if (s === 'rejected') return { cls: 'badge badge-danger', text: t('ui.designer.aiProposals.statusRejected') };
@@ -121,13 +121,13 @@ function statusBadge(status) {
   return { cls: 'badge badge-neutral', text: s };
 }
 
-function opLabel(op) {
+export function opLabel(op) {
   if (op === 'create') return t('ui.designer.review.opCreate');
   if (op === 'delete') return t('ui.designer.review.opDelete');
   return t('ui.designer.review.opUpdate');
 }
 
-function renderDiffSection(preview) {
+export function renderDiffSection(preview) {
   const diff = Array.isArray(preview?.diff) ? preview.diff : [];
   if (diff.length === 0) {
     return el('p', { className: 'muted-text', text: t('ui.designer.review.noChanges') });
@@ -159,7 +159,7 @@ function renderDiffSection(preview) {
   ]);
 }
 
-function renderArtifactChangesSection(proposal) {
+export function renderArtifactChangesSection(proposal) {
   const isPending = proposal.status === 'pending';
   const artifacts = Array.isArray(proposal.artifacts) ? proposal.artifacts : null;
 
@@ -253,7 +253,7 @@ function renderArtifactChangesSection(proposal) {
   ]);
 }
 
-function renderWarningsAndEffects(preview) {
+export function renderWarningsAndEffects(preview) {
   const warnings = Array.isArray(preview?.warnings) ? preview.warnings : [];
   const effects = Array.isArray(preview?.schemaEffects) ? preview.schemaEffects : [];
   const nodes = [];
@@ -292,7 +292,7 @@ function renderWarningsAndEffects(preview) {
   return nodes;
 }
 
-function renderCodeChanges(executableChanges) {
+export function renderCodeChanges(executableChanges) {
   const items = Array.isArray(executableChanges) ? executableChanges : [];
   if (items.length === 0) return null;
 
@@ -322,6 +322,161 @@ function renderCodeChanges(executableChanges) {
           : null,
       ]);
     }),
+  ]);
+}
+
+export function renderProposalCard({ proposal, notify, store, reloadMetadata, onUpdated }) {
+  if (!proposal || typeof proposal !== 'object') return null;
+
+  const st = statusBadge(proposal.status);
+  const preview = proposal.preview && typeof proposal.preview === 'object' ? proposal.preview : {};
+  const changeSet = proposal.changeSet && typeof proposal.changeSet === 'object' ? proposal.changeSet : {};
+  const isPending = proposal.status === 'pending';
+  const hasArtifactsForApproval = hasPendingArtifactDiffs(proposal);
+  const approveAllowed = canApproveProposal(proposal);
+  const needsHighRisk = proposalNeedsHighRiskConfirm(proposal);
+
+  const errHost = el('div');
+  let busy = false;
+  let confirmChecked = false;
+  let highRiskChecked = false;
+
+  const approveBtn = el('button', {
+    type: 'button',
+    className: 'btn btn-primary btn-sm',
+    disabled: true,
+    'data-testid': `ai-chat-proposal-approve-${proposal.id}`,
+    text: t('ui.designer.aiProposals.approveBtn'),
+  });
+
+  const rejectBtn = el('button', {
+    type: 'button',
+    className: 'btn btn-danger btn-sm',
+    disabled: !isPending,
+    'data-testid': `ai-chat-proposal-reject-${proposal.id}`,
+    text: t('ui.designer.aiProposals.rejectBtn'),
+  });
+
+  const syncActionState = () => {
+    approveBtn.disabled = busy || !approveAllowed || !confirmChecked || (needsHighRisk && !highRiskChecked);
+    rejectBtn.disabled = busy || !isPending;
+  };
+
+  approveBtn.addEventListener('click', async () => {
+    const payload = buildApproveProposalPayload(proposal, {
+      confirmation: confirmChecked,
+      confirmHighRisk: highRiskChecked,
+    });
+    if (!payload || !approveAllowed) return;
+    busy = true;
+    syncActionState();
+    clearNode(errHost);
+    try {
+      await api.post(`/api/designer/ai-proposals/${encodeURIComponent(proposal.id)}/approve`, payload);
+      notify?.('success', t('ui.designer.aiProposals.approvedNotice'));
+      if (typeof onUpdated === 'function') {
+        await onUpdated('approved', proposal);
+      } else {
+        if (typeof store?.reload === 'function') {
+          try { await store.reload(); } catch { /* ignore */ }
+        }
+        if (typeof reloadMetadata === 'function') {
+          try { await reloadMetadata(); } catch { /* ignore */ }
+        }
+      }
+    } catch (err) {
+      errHost.appendChild(
+        renderBanner({ type: 'error', text: err instanceof ApiError ? err.message : String(err) }),
+      );
+    } finally {
+      busy = false;
+      syncActionState();
+    }
+  });
+
+  rejectBtn.addEventListener('click', async () => {
+    const ok = await confirmDialog({
+      title: t('ui.designer.aiProposals.rejectBtn'),
+      message: t('ui.designer.aiProposals.rejectConfirm'),
+      confirmLabel: t('ui.designer.aiProposals.rejectBtn'),
+      cancelLabel: t('ui.common.cancel'),
+      danger: true,
+    });
+    if (!ok) return;
+    busy = true;
+    syncActionState();
+    clearNode(errHost);
+    try {
+      await api.post(`/api/designer/ai-proposals/${encodeURIComponent(proposal.id)}/reject`, {});
+      notify?.('success', t('ui.designer.aiProposals.rejectedNotice'));
+      if (typeof onUpdated === 'function') {
+        await onUpdated('rejected', proposal);
+      }
+    } catch (err) {
+      errHost.appendChild(
+        renderBanner({ type: 'error', text: err instanceof ApiError ? err.message : String(err) }),
+      );
+    } finally {
+      busy = false;
+      syncActionState();
+    }
+  });
+
+  const confirmControls = isPending && proposal.canApprove && !proposal.stale && hasArtifactsForApproval
+    ? el('div', { className: 'form-stack-tight' }, [
+        el('label', { className: 'checkbox-row' }, [
+          el('input', {
+            type: 'checkbox',
+            'data-testid': `ai-chat-proposal-confirm-${proposal.id}`,
+            onChange: (ev) => {
+              confirmChecked = Boolean(ev.currentTarget.checked);
+              syncActionState();
+            },
+          }),
+          t('ui.designer.aiProposals.confirmCheck'),
+        ]),
+        needsHighRisk
+          ? el('label', { className: 'checkbox-row high-risk-confirm-box' }, [
+              el('input', {
+                type: 'checkbox',
+                'data-testid': `ai-chat-proposal-high-risk-${proposal.id}`,
+                onChange: (ev) => {
+                  highRiskChecked = Boolean(ev.currentTarget.checked);
+                  syncActionState();
+                },
+              }),
+              t('ui.designer.review.highRiskCheck'),
+            ])
+          : null,
+      ])
+    : null;
+
+  return el('div', {
+    className: 'ai-chat-proposal form-stack-tight',
+    'data-testid': `ai-chat-proposal-${proposal.id}`,
+  }, [
+    el('div', { className: 'row-actions ai-chat-proposal-head' }, [
+      el('strong', { text: String(changeSet.description || t('ui.designer.aiProposals.title')) }),
+      el('span', { className: st.cls, text: st.text }),
+      proposal.stale
+        ? el('span', { className: 'badge badge-danger', text: t('ui.designer.aiProposals.staleBadge') })
+        : null,
+    ]),
+    errHost,
+    proposal.stale
+      ? renderBanner({ type: 'warning', text: t('ui.designer.aiProposals.staleWarning') })
+      : null,
+    isPending && !proposal.canApprove
+      ? renderBanner({ type: 'info', text: t('ui.designer.aiProposals.cannotApproveNotice') })
+      : null,
+    renderDiffSection(preview),
+    renderArtifactChangesSection(proposal),
+    ...renderWarningsAndEffects(preview),
+    renderCodeChanges(proposal.executableChanges),
+    confirmControls,
+    isPending
+      ? el('div', { className: 'row-actions' }, [approveBtn, rejectBtn])
+      : null,
   ]);
 }
 

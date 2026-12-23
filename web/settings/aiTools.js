@@ -12,6 +12,11 @@ import { getLocale, t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 import { canAccessAiTools } from '../core/nav.js';
 import { runWithReauth } from './reauth.js';
+import {
+  MAX_PERSONAL_CONNECTIONS,
+  openAiConnectionModal,
+  renderConnectionRow,
+} from './ai.js';
 
 export const AI_TOKEN_SCOPES = ['inspect', 'validate', 'propose'];
 export const DEFAULT_EXPIRES_IN_DAYS = 30;
@@ -178,6 +183,9 @@ export function mountAiToolsView(container, { state, notify }) {
 
   const statusHost = el('div');
   const listHost = el('div');
+  const personalErrHost = el('div');
+  const personalListHost = el('div');
+  let personalConns = [];
 
   const setError = (err) => {
     clearNode(statusHost);
@@ -537,7 +545,94 @@ export function mountAiToolsView(container, { state, notify }) {
     return cleanup;
   }
 
-  const root = el('div', { 'data-testid': 'view-ai-tools' }, [
+  function renderPersonalConns() {
+    clearNode(personalListHost);
+    if (personalConns.length === 0) {
+      personalListHost.appendChild(
+        el('p', {
+          className: 'muted-text',
+          'data-testid': 'ai-personal-conns-empty',
+          text: t('ui.aiSettings.emptyPersonalConns'),
+        }),
+      );
+      return;
+    }
+    personalListHost.appendChild(
+      el('div', { className: 'table-scroll' }, [
+        el('table', { className: 'data-table responsive-table', 'data-testid': 'ai-personal-conns-table' }, [
+          el('thead', null, el('tr', null, [
+            el('th', { text: t('ui.aiSettings.colName') }),
+            el('th', { text: t('ui.aiSettings.colProvider') }),
+            el('th', { text: t('ui.aiSettings.colStatus') }),
+            el('th', { text: t('ui.aiSettings.colUsage') }),
+            el('th', { text: t('ui.settings.users.colActions') }),
+          ])),
+          el('tbody', null, personalConns.map((c) => renderConnectionRow(c, {
+            isOrg: false,
+            ownerEmail,
+            cliStatus: null,
+            notify,
+            onChanged: loadPersonalConns,
+            onError: (err) => {
+              clearNode(personalErrHost);
+              if (err) {
+                personalErrHost.appendChild(
+                  renderBanner({ type: 'error', text: err instanceof ApiError ? err.message : String(err) }),
+                );
+              }
+            },
+          }))),
+        ]),
+      ]),
+    );
+  }
+
+  async function loadPersonalConns() {
+    if (!canUse || !isAlive()) return;
+    clearNode(personalErrHost);
+    clearNode(personalListHost);
+    personalListHost.appendChild(el('p', { className: 'muted-text', text: t('ui.common.loading') }));
+    try {
+      const res = await api.get('/api/ai/connections');
+      if (!isAlive()) return;
+      const all = Array.isArray(res?.data) ? res.data : [];
+      personalConns = all.filter((c) => c.scope === 'personal');
+      renderPersonalConns();
+    } catch (err) {
+      if (!isAlive()) return;
+      clearNode(personalListHost);
+      personalErrHost.appendChild(
+        renderBanner({ type: 'error', text: err instanceof ApiError ? err.message : String(err) }),
+      );
+    }
+  }
+
+  const addPersonalBtn = el('button', {
+    type: 'button',
+    className: 'btn btn-primary btn-sm',
+    'data-testid': 'btn-add-personal-ai-key',
+    text: t('ui.aiSettings.addPersonalBtn'),
+    onClick: () => {
+      if (personalConns.length >= MAX_PERSONAL_CONNECTIONS) {
+        clearNode(personalErrHost);
+        personalErrHost.appendChild(
+          renderBanner({ type: 'warning', text: t('ui.aiSettings.personalLimitReached', { max: MAX_PERSONAL_CONNECTIONS }) }),
+        );
+        return;
+      }
+      openAiConnectionModal({
+        scope: 'personal',
+        ownerEmail,
+        cliStatus: null,
+        onSaved: async () => {
+          notify('success', t('ui.aiSettings.savedNotice'));
+          await loadPersonalConns();
+        },
+      });
+    },
+  });
+
+  const root = el('div', { className: 'form-stack', 'data-testid': 'view-ai-tools' }, [
     el('div', { className: 'page-header' }, [
       el('div', null, [
         el('p', { className: 'page-eyebrow', text: t('ui.nav.myAccount') }),
@@ -545,7 +640,12 @@ export function mountAiToolsView(container, { state, notify }) {
         el('p', { className: 'page-subtitle', text: t('ui.aiTools.subtitle') }),
       ]),
       el('div', { className: 'page-actions' }, [
-        el('button', { type: 'button', className: 'btn btn-sm', text: t('ui.common.refresh'), onClick: load }),
+        el('button', {
+          type: 'button',
+          className: 'btn btn-sm',
+          text: t('ui.common.refresh'),
+          onClick: () => { void load(); void loadPersonalConns(); },
+        }),
         el('button', {
           type: 'button',
           className: 'btn btn-primary btn-sm',
@@ -571,9 +671,21 @@ export function mountAiToolsView(container, { state, notify }) {
       statusHost,
       listHost,
     ]),
+    el('section', { className: 'card form-stack', 'data-testid': 'ai-personal-keys-card' }, [
+      el('div', { className: 'page-header' }, [
+        el('div', null, [
+          el('h2', { className: 'card-title', text: t('ui.aiSettings.personalKeysTitle') }),
+          el('p', { className: 'card-desc', text: t('ui.aiSettings.personalKeysDesc', { max: MAX_PERSONAL_CONNECTIONS }) }),
+        ]),
+        el('div', { className: 'page-actions' }, [addPersonalBtn]),
+      ]),
+      personalErrHost,
+      personalListHost,
+    ]),
   ]);
 
   container.appendChild(root);
   void load();
+  void loadPersonalConns();
   return cleanup;
 }

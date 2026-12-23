@@ -114,6 +114,17 @@ const PENDING_W4_ROUTES = new Set([
   '/api/updates/upload',
   '/api/updates/apply',
   '/api/updates/rollback',
+  '/api/ai/connections',
+  '/api/ai/connections/{id}',
+  '/api/ai/connections/{id}/test',
+  '/api/ai/connections/{id}/consent',
+  '/api/ai/settings',
+  '/api/ai/cli-status',
+  '/api/ai/conversations',
+  '/api/ai/conversations/{id}',
+  '/api/ai/conversations/{id}/messages',
+  '/api/ai/runs/{id}',
+  '/api/ai/runs/{id}/stop',
 ]);
 
 test('every /api/ path in web/** matches API.csv or src/access/classes.rs', () => {
