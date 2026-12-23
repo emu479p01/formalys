@@ -2,7 +2,7 @@
 //! The TLS session stays end to end between the CLI and the provider; this side only forwards bytes.
 use super::{
     http::{self, Head},
-    listener::{Gate, constant_eq},
+    listener::{Gate, ResolverSlot, constant_eq},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{
@@ -19,6 +19,8 @@ pub(crate) const PROVIDER_HOSTS: [&str; 3] =
 const TLS_PORT: u16 = 443;
 const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(500);
+/// The longest a resolver wait or one dial attempt blocks before the gate and the deadline are checked again.
+const STEP: Duration = Duration::from_secs(1);
 
 /// Handles one CONNECT request. Any host or port outside the list ends the run as a boundary violation.
 /// Resolving and dialling share the request's one deadline.
@@ -36,21 +38,28 @@ pub(crate) fn connect(
         return refuse(&mut writer, 400);
     };
     if port != TLS_PORT || !PROVIDER_HOSTS.contains(&host.as_str()) {
-        gate.end_as_boundary();
-        return refuse(&mut writer, 403);
+        // Answer first: ending the run closes this socket.
+        refuse(&mut writer, 403);
+        return gate.end_as_boundary();
     }
-    let Some(addresses) = resolve(host.clone(), port, until) else {
+    let Some(slot) = gate.acquire_resolver() else {
+        return refuse(&mut writer, 503);
+    };
+    let Some(addresses) = resolve(gate, slot, host.clone(), port, until) else {
         return refuse(&mut writer, 502);
     };
     if addresses.is_empty() {
         return refuse(&mut writer, 502);
     }
     if addresses.iter().any(|address| !is_public(address.ip())) {
-        gate.end_as_boundary();
-        return refuse(&mut writer, 403);
+        refuse(&mut writer, 403);
+        return gate.end_as_boundary();
     }
-    let Some(upstream) = dial(&addresses, until) else {
+    let Some(upstream) = dial(gate, &addresses, until) else {
         return refuse(&mut writer, 502);
+    };
+    let Some(tracked) = gate.track(&upstream) else {
+        return;
     };
     let pending = reader.buffer().to_vec();
     let Ok(client_in) = reader.into_inner().try_clone() else {
@@ -67,28 +76,53 @@ pub(crate) fn connect(
         return;
     }
     tunnel(gate, client_in, writer, upstream);
+    gate.untrack(tracked);
 }
 
-/// Name lookup on its own thread, so a slow resolver cannot hold the request past its deadline.
+/// Name lookup on its own thread, holding a resolver slot until the lookup itself returns. The request
+/// stops waiting when its deadline passes or the gate closes; the thread then finishes on its own.
 /// The addresses returned are the ones that are dialled: there is no second lookup.
-fn resolve(host: String, port: u16, until: Instant) -> Option<Vec<SocketAddr>> {
+fn resolve(
+    gate: &Gate,
+    slot: ResolverSlot,
+    host: String,
+    port: u16,
+    until: Instant,
+) -> Option<Vec<SocketAddr>> {
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
+        let _slot = slot;
         let found = (host.as_str(), port)
             .to_socket_addrs()
             .map(Iterator::collect::<Vec<SocketAddr>>);
         let _ = sender.send(found);
     });
-    let remaining = until.saturating_duration_since(Instant::now());
-    receiver.recv_timeout(remaining).ok()?.ok()
+    loop {
+        match receiver.recv_timeout(STEP) {
+            Ok(found) => return found.ok(),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if gate.stopped() || Instant::now() >= until {
+                    return None;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+        }
+    }
 }
 
-/// Dials the addresses in turn, each attempt bounded by what remains of the request's deadline.
-fn dial(addresses: &[SocketAddr], until: Instant) -> Option<TcpStream> {
-    addresses.iter().find_map(|address| {
+/// Dials the addresses in turn. Each attempt waits at most `STEP` and what remains of the deadline,
+/// and no attempt starts once the gate is closed.
+fn dial(gate: &Gate, addresses: &[SocketAddr], until: Instant) -> Option<TcpStream> {
+    for address in addresses {
+        if gate.stopped() {
+            return None;
+        }
         let remaining = until.checked_duration_since(Instant::now())?;
-        TcpStream::connect_timeout(address, remaining.min(DIAL_TIMEOUT)).ok()
-    })
+        if let Ok(stream) = TcpStream::connect_timeout(address, remaining.min(STEP)) {
+            return Some(stream);
+        }
+    }
+    None
 }
 
 fn refuse(writer: &mut impl Write, status: u16) {
