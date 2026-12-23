@@ -13,6 +13,8 @@ pub mod schema;
 pub mod server;
 mod store;
 pub mod system;
+/// The hidden `ai-launch` subcommand: runs an AI command-line tool inside its walls.
+pub use ai::chat::cli::launcher::run as run_ai_launcher;
 pub use store::Store;
 
 /// Validate both fields before displaying DEV context or opening a database.
