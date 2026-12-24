@@ -31,7 +31,7 @@ OWNER = 1
 CONTEXT = ssl._create_unverified_context()
 
 FAKE_WEB = r'''#!%(python)s
-import json, os, shutil, socket, sqlite3, ssl, sys, threading, time
+import json, os, shutil, signal, socket, sqlite3, ssl, subprocess, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 VERSION = "%(version)s"
 
@@ -72,6 +72,10 @@ def instance(command):
         copy_data(os.path.join(backups, option("--name")), option("--out"))
         out({"name": option("--name")})
     elif command == "backup-create":
+        if control.get("hold"):
+            open(os.path.join(state, "held"), "w").close()
+            while not os.path.exists(os.path.join(state, "release")):
+                time.sleep(0.05)
         # As the real command does: refuse while a file the database names is gone.
         needed = control.get("needed")
         if needed and not os.path.exists(os.path.join(state, needed)):
@@ -148,6 +152,18 @@ def serve():
                     answer += chunk
             self.reply(200, answer)
 
+    def on_stop(*_):
+        # What a test wants to happen between the checks before the stop and after it.
+        path = os.path.join(state, "on-stop.json")
+        if os.path.exists(path):
+            with open(path) as stream:
+                actions = json.load(stream)
+            os.unlink(path)
+            for argv in actions:
+                subprocess.run(argv, check=True, capture_output=True, timeout=8)
+        os._exit(0)
+
+    signal.signal(signal.SIGTERM, on_stop)
     server = ThreadingHTTPServer((host, int(port)), Handler)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(option("--tls-cert"), option("--tls-key"))
@@ -275,6 +291,9 @@ class Restore(unittest.TestCase):
 
     def control(self, **value):
         private_write(self.state / "fake.json", json.dumps(value).encode())
+
+    def on_stop(self, *actions):
+        private_write(self.state / "on-stop.json", json.dumps(actions).encode())
 
     def commands(self):
         log = self.state / "fake.log"
@@ -600,6 +619,38 @@ class Restore(unittest.TestCase):
             os.close(lock)
         self.check_outcome("live", "failed", "forbidden")
         self.assertEqual(self.commands(), [])
+
+    def test_a_grant_changed_during_the_stop_refuses_before_any_change(self):
+        self.grant()
+        # The safety backup would refuse first, so the file repair (A7) would run.
+        self.control(needed=str(self.blob(self.state, self.lost).relative_to(self.state)))
+        revoke = self.argv("update-operator", "revoke", str(OWNER))
+        for actions in ([revoke], [revoke, self.argv("update-operator", "grant")]):
+            with self.subTest(actions=len(actions)):
+                self.grant()
+                self.start()
+                self.on_stop(*actions)
+                self.run_restore()
+                self.check_outcome("live", "failed", "forbidden")
+                self.assertFalse(self.blob(self.state, self.lost).exists(), "a live file was changed")
+                self.assertEqual(self.backup_names(), [NAME])
+                self.assertEqual([c["command"] for c in self.commands()].count("backup-create"), 0)
+
+    def test_a_grant_change_waits_for_the_change_the_check_allowed(self):
+        self.grant()
+        self.control(hold=True)
+        self.start()
+        self.assertTrue(self.restore()["ok"])
+        self.wait((self.state / "held").exists, "the safety backup did not start")
+        revoke = subprocess.Popen(
+            self.argv("update-operator", "revoke", str(OWNER)),
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(revoke.kill)
+        time.sleep(1)
+        self.assertIsNone(revoke.poll(), "the grant changed between the check and the restore")
+        (self.state / "release").touch()
+        self.assertEqual(revoke.wait(timeout=60), 0)
+        self.check_outcome("backup", "succeeded", None)
 
     def test_names_that_are_not_backup_sets(self):
         self.grant()

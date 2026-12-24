@@ -2504,7 +2504,34 @@ def owner_account_id(st):
     return account_id
 
 
+def acquire_grant_lock(st):
+    """Held while the grant changes, and by a restore from its last grant check
+    until the change it allows is on its way, so neither can slip past the other."""
+    ensure_dir(st.updater_dir, 0o700)
+    path = os.path.join(st.updater_dir, "grant.lock")
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    return fd
+
+
+def require_grant(st, conn, job_id, account_id):
+    """The account is still the owner and holds the grant the job was admitted with."""
+    generation = live_grant(st, conn, account_id)
+    row = conn.execute("SELECT grant_generation FROM jobs WHERE id=?", (job_id,)).fetchone()
+    if generation is None or row is None or int(row["grant_generation"]) != generation:
+        raise ProtocolError("forbidden")
+
+
 def cmd_update_operator(st, action, account_id):
+    lock_fd = None if action == "list" else acquire_grant_lock(st)
+    try:
+        return update_operator(st, action, account_id)
+    finally:
+        if lock_fd is not None:
+            os.close(lock_fd)
+
+
+def update_operator(st, action, account_id):
     conn = updater_connect(st)
     try:
         if action == "list":
@@ -3718,18 +3745,13 @@ def run_restore_job(sup, conn, req):
         })
         conn.commit()
 
-    frm = txid = work = None
+    frm = txid = work = grant_fd = None
     stopped = False
     lock_fd = acquire_control_lock(st)
     try:
         frm = load_current(st)["current"]
         phase("verifying", from_ver=frm)
-        # The account may be missing from the restored database, so this is the
-        # last grant check; nothing below depends on the account.
-        generation = live_grant(st, conn, account_id)
-        row = conn.execute("SELECT grant_generation FROM jobs WHERE id=?", (job_id,)).fetchone()
-        if generation is None or row is None or int(row["grant_generation"]) != generation:
-            raise ProtocolError("forbidden")
+        require_grant(st, conn, job_id, account_id)
         if load_current(st).get("pending"):
             raise ProtocolError("busy")
         source = backup_set_dir(st, name)
@@ -3763,6 +3785,11 @@ def run_restore_job(sup, conn, req):
             stopped = True
             supervisor_stop_child(sup)
             maybe_test_crash(st, "restore-stopped")
+            # Checked again with the server stopped and nothing live changed yet.
+            # The account may be missing from the restored database, so this is
+            # the last check; nothing below depends on the account.
+            grant_fd = acquire_grant_lock(st)
+            require_grant(st, conn, job_id, account_id)
             phase("safety_backup")
             saved = create_safety_backup(st, fd, work)
             if backup_set_dir(st, saved) is None:
@@ -3778,6 +3805,8 @@ def run_restore_job(sup, conn, req):
         current["pending"]["backup"] = {"name": name}
         save_current(st, current)
         maybe_test_crash(st, "restore-pending")
+        os.close(grant_fd)
+        grant_fd = None
         phase("trial")
         execute_restore(st, current, work, sup.lease_fd, sup.log_fd, st.update_sock, sup.set_child)
         stopped = False
@@ -3804,6 +3833,8 @@ def run_restore_job(sup, conn, req):
     finally:
         if work is not None:
             shutil.rmtree(st.restore_work, ignore_errors=True)
+        if grant_fd is not None:
+            os.close(grant_fd)
         os.close(lock_fd)
 
 
