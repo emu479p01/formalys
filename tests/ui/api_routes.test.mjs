@@ -106,21 +106,8 @@ function extractApiPaths(source) {
 // Old server UI file left intact until the legacy server is retired.
 const OLD_SERVER_FILES = new Set(['web/app.js']);
 
-// Real routes that arrive with branch w4 (not yet in API.csv or src/access/classes.rs).
-const PENDING_W4_ROUTES = new Set([
-  '/api/updates',
-  '/api/updates/check',
-  '/api/updates/fetch',
-  '/api/updates/upload',
-  '/api/updates/apply',
-  '/api/updates/rollback',
-]);
-
 test('every /api/ path in web/** matches API.csv or src/access/classes.rs', () => {
   const allowed = loadAllowedRoutes();
-  for (const route of PENDING_W4_ROUTES) {
-    allowed.add(normalizeTemplate(route));
-  }
   const files = walkFiles(path.join(ROOT, 'web'));
   const unknown = [];
 
@@ -139,8 +126,17 @@ test('every /api/ path in web/** matches API.csv or src/access/classes.rs', () =
   assert.deepEqual(
     unknown,
     [],
-    `Found /api/ paths not in API.csv, src/access/classes.rs, or PENDING_W4_ROUTES:\n${unknown.join('\n')}`,
+    `Found /api/ paths not in API.csv or src/access/classes.rs:\n${unknown.join('\n')}`,
   );
   // Sanity check that we actually checked a meaningful set of paths.
   assert.ok(allowed.size > 100, `Expected >100 allowed routes, got ${allowed.size}`);
+});
+
+test('the server embeds every script and stylesheet in web/**', () => {
+  const ui = fs.readFileSync(path.join(ROOT, 'src/http/routes/ui.rs'), 'utf8');
+  const missing = walkFiles(path.join(ROOT, 'web'))
+    .map((file) => path.relative(ROOT, file).replace(/\\/g, '/'))
+    .filter((rel) => /\.(js|css)$/.test(rel) && !OLD_SERVER_FILES.has(rel))
+    .filter((rel) => !ui.includes(`include_bytes!("../../../${rel}")`));
+  assert.deepEqual(missing, []);
 });

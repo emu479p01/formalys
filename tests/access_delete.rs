@@ -111,6 +111,36 @@ fn referring(db: &Connection) -> BTreeSet<(String, String)> {
 /// entry here and fails the test until deletion is known to handle it.
 const ROWS: &[(&str, &str, &str)] = &[
     (
+        "FW_AiConnection",
+        "account_id",
+        "INSERT INTO FW_AiConnection(id, account_id, provider, name, model, enabled, created_at, updated_at) VALUES(1,2,'anthropic','mine','m',0,1,1)",
+    ),
+    (
+        "FW_AiConnection",
+        "warning_ack_by",
+        "INSERT INTO FW_AiConnection(id, account_id, provider, name, model, enabled, warning_ack_by, created_at, updated_at) VALUES(2,NULL,'openai','org','m',0,2,1,1)",
+    ),
+    (
+        "FW_AiConsent",
+        "account_id",
+        "INSERT INTO FW_AiConsent(account_id, connection_id, accepted_at) VALUES(2,1,1)",
+    ),
+    (
+        "FW_AiConversation",
+        "account_id",
+        "INSERT INTO FW_AiConversation(id, account_id, app, connection_id, title, created_at, updated_at) VALUES(1,2,'sales',1,'t',1,1)",
+    ),
+    (
+        "FW_AiRun",
+        "account_id",
+        "INSERT INTO FW_AiRun(id, conversation_id, account_id, connection_id, status, started_at) VALUES(1,1,2,1,'done',1)",
+    ),
+    (
+        "FW_AiUsageDay",
+        "account_id",
+        "INSERT INTO FW_AiUsageDay(day, account_id, connection_id, runs, input_tokens, output_tokens, seconds) VALUES('2026-12-24',2,1,1,1,1,1)",
+    ),
+    (
         "FW_AiToken",
         "account_id",
         "INSERT INTO FW_AiToken(id, account_id, name, token_hash, apps_json, scopes_json, expires_at, created_at) VALUES(2,2,'t',randomblob(32),'[]','[]',9999999999,1)",
