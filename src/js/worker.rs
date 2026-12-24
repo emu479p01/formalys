@@ -1,4 +1,4 @@
-use crate::meta::Registry;
+use crate::{meta::Registry, own_program};
 use formalys_js::{Limits, Program, ScriptError, Worker, WorkerCommand};
 use std::{
     ops::{Deref, DerefMut},
@@ -171,19 +171,16 @@ pub(crate) fn validate_publication(registry: &Registry) -> Result<(), String> {
         .map_err(|error| error.message)
 }
 
-/// The binary that serves the worker protocol. The server runs as
-/// `formalys-web`, so its own executable is the worker. Test executables live
-/// under `target/<profile>/deps` or in a build output directory; Cargo puts
-/// the server binary in `target/<profile>`, a few levels up.
+/// The binary that serves the worker protocol: the server's own image. Test
+/// executables run the library in their own process. They live under
+/// `target/<profile>/deps` or in a build output directory; Cargo puts the
+/// server binary in `target/<profile>`, a few levels up.
 fn worker_program() -> Result<PathBuf, ScriptError> {
-    let current = std::env::current_exe().map_err(|_| load_failed())?;
-    if current
-        .file_stem()
-        .is_some_and(|name| name == "formalys-web")
-    {
-        return Ok(current);
+    if let Some(server) = own_program::path() {
+        return Ok(server);
     }
-    current
+    std::env::current_exe()
+        .map_err(|_| load_failed())?
         .ancestors()
         .skip(1)
         .take(5)

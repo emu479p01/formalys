@@ -66,7 +66,7 @@ export function matchRoute(fullUrl) {
   if (pathname === '/settings') {
     return { name: 'settings', area: 'settings', public: false, path: '/settings/users', fullPath, params: { section: 'users' }, query };
   }
-  const settingsMatch = /^\/settings\/(users|invites|roles|sign-in|mail|data|applications|instance|updates|ai)$/.exec(pathname);
+  const settingsMatch = /^\/settings\/(users|invites|roles|sign-in|mail|data|applications|instance|backups|updates|ai)$/.exec(pathname);
   if (settingsMatch) {
     return { name: 'settings', area: 'settings', public: false, path: pathname, fullPath, params: { section: settingsMatch[1] }, query };
   }

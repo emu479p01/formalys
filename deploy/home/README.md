@@ -91,8 +91,19 @@ rm owner-password
 
 ## Back up and restore
 
+For browser backups, same-instance restore and what a backup holds, see [Backups and restore](../../docs/backups.md).
+
 Stop the service before making or verifying a backup. `backup` prints a line
 `backup: PATH`. `BACKUP_NAME` is the last part of that path.
+
+A backup set holds the database, configuration, attachments (`files/`),
+archived documents (`archive/`) and installed fonts (`fonts/`). It never holds a
+key, and not the Google Fonts API key: enter that again on a new instance. Its `manifest.json`
+names the keys it needs: `key_id` for the instance encryption key and
+`field_key_id` for the key that decrypts encrypted fields (`null` when the
+instance has none). `key-export --file F` writes the first key to `F` and, when
+the instance has a field key, the second to `F.fields`. Keep both: without them
+a restore is refused.
 
 ```bash
 ./formalys-home stop
@@ -111,29 +122,31 @@ mkdir -p /private/transfer
 tar -cpf /private/transfer/formalys-backup.tar -C "$FORMALYS_HOME/backups" BACKUP_NAME
 ```
 
-Move the archive and the exported key to the destination separately, and keep
-both private. The backup includes the database, configuration and attachments.
-Provider client secrets and the old TLS certificate and key stay on the source
+Move the archive and the exported key files to the destination separately, and
+keep them all private: `formalys.key` and, when `key-export` wrote it,
+`formalys.key.fields` in the same folder. Provider client secrets and the old TLS certificate and key stay on the source
 server.
 
 On the destination, unpack a verified compatible kit and choose a new,
 empty state directory. Unpack the backup with `tar -xpf`, which keeps the
-permissions. Make the transferred key readable only by you (`chmod 600`, or
-`chmod 400`):
+permissions. Make the transferred key files readable only by you (`chmod 600`,
+or `chmod 400`):
 
 ```bash
 mkdir -p /private/backups
 tar -xpf /private/transfer/formalys-backup.tar -C /private/backups
 export FORMALYS_HOME="$HOME/.local/share/formalys-records"
-chmod 600 /private/transfer/formalys.key
+chmod 600 /private/transfer/formalys.key*
 ./formalys-home key-import /private/transfer/formalys.key
 ```
 
-`key-import` prints the key ID. Compare it with the `key_id` in
-`/private/backups/BACKUP_NAME/manifest.json`. Only the key ID is printed, never
-the key. If the IDs differ, run `key-import` again with the right key. Restore
-refuses a mismatch and keeps the imported key until you replace it or restore
-succeeds.
+`key-import` takes `formalys.key.fields` when it is beside `formalys.key`, and
+prints the key IDs. Compare them with `key_id` and `field_key_id` in
+`/private/backups/BACKUP_NAME/manifest.json`. Only IDs are printed, never a
+key. If an ID differs or a key is missing, run `key-import` again with the right
+files; it replaces both imported keys. Before it creates anything, `restore`
+refuses a wrong or missing key and keeps the imported keys until you replace
+them or restore succeeds.
 
 ```bash
 ./formalys-home restore /private/backups/BACKUP_NAME
@@ -146,6 +159,17 @@ Route the hostname to the destination and trust its new public CA. Sign in
 with the owner password. All restored sessions have ended and SSO is off.
 The `recover BACKUP_NAME` command instead prepares a checked copy under
 `$FORMALYS_HOME/recovered/` while your service is stopped.
+
+### Backups made by 1.2 or earlier
+
+These sets are format 1. `verify-backup`, `recover` and `restore` still read
+them, but they do not include `archive/` or `fonts/`. When the database in such
+a set lists archived documents or installed fonts, the commands warn that they
+are not in the backup: make a new backup on the source instance. A set whose database records a
+field key also needs that key to restore. Run `key-export` of this version on
+the source instance. If the source is gone and you kept a copy of its
+`field-encryption.key`, put the copy beside the exported key as
+`formalys.key.fields`.
 
 ## Update
 

@@ -130,6 +130,11 @@ const ASSETS: &[Asset] = &[
         body: include_bytes!("../../../web/settings/applications.js"),
     },
     Asset {
+        path: "settings/backups.js",
+        content_type: JS,
+        body: include_bytes!("../../../web/settings/backups.js"),
+    },
+    Asset {
         path: "settings/data.js",
         content_type: JS,
         body: include_bytes!("../../../web/settings/data.js"),
@@ -449,6 +454,7 @@ mod tests {
             "/settings",
             "/settings/users",
             "/settings/sign-in",
+            "/settings/backups",
             "/settings/updates",
             "/account",
             "/account/security",

@@ -49,6 +49,9 @@ pub fn command(args: &[String]) -> Result<String, (u8, String)> {
         "setup-code" => setup_code(&args[1..]),
         "recover-owner" => recover_owner(&args[1..]),
         "serve" => Err((2, "serve is not a synchronous command".into())),
+        "backup-create" | "backup-verify" | "backup-prepare" | "restore-protocol" => {
+            crate::system::backup::command(cmd, &args[1..])
+        }
         _ => Err((2, USAGE.into())),
     }
 }

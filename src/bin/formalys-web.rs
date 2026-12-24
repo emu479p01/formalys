@@ -1,4 +1,6 @@
 fn main() -> std::process::ExitCode {
+    // Workers and the AI launcher are started from this very image.
+    formalys::this_process_is_the_server();
     // Enter the isolated worker before Tokio creates any runtime threads.
     if std::env::args_os()
         .skip(1)
