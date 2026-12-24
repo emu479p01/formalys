@@ -354,7 +354,7 @@ def run():
             # B6: Restore dialog typing instance name + 503 restart + 401 normal session end
             step("B6. Restore flow: preview, type instance name, restart 503, 401 normal end")
             mock.updates_polls = [
-                {"job": {"id": JOB_ID, "op": "restore", "state": "running", "phase": "safety_backup", "error": None}},
+                {"job": {"id": JOB_ID, "op": "restore", "state": "running", "phase": "trial", "error": None}},
                 503,
                 401,
             ]
@@ -378,6 +378,48 @@ def run():
             check("session ended" in ended_text.lower(), f"B6: expected normal session-ended explanation, got: {ended_text}")
             check(page.locator(tid("btn-backups-signin")).is_visible(), "B6: Go to sign in button missing")
             page.screenshot(path=str(SCREENSHOT_DIR / "backups_restore_session_ended_1280.png"), full_page=True)
+
+            # B6b: a session that ends before the trial leaves the outcome unknown
+            step("B6b. 401 during safety_backup is an unknown outcome")
+            open_backups(page, origin)
+            mock.updates_polls = [
+                {"job": {"id": JOB_ID, "op": "restore", "state": "running", "phase": "safety_backup", "error": None}},
+                401,
+            ]
+            page.click(tid(f"btn-backup-restore-{BACKUP_OK}"))
+            page.wait_for_selector(tid("restore-confirm-input"), timeout=10000)
+            page.fill(tid("restore-confirm-input"), inst_name)
+            page.click(tid("btn-restore-confirm"))
+            page.wait_for_selector(tid("backups-restore-unknown"), timeout=20000)
+            unknown_text = page.locator(tid("backups-restore-unknown")).inner_text()
+            check("current password first" in unknown_text, f"B6b: password order missing: {unknown_text}")
+            page.screenshot(path=str(SCREENSHOT_DIR / "backups_restore_unknown_1280.png"), full_page=True)
+
+            # B6c: after signing in the page shows the runner's receipt
+            step("B6c. The last restore result is shown after sign-in")
+            mock.updates_status = {**mock.updates_status, "job": {
+                "id": JOB_ID, "op": "restore", "state": "restored", "phase": "done", "name": BACKUP_OK,
+                "safety_backup": "formalys-20261224T140000Z", "error": "trial_failed", "at": "2026-12-24T14:00:00Z",
+            }}
+            open_backups(page, origin)
+            page.wait_for_selector(tid("backups-last-restore"), timeout=10000)
+            last_text = page.locator(tid("backups-last-restore")).inner_text()
+            check(BACKUP_OK in last_text and "put back" in last_text, f"B6c: receipt not shown: {last_text}")
+            page.screenshot(path=str(SCREENSHOT_DIR / "backups_last_restore_1280.png"), full_page=True)
+            mock.updates_status = {**mock.updates_status, "job": None}
+
+            # B6d: a backup from before the owner setup cannot be restored here
+            step("B6d. owner_setup_pending blocks the restore button")
+            mock.preview_map[BACKUP_OK] = {
+                "name": BACKUP_OK, "createdAt": 1766577600, "counts": {}, "current": {},
+                "warnings": ["owner_setup_pending", "sessions_end"],
+            }
+            page.click(tid(f"btn-backup-restore-{BACKUP_OK}"))
+            page.wait_for_selector(tid("restore-warning-owner_setup_pending"), timeout=10000)
+            check(page.locator(tid("btn-restore-confirm")).is_disabled(), "B6d: restore button enabled")
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(200)
+            del mock.preview_map[BACKUP_OK]
 
             # B7: Restore unavailable reasons
             step("B7. restore.available=false shows exact commands for runner_old and not_granted")
@@ -420,6 +462,19 @@ def run():
             page.click(tid("btn-diagnostics-retry"))
             page.wait_for_selector(tid("instance-db-health-badge"), timeout=15000)
             check(page.locator(tid("instance-db-health-badge")).inner_text().strip() == "OK", "B9: retry did not restore health card")
+
+            # B9b: partly checked database, memory of the host on Compose
+            step("B9b. Not fully checked badge and host memory note")
+            mock.diag_queue = [{**DIAG_OK, "notChecked": ["Invoice"]}]
+            page.goto(f"{origin}/settings/instance", wait_until="networkidle")
+            page.wait_for_selector(tid("instance-db-not-checked"), timeout=15000)
+            check(page.locator(tid("instance-db-health-badge")).inner_text().strip() == "Not fully checked", "B9b: badge")
+            check("Invoice" in page.locator(tid("instance-db-not-checked")).inner_text(), "B9b: table name missing")
+            check(page.locator(tid("instance-memory-host")).is_visible(), "B9b: host memory note missing")
+            page.screenshot(path=str(SCREENSHOT_DIR / "instance_partial_1280.png"), full_page=True)
+            page.set_viewport_size(NARROW)
+            check(not has_horizontal_overflow(page), "B9b: overflow at 360 px")
+            page.set_viewport_size(DESKTOP_1280)
 
             # B10: Updates page links to /settings/backups and ignores op "restore"
             step("B10. Updates page links to /settings/backups and ignores op restore")

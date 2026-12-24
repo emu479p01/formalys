@@ -67,6 +67,17 @@ impl Slot {
     }
 }
 
+/// The slot's reservation for a delete, given back when the worker ends.
+struct Deleting(PathBuf);
+
+impl Drop for Deleting {
+    fn drop(&mut self) {
+        if let Some(slot) = lock(&SLOTS).get_mut(&self.0) {
+            slot.deleting = false;
+        }
+    }
+}
+
 struct Ticket {
     state_dir: PathBuf,
     name: String,
@@ -206,13 +217,22 @@ async fn restore_support(account_id: i64) -> Value {
     json!({"available": reason.is_none(), "reason": reason})
 }
 
-async fn restore_running(account_id: i64) -> bool {
-    super::updates::runner_status(account_id)
-        .await
-        .is_ok_and(|status| {
-            status["job"]["op"] == "restore"
-                && matches!(status["job"]["state"].as_str(), Some("queued" | "running"))
-        })
+/// Whether a restore is queued or running. A configured runner that cannot be asked
+/// counts as maybe: it could be the one that is restoring.
+async fn restore_state(account_id: i64) -> ApiResult<bool> {
+    if !super::updates::runner_configured() {
+        return Ok(false);
+    }
+    match super::updates::runner_status(account_id).await {
+        Ok(status) => Ok(status["job"]["op"] == "restore"
+            && matches!(status["job"]["state"].as_str(), Some("queued" | "running"))),
+        // Without the grant this server cannot have started a restore.
+        Err(error) if error.code == "updates_not_granted" => Ok(false),
+        Err(_) => Err(ApiError::conflict(
+            "busy",
+            "The server cannot tell whether a restore is running. Try again in a moment.",
+        )),
+    }
 }
 
 async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Value>> {
@@ -242,20 +262,52 @@ async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<V
 /// The gate, refused while the runner has a restore queued or running.
 async fn no_restore(account_id: i64) -> ApiResult<tokio::sync::MutexGuard<'static, ()>> {
     let gate = GATE.lock().await;
-    if restore_running(account_id).await {
+    if restore_state(account_id).await? {
         return Err(busy());
     }
     Ok(gate)
 }
 
+/// The name of a new set, after the leftovers of earlier jobs are gone so that they do not
+/// count against the free space. The gate goes with the work, also when the request is
+/// cancelled.
+async fn new_set_name(
+    state: &AppState,
+    account_id: i64,
+    gate: tokio::sync::MutexGuard<'static, ()>,
+) -> ApiResult<(tokio::sync::MutexGuard<'static, ()>, String)> {
+    let state_dir = state.instance.state_dir.clone();
+    let (gate, name) = blocking(move || {
+        backup::remove_stale(&state_dir);
+        let name = backup::check_space(&state_dir).map(|()| backup::new_name(&state_dir));
+        (gate, name)
+    })
+    .await?;
+    match name {
+        Ok(name) => Ok((gate, name)),
+        Err(error) => {
+            audit(state, account_id, "backup.create", "failed").await?;
+            Err(failure(error))
+        }
+    }
+}
+
 /// Takes the slot and runs the job on a blocking thread. The job's end is audited.
+/// Without a name a new set is made.
 async fn start(
     state: &AppState,
     account_id: i64,
     op: &'static str,
-    name: String,
+    name: Option<String>,
 ) -> ApiResult<Job> {
     let gate = no_restore(account_id).await?;
+    if with_slot(state, |slot| slot.busy()) {
+        return Err(busy());
+    }
+    let (gate, name) = match name {
+        Some(name) => (gate, name),
+        None => new_set_name(state, account_id, gate).await?,
+    };
     let job = with_slot(state, |slot| {
         if slot.busy() {
             return Err(busy());
@@ -333,21 +385,7 @@ async fn create(
 ) -> ApiResult<Response> {
     require_owner(&state, &caller).await?;
     empty(&body)?;
-    if with_slot(&state, |slot| slot.busy()) {
-        return Err(busy());
-    }
-    let state_dir = state.instance.state_dir.clone();
-    let name =
-        blocking(move || backup::check_space(&state_dir).map(|()| backup::new_name(&state_dir)))
-            .await?;
-    let name = match name {
-        Ok(name) => name,
-        Err(error) => {
-            audit(&state, caller.account_id, "backup.create", "failed").await?;
-            return Err(failure(error));
-        }
-    };
-    start(&state, caller.account_id, "create", name)
+    start(&state, caller.account_id, "create", None)
         .await
         .map(accepted)
 }
@@ -361,7 +399,7 @@ async fn verify(
     require_owner(&state, &caller).await?;
     empty(&body)?;
     known(&state, &name)?;
-    start(&state, caller.account_id, "verify", name)
+    start(&state, caller.account_id, "verify", Some(name))
         .await
         .map(accepted)
 }
@@ -392,21 +430,27 @@ async fn remove(
     fresh(&state, &caller, via, "backup.delete").await?;
     known(&state, &name)?;
     let gate = no_restore(caller.account_id).await?;
-    with_slot(&state, |slot| {
+    let reservation = with_slot(&state, |slot| {
         if slot.busy() {
             return Err(busy());
         }
         slot.deleting = true;
-        Ok(())
+        Ok(Deleting(state.instance.state_dir.clone()))
     })?;
     drop(gate);
-    let state_dir = state.instance.state_dir.clone();
-    let result = blocking(move || backup::delete(&state_dir, &name)).await;
-    with_slot(&state, |slot| slot.deleting = false);
-    let result = result?;
-    let outcome = if result.is_ok() { "success" } else { "failed" };
-    audit(&state, caller.account_id, "backup.delete", outcome).await?;
-    result.map_err(failure)?;
+    // A task of its own: the delete is finished and recorded also when the request is not.
+    let task = tokio::spawn(async move {
+        let result = blocking(move || {
+            let result = backup::delete(&reservation.0, &name);
+            drop(reservation);
+            result
+        })
+        .await?;
+        let outcome = if result.is_ok() { "success" } else { "failed" };
+        audit(&state, caller.account_id, "backup.delete", outcome).await?;
+        result.map_err(failure)
+    });
+    task.await.map_err(|_| ApiError::internal())??;
     Ok(StatusCode::NO_CONTENT)
 }
 

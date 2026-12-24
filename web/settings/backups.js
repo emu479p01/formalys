@@ -8,7 +8,9 @@ import { el, clearNode, renderBanner, confirmDialog, openModal, announce } from 
 import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 import { runWithReauth } from './reauth.js';
-import { followUpdateJob, imageCommands, isActiveJob, randomUpdateId } from './updates.js';
+import {
+  followUpdateJob, imageCommands, isActiveJob, isPassingFailure, randomUpdateId,
+} from './updates.js';
 
 const BACKUP_POLL_MS = 1500;
 const BACKUP_PHASES = ['queued', 'database', 'files', 'verifying', 'done'];
@@ -20,12 +22,15 @@ const KNOWN_ERROR_CODES = [
   'no_space', 'storage', 'incomplete', 'corrupt', 'wrong_instance',
   'key_mismatch', 'busy', 'ticket_invalid', 'confirm_mismatch',
   'backup_invalid', 'archive_conflict', 'trial_failed', 'interrupted',
-  'forbidden', 'unsupported_protocol', 'timeout', 'recovery_failed',
+  'forbidden', 'unsupported_protocol', 'timeout', 'recovery_failed', 'owner_setup_pending',
 ];
 const WARNING_CODES = [
   'owner_differs', 'archives_missing', 'fonts_missing', 'field_key_mismatch',
-  'sessions_end', 'sso_off', 'password_from_backup',
+  'sessions_end', 'sso_off', 'password_from_backup', 'owner_setup_pending',
 ];
+const BLOCKING_WARNINGS = ['field_key_mismatch', 'owner_setup_pending'];
+// From these phases on, a lost session is the normal end of a restore.
+const DATABASE_SWAPPED_PHASES = ['trial', 'done'];
 const COUNT_KEYS = ['accounts', 'apps', 'records', 'attachments', 'archived'];
 
 export function formatBytes(bytes) {
@@ -67,7 +72,27 @@ export function warningKey(code) {
 }
 
 export function isRestoreBlocked(preview) {
-  return Array.isArray(preview?.warnings) && preview.warnings.includes('field_key_mismatch');
+  return Array.isArray(preview?.warnings)
+    && preview.warnings.some((code) => BLOCKING_WARNINGS.includes(code));
+}
+
+/**
+ * What the page can say when following a restore is over.
+ * `result` is what followUpdateJob resolved to, or `error` what it threw; `phase` is the
+ * last phase the runner reported and `lost` whether the last request got no answer.
+ */
+export function restoreOutcome({ result, error, phase, lost, job }) {
+  const swapped = DATABASE_SWAPPED_PHASES.includes(phase);
+  if (error) {
+    if (error.status === 401) return { kind: swapped ? 'session_ended' : 'unknown' };
+    return { kind: 'unknown' };
+  }
+  if (result === 'timeout') {
+    if (!lost) return { kind: 'timeout' };
+    return { kind: swapped ? 'session_ended' : 'unknown' };
+  }
+  if (job && !isActiveJob(job)) return { kind: 'ended', job };
+  return { kind: 'unknown' };
 }
 
 function messageBanner(type, text, code = '') {
@@ -144,7 +169,8 @@ export function mountBackupsSection(container, { state, onSignedOut, endingSessi
     following: false,
     restarting: false,
     job: null,
-    outcome: null, // { kind: 'ended'|'session_ended'|'timeout', job? }
+    outcome: null, // see restoreOutcome()
+    last: null, // the runner's receipt of an earlier restore
   };
 
   let lastBackupJobId = null;
@@ -225,12 +251,15 @@ export function mountBackupsSection(container, { state, onSignedOut, endingSessi
 
     if (restoreState.outcome) {
       const { kind, job } = restoreState.outcome;
-      if (kind === 'session_ended') {
-        const text = t('ui.settings.backups.restoreSessionEnded');
+      if (kind === 'session_ended' || kind === 'unknown') {
+        const known = kind === 'session_ended';
+        const text = t(known
+          ? 'ui.settings.backups.restoreSessionEnded'
+          : 'ui.settings.backups.restoreUnknown');
         statusHost.appendChild(el('div', {
-          className: 'banner banner-success',
+          className: `banner banner-${known ? 'success' : 'warning'}`,
           role: 'status',
-          'data-testid': 'backups-restore-ended',
+          'data-testid': known ? 'backups-restore-ended' : 'backups-restore-unknown',
         }, [
           el('div', { className: 'banner-body', text }),
           el('div', { className: 'banner-actions' }, [signInButton()]),
@@ -287,6 +316,8 @@ export function mountBackupsSection(container, { state, onSignedOut, endingSessi
       }
     }
 
+    renderLastRestore();
+
     const job = data?.job;
     if (!job) return;
     if (job.state === 'running') {
@@ -310,6 +341,36 @@ export function mountBackupsSection(container, { state, onSignedOut, endingSessi
         announce(text);
       }
     }
+  }
+
+  function renderLastRestore() {
+    const job = restoreState.last;
+    if (!job || restoreState.outcome) return;
+    const states = { succeeded: 'success', restored: 'warning', failed: 'error' };
+    if (!states[job.state]) return;
+    const at = new Date(job.at || '');
+    const lines = [
+      el('div', {
+        text: t(`ui.settings.backups.lastRestore.${job.state}`, {
+          name: job.name || '—',
+          date: Number.isNaN(at.getTime()) ? '—' : at.toLocaleString(),
+        }),
+      }),
+    ];
+    if (job.state === 'restored') {
+      lines.push(el('div', { text: t('ui.settings.backups.restoreRestored') }));
+    }
+    if (job.error) {
+      lines.push(el('div', { className: 'muted-text', text: `${t(backupErrorKey(job.error))} (${job.error})` }));
+    }
+    if (job.safety_backup) {
+      lines.push(el('div', { className: 'mono muted-text', text: t('ui.settings.backups.restoreSafetyBackup', { name: job.safety_backup }) }));
+    }
+    statusHost.appendChild(el('div', {
+      className: `banner banner-${states[job.state]}`,
+      role: 'status',
+      'data-testid': 'backups-last-restore',
+    }, [el('div', { className: 'banner-body' }, lines)]));
   }
 
   function renderUnavailable() {
@@ -560,7 +621,7 @@ export function mountBackupsSection(container, { state, onSignedOut, endingSessi
     }
   }
 
-  function followRestore(id) {
+  function followRestore(id, sendError = null) {
     const token = ++restoreState.token;
     const stopped = () => cancelled || token !== restoreState.token;
     clearPoll();
@@ -569,45 +630,44 @@ export function mountBackupsSection(container, { state, onSignedOut, endingSessi
       restarting: false,
       job: { id, op: 'restore', state: 'queued', phase: 'queued' },
       outcome: null,
+      last: null,
     });
     render();
+    let phase = null;
+    let lost = false;
+    const finish = (end) => {
+      if (stopped()) return;
+      restoreState.following = false;
+      restoreState.restarting = false;
+      // The runner never heard of the request: the server did not accept it.
+      if (sendError && !phase && end.error?.status === 404) {
+        render();
+        setErr(sendError);
+        return;
+      }
+      restoreState.outcome = restoreOutcome({ ...end, phase, lost, job: restoreState.job });
+      render();
+    };
     followUpdateJob({
       id,
       get: (url) => api.get(url, { notifyUnauthorized: false }),
       isStopped: stopped,
       onRestarting: () => {
+        lost = true;
         if (restoreState.restarting) return;
         restoreState.restarting = true;
         renderStatus();
       },
       onStatus: (status) => {
+        lost = false;
         if (status?.job?.op === 'restore') {
           restoreState.job = status.job;
+          phase = status.job.phase;
         }
         restoreState.restarting = false;
         renderStatus();
       },
-    }).then((outcome) => {
-      if (stopped()) return;
-      restoreState.following = false;
-      restoreState.restarting = false;
-      restoreState.outcome = outcome === 'timeout'
-        ? { kind: 'timeout' }
-        : { kind: 'ended', job: restoreState.job };
-      render();
-    }, (err) => {
-      if (stopped()) return;
-      restoreState.following = false;
-      restoreState.restarting = false;
-      // After a restore finishes, the server ends all sessions so 401 is the normal end.
-      if (err instanceof ApiError && err.status === 401) {
-        restoreState.outcome = { kind: 'session_ended' };
-        render();
-        return;
-      }
-      setErr(err);
-      render();
-    });
+    }).then((result) => finish({ result }), (error) => finish({ error }));
   }
 
   function openRestoreDialog(name) {
@@ -649,6 +709,7 @@ export function mountBackupsSection(container, { state, onSignedOut, endingSessi
       clearNode(bodyHost);
 
       const blocked = isRestoreBlocked(preview);
+      confirmBtn.disabled = true;
       const counts = preview?.counts || {};
       const current = preview?.current || {};
       const warnings = Array.isArray(preview?.warnings) ? preview.warnings : [];
@@ -678,7 +739,7 @@ export function mountBackupsSection(container, { state, onSignedOut, endingSessi
       for (const code of warnings.filter((item) => !stated.includes(item))) {
         const key = warningKey(code);
         if (!key) continue;
-        const type = code === 'field_key_mismatch' ? 'error' : 'warning';
+        const type = BLOCKING_WARNINGS.includes(code) ? 'error' : 'warning';
         bodyHost.appendChild(el('div', {
           className: `banner banner-${type}`,
           role: type === 'error' ? 'alert' : 'status',
@@ -731,7 +792,7 @@ export function mountBackupsSection(container, { state, onSignedOut, endingSessi
         if (!instanceName || typed !== instanceName) return;
         confirmBtn.disabled = true;
         const id = randomUpdateId();
-        let accepted = false;
+        let sendError = null;
         try {
           await runWithReauth(ownerEmail, () => (
             api.post(
@@ -740,21 +801,20 @@ export function mountBackupsSection(container, { state, onSignedOut, endingSessi
               { headers: { 'X-Formalys-Update-Id': id } },
             )
           ));
-          accepted = true;
         } catch (err) {
-          if (err instanceof ApiError) {
-            const text = KNOWN_ERROR_CODES.includes(err.code) ? t(backupErrorKey(err.code)) : err.message;
-            dialogErrHost.appendChild(messageBanner('error', text, err.code));
+          if (!(err instanceof ApiError) || !isPassingFailure(err)) {
+            const text = err instanceof ApiError && !KNOWN_ERROR_CODES.includes(err.code)
+              ? err.message
+              : t(backupErrorKey(err?.code));
+            dialogErrHost.appendChild(messageBanner('error', text, err?.code || ''));
             syncEnabled();
             return;
           }
-          // Network interruption right as the server accepts and stops: follow the job.
-          accepted = true;
+          // No answer does not say that the server did not accept: ask for the job.
+          sendError = err;
         }
-        if (accepted) {
-          closeModal('restore-started');
-          followRestore(id);
-        }
+        closeModal('restore-started');
+        followRestore(id, sendError);
       });
 
       bodyHost.appendChild(el('div', { className: 'field' }, [
@@ -801,6 +861,9 @@ export function mountBackupsSection(container, { state, onSignedOut, endingSessi
         const up = await api.get('/api/updates', { notifyUnauthorized: false });
         if (!cancelled && up?.job?.op === 'restore' && isActiveJob(up.job)) {
           followRestore(up.job.id);
+        } else if (!cancelled && up?.job?.op === 'restore') {
+          restoreState.last = up.job;
+          renderStatus();
         }
       } catch {
         // Ignore: updates check is only to resume a running restore.

@@ -175,6 +175,7 @@ async fn owner_gets_the_documented_diagnostic_shape() {
     assert!(data["bytes"].is_i64());
     assert!(data["reclaimableBytes"].is_i64());
     assert!(data["walBytes"].is_u64());
+    assert_eq!(report["notChecked"], serde_json::json!([]));
     let tables = report["tables"].as_array().unwrap();
     assert!(!tables.is_empty() && tables.len() <= 20);
     for table in tables {

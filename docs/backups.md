@@ -39,7 +39,7 @@ Backups made by 1.2.1 and earlier are format 1. They do not include `archive/` o
 Open **Settings → Backups** as the Master Admin. The page shows free disk space, the estimated size of a new backup, and the list of sets (newest first).
 
 - **Create backup:** runs online without stopping the service. Formalys checks that free space covers the estimated size plus 256 MiB, copies the database with the SQLite backup API, copies every attachment, archived document and installed font referenced by that snapshot, checks all hashes and integrity, and makes the set visible only after it passes. One backup or verification job runs at a time.
-- **Verify:** checks every filename, permission, SHA-256 hash, SQLite integrity and foreign keys, instance identity and encryption key IDs. The last check time and result are shown in the list.
+- **Verify:** checks every filename, permission, SHA-256 hash, SQLite database integrity, instance identity and encryption key IDs. The last check time and result are shown in the list.
 - **Download:** asks for a fresh password sign-in, then starts a single-use download link (valid for 60 seconds, bound to your account and session) that streams `NAME.tar` with private permissions kept. Keep the file private.
 - **Delete:** asks for confirmation and a fresh password sign-in. Deletion is refused while a backup job or restore is running.
 
@@ -49,9 +49,11 @@ Browser restore replaces the live data of this same instance with a verified bac
 
 1. Select **Restore** on a backup in **Settings → Backups**.
 2. Review the preview: it compares the backup and current counts of accounts, applications, records, attachments and archived documents, and lists every warning.
-3. If the field encryption key does not match (`field_key_mismatch`), **Restore backup** is blocked because encrypted fields cannot be read without the original field key.
+3. If the field encryption key does not match (`field_key_mismatch`), **Restore backup** is blocked because encrypted fields cannot be read without the original field key. A backup taken before the owner setup was finished (`owner_setup_pending`) is also blocked: nobody could sign in afterwards, so restore it on the server instead.
 4. Type the instance name to enable **Restore backup**, then confirm with a fresh password sign-in.
 5. The page follows the restore across the server restart and then offers **Go to sign in**.
+
+When the session ends or the connection is lost before the trial start, the page cannot know the result. Sign in and open **Settings → Backups**, which shows the result of the last restore. Try your current password first; if it does not work, use the password from the time of the backup.
 
 ## What happens to accounts, sessions, SSO and the password
 
@@ -67,6 +69,8 @@ Browser restore replaces the live data of this same instance with a verified bac
 2. The runner stops the service, creates a full safety backup of the current state (kept in the backups list), and takes a database snapshot.
 3. Attachments, archived documents and installed fonts from the backup are added without deleting live files.
 4. The runner swaps `web.db` and starts a trial run of the server.
+
+Because files are added before the database is swapped, a restore that went back can leave files behind that were repaired from the backup.
 
 If the trial fails to pass its health check, or if the process is interrupted at any point before commit, the runner restores the database snapshot and restarts the previous state cleanly. Either the old database or the restored one runs, never a mix.
 

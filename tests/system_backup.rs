@@ -1101,3 +1101,185 @@ async fn no_backup_task_starts_while_the_runner_restores() {
     server.backup().await;
     unsafe { std::env::remove_var("FORMALYS_UPDATE_SOCKET") };
 }
+
+#[test]
+fn the_archive_stream_sends_only_listed_files_and_fails_on_a_change() {
+    let state = state();
+    let name = make(&state.dir).unwrap();
+    let root = set(&state.dir, &name);
+    write(&root.join("files/unlisted"), b"not in the manifest");
+    let mut out = Vec::new();
+    backup::write_tar(&root, &name, &mut out).unwrap();
+    let has = |out: &[u8], text: &str| out.windows(text.len()).any(|w| w == text.as_bytes());
+    assert!(!has(&out, "not in the manifest"));
+    assert!(has(&out, "hello"));
+    let digest = sha(b"hello");
+    let blob = root.join("files").join(&digest[..2]).join(&digest);
+    for changed in [b"HELLO".as_slice(), b"hell", b"hello, more"] {
+        write(&blob, changed);
+        let mut cut = Vec::new();
+        backup::write_tar(&root, &name, &mut cut).unwrap_err();
+        assert!(!cut.ends_with(&[0; 1024]) || cut.len() < out.len());
+    }
+    fs::remove_file(&blob).unwrap();
+    backup::write_tar(&root, &name, &mut Vec::new()).unwrap_err();
+}
+
+#[tokio::test]
+async fn a_linked_backups_directory_is_neither_deleted_from_nor_downloaded() {
+    let _guard = env_lock().lock().await;
+    let server = serve();
+    let name = server.backup().await;
+    let outside = server.state.temp.0.join("moved");
+    fs::rename(server.state.dir.join("backups"), &outside).unwrap();
+    symlink(&outside, server.state.dir.join("backups")).unwrap();
+    for (method, path) in [
+        ("DELETE", format!("/api/system/backups/{name}")),
+        (
+            "POST",
+            format!("/api/system/backups/{name}/download-ticket"),
+        ),
+        (
+            "GET",
+            format!("/api/system/backups/{name}/download?ticket=00"),
+        ),
+    ] {
+        let (status, _) = server.owner(method, &path).await;
+        assert_eq!(status, 404, "{method} {path}");
+    }
+    assert!(backup::delete(&server.state.dir, &name).is_err());
+    assert!(backup::list(&server.state.dir).is_err());
+    assert!(outside.join(&name).join("web.db").is_file());
+}
+
+#[tokio::test]
+async fn an_unreadable_runner_holds_off_the_backup_tasks() {
+    let _guard = env_lock().lock().await;
+    let server = serve();
+    let name = server.backup().await;
+    let routes = [
+        ("POST", "/api/system/backups".to_owned()),
+        ("POST", format!("/api/system/backups/{name}/verify")),
+        ("DELETE", format!("/api/system/backups/{name}")),
+    ];
+    let gone = server.state.dir.join("no-runner.sock");
+    let broken = runner(&server.state.dir, Some(json!({"refuse":"storage"})));
+    for sock in [gone, broken] {
+        unsafe { std::env::set_var("FORMALYS_UPDATE_SOCKET", &sock) };
+        for (method, path) in &routes {
+            let (status, body) = server.owner(method, path).await;
+            assert_eq!(status, 409, "{method} {path} {body}");
+            assert_eq!(body["code"], "busy");
+            assert!(
+                body["error"].as_str().unwrap().contains("Try again"),
+                "{body}"
+            );
+        }
+    }
+    // A runner that refuses for want of the grant, or an old one, is not restoring.
+    for reply in [json!({"refuse":"forbidden"}), json!({"job": null})] {
+        let sock = runner(&server.state.dir, Some(reply));
+        unsafe { std::env::set_var("FORMALYS_UPDATE_SOCKET", &sock) };
+        server.backup().await;
+    }
+    unsafe { std::env::remove_var("FORMALYS_UPDATE_SOCKET") };
+}
+
+#[test]
+fn a_cancelled_delete_gives_the_slot_back() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let _guard = env_lock().lock().await;
+        let server = serve();
+        let name = server.backup().await;
+        // Many files, so that the delete is still going when the request is dropped.
+        let root = set(&server.state.dir, &name);
+        fs::create_dir(root.join("files/many")).unwrap();
+        for index in 0..20_000 {
+            fs::write(root.join(format!("files/many/{index}")), b"").unwrap();
+        }
+        let path = format!("/api/system/backups/{name}");
+        {
+            let delete = server.owner("DELETE", &path);
+            let renamed = async {
+                while root.is_dir() {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            };
+            tokio::select! {
+                biased;
+                () = renamed => {}
+                _ = delete => panic!("the delete ended before it could be cancelled"),
+            }
+        }
+        let started = Instant::now();
+        loop {
+            let (status, body) = server.owner("POST", "/api/system/backups").await;
+            if status == 202 {
+                break;
+            }
+            assert!(started.elapsed() < Duration::from_secs(20), "{body}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(server.finished().await["state"], "succeeded");
+    });
+}
+
+#[tokio::test]
+async fn stale_scratch_is_removed_before_the_space_is_estimated() {
+    let _guard = env_lock().lock().await;
+    let server = serve();
+    server.backup().await;
+    let stale = server.state.dir.join("backups/.scratch-left");
+    fs::create_dir(&stale).unwrap();
+    // A sparse file larger than any disk, so the request is refused for want of space.
+    let huge = fs::File::create(server.state.dir.join("files/huge")).unwrap();
+    huge.set_len(1 << 43).unwrap();
+    let (status, body) = server.owner("POST", "/api/system/backups").await;
+    assert_eq!(
+        (status.as_u16(), body["code"].as_str()),
+        (507, Some("no_space"))
+    );
+    assert!(!stale.exists());
+}
+
+#[tokio::test]
+async fn a_backup_from_before_the_owner_setup_is_not_restored_in_the_browser() {
+    let _guard = env_lock().lock().await;
+    let server = serve();
+    // Such a set comes from the command line: nobody can sign in to make it.
+    let database = db(&server.state.dir);
+    database
+        .execute_batch(
+            "DELETE FROM FW_InstanceOwner;
+             INSERT INTO FW_PendingSetup(id, email, setup_failures) VALUES(1,'owner@example.test',0);",
+        )
+        .unwrap();
+    let name = make(&server.state.dir).unwrap();
+    database
+        .execute_batch(
+            "DELETE FROM FW_PendingSetup;
+             INSERT INTO FW_InstanceOwner(id, account_id) VALUES(1,1);",
+        )
+        .unwrap();
+    let (status, body) = server
+        .owner("GET", &format!("/api/system/backups/{name}/preview"))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let warnings = body["warnings"].as_array().unwrap();
+    assert!(warnings.contains(&json!("owner_setup_pending")), "{body}");
+    let sock = runner(
+        &server.state.dir,
+        Some(json!({"features":["restore"],"job":null})),
+    );
+    unsafe { std::env::set_var("FORMALYS_UPDATE_SOCKET", &sock) };
+    let (status, body) = server.restore(&name).await;
+    unsafe { std::env::remove_var("FORMALYS_UPDATE_SOCKET") };
+    assert_eq!(
+        (status.as_u16(), body["code"].as_str()),
+        (409, Some("owner_setup_pending"))
+    );
+}

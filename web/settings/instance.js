@@ -44,14 +44,20 @@ function deploymentLabel(dep) {
   return t('ui.settings.instance.deploymentOther');
 }
 
-export function isDbHealthy(diag) {
+/** 'ok', 'partial' (some tables were not checked) or 'problem'. */
+export function dbHealth(diag) {
   const data = diag?.data;
-  if (!data) return false;
+  if (!data) return 'problem';
   const quickOk = Array.isArray(data.quickCheck)
     && data.quickCheck.length > 0
     && data.quickCheck.every((row) => String(row).toLowerCase() === 'ok');
   const fkOk = Number(data.foreignKeyViolations ?? 0) === 0;
-  return quickOk && fkOk;
+  if (!quickOk || !fkOk) return 'problem';
+  return diag.notChecked?.length ? 'partial' : 'ok';
+}
+
+export function isDbHealthy(diag) {
+  return dbHealth(diag) === 'ok';
 }
 
 const STORAGE_LABEL_KEYS = {
@@ -118,7 +124,13 @@ export function mountInstanceSection(container, { state, onSignedOut, endingSess
     if (!diag) return;
 
     const d = diag.data || {};
-    const healthy = isDbHealthy(diag);
+    const health = dbHealth(diag);
+    const notChecked = Array.isArray(diag.notChecked) ? diag.notChecked : [];
+    const badge = {
+      ok: ['badge badge-success', 'ui.settings.instance.healthOk'],
+      partial: ['badge badge-warning', 'ui.settings.instance.healthPartial'],
+      problem: ['badge badge-danger', 'ui.settings.instance.healthProblem'],
+    }[health];
     const quickText = Array.isArray(d.quickCheck) && d.quickCheck.length
       ? d.quickCheck.join(', ')
       : '—';
@@ -127,11 +139,17 @@ export function mountInstanceSection(container, { state, onSignedOut, endingSess
       el('div', { className: 'row-actions' }, [
         el('h2', { className: 'card-title', text: t('ui.settings.instance.dbHealthTitle') }),
         el('span', {
-          className: healthy ? 'badge badge-success' : 'badge badge-danger',
+          className: badge[0],
           'data-testid': 'instance-db-health-badge',
-          text: healthy ? t('ui.settings.instance.healthOk') : t('ui.settings.instance.healthProblem'),
+          text: t(badge[1]),
         }),
       ]),
+      notChecked.length
+        ? el('p', {
+          'data-testid': 'instance-db-not-checked',
+          text: t('ui.settings.instance.notChecked', { names: notChecked.join(', ') }),
+        })
+        : null,
       el('dl', { className: 'kv-list' }, [
         ...kvRow(t('ui.settings.instance.quickCheck'), quickText, 'mono'),
         ...kvRow(t('ui.settings.instance.fkViolations'), d.foreignKeyViolations ?? '—', 'mono'),
@@ -249,6 +267,14 @@ export function mountInstanceSection(container, { state, onSignedOut, endingSess
       const memCard = el('section', { className: 'card', 'data-testid': 'instance-memory-card' }, [
         el('h2', { className: 'card-title', text: t('ui.settings.instance.memoryTitle') }),
       ]);
+      // In a container these figures are not the container's own limit.
+      if (info.deployment === 'compose') {
+        memCard.appendChild(el('p', {
+          className: 'muted-text',
+          'data-testid': 'instance-memory-host',
+          text: t('ui.settings.instance.memoryOfHost'),
+        }));
+      }
       if (mem && mem.total != null && mem.available != null) {
         const used = Math.max(0, Number(mem.total) - Number(mem.available));
         const pct = Number(mem.total) > 0 ? Math.round((used / Number(mem.total)) * 100) : 0;

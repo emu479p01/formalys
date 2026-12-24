@@ -251,6 +251,17 @@ async fn start_restore(
             "Type the instance name to restore",
         ));
     }
+    let (state_dir, set) = (state.instance.state_dir.clone(), name.to_owned());
+    let pending =
+        tokio::task::spawn_blocking(move || backup::owner_setup_pending(&state_dir, &set))
+            .await
+            .map_err(|_| ApiError::internal())?;
+    if pending {
+        return Err(ApiError::conflict(
+            "owner_setup_pending",
+            "This backup was taken before the owner setup was finished. Restore it on the server",
+        ));
+    }
     // Held until the runner has answered, so that no backup job starts in between.
     let _gate = super::backups::hold_for_restore(state).await?;
     // A runner from before restore support would only answer that the request is bad.
@@ -272,7 +283,7 @@ async fn start_restore(
     if !restores {
         return Err(ApiError::conflict(
             "runner_old",
-            "Update the server image or kit to restore from the browser",
+            "Restoring from the browser needs a newer server image or kit",
         ));
     }
     let call = Call::new(
@@ -343,6 +354,11 @@ async fn upload(
         )
     })??;
     Ok((StatusCode::ACCEPTED, Json(receipt)).into_response())
+}
+
+/// Whether this server was given a runner socket at all.
+pub(crate) fn runner_configured() -> bool {
+    std::env::var_os("FORMALYS_UPDATE_SOCKET").is_some()
 }
 
 /// The runner's status, for other pages that need to know what it can do.

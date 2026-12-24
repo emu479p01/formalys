@@ -17,6 +17,7 @@ pub mod orphans;
 pub mod query;
 pub mod record;
 pub mod secrets;
+pub mod stats;
 pub mod sync;
 pub mod tx;
 pub mod validation;
