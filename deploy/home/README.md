@@ -91,6 +91,8 @@ rm owner-password
 
 ## Back up and restore
 
+For browser backups, same-instance restore and what a backup holds, see [Backups and restore](../../docs/backups.md).
+
 Stop the service before making or verifying a backup. `backup` prints a line
 `backup: PATH`. `BACKUP_NAME` is the last part of that path.
 

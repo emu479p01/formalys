@@ -10,6 +10,7 @@ Every released version, newest first. Each version links to its release notes.
 
 | Version | Date | Summary |
 |---|---|---|
+| [1.3.0](docs/releases/1.3.0.md) | 2026-12-25 | Backups and restore in the browser, readable Instance diagnostics, complete format 2 backups with field-key export, and a script fix on Home and Compose. |
 | [1.2.1](docs/releases/1.2.1.md) | 2026-12-24 | The Updates page says why a download failed and how to fix an old Compose image. |
 | [1.2.0](docs/releases/1.2.0.md) | 2026-12-24 | AI chat in the Designer, and an Updates page that follows its jobs. |
 | [1.1.1](docs/releases/1.1.1.md) | 2026-12-23 | Browser updates work with Docker Compose, and the Updates page explains how to allow them. |
