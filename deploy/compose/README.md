@@ -112,6 +112,8 @@ or sign in directly with the provisioned owner password.
 
 ## Back up and recover
 
+For browser backups, same-instance restore and what a backup holds, see [Backups and restore](../../docs/backups.md).
+
 Stop the service before using a one-off maintenance command against the
 same volume. `backup` prints a line `backup: PATH`. `BACKUP_NAME` is the last
 part of that path.
