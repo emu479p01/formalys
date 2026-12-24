@@ -577,6 +577,8 @@ with sqlite3.connect(sys.argv[1], timeout=10) as db:
     assert db.execute("SELECT name FROM update_test_orders WHERE id=1").fetchone() == ("changed after the backup",)
     db.execute("UPDATE update_test_orders SET name='order placed' WHERE id=1")
 PYDATA
+[[ -z $(find "$FORMALYS_HOME/backups/updates" -name rollback.db -o -name reserve) ]] \
+  || p2_die "a finished transaction kept its way back"
 p2_pass "a restore interrupted after the swap goes back to the database from before it"
 
 "$pkg/formalys-home" stop >/dev/null
