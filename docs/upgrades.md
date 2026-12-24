@@ -19,7 +19,7 @@
 
 - **After a browser update alone:** **Settings → Backups** (create, verify, download and delete), the readable **Settings → Instance** page and the script worker fix work right away.
 - **Requires the 1.3.0 Compose image or Home kit once:** restoring from the browser (needs the 1.3.0 runner) and the updated command-line `backup`, `verify-backup`, `recover`, `restore`, `key-export` and `key-import` commands.
-- **After updating, make a new backup and run `key-export` again:** backups made by 1.2.1 and earlier (format 1) did not include archived documents or installed fonts, and `key-export` did not export the field encryption key. See [Backups and restore](backups.md).
+- **After updating, make a new backup, and run the 1.3.0 `key-export` once the new image or kit is installed:** backups made by 1.2.1 and earlier (format 1) did not include archived documents or installed fonts, and `key-export` did not export the field encryption key. See [Backups and restore](backups.md).
 
 ## Moving to 1.0
 
