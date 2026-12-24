@@ -140,6 +140,26 @@ check_protected_data() {
   p2_pass "$label: the archived document and the encrypted field are readable"
 }
 
+# make_format1 SET: turn a format 2 set into what a 1.2 kit wrote.
+make_format1() {
+  python3 - "$1" <<'PY'
+import json, shutil, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+shutil.rmtree(root / "archive")
+manifest = json.loads((root / "manifest.json").read_text())
+manifest["format"] = 1
+del manifest["field_key_id"]
+manifest["files"] = [e for e in manifest["files"] if not e["path"].startswith("archive/")]
+(root / "manifest.json").write_text(json.dumps(manifest, separators=(",", ":"), sort_keys=True) + "\n")
+PY
+}
+
+# no_field_key TEXT_FILE...: the key in $field_hex must not appear in any of them.
+no_field_key() {
+  p2_secret_scan "$field_hex" "$@"
+}
+
 pkg="$work/kit-test"
 mkdir -- "$pkg"
 install -m 0755 "$repo/deploy/home/formalys-home" "$pkg/formalys-home"
@@ -223,6 +243,29 @@ grep -q provider_secret_files "$backup/manifest.json" || p2_die "manifest omitte
 p2_secret_scan "owner-password-test" "$backup/manifest.json" "$backup/web.db" "$work/backup.out"
 p2_secret_scan "provider-secret-test" "$backup/manifest.json" "$backup/web.db" "$backup/config"
 p2_pass "backup set includes files and key ID only"
+
+field_hex=$(<"$FORMALYS_HOME/field-encryption.key")
+python3 - "$backup" "$FORMALYS_HOME/web.db" <<'PY' || p2_die "the backup is not a complete format 2 set"
+import json, sqlite3, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+text = (root / "manifest.json").read_text()
+manifest = json.loads(text)
+db = sqlite3.connect("file:%s?mode=ro" % sys.argv[2], uri=True)
+assert manifest["format"] == 2
+assert manifest["field_key_id"] == db.execute("SELECT key_id FROM FW_EncryptionKey WHERE id=1").fetchone()[0]
+assert text == json.dumps(manifest, separators=(",", ":"), sort_keys=True) + "\n"
+listed = {entry["path"] for entry in manifest["files"]}
+document = db.execute("SELECT payloadPath FROM FW_ArchiveDocument").fetchone()[0]
+assert "archive/" + document in listed
+assert any(path.startswith("archive/blobs/") for path in listed)
+assert not any(path.startswith("files/tmp/") or "encryption.key" in path for path in listed)
+PY
+no_field_key "$work/backup.out"
+while IFS= read -r -d '' file_path; do
+  no_field_key "$file_path"
+done < <(find "$backup" -type f -print0)
+p2_pass "format 2 set carries the archive and names the field key without holding it"
 
 "$pkg/formalys-home" verify-backup "$name" >/dev/null
 p2_pass "verify-backup accepts an owner email containing alice"
@@ -309,11 +352,56 @@ for entry in manifest["files"]:
 (root / "manifest.json").write_text(json.dumps(manifest, separators=(",", ":"), sort_keys=True))
 PY
 }
+# The set stays consistent with its manifest, but the database still refers to the document.
+neg_incomplete() {
+  python3 - "$1" <<'PY'
+import json, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+manifest = json.loads((root / "manifest.json").read_text())
+gone = next(e for e in manifest["files"] if e["path"].startswith("archive/documents/"))
+manifest["files"].remove(gone)
+(root / gone["path"]).unlink()
+(root / "manifest.json").write_text(json.dumps(manifest, separators=(",", ":"), sort_keys=True) + "\n")
+PY
+}
+neg_mutate=(neg_incomplete); expect_neg_refused "backup without an archived document of its database"
 neg_mutate=(neg_symlink); expect_neg_refused "backup with a symlinked attachment"
 neg_mutate=(neg_hardlink); expect_neg_refused "backup with a hardlinked config"
 neg_mutate=(neg_traversal); expect_neg_refused "backup manifest with a ../ path"
 neg_mutate=(neg_identity); expect_neg_refused "backup whose instance marker disagrees with its config"
 p2_pass "symlinked, hardlinked, traversal and mismatched-identity backups refused"
+
+mv -- "$FORMALYS_HOME/field-encryption.key" "$work/field.key.saved"
+if "$pkg/formalys-home" verify-backup "$name" >"$work/nokey.out" 2>&1; then
+  p2_die "verify succeeded without the field key"
+fi
+grep -q 'field-encryption.key is missing' "$work/nokey.out" || p2_die "verify did not name the missing field key"
+head -c 32 /dev/urandom | od -An -tx1 -v | tr -d ' \n' >"$FORMALYS_HOME/field-encryption.key"
+chmod 600 "$FORMALYS_HOME/field-encryption.key"
+if "$pkg/formalys-home" verify-backup "$name" >"$work/nokey.out" 2>&1; then
+  p2_die "verify succeeded with another field key"
+fi
+grep -q 'does not match' "$work/nokey.out" || p2_die "verify did not report the field key mismatch"
+if "$pkg/formalys-home" key-export --file "$work/wrong-export" >"$work/nokey.out" 2>&1; then
+  p2_die "key-export exported a field key the database does not record"
+fi
+[[ ! -e $work/wrong-export && ! -e $work/wrong-export.fields ]] || p2_die "refused key-export left a file"
+cp -- "$work/field.key.saved" "$FORMALYS_HOME/field-encryption.key"
+p2_pass "verify-backup and key-export refuse a missing or different field key"
+
+legacy_name=formalys-20000102T000000Z
+cp -a -- "$backup" "$FORMALYS_HOME/backups/$legacy_name"
+make_format1 "$FORMALYS_HOME/backups/$legacy_name"
+"$pkg/formalys-home" verify-backup "$legacy_name" >"$work/legacy.out" 2>&1 || p2_die "a format 1 set was refused"
+grep -q 'WARNING: THIS BACKUP DOES NOT INCLUDE THE ARCHIVE' "$work/legacy.out" \
+  || p2_die "a format 1 set with archived documents gave no warning"
+"$pkg/formalys-home" recover "$legacy_name" >"$work/legacy.out" 2>&1 || p2_die "a format 1 set was not recovered"
+grep -q '"format":1' "$FORMALYS_HOME/recovered/$legacy_name/manifest.json" \
+  || p2_die "recover relabelled a format 1 set"
+cp -a -- "$FORMALYS_HOME/backups/$legacy_name" "$work/legacy-set"
+rm -rf -- "$FORMALYS_HOME/backups/$legacy_name"
+p2_pass "format 1 set verifies and recovers with a warning about the archive"
 
 "$pkg/formalys-home" recover "$name" >"$work/recover.out"
 grep -q 'SSO is off after recovery' "$work/recover.out" || p2_die "recovery did not explain that SSO is off"
@@ -333,8 +421,20 @@ p2_pass "recover leaves live database unchanged"
 # Restore the original backup to a second machine directory using the supported commands.
 machine_b="$work/machine-b-test"
 source_state=$FORMALYS_HOME
-"$pkg/formalys-home" key-export --file "$work/transfer-key" >/dev/null
+"$pkg/formalys-home" key-export --file "$work/transfer-key" >"$work/export.out"
 [[ $(stat -c '%a' "$work/transfer-key") == 600 ]] || p2_die "exported key is not 0600"
+[[ $(stat -c '%a' "$work/transfer-key.fields") == 600 ]] || p2_die "exported field key is not 0600"
+[[ $(<"$work/transfer-key.fields") == "$field_hex" ]] || p2_die "exported field key differs"
+grep -q '\.fields' "$work/export.out" || p2_die "key-export did not mention the .fields file"
+printf 'taken' >"$work/taken.fields"
+if "$pkg/formalys-home" key-export --file "$work/taken" >>"$work/export.out" 2>&1; then
+  p2_die "key-export overwrote a .fields file"
+fi
+[[ ! -e $work/taken && $(<"$work/taken.fields") == taken ]] || p2_die "refused key-export changed files"
+"$pkg/formalys-home" key-export >>"$work/export.out"
+grep -q '^field encryption key ID: [0-9a-f]\{16\}$' "$work/export.out" || p2_die "key-export did not print the field key ID"
+no_field_key "$work/export.out"
+p2_pass "key-export writes both keys privately and prints only IDs"
 export FORMALYS_HOME="$machine_b"
 # Review finding 2: a wrong key can be replaced until restore starts. The key ID
 # is printed (never the key) so the operator can compare it with the backup.
@@ -377,8 +477,55 @@ chmod 400 "$work/transfer-key"
 "$pkg/formalys-home" key-import "$work/transfer-key" >/dev/null
 [[ $(stat -c '%a' "$machine_b.restore-key") == 600 ]] || p2_die "replaced key is not 0600"
 p2_pass "key-import replaces a wrong key, refuses during restore, and accepts 0400 keys"
+
+refused_restore() {
+  local label=$1 pattern=$2 set=${3:-$backup}
+  if "$pkg/formalys-home" restore "$set" >"$work/field-restore.out" 2>&1; then
+    p2_die "restore accepted $label"
+  fi
+  grep -q "$pattern" "$work/field-restore.out" || p2_die "restore did not explain $label: $(<"$work/field-restore.out")"
+  [[ ! -e $machine_b ]] || p2_die "restore of $label created the destination"
+  [[ -z $(find "$work" -maxdepth 1 -name '.formalys-restore.*') ]] || p2_die "restore of $label left a staging folder"
+  [[ -f $machine_b.restore-key ]] || p2_die "refused restore removed the imported key"
+  no_field_key "$work/field-restore.out"
+}
+
+# The crash between the two keys leaves only the launcher key imported.
+rm -- "$machine_b.restore-field-key"
+refused_restore "a half import" 'field-encryption.key of the source'
+cp -- "$work/transfer-key" "$work/other-key"
+head -c 32 /dev/urandom | od -An -tx1 -v | tr -d ' \n' >"$work/other-key.fields"
+chmod 600 "$work/other-key" "$work/other-key.fields"
+"$pkg/formalys-home" key-import "$work/other-key" >"$work/other-import.out"
+! grep -qF "$(<"$work/other-key.fields")" "$work/other-import.out" || p2_die "key-import printed the field key"
+[[ $(stat -c '%a' "$machine_b.restore-field-key") == 600 ]] || p2_die "imported field key is not 0600"
+refused_restore "a wrong field key" 'field encryption key ID [0-9a-f]* does not match'
+refused_restore "a wrong field key for a format 1 set" 'does not match' "$work/legacy-set"
+# A bad .fields file changes nothing.
+before_import=$(sha256sum "$machine_b.restore-key" "$machine_b.restore-field-key")
+printf 'not hex' >"$work/other-key.fields"
+if "$pkg/formalys-home" key-import "$work/other-key" >"$work/other-import.out" 2>&1; then
+  p2_die "key-import accepted an invalid field key"
+fi
+cp -- "$work/transfer-key.fields" "$work/other-key.fields"
+chmod 644 "$work/other-key.fields"
+if "$pkg/formalys-home" key-import "$work/other-key" >"$work/other-import.out" 2>&1; then
+  p2_die "key-import accepted a field key with mode 0644"
+fi
+[[ $(sha256sum "$machine_b.restore-key" "$machine_b.restore-field-key") == "$before_import" ]] \
+  || p2_die "refused key-import changed the imported keys"
+# A second import without a .fields file removes the earlier field key.
+rm -- "$work/other-key.fields"
+"$pkg/formalys-home" key-import "$work/other-key" >"$work/other-import.out"
+grep -q 'was removed' "$work/other-import.out" || p2_die "key-import did not report the removed field key"
+[[ ! -e $machine_b.restore-field-key ]] || p2_die "a stale field key was kept"
+refused_restore "a missing field key" 'KEYFILE.fields'
+"$pkg/formalys-home" key-import "$work/transfer-key" >/dev/null
+p2_pass "restore refuses a wrong, missing or half-imported field key before it creates anything"
 "$pkg/formalys-home" restore "$backup" >/dev/null
-[[ ! -e $machine_b.restore-key ]] || p2_die "restore left the imported key behind"
+[[ ! -e $machine_b.restore-key && ! -e $machine_b.restore-field-key ]] \
+  || p2_die "restore left an imported key behind"
+[[ $(stat -c '%a' "$machine_b/field-encryption.key") == 600 ]] || p2_die "restored field key is not 0600"
 # Once an instance exists, key-import is refused outright.
 if "$pkg/formalys-home" key-import "$work/wrong-key" >"$work/late-import.out" 2>&1; then
   p2_die "key-import ran into an existing instance"
@@ -467,6 +614,33 @@ PY
 "$pkg/formalys-home" stop >/dev/null
 started=0
 p2_pass "backup restored on a second machine signs in with the same owner"
+
+# A format 1 set restores with both keys, and says that the archive is not in it.
+export FORMALYS_HOME="$work/machine-c-test"
+"$pkg/formalys-home" key-import "$work/transfer-key" >/dev/null
+"$pkg/formalys-home" restore "$work/legacy-set" >"$work/legacy.out" 2>&1 || p2_die "format 1 restore failed"
+grep -q 'WARNING: THIS BACKUP DOES NOT INCLUDE THE ARCHIVE' "$work/legacy.out" || p2_die "format 1 restore gave no warning"
+[[ $(<"$FORMALYS_HOME/field-encryption.key") == "$field_hex" ]] || p2_die "format 1 restore lost the field key"
+p2_pass "format 1 set restores with a warning"
+
+# An instance that never had a field key needs only the one key file, as before.
+export FORMALYS_HOME="$work/plain-state"
+"$pkg/formalys-home" init --unattended \
+  --instance plain --env DEV --origin "$FORMALYS_ORIGIN" \
+  --owner-email alice.owner@example.test --password-file "$password_file" >/dev/null
+[[ ! -e $FORMALYS_HOME/field-encryption.key ]] || p2_die "a new instance has a field key"
+"$pkg/formalys-home" backup >"$work/plain.out"
+plain=$(awk '/^backup:/{print $2}' "$work/plain.out")
+grep -q '"field_key_id":null' "$plain/manifest.json" || p2_die "plain backup names a field key"
+"$pkg/formalys-home" verify-backup "$(basename -- "$plain")" >/dev/null
+"$pkg/formalys-home" key-export --file "$work/plain-key" >/dev/null
+[[ ! -e $work/plain-key.fields ]] || p2_die "key-export invented a field key"
+export FORMALYS_HOME="$work/plain-b"
+"$pkg/formalys-home" key-import "$work/plain-key" >/dev/null
+"$pkg/formalys-home" restore "$plain" >/dev/null
+[[ -f $FORMALYS_HOME/ready && ! -e $FORMALYS_HOME/field-encryption.key ]] || p2_die "plain restore failed"
+p2_pass "an instance without a field key moves with one key file"
+export FORMALYS_HOME="$machine_b"
 
 [[ ! -e $FORMALYS_HOME/alice-designer.key ]] || p2_die "designer key exists"
 p2_pass "no alice-designer.key"

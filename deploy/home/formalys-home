@@ -1351,12 +1351,20 @@ require_backup_name() {
 
 recovery() {
   python3 -I - "$1" "$2" "$STATE" "$BIN" <<'PY'
-import fcntl, hashlib, json, os, shutil, sqlite3, stat, subprocess, sys, tempfile
+import fcntl, hashlib, json, os, re, shutil, sqlite3, stat, subprocess, sys, tempfile
 from pathlib import Path, PurePosixPath
 
 mode, name, state, binary = sys.argv[1:]
 state = Path(state)
 required = {"web.db", "config", "instance.json"}
+# Backup set format written by this kit. Format 1 sets (no archive/ and no
+# field_key_id) are still read.
+FORMAT = 2
+# The field encryption key is 64 hex characters; see src/data/crypto.rs.
+FIELD_KEY_NAME = "field-encryption.key"
+FIELD_KEY_DOMAIN = b"formalys-field-encryption-v1"
+restore_key = state.with_name(state.name + ".restore-key")
+restore_field_key = state.with_name(state.name + ".restore-field-key")
 
 
 class Refused(Exception):
@@ -1394,36 +1402,79 @@ def read_key_file(path):
         return stream.read()
 
 
-def replace_restore_key(target, raw):
-    # A wrong import must be replaceable, so the imported key is swapped
+def read_field_key(path, imported=False):
+    # The mode rules of src/data/crypto.rs: a regular file that no other user can
+    # read. A file brought in by key-import follows the key-import rules.
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        if imported:
+            if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) not in (0o400, 0o600) or info.st_nlink != 1:
+                raise Refused("field encryption key file must be a regular file with mode 0400 or 0600")
+        elif not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) & 0o077:
+            raise Refused("the field encryption key file must be a regular file that other users cannot read")
+        raw = stream.read(66)
+    text = raw.strip()
+    if len(raw) == 66 or not re.fullmatch(rb"[0-9a-fA-F]{64}", text):
+        raise Refused("the field encryption key file is invalid")
+    return text
+
+
+def field_key_id(text):
+    return hashlib.sha256(FIELD_KEY_DOMAIN + bytes.fromhex(text.decode())).hexdigest()[:16]
+
+
+def new_private(path, data):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def replace_restore_keys(raw, field):
+    # A wrong import must be replaceable, so each imported key is swapped
     # atomically. This is refused once an instance exists or a restore holds the
-    # imported key's lock. Restore holds that lock from before it reads the key
-    # until it removes the file.
+    # imported key's lock. Restore holds that lock from before it reads the keys
+    # until it removes the files. The old field key goes first and the new one
+    # comes last, so a crash in between leaves no field key and restore refuses.
     if os.path.islink(state) or (os.path.lexists(state) and (not state.is_dir() or any(state.iterdir()))):
         raise Refused("an instance already exists here; key-import needs an empty restore destination")
-    holder = None
-    if os.path.lexists(target):
-        holder = os.open(target, os.O_RDONLY | os.O_NOFOLLOW)
-        try:
-            fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            os.close(holder)
-            raise Refused("a restore is in progress; the imported key cannot be replaced now")
-    scratch_fd, scratch = tempfile.mkstemp(prefix=target.name + ".", suffix=".tmp", dir=target.parent)
+    holders = []
     try:
-        with os.fdopen(scratch_fd, "wb") as stream:
-            stream.write(raw)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(scratch, target)
-    except BaseException:
-        if os.path.lexists(scratch):
-            os.unlink(scratch)
-        raise
+        if os.path.lexists(restore_key):
+            holder = os.open(restore_key, os.O_RDONLY | os.O_NOFOLLOW)
+            holders.append(holder)
+            try:
+                fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise Refused("a restore is in progress; the imported key cannot be replaced now")
+        had_field = os.path.lexists(restore_field_key)
+        if had_field:
+            os.unlink(restore_field_key)
+            sync(state.parent)
+        for target, data in ((restore_key, raw), (restore_field_key, field)):
+            if data is None:
+                continue
+            scratch_fd, scratch = tempfile.mkstemp(prefix=target.name + ".", suffix=".tmp", dir=target.parent)
+            try:
+                holders.append(os.dup(scratch_fd))
+                # Locked before it gets its name: no restore can start between the two keys.
+                fcntl.flock(holders[-1], fcntl.LOCK_EX)
+                with os.fdopen(scratch_fd, "wb") as stream:
+                    stream.write(data)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(scratch, target)
+            except BaseException:
+                if os.path.lexists(scratch):
+                    os.unlink(scratch)
+                raise
+            sync(target.parent)
+        return had_field
     finally:
-        if holder is not None:
+        for holder in holders:
             os.close(holder)
-    sync(target.parent)
 
 
 def sha256(path):
@@ -1447,29 +1498,34 @@ def directory(path):
         raise Refused("backup directories must be private directories")
 
 
-def attachments(root, exclude_secrets=False):
+def tree(root, secrets="refuse"):
+    # secrets: "refuse" or "skip" a secret name; "keep" for archive/, whose names
+    # come from Data Entity names and are all part of the set.
     directory(root)
     for path in sorted(root.iterdir()):
-        if secret_name(path.name):
-            if exclude_secrets:
+        if secrets != "keep" and secret_name(path.name):
+            if secrets == "skip":
                 continue
             raise Refused("backup contains a secret file or directory")
         if "\\" in path.name or any(ord(char) < 32 for char in path.name):
             raise Refused("backup attachment name is invalid")
         if stat.S_ISDIR(path.lstat().st_mode):
-            yield from attachments(path, exclude_secrets)
+            yield from tree(path, secrets)
         else:
             yield path
 
 
-def payload(root):
+def payload(root, version):
     directory(root)
     top = {path.name for path in root.iterdir()}
-    if not required | {"manifest.json"} <= top or top - required - {"manifest.json", "files"}:
+    trees = ("files", "archive") if version == 2 else ("files",)
+    if not required | {"manifest.json"} <= top or top - required - {"manifest.json", *trees}:
         raise Refused("backup payload is incomplete or has unexpected files")
     paths = set(required)
-    if "files" in top:
-        paths.update(path.relative_to(root).as_posix() for path in attachments(root / "files"))
+    for name in trees:
+        if name in top:
+            secrets = "keep" if name == "archive" else "refuse"
+            paths.update(path.relative_to(root).as_posix() for path in tree(root / name, secrets))
     return paths
 
 
@@ -1504,16 +1560,64 @@ def identity(root):
     return dict(zip(fields, expected))
 
 
-def metadata(root, identifier):
-    return {
-        "format": 1, "schema": 11, **identity(root), "key_id": identifier,
+def database(root):
+    uri = (root / "web.db").absolute().as_uri() + "?mode=ro&immutable=1"
+    db = sqlite3.connect(uri, uri=True)
+    db.execute("PRAGMA trusted_schema=OFF")
+    return db
+
+
+def recorded_field_key_id(db):
+    row = db.execute("SELECT key_id FROM FW_EncryptionKey WHERE id=1").fetchone()
+    return None if row is None else row[0]
+
+
+def metadata(root, identifier, version):
+    fields = {
+        "format": version, "schema": 11, **identity(root), "key_id": identifier,
         "encryption_key": "excluded", "provider_secret_files": "excluded",
     }
+    if version == 2:
+        with database(root) as db:
+            fields["field_key_id"] = recorded_field_key_id(db)
+    return fields
 
 
-def verify(root, identifier):
-    paths = payload(root)
+def check_complete(db, recorded):
+    # Every archive document and blob the database refers to must be in the set.
+    wanted = [("archive/" + path, digest) for path, digest in
+              db.execute("SELECT payloadPath, checksum FROM FW_ArchiveDocument")]
+    wanted += [("archive/blobs/%s/%s" % (sha[:2], sha), sha) for (sha,) in
+               db.execute("SELECT sha256 FROM FW_ArchiveBlobRef")]
+    wanted += [("files/%s/%s" % (sha[:2], sha), sha) for (sha,) in
+               db.execute("SELECT sha256 FROM FW_Attachment WHERE kind='file' AND sha256 IS NOT NULL")]
+    if any(recorded.get(path) != digest for path, digest in wanted):
+        raise Refused("backup is incomplete: an attachment or archived document of the database is missing or differs")
+
+
+def check_field_key(needed, key_path, imported):
+    if needed is None:
+        return
+    if not os.path.lexists(key_path):
+        if imported:
+            raise Refused(
+                "this backup needs the field encryption key with key ID %s, and none was imported. "
+                "It is the file %s of the source instance, which key-export --file KEYFILE writes to "
+                "KEYFILE.fields. Put KEYFILE.fields beside KEYFILE and run key-import again" % (needed, FIELD_KEY_NAME))
+        raise Refused("this backup needs the field encryption key with key ID %s, and the file %s is missing"
+                      % (needed, FIELD_KEY_NAME))
+    found = field_key_id(read_field_key(key_path, imported))
+    if found != needed:
+        raise Refused("the field encryption key ID %s does not match the key ID %s that this backup needs"
+                      % (found, needed))
+
+
+def verify(root, identifier, field_path=None, imported=False):
     manifest = json.loads(read(root / "manifest.json"))
+    version = manifest.get("format")
+    if type(version) is not int or version not in (1, 2):
+        raise Refused("backup format is not supported by this kit")
+    paths = payload(root, version)
     recorded = {}
     for entry in manifest.pop("files"):
         rel = entry["path"]
@@ -1527,8 +1631,16 @@ def verify(root, identifier):
     for rel, digest in recorded.items():
         if sha256(root / rel) != digest:
             raise Refused("backup file checksum mismatch")
-    if manifest != metadata(root, identifier):
+    if manifest.get("key_id") != identifier:
+        raise Refused("this backup needs the encryption key with key ID %s, not key ID %s"
+                      % (manifest.get("key_id"), identifier))
+    if manifest != metadata(root, identifier, version):
         raise Refused("backup manifest, key ID and instance identity disagree")
+    with database(root) as db:
+        if version == 2:
+            check_complete(db, recorded)
+        needed = recorded_field_key_id(db)
+    check_field_key(needed, field_path or state / FIELD_KEY_NAME, imported)
     check = subprocess.run(
         [binary, "instance", "check", "--state-dir", str(root)],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -1539,8 +1651,21 @@ def verify(root, identifier):
     return paths
 
 
-def write_manifest(root, paths, identifier):
-    manifest = metadata(root, identifier)
+def warn_missing_archive(root):
+    # Format 1 sets were written without archive/.
+    if json.loads(read(root / "manifest.json"))["format"] != 1:
+        return
+    with database(root) as db:
+        count = db.execute("SELECT count(*) FROM FW_ArchiveDocument WHERE restoredAt IS NULL").fetchone()[0]
+    if count:
+        print("WARNING: THIS BACKUP DOES NOT INCLUDE THE ARCHIVE. Its database lists %d archived "
+              "document(s) that are only in the archive/ folder of the source instance. They CANNOT be "
+              "recovered from this backup. Make a new backup on the source instance with this kit." % count,
+              file=sys.stderr)
+
+
+def write_manifest(root, paths, identifier, version):
+    manifest = metadata(root, identifier, version)
     manifest["files"] = [{"path": rel, "sha256": sha256(root / rel)} for rel in sorted(paths)]
     with (root / "manifest.json").open("x") as stream:
         json.dump(manifest, stream, separators=(",", ":"), sort_keys=True)
@@ -1584,17 +1709,62 @@ def main():
     os.umask(0o077)
     if mode == "key-import":
         source = Path(name)
-        target = state.with_name(state.name + ".restore-key")
         raw = read_key_file(source)
         if len(raw) != 32:
             raise Refused("encryption key must be 32 bytes")
-        replace_restore_key(target, raw)
+        beside = Path(name + ".fields")
+        field = read_field_key(beside, imported=True) if os.path.lexists(beside) else None
+        had_field = replace_restore_keys(raw, field)
         print("encryption key ID: %s" % hashlib.sha256(raw).hexdigest()[:16])
+        if field is not None:
+            print("field encryption key ID: %s" % field_key_id(field))
+        elif had_field:
+            print("no .fields file beside this key: the field encryption key imported earlier was removed")
+        else:
+            print("no .fields file beside this key: no field encryption key was imported")
         return
 
     if mode == "key-export":
         key_id()
-        copy(state / "encryption.key", Path(name))
+        dest = Path(name)
+        beside = Path(name + ".fields")
+        source = state / FIELD_KEY_NAME
+        field = read_field_key(source) if os.path.lexists(source) else None
+        uri = (state / "web.db").absolute().as_uri() + "?mode=ro"
+        with sqlite3.connect(uri, uri=True) as db:
+            needed = recorded_field_key_id(db)
+        check_field_key(needed, source, False)
+        for target in (dest, beside):
+            if os.path.lexists(target):
+                raise Refused("%s already exists; choose a new file name"
+                              % ("the .fields file beside the destination" if target == beside else "the destination"))
+        # The .fields file is written first, so an exported key file always has its pair.
+        if field is not None:
+            new_private(beside, field)
+        try:
+            copy(state / "encryption.key", dest)
+        except BaseException:
+            if field is not None:
+                os.unlink(beside)
+            raise
+        if field is not None:
+            print("field encryption key written to the same name with .fields added (key ID %s). "
+                  "Keep the two files together; key-import takes both." % field_key_id(field))
+        return
+
+    if mode == "key-ids":
+        print("encryption key ID: %s" % key_id())
+        source = state / FIELD_KEY_NAME
+        if os.path.lexists(source):
+            print("field encryption key ID: %s" % field_key_id(read_field_key(source)))
+        return
+
+    if mode == "restore-check":
+        # Runs before restore creates anything.
+        source = Path(name)
+        identifier = hashlib.sha256(read_key_file(restore_key)).hexdigest()[:16]
+        verify(source, identifier, restore_field_key, imported=True)
+        warn_missing_archive(source)
         return
 
     identifier = key_id()
@@ -1607,24 +1777,32 @@ def main():
                 copy(source / rel, root / rel)
             verify(root, identifier)
             sanitize(root)
-            for rel in required | ({"files"} if (root / "files").exists() else set()):
-                os.rename(root / rel, state / rel)
+            for rel in sorted(required | {"files", "archive"}):
+                if (root / rel).exists():
+                    os.rename(root / rel, state / rel)
         return
 
     if mode == "backup":
         dest = Path(name)
-        paths = required | {
-            path.relative_to(state).as_posix() for path in attachments(state / "files", exclude_secrets=True)
-        }
+        paths = set(required)
+        for path in tree(state / "files", secrets="skip"):
+            if path.relative_to(state).parts[1] != "tmp":
+                paths.add(path.relative_to(state).as_posix())
+        if os.path.lexists(state / "archive"):
+            paths.update(path.relative_to(state).as_posix() for path in tree(state / "archive", "keep"))
         if any(os.path.lexists(state / ("web.db" + suffix)) for suffix in ("-journal", "-wal", "-shm")):
             raise Refused("database has an unfinished transaction; start and stop the instance before backing up")
         with tempfile.TemporaryDirectory(prefix=".backup-", dir=dest.parent) as scratch:
             root = Path(scratch) / "set"
             for rel in paths:
                 copy(state / rel, root / rel)
-            write_manifest(root, paths, identifier)
+            write_manifest(root, paths, identifier, FORMAT)
             verify(root, identifier)
+            with database(root) as db:
+                needed = recorded_field_key_id(db)
             publish(root, dest)
+        print("backup needs encryption key ID %s%s; keys are not in the set, export them with key-export"
+              % (identifier, "" if needed is None else " and field encryption key ID %s" % needed))
         return
 
     source = state / "backups" / name
@@ -1632,6 +1810,7 @@ def main():
     paths = verify(source, identifier)
     if identity(source) != identity(state):
         raise Refused("backup belongs to a different instance")
+    warn_missing_archive(source)
     if mode == "recover":
         recovered = state / "recovered"
         recovered.mkdir(mode=0o700, exist_ok=True)
@@ -1641,9 +1820,10 @@ def main():
             for rel in paths | {"manifest.json"}:
                 copy(source / rel, root / rel)
             verify(root, identifier)
+            version = json.loads(read(root / "manifest.json"))["format"]
             sanitize(root)
             (root / "manifest.json").unlink()
-            write_manifest(root, paths, identifier)
+            write_manifest(root, paths, identifier, version)
             publish(root, recovered / name)
 
 
@@ -1758,12 +1938,12 @@ cmd_key_export() {
   with_lock
   require_initialized
   if [[ $# == 0 ]]; then
-    printf 'encryption key ID: %s\n' "$(tr -d '[:space:]' <"$KEY_ID_FILE")"
+    recovery key-ids - || exit 1
     return
   fi
   [[ $# == 2 && $1 == --file ]] || die "usage: key-export --file PATH"
   recovery key-export "$2"
-  printf 'Treat the exported encryption key as a secret. Store and transfer it separately from the backup.\n'
+  printf 'Treat every exported key file as a secret. Store and transfer them separately from the backup.\n'
 }
 
 # init, key-import and restore create working paths beside FORMALYS_HOME (${STATE}.installing,
@@ -1793,8 +1973,8 @@ cmd_key_import() {
   require_parent_writable "$STATE"
   mkdir -p -- "$(dirname -- "$STATE")"
   recovery key-import "$1"
-  printf 'Encryption key imported for the next restore. The key itself is not printed; keep the key file secret.\n'
-  printf 'Compare the key ID above with the key_id in the backup manifest.json before restoring. Restore refuses a mismatch.\n'
+  printf 'Imported for the next restore. No key is printed; keep the key files secret.\n'
+  printf 'Compare the key IDs above with key_id and field_key_id in the backup manifest.json. Restore refuses a mismatch.\n'
   printf 'A wrong import can be replaced with key-import again until restore starts.\n'
 }
 
@@ -1836,13 +2016,16 @@ cmd_restore() (
   bind_state_paths
   require_empty_restore_home
   require_parent_writable "$STATE"
-  local dest=$STATE source imported stage
+  local dest=$STATE source imported imported_field stage
   source=$(abs_path "$1")
   imported="${dest}.restore-key"
+  imported_field="${dest}.restore-field-key"
   [[ -f $imported && ! -L $imported && $(file_mode "$imported") == 600 ]] \
     || die "import the separate encryption key before restoring"
   exec 8<"$imported"
   flock -n -x 8 || die "another restore is in progress"
+  # Keys and set are checked before anything is created.
+  recovery restore-check "$source" || exit 1
   stage=$(mktemp -d "$(dirname -- "$dest")/.formalys-restore.XXXXXX")
   trap 'rm -rf -- "$stage"' EXIT
   export FORMALYS_HOME=$stage
@@ -1855,12 +2038,16 @@ key = Path(sys.argv[1]).read_bytes()
 Path(sys.argv[2]).write_text(hashlib.sha256(key).hexdigest()[:16] + "\n")
 PYKEY
   chmod 600 "$KEY_ID_FILE"
+  if [[ -f $imported_field && ! -L $imported_field ]]; then
+    install -m 600 -- "$imported_field" "${stage}/field-encryption.key"
+  fi
   recovery restore "$source"
   load_stored_runtime
   generate_tls
   write_config
   ensure_private_dir "$FILES_DIR"
   publish_ready_state "$stage" "$dest"
+  rm -f -- "$imported_field"
   rm -- "$imported"
   printf 'Restored into %s. Existing sessions ended and SSO is off.\n' "$dest"
   printf 'Trust the new public CA at %s/tls/ca.crt. Stop the source instance, then run formalys-home start on this machine.\n' "$dest"
