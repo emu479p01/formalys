@@ -477,11 +477,12 @@ class Restore(unittest.TestCase):
 
     def test_crash_before_the_pending_record_keeps_the_old_database(self):
         self.grant()
-        for point in ("restore-prepared", "restore-stopped", "restore-safety", "snapshot"):
+        for point in ("restore-prepared", "restore-stopped", "restore-safety", "snapshot", "way-back"):
             with self.subTest(point=point):
                 self.crash_restore(point)
                 self.start()
                 self.check_outcome("live", "failed", "interrupted")
+                self.assertEqual(self.way_back_files(), [])
 
     def test_crash_after_the_pending_record_goes_back(self):
         self.grant()
@@ -510,18 +511,79 @@ class Restore(unittest.TestCase):
                 self.start()
                 self.check_outcome("live", "restored", "trial_failed")
 
+    def way_back_files(self):
+        return sorted(p.name for p in (self.state / "backups/updates").glob("*/*")
+                      if p.name in ("rollback.db", "reserve"))
+
+    def test_a_full_disk_still_goes_back(self):
+        self.grant()
+        for point in ("restore-swapped", "restore-trial"):
+            with self.subTest(point=point):
+                self.database(self.state, "live", OWNER)
+                self.start(FORMALYS_TEST_ENOSPC=point)
+                self.run_restore()
+                self.check_outcome("live", "restored", "no_space")
+                self.assertEqual(self.way_back_files(), [])
+
+    def test_a_full_disk_at_the_next_start_still_goes_back(self):
+        self.grant()
+        for point in ("restore-pending", "restore-swapped"):
+            with self.subTest(point=point):
+                self.database(self.state, "live", OWNER)
+                self.crash_restore(point)
+                self.assertEqual(self.way_back_files(), ["reserve", "rollback.db"])
+                self.start(FORMALYS_TEST_ENOSPC="start")
+                self.check_outcome("live", "restored", "interrupted")
+                self.assertEqual(self.way_back_files(), [])
+
+    def test_a_full_disk_takes_a_rollback_back(self):
+        # The same way back serves the version switches.
+        self.grant()
+        self.previous_release()
+        result = self.cli("rollback")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.way_back_files(), ["reserve", "rollback.db"])
+        self.start(FORMALYS_TEST_ENOSPC="start")
+        current = self.current()
+        self.assertEqual((current["current"], current["pending"]), ("1.0.0", None))
+        self.assertEqual((current["last"]["result"], self.marker()), ("failed", "live"))
+        self.assertEqual(self.way_back_files(), [])
+
+    def test_going_back_again_keeps_what_the_old_release_wrote(self):
+        # Killed after the rename, before the record says so.
+        self.grant()
+        self.crash_restore("restore-swapped")
+        self.crash_on_start("restore-back")
+        self.assertEqual(self.way_back_files(), [])
+        with contextlib.closing(sqlite3.connect(self.state / "web.db")) as db, db:
+            db.execute("UPDATE marker SET value='written after going back'")
+        self.start()
+        self.check_outcome("written after going back", "restored", "interrupted")
+
+    def test_a_record_without_a_way_back_copies_the_snapshot(self):
+        self.grant()
+        self.crash_restore("restore-swapped")
+        current = self.current()
+        del current["pending"]["back"]
+        private_write(self.state / "releases/current.json", json.dumps(current).encode())
+        self.start()
+        self.check_outcome("live", "restored", "interrupted")
+
+    def crash_on_start(self, point):
+        with open(self.work / "runner.log", "ab") as log:
+            result = subprocess.run(
+                self.argv("serve"), env=dict(os.environ, FORMALYS_TEST_CRASH=point),
+                stdout=log, stderr=log, timeout=60)
+        self.assertEqual(result.returncode, 99, self.logs())
+        self.wait_lease_free()
+
     def test_crash_while_recovering_at_start(self):
         self.grant()
         self.crash_restore("restore-swapped")
         self.assertEqual(self.marker(), "backup")
         for point in ("restoring", "restore-back"):
-            with open(self.work / "runner.log", "ab") as log:
-                result = subprocess.run(
-                    self.argv("serve"), env=dict(os.environ, FORMALYS_TEST_CRASH=point),
-                    stdout=log, stderr=log, timeout=60)
-            self.assertEqual(result.returncode, 99, self.logs())
+            self.crash_on_start(point)
             self.assertEqual(self.current()["pending"]["backup"]["name"], NAME)
-            self.wait_lease_free()
         self.start()
         self.check_outcome("live", "restored", "interrupted")
 
@@ -692,8 +754,7 @@ class Restore(unittest.TestCase):
         self.assertEqual(self.call("status", {"id": job["id"]})["error"], {"code": "forbidden"})
         self.assertEqual(self.audit()[-1]["id"], job["id"])
 
-    def test_rollback_to_the_previous_version_after_a_restore(self):
-        self.grant()
+    def previous_release(self):
         release = self.state / "releases/0.9.0"
         release.mkdir(mode=0o700)
         binary = self.fake("0.9.0")
@@ -704,6 +765,10 @@ class Restore(unittest.TestCase):
         current = self.current()
         current["previous"] = "0.9.0"
         private_write(self.state / "releases/current.json", json.dumps(current).encode())
+
+    def test_rollback_to_the_previous_version_after_a_restore(self):
+        self.grant()
+        self.previous_release()
         self.start()
         self.run_restore()
         self.assertEqual(self.job()["state"], "succeeded", self.logs())

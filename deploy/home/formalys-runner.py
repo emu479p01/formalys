@@ -4,6 +4,7 @@
 from __future__ import print_function
 
 import argparse
+import contextlib
 import errno
 import fcntl
 import gzip
@@ -90,6 +91,12 @@ ID_FUTURE = 60
 PROBE_SECONDS = 30
 STOP_SECONDS = 10
 DISK_RESERVE = 64 * 1024 * 1024
+# Held back while a transaction is pending and deleted when it has to be taken
+# back, so a full disk still has room for the recovery record and log.
+RECOVERY_RESERVE = 4 * 1024 * 1024
+# A second copy of the old database, ready to be renamed over the live one.
+WAY_BACK = "rollback.db"
+RESERVE_FILE = "reserve"
 STAGED_LIMIT = 20
 BACKUP_NAME_RE = re.compile(r"^formalys-[0-9]{8}T[0-9]{6}Z(-[0-9]+)?$")
 # One offline `instance backup-*` command: hashing and copying a large set.
@@ -299,7 +306,18 @@ def read_regular(path, max_size, what):
         os.close(fd)
 
 
+# Test builds only (FORMALYS_TEST_ENOSPC): the disk is full from a chosen point.
+# Small records fit again once the reserve has been deleted; a log line never does.
+_test_disk = {"full": False, "freed": False}
+
+
+def test_disk_full(small=False):
+    if _test_disk["full"] and not (small and _test_disk["freed"]):
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+
 def write_regular(path, data, mode):
+    test_disk_full(small=True)
     tmp = path + ".tmp"
     if os.path.lexists(tmp):
         os.remove(tmp)
@@ -319,6 +337,7 @@ def write_regular(path, data, mode):
 
 
 def copy_regular(src, dest, mode, max_size, expect_sha=None):
+    test_disk_full()
     refuse_symlink(src, "source")
     fd_in = os.open(src, FILE_FLAGS)
     try:
@@ -886,6 +905,15 @@ class State(object):
 
 
 def log_update(st, message):
+    """Best effort: a line that cannot be written must never stop an operation."""
+    try:
+        append_log(st, message)
+    except (OSError, RunnerError):
+        pass
+
+
+def append_log(st, message):
+    test_disk_full()
     ensure_dir(st.log_dir)
     line = "%s %s\n" % (utc_now(), message)
     fd = os.open(st.update_log, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
@@ -1115,8 +1143,12 @@ def adopt_bundled(st):
             die("bundled executable digest changed for version %s" % version)
     else:
         if version != current["current"]:
-            publish_release(st, version, blob, "bundled")
-            log_update(st, "staged bundled %s" % version)
+            try:
+                publish_release(st, version, blob, "bundled")
+            except OSError:
+                log_update(st, "bundled %s could not be staged" % version)
+            else:
+                log_update(st, "staged bundled %s" % version)
     return current
 
 
@@ -1228,6 +1260,77 @@ def snapshot_db(st, txid, source_version, target_version):
         shutil.rmtree(scratch, ignore_errors=True)
 
 
+def prepare_way_back(st, txid):
+    """Everything going back needs, made before the pending record is published.
+
+    A complete, checked copy of the old database waits beside the snapshot, so
+    going back is a rename and needs no new space.
+    """
+    drop_way_back(st)
+    base = os.path.join(st.backup_updates, txid)
+    meta = load_json_strict(read_regular(os.path.join(base, "meta.json"), MAX_META, "meta.json"), "meta.json")
+    snap = os.path.join(base, "web.db")
+    copy = os.path.join(base, WAY_BACK)
+    copy_regular(snap, copy, 0o600, os.stat(snap, follow_symlinks=False).st_size, meta["sha256"])
+    read_db_info(copy, st.instance, st.env, st.origin)
+    # Random bytes, so no file system stores the reserve as a hole.
+    write_regular(os.path.join(base, RESERVE_FILE), os.urandom(RECOVERY_RESERVE), 0o600)
+    maybe_test_crash(st, "way-back")
+    return {"ino": os.lstat(copy).st_ino, "sha256": meta["sha256"]}
+
+
+def release_reserve(st, txid):
+    try:
+        os.unlink(os.path.join(st.backup_updates, txid, RESERVE_FILE))
+    except OSError:
+        return
+    _test_disk["freed"] = True
+
+
+def drop_way_back(st, keep=None):
+    """Remove the copies and reserves that no pending transaction needs."""
+    try:
+        names = os.listdir(st.backup_updates)
+    except OSError:
+        return
+    for txid in names:
+        if txid == keep:
+            continue
+        for name in (WAY_BACK, WAY_BACK + ".tmp", RESERVE_FILE, RESERVE_FILE + ".tmp"):
+            try:
+                os.unlink(os.path.join(st.backup_updates, txid, name))
+            except OSError:
+                pass
+
+
+def go_back(st, txid, back):
+    """Put the database from before the transaction back.
+
+    It may run again after any interruption. Once the prepared copy carries the
+    live name, the live database is the old one, with whatever the old release
+    wrote since, and is left alone. A record without a prepared copy, from an
+    older runner, is restored by copying the snapshot.
+    """
+    if not back:
+        return restore_snapshot(st, txid)
+    copy = os.path.join(st.backup_updates, txid, WAY_BACK)
+    if os.path.lexists(copy):
+        if sha256_file(copy) != back["sha256"]:
+            return restore_snapshot(st, txid)
+        for path in db_sidecars(st.db).values():
+            if os.path.lexists(path):
+                refuse_symlink(path, "database sidecar")
+                os.unlink(path)
+        os.replace(copy, st.db)
+        fsync_dir(st.state)
+        return
+    if os.lstat(st.db).st_ino != back["ino"]:
+        return restore_snapshot(st, txid)
+    # A journal here belongs to this database: opening it for writing recovers it.
+    with contextlib.closing(sqlite3.connect(st.db)) as conn:
+        conn.execute("PRAGMA schema_version").fetchone()
+
+
 def find_snapshot_for(st, frm, target):
     if not os.path.isdir(st.backup_updates):
         return None
@@ -1330,6 +1433,7 @@ def child_env(activation_fd, update_socket=None):
     env.pop("FORMALYS_TEST_UNACKNOWLEDGED", None)
     env.pop("FORMALYS_TEST_RELEASE_DIR", None)
     env.pop("FORMALYS_TEST_FREE_BYTES", None)
+    env.pop("FORMALYS_TEST_ENOSPC", None)
     # Drop any inherited key override attempts; runner never reads them.
     for name in list(env):
         if name.startswith("FORMALYS_RELEASE_KEY") or name.startswith("FORMALYS_TRUST"):
@@ -1540,6 +1644,7 @@ def commit_success(st, current, target, previous, highest):
     current["highest_healthy"] = highest
     current["pending"] = None
     save_current(st, current)
+    drop_way_back(st)
 
 
 def recover_pending(st, current, pending, lease_fd, log_fd, detach, update_socket, on_child, error=None):
@@ -1547,15 +1652,23 @@ def recover_pending(st, current, pending, lease_fd, log_fd, detach, update_socke
     restore = bool(pending.get("restore"))
     # "backup" marks a restore of a backup set ("restore" is rollback --restore-backup).
     backup = pending.get("backup")
+    back = pending.get("back")
+    release_reserve(st, txid)
     current["pending"] = pending_obj(txid, "restoring", target, frm, snapshot)
     current["pending"]["restore"] = restore
+    if back:
+        current["pending"]["back"] = back
     if backup:
         # Without a cause from this process, the transaction was interrupted.
         backup = dict(backup, error=error or backup.get("error") or "interrupted")
         current["pending"]["backup"] = backup
-    save_current(st, current)
+    try:
+        save_current(st, current)
+    except OSError:
+        # The record on disk already leads back; only the cause is not noted.
+        log_update(st, "transaction %s: the recovery record could not be written" % txid)
     maybe_test_crash(st, "restoring")
-    restore_snapshot(st, txid)
+    go_back(st, txid, back)
     if backup:
         maybe_test_crash(st, "restore-back")
     proc, wfd, ok = run_candidate(st, frm, lease_fd, log_fd, detach, update_socket)
@@ -1610,6 +1723,8 @@ def execute_pending(st, lease_fd, log_fd=None, detach=False, update_socket=None,
     try:
         current["pending"] = pending_obj(txid, "trial", target, frm, snapshot)
         current["pending"]["restore"] = restore
+        if pending.get("back"):
+            current["pending"]["back"] = pending["back"]
         if restore:
             source = pending.get("restore_source") or find_snapshot_for(st, target, frm)
             if source:
@@ -1898,9 +2013,11 @@ def cmd_update_apply(st, version):
     require_disk(st, snapshot_need(st))
     txid = os.urandom(8).hex()
     snapshot_db(st, txid, current["current"], version)
+    back = prepare_way_back(st, txid)
     current["pending"] = pending_obj(
         txid, "prepared", version, current["current"], "backups/updates/%s/web.db" % txid
     )
+    current["pending"]["back"] = back
     save_current(st, current)
     log_update(st, "pending update %s to %s" % (txid, version))
     print("pending: %s" % txid)
@@ -1928,9 +2045,11 @@ def cmd_rollback(st, restore_backup):
     require_disk(st, snapshot_need(st))
     txid = os.urandom(8).hex()
     snapshot_db(st, txid, current["current"], previous)
+    back = prepare_way_back(st, txid)
     current["pending"] = pending_obj(
         txid, "prepared", previous, current["current"], "backups/updates/%s/web.db" % txid
     )
+    current["pending"]["back"] = back
     current["pending"]["restore"] = restore_source is not None
     if restore_source:
         current["pending"]["restore_source"] = restore_source
@@ -2054,6 +2173,8 @@ def test_build_enabled(kit):
 
 
 def maybe_test_crash(st, point):
+    if os.environ.get("FORMALYS_TEST_ENOSPC") == point and test_build_enabled(st.kit):
+        _test_disk["full"] = True
     if os.environ.get("FORMALYS_TEST_CRASH") != point:
         return
     if not test_build_enabled(st.kit):
@@ -2095,6 +2216,8 @@ def proc_cmdline(pid):
 
 
 def write_child_identity(st, proc):
+    """Best effort while writing: an unrecorded server is still found by its
+    command line, and a full disk must not stop it from being started."""
     if proc is None:
         for path in (st.child_pid_path, st.child_start_path):
             if os.path.lexists(path):
@@ -2104,8 +2227,11 @@ def write_child_identity(st, proc):
                     pass
         return
     start = proc_starttime(proc.pid) or ""
-    write_regular(st.child_pid_path, ("%s\n" % proc.pid).encode("ascii"), 0o600)
-    write_regular(st.child_start_path, ("%s\n" % start).encode("ascii"), 0o600)
+    try:
+        write_regular(st.child_pid_path, ("%s\n" % proc.pid).encode("ascii"), 0o600)
+        write_regular(st.child_start_path, ("%s\n" % start).encode("ascii"), 0o600)
+    except OSError:
+        log_update(st, "the server process could not be recorded")
 
 
 def web_process_matches(st, pid, expect_start=None):
@@ -3316,6 +3442,18 @@ def reconcile_jobs(st, conn):
     conn.commit()
 
 
+def reconcile_at_start(st):
+    """Job receipts can wait for a later start; recovering the server cannot."""
+    try:
+        db = updater_connect(st)
+        try:
+            reconcile_jobs(st, db)
+        finally:
+            db.close()
+    except (OSError, sqlite3.Error):
+        log_update(st, "the update jobs could not be reconciled")
+
+
 def browser_switch_guard(st, current, target, rollback=False):
     if not update_protocol_ok(st, current["current"]):
         raise ProtocolError("unsupported_protocol")
@@ -3403,9 +3541,11 @@ def run_apply_job(sup, conn, req, rollback=False):
         update_job(conn, req["id"], phase="snapshot", txid=txid, at=utc_now())
         conn.commit()
         snapshot_db(st, txid, frm, target)
+        back = prepare_way_back(st, txid)
         current["pending"] = pending_obj(
             txid, "prepared", target, frm, "backups/updates/%s/web.db" % txid
         )
+        current["pending"]["back"] = back
         save_current(st, current)
         update_job(conn, req["id"], phase="trial", txid=txid, at=utc_now())
         conn.commit()
@@ -3789,12 +3929,14 @@ def run_restore_job(sup, conn, req):
         phase("snapshot", safety_backup=saved)
         maybe_test_crash(st, "restore-safety")
         snapshot_db(st, txid, frm, frm)
+        back = prepare_way_back(st, txid)
         current = load_current(st)
         # "trial" from the start: a runner without restore support then goes back too.
         current["pending"] = pending_obj(
             txid, "trial", frm, frm, "backups/updates/%s/web.db" % txid
         )
         current["pending"]["backup"] = {"name": name}
+        current["pending"]["back"] = back
         save_current(st, current)
         maybe_test_crash(st, "restore-pending")
         os.close(grant_fd)
@@ -4200,13 +4342,12 @@ def run_supervisor(st, detach=False, ready_fd=None):
         clean_spool(st)
         clean_restore_work(st)
         ensure_dir(st.log_dir)
+        maybe_test_crash(st, "start")
         if st.log:
             sup.log_fd = os.open(st.log, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
-        db = updater_connect(st)
-        try:
-            reconcile_jobs(st, db)
-        finally:
-            db.close()
+        current = load_current(st)
+        drop_way_back(st, keep=((current or {}).get("pending") or {}).get("txid"))
+        reconcile_at_start(st)
         sup.listen = bind_update_socket(st)
         result = start_selected(
             st,
@@ -4219,11 +4360,7 @@ def run_supervisor(st, detach=False, ready_fd=None):
         failed = bool(result["failed"])
         # start_selected may have finished or undone an interrupted
         # transaction; close the browser receipts linked to it.
-        db = updater_connect(st)
-        try:
-            reconcile_jobs(st, db)
-        finally:
-            db.close()
+        reconcile_at_start(st)
         if ready_fd is not None:
             os.write(ready_fd, b"ok 3\n" if failed else b"ok 0\n")
             os.close(ready_fd)
