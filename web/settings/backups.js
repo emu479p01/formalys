@@ -673,8 +673,9 @@ export function mountBackupsSection(container, { state, onSignedOut, endingSessi
         ]),
       ]));
 
-      // Warnings from the server in plain words
-      for (const code of warnings) {
+      // Warnings from the server in plain words. The list above already states these three.
+      const stated = ['sessions_end', 'sso_off', 'password_from_backup'];
+      for (const code of warnings.filter((item) => !stated.includes(item))) {
         const key = warningKey(code);
         if (!key) continue;
         const type = code === 'field_key_mismatch' ? 'error' : 'warning';
@@ -760,7 +761,7 @@ export function mountBackupsSection(container, { state, onSignedOut, endingSessi
         el('label', { for: 'restore-confirm-instance', text: t('ui.settings.backups.confirmLabel', { instance: instanceName || '—' }) }),
         confirmInput,
       ]));
-      confirmInput.focus();
+      // The field is below the warnings: focusing it would scroll past them.
     }, (err) => {
       if (dialogClosed || cancelled) return;
       clearNode(bodyHost);
