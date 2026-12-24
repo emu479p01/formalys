@@ -291,15 +291,83 @@ class MockServerHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/system/info":
-            self._send_json(200, {"version": "1.0.0", "backupSchemaVersion": 11})
+            self._send_json(
+                200,
+                {
+                    "version": "1.3.0",
+                    "backupSchemaVersion": 11,
+                    "startedAt": 1760000000,
+                    "uptimeSeconds": 9045,
+                    "deployment": "compose",
+                    "os": "linux",
+                    "arch": "x86_64",
+                    "cpus": 4,
+                    "memory": {"total": 8589934592, "available": 5368709120},
+                    "sqliteVersion": "3.46.0",
+                    "timezone": "Asia/Bangkok",
+                },
+            )
             return
 
         if path == "/api/system/storage":
-            self._send_json(200, {"usage": {"dataDb": 4096, "liveFiles": 0}})
+            self._send_json(
+                200,
+                {
+                    "usage": {"dataDb": 4096, "liveFiles": 0, "archive": 0, "backups": 0},
+                    "filesystem": {"data": {"total": 107374182400, "free": 64424509440}},
+                },
+            )
             return
 
         if path == "/api/system/database/diagnostics":
-            self._send_json(200, {"journalMode": "delete", "schemaVersion": 11})
+            self._send_json(
+                200,
+                {
+                    "data": {
+                        "quickCheck": ["ok"],
+                        "foreignKeyViolations": 0,
+                        "journalMode": "wal",
+                        "busyTimeoutMs": 5000,
+                        "pageCount": 64,
+                        "pageSize": 4096,
+                        "freelistCount": 2,
+                        "bytes": 262144,
+                        "reclaimableBytes": 8192,
+                        "walBytes": 16384,
+                    },
+                    "tables": [
+                        {"name": "Invoice", "rows": 120, "bytes": 49152},
+                        {"name": "FW_AuthAudit", "rows": 45, "bytes": 16384},
+                    ],
+                    "checkedAt": 1760009000,
+                    "durationMs": 12,
+                },
+            )
+            return
+
+        if path == "/api/system/backups":
+            self._send_json(
+                200,
+                {
+                    "backups": [
+                        {
+                            "name": "formalys-20261224T120000Z",
+                            "createdAt": 1766577600,
+                            "bytes": 524288,
+                            "format": 2,
+                            "readable": True,
+                            "fieldKeyMatches": True,
+                            "keyMatches": True,
+                            "sameInstance": True,
+                            "lastVerified": {"at": 1766577660, "ok": True},
+                        }
+                    ],
+                    "job": None,
+                    "filesystem": {"total": 107374182400, "free": 64424509440},
+                    "estimateBytes": 524288,
+                    "restore": {"available": True, "reason": None},
+                },
+            )
             return
 
         if path == "/api/updates":
