@@ -34,11 +34,24 @@ formalys-web instance check --state-dir D
 formalys-web instance serve --state-dir D --listen ADDR --tls-cert F --tls-key F [--trusted-proxy ADDR_OR_CIDR]... --client-address-header NAME
 formalys-web instance setup-code --state-dir D
 formalys-web instance recover-owner --state-dir D --owner-email E [--password-file F | --setup-code]
+formalys-web instance backup-create --state-dir D
+formalys-web instance backup-verify --state-dir D --name N
+formalys-web instance backup-prepare --state-dir D --name N --out DIR --account ID
+formalys-web instance restore-protocol
 ```
 
 `recover-owner` needs the service stopped. It ends every session, clears login
 locks and pending sign-ins, and unlinks the SSO identities of the old and new
 owner. While owner setup is pending it accepts `--setup-code` only.
+
+`backup-create`, `backup-verify`, `backup-prepare` and `restore-protocol` are
+offline commands used by the update runner. Like `instance check`, they take no
+lock because the caller holds it. Their last stdout line is one JSON object
+(`{"name":...}` or `{"v":1}` on exit 0; `{"error":code}` on exit 1).
+`backup-prepare` verifies the set, copies and sanitizes `web.db` (clears
+sessions, OIDC logins, link intents and setup hash, switches SSO off, runs
+`VACUUM` and appends a `backup_restore` audit row), copies `files/`, `archive/`
+and `fonts/` into `DIR`, and fsyncs.
 
 `--mode`, `--access-issuer`, `--access-aud`, `--oidc-issuer`, `--oidc-client-id`
 and `--oidc-secret-file` are removed. `instance check` exits 0 only for valid
@@ -81,6 +94,16 @@ An error response has a stable code and a user-safe error string.
 | DELETE /api/account/identities/:id | unlink own identity |
 | POST /api/system/security/users/:id/allow-sso-link | Master Admin. One-time permission with expected SSO email, 7 days |
 | DELETE /api/system/security/users/:id/identities/:identityId | Master Admin unlinks one identity |
+| GET /api/system/info | Master Admin, `no-store`. Server version, `backupSchemaVersion`, `startedAt`, `uptimeSeconds`, `deployment`, `os`, `arch`, `cpus`, `memory`, `sqliteVersion` and `timezone` |
+| GET /api/system/database/diagnostics | Master Admin, `no-store`. Read-only `quick_check`, foreign key violations, journal mode, sizes and 20 largest tables; runs one at a time off async threads, 409 `busy` if already running or past 60 s |
+| GET /api/system/backups | Master Admin, `no-store`. Backup list (newest first, with `readable`, format, key and instance flags, `lastVerified`), active `job`, `filesystem`, `estimateBytes`, and `restore` availability |
+| POST /api/system/backups | Master Admin, `{}` → 202 `{job}`. Starts an online format 2 backup. 409 `busy`, 507 `no_space` |
+| POST /api/system/backups/{name}/verify | Master Admin, `{}` → 202 `{job}`. Verifies filenames, permissions, hashes, integrity, identity and keys |
+| GET /api/system/backups/{name}/preview | Master Admin. Backup vs current counts and restore warnings (`field_key_mismatch` blocks restore); 409 `wrong_instance` or `key_mismatch` for a foreign set |
+| DELETE /api/system/backups/{name} | Master Admin, fresh password sign-in. 204. Refused (409 `busy`) while a backup job or restore runs |
+| POST /api/system/backups/{name}/download-ticket | Master Admin, fresh password sign-in, `{}`. Returns `{url, expiresAt}`, single use, 60 s, bound to account and session |
+| GET /api/system/backups/{name}/download?ticket= | Master Admin. Streams `NAME.tar` with permissions kept (`Content-Disposition: attachment`). 403 `ticket_invalid` on bad or expired ticket |
+| POST /api/system/backups/{name}/restore | Master Admin, fresh password sign-in, `x-formalys-update-id`, `{confirm:"<instance>"}`. 202 with the runner restore job (followed via `GET /api/updates?id=ID`) |
 
 Password sessions do not depend on the Cloudflare assertion. An Access session
 needs a valid assertion for the same issuer and subject on every request; a

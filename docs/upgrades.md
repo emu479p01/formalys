@@ -4,6 +4,7 @@
 
 ## Contents
 
+- [Moving to 1.3.0](#moving-to-130)
 - [Moving to 1.0](#moving-to-10)
 - [Signed updates (0.31 and later)](#signed-updates-031-and-later)
 - [Older versions](#older-versions)
@@ -11,6 +12,14 @@
 - [Upgrade to schema 7 (0.17)](#upgrade-to-schema-7-017)
 - [Upgrade to schema 6 (0.13 and 0.14)](#upgrade-to-schema-6-013-and-014)
 - [Upgrade to schema 5 (0.5)](#upgrade-to-schema-5-05)
+
+## Moving to 1.3.0
+
+1.3.0 keeps schema 11. Update from 1.2.x in the browser or on the command line; records and settings stay.
+
+- **After a browser update alone:** **Settings → Backups** (create, verify, download and delete), the readable **Settings → Instance** page and the script worker fix work right away.
+- **Requires the 1.3.0 Compose image or Home kit once:** restoring from the browser (needs the 1.3.0 runner) and the updated command-line `backup`, `verify-backup`, `recover`, `restore`, `key-export` and `key-import` commands.
+- **After updating, make a new backup and run `key-export` again:** backups made by 1.2.1 and earlier (format 1) did not include archived documents or installed fonts, and `key-export` did not export the field encryption key. See [Backups and restore](backups.md).
 
 ## Moving to 1.0
 
