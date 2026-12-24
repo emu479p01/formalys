@@ -95,15 +95,15 @@ An error response has a stable code and a user-safe error string.
 | POST /api/system/security/users/:id/allow-sso-link | Master Admin. One-time permission with expected SSO email, 7 days |
 | DELETE /api/system/security/users/:id/identities/:identityId | Master Admin unlinks one identity |
 | GET /api/system/info | Master Admin, `no-store`. Server version, `backupSchemaVersion`, `startedAt`, `uptimeSeconds`, `deployment`, `os`, `arch`, `cpus`, `memory`, `sqliteVersion` and `timezone` |
-| GET /api/system/database/diagnostics | Master Admin, `no-store`. Read-only `quick_check`, foreign key violations, journal mode, sizes and 20 largest tables; runs one at a time off async threads, 409 `busy` if already running or past 60 s |
+| GET /api/system/database/diagnostics | Master Admin, `no-store`. Read-only `quick_check` and foreign key check table by table, journal mode, sizes and 20 largest tables. No statement runs longer than 1.5 s; a table that needs longer is listed in `notChecked` (its `rows` may be null). Runs one at a time off async threads, 409 `busy` if already running, if the database is locked, or past 60 s |
 | GET /api/system/backups | Master Admin, `no-store`. Backup list (newest first, with `readable`, format, key and instance flags, `lastVerified`), active `job`, `filesystem`, `estimateBytes`, and `restore` availability |
-| POST /api/system/backups | Master Admin, `{}` → 202 `{job}`. Starts an online format 2 backup. 409 `busy`, 507 `no_space` |
+| POST /api/system/backups | Master Admin, `{}` → 202 `{job}`. Starts an online format 2 backup. 409 `busy` (also for verify and delete when a configured runner cannot be asked whether it is restoring), 507 `no_space` |
 | POST /api/system/backups/{name}/verify | Master Admin, `{}` → 202 `{job}`. Verifies filenames, permissions, hashes, integrity, identity and keys |
-| GET /api/system/backups/{name}/preview | Master Admin. Backup vs current counts and restore warnings (`field_key_mismatch` blocks restore); 409 `wrong_instance` or `key_mismatch` for a foreign set |
+| GET /api/system/backups/{name}/preview | Master Admin. Backup vs current counts and restore warnings (`field_key_mismatch` and `owner_setup_pending` block restore); 409 `wrong_instance` or `key_mismatch` for a foreign set |
 | DELETE /api/system/backups/{name} | Master Admin, fresh password sign-in. 204. Refused (409 `busy`) while a backup job or restore runs |
 | POST /api/system/backups/{name}/download-ticket | Master Admin, fresh password sign-in, `{}`. Returns `{url, expiresAt}`, single use, 60 s, bound to account and session |
 | GET /api/system/backups/{name}/download?ticket= | Master Admin. Streams `NAME.tar` with permissions kept (`Content-Disposition: attachment`). 403 `ticket_invalid` on bad or expired ticket |
-| POST /api/system/backups/{name}/restore | Master Admin, fresh password sign-in, `x-formalys-update-id`, `{confirm:"<instance>"}`. 202 with the runner restore job (followed via `GET /api/updates?id=ID`) |
+| POST /api/system/backups/{name}/restore | Master Admin, fresh password sign-in, `x-formalys-update-id`, `{confirm:"<instance>"}`. 202 with the runner restore job (followed via `GET /api/updates?id=ID`); 409 `owner_setup_pending` for a set taken before the owner setup was finished |
 
 Password sessions do not depend on the Cloudflare assertion. An Access session
 needs a valid assertion for the same issuer and subject on every request; a

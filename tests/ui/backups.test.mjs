@@ -6,11 +6,13 @@ import {
   backupPhaseKey,
   formatBytes,
   isRestoreBlocked,
+  restoreOutcome,
   restorePhaseKey,
   warningKey,
 } from '../../web/settings/backups.js';
-import { formatUptime, isDbHealthy } from '../../web/settings/instance.js';
+import { dbHealth, formatUptime, isDbHealthy } from '../../web/settings/instance.js';
 import { normalizeUpdateStatus, updateJobOf } from '../../web/settings/updates.js';
+import { ApiError } from '../../web/core/api.js';
 import { t, setLocale } from '../../web/core/i18n.js';
 
 const BACKUP_PHASES = ['queued', 'database', 'files', 'verifying', 'done'];
@@ -22,11 +24,11 @@ const ERROR_CODES = [
   'no_space', 'storage', 'incomplete', 'corrupt', 'wrong_instance',
   'key_mismatch', 'busy', 'ticket_invalid', 'confirm_mismatch',
   'backup_invalid', 'archive_conflict', 'trial_failed', 'interrupted',
-  'forbidden', 'unsupported_protocol', 'timeout', 'recovery_failed',
+  'forbidden', 'unsupported_protocol', 'timeout', 'recovery_failed', 'owner_setup_pending',
 ];
 const WARNING_CODES = [
   'owner_differs', 'archives_missing', 'fonts_missing', 'field_key_mismatch',
-  'sessions_end', 'sso_off', 'password_from_backup',
+  'sessions_end', 'sso_off', 'password_from_backup', 'owner_setup_pending',
 ];
 
 function assertBothLocales(key) {
@@ -50,6 +52,12 @@ test('every backup phase, restore phase, warning, and error code has English and
     assertBothLocales('ui.settings.instance.dbHealthTitle');
     assertBothLocales('ui.settings.instance.largestTablesTitle');
     assertBothLocales('ui.settings.instance.tryAgain');
+    for (const key of ['healthPartial', 'notChecked', 'memoryOfHost']) {
+      assertBothLocales(`ui.settings.instance.${key}`);
+    }
+    for (const key of ['restoreUnknown', 'lastRestore.succeeded', 'lastRestore.restored', 'lastRestore.failed']) {
+      assertBothLocales(`ui.settings.backups.${key}`);
+    }
   } finally {
     setLocale('en');
   }
@@ -101,4 +109,31 @@ test('formatBytes formats sizes cleanly', () => {
   assert.equal(formatBytes(5 * 1024 * 1024), '5.0 MB');
   assert.equal(formatBytes(2 * 1024 * 1024 * 1024), '2.00 GB');
   assert.equal(formatBytes(null), '—');
+});
+
+test('a restore that was lost from sight is unknown unless the database was already swapped', () => {
+  const signedOut = new ApiError(401, 'unauthenticated', 'x');
+  const running = { op: 'restore', state: 'running' };
+  for (const phase of [null, 'queued', 'preparing', 'stopping', 'safety_backup', 'snapshot', 'restoring']) {
+    assert.equal(restoreOutcome({ error: signedOut, phase, job: running }).kind, 'unknown', phase);
+    assert.equal(restoreOutcome({ result: 'timeout', lost: true, phase, job: running }).kind, 'unknown', phase);
+  }
+  for (const phase of ['trial', 'done']) {
+    assert.equal(restoreOutcome({ error: signedOut, phase, job: running }).kind, 'session_ended');
+    assert.equal(restoreOutcome({ result: 'timeout', lost: true, phase, job: running }).kind, 'session_ended');
+  }
+  assert.equal(restoreOutcome({ result: 'timeout', lost: false, phase: 'preparing', job: running }).kind, 'timeout');
+  assert.equal(restoreOutcome({ result: 'ended', job: { state: 'restored' } }).kind, 'ended');
+  assert.equal(restoreOutcome({ result: 'ended', job: running }).kind, 'unknown');
+});
+
+test('owner_setup_pending blocks the restore button', () => {
+  assert.equal(isRestoreBlocked({ warnings: ['owner_setup_pending'] }), true);
+});
+
+test('a table that was not checked is never reported as healthy', () => {
+  const data = { quickCheck: ['ok'], foreignKeyViolations: 0 };
+  assert.equal(dbHealth({ data, notChecked: [] }), 'ok');
+  assert.equal(dbHealth({ data, notChecked: ['Invoice'] }), 'partial');
+  assert.equal(isDbHealthy({ data, notChecked: ['Invoice'] }), false);
 });

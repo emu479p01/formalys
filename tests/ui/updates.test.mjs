@@ -228,3 +228,22 @@ test('the image commands use the running version and never remove the volume', (
   assert.match(commands, /^docker compose pull formalys\n/);
   assert.doesNotMatch(commands, /down|-v\b/);
 });
+
+test('a lost connection or an HTTP timeout is retried, not final', async () => {
+  mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  try {
+    const failures = [new ApiError(0, 'network', 'x'), new ApiError(408, 'timeout', 'x')];
+    const get = mock.fn(async () => {
+      if (failures.length) throw failures.shift();
+      return statusWith(job('succeeded'));
+    });
+    const done = followUpdateJob({ id: ID, get });
+    await advance(1500);
+    await advance(1500);
+    await advance(1500);
+    assert.equal(await done, 'ended');
+    assert.equal(get.mock.callCount(), 3);
+  } finally {
+    mock.timers.reset();
+  }
+});

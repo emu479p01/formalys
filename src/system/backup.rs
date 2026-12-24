@@ -4,7 +4,7 @@
 //!
 //! A set is `STATE/backups/formalys-YYYYMMDDTHHMMSSZ[-digits]/` with private modes. The
 //! Python code in the Home kit reads and writes the same layout, so the two must agree.
-use crate::data::{archive, crypto, files};
+use crate::data::{archive, crypto, files, stats};
 use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -110,9 +110,14 @@ pub fn backups_dir(state_dir: &Path) -> PathBuf {
     state_dir.join("backups")
 }
 
+/// `STATE/backups` when it is a directory itself, not a link to one.
+fn real_backups_dir(state_dir: &Path) -> bool {
+    fs::symlink_metadata(backups_dir(state_dir)).is_ok_and(|meta| meta.is_dir())
+}
+
 /// The set directory, when the name is valid and something is there under that name.
 pub fn existing_set(state_dir: &Path, name: &str) -> Option<PathBuf> {
-    if !valid_name(name) {
+    if !valid_name(name) || !real_backups_dir(state_dir) {
         return None;
     }
     let path = backups_dir(state_dir).join(name);
@@ -571,20 +576,28 @@ fn check_references(db: &Connection, manifest: &Manifest) -> Outcome<()> {
             Err(Failure::Incomplete)
         }
     };
-    let sql = if manifest.format == 1 {
-        "SELECT sha256 FROM FW_Attachment WHERE sha256 IS NOT NULL"
-    } else {
-        "SELECT sha256 FROM FW_Attachment WHERE sha256 IS NOT NULL
-         UNION SELECT sha256 FROM FW_ArchiveBlobRef"
+    let blobs = |sql: &str, root: &str| -> Outcome<()> {
+        let mut statement = db.prepare(sql)?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let sha: String = row.get(0)?;
+            let folder = sha.get(..2).ok_or(Failure::Corrupt)?;
+            present(&format!("{root}/{folder}/{sha}"), &sha)?;
+        }
+        Ok(())
     };
-    let mut blobs = db.prepare(sql)?;
-    let mut rows = blobs.query([])?;
-    while let Some(row) = rows.next()? {
-        let sha: String = row.get(0)?;
-        let folder = sha.get(..2).ok_or(Failure::Corrupt)?;
-        present(&format!("files/{folder}/{sha}"), &sha)?;
-    }
+    blobs(
+        "SELECT sha256 FROM FW_Attachment WHERE sha256 IS NOT NULL",
+        "files",
+    )?;
     if manifest.format == 2 {
+        // An archived document keeps its attachments in the archive, not in files/.
+        blobs(
+            "SELECT r.sha256 FROM FW_ArchiveBlobRef r
+             LEFT JOIN FW_ArchiveDocument d ON d.archiveId = r.archiveId
+             WHERE d.restoredAt IS NULL",
+            "archive/blobs",
+        )?;
         let mut documents = db.prepare("SELECT payloadPath, checksum FROM FW_ArchiveDocument")?;
         let mut rows = documents.query([])?;
         while let Some(row) = rows.next()? {
@@ -712,6 +725,9 @@ fn verified_map(state_dir: &Path) -> BTreeMap<String, Value> {
 /// Best effort: a lost record only shows a set as not yet verified.
 fn record_verified(state_dir: &Path, name: &str, ok: bool) {
     let dir = backups_dir(state_dir);
+    if !real_backups_dir(state_dir) {
+        return;
+    }
     let mut map = verified_map(state_dir);
     map.retain(|known, _| existing_set(state_dir, known).is_some());
     if existing_set(state_dir, name).is_some() {
@@ -835,6 +851,9 @@ fn remove_stale_in(dir: &Path) {
 
 /// Clears the leftovers of an earlier job, at the start of the next one.
 pub fn remove_stale(state_dir: &Path) {
+    if !real_backups_dir(state_dir) {
+        return;
+    }
     remove_stale_in(&backups_dir(state_dir));
 }
 
@@ -1017,6 +1036,9 @@ fn list_one(
 
 /// Every set, newest first. A set that cannot be read shows only its name and time.
 pub fn list(state_dir: &Path) -> Outcome<Vec<Value>> {
+    if fs::symlink_metadata(backups_dir(state_dir)).is_ok_and(|meta| !meta.is_dir()) {
+        return Err(Failure::Storage);
+    }
     let listing = match fs::read_dir(backups_dir(state_dir)) {
         Ok(listing) => listing,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -1064,21 +1086,7 @@ struct Counts {
 
 fn counts(db: &Connection) -> Outcome<Counts> {
     let one = |sql: &str| db.query_row(sql, [], |row| row.get::<_, i64>(0));
-    let tables: Vec<String> = db
-        .prepare(
-            "SELECT name FROM pragma_table_list WHERE schema='main' AND type='table'
-             AND substr(name,1,3)<>'FW_' AND substr(name,1,7)<>'sqlite_' AND name<>'web_identity'",
-        )?
-        .query_map([], |row| row.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    let mut records = 0;
-    for table in tables {
-        records += one(&format!(
-            "SELECT count(*) FROM \"{}\"",
-            table.replace('"', "\"\"")
-        ))?;
-    }
-    let archived = one("SELECT count(*) FROM FW_ArchiveDocument WHERE restoredAt IS NULL")?;
+    let held = stats::counts(db)?;
     let owner = db
         .query_row(
             "SELECT a.email FROM FW_InstanceOwner o JOIN FW_Account a ON a.id=o.account_id
@@ -1089,17 +1097,33 @@ fn counts(db: &Connection) -> Outcome<Counts> {
         .optional()?;
     Ok(Counts {
         json: json!({
-            "accounts": one("SELECT count(*) FROM FW_Account")?,
-            "apps": one("SELECT count(DISTINCT name) FROM FW_Artifact WHERE kind='app'")?,
-            "records": records,
-            "attachments": one("SELECT count(*) FROM FW_Attachment")?,
-            "archived": archived,
+            "accounts": held.accounts,
+            "apps": held.apps,
+            "records": held.records,
+            "attachments": held.attachments,
+            "archived": held.archived,
         }),
         owner,
         sso: one("SELECT count(*) FROM FW_AuthConfig WHERE access_enabled=1 OR oidc_enabled=1")?
             > 0,
-        archived,
+        archived: held.archived,
     })
+}
+
+fn setup_pending(db: &Connection) -> Outcome<bool> {
+    Ok(
+        db.query_row("SELECT count(*) FROM FW_PendingSetup", [], |row| {
+            row.get::<_, i64>(0)
+        })? > 0,
+    )
+}
+
+/// True when the set was taken before the owner setup was finished: nobody could sign in
+/// after a restore in the browser. A set that cannot be read is left to the full check.
+pub fn owner_setup_pending(state_dir: &Path, name: &str) -> bool {
+    set_of(state_dir, name)
+        .and_then(|set| setup_pending(&open_frozen(&set.join("web.db"))?))
+        .unwrap_or(false)
 }
 
 /// What a restore of this set would change. Reads the set without the full check,
@@ -1125,6 +1149,9 @@ pub fn preview(state_dir: &Path, name: &str) -> Outcome<Value> {
     }
     if !field_key_matches(state_dir, field_key_of(&db)?.as_deref()) {
         warnings.push("field_key_mismatch");
+    }
+    if setup_pending(&db)? {
+        warnings.push("owner_setup_pending");
     }
     warnings.push("sessions_end");
     if backup.sso || live.sso {
@@ -1316,12 +1343,45 @@ fn member(
     out.write_all(&header(path, kind, size, meta, mtime))
 }
 
+/// Copies exactly `size` bytes and fails when the file is not the one with `digest`.
+fn copy_checked(
+    file: &mut File,
+    out: &mut dyn Write,
+    size: u64,
+    digest: &str,
+) -> std::io::Result<()> {
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 256 * 1024];
+    let mut left = size;
+    while left > 0 {
+        let want = buffer
+            .len()
+            .min(usize::try_from(left).unwrap_or(usize::MAX));
+        let read = file.read(&mut buffer[..want])?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+        out.write_all(&buffer[..read])?;
+        left -= read as u64;
+    }
+    if left != 0 || file.read(&mut buffer[..1])? != 0 || files::hex(&hasher.finalize()) != digest {
+        return Err(std::io::Error::other("a backup file changed"));
+    }
+    Ok(())
+}
+
 /// Writes the set as `NAME/...` in ustar with pax where a path or size needs it, keeping
-/// the private modes so the extracted directory is a set again.
+/// the private modes so the extracted directory is a set again. Only the files the manifest
+/// names are sent. A file that is missing or differs ends the stream without the tar end.
 pub fn write_tar(set: &Path, name: &str, out: &mut dyn Write) -> std::io::Result<()> {
     let failed = |_: Failure| std::io::Error::other("the backup set cannot be read");
     let mtime = created_at(name).unwrap_or(0);
     let listed = entries(set).map_err(failed)?;
+    let bytes = read_bounded(&set.join("manifest.json"), MAX_MANIFEST_BYTES).map_err(failed)?;
+    let manifest = Manifest::parse(&bytes).map_err(failed)?;
+    let own = files::hex(&Sha256::digest(&bytes));
+    let mut sent = 0;
     member(
         out,
         &format!("{name}/"),
@@ -1344,7 +1404,15 @@ pub fn write_tar(set: &Path, name: &str, out: &mut dyn Write) -> std::io::Result
             )?;
             continue;
         }
-        let file = open_set_file(&source).map_err(failed)?;
+        let digest = if entry.path == "manifest.json" {
+            &own
+        } else if let Some(digest) = manifest.files.get(&entry.path) {
+            sent += 1;
+            digest
+        } else {
+            continue;
+        };
+        let mut file = open_set_file(&source).map_err(failed)?;
         let meta = file.metadata()?;
         let size = meta.len();
         member(
@@ -1355,10 +1423,11 @@ pub fn write_tar(set: &Path, name: &str, out: &mut dyn Write) -> std::io::Result
             &meta,
             mtime,
         )?;
-        if std::io::copy(&mut file.take(size), out)? != size {
-            return Err(std::io::Error::other("a backup file changed"));
-        }
+        copy_checked(&mut file, out, size, digest)?;
         pad(out, size)?;
+    }
+    if sent != manifest.files.len() {
+        return Err(std::io::Error::other("a backup file is missing"));
     }
     out.write_all(&[0; BLOCK * 2])?;
     out.flush()

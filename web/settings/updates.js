@@ -144,10 +144,15 @@ export function latestState(current, latest) {
   return 'plain';
 }
 
+/** True when the same request may well be answered a moment later. */
+export function isPassingFailure(err) {
+  return err.status === 0 || err.status === 408 || err.status >= 500;
+}
+
 /**
  * Follows one job by its receipt id until it is no longer queued or running.
  * Resolves 'ended', 'stopped' (the page was left) or 'timeout' (after 10 minutes).
- * Connection errors and 5xx answers mean the service is restarting: keep trying.
+ * Lost connections, HTTP timeouts and 5xx answers mean the service is restarting: keep trying.
  * Other API errors are thrown.
  */
 export async function followUpdateJob({
@@ -169,7 +174,7 @@ export async function followUpdateJob({
       data = await get(`/api/updates?id=${encodeURIComponent(id)}`);
     } catch (err) {
       if (isStopped()) return 'stopped';
-      if (err instanceof ApiError && err.status < 500) throw err;
+      if (err instanceof ApiError && !isPassingFailure(err)) throw err;
       onRestarting();
       continue;
     }
