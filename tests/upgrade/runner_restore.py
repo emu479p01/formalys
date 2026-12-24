@@ -72,6 +72,11 @@ def instance(command):
         copy_data(os.path.join(backups, option("--name")), option("--out"))
         out({"name": option("--name")})
     elif command == "backup-create":
+        # As the real command does: refuse while a file the database names is gone.
+        needed = control.get("needed")
+        if needed and not os.path.exists(os.path.join(state, needed)):
+            out({"error": "incomplete"})
+            sys.exit(1)
         name, number = "formalys-20260201T000000Z", 0
         while os.path.exists(os.path.join(backups, name)):
             number += 1
@@ -536,6 +541,22 @@ class Restore(unittest.TestCase):
         self.blob(self.backup, self.lost).write_bytes(b"other")
         self.run_restore()
         self.check_outcome("live", "failed", "backup_invalid")
+
+    def test_a_lost_file_is_put_back_before_the_safety_backup(self):
+        self.grant()
+        self.start()
+        self.control(needed=str(self.blob(self.state, self.lost).relative_to(self.state)))
+        job = self.run_restore()
+        self.check_outcome("backup", "succeeded", None)
+        self.assertEqual(self.backup_names(), [NAME, job["safety_backup"]])
+
+    def test_a_lost_file_the_set_does_not_have_stops_the_restore(self):
+        self.grant()
+        self.start()
+        self.control(needed="files/not-in-any-set")
+        self.run_restore()
+        self.check_outcome("live", "failed", "storage")
+        self.assertEqual(self.backup_names(), [NAME])
 
     def test_archive_conflict(self):
         self.grant()

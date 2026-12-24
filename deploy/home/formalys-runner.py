@@ -3623,6 +3623,31 @@ def error_code(exc):
     return "storage"
 
 
+def create_safety_backup(st, fd, work):
+    """Back up the current state before it is replaced. Returns the set name.
+
+    A backup refuses an instance that lost or damaged a file its database names,
+    which is one reason to restore. The files of the prepared copy are then put
+    back first (only adding, so the database still decides what is live) and the
+    backup is taken again. A file the set does not have stops the restore.
+    """
+    command = ["backup-create", "--state-dir", st.state]
+    try:
+        return instance_command(st, fd, command).get("name")
+    except ProtocolError as exc:
+        if exc.code != "backup_invalid":
+            raise
+    add_restore_files(st, restore_plan(st, work))
+    try:
+        return instance_command(st, fd, command).get("name")
+    except ProtocolError as exc:
+        if exc.code != "backup_invalid":
+            raise
+        # The fault is in the live data, not in the set that was chosen.
+        log_update(st, "the current data is incomplete and the chosen backup cannot repair it")
+        raise ProtocolError("storage")
+
+
 def execute_restore(st, current, work, lease_fd, log_fd, update_socket, on_child):
     """Apply a prepared copy while the server is stopped and pending is published."""
     pending = current["pending"]
@@ -3739,7 +3764,7 @@ def run_restore_job(sup, conn, req):
             supervisor_stop_child(sup)
             maybe_test_crash(st, "restore-stopped")
             phase("safety_backup")
-            saved = instance_command(st, fd, ["backup-create", "--state-dir", st.state]).get("name")
+            saved = create_safety_backup(st, fd, work)
             if backup_set_dir(st, saved) is None:
                 raise ProtocolError("storage")
         phase("snapshot", safety_backup=saved)
