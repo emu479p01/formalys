@@ -571,20 +571,28 @@ fn check_references(db: &Connection, manifest: &Manifest) -> Outcome<()> {
             Err(Failure::Incomplete)
         }
     };
-    let sql = if manifest.format == 1 {
-        "SELECT sha256 FROM FW_Attachment WHERE sha256 IS NOT NULL"
-    } else {
-        "SELECT sha256 FROM FW_Attachment WHERE sha256 IS NOT NULL
-         UNION SELECT sha256 FROM FW_ArchiveBlobRef"
+    let blobs = |sql: &str, root: &str| -> Outcome<()> {
+        let mut statement = db.prepare(sql)?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let sha: String = row.get(0)?;
+            let folder = sha.get(..2).ok_or(Failure::Corrupt)?;
+            present(&format!("{root}/{folder}/{sha}"), &sha)?;
+        }
+        Ok(())
     };
-    let mut blobs = db.prepare(sql)?;
-    let mut rows = blobs.query([])?;
-    while let Some(row) = rows.next()? {
-        let sha: String = row.get(0)?;
-        let folder = sha.get(..2).ok_or(Failure::Corrupt)?;
-        present(&format!("files/{folder}/{sha}"), &sha)?;
-    }
+    blobs(
+        "SELECT sha256 FROM FW_Attachment WHERE sha256 IS NOT NULL",
+        "files",
+    )?;
     if manifest.format == 2 {
+        // An archived document keeps its attachments in the archive, not in files/.
+        blobs(
+            "SELECT r.sha256 FROM FW_ArchiveBlobRef r
+             LEFT JOIN FW_ArchiveDocument d ON d.archiveId = r.archiveId
+             WHERE d.restoredAt IS NULL",
+            "archive/blobs",
+        )?;
         let mut documents = db.prepare("SELECT payloadPath, checksum FROM FW_ArchiveDocument")?;
         let mut rows = documents.query([])?;
         while let Some(row) = rows.next()? {

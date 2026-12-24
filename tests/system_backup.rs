@@ -404,6 +404,74 @@ fn a_missing_archive_document_fails() {
 }
 
 /// An installed font as the server stores it: a row naming files by their digest.
+/// An attachment of an archived document: kept only under archive/blobs.
+fn add_archive_blob(db: &Connection, dir: &Path, relative: &str, bytes: &[u8]) -> String {
+    let digest = sha(bytes);
+    let id = Path::new(relative).file_stem().unwrap().to_str().unwrap();
+    let path = format!("blobs/{}/{digest}", &digest[..2]);
+    write(&dir.join("archive").join(path), bytes);
+    db.execute(
+        "INSERT OR IGNORE INTO FW_Blob(sha256, bytes) VALUES(?1, ?2)",
+        params![digest, bytes.len() as i64],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO FW_ArchiveBlobRef(archiveId, sha256) VALUES(?1, ?2)",
+        params![id, digest],
+    )
+    .unwrap();
+    digest
+}
+
+/// Changes one manifest entry, or removes it when `digest` is None.
+fn relist(dir: &Path, name: &str, path: &str, digest: Option<&str>) {
+    let mut manifest = manifest(dir, name);
+    let files = manifest["files"].as_array_mut().unwrap();
+    let at = files.iter().position(|f| f["path"] == path).unwrap();
+    match digest {
+        Some(digest) => files[at]["sha256"] = json!(digest),
+        None => drop(files.remove(at)),
+    }
+    write(
+        &set(dir, name).join("manifest.json"),
+        format!("{manifest}\n").as_bytes(),
+    );
+}
+
+#[test]
+fn the_archive_copy_of_an_attachment_is_required() {
+    let state = state();
+    let database = db(&state.dir);
+    let document = add_archived(&database, &state.dir);
+    let digest = add_archive_blob(&database, &state.dir, &document, b"kept by the archive");
+    let path = format!("archive/blobs/{}/{digest}", &digest[..2]);
+
+    // No files/ copy is needed for a blob only the archive uses.
+    let name = make(&state.dir).unwrap();
+    backup::verify(&state.dir, &name).unwrap();
+
+    // Damaged, with a manifest that agrees with the damage.
+    let copy = set(&state.dir, &name).join(&path);
+    write(&copy, b"other");
+    assert_eq!(backup::verify(&state.dir, &name), Err(Failure::Corrupt));
+    relist(&state.dir, &name, &path, Some(&sha(b"other")));
+    assert_eq!(backup::verify(&state.dir, &name), Err(Failure::Incomplete));
+
+    // Only the archive copy is missing, also from the manifest.
+    fs::remove_file(&copy).unwrap();
+    relist(&state.dir, &name, &path, None);
+    assert_eq!(backup::verify(&state.dir, &name), Err(Failure::Incomplete));
+
+    fs::remove_file(state.dir.join(&path)).unwrap();
+    assert_eq!(make(&state.dir), Err(Failure::Incomplete));
+
+    // A restored document has its files again, so the archive copy is not asked for.
+    database
+        .execute("UPDATE FW_ArchiveDocument SET restoredAt = 2", [])
+        .unwrap();
+    make(&state.dir).unwrap();
+}
+
 fn add_font(db: &Connection, dir: &Path) -> String {
     let digest = sha(b"font");
     write(&dir.join("fonts").join(format!("{digest}.ttf")), b"font");
