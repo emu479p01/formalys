@@ -1498,19 +1498,17 @@ def directory(path):
         raise Refused("backup directories must be private directories")
 
 
-def tree(root, secrets="refuse"):
-    # secrets: "refuse" or "skip" a secret name; "keep" for archive/, whose names
-    # come from Data Entity names and are all part of the set.
+def tree(root, exclude_secrets=False):
     directory(root)
     for path in sorted(root.iterdir()):
-        if secrets != "keep" and secret_name(path.name):
-            if secrets == "skip":
+        if secret_name(path.name):
+            if exclude_secrets:
                 continue
             raise Refused("backup contains a secret file or directory")
         if "\\" in path.name or any(ord(char) < 32 for char in path.name):
             raise Refused("backup attachment name is invalid")
         if stat.S_ISDIR(path.lstat().st_mode):
-            yield from tree(path, secrets)
+            yield from tree(path, exclude_secrets)
         else:
             yield path
 
@@ -1524,8 +1522,7 @@ def payload(root, version):
     paths = set(required)
     for name in trees:
         if name in top:
-            secrets = "keep" if name == "archive" else "refuse"
-            paths.update(path.relative_to(root).as_posix() for path in tree(root / name, secrets))
+            paths.update(path.relative_to(root).as_posix() for path in tree(root / name))
     return paths
 
 
@@ -1583,14 +1580,19 @@ def metadata(root, identifier, version):
     return fields
 
 
-def check_complete(db, recorded):
-    # Every archive document and blob the database refers to must be in the set.
-    wanted = [("archive/" + path, digest) for path, digest in
-              db.execute("SELECT payloadPath, checksum FROM FW_ArchiveDocument")]
-    wanted += [("archive/blobs/%s/%s" % (sha[:2], sha), sha) for (sha,) in
-               db.execute("SELECT sha256 FROM FW_ArchiveBlobRef")]
-    wanted += [("files/%s/%s" % (sha[:2], sha), sha) for (sha,) in
-               db.execute("SELECT sha256 FROM FW_Attachment WHERE kind='file' AND sha256 IS NOT NULL")]
+def check_complete(db, recorded, version):
+    # Every attachment and, from format 2, every archive document and blob that the
+    # database refers to must be in the set. Same rule as the server's own check.
+    def blob(folder, sha):
+        return ("%s/%s/%s" % (folder, sha[:2], sha), sha)
+
+    wanted = [blob("files", sha) for (sha,) in
+              db.execute("SELECT sha256 FROM FW_Attachment WHERE sha256 IS NOT NULL")]
+    if version == 2:
+        wanted += [("archive/" + path, digest) for path, digest in
+                   db.execute("SELECT payloadPath, checksum FROM FW_ArchiveDocument")]
+        for (sha,) in db.execute("SELECT sha256 FROM FW_ArchiveBlobRef"):
+            wanted += [blob("files", sha), blob("archive/blobs", sha)]
     if any(recorded.get(path) != digest for path, digest in wanted):
         raise Refused("backup is incomplete: an attachment or archived document of the database is missing or differs")
 
@@ -1637,8 +1639,7 @@ def verify(root, identifier, field_path=None, imported=False):
     if manifest != metadata(root, identifier, version):
         raise Refused("backup manifest, key ID and instance identity disagree")
     with database(root) as db:
-        if version == 2:
-            check_complete(db, recorded)
+        check_complete(db, recorded, version)
         needed = recorded_field_key_id(db)
     check_field_key(needed, field_path or state / FIELD_KEY_NAME, imported)
     check = subprocess.run(
@@ -1784,12 +1785,15 @@ def main():
 
     if mode == "backup":
         dest = Path(name)
+        # Uploads in progress and archive scratch files stay out, as do secret names.
         paths = set(required)
-        for path in tree(state / "files", secrets="skip"):
+        for path in tree(state / "files", exclude_secrets=True):
             if path.relative_to(state).parts[1] != "tmp":
                 paths.add(path.relative_to(state).as_posix())
         if os.path.lexists(state / "archive"):
-            paths.update(path.relative_to(state).as_posix() for path in tree(state / "archive", "keep"))
+            for path in tree(state / "archive", exclude_secrets=True):
+                if len(path.relative_to(state).parts) == 2 or path.suffix != ".tmp":
+                    paths.add(path.relative_to(state).as_posix())
         if any(os.path.lexists(state / ("web.db" + suffix)) for suffix in ("-journal", "-wal", "-shm")):
             raise Refused("database has an unfinished transaction; start and stop the instance before backing up")
         with tempfile.TemporaryDirectory(prefix=".backup-", dir=dest.parent) as scratch:
