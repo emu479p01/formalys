@@ -65,6 +65,16 @@ function normalizeStagedEntry(entry) {
 }
 
 /**
+ * Returns the current job only when it is an update operation.
+ * Runner restore jobs carry `op: "restore"` and must not be shown as updates.
+ */
+export function updateJobOf(statusData) {
+  const job = statusData?.job ?? null;
+  if (!job || job.op === 'restore') return null;
+  return job;
+}
+
+/**
  * Reads the runner's exact UpdateStatus shape from src/http/routes/updates.rs
  * (`previous: Option<{version, source, eligible}>`, `staged: [{version, source, eligible}]`).
  */
@@ -75,7 +85,8 @@ export function normalizeUpdateStatus(statusData) {
   const current = typeof statusData?.current === 'string' ? statusData.current : '';
   const previous = normalizeStagedEntry(statusData?.previous);
   const latest = typeof statusData?.latest?.version === 'string' ? statusData.latest.version : '';
-  const phase = statusData?.job?.state || statusData?.last_switch?.state || 'idle';
+  const job = updateJobOf(statusData);
+  const phase = job?.state || statusData?.last_switch?.state || 'idle';
   return { staged, current, previous, latest, phase };
 }
 
@@ -133,10 +144,15 @@ export function latestState(current, latest) {
   return 'plain';
 }
 
+/** True when the same request may well be answered a moment later. */
+export function isPassingFailure(err) {
+  return err.status === 0 || err.status === 408 || err.status >= 500;
+}
+
 /**
  * Follows one job by its receipt id until it is no longer queued or running.
  * Resolves 'ended', 'stopped' (the page was left) or 'timeout' (after 10 minutes).
- * Connection errors and 5xx answers mean the service is restarting: keep trying.
+ * Lost connections, HTTP timeouts and 5xx answers mean the service is restarting: keep trying.
  * Other API errors are thrown.
  */
 export async function followUpdateJob({
@@ -158,7 +174,7 @@ export async function followUpdateJob({
       data = await get(`/api/updates?id=${encodeURIComponent(id)}`);
     } catch (err) {
       if (isStopped()) return 'stopped';
-      if (err instanceof ApiError && err.status < 500) throw err;
+      if (err instanceof ApiError && !isPassingFailure(err)) throw err;
       onRestarting();
       continue;
     }
@@ -217,10 +233,11 @@ export function mountUpdatesSection(container, { notify }) {
     errorHost.appendChild(messageBanner('error', err instanceof ApiError ? err.message : String(err)));
   };
 
-  const isBusy = () => live.following || isActiveJob(statusData?.job);
+  const isBusy = () => live.following || isActiveJob(updateJobOf(statusData));
 
   function renderProgress() {
     clearNode(progressHost);
+    const currentJob = updateJobOf(statusData);
     if (live.following) {
       progressHost.appendChild(messageBanner('info', t(phaseKey(live.job))));
       if (live.restarting) {
@@ -230,8 +247,8 @@ export function mountUpdatesSection(container, { notify }) {
       progressHost.appendChild(messageBanner('info', t('ui.settings.updates.stillRunning')));
     } else if (live.result?.kind === 'ended') {
       appendResult(live.result.job);
-    } else if (!live.result && FAILED_STATES.includes(statusData?.job?.state)) {
-      appendResult(statusData.job);
+    } else if (!live.result && FAILED_STATES.includes(currentJob?.state)) {
+      appendResult(currentJob);
     }
     if (live.reload) {
       progressHost.appendChild(el('div', { className: 'banner banner-success' }, [
@@ -289,7 +306,7 @@ export function mountUpdatesSection(container, { notify }) {
         el('dt', { text: t('ui.settings.updates.latestVersion') }),
         el('dd', { 'data-testid': 'updates-latest' }, latestContent(current, latest)),
         el('dt', { text: t('ui.settings.updates.status') }),
-        el('dd', { 'data-testid': 'updates-status', text: t(statusKey(statusData?.job ?? statusData?.last_switch)) }),
+        el('dd', { 'data-testid': 'updates-status', text: t(statusKey(updateJobOf(statusData) ?? statusData?.last_switch)) }),
         el('dt', { text: t('ui.settings.updates.stagedVersion') }),
         el('dd', { className: 'mono', text: staged.length ? staged.map((s) => s.version).join(', ') : t('ui.common.none') }),
       ]),
@@ -432,7 +449,7 @@ export function mountUpdatesSection(container, { notify }) {
         if (same && live.job) return;
         statusData = data;
         live.restarting = false;
-        live.job = data?.job ?? null;
+        live.job = updateJobOf(data);
         live.reload = Boolean(startVersion && data?.current && data.current !== startVersion);
         render();
       },
@@ -479,7 +496,8 @@ export function mountUpdatesSection(container, { notify }) {
       statusData = await api.get('/api/updates');
       if (cancelled) return;
       render();
-      if (isActiveJob(statusData?.job)) follow(statusData.job.id, statusData.current || '');
+      const activeJob = updateJobOf(statusData);
+      if (isActiveJob(activeJob)) follow(activeJob.id, statusData.current || '');
     } catch (err) {
       if (cancelled) return;
       statusData = null;
@@ -535,7 +553,9 @@ export function mountUpdatesSection(container, { notify }) {
       el('h2', { className: 'card-title', text: t('ui.settings.updates.backupTitle') }),
       el('p', { className: 'card-desc', text: t('ui.settings.updates.backupDesc') }),
       el('a', {
-        href: '/api/system/backup/export?component=full',
+        href: '/settings/backups',
+        'data-nav': 'true',
+        'data-testid': 'link-updates-backups',
         className: 'btn btn-sm',
         text: t('ui.settings.updates.downloadBackup'),
       }),

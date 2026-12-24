@@ -11,6 +11,7 @@ pub(crate) mod status;
 pub(crate) mod stream;
 
 use super::connector::{Agent, CliConfig, Failure};
+use crate::own_program;
 use serde_json::Value;
 use std::path::PathBuf;
 
@@ -24,7 +25,7 @@ fn home_of(config: &CliConfig) -> Option<PathBuf> {
 /// Fails when any part of the boundary is missing. Reads the last readiness only: the routes run
 /// `warm` before their transaction, and the launcher checks the walls again at every start.
 pub(crate) fn claude(config: CliConfig) -> Result<Box<dyn Agent>, Failure> {
-    let launcher = std::env::current_exe().map_err(|_| Failure::Unavailable)?;
+    let launcher = own_program::path().ok_or(Failure::Unavailable)?;
     let home = home_of(&config).ok_or(Failure::Unavailable)?;
     let readiness = status::last(&home).ok_or(Failure::Unavailable)?;
     match readiness.binary {
@@ -40,8 +41,8 @@ pub(crate) fn claude(config: CliConfig) -> Result<Box<dyn Agent>, Failure> {
 /// Runs the readiness check now, outside the database and the cache lock. Routes call it (on a blocking
 /// thread) before they open a transaction.
 pub(crate) fn warm(config: &CliConfig) -> Value {
-    match (std::env::current_exe(), home_of(config)) {
-        (Ok(launcher), Some(home)) => status::check(&home, &launcher).report,
+    match (own_program::path(), home_of(config)) {
+        (Some(launcher), Some(home)) => status::check(&home, &launcher).report,
         _ => status::unavailable(),
     }
 }

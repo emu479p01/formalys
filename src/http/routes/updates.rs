@@ -1,15 +1,16 @@
 //! Browser updates against the signed runner. Only the current owner may call them.
 use crate::{
-    auth::{Caller, store},
+    auth::{self, Caller, client_address::ClientAddress, store},
     http::{
         error::{ApiError, ApiResult},
         state::AppState,
     },
+    system::backup,
 };
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     body::{Body, HttpBody, to_bytes},
-    extract::{DefaultBodyLimit, FromRequest, Request, State},
+    extract::{DefaultBodyLimit, FromRequest, Path, Request, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -46,6 +47,7 @@ enum Operation {
     Upload,
     Apply,
     Rollback,
+    Restore,
 }
 
 pub fn router() -> Router<AppState> {
@@ -72,6 +74,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/updates/rollback",
             post(rollback).fallback(method_not_allowed_post),
+        )
+        .route(
+            "/api/system/backups/{name}/restore",
+            post(restore).fallback(method_not_allowed_post),
         )
 }
 
@@ -184,6 +190,111 @@ async fn rollback(
     mutate(state, caller, Operation::Rollback, req).await
 }
 
+/// Asks the runner to restore a backup set of this instance. It stops the server,
+/// so it needs a fresh password sign-in and the instance name typed by the owner.
+async fn restore(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    ClientAddress(source): ClientAddress,
+    caller: Caller,
+    via: Option<Extension<store::SessionVia>>,
+    req: Request,
+) -> ApiResult<Response> {
+    require_owner(&state, &caller).await?;
+    let via = auth::request_via(via.as_ref().map(|v| &v.0))?;
+    let account_id = caller.account_id;
+    let result = start_restore(&state, &caller, via, &name, req).await;
+    let outcome = match &result {
+        Ok(_) => "success",
+        Err(error) if error.status == StatusCode::FORBIDDEN => "denied",
+        Err(_) => "failed",
+    };
+    state
+        .db(move |db| {
+            store::audit_via(
+                db,
+                Some(account_id),
+                Some(via.as_str()),
+                "backup.restore",
+                outcome,
+                Some(&source),
+            );
+            Ok(())
+        })
+        .await?;
+    Ok((StatusCode::ACCEPTED, Json(result?)).into_response())
+}
+
+async fn start_restore(
+    state: &AppState,
+    caller: &Caller,
+    via: store::SessionVia,
+    name: &str,
+    req: Request,
+) -> ApiResult<Value> {
+    auth::fresh_sign_in(caller, via)?;
+    // Checked before the name goes anywhere: it becomes a directory name in the runner.
+    if !backup::valid_name(name) {
+        return Err(ApiError::not_found());
+    }
+    if req.uri().query().is_some() {
+        return Err(ApiError::invalid("bad_request", "Unexpected query"));
+    }
+    let id = single_header(req.headers(), "x-formalys-update-id")
+        .filter(|id| valid_id(id))
+        .ok_or_else(|| ApiError::invalid("bad_request", "The request id is missing"))?
+        .to_owned();
+    let body = parse::<Restore>(&json_body(req).await?)?;
+    if body.confirm != state.instance.name {
+        return Err(ApiError::invalid(
+            "confirm_mismatch",
+            "Type the instance name to restore",
+        ));
+    }
+    let (state_dir, set) = (state.instance.state_dir.clone(), name.to_owned());
+    let pending =
+        tokio::task::spawn_blocking(move || backup::owner_setup_pending(&state_dir, &set))
+            .await
+            .map_err(|_| ApiError::internal())?;
+    if pending {
+        return Err(ApiError::conflict(
+            "owner_setup_pending",
+            "This backup was taken before the owner setup was finished. Restore it on the server",
+        ));
+    }
+    // Held until the runner has answered, so that no backup job starts in between.
+    let _gate = super::backups::hold_for_restore(state).await?;
+    // A runner from before restore support would only answer that the request is bad.
+    let status = runner_status(caller.account_id)
+        .await
+        .map_err(|error| match error.code {
+            "updates_not_granted" => ApiError::conflict(
+                "not_granted",
+                "Restoring from the browser is not allowed on this server yet",
+            ),
+            _ => ApiError::conflict(
+                "runner_missing",
+                "This server cannot restore from the browser",
+            ),
+        })?;
+    let restores = status["features"]
+        .as_array()
+        .is_some_and(|features| features.iter().any(|feature| feature == "restore"));
+    if !restores {
+        return Err(ApiError::conflict(
+            "runner_old",
+            "Restoring from the browser needs a newer server image or kit",
+        ));
+    }
+    let call = Call::new(
+        Operation::Restore,
+        id,
+        caller.account_id,
+        json!({"name": name, "confirm": true}),
+    );
+    client()?.control(&call).await
+}
+
 async fn mutate(
     state: AppState,
     caller: Caller,
@@ -245,6 +356,22 @@ async fn upload(
     Ok((StatusCode::ACCEPTED, Json(receipt)).into_response())
 }
 
+/// Whether this server was given a runner socket at all.
+pub(crate) fn runner_configured() -> bool {
+    std::env::var_os("FORMALYS_UPDATE_SOCKET").is_some()
+}
+
+/// The runner's status, for other pages that need to know what it can do.
+pub(crate) async fn runner_status(account_id: i64) -> ApiResult<Value> {
+    let call = Call::new(
+        Operation::Status,
+        status_id()?,
+        account_id,
+        json!({"id": null}),
+    );
+    client()?.control(&call).await
+}
+
 fn client() -> ApiResult<Client> {
     Client::from_env().map_err(|_| {
         ApiError::new(
@@ -303,6 +430,12 @@ struct Fetch {
     version: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Restore {
+    confirm: String,
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Switch {
@@ -311,7 +444,7 @@ struct Switch {
     confirm: bool,
 }
 
-async fn json_args(op: Operation, req: Request) -> ApiResult<Value> {
+async fn json_body(req: Request) -> ApiResult<axum::body::Bytes> {
     let media = single_header(req.headers(), "content-type").and_then(|v| v.split(';').next());
     if media != Some("application/json") {
         return Err(ApiError::new(
@@ -320,9 +453,13 @@ async fn json_args(op: Operation, req: Request) -> ApiResult<Value> {
             "Send JSON",
         ));
     }
-    let bytes = axum::body::Bytes::from_request(req, &())
+    axum::body::Bytes::from_request(req, &())
         .await
-        .map_err(|_| ApiError::invalid("bad_request", "Invalid JSON"))?;
+        .map_err(|_| ApiError::invalid("bad_request", "Invalid JSON"))
+}
+
+async fn json_args(op: Operation, req: Request) -> ApiResult<Value> {
+    let bytes = json_body(req).await?;
     match op {
         Operation::Check => {
             parse::<Check>(&bytes)?;
@@ -342,7 +479,7 @@ async fn json_args(op: Operation, req: Request) -> ApiResult<Value> {
             }
             Ok(json!(args))
         }
-        Operation::Status | Operation::Upload => unreachable!(),
+        Operation::Status | Operation::Upload | Operation::Restore => unreachable!(),
     }
 }
 

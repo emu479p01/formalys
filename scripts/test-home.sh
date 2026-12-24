@@ -253,6 +253,24 @@ assert d.get("isMasterAdmin") is True
 PY
 p2_pass "owner password login"
 
+# The runner starts the server from a sealed memfd. Script functions make the
+# server start itself again, so publish one and run it on the real kit.
+post() {
+  local want=$1 path=$2 data=$3 code
+  code=$(p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" \
+    -b "$work/cookies" -o "$work/post.json" -w '%{http_code}' \
+    -H 'Content-Type: application/json' -H "Origin: $FORMALYS_ORIGIN" \
+    --data "$data" "$FORMALYS_ORIGIN$path")
+  [[ $code == "$want" ]] || p2_die "$path returned $code: $(head -c 300 -- "$work/post.json")"
+}
+post 201 /api/designer/artifacts \
+  '{"kind":"app","name":"probe","models":[{"name":"Base","layer":"DEV"}]}'
+post 201 /api/designer/artifacts \
+  '{"kind":"function","name":"PROBE_Sum","app":"probe","model":"Base","layer":"DEV","label":"Sum","executionMode":"transactional","code":"return { sum: args.a + args.b };"}'
+post 200 /api/action/PROBE_Sum '{"a":2,"b":3}'
+grep -q '"sum":5' "$work/post.json" || p2_die "script function returned a wrong result"
+p2_pass "script function published and run"
+
 pid=$("$pkg/formalys-home" status | awk '/^running pid /{print $3}')
 if [[ -n $pid && -r /proc/$pid/cmdline ]]; then
   tr '\0' ' ' <"/proc/$pid/cmdline" >"$work/cmdline"

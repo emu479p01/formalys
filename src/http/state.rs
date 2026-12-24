@@ -43,6 +43,14 @@ impl AppState {
             writer: Arc::new(Mutex::new(db)),
         }
     }
+    /// Keeps the writer idle while `work` runs on a thread that may block.
+    pub(crate) fn hold_writer(&self, work: &mut dyn FnMut()) {
+        let _writer = self
+            .writer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        work();
+    }
     /// Run database work off the async threads. Never wait on a network inside.
     pub async fn db<T: Send + 'static>(
         &self,

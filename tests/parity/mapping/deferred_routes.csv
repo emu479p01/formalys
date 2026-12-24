@@ -1,1 +1,6 @@
 Method,Path,reason
+GET,/api/system/backup/export,Replaced in 1.3.0 by the /api/system/backups routes
+POST,/api/system/backup/validate,Replaced in 1.3.0 by the /api/system/backups routes
+POST,/api/system/backup/restore/preview,Replaced in 1.3.0 by the /api/system/backups routes
+POST,/api/system/backup/restore,Replaced in 1.3.0 by the /api/system/backups routes
+GET,/api/system/backup/restore/status,Replaced in 1.3.0 by the /api/system/backups routes

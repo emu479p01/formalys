@@ -1,20 +1,11 @@
 # Roadmap
 
-What is planned after 1.2. The order can change and there are no fixed dates. Released versions are in the [changelog](CHANGELOG.md).
+What is planned after 1.3. The order can change and there are no fixed dates. Released versions are in the [changelog](CHANGELOG.md).
 
 | Version | Theme |
 |---|---|
-| [1.3](#13-operate-from-the-browser) | Operate from the browser |
 | [1.4](#14-ai-assistant) | AI assistant |
 | [Later](#later) | Not assigned to a version |
-
-## 1.3: Operate from the browser
-
-- [ ] Back up, check and restore an instance
-- [ ] System information page
-- [ ] Database diagnostics page
-
-Until then, use the command line: see the [Home](deploy/home/README.md#back-up-and-restore) or [Compose](deploy/compose/README.md#back-up-and-recover) guide.
 
 ## 1.4: AI assistant
 
@@ -23,6 +14,9 @@ Until then, use the command line: see the [Home](deploy/home/README.md#back-up-a
 
 ## Later
 
+- Scheduled automatic backups
+- Upload a backup archive in the browser
+- Move an instance to a new machine from the browser
 - Limit how long an asynchronous function may keep a database transaction open
 - Use a personal AI subscription through a connector on the person's own computer
 - Use Codex on the server in the AI chat, once it can run without its shell tool
