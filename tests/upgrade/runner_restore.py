@@ -68,16 +68,19 @@ def instance(command):
         out({"error": control["fail"][command]})
         sys.exit(1)
     backups = os.path.join(state, "backups")
+    if control.get("hold") == command:
+        os.makedirs(os.path.join(backups, ".scratch-held", "set"), exist_ok=True)
+        with open(os.path.join(state, "held.tmp"), "w") as stream:
+            stream.write(str(os.getpid()))
+        os.rename(os.path.join(state, "held.tmp"), os.path.join(state, "held"))
+        while not os.path.exists(os.path.join(state, "release")):
+            time.sleep(0.05)
     if command == "backup-verify":
         out({"name": option("--name"), "ok": True})
     elif command == "backup-prepare":
         copy_data(os.path.join(backups, option("--name")), option("--out"))
         out({"name": option("--name")})
     elif command == "backup-create":
-        if control.get("hold"):
-            open(os.path.join(state, "held"), "w").close()
-            while not os.path.exists(os.path.join(state, "release")):
-                time.sleep(0.05)
         # As the real command does: refuse while a file the database names is gone.
         needed = control.get("needed")
         if needed and not os.path.exists(os.path.join(state, needed)):
@@ -710,7 +713,7 @@ class Restore(unittest.TestCase):
 
     def test_a_grant_change_waits_for_the_change_the_check_allowed(self):
         self.grant()
-        self.control(hold=True)
+        self.control(hold="backup-create")
         self.start()
         self.assertTrue(self.restore()["ok"])
         self.wait((self.state / "held").exists, "the safety backup did not start")
@@ -735,6 +738,66 @@ class Restore(unittest.TestCase):
                 self.check_outcome("live", "failed", "backup_invalid")
                 self.assertEqual(self.backup_names(), [NAME])
                 self.assertFalse((self.state / "archive").exists(), "a staged file reached the instance")
+
+    def test_a_killed_runner_takes_its_helper_along(self):
+        self.grant()
+        for command in ("backup-verify", "backup-prepare", "backup-create"):
+            with self.subTest(command=command):
+                for name in ("held", "release"):
+                    (self.state / name).unlink(missing_ok=True)
+                self.control(hold=command)
+                self.start()
+                self.assertTrue(self.restore()["ok"])
+                self.wait((self.state / "held").exists, "the helper did not start")
+                helper = int((self.state / "held").read_text())
+                self.addCleanup(subprocess.run, ["kill", "-9", str(helper)], capture_output=True)
+                self.supervisor.kill()
+                self.supervisor.wait()
+                deadline = time.monotonic() + 10
+                while self.alive(helper) and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertFalse(self.alive(helper), "the helper outlived the runner")
+                self.wait_lease_free()
+                self.control()
+                self.start()
+                self.check_outcome("live", "failed", "interrupted")
+                self.assertFalse((self.state / "backups/.scratch-held").exists())
+                job = self.job()
+                self.assertEqual([(a["phase"], a["error"]) for a in self.audit() if a["id"] == job["id"]],
+                                 [("queued", None), ("done", "interrupted")])
+                text = (self.state / "log/update.log").read_text()
+                self.assertIn("restore job %s phase done state failed code interrupted" % job["id"], text)
+                self.assertNotIn(str(self.work), text)
+
+    @staticmethod
+    def alive(pid):
+        try:
+            with open("/proc/%d/stat" % pid) as stream:
+                return stream.read().rsplit(")", 1)[1].split()[0] != "Z"
+        except OSError:
+            return False
+
+    def test_a_start_writes_a_missing_final_audit_row(self):
+        self.grant()
+        self.start()
+        job = self.run_restore()
+        self.stop()
+        with contextlib.closing(sqlite3.connect(self.state / "updater/state.sqlite3")) as db, db:
+            db.execute("DELETE FROM audit WHERE id=? AND phase='done'", (job["id"],))
+        self.start()
+        self.assertEqual([a["phase"] for a in self.audit() if a["id"] == job["id"]], ["queued", "done"])
+
+    def test_the_log_of_a_restore_names_job_phase_and_code_only(self):
+        self.grant()
+        self.start()
+        self.control(fail={"backup-verify": "corrupt"})
+        job = self.run_restore()
+        text = (self.state / "log/update.log").read_text()
+        for line in ("restore job %s phase verifying" % job["id"],
+                     "restore job %s phase verifying code backup_invalid" % job["id"],
+                     "restore job %s phase done state failed code backup_invalid" % job["id"]):
+            self.assertIn(line, text)
+        self.assertNotIn(str(self.work), text)
 
     def test_names_that_are_not_backup_sets(self):
         self.grant()

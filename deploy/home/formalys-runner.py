@@ -5,6 +5,7 @@ from __future__ import print_function
 
 import argparse
 import contextlib
+import ctypes
 import errno
 import fcntl
 import gzip
@@ -933,6 +934,16 @@ def append_log(st, message):
         write_regular(st.update_log, data[-128 * 1024 :], 0o600)
 
 
+def log_restore(st, job_id, phase, code=None, state=None):
+    """One line about a browser restore: ids, phase and stable codes, no paths."""
+    line = "restore job %s phase %s" % (job_id, phase)
+    if state:
+        line += " state %s" % state
+    if code:
+        line += " code %s" % code
+    log_update(st, line)
+
+
 def failure_text(exc):
     """The code of a failed job and the reason behind it, on one line."""
     cause = exc.__cause__
@@ -985,6 +996,23 @@ def load_release_json(st, version):
     return obj
 
 
+_LIBC = ctypes.CDLL(None, use_errno=True)
+PR_SET_PDEATHSIG = 1
+
+
+def die_with_runner():
+    """preexec_fn: the kernel kills the helper when the runner dies, so none of
+    them keeps working on the instance after a new runner has taken over."""
+    parent = os.getpid()
+
+    def hook():
+        _LIBC.prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0)
+        if os.getppid() != parent:
+            os._exit(127)
+
+    return hook
+
+
 @contextmanager
 def sealed_executable(blob):
     # Every probe and launch uses the same immutable bytes.
@@ -1008,6 +1036,7 @@ def probe_executable(fd, flag):
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        preexec_fn=die_with_runner(),
         timeout=10,
     )
 
@@ -1697,7 +1726,8 @@ def recover_pending(st, current, pending, lease_fd, log_fd, detach, update_socke
         stop_child(proc)
         die("restored release did not become healthy")
     if backup:
-        log_update(st, "restore %s went back to the database from before it" % txid)
+        log_update(st, "restore job %s went back to the database from before it, code %s"
+                   % (backup.get("job"), backup["error"]))
     else:
         log_update(st, "interrupted update %s restored %s" % (txid, frm))
     return {"proc": proc, "wfd": None, "failed": True, "version": frm, "txid": txid}
@@ -3430,6 +3460,25 @@ def close_job(st, conn, row, current, fallback):
         active_version=current.get("current") if current else None,
         at=utc_now(),
     )
+    if row["op"] == "restore":
+        log_restore(st, row["id"], "done", error, state)
+
+
+def clean_leftovers(st):
+    """Scratch directories of a killed runner or helper. Only at supervisor
+    start: the server is stopped then, so no backup job owns any of them."""
+    for base, prefixes in (
+        (st.backup_sets, (".scratch-", ".delete-")),
+        (st.state, ("formalys-snap-", ".restore-")),
+    ):
+        try:
+            names = os.listdir(base)
+        except OSError:
+            continue
+        for name in names:
+            path = os.path.join(base, name)
+            if name.startswith(prefixes) and os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path, ignore_errors=True)
 
 
 def reconcile_jobs(st, conn):
@@ -3440,6 +3489,12 @@ def reconcile_jobs(st, conn):
     for row in rows:
         close_job(st, conn, row, current, "interrupted")
     conn.commit()
+    unaudited = conn.execute(
+        "SELECT id FROM jobs WHERE state NOT IN ('queued','running') AND id NOT IN "
+        "(SELECT id FROM audit WHERE phase='done' AND id IS NOT NULL)"
+    ).fetchall()
+    for row in unaudited:
+        audit_job_outcome(st, conn, row["id"])
 
 
 def reconcile_at_start(st):
@@ -3662,6 +3717,7 @@ def instance_command(st, fd, args, tmpdir=None):
             stderr=subprocess.DEVNULL,
             env=env,
             cwd="/",
+            preexec_fn=die_with_runner(),
             timeout=INSTANCE_TIMEOUT,
         )
     except subprocess.TimeoutExpired:
@@ -3849,7 +3905,7 @@ def execute_restore(st, current, work, database_sha, lease_fd, log_fd, update_so
         # The version, the previous version and the high-water mark stay.
         commit_success(st, committed, version, current.get("previous"), current["highest_healthy"])
     except Exception as exc:
-        log_update(st, "restore %s failed: %s" % (txid, error_code(exc)))
+        log_restore(st, pending["backup"].get("job"), "trial", error_code(exc))
         stop_child(proc)
         if wfd is not None:
             close_gate(wfd)
@@ -3862,7 +3918,7 @@ def execute_restore(st, current, work, database_sha, lease_fd, log_fd, update_so
     if not wait_active_health(st, proc):
         stop_child(proc)
         die("the restored release did not become healthy after opening its gate")
-    log_update(st, "restore %s committed" % txid)
+    log_update(st, "restore job %s committed transaction %s" % (pending["backup"].get("job"), txid))
 
 
 def restore_outcome(current, txid):
@@ -3882,11 +3938,17 @@ def run_restore_job(sup, conn, req):
     name = req["args"]["name"]
     account_id = req["actor"]["account_id"]
 
+    at = "queued"
+
     def phase(value, **fields):
+        nonlocal at
+        at = value
+        log_restore(st, job_id, value)
         update_job(conn, job_id, state="running", phase=value, at=utc_now(), **fields)
         conn.commit()
 
     def finish(state, error):
+        log_restore(st, job_id, "done", error, state)
         update_job(
             conn, job_id, state=state, phase="done", error=error,
             active_version=None if sup.blocked else (load_current(st) or {}).get("current"),
@@ -3960,7 +4022,7 @@ def run_restore_job(sup, conn, req):
         current["pending"] = pending_obj(
             txid, "trial", frm, frm, "backups/updates/%s/web.db" % txid
         )
-        current["pending"]["backup"] = {"name": name}
+        current["pending"]["backup"] = {"name": name, "job": job_id}
         current["pending"]["back"] = back
         save_current(st, current)
         maybe_test_crash(st, "restore-pending")
@@ -3975,6 +4037,7 @@ def run_restore_job(sup, conn, req):
         finish(*outcome)
     except Exception as exc:
         code = error_code(exc)
+        log_restore(st, job_id, at, code)
         if stopped:
             try:
                 supervisor_stop_child(sup)
@@ -4008,6 +4071,7 @@ def probe_restore_protocol(fd):
             stderr=subprocess.DEVNULL,
             env={"PATH": os.defpath, "LC_ALL": "C.UTF-8"},
             cwd="/",
+            preexec_fn=die_with_runner(),
             timeout=10,
         )
     except subprocess.TimeoutExpired:
@@ -4169,7 +4233,9 @@ def run_worker(sup, req, label, run):
         run(db)
     except Exception as exc:
         try:
-            log_update(sup.st, "%s %s failed: %s" % (label, req.get("id"), failure_text(exc)))
+            # The reason behind a restore can name local paths; only its code is kept.
+            reason = error_code(exc) if req.get("op") == "restore" else failure_text(exc)
+            log_update(sup.st, "%s %s failed: %s" % (label, req.get("id"), reason))
         except Exception:
             pass
     finally:
@@ -4366,6 +4432,7 @@ def run_supervisor(st, detach=False, ready_fd=None):
         sup.lease_fd = acquire_lease_recovering(st)
         clean_spool(st)
         clean_restore_work(st)
+        clean_leftovers(st)
         ensure_dir(st.log_dir)
         maybe_test_crash(st, "start")
         if st.log:
