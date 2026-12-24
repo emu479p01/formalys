@@ -201,6 +201,7 @@ async fn owner_can_use_every_update_route() {
     )
     .await;
     assert_eq!(status, 200, "{body}");
+    assert_eq!(body["compose"], false, "{body}");
 
     for (path, payload) in [
         ("/api/updates/check", json!({})),
@@ -491,6 +492,54 @@ async fn transferred_owner_loses_update_rights_at_once() {
     .await;
     assert_eq!(status, 200, "{body}");
 
+    unsafe { std::env::remove_var("FORMALYS_UPDATE_SOCKET") };
+    fs::remove_dir_all(fixture.dir).unwrap();
+}
+
+/// An old image keeps its old runner, which only says `network`. The server adds the cause
+/// when the machine has no CA certificates.
+#[tokio::test]
+async fn an_old_runner_failure_names_missing_certificates() {
+    let _guard = env_lock().lock().await;
+    let fixture = fixture();
+    let sock = fixture.dir.join("update.sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    fs::set_permissions(&sock, fs::Permissions::from_mode(0o600)).unwrap();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            let req: Value = serde_json::from_str(line.trim()).unwrap();
+            let reply = json!({"v":1,"id":req["id"],"ok":true,"error":null,
+                "result":{"job":{"state":"failed","error":"network"}}});
+            let mut stream = reader.into_inner();
+            stream.write_all(format!("{reply}\n").as_bytes()).await.ok();
+        }
+    });
+    unsafe { std::env::set_var("FORMALYS_UPDATE_SOCKET", &sock) };
+    let bundle = fixture.dir.join("ca.crt");
+    fs::write(&bundle, "test").unwrap();
+    for (path, code) in [
+        (bundle, "network"),
+        (fixture.dir.join("missing.crt"), "certificates"),
+    ] {
+        unsafe { std::env::set_var("CURL_CA_BUNDLE", &path) };
+        let (status, body) = send(
+            &fixture.app,
+            request(
+                "GET",
+                "/api/updates",
+                Some(&fixture.owner_token),
+                Body::empty(),
+                &[],
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["job"]["error"], code, "{body}");
+    }
+    unsafe { std::env::remove_var("CURL_CA_BUNDLE") };
     unsafe { std::env::remove_var("FORMALYS_UPDATE_SOCKET") };
     fs::remove_dir_all(fixture.dir).unwrap();
 }

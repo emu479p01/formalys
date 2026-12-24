@@ -5,6 +5,7 @@ import {
   UPDATE_POLL,
   errorKey,
   followUpdateJob,
+  imageCommands,
   isActiveJob,
   latestState,
   phaseKey,
@@ -20,7 +21,7 @@ const RUNNER_ERROR_CODES = [
   'id_expired', 'busy', 'id_conflict', 'stale_selection', 'timeout',
   'unavailable', 'unsupported_protocol', 'storage', 'network', 'verification',
   'incompatible', 'downgrade', 'legacy_target', 'no_space', 'interrupted',
-  'snapshot_failed', 'trial_failed', 'recovery_failed',
+  'snapshot_failed', 'trial_failed', 'recovery_failed', 'certificates', 'rate_limited',
 ];
 
 const ID = '1700000000-0123456789abcdef0123456789abcdef';
@@ -219,4 +220,11 @@ test('job phases and states map to words; unknown phases use the generic word', 
   assert.equal(statusKey(job('restored')), 'ui.settings.updates.state.restored');
   assert.equal(statusKey(null), 'ui.settings.updates.state.idle');
   assert.equal(statusKey(statusWith(null).job), 'ui.settings.updates.state.idle');
+});
+
+test('the image commands use the running version and never remove the volume', () => {
+  const [setting, commands] = imageCommands('1.2.1');
+  assert.equal(setting, 'FORMALYS_IMAGE=ghcr.io/emu479p01/formalys:v1.2.1');
+  assert.match(commands, /^docker compose pull formalys\n/);
+  assert.doesNotMatch(commands, /down|-v\b/);
 });

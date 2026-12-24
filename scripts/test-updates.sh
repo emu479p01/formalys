@@ -28,6 +28,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
+python3 -B "$repo/tests/upgrade/runner_downloads.py" || p2_die "the updater does not name why a download failed"
+p2_pass "each download failure has its own reason"
+
 # current.json must name VERSION with no transaction left pending.
 assert_current() {
   python3 - "$FORMALYS_HOME/releases/current.json" "$1" <<'PY' || p2_die "current version is not $1"
@@ -295,6 +298,27 @@ with tarfile.open(sys.argv[1],'r:gz') as t:
 PY
 )
 
+# A server without CA certificates: only the call to GitHub fails, as curl does there.
+mkdir "$work/no-ca"
+cat >"$work/no-ca/curl" <<SH
+#!/bin/sh
+case "\$*" in
+  *api.github.com*) echo "curl: (77) error setting certificate file" >&2; exit 77 ;;
+esac
+exec "$(command -v curl)" "\$@"
+SH
+chmod 700 "$work/no-ca/curl"
+"$pkg/formalys-home" stop >/dev/null
+PATH="$work/no-ca:$PATH" "$pkg/formalys-home" start >/dev/null
+[[ $(browser_login) == 200 ]] || p2_die "browser sign-in without CA certificates failed"
+id=$(new_update_id)
+browser_post check "$id" -H 'Content-Type: application/json' --data '{}'
+if wait_job "$id" 2>/dev/null; then p2_die "a check without CA certificates succeeded"; fi
+grep -Eq '"error": ?"certificates"' "$work/job.json" || p2_die "the missing certificates are not named"
+grep -q "job $id failed: certificates: .*curl exit 77" "$FORMALYS_HOME/log/update.log" \
+  || p2_die "the update log does not keep the reason"
+p2_pass "a check without CA certificates names them and logs the reason"
+
 export FORMALYS_TEST_RELEASE_DIR="$work/remote-release"
 mkdir "$FORMALYS_TEST_RELEASE_DIR"
 tar -xzf "$bundle" -C "$FORMALYS_TEST_RELEASE_DIR"
@@ -530,6 +554,7 @@ compose_start
 assert_current "$a"
 p2_pass "Compose-layout CLI rollback"
 browser_cycle "Compose-layout" "$bundle" "$b"
+grep -Eq '"compose": ?true' "$work/job.json" || p2_die "the status does not name a Compose installation"
 compose_stop
 unset FORMALYS_VOLUME FORMALYS_INSTANCE FORMALYS_ENV FORMALYS_OWNER_EMAIL FORMALYS_PASSWORD_FILE
 export FORMALYS_HOME=$home_state FORMALYS_ORIGIN=$home_origin
