@@ -3276,51 +3276,43 @@ def clean_spool(st):
                 pass
 
 
-def reconcile_jobs(st, conn):
-    current = load_current(st)
+def close_job(st, conn, row, current, fallback):
+    """Finish the receipt of a job that nobody is working on any more.
+
+    The update pointer says what became of its transaction. A transaction that
+    is still pending is left for the start that finishes it.
+    """
     pending = current.get("pending") if current else None
     last = current.get("last") if current else None
+    txid = row["txid"]
+    if pending and txid and pending.get("txid") == txid:
+        return
+    restored = restore_outcome(current, txid)
+    if restored:
+        state, error = restored
+    elif last and txid and last.get("txid") == txid:
+        state = "succeeded" if last.get("result") == "success" else "restored"
+        error = None if state == "succeeded" else "trial_failed"
+    else:
+        state, error = "failed", fallback
+    update_job(
+        conn,
+        row["id"],
+        state=state,
+        phase="done",
+        error=error,
+        active_version=current.get("current") if current else None,
+        at=utc_now(),
+    )
+
+
+def reconcile_jobs(st, conn):
+    current = load_current(st)
     rows = conn.execute(
         "SELECT * FROM jobs WHERE state IN ('queued','running')"
     ).fetchall()
     for row in rows:
-        txid = row["txid"]
-        if pending and txid and pending.get("txid") == txid:
-            continue
-        restored = restore_outcome(current, txid)
-        if restored:
-            update_job(
-                conn,
-                row["id"],
-                state=restored[0],
-                phase="done",
-                error=restored[1],
-                active_version=current.get("current"),
-                at=utc_now(),
-            )
-            continue
-        if last and txid and last.get("txid") == txid:
-            state = "succeeded" if last.get("result") == "success" else "restored"
-            error = None if state == "succeeded" else "trial_failed"
-            update_job(
-                conn,
-                row["id"],
-                state=state,
-                phase="done",
-                error=error,
-                active_version=current.get("current") if current else None,
-                at=utc_now(),
-            )
-            continue
-        update_job(
-            conn,
-            row["id"],
-            state="failed",
-            phase="done",
-            error="interrupted",
-            active_version=current.get("current") if current else None,
-            at=utc_now(),
-        )
+        close_job(st, conn, row, current, "interrupted")
     conn.commit()
 
 
@@ -3986,33 +3978,84 @@ def handle_status(sup, conn_db, req):
     return payload
 
 
-def worker_job(sup, req):
-    db = updater_connect(sup.st)
+def close_receipt(sup, conn, job_id):
+    """A job whose worker is gone must not stay open."""
+    own = conn is None
+    if own:
+        conn = updater_connect(sup.st)
     try:
+        conn.rollback()
+        row = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if row is not None and row["state"] in ("queued", "running"):
+            close_job(sup.st, conn, row, load_current(sup.st), "storage")
+            conn.commit()
+        audit_job_outcome(sup.st, conn, job_id)
+    finally:
+        if own:
+            conn.close()
+
+
+def run_worker(sup, req, label, run):
+    db = None
+    try:
+        db = updater_connect(sup.st)
+        run(db)
+    except Exception as exc:
+        try:
+            log_update(sup.st, "%s %s failed: %s" % (label, req.get("id"), failure_text(exc)))
+        except Exception:
+            pass
+    finally:
+        try:
+            close_receipt(sup, db, req.get("id"))
+        except Exception:
+            # The next start reconciles what could not be written now.
+            pass
+        finally:
+            if db is not None:
+                db.close()
+            sup.release_job()
+
+
+def worker_job(sup, req):
+    def run(db):
         if req["op"] == "restore":
             run_restore_job(sup, db, req)
         elif req["op"] in ("apply", "rollback"):
             run_apply_job(sup, db, req, rollback=(req["op"] == "rollback"))
         else:
             run_stage_job(sup, db, req, None)
-    except Exception as exc:
+
+    run_worker(sup, req, "job", run)
+
+
+def hand_over(sup, conn, req, job, target, args):
+    """Start the worker of an admitted job, whether or not the reply can be sent.
+
+    True when the worker now owns the job slot. The caller releases it otherwise.
+    """
+    try:
+        send_reply(conn, reply_ok(req["id"], job))
+    except OSError:
+        pass
+    if job.get("state") != "queued":
+        return False
+    try:
+        threading.Thread(target=target, args=args, daemon=True).start()
+    except Exception:
         try:
-            log_update(sup.st, "job %s failed: %s" % (req.get("id"), failure_text(exc)))
+            close_receipt(sup, None, req["id"])
         except Exception:
             pass
-    finally:
-        try:
-            audit_job_outcome(sup.st, db, req.get("id"))
-        except Exception:
-            pass
-        db.close()
-        sup.release_job()
+        return False
+    return True
 
 
 def dispatch_connection(sup, conn):
     conn.settimeout(ADMIT_TIMEOUT)
     req_id = None
-    handed = False
+    # True while this thread holds the job slot.
+    slot = False
     try:
         if not sup.peer_allowed(conn):
             raise ProtocolError("forbidden")
@@ -4042,14 +4085,15 @@ def dispatch_connection(sup, conn):
                     raise ProtocolError("forbidden", req_id)
                 if row is None and not id_in_window(req_id):
                     raise ProtocolError("id_expired", req_id)
-                if row is None and not sup.reserve_job():
-                    raise ProtocolError("busy", req_id)
+                if row is None:
+                    if not sup.reserve_job():
+                        raise ProtocolError("busy", req_id)
+                    slot = True
                 send_reply(conn, reply_ok(req_id, {"ready": True}))
                 try:
                     blob = read_exact(conn, req["args"]["size"], UPLOAD_IDLE, UPLOAD_TOTAL)
                 except ProtocolError as exc:
                     if row is None:
-                        sup.release_job()
                         try:
                             audit_write(
                                 sup.st,
@@ -4077,24 +4121,10 @@ def dispatch_connection(sup, conn):
                     return
                 generation = live_grant(sup.st, db, req["actor"]["account_id"])
                 if generation is None:
-                    sup.release_job()
                     raise ProtocolError("forbidden", req_id)
-                try:
-                    job = admit_job(sup, db, req, digest)
-                except ProtocolError:
-                    sup.release_job()
-                    raise
-                send_reply(conn, reply_ok(req_id, job))
-                if job.get("state") == "queued":
-                    handed = True
-                    thread = threading.Thread(
-                        target=lambda: _upload_worker(sup, req, blob),
-                        daemon=True,
-                    )
-                    thread.start()
-                    conn.close()
-                    return
-                sup.release_job()
+                job = admit_job(sup, db, req, digest)
+                if hand_over(sup, conn, req, job, _upload_worker, (sup, req, blob)):
+                    slot = False
                 return
             if live_grant(sup.st, db, req["actor"]["account_id"]) is None:
                 audit_forbidden(sup.st, db, req_id, req["actor"], req["op"], request_target(req))
@@ -4105,19 +4135,10 @@ def dispatch_connection(sup, conn):
                 return
             if not sup.reserve_job():
                 raise ProtocolError("busy", req_id)
-            try:
-                job = admit_job(sup, db, req, None)
-            except ProtocolError:
-                sup.release_job()
-                raise
-            send_reply(conn, reply_ok(req_id, job))
-            if job.get("state") == "queued":
-                handed = True
-                thread = threading.Thread(target=worker_job, args=(sup, req), daemon=True)
-                thread.start()
-                conn.close()
-                return
-            sup.release_job()
+            slot = True
+            job = admit_job(sup, db, req, None)
+            if hand_over(sup, conn, req, job, worker_job, (sup, req)):
+                slot = False
             return
         finally:
             db.close()
@@ -4132,29 +4153,16 @@ def dispatch_connection(sup, conn):
         except OSError:
             pass
     finally:
-        if not handed:
-            try:
-                conn.close()
-            except OSError:
-                pass
+        if slot:
+            sup.release_job()
+        try:
+            conn.close()
+        except OSError:
+            pass
 
 
 def _upload_worker(sup, req, blob):
-    db = updater_connect(sup.st)
-    try:
-        run_stage_job(sup, db, req, blob)
-    except Exception as exc:
-        try:
-            log_update(sup.st, "upload job %s failed: %s" % (req.get("id"), failure_text(exc)))
-        except Exception:
-            pass
-    finally:
-        try:
-            audit_job_outcome(sup.st, db, req.get("id"))
-        except Exception:
-            pass
-        db.close()
-        sup.release_job()
+    run_worker(sup, req, "upload job", lambda db: run_stage_job(sup, db, req, blob))
 
 
 def run_supervisor(st, detach=False, ready_fd=None):

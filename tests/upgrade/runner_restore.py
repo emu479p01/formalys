@@ -11,6 +11,7 @@ Exit code 0 only when every test passes.
 import contextlib
 import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 import shutil
@@ -21,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import threading
 import unittest
 import urllib.request
 from pathlib import Path
@@ -713,6 +715,131 @@ class Restore(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.start()
         self.assertEqual((self.current()["current"], self.marker()), ("0.9.0", "backup"))
+
+
+class Client:
+    """One connection to the runner that may stop listening."""
+
+    def __init__(self, line, upload=b"", dead_after=0):
+        self.data, self.dead_after, self.sent = line + b"\n", dead_after, []
+        self.upload = upload
+        self.reader, self.writer = socket.socketpair()
+        # Always readable, so the runner's select returns at once.
+        self.writer.send(b".")
+
+    def settimeout(self, value):
+        pass
+
+    def fileno(self):
+        return self.reader.fileno()
+
+    def recv(self, size):
+        data, self.data = self.data, b""
+        return data
+
+    def recv_into(self, view, size):
+        count = min(size, len(self.upload))
+        view[:count], self.upload = self.upload[:count], self.upload[count:]
+        return count
+
+    def sendall(self, data):
+        if len(self.sent) >= self.dead_after:
+            raise BrokenPipeError()
+        self.sent.append(data)
+
+    def close(self):
+        self.reader.close()
+        self.writer.close()
+
+
+class Admission(Restore):
+    """The runner in this process, with a client that does not get its replies."""
+
+    def setUp(self):
+        super().setUp()
+        self.grant()
+        sys.dont_write_bytecode = True
+        spec = importlib.util.spec_from_file_location("formalys_runner", self.kit / "formalys-runner.py")
+        self.runner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.runner)
+        argv = self.argv("serve")[3:-1]
+        self.sup = self.runner.Supervisor(self.runner.State(self.runner.build_parser().parse_args(argv)))
+        self.sup.peer_allowed = lambda conn: True
+        self.ran = threading.Event()
+
+    def dispatch(self, op, args, **client):
+        request_id = "%d-%s" % (int(time.time()), os.urandom(16).hex())
+        line = json.dumps({"v": 1, "id": request_id, "op": op, "actor": {"account_id": OWNER},
+                           "args": args}).encode()
+        self.runner.dispatch_connection(self.sup, Client(line, **client))
+
+    def free(self):
+        deadline = time.monotonic() + 10
+        while self.sup.job_busy and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertFalse(self.sup.job_busy, "the job slot was not released")
+
+    def requests(self):
+        return (("restore", {"name": NAME, "confirm": True}), ("check", {}),
+                ("apply", {"version": "1.0.0", "if_current": "1.0.0", "confirm": True}),
+                ("rollback", {"version": "1.0.0", "if_current": "1.0.0", "confirm": True}),
+                ("fetch", {"version": "1.0.1"}))
+
+    def test_the_job_runs_when_the_reply_cannot_be_sent(self):
+        for name in ("run_restore_job", "run_apply_job", "run_stage_job"):
+            setattr(self.runner, name, lambda *a, **k: self.ran.set())
+        for op, args in self.requests() + (("upload", {"size": 3}),):
+            with self.subTest(op=op):
+                self.ran.clear()
+                # An upload is answered twice; the second answer is the one lost.
+                self.dispatch(op, args, upload=b"abc", dead_after=1 if op == "upload" else 0)
+                self.assertTrue(self.ran.wait(10), "the job did not run")
+                self.free()
+
+    def test_a_worker_that_cannot_start_finishes_the_receipt(self):
+        real_connect, real_start = self.runner.updater_connect, threading.Thread.start
+
+        def no_thread(thread):
+            raise RuntimeError("can't start new thread")
+
+        def no_database_in_the_worker(st):
+            if threading.current_thread() is not threading.main_thread() and not failed:
+                failed.append(True)
+                raise sqlite3.OperationalError("disk I/O error")
+            return real_connect(st)
+
+        for op, args in self.requests():
+            for broken in ("thread", "database"):
+                with self.subTest(op=op, broken=broken):
+                    failed = []
+                    try:
+                        if broken == "thread":
+                            threading.Thread.start = no_thread
+                        else:
+                            self.runner.updater_connect = no_database_in_the_worker
+                        self.dispatch(op, args, dead_after=9)
+                        self.free()
+                    finally:
+                        threading.Thread.start = real_start
+                        self.runner.updater_connect = real_connect
+                    self.assertEqual((self.job()["state"], self.job()["error"]), ("failed", "storage"))
+                    self.assertEqual(self.audit()[-1]["phase"], "done")
+
+    def test_a_failure_before_the_job_exists_releases_the_slot(self):
+        self.dispatch("upload", {"size": 3}, upload=b"abc", dead_after=0)
+        self.free()
+
+        def broken(*args):
+            raise OSError("broken")
+
+        self.runner.admit_job = broken
+        self.dispatch("check", {}, dead_after=9)
+        self.free()
+
+
+# The tests of the harness class run once, not again for every subclass.
+for name in [n for n in vars(Restore) if n.startswith("test_")]:
+    setattr(Admission, name, None)
 
 
 if __name__ == "__main__":
