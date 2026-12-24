@@ -148,6 +148,25 @@ def scenario_failure(page, origin, mock):
     page.screenshot(path=str(SCREENSHOT_DIR / "updates_failure_1440_en.png"), full_page=True)
 
 
+def scenario_certificates(page, origin, mock):
+    step("U7. Missing certificates show the fix for Compose (360, en) and for Home")
+    page.set_viewport_size(NARROW)
+    job = {"id": JOB_ID, "op": "check", "state": "failed", "phase": "done", "error": "certificates"}
+    mock.status = {"current": "1.2.1", "latest": None, "staged": [], "job": job, "previous": None, "compose": True}
+    mock.polls = []
+    open_updates(page, origin)
+    text = page.locator(tid("updates-certificate-help")).inner_text()
+    check("formalys:v1.2.1" in text and "docker compose pull formalys" in text, f"U7: Compose commands missing: '{text}'")
+    check(not has_horizontal_overflow(page), "U7: horizontal overflow at 360 px")
+    page.screenshot(path=str(SCREENSHOT_DIR / "updates_certificates_360_en.png"), full_page=True)
+    page.set_viewport_size(DESKTOP)
+    page.screenshot(path=str(SCREENSHOT_DIR / "updates_certificates_1440_en.png"), full_page=True)
+    mock.status = {**mock.status, "compose": False}
+    open_updates(page, origin)
+    text = page.locator(tid("updates-certificate-help")).inner_text()
+    check("ca-certificates" in text and "docker" not in text, f"U7: Home help is wrong: '{text}'")
+
+
 def run():
     load_en_strings()
     check(len(EN_STRINGS) >= 20, f"could not read the English update strings ({len(EN_STRINGS)})")
@@ -170,6 +189,7 @@ def run():
             scenario_running_then_done(page, origin, mock)
             scenario_restart(page, origin, mock)
             scenario_failure(page, origin, mock)
+            scenario_certificates(page, origin, mock)
             browser.close()
     finally:
         server.shutdown()

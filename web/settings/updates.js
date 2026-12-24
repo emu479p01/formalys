@@ -31,7 +31,7 @@ const KNOWN_ERROR_CODES = [
   'id_expired', 'busy', 'id_conflict', 'stale_selection', 'timeout',
   'unavailable', 'unsupported_protocol', 'storage', 'network', 'verification',
   'incompatible', 'downgrade', 'legacy_target', 'no_space', 'interrupted',
-  'snapshot_failed', 'trial_failed', 'recovery_failed',
+  'snapshot_failed', 'trial_failed', 'recovery_failed', 'certificates', 'rate_limited',
 ];
 
 export function randomUpdateId(nowMs = Date.now()) {
@@ -98,6 +98,14 @@ export function statusKey(job) {
   if (job?.state === 'failed') return 'ui.settings.updates.state.failed';
   if (job?.state === 'restored') return 'ui.settings.updates.state.restored';
   return 'ui.settings.updates.state.idle';
+}
+
+/** The commands that give a Compose server a current image. Its version matches the running server. */
+export function imageCommands(version) {
+  return [
+    `FORMALYS_IMAGE=ghcr.io/emu479p01/formalys:v${version}`,
+    'docker compose pull formalys\ndocker compose up -d --no-build --wait formalys',
+  ];
 }
 
 /** The message key for a failed job's error code. Unknown codes use the generic message. */
@@ -246,7 +254,22 @@ export function mountUpdatesSection(container, { notify }) {
       progressHost.appendChild(messageBanner('success', t('ui.settings.updates.finished')));
     } else if (FAILED_STATES.includes(job?.state)) {
       progressHost.appendChild(messageBanner('error', t(errorKey(job.error)), job.error || ''));
+      if (job.error === 'certificates') progressHost.appendChild(certificateHelp());
     }
+  }
+
+  function certificateHelp() {
+    if (!statusData?.compose || !statusData.current) {
+      return el('p', { 'data-testid': 'updates-certificate-help', text: t('ui.settings.updates.certificatesHome') });
+    }
+    const [setting, commands] = imageCommands(statusData.current);
+    return el('div', { className: 'form-stack', 'data-testid': 'updates-certificate-help' }, [
+      el('p', { text: t('ui.settings.updates.certificatesSetting') }),
+      el('pre', { className: 'mono updates-command', text: setting }),
+      el('p', { text: t('ui.settings.updates.certificatesRun') }),
+      el('pre', { className: 'mono updates-command', text: commands }),
+      el('p', { className: 'muted-text', text: t('ui.settings.updates.certificatesNote') }),
+    ]);
   }
 
   function renderStatus() {

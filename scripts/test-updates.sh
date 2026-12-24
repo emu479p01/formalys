@@ -28,6 +28,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
+python3 -B "$repo/tests/upgrade/runner_downloads.py" || p2_die "the updater does not name why a download failed"
+p2_pass "each download failure has its own reason"
+
 # current.json must name VERSION with no transaction left pending.
 assert_current() {
   python3 - "$FORMALYS_HOME/releases/current.json" "$1" <<'PY' || p2_die "current version is not $1"

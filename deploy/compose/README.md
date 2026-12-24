@@ -211,13 +211,34 @@ the `apt-get install` line of the `Dockerfile`, then run:
 docker compose up -d --build --wait
 ```
 
-If `FORMALYS_IMAGE` names a published image, set it to
-`ghcr.io/emu479p01/formalys:v1.1.1` in `.env`. The new image does not change the
-selected version by itself, so apply it too:
+If `FORMALYS_IMAGE` names a published image, set it in `.env` to the version
+that is running now. **Settings → Updates** shows it as **Current version**. For
+1.2.1:
+
+```bash
+FORMALYS_IMAGE=ghcr.io/emu479p01/formalys:v1.2.1
+```
+
+Then replace the container. The data stays in the volume:
+
+```bash
+docker compose pull formalys
+docker compose up -d --no-build --wait formalys
+```
+
+If the running version is older than 1.1.1, use the newest image instead. The
+new image does not change the selected version by itself, so apply it too:
 
 ```bash
 docker compose pull formalys
 docker compose stop formalys
-docker compose run --rm --no-deps formalys update-apply 1.1.1
-docker compose up -d --no-build --wait
+docker compose run --rm --no-deps formalys update-apply VERSION
+docker compose up -d --no-build --wait formalys
+```
+
+From 1.2.1, the Updates page shows these commands when the certificates are
+missing. The reason for each failed download is in `log/update.log`:
+
+```bash
+docker compose exec formalys tail -n 20 /data/home/log/update.log
 ```

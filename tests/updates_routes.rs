@@ -201,6 +201,7 @@ async fn owner_can_use_every_update_route() {
     )
     .await;
     assert_eq!(status, 200, "{body}");
+    assert_eq!(body["compose"], false, "{body}");
 
     for (path, payload) in [
         ("/api/updates/check", json!({})),
