@@ -373,12 +373,12 @@ const ROUTES: &[RouteDecl] = &[
         "/api/data-entities/{name}/export",
         AccessClass::AppData,
     ),
-    pending(
+    built(
         "GET",
         "/api/system/database/diagnostics",
         AccessClass::Owner,
     ),
-    pending("GET", "/api/system/info", AccessClass::Owner),
+    built("GET", "/api/system/info", AccessClass::Owner),
     pending("GET", "/api/system/backup/export", AccessClass::Owner),
     pending("POST", "/api/system/backup/restore", AccessClass::Owner),
     built("GET", "/api/system/app-data", AccessClass::Owner),
