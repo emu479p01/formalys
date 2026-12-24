@@ -1608,8 +1608,10 @@ def check_complete(db, recorded, version):
     if version == 2:
         wanted += [("archive/" + path, digest) for path, digest in
                    db.execute("SELECT payloadPath, checksum FROM FW_ArchiveDocument")]
-        for (sha,) in db.execute("SELECT sha256 FROM FW_ArchiveBlobRef"):
-            wanted += [blob("files", sha), blob("archive/blobs", sha)]
+        # An archived document keeps its attachments in the archive, not in files/.
+        wanted += [blob("archive/blobs", sha) for (sha,) in db.execute(
+            "SELECT r.sha256 FROM FW_ArchiveBlobRef r "
+            "LEFT JOIN FW_ArchiveDocument d ON d.archiveId = r.archiveId WHERE d.restoredAt IS NULL")]
         wanted += [("fonts/%s.ttf" % sha, sha) for sha in font_digests(db)]
     if any(recorded.get(path) != digest for path, digest in wanted):
         raise Refused("backup is incomplete: an attachment or archived document of the database is missing or differs")

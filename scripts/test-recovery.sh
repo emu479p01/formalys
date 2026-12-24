@@ -378,6 +378,29 @@ manifest["files"].remove(gone)
 PY
 }
 neg_mutate=(neg_incomplete); expect_neg_refused "backup without an archived document of its database"
+# Removes the copy of the archived attachment under files/ or archive/blobs/ from a set.
+drop_archived_blob() {
+  python3 - "$2" "$1" <<'PY'
+import json, sqlite3, sys
+from pathlib import Path
+root, top = Path(sys.argv[1]), sys.argv[2]
+db = sqlite3.connect("file:%s?mode=ro" % (root / "web.db"), uri=True)
+(sha,) = db.execute("SELECT sha256 FROM FW_ArchiveBlobRef").fetchone()
+assert not db.execute("SELECT 1 FROM FW_Attachment WHERE sha256=?", (sha,)).fetchone()
+path = "%s/%s/%s" % (top, sha[:2], sha)
+manifest = json.loads((root / "manifest.json").read_text())
+manifest["files"] = [e for e in manifest["files"] if e["path"] != path]
+(root / path).unlink(missing_ok=True)
+(root / "manifest.json").write_text(json.dumps(manifest, separators=(",", ":"), sort_keys=True) + "\n")
+PY
+}
+neg_mutate=(drop_archived_blob archive/blobs); expect_neg_refused "backup without the archive copy of an archived attachment"
+only_archive=formalys-20000102T000000Z
+cp -a -- "$backup" "$FORMALYS_HOME/backups/$only_archive"
+drop_archived_blob files "$FORMALYS_HOME/backups/$only_archive"
+"$pkg/formalys-home" verify-backup "$only_archive" >/dev/null || p2_die "a set with only the archive copy was refused"
+rm -rf -- "$FORMALYS_HOME/backups/$only_archive"
+p2_pass "an archived attachment needs its archive copy and no files/ copy"
 neg_mutate=(neg_symlink); expect_neg_refused "backup with a symlinked attachment"
 neg_mutate=(neg_hardlink); expect_neg_refused "backup with a hardlinked config"
 neg_mutate=(neg_traversal); expect_neg_refused "backup manifest with a ../ path"
