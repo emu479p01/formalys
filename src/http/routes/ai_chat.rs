@@ -324,6 +324,19 @@ fn limit(value: Option<i64>, current: i64, max: i64) -> ApiResult<i64> {
     }
 }
 
+/// A daily token limit. Below 20000 the reservation of one call would not fit, so it is refused.
+const MIN_TOKEN_LIMIT: i64 = 20_000;
+
+fn token_limit(value: Option<i64>, current: i64) -> ApiResult<i64> {
+    match value {
+        Some(value) if value < MIN_TOKEN_LIMIT => Err(ApiError::invalid(
+            "invalid_token_limit",
+            "A daily token limit must be at least 20000",
+        )),
+        _ => limit(value, current, 100_000_000),
+    }
+}
+
 /// An https address, or http for a loopback or private address. No userinfo, query or fragment.
 fn base_url(raw: &str) -> ApiResult<String> {
     let invalid = || {
@@ -381,16 +394,8 @@ fn apply(
     if let Some(model) = &input.model {
         row.model = short_text(model, 120)?;
     }
-    row.daily_tokens_person = limit(
-        input.daily_tokens_person,
-        row.daily_tokens_person,
-        100_000_000,
-    )?;
-    row.daily_tokens_total = limit(
-        input.daily_tokens_total,
-        row.daily_tokens_total,
-        100_000_000,
-    )?;
+    row.daily_tokens_person = token_limit(input.daily_tokens_person, row.daily_tokens_person)?;
+    row.daily_tokens_total = token_limit(input.daily_tokens_total, row.daily_tokens_total)?;
     row.daily_runs = limit(input.daily_runs, row.daily_runs, 10_000)?;
     if let Some(raw) = &input.base_url {
         if !owner {
@@ -560,7 +565,7 @@ async fn update_connection(
     let input = parse(body)?;
     warm_cli(&state).await;
     let context = state.clone();
-    let (value, stop) = work(
+    let value = work(
         &state,
         ctx(caller, session, via),
         "ai.connection.update",
@@ -584,7 +589,7 @@ async fn update_connection(
             apply(&context, db, ctx, owner, &mut row, &input)?;
             // A stored key goes only to the same provider and address. Otherwise a new key is
             // needed in this request, and the old consent and the runs on it end.
-            let moved = destination(&before) != destination(&row);
+            let moved = before.destination() != row.destination();
             if moved && input.secret.is_none() && before.secret_enc.is_some() {
                 return Err(ApiError::new(
                     StatusCode::UNPROCESSABLE_ENTITY,
@@ -605,38 +610,38 @@ async fn update_connection(
                 "success",
             )?;
             let saved = store::connection(db, id)?.ok_or_else(ApiError::internal)?;
-            let stop = moved || !saved.enabled;
-            Ok((connection_json(&context, db, &saved, account, owner)?, stop))
+            // The runs and tests that the change stops end in this same write. A new destination
+            // ends only the ones admitted with the old one.
+            if moved {
+                end_connection(
+                    &context,
+                    id,
+                    Some(saved.destination()),
+                    "connection_disabled",
+                );
+            } else if !saved.enabled {
+                end_connection(&context, id, None, "connection_disabled");
+            }
+            connection_json(&context, db, &saved, account, owner)
         },
     )
     .await?;
-    if stop {
-        end_connection(&state, id, "connection_disabled");
-    }
     Ok(Json(value))
 }
 
-/// The provider and the address a connection sends its key to. The provider's own address
-/// is used when none is set.
-fn destination(row: &ConnectionRow) -> (String, String) {
-    let address = row.base_url.clone().unwrap_or_else(|| {
-        match row.provider.as_str() {
-            "anthropic" => "https://api.anthropic.com",
-            "openai" => "https://api.openai.com",
-            _ => "",
-        }
-        .to_string()
-    });
-    (
-        row.provider.clone(),
-        address.trim_end_matches('/').to_string(),
-    )
-}
-
-/// Asks every run on the connection to end, and cancels its connection tests. The runs end
-/// themselves; their slots are freed when they have.
-fn end_connection(state: &AppState, connection: i64, reason: &'static str) {
-    runs::store_for(&state.instance.state_dir).end_connection(connection, End::because(reason));
+/// Asks the runs on the connection to end, and cancels its connection tests. With `change`, only
+/// the ones admitted with another destination end. Called inside the write's closure.
+fn end_connection(
+    state: &AppState,
+    connection: i64,
+    change: Option<(String, String)>,
+    reason: &'static str,
+) {
+    runs::store_for(&state.instance.state_dir).end_connection(
+        connection,
+        change,
+        End::because(reason),
+    );
 }
 
 async fn delete_connection(
@@ -646,6 +651,7 @@ async fn delete_connection(
     via: Option<Extension<SessionVia>>,
     Path(id): Path<i64>,
 ) -> ApiResult<Json<Value>> {
+    let context = state.clone();
     work(
         &state,
         ctx(caller, session, via),
@@ -668,11 +674,12 @@ async fn delete_connection(
                 "ai.connection.delete",
                 "success",
             )?;
+            // The runs end in this same write. Each one still writes its own end row.
+            end_connection(&context, id, None, "connection_disabled");
             Ok(())
         },
     )
     .await?;
-    end_connection(&state, id, "connection_disabled");
     Ok(Json(json!({"ok": true})))
 }
 
@@ -713,55 +720,61 @@ async fn test_connection(
             "Try again in a few seconds",
         ));
     }
-    let Some((probe_id, cancel)) = registry.start_probe(id) else {
-        return Err(ApiError::new(
-            StatusCode::TOO_MANY_REQUESTS,
-            "throttled",
-            "Too many connection tests are running",
-        ));
-    };
-    // The key is used only while the session and the connection still stand.
-    let expected = row.clone();
-    let still = state
-        .db(move |db| {
-            let active = binding
-                .as_ref()
-                .is_some_and(|session| session.active(db, account));
-            let current = store::connection(db, id)?;
-            Ok(active
-                && current.is_some_and(|current| {
-                    current.enabled && destination(&current) == destination(&expected)
-                }))
-        })
-        .await;
-    if !matches!(still, Ok(true)) {
-        registry.finish_probe(probe_id);
-        return Err(unavailable());
-    }
-    let directory = state.instance.state_dir.clone();
-    let outcome =
-        tokio::task::spawn_blocking(move || harness::probe(&directory, &row, secret, &cancel))
+    // The test runs in a task that owns its slot. If the request is dropped, the test still
+    // finishes and frees the slot, and the slot is never left held.
+    let task = tokio::spawn(async move {
+        let destination = row.destination();
+        let Some((probe_id, cancel)) = registry.start_probe(id, destination) else {
+            return Err(ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "throttled",
+                "Too many connection tests are running",
+            ));
+        };
+        // The key is used only while the session and the connection still stand.
+        let expected = row.clone();
+        let still = state
+            .db(move |db| {
+                let active = binding
+                    .as_ref()
+                    .is_some_and(|session| session.active(db, account));
+                let current = store::connection(db, id)?;
+                Ok(active
+                    && current.is_some_and(|current| {
+                        current.enabled && current.destination() == expected.destination()
+                    }))
+            })
             .await;
-    registry.finish_probe(probe_id);
-    let outcome = outcome.map_err(|_| ApiError::internal())?;
-    let result = if outcome.is_ok() { "success" } else { "failed" };
-    state
-        .db(move |db| {
-            access::record_audit(
-                db,
-                Some(account),
-                ActorVia::Ai,
-                "",
-                "ai.connection.test",
-                result,
-            )?;
-            Ok(())
-        })
-        .await?;
-    Ok(Json(match outcome {
-        Ok(()) => json!({"ok": true}),
-        Err(code) => json!({"ok": false, "code": code}),
-    }))
+        if !matches!(still, Ok(true)) {
+            registry.finish_probe(probe_id);
+            return Err(unavailable());
+        }
+        let directory = state.instance.state_dir.clone();
+        let outcome =
+            tokio::task::spawn_blocking(move || harness::probe(&directory, &row, secret, &cancel))
+                .await;
+        registry.finish_probe(probe_id);
+        let outcome = outcome.map_err(|_| ApiError::internal())?;
+        let result = if outcome.is_ok() { "success" } else { "failed" };
+        state
+            .db(move |db| {
+                access::record_audit(
+                    db,
+                    Some(account),
+                    ActorVia::Ai,
+                    "",
+                    "ai.connection.test",
+                    result,
+                )?;
+                Ok(())
+            })
+            .await?;
+        Ok(Json(match outcome {
+            Ok(()) => json!({"ok": true}),
+            Err(code) => json!({"ok": false, "code": code}),
+        }))
+    });
+    task.await.map_err(|_| ApiError::internal())?
 }
 
 async fn accept_consent(
@@ -1219,7 +1232,7 @@ async fn poll_run(
     let first = found(&state, &binding, account, id).await?;
     if let Some(live) = &first.live
         && !live.is_ended()
-        && let Some(end) = harness::gate(&state, live, 0).await
+        && let Some(end) = harness::gate(&state, live).await
     {
         live.request_end(end);
     }
@@ -1229,35 +1242,41 @@ async fn poll_run(
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
-    // The rights are read again after the wait. A lost right returns nothing.
-    let current = found(&state, &binding, account, id).await?;
-    match current.live {
-        Some(live) => {
-            if !live.is_ended()
-                && let Some(end) = harness::gate(&state, &live, 0).await
-            {
-                live.request_end(end);
+    // The rights are read again after the wait, and the snapshot is taken in the same writer
+    // operation. A lost right returns nothing.
+    let context = state.clone();
+    state
+        .db(move |db| {
+            let current = run_of(&context, db, &binding, account, id)?;
+            match current.live {
+                Some(live) => {
+                    if !live.is_ended()
+                        && let Some(end) = harness::check(&context, db, &live)?
+                    {
+                        live.request_end(end);
+                    }
+                    let (events, next) = live.snapshot(after, 500);
+                    let end = live.end_state();
+                    let (input, output) = live.usage();
+                    Ok(Json(json!({
+                        "id": id,
+                        "status": end.map_or("running", |end| end.status),
+                        "reason": end.map(|end| end.reason),
+                        "events": events,
+                        "next": next,
+                        "usage": {"inputTokens": input, "outputTokens": output},
+                    })))
+                }
+                None => {
+                    let row = current.row.ok_or_else(ApiError::not_found)?;
+                    Ok(Json(json!({
+                        "id": id, "status": row.status, "reason": row.reason, "events": [], "next": after,
+                        "usage": {"inputTokens": row.input_tokens, "outputTokens": row.output_tokens},
+                    })))
+                }
             }
-            let (events, next) = live.snapshot(after, 500);
-            let end = live.end_state();
-            let (input, output) = live.usage();
-            Ok(Json(json!({
-                "id": id,
-                "status": end.map_or("running", |end| end.status),
-                "reason": end.map(|end| end.reason),
-                "events": events,
-                "next": next,
-                "usage": {"inputTokens": input, "outputTokens": output},
-            })))
-        }
-        None => {
-            let row = current.row.ok_or_else(ApiError::not_found)?;
-            Ok(Json(json!({
-                "id": id, "status": row.status, "reason": row.reason, "events": [], "next": after,
-                "usage": {"inputTokens": row.input_tokens, "outputTokens": row.output_tokens},
-            })))
-        }
-    }
+        })
+        .await
 }
 
 /// Asks the run to stop and answers at once. The run keeps its slot and shows as running until
@@ -1270,9 +1289,16 @@ async fn stop_run(
 ) -> ApiResult<Json<Value>> {
     ready(&state).await?;
     let binding = binding_of(session)?;
-    let found = found(&state, &binding, caller.account_id, id).await?;
-    if let Some(live) = found.live {
-        live.request_end(End::because("stopped_by_user"));
-    }
+    let account = caller.account_id;
+    let context = state.clone();
+    // The rights are checked and the stop is requested in one writer operation.
+    state
+        .db(move |db| {
+            if let Some(live) = run_of(&context, db, &binding, account, id)?.live {
+                live.request_end(End::because("stopped_by_user"));
+            }
+            Ok(())
+        })
+        .await?;
     Ok(Json(json!({"ok": true})))
 }

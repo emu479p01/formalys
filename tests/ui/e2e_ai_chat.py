@@ -20,6 +20,7 @@ import http.server
 import json
 import mimetypes
 import os
+import re
 import socketserver
 import sys
 import threading
@@ -1015,6 +1016,10 @@ def scenario_revoked_right_ends_run(owner, person, origin):
                      "'streaming' and the page shows 'Not found' (run poll answers 404)")
         return
     check(stop_hidden(person), "R8: stop button still shown after rights were lost")
+    check(person.locator(tid("ai-chat-streaming-bubble")).count() == 0,
+          "R8: streaming dots are still shown after rights were lost")
+    check(person.locator(tid("ai-chat-end-reason")).inner_text().strip() != "",
+          "R8: no end reason shown")
 
 
 def scenario_narrow_screen(person, origin):
@@ -1035,6 +1040,93 @@ def scenario_narrow_screen(person, origin):
     api_json(person, "PATCH", "/api/me/locale", {"locale": "en"})
 
 
+def card_proposal_ids(page):
+    """Proposal ids of the approve buttons in the open chat, in order on screen."""
+    ids = []
+    for node in page.locator('[data-testid^="ai-chat-proposal-approve-"]').all():
+        match = re.search(r"approve-(\d+)$", node.get_attribute("data-testid") or "")
+        if match:
+            ids.append(match.group(1))
+    return ids
+
+
+def wait_proposal_status(owner, proposal_id, wanted):
+    deadline = time.time() + 15
+    status = None
+    while time.time() < deadline:
+        rows = api_json(owner, "GET", "/api/designer/ai-proposals")["json"]["data"]
+        status = next((p["status"] for p in rows if str(p["id"]) == str(proposal_id)), None)
+        if status == wanted:
+            return True
+        time.sleep(0.3)
+    check(False, f"C: proposal {proposal_id} is '{status}', wanted '{wanted}'")
+    return False
+
+
+def artifact_names(owner):
+    snapshot = api_json(owner, "GET", "/api/designer/snapshot")["json"]
+    return sorted(f"{a.get('kind')}:{a.get('name')}" for a in snapshot["artifacts"])
+
+
+def scenario_chat_card_and_draft(owner, origin):
+    """Approve one and reject one proposal from the chat card, with an unsaved Designer draft."""
+    step("C1. Approve and reject from the chat card; unsaved Designer draft kept")
+    if "enum:SALES_Chat" in artifact_names(owner):
+        # The fake always proposes the same enum; an identical proposal is a no-op. Remove it first.
+        snapshot = api_json(owner, "GET", "/api/designer/snapshot")["json"]
+        removed = api_json(owner, "POST", "/api/designer/change-sets/validate", {
+            "version": 1, "baseRevision": snapshot["revision"], "source": "designer",
+            "description": "Remove SALES_Chat before the chat card test",
+            "operations": [{"op": "delete", "kind": "enum", "name": "SALES_Chat"}]})
+        check(removed["status"] == 200, f"C1: delete validate {removed['status']}")
+        applied = api_json(owner, "POST", "/api/designer/change-sets/apply", {
+            "previewId": removed["json"]["previewId"], "confirmation": True, "confirmHighRisk": True})
+        check(applied["status"] == 200, f"C1: delete apply {applied['status']}")
+    before_propose = artifact_names(owner)
+    check("enum:SALES_Chat" not in before_propose, "C1: SALES_Chat still in the app before the test")
+
+    owner.goto(f"{origin}/designer/app/sales/model/_/app/sales", wait_until="networkidle")
+    owner.wait_for_selector(tid("artifact-label-input"), timeout=15000)
+    owner.fill(tid("artifact-label-input"), "Unsaved draft label")
+    owner.click(tid("toolbar-ai-chat-btn"))
+    owner.wait_for_selector(tid("ai-chat-panel"))
+    accept_consent_if_asked(owner)
+    owner.click(tid("ai-chat-new-conv-btn"))
+    send_chat(owner, "Please propose card one [propose]")
+    owner.wait_for_function(
+        "() => document.querySelectorAll('[data-testid^=\"ai-chat-proposal-approve-\"]').length >= 1",
+        timeout=20000)
+    send_chat(owner, "Please propose card two [propose]")
+    owner.wait_for_function(
+        "() => document.querySelectorAll('[data-testid^=\"ai-chat-proposal-approve-\"]').length >= 2",
+        timeout=20000)
+    ids = card_proposal_ids(owner)
+    check(len(ids) == 2, f"C1: expected 2 proposal cards, got {ids}")
+    if len(ids) < 2:
+        return
+    first, second = ids[0], ids[1]
+
+    owner.check(tid(f"ai-chat-proposal-confirm-{first}"))
+    owner.click(tid(f"ai-chat-proposal-approve-{first}"))
+    wait_proposal_status(owner, first, "approved")
+    owner.wait_for_timeout(800)
+    check("enum:SALES_Chat" in artifact_names(owner), "C1: approved change is not in the app")
+    label = owner.input_value(tid("artifact-label-input"))
+    check(label == "Unsaved draft label",
+          f"C1: unsaved draft lost after approval from the chat (label is '{label}')")
+    owner.screenshot(path=str(SCREENSHOT_DIR / "real_chat_card_approved_1440_en.png"))
+
+    after_approve = artifact_names(owner)
+    owner.click(tid(f"ai-chat-proposal-reject-{second}"))
+    if owner.locator(tid("modal-confirm")).count():
+        owner.click(tid("modal-confirm"))
+    wait_proposal_status(owner, second, "rejected")
+    owner.wait_for_timeout(500)
+    check(artifact_names(owner) == after_approve, "C1: rejected proposal changed the app")
+    check(owner.input_value(tid("artifact-label-input")) == "Unsaved draft label",
+          "C1: unsaved draft lost after reject from the chat")
+
+
 def run_real_scenarios(browser, origin, owner):
     create_person(owner, origin)
     person_ctx, person = sign_in_person(browser, origin, "person")
@@ -1046,6 +1138,7 @@ def run_real_scenarios(browser, origin, owner):
     scenario_narrow_screen(person, origin)
     scenario_revoked_right_ends_run(owner, person, origin)
     person_ctx.close()
+    scenario_chat_card_and_draft(owner, origin)
 
 
 if __name__ == "__main__":

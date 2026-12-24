@@ -969,8 +969,8 @@ async fn a_stopped_run_makes_no_further_tool_calls() {
     assert_eq!(tool_rows(&h, conversation), at_end);
 }
 
-/// Two members on one connection share its daily tokens. A run holds its tokens for the call in
-/// progress, so a second run cannot start a call that would pass the limit.
+/// Two members on one connection share its daily tokens. A run holds its tokens from admission
+/// until they are written, so a second run is refused while the first one's hold leaves no room.
 #[tokio::test]
 async fn two_runs_on_one_connection_share_the_daily_token_budget() {
     let h = Harness::new();
@@ -980,7 +980,7 @@ async fn two_runs_on_one_connection_share_the_daily_token_budget() {
             "PATCH",
             &format!("/api/ai/connections/{connection}"),
             Some(OWNER),
-            json!({"dailyTokensTotal": 12000}),
+            json!({"dailyTokensTotal": 20000}),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -988,13 +988,34 @@ async fn two_runs_on_one_connection_share_the_daily_token_budget() {
     h.consent(OWNER, connection).await;
     let author_conversation = h.conversation(AUTHOR, "sales", connection).await;
     let owner_conversation = h.conversation(OWNER, "sales", connection).await;
+    // Sixty stored messages of a thousand bytes make the first call's input large, so its
+    // hold takes the whole daily room.
+    {
+        let db = h.db();
+        for _ in 0..60 {
+            db.execute(
+                "INSERT INTO FW_AiMessage(conversation_id,run_id,role,content_json,created_at)
+                 VALUES(?1,NULL,'user',?2,0)",
+                params![
+                    author_conversation,
+                    json!({"text": "x".repeat(1000)}).to_string()
+                ],
+            )
+            .unwrap();
+        }
+    }
     let author_run = h.send(AUTHOR, author_conversation, "[wait] a").await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    let owner_run = h.send(OWNER, owner_conversation, "[wait] b").await;
-    assert_eq!(
-        h.wait_row(owner_run).await,
-        ("stopped".into(), Some("limit_tokens".into()))
-    );
+    let (status, body) = h
+        .call(
+            "POST",
+            &format!("/api/ai/conversations/{owner_conversation}/messages"),
+            Some(OWNER),
+            json!({"text": "[wait] b"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(body["code"], "daily_limit");
     h.call(
         "POST",
         &format!("/api/ai/runs/{author_run}/stop"),
@@ -1003,6 +1024,59 @@ async fn two_runs_on_one_connection_share_the_daily_token_budget() {
     )
     .await;
     assert_eq!(h.wait_row(author_run).await.0, "stopped");
+}
+
+/// A daily token limit below 20000 is refused as an invalid field, for each of the two limits.
+#[tokio::test]
+async fn a_daily_token_limit_below_twenty_thousand_is_refused() {
+    let h = Harness::new();
+    let connection = h.fake_connection().await;
+    let path = format!("/api/ai/connections/{connection}");
+    for field in ["dailyTokensPerson", "dailyTokensTotal"] {
+        let (status, body) = h
+            .call("PATCH", &path, Some(OWNER), json!({ field: 19999 }))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{field}: {body}");
+        assert_eq!(body["code"], "invalid_token_limit");
+        let (status, body) = h
+            .call("PATCH", &path, Some(OWNER), json!({ field: 20000 }))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{field}: {body}");
+    }
+}
+
+/// Deleting a connection ends its running run as connection_disabled. The run keeps its row,
+/// and the row no longer names the deleted connection.
+#[tokio::test]
+async fn deleting_a_connection_ends_its_run_and_keeps_the_row() {
+    let h = Harness::new();
+    let connection = h.fake_connection().await;
+    h.consent(AUTHOR, connection).await;
+    let conversation = h.conversation(AUTHOR, "sales", connection).await;
+    let run = h.send(AUTHOR, conversation, "[wait] hold").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (status, body) = h
+        .call(
+            "DELETE",
+            &format!("/api/ai/connections/{connection}"),
+            Some(OWNER),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        h.wait_row(run).await,
+        ("stopped".into(), Some("connection_disabled".into()))
+    );
+    let connection_id: Option<i64> = h
+        .db()
+        .query_row(
+            "SELECT connection_id FROM FW_AiRun WHERE id=?",
+            [run],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(connection_id, None);
 }
 
 /// At most 20 pending chat proposals per person. The 1.1.1 rollback still has 30 places of its

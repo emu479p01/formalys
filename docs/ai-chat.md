@@ -48,11 +48,15 @@ The structure and code of the selected app, and what you type, go to the provide
 | Runs per person and connection, per day | 100 | Owner of the connection |
 | History, counted from the last activity | 30 days | Master Admin |
 
+A daily token limit must be at least 20,000.
+
 One person can have one active run, and an instance two. A run ends after 5 minutes (10 with Claude Code), 12 calls to the AI or 30 tool calls. Signing out, losing Customize or turning the connection off also ends it.
 
 Deleting a conversation keeps its proposals and the audit record. An account can have up to 20 pending proposals from the chat.
 
 ## Use Claude Code on the server
+
+> **Preview in 1.2.0.** A signed-in run has not been repeated since the last changes to the Linux boundary. The connection is off until the Master Admin turns it on. Try it on a test instance first.
 
 The Master Admin can use the unmodified Claude Code command-line tool instead of an API key.
 

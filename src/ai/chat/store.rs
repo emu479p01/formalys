@@ -85,6 +85,23 @@ fn connection_from(row: &Row<'_>) -> rusqlite::Result<ConnectionRow> {
 }
 
 impl ConnectionRow {
+    /// The provider and the address a connection sends its key to. The provider's own address
+    /// is used when none is set.
+    pub(crate) fn destination(&self) -> (String, String) {
+        let address = self.base_url.clone().unwrap_or_else(|| {
+            match self.provider.as_str() {
+                "anthropic" => "https://api.anthropic.com",
+                "openai" => "https://api.openai.com",
+                _ => "",
+            }
+            .to_string()
+        });
+        (
+            self.provider.clone(),
+            address.trim_end_matches('/').to_string(),
+        )
+    }
+
     pub(crate) fn is_cli(&self) -> bool {
         matches!(self.provider.as_str(), "claude_cli" | "codex_cli")
     }
@@ -92,6 +109,15 @@ impl ConnectionRow {
     pub(crate) fn is_organization(&self) -> bool {
         self.account_id.is_none()
     }
+}
+
+/// True when the account row still exists.
+pub(crate) fn account_exists(db: &Connection, id: i64) -> ApiResult<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM FW_Account WHERE id=?1)",
+        [id],
+        |row| row.get(0),
+    )?)
 }
 
 pub(crate) fn connection(db: &Connection, id: i64) -> ApiResult<Option<ConnectionRow>> {
