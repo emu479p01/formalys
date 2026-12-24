@@ -533,6 +533,7 @@ compose_start
 assert_current "$a"
 p2_pass "Compose-layout CLI rollback"
 browser_cycle "Compose-layout" "$bundle" "$b"
+grep -Eq '"compose": ?true' "$work/job.json" || p2_die "the status does not name a Compose installation"
 compose_stop
 unset FORMALYS_VOLUME FORMALYS_INSTANCE FORMALYS_ENV FORMALYS_OWNER_EMAIL FORMALYS_PASSWORD_FILE
 export FORMALYS_HOME=$home_state FORMALYS_ORIGIN=$home_origin
