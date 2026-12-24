@@ -91,11 +91,17 @@ PROBE_SECONDS = 30
 STOP_SECONDS = 10
 DISK_RESERVE = 64 * 1024 * 1024
 STAGED_LIMIT = 20
+BACKUP_NAME_RE = re.compile(r"^formalys-[0-9]{8}T[0-9]{6}Z(-[0-9]+)?$")
+# One offline `instance backup-*` command: hashing and copying a large set.
+INSTANCE_TIMEOUT = 3600
+# `instance backup-create` wants this much free space beyond the data it copies.
+BACKUP_RESERVE = 256 * 1024 * 1024
+RESTORE_FEATURES = ("restore",)
 ID_RE = re.compile(r"^(0|[1-9][0-9]*)-[0-9a-f]{32}$")
 ACTOR_RE = re.compile(r"^[a-z][a-z0-9_-]{0,47}$")
 REQUEST_KEYS = ("v", "id", "op", "actor", "args")
 ACTOR_KEYS = ("account_id",)
-JOB_OPS = ("check", "fetch", "upload", "apply", "rollback")
+JOB_OPS = ("check", "fetch", "upload", "apply", "rollback", "restore")
 ALL_OPS = ("status",) + JOB_OPS
 JOB_STATES = ("queued", "running", "succeeded", "failed", "restored")
 JOB_PHASES = (
@@ -103,7 +109,9 @@ JOB_PHASES = (
     "checking",
     "downloading",
     "verifying",
+    "preparing",
     "stopping",
+    "safety_backup",
     "snapshot",
     "trial",
     "restoring",
@@ -136,6 +144,8 @@ ERROR_CODES = frozenset(
         "snapshot_failed",
         "trial_failed",
         "recovery_failed",
+        "backup_invalid",
+        "archive_conflict",
     )
 )
 WORKER_CODES = frozenset(
@@ -156,6 +166,10 @@ WORKER_CODES = frozenset(
         "snapshot_failed",
         "trial_failed",
         "recovery_failed",
+        "backup_invalid",
+        "archive_conflict",
+        "unsupported_protocol",
+        "busy",
     )
 )
 PEERCRED_FMT = "3i"
@@ -844,6 +858,9 @@ class State(object):
         # root current.json as 0.32 legacy state, even after instance.json exists.
         self.current_path = os.path.join(self.state, "releases", "current.json")
         self.backup_updates = os.path.join(self.state, "backups", "updates")
+        self.backup_sets = os.path.join(self.state, "backups")
+        # Prepared copies of a browser restore. Nothing here survives a start.
+        self.restore_work = os.path.join(self.state, "restore-work")
         self.log_dir = os.path.join(self.state, "log")
         self.update_log = os.path.join(self.log_dir, "update.log")
         self.run_dir = os.path.join(self.state, "run")
@@ -1523,14 +1540,22 @@ def commit_success(st, current, target, previous, highest):
     save_current(st, current)
 
 
-def recover_pending(st, current, pending, lease_fd, log_fd, detach, update_socket, on_child):
+def recover_pending(st, current, pending, lease_fd, log_fd, detach, update_socket, on_child, error=None):
     txid, target, frm, snapshot = (pending[key] for key in ("txid", "target", "from", "snapshot"))
     restore = bool(pending.get("restore"))
+    # "backup" marks a restore of a backup set ("restore" is rollback --restore-backup).
+    backup = pending.get("backup")
     current["pending"] = pending_obj(txid, "restoring", target, frm, snapshot)
     current["pending"]["restore"] = restore
+    if backup:
+        # Without a cause from this process, the transaction was interrupted.
+        backup = dict(backup, error=error or backup.get("error") or "interrupted")
+        current["pending"]["backup"] = backup
     save_current(st, current)
     maybe_test_crash(st, "restoring")
     restore_snapshot(st, txid)
+    if backup:
+        maybe_test_crash(st, "restore-back")
     proc, wfd, ok = run_candidate(st, frm, lease_fd, log_fd, detach, update_socket)
     if on_child:
         on_child(proc)
@@ -1538,19 +1563,28 @@ def recover_pending(st, current, pending, lease_fd, log_fd, detach, update_socke
         stop_child(proc)
         close_gate(wfd)
         die("failed to restore the previous version after an interrupted update")
-    current["last"] = {
-        "txid": txid,
-        "result": "failed",
-        "from": frm,
-        "target": target,
-        "at": utc_now(),
-    }
+    if backup:
+        # Not "last": the status must not show a restore as a version switch.
+        current["last_restore"] = {
+            "txid": txid, "result": "failed", "error": backup["error"], "at": utc_now(),
+        }
+    else:
+        current["last"] = {
+            "txid": txid,
+            "result": "failed",
+            "from": frm,
+            "target": target,
+            "at": utc_now(),
+        }
     commit_success(st, current, frm, current.get("previous"), current["highest_healthy"])
     activate(wfd)
     if not wait_active_health(st, proc):
         stop_child(proc)
         die("restored release did not become healthy")
-    log_update(st, "interrupted update %s restored %s" % (txid, frm))
+    if backup:
+        log_update(st, "restore %s went back to the database from before it" % txid)
+    else:
+        log_update(st, "interrupted update %s restored %s" % (txid, frm))
     return {"proc": proc, "wfd": None, "failed": True, "version": frm, "txid": txid}
 
 
@@ -1565,7 +1599,8 @@ def execute_pending(st, lease_fd, log_fd=None, detach=False, update_socket=None,
     frm = pending["from"]
     snapshot = pending["snapshot"]
     restore = bool(pending.get("restore"))
-    if phase in ("trial", "restoring"):
+    # A restore of a backup set is never resumed after a restart: go back.
+    if phase in ("trial", "restoring") or pending.get("backup"):
         return recover_pending(st, current, pending, lease_fd, log_fd, detach, update_socket, on_child)
 
     maybe_test_crash(st, "prepared")
@@ -2272,6 +2307,14 @@ def updater_connect(st):
         )
         conn.commit()
         seed_high_water(st, conn)
+    if "safety_backup" not in [row[1] for row in conn.execute("PRAGMA table_info(jobs)")]:
+        try:
+            conn.execute("ALTER TABLE jobs ADD COLUMN safety_backup TEXT")
+            conn.commit()
+        except sqlite3.OperationalError as exc:
+            # Another thread added it between the check and here.
+            if "duplicate column" not in str(exc):
+                raise
     os.chmod(st.updater_db, 0o600)
     os.chmod(st.updater_dir, 0o700)
     return conn
@@ -2406,7 +2449,7 @@ def audit_job_outcome(st, conn, job_id):
             "op": row["op"],
             "phase": "done",
             "from": row["from_ver"],
-            "target": row["target"],
+            "target": row["target"] or restore_fields(row).get("name"),
             "txid": row["txid"],
             "error": row["error"],
         },
@@ -2628,7 +2671,18 @@ def job_from_row(row):
         "error": row["error"],
         "message": BROWSER_SCHEMA_MESSAGE if row["error"] == "incompatible" else None,
         "active_version": row["active_version"],
+        **restore_fields(row),
     }
+
+
+def restore_fields(row):
+    if row["op"] != "restore":
+        return {}
+    try:
+        name = json.loads(row["args"]).get("name")
+    except (ValueError, AttributeError):
+        name = None
+    return {"name": name, "safety_backup": row["safety_backup"]}
 
 
 def load_update_job_receipt(st):
@@ -2819,6 +2873,7 @@ def status_payload(st, conn, receipt_id=None):
         "last_switch": last_switch,
         "job": job,
         "now": int(time.time()),
+        "features": list(RESTORE_FEATURES),
     }
 
 
@@ -2977,6 +3032,14 @@ def parse_op_args(op, args, req_id):
         if size > MAX_BUNDLE:
             raise ProtocolError("too_large", req_id)
         return
+    if op == "restore":
+        try:
+            require_keys(args, ("name", "confirm"), "args")
+        except RunnerError:
+            raise ProtocolError("bad_request", req_id)
+        if not valid_backup_name(args.get("name")) or args.get("confirm") is not True:
+            raise ProtocolError("bad_request", req_id)
+        return
     if op in ("apply", "rollback"):
         try:
             require_keys(args, ("version", "if_current", "confirm"), "args")
@@ -3084,6 +3147,7 @@ def update_job(conn, job_id, **fields):
         "error": "error",
         "active_version": "active_version",
         "upload_sha256": "upload_sha256",
+        "safety_backup": "safety_backup",
     }
     for key, value in fields.items():
         cols.append("%s=?" % mapping[key])
@@ -3193,6 +3257,18 @@ def reconcile_jobs(st, conn):
     for row in rows:
         txid = row["txid"]
         if pending and txid and pending.get("txid") == txid:
+            continue
+        restored = restore_outcome(current, txid)
+        if restored:
+            update_job(
+                conn,
+                row["id"],
+                state=restored[0],
+                phase="done",
+                error=restored[1],
+                active_version=current.get("current"),
+                at=utc_now(),
+            )
             continue
         if last and txid and last.get("txid") == txid:
             state = "succeeded" if last.get("result") == "success" else "restored"
@@ -3353,6 +3429,372 @@ def run_apply_job(sup, conn, req, rollback=False):
         os.close(lock_fd)
 
 
+def valid_backup_name(name):
+    return isinstance(name, str) and BACKUP_NAME_RE.fullmatch(name) is not None
+
+
+def backup_set_dir(st, name):
+    """The directory of one backup set, or None. Symlinks are not followed."""
+    if not valid_backup_name(name):
+        return None
+    for path in (st.backup_sets, os.path.join(st.backup_sets, name)):
+        try:
+            if not stat.S_ISDIR(os.lstat(path).st_mode):
+                return None
+        except OSError:
+            return None
+    return path
+
+
+def tree_size(path):
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return 0
+    if stat.S_ISREG(info.st_mode):
+        return info.st_size
+    if not stat.S_ISDIR(info.st_mode):
+        return 0
+    return sum(tree_size(os.path.join(path, name)) for name in os.listdir(path))
+
+
+def live_data_size(st):
+    return sum(tree_size(path) for path in (st.db, os.path.join(st.state, "files"), os.path.join(st.state, "archive")))
+
+
+def clean_restore_work(st):
+    if os.path.islink(st.restore_work):
+        os.unlink(st.restore_work)
+    elif os.path.lexists(st.restore_work):
+        shutil.rmtree(st.restore_work)
+
+
+INSTANCE_ERRORS = {
+    "no_space": "no_space",
+    "storage": "storage",
+    "busy": "busy",
+    "incomplete": "backup_invalid",
+    "corrupt": "backup_invalid",
+    "wrong_instance": "backup_invalid",
+    "key_mismatch": "backup_invalid",
+    "backup_invalid": "backup_invalid",
+    "archive_conflict": "archive_conflict",
+}
+
+
+def instance_command(st, fd, args, tmpdir=None):
+    """Run `formalys-web instance ...` from the sealed, verified executable.
+
+    The child gets none of the runner's environment. Its last output line is
+    one JSON object; its error output is dropped, so no path or key is logged.
+    """
+    env = {"PATH": os.defpath, "LC_ALL": "C.UTF-8"}
+    if tmpdir:
+        env["TMPDIR"] = tmpdir
+    try:
+        proc = subprocess.run(
+            ["formalys-web", "instance"] + args,
+            executable="/proc/self/fd/%d" % fd,
+            pass_fds=(fd,),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=env,
+            cwd="/",
+            timeout=INSTANCE_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        raise ProtocolError("timeout")
+    lines = proc.stdout.strip().splitlines()
+    try:
+        result = json.loads(lines[-1].decode("utf-8")) if lines else None
+    except ValueError:
+        result = None
+    if proc.returncode == 0 and isinstance(result, dict) and "error" not in result:
+        return result
+    code = result.get("error") if isinstance(result, dict) else None
+    log_update(st, "instance %s failed with exit %s" % (args[0], proc.returncode))
+    raise ProtocolError(INSTANCE_ERRORS.get(code if isinstance(code, str) else None, "storage"))
+
+
+def is_blob_path(parts):
+    if parts[:2] == ["archive", "blobs"]:
+        parts = parts[2:]
+    elif parts[0] == "files":
+        parts = parts[1:]
+    else:
+        return False
+    return len(parts) == 2 and HEX64_RE.fullmatch(parts[1]) is not None and parts[0] == parts[1][:2]
+
+
+def restore_plan(st, work):
+    """The prepared files that are to be added to the instance.
+
+    A missing file is added and a damaged blob is replaced. Any other file that
+    exists with other content stops the restore. Nothing live is removed.
+    """
+    plan = []
+
+    def walk(parts):
+        source = os.path.join(work, *parts)
+        dest = os.path.join(st.state, *parts)
+        info = os.lstat(source)
+        try:
+            live = os.lstat(dest)
+        except FileNotFoundError:
+            live = None
+        if stat.S_ISDIR(info.st_mode):
+            # A link here would send later files outside the instance.
+            if live is not None and not stat.S_ISDIR(live.st_mode):
+                raise ProtocolError("storage")
+            for name in sorted(os.listdir(source)):
+                walk(parts + [name])
+            return
+        if not stat.S_ISREG(info.st_mode):
+            raise ProtocolError("backup_invalid")
+        digest = sha256_file(source)
+        blob = is_blob_path(parts)
+        if blob and digest != parts[-1]:
+            raise ProtocolError("backup_invalid")
+        if live is not None:
+            if not stat.S_ISREG(live.st_mode):
+                raise ProtocolError("storage")
+            if sha256_file(dest) == digest:
+                return
+            if not blob:
+                raise ProtocolError("archive_conflict")
+        plan.append((source, dest))
+
+    for top in ("files", "archive"):
+        if os.path.lexists(os.path.join(work, top)):
+            walk([top])
+    return plan
+
+
+def make_private_dirs(path, root):
+    if path == root or os.path.isdir(path):
+        return
+    make_private_dirs(os.path.dirname(path), root)
+    os.mkdir(path, 0o700)
+    fsync_dir(os.path.dirname(path))
+
+
+def add_restore_files(st, plan):
+    changed = set()
+    for source, dest in plan:
+        parent = os.path.dirname(dest)
+        make_private_dirs(parent, st.state)
+        os.chmod(source, 0o600)
+        fsync_path(source)
+        # A rename needs no space and never leaves half a file.
+        os.replace(source, dest)
+        changed.add(parent)
+        maybe_test_crash(st, "restore-file")
+    for path in sorted(changed):
+        fsync_dir(path)
+
+
+def swap_database(st, source):
+    read_db_info(source, st.instance, st.env, st.origin)
+    os.chmod(source, 0o600)
+    fsync_path(source)
+    # The pending record and the snapshot are durable before sidecars are removed.
+    for path in db_sidecars(st.db).values():
+        if os.path.lexists(path):
+            refuse_symlink(path, "database sidecar")
+            os.unlink(path)
+    os.replace(source, st.db)
+    fsync_dir(st.state)
+
+
+def error_code(exc):
+    if isinstance(exc, ProtocolError):
+        return exc.code
+    if isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, errno.EDQUOT):
+        return "no_space"
+    if isinstance(exc, RunnerError):
+        return map_runner_error(exc)
+    return "storage"
+
+
+def execute_restore(st, current, work, lease_fd, log_fd, update_socket, on_child):
+    """Apply a prepared copy while the server is stopped and pending is published."""
+    pending = current["pending"]
+    txid, version = pending["txid"], pending["from"]
+    proc = wfd = None
+    try:
+        add_restore_files(st, restore_plan(st, work))
+        maybe_test_crash(st, "restore-files")
+        swap_database(st, os.path.join(work, "web.db"))
+        maybe_test_crash(st, "restore-swapped")
+        proc, wfd, ok = run_candidate(st, version, lease_fd, log_fd, False, update_socket)
+        if on_child:
+            on_child(proc)
+        if not ok:
+            raise ProtocolError("trial_failed")
+        maybe_test_crash(st, "restore-trial")
+        committed = dict(current)
+        committed["last_restore"] = {"txid": txid, "result": "success", "error": None, "at": utc_now()}
+        # The version, the previous version and the high-water mark stay.
+        commit_success(st, committed, version, current.get("previous"), current["highest_healthy"])
+    except Exception as exc:
+        log_update(st, "restore %s failed: %s" % (txid, error_code(exc)))
+        stop_child(proc)
+        if wfd is not None:
+            close_gate(wfd)
+        recover_pending(
+            st, current, pending, lease_fd, log_fd, False, update_socket, on_child, error_code(exc)
+        )
+        return
+    maybe_test_crash(st, "restore-committed")
+    activate(wfd)
+    if not wait_active_health(st, proc):
+        stop_child(proc)
+        die("the restored release did not become healthy after opening its gate")
+    log_update(st, "restore %s committed" % txid)
+
+
+def restore_outcome(current, txid):
+    """(state, error) of a finished restore transaction, or None."""
+    last = current.get("last_restore") if current else None
+    if not last or not txid or last.get("txid") != txid or current.get("pending"):
+        return None
+    if last.get("result") == "success":
+        return "succeeded", None
+    code = last.get("error")
+    return "restored", code if code in ERROR_CODES else "storage"
+
+
+def run_restore_job(sup, conn, req):
+    st = sup.st
+    job_id = req["id"]
+    name = req["args"]["name"]
+    account_id = req["actor"]["account_id"]
+
+    def phase(value, **fields):
+        update_job(conn, job_id, state="running", phase=value, at=utc_now(), **fields)
+        conn.commit()
+
+    def finish(state, error):
+        update_job(
+            conn, job_id, state=state, phase="done", error=error,
+            active_version=None if sup.blocked else (load_current(st) or {}).get("current"),
+            at=utc_now(),
+        )
+        audit_write(st, conn, {
+            "id": job_id, "actor": web_actor(account_id), "op": "restore", "phase": "done",
+            "from": frm, "target": name, "txid": txid, "error": error,
+        })
+        conn.commit()
+
+    frm = txid = work = None
+    stopped = False
+    lock_fd = acquire_control_lock(st)
+    try:
+        frm = load_current(st)["current"]
+        phase("verifying", from_ver=frm)
+        # The account may be missing from the restored database, so this is the
+        # last grant check; nothing below depends on the account.
+        generation = live_grant(st, conn, account_id)
+        row = conn.execute("SELECT grant_generation FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if generation is None or row is None or int(row["grant_generation"]) != generation:
+            raise ProtocolError("forbidden")
+        if load_current(st).get("pending"):
+            raise ProtocolError("busy")
+        source = backup_set_dir(st, name)
+        if source is None:
+            raise ProtocolError("backup_invalid")
+        with verified_release(st, frm) as (_, fd):
+            if not probe_restore_protocol(fd):
+                raise ProtocolError("unsupported_protocol")
+            # Prepared copy and its VACUUM, safety backup, snapshot, reserve.
+            safety = live_data_size(st) + BACKUP_RESERVE
+            set_db = tree_size(os.path.join(source, "web.db"))
+            require_disk(st, tree_size(source) + set_db + safety + snapshot_need(st))
+            instance_command(st, fd, ["backup-verify", "--state-dir", st.state, "--name", name])
+            txid = os.urandom(8).hex()
+            phase("preparing", txid=txid)
+            clean_restore_work(st)
+            ensure_dir(st.restore_work)
+            work = os.path.join(st.restore_work, txid)
+            instance_command(
+                st, fd,
+                ["backup-prepare", "--state-dir", st.state, "--name", name, "--out", work,
+                 "--account", str(account_id)],
+                st.restore_work,
+            )
+            # Refuse what can be seen now, before the server is stopped.
+            read_db_info(os.path.join(work, "web.db"), st.instance, st.env, st.origin)
+            restore_plan(st, work)
+            require_disk(st, live_data_size(st) + BACKUP_RESERVE + snapshot_need(st))
+            maybe_test_crash(st, "restore-prepared")
+            phase("stopping")
+            stopped = True
+            supervisor_stop_child(sup)
+            maybe_test_crash(st, "restore-stopped")
+            phase("safety_backup")
+            saved = instance_command(st, fd, ["backup-create", "--state-dir", st.state]).get("name")
+            if backup_set_dir(st, saved) is None:
+                raise ProtocolError("storage")
+        phase("snapshot", safety_backup=saved)
+        maybe_test_crash(st, "restore-safety")
+        snapshot_db(st, txid, frm, frm)
+        current = load_current(st)
+        # "trial" from the start: a runner without restore support then goes back too.
+        current["pending"] = pending_obj(
+            txid, "trial", frm, frm, "backups/updates/%s/web.db" % txid
+        )
+        current["pending"]["backup"] = {"name": name}
+        save_current(st, current)
+        maybe_test_crash(st, "restore-pending")
+        phase("trial")
+        execute_restore(st, current, work, sup.lease_fd, sup.log_fd, st.update_sock, sup.set_child)
+        stopped = False
+        outcome = restore_outcome(load_current(st), txid)
+        if outcome is None:
+            die("restore ended without a result")
+        finish(*outcome)
+    except Exception as exc:
+        code = error_code(exc)
+        if stopped:
+            try:
+                supervisor_stop_child(sup)
+                # A published pending record is taken back by the start path.
+                start_selected(st, sup.lease_fd, sup.log_fd, False, st.update_sock, sup.set_child)
+            except Exception:
+                sup.blocked = True
+                code = "recovery_failed"
+        outcome = None if sup.blocked else restore_outcome(load_current(st), txid)
+        if outcome:
+            finish(*outcome)
+        else:
+            finish("failed", code if code in ERROR_CODES else "storage")
+        raise ProtocolError(code) from exc
+    finally:
+        if work is not None:
+            shutil.rmtree(st.restore_work, ignore_errors=True)
+        os.close(lock_fd)
+
+
+def probe_restore_protocol(fd):
+    try:
+        proc = subprocess.run(
+            ["formalys-web", "instance", "restore-protocol"],
+            executable="/proc/self/fd/%d" % fd,
+            pass_fds=(fd,),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env={"PATH": os.defpath, "LC_ALL": "C.UTF-8"},
+            cwd="/",
+            timeout=10,
+        )
+    except subprocess.TimeoutExpired:
+        return False
+    lines = proc.stdout.strip().splitlines()
+    return proc.returncode == 0 and bool(lines) and lines[-1] == b'{"v":1}'
+
+
 def run_stage_job(sup, conn, req, upload_bytes=None):
     st = sup.st
     st.quiet = True
@@ -3426,6 +3868,10 @@ def run_stage_job(sup, conn, req, upload_bytes=None):
         os.close(lock_fd)
 
 
+def request_target(req):
+    return req["args"].get("version") or req["args"].get("name")
+
+
 def admit_job(sup, conn, req, upload_sha=None):
     existing = lookup_dedup(conn, req, upload_sha)
     if existing is not None:
@@ -3437,8 +3883,10 @@ def admit_job(sup, conn, req, upload_sha=None):
             raise ProtocolError("id_expired", req["id"])
     generation = live_grant(sup.st, conn, req["actor"]["account_id"])
     if generation is None:
-        audit_forbidden(sup.st, conn, req["id"], req["actor"], req["op"], req["args"].get("version"))
+        audit_forbidden(sup.st, conn, req["id"], req["actor"], req["op"], request_target(req))
         raise ProtocolError("forbidden", req["id"])
+    if req["op"] == "restore" and backup_set_dir(sup.st, req["args"]["name"]) is None:
+        raise ProtocolError("not_found", req["id"])
     current = load_current(sup.st)
     frm = current["current"] if current else None
     target = req["args"].get("version")
@@ -3454,7 +3902,7 @@ def admit_job(sup, conn, req, upload_sha=None):
                 "op": req["op"],
                 "phase": "queued",
                 "from": frm,
-                "target": target,
+                "target": request_target(req),
                 "txid": None,
                 "error": None,
             },
@@ -3479,7 +3927,9 @@ def handle_status(sup, conn_db, req):
 def worker_job(sup, req):
     db = updater_connect(sup.st)
     try:
-        if req["op"] in ("apply", "rollback"):
+        if req["op"] == "restore":
+            run_restore_job(sup, db, req)
+        elif req["op"] in ("apply", "rollback"):
             run_apply_job(sup, db, req, rollback=(req["op"] == "rollback"))
         else:
             run_stage_job(sup, db, req, None)
@@ -3585,7 +4035,7 @@ def dispatch_connection(sup, conn):
                 sup.release_job()
                 return
             if live_grant(sup.st, db, req["actor"]["account_id"]) is None:
-                audit_forbidden(sup.st, db, req_id, req["actor"], req["op"], req["args"].get("version"))
+                audit_forbidden(sup.st, db, req_id, req["actor"], req["op"], request_target(req))
                 raise ProtocolError("forbidden", req_id)
             existing = lookup_dedup(db, req, None)
             if existing is not None:
@@ -3678,6 +4128,7 @@ def run_supervisor(st, detach=False, ready_fd=None):
         recover_orphan(st, held=True)
         sup.lease_fd = acquire_lease_recovering(st)
         clean_spool(st)
+        clean_restore_work(st)
         ensure_dir(st.log_dir)
         if st.log:
             sup.log_fd = os.open(st.log, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)

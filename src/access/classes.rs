@@ -122,6 +122,12 @@ const ROUTES: &[RouteDecl] = &[
     built("POST", "/api/updates/upload", AccessClass::Owner),
     built("POST", "/api/updates/apply", AccessClass::Owner),
     built("POST", "/api/updates/rollback", AccessClass::Owner),
+    // Restoring a backup goes through the same runner.
+    built(
+        "POST",
+        "/api/system/backups/{name}/restore",
+        AccessClass::Owner,
+    ),
     // Named encrypted fields a function may use; owner only, audited.
     built(
         "GET",
