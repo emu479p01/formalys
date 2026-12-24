@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Offline backup verify and recover for a 1.0 Home state.
+# Offline backup verify and recover for a 1.0 Home state, including archived
+# documents and encrypted fields (backup set format 2 and format 1).
 # Usage: scripts/test-recovery.sh BINARY
 set -euo pipefail
 export LC_ALL=C
@@ -53,6 +54,90 @@ PY
     --data '{"email":"carol.other@example.test"}' "$FORMALYS_ORIGIN/api/invites")
   [[ $code == 403 ]] || p2_die "$label: limited account could invite someone ($code)"
   printf '%s\n' "$id"
+}
+
+# api CACERT COOKIES METHOD PATH EXPECTED [JSON]: the reply is left in $work/api.json.
+api() {
+  local cacert=$1 cookies=$2 method=$3 path=$4 expected=$5 body=${6:-} code
+  local -a args=(-b "$cookies" -X "$method" -H "Origin: $FORMALYS_ORIGIN" -o "$work/api.json" -w '%{http_code}')
+  [[ -z $body ]] || args+=(-H 'Content-Type: application/json' --data "$body")
+  code=$(p2_curl "$FORMALYS_ORIGIN" "$cacert" "${args[@]}" "$FORMALYS_ORIGIN$path")
+  [[ $code == "$expected" ]] || p2_die "$method $path answered $code, expected $expected: $(head -c 400 "$work/api.json")"
+}
+
+# json EXPRESSION: evaluate a Python expression over the last reply, named d.
+json() {
+  python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(eval(sys.argv[2]))' "$work/api.json" "$1"
+}
+
+# One encrypted field and one archived document with an attachment, made through
+# the running product.
+secret_value="field-secret-test-4471"
+seed_protected_data() {
+  local ca=$FORMALYS_HOME/tls/ca.crt jar=$work/old-cookies artifact order_id customer_id
+  local base='"app":"sales","model":"Custom","layer":"CUS"'
+  for artifact in \
+    '{"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}' \
+    "{\"kind\":\"table\",\"name\":\"SALES_Customer\",$base,\"fields\":[{\"name\":\"name\",\"type\":\"string\"},{\"name\":\"secret\",\"type\":\"string\",\"encrypted\":true}]}" \
+    "{\"kind\":\"table\",\"name\":\"SALES_Order\",$base,\"titleField\":\"code\",\"fields\":[{\"name\":\"code\",\"type\":\"string\",\"mandatory\":true},{\"name\":\"orderDate\",\"type\":\"date\"}]}" \
+    "{\"kind\":\"dataEntity\",\"name\":\"SALES_OrderEntity\",$base,\"rootTable\":\"SALES_Order\",\"businessKey\":[\"code\"],\"fields\":[\"code\",\"orderDate\"],\"archiveEligible\":true,\"businessDateField\":\"orderDate\"}"
+  do
+    api "$ca" "$jar" POST /api/designer/artifacts 201 "$artifact"
+  done
+  api "$ca" "$jar" POST /api/data/SALES_Customer 201 "{\"name\":\"Acme\",\"secret\":\"$secret_value\"}"
+  customer_id=$(json 'd["id"]')
+  printf '%s\n' "$customer_id" >"$work/customer-id"
+  api "$ca" "$jar" POST /api/data/SALES_Order 201 '{"code":"OLD-1","orderDate":"2000-01-01"}'
+  order_id=$(json 'd["id"]')
+  printf 'archived attachment' >"$work/attachment.txt"
+  local code
+  code=$(p2_curl "$FORMALYS_ORIGIN" "$ca" -b "$jar" -o "$work/api.json" -w '%{http_code}' \
+    -H "Origin: $FORMALYS_ORIGIN" -F "file=@$work/attachment.txt;type=text/plain" \
+    "$FORMALYS_ORIGIN/api/attachments/SALES_Order/$order_id/file")
+  [[ $code == 201 ]] || p2_die "attachment upload failed ($code)"
+  api "$ca" "$jar" PUT /api/system/archive/policies/SALES_OrderEntity 200 '{"ageDays":0}'
+  api "$ca" "$jar" POST /api/system/archive/SALES_OrderEntity/run 200
+  api "$ca" "$jar" GET /api/system/archive/documents 200
+  json '(d.get("documents") or d.get("items"))[0]["archiveId"]' >"$work/archive-id"
+  api "$ca" "$jar" GET /api/data/SALES_Order 200
+  [[ $(json 'd["total"]') == 0 ]] || p2_die "the order was not archived"
+}
+
+# The stored value decrypts with the field key file of STATE. AES-GCM encrypts in
+# counter mode starting at block 2, which the openssl command can undo.
+field_decrypts() {
+  local state=$1 iv body
+  [[ -f $state/field-encryption.key ]] || return 1
+  read -r iv body < <(python3 - "$state/web.db" "$(<"$work/customer-id")" "$work/field-body" <<'PY'
+import base64, sqlite3, sys
+db = sqlite3.connect("file:%s?mode=ro" % sys.argv[1], uri=True)
+_, iv, _, body = db.execute("SELECT secret FROM SALES_Customer WHERE id=?", (sys.argv[2],)).fetchone()[0].split(":")
+open(sys.argv[3], "wb").write(base64.b64decode(body))
+print(base64.b64decode(iv).hex() + "00000002", sys.argv[3])
+PY
+)
+  [[ $(openssl enc -d -aes-256-ctr -K "$(<"$state/field-encryption.key")" -iv "$iv" -in "$body") == "$secret_value" ]]
+}
+
+# Both must be readable on the running instance. Every loss is reported.
+check_protected_data() {
+  local label=$1 ca=$2 jar=$3 state=$4 lost=0 code archive
+  archive=$(<"$work/archive-id")
+  code=$(p2_curl "$FORMALYS_ORIGIN" "$ca" -b "$jar" -o "$work/api.json" -w '%{http_code}' \
+    "$FORMALYS_ORIGIN/api/system/archive/documents/$archive")
+  if [[ $code != 200 ]] || [[ $(json 'd["header"]["code"]') != OLD-1 ]]; then
+    echo "test-recovery: LOST $label: the archived document cannot be read ($code)" >&2
+    lost=1
+  fi
+  # The server opens the field key for every record read.
+  code=$(p2_curl "$FORMALYS_ORIGIN" "$ca" -b "$jar" -o "$work/api.json" -w '%{http_code}' \
+    "$FORMALYS_ORIGIN/api/data/SALES_Customer/$(<"$work/customer-id")")
+  if [[ $code != 200 ]] || ! field_decrypts "$state"; then
+    echo "test-recovery: LOST $label: the encrypted field cannot be read ($code)" >&2
+    lost=1
+  fi
+  (( ! lost )) || p2_die "$label: protected data did not survive"
+  p2_pass "$label: the archived document and the encrypted field are readable"
 }
 
 pkg="$work/kit-test"
@@ -111,6 +196,8 @@ code=$(p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" -c "$work/limited-
 [[ $code == 200 ]] || p2_die "invited account could not accept its invite ($code)"
 source_limited_id=$(check_limited_account "$work/limited-cookies" "$FORMALYS_HOME/tls/ca.crt" "source")
 p2_pass "owner invited a second account; it has limited access on the source"
+seed_protected_data
+check_protected_data source "$FORMALYS_HOME/tls/ca.crt" "$work/old-cookies" "$FORMALYS_HOME"
 "$pkg/formalys-home" stop >/dev/null
 started=0
 python3 - "$FORMALYS_HOME/web.db" "$work/encrypted-field" <<'PY'
@@ -366,6 +453,7 @@ code=$(p2_curl "$FORMALYS_ORIGIN" "$machine_b/tls/ca.crt" -c "$work/limited-rest
 restored_limited_id=$(check_limited_account "$work/limited-restored-cookies" "$machine_b/tls/ca.crt" "restored")
 [[ $restored_limited_id == "$source_limited_id" ]] || p2_die "restored limited account has a different ID"
 p2_pass "restored limited account keeps its access and is still refused owner routes"
+check_protected_data restored "$machine_b/tls/ca.crt" "$work/cookies" "$machine_b"
 code=$(p2_curl "$FORMALYS_ORIGIN" "$machine_b/tls/ca.crt" \
   -o "$work/oidc.json" -w '%{http_code}' \
   "$FORMALYS_ORIGIN/api/auth/oidc/start")
