@@ -170,7 +170,7 @@ export async function followUpdateJob({
 
 function messageBanner(type, text, code = '') {
   const body = el('div', { className: 'banner-body' }, [el('span', { text })]);
-  if (code) body.appendChild(el('small', { className: 'mono muted-text', text: code }));
+  if (code) body.append(' ', el('small', { className: 'mono muted-text', text: code }));
   return el('div', { className: `banner banner-${type}` }, [body]);
 }
 
