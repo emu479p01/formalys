@@ -595,9 +595,10 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
         ? (state.meta?.apps ?? []).find((a) => a.name === route.params.app) ?? null
         : null,
       notify,
-      reloadMetadata: async () => {
+      announce,
+      reloadMetadata: async (opts = {}) => {
         await loadMetadata();
-        renderCurrent();
+        if (opts?.render !== false) renderCurrent();
       },
       refreshSetupStatus,
       onSignedOut: () => handleSignOut({ sessionEnded: true }),
@@ -634,7 +635,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
       // System Settings is gated per section; Sign-in policy requires Master Admin.
       if (!isAccountRoute && !canAccessSettingsSection(state.user, state.meta, route.params?.section)) {
         areaHost.appendChild(renderForbiddenView());
-      } else if ((route.params?.section === 'sign-in' || route.params?.section === 'mail' || route.params?.section === 'data') && !state.user?.isMasterAdmin) {
+      } else if ((route.params?.section === 'sign-in' || route.params?.section === 'mail' || route.params?.section === 'data' || route.params?.section === 'ai') && !state.user?.isMasterAdmin) {
         areaHost.appendChild(renderForbiddenView());
       } else {
         activeCleanup = mountSettingsView(areaHost, areaContext) || null;

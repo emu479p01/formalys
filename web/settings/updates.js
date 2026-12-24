@@ -6,11 +6,33 @@
  *  - POST /api/updates/rollback: { version, if_current, confirm: true }
  *  - POST /api/updates/fetch:    { version }
  *  - POST /api/updates/check:    {}
+ *  - GET  /api/updates?id=ID:    follows one job until it ends
  */
 
 import { el, clearNode, renderBanner, confirmDialog } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
+
+export const UPDATE_POLL = Object.freeze({
+  fastMs: 1500,
+  slowMs: 5000,
+  slowAfterMs: 30000,
+  limitMs: 10 * 60 * 1000,
+});
+
+const ACTIVE_STATES = ['queued', 'running'];
+const FAILED_STATES = ['failed', 'restored'];
+const KNOWN_PHASES = [
+  'queued', 'checking', 'downloading', 'verifying', 'stopping',
+  'snapshot', 'trial', 'restoring', 'done',
+];
+const KNOWN_ERROR_CODES = [
+  'forbidden', 'not_found', 'too_large', 'unsupported_media', 'bad_request',
+  'id_expired', 'busy', 'id_conflict', 'stale_selection', 'timeout',
+  'unavailable', 'unsupported_protocol', 'storage', 'network', 'verification',
+  'incompatible', 'downgrade', 'legacy_target', 'no_space', 'interrupted',
+  'snapshot_failed', 'trial_failed', 'recovery_failed',
+];
 
 export function randomUpdateId(nowMs = Date.now()) {
   const seconds = Math.floor(nowMs / 1000);
@@ -57,35 +79,173 @@ export function normalizeUpdateStatus(statusData) {
   return { staged, current, previous, latest, phase };
 }
 
+export function isActiveJob(job) {
+  return ACTIVE_STATES.includes(job?.state);
+}
+
+export function pollDelay(elapsedMs) {
+  return elapsedMs >= UPDATE_POLL.slowAfterMs ? UPDATE_POLL.slowMs : UPDATE_POLL.fastMs;
+}
+
+export function phaseKey(job) {
+  const phase = KNOWN_PHASES.includes(job?.phase) ? job.phase : 'unknown';
+  return `ui.settings.updates.phase.${phase}`;
+}
+
+export function statusKey(job) {
+  if (isActiveJob(job)) return phaseKey(job);
+  if (job?.state === 'succeeded') return 'ui.settings.updates.state.succeeded';
+  if (job?.state === 'failed') return 'ui.settings.updates.state.failed';
+  if (job?.state === 'restored') return 'ui.settings.updates.state.restored';
+  return 'ui.settings.updates.state.idle';
+}
+
+/** The message key for a failed job's error code. Unknown codes use the generic message. */
+export function errorKey(code) {
+  return KNOWN_ERROR_CODES.includes(code)
+    ? `ui.settings.updates.err.${code}`
+    : 'ui.settings.updates.err.unknown';
+}
+
+export function compareVersions(a, b) {
+  const left = String(a).split('.').map(Number);
+  const right = String(b).split('.').map(Number);
+  for (let i = 0; i < 3; i++) {
+    const diff = (left[i] || 0) - (right[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+/** What the "Latest available" row shows: not checked, up to date, newer, or a plain version. */
+export function latestState(current, latest) {
+  if (!latest) return 'notChecked';
+  if (current && compareVersions(latest, current) > 0) return 'newer';
+  if (current && latest === current) return 'current';
+  return 'plain';
+}
+
+/**
+ * Follows one job by its receipt id until it is no longer queued or running.
+ * Resolves 'ended', 'stopped' (the page was left) or 'timeout' (after 10 minutes).
+ * Connection errors and 5xx answers mean the service is restarting: keep trying.
+ * Other API errors are thrown.
+ */
+export async function followUpdateJob({
+  id,
+  get = (url) => api.get(url),
+  wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  now = () => Date.now(),
+  isStopped = () => false,
+  onStatus = () => {},
+  onRestarting = () => {},
+}) {
+  const started = now();
+  for (;;) {
+    await wait(pollDelay(now() - started));
+    if (isStopped()) return 'stopped';
+    if (now() - started >= UPDATE_POLL.limitMs) return 'timeout';
+    let data;
+    try {
+      data = await get(`/api/updates?id=${encodeURIComponent(id)}`);
+    } catch (err) {
+      if (isStopped()) return 'stopped';
+      if (err instanceof ApiError && err.status < 500) throw err;
+      onRestarting();
+      continue;
+    }
+    if (isStopped()) return 'stopped';
+    onStatus(data);
+    if (!isActiveJob(data?.job)) return 'ended';
+  }
+}
+
+function messageBanner(type, text, code = '') {
+  const body = el('div', { className: 'banner-body' }, [el('span', { text })]);
+  if (code) body.appendChild(el('small', { className: 'mono muted-text', text: code }));
+  return el('div', { className: `banner banner-${type}` }, [body]);
+}
+
+function latestContent(current, latest) {
+  const state = latestState(current, latest);
+  if (state === 'notChecked') {
+    return [el('span', { className: 'muted-text', text: t('ui.settings.updates.notChecked') })];
+  }
+  if (state === 'newer') {
+    return [
+      el('span', { className: 'mono', text: latest }),
+      el('span', { className: 'badge badge-info', text: t('ui.settings.updates.newerAvailable') }),
+    ];
+  }
+  if (state === 'current') {
+    return [
+      el('span', { className: 'mono', text: latest }),
+      el('span', { className: 'muted-text', text: t('ui.settings.updates.upToDate') }),
+    ];
+  }
+  return [el('span', { className: 'mono', text: latest })];
+}
+
 export function mountUpdatesSection(container, { notify }) {
   let cancelled = false;
   let statusData = null;
+  const live = {
+    token: 0,
+    following: false,
+    restarting: false,
+    job: null,
+    result: null,
+    reload: false,
+  };
 
   const errorHost = el('div');
+  const progressHost = el('div', { 'aria-live': 'polite' });
   const summaryHost = el('div');
   const actionsHost = el('div', { className: 'row-actions' });
 
   const setErr = (err) => {
     clearNode(errorHost);
     if (!err) return;
-    errorHost.appendChild(
-      renderBanner({ type: 'error', text: err instanceof ApiError ? err.message : String(err) }),
-    );
+    errorHost.appendChild(messageBanner('error', err instanceof ApiError ? err.message : String(err)));
   };
 
-  async function postUpdateAction(path, body = {}) {
-    setErr(null);
-    const id = randomUpdateId();
-    try {
-      const res = await api.post(path, body, {
-        headers: { 'X-Formalys-Update-Id': id },
-      });
-      notify('info', res?.state || res?.status
-        ? `${t('ui.settings.updates.status')}: ${res.state || res.status}`
-        : t('ui.common.confirm'));
-      await load();
-    } catch (err) {
-      setErr(err);
+  const isBusy = () => live.following || isActiveJob(statusData?.job);
+
+  function renderProgress() {
+    clearNode(progressHost);
+    if (live.following) {
+      progressHost.appendChild(messageBanner('info', t(phaseKey(live.job))));
+      if (live.restarting) {
+        progressHost.appendChild(messageBanner('info', t('ui.settings.updates.restarting')));
+      }
+    } else if (live.result?.kind === 'timeout') {
+      progressHost.appendChild(messageBanner('info', t('ui.settings.updates.stillRunning')));
+    } else if (live.result?.kind === 'ended') {
+      appendResult(live.result.job);
+    } else if (!live.result && FAILED_STATES.includes(statusData?.job?.state)) {
+      appendResult(statusData.job);
+    }
+    if (live.reload) {
+      progressHost.appendChild(el('div', { className: 'banner banner-success' }, [
+        el('div', { className: 'banner-body', text: t('ui.settings.updates.restartedReload') }),
+        el('div', { className: 'banner-actions' }, [
+          el('button', {
+            type: 'button',
+            className: 'btn btn-sm',
+            'data-testid': 'btn-updates-reload',
+            text: t('ui.settings.updates.reloadBtn'),
+            onClick: () => window.location.reload(),
+          }),
+        ]),
+      ]));
+    }
+  }
+
+  function appendResult(job) {
+    if (job?.state === 'succeeded') {
+      progressHost.appendChild(messageBanner('success', t('ui.settings.updates.finished')));
+    } else if (FAILED_STATES.includes(job?.state)) {
+      progressHost.appendChild(messageBanner('error', t(errorKey(job.error)), job.error || ''));
     }
   }
 
@@ -93,7 +253,8 @@ export function mountUpdatesSection(container, { notify }) {
     clearNode(summaryHost);
     clearNode(actionsHost);
 
-    const { staged, current, previous, latest, phase } = normalizeUpdateStatus(statusData);
+    const { staged, current, previous, latest } = normalizeUpdateStatus(statusData);
+    const busy = isBusy();
     const eligibleStaged = staged.filter((s) => s.eligible);
 
     summaryHost.appendChild(
@@ -103,9 +264,9 @@ export function mountUpdatesSection(container, { notify }) {
         el('dt', { text: t('ui.settings.updates.previousVersion') }),
         el('dd', { className: 'mono', text: previous ? previous.version : t('ui.common.none') }),
         el('dt', { text: t('ui.settings.updates.latestVersion') }),
-        el('dd', { className: 'mono', text: latest || '—' }),
+        el('dd', { 'data-testid': 'updates-latest' }, latestContent(current, latest)),
         el('dt', { text: t('ui.settings.updates.status') }),
-        el('dd', { text: String(phase) }),
+        el('dd', { 'data-testid': 'updates-status', text: t(statusKey(statusData?.job ?? statusData?.last_switch)) }),
         el('dt', { text: t('ui.settings.updates.stagedVersion') }),
         el('dd', { className: 'mono', text: staged.length ? staged.map((s) => s.version).join(', ') : t('ui.common.none') }),
       ]),
@@ -115,7 +276,7 @@ export function mountUpdatesSection(container, { notify }) {
       className: 'header-select',
       'aria-label': t('ui.settings.updates.stagedVersion'),
       'data-testid': 'updates-staged-select',
-      disabled: staged.length === 0,
+      disabled: busy || staged.length === 0,
     }, staged.length
       ? staged.map((s) => el('option', {
           value: s.version,
@@ -132,15 +293,10 @@ export function mountUpdatesSection(container, { notify }) {
       onChange: async () => {
         const file = uploadInput.files?.[0];
         if (!file) return;
-        setErr(null);
         try {
-          await api.postBinary('/api/updates/upload', file, {
-            'X-Formalys-Update-Id': randomUpdateId(),
-          });
-          notify('success', t('ui.settings.updates.uploadBtn'));
-          await load();
-        } catch (err) {
-          setErr(err);
+          await startJob((id) => api.postBinary('/api/updates/upload', file, {
+            'X-Formalys-Update-Id': id,
+          }));
         } finally {
           uploadInput.value = '';
         }
@@ -151,25 +307,27 @@ export function mountUpdatesSection(container, { notify }) {
       el('button', {
         type: 'button',
         className: 'btn btn-sm',
+        disabled: busy,
         'data-testid': 'btn-updates-check',
         text: t('ui.settings.updates.checkBtn'),
-        onClick: () => postUpdateAction('/api/updates/check', {}),
+        onClick: () => startJob(postTo('/api/updates/check', {})),
       }),
     );
     actionsHost.appendChild(
       el('button', {
         type: 'button',
         className: 'btn btn-sm',
-        disabled: !latest,
+        disabled: busy || !latest,
         'data-testid': 'btn-updates-fetch',
         text: t('ui.settings.updates.fetchBtn'),
-        onClick: () => postUpdateAction('/api/updates/fetch', { version: latest }),
+        onClick: () => startJob(postTo('/api/updates/fetch', { version: latest })),
       }),
     );
     actionsHost.appendChild(
       el('button', {
         type: 'button',
         className: 'btn btn-sm',
+        disabled: busy,
         text: t('ui.settings.updates.uploadBtn'),
         onClick: () => uploadInput.click(),
       }),
@@ -181,7 +339,7 @@ export function mountUpdatesSection(container, { notify }) {
       el('button', {
         type: 'button',
         className: 'btn btn-primary btn-sm',
-        disabled: !canApply,
+        disabled: busy || !canApply,
         'data-testid': 'btn-updates-apply',
         text: t('ui.settings.updates.applyBtn'),
         onClick: async () => {
@@ -195,7 +353,7 @@ export function mountUpdatesSection(container, { notify }) {
             cancelLabel: t('ui.common.cancel'),
           });
           if (!ok) return;
-          await postUpdateAction('/api/updates/apply', buildUpdateSwitchPayload(entry.version, current));
+          await startJob(postTo('/api/updates/apply', buildUpdateSwitchPayload(entry.version, current)));
         },
       }),
     );
@@ -204,7 +362,7 @@ export function mountUpdatesSection(container, { notify }) {
       el('button', {
         type: 'button',
         className: 'btn btn-danger btn-sm',
-        disabled: !canRollback,
+        disabled: busy || !canRollback,
         'data-testid': 'btn-updates-rollback',
         text: t('ui.settings.updates.rollbackBtn'),
         onClick: async () => {
@@ -217,21 +375,88 @@ export function mountUpdatesSection(container, { notify }) {
             danger: true,
           });
           if (!ok) return;
-          await postUpdateAction('/api/updates/rollback', buildUpdateSwitchPayload(previous.version, current));
+          await startJob(postTo('/api/updates/rollback', buildUpdateSwitchPayload(previous.version, current)));
         },
       }),
     );
   }
 
-  async function load() {
+  function render() {
+    renderStatus();
+    renderProgress();
+  }
+
+  function postTo(path, body) {
+    return (id) => api.post(path, body, { headers: { 'X-Formalys-Update-Id': id } });
+  }
+
+  function follow(id, startVersion) {
+    const token = ++live.token;
+    const stopped = () => cancelled || token !== live.token;
+    Object.assign(live, { following: true, restarting: false, job: null, result: null, reload: false });
+    render();
+    followUpdateJob({
+      id,
+      isStopped: stopped,
+      onRestarting: () => {
+        if (live.restarting) return;
+        live.restarting = true;
+        renderProgress();
+      },
+      onStatus: (data) => {
+        const same = !live.restarting && JSON.stringify(data) === JSON.stringify(statusData);
+        // An unchanged answer must not redraw: it would move focus and repeat the announcement.
+        if (same && live.job) return;
+        statusData = data;
+        live.restarting = false;
+        live.job = data?.job ?? null;
+        live.reload = Boolean(startVersion && data?.current && data.current !== startVersion);
+        render();
+      },
+    }).then((outcome) => {
+      if (stopped()) return;
+      live.following = false;
+      live.restarting = false;
+      live.result = outcome === 'timeout' ? { kind: 'timeout' } : { kind: 'ended', job: live.job };
+      render();
+    }, (err) => {
+      if (stopped()) return;
+      live.following = false;
+      live.restarting = false;
+      setErr(err);
+      render();
+    });
+  }
+
+  async function startJob(send) {
     setErr(null);
+    const id = randomUpdateId();
+    const startVersion = statusData?.current || '';
+    try {
+      await send(id);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setErr(err);
+        return;
+      }
+      // The service may restart while the request is sent. Follow the job anyway.
+    }
+    follow(id, startVersion);
+  }
+
+  async function load() {
+    live.token++;
+    Object.assign(live, { following: false, restarting: false, job: null, result: null, reload: false });
+    setErr(null);
+    clearNode(progressHost);
     clearNode(summaryHost);
     clearNode(actionsHost);
     summaryHost.appendChild(el('p', { className: 'muted-text', text: t('ui.common.loading') }));
     try {
       statusData = await api.get('/api/updates');
       if (cancelled) return;
-      renderStatus();
+      render();
+      if (isActiveJob(statusData?.job)) follow(statusData.job.id, statusData.current || '');
     } catch (err) {
       if (cancelled) return;
       statusData = null;
@@ -260,7 +485,7 @@ export function mountUpdatesSection(container, { notify }) {
           renderBanner({ type: 'info', text: t('ui.settings.updates.ownerOnlyDesc') }),
         );
       } else {
-        renderStatus();
+        render();
         setErr(err);
       }
     }
@@ -276,6 +501,7 @@ export function mountUpdatesSection(container, { notify }) {
         el('button', { type: 'button', className: 'btn btn-sm', text: t('ui.common.refresh'), onClick: load }),
       ]),
       errorHost,
+      progressHost,
       summaryHost,
       actionsHost,
     ]),
@@ -294,5 +520,8 @@ export function mountUpdatesSection(container, { notify }) {
   );
 
   void load();
-  return () => { cancelled = true; };
+  return () => {
+    cancelled = true;
+    live.token++;
+  };
 }

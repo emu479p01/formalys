@@ -132,7 +132,7 @@ export function canAccessSettingsSection(user, meta, section) {
   const secAdmin = Boolean(user?.capabilities?.securityAdmin || meta?.capabilities?.securityAdmin);
   const maint = Boolean(user?.capabilities?.maintenance || meta?.capabilities?.maintenance);
   if (section === 'updates' || section === 'instance') return maint || secAdmin;
-  if (section === 'mail' || section === 'data') return false;
+  if (section === 'mail' || section === 'data' || section === 'ai') return false;
   if (section === 'users' || section === 'invites' || section === 'roles' || section === 'sign-in' || section === 'applications') {
     return secAdmin;
   }
@@ -284,6 +284,7 @@ export function buildBreadcrumbs(route, state) {
       applications: 'ui.settings.tabApplications',
       instance: 'ui.settings.tabInstance',
       updates: 'ui.settings.tabUpdates',
+      ai: 'ui.settings.tabAi',
     };
     const key = tabMap[route.params.section];
     if (key) crumbs.push({ label: t(key), href: null });
