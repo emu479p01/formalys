@@ -3692,6 +3692,25 @@ def is_blob_path(parts):
     return len(parts) == 2 and HEX64_RE.fullmatch(parts[1]) is not None and parts[0] == parts[1][:2]
 
 
+def pin_tree(work):
+    """The digest of the prepared database and of every staged file, by path."""
+    pins = {}
+
+    def walk(parts):
+        path = os.path.join(work, *parts)
+        info = os.lstat(path)
+        if stat.S_ISDIR(info.st_mode):
+            for name in os.listdir(path):
+                walk(parts + [name])
+        elif stat.S_ISREG(info.st_mode):
+            pins["/".join(parts)] = sha256_file(path)
+        else:
+            raise ProtocolError("backup_invalid")
+
+    walk([])
+    return pins
+
+
 def restore_plan(st, work):
     """The prepared files that are to be added to the instance.
 
@@ -3759,7 +3778,9 @@ def add_restore_files(st, plan):
         fsync_dir(path)
 
 
-def swap_database(st, source):
+def swap_database(st, source, expect_sha):
+    if sha256_file(source) != expect_sha:
+        raise ProtocolError("backup_invalid")
     read_db_info(source, st.instance, st.env, st.origin)
     os.chmod(source, 0o600)
     fsync_path(source)
@@ -3807,7 +3828,7 @@ def create_safety_backup(st, fd, work):
         raise ProtocolError("storage")
 
 
-def execute_restore(st, current, work, lease_fd, log_fd, update_socket, on_child):
+def execute_restore(st, current, work, database_sha, lease_fd, log_fd, update_socket, on_child):
     """Apply a prepared copy while the server is stopped and pending is published."""
     pending = current["pending"]
     txid, version = pending["txid"], pending["from"]
@@ -3815,7 +3836,7 @@ def execute_restore(st, current, work, lease_fd, log_fd, update_socket, on_child
     try:
         add_restore_files(st, restore_plan(st, work))
         maybe_test_crash(st, "restore-files")
-        swap_database(st, os.path.join(work, "web.db"))
+        swap_database(st, os.path.join(work, "web.db"), database_sha)
         maybe_test_crash(st, "restore-swapped")
         proc, wfd, ok = run_candidate(st, version, lease_fd, log_fd, False, update_socket)
         if on_child:
@@ -3911,6 +3932,7 @@ def run_restore_job(sup, conn, req):
             # Refuse what can be seen now, before the server is stopped.
             read_db_info(os.path.join(work, "web.db"), st.instance, st.env, st.origin)
             restore_plan(st, work)
+            pins = pin_tree(work)
             require_disk(st, live_data_size(st) + BACKUP_RESERVE + snapshot_need(st))
             maybe_test_crash(st, "restore-prepared")
             phase("stopping")
@@ -3922,6 +3944,9 @@ def run_restore_job(sup, conn, req):
             # the last check; nothing below depends on the account.
             grant_fd = acquire_grant_lock(st)
             require_grant(st, conn, job_id, account_id)
+            # Only what was prepared while the server ran may reach the instance.
+            if pin_tree(work) != pins:
+                raise ProtocolError("backup_invalid")
             phase("safety_backup")
             saved = create_safety_backup(st, fd, work)
             if backup_set_dir(st, saved) is None:
@@ -3942,7 +3967,7 @@ def run_restore_job(sup, conn, req):
         os.close(grant_fd)
         grant_fd = None
         phase("trial")
-        execute_restore(st, current, work, sup.lease_fd, sup.log_fd, st.update_sock, sup.set_child)
+        execute_restore(st, current, work, pins["web.db"], sup.lease_fd, sup.log_fd, st.update_sock, sup.set_child)
         stopped = False
         outcome = restore_outcome(load_current(st), txid)
         if outcome is None:

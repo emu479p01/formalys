@@ -162,6 +162,14 @@ def serve():
                 actions = json.load(stream)
             os.unlink(path)
             for argv in actions:
+                if argv[0] == "write":
+                    # A change to the prepared copy after it was checked.
+                    for work in os.listdir(os.path.join(state, "restore-work")):
+                        target = os.path.join(state, "restore-work", work, argv[1])
+                        os.makedirs(os.path.dirname(target), exist_ok=True)
+                        with open(target, "ab") as stream:
+                            stream.write(b"changed")
+                    continue
                 subprocess.run(argv, check=True, capture_output=True, timeout=8)
         os._exit(0)
 
@@ -715,6 +723,18 @@ class Restore(unittest.TestCase):
         (self.state / "release").touch()
         self.assertEqual(revoke.wait(timeout=60), 0)
         self.check_outcome("backup", "succeeded", None)
+
+    def test_a_prepared_copy_changed_after_prepare_is_refused(self):
+        self.grant()
+        for path in ("web.db", "archive/documents/Orders/a.json",
+                     str(self.blob(Path(), self.lost)), "files/added-later"):
+            with self.subTest(path=path):
+                self.start()
+                self.on_stop(["write", path])
+                self.run_restore()
+                self.check_outcome("live", "failed", "backup_invalid")
+                self.assertEqual(self.backup_names(), [NAME])
+                self.assertFalse((self.state / "archive").exists(), "a staged file reached the instance")
 
     def test_names_that_are_not_backup_sets(self):
         self.grant()
