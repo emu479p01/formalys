@@ -35,7 +35,7 @@ pub struct Caller {
 
 /// Opaque proof of the authenticated session for work that outlives a request's
 /// initial authorization. This contains only the digest of the session token.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct SessionBinding(Vec<u8>);
 
 impl SessionBinding {

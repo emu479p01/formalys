@@ -804,7 +804,7 @@ fn ensure_backups_dir(state_dir: &Path) -> Outcome<PathBuf> {
 }
 
 /// Removes what a crashed or killed job left behind. Call only as the one job.
-fn remove_stale(dir: &Path) {
+fn remove_stale_in(dir: &Path) {
     let Ok(listing) = fs::read_dir(dir) else {
         return;
     };
@@ -815,6 +815,11 @@ fn remove_stale(dir: &Path) {
             let _ = fs::remove_dir_all(entry.path());
         }
     }
+}
+
+/// Clears the leftovers of an earlier job, at the start of the next one.
+pub fn remove_stale(state_dir: &Path) {
+    remove_stale_in(&backups_dir(state_dir));
 }
 
 /// A name that is not in use, from the current time.
@@ -897,7 +902,7 @@ pub fn create(
         return Err(Failure::Storage);
     }
     let dir = ensure_backups_dir(state_dir)?;
-    remove_stale(&dir);
+    remove_stale_in(&dir);
     let identity = state_identity(state_dir)?;
     let key_id = state_key_id(state_dir)?;
     check_space(state_dir)?;
@@ -1196,6 +1201,148 @@ pub fn prepare(state_dir: &Path, name: &str, out: &Path, account: i64) -> Outcom
         }
     }
     result
+}
+
+// ---------------------------------------------------------------- archive download
+
+const BLOCK: usize = 512;
+/// The largest size the 11 octal digits of a header hold.
+const MAX_HEADER_SIZE: u64 = 0o77_777_777_777;
+
+fn octal(field: &mut [u8], value: u64) {
+    let digits = field.len() - 1;
+    let text = format!("{value:0digits$o}");
+    field[..digits].copy_from_slice(&text.as_bytes()[text.len() - digits..]);
+}
+
+/// The `prefix` and `name` fields of a ustar header, when the path fits them.
+fn split_path(path: &str) -> Option<(&str, &str)> {
+    if path.len() <= 100 {
+        return Some(("", path));
+    }
+    path.match_indices('/')
+        .map(|(at, _)| (&path[..at], &path[at + 1..]))
+        .find(|(prefix, name)| prefix.len() <= 155 && name.len() <= 100 && !name.is_empty())
+}
+
+fn header(path: &str, kind: u8, size: u64, meta: &Metadata, mtime: i64) -> [u8; BLOCK] {
+    let mut block = [0u8; BLOCK];
+    let (prefix, name) = split_path(path).unwrap_or_else(|| {
+        // The real path is in the extended header before this one.
+        let mut end = 100.min(path.len());
+        while !path.is_char_boundary(end) {
+            end -= 1;
+        }
+        ("", &path[..end])
+    });
+    block[..name.len()].copy_from_slice(name.as_bytes());
+    let id = |value: u32| u64::from(value).min(0o777_7777);
+    octal(
+        &mut block[100..108],
+        if kind == b'5' { 0o700 } else { 0o600 },
+    );
+    octal(&mut block[108..116], id(meta.uid()));
+    octal(&mut block[116..124], id(meta.gid()));
+    octal(&mut block[124..136], size.min(MAX_HEADER_SIZE));
+    octal(&mut block[136..148], u64::try_from(mtime).unwrap_or(0));
+    block[148..156].fill(b' ');
+    block[156] = kind;
+    block[257..263].copy_from_slice(b"ustar\0");
+    block[263..265].copy_from_slice(b"00");
+    block[345..345 + prefix.len()].copy_from_slice(prefix.as_bytes());
+    let sum: u64 = block.iter().map(|byte| u64::from(*byte)).sum();
+    octal(&mut block[148..155], sum);
+    block
+}
+
+/// One pax record: its own length in decimal, the key and the value.
+fn pax_record(key: &str, value: &str) -> String {
+    let rest = format!(" {key}={value}\n");
+    let mut length = rest.len() + 1;
+    while length != rest.len() + length.to_string().len() {
+        length = rest.len() + length.to_string().len();
+    }
+    format!("{length}{rest}")
+}
+
+fn pad(out: &mut dyn Write, size: u64) -> std::io::Result<()> {
+    let tail = (size % BLOCK as u64) as usize;
+    if tail != 0 {
+        out.write_all(&[0; BLOCK][tail..])?;
+    }
+    Ok(())
+}
+
+fn member(
+    out: &mut dyn Write,
+    path: &str,
+    kind: u8,
+    size: u64,
+    meta: &Metadata,
+    mtime: i64,
+) -> std::io::Result<()> {
+    let mut extended = String::new();
+    if split_path(path).is_none() {
+        extended.push_str(&pax_record("path", path));
+    }
+    if size > MAX_HEADER_SIZE {
+        extended.push_str(&pax_record("size", &size.to_string()));
+    }
+    if !extended.is_empty() {
+        let length = extended.len() as u64;
+        out.write_all(&header("PaxHeader", b'x', length, meta, mtime))?;
+        out.write_all(extended.as_bytes())?;
+        pad(out, length)?;
+    }
+    out.write_all(&header(path, kind, size, meta, mtime))
+}
+
+/// Writes the set as `NAME/...` in ustar with pax where a path or size needs it, keeping
+/// the private modes so the extracted directory is a set again.
+pub fn write_tar(set: &Path, name: &str, out: &mut dyn Write) -> std::io::Result<()> {
+    let failed = |_: Failure| std::io::Error::other("the backup set cannot be read");
+    let mtime = created_at(name).unwrap_or(0);
+    let listed = entries(set).map_err(failed)?;
+    member(
+        out,
+        &format!("{name}/"),
+        b'5',
+        0,
+        &fs::symlink_metadata(set)?,
+        mtime,
+    )?;
+    for entry in listed {
+        let source = set.join(&entry.path);
+        if entry.dir {
+            let meta = fs::symlink_metadata(&source)?;
+            member(
+                out,
+                &format!("{name}/{}/", entry.path),
+                b'5',
+                0,
+                &meta,
+                mtime,
+            )?;
+            continue;
+        }
+        let file = open_set_file(&source).map_err(failed)?;
+        let meta = file.metadata()?;
+        let size = meta.len();
+        member(
+            out,
+            &format!("{name}/{}", entry.path),
+            b'0',
+            size,
+            &meta,
+            mtime,
+        )?;
+        if std::io::copy(&mut file.take(size), out)? != size {
+            return Err(std::io::Error::other("a backup file changed"));
+        }
+        pad(out, size)?;
+    }
+    out.write_all(&[0; BLOCK * 2])?;
+    out.flush()
 }
 
 // ---------------------------------------------------------------- command line

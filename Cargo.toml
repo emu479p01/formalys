@@ -20,6 +20,7 @@ ryu-js = "1.0.4"
 indexmap = { version = "2", features = ["serde"] }
 sha2 = "0.10"
 argon2 = "0.5"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 jsonwebtoken = "9"
 base64 = "0.22"
 url = "2"
