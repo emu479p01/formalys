@@ -226,8 +226,9 @@ docker compose pull formalys
 docker compose up -d --no-build --wait formalys
 ```
 
-If the running version is older than 1.1.1, use the newest image instead. The
-new image does not change the selected version by itself, so apply it too:
+If the running version is older than 1.1.1, use the newest release instead: set
+`FORMALYS_IMAGE=ghcr.io/emu479p01/formalys:vVERSION`. The new image does not
+change the selected version by itself, so apply the same `VERSION` too:
 
 ```bash
 docker compose pull formalys
@@ -237,7 +238,8 @@ docker compose up -d --no-build --wait formalys
 ```
 
 From 1.2.1, the Updates page shows these commands when the certificates are
-missing. The reason for each failed download is in `log/update.log`:
+missing. With an image of 1.2.1 or later, the update log holds the reason for
+each failed download:
 
 ```bash
 docker compose exec formalys tail -n 20 /data/home/log/update.log

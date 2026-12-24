@@ -145,12 +145,15 @@ const CA_FILES: [&str; 5] = [
 ];
 
 fn has_ca_certificates() -> bool {
-    ["CURL_CA_BUNDLE", "SSL_CERT_FILE", "SSL_CERT_DIR"]
+    let filled = |path: &std::path::Path| std::fs::metadata(path).is_ok_and(|m| m.len() > 0);
+    // curl reads these variables too, and uses them instead of the usual places.
+    if let Some(path) = ["CURL_CA_BUNDLE", "SSL_CERT_FILE"]
         .iter()
-        .any(|name| std::env::var_os(name).is_some())
-        || CA_FILES
-            .iter()
-            .any(|path| std::fs::metadata(path).is_ok_and(|m| m.len() > 0))
+        .find_map(std::env::var_os)
+    {
+        return filled(path.as_ref());
+    }
+    std::env::var_os("SSL_CERT_DIR").is_some() || CA_FILES.iter().any(|path| filled(path.as_ref()))
 }
 
 /// The runner belongs to the image or kit, which a browser update does not replace. A runner

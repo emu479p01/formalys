@@ -298,6 +298,27 @@ with tarfile.open(sys.argv[1],'r:gz') as t:
 PY
 )
 
+# A server without CA certificates: only the call to GitHub fails, as curl does there.
+mkdir "$work/no-ca"
+cat >"$work/no-ca/curl" <<SH
+#!/bin/sh
+case "\$*" in
+  *api.github.com*) echo "curl: (77) error setting certificate file" >&2; exit 77 ;;
+esac
+exec "$(command -v curl)" "\$@"
+SH
+chmod 700 "$work/no-ca/curl"
+"$pkg/formalys-home" stop >/dev/null
+PATH="$work/no-ca:$PATH" "$pkg/formalys-home" start >/dev/null
+[[ $(browser_login) == 200 ]] || p2_die "browser sign-in without CA certificates failed"
+id=$(new_update_id)
+browser_post check "$id" -H 'Content-Type: application/json' --data '{}'
+if wait_job "$id" 2>/dev/null; then p2_die "a check without CA certificates succeeded"; fi
+grep -Eq '"error": ?"certificates"' "$work/job.json" || p2_die "the missing certificates are not named"
+grep -q "job $id failed: certificates: .*curl exit 77" "$FORMALYS_HOME/log/update.log" \
+  || p2_die "the update log does not keep the reason"
+p2_pass "a check without CA certificates names them and logs the reason"
+
 export FORMALYS_TEST_RELEASE_DIR="$work/remote-release"
 mkdir "$FORMALYS_TEST_RELEASE_DIR"
 tar -xzf "$bundle" -C "$FORMALYS_TEST_RELEASE_DIR"
