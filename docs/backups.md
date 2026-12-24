@@ -74,6 +74,8 @@ Because files are added before the database is swapped, a restore that went back
 
 If the trial fails to pass its health check, or if the process is interrupted at any point before commit, the runner restores the database snapshot and restarts the previous state cleanly. Either the old database or the restored one runs, never a mix.
 
+While a restore takes its safety backup, `update-operator grant` and `revoke` wait until it has finished.
+
 ## Move to another machine
 
 Moving an instance to another machine is done on the command line so the encryption keys stay separate from the backup archive:
@@ -84,3 +86,5 @@ Moving an instance to another machine is done on the command line so the encrypt
 4. On the new machine, unpack the archive with `tar -xpf`, import the keys with `key-import`, and run `restore`.
 
 For the exact commands, see the [Home kit guide](../deploy/home/README.md#back-up-and-restore) or the [Compose kit guide](../deploy/compose/README.md#back-up-and-recover).
+
+`key-import` and `restore` leave an empty lock file whose name ends in `.restore-lock` beside the new state directory. It holds no data.
