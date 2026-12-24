@@ -245,6 +245,17 @@ async fn upload(
     Ok((StatusCode::ACCEPTED, Json(receipt)).into_response())
 }
 
+/// The runner's status, for other pages that need to know what it can do.
+pub(crate) async fn runner_status(account_id: i64) -> ApiResult<Value> {
+    let call = Call::new(
+        Operation::Status,
+        status_id()?,
+        account_id,
+        json!({"id": null}),
+    );
+    client()?.control(&call).await
+}
+
 fn client() -> ApiResult<Client> {
     Client::from_env().map_err(|_| {
         ApiError::new(

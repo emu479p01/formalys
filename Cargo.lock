@@ -959,6 +959,7 @@ dependencies = [
  "formalys",
  "formalys-js",
  "formalys-report",
+ "futures-util",
  "getrandom 0.3.4",
  "indexmap",
  "jsonschema",

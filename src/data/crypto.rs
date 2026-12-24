@@ -136,6 +136,13 @@ impl FieldEncryption {
     }
 }
 
+/// The id of the key file on disk. Never creates a key.
+pub(crate) fn existing_key_id(state_dir: &Path) -> Option<String> {
+    read_key_file(&key_path(state_dir))
+        .ok()
+        .map(|key| derive_key_id(&key))
+}
+
 fn recorded_key_id(db: &Connection) -> Result<Option<String>, String> {
     db.query_row(
         "SELECT key_id FROM FW_EncryptionKey WHERE id=1",

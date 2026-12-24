@@ -379,8 +379,29 @@ const ROUTES: &[RouteDecl] = &[
         AccessClass::Owner,
     ),
     pending("GET", "/api/system/info", AccessClass::Owner),
-    pending("GET", "/api/system/backup/export", AccessClass::Owner),
-    pending("POST", "/api/system/backup/restore", AccessClass::Owner),
+    built("GET", "/api/system/backups", AccessClass::Owner),
+    built("POST", "/api/system/backups", AccessClass::Owner),
+    built(
+        "POST",
+        "/api/system/backups/{name}/verify",
+        AccessClass::Owner,
+    ),
+    built(
+        "GET",
+        "/api/system/backups/{name}/preview",
+        AccessClass::Owner,
+    ),
+    built("DELETE", "/api/system/backups/{name}", AccessClass::Owner),
+    built(
+        "POST",
+        "/api/system/backups/{name}/download-ticket",
+        AccessClass::Owner,
+    ),
+    built(
+        "GET",
+        "/api/system/backups/{name}/download",
+        AccessClass::Owner,
+    ),
     built("GET", "/api/system/app-data", AccessClass::Owner),
     built(
         "GET",
@@ -512,17 +533,6 @@ const ROUTES: &[RouteDecl] = &[
     pending("GET", "/api/system/update/latest", AccessClass::Owner),
     pending("GET", "/api/system/update/status", AccessClass::Owner),
     pending("POST", "/api/system/update", AccessClass::Owner),
-    pending("POST", "/api/system/backup/validate", AccessClass::Owner),
-    pending(
-        "POST",
-        "/api/system/backup/restore/preview",
-        AccessClass::Owner,
-    ),
-    pending(
-        "GET",
-        "/api/system/backup/restore/status",
-        AccessClass::Owner,
-    ),
     built(
         "GET",
         "/api/system/data-validation-report",
