@@ -11,8 +11,6 @@ use std::time::{Duration, Instant};
 use tower::ServiceExt;
 
 const ORIGIN: &str = "https://forms.example.test";
-/// Rows in the slow-check fixture, large enough that a check takes a visible time.
-const BULK_ROWS: i64 = 150_000;
 
 /// The diagnostic slot is shared by the whole process, so these tests take turns.
 fn gate() -> &'static tokio::sync::Mutex<()> {
@@ -49,6 +47,8 @@ impl Drop for Harness {
     }
 }
 
+/// The app runs on `live.db`; the diagnostic opens `web.db`, a copy. A test can then lock
+/// the file under check without stopping the requests themselves.
 fn harness() -> Harness {
     let dir = std::env::temp_dir().join(format!(
         "formalys-sysinfo-{:032x}",
@@ -56,7 +56,7 @@ fn harness() -> Harness {
     ));
     std::fs::create_dir(&dir).unwrap();
     let db = schema::initialize(
-        &dir.join("web.db"),
+        &dir.join("live.db"),
         schema::Instance {
             name: "test",
             environment: "DEV",
@@ -80,6 +80,7 @@ fn harness() -> Harness {
         },
     )
     .unwrap();
+    std::fs::copy(dir.join("live.db"), dir.join("web.db")).unwrap();
     let app = app::build(AppState::new(
         InstanceInfo {
             name: "test".into(),
@@ -92,15 +93,12 @@ fn harness() -> Harness {
     Harness { dir, app }
 }
 
-/// Adds a table with `BULK_ROWS` rows so one check takes long enough to overlap.
-fn add_bulk_table(dir: &Path) {
+/// Locks the file under check from outside. A check that starts now waits, on any machine, until the
+/// returned connection is dropped (it gives up after its busy timeout of five seconds).
+fn hold_database(dir: &Path) -> rusqlite::Connection {
     let db = rusqlite::Connection::open(dir.join("web.db")).unwrap();
-    db.execute_batch(&format!(
-        "CREATE TABLE BULK_Sample(id INTEGER PRIMARY KEY, payload BLOB);
-         WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < {BULK_ROWS})
-         INSERT INTO BULK_Sample(payload) SELECT randomblob(96) FROM c;"
-    ))
-    .unwrap();
+    db.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    db
 }
 
 async fn get(app: &axum::Router, path: &str, caller: Option<Caller>) -> (StatusCode, String) {
@@ -205,7 +203,7 @@ async fn a_member_and_a_signed_out_caller_are_refused() {
 async fn a_second_check_at_once_is_answered_busy() {
     let _turn = gate().lock().await;
     let h = harness();
-    add_bulk_table(&h.dir);
+    let held = hold_database(&h.dir);
     let first_app = h.app.clone();
     let first = tokio::spawn(async move {
         get(
@@ -221,6 +219,7 @@ async fn a_second_check_at_once_is_answered_busy() {
     let error: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(error["code"], "busy");
     assert_no_path(&body, &h.dir);
+    drop(held);
     let (status, body) = first.await.unwrap();
     assert_eq!(status, StatusCode::OK, "{body}");
     // The slot is free again once the first check has answered.
@@ -232,7 +231,7 @@ async fn a_second_check_at_once_is_answered_busy() {
 async fn another_route_is_answered_while_the_check_runs() {
     let _turn = gate().lock().await;
     let h = harness();
-    add_bulk_table(&h.dir);
+    let held = hold_database(&h.dir);
     let check_app = h.app.clone();
     let check = tokio::spawn(async move {
         get(
@@ -255,6 +254,7 @@ async fn another_route_is_answered_while_the_check_runs() {
         took < Duration::from_secs(2),
         "info waited {took:?} behind the check"
     );
+    drop(held);
     let (status, body) = check.await.unwrap();
     assert_eq!(status, StatusCode::OK, "{body}");
 }
