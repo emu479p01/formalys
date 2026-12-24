@@ -117,6 +117,8 @@ test('a restore that was lost from sight is unknown unless the database was alre
   for (const phase of [null, 'queued', 'preparing', 'stopping', 'safety_backup', 'snapshot', 'restoring']) {
     assert.equal(restoreOutcome({ error: signedOut, phase, job: running }).kind, 'unknown', phase);
     assert.equal(restoreOutcome({ result: 'timeout', lost: true, phase, job: running }).kind, 'unknown', phase);
+    // Gone and back without the session: the restored database is running.
+    assert.equal(restoreOutcome({ error: signedOut, lost: true, phase, job: running }).kind, 'session_ended', phase);
   }
   for (const phase of ['trial', 'done']) {
     assert.equal(restoreOutcome({ error: signedOut, phase, job: running }).kind, 'session_ended');

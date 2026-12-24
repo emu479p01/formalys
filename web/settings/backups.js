@@ -9,7 +9,7 @@ import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 import { runWithReauth } from './reauth.js';
 import {
-  followUpdateJob, imageCommands, isActiveJob, isPassingFailure, randomUpdateId,
+  UPDATE_POLL, followUpdateJob, imageCommands, isActiveJob, isPassingFailure, randomUpdateId,
 } from './updates.js';
 
 const BACKUP_POLL_MS = 1500;
@@ -80,11 +80,13 @@ export function isRestoreBlocked(preview) {
  * What the page can say when following a restore is over.
  * `result` is what followUpdateJob resolved to, or `error` what it threw; `phase` is the
  * last phase the runner reported and `lost` whether the last request got no answer.
+ * A server that went away and came back without this session runs the restored database:
+ * going back keeps the old database, and with it the session.
  */
 export function restoreOutcome({ result, error, phase, lost, job }) {
   const swapped = DATABASE_SWAPPED_PHASES.includes(phase);
   if (error) {
-    if (error.status === 401) return { kind: swapped ? 'session_ended' : 'unknown' };
+    if (error.status === 401) return { kind: swapped || lost ? 'session_ended' : 'unknown' };
     return { kind: 'unknown' };
   }
   if (result === 'timeout') {
@@ -651,6 +653,8 @@ export function mountBackupsSection(container, { state, onSignedOut, endingSessi
     followUpdateJob({
       id,
       get: (url) => api.get(url, { notifyUnauthorized: false }),
+      // A small instance is back within two seconds: look often enough to see it go.
+      wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms === UPDATE_POLL.fastMs ? 500 : ms)),
       isStopped: stopped,
       onRestarting: () => {
         lost = true;
