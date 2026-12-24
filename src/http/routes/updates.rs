@@ -128,8 +128,43 @@ async fn status(
         caller.account_id,
         json!({"id": receipt}),
     );
-    let value: Value = client()?.control(&call).await?;
+    let mut value: Value = client()?.control(&call).await?;
+    explain_network_failure(&mut value, has_ca_certificates());
+    // The Compose file sets this variable. The page uses it to choose the command it shows.
+    value["compose"] = json!(std::env::var_os("FORMALYS_VOLUME").is_some());
     Ok(Json(value).into_response())
+}
+
+/// Where curl looks for CA certificates on the common Linux distributions.
+const CA_FILES: [&str; 5] = [
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+    "/etc/ssl/ca-bundle.pem",
+    "/etc/ssl/cert.pem",
+];
+
+fn has_ca_certificates() -> bool {
+    let filled = |path: &std::path::Path| std::fs::metadata(path).is_ok_and(|m| m.len() > 0);
+    // curl reads these variables too, and uses them instead of the usual places.
+    if let Some(path) = ["CURL_CA_BUNDLE", "SSL_CERT_FILE"]
+        .iter()
+        .find_map(std::env::var_os)
+    {
+        return filled(path.as_ref());
+    }
+    std::env::var_os("SSL_CERT_DIR").is_some() || CA_FILES.iter().any(|path| filled(path.as_ref()))
+}
+
+/// The runner belongs to the image or kit, which a browser update does not replace. A runner
+/// before 1.2.1 reports every failed download as `network`, so name the missing certificates here.
+fn explain_network_failure(status: &mut Value, has_certificates: bool) {
+    if !has_certificates
+        && let Some(error) = status.pointer_mut("/job/error")
+        && error == "network"
+    {
+        *error = json!("certificates");
+    }
 }
 
 async fn check(State(state): State<AppState>, caller: Caller, req: Request) -> ApiResult<Response> {
@@ -664,4 +699,26 @@ fn unavailable() -> ApiError {
         "unavailable",
         "Updates are not available",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_network_failure_without_ca_certificates_names_the_certificates() {
+        for (error, has_certificates, expected) in [
+            (json!("network"), false, json!("certificates")),
+            (json!("network"), true, json!("network")),
+            (json!("rate_limited"), false, json!("rate_limited")),
+            (json!(null), false, json!(null)),
+        ] {
+            let mut status = json!({"job": {"state": "failed", "error": error}});
+            explain_network_failure(&mut status, has_certificates);
+            assert_eq!(status["job"]["error"], expected);
+        }
+        let mut idle = json!({"job": null});
+        explain_network_failure(&mut idle, false);
+        assert_eq!(idle, json!({"job": null}));
+    }
 }

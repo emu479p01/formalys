@@ -125,6 +125,8 @@ ERROR_CODES = frozenset(
         "unsupported_protocol",
         "storage",
         "network",
+        "certificates",
+        "rate_limited",
         "verification",
         "incompatible",
         "downgrade",
@@ -140,6 +142,8 @@ WORKER_CODES = frozenset(
     (
         "timeout",
         "network",
+        "certificates",
+        "rate_limited",
         "verification",
         "incompatible",
         "downgrade",
@@ -165,8 +169,9 @@ class RunnerError(Exception):
 
 
 class NetworkError(RunnerError):
-    def __init__(self, message):
+    def __init__(self, message, update_code="network"):
         RunnerError.__init__(self, message, 4)
+        self.update_code = update_code
 
 
 class VerifyError(RunnerError):
@@ -615,6 +620,27 @@ def host_allowed(url):
     return host in ALLOWED_HOSTS
 
 
+# curl exit codes: 60 = the server certificate could not be verified,
+# 77 = the CA certificate file is missing or unreadable.
+CURL_CERTIFICATE_EXITS = (60, 77)
+
+
+def curl_failure(returncode, stderr, host):
+    code = "certificates" if returncode in CURL_CERTIFICATE_EXITS else "network"
+    detail = " ".join(stderr.decode("utf-8", "replace").split())[:200]
+    return NetworkError("download failed from %s: curl exit %s %s" % (host, returncode, detail), code)
+
+
+def http_failure(status, headers, host):
+    # GitHub answers 429, or 403 with no requests left, when this address asked too often.
+    spent = re.search(r"(?im)^x-ratelimit-remaining:\s*0\s*$|^retry-after:", headers) is not None
+    limited = status == "429" or (status == "403" and spent)
+    return NetworkError(
+        "download returned HTTP %s from %s" % (status, host),
+        "rate_limited" if limited else "network",
+    )
+
+
 def curl_fetch(url, dest, max_size):
     if not host_allowed(url):
         raise NetworkError("download URL host is not allowed")
@@ -661,7 +687,7 @@ def curl_fetch(url, dest, max_size):
                 stderr=subprocess.PIPE,
             )
             if proc.returncode != 0:
-                raise NetworkError("download failed")
+                raise curl_failure(proc.returncode, proc.stderr, urlparse(current).hostname)
             code = proc.stdout.decode("ascii", "replace").strip()
             headers = read_regular(header_path, MAX_META, "response headers")
             if code in ("301", "302", "303", "307", "308"):
@@ -680,7 +706,9 @@ def curl_fetch(url, dest, max_size):
                     os.remove(body_tmp)
                 continue
             if code != "200":
-                raise NetworkError("download returned HTTP %s" % code)
+                raise http_failure(
+                    code, headers.decode("iso-8859-1", "replace"), urlparse(current).hostname
+                )
             data = read_regular(body_tmp, max_size, "download")
             write_regular(dest, data, 0o600)
             return data
@@ -856,6 +884,13 @@ def log_update(st, message):
     if size > 256 * 1024:
         data = read_regular(st.update_log, 512 * 1024, "update log")
         write_regular(st.update_log, data[-128 * 1024 :], 0o600)
+
+
+def failure_text(exc):
+    """The code of a failed job and the reason behind it, on one line."""
+    cause = exc.__cause__
+    text = str(exc) if cause is None else "%s: %s" % (exc, cause)
+    return " ".join(text.split())[:500]
 
 
 def load_current(st):
@@ -2789,7 +2824,9 @@ def status_payload(st, conn, receipt_id=None):
 
 def map_runner_error(exc):
     text = str(exc).lower()
-    if isinstance(exc, NetworkError) or "download" in text or "network" in text:
+    if isinstance(exc, NetworkError):
+        return exc.update_code
+    if "download" in text or "network" in text:
         return "network"
     if isinstance(exc, VerifyError) or "signature" in text or "digest" in text or "manifest" in text:
         return "verification"
@@ -3383,7 +3420,7 @@ def run_stage_job(sup, conn, req, upload_bytes=None):
             at=utc_now(),
         )
         conn.commit()
-        raise ProtocolError(code)
+        raise ProtocolError(code) from exc
     finally:
         st.quiet = False
         os.close(lock_fd)
@@ -3448,7 +3485,7 @@ def worker_job(sup, req):
             run_stage_job(sup, db, req, None)
     except Exception as exc:
         try:
-            log_update(sup.st, "job %s failed: %s" % (req.get("id"), exc))
+            log_update(sup.st, "job %s failed: %s" % (req.get("id"), failure_text(exc)))
         except Exception:
             pass
     finally:
@@ -3596,7 +3633,7 @@ def _upload_worker(sup, req, blob):
         run_stage_job(sup, db, req, blob)
     except Exception as exc:
         try:
-            log_update(sup.st, "upload job %s failed: %s" % (req.get("id"), exc))
+            log_update(sup.st, "upload job %s failed: %s" % (req.get("id"), failure_text(exc)))
         except Exception:
             pass
     finally:
