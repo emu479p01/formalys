@@ -147,10 +147,11 @@ import json, shutil, sys
 from pathlib import Path
 root = Path(sys.argv[1])
 shutil.rmtree(root / "archive")
+shutil.rmtree(root / "fonts")
 manifest = json.loads((root / "manifest.json").read_text())
 manifest["format"] = 1
 del manifest["field_key_id"]
-manifest["files"] = [e for e in manifest["files"] if not e["path"].startswith("archive/")]
+manifest["files"] = [e for e in manifest["files"] if not e["path"].startswith(("archive/", "fonts/"))]
 (root / "manifest.json").write_text(json.dumps(manifest, separators=(",", ":"), sort_keys=True) + "\n")
 PY
 }
@@ -230,13 +231,24 @@ with open(sys.argv[2], "rb") as note:
     db.execute("INSERT INTO recovery_test_orders VALUES (1, ?)", (note.read(),))
 db.execute("INSERT INTO recovery_test_history VALUES (1, 'order placed')")
 db.execute("UPDATE FW_AuthConfig SET oidc_enabled=1, oidc_issuer='https://idp.example.test', oidc_client_id='formalys-test'")
+# An installed font, stored the way the server stores one (installing needs the internet).
+import hashlib, json, os
+font = b"recovery test font"
+digest = hashlib.sha256(font).hexdigest()
+fonts = os.path.join(os.path.dirname(sys.argv[1]), "fonts")
+os.mkdir(fonts, 0o700)
+with os.fdopen(os.open(os.path.join(fonts, digest + ".ttf"), os.O_WRONLY | os.O_CREAT, 0o600), "wb") as stream:
+    stream.write(font)
+db.execute("INSERT INTO FW_Font(family, json) VALUES('Test', ?)", (json.dumps({"variants": {"regular": digest}}),))
 db.commit()
 PY
+font_file=$(basename -- "$FORMALYS_HOME"/fonts/*.ttf)
 live_before=$(sha256sum "$FORMALYS_HOME/web.db")
 "$pkg/formalys-home" backup >"$work/backup.out"
 backup=$(awk '/^backup:/{print $2}' "$work/backup.out")
 name=$(basename -- "$backup")
 [[ -f $backup/files/note-test ]] || p2_die "backup omitted files/"
+[[ -f $backup/fonts/$font_file ]] || p2_die "backup omitted fonts/"
 [[ ! -e $backup/encryption.key ]] || p2_die "backup contained the encryption key"
 grep -q provider_secret_files "$backup/manifest.json" || p2_die "manifest omitted provider secret exclusion"
 [[ ! -e $backup/oidc-secret ]] || p2_die "backup contained a provider secret file"
@@ -396,6 +408,8 @@ make_format1 "$FORMALYS_HOME/backups/$legacy_name"
 "$pkg/formalys-home" verify-backup "$legacy_name" >"$work/legacy.out" 2>&1 || p2_die "a format 1 set was refused"
 grep -q 'WARNING: THIS BACKUP DOES NOT INCLUDE THE ARCHIVE' "$work/legacy.out" \
   || p2_die "a format 1 set with archived documents gave no warning"
+grep -q 'WARNING: THIS BACKUP DOES NOT INCLUDE THE INSTALLED FONTS' "$work/legacy.out" \
+  || p2_die "a format 1 set with installed fonts gave no warning"
 "$pkg/formalys-home" recover "$legacy_name" >"$work/legacy.out" 2>&1 || p2_die "a format 1 set was not recovered"
 grep -q '"format":1' "$FORMALYS_HOME/recovered/$legacy_name/manifest.json" \
   || p2_die "recover relabelled a format 1 set"
@@ -558,6 +572,7 @@ fi
 [[ $(stat -c '%a' "$machine_b/files/note-test") == 600 ]] || p2_die "restored attachment is not private"
 [[ $(stat -c '%a' "$machine_b/web.db") == 600 ]] || p2_die "restored DB is not private"
 [[ $(cat "$machine_b/files/note-test") == payload-test ]] || p2_die "restored attachment differs"
+cmp -s "$source_state/fonts/$font_file" "$machine_b/fonts/$font_file" || p2_die "restored font differs"
 # Modes of the key, key ID, config and TLS key, and of the directories that hold them,
 # on the source and on the restored machine.
 for file_path in encryption.key encryption.key-id config tls/server.key; do

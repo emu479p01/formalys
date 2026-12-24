@@ -48,7 +48,7 @@ def copy_data(source, dest):
     src.backup(dst)
     src.close()
     dst.close()
-    for top in ("files", "archive"):
+    for top in ("files", "archive", "fonts"):
         if os.path.isdir(os.path.join(source, top)):
             shutil.copytree(os.path.join(source, top), os.path.join(dest, top))
 
@@ -229,6 +229,10 @@ class Restore(unittest.TestCase):
             private_write(self.blob(backup, data), data)
         private_write(self.blob(backup / "archive" / "blobs", self.lost, ""), self.lost)
         private_write(backup / "archive/documents/Orders/a.json", self.archived)
+        self.font, self.damaged_font = b"installed font", b"font damaged on disk"
+        for data in (self.font, self.damaged_font):
+            private_write(self.font_file(backup, data), data)
+        private_write(self.font_file(self.state, self.damaged_font), b"garbage")
         self.backup = backup
         self.releases_before = None
 
@@ -252,6 +256,10 @@ class Restore(unittest.TestCase):
     def blob(root, data, top="files"):
         digest = sha(data)
         return root / top / digest[:2] / digest
+
+    @staticmethod
+    def font_file(root, data):
+        return root / "fonts" / (sha(data) + ".ttf")
 
     def marker(self):
         with contextlib.closing(sqlite3.connect("file:%s?mode=ro" % (self.state / "web.db"), uri=True)) as db:
@@ -415,6 +423,8 @@ class Restore(unittest.TestCase):
             self.assertEqual(self.blob(self.state, data).read_bytes(), data)
         self.assertEqual(self.blob(self.state / "archive/blobs", self.lost, "").read_bytes(), self.lost)
         self.assertEqual((self.state / "archive/documents/Orders/a.json").read_bytes(), self.archived)
+        for data in (self.font, self.damaged_font):
+            self.assertEqual(self.font_file(self.state, data).read_bytes(), data)
 
         safety = job["safety_backup"]
         self.assertEqual(self.backup_names(), [NAME, safety])

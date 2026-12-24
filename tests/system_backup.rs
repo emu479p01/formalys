@@ -403,6 +403,79 @@ fn a_missing_archive_document_fails() {
     assert_eq!(make(&state.dir), Err(Failure::Incomplete));
 }
 
+/// An installed font as the server stores it: a row naming files by their digest.
+fn add_font(db: &Connection, dir: &Path) -> String {
+    let digest = sha(b"font");
+    write(&dir.join("fonts").join(format!("{digest}.ttf")), b"font");
+    db.execute(
+        "INSERT INTO FW_Font(family, json) VALUES('Test', ?1)",
+        [json!({"variants": {"regular": digest}}).to_string()],
+    )
+    .unwrap();
+    digest
+}
+
+#[test]
+fn a_set_holds_the_fonts_and_warns_when_an_old_one_cannot() {
+    let state = state();
+    let digest = add_font(&db(&state.dir), &state.dir);
+    let font = format!("fonts/{digest}.ttf");
+    write(&state.dir.join("fonts/half.tmp"), b"half");
+    let name = make(&state.dir).unwrap();
+    backup::verify(&state.dir, &name).unwrap();
+    let paths = manifest(&state.dir, &name)["files"].to_string();
+    assert!(paths.contains(&font) && !paths.contains("half.tmp"));
+    let out = state.temp.0.join("prepared");
+    backup::prepare(&state.dir, &name, &out, 1).unwrap();
+    assert!(out.join(&font).is_file());
+
+    downgrade(&state.dir, &name);
+    fs::remove_dir_all(set(&state.dir, &name).join("fonts")).unwrap();
+    let mut old = manifest(&state.dir, &name);
+    old["files"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|entry| entry["path"] != font.as_str());
+    write(
+        &set(&state.dir, &name).join("manifest.json"),
+        old.to_string().as_bytes(),
+    );
+    backup::verify(&state.dir, &name).unwrap();
+    let preview = backup::preview(&state.dir, &name).unwrap();
+    assert!(
+        preview["warnings"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("fonts_missing"))
+    );
+
+    fs::remove_file(state.dir.join(&font)).unwrap();
+    assert_eq!(make(&state.dir), Err(Failure::Incomplete));
+}
+
+#[test]
+fn an_entity_named_like_a_secret_does_not_break_a_backup() {
+    let state = state();
+    let body = br#"{"schemaVersion":1}"#;
+    let relative = "documents/SALES_client_secret/one.json";
+    write(&state.dir.join("archive").join(relative), body);
+    db(&state.dir)
+        .execute(
+            "INSERT INTO FW_ArchiveDocument(archiveId, entityName, businessKey, payloadPath, checksum, bytes, createdAt, createdBy)
+             VALUES('0123456789abcdef0123456789abcdef', 'SALES_client_secret', 'one', ?1, ?2, ?3, 1, 'owner@example.test')",
+            params![relative, sha(body), body.len() as i64],
+        )
+        .unwrap();
+    let name = make(&state.dir).unwrap();
+    backup::verify(&state.dir, &name).unwrap();
+    assert!(
+        set(&state.dir, &name)
+            .join("archive")
+            .join(relative)
+            .is_file()
+    );
+}
+
 /// Rewrites a set as the Home kit's earlier versions wrote it.
 fn downgrade(dir: &Path, name: &str) {
     let mut value = manifest(dir, name);
@@ -605,6 +678,22 @@ impl Server {
         job["name"].as_str().unwrap().to_owned()
     }
 
+    async fn restore(&self, name: &str) -> (StatusCode, Value) {
+        let path = format!("/api/system/backups/{name}/restore");
+        let mut request = request("POST", &path, Some(&self.owner));
+        let id = format!("1-{}", "a".repeat(32));
+        request
+            .headers_mut()
+            .insert("x-formalys-update-id", id.parse().unwrap());
+        *request.body_mut() = Body::from(r#"{"confirm":"test"}"#);
+        let response = self.app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
     async fn ticket(&self, name: &str) -> String {
         let path = format!("/api/system/backups/{name}/download-ticket");
         let (status, body) = self.owner("POST", &path).await;
@@ -746,6 +835,11 @@ async fn one_job_runs_at_a_time_and_holds_off_a_delete() {
         assert_eq!(status, 409, "{method} {path} {body}");
         assert_eq!(body["code"], "busy");
     }
+    let (status, body) = server.restore(&name).await;
+    assert_eq!(
+        (status.as_u16(), body["code"].as_str()),
+        (409, Some("busy"))
+    );
     assert_eq!(server.finished().await["state"], "succeeded");
     assert!(set(&server.state.dir, &name).is_dir());
 }
@@ -910,5 +1004,32 @@ async fn the_list_says_whether_the_runner_can_restore() {
         .await;
     assert_eq!((status.as_u16(), &body["code"]), (409, &json!("busy")));
     assert!(set(&server.state.dir, &name).is_dir());
+    unsafe { std::env::remove_var("FORMALYS_UPDATE_SOCKET") };
+}
+
+#[tokio::test]
+async fn no_backup_task_starts_while_the_runner_restores() {
+    let _guard = env_lock().lock().await;
+    let server = serve();
+    let name = server.backup().await;
+    let routes = [
+        ("POST", "/api/system/backups".to_owned()),
+        ("POST", format!("/api/system/backups/{name}/verify")),
+        ("DELETE", format!("/api/system/backups/{name}")),
+    ];
+    for state in ["queued", "running"] {
+        let job = json!({"op":"restore","state":state});
+        let sock = runner(&server.state.dir, Some(json!({"job": job})));
+        unsafe { std::env::set_var("FORMALYS_UPDATE_SOCKET", &sock) };
+        for (method, path) in &routes {
+            let (status, body) = server.owner(method, path).await;
+            assert_eq!(status, 409, "{method} {path} {body}");
+            assert_eq!(body["code"], "busy");
+        }
+    }
+    let job = json!({"op":"restore","state":"failed"});
+    let sock = runner(&server.state.dir, Some(json!({"job": job})));
+    unsafe { std::env::set_var("FORMALYS_UPDATE_SOCKET", &sock) };
+    server.backup().await;
     unsafe { std::env::remove_var("FORMALYS_UPDATE_SOCKET") };
 }

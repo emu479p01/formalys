@@ -97,6 +97,8 @@ INSTANCE_TIMEOUT = 3600
 # `instance backup-create` wants this much free space beyond the data it copies.
 BACKUP_RESERVE = 256 * 1024 * 1024
 RESTORE_FEATURES = ("restore",)
+# The folders of data files that a backup set holds and a restore adds to.
+DATA_TREES = ("files", "archive", "fonts")
 ID_RE = re.compile(r"^(0|[1-9][0-9]*)-[0-9a-f]{32}$")
 ACTOR_RE = re.compile(r"^[a-z][a-z0-9_-]{0,47}$")
 REQUEST_KEYS = ("v", "id", "op", "actor", "args")
@@ -3459,7 +3461,7 @@ def tree_size(path):
 
 
 def live_data_size(st):
-    return sum(tree_size(path) for path in (st.db, os.path.join(st.state, "files"), os.path.join(st.state, "archive")))
+    return tree_size(st.db) + sum(tree_size(os.path.join(st.state, top)) for top in DATA_TREES)
 
 
 def clean_restore_work(st):
@@ -3518,6 +3520,10 @@ def instance_command(st, fd, args, tmpdir=None):
 
 
 def is_blob_path(parts):
+    """True for a file named by the digest of its content: a blob or a font."""
+    if parts[0] == "fonts":
+        name = parts[-1]
+        return len(parts) == 2 and name.endswith(".ttf") and HEX64_RE.fullmatch(name[:-4]) is not None
     if parts[:2] == ["archive", "blobs"]:
         parts = parts[2:]
     elif parts[0] == "files":
@@ -3530,7 +3536,7 @@ def is_blob_path(parts):
 def restore_plan(st, work):
     """The prepared files that are to be added to the instance.
 
-    A missing file is added and a damaged blob is replaced. Any other file that
+    A missing file is added and a damaged blob or font is replaced. Any other file that
     exists with other content stops the restore. Nothing live is removed.
     """
     plan = []
@@ -3554,7 +3560,7 @@ def restore_plan(st, work):
             raise ProtocolError("backup_invalid")
         digest = sha256_file(source)
         blob = is_blob_path(parts)
-        if blob and digest != parts[-1]:
+        if blob and digest != parts[-1].split(".")[0]:
             raise ProtocolError("backup_invalid")
         if live is not None:
             if not stat.S_ISREG(live.st_mode):
@@ -3565,7 +3571,7 @@ def restore_plan(st, work):
                 raise ProtocolError("archive_conflict")
         plan.append((source, dest))
 
-    for top in ("files", "archive"):
+    for top in DATA_TREES:
         if os.path.lexists(os.path.join(work, top)):
             walk([top])
     return plan

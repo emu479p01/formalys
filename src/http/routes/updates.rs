@@ -5,6 +5,7 @@ use crate::{
         error::{ApiError, ApiResult},
         state::AppState,
     },
+    system::backup,
 };
 use axum::{
     Extension, Json, Router,
@@ -233,7 +234,7 @@ async fn start_restore(
 ) -> ApiResult<Value> {
     auth::fresh_sign_in(caller, via)?;
     // Checked before the name goes anywhere: it becomes a directory name in the runner.
-    if !valid_backup_name(name) {
+    if !backup::valid_name(name) {
         return Err(ApiError::not_found());
     }
     if req.uri().query().is_some() {
@@ -250,6 +251,8 @@ async fn start_restore(
             "Type the instance name to restore",
         ));
     }
+    // Held until the runner has answered, so that no backup job starts in between.
+    let _gate = super::backups::hold_for_restore(state).await?;
     // A runner from before restore support would only answer that the request is bad.
     let status = runner_status(caller.account_id)
         .await
@@ -279,24 +282,6 @@ async fn start_restore(
         json!({"name": name, "confirm": true}),
     );
     client()?.control(&call).await
-}
-
-fn valid_backup_name(name: &str) -> bool {
-    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
-    let Some(rest) = name.strip_prefix("formalys-") else {
-        return false;
-    };
-    let (stamp, number) = match rest.split_once('-') {
-        Some((stamp, number)) => (stamp, Some(number)),
-        None => (rest, None),
-    };
-    stamp
-        .strip_suffix('Z')
-        .and_then(|stamp| stamp.split_once('T'))
-        .is_some_and(|(date, time)| {
-            date.len() == 8 && digits(date) && time.len() == 6 && digits(time)
-        })
-        && number.is_none_or(digits)
 }
 
 async fn mutate(

@@ -127,12 +127,13 @@ docker compose up -d --wait
 `recover` writes a checked copy inside the volume and leaves the live
 database unchanged.
 
-A backup set holds the database, configuration, attachments (`files/`) and
-archived documents (`archive/`), and never a key. Its `manifest.json` names the
+A backup set holds the database, configuration, attachments (`files/`),
+archived documents (`archive/`) and installed fonts (`fonts/`), and never a key
+or the Google Fonts API key. Its `manifest.json` names the
 keys it needs: `key_id` and `field_key_id` (the key for encrypted fields,
 `null` when the instance has none). Sets made by 1.2 or earlier are format 1:
-they are still read, but they do not include the archive, and the commands warn
-when the database lists archived documents. Make a new backup on the source
+they are still read, but they do not include the archive or fonts, and the
+commands warn when the database lists archived documents or installed fonts. Make a new backup on the source
 instance in that case.
 
 To move a backup off the volume, archive it from the stopped instance. The

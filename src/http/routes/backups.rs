@@ -79,6 +79,21 @@ static SLOTS: LazyLock<Mutex<HashMap<PathBuf, Slot>>> = LazyLock::new(Mutex::def
 /// Keyed by the digest of the ticket, so the ticket itself is never kept.
 static TICKETS: LazyLock<Mutex<HashMap<Vec<u8>, Ticket>>> = LazyLock::new(Mutex::default);
 
+/// Taken to start a job or a delete, and for as long as a restore request is open. What
+/// the runner accepted is then seen by whoever takes it next.
+static GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// For the restore route: refused while a backup job or a delete runs.
+pub(super) async fn hold_for_restore(
+    state: &AppState,
+) -> ApiResult<tokio::sync::MutexGuard<'static, ()>> {
+    let gate = GATE.lock().await;
+    if with_slot(state, |slot| slot.busy()) {
+        return Err(busy());
+    }
+    Ok(gate)
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -224,8 +239,23 @@ async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<V
 
 // ---------------------------------------------------------------- create and verify
 
+/// The gate, refused while the runner has a restore queued or running.
+async fn no_restore(account_id: i64) -> ApiResult<tokio::sync::MutexGuard<'static, ()>> {
+    let gate = GATE.lock().await;
+    if restore_running(account_id).await {
+        return Err(busy());
+    }
+    Ok(gate)
+}
+
 /// Takes the slot and runs the job on a blocking thread. The job's end is audited.
-fn start(state: &AppState, account_id: i64, op: &'static str, name: String) -> ApiResult<Job> {
+async fn start(
+    state: &AppState,
+    account_id: i64,
+    op: &'static str,
+    name: String,
+) -> ApiResult<Job> {
+    let gate = no_restore(account_id).await?;
     let job = with_slot(state, |slot| {
         if slot.busy() {
             return Err(busy());
@@ -243,6 +273,7 @@ fn start(state: &AppState, account_id: i64, op: &'static str, name: String) -> A
         slot.job = Some(job.clone());
         Ok(job)
     })?;
+    drop(gate);
     let (state, name) = (state.clone(), job.name.clone());
     tokio::spawn(async move {
         let worker = state.clone();
@@ -316,7 +347,9 @@ async fn create(
             return Err(failure(error));
         }
     };
-    start(&state, caller.account_id, "create", name).map(accepted)
+    start(&state, caller.account_id, "create", name)
+        .await
+        .map(accepted)
 }
 
 async fn verify(
@@ -328,7 +361,9 @@ async fn verify(
     require_owner(&state, &caller).await?;
     empty(&body)?;
     known(&state, &name)?;
-    start(&state, caller.account_id, "verify", name).map(accepted)
+    start(&state, caller.account_id, "verify", name)
+        .await
+        .map(accepted)
 }
 
 // ---------------------------------------------------------------- preview and delete
@@ -356,9 +391,7 @@ async fn remove(
     require_owner(&state, &caller).await?;
     fresh(&state, &caller, via, "backup.delete").await?;
     known(&state, &name)?;
-    if restore_running(caller.account_id).await {
-        return Err(busy());
-    }
+    let gate = no_restore(caller.account_id).await?;
     with_slot(&state, |slot| {
         if slot.busy() {
             return Err(busy());
@@ -366,6 +399,7 @@ async fn remove(
         slot.deleting = true;
         Ok(())
     })?;
+    drop(gate);
     let state_dir = state.instance.state_dir.clone();
     let result = blocking(move || backup::delete(&state_dir, &name)).await;
     with_slot(&state, |slot| slot.deleting = false);

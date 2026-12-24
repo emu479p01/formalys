@@ -1498,17 +1498,19 @@ def directory(path):
         raise Refused("backup directories must be private directories")
 
 
-def tree(root, exclude_secrets=False):
+def tree(root, exclude_secrets=False, secrets=True):
+    # Secret names are a rule of files/ only. Archive paths hold entity names,
+    # which must not be taken for secrets.
     directory(root)
     for path in sorted(root.iterdir()):
-        if secret_name(path.name):
+        if secrets and secret_name(path.name):
             if exclude_secrets:
                 continue
             raise Refused("backup contains a secret file or directory")
         if "\\" in path.name or any(ord(char) < 32 for char in path.name):
             raise Refused("backup attachment name is invalid")
         if stat.S_ISDIR(path.lstat().st_mode):
-            yield from tree(path, exclude_secrets)
+            yield from tree(path, exclude_secrets, secrets)
         else:
             yield path
 
@@ -1516,13 +1518,14 @@ def tree(root, exclude_secrets=False):
 def payload(root, version):
     directory(root)
     top = {path.name for path in root.iterdir()}
-    trees = ("files", "archive") if version == 2 else ("files",)
+    trees = ("files", "archive", "fonts") if version == 2 else ("files",)
     if not required | {"manifest.json"} <= top or top - required - {"manifest.json", *trees}:
         raise Refused("backup payload is incomplete or has unexpected files")
     paths = set(required)
     for name in trees:
         if name in top:
-            paths.update(path.relative_to(root).as_posix() for path in tree(root / name))
+            paths.update(path.relative_to(root).as_posix()
+                         for path in tree(root / name, secrets=name == "files"))
     return paths
 
 
@@ -1580,9 +1583,16 @@ def metadata(root, identifier, version):
     return fields
 
 
+def font_digests(db):
+    # The digests of the installed font files. A row the server cannot read names none.
+    return [sha for (sha,) in db.execute(
+        "SELECT v.value FROM FW_Font, json_each(CASE WHEN json_valid(FW_Font.json) "
+        "THEN FW_Font.json ELSE '{}' END, '$.variants') v WHERE v.type='text'")]
+
+
 def check_complete(db, recorded, version):
-    # Every attachment and, from format 2, every archive document and blob that the
-    # database refers to must be in the set. Same rule as the server's own check.
+    # Every attachment and, from format 2, every archive document, blob and font that
+    # the database refers to must be in the set. Same rule as the server's own check.
     def blob(folder, sha):
         return ("%s/%s/%s" % (folder, sha[:2], sha), sha)
 
@@ -1593,6 +1603,7 @@ def check_complete(db, recorded, version):
                    db.execute("SELECT payloadPath, checksum FROM FW_ArchiveDocument")]
         for (sha,) in db.execute("SELECT sha256 FROM FW_ArchiveBlobRef"):
             wanted += [blob("files", sha), blob("archive/blobs", sha)]
+        wanted += [("fonts/%s.ttf" % sha, sha) for sha in font_digests(db)]
     if any(recorded.get(path) != digest for path, digest in wanted):
         raise Refused("backup is incomplete: an attachment or archived document of the database is missing or differs")
 
@@ -1652,12 +1663,18 @@ def verify(root, identifier, field_path=None, imported=False):
     return paths
 
 
-def warn_missing_archive(root):
-    # Format 1 sets were written without archive/.
+def warn_missing_data(root):
+    # Format 1 sets were written without archive/ and fonts/.
     if json.loads(read(root / "manifest.json"))["format"] != 1:
         return
     with database(root) as db:
         count = db.execute("SELECT count(*) FROM FW_ArchiveDocument WHERE restoredAt IS NULL").fetchone()[0]
+        fonts = len(font_digests(db))
+    if fonts:
+        print("WARNING: THIS BACKUP DOES NOT INCLUDE THE INSTALLED FONTS. Its database lists %d font "
+              "file(s) that are only in the fonts/ folder of the source instance. Where they are missing, "
+              "install those fonts again, or make a new backup on the source instance with this kit." % fonts,
+              file=sys.stderr)
     if count:
         print("WARNING: THIS BACKUP DOES NOT INCLUDE THE ARCHIVE. Its database lists %d archived "
               "document(s) that are only in the archive/ folder of the source instance. They CANNOT be "
@@ -1765,7 +1782,7 @@ def main():
         source = Path(name)
         identifier = hashlib.sha256(read_key_file(restore_key)).hexdigest()[:16]
         verify(source, identifier, restore_field_key, imported=True)
-        warn_missing_archive(source)
+        warn_missing_data(source)
         return
 
     identifier = key_id()
@@ -1778,22 +1795,25 @@ def main():
                 copy(source / rel, root / rel)
             verify(root, identifier)
             sanitize(root)
-            for rel in sorted(required | {"files", "archive"}):
+            for rel in sorted(required | {"files", "archive", "fonts"}):
                 if (root / rel).exists():
                     os.rename(root / rel, state / rel)
         return
 
     if mode == "backup":
         dest = Path(name)
-        # Uploads in progress and archive scratch files stay out, as do secret names.
+        # Uploads in progress and scratch files stay out, as do secrets among the files.
         paths = set(required)
         for path in tree(state / "files", exclude_secrets=True):
             if path.relative_to(state).parts[1] != "tmp":
                 paths.add(path.relative_to(state).as_posix())
         if os.path.lexists(state / "archive"):
-            for path in tree(state / "archive", exclude_secrets=True):
+            for path in tree(state / "archive", secrets=False):
                 if len(path.relative_to(state).parts) == 2 or path.suffix != ".tmp":
                     paths.add(path.relative_to(state).as_posix())
+        if os.path.lexists(state / "fonts"):
+            paths.update(path.relative_to(state).as_posix()
+                         for path in tree(state / "fonts", secrets=False) if path.suffix != ".tmp")
         if any(os.path.lexists(state / ("web.db" + suffix)) for suffix in ("-journal", "-wal", "-shm")):
             raise Refused("database has an unfinished transaction; start and stop the instance before backing up")
         with tempfile.TemporaryDirectory(prefix=".backup-", dir=dest.parent) as scratch:
@@ -1814,7 +1834,7 @@ def main():
     paths = verify(source, identifier)
     if identity(source) != identity(state):
         raise Refused("backup belongs to a different instance")
-    warn_missing_archive(source)
+    warn_missing_data(source)
     if mode == "recover":
         recovered = state / "recovered"
         recovered.mkdir(mode=0o700, exist_ok=True)

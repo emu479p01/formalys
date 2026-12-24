@@ -435,7 +435,9 @@ fn walk_set(root: &Path, prefix: &str, depth: u32, out: &mut Vec<Entry>) -> Outc
     }
     names.sort();
     for name in names {
-        if secret_name(&name) || !plain_name(&name) {
+        // Archive and font names come from entity names and digests, never from secrets.
+        let data = matches!(prefix.split('/').next(), Some("archive" | "fonts"));
+        if (!data && secret_name(&name)) || !plain_name(&name) {
             return Err(Failure::Corrupt);
         }
         let path = if prefix.is_empty() {
@@ -491,7 +493,7 @@ fn check_layout(entries: &[Entry], format: i64) -> Outcome<()> {
     let allowed = top.iter().all(|(name, dir)| match *name {
         "web.db" | "config" | "instance.json" | "manifest.json" => !dir,
         "files" => *dir,
-        "archive" => *dir && format == 2,
+        "archive" | "fonts" => *dir && format == 2,
         _ => false,
     });
     if allowed {
@@ -554,8 +556,13 @@ fn field_key_matches(state_dir: &Path, wanted: Option<&str>) -> bool {
     wanted.is_none_or(|id| crypto::existing_key_id(state_dir).as_deref() == Some(id))
 }
 
-/// Every blob and archive document the database refers to is listed with its hash.
-/// Format 1 sets carry no archive, and only their live attachments are required.
+/// The digests of the installed font files. A row the server cannot read names none.
+const FONT_FILES: &str = "SELECT v.value FROM FW_Font,
+     json_each(CASE WHEN json_valid(FW_Font.json) THEN FW_Font.json ELSE '{}' END, '$.variants') v
+     WHERE v.type='text'";
+
+/// Every blob, archive document and font the database refers to is listed with its hash.
+/// Format 1 sets carry no archive or fonts, and only their live attachments are required.
 fn check_references(db: &Connection, manifest: &Manifest) -> Outcome<()> {
     let present = |path: &str, digest: &str| {
         if manifest.files.get(path).map(String::as_str) == Some(digest) {
@@ -584,6 +591,12 @@ fn check_references(db: &Connection, manifest: &Manifest) -> Outcome<()> {
             let path: String = row.get(0)?;
             let checksum: String = row.get(1)?;
             present(&format!("archive/{path}"), &checksum)?;
+        }
+        let mut fonts = db.prepare(FONT_FILES)?;
+        let mut rows = fonts.query([])?;
+        while let Some(row) = rows.next()? {
+            let sha: String = row.get(0)?;
+            present(&format!("fonts/{sha}.ttf"), &sha)?;
         }
     }
     Ok(())
@@ -730,10 +743,13 @@ fn walk_live(state_dir: &Path, relative: &str, out: &mut Vec<(String, u64)>) -> 
             .file_name()
             .into_string()
             .map_err(|_| Failure::Corrupt)?;
-        // Uploads in progress, archive scratch files and secrets stay out.
+        // Uploads in progress and scratch files stay out, as do secrets among the files.
+        // Archive paths hold entity names, which must not be taken for secrets.
         let scratch = (relative == "files" && name == "tmp")
-            || (relative.starts_with("archive/") && name.ends_with(".tmp"));
-        if scratch || secret_name(&name) {
+            || ((relative == "fonts" || relative.starts_with("archive/"))
+                && name.ends_with(".tmp"));
+        let secret = relative.split('/').next() == Some("files") && secret_name(&name);
+        if scratch || secret {
             continue;
         }
         if !plain_name(&name) {
@@ -753,7 +769,7 @@ fn walk_live(state_dir: &Path, relative: &str, out: &mut Vec<(String, u64)>) -> 
 
 fn live_files(state_dir: &Path) -> Outcome<Vec<(String, u64)>> {
     let mut out = Vec::new();
-    for root in ["files", "archive"] {
+    for root in ["files", "archive", "fonts"] {
         match fs::symlink_metadata(state_dir.join(root)) {
             Ok(meta) if meta.is_dir() => walk_live(state_dir, root, &mut out)?,
             Ok(_) => return Err(Failure::Corrupt),
@@ -1104,6 +1120,9 @@ pub fn preview(state_dir: &Path, name: &str) -> Outcome<Value> {
     if manifest.format == 1 && backup.archived > 0 {
         warnings.push("archives_missing");
     }
+    if manifest.format == 1 && db.prepare(FONT_FILES)?.exists([])? {
+        warnings.push("fonts_missing");
+    }
     if !field_key_matches(state_dir, field_key_of(&db)?.as_deref()) {
         warnings.push("field_key_mismatch");
     }
@@ -1152,7 +1171,7 @@ fn sanitize(database: &Path, account: i64) -> Outcome<()> {
 }
 
 /// Verifies a set, then writes into `out` the database ready to be swapped in, with the
-/// set's `files/` and `archive/`. `out` must be new or empty.
+/// set's `files/`, `archive/` and `fonts/`. `out` must be new or empty.
 pub fn prepare(state_dir: &Path, name: &str, out: &Path, account: i64) -> Outcome<()> {
     let (set, manifest) = verify_set(state_dir, name)?;
     let existed = out.exists();
@@ -1162,7 +1181,7 @@ pub fn prepare(state_dir: &Path, name: &str, out: &Path, account: i64) -> Outcom
     }
     fs::set_permissions(out, fs::Permissions::from_mode(0o700))?;
     let result = (|| {
-        for root in ["files", "archive"] {
+        for root in ["files", "archive", "fonts"] {
             make_dirs(&out.join(root))?;
         }
         for (path, digest) in &manifest.files {
@@ -1192,7 +1211,7 @@ pub fn prepare(state_dir: &Path, name: &str, out: &Path, account: i64) -> Outcom
         )
     })();
     if result.is_err() {
-        for root in ["files", "archive"] {
+        for root in ["files", "archive", "fonts"] {
             let _ = fs::remove_dir_all(out.join(root));
         }
         let _ = fs::remove_file(out.join("web.db"));

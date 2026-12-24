@@ -94,8 +94,9 @@ rm owner-password
 Stop the service before making or verifying a backup. `backup` prints a line
 `backup: PATH`. `BACKUP_NAME` is the last part of that path.
 
-A backup set holds the database, configuration, attachments (`files/`) and
-archived documents (`archive/`). It never holds a key. Its `manifest.json`
+A backup set holds the database, configuration, attachments (`files/`),
+archived documents (`archive/`) and installed fonts (`fonts/`). It never holds a
+key, and not the Google Fonts API key: enter that again on a new instance. Its `manifest.json`
 names the keys it needs: `key_id` for the instance encryption key and
 `field_key_id` for the key that decrypts encrypted fields (`null` when the
 instance has none). `key-export --file F` writes the first key to `F` and, when
@@ -160,9 +161,9 @@ The `recover BACKUP_NAME` command instead prepares a checked copy under
 ### Backups made by 1.2 or earlier
 
 These sets are format 1. `verify-backup`, `recover` and `restore` still read
-them, but they do not include `archive/`. When the database in such a set lists
-archived documents, the commands warn that those documents are not in the
-backup: make a new backup on the source instance. A set whose database records a
+them, but they do not include `archive/` or `fonts/`. When the database in such
+a set lists archived documents or installed fonts, the commands warn that they
+are not in the backup: make a new backup on the source instance. A set whose database records a
 field key also needs that key to restore. Run `key-export` of this version on
 the source instance. If the source is gone and you kept a copy of its
 `field-encryption.key`, put the copy beside the exported key as
