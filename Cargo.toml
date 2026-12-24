@@ -13,13 +13,14 @@ axum = { version = "0.8", features = ["multipart"] }
 axum-server = { version = "0.9", features = ["tls-rustls-ring"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "fs"] }
 getrandom = "0.3"
-rusqlite = { version = "0.37", features = ["bundled", "hooks"] }
+rusqlite = { version = "0.37", features = ["backup", "bundled", "hooks"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
 ryu-js = "1.0.4"
 indexmap = { version = "2", features = ["serde"] }
 sha2 = "0.10"
 argon2 = "0.5"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 jsonwebtoken = "9"
 base64 = "0.22"
 url = "2"

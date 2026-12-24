@@ -30,6 +30,8 @@ trap cleanup EXIT
 
 python3 -B "$repo/tests/upgrade/runner_downloads.py" || p2_die "the updater does not name why a download failed"
 p2_pass "each download failure has its own reason"
+python3 -B "$repo/tests/upgrade/runner_restore.py" || p2_die "a restore does not survive every failure"
+p2_pass "a restore ends with the old or the restored database after every failure"
 
 # current.json must name VERSION with no transaction left pending.
 assert_current() {
@@ -497,6 +499,85 @@ assert_current "$a"
 p2_pass "low disk refuses rollback; rollback leaves files/ unchanged"
 
 browser_cycle "Home" "$bundle" "$b"
+
+# Restore from the browser: back up, lose data, restore, and go back after a crash.
+home_api() {
+  local path=$1
+  shift
+  p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" \
+    -b "$work/cookies" -o "$work/api.json" -w '%{http_code}' \
+    -H "Origin: $FORMALYS_ORIGIN" "$@" "$FORMALYS_ORIGIN$path"
+}
+
+lose_data() {
+  python3 - "$FORMALYS_HOME" <<'PYDATA'
+from pathlib import Path
+import sqlite3, sys
+state = Path(sys.argv[1])
+with sqlite3.connect(state / "web.db", timeout=10) as db:
+    db.execute("UPDATE update_test_orders SET name='changed after the backup' WHERE id=1")
+(state / "files" / "receipt.txt").unlink()
+PYDATA
+}
+
+start_restore() {
+  [[ $(browser_login) == 200 ]] || p2_die "browser sign-in before a restore failed"
+  local code
+  code=$(home_api "/api/system/backups/$1/restore" -H 'Content-Type: application/json' \
+    -H "X-Formalys-Update-Id: $2" --data '{"confirm":"test"}')
+  [[ $code == 202 ]] || { cat "$work/api.json" >&2; p2_die "browser restore failed ($code)"; }
+}
+
+[[ $(browser_login) == 200 ]] || p2_die "browser sign-in before a backup failed"
+[[ $(home_api /api/system/backups -H 'Content-Type: application/json' --data '{}') == 202 ]] \
+  || { cat "$work/api.json" >&2; p2_die "browser backup did not start"; }
+set_name=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["job"]["name"])' "$work/api.json")
+backup_state=running
+for _ in $(seq 1 120); do
+  [[ $(home_api /api/system/backups) == 200 ]] || p2_die "the backup list failed"
+  backup_state=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["job"]["state"])' "$work/api.json")
+  [[ $backup_state != running ]] && break
+  sleep 0.25
+done
+[[ $backup_state == succeeded ]] || { cat "$work/api.json" >&2; p2_die "browser backup did not succeed"; }
+previous_before=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["previous"])' "$FORMALYS_HOME/releases/current.json")
+
+lose_data
+id=$(new_update_id)
+start_restore "$set_name" "$id"
+wait_job "$id" || p2_die "browser restore did not succeed"
+check_preserved_data
+assert_current "$a"
+[[ $(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["previous"])' "$FORMALYS_HOME/releases/current.json") == "$previous_before" ]] \
+  || p2_die "a restore changed the version to roll back to"
+safety=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["job"]["safety_backup"])' "$work/job.json")
+[[ -d $FORMALYS_HOME/backups/$safety ]] || p2_die "the safety backup is missing"
+p2_pass "browser restore brings back the data and keeps the version"
+
+lose_data
+"$pkg/formalys-home" stop >/dev/null
+FORMALYS_TEST_CRASH=restore-swapped "$pkg/formalys-home" serve >"$work/crash.log" 2>&1 &
+serve_pid=$!
+for _ in $(seq 1 120); do
+  p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" --fail -o /dev/null "$FORMALYS_ORIGIN/api/setup/status" 2>/dev/null && break
+  sleep 0.25
+done
+start_restore "$set_name" "$(new_update_id)"
+status=0
+wait "$serve_pid" || status=$?
+serve_pid=""
+[[ $status == 99 ]] || { cat "$work/crash.log" >&2; p2_die "restore-swapped did not reach its crash hook ($status)"; }
+status=0
+"$pkg/formalys-home" start >/dev/null || status=$?
+[[ $status == 3 ]] || p2_die "restart did not report taking back the interrupted restore ($status)"
+assert_current "$a"
+python3 - "$FORMALYS_HOME/web.db" <<'PYDATA'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1], timeout=10) as db:
+    assert db.execute("SELECT name FROM update_test_orders WHERE id=1").fetchone() == ("changed after the backup",)
+    db.execute("UPDATE update_test_orders SET name='order placed' WHERE id=1")
+PYDATA
+p2_pass "a restore interrupted after the swap goes back to the database from before it"
 
 "$pkg/formalys-home" stop >/dev/null
 "$pkg/formalys-home" update-apply "$b" >/dev/null
