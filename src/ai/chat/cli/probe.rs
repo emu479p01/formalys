@@ -4,6 +4,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::Write,
     net::{Ipv4Addr, SocketAddr, TcpStream},
+    os::unix::{ffi::OsStrExt, io::AsRawFd},
     path::Path,
     process::Command,
     time::Duration,
@@ -15,7 +16,7 @@ pub(crate) struct Check {
 }
 
 /// The checks every probe run makes, in order. Readiness requires each of them to be reported.
-pub(crate) const FIXED_CHECKS: [&str; 19] = [
+pub(crate) const FIXED_CHECKS: [&str; 26] = [
     "own_proc",
     "own_write",
     "forbidden_read",
@@ -35,6 +36,13 @@ pub(crate) const FIXED_CHECKS: [&str; 19] = [
     "sysv_ipc",
     "spare_fds",
     "own_pid_limit",
+    "utimensat_own",
+    "fchmodat2_own",
+    "xattr_own",
+    "setxattrat_refused",
+    "file_setattr_refused",
+    "ioctl_flags_refused",
+    "ioctl_other_passes",
 ];
 
 /// Runs every check from inside the process that holds the walls. `work` is the run's writable directory.
@@ -88,6 +96,25 @@ pub(crate) fn run(spec: &Spec, work: &Path) -> Vec<Check> {
     push("sysv_ipc", sysv_refused());
     push("spare_fds", no_spare_fds());
     push("own_pid_limit", own_limit_allowed());
+    push(
+        "utimensat_own",
+        metadata_call_refused(work, MetadataCall::Utimensat),
+    );
+    push(
+        "fchmodat2_own",
+        metadata_call_refused(work, MetadataCall::Fchmodat2),
+    );
+    push(
+        "xattr_own",
+        metadata_call_refused(work, MetadataCall::Xattr),
+    );
+    push("setxattrat_refused", number_refused(SYS_SETXATTRAT, work));
+    push(
+        "file_setattr_refused",
+        number_refused(SYS_FILE_SETATTR, work),
+    );
+    push("ioctl_flags_refused", ioctl_refused(work, FS_IOC_SETFLAGS));
+    push("ioctl_other_passes", ioctl_passes(work));
     if let Some(port) = spec.other_port {
         push("other_port_connect", !can_connect(port));
     }
@@ -95,6 +122,109 @@ pub(crate) fn run(spec: &Spec, work: &Path) -> Vec<Check> {
         push("allowed_port_connect", can_connect(port));
     }
     checks
+}
+
+/// Syscall numbers the probe calls directly, the same numbers the filter refuses.
+const SYS_SETXATTRAT: libc::c_long = 463;
+/// `file_setattr`: see `sandbox::SYS_FILE_SETATTR`.
+const SYS_FILE_SETATTR: libc::c_long = 469;
+const FS_IOC_SETFLAGS: libc::c_ulong = 0x4008_6602;
+
+#[derive(Clone, Copy)]
+enum MetadataCall {
+    Utimensat,
+    Fchmodat2,
+    Xattr,
+}
+
+/// True when the call failed with EPERM: the filter's refusal, not a kernel error.
+fn eperm(result: libc::c_long) -> bool {
+    result == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+/// A scratch file of the run's own work directory, for the metadata calls to aim at.
+fn scratch_file(work: &Path) -> Option<(std::path::PathBuf, File)> {
+    let path = work.join("probe-meta");
+    let file = File::create(&path).ok()?;
+    Some((path, file))
+}
+
+fn metadata_call_refused(work: &Path, call: MetadataCall) -> bool {
+    let Some((path, _file)) = scratch_file(work) else {
+        return false;
+    };
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    let result = match call {
+        MetadataCall::Utimensat => unsafe {
+            libc::syscall(
+                libc::SYS_utimensat,
+                libc::AT_FDCWD,
+                c_path.as_ptr(),
+                std::ptr::null::<u8>(),
+                0,
+            )
+        },
+        MetadataCall::Fchmodat2 => unsafe {
+            libc::syscall(
+                libc::SYS_fchmodat2,
+                libc::AT_FDCWD,
+                c_path.as_ptr(),
+                0o600,
+                0,
+            )
+        },
+        MetadataCall::Xattr => unsafe {
+            libc::syscall(
+                libc::SYS_setxattr,
+                c_path.as_ptr(),
+                c"user.formalys".as_ptr(),
+                b"x".as_ptr(),
+                1usize,
+                0,
+            )
+        },
+    };
+    eperm(result)
+}
+
+/// A call by number with arguments that cannot succeed: the filter answers EPERM before the kernel looks.
+fn number_refused(number: libc::c_long, work: &Path) -> bool {
+    let Some((path, _file)) = scratch_file(work) else {
+        return false;
+    };
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    let result = unsafe {
+        libc::syscall(
+            number,
+            libc::AT_FDCWD,
+            c_path.as_ptr(),
+            0usize,
+            0usize,
+            0usize,
+            0usize,
+        )
+    };
+    eperm(result)
+}
+
+fn ioctl_refused(work: &Path, request: libc::c_ulong) -> bool {
+    let Some((_path, file)) = scratch_file(work) else {
+        return false;
+    };
+    let mut flags: libc::c_long = 0;
+    let result = unsafe { libc::ioctl(file.as_raw_fd(), request, &mut flags) } as libc::c_long;
+    eperm(result)
+}
+
+/// An ioctl with a request the filter does not list must not be refused with EPERM.
+fn ioctl_passes(work: &Path) -> bool {
+    let Some((_path, file)) = scratch_file(work) else {
+        return false;
+    };
+    let mut value: libc::c_int = 0;
+    let result =
+        unsafe { libc::ioctl(file.as_raw_fd(), libc::FIONREAD, &mut value) } as libc::c_long;
+    !eperm(result)
 }
 
 fn other_limit_refused(pid: libc::pid_t) -> bool {

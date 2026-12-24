@@ -174,28 +174,49 @@ pub(crate) fn open_optional(path: &Path) -> Result<Option<OwnedFd>, String> {
     Ok(Some(unsafe { OwnedFd::from_raw_fd(fd) }))
 }
 
-/// Opens a private directory of this instance: absolute, reached without any symlink, owned by this
-/// user and mode 0700. The rule is bound to this descriptor, so a later path swap cannot widen it.
-pub(crate) fn open_private(path: &Path) -> Result<OwnedFd, String> {
-    if !path.is_absolute() {
-        return Err("path_not_absolute".into());
-    }
-    let resolved = fs::canonicalize(path).map_err(|_| "path_unavailable".to_string())?;
-    if resolved != path {
-        return Err("path_has_symlink".into());
+/// Opens a path with `openat2` and `RESOLVE_NO_SYMLINKS`: the kernel refuses any symlink in the path,
+/// ancestors included, in the same lookup that opens it. Plain components only: no `.` or `..`.
+/// No fallback: a kernel without `openat2` cannot prove the path is symlink-free, so the run is refused.
+pub(crate) fn open_no_symlinks(path: &Path, flags: libc::c_int) -> Result<OwnedFd, String> {
+    let plain = path.is_absolute()
+        && path.components().all(|part| {
+            matches!(
+                part,
+                std::path::Component::RootDir | std::path::Component::Normal(_)
+            )
+        });
+    if !plain {
+        return Err("path_not_plain".into());
     }
     let c_path =
         CString::new(path.as_os_str().as_bytes()).map_err(|_| "path_has_nul".to_string())?;
+    let mut how: libc::open_how = unsafe { std::mem::zeroed() };
+    how.flags = flags as u64;
+    how.resolve = libc::RESOLVE_NO_SYMLINKS;
     let fd = unsafe {
-        libc::open(
+        libc::syscall(
+            libc::SYS_openat2,
+            libc::AT_FDCWD,
             c_path.as_ptr(),
-            libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            &how as *const libc::open_how,
+            std::mem::size_of::<libc::open_how>(),
         )
     };
     if fd < 0 {
-        return Err("path_unavailable".into());
+        return Err(match std::io::Error::last_os_error().raw_os_error() {
+            Some(libc::ENOSYS) => "openat2_unavailable",
+            Some(libc::ELOOP) => "path_has_symlink",
+            _ => "path_unavailable",
+        }
+        .into());
     }
-    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    Ok(unsafe { OwnedFd::from_raw_fd(fd as RawFd) })
+}
+
+/// Opens a private directory of this instance: plain, symlink-free (checked by the kernel in the same
+/// lookup), owned by this user and mode 0700. The rules and the run's files use this descriptor.
+pub(crate) fn open_private(path: &Path) -> Result<OwnedFd, String> {
+    let fd = open_no_symlinks(path, libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC)?;
     let stat = fstat(fd.as_raw_fd())?;
     let owned = stat.st_uid == unsafe { libc::geteuid() };
     if !owned || stat.st_mode & 0o077 != 0 || stat.st_mode & libc::S_IFMT != libc::S_IFDIR {
@@ -295,28 +316,40 @@ fn restrict(ruleset: &OwnedFd) -> Result<(), String> {
     Ok(())
 }
 
-/// Closes every descriptor above stderr. `close_range` is used when it works; otherwise each
-/// descriptor listed in `/proc/self/fd` is closed and then checked. Any survivor stops the launch.
+/// Closes every descriptor above stderr. `close_range` is used when it works. Otherwise every entry of
+/// `/proc/self/fd` above 2 is closed, and each one must then answer EBADF. Any enumeration error, or any
+/// other answer, refuses the launch: only EBADF proves a descriptor is closed.
 pub(crate) fn close_spare_fds() -> Result<(), String> {
     let rc = unsafe { libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 0u32) };
     if rc == 0 {
         return Ok(());
     }
-    let open: Vec<RawFd> = fs::read_dir("/proc/self/fd")
-        .map_err(|_| "fd_listing_failed".to_string())?
-        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<RawFd>().ok())
-        .filter(|fd| *fd > 2)
-        .collect();
+    let mut open: Vec<RawFd> = Vec::new();
+    for entry in fs::read_dir("/proc/self/fd").map_err(|_| "fd_listing_failed".to_string())? {
+        let entry = entry.map_err(|_| "fd_listing_failed".to_string())?;
+        let fd: RawFd = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse().ok())
+            .ok_or("fd_listing_failed")?;
+        if fd > 2 {
+            open.push(fd);
+        }
+    }
     for fd in &open {
         unsafe { libc::close(*fd) };
     }
-    let survivor = open
-        .iter()
-        .any(|fd| unsafe { libc::fcntl(*fd, libc::F_GETFD) } != -1);
-    if survivor {
-        return Err("fd_cleanup_failed".into());
+    if open.iter().all(|fd| is_closed(*fd)) {
+        Ok(())
+    } else {
+        Err("fd_cleanup_failed".into())
     }
-    Ok(())
+}
+
+/// True only when the descriptor is definitely closed: `F_GETFD` fails with EBADF.
+pub(crate) fn is_closed(fd: RawFd) -> bool {
+    let rc = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    rc == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EBADF)
 }
 
 fn set_limits() -> Result<(), String> {
@@ -393,101 +426,167 @@ const AUDIT_ARCH: u32 = 0xc000_003e;
 #[cfg(target_arch = "aarch64")]
 const AUDIT_ARCH: u32 = 0xc000_00b7;
 
-/// A refused syscall. With `Some(index)` it is refused only when that argument (its low 32 bits) is not 0:
-/// a call on the run's own process (pid or who = 0) is allowed, a call on another one is refused.
+/// One refused rule.
+/// `Always`: every call of the number fails with EPERM.
+/// `Own`: allowed only when the argument at that index (its low 32 bits) is 0: the run's own pid, or who = 0.
+/// `Requests`: an ioctl whose request (argument 1) is in the list fails with EPERM; other requests pass.
 #[derive(Clone, Copy)]
-struct Denied {
-    nr: libc::c_long,
-    own_when_arg: Option<u32>,
+enum Rule {
+    Always(libc::c_long),
+    Own(libc::c_long, u32),
+    Requests(libc::c_long, &'static [u32]),
 }
 
-const fn always(nr: libc::c_long) -> Denied {
-    Denied {
-        nr,
-        own_when_arg: None,
+impl Rule {
+    fn number(self) -> libc::c_long {
+        match self {
+            Rule::Always(nr) | Rule::Own(nr, _) | Rule::Requests(nr, _) => nr,
+        }
     }
 }
 
-const fn own(nr: libc::c_long, arg: u32) -> Denied {
-    Denied {
-        nr,
-        own_when_arg: Some(arg),
-    }
-}
+/// ioctl requests that write a file's flags, project id or generation (`FS_IOC_SETFLAGS`,
+/// `FS_IOC_FSSETXATTR`, `FS_IOC_SETVERSION`, and their 32-bit forms). Values are `_IOW` encodings for x86-64 and aarch64.
+const METADATA_REQUESTS: &[u32] = &[
+    0x4008_6602, // FS_IOC_SETFLAGS
+    0x4004_6602, // FS_IOC32_SETFLAGS
+    0x401c_5820, // FS_IOC_FSSETXATTR
+    0x4008_7602, // FS_IOC_SETVERSION
+    0x4004_7602, // FS_IOC32_SETVERSION
+];
 
-/// Syscalls that reach other processes, the kernel's keys, the host's mounts, file metadata of
-/// the user, shared IPC and the limits or scheduling of other processes.
-fn denied_syscalls() -> Vec<Denied> {
-    #[allow(unused_mut)]
+/// `setxattrat` and `removexattrat` (Linux 6.13): numbers from the kernel's syscall table; libc names them only for some targets.
+const SYS_SETXATTRAT: libc::c_long = 463;
+const SYS_REMOVEXATTRAT: libc::c_long = 466;
+
+/// `file_setattr` (Linux 6.17): same number on every architecture; libc has no name for it yet.
+/// On an older kernel the number is unassigned, so refusing it costs nothing.
+const SYS_FILE_SETATTR: libc::c_long = 469;
+
+/// Syscalls that reach other processes, the kernel's keys, the host's mounts, file metadata of the
+/// user (owner, mode, times, attributes, extended attributes), shared IPC and the limits, scheduling and
+/// I/O priority of other processes.
+fn denied_syscalls() -> Vec<Rule> {
     let mut list = vec![
-        always(libc::SYS_ptrace),
-        always(libc::SYS_process_vm_readv),
-        always(libc::SYS_process_vm_writev),
-        always(libc::SYS_pidfd_getfd),
-        always(libc::SYS_io_uring_setup),
-        always(libc::SYS_io_uring_enter),
-        always(libc::SYS_io_uring_register),
-        always(libc::SYS_mount),
-        always(libc::SYS_umount2),
-        always(libc::SYS_pivot_root),
-        always(libc::SYS_unshare),
-        always(libc::SYS_setns),
-        always(libc::SYS_keyctl),
-        always(libc::SYS_add_key),
-        always(libc::SYS_request_key),
-        always(libc::SYS_bpf),
-        always(libc::SYS_perf_event_open),
-        always(libc::SYS_kexec_load),
-        always(libc::SYS_kexec_file_load),
+        Rule::Always(libc::SYS_ptrace),
+        Rule::Always(libc::SYS_process_vm_readv),
+        Rule::Always(libc::SYS_process_vm_writev),
+        Rule::Always(libc::SYS_pidfd_getfd),
+        Rule::Always(libc::SYS_io_uring_setup),
+        Rule::Always(libc::SYS_io_uring_enter),
+        Rule::Always(libc::SYS_io_uring_register),
+        Rule::Always(libc::SYS_mount),
+        Rule::Always(libc::SYS_umount2),
+        Rule::Always(libc::SYS_pivot_root),
+        Rule::Always(libc::SYS_unshare),
+        Rule::Always(libc::SYS_setns),
+        Rule::Always(libc::SYS_keyctl),
+        Rule::Always(libc::SYS_add_key),
+        Rule::Always(libc::SYS_request_key),
+        Rule::Always(libc::SYS_bpf),
+        Rule::Always(libc::SYS_perf_event_open),
+        Rule::Always(libc::SYS_kexec_load),
+        Rule::Always(libc::SYS_kexec_file_load),
         // Leaving the run's process group would make the group kill miss a process.
-        always(libc::SYS_setsid),
-        always(libc::SYS_setpgid),
-        // File metadata of the server's own files: owner, mode and extended attributes.
-        always(libc::SYS_fchmod),
-        always(libc::SYS_fchmodat),
-        always(libc::SYS_fchown),
-        always(libc::SYS_fchownat),
-        always(libc::SYS_setxattr),
-        always(libc::SYS_lsetxattr),
-        always(libc::SYS_fsetxattr),
-        always(libc::SYS_removexattr),
-        always(libc::SYS_lremovexattr),
-        always(libc::SYS_fremovexattr),
+        Rule::Always(libc::SYS_setsid),
+        Rule::Always(libc::SYS_setpgid),
+        // File metadata of the server's own files: owner, mode, times and extended attributes.
+        Rule::Always(libc::SYS_fchmod),
+        Rule::Always(libc::SYS_fchmodat),
+        Rule::Always(libc::SYS_fchmodat2),
+        Rule::Always(libc::SYS_fchown),
+        Rule::Always(libc::SYS_fchownat),
+        Rule::Always(libc::SYS_utimensat),
+        Rule::Always(libc::SYS_setxattr),
+        Rule::Always(libc::SYS_lsetxattr),
+        Rule::Always(libc::SYS_fsetxattr),
+        Rule::Always(SYS_SETXATTRAT),
+        Rule::Always(libc::SYS_removexattr),
+        Rule::Always(libc::SYS_lremovexattr),
+        Rule::Always(libc::SYS_fremovexattr),
+        Rule::Always(SYS_REMOVEXATTRAT),
+        Rule::Always(SYS_FILE_SETATTR),
+        Rule::Requests(libc::SYS_ioctl, METADATA_REQUESTS),
         // SysV and POSIX message queues, semaphores and shared memory: shared with other processes of the user.
-        always(libc::SYS_msgget),
-        always(libc::SYS_msgsnd),
-        always(libc::SYS_msgrcv),
-        always(libc::SYS_msgctl),
-        always(libc::SYS_semget),
-        always(libc::SYS_semop),
-        always(libc::SYS_semctl),
-        always(libc::SYS_semtimedop),
-        always(libc::SYS_shmget),
-        always(libc::SYS_shmat),
-        always(libc::SYS_shmctl),
-        always(libc::SYS_shmdt),
-        always(libc::SYS_mq_open),
-        always(libc::SYS_mq_unlink),
-        always(libc::SYS_mq_timedsend),
-        always(libc::SYS_mq_timedreceive),
-        always(libc::SYS_mq_notify),
-        always(libc::SYS_mq_getsetattr),
+        Rule::Always(libc::SYS_msgget),
+        Rule::Always(libc::SYS_msgsnd),
+        Rule::Always(libc::SYS_msgrcv),
+        Rule::Always(libc::SYS_msgctl),
+        Rule::Always(libc::SYS_semget),
+        Rule::Always(libc::SYS_semop),
+        Rule::Always(libc::SYS_semctl),
+        Rule::Always(libc::SYS_semtimedop),
+        Rule::Always(libc::SYS_shmget),
+        Rule::Always(libc::SYS_shmat),
+        Rule::Always(libc::SYS_shmctl),
+        Rule::Always(libc::SYS_shmdt),
+        Rule::Always(libc::SYS_mq_open),
+        Rule::Always(libc::SYS_mq_unlink),
+        Rule::Always(libc::SYS_mq_timedsend),
+        Rule::Always(libc::SYS_mq_timedreceive),
+        Rule::Always(libc::SYS_mq_notify),
+        Rule::Always(libc::SYS_mq_getsetattr),
         // Limits, scheduling and I/O priority of another process: allowed only for pid 0 (self).
-        own(libc::SYS_prlimit64, 0),
-        own(libc::SYS_sched_setparam, 0),
-        own(libc::SYS_sched_setscheduler, 0),
-        own(libc::SYS_sched_setattr, 0),
-        own(libc::SYS_sched_setaffinity, 0),
-        own(libc::SYS_setpriority, 1),
-        own(libc::SYS_ioprio_set, 1),
+        Rule::Own(libc::SYS_prlimit64, 0),
+        Rule::Own(libc::SYS_sched_setparam, 0),
+        Rule::Own(libc::SYS_sched_setscheduler, 0),
+        Rule::Own(libc::SYS_sched_setattr, 0),
+        Rule::Own(libc::SYS_sched_setaffinity, 0),
+        Rule::Own(libc::SYS_setpriority, 1),
+        Rule::Own(libc::SYS_ioprio_set, 1),
     ];
     #[cfg(target_arch = "x86_64")]
     list.extend([
-        always(libc::SYS_chmod),
-        always(libc::SYS_chown),
-        always(libc::SYS_lchown),
+        Rule::Always(libc::SYS_chmod),
+        Rule::Always(libc::SYS_chown),
+        Rule::Always(libc::SYS_lchown),
+        Rule::Always(libc::SYS_utime),
+        Rule::Always(libc::SYS_futimesat),
     ]);
     list
+}
+
+/// The program for one rule. Each rule starts by loading the syscall number, because the
+/// accumulator is reused by the rules before it.
+fn rule_program(rule: Rule) -> Vec<SockFilter> {
+    let load_nr = stmt(BPF_LD_W_ABS, SECCOMP_DATA_NR);
+    match rule {
+        Rule::Always(nr) => vec![
+            load_nr,
+            jump(nr as u32, 0, 1),
+            stmt(BPF_RET_K, SECCOMP_RET_ERRNO_EPERM),
+        ],
+        Rule::Own(nr, arg) => {
+            let offset = if arg == 0 {
+                SECCOMP_DATA_ARG0
+            } else {
+                SECCOMP_DATA_ARG1
+            };
+            vec![
+                load_nr,
+                jump(nr as u32, 0, 4),
+                stmt(BPF_LD_W_ABS, offset),
+                jump(0, 0, 1),
+                stmt(BPF_RET_K, SECCOMP_RET_ALLOW),
+                stmt(BPF_RET_K, SECCOMP_RET_ERRNO_EPERM),
+            ]
+        }
+        Rule::Requests(nr, requests) => {
+            let count = requests.len();
+            let mut program = vec![
+                load_nr,
+                jump(nr as u32, 0, (count + 3) as u8),
+                stmt(BPF_LD_W_ABS, SECCOMP_DATA_ARG1),
+            ];
+            for (index, request) in requests.iter().enumerate() {
+                // A match jumps to the EPERM return, which follows the ALLOW return.
+                program.push(jump(*request, (count - index) as u8, 0));
+            }
+            program.push(stmt(BPF_RET_K, SECCOMP_RET_ALLOW));
+            program.push(stmt(BPF_RET_K, SECCOMP_RET_ERRNO_EPERM));
+            program
+        }
+    }
 }
 
 /// Allows AF_INET / AF_INET6 only as TCP streams. Everything else is refused: AF_UNIX (pathname
@@ -506,8 +605,8 @@ fn socket_block() -> Vec<SockFilter> {
     ]
 }
 
-/// The filter. A wrong architecture or an x32 syscall number kills; listed syscalls fail with EPERM;
-/// sockets as above. Every rule reloads the syscall number first, because the accumulator is reused.
+/// The filter. A wrong architecture or an x32 syscall number kills; listed rules fail with EPERM;
+/// sockets as above.
 fn filter_program() -> Vec<SockFilter> {
     let mut program = vec![
         stmt(BPF_LD_W_ABS, SECCOMP_DATA_ARCH),
@@ -518,26 +617,8 @@ fn filter_program() -> Vec<SockFilter> {
         jump(0, 1, 0),
         stmt(BPF_RET_K, SECCOMP_RET_KILL),
     ];
-    for denied in denied_syscalls() {
-        program.push(stmt(BPF_LD_W_ABS, SECCOMP_DATA_NR));
-        match denied.own_when_arg {
-            None => {
-                program.push(jump(denied.nr as u32, 0, 1));
-                program.push(stmt(BPF_RET_K, SECCOMP_RET_ERRNO_EPERM));
-            }
-            Some(arg) => {
-                let offset = if arg == 0 {
-                    SECCOMP_DATA_ARG0
-                } else {
-                    SECCOMP_DATA_ARG1
-                };
-                program.push(jump(denied.nr as u32, 0, 4));
-                program.push(stmt(BPF_LD_W_ABS, offset));
-                program.push(jump(0, 0, 1));
-                program.push(stmt(BPF_RET_K, SECCOMP_RET_ALLOW));
-                program.push(stmt(BPF_RET_K, SECCOMP_RET_ERRNO_EPERM));
-            }
-        }
+    for rule in denied_syscalls() {
+        program.extend(rule_program(rule));
     }
     program.push(stmt(BPF_LD_W_ABS, SECCOMP_DATA_NR));
     let block = socket_block();
@@ -566,7 +647,8 @@ mod tests {
 
     #[test]
     fn the_filter_refuses_leaving_the_process_group() {
-        let denied: Vec<libc::c_long> = denied_syscalls().iter().map(|d| d.nr).collect();
+        let denied: Vec<libc::c_long> =
+            denied_syscalls().iter().map(|rule| rule.number()).collect();
         assert!(denied.contains(&libc::SYS_setsid));
         assert!(denied.contains(&libc::SYS_setpgid));
         assert!(denied.contains(&libc::SYS_ptrace));
@@ -598,6 +680,26 @@ mod tests {
                 assert!(index + 1 + (insn.jf as usize) < block.len());
             }
         }
+    }
+
+    #[test]
+    fn a_path_through_a_symlink_is_refused_by_the_kernel() {
+        let root = std::env::temp_dir().join(format!("formalys-sym-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("real")).unwrap();
+        std::os::unix::fs::symlink(root.join("real"), root.join("link")).unwrap();
+        let refused = open_no_symlinks(&root.join("link"), libc::O_PATH | libc::O_DIRECTORY);
+        assert_eq!(refused.err().as_deref(), Some("path_has_symlink"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn only_ebadf_proves_a_descriptor_is_closed() {
+        let file = fs::File::open("/dev/null").unwrap();
+        let fd = std::os::unix::io::AsRawFd::as_raw_fd(&file);
+        assert!(!is_closed(fd));
+        drop(file);
+        assert!(is_closed(fd));
     }
 
     #[test]

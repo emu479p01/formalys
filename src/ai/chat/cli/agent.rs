@@ -3,15 +3,18 @@
 use super::{
     launcher::Spec,
     listener::{Gate, leader_exited},
+    sandbox::open_private,
     status::{Binary, MEMORY_LIMIT_BYTES},
     stream::{Event, Parser},
 };
 use crate::ai::chat::connector::{Agent, Cancel, Failure, Host, Message, Turn, Usage};
 use std::{
-    fs::{self, DirBuilder, OpenOptions},
+    ffi::CString,
+    fs::{self, DirBuilder, File},
     io::{self, BufRead, BufReader, Write},
     os::unix::{
-        fs::{DirBuilderExt, OpenOptionsExt},
+        fs::DirBuilderExt,
+        io::{AsRawFd, FromRawFd, OwnedFd},
         process::CommandExt,
     },
     path::{Path, PathBuf},
@@ -43,11 +46,14 @@ impl Agent for Claude {
     fn run(&self, turn: &Turn, cancel: &Cancel, host: Arc<dyn Host>) -> Result<Usage, Failure> {
         let config = self.home.join("claude");
         private_dir(&config).map_err(|_| Failure::Unavailable)?;
+        open_private(&config).map_err(|_| Failure::Unavailable)?;
         let work_root = self.home.join("work");
         private_dir(&work_root).map_err(|_| Failure::Unavailable)?;
         let work = work_root.join(run_name().map_err(|_| Failure::Unavailable)?);
         private_dir(&work).map_err(|_| Failure::Unavailable)?;
-        let result = self.execute(&config, &work, turn, cancel, host);
+        // The run's files are written through this validated handle, never through a path.
+        let work_dir = open_private(&work).map_err(|_| Failure::Unavailable)?;
+        let result = self.execute(&config, &work, &work_dir, turn, cancel, host);
         let _ = fs::remove_dir_all(&work);
         result
     }
@@ -58,6 +64,7 @@ impl Claude {
         &self,
         config: &Path,
         work: &Path,
+        work_dir: &OwnedFd,
         turn: &Turn,
         cancel: &Cancel,
         host: Arc<dyn Host>,
@@ -65,9 +72,9 @@ impl Claude {
         let (gate, port) =
             Gate::start(host.clone(), cancel.clone()).map_err(|_| Failure::Unavailable)?;
         let _run = RunGuard(Arc::clone(&gate));
-        write_private(&work.join("mcp.json"), &mcp_config(port, gate.secret()))
+        write_private_at(work_dir, "mcp.json", &mcp_config(port, gate.secret()))
             .map_err(|_| Failure::Unavailable)?;
-        write_private(&work.join("hooks.json"), &hook_config(port, gate.secret()))
+        write_private_at(work_dir, "hooks.json", &hook_config(port, gate.secret()))
             .map_err(|_| Failure::Unavailable)?;
         let spec = Spec {
             config_dir: config.into(),
@@ -210,6 +217,8 @@ fn read_output(mut reader: BufReader<impl io::Read>, gate: &Gate, host: &dyn Hos
             }
         }
         if output.finished.is_some() {
+            // The final result is in: admission closes now, before the program's grace period.
+            gate.close();
             break;
         }
     }
@@ -416,12 +425,22 @@ pub(crate) fn private_dir(path: &Path) -> io::Result<()> {
     }
 }
 
-fn write_private(path: &Path, body: &str) -> io::Result<()> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)?;
+/// Creates a private file inside a validated directory handle. `O_EXCL` and `O_NOFOLLOW` refuse a file
+/// or symlink that is already there.
+fn write_private_at(dir: &OwnedFd, name: &str, body: &str) -> io::Result<()> {
+    let c_name = CString::new(name).map_err(|_| io::Error::other("name_has_nul"))?;
+    let fd = unsafe {
+        libc::openat(
+            dir.as_raw_fd(),
+            c_name.as_ptr(),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            0o600,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut file = unsafe { File::from_raw_fd(fd) };
     file.write_all(body.as_bytes())
 }
 
@@ -542,6 +561,7 @@ case "$mode" in
   unticketed) post /mcp '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_artifacts","arguments":{"app":"x"}}}'; sleep 5; echo "$result" ;;
   hook) post /hook '{"tool_name":"Bash","tool_input":{"command":"ls"}}'; sleep 5; echo "$result" ;;
   hang) sleep 30; echo "$result" ;;
+  late) echo "$result"; sleep 1; post /hook '{"tool_name":"mcp__formalys__list_artifacts","tool_input":{"app":"x"}}'; post /mcp '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_artifacts","arguments":{"app":"x"}}}' ;;
   crash) exit 3 ;;
   garbage) echo 'this is not json'; exit 0 ;;
   big) yes '{"type":"noise"}' | head -c 5000000; echo "$result" ;;
@@ -600,6 +620,31 @@ esac
         assert_eq!(outcome, Err(Failure::Boundary));
         assert!(started.elapsed() < Duration::from_secs(4));
         assert!(host.tools.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_call_after_the_final_result_never_reaches_the_host() {
+        let fixture = Fixture::new("late");
+        let host = Arc::new(Recorder::default());
+        let outcome = fixture.run("MODE:late", 20, host.clone(), &Cancel::default());
+        assert!(outcome.is_ok());
+        assert!(host.tools.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_planted_symlink_is_not_followed_when_writing_run_settings() {
+        let root = std::env::temp_dir().join(format!("formalys-plant-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let work = root.join("work");
+        fs::create_dir_all(&work).unwrap();
+        fs::set_permissions(&work, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        let target = root.join("target");
+        fs::write(&target, "original").unwrap();
+        std::os::unix::fs::symlink(&target, work.join("mcp.json")).unwrap();
+        let handle = open_private(&work).unwrap();
+        assert!(write_private_at(&handle, "mcp.json", "planted").is_err());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "original");
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
