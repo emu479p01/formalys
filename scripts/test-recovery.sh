@@ -449,6 +449,27 @@ fi
 grep -q '^field encryption key ID: [0-9a-f]\{16\}$' "$work/export.out" || p2_die "key-export did not print the field key ID"
 no_field_key "$work/export.out"
 p2_pass "key-export writes both keys privately and prints only IDs"
+# A write that fails while the second file is flushed leaves neither file.
+sed -n '/^recovery() {$/,/^PY$/p' "$pkg/formalys-home" | sed '1,2d;$d' >"$work/recovery.py"
+mkdir -- "$work/export-fail"
+if python3 -I - "$work/recovery.py" key-export "$work/export-fail/key" "$source_state" "$pkg/formalys-web" \
+  >"$work/export-fail.out" 2>&1 <<'PY'
+import os, runpy, sys
+real = os.fsync
+def fsync(fd):
+    name = os.path.basename(os.readlink("/proc/self/fd/%d" % fd))
+    if name == "key" or (name.startswith("key.") and not name.startswith("key.fields")):
+        raise OSError(28, "No space left on device")
+    real(fd)
+os.fsync = fsync
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+PY
+then
+  p2_die "key-export reported success on a full disk"
+fi
+[[ -z $(ls -A -- "$work/export-fail") ]] || p2_die "a failed key-export left files: $(ls -A -- "$work/export-fail")"
+p2_pass "a failed key-export leaves no partial or temporary file"
 export FORMALYS_HOME="$machine_b"
 # Review finding 2: a wrong key can be replaced until restore starts. The key ID
 # is printed (never the key) so the operator can compare it with the backup.
@@ -465,14 +486,14 @@ fi
 grep -q 'key ID' "$work/wrong-restore.out" || p2_die "restore did not refuse the key ID mismatch"
 [[ -f $machine_b.restore-key ]] || p2_die "refused restore removed the imported key"
 [[ ! -e $machine_b ]] || p2_die "refused restore created the destination"
-# A restore that holds the imported key's lock blocks any replacement.
+# A restore that holds the destination's lock blocks any replacement.
 python3 -c '
 import fcntl, os, sys, time
 fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW)
 fcntl.flock(fd, fcntl.LOCK_EX)
 print("held", flush=True)
 time.sleep(600)
-' "$machine_b.restore-key" >"$work/restore-holder.out" 2>&1 &
+' "$machine_b.restore-lock" >"$work/restore-holder.out" 2>&1 &
 holder_pid=$!
 for _ in $(seq 1 100); do grep -q '^held$' "$work/restore-holder.out" 2>/dev/null && break; sleep 0.05; done
 grep -q '^held$' "$work/restore-holder.out" || p2_die "restore lock holder did not start"
@@ -480,6 +501,10 @@ if "$pkg/formalys-home" key-import "$work/transfer-key" >"$work/locked-import.ou
   p2_die "key-import replaced a key while a restore held its lock"
 fi
 grep -q 'restore is in progress' "$work/locked-import.out" || p2_die "locked key-import did not explain the lock"
+if "$pkg/formalys-home" restore "$backup" >"$work/locked-restore.out" 2>&1; then
+  p2_die "restore ran while the destination was locked"
+fi
+grep -q 'in progress' "$work/locked-restore.out" || p2_die "locked restore did not explain the lock"
 kill "$holder_pid" 2>/dev/null || true
 wait "$holder_pid" 2>/dev/null || true
 # Owner-only and read-only (0400) key files are accepted; any other mode is refused.

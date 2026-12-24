@@ -1365,6 +1365,8 @@ FIELD_KEY_NAME = "field-encryption.key"
 FIELD_KEY_DOMAIN = b"formalys-field-encryption-v1"
 restore_key = state.with_name(state.name + ".restore-key")
 restore_field_key = state.with_name(state.name + ".restore-field-key")
+# One lock per destination for key-import and restore. It is never replaced or removed.
+restore_lock = state.with_name(state.name + ".restore-lock")
 
 
 class Refused(Exception):
@@ -1435,46 +1437,51 @@ def new_private(path, data):
 def replace_restore_keys(raw, field):
     # A wrong import must be replaceable, so each imported key is swapped
     # atomically. This is refused once an instance exists or a restore holds the
-    # imported key's lock. Restore holds that lock from before it reads the keys
+    # destination's lock, which restore takes before it reads the keys and keeps
     # until it removes the files. The old field key goes first and the new one
     # comes last, so a crash in between leaves no field key and restore refuses.
     if os.path.islink(state) or (os.path.lexists(state) and (not state.is_dir() or any(state.iterdir()))):
         raise Refused("an instance already exists here; key-import needs an empty restore destination")
-    holders = []
+    lock = os.open(restore_lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
-        if os.path.lexists(restore_key):
-            holder = os.open(restore_key, os.O_RDONLY | os.O_NOFOLLOW)
-            holders.append(holder)
-            try:
-                fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                raise Refused("a restore is in progress; the imported key cannot be replaced now")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Refused("a restore is in progress; the imported key cannot be replaced now")
         had_field = os.path.lexists(restore_field_key)
         if had_field:
             os.unlink(restore_field_key)
             sync(state.parent)
         for target, data in ((restore_key, raw), (restore_field_key, field)):
-            if data is None:
-                continue
-            scratch_fd, scratch = tempfile.mkstemp(prefix=target.name + ".", suffix=".tmp", dir=target.parent)
-            try:
-                holders.append(os.dup(scratch_fd))
-                # Locked before it gets its name: no restore can start between the two keys.
-                fcntl.flock(holders[-1], fcntl.LOCK_EX)
-                with os.fdopen(scratch_fd, "wb") as stream:
-                    stream.write(data)
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                os.replace(scratch, target)
-            except BaseException:
-                if os.path.lexists(scratch):
-                    os.unlink(scratch)
-                raise
-            sync(target.parent)
+            if data is not None:
+                publish_private({target: data})
         return had_field
     finally:
-        for holder in holders:
-            os.close(holder)
+        os.close(lock)
+
+
+def publish_private(files):
+    """Write every file under a temporary name and flush it, then rename them
+    into place in the given order. A failure leaves none of them."""
+    scratch, placed = {}, []
+    try:
+        for target, data in files.items():
+            fd, name = tempfile.mkstemp(prefix=target.name + ".", suffix=".tmp", dir=target.parent)
+            scratch[target] = name
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+        for target, name in scratch.items():
+            os.replace(name, target)
+            placed.append(target)
+        for parent in {target.parent for target in files}:
+            sync(parent)
+    except BaseException:
+        for path in [*scratch.values(), *placed]:
+            if os.path.lexists(path):
+                os.unlink(path)
+        raise
 
 
 def sha256(path):
@@ -1756,15 +1763,10 @@ def main():
             if os.path.lexists(target):
                 raise Refused("%s already exists; choose a new file name"
                               % ("the .fields file beside the destination" if target == beside else "the destination"))
-        # The .fields file is written first, so an exported key file always has its pair.
-        if field is not None:
-            new_private(beside, field)
-        try:
-            copy(state / "encryption.key", dest)
-        except BaseException:
-            if field is not None:
-                os.unlink(beside)
-            raise
+        # The .fields file is named first, so an exported key file always has its pair.
+        files = {} if field is None else {beside: field}
+        files[dest] = read(state / "encryption.key")
+        publish_private(files)
         if field is not None:
             print("field encryption key written to the same name with .fields added (key ID %s). "
                   "Keep the two files together; key-import takes both." % field_key_id(field))
@@ -2040,14 +2042,18 @@ cmd_restore() (
   bind_state_paths
   require_empty_restore_home
   require_parent_writable "$STATE"
-  local dest=$STATE source imported imported_field stage
+  local dest=$STATE source imported imported_field stage lock
   source=$(abs_path "$1")
   imported="${dest}.restore-key"
   imported_field="${dest}.restore-field-key"
+  # The same lock key-import takes, on a file that is never replaced.
+  lock="${dest}.restore-lock"
+  [[ ! -L $lock ]] && { [[ ! -e $lock ]] || [[ -f $lock ]]; } || die "lock file is not a regular file: $lock"
+  exec 8>>"$lock"
+  chmod 600 "$lock"
+  flock -n -x 8 || die "another restore or key import is in progress"
   [[ -f $imported && ! -L $imported && $(file_mode "$imported") == 600 ]] \
     || die "import the separate encryption key before restoring"
-  exec 8<"$imported"
-  flock -n -x 8 || die "another restore is in progress"
   # Keys and set are checked before anything is created.
   recovery restore-check "$source" || exit 1
   stage=$(mktemp -d "$(dirname -- "$dest")/.formalys-restore.XXXXXX")
