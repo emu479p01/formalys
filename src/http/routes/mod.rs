@@ -19,6 +19,7 @@ mod exchange;
 mod integrations;
 mod output;
 mod packages;
+mod sysinfo;
 mod system;
 mod ui;
 mod updates;
@@ -44,6 +45,7 @@ pub fn all(state: AppState) -> Router<AppState> {
         .merge(integrations::router())
         .merge(output::router())
         .merge(packages::router())
+        .merge(sysinfo::router())
         .merge(system::router())
         .merge(ui::router())
         .merge(updates::router())
