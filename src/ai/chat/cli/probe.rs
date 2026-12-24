@@ -212,7 +212,7 @@ fn ioctl_refused(work: &Path, request: libc::c_ulong) -> bool {
         return false;
     };
     let mut flags: libc::c_long = 0;
-    let result = unsafe { libc::ioctl(file.as_raw_fd(), request, &mut flags) } as libc::c_long;
+    let result = unsafe { libc::ioctl(file.as_raw_fd(), request as _, &mut flags) } as libc::c_long;
     eperm(result)
 }
 
