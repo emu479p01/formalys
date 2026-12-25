@@ -63,6 +63,25 @@ export function formatProposalValue(val) {
   return String(val);
 }
 
+/** Values longer than this start folded; the whole text is one click away. */
+const FOLD_AFTER = 300;
+
+function proposalValueCell({ attrs, text, open = false, onToggle }) {
+  if (text.length <= FOLD_AFTER) return el('td', { ...attrs, text });
+  const details = el('details', { className: 'ai-rec-long', open: open || undefined }, [
+    el('summary', null, [
+      el('span', { text: `${text.slice(0, FOLD_AFTER)}… ` }),
+      el('span', {
+        className: 'ai-rec-long-more',
+        text: t('ui.aiAssistant.showFullValue', { count: text.length }),
+      }),
+    ]),
+    el('div', { className: 'ai-rec-long-text', text }),
+  ]);
+  details.addEventListener('toggle', () => onToggle?.(details.open));
+  return el('td', attrs, [details]);
+}
+
 export function findRecordHref(meta, appName, tableName, recordId) {
   if (!tableName || recordId === null || recordId === undefined || recordId === '') return null;
   const forms = Array.isArray(meta?.forms) ? meta.forms : [];
@@ -122,6 +141,7 @@ export function renderRecordProposalCard({
   onConfirm,
   onDiscard,
   onRetryLoad,
+  openValues = new Set(),
 }) {
   if (!proposal) {
     return el('div', {
@@ -144,14 +164,19 @@ export function renderRecordProposalCard({
 
   const fields = Array.isArray(proposal.fields) ? proposal.fields : [];
   const rows = fields.map((f) => {
-    const beforeVal = formatProposalValue(f.before);
-    const afterVal = formatProposalValue(f.after);
+    const cell = (side, label) => {
+      const key = `${propId}:${f.name}:${side}`;
+      return proposalValueCell({
+        attrs: { 'data-label': label, className: `ai-rec-${side}` },
+        text: formatProposalValue(f[side]),
+        open: openValues.has(key),
+        onToggle: (open) => (open ? openValues.add(key) : openValues.delete(key)),
+      });
+    };
     return el('tr', { 'data-testid': `ai-rec-prop-field-${propId}-${f.name}` }, [
       el('td', { 'data-label': t('ui.aiAssistant.colField'), text: f.label || f.name || '' }),
-      isUpdate
-        ? el('td', { 'data-label': t('ui.aiAssistant.colBefore'), className: 'ai-rec-before', text: beforeVal })
-        : null,
-      el('td', { 'data-label': t('ui.aiAssistant.colAfter'), className: 'ai-rec-after', text: afterVal }),
+      isUpdate ? cell('before', t('ui.aiAssistant.colBefore')) : null,
+      cell('after', t('ui.aiAssistant.colAfter')),
     ]);
   });
 
@@ -288,6 +313,7 @@ export function createWorkAssistantPanel({
   let activeConversation = null;
   let proposalsById = new Map();
   let busyProposalIds = new Set();
+  const openValues = new Set();
   let draftsByConv = new Map();
 
   let activeRunId = null;
@@ -514,6 +540,7 @@ export function createWorkAssistantPanel({
           onConfirm: (p) => void confirmRecordProposal(p),
           onDiscard: (p) => void discardRecordProposal(p),
           onRetryLoad: (p) => void loadRecordProposal(p.id),
+          openValues,
         }),
       );
     }
@@ -764,7 +791,9 @@ export function createWorkAssistantPanel({
     try {
       const data = await api.get(`/api/ai/record-proposals/${encodeURIComponent(rawId)}`);
       if (destroyed || !data) return;
-      proposalsById.set(propKey, data);
+      // The server closes a changed record's proposal as failed; the card says why.
+      const stale = data.status === 'failed' && data.errorCode === 'stale';
+      proposalsById.set(propKey, stale ? { ...data, status: 'stale' } : data);
       renderBody();
     } catch (err) {
       if (destroyed) return;
@@ -804,18 +833,10 @@ export function createWorkAssistantPanel({
       });
     } catch (err) {
       if (destroyed) return;
-      if (err instanceof ApiError) {
-        if (err.code === 'stale' || err.code === 'expired') {
-          proposalsById.set(propKey, { ...proposal, status: err.code, errorCode: err.code });
-        } else {
-          proposalsById.set(propKey, { ...proposal, status: 'failed', errorCode: err.code });
-        }
-        errorText = err.message;
-      } else {
-        proposalsById.set(propKey, { ...proposal, status: 'failed', errorCode: 'unknown' });
-        errorText = String(err);
-      }
+      errorText = err instanceof ApiError ? err.message : String(err);
       renderBanners();
+      // The server says what became of it; a refused save usually leaves it pending.
+      await loadRecordProposal(proposal.id);
     } finally {
       busyProposalIds.delete(propKey);
       if (!destroyed) renderBody();

@@ -1732,6 +1732,7 @@ export const EN_MESSAGES = {
   'ui.aiAssistant.colBefore': 'Before',
   'ui.aiAssistant.colAfter': 'After',
   'ui.aiAssistant.proposalNoFields': 'No field changes.',
+  'ui.aiAssistant.showFullValue': 'Show all {count} characters',
   'ui.aiAssistant.proposalRulesNote': 'Values may still change when the app\'s rules run on save.',
   'ui.aiAssistant.proposalStaleDesc': 'This record changed since the proposal was created. Ask the assistant to prepare a fresh proposal.',
   'ui.aiAssistant.proposalExpiredDesc': 'This proposal expired before it was saved.',

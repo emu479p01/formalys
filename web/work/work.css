@@ -576,6 +576,30 @@
   font-weight: 600;
 }
 
+.ai-rec-before,
+.ai-rec-after {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ai-rec-long summary {
+  cursor: pointer;
+}
+
+.ai-rec-long[open] summary > :first-child {
+  display: none;
+}
+
+.ai-rec-long-more {
+  text-decoration: underline;
+  font-weight: 400;
+}
+
+.ai-rec-long-text {
+  max-height: 320px;
+  overflow: auto;
+}
+
 .ai-rec-rules-note {
   margin: 6px 0 0;
 }

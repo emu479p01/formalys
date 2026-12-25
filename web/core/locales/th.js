@@ -1732,6 +1732,7 @@ export const TH_MESSAGES = {
   'ui.aiAssistant.colBefore': 'ค่าเดิม',
   'ui.aiAssistant.colAfter': 'ค่าใหม่',
   'ui.aiAssistant.proposalNoFields': 'ไม่มีฟิลด์ที่เปลี่ยนแปลง',
+  'ui.aiAssistant.showFullValue': 'แสดงทั้งหมด {count} อักขระ',
   'ui.aiAssistant.proposalRulesNote': 'ค่าจริงอาจเปลี่ยนได้เมื่อกฎของแอปทำงานตอนบันทึก',
   'ui.aiAssistant.proposalStaleDesc': 'ระเบียนนี้ถูกแก้ไขไปแล้วหลังจากสร้างข้อเสนอ โปรดให้ผู้ช่วยสร้างข้อเสนอใหม่',
   'ui.aiAssistant.proposalExpiredDesc': 'ข้อเสนอนี้หมดอายุก่อนที่จะบันทึก',

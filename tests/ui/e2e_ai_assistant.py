@@ -93,6 +93,9 @@ class QuietServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     allow_reuse_address = True
 
 
+LONG_VALUE = "line one\n" + "x" * 3000 + "\nEND-OF-VALUE"
+
+
 def make_mock_state():
     return {
         "locale": "en",
@@ -101,6 +104,7 @@ def make_mock_state():
         "availability": "available",  # available | data_off | no_connection | no_access
         "dataConsented": False,
         "reauthOk": True,
+        "refuseConfirm": True,
         "records": [
             {"id": 1, "name": "Acme Corp", "city": "Bangkok", "sys_version": 1},
             {"id": 2, "name": "Siam Labs", "city": "Chiang Mai", "sys_version": 1},
@@ -118,6 +122,7 @@ def make_mock_state():
                 "fields": [
                     {"name": "name", "label": "Name", "before": "Acme Corp", "after": "Acme Global"},
                     {"name": "city", "label": "City", "before": "Bangkok", "after": "Phuket"},
+                    {"name": "note", "label": "Note", "before": None, "after": LONG_VALUE},
                 ],
                 "errorCode": None,
                 "resultRecordId": None,
@@ -411,6 +416,10 @@ def install_api_mocks(page, state):
         if m_prop_confirm and method == "POST":
             pid = int(m_prop_confirm.group(1))
             prop = state["proposals"].get(pid)
+            if state["refuseConfirm"]:
+                state["refuseConfirm"] = False
+                prop["errorCode"] = "invalid"
+                return json_ok({"code": "invalid", "error": "Name is already used"}, status=422)
             prop["status"] = "confirmed"
             prop["resultRecordId"] = prop.get("recordId") or 3
             state["records"][0]["name"] = "Acme Global"
@@ -522,6 +531,16 @@ def run_suite():
 
             # 4. Confirm proposal -> saved state + link + list refresh
             step("Confirm proposal and verify saved link & list refresh")
+            long_cell = page.locator(tid("ai-rec-prop-field-101-note"))
+            check("END-OF-VALUE" not in long_cell.inner_text(), "A long value starts folded")
+            long_cell.locator("summary").click()
+            check("END-OF-VALUE" in long_cell.inner_text(), "The whole proposed text can be read")
+            check(not has_horizontal_overflow(page), "No overflow with a long value open")
+            page.click(tid("ai-rec-prop-confirm-101"))
+            page.wait_for_selector("text=Name is already used")
+            page.wait_for_selector(tid("ai-rec-prop-confirm-101") + ":not([disabled])", timeout=5000)
+            check(page.locator(tid("ai-rec-prop-discard-101")).is_visible(), "Discard stays after a refused confirm")
+            check("END-OF-VALUE" in long_cell.inner_text(), "An opened value stays open")
             loads_before = state["listLoads"]
             page.click(tid("ai-rec-prop-confirm-101"))
             page.wait_for_selector(tid("ai-rec-prop-open-101"))
