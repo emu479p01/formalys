@@ -541,13 +541,17 @@
   box-shadow: -4px 0 24px rgba(15, 23, 42, 0.08);
 }
 
-.ai-assistant-panel {
+/* The overlay is the box. Two classes, so the Designer panel's `.ai-chat-panel` does not win. */
+.ai-chat-panel.ai-assistant-panel {
+  position: static;
   flex: 1 1 auto;
+  height: auto;
   min-height: 0;
   max-height: none;
   width: 100%;
   border: 0;
   border-radius: 0;
+  box-shadow: none;
 }
 
 /* Wide screens keep the page usable beside the open panel; narrower ones overlay it. */

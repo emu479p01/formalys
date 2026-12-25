@@ -859,6 +859,13 @@ def run_suite():
             title = page.locator(tid("ai-assistant-conversation-select") + " option:checked").inner_text()
             check(title == "Update Acme Corp city to Phuket", f"Conversation is named from the first message, got {title!r}")
             shot(page, "assistant-proposal-en-1440")
+            gap = page.evaluate("""() => {
+                const panel = document.querySelector('[data-testid="ai-assistant-panel"]');
+                const header = document.querySelector('[data-testid="authenticated-shell"] > header');
+                return [panel.getBoundingClientRect().top - header.getBoundingClientRect().bottom,
+                        getComputedStyle(panel).borderTopLeftRadius];
+            }""")
+            check(abs(gap[0]) <= 1 and gap[1] == "0px", f"The panel sits flush under the top bar, got {gap}")
             page.locator(tid("ai-assistant-messages")).evaluate("e => { e.scrollTop = 0 }")
             shot(page, "assistant-answer-en-1440")
             new_button = page.locator(tid("btn-new-record"))
