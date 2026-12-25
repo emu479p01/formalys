@@ -66,7 +66,9 @@ The Master Admin can use the unmodified Claude Code command-line tool instead of
 
 Since 1.4.0, Claude Code can propose app changes in the Designer chat (in 1.2 and 1.3 proposals failed because the CLI cut the large change-set schema; 1.4.0 splits artifact schemas by kind and keeps tool results under 40 KB). On 2026-12-25, real Claude Code 2.1.358 proposed a table, form, and menu through the chat on 1.4.0 code; it was approved and a record was saved.
 
-**Requirements:** the Home kit on Linux 6.12 or later, and Claude Code 2.1.295 or later. The Docker image does not contain Claude Code. Codex is not supported yet.
+**Requirements:** the Home kit on Linux 6.12 or later, and Claude Code 2.1.295 or later. The Docker image does not contain Claude Code. Codex, Antigravity and Grok Build are not supported here yet.
+
+The steps in short are below. For installation, sign-in over SSH and troubleshooting, see [Install an AI tool on the server](ai-server-setup.md).
 
 1. Install Claude Code for the system user that runs Formalys. If it is not on that user's `PATH`, set `FORMALYS_CLAUDE_BIN` to its full path.
 2. Open **Settings → AI chat**. The page lists each check and shows the sign-in command for this instance.
