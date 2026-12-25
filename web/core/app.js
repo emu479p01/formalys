@@ -72,6 +72,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
       assistantHost.remove();
       assistantHost = null;
     }
+    document.body.classList.remove('has-ai-assistant');
     assistantOpen = false;
   }
 
@@ -145,6 +146,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
       'data-testid': 'ai-assistant-overlay',
     }, [assistantPanel.element]);
     document.body.appendChild(assistantHost);
+    document.body.classList.add('has-ai-assistant');
     renderAssistantHeaderControl(appName);
   }
 

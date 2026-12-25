@@ -20,6 +20,7 @@
 import { el, clearNode, renderBanner, confirmDialog } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
+import { renderRichText } from '../core/richText.js';
 import { renderProposalCard, proposalFingerprint } from './aiProposals.js';
 
 import {
@@ -38,6 +39,8 @@ import {
   parseSafeTextSegments,
   renderSafeMessageText,
   shouldSendOnComposerKey,
+  toolStepNote,
+  titleConversation,
   nextPollBackoffMs,
   isSheetViewport,
 } from '../core/aiChatShared.js';
@@ -408,7 +411,7 @@ export function createAiChatPanel({
     if (!streamingText) return false;
     if (streamingBubbleEl && streamingBubbleEl.parentNode === messagesHost) {
       clearNode(streamingBubbleEl);
-      streamingBubbleEl.appendChild(renderSafeMessageText(streamingText));
+      streamingBubbleEl.appendChild(renderRichText(streamingText));
       messagesHost.scrollTop = messagesHost.scrollHeight;
       return true;
     }
@@ -739,6 +742,7 @@ export function createAiChatPanel({
       // Clear draft ONLY after the server accepts the message.
       draftsByConv.delete(origDraftKey);
       draftsByConv.delete(draftKeyFor(targetConvId, targetApp));
+      titleConversation(conversations, targetConvId, text);
 
       if (destroyed || !openState || sendGen !== viewGen || targetApp !== currentApp || idKey(activeConversationId) !== targetConvKey) {
         return;
@@ -1078,7 +1082,7 @@ export function createAiChatPanel({
       } else if (msg.role === 'assistant') {
         messagesHost.appendChild(
           el('div', { className: 'ai-chat-bubble ai-chat-bubble-assistant', 'data-testid': 'ai-chat-msg-assistant' }, [
-            renderSafeMessageText(msg.content?.text ?? ''),
+            renderRichText(msg.content?.text ?? ''),
           ]),
         );
       } else if (msg.role === 'tool') {
@@ -1086,7 +1090,7 @@ export function createAiChatPanel({
           renderToolStep({
             name: msg.content?.name || '',
             state: msg.content?.ok === false ? 'failed' : 'done',
-            summary: msg.content?.summary || '',
+            summary: toolStepNote(msg.content),
             proposalId: msg.content?.proposalId ?? null,
           }),
         );
@@ -1101,7 +1105,7 @@ export function createAiChatPanel({
       streamingBubbleEl = el('div', {
         className: 'ai-chat-bubble ai-chat-bubble-assistant is-streaming',
         'data-testid': 'ai-chat-streaming-bubble',
-      }, [renderSafeMessageText(streamingText)]);
+      }, [renderRichText(streamingText)]);
       messagesHost.appendChild(streamingBubbleEl);
     }
 

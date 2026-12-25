@@ -6,7 +6,9 @@ import path from 'node:path';
 import {
   AI_DATA_TOOL_NAMES,
   reconcileToolSteps,
+  titleConversation,
   toolDisplayName,
+  toolStepNote,
 } from '../../web/core/aiChatShared.js';
 import {
   PROPOSAL_STATUSES,
@@ -164,4 +166,15 @@ test('api.js translates network and aborted errors and new UI modules stay XSS/s
     assert.equal(/innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(src), false, `${rel} must not inject HTML`);
     assert.equal(/\bstyle\s*=/.test(src), false, `${rel} must not use inline style attributes`);
   }
+});
+
+test('a finished step says nothing about ok, and a new conversation takes its first message as name', () => {
+  assert.equal(toolStepNote({ name: 'search_records', summary: 'search_records: ok' }), '');
+  assert.equal(toolStepNote({ name: 'get_record', summary: 'get_record: failed', diagnostics: 'Not available' }), 'Not available');
+  assert.equal(toolStepNote({ name: 'get_record', summary: 'get_record: failed' }), '');
+  assert.equal(toolStepNote({ name: 'search_records', summary: '2 records found' }), '2 records found');
+  const list = [{ id: 1, title: '' }, { id: 2, title: 'Kept' }];
+  titleConversation(list, 1, 'ก'.repeat(70));
+  titleConversation(list, 2, 'Other');
+  assert.deepEqual(list.map((c) => c.title), ['ก'.repeat(60), 'Kept']);
 });

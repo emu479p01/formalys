@@ -1333,6 +1333,60 @@
   white-space: pre;
 }
 
+.ai-chat-text-body {
+  min-width: 0;
+}
+
+.ai-md-paragraph,
+.ai-md-heading {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.ai-md-list {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.ai-md-list .ai-md-list {
+  padding-left: 16px;
+}
+
+.ai-md-inline-code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.ai-md-table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  background: var(--surface);
+}
+
+.ai-md-table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 12px;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.ai-md-table th,
+.ai-md-table td {
+  border: 1px solid var(--border);
+  padding: 4px 8px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.ai-md-table .ai-md-right {
+  text-align: right;
+}
+
+.ai-md-table .ai-md-center {
+  text-align: center;
+}
+
 .ai-chat-tool-card {
   padding: 8px 10px;
   border: 1px solid var(--border);

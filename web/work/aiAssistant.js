@@ -21,6 +21,7 @@
 import { el, clearNode, renderBanner, confirmDialog } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
+import { renderRichText } from '../core/richText.js';
 import {
   LONG_POLL_WAIT_SECONDS,
   HIDDEN_PAUSE_MS,
@@ -32,6 +33,8 @@ import {
   advanceRunCursor,
   reconcileToolSteps,
   renderSafeMessageText,
+  toolStepNote,
+  titleConversation,
   shouldSendOnComposerKey,
   nextPollBackoffMs,
   isSheetViewport,
@@ -649,7 +652,7 @@ export function createWorkAssistantPanel({
       } else if (msg.role === 'assistant') {
         bodyHost.appendChild(
           el('div', { className: 'ai-chat-bubble ai-chat-bubble-assistant', 'data-testid': 'ai-assistant-msg-assistant' }, [
-            renderSafeMessageText(msg.content?.text ?? msg.text ?? ''),
+            renderRichText(msg.content?.text ?? msg.text ?? ''),
           ]),
         );
       } else if (msg.role === 'tool') {
@@ -659,7 +662,7 @@ export function createWorkAssistantPanel({
             name: c.name,
             state: c.ok === false ? 'failed' : 'done',
             ok: c.ok,
-            summary: c.summary,
+            summary: toolStepNote(c),
             recordProposalId: c.recordProposalId ?? msg.recordProposalId,
           }),
         );
@@ -682,7 +685,7 @@ export function createWorkAssistantPanel({
       streamingBubbleEl = el('div', {
         className: 'ai-chat-bubble ai-chat-bubble-assistant',
         'data-testid': 'ai-assistant-msg-streaming',
-      }, [renderSafeMessageText(streamingText)]);
+      }, [renderRichText(streamingText)]);
       bodyHost.appendChild(streamingBubbleEl);
     } else if (activeRunId && live.length === 0) {
       bodyHost.appendChild(
@@ -975,7 +978,7 @@ export function createWorkAssistantPanel({
       renderBody();
     } else if (textChanged && streamingBubbleEl) {
       clearNode(streamingBubbleEl);
-      streamingBubbleEl.appendChild(renderSafeMessageText(streamingText));
+      streamingBubbleEl.appendChild(renderRichText(streamingText));
       bodyHost.scrollTop = bodyHost.scrollHeight;
     }
   }
@@ -1092,6 +1095,7 @@ export function createWorkAssistantPanel({
       });
       if (destroyed || myGen !== viewGen) return;
       draftsByConv.delete(origDraftKey);
+      titleConversation(conversations, convId, rawText);
 
       if (!Array.isArray(activeConversation.messages)) activeConversation.messages = [];
       activeConversation.messages.push({ role: 'user', content: { text: rawText } });

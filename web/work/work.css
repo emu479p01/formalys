@@ -550,6 +550,13 @@
   border-radius: 0;
 }
 
+/* Wide screens keep the page usable beside the open panel; narrower ones overlay it. */
+@media (min-width: 1200px) {
+  body.has-ai-assistant .shell-body {
+    padding-right: 420px;
+  }
+}
+
 .ai-consent-list {
   margin: 0;
   padding-left: 18px;
