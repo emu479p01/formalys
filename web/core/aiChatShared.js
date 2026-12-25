@@ -68,6 +68,23 @@ export function toolDisplayName(name, translate = t) {
 }
 
 /**
+ * The line under a finished tool step. The server's `name: ok` says nothing the badge
+ * does not; a failed step shows why when the server kept a reason.
+ */
+export function toolStepNote(content) {
+  const summary = String(content?.summary ?? '');
+  if (summary === `${content?.name}: ok`) return '';
+  if (summary === `${content?.name}: failed`) return String(content?.diagnostics ?? '').slice(0, 200);
+  return summary;
+}
+
+/** Names a listed conversation that has none yet, as the server does: 60 characters of the first message. */
+export function titleConversation(conversations, id, text) {
+  const entry = findById(conversations, id);
+  if (entry && !entry.title) entry.title = Array.from(String(text ?? '')).slice(0, 60).join('');
+}
+
+/**
  * Applies a long-poll batch using the server's exclusive `after` / `next` cursor.
  * Returns accepted (non-duplicate) events and the next cursor verbatim from `serverNext`.
  */

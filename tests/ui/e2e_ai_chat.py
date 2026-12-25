@@ -491,7 +491,7 @@ def install_mock_routes(page, state):
             # 1-based seq and exclusive `after` cursor matching w1 src/ai/chat/runs.rs.
             all_events = [
                 {"seq": 1, "type": "tool", "callId": "t1", "name": "list_artifacts", "state": "done"},
-                {"seq": 2, "type": "text", "text": "I checked your app. Here is a proposal <img src=x onerror=alert(1)>:\n```json\n{\"field\": \"priority\"}\n```"},
+                {"seq": 2, "type": "text", "text": "I checked your **app**. Here is a proposal <img src=x onerror=alert(1)>:\n\n| Table | New field |\n|---|---|\n| Order | priority |\n\n```json\n{\"field\": \"priority\"}\n```"},
                 {"seq": 3, "type": "tool", "callId": "t2", "name": "propose_change_set", "state": "done", "proposalId": 100},
                 {"seq": 4, "type": "end", "status": "done", "reason": "completed"},
             ]
@@ -608,7 +608,13 @@ def run_mock_suite():
             check(page.locator(tid("ai-chat-tool-list_artifacts")).count() == 1, "exactly 1 list_artifacts tool step (no dup)")
             check(page.locator(tid("ai-chat-tool-propose_change_set")).count() == 1, "exactly 1 propose_change_set tool step (no dup)")
 
+            answer = page.locator(tid("ai-chat-msg-assistant")).first
+            check(answer.locator("table.ai-md-table").count() == 1, "Designer chat renders a Markdown table")
+            check(answer.locator("strong").inner_text() == "app", "Designer chat renders bold")
+
             page.screenshot(path=str(SCREENSHOT_DIR / "ai_chat_desktop_1440_light_en.png"))
+            page.locator(tid("ai-chat-messages")).evaluate("e => { e.scrollTop = 0 }")
+            page.screenshot(path=str(SCREENSHOT_DIR / "ai_chat_answer_1440_light_en.png"))
 
             step("3. Unsaved Designer draft is preserved when approving a proposal inside chat")
             page.fill(tid("artifact-label-input"), "Order (Unsaved Draft)")

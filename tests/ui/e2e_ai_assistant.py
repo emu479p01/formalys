@@ -93,6 +93,13 @@ class QuietServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     allow_reuse_address = True
 
 
+ASSISTANT_ANSWER = (
+    "Prepared an **update** for Acme Corp <script>alert(1)</script>.\n\n"
+    "| Customer | City before the change | City after the change | Note |\n|---|---|---|---:|\n"
+    "| Acme Corp | Bangkok | Phuket | [docs](javascript:alert(1)) |\n\n- one\n- two"
+)
+
+
 def make_mock_state():
     return {
         "locale": "en",
@@ -328,7 +335,7 @@ def install_api_mocks(page, state):
                 "app": body.get("app"),
                 "connectionId": body.get("connectionId"),
                 "mode": "assistant",
-                "title": "Update Acme Corp",
+                "title": "",
                 "messages": [],
                 "activeRunId": None,
             }
@@ -359,7 +366,7 @@ def install_api_mocks(page, state):
             state["runs"][rid] = {
                 "convId": cid,
                 "events": [
-                    {"seq": 1, "type": "text", "text": "Prepared an update for Acme Corp <script>alert(1)</script>."},
+                    {"seq": 1, "type": "text", "text": ASSISTANT_ANSWER},
                     {
                         "seq": 2,
                         "type": "tool",
@@ -385,7 +392,7 @@ def install_api_mocks(page, state):
             nxt = max([after] + [e["seq"] for e in events])
             conv = next((c for c in state["conversations"] if c["id"] == run["convId"]), None)
             if conv is not None and after == 0:
-                conv["messages"].append({"role": "assistant", "content": {"text": "Prepared an update for Acme Corp <script>alert(1)</script>."}})
+                conv["messages"].append({"role": "assistant", "content": {"text": ASSISTANT_ANSWER}})
                 conv["messages"].append({
                     "role": "tool",
                     "runId": rid,
@@ -510,7 +517,28 @@ def run_suite():
             page.wait_for_selector(tid("ai-record-proposal-101"))
             check(page.locator(tid("ai-rec-prop-note-101")).is_visible(), "Rules note must be visible on proposal card")
             check("<script>" in page.locator(tid("ai-assistant-msg-assistant")).inner_text(), "Untrusted HTML must render as literal text")
+            answer = page.locator(tid("ai-assistant-msg-assistant"))
+            check(answer.locator("strong").inner_text() == "update", "Bold renders as an element")
+            check(answer.locator("table.ai-md-table tbody tr").count() == 1, "Markdown table renders as a table")
+            check(answer.locator("a, img, script").count() == 0, "No link, image or script from AI text")
+            title = page.locator(tid("ai-assistant-conversation-select") + " option:checked").inner_text()
+            check(title == "Update Acme Corp city to Phuket", f"Conversation is named from the first message, got {title!r}")
             shot(page, "assistant-proposal-en-1440")
+            page.locator(tid("ai-assistant-messages")).evaluate("e => { e.scrollTop = 0 }")
+            shot(page, "assistant-answer-en-1440")
+            new_button = page.locator(tid("btn-new-record"))
+            panel_left = page.locator(tid("ai-assistant-overlay")).bounding_box()["x"]
+            box = new_button.bounding_box()
+            check(box["x"] + box["width"] <= panel_left, "New record stays beside the open panel at 1440")
+            page.set_viewport_size({"width": 1100, "height": 900})
+            check(page.locator(".shell-body").evaluate("e => getComputedStyle(e).paddingRight") == "0px", "Below 1200 px the panel overlays")
+            page.set_viewport_size({"width": 390, "height": 844})
+            page.wait_for_timeout(150)
+            shot(page, "assistant-proposal-en-390")
+            page.locator(tid("ai-assistant-messages")).evaluate("e => { e.scrollTop = 0 }")
+            shot(page, "assistant-answer-en-390")
+            check(not has_horizontal_overflow(page), "No overflow on proposal 390px EN")
+            page.set_viewport_size(DESKTOP)
             check(not has_horizontal_overflow(page), "No overflow on proposal desktop EN")
 
             # 3. Narrow 360px EN screenshot of proposal card
@@ -528,6 +556,7 @@ def run_suite():
             check(page.locator(tid("ai-record-proposal-101")).get_attribute("data-status") == "confirmed", "Proposal should be confirmed")
             check(state["listLoads"] > loads_before, "Open list page must refresh after confirming proposal")
             page.click(tid("ai-assistant-close-btn"))
+            check(page.locator(".shell-body").evaluate("e => getComputedStyle(e).paddingRight") == "0px", "Closing the panel restores the page width")
 
             # 5. Master Admin links when data_off / no_connection, hidden for non-Master Admin
             step("Verify data_off & no_connection links for Master Admin vs non-admin")
