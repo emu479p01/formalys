@@ -160,7 +160,9 @@ pub(crate) fn begin(
     }
     let day = store::day(now());
     let (count, _, _) = store::usage_person(&tx, &day, account, connection_id)?;
-    if count >= row.daily_runs || policy::budget(state, &tx, account, connection_id, 0, None)?.is_some() {
+    if count >= row.daily_runs
+        || policy::budget(state, &tx, account, connection_id, 0, None)?.is_some()
+    {
         return Err(ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
             "daily_limit",
@@ -456,7 +458,10 @@ async fn write_once(state: &AppState, live: &Arc<Live>, end: End) -> bool {
         .await
         .is_ok();
     if !written {
-        eprintln!("AI chat run {} was not finished: run_finish_failed", live.id);
+        eprintln!(
+            "AI chat run {} was not finished: run_finish_failed",
+            live.id
+        );
     }
     written
 }
@@ -901,8 +906,7 @@ impl Host for ChatHost {
             .spent
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = usage;
-        self.live
-            .observe(usage.input_tokens, usage.output_tokens);
+        self.live.observe(usage.input_tokens, usage.output_tokens);
         if let Some(end) = self.handle.block_on(gate(&self.state, &self.live)) {
             self.live.request_end(end);
         }

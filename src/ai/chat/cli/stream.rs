@@ -308,7 +308,9 @@ mod tests {
         // The same message both ways is one call.
         let mut parser = Parser::default();
         parser.line(r#"{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1","usage":{"input_tokens":5}}}}"#);
-        parser.line(r#"{"type":"assistant","message":{"id":"m1","content":[],"usage":{"input_tokens":5}}}"#);
+        parser.line(
+            r#"{"type":"assistant","message":{"id":"m1","content":[],"usage":{"input_tokens":5}}}"#,
+        );
         assert_eq!(
             parser.line(done).last(),
             Some(&Event::Finished(Ok(Usage {

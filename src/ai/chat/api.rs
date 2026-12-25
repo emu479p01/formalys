@@ -84,8 +84,7 @@ impl Model for Api {
             headers: dialect.headers(self.secret.as_deref())?,
             body: serde_json::to_vec(&dialect.body(turn)).map_err(|_| Failure::Other)?,
         };
-        let result =
-            transport::exchange(request, turn.deadline, cancel, dialect.as_mut(), on_text);
+        let result = transport::exchange(request, turn.deadline, cancel, dialect.as_mut(), on_text);
         *seen = dialect.usage();
         result
     }

@@ -114,9 +114,12 @@ fn model_for(kind: ApiKind, base: String) -> Box<dyn Model> {
 fn run(kind: ApiKind, base: String, messages: Vec<Message>) -> (Result<Reply, Failure>, String) {
     let model = model_for(kind, base);
     let mut streamed = String::new();
-    let result = model.call(&turn(messages), &Cancel::default(), &mut |text| {
-        streamed.push_str(text)
-    }, &mut Default::default());
+    let result = model.call(
+        &turn(messages),
+        &Cancel::default(),
+        &mut |text| streamed.push_str(text),
+        &mut Default::default(),
+    );
     (result, streamed)
 }
 
@@ -329,7 +332,12 @@ fn missing_key_fails_before_any_call() {
         secret: None,
     })
     .unwrap();
-    let result = model.call(&turn(user()), &Cancel::default(), &mut |_| {}, &mut Default::default());
+    let result = model.call(
+        &turn(user()),
+        &Cancel::default(),
+        &mut |_| {},
+        &mut Default::default(),
+    );
     assert_eq!(result.unwrap_err(), Failure::Auth);
 }
 
@@ -354,7 +362,12 @@ fn a_silent_provider_hits_the_deadline() {
     short.deadline = std::time::Instant::now() + Duration::from_millis(300);
     let model = model_for(ApiKind::OpenAiCompatible, serve(None));
     let started = std::time::Instant::now();
-    let result = model.call(&short, &Cancel::default(), &mut |_| {}, &mut Default::default());
+    let result = model.call(
+        &short,
+        &Cancel::default(),
+        &mut |_| {},
+        &mut Default::default(),
+    );
     assert_eq!(result.unwrap_err(), Failure::TimedOut);
     assert!(started.elapsed() < Duration::from_secs(2));
 }

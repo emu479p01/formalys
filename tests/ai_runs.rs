@@ -192,7 +192,10 @@ async fn turns_from_another_view_replay_only_what_the_person_wrote() {
     assert_eq!(reason(&site, run).await, "completed");
     let sent = events(&site, run).await;
     let same = sent.iter().find(|event| event["type"] == "text").unwrap();
-    assert!(same["text"].as_str().unwrap().contains("Searching"), "{same}");
+    assert!(
+        same["text"].as_str().unwrap().contains("Searching"),
+        "{same}"
+    );
 
     site.db().execute_batch(CLOSE_CITY).unwrap();
     let run = send(&site, conversation, "[history]").await;
@@ -293,7 +296,12 @@ async fn reported_usage_replaces_the_reservation_while_a_run_is_live() {
     assert_eq!(stored(&site, run, Duration::ZERO).await.0, "running");
 
     let (status, body) = site
-        .call_http(MEMBER, "POST", &format!("/api/ai/runs/{run}/stop"), json!({}))
+        .call_http(
+            MEMBER,
+            "POST",
+            &format!("/api/ai/runs/{run}/stop"),
+            json!({}),
+        )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(reason(&site, run).await, "stopped_by_user");
@@ -310,10 +318,8 @@ async fn reported_usage_replaces_the_reservation_while_a_run_is_live() {
 
 #[tokio::test]
 async fn usage_the_provider_reported_is_kept_when_a_run_fails() {
-    for (address, text, expected) in [
-        (FAKE, "[cut]", (7, 3)),
-        (CLI, "[spent:100][die]", (100, 2)),
-    ] {
+    for (address, text, expected) in [(FAKE, "[cut]", (7, 3)), (CLI, "[spent:100][die]", (100, 2))]
+    {
         let (site, _, conversation) = setup(address).await;
         let run = send(&site, conversation, text).await;
         stored(&site, run, Duration::from_secs(10)).await;
