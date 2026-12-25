@@ -150,6 +150,14 @@ impl Tool {
     }
 }
 
+/// The name of a data tool, when `name` is one.
+pub(crate) fn known(name: &str) -> Option<&'static str> {
+    Tool::ALL
+        .into_iter()
+        .map(Tool::name)
+        .find(|tool| *tool == name)
+}
+
 /// The tool list, shaped as the design tools' list.
 pub fn definitions() -> Value {
     json!({"tools":Tool::ALL.into_iter().map(Tool::definition).collect::<Vec<_>>()})

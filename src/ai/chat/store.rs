@@ -1,5 +1,6 @@
 //! SQL for the chat tables. Callers pass their own transaction and check rights first.
 use crate::{
+    ai::data::store::{Mode, split_app, stored_app},
     auth::crypto::now,
     data::open_crypto,
     http::error::{ApiError, ApiResult},
@@ -231,7 +232,9 @@ pub(crate) fn clear_consent(db: &Connection, connection: i64) -> ApiResult<()> {
 pub(crate) struct ConversationRow {
     pub id: i64,
     pub account_id: i64,
+    /// The plain app name; `mode` says which chat it is.
     pub app: String,
+    pub mode: Mode,
     pub connection_id: Option<i64>,
     pub title: String,
     pub updated_at: i64,
@@ -241,10 +244,13 @@ const CONVERSATION: &str =
     "SELECT id,account_id,app,connection_id,title,updated_at FROM FW_AiConversation";
 
 fn conversation_from(row: &Row<'_>) -> rusqlite::Result<ConversationRow> {
+    let stored: String = row.get(2)?;
+    let (mode, app) = split_app(&stored);
     Ok(ConversationRow {
         id: row.get(0)?,
         account_id: row.get(1)?,
-        app: row.get(2)?,
+        app: app.to_string(),
+        mode,
         connection_id: row.get(3)?,
         title: row.get(4)?,
         updated_at: row.get(5)?,
@@ -265,12 +271,13 @@ pub(crate) fn conversations(
     db: &Connection,
     account: i64,
     app: &str,
+    mode: Mode,
 ) -> ApiResult<Vec<ConversationRow>> {
     let mut stmt = db.prepare(&format!(
         "{CONVERSATION} WHERE account_id=? AND app=? ORDER BY updated_at DESC, id DESC"
     ))?;
     let rows = stmt
-        .query_map(params![account, app], conversation_from)?
+        .query_map(params![account, stored_app(app, mode)], conversation_from)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }
@@ -279,13 +286,14 @@ pub(crate) fn insert_conversation(
     db: &Connection,
     account: i64,
     app: &str,
+    mode: Mode,
     connection: i64,
 ) -> ApiResult<i64> {
     let at = now();
     db.execute(
         "INSERT INTO FW_AiConversation(account_id,app,connection_id,title,created_at,updated_at)
          VALUES(?1,?2,?3,'',?4,?4)",
-        params![account, app, connection, at],
+        params![account, stored_app(app, mode), connection, at],
     )?;
     Ok(db.last_insert_rowid())
 }

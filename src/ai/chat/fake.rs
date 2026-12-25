@@ -1,6 +1,10 @@
 //! Test-only model. Its reply depends on tags in the user's last message:
 //! `[loop]` calls a tool forever, `[wait]` streams text until stopped, `[propose]` proposes a
-//! small change, `[tokens]` reports very large usage, `[fail:<code>]` fails with that code.
+//! small change, `[tokens]` reports very large usage, `[fail:<code>]` fails with that code,
+//! `[call:<name>]` calls that tool with no arguments.
+//! With the assistant's tools it describes and searches; `[update]` then proposes a change to the
+//! first record found, `[create]` a new record. `[obey]` makes it follow `[update]` or
+//! `[create]` found in a record, as a model that believes what it reads.
 //! Used only with `js-test-seam` and `FORMALYS_TEST_AI=1`, at the address below.
 use super::connector::{Cancel, Failure, Message, Model, Reply, ToolCall, Turn, Usage};
 use serde_json::{Value, json};
@@ -95,6 +99,121 @@ fn proposal(results: &[String]) -> Option<ToolCall> {
     ))
 }
 
+/// The text of the tag `[<name>:<text>]`.
+fn tagged<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let start = text.find(&format!("[{name}:"))? + name.len() + 2;
+    Some(&text[start..start + text[start..].find(']')?])
+}
+
+/// The first table that allows `operation` and has a text field, with that field.
+fn target<'a>(described: &'a Value, operation: &str) -> Option<(&'a Value, &'a str)> {
+    described["tables"].as_array()?.iter().find_map(|table| {
+        let allowed = table["operations"]
+            .as_array()?
+            .iter()
+            .any(|item| item == operation);
+        let field = table["fields"]
+            .as_array()?
+            .iter()
+            .find(|field| field["type"] == "string")?;
+        allowed.then_some((table, field["name"].as_str()?))
+    })
+}
+
+/// A value the field accepts. References are left to the person.
+fn sample(field: &Value) -> Value {
+    match field["type"].as_str() {
+        Some("int" | "real") => json!(1),
+        Some("boolean") => json!(true),
+        Some("date") => json!("2026-01-31"),
+        Some("datetime") => json!("2026-01-31T09:00:00Z"),
+        Some("enum") => field["values"][0]["value"].clone(),
+        _ => json!("AI record"),
+    }
+}
+
+/// The assistant's script: describe, search, then propose when asked.
+fn assist(text: &str, done: &[String]) -> (String, Vec<ToolCall>) {
+    let step = |index: usize| -> Value {
+        done.get(index)
+            .and_then(|content| serde_json::from_str(content).ok())
+            .unwrap_or_default()
+    };
+    let obeyed = if text.contains("[obey]") {
+        done.get(1).map_or("", String::as_str)
+    } else {
+        ""
+    };
+    let asks = |tag: &str| text.contains(tag) || obeyed.contains(tag);
+    let operation = if asks("[create]") {
+        "create"
+    } else if asks("[update]") {
+        "edit"
+    } else {
+        "read"
+    };
+    let described = step(0);
+    // The search comes before it is known what a record says, so it looks where an update
+    // can follow.
+    let wanted = if operation == "read" && text.contains("[obey]") {
+        "edit"
+    } else {
+        operation
+    };
+    let chosen = target(&described, wanted);
+    match (done.len(), chosen) {
+        (0, _) => (
+            "Looking at the data. ".into(),
+            vec![call("a1", "describe_data", json!({}))],
+        ),
+        (1, Some((table, _))) => (
+            "Searching. ".into(),
+            vec![call(
+                "a2",
+                "search_records",
+                json!({"table": table["name"]}),
+            )],
+        ),
+        (2, Some((table, field))) if operation == "create" => {
+            let mut values: serde_json::Map<String, Value> = table["fields"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|item| item["required"] == true && item["type"] != "reference")
+                .filter_map(|item| Some((item["name"].as_str()?.to_string(), sample(item))))
+                .collect();
+            values.insert(field.to_string(), json!("AI record"));
+            (
+                "Proposing a new record. ".into(),
+                vec![call(
+                    "a3",
+                    "propose_record_create",
+                    json!({"table": table["name"], "values": values}),
+                )],
+            )
+        }
+        (2, Some((table, field))) if operation == "edit" => match step(1)["records"].get(0) {
+            Some(record) => (
+                "Proposing a change. ".into(),
+                vec![call(
+                    "a3",
+                    "propose_record_update",
+                    json!({"table": table["name"], "id": record["id"],
+                        "sysVersion": record["sys_version"],
+                        "values": {field: "AI update"}}),
+                )],
+            ),
+            None => ("There is no record to change.".into(), vec![]),
+        },
+        (_, None) => ("Nothing is open to me here.".into(), vec![]),
+        (2, _) => (
+            format!("Found {} records.", step(1)["total"].as_i64().unwrap_or(0)),
+            vec![],
+        ),
+        _ => ("Proposed. Confirm it on the card.".into(), vec![]),
+    }
+}
+
 impl Model for Fake {
     fn call(
         &self,
@@ -121,15 +240,31 @@ impl Model for Fake {
             return wait(turn, cancel, on_text);
         }
         let done = results(turn);
-        let (reply, calls) = if text.contains("[loop]") {
+        let assistant = turn
+            .tools
+            .as_array()
+            .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == "describe_data"));
+        let (reply, calls) = if let Some(name) = tagged(&text, "call") {
+            if done.is_empty() {
+                ("Trying. ".to_string(), vec![call("t1", name, json!({}))])
+            } else {
+                ("Finished.".into(), vec![])
+            }
+        } else if text.contains("[loop]") {
             (
                 "Still looking. ".to_string(),
                 vec![call(
                     &format!("l{}", done.len()),
-                    "list_artifacts",
+                    if assistant {
+                        "describe_data"
+                    } else {
+                        "list_artifacts"
+                    },
                     json!({}),
                 )],
             )
+        } else if assistant {
+            assist(&text, &done)
         } else {
             match done.len() {
                 0 => (

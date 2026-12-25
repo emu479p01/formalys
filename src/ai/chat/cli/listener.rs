@@ -7,7 +7,7 @@ use super::{
 };
 use crate::ai::{
     chat::connector::{Cancel, Host},
-    mcp::{self, Tool},
+    mcp,
 };
 use serde_json::{Value, json};
 use std::{
@@ -36,7 +36,7 @@ const TICKET_TTL: Duration = Duration::from_secs(60);
 pub(crate) const TOOL_PREFIX: &str = "mcp__formalys__";
 
 struct Ticket {
-    tool: &'static str,
+    tool: String,
     arguments: Value,
     at: Instant,
 }
@@ -46,6 +46,8 @@ pub(crate) struct Gate {
     secret: String,
     host: Arc<dyn Host>,
     cancel: Cancel,
+    /// The tools of the conversation's mode. No other tool is listed, allowed or run.
+    tools: Value,
     /// The run's process group leader while it is unreaped. Signals go to the group only through here.
     leader: Mutex<Option<i32>>,
     boundary: AtomicBool,
@@ -69,7 +71,11 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Gate {
     /// Starts the listener. Returns the gate and the port the CLI must use.
-    pub(crate) fn start(host: Arc<dyn Host>, cancel: Cancel) -> std::io::Result<(Arc<Self>, u16)> {
+    pub(crate) fn start(
+        host: Arc<dyn Host>,
+        cancel: Cancel,
+        tools: Value,
+    ) -> std::io::Result<(Arc<Self>, u16)> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let port = listener.local_addr()?.port();
         listener.set_nonblocking(true)?;
@@ -77,6 +83,7 @@ impl Gate {
             secret: random_secret()?,
             host,
             cancel,
+            tools,
             leader: Mutex::new(None),
             boundary: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
@@ -203,7 +210,7 @@ impl Gate {
     }
 
     /// Adds a ticket for one call the hook allowed.
-    fn allow(&self, tool: &'static str, arguments: Value) {
+    fn allow(&self, tool: String, arguments: Value) {
         let mut tickets = locked(&self.tickets);
         tickets.retain(|ticket| ticket.at.elapsed() < TICKET_TTL);
         tickets.push(Ticket {
@@ -237,14 +244,20 @@ impl Gate {
         Some(match request.method.as_str() {
             "initialize" => mcp::result(id, initialize(&request.params)),
             "ping" => mcp::result(id, json!({})),
-            "tools/list" => mcp::result(id, mcp::tools()),
+            "tools/list" => mcp::result(id, json!({"tools": self.tools})),
             "tools/call" => self.call(id, &request.params),
             _ => mcp::error(id, -32601, "Method not found"),
         })
     }
 
+    fn offers(&self, name: &str) -> bool {
+        self.tools
+            .as_array()
+            .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == name))
+    }
+
     fn call(&self, id: Value, params: &Value) -> Value {
-        let Some(tool) = params["name"].as_str().and_then(Tool::from_name) else {
+        let Some(tool) = params["name"].as_str().filter(|name| self.offers(name)) else {
             return mcp::error(id, -32602, "Unknown tool");
         };
         let arguments = params
@@ -252,11 +265,11 @@ impl Gate {
             .cloned()
             .unwrap_or_else(|| json!({}));
         // The second wall: a call the hook did not approve, or approved for other arguments, ends the run.
-        if !self.spend(tool.name(), &arguments) {
+        if !self.spend(tool, &arguments) {
             self.end_as_boundary();
             return mcp::error(id, -32001, "Not approved");
         }
-        match self.host.tool(tool.name(), arguments) {
+        match self.host.tool(tool, arguments) {
             Ok((payload, is_error)) => mcp::tool_result(id, payload, is_error),
             Err(_) => mcp::error(id, -32603, "Tool failed"),
         }
@@ -397,14 +410,14 @@ fn hook_route(
     let known = value["tool_name"]
         .as_str()
         .and_then(|name| name.strip_prefix(TOOL_PREFIX))
-        .and_then(Tool::from_name);
+        .filter(|name| gate.offers(name));
     let decision = match known {
         Some(tool) => {
             let arguments = value
                 .get("tool_input")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            gate.allow(tool.name(), arguments);
+            gate.allow(tool.to_string(), arguments);
             decision("allow", "Formalys tool")
         }
         None => decision("deny", "Outside the boundary"),
@@ -480,22 +493,33 @@ mod tests {
         assert!(!constant_eq("", "a"));
     }
 
+    fn start(definitions: Value) -> (Arc<Gate>, u16) {
+        Gate::start(
+            Arc::new(Silent),
+            Cancel::default(),
+            definitions["tools"].clone(),
+        )
+        .unwrap()
+    }
+
     #[test]
-    fn only_our_tools_pass_the_hook() {
-        let known = |name: &str| {
-            name.strip_prefix(TOOL_PREFIX)
-                .and_then(Tool::from_name)
-                .is_some()
-        };
-        assert!(known("mcp__formalys__list_artifacts"));
-        assert!(!known("mcp__formalys__delete_everything"));
-        assert!(!known("Bash"));
-        assert!(!known("mcp__other__list_artifacts"));
+    fn a_gate_offers_only_the_tools_of_its_mode() {
+        let (design, _) = start(mcp::tools());
+        let (assistant, _) = start(crate::ai::data::tools::definitions());
+        assert!(design.offers("list_artifacts"));
+        assert!(!design.offers("search_records"));
+        assert!(assistant.offers("search_records"));
+        assert!(!assistant.offers("list_artifacts"));
+        for gate in [design, assistant] {
+            assert!(!gate.offers("delete_everything"));
+            assert!(!gate.offers("Bash"));
+            gate.stop();
+        }
     }
 
     #[test]
     fn a_boundary_decision_closes_the_gate_at_once() {
-        let (gate, _port) = Gate::start(Arc::new(Silent), Cancel::default()).unwrap();
+        let (gate, _port) = start(mcp::tools());
         assert!(!gate.stopped());
         gate.end_as_boundary();
         assert!(
@@ -507,7 +531,7 @@ mod tests {
 
     #[test]
     fn at_most_four_resolvers_run_per_gate() {
-        let (gate, _port) = Gate::start(Arc::new(Silent), Cancel::default()).unwrap();
+        let (gate, _port) = start(mcp::tools());
         let slots: Vec<_> = (0..MAX_RESOLVERS)
             .map(|_| gate.acquire_resolver().expect("a slot"))
             .collect();
@@ -519,8 +543,8 @@ mod tests {
 
     #[test]
     fn a_ticket_is_spent_once_and_only_for_the_same_arguments() {
-        let (gate, _port) = Gate::start(Arc::new(Silent), Cancel::default()).unwrap();
-        gate.allow("list_artifacts", json!({"app": "x"}));
+        let (gate, _port) = start(mcp::tools());
+        gate.allow("list_artifacts".into(), json!({"app": "x"}));
         assert!(!gate.spend("list_artifacts", &json!({"app": "y"})));
         assert!(gate.spend("list_artifacts", &json!({"app": "x"})));
         assert!(!gate.spend("list_artifacts", &json!({"app": "x"})));
@@ -555,7 +579,7 @@ mod tests {
 
     #[test]
     fn a_connect_to_another_host_ends_the_run() {
-        let (gate, port) = Gate::start(Arc::new(Silent), Cancel::default()).unwrap();
+        let (gate, port) = start(mcp::tools());
         let auth = format!(
             "Basic {}",
             STANDARD.encode(format!("formalys:{}", gate.secret()))
@@ -568,7 +592,7 @@ mod tests {
 
     #[test]
     fn a_connect_to_another_port_ends_the_run() {
-        let (gate, port) = Gate::start(Arc::new(Silent), Cancel::default()).unwrap();
+        let (gate, port) = start(mcp::tools());
         let auth = format!(
             "Basic {}",
             STANDARD.encode(format!("formalys:{}", gate.secret()))
@@ -581,7 +605,7 @@ mod tests {
 
     #[test]
     fn a_connect_without_the_secret_is_refused_quietly() {
-        let (gate, port) = Gate::start(Arc::new(Silent), Cancel::default()).unwrap();
+        let (gate, port) = start(mcp::tools());
         let answer = connect_request(port, "api.anthropic.com:443", None);
         assert!(answer.starts_with("HTTP/1.1 407"), "{answer}");
         assert!(!gate.boundary());

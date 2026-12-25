@@ -35,12 +35,7 @@ pub fn all(state: AppState) -> Router<AppState> {
         .merge(actions::router())
         .merge(ai::router())
         .merge(ai_data::router())
-        .merge(
-            ai_chat::router().route_layer(middleware::from_fn_with_state(
-                state.clone(),
-                ai_chat::dev_only,
-            )),
-        )
+        .merge(ai_chat::router())
         .merge(auth::router())
         .merge(backups::router())
         .merge(data::router())
