@@ -37,12 +37,12 @@ Removing or replacing a table or field also closes it and cancels the pending pr
 ## Use the assistant
 
 1. Open an app you have **Open** access to and select **Assistant** in the header.
-2. Choose a connection and accept the record data notice. This notice is separate from the Designer chat notice. If a connection's provider or address changes, you must accept it again.
+2. Choose a connection and accept the record data notice. This notice is separate from the Designer chat notice, and names the destination: the provider, and for an OpenAI-compatible server its host. If a connection's provider or address changes, you must accept it again; a notice that was already open when it changed is not accepted and is shown again.
 3. Ask about records (for example, to search, inspect a record, or calculate totals and averages) or ask the assistant to prepare a new or updated record. The panel shows each step as it runs.
 
 Effective access is always the intersection of your own permissions on the app and data and what the Master Admin opened in **Settings → AI data access**. This applies to the Master Admin as well. The server checks rights and policy again on every tool call.
 
-Losing **Open**, turning off the app's AI data access, or disabling the connection ends a live run on the next call and hides the conversation. While only the connection is off, its author can still delete the conversation.
+Losing **Open**, turning off the app's AI data access, or disabling the connection ends a live run on the next call and hides the conversation. While only the connection is off or removed, the list keeps an entry marked unavailable, with its date and no title or text, so its author can delete it.
 
 ## Confirm a record change
 
@@ -52,6 +52,7 @@ The assistant cannot save records itself. When it proposes a new record or an ed
 - Confirming re-checks the session, account status, **Open** access, AI data access policy for every field in the proposal, and the record's version (`sys_version`), then saves through the data engine as the person, running validation and hooks.
 - If the record changed after the proposal was created, the card is marked **Out of date** and cannot be confirmed; ask the assistant to prepare a fresh proposal.
 - Proposals expire after 24 hours, also when the time runs out while the save is running.
+- The app's own scripts, hooks and rules, written by the app builder, still run as you when you confirm, and may set other fields, including fields that are not open to AI. Only the reference rules below are limited by the AI data access policy.
 - A table can have lookup filters and copy rules on its references. A confirmation applies them only when everything they read and write is open to the assistant: the reference field, the target table, the fields used in the filter, and the source and destination of each copy. Otherwise it is refused, and you can make the change in the form yourself.
 - If validation or a hook refuses the save, no record is written and the proposal stays pending with the error, so you can try again or discard it.
 - After a save, the card links to the saved record. Open list views and unmodified forms refresh automatically; if a form has unsaved edits, your edits are kept.
