@@ -94,8 +94,16 @@ impl Tool {
                 json!({}),
                 vec![],
             ),
-            Self::GetArtifactSchema => ("Read the artifact JSON Schema", json!({}), vec![]),
-            Self::GetChangeSetSchema => ("Read the change set JSON Schema", json!({}), vec![]),
+            Self::GetArtifactSchema => (
+                "Without kind, list the artifact kinds. With kind, read its schema and an example",
+                json!({"kind":{"type":"string","enum":super::schemas::kinds().collect::<Vec<_>>()}}),
+                vec![],
+            ),
+            Self::GetChangeSetSchema => (
+                "Read the shape of a change set, its rules and a complete example",
+                json!({}),
+                vec![],
+            ),
             Self::ListArtifacts => (
                 "List scoped metadata and obtain the base revision for a change set",
                 json!({

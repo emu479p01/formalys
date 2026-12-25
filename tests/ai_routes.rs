@@ -574,6 +574,151 @@ async fn mcp_protocol_tools_and_foreign_proposal_ids() {
     assert_eq!(unknown["result"]["structuredContent"]["code"], "not_found");
 }
 
+/// The text of one tool result, and the value in it.
+async fn tool(h: &Harness, token: &str, name: &str, arguments: Value) -> (usize, Value) {
+    let (status, reply) = h
+        .rpc(
+            token,
+            1,
+            "tools/call",
+            json!({"name":name,"arguments":arguments}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{name}: {reply}");
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+    (text.len(), reply["result"]["structuredContent"].clone())
+}
+
+#[tokio::test]
+async fn the_example_change_set_of_the_schema_tool_applies_to_an_empty_app() {
+    let h = Harness::new(Environment::Dev);
+    let (_, token) = h
+        .mint(2, &["sales"], &["inspect", "validate", "propose"])
+        .await;
+    let (_, schema) = tool(&h, &token, "get_change_set_schema", json!({})).await;
+    let (_, listed) = tool(&h, &token, "list_artifacts", json!({})).await;
+    let mut set = schema["example"]["changeSet"].clone();
+    set["baseRevision"] = listed["revision"].clone();
+    let (_, proposed) = tool(
+        &h,
+        &token,
+        "propose_change_set",
+        json!({"changeSet":set.clone()}),
+    )
+    .await;
+    assert_eq!(proposed["status"], "pending", "{proposed}");
+    let id = proposed["id"].as_i64().unwrap();
+    let (status, applied) = h.approve(2, id).await;
+    assert_eq!(status, StatusCode::OK, "{applied}");
+}
+
+#[tokio::test]
+async fn a_refused_change_set_names_the_wrong_value_by_path() {
+    let h = Harness::new(Environment::Dev);
+    let (_, token) = h.mint(2, &["sales"], &["inspect", "validate"]).await;
+    let table = json!({"kind":"table","name":"SALES_Item","app":"sales","model":"Base","layer":"DEV",
+        "fields":[{"name":"code","type":"text"},{"name":"note","type":"string","size":3}]});
+    let set = h.change_set(&token, vec![table]).await;
+    let (_, refused) = tool(&h, &token, "validate_change_set", json!({"changeSet":set})).await;
+    assert_eq!(refused["code"], "invalid_change_set", "{refused}");
+    let errors = refused["errors"].as_array().unwrap();
+    assert!(errors.len() <= 10);
+    let at = |path: &str| {
+        errors
+            .iter()
+            .find(|item| item["path"] == path)
+            .unwrap_or_else(|| panic!("{path}: {refused}"))["message"]
+            .as_str()
+            .unwrap()
+    };
+    assert!(at("/operations/0/artifact/fields/0/type").contains("\"string\""));
+    assert!(at("/operations/0/artifact/fields/1").contains("size"));
+    assert!(!refused.to_string().contains("anyOf"), "{refused}");
+    let (_, unknown) = tool(
+        &h,
+        &token,
+        "validate_change_set",
+        json!({"changeSet":{"version":1,"baseRevision":"x","operations":[
+            {"op":"upsert","kind":"sheet","name":"SALES_X","artifact":{"kind":"sheet","name":"SALES_X"}}]}}),
+    )
+    .await;
+    assert_eq!(
+        unknown["errors"][0]["path"], "/operations/0/artifact/kind",
+        "{unknown}"
+    );
+}
+
+#[tokio::test]
+async fn no_design_tool_result_on_a_large_app_exceeds_40_kb() {
+    let h = Harness::new(Environment::Dev);
+    let (_, token) = h
+        .mint(2, &["sales"], &["inspect", "validate", "propose"])
+        .await;
+    let fields: Vec<Value> = (0..40)
+        .map(|index| json!({"name":format!("field{index}"),"type":"string","label":"A long label for this field"}))
+        .collect();
+    let tables: Vec<Value> = (0..60)
+        .map(|index| {
+            json!({"kind":"table","name":format!("SALES_T{index}"),"app":"sales",
+                "model":"Base","layer":"DEV","fields":fields})
+        })
+        .collect();
+    let set = h.change_set(&token, tables.clone()).await;
+    let mut results = Vec::new();
+    for name in ["validate_change_set", "propose_change_set"] {
+        results.push((name, tool(&h, &token, name, json!({"changeSet":set})).await));
+    }
+    let id = results[1].1.1["id"].as_i64().expect("a proposal id");
+    assert_eq!(h.approve(2, id).await.0, StatusCode::OK);
+    for name in [
+        "get_capabilities",
+        "list_artifacts",
+        "get_change_set_schema",
+        "get_artifact_schema",
+    ] {
+        results.push((name, tool(&h, &token, name, json!({})).await));
+    }
+    let (_, tools) = h.rpc(&token, 2, "tools/list", json!({})).await;
+    let definitions = tools["result"]["tools"].as_array().unwrap();
+    let kinds = definitions
+        .iter()
+        .find(|item| item["name"] == "get_artifact_schema")
+        .unwrap()["inputSchema"]["properties"]["kind"]["enum"]
+        .as_array()
+        .unwrap()
+        .clone();
+    for kind in kinds {
+        let got = tool(&h, &token, "get_artifact_schema", json!({"kind":kind})).await;
+        assert!(got.1.get("example").is_some(), "{}", got.1);
+        results.push(("get_artifact_schema", got));
+    }
+    results.push((
+        "get_proposal_status",
+        tool(&h, &token, "get_proposal_status", json!({"id":id})).await,
+    ));
+    for (name, (bytes, value)) in &results {
+        assert!(*bytes <= 40_000, "{name}: {bytes} bytes: {value}");
+    }
+    // A shortened list is paged, not lost.
+    let mut seen = 0;
+    let mut cursor = Value::Null;
+    loop {
+        let args = if cursor.is_null() {
+            json!({})
+        } else {
+            json!({"cursor":cursor})
+        };
+        let (bytes, page) = tool(&h, &token, "list_artifacts", args).await;
+        assert!(bytes <= 40_000);
+        seen += page["artifacts"].as_array().unwrap().len();
+        cursor = page["nextCursor"].clone();
+        if cursor.is_null() {
+            assert_eq!(seen as u64, page["total"].as_u64().unwrap());
+            break;
+        }
+    }
+}
+
 #[tokio::test]
 async fn uat_and_prod_deny_proposal_routes() {
     for env in [Environment::Uat, Environment::Prod] {
