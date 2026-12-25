@@ -80,6 +80,11 @@ const ASSETS: &[Asset] = &[
         body: include_bytes!("../../../web/core/registry.js"),
     },
     Asset {
+        path: "core/richText.js",
+        content_type: JS,
+        body: include_bytes!("../../../web/core/richText.js"),
+    },
+    Asset {
         path: "core/router.js",
         content_type: JS,
         body: include_bytes!("../../../web/core/router.js"),
