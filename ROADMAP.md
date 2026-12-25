@@ -8,6 +8,7 @@ What is planned after 1.4. The order can change and there are no fixed dates. Re
 
 ## Later
 
+- Tell the AI assistant when earlier answers were left out because access changed, and close the remaining gap when access is revoked during a tool result
 - Delete and bulk edit in the AI assistant
 - Document lines in the AI assistant
 - AI assistant questions across apps
