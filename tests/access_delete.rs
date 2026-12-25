@@ -141,6 +141,21 @@ const ROWS: &[(&str, &str, &str)] = &[
         "INSERT INTO FW_AiUsageDay(day, account_id, connection_id, runs, input_tokens, output_tokens, seconds) VALUES('2026-12-24',2,1,1,1,1,1)",
     ),
     (
+        "FW_AiDataApp",
+        "updated_by",
+        "INSERT INTO FW_AiDataApp(app, enabled, updated_by, updated_at) VALUES('sales',1,2,1)",
+    ),
+    (
+        "FW_AiDataConsent",
+        "account_id",
+        "INSERT INTO FW_AiDataConsent(account_id, connection_id, accepted_at) VALUES(2,1,1)",
+    ),
+    (
+        "FW_AiRecordProposal",
+        "account_id",
+        "INSERT INTO FW_AiRecordProposal(account_id, app, table_name, op, body_json, before_json, status, created_at, expires_at) VALUES(2,'sales','t','create','{}','{}','pending',1,2)",
+    ),
+    (
         "FW_AiToken",
         "account_id",
         "INSERT INTO FW_AiToken(id, account_id, name, token_hash, apps_json, scopes_json, expires_at, created_at) VALUES(2,2,'t',randomblob(32),'[]','[]',9999999999,1)",

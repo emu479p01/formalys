@@ -113,6 +113,22 @@ const ROUTES: &[RouteDecl] = &[
     ),
     built("GET", "/api/ai/runs/{id}", AccessClass::AppDesign),
     built("POST", "/api/ai/runs/{id}/stop", AccessClass::AppDesign),
+    // What is open to the AI assistant.
+    built("GET", "/api/ai/data-access", AccessClass::Owner),
+    built("GET", "/api/ai/data-access/{app}", AccessClass::Owner),
+    built("PUT", "/api/ai/data-access/{app}", AccessClass::Owner),
+    // Record changes the assistant proposed: the author only, under their data rights.
+    built("GET", "/api/ai/record-proposals/{id}", AccessClass::AppData),
+    built(
+        "POST",
+        "/api/ai/record-proposals/{id}/confirm",
+        AccessClass::AppData,
+    ),
+    built(
+        "POST",
+        "/api/ai/record-proposals/{id}/discard",
+        AccessClass::AppData,
+    ),
     built("GET", "/mcp", AccessClass::Public),
     built("POST", "/mcp", AccessClass::Public),
     // Signed updates through the host runner.
