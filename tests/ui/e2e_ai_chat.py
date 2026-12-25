@@ -396,12 +396,13 @@ def install_mock_routes(page, state):
             return respond(route, {"retentionDays": state["retentionDays"], "canManage": True})
 
         if path == "/api/ai/cli-status" and method == "GET":
+            again = "again=true" in route.request.url
             return respond(route, {
                 "claude": {
                     "installed": True,
                     "version": "2.1.300",
                     "supported": True,
-                    "signedIn": False,
+                    "signedIn": True if again else False,
                     "ready": False,
                     "signInCommand": "CLAUDE_CONFIG_DIR=/var/lib/formalys/ai-cli/claude claude login",
                     "checks": [
@@ -639,6 +640,10 @@ def run_mock_suite():
             check(page.locator(tid("ai-org-conns-table")).is_visible(), "organization connections table visible")
             check(page.locator(tid("ai-cli-claude-status")).is_visible(), "CLI status card visible")
             check(page.locator(tid("ai-cli-signin-cmd")).is_visible(), "CLI sign-in command visible")
+            state_badge = page.locator(tid("ai-cli-signin-state"))
+            check(state_badge.inner_text() == "Not signed in", "sign-in state beside the command")
+            page.click(tid("ai-cli-check-again"))
+            page.wait_for_selector(tid("ai-cli-signin-state") + ':text-is("Signed in")', timeout=5000)
             check(page.locator(tid("ai-cli-codex-status")).is_visible(), "Codex CLI status visible")
 
             # Verify CLI enable requires warning tick
