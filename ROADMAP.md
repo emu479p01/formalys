@@ -1,19 +1,16 @@
 # Roadmap
 
-What is planned after 1.3. The order can change and there are no fixed dates. Released versions are in the [changelog](CHANGELOG.md).
+What is planned after 1.4. The order can change and there are no fixed dates. Released versions are in the [changelog](CHANGELOG.md).
 
 | Version | Theme |
 |---|---|
-| [1.4](#14-ai-assistant) | AI assistant |
 | [Later](#later) | Not assigned to a version |
-
-## 1.4: AI assistant
-
-- [ ] The same chat finds information and helps with work, limited to what the signed-in person may do
-- [ ] The administrator chooses which apps and fields may be sent to an AI provider. Everything is off by default, and encrypted fields are never sent
 
 ## Later
 
+- Delete and bulk edit in the AI assistant
+- Document lines in the AI assistant
+- AI assistant questions across apps
 - Scheduled automatic backups
 - Upload a backup archive in the browser
 - Move an instance to a new machine from the browser
