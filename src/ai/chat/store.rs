@@ -243,25 +243,14 @@ pub(crate) struct ConversationRow {
 /// Assistant conversations and runs have ids above this; Designer chat ones never reach it.
 const ASSISTANT_IDS: i64 = 1 << 40;
 
-/// The conversation, run and message tables of one mode.
-struct Tables {
-    conversation: &'static str,
-    run: &'static str,
-    message: &'static str,
-}
-
-fn tables(mode: Mode) -> Tables {
+/// SQL written for the Designer chat's tables, pointed at those of `mode`.
+fn on(mode: Mode, sql: &str) -> String {
     match mode {
-        Mode::Design => Tables {
-            conversation: "FW_AiConversation",
-            run: "FW_AiRun",
-            message: "FW_AiMessage",
-        },
-        Mode::Assistant => Tables {
-            conversation: "FW_AiAssistantConversation",
-            run: "FW_AiAssistantRun",
-            message: "FW_AiAssistantMessage",
-        },
+        Mode::Design => sql.to_string(),
+        Mode::Assistant => sql
+            .replace("FW_AiConversation", "FW_AiAssistantConversation")
+            .replace("FW_AiRun", "FW_AiAssistantRun")
+            .replace("FW_AiMessage", "FW_AiAssistantMessage"),
     }
 }
 
@@ -274,12 +263,8 @@ fn mode_of(id: i64) -> Mode {
     }
 }
 
-fn select_conversation(mode: Mode) -> String {
-    format!(
-        "SELECT id,account_id,app,connection_id,title,updated_at FROM {}",
-        tables(mode).conversation
-    )
-}
+const CONVERSATION: &str =
+    "SELECT id,account_id,app,connection_id,title,updated_at FROM FW_AiConversation";
 
 fn conversation_from(row: &Row<'_>) -> rusqlite::Result<ConversationRow> {
     let id = row.get(0)?;
@@ -297,7 +282,7 @@ fn conversation_from(row: &Row<'_>) -> rusqlite::Result<ConversationRow> {
 pub(crate) fn conversation(db: &Connection, id: i64) -> ApiResult<Option<ConversationRow>> {
     Ok(db
         .query_row(
-            &format!("{} WHERE id=?", select_conversation(mode_of(id))),
+            &on(mode_of(id), &format!("{CONVERSATION} WHERE id=?")),
             [id],
             conversation_from,
         )
@@ -310,9 +295,9 @@ pub(crate) fn conversations(
     app: &str,
     mode: Mode,
 ) -> ApiResult<Vec<ConversationRow>> {
-    let mut stmt = db.prepare(&format!(
-        "{} WHERE account_id=? AND app=? ORDER BY updated_at DESC, id DESC",
-        select_conversation(mode)
+    let mut stmt = db.prepare(&on(
+        mode,
+        &format!("{CONVERSATION} WHERE account_id=? AND app=? ORDER BY updated_at DESC, id DESC"),
     ))?;
     let rows = stmt
         .query_map(params![account, app], conversation_from)?
@@ -329,10 +314,10 @@ pub(crate) fn insert_conversation(
 ) -> ApiResult<i64> {
     let at = now();
     db.execute(
-        &format!(
-            "INSERT INTO {}(account_id,app,connection_id,title,created_at,updated_at)
+        &on(
+            mode,
+            "INSERT INTO FW_AiConversation(account_id,app,connection_id,title,created_at,updated_at)
              VALUES(?1,?2,?3,'',?4,?4)",
-            tables(mode).conversation
         ),
         params![account, app, connection, at],
     )?;
@@ -340,18 +325,20 @@ pub(crate) fn insert_conversation(
 }
 
 pub(crate) fn delete_conversation(db: &Connection, id: i64) -> ApiResult<()> {
-    let table = tables(mode_of(id)).conversation;
-    db.execute(&format!("DELETE FROM {table} WHERE id=?"), [id])?;
+    db.execute(
+        &on(mode_of(id), "DELETE FROM FW_AiConversation WHERE id=?"),
+        [id],
+    )?;
     Ok(())
 }
 
 /// Sets the title from the first message and marks the conversation active.
 pub(crate) fn touch_conversation(db: &Connection, id: i64, title: Option<&str>) -> ApiResult<()> {
     db.execute(
-        &format!(
-            "UPDATE {} SET title=CASE WHEN ?2 IS NOT NULL AND title='' THEN ?2 ELSE title END,
+        &on(
+            mode_of(id),
+            "UPDATE FW_AiConversation SET title=CASE WHEN ?2 IS NOT NULL AND title='' THEN ?2 ELSE title END,
                 updated_at=?3 WHERE id=?1",
-            tables(mode_of(id)).conversation
         ),
         params![id, title, now()],
     )?;
@@ -383,10 +370,10 @@ pub(crate) fn recent_messages(
     conversation: i64,
     limit: usize,
 ) -> ApiResult<(Vec<MessageRow>, bool)> {
-    let mut stmt = db.prepare(&format!(
-        "SELECT id,role,run_id,content_json,created_at FROM {}
+    let mut stmt = db.prepare(&on(
+        mode_of(conversation),
+        "SELECT id,role,run_id,content_json,created_at FROM FW_AiMessage
          WHERE conversation_id=? ORDER BY id DESC LIMIT ?",
-        tables(mode_of(conversation)).message
     ))?;
     let mut rows = stmt
         .query_map(params![conversation, limit as i64 + 1], message_from)?
@@ -405,10 +392,10 @@ pub(crate) fn add_message(
     content: &Value,
 ) -> ApiResult<()> {
     db.execute(
-        &format!(
-            "INSERT INTO {}(conversation_id,run_id,role,content_json,created_at)
+        &on(
+            mode_of(conversation),
+            "INSERT INTO FW_AiMessage(conversation_id,run_id,role,content_json,created_at)
              VALUES(?,?,?,?,?)",
-            tables(mode_of(conversation)).message
         ),
         params![conversation, run, role, content.to_string(), now()],
     )?;
@@ -432,10 +419,10 @@ pub(crate) fn insert_run(
     connection: i64,
 ) -> ApiResult<i64> {
     db.execute(
-        &format!(
-            "INSERT INTO {}(conversation_id,account_id,connection_id,status,started_at)
+        &on(
+            mode_of(conversation),
+            "INSERT INTO FW_AiRun(conversation_id,account_id,connection_id,status,started_at)
              VALUES(?,?,?,'running',?)",
-            tables(mode_of(conversation)).run
         ),
         params![conversation, account, connection, now()],
     )?;
@@ -445,10 +432,10 @@ pub(crate) fn insert_run(
 pub(crate) fn run_row(db: &Connection, id: i64) -> ApiResult<Option<RunRow>> {
     Ok(db
         .query_row(
-            &format!(
+            &on(
+                mode_of(id),
                 "SELECT id,conversation_id,account_id,status,reason,input_tokens,output_tokens
-                 FROM {} WHERE id=?",
-                tables(mode_of(id)).run
+                 FROM FW_AiRun WHERE id=?",
             ),
             [id],
             |row| {
@@ -476,10 +463,10 @@ pub(crate) fn end_run(
     output: i64,
 ) -> ApiResult<bool> {
     let changed = db.execute(
-        &format!(
-            "UPDATE {} SET status=?2,reason=?3,input_tokens=?4,output_tokens=?5,ended_at=?6
+        &on(
+            mode_of(id),
+            "UPDATE FW_AiRun SET status=?2,reason=?3,input_tokens=?4,output_tokens=?5,ended_at=?6
              WHERE id=?1 AND status='running'",
-            tables(mode_of(id)).run
         ),
         params![id, status, reason, input, output, now()],
     )?;
@@ -490,10 +477,10 @@ pub(crate) fn end_run(
 pub(crate) fn recover_runs(db: &Connection) -> ApiResult<()> {
     for mode in [Mode::Design, Mode::Assistant] {
         db.execute(
-            &format!(
-                "UPDATE {} SET status='stopped', reason='server_restart', ended_at=?1
+            &on(
+                mode,
+                "UPDATE FW_AiRun SET status='stopped', reason='server_restart', ended_at=?1
                  WHERE status='running'",
-                tables(mode).run
             ),
             [now()],
         )?;
@@ -550,13 +537,12 @@ pub(crate) fn usage_total(db: &Connection, day: &str, connection: i64) -> ApiRes
 pub(crate) fn purge(db: &Connection, at: i64) -> ApiResult<()> {
     let days = retention_days(db)?;
     for mode in [Mode::Design, Mode::Assistant] {
-        let Tables {
-            conversation, run, ..
-        } = tables(mode);
         db.execute(
-            &format!(
-                "DELETE FROM {conversation} WHERE updated_at < ?1 AND NOT EXISTS
-                 (SELECT 1 FROM {run} r WHERE r.conversation_id={conversation}.id AND r.status='running')"
+            &on(
+                mode,
+                "DELETE FROM FW_AiConversation WHERE updated_at < ?1
+                 AND NOT EXISTS (SELECT 1 FROM FW_AiRun r
+                     WHERE r.conversation_id=FW_AiConversation.id AND r.status='running')",
             ),
             [at - days * 86_400],
         )?;

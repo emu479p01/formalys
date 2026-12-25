@@ -500,7 +500,10 @@ async fn proposed_values_go_with_the_conversation() {
         json!({"table":"SALES_Customer","id":acme,"sysVersion":1,"values":{"city":"Phuket"}});
     let (id, conversation) = propose(&site, MEMBER, "propose_record_update", args);
     site.db()
-        .execute("DELETE FROM FW_AiAssistantConversation WHERE id=?", [conversation])
+        .execute(
+            "DELETE FROM FW_AiAssistantConversation WHERE id=?",
+            [conversation],
+        )
         .unwrap();
     assert_eq!(
         site.count("SELECT count(*) FROM FW_AiRecordProposal WHERE body_json='{}' AND before_json='{}' AND conversation_id IS NULL"),
@@ -695,7 +698,9 @@ async fn metadata_changed_by_an_older_server_closes_ai_access_until_the_policy_i
     apply(&site, json!([upsert(extended)])).await;
 
     let args = json!({"table":"SALES_Customer"});
-    let error = site.tool(MEMBER, "search_records", args.clone()).unwrap_err();
+    let error = site
+        .tool(MEMBER, "search_records", args.clone())
+        .unwrap_err();
     assert_eq!(error.code, "not_found");
     let (status, _) = act(&site, MEMBER, city, "confirm").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -920,7 +925,11 @@ async fn long_reference_texts_stay_within_the_result_limit() {
     .await;
     // The owner passes the person's own rights and nothing of the AI policy.
     let found = site.ok(OWNER, "get_record", json!({"table":"SALES_Link","id":id}));
-    assert!(found.to_string().len() <= 39 * 1024, "{}", found.to_string().len());
+    assert!(
+        found.to_string().len() <= 39 * 1024,
+        "{}",
+        found.to_string().len()
+    );
     assert_eq!(found["r8"]["id"], customer);
 }
 
@@ -936,8 +945,14 @@ async fn refused_reads_and_reviews_are_audited_without_their_target() {
         ))
     };
     assert_eq!(card(&site, SECOND, id).await.0, StatusCode::NOT_FOUND);
-    assert_eq!(act(&site, SECOND, id, "confirm").await.0, StatusCode::NOT_FOUND);
-    assert_eq!(act(&site, SECOND, id, "discard").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(
+        act(&site, SECOND, id, "confirm").await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        act(&site, SECOND, id, "discard").await.0,
+        StatusCode::NOT_FOUND
+    );
     for operation in ["ai.record.read", "ai.record.confirm", "ai.record.discard"] {
         assert_eq!(rows(operation, "denied"), 1, "{operation}");
     }
@@ -957,13 +972,18 @@ async fn refused_reads_and_reviews_are_audited_without_their_target() {
     assert_eq!(rows("ai.data_access.read", "denied"), 1);
 
     assert_eq!(act(&site, MEMBER, id, "discard").await.0, StatusCode::OK);
-    assert_eq!(act(&site, MEMBER, id, "discard").await.0, StatusCode::CONFLICT);
+    assert_eq!(
+        act(&site, MEMBER, id, "discard").await.0,
+        StatusCode::CONFLICT
+    );
     assert_eq!(rows("ai.record.discard:SALES_Customer", "failed"), 1);
     site.set_policy("sales", false, json!([])).await;
     assert_eq!(card(&site, MEMBER, id).await.0, StatusCode::NOT_FOUND);
     assert_eq!(rows("ai.record.read:SALES_Customer", "denied"), 1);
     assert_eq!(
-        site.count("SELECT count(*) FROM FW_Audit WHERE operation LIKE '%Phuket%' OR app LIKE '%Phuket%'"),
+        site.count(
+            "SELECT count(*) FROM FW_Audit WHERE operation LIKE '%Phuket%' OR app LIKE '%Phuket%'"
+        ),
         0
     );
 }
@@ -1033,12 +1053,16 @@ async fn projected_reads_keep_the_row_scope_and_the_named_columns() {
 #[tokio::test]
 async fn a_card_for_a_row_out_of_scope_answers_like_a_missing_one() {
     let (site, acme) = seeded().await;
-    let args =
-        json!({"table":"SALES_Customer","id":acme,"sysVersion":1,"values":{"note":null}});
+    let args = json!({"table":"SALES_Customer","id":acme,"sysVersion":1,"values":{"note":null}});
     site.set_policy(
         "sales",
         true,
-        json!([table("SALES_Customer", true, true, &["name", "city", "note"])]),
+        json!([table(
+            "SALES_Customer",
+            true,
+            true,
+            &["name", "city", "note"]
+        )]),
     )
     .await;
     let (update, _) = propose(&site, MEMBER, "propose_record_update", args);
@@ -1059,7 +1083,10 @@ async fn a_card_for_a_row_out_of_scope_answers_like_a_missing_one() {
     assert_eq!(scoped(update).unwrap()["fields"][0]["name"], "note");
     assert_eq!(scoped(create).unwrap_err().code, "not_found", "result row");
     site.db()
-        .execute("UPDATE SALES_Customer SET city='Phuket' WHERE id=?1", [acme])
+        .execute(
+            "UPDATE SALES_Customer SET city='Phuket' WHERE id=?1",
+            [acme],
+        )
         .unwrap();
     assert_eq!(scoped(update).unwrap_err().code, "not_found", "source row");
 }

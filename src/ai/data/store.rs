@@ -209,7 +209,8 @@ struct Table {
 
 /// The tables as the artifacts define them, extensions included.
 fn shapes(artifacts: &[Value]) -> BTreeMap<String, Table> {
-    let text = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).map(str::to_string);
+    let text =
+        |value: &Value, key: &str| value.get(key).and_then(Value::as_str).map(str::to_string);
     let mut tables = BTreeMap::new();
     for artifact in artifacts.iter().filter(|a| a["kind"] == "table") {
         if let Some(name) = text(artifact, "name") {
@@ -325,7 +326,9 @@ pub(crate) fn revoke_replaced(
         return Ok(());
     }
     let pending: Vec<(i64, String, String)> = db
-        .prepare("SELECT id, table_name, body_json FROM FW_AiRecordProposal WHERE status='pending'")?
+        .prepare(
+            "SELECT id, table_name, body_json FROM FW_AiRecordProposal WHERE status='pending'",
+        )?
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
         .collect::<rusqlite::Result<_>>()?;
     for (id, table, body) in pending {

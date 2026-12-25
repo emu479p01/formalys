@@ -38,6 +38,9 @@ impl DataError {
 
 pub type Record = Map<String, Value>;
 
+/// Whether `table.field` is open.
+pub(crate) type FieldOpen<'a> = dyn Fn(&str, &str) -> bool + 'a;
+
 pub struct Engine<'a> {
     pub db: &'a Connection,
     pub registry: &'a Registry,
@@ -49,7 +52,7 @@ pub struct Engine<'a> {
     pub files: &'a dyn FileRefs,
     /// Set for a save made for the AI: whether `table.field` is open to it. A lookup filter or
     /// copy rule then runs only over open data. Ordinary saves leave it unset.
-    pub(crate) reference_gate: Option<&'a dyn Fn(&str, &str) -> bool>,
+    pub(crate) reference_gate: Option<&'a FieldOpen<'a>>,
 }
 
 impl<'a> Engine<'a> {
@@ -1532,7 +1535,7 @@ fn closed_rule() -> DataError {
 
 /// Whether everything the filters and copies of one reference read or write is open.
 fn rules_open(
-    open: &dyn Fn(&str, &str) -> bool,
+    open: &FieldOpen<'_>,
     table: &TableMeta,
     reference_field: &str,
     reference: &crate::meta::FieldReference,
@@ -1547,8 +1550,9 @@ fn rules_open(
             .into_iter()
             .all(|copy| target(&copy.from) && own(&copy.to))
         && filters.into_iter().all(|filter| {
-            let name =
-                |value: &Value, key: &str| value.get(key).and_then(Value::as_str).map(str::to_string);
+            let name = |value: &Value, key: &str| {
+                value.get(key).and_then(Value::as_str).map(str::to_string)
+            };
             let Some(field) = name(filter, "field") else {
                 return false;
             };

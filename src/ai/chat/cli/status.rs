@@ -231,7 +231,12 @@ static SIGN_IN: Mutex<Option<(PathBuf, Instant, Option<bool>)>> = Mutex::new(Non
 /// Whether the tool says this instance is signed in, or `None` when it cannot be told. Asked
 /// again after `CACHE_TTL`, or at once with `again`. Only the boolean leaves this function: the
 /// account the tool also reports is dropped, and the credential files are never opened here.
-pub(crate) fn signed_in(home: &Path, launcher: &Path, binary: &Binary, again: bool) -> Option<bool> {
+pub(crate) fn signed_in(
+    home: &Path,
+    launcher: &Path,
+    binary: &Binary,
+    again: bool,
+) -> Option<bool> {
     let cached = SIGN_IN
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())

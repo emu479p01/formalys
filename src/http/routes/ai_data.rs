@@ -404,7 +404,15 @@ async fn discard_proposal(
         let (row, _) = authored(db, &caller, session, &id, "ai.record.discard")?;
         let (app, operation) = (row.app.clone(), format!("ai.record.discard:{}", row.table));
         let result = proposals::discard(db, caller.account_id, row);
-        refused(db, caller.account_id, ActorVia::Ai, &app, &operation, result).map(Json)
+        refused(
+            db,
+            caller.account_id,
+            ActorVia::Ai,
+            &app,
+            &operation,
+            result,
+        )
+        .map(Json)
     })
     .await
 }
