@@ -16,6 +16,8 @@ mod store;
 pub mod system;
 /// The hidden `ai-launch` subcommand: runs an AI command-line tool inside its walls.
 pub use ai::chat::cli::launcher::run as run_ai_launcher;
+/// The AI assistant's data policy, tools and record proposals.
+pub use ai::data as ai_data;
 pub use own_program::this_process_is_the_server;
 pub use store::Store;
 

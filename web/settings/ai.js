@@ -785,11 +785,11 @@ export function mountAiSettingsSection(container, { state, notify }) {
     const codex = cliStatus.codex || {};
     const checks = Array.isArray(claude.checks) ? claude.checks : [];
 
-    const signedInLabel = claude.signedIn === true
-      ? t('ui.aiSettings.cliSignedInYes')
+    const [signInClass, signInLabel] = claude.signedIn === true
+      ? ['badge badge-success', t('ui.aiSettings.cliSignedInYes')]
       : claude.signedIn === false
-        ? t('ui.aiSettings.cliSignedInNo')
-        : t('ui.aiSettings.cliSignedInUnknown');
+        ? ['badge badge-warning', t('ui.aiSettings.cliSignedInNo')]
+        : ['badge badge-neutral', t('ui.aiSettings.cliSignedInUnknown')];
 
     const claudeCard = el('div', { className: 'form-stack-tight', 'data-testid': 'ai-cli-claude-status' }, [
       el('div', { className: 'row-actions' }, [
@@ -807,7 +807,6 @@ export function mountAiSettingsSection(container, { state, notify }) {
         text: t('ui.aiSettings.cliMetaSummary', {
           installed: claude.installed ? t('ui.common.yes') : t('ui.common.no'),
           supported: claude.supported ? t('ui.common.yes') : t('ui.common.no'),
-          signedIn: signedInLabel,
         }),
       }),
       checks.length > 0
@@ -827,6 +826,19 @@ export function mountAiSettingsSection(container, { state, notify }) {
       claude.signInCommand
         ? el('div', { className: 'field' }, [
             el('label', { text: t('ui.aiSettings.cliSignInCommandLabel') }),
+            el('div', { className: 'row-actions' }, [
+              el('span', { className: signInClass, 'data-testid': 'ai-cli-signin-state', text: signInLabel }),
+              el('button', {
+                type: 'button',
+                className: 'btn btn-sm',
+                'data-testid': 'ai-cli-check-again',
+                text: t('ui.aiSettings.cliCheckAgain'),
+                onClick: (event) => {
+                  event.currentTarget.disabled = true;
+                  void loadCliStatus(true);
+                },
+              }),
+            ]),
             el('div', { className: 'row-actions' }, [
               el('pre', { className: 'code-preview ai-cli-cmd', 'data-testid': 'ai-cli-signin-cmd' }, [
                 el('code', { text: String(claude.signInCommand) }),
@@ -860,25 +872,36 @@ export function mountAiSettingsSection(container, { state, notify }) {
     cliHost.appendChild(codexCard);
   }
 
+  // The server may ask the CLI, which takes a while: the page does not wait for it.
+  async function loadCliStatus(again = false) {
+    const res = await api
+      .get(again ? '/api/ai/cli-status?again=true' : '/api/ai/cli-status')
+      .catch(() => null);
+    if (cancelled) return;
+    cliStatus = res;
+    renderConnections();
+    renderCliStatus();
+  }
+
   async function load() {
     setError(null);
     clearNode(connHost);
     connHost.appendChild(el('p', { className: 'muted-text', text: t('ui.common.loading') }));
     try {
-      const [connRes, settingsRes, cliRes] = await Promise.all([
+      const [connRes, settingsRes] = await Promise.all([
         api.get('/api/ai/connections'),
         api.get('/api/ai/settings'),
-        api.get('/api/ai/cli-status').catch(() => null),
       ]);
       if (cancelled) return;
       connections = Array.isArray(connRes?.data) ? connRes.data : [];
       if (settingsRes && typeof settingsRes === 'object') {
         settings = settingsRes;
       }
-      cliStatus = cliRes;
       renderConnections();
       renderRetention();
-      renderCliStatus();
+      clearNode(cliHost);
+      cliHost.appendChild(el('p', { className: 'muted-text', text: t('ui.common.loading') }));
+      void loadCliStatus();
     } catch (err) {
       if (cancelled) return;
       clearNode(connHost);

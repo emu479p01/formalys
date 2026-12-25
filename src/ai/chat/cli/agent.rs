@@ -7,7 +7,10 @@ use super::{
     status::{Binary, MEMORY_LIMIT_BYTES},
     stream::{Event, Parser},
 };
-use crate::ai::chat::connector::{Agent, Cancel, Failure, Host, Message, Turn, Usage};
+use crate::ai::chat::{
+    connector::{Agent, Cancel, Failure, Host, Message, Turn, Usage},
+    harness::MAX_MODEL_CALLS,
+};
 use std::{
     ffi::CString,
     fs::{self, DirBuilder, File},
@@ -69,8 +72,8 @@ impl Claude {
         cancel: &Cancel,
         host: Arc<dyn Host>,
     ) -> Result<Usage, Failure> {
-        let (gate, port) =
-            Gate::start(host.clone(), cancel.clone()).map_err(|_| Failure::Unavailable)?;
+        let (gate, port) = Gate::start(host.clone(), cancel.clone(), turn.tools.clone())
+            .map_err(|_| Failure::Unavailable)?;
         let _run = RunGuard(Arc::clone(&gate));
         write_private_at(work_dir, "mcp.json", &mcp_config(port, gate.secret()))
             .map_err(|_| Failure::Unavailable)?;
@@ -130,6 +133,9 @@ impl Claude {
         let _ = watcher.join();
         if gate.boundary() {
             return Err(Failure::Boundary);
+        }
+        if gate.limit() {
+            return Err(Failure::Limit);
         }
         if cancel.cancelled() {
             return Err(Failure::Cancelled);
@@ -210,11 +216,29 @@ fn read_output(mut reader: BufReader<impl io::Read>, gate: &Gate, host: &dyn Hos
             gate.kill_group();
             break;
         }
-        for event in parser.line(&line) {
+        let events = parser.line(&line);
+        // The call over the limit has been asked for already: it is stopped as it starts,
+        // before the host hears of it and may have to wait.
+        let over = parser.calls() > MAX_MODEL_CALLS;
+        if over {
+            gate.end_at_limit();
+        }
+        for event in events {
             match event {
                 Event::Text(text) => host.text(&text),
-                Event::Finished(result) => output.finished = Some(result),
+                Event::Spent(usage) => host.spent(usage),
+                Event::Finished(result) => {
+                    // The budget sees the total now, and it is kept if a stop or the
+                    // time limit lands before the program has exited.
+                    if let Ok(usage) = result {
+                        host.spent(usage);
+                    }
+                    output.finished = Some(result);
+                }
             }
+        }
+        if over {
+            break;
         }
         if output.finished.is_some() {
             // The final result is in: admission closes now, before the program's grace period.
@@ -401,6 +425,8 @@ fn run_env(
             "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
             turn.max_output_tokens.to_string(),
         ),
+        // Tool results stay far below this; a client limit must not replace one with a preview.
+        ("MAX_MCP_OUTPUT_TOKENS", "50000".into()),
         ("HTTPS_PROXY", proxy.clone()),
         ("https_proxy", proxy),
         ("NO_PROXY", "127.0.0.1,localhost".into()),
@@ -468,11 +494,20 @@ mod tests {
     struct Recorder {
         text: Mutex<String>,
         tools: Mutex<Vec<String>>,
+        spent: Mutex<Usage>,
     }
 
     impl Host for Recorder {
         fn text(&self, delta: &str) {
             self.text.lock().unwrap().push_str(delta);
+        }
+
+        fn spent(&self, usage: Usage) {
+            *self.spent.lock().unwrap() = usage;
+            // As when the database writer is busy.
+            if usage.input_tokens == 999 {
+                thread::sleep(Duration::from_secs(3));
+            }
         }
 
         fn tool(&self, name: &str, _arguments: Value) -> Result<(Value, bool), Failure> {
@@ -520,7 +555,7 @@ mod tests {
             let turn = Turn {
                 system: "You are a test".into(),
                 messages: vec![Message::User(text.into())],
-                tools: mcp::tools(),
+                tools: mcp::tools()["tools"].clone(),
                 model: "haiku".into(),
                 max_output_tokens: 1024,
                 deadline: Instant::now() + Duration::from_secs(seconds),
@@ -545,7 +580,7 @@ mod tests {
     /// Picks a mode from the conversation. Posts to the run's `/hook` and `/mcp` with the secret from `hooks.json`.
     const FAKE_CLAUDE: &str = r#"#!/bin/bash
 input=$(cat)
-mode=$(printf '%s' "$input" | sed -n 's/.*MODE:\([a-z]*\).*/\1/p' | head -1)
+mode=$(printf '%s' "$input" | sed -n 's/.*MODE:\([a-z0-9]*\).*/\1/p' | head -1)
 port=$(sed -n 's#.*127\.0\.0\.1:\([0-9]*\)/hook.*#\1#p' hooks.json)
 secret=$(sed -n 's#.*Bearer \([0-9a-f]*\).*#\1#p' hooks.json)
 post() {
@@ -561,7 +596,14 @@ case "$mode" in
   unticketed) post /mcp '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_artifacts","arguments":{"app":"x"}}}'; sleep 5; echo "$result" ;;
   hook) post /hook '{"tool_name":"Bash","tool_input":{"command":"ls"}}'; sleep 5; echo "$result" ;;
   hang) sleep 30; echo "$result" ;;
+  spend) echo '{"type":"stream_event","event":{"type":"message_start","message":{"usage":{"input_tokens":5,"cache_read_input_tokens":900,"output_tokens":2}}}}'; sleep 30 ;;
   late) echo "$result"; sleep 1; post /hook '{"tool_name":"mcp__formalys__list_artifacts","tool_input":{"app":"x"}}'; post /mcp '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_artifacts","arguments":{"app":"x"}}}' ;;
+  calls) for i in $(seq 31); do post /hook '{"tool_name":"mcp__formalys__list_artifacts","tool_input":{}}'; post /mcp '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_artifacts","arguments":{}}}'; done; sleep 5; echo "$result" ;;
+  turns12) for i in $(seq 12); do printf '{"type":"stream_event","event":{"type":"message_start","message":{"id":"m%d"}}}\n{"type":"assistant","message":{"id":"m%d","content":[]}}\n' $i $i; done; echo "$result" ;;
+  turns13) for i in $(seq 13); do printf '{"type":"stream_event","event":{"type":"message_start","message":{"id":"m%d"}}}\n' $i; done; sleep 30 ;;
+  whole) for i in $(seq 13); do printf '{"type":"assistant","message":{"id":"m%d","content":[]}}\n' $i; done; sleep 30 ;;
+  busy) for i in $(seq 13); do printf '{"type":"stream_event","event":{"type":"message_start","message":{"id":"m%d","usage":{"input_tokens":%d}}}}\n' $i $(( i == 13 ? 999 - 12 : 1 )); done; sleep 1; touch "$(printf '%s' "$input" | sed -n 's/.*MARK:\([^ ]*\).*/\1/p' | head -1)"; sleep 30 ;;
+  linger) echo "$result"; sleep 30 ;;
   crash) exit 3 ;;
   garbage) echo 'this is not json'; exit 0 ;;
   big) yes '{"type":"noise"}' | head -c 5000000; echo "$result" ;;
@@ -662,6 +704,78 @@ esac
     }
 
     #[test]
+    fn the_listener_runs_thirty_tool_calls_and_no_more() {
+        let fixture = Fixture::new("calls");
+        let host = Arc::new(Recorder::default());
+        let started = Instant::now();
+        let outcome = fixture.run("MODE:calls", 60, host.clone(), &Cancel::default());
+        assert_eq!(host.tools.lock().unwrap().len(), 30);
+        assert_eq!(outcome, Err(Failure::Limit));
+        assert!(started.elapsed() < Duration::from_secs(30));
+    }
+
+    #[test]
+    fn a_thirteenth_model_call_stops_the_group() {
+        for mode in ["turns13", "whole"] {
+            let fixture = Fixture::new(mode);
+            let started = Instant::now();
+            let outcome = fixture.run(
+                &format!("MODE:{mode}"),
+                20,
+                Arc::new(Recorder::default()),
+                &Cancel::default(),
+            );
+            assert_eq!(outcome, Err(Failure::Limit), "{mode}");
+            assert!(started.elapsed() < Duration::from_secs(10), "{mode}");
+        }
+        let fixture = Fixture::new("turns12");
+        let outcome = fixture.run(
+            "MODE:turns12",
+            20,
+            Arc::new(Recorder::default()),
+            &Cancel::default(),
+        );
+        assert!(outcome.is_ok(), "{outcome:?}");
+    }
+
+    #[test]
+    fn the_group_dies_at_the_thirteenth_call_before_anything_waits() {
+        let fixture = Fixture::new("busy");
+        let mark = fixture.root.join("still-alive");
+        let outcome = fixture.run(
+            &format!("MODE:busy MARK:{}", mark.display()),
+            20,
+            Arc::new(Recorder::default()),
+            &Cancel::default(),
+        );
+        assert_eq!(outcome, Err(Failure::Limit));
+        assert!(!mark.exists(), "the CLI ran on while the server waited");
+    }
+
+    #[test]
+    fn the_final_usage_reaches_the_host_before_the_program_exits() {
+        let fixture = Fixture::new("linger");
+        let host = Arc::new(Recorder::default());
+        let cancel = Cancel::default();
+        let trigger = cancel.clone();
+        let watched = host.clone();
+        let seen = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(700));
+            let seen = *watched.spent.lock().unwrap();
+            trigger.cancel();
+            seen
+        });
+        let outcome = fixture.run("MODE:linger", 20, host.clone(), &cancel);
+        assert_eq!(outcome, Err(Failure::Cancelled));
+        let total = Usage {
+            input_tokens: 7,
+            output_tokens: 3,
+        };
+        assert_eq!(seen.join().unwrap(), total);
+        assert_eq!(*host.spent.lock().unwrap(), total);
+    }
+
+    #[test]
     fn a_hang_stops_at_the_deadline() {
         let fixture = Fixture::new("hang");
         let outcome = fixture.run(
@@ -671,6 +785,21 @@ esac
             &Cancel::default(),
         );
         assert_eq!(outcome, Err(Failure::TimedOut));
+    }
+
+    #[test]
+    fn a_stopped_run_keeps_the_tokens_it_reported() {
+        let fixture = Fixture::new("spend");
+        let host = Arc::new(Recorder::default());
+        let outcome = fixture.run("MODE:spend", 1, host.clone(), &Cancel::default());
+        assert_eq!(outcome, Err(Failure::TimedOut));
+        assert_eq!(
+            *host.spent.lock().unwrap(),
+            Usage {
+                input_tokens: 905,
+                output_tokens: 2
+            }
+        );
     }
 
     #[test]
@@ -750,7 +879,12 @@ esac
     fn the_listener_refuses_a_wrong_secret() {
         let fixture = Fixture::new("auth");
         let host = Arc::new(Recorder::default());
-        let (gate, port) = Gate::start(host.clone(), Cancel::default()).unwrap();
+        let (gate, port) = Gate::start(
+            host.clone(),
+            Cancel::default(),
+            mcp::tools()["tools"].clone(),
+        )
+        .unwrap();
         let body =
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_artifacts"}}"#;
         let request = format!(

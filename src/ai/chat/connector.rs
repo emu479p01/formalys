@@ -55,6 +55,16 @@ pub(crate) struct Usage {
     pub output_tokens: u64,
 }
 
+/// What a provider reported about one call, component by component, and how much it wrote.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Seen {
+    pub input: Option<u64>,
+    /// The final count only; an explicit zero is a count.
+    pub output: Option<u64>,
+    /// Bytes of generated text and tool arguments, finished or not.
+    pub written: usize,
+}
+
 pub(crate) struct Turn {
     pub system: String,
     pub messages: Vec<Message>,
@@ -86,6 +96,8 @@ pub(crate) enum Failure {
     Refused,
     /// The CLI tried something outside its boundary and was killed.
     Boundary,
+    /// The CLI reached the limit of model or tool calls and was killed.
+    Limit,
     Other,
 }
 
@@ -96,6 +108,8 @@ pub(crate) trait Model: Send {
         turn: &Turn,
         cancel: &Cancel,
         on_text: &mut dyn FnMut(&str),
+        // What the provider has reported so far, filled in also when the call fails.
+        seen: &mut Seen,
     ) -> Result<Reply, Failure>;
 }
 
@@ -106,6 +120,8 @@ pub(crate) trait Host: Send + Sync {
     fn tool(&self, name: &str, arguments: Value) -> Result<(Value, bool), Failure>;
     /// Called once when the run's listener closes. From then on no tool call may run.
     fn close(&self) {}
+    /// The tokens of the run so far. Kept for a run that ends without a result.
+    fn spent(&self, _usage: Usage) {}
 }
 
 /// An AI command-line tool on the server.

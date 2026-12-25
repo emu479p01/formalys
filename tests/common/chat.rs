@@ -188,12 +188,20 @@ impl Harness {
     }
 
     pub async fn consent(&self, user: usize, connection: i64) {
+        let revision: String = self
+            .db()
+            .query_row(
+                "SELECT revision FROM FW_AiDestination WHERE connection_id=?",
+                [connection],
+                |row| row.get(0),
+            )
+            .unwrap();
         let (status, body) = self
             .call(
                 "POST",
                 &format!("/api/ai/connections/{connection}/consent"),
                 Some(user),
-                json!({"accept":true}),
+                json!({"accept":true,"destinationRevision":revision}),
             )
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");

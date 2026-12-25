@@ -678,7 +678,7 @@ async fn a_refused_request_is_audited() {
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     // The route class refuses before the handler; the refusal is audited under the route.
-    assert!(h.audit_count("/api/ai/conversations", "denied") >= 1);
+    assert!(h.audit_count("ai.chat.create", "denied") >= 1);
 }
 
 #[tokio::test]
@@ -837,51 +837,77 @@ async fn a_waiting_poll_is_refused_after_sign_out() {
     );
 }
 
-/// Outside DEV every chat route is refused, for the owner and for a member alike, and nothing
-/// is written.
+/// Outside DEV the Designer chat is refused to everyone, and its conversations too. Only the
+/// Master Admin still manages connections and settings, for the AI assistant.
 #[tokio::test]
-async fn chat_is_refused_on_every_route_outside_dev() {
+async fn design_chat_is_refused_outside_dev_and_only_the_owner_manages_connections() {
     let h = Harness::new_in(Environment::Uat);
-    let routes = [
+    // A design conversation left from DEV, as after a copy of the data.
+    h.db()
+        .execute_batch(
+            "INSERT INTO FW_AiConversation(id,account_id,app,title,created_at,updated_at)
+             VALUES(1,1,'sales','t',0,unixepoch());",
+        )
+        .unwrap();
+    let body = json!({
+        "scope": "organization", "provider": "openai_compatible", "name": "x",
+        "model": "m", "baseUrl": FAKE, "secret": KEY, "enabled": true,
+        "accept": true, "text": "x", "app": "sales", "connectionId": 1, "retentionDays": 30,
+    });
+    let manage = [
         ("GET", "/api/ai/connections"),
         ("POST", "/api/ai/connections"),
         ("PATCH", "/api/ai/connections/1"),
         ("DELETE", "/api/ai/connections/1"),
         ("POST", "/api/ai/connections/1/test"),
-        ("POST", "/api/ai/connections/1/consent"),
         ("GET", "/api/ai/settings"),
         ("PUT", "/api/ai/settings"),
         ("GET", "/api/ai/cli-status"),
+    ];
+    let design = [
+        ("POST", "/api/ai/connections/1/consent"),
         ("GET", "/api/ai/conversations?app=sales"),
         ("POST", "/api/ai/conversations"),
         ("GET", "/api/ai/conversations/1"),
         ("DELETE", "/api/ai/conversations/1"),
         ("POST", "/api/ai/conversations/1/messages"),
-        ("GET", "/api/ai/runs/1?after=0"),
-        ("POST", "/api/ai/runs/1/stop"),
     ];
-    for user in [OWNER, AUTHOR] {
-        for (method, path) in routes {
-            let (status, body) = h
-                .call(
-                    method,
-                    path,
-                    Some(user),
-                    json!({
-                        "scope": "personal", "provider": "openai_compatible", "name": "x",
-                        "model": "m", "baseUrl": FAKE, "secret": KEY, "enabled": true,
-                        "accept": true, "text": "x", "app": "sales", "connectionId": 1,
-                    }),
-                )
-                .await;
-            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}: {body}");
-        }
+    for (method, path) in manage.into_iter().chain(design) {
+        let (status, answer) = h.call(method, path, Some(AUTHOR), body.clone()).await;
+        assert!(
+            matches!(status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND),
+            "{method} {path}: {status} {answer}"
+        );
     }
     let connections: i64 = h
         .db()
         .query_row("SELECT count(*) FROM FW_AiConnection", [], |row| row.get(0))
         .unwrap();
     assert_eq!(connections, 0);
+    let connection = h.fake_connection().await;
+    let (status, answer) = h
+        .call("GET", "/api/ai/connections", Some(OWNER), Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(ids(&answer), [connection]);
+    let (status, answer) = h
+        .call("GET", "/api/ai/settings", Some(OWNER), Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    for (method, path) in design {
+        // The consent route reads `scope` as the notice; absent is the Designer's.
+        let mut body = body.clone();
+        if path.ends_with("/consent") {
+            body = json!({"accept": true});
+        }
+        let (status, answer) = h.call(method, path, Some(OWNER), body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}: {answer}");
+    }
+    let messages: i64 = h
+        .db()
+        .query_row("SELECT count(*) FROM FW_AiMessage", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(messages, 0);
 }
 
 /// A new address or provider needs a new key in the same request. Until then nothing changes,

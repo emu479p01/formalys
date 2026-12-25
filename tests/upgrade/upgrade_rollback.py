@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """
-Upgrade and rollback between 1.1.1 and 1.2.0 on one state directory.
+Upgrade and rollback between the previous release (old) and this build (new) on one state directory.
 
-  1. 1.1.1 server: create the instance, a sales app, an AI token and a token proposal.
-  2. 1.2.0 server on the same state: data is kept, the chat tables exist, a chat proposal is made.
-  3. 1.1.1 server again on the same state: it starts, lists its data, and token proposals still work.
+  1. old server: create the instance, a sales app, an AI token and a token proposal.
+  2. new server on the same state: data is kept, the chat tables exist, a chat proposal and an assistant conversation are made.
+  3. old server again on the same state: it starts, lists its data, and token proposals still work.
+     It must not show the assistant conversation, in its list or by id.
+  4. new server once more: the author sees the assistant conversation again.
 
 Environment:
-  FORMALYS_BIN_OLD  the 1.1.1 formalys-web binary
-  FORMALYS_BIN_NEW  the 1.2.0 formalys-web binary (built with js-test-seam for the chat step)
+  FORMALYS_BIN_OLD  the previous release's formalys-web binary
+  FORMALYS_BIN_NEW  this build's formalys-web binary (built with js-test-seam for the chat step)
 Exit code 0 only when every check passes.
 """
 
@@ -150,67 +152,99 @@ def main():
     init = run_cli(old_bin, "instance", "init", "--state-dir", str(state), "--instance", "upgrade",
                    "--env", "DEV", "--origin", origin, "--owner-email", OWNER_EMAIL,
                    "--password-file", str(pw))
-    check(init.returncode == 0, f"1.1.1 instance init exit {init.returncode}")
+    check(init.returncode == 0, f"old instance init exit {init.returncode}")
 
-    # 1. 1.1.1 with data and a token proposal
+    # 1. old with data and a token proposal
     old = Server(old_bin, state, origin, port)
     old.start()
-    check(old.login(), "1.1.1: owner signs in")
-    check(seed_app(old) == 200, "1.1.1: sales app seeded")
+    check(old.login(), "old: owner signs in")
+    check(seed_app(old) == 200, "old: sales app seeded")
     status, token_body = old.call("POST", "/api/system/ai-tokens",
                                   {"name": "upgrade token", "apps": ["sales"], "scopes": ["inspect", "validate", "propose"]})
     token = token_body.get("token") if status == 201 else None
-    check(token is not None, f"1.1.1: AI token created ({status})")
+    check(token is not None, f"old: AI token created ({status})")
     status, prop = token_proposal(old, token, "SALES_Before") if token else (0, {})
-    check(status == 201, f"1.1.1: token proposal created ({status} {prop})")
+    check(status == 201, f"old: token proposal created ({status} {prop})")
     old.stop()
 
-    # 2. 1.2.0 on the same state
+    # 2. new on the same state
     env = {"FORMALYS_TEST_AI": "1"}
     new = Server(new_bin, state, origin, port, env)
     new.start()
-    check(new.login(), "1.2.0: owner signs in on the 1.1.1 state")
+    check(new.login(), "new: owner signs in on the old state")
     status, ids = pending_ids(new)
-    check(status == 200 and len(ids) >= 1, f"1.2.0: earlier token proposal still listed ({status}, {ids})")
+    check(status == 200 and len(ids) >= 1, f"new: earlier token proposal still listed ({status}, {ids})")
     db = sqlite3.connect(state / "web.db")
     tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
     db.close()
     check({"FW_AiConnection", "FW_AiConversation", "FW_AiRun", "FW_AiProposalChat"} <= tables,
-          "1.2.0: chat tables created on the old state")
+          "new: chat tables created on the old state")
     snapshot = new.call("GET", "/api/designer/snapshot")
     check(snapshot[0] == 200 and any(a.get("name") == "sales" for a in snapshot[1].get("artifacts", [])),
-          "1.2.0: the 1.1.1 sales app is still there")
+          "new: the old sales app is still there")
     status, conn = new.call("POST", "/api/ai/connections", {
         "scope": "organization", "provider": "openai_compatible", "name": "Fake", "model": "fake-1",
         "baseUrl": "http://127.0.0.1/fake", "secret": "sk-test-synthetic-0000", "enabled": True})
-    check(status == 201, f"1.2.0: fake connection created ({status})")
+    check(status == 201, f"new: fake connection created ({status})")
     cid = conn.get("id")
-    check(new.call("POST", f"/api/ai/connections/{cid}/consent", {"accept": True})[0] == 200, "1.2.0: consent")
+    check(new.call("POST", f"/api/ai/connections/{cid}/consent", {"accept": True, "destinationRevision": conn.get("destinationRevision")})[0] == 200,
+          "new: consent")
     status, conv = new.call("POST", "/api/ai/conversations", {"app": "sales", "connectionId": cid})
-    check(status == 201, f"1.2.0: conversation created ({status})")
+    check(status == 201, f"new: conversation created ({status})")
     status, run = new.call("POST", f"/api/ai/conversations/{conv.get('id')}/messages",
                            {"text": "Propose a change [propose]"})
-    check(status == 202, f"1.2.0: message accepted ({status})")
+    check(status == 202, f"new: message accepted ({status})")
     for _ in range(60):
         rs, body = new.call("GET", f"/api/ai/runs/{run.get('runId')}?after=0&wait=1")
         if body.get("status") != "running":
             break
-    check(body.get("reason") == "completed", f"1.2.0: chat run ended {body.get('status')} / {body.get('reason')}")
+    check(body.get("reason") == "completed", f"new: chat run ended {body.get('status')} / {body.get('reason')}")
     status, ids_after = pending_ids(new)
-    check(len(ids_after) >= 2, f"1.2.0: chat proposal pending next to the token one ({ids_after})")
+    check(len(ids_after) >= 2, f"new: chat proposal pending next to the token one ({ids_after})")
+    status, _ = new.call("PUT", "/api/ai/data-access/sales", {"enabled": True, "tables": []})
+    check(status == 200, f"new: AI data access turned on ({status})")
+    status, _ = new.call("POST", f"/api/ai/connections/{cid}/consent", {
+        "accept": True, "scope": "records", "destinationRevision": conn.get("destinationRevision")})
+    check(status == 200, f"new: records consent ({status})")
+    status, assistant = new.call("POST", "/api/ai/conversations",
+                                 {"app": "sales", "connectionId": cid, "mode": "assistant"})
+    check(status == 201, f"new: assistant conversation created ({status})")
+    aid = assistant.get("id")
+    status, run = new.call("POST", f"/api/ai/conversations/{aid}/messages", {"text": "ASSISTANT-PRIVATE"})
+    check(status == 202, f"new: assistant message accepted ({status})")
+    for _ in range(60):
+        rs, body = new.call("GET", f"/api/ai/runs/{run.get('runId')}?after=0&wait=1")
+        if body.get("status") != "running":
+            break
+    check(body.get("reason") == "completed", f"new: assistant run ended {body.get('status')} / {body.get('reason')}")
     new.stop()
 
-    # 3. back to 1.1.1 on the same state
+    # 3. back to old on the same state
     old = Server(old_bin, state, origin, port)
     old.start()
-    check(old.login(), "1.1.1 again: owner signs in on the 1.2.0 state")
+    check(old.login(), "old again: owner signs in on the new state")
     status, ids_back = pending_ids(old)
-    check(status == 200, f"1.1.1 again: proposal list answers {status} with chat proposals pending")
+    check(status == 200, f"old again: proposal list answers {status} with chat proposals pending")
     status, prop2 = token_proposal(old, token, "SALES_After")
-    check(status == 201, f"1.1.1 again: token proposal still works ({status} {prop2})")
+    check(status == 201, f"old again: token proposal still works ({status} {prop2})")
     first = ids_back[0] if ids_back else None
     old.call("GET", f"/api/designer/ai-proposals/{first}")
+    for app in ("sales", "%40sales", "@sales"):
+        status, listed = old.call("GET", f"/api/ai/conversations?app={app}")
+        check(aid not in [c.get("id") for c in (listed or {}).get("data", [])],
+              f"old again: list for {app} has no assistant conversation ({status})")
+    status, _ = old.call("GET", f"/api/ai/conversations/{aid}")
+    check(status == 404, f"old again: assistant conversation by id answers {status}")
     old.stop()
+
+    # 4. forward again
+    new = Server(new_bin, state, origin, port, env)
+    new.start()
+    check(new.login(), "new again: owner signs in")
+    status, detail = new.call("GET", f"/api/ai/conversations/{aid}")
+    check(status == 200 and "ASSISTANT-PRIVATE" in json.dumps(detail),
+          f"new again: the author sees the assistant conversation ({status})")
+    new.stop()
     shutil.rmtree(work, ignore_errors=True)
 
     failed = [m for ok, m in checks if not ok]

@@ -1,6 +1,6 @@
 //! The Messages API: `POST /v1/messages` with `stream: true`.
 use super::{Dialect, Flow, code_failure, parse_arguments};
-use crate::ai::chat::connector::{Failure, Message, Reply, ToolCall, Turn, Usage};
+use crate::ai::chat::connector::{Failure, Message, Reply, Seen, ToolCall, Turn, Usage};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -11,6 +11,9 @@ pub(super) struct Messages {
     blocks: BTreeMap<u64, Block>,
     input: u64,
     output: u64,
+    counted_input: bool,
+    /// Set by `message_delta`; the figure in `message_start` is only a placeholder.
+    counted_output: bool,
     stop: Option<String>,
     done: bool,
 }
@@ -60,13 +63,14 @@ impl Dialect for Messages {
 
     fn event(&mut self, data: &Value, on_text: &mut dyn FnMut(&str)) -> Result<Flow, Failure> {
         match data["type"].as_str().unwrap_or("") {
-            "message_start" => self.usage(&data["message"]["usage"]),
+            "message_start" => self.count(&data["message"]["usage"]),
             "content_block_start" => self.start(data, on_text),
             "content_block_delta" => self.delta(data, on_text),
             "content_block_stop" => self.stop_block(data),
             "message_delta" => {
                 self.stop = data["delta"]["stop_reason"].as_str().map(str::to_owned);
-                self.usage(&data["usage"]);
+                self.count(&data["usage"]);
+                self.counted_output |= data["usage"]["output_tokens"].is_u64();
             }
             "message_stop" => {
                 self.done = true;
@@ -78,6 +82,22 @@ impl Dialect for Messages {
             _ => {}
         }
         Ok(Flow::Continue)
+    }
+
+    fn seen(&self) -> Seen {
+        Seen {
+            input: self.counted_input.then_some(self.input),
+            output: self.counted_output.then_some(self.output),
+            written: self
+                .blocks
+                .values()
+                .map(|block| match block {
+                    Block::Text(text) => text.len(),
+                    Block::Call { args, .. } => args.len(),
+                    Block::Thinking(_) => 0,
+                })
+                .sum(),
+        }
     }
 
     fn finish(&mut self, _sent: usize) -> Result<Reply, Failure> {
@@ -133,8 +153,9 @@ impl Dialect for Messages {
 }
 
 impl Messages {
-    fn usage(&mut self, usage: &Value) {
+    fn count(&mut self, usage: &Value) {
         if usage.get("input_tokens").is_some() {
+            self.counted_input = true;
             self.input = [
                 "input_tokens",
                 "cache_creation_input_tokens",

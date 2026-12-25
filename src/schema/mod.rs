@@ -17,7 +17,8 @@ const BASELINE: [&str; 10] = [
 ];
 fn install_ai_tables(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     tx.execute_batch(include_str!("95_ai.sql"))?;
-    tx.execute_batch(include_str!("96_ai_chat.sql"))
+    tx.execute_batch(include_str!("96_ai_chat.sql"))?;
+    tx.execute_batch(include_str!("97_ai_data.sql"))
 }
 
 pub(crate) fn ensure_additions(db: &mut Connection) -> rusqlite::Result<()> {

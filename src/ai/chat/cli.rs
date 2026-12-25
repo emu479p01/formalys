@@ -54,6 +54,14 @@ pub(crate) fn status(config: &CliConfig) -> Value {
         .map_or_else(status::unavailable, |readiness| readiness.report)
 }
 
+/// Whether the CLI says it is signed in. Unknown unless it passed its checks, so nothing runs
+/// without the walls. Blocks while it asks: call on a blocking thread, outside a transaction.
+pub(crate) fn signed_in(config: &CliConfig, again: bool) -> Option<bool> {
+    let home = home_of(config)?;
+    let readiness = status::last(&home).filter(|readiness| readiness.ready)?;
+    status::signed_in(&home, &own_program::path()?, &readiness.binary?, again)
+}
+
 /// Work directories a crash left behind. No run is active when the server starts.
 pub(crate) fn clear_work(state_dir: &std::path::Path) {
     let _ = std::fs::remove_dir_all(state_dir.join("ai-cli").join("work"));

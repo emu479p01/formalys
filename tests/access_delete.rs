@@ -136,9 +136,34 @@ const ROWS: &[(&str, &str, &str)] = &[
         "INSERT INTO FW_AiRun(id, conversation_id, account_id, connection_id, status, started_at) VALUES(1,1,2,1,'done',1)",
     ),
     (
+        "FW_AiAssistantConversation",
+        "account_id",
+        "INSERT INTO FW_AiAssistantConversation(id, account_id, app, connection_id, title, created_at, updated_at) VALUES(1099511627777,2,'sales',1,'t',1,1)",
+    ),
+    (
+        "FW_AiAssistantRun",
+        "account_id",
+        "INSERT INTO FW_AiAssistantRun(id, conversation_id, account_id, connection_id, status, started_at) VALUES(1099511627777,1099511627777,2,1,'done',1)",
+    ),
+    (
         "FW_AiUsageDay",
         "account_id",
         "INSERT INTO FW_AiUsageDay(day, account_id, connection_id, runs, input_tokens, output_tokens, seconds) VALUES('2026-12-24',2,1,1,1,1,1)",
+    ),
+    (
+        "FW_AiDataApp",
+        "updated_by",
+        "INSERT INTO FW_AiDataApp(app, enabled, updated_by, updated_at) VALUES('sales',1,2,1)",
+    ),
+    (
+        "FW_AiDataConsent",
+        "account_id",
+        "INSERT INTO FW_AiDataConsent(account_id, connection_id, accepted_at) VALUES(2,1,1)",
+    ),
+    (
+        "FW_AiRecordProposal",
+        "account_id",
+        "INSERT INTO FW_AiRecordProposal(account_id, app, table_name, op, body_json, before_json, status, created_at, expires_at) VALUES(2,'sales','t','create','{}','{}','pending',1,2)",
     ),
     (
         "FW_AiToken",

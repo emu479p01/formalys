@@ -16,6 +16,7 @@ Find a page by what you want to do. [Project overview](../README.md) · [Changel
 | Install, back up, restore or update without Docker | [Home kit](../deploy/home/README.md) |
 | Do the same with Docker Compose | [Compose kit](../deploy/compose/README.md) |
 | Back up, verify, download or restore an instance | [Backups and restore](backups.md) |
+| Install an AI tool on the server, and see which tools are supported | [AI tool on the server](ai-server-setup.md) |
 | Run Formalys behind Cloudflare Tunnel or nginx | [Behind a proxy](instance-contract.md#behind-a-proxy) |
 | Publish an instance through a tunnel, a reverse proxy or a LAN address, or run several instances | [Public access](public-access.md) |
 | Move to a newer version, or verify a signed release | [Upgrades](upgrades.md) |
@@ -26,6 +27,7 @@ Find a page by what you want to do. [Project overview](../README.md) · [Changel
 |---|---|
 | Know the rules for reading and saving records | [Data engine](data-engine.md) |
 | Change an app by describing it in a chat | [AI chat](ai-chat.md) |
+| Ask questions about records or propose record edits in a chat | [AI assistant](ai-assistant.md) |
 | Connect Claude Code, Codex or another AI tool | [AI tools](ai-tools.md) |
 | Let a function use an encrypted field | [Secret fields](secret-fields.md) |
 

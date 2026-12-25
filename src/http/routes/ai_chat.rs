@@ -1,5 +1,7 @@
-//! Chat routes: connections, settings, conversations and runs. Handlers stay thin; the rules
-//! live in `ai::chat`. Every write runs in one transaction that re-reads the caller's rights.
+//! Chat routes: connections, settings, conversations and runs, of the Designer chat and of the
+//! AI assistant. Handlers stay thin; the rules live in `ai::chat`. Every write runs in one
+//! transaction that re-reads the caller's rights. Design chat is refused outside DEV; the
+//! assistant works in every environment.
 use crate::{
     access::{self, ActorVia},
     ai::{
@@ -8,6 +10,7 @@ use crate::{
             runs::{self, End, Live},
             store::{self, ConnectionRow, ConversationRow, MessageRow},
         },
+        data::store::{self as data_store, Mode},
         proposals, tokens,
     },
     auth::{self, Caller, SessionBinding, crypto::now, store::SessionVia},
@@ -19,10 +22,8 @@ use crate::{
 };
 use axum::{
     Extension, Json, Router,
-    extract::{Path, Query, Request, State, rejection::JsonRejection},
+    extract::{Path, Query, State, rejection::JsonRejection},
     http::StatusCode,
-    middleware::Next,
-    response::{IntoResponse, Response},
     routing::{get, post},
 };
 use rusqlite::{Connection, TransactionBehavior};
@@ -48,6 +49,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/ai/connections/{id}/test", post(test_connection))
         .route("/api/ai/connections/{id}/consent", post(accept_consent))
+        .route("/api/ai/assistant", get(assistant))
         .route("/api/ai/settings", get(settings).put(save_settings))
         .route("/api/ai/cli-status", get(cli_status))
         .route(
@@ -61,18 +63,6 @@ pub fn router() -> Router<AppState> {
         .route("/api/ai/conversations/{id}/messages", post(send_message))
         .route("/api/ai/runs/{id}", get(poll_run))
         .route("/api/ai/runs/{id}/stop", post(stop_run))
-}
-
-/// Every chat route is refused outside DEV, reads included. Applied where the router is built.
-pub(crate) async fn dev_only(
-    State(state): State<AppState>,
-    request: Request,
-    next: Next,
-) -> Response {
-    match proposals::enabled(&state) {
-        Ok(()) => next.run(request).await,
-        Err(error) => error.into_response(),
-    }
 }
 
 /// The caller and the session it came from, for work in one transaction.
@@ -95,16 +85,80 @@ fn ctx(
     }
 }
 
+/// Who may use a route at all. The handler checks the conversation, app and connection.
+#[derive(Clone, Copy)]
+enum Gate {
+    /// Connections and settings: Designer's people in DEV, the Master Admin everywhere.
+    Manage,
+    /// Conversations and consent: also a person who may use the assistant in some app.
+    Chat,
+}
+
+/// The Designer chat is open to this person: DEV, and owner or Customize somewhere.
+fn designs(state: &AppState, db: &Connection, account: i64, owner: bool) -> bool {
+    proposals::enabled(state).is_ok() && (owner || access::has_any_customize(db, account, false))
+}
+
+/// Some app is on for AI and this person may open it.
+fn assists(db: &Connection, account: i64, owner: bool) -> ApiResult<bool> {
+    let apps = db
+        .prepare("SELECT app FROM FW_AiDataApp WHERE enabled=1")?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(apps
+        .iter()
+        .any(|app| access::app_grant(db, account, app, owner).open))
+}
+
+/// Refuses a person the gate does not let through. It answers the same before the session is
+/// looked at, whatever the request names.
+fn pass(state: &AppState, db: &Connection, caller: &Caller, gate: Gate) -> ApiResult<()> {
+    let account = caller.account_id;
+    let owner = caller.is_owner && auth::store::is_owner(db, account)?;
+    let allowed = access::account_enabled(db, account)
+        && (owner
+            || designs(state, db, account, owner)
+            || matches!(gate, Gate::Chat) && assists(db, account, owner)?);
+    if allowed {
+        Ok(())
+    } else {
+        Err(ApiError::forbidden())
+    }
+}
+
+/// `pass` for a route that does its own transaction. A refusal is audited.
+async fn admit(state: &AppState, caller: Caller, operation: &'static str) -> ApiResult<()> {
+    let context = state.clone();
+    state
+        .db(move |db| {
+            let result = pass(&context, db, &caller, Gate::Chat);
+            if result.is_err() {
+                access::record_audit(
+                    db,
+                    Some(caller.account_id),
+                    ActorVia::Ai,
+                    "",
+                    operation,
+                    "denied",
+                )?;
+            }
+            result
+        })
+        .await
+}
+
 /// Runs `body` in an immediate transaction. Refusals are audited; server errors roll back.
 /// Chat must have recovered at startup. Due retention is purged first, in the same transaction.
 async fn work<T: Send + 'static>(
     state: &AppState,
     ctx: Ctx,
     operation: &'static str,
+    gate: Gate,
     body: impl FnOnce(&Connection, &Ctx, bool) -> ApiResult<T> + Send + 'static,
 ) -> ApiResult<T> {
     ready(state).await?;
     let registry = runs::store_for(&state.instance.state_dir);
+    let context = state.clone();
     state
         .db(move |db| {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -113,10 +167,8 @@ async fn work<T: Send + 'static>(
                 store::purge(&tx, now())?;
             }
             let result = (|| {
+                pass(&context, &tx, &ctx.caller, gate)?;
                 let owner = tokens::session_owner(&tx, &ctx.caller, ctx.binding.as_ref())?;
-                if !owner && !access::has_any_customize(&tx, ctx.caller.account_id, false) {
-                    return Err(ApiError::forbidden());
-                }
                 body(&tx, &ctx, owner)
             })();
             match &result {
@@ -196,6 +248,19 @@ fn data_to(row: &ConnectionRow) -> &'static str {
     }
 }
 
+/// The host of a compatible address, with its port; never the path, query or credentials.
+fn destination_host(row: &ConnectionRow) -> Option<String> {
+    if row.provider != "openai_compatible" {
+        return None;
+    }
+    let url = url::Url::parse(row.base_url.as_deref()?).ok()?;
+    let host = url.host_str()?;
+    Some(match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_string(),
+    })
+}
+
 /// Whether a run could start on this connection now, and why not when it cannot.
 fn usable(
     state: &AppState,
@@ -244,6 +309,8 @@ fn connection_json(
         "unusableReason": reason,
         "consented": store::consented(db, account, row.id)?,
         "dataTo": data_to(row),
+        "destinationHost": destination_host(row),
+        "destinationRevision": store::destination_revision(db, row.id)?,
         "dailyTokensPerson": row.daily_tokens_person,
         "dailyTokensTotal": row.daily_tokens_total,
         "dailyRuns": row.daily_runs,
@@ -264,6 +331,7 @@ async fn list_connections(
         &state,
         ctx(caller, session, via),
         "ai.connection.list",
+        Gate::Manage,
         move |db, ctx, owner| {
             let account = ctx.caller.account_id;
             let data = store::connections_visible(db, account, owner)?
@@ -543,6 +611,7 @@ async fn create_connection(
         &state,
         ctx(caller, session, via),
         "ai.connection.create",
+        Gate::Manage,
         move |db, ctx, owner| {
             if input.scope.as_deref() == Some("organization") {
                 fresh_for(None, ctx)?;
@@ -569,6 +638,7 @@ async fn update_connection(
         &state,
         ctx(caller, session, via),
         "ai.connection.update",
+        Gate::Manage,
         move |db, ctx, owner| {
             let account = ctx.caller.account_id;
             let mut row = store::connection(db, id)?
@@ -656,6 +726,7 @@ async fn delete_connection(
         &state,
         ctx(caller, session, via),
         "ai.connection.delete",
+        Gate::Manage,
         move |db, ctx, owner| {
             let account = ctx.caller.account_id;
             let row = store::connection(db, id)?
@@ -690,12 +761,14 @@ async fn test_connection(
     via: Option<Extension<SessionVia>>,
     Path(id): Path<i64>,
 ) -> ApiResult<Json<Value>> {
+    warm_cli(&state).await;
     let directory = state.instance.state_dir.clone();
     let binding = session.as_ref().map(|value| value.0.clone());
     let (row, secret, account) = work(
         &state,
         ctx(caller, session, via),
         "ai.connection.test",
+        Gate::Manage,
         move |db, ctx, owner| {
             let account = ctx.caller.account_id;
             let row = store::connection(db, id)?
@@ -785,31 +858,118 @@ async fn accept_consent(
     Path(id): Path<i64>,
     body: Result<Json<Value>, JsonRejection>,
 ) -> ApiResult<Json<Value>> {
-    let accept = parse(body)?["accept"].as_bool() == Some(true);
-    if !accept {
-        return Err(ApiError::invalid(
-            "invalid_consent",
-            "Accept the data notice to continue",
-        ));
-    }
+    let context = state.clone();
     work(
         &state,
         ctx(caller, session, via),
         "ai.consent",
+        Gate::Chat,
         move |db, ctx, owner| {
             let account = ctx.caller.account_id;
+            let body = parse(body)?;
+            if body["accept"].as_bool() != Some(true) {
+                return Err(ApiError::invalid(
+                    "invalid_consent",
+                    "Accept the data notice to continue",
+                ));
+            }
+            // `records` is the assistant's notice; without a scope it is the Designer chat's.
+            let mode = match body["scope"].as_str() {
+                None | Some("design") => Mode::Design,
+                Some("records") => Mode::Assistant,
+                Some(_) => {
+                    return Err(ApiError::invalid("invalid_consent", "Unknown notice"));
+                }
+            };
+            let allowed = match mode {
+                Mode::Design => designs(&context, db, account, owner),
+                Mode::Assistant => owner || assists(db, account, owner)?,
+            };
+            if !allowed {
+                return Err(ApiError::forbidden());
+            }
             let row = store::connection(db, id)?
                 .filter(|row| visible(row, account, owner))
                 .ok_or_else(ApiError::not_found)?;
             if !row.enabled {
                 return Err(unavailable());
             }
-            store::accept(db, account, id)?;
-            access::record_audit(db, Some(account), ActorVia::Ai, "", "ai.consent", "success")?;
+            let shown = body["destinationRevision"].as_str();
+            if shown != Some(store::destination_revision(db, id)?.as_str()) {
+                return Err(ApiError::conflict(
+                    "destination_changed",
+                    "The connection's destination changed. Read the data notice again",
+                ));
+            }
+            let operation = match mode {
+                Mode::Design => {
+                    store::accept(db, account, id)?;
+                    "ai.consent"
+                }
+                Mode::Assistant => {
+                    data_store::accept(db, account, id)?;
+                    "ai.consent.records"
+                }
+            };
+            access::record_audit(db, Some(account), ActorVia::Ai, "", operation, "success")?;
             Ok(Json(json!({"ok": true})))
         },
     )
     .await
+}
+
+/// Whether the assistant can be used in this app, and on which connections.
+async fn assistant(
+    State(state): State<AppState>,
+    caller: Caller,
+    session: Option<Extension<SessionBinding>>,
+    Query(query): Query<AppQuery>,
+) -> ApiResult<Json<Value>> {
+    let app = query
+        .app
+        .ok_or_else(|| ApiError::invalid("invalid_app", "Choose an app"))?;
+    let binding = binding_of(session)?;
+    ready(&state).await?;
+    warm_cli(&state).await;
+    let context = state.clone();
+    state
+        .db(move |db| {
+            let account = caller.account_id;
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if !binding.active(&tx, account) || !access::account_enabled(&tx, account) {
+                return Err(ApiError::unauthenticated());
+            }
+            let owner = auth::store::is_owner(&tx, account)?;
+            let mut connections = Vec::new();
+            let reason = if !tools::app_exists(&context, &tx, &app)
+                || !access::app_grant(&tx, account, &app, owner).open
+            {
+                Some("no_access")
+            } else if !data_store::app_enabled(&tx, &app) {
+                Some("data_off")
+            } else if !policy::assistant_open(&context, &tx, account, owner, &app)? {
+                Some("no_access")
+            } else {
+                for row in store::connections_visible(&tx, account, owner)? {
+                    if !policy::connection_open(&tx, Some(row.id), account, owner)? {
+                        continue;
+                    }
+                    let mut value = connection_json(&context, &tx, &row, account, owner)?;
+                    if value["usable"] == json!(true) {
+                        value["dataConsented"] =
+                            json!(data_store::consented(&tx, account, row.id)?);
+                        connections.push(value);
+                    }
+                }
+                connections.is_empty().then_some("no_connection")
+            };
+            Ok(Json(json!({
+                "available": reason.is_none(),
+                "reason": reason,
+                "connections": connections,
+            })))
+        })
+        .await
 }
 
 #[derive(Deserialize)]
@@ -828,6 +988,7 @@ async fn settings(
         &state,
         ctx(caller, session, via),
         "ai.settings.read",
+        Gate::Manage,
         |db, _, owner| {
             Ok(Json(
                 json!({"retentionDays": store::retention_days(db)?, "canManage": owner}),
@@ -858,6 +1019,7 @@ async fn save_settings(
         &state,
         ctx(caller, session, via),
         "ai.settings",
+        Gate::Manage,
         move |db, ctx, owner| {
             if !owner {
                 return Err(ApiError::forbidden());
@@ -877,25 +1039,46 @@ async fn save_settings(
     .await
 }
 
+#[derive(Deserialize)]
+struct CliStatusQuery {
+    /// Ask the CLI again instead of using the recent answer about the sign-in.
+    #[serde(default)]
+    again: bool,
+}
+
 async fn cli_status(
     State(state): State<AppState>,
+    Query(query): Query<CliStatusQuery>,
     caller: Caller,
     session: Option<Extension<SessionBinding>>,
     via: Option<Extension<SessionVia>>,
 ) -> ApiResult<Json<Value>> {
-    let directory = state.instance.state_dir.clone();
+    let config = chat::connector::CliConfig {
+        home: state.instance.state_dir.join("ai-cli"),
+    };
     warm_cli(&state).await;
+    // Only the Master Admin reaches this route. The CLI runs outside any transaction.
+    let signed_in = if caller.is_owner {
+        let home = config.home.clone();
+        let config = chat::connector::CliConfig { home };
+        tokio::task::spawn_blocking(move || chat::cli::signed_in(&config, query.again))
+            .await
+            .map_err(|_| ApiError::internal())?
+    } else {
+        None
+    };
     work(
         &state,
         ctx(caller, session, via),
         "ai.cli.status",
+        Gate::Manage,
         move |_, _, owner| {
             if !owner {
                 return Err(ApiError::forbidden());
             }
-            Ok(Json(chat::cli::status(&chat::connector::CliConfig {
-                home: directory.join("ai-cli"),
-            })))
+            let mut report = chat::cli::status(&config);
+            report["claude"]["signedIn"] = json!(signed_in);
+            Ok(Json(report))
         },
     )
     .await
@@ -905,6 +1088,10 @@ fn conversation_json(db_runs: &runs::Runs, row: &ConversationRow) -> Value {
     json!({
         "id": row.id,
         "app": row.app,
+        "mode": match row.mode {
+            Mode::Design => "design",
+            Mode::Assistant => "assistant",
+        },
         "title": row.title,
         "connectionId": row.connection_id,
         "updatedAt": row.updated_at,
@@ -915,6 +1102,35 @@ fn conversation_json(db_runs: &runs::Runs, row: &ConversationRow) -> Value {
 #[derive(Deserialize)]
 struct AppQuery {
     app: Option<String>,
+    mode: Option<String>,
+}
+
+/// No mode means the Designer chat.
+fn mode_of(raw: Option<&str>) -> ApiResult<Mode> {
+    match raw {
+        None | Some("design") => Ok(Mode::Design),
+        Some("assistant") => Ok(Mode::Assistant),
+        Some(_) => Err(ApiError::invalid("invalid_mode", "Unknown chat mode")),
+    }
+}
+
+/// Whether this person may have conversations of this mode in this app.
+fn may_chat(
+    state: &AppState,
+    db: &Connection,
+    account: i64,
+    owner: bool,
+    app: &str,
+    mode: Mode,
+) -> ApiResult<bool> {
+    Ok(match mode {
+        Mode::Design => {
+            proposals::enabled(state).is_ok()
+                && tools::app_exists(state, db, app)
+                && access::app_grant(db, account, app, owner).customize
+        }
+        Mode::Assistant => policy::assistant_open(state, db, account, owner, app)?,
+    })
 }
 
 async fn list_conversations(
@@ -924,23 +1140,35 @@ async fn list_conversations(
     via: Option<Extension<SessionVia>>,
     Query(query): Query<AppQuery>,
 ) -> ApiResult<Json<Value>> {
-    let app = query
-        .app
-        .ok_or_else(|| ApiError::invalid("invalid_app", "Choose an app"))?;
     let registry = runs::store_for(&state.instance.state_dir);
+    let context = state.clone();
     work(
         &state,
         ctx(caller, session, via),
         "ai.chat.list",
+        Gate::Chat,
         move |db, ctx, owner| {
             let account = ctx.caller.account_id;
-            if !access::app_grant(db, account, &app, owner).customize {
+            let app = query
+                .app
+                .ok_or_else(|| ApiError::invalid("invalid_app", "Choose an app"))?;
+            let mode = mode_of(query.mode.as_deref())?;
+            if !may_chat(&context, db, account, owner, &app, mode)? {
                 return Err(ApiError::forbidden());
             }
-            let data: Vec<Value> = store::conversations(db, account, &app)?
-                .iter()
-                .map(|row| conversation_json(&registry, row))
-                .collect();
+            let mut data = Vec::new();
+            for row in store::conversations(db, account, &app, mode)? {
+                if mode == Mode::Design
+                    || policy::connection_open(db, row.connection_id, account, owner)?
+                {
+                    data.push(conversation_json(&registry, &row));
+                } else {
+                    // Only enough to find and delete it.
+                    data.push(
+                        json!({"id": row.id, "updatedAt": row.updated_at, "available": false}),
+                    );
+                }
+            }
             Ok(Json(
                 json!({"data": data, "retentionDays": store::retention_days(db)?}),
             ))
@@ -954,6 +1182,7 @@ async fn list_conversations(
 struct NewConversation {
     app: String,
     connection_id: i64,
+    mode: Option<String>,
 }
 
 async fn create_conversation(
@@ -963,19 +1192,20 @@ async fn create_conversation(
     via: Option<Extension<SessionVia>>,
     body: Result<Json<NewConversation>, JsonRejection>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
-    let input = parse(body)?;
+    // A command-line connection is usable only after a readiness check, also right after a start.
+    warm_cli(&state).await;
     let context = state.clone();
     let registry = runs::store_for(&state.instance.state_dir);
     let value = work(
         &state,
         ctx(caller, session, via),
         "ai.chat.create",
+        Gate::Chat,
         move |db, ctx, owner| {
             let account = ctx.caller.account_id;
-            crate::ai::proposals::enabled(&context).map_err(|_| ApiError::forbidden())?;
-            if !tools::app_exists(&context, db, &input.app)
-                || !access::app_grant(db, account, &input.app, owner).customize
-            {
+            let input = parse(body)?;
+            let mode = mode_of(input.mode.as_deref())?;
+            if !may_chat(&context, db, account, owner, &input.app, mode)? {
                 return Err(ApiError::forbidden());
             }
             let row = store::connection(db, input.connection_id)?
@@ -984,7 +1214,7 @@ async fn create_conversation(
             if !usable(&context, db, &row)?.0 {
                 return Err(unavailable());
             }
-            let id = store::insert_conversation(db, account, &input.app, row.id)?;
+            let id = store::insert_conversation(db, account, &input.app, mode, row.id)?;
             access::record_audit(
                 db,
                 Some(account),
@@ -1010,28 +1240,16 @@ fn message_json(row: &MessageRow) -> Value {
                 "ok": row.content["ok"],
                 "summary": row.content["summary"],
             });
-            if let Some(id) = row.content["proposalId"].as_i64() {
-                content["proposalId"] = json!(id);
+            for key in ["proposalId", "recordProposalId"] {
+                if let Some(id) = row.content[key].as_i64() {
+                    content[key] = json!(id);
+                }
             }
             content
         }
         _ => json!({"text": row.content["text"]}),
     };
     json!({"id": row.id, "role": row.role, "runId": row.run_id, "content": content, "createdAt": row.created_at})
-}
-
-/// The conversation, only for its author and while the caller can still customize its app.
-fn own_conversation(
-    db: &Connection,
-    account: i64,
-    owner: bool,
-    id: i64,
-) -> ApiResult<ConversationRow> {
-    store::conversation(db, id)?
-        .filter(|row| {
-            row.account_id == account && access::app_grant(db, account, &row.app, owner).customize
-        })
-        .ok_or_else(ApiError::not_found)
 }
 
 async fn get_conversation(
@@ -1042,12 +1260,15 @@ async fn get_conversation(
     Path(id): Path<i64>,
 ) -> ApiResult<Json<Value>> {
     let registry = runs::store_for(&state.instance.state_dir);
+    let context = state.clone();
     work(
         &state,
         ctx(caller, session, via),
         "ai.chat.read",
-        move |db, ctx, owner| {
-            let row = own_conversation(db, ctx.caller.account_id, owner, id)?;
+        Gate::Chat,
+        move |db, ctx, _| {
+            let binding = ctx.binding.as_ref().ok_or_else(ApiError::unauthenticated)?;
+            let row = policy::authorize(&context, db, ctx.caller.account_id, binding, id)?;
             let mut value = conversation_json(&registry, &row);
             let (rows, truncated) = store::recent_messages(db, id, MESSAGE_LIMIT)?;
             value["messages"] = json!(rows.iter().map(message_json).collect::<Vec<_>>());
@@ -1125,8 +1346,9 @@ async fn delete_conversation(
     Path(id): Path<i64>,
 ) -> ApiResult<Json<Value>> {
     ready(&state).await?;
-    let binding = binding_of(session)?;
     let account = caller.account_id;
+    admit(&state, caller, "ai.chat.delete").await?;
+    let binding = binding_of(session)?;
     let registry = runs::store_for(&state.instance.state_dir);
     let mut waited = Duration::ZERO;
     loop {
@@ -1136,7 +1358,7 @@ async fn delete_conversation(
         let active = state
             .db(move |db| {
                 let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                let row = policy::authorize(&context, &tx, account, &bound, id)?;
+                let row = policy::authorize_delete(&context, &tx, account, &bound, id)?;
                 if let Some(live) = shared.for_conversation(id) {
                     return Ok(Some(live));
                 }
@@ -1172,13 +1394,21 @@ async fn send_message(
     State(state): State<AppState>,
     caller: Caller,
     session: Option<Extension<SessionBinding>>,
+    via: Option<Extension<SessionVia>>,
     Path(id): Path<i64>,
     body: Result<Json<NewMessage>, JsonRejection>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
-    let input = parse(body)?;
     let account = caller.account_id;
-    let binding = binding_of(session)?;
-    ready(&state).await?;
+    let bound = session.clone();
+    let input = work(
+        &state,
+        ctx(caller, session, via),
+        "ai.run.start",
+        Gate::Chat,
+        move |_, _, _| parse(body),
+    )
+    .await?;
+    let binding = binding_of(bound)?;
     warm_cli(&state).await;
     // Admission and the driver run in one task, so a request that goes away cannot leave a run
     // without its driver.
@@ -1225,8 +1455,9 @@ async fn poll_run(
     Query(query): Query<PollQuery>,
 ) -> ApiResult<Json<Value>> {
     ready(&state).await?;
-    let binding = binding_of(session)?;
     let account = caller.account_id;
+    admit(&state, caller, "ai.run.read").await?;
+    let binding = binding_of(session)?;
     let after = query.after.unwrap_or(0);
     let wait = Duration::from_secs(query.wait.unwrap_or(0).min(20));
     let first = found(&state, &binding, account, id).await?;
@@ -1288,8 +1519,9 @@ async fn stop_run(
     Path(id): Path<i64>,
 ) -> ApiResult<Json<Value>> {
     ready(&state).await?;
-    let binding = binding_of(session)?;
     let account = caller.account_id;
+    admit(&state, caller, "ai.run.stop").await?;
+    let binding = binding_of(session)?;
     let context = state.clone();
     // The rights are checked and the stop is requested in one writer operation.
     state

@@ -1366,13 +1366,17 @@ fn prepare_preview(
             });
         }
     }
-    if staging && !preview.registry_errors.is_empty() {
-        preview.registry_errors.clear();
-        preview.diagnostics.push(meta::SchemaDiagnostic {
-            path: "/".into(),
-            code: "metadata_conflict".into(),
-            message: OUTSIDE_CONFLICT.into(),
-        });
+    // A token learns why its own artifacts are refused: the errors are already limited to
+    // its apps and masked. When none are its own, the generic answer above stands.
+    if staging {
+        let own = std::mem::take(&mut preview.registry_errors);
+        preview
+            .diagnostics
+            .extend(own.into_iter().map(|error| meta::SchemaDiagnostic {
+                path: "/".into(),
+                code: "metadata_conflict".into(),
+                message: error.error,
+            }));
     }
     mark_secret_functions(db, &mut preview, caller.is_owner && !staging)?;
     Ok(preview)
