@@ -152,6 +152,45 @@ async fn whole_conversation_proposes_a_change_that_the_approval_route_applies() 
 }
 
 /// An instance from 1.1.1 has the AI tables of 1.1.0 and 1.1.1 and nothing of chat.
+/// Connections made before there were destination revisions get one when the server starts.
+#[tokio::test]
+async fn an_upgraded_database_gives_each_connection_a_destination_revision() {
+    let dir = new_dir();
+    let db = formalys::schema::initialize(
+        &dir.join("web.db"),
+        formalys::schema::Instance { name: "test", environment: "DEV", origin: ORIGIN },
+        |tx| {
+            tx.execute_batch("INSERT INTO FW_Account(id,email,display_name) VALUES(1,'owner@example.test','Owner');
+                 INSERT INTO FW_InstanceOwner VALUES(1,1);
+                 INSERT INTO FW_AuthConfig(id,owner_email) VALUES(1,'owner@example.test');")
+        },
+    )
+    .unwrap();
+    db.execute_batch(
+        "DROP TRIGGER FW_AiDestination_new; DROP TRIGGER FW_AiDestination_moved;
+         DROP TABLE FW_AiDestination;
+         INSERT INTO FW_AiConnection(provider,name,model,created_at,updated_at)
+         VALUES('openai','Old','m',0,0);",
+    )
+    .unwrap();
+    drop(db);
+    std::fs::write(
+        dir.join("instance.json"),
+        r#"{"schema":11,"instance":"test","env":"DEV","origin":"https://forms.example.test"}"#,
+    )
+    .unwrap();
+    drop(formalys::server::load_app(&dir).unwrap());
+    let db = Connection::open(dir.join("web.db")).unwrap();
+    let revisions: i64 = db
+        .query_row(
+            "SELECT count(*) FROM FW_AiDestination JOIN FW_AiConnection ON id=connection_id",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(revisions, 1);
+}
+
 #[tokio::test]
 async fn an_upgraded_1_1_1_database_gets_the_chat_tables() {
     let dir = new_dir();
