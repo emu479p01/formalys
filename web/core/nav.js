@@ -132,7 +132,7 @@ export function canAccessSettingsSection(user, meta, section) {
   const secAdmin = Boolean(user?.capabilities?.securityAdmin || meta?.capabilities?.securityAdmin);
   const maint = Boolean(user?.capabilities?.maintenance || meta?.capabilities?.maintenance);
   if (section === 'updates' || section === 'instance') return maint || secAdmin;
-  if (section === 'mail' || section === 'data' || section === 'ai') return false;
+  if (section === 'mail' || section === 'data' || section === 'ai' || section === 'ai-data') return false;
   if (section === 'users' || section === 'invites' || section === 'roles' || section === 'sign-in' || section === 'applications') {
     return secAdmin;
   }
@@ -285,6 +285,7 @@ export function buildBreadcrumbs(route, state) {
       instance: 'ui.settings.tabInstance',
       updates: 'ui.settings.tabUpdates',
       ai: 'ui.settings.tabAi',
+      'ai-data': 'ui.settings.tabAiData',
     };
     const key = tabMap[route.params.section];
     if (key) crumbs.push({ label: t(key), href: null });
@@ -720,7 +721,7 @@ function buildAccountMenu({ state, onNavigate, onChangeLocale, onSignOut }) {
   return wrap;
 }
 
-export function renderHeader({ state, route, onNavigate, onChangeLocale, onSignOut, onToggleNav }) {
+export function renderHeader({ state, route, onNavigate, onChangeLocale, onSignOut, onToggleNav, headerExtra = null }) {
   const ctx = state.context ?? { instance: '—', env: '' };
   const apps = state.meta?.apps ?? [];
   const brandTitle = state.meta?.branding?.title || state.setup?.branding?.title || t('ui.brand.name');
@@ -769,6 +770,7 @@ export function renderHeader({ state, route, onNavigate, onChangeLocale, onSignO
       }),
     ]),
     el('div', { className: 'header-right' }, [
+      headerExtra,
       buildAppSwitcher({ apps, route, onNavigate }),
       buildAccountMenu({ state, onNavigate, onChangeLocale, onSignOut }),
     ]),

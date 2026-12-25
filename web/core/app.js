@@ -24,6 +24,10 @@ import { renderLoginView } from '../auth/login.js';
 import { renderInviteView } from '../auth/invite.js';
 import { renderHomeView } from '../home/home.js';
 import { mountSettingsView } from '../settings/settings.js';
+import {
+  fetchAssistantAvailability,
+  createWorkAssistantPanel,
+} from '../work/aiAssistant.js';
 import '../work/work.js';
 import '../designer/designer.js';
 
@@ -50,6 +54,125 @@ function renderForbiddenView(onHome) {
 export function bootShell(rootElement = document.getElementById('app-root')) {
   const state = createAppState();
   let activeCleanup = null;
+  let assistantApp = null;
+  let assistantAvail = null;
+  let assistantCheckGen = 0;
+  let assistantOpen = false;
+  let assistantPanel = null;
+  let assistantHost = null;
+  let assistantTriggerEl = null;
+  const headerExtraHost = el('div', { className: 'header-assistant-host' });
+
+  function destroyAssistantPanel() {
+    if (assistantPanel) {
+      try { assistantPanel.destroy(); } catch { /* ignore */ }
+      assistantPanel = null;
+    }
+    if (assistantHost) {
+      assistantHost.remove();
+      assistantHost = null;
+    }
+    assistantOpen = false;
+  }
+
+  function renderAssistantHeaderControl(appName) {
+    clearNode(headerExtraHost);
+    assistantTriggerEl = null;
+    if (!appName || !assistantAvail) return;
+    const isMasterAdmin = Boolean(state.user?.isMasterAdmin);
+    if (assistantAvail.available) {
+      const btn = el('button', {
+        type: 'button',
+        className: assistantOpen ? 'btn btn-sm btn-primary header-assistant-btn' : 'btn btn-sm header-assistant-btn',
+        'aria-expanded': String(assistantOpen),
+        'aria-label': t('ui.aiAssistant.openLabel'),
+        'data-testid': 'btn-open-ai-assistant',
+        text: t('ui.aiAssistant.buttonLabel'),
+        onClick: () => toggleAssistantPanel(appName),
+      });
+      assistantTriggerEl = btn;
+      headerExtraHost.appendChild(btn);
+      return;
+    }
+    if (!isMasterAdmin) return;
+    if (assistantAvail.reason === 'data_off') {
+      headerExtraHost.appendChild(
+        el('a', {
+          href: '/settings/ai-data',
+          className: 'btn btn-sm btn-quiet header-assistant-link',
+          'data-nav': 'true',
+          'data-testid': 'link-ai-data-settings',
+          text: t('ui.aiAssistant.enableDataLink'),
+        }),
+      );
+    } else if (assistantAvail.reason === 'no_connection') {
+      headerExtraHost.appendChild(
+        el('a', {
+          href: '/settings/ai',
+          className: 'btn btn-sm btn-quiet header-assistant-link',
+          'data-nav': 'true',
+          'data-testid': 'link-ai-settings',
+          text: t('ui.aiAssistant.setupConnectionLink'),
+        }),
+      );
+    }
+  }
+
+  function toggleAssistantPanel(appName) {
+    if (assistantOpen) {
+      destroyAssistantPanel();
+      renderAssistantHeaderControl(appName);
+      if (assistantTriggerEl) assistantTriggerEl.focus();
+      return;
+    }
+    const appObj = (state.meta?.apps || []).find((a) => a && a.name === appName) || null;
+    assistantOpen = true;
+    assistantPanel = createWorkAssistantPanel({
+      state,
+      appName,
+      appLabel: appObj?.label || appName,
+      initialConnections: assistantAvail?.connections || [],
+      notify,
+      announce,
+      onClose: () => {
+        destroyAssistantPanel();
+        renderAssistantHeaderControl(appName);
+        if (assistantTriggerEl) assistantTriggerEl.focus();
+      },
+    });
+    assistantHost = el('div', {
+      className: 'ai-assistant-overlay',
+      'data-testid': 'ai-assistant-overlay',
+    }, [assistantPanel.element]);
+    document.body.appendChild(assistantHost);
+    renderAssistantHeaderControl(appName);
+  }
+
+  function syncAssistantForRoute(route) {
+    const appName = route?.area === 'work' ? route.params?.app || null : null;
+    if (!appName) {
+      assistantApp = null;
+      assistantAvail = null;
+      assistantCheckGen += 1;
+      destroyAssistantPanel();
+      clearNode(headerExtraHost);
+      return;
+    }
+    if (appName === assistantApp) {
+      renderAssistantHeaderControl(appName);
+      return;
+    }
+    assistantApp = appName;
+    assistantAvail = null;
+    destroyAssistantPanel();
+    clearNode(headerExtraHost);
+    const myCheck = ++assistantCheckGen;
+    void fetchAssistantAvailability(appName).then((avail) => {
+      if (myCheck !== assistantCheckGen || assistantApp !== appName) return;
+      assistantAvail = avail;
+      renderAssistantHeaderControl(appName);
+    });
+  }
   let activeAreaHandler = null;
   let handlingUnauthorized = false;
   // While a sign-out is under way a 401 is expected: remember it instead of showing "session expired".
@@ -252,6 +375,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
       /* always clear local state even if server session was already gone */
     }
     unmountActive();
+    syncAssistantForRoute(null);
     metaLoadGen += 1;
     navPrefGen += 1;
     state.clearPrivate();
@@ -275,6 +399,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
   async function handleExpiredSession() {
     // Synchronously wipe private state and clear DOM so old workspace never flashes (P10 #8)
     unmountActive();
+    syncAssistantForRoute(null);
     metaLoadGen += 1;
     navPrefGen += 1;
     state.clearPrivate();
@@ -500,6 +625,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
     const header = renderHeader({
       state,
       route,
+      headerExtra: route.area === 'work' && route.params?.app ? headerExtraHost : null,
       onNavigate: (url) => void router.navigate(url),
       onChangeLocale: (loc) => void handleChangeLocale(loc),
       onSignOut: () => void handleSignOut(),
@@ -635,7 +761,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
       // System Settings is gated per section; Sign-in policy requires Master Admin.
       if (!isAccountRoute && !canAccessSettingsSection(state.user, state.meta, route.params?.section)) {
         areaHost.appendChild(renderForbiddenView());
-      } else if ((route.params?.section === 'sign-in' || route.params?.section === 'mail' || route.params?.section === 'data' || route.params?.section === 'ai') && !state.user?.isMasterAdmin) {
+      } else if ((route.params?.section === 'sign-in' || route.params?.section === 'mail' || route.params?.section === 'data' || route.params?.section === 'ai' || route.params?.section === 'ai-data') && !state.user?.isMasterAdmin) {
         areaHost.appendChild(renderForbiddenView());
       } else {
         activeCleanup = mountSettingsView(areaHost, areaContext) || null;
@@ -710,6 +836,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
     ]);
 
     rootElement.appendChild(shell);
+    syncAssistantForRoute(route);
     updateDocumentTitle(route);
   }
 

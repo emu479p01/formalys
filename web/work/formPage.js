@@ -31,6 +31,7 @@ import {
 import { renderFormLayout } from './formRenderer.js';
 import { createLineGridController } from './lineGrid.js';
 import { renderAttachmentPanel, renderEmbeddedChart } from './part2.js';
+import { RECORD_SAVED_EVENT } from './aiAssistant.js';
 
 export function mountFormPage(container, context) {
   const { route, state, router, notify, scoped } = context;
@@ -728,10 +729,32 @@ export function mountFormPage(container, context) {
     ]),
   );
 
+  const onRecordSaved = (ev) => {
+    const detail = ev?.detail;
+    if (!detail || cancelled || isNew) return;
+    if (
+      detail.table === table.name &&
+      (!detail.app || detail.app === appName) &&
+      String(detail.recordId) === String(recordId)
+    ) {
+      if (dirty) {
+        notify?.('info', t('ui.aiAssistant.formDirtyKeptNotice'));
+      } else {
+        void init();
+      }
+    }
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener(RECORD_SAVED_EVENT, onRecordSaved);
+  }
+
   void init();
 
   return () => {
     cancelled = true;
     clearDirty();
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(RECORD_SAVED_EVENT, onRecordSaved);
+    }
   };
 }
