@@ -22,7 +22,7 @@ use axum::http::StatusCode;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeSet, HashMap};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Largest result of one call. The command-line connector cuts anything from 40 KB.
 const MAX_BYTES: usize = 39 * 1024;
@@ -200,6 +200,10 @@ fn run(
     let owner = caller.owner && auth::store::is_owner(db, caller.account_id)?;
     // Only a table this person may use is ever named in the audit.
     let mut named = None;
+    // One limit for the whole call: a running statement is interrupted, and the time is
+    // checked between steps. It ends before the audit is written.
+    let end = Instant::now() + CALL_TIME;
+    let limit = Deadline::start(db, CALL_TIME);
     let result = (|| {
         let access = Access::load(db, &registry, caller.account_id, owner, &caller.app)?;
         named = args["table"]
@@ -221,22 +225,14 @@ fn run(
                 &grants,
             ),
             access: &access,
+            deadline: Some(end),
         };
         let args = Args::new(tool, &args)?;
         let value = match tool {
             Tool::Describe => scope.describe(&args)?,
-            Tool::Search => {
-                let _limit = Deadline::start(db, CALL_TIME);
-                scope.search(&args)?
-            }
-            Tool::Get => {
-                let _limit = Deadline::start(db, CALL_TIME);
-                scope.get(&args)?
-            }
-            Tool::Summarize => {
-                let _limit = Deadline::start(db, CALL_TIME);
-                scope.summarize(&args)?
-            }
+            Tool::Search => scope.search(&args)?,
+            Tool::Get => scope.get(&args)?,
+            Tool::Summarize => scope.summarize(&args)?,
             Tool::ProposeCreate | Tool::ProposeUpdate => {
                 let values = args.0["values"]
                     .as_object()
@@ -255,8 +251,17 @@ fn run(
                 return Ok((StatusCode::CREATED, value));
             }
         };
+        // Nothing larger leaves, whatever its shape.
+        let value = if size(&value) > MAX_BYTES {
+            json!({"truncated":true,
+                   "message":"The result is too large to show. Ask for fewer fields or rows"})
+        } else {
+            value
+        };
+        scope.in_time()?;
         Ok((StatusCode::OK, value))
     })();
+    drop(limit);
     let outcome = match &result {
         Ok(_) => "success",
         Err(ApiError { status, .. }) if status.is_server_error() => return result,
@@ -350,6 +355,8 @@ pub(crate) struct Scope<'a> {
     pub crypto: &'a FieldEncryption,
     pub policy: DataPolicy<'a>,
     pub access: &'a Access,
+    /// When a tool call must have ended. Unset for the confirmation card and save.
+    pub deadline: Option<Instant>,
 }
 
 impl<'a> Scope<'a> {
@@ -360,7 +367,15 @@ impl<'a> Scope<'a> {
         Ok((meta, access))
     }
 
+    pub fn in_time(&self) -> ApiResult<()> {
+        if self.deadline.is_some_and(|end| Instant::now() >= end) {
+            return Err(arguments("The call took too long. Narrow it with a filter"));
+        }
+        Ok(())
+    }
+
     fn rows(&self, table: &str, query: &Projection<'_>) -> ApiResult<(Vec<Record>, i64)> {
+        self.in_time()?;
         view::project_rows(
             self.db,
             self.registry,
@@ -494,6 +509,7 @@ impl<'a> Scope<'a> {
         };
         let mut tables = Vec::new();
         for name in self.access.tables.keys() {
+            self.in_time()?;
             if only.is_some_and(|only| only != name) {
                 continue;
             }
@@ -825,12 +841,13 @@ fn cut(text: &str, limit: usize) -> String {
     }
 }
 
+/// Cuts every long text of a row, reference texts included.
 pub(crate) fn cut_texts(row: &mut Record, limit: usize) {
     for value in row.values_mut() {
-        if let Value::String(text) = value
-            && text.chars().count() > limit
-        {
-            *text = cut(text, limit);
+        match value {
+            Value::String(text) if text.chars().count() > limit => *text = cut(text, limit),
+            Value::Object(nested) => cut_texts(nested, limit),
+            _ => {}
         }
     }
 }

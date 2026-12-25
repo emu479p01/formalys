@@ -886,6 +886,44 @@ async fn a_proposal_that_expires_while_it_is_saved_saves_nothing() {
     assert_eq!(status_of(&site, id), "expired");
 }
 
+#[tokio::test]
+async fn long_reference_texts_stay_within_the_result_limit() {
+    let (site, _) = seeded().await;
+    let links: Vec<Value> = (0..9)
+        .map(|n| json!({"name":format!("r{n}"),"type":"reference","reference":{"table":"SALES_Customer"}}))
+        .collect();
+    let (status, body) = site
+        .call_http(
+            OWNER,
+            "POST",
+            "/api/designer/artifacts",
+            json!({"kind":"table","name":"SALES_Link","app":"sales","model":"Custom","layer":"CUS","fields":links}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let customer = site
+        .record("SALES_Customer", json!({"name":"ก".repeat(2_000)}))
+        .await;
+    let record: serde_json::Map<String, Value> =
+        (0..9).map(|n| (format!("r{n}"), json!(customer))).collect();
+    let id = site.record("SALES_Link", Value::Object(record)).await;
+    let fields: Vec<String> = (0..9).map(|n| format!("r{n}")).collect();
+    let fields: Vec<&str> = fields.iter().map(String::as_str).collect();
+    site.set_policy(
+        "sales",
+        true,
+        json!([
+            table("SALES_Customer", false, false, &["name"]),
+            table("SALES_Link", false, false, &fields),
+        ]),
+    )
+    .await;
+    // The owner passes the person's own rights and nothing of the AI policy.
+    let found = site.ok(OWNER, "get_record", json!({"table":"SALES_Link","id":id}));
+    assert!(found.to_string().len() <= 39 * 1024, "{}", found.to_string().len());
+    assert_eq!(found["r8"]["id"], customer);
+}
+
 /// The person sees only Bangkok.
 struct Scoped;
 

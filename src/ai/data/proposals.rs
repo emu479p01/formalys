@@ -93,6 +93,8 @@ pub(crate) fn propose(
     }
     let account = scope.policy.account_id;
     let at = now();
+    // Nothing is stored for a call that is then answered as too slow.
+    scope.in_time()?;
     scope.db.execute(
         "UPDATE FW_AiRecordProposal SET status='expired', error_code='expired'
          WHERE account_id=?1 AND status='pending' AND expires_at<=?2",
@@ -245,6 +247,7 @@ fn with_scope<T>(
             grants.unwrap_or(&own),
         ),
         access: &access,
+        deadline: None,
     })
 }
 
