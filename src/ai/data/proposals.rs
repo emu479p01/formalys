@@ -2,12 +2,12 @@
 //! script; confirming saves through the data engine as the person.
 use super::{
     policy::{self, Access, not_available},
-    tools::{Scope, failure},
+    tools::{MAX_TEXT, Scope, cut_texts, failure},
 };
 use crate::{
     access::{self, ActorVia, PolicyGrants},
     auth::crypto::now,
-    data::{Engine, Record, open_crypto},
+    data::{DataError, Engine, Grants, Record, open_crypto},
     http::{
         error::{ApiError, ApiResult},
         state::AppState,
@@ -223,13 +223,14 @@ fn with_scope<T>(
     db: &Connection,
     person: &Person<'_>,
     app: &str,
+    grants: Option<&dyn Grants>,
     work: impl FnOnce(&Scope<'_>) -> ApiResult<T>,
 ) -> ApiResult<T> {
     let registry = crate::data::live_registry(&state.instance.state_dir, db)
         .map_err(|_| ApiError::internal())?;
     let crypto = open_crypto(&state.instance.state_dir, db).map_err(failure)?;
     let access = Access::load(db, &registry, person.account, person.owner, app)?;
-    let grants = PolicyGrants {
+    let own = PolicyGrants {
         registry: &registry,
     };
     work(&Scope {
@@ -241,7 +242,7 @@ fn with_scope<T>(
             person.account,
             person.email,
             person.owner,
-            &grants,
+            grants.unwrap_or(&own),
         ),
         access: &access,
     })
@@ -252,33 +253,69 @@ fn values(row: &Proposal) -> ApiResult<Map<String, Value>> {
 }
 
 /// The confirmation card. Only fields that are open now appear. Before a proposal is
-/// confirmed it shows the live values; after, the ones the save replaced.
+/// confirmed it shows the live values; after, the ones the save replaced. The proposed values
+/// are whole: a person approves only what they can read. A row the person no longer sees
+/// answers like a missing proposal.
 pub(crate) fn card(
     state: &AppState,
     db: &Connection,
     person: &Person<'_>,
+    row: Proposal,
+) -> ApiResult<Value> {
+    card_with(state, db, person, row, None)
+}
+
+/// The card as a person whose rights come from `grants` would get it, to test row scopes,
+/// which no grant sets yet.
+#[cfg(feature = "js-test-seam")]
+#[doc(hidden)]
+pub fn card_under(
+    state: &AppState,
+    db: &Connection,
+    account: i64,
+    email: &str,
+    id: i64,
+    grants: &dyn Grants,
+) -> ApiResult<Value> {
+    let person = Person {
+        account,
+        email,
+        owner: false,
+    };
+    card_with(state, db, &person, find(db, account, id)?, Some(grants))
+}
+
+fn card_with(
+    state: &AppState,
+    db: &Connection,
+    person: &Person<'_>,
     mut row: Proposal,
+    grants: Option<&dyn Grants>,
 ) -> ApiResult<Value> {
     expire(db, &mut row)?;
-    let fields = with_scope(state, db, person, &row.app, |scope| {
+    let fields = with_scope(state, db, person, &row.app, grants, |scope| {
         let (meta, access) = scope.table(&row.table)?;
+        let seen = |id: Option<i64>| {
+            id.map(|id| scope.record(&row.table, id)?.ok_or_else(not_available))
+                .transpose()
+        };
+        let source = seen(row.record_id)?;
+        seen(row.result_record_id)?;
         let old = if row.status == "confirmed" {
             let mut stored: Record =
                 serde_json::from_str(&row.before).map_err(|_| ApiError::internal())?;
             stored.retain(|key, _| access.open(key));
             Some(stored)
         } else {
-            match row.record_id {
-                Some(id) => scope.record(&row.table, id)?,
-                None => None,
-            }
+            source
         };
         let mut after = values(&row)?;
         after.retain(|key, _| access.open(key));
         // Presented together so reference texts follow the same rule on both sides.
         let mut both = [after, old.unwrap_or_default()];
-        scope.present(&row.table, &mut both)?;
-        let [after, before] = both;
+        scope.references(&row.table, &mut both)?;
+        let [after, mut before] = both;
+        cut_texts(&mut before, MAX_TEXT);
         if person.owner {
             access::record_audit(
                 db,
@@ -374,7 +411,7 @@ fn save(
     person: &Person<'_>,
     row: &mut Proposal,
 ) -> ApiResult<Value> {
-    with_scope(state, db, person, &row.app.clone(), |scope| {
+    with_scope(state, db, person, &row.app.clone(), None, |scope| {
         let (_, access) = scope.table(&row.table)?;
         let allowed = if row.op == "update" {
             access.edit
@@ -414,15 +451,27 @@ fn save(
                 .is_some_and(|access| access.available(field))
         };
         // The savepoint takes the record, its history and hook writes back on any refusal.
+        let mut late = false;
         let saved = crate::data::tx::nested(db, |conn| {
             let mut engine = Engine::new(conn, scope.registry, &scope.policy, scope.crypto);
             engine.reference_gate = Some(&open);
-            match row.record_id {
+            let saved = match row.record_id {
                 Some(id) => engine.update(&row.table, id, &body),
                 None => engine.create(&row.table, &body),
+            }?;
+            // Hooks take time: the save must also end before the proposal does.
+            late = now() >= row.expires_at;
+            if late {
+                return Err(DataError::Conflict(String::new()));
             }
-        })
-        .map_err(failure)?;
+            Ok(saved)
+        });
+        if late {
+            close(db, row.id, "expired", None, Some("expired"))?;
+            row.status = "expired".into();
+            return Err(expired());
+        }
+        let saved = saved.map_err(failure)?;
         let record = saved
             .get("id")
             .and_then(Value::as_i64)

@@ -128,7 +128,7 @@ pub(crate) fn data_policy<'a>(
     account: i64,
     email: &'a str,
     owner: bool,
-    grants: &'a PolicyGrants<'a>,
+    grants: &'a dyn crate::data::Grants,
 ) -> DataPolicy<'a> {
     DataPolicy {
         environment,

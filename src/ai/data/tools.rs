@@ -27,7 +27,7 @@ use std::time::Duration;
 /// Largest result of one call. The command-line connector cuts anything from 40 KB.
 const MAX_BYTES: usize = 39 * 1024;
 /// Longest text of one value.
-const MAX_TEXT: usize = 2_000;
+pub(crate) const MAX_TEXT: usize = 2_000;
 const CALL_TIME: Duration = Duration::from_secs(5);
 const MAX_GROUPS: usize = 100;
 const MAX_IN_VALUES: usize = 100;
@@ -465,12 +465,18 @@ impl<'a> Scope<'a> {
         Ok(())
     }
 
-    /// Records as the AI and the confirmation card see them.
-    pub fn present(&self, table: &str, rows: &mut [Record]) -> ApiResult<()> {
+    /// Adds the reference texts of the open fields to each row.
+    pub fn references(&self, table: &str, rows: &mut [Record]) -> ApiResult<()> {
         let (meta, access) = self.table(table)?;
         for field in meta.fields.iter().filter(|field| access.open(&field.name)) {
             self.resolve(rows, &field.name, field)?;
         }
+        Ok(())
+    }
+
+    /// Records as the AI sees them: reference texts, long values cut.
+    pub fn present(&self, table: &str, rows: &mut [Record]) -> ApiResult<()> {
+        self.references(table, rows)?;
         for row in rows {
             cut_texts(row, MAX_TEXT);
         }
@@ -819,7 +825,7 @@ fn cut(text: &str, limit: usize) -> String {
     }
 }
 
-fn cut_texts(row: &mut Record, limit: usize) {
+pub(crate) fn cut_texts(row: &mut Record, limit: usize) {
     for value in row.values_mut() {
         if let Value::String(text) = value
             && text.chars().count() > limit

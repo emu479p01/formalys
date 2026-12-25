@@ -826,6 +826,66 @@ async fn a_reference_rule_over_open_data_applies_to_a_confirmation() {
     );
 }
 
+#[tokio::test]
+async fn the_card_shows_the_whole_of_what_would_be_saved() {
+    let (site, acme) = seeded().await;
+    let long = format!("{}END", "ก".repeat(5_000));
+    let args = json!({"table":"SALES_Customer","id":acme,"sysVersion":1,"values":{"name":long}});
+    let (id, _) = propose(&site, MEMBER, "propose_record_update", args);
+    let (_, body) = card(&site, MEMBER, id).await;
+    assert_eq!(body["fields"][0]["after"], long.as_str());
+    let (status, _) = act(&site, MEMBER, id, "confirm").await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body) = card(&site, MEMBER, id).await;
+    assert_eq!(body["fields"][0]["after"], long.as_str());
+}
+
+#[tokio::test]
+async fn a_proposal_that_expires_while_it_is_saved_saves_nothing() {
+    let (site, _) = seeded().await;
+    let (status, body) = site
+        .call_http(
+            OWNER,
+            "PUT",
+            "/api/designer/artifacts/script/SALES_Rules",
+            json!({"kind":"script","name":"SALES_Rules","app":"sales","model":"Custom","layer":"CUS",
+                   "code":"kernel.events.on('SALES_Order', 'onInserting', (e) => { const end = Date.now() + 1500; while (Date.now() < end) {} });"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (id, _) = propose(
+        &site,
+        MEMBER,
+        "propose_record_create",
+        json!({"table":"SALES_Order","values":{"number":"slow"}}),
+    );
+    // Just after a second starts, so the confirmation is admitted in time and ends too late.
+    let into = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .subsec_millis();
+    tokio::time::sleep(std::time::Duration::from_millis(u64::from(1_010 - into))).await;
+    site.db()
+        .execute(
+            "UPDATE FW_AiRecordProposal SET expires_at = unixepoch() + 1 WHERE id=?1",
+            [id],
+        )
+        .unwrap();
+    let history = site.count("SELECT count(*) FROM FW_RecordHistory");
+    let (status, body) = act(&site, MEMBER, id, "confirm").await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::CONFLICT, Some("expired")),
+        "{body}"
+    );
+    assert_eq!(
+        site.count("SELECT count(*) FROM SALES_Order WHERE number='slow'"),
+        0
+    );
+    assert_eq!(site.count("SELECT count(*) FROM FW_RecordHistory"), history);
+    assert_eq!(status_of(&site, id), "expired");
+}
+
 /// The person sees only Bangkok.
 struct Scoped;
 
@@ -886,4 +946,38 @@ async fn projected_reads_keep_the_row_scope_and_the_named_columns() {
     );
     // The search cannot widen the scope.
     assert_eq!(read(Some((fields.as_slice(), "Beta"))).1, 0);
+}
+
+#[tokio::test]
+async fn a_card_for_a_row_out_of_scope_answers_like_a_missing_one() {
+    let (site, acme) = seeded().await;
+    let args =
+        json!({"table":"SALES_Customer","id":acme,"sysVersion":1,"values":{"note":null}});
+    site.set_policy(
+        "sales",
+        true,
+        json!([table("SALES_Customer", true, true, &["name", "city", "note"])]),
+    )
+    .await;
+    let (update, _) = propose(&site, MEMBER, "propose_record_update", args);
+    let args = json!({"table":"SALES_Customer","values":{"name":"Gamma","city":"Phuket"}});
+    let (create, _) = propose(&site, MEMBER, "propose_record_create", args);
+    let (status, body) = act(&site, MEMBER, create, "confirm").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let scoped = |id| {
+        formalys::ai_data::proposals::card_under(
+            &site.state,
+            &site.db(),
+            MEMBER,
+            "member@example.test",
+            id,
+            &Scoped,
+        )
+    };
+    assert_eq!(scoped(update).unwrap()["fields"][0]["name"], "note");
+    assert_eq!(scoped(create).unwrap_err().code, "not_found", "result row");
+    site.db()
+        .execute("UPDATE SALES_Customer SET city='Phuket' WHERE id=?1", [acme])
+        .unwrap();
+    assert_eq!(scoped(update).unwrap_err().code, "not_found", "source row");
 }
