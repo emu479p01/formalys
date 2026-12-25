@@ -333,6 +333,7 @@ impl MetaStore {
         // A coordinated approval is already reviewed by this point.
         drop_app_access(&tx, &stored, &preview.candidate_artifacts, account_id)
             .map_err(ApplyError::Database)?;
+        crate::ai::data::store::prune(&tx, &after).map_err(ApplyError::Database)?;
         tx.commit().map_err(ApplyError::Database)?;
         *self.snapshot.write().unwrap_or_else(|err| err.into_inner()) = Arc::new(after);
         self.loaded.store(true, Ordering::SeqCst);
@@ -453,7 +454,11 @@ fn drop_app_access(
     let kept = |app: &str| old.contains(app) && new.contains(app);
     let now = crate::auth::crypto::now();
     for app in old.symmetric_difference(&new) {
-        tx.execute("DELETE FROM FW_AiConversation WHERE app=?1", [app])?;
+        tx.execute(
+            "DELETE FROM FW_AiConversation WHERE app=?1 OR app='@' || ?1",
+            [app],
+        )?;
+        crate::ai::data::store::drop_app(tx, app)?;
         tx.execute(
             "UPDATE FW_AiToken
              SET apps_json=(SELECT json_group_array(value) FROM json_each(apps_json) WHERE value<>?1),
