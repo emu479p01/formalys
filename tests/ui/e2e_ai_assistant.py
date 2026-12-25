@@ -380,7 +380,7 @@ def install_api_mocks(page, state):
             after = int(qs.get("after", ["0"])[0])
             run = state["runs"].get(rid)
             if not run:
-                return json_ok({"events": [], "next": after, "done": True, "endReason": "completed"})
+                return json_ok({"events": [], "next": after, "status": "done", "reason": "completed"})
             events = [e for e in run["events"] if e["seq"] > after]
             nxt = max([after] + [e["seq"] for e in events])
             conv = next((c for c in state["conversations"] if c["id"] == run["convId"]), None)
@@ -397,7 +397,7 @@ def install_api_mocks(page, state):
                         "recordProposalId": 101,
                     },
                 })
-            return json_ok({"events": events, "next": nxt, "done": True, "endReason": "completed"})
+            return json_ok({"events": events, "next": nxt, "status": "done", "reason": "completed"})
 
         m_prop = re.match(r"^/api/ai/record-proposals/(\d+)$", path)
         if m_prop and method == "GET":

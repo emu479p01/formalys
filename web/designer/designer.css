@@ -1345,7 +1345,10 @@
 }
 
 .ai-chat-tool-row {
-  gap: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 
 .ai-chat-tool-name {
@@ -1368,7 +1371,10 @@
 }
 
 .ai-chat-proposal-head {
+  display: flex;
   flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 
 /* Stack diff table columns inside the narrow chat panel so JSON diffs stay readable. */
