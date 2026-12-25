@@ -110,8 +110,10 @@ async fn list_apps(
                 continue;
             }
             let tables = app_tables(&registry, &manifest.name);
+            let current = store::current(db, &manifest.name)?;
             let open = store::tables(db, &manifest.name)?
                 .iter()
+                .filter(|_| current)
                 .filter(|row| row.read && tables.iter().any(|table| table.name == row.name))
                 .count();
             apps.push(json!({
@@ -128,11 +130,21 @@ async fn list_apps(
 }
 
 fn policy_json(db: &Connection, registry: &Registry, app: &str) -> ApiResult<Value> {
-    let rows = store::tables(db, app)?;
+    // A policy saved against other metadata shows, as it works, nothing open.
+    let current = store::current(db, app)?;
+    let rows = if current {
+        store::tables(db, app)?
+    } else {
+        Vec::new()
+    };
     let mut tables = Vec::new();
     for meta in app_tables(registry, app) {
         let row = rows.iter().find(|row| row.name == meta.name);
-        let open = store::open_fields(db, app, &meta.name)?;
+        let open = if current {
+            store::open_fields(db, app, &meta.name)?
+        } else {
+            BTreeSet::new()
+        };
         let fields: Vec<Value> = meta
             .fields
             .iter()

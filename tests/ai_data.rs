@@ -595,6 +595,133 @@ async fn removed_fields_and_apps_start_closed_again() {
     assert_eq!(site.count(conversations), 0);
 }
 
+/// Applies operations as one change set through the Designer's routes.
+async fn apply(site: &Site, operations: Value) {
+    let (status, snapshot) = site
+        .call_http(OWNER, "GET", "/api/designer/snapshot", Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{snapshot}");
+    let (status, preview) = site
+        .call_http(
+            OWNER,
+            "POST",
+            "/api/designer/change-sets/validate",
+            json!({"version":1,"baseRevision":snapshot["revision"],"source":"designer",
+                   "operations":operations}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    let (status, body) = site
+        .call_http(
+            OWNER,
+            "POST",
+            "/api/designer/change-sets/apply",
+            json!({"previewId":preview["previewId"],"confirmation":true,"confirmHighRisk":true}),
+        )
+        .await;
+    assert!(status.is_success(), "{status} {body} {preview}");
+}
+
+fn upsert(artifact: Value) -> Value {
+    json!({"op":"upsert","kind":artifact["kind"],"name":artifact["name"],"artifact":artifact})
+}
+
+const GRANT: &str = "SELECT count(*) FROM FW_AiDataTable WHERE table_name='SALES_Customer'";
+
+/// One pending change of a customer's city and one of an order's customer.
+fn two_proposals(site: &Site, acme: i64) -> (i64, i64) {
+    let args =
+        json!({"table":"SALES_Customer","id":acme,"sysVersion":1,"values":{"city":"Phuket"}});
+    let (city, _) = propose(site, MEMBER, "propose_record_update", args);
+    let args = json!({"table":"SALES_Order","values":{"number":"C1","customer":acme}});
+    let (order, _) = propose(site, MEMBER, "propose_record_create", args);
+    (city, order)
+}
+
+#[tokio::test]
+async fn a_table_replaced_under_its_own_name_loses_grants_and_proposals() {
+    let (site, acme) = seeded().await;
+    let (city, order) = two_proposals(&site, acme);
+    apply(
+        &site,
+        json!([
+            {"op":"delete","kind":"table","name":"SALES_Customer"},
+            upsert(customer_table(&[])),
+        ]),
+    )
+    .await;
+    assert_eq!(site.count(GRANT), 0);
+    assert_eq!(
+        site.count("SELECT count(*) FROM FW_AiDataField WHERE table_name='SALES_Customer'"),
+        0
+    );
+    assert_eq!(status_of(&site, city), "failed");
+    // Its customer id may name another row now.
+    assert_eq!(status_of(&site, order), "failed");
+}
+
+#[tokio::test]
+async fn a_field_removed_and_added_again_in_one_change_set_is_closed() {
+    let (site, acme) = seeded().await;
+    let (city, order) = two_proposals(&site, acme);
+    let mut without = customer_table(&[]);
+    without["fields"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|field| field["name"] != "city");
+    apply(&site, json!([upsert(without), upsert(customer_table(&[]))])).await;
+    let open = |field: &str| {
+        site.count(&format!(
+            "SELECT count(*) FROM FW_AiDataField WHERE table_name='SALES_Customer' AND field='{field}'"
+        ))
+    };
+    assert_eq!((open("city"), open("name")), (0, 1));
+    assert_eq!(status_of(&site, city), "failed");
+    assert_eq!(status_of(&site, order), "pending");
+}
+
+/// An older server changes metadata without knowing the AI tables: it only moves the revision.
+#[tokio::test]
+async fn metadata_changed_by_an_older_server_closes_ai_access_until_the_policy_is_saved() {
+    let (site, acme) = seeded().await;
+    let (city, _) = two_proposals(&site, acme);
+    site.set_policy("stock", true, json!([])).await;
+    site.db()
+        .execute_batch("UPDATE FW_Revision SET revision = revision + 1")
+        .unwrap();
+    // A later change by this server does not vouch for what it did not see.
+    let mut extended = customer_table(&[json!({"name":"later","type":"string"})]);
+    extended["label"] = json!("Client");
+    apply(&site, json!([upsert(extended)])).await;
+
+    let args = json!({"table":"SALES_Customer"});
+    let error = site.tool(MEMBER, "search_records", args.clone()).unwrap_err();
+    assert_eq!(error.code, "not_found");
+    let (status, _) = act(&site, MEMBER, city, "confirm").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (_, policy) = site
+        .call_http(OWNER, "GET", "/api/ai/data-access/sales", Value::Null)
+        .await;
+    assert_eq!(policy["enabled"], false, "{policy}");
+    assert!(!policy.to_string().contains("true"), "{policy}");
+
+    site.open_sales().await;
+    site.ok(MEMBER, "search_records", args);
+    assert_eq!(status_of(&site, city), "failed", "not brought back");
+    let (status, _) = act(&site, MEMBER, city, "confirm").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (_, apps) = site
+        .call_http(OWNER, "GET", "/api/ai/data-access", Value::Null)
+        .await;
+    let stock = apps["apps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|app| app["app"] == "stock")
+        .unwrap();
+    assert_eq!(stock["enabled"], false, "each app is saved on its own");
+}
+
 /// The person sees only Bangkok.
 struct Scoped;
 

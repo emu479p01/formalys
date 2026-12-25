@@ -324,6 +324,7 @@ impl MetaStore {
             )
             .map_err(ApplyError::Database)?;
         }
+        crate::ai::data::store::follow_revision(&tx).map_err(ApplyError::Database)?;
         tx.execute(
             "UPDATE FW_Revision SET revision = revision + 1 WHERE id = 1",
             [],
@@ -332,6 +333,8 @@ impl MetaStore {
         finish(&tx).map_err(ApplyError::Database)?;
         // A coordinated approval is already reviewed by this point.
         drop_app_access(&tx, &stored, &preview.candidate_artifacts, account_id)
+            .map_err(ApplyError::Database)?;
+        crate::ai::data::store::revoke_replaced(&tx, &stored, change_set)
             .map_err(ApplyError::Database)?;
         crate::ai::data::store::prune(&tx, &after).map_err(ApplyError::Database)?;
         tx.commit().map_err(ApplyError::Database)?;

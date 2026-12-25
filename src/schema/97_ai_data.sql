@@ -3,7 +3,10 @@ CREATE TABLE IF NOT EXISTS FW_AiDataApp (
     app TEXT PRIMARY KEY,
     enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0, 1)),
     updated_by INTEGER REFERENCES FW_Account(id) ON DELETE SET NULL,
-    updated_at INTEGER NOT NULL
+    updated_at INTEGER NOT NULL,
+    -- The metadata revision this policy was checked against. Software that changes metadata
+    -- without moving it leaves the app closed until the policy is saved again.
+    revision INTEGER NOT NULL DEFAULT -1
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS FW_AiDataTable (
