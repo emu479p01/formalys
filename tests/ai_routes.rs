@@ -1116,3 +1116,80 @@ async fn inbox_keeps_all_pending_and_only_the_latest_hundred_reviews() {
     assert!(data.iter().any(|row| row["reviewedAt"] == 101));
     assert!(!data.iter().any(|row| row["reviewedAt"] == 1));
 }
+
+/// A token is told which of its own artifacts and fields are wrong, and nothing about the
+/// apps outside its own.
+#[tokio::test]
+async fn a_refused_draft_names_the_tokens_own_artifact_and_field() {
+    let h = Harness::new(Environment::Dev);
+    let (_, token) = h.mint(2, &["sales"], &["inspect", "validate"]).await;
+    // A table that exists, in an app the token was not given.
+    h.db()
+        .execute(
+            "INSERT INTO FW_Artifact(kind,name,app,model,json) VALUES('table','HIDDEN_Secret','hidden','Base',?1)",
+            params![
+                json!({"kind":"table","name":"HIDDEN_Secret","app":"hidden","model":"Base",
+                       "layer":"DEV","fields":[{"name":"hiddenColumn","type":"string"}]})
+                .to_string()
+            ],
+        )
+        .unwrap();
+    let table = json!({"kind":"table","name":"SALES_Thing","app":"sales","model":"Base","layer":"DEV",
+        "fields":[{"name":"number","type":"string"}]});
+    let form = |source: &str, field: &str| {
+        json!({"kind":"form","name":"SALES_ThingForm","app":"sales","model":"Base","layer":"DEV",
+            "table":source,"listFields":["number",field]})
+    };
+    let validate = |form: Value| {
+        let h = &h;
+        let token = &token;
+        let table = table.clone();
+        async move {
+            let set = h.change_set(token, vec![table, form]).await;
+            let (status, body) = h
+                .call("POST", VALIDATE, None, Some(token), set.clone())
+                .await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+            let (_, tool) = h
+                .rpc(
+                    token,
+                    1,
+                    "tools/call",
+                    json!({"name":"validate_change_set","arguments":{"changeSet":set}}),
+                )
+                .await;
+            (body.to_string(), tool.to_string())
+        }
+    };
+    for text in <[String; 2]>::from(validate(form("SALES_Thing", "colour")).await) {
+        assert!(text.contains("SALES_ThingForm"), "{text}");
+        // The place in their own artifact; the missing name itself is never repeated.
+        assert!(text.contains("property 'listFields'"), "{text}");
+        assert!(!text.contains("HIDDEN_Secret"), "{text}");
+        assert!(!text.contains("hiddenColumn"), "{text}");
+    }
+    // A field of a table is named.
+    let set = h
+        .change_set(
+            &token,
+            vec![json!({"kind":"table","name":"SALES_Line","app":"sales","model":"Base","layer":"DEV",
+                "fields":[{"name":"owner","type":"reference","reference":{"table":"SALES_Nothing"}}]})],
+        )
+        .await;
+    let (_, body) = h.call("POST", VALIDATE, None, Some(&token), set).await;
+    let message = body["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("Table 'SALES_Line', field 'owner':"),
+        "{body}"
+    );
+    // A reference outside the token's apps answers like one to nothing at all.
+    let outside = validate(form("HIDDEN_Secret", "number")).await;
+    let missing = validate(form("SALES_Nothing", "number")).await;
+    for text in [&outside.0, &outside.1] {
+        assert!(!text.contains("hiddenColumn"), "{text}");
+    }
+    assert_eq!(
+        outside.0.replace("HIDDEN_Secret", "X"),
+        missing.0.replace("SALES_Nothing", "X")
+    );
+}
