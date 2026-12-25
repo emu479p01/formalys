@@ -3,6 +3,7 @@ use super::mcp::Tool;
 use serde_json::{Value, json};
 
 pub(crate) const RESULT_BYTES: usize = 40_000;
+const MAX_REASON: usize = 2_000;
 
 fn size(value: &Value) -> usize {
     value.to_string().len()
@@ -21,11 +22,19 @@ pub(crate) fn fit(tool: Tool, args: &Value, mut value: Value) -> Value {
     if size(&value) <= RESULT_BYTES {
         return value;
     }
-    json!({
+    let mut out = json!({
         "truncated": true,
         "id": value["id"], "status": value["status"], "valid": value["valid"],
         "message": "The result is too large to show",
-    })
+    });
+    // A refusal stays one the caller can tell apart.
+    if let Some(code) = value["code"].as_str() {
+        out["code"] = json!(code);
+        if let Some(error) = value["error"].as_str() {
+            out["error"] = json!(error.chars().take(MAX_REASON).collect::<String>());
+        }
+    }
+    out
 }
 
 /// Fewer artifacts, with the cursor moved back to the first one left out.
@@ -71,5 +80,21 @@ fn slim(preview: &mut Value) {
         if let Some(items) = preview[key].as_array_mut() {
             items.truncate(100);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_oversized_refusal_keeps_its_code_and_the_start_of_why() {
+        let refused = json!({
+            "valid": false, "code": "metadata_conflict", "error": "é".repeat(RESULT_BYTES),
+        });
+        let out = fit(Tool::GetArtifactSchema, &Value::Null, refused);
+        assert!(size(&out) <= RESULT_BYTES);
+        assert_eq!(out["code"], "metadata_conflict");
+        assert!(out["error"].as_str().unwrap().starts_with("éé"));
     }
 }
