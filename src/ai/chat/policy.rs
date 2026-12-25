@@ -155,7 +155,9 @@ pub(crate) fn view(
             )
         })
         .collect();
-    let text = serde_json::to_string(&tables).map_err(|_| ApiError::internal())?;
+    // The same names and grants can mean other data after a metadata change.
+    let text = serde_json::to_string(&(data_store::generation(db)?, tables))
+        .map_err(|_| ApiError::internal())?;
     Ok(Some(
         Sha256::digest(text.as_bytes())
             .iter()

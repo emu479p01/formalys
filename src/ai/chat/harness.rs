@@ -443,20 +443,22 @@ async fn watch(state: AppState, live: Arc<Live>) {
 /// its status but no usage row. When the write fails twice, the end is published all the same and
 /// the write is tried again until it succeeds; a restart before that recovers the row.
 pub(crate) async fn finish(state: &AppState, live: &Arc<Live>, end: End) {
-    let written = write_once(state, live, end).await || write_once(state, live, end).await;
+    // A later retry writes the same end time and bills the same day.
+    let at = now();
+    let written = write_once(state, live, end, at).await || write_once(state, live, end, at).await;
     if !written {
         live.keep_unwritten();
-        tokio::spawn(write_later(state.clone(), live.clone(), end));
+        tokio::spawn(write_later(state.clone(), live.clone(), end, at));
     }
     live.end(end);
     live.release();
     runs::store_for(&state.instance.state_dir).forget_stale();
 }
 
-async fn write_once(state: &AppState, live: &Arc<Live>, end: End) -> bool {
+async fn write_once(state: &AppState, live: &Arc<Live>, end: End, at: i64) -> bool {
     let shared = live.clone();
     let written = state
-        .db(move |db| write_end(db, &shared, end))
+        .db(move |db| write_end(db, &shared, end, at))
         .await
         .is_ok();
     if !written {
@@ -468,21 +470,21 @@ async fn write_once(state: &AppState, live: &Arc<Live>, end: End) -> bool {
     written
 }
 
-async fn write_later(state: AppState, live: Arc<Live>, end: End) {
+async fn write_later(state: AppState, live: Arc<Live>, end: End, at: i64) {
     let mut wait = Duration::from_secs(1);
     loop {
         tokio::time::sleep(wait).await;
-        if write_once(&state, &live, end).await {
+        if write_once(&state, &live, end, at).await {
             return;
         }
         wait = (wait * 2).min(Duration::from_secs(30));
     }
 }
 
-fn write_end(db: &mut Connection, live: &Live, end: End) -> ApiResult<()> {
+fn write_end(db: &mut Connection, live: &Live, end: End, at: i64) -> ApiResult<()> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let (input, output) = live.usage();
-    let seconds = (now() - live.started_at).max(0);
+    let seconds = (at - live.started_at).max(0);
     let account = live.scope.account;
     let account_alive = store::account_exists(&tx, account)?;
     // A write that reported an error and had committed: the totals are posted already.
@@ -490,11 +492,11 @@ fn write_end(db: &mut Connection, live: &Live, end: End) -> ApiResult<()> {
         live.mark_charged();
         return Ok(());
     }
-    store::end_run(&tx, live.id, end.status, end.reason, input, output)?;
+    store::end_run(&tx, live.id, (end.status, end.reason), (input, output), at)?;
     if account_alive && store::connection(&tx, live.scope.connection)?.is_some() {
         store::add_usage(
             &tx,
-            &store::day(now()),
+            &store::day(at),
             account,
             live.scope.connection,
             0,
@@ -540,6 +542,15 @@ fn run_outcome(end: End) -> &'static str {
 /// The reason the run must end now, if any. Checks its wait, deadline, rights, the destination
 /// it was admitted with, and the daily budget. Runs inside a writer closure.
 pub(crate) fn check(state: &AppState, db: &Connection, live: &Live) -> ApiResult<Option<End>> {
+    let end = why_end(state, db, live)?;
+    // Cancelled here, in the writer step that saw it, not when the caller gets to run again.
+    if let Some(end) = end {
+        live.request_end(end);
+    }
+    Ok(end)
+}
+
+fn why_end(state: &AppState, db: &Connection, live: &Live) -> ApiResult<Option<End>> {
     if let Some(end) = live.wanted() {
         return Ok(Some(end));
     }
@@ -747,10 +758,8 @@ async fn model_loop(
                 // A failed call may still have been billed: what the provider reported is
                 // charged, and an estimate for what it did not.
                 let partial = live.take_text();
-                live.settle(
-                    reported(seen.input.unwrap_or(0), sent),
-                    seen.output.unwrap_or(0).max(partial.len() as u64 / 4),
-                );
+                let written = partial.len().max(seen.written) as u64 / 4;
+                live.settle(seen.input.unwrap_or(sent), seen.output.unwrap_or(written));
                 if !partial.is_empty()
                     && let Err(end) = save(
                         state,
@@ -766,7 +775,18 @@ async fn model_loop(
             }
         };
         live.take_text();
-        live.settle(reply.usage.input_tokens, reply.usage.output_tokens);
+        let arguments: usize = reply
+            .calls
+            .iter()
+            .map(|call| call.arguments.to_string().len())
+            .sum();
+        let written = (reply.text.len() + arguments) as u64 / 4;
+        live.settle(
+            seen.input
+                .unwrap_or_else(|| reported(reply.usage.input_tokens, sent)),
+            seen.output
+                .unwrap_or_else(|| reported(reply.usage.output_tokens, written)),
+        );
         let stored_calls: Vec<Value> = reply
             .calls
             .iter()
@@ -909,9 +929,8 @@ impl Host for ChatHost {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = usage;
         self.live.observe(usage.input_tokens, usage.output_tokens);
-        if let Some(end) = self.handle.block_on(gate(&self.state, &self.live)) {
-            self.live.request_end(end);
-        }
+        // The watcher checks the budget now; the reader of the CLI does not wait for it.
+        self.live.recheck.notify_one();
     }
 
     fn tool(&self, name: &str, arguments: Value) -> Result<(Value, bool), Failure> {
@@ -976,15 +995,18 @@ pub(crate) async fn run_tool(
     let arguments = call.arguments.clone();
     let owned_name = name.to_string();
     let step = state
-        .db(move |db| execute(&context, db, &shared, &owned_name, arguments))
+        .db(move |db| {
+            let step = execute(&context, db, &shared, &owned_name, arguments);
+            if let Ok(Step::Ended(end)) = &step {
+                shared.request_end(*end);
+            }
+            step
+        })
         .await
         .unwrap_or_else(Step::Refused);
     let (ok, payload, proposal_id, record_proposal_id, code, diagnostics) = match step {
-        Step::Ended(end) => {
-            // A CLI would go on by itself: its group is killed and its listener closed.
-            live.request_end(end);
-            return Err(end);
-        }
+        // Already cancelled: a CLI's group is killed and its listener closed.
+        Step::Ended(end) => return Err(end),
         Step::Ran(status, value) => {
             let proposal = (name == "propose_change_set" && status == StatusCode::CREATED)
                 .then(|| value["id"].as_i64())

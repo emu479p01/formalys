@@ -84,6 +84,14 @@ pub(crate) fn replace(
             &format!("{INVALIDATE} WHERE app=?1 AND status='pending'"),
             params![app, now()],
         )?;
+        let saved: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM FW_AiDataApp WHERE app=?1)",
+            [app],
+            |row| row.get(0),
+        )?;
+        if saved {
+            advance_generation(db)?;
+        }
     }
     db.execute("DELETE FROM FW_AiDataTable WHERE app=?1", [app])?;
     db.execute("DELETE FROM FW_AiDataField WHERE app=?1", [app])?;
@@ -189,9 +197,26 @@ pub(crate) fn prune(db: &Connection, registry: &Registry) -> rusqlite::Result<()
 const INVALIDATE: &str = "UPDATE FW_AiRecordProposal
     SET status='failed', error_code='metadata_changed', reviewed_at=?2";
 
+pub(crate) fn generation(db: &Connection) -> rusqlite::Result<i64> {
+    db.query_row(
+        "SELECT generation FROM FW_AiViewGeneration WHERE id=1",
+        [],
+        |row| row.get(0),
+    )
+}
+
+fn advance_generation(db: &Connection) -> rusqlite::Result<()> {
+    db.execute(
+        "UPDATE FW_AiViewGeneration SET generation = generation + 1 WHERE id=1",
+        [],
+    )?;
+    Ok(())
+}
+
 /// Moves the policies that are current along with the revision this server is about to
 /// write. Call before the revision changes, in the same transaction.
 pub(crate) fn follow_revision(db: &Connection) -> rusqlite::Result<()> {
+    advance_generation(db)?;
     db.execute(
         &format!("UPDATE FW_AiDataApp SET revision = revision + 1 WHERE {CURRENT}"),
         [],

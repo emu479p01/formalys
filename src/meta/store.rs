@@ -334,6 +334,7 @@ impl MetaStore {
         // A coordinated approval is already reviewed by this point.
         drop_app_access(&tx, &stored, &preview.candidate_artifacts, account_id)
             .map_err(ApplyError::Database)?;
+        drop_replaced_app_history(&tx, change_set).map_err(ApplyError::Database)?;
         crate::ai::data::store::revoke_replaced(&tx, &stored, change_set)
             .map_err(ApplyError::Database)?;
         crate::ai::data::store::prune(&tx, &after).map_err(ApplyError::Database)?;
@@ -423,6 +424,26 @@ fn persist_artifacts(tx: &Transaction<'_>, artifacts: &[Value]) -> rusqlite::Res
     Ok(())
 }
 
+/// Both chats' conversations of an app, with their runs, views and proposed values.
+fn drop_app_history(tx: &Transaction<'_>, app: &str) -> rusqlite::Result<()> {
+    tx.execute("DELETE FROM FW_AiConversation WHERE app=?1", [app])?;
+    tx.execute("DELETE FROM FW_AiAssistantConversation WHERE app=?1", [app])?;
+    Ok(())
+}
+
+/// An app the change deletes and creates again is another app: its history goes too.
+fn drop_replaced_app_history(tx: &Transaction<'_>, change_set: &Value) -> rusqlite::Result<()> {
+    for operation in change_set["operations"].as_array().into_iter().flatten() {
+        if operation["op"] == "delete"
+            && operation["kind"] == "app"
+            && let Some(app) = operation["name"].as_str()
+        {
+            drop_app_history(tx, app)?;
+        }
+    }
+    Ok(())
+}
+
 /// Access to an app lives only as long as the app. For an app this change removes
 /// or creates, every grant, `<app>:admin` assignment and assignment of a role the
 /// app owns goes in the same transaction, so an app that takes an old name gives
@@ -457,8 +478,7 @@ fn drop_app_access(
     let kept = |app: &str| old.contains(app) && new.contains(app);
     let now = crate::auth::crypto::now();
     for app in old.symmetric_difference(&new) {
-        tx.execute("DELETE FROM FW_AiConversation WHERE app=?1", [app])?;
-        tx.execute("DELETE FROM FW_AiAssistantConversation WHERE app=?1", [app])?;
+        drop_app_history(tx, app)?;
         crate::ai::data::store::drop_app(tx, app)?;
         tx.execute(
             "UPDATE FW_AiToken

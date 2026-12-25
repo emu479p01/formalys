@@ -124,6 +124,7 @@ fn stream(
     let gate = Gate {
         inner: DefaultConnector::default(),
         halt: halt.clone(),
+        stop: stop.clone(),
         deadline: Instant::now() + left,
     };
     let agent: Agent = Agent::with_parts(config, gate, DefaultResolver::default());
@@ -175,6 +176,7 @@ fn stream(
 struct Gate {
     inner: DefaultConnector,
     halt: Cancel,
+    stop: Cancel,
     deadline: Instant,
 }
 
@@ -199,6 +201,7 @@ impl Connector for Gate {
             Box::new(Slices {
                 inner,
                 halt: self.halt.clone(),
+                stop: self.stop.clone(),
                 deadline: self.deadline,
             }) as Box<dyn Transport>
         }))
@@ -210,6 +213,7 @@ impl Connector for Gate {
 struct Slices {
     inner: Box<dyn Transport>,
     halt: Cancel,
+    stop: Cancel,
     deadline: Instant,
 }
 
@@ -225,6 +229,8 @@ impl Transport for Slices {
     }
 
     fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), UreqError> {
+        // The last look before bytes of the request leave.
+        check(&self.stop, self.deadline)?;
         check(&self.halt, self.deadline)?;
         self.inner.transmit_output(amount, timeout)
     }

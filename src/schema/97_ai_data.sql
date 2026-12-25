@@ -9,6 +9,14 @@ CREATE TABLE IF NOT EXISTS FW_AiDataApp (
     revision INTEGER NOT NULL DEFAULT -1
 ) STRICT;
 
+-- Advances with every metadata change, and when a policy that had fallen behind is saved. It is
+-- part of each view, so what a model was told before is not sent to it again. Never reused.
+CREATE TABLE IF NOT EXISTS FW_AiViewGeneration (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    generation INTEGER NOT NULL
+) STRICT;
+INSERT OR IGNORE INTO FW_AiViewGeneration(id, generation) VALUES(1, 0);
+
 CREATE TABLE IF NOT EXISTS FW_AiDataTable (
     app TEXT NOT NULL,
     table_name TEXT NOT NULL,

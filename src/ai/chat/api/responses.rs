@@ -94,6 +94,7 @@ impl Dialect for Responses {
                 return Ok(Flow::Done);
             }
             "response.failed" => {
+                self.count(&data["response"]["usage"]);
                 return Err(code_failure(
                     data["response"]["error"]["code"].as_str().unwrap_or(""),
                 ));

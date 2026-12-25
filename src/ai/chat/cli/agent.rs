@@ -216,16 +216,28 @@ fn read_output(mut reader: BufReader<impl io::Read>, gate: &Gate, host: &dyn Hos
             gate.kill_group();
             break;
         }
-        for event in parser.line(&line) {
+        let events = parser.line(&line);
+        // The call over the limit has been asked for already: it is stopped as it starts,
+        // before the host hears of it and may have to wait.
+        let over = parser.calls() > MAX_MODEL_CALLS;
+        if over {
+            gate.end_at_limit();
+        }
+        for event in events {
             match event {
                 Event::Text(text) => host.text(&text),
                 Event::Spent(usage) => host.spent(usage),
-                Event::Finished(result) => output.finished = Some(result),
+                Event::Finished(result) => {
+                    // The budget sees the total now, and it is kept if a stop or the
+                    // time limit lands before the program has exited.
+                    if let Ok(usage) = result {
+                        host.spent(usage);
+                    }
+                    output.finished = Some(result);
+                }
             }
         }
-        // The call over the limit has been asked for already: it is stopped as it starts.
-        if parser.calls() > MAX_MODEL_CALLS {
-            gate.end_at_limit();
+        if over {
             break;
         }
         if output.finished.is_some() {

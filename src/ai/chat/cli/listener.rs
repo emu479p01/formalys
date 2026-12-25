@@ -413,6 +413,10 @@ fn mcp_route(
             },
         },
     };
+    // The last look before a result leaves: a check may have cancelled the run meanwhile.
+    if gate.cancel.cancelled() {
+        return Ok(());
+    }
     http::respond_json(writer, 200, &reply).map_err(|_| 500)
 }
 

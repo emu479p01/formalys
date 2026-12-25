@@ -46,6 +46,10 @@ Losing **Open**, turning off the app's AI data access, or disabling the connecti
 
 A run also ends when what the assistant may use in the app changes while it is running: tables, **Read**, **Create** or **Edit**, open fields, or your row limits, whether they become narrower or wider. Later messages in the same conversation send the AI only what you wrote in the earlier turns made under the old access, not the assistant's answers or what it looked up. You still see the whole conversation.
 
+A change to any app's metadata counts as such a change.
+
+A running answer stops within about two seconds of a revocation. Until then Claude Code may still send the AI again what it had already read with permission.
+
 The server checks your rights as the last step before it sends anything to the AI, including a tool result. Nothing is sent after a check that already sees the revocation; data already sent cannot be recalled.
 
 ## Confirm a record change

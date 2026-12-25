@@ -487,10 +487,9 @@ pub(crate) fn run_row(db: &Connection, id: i64) -> ApiResult<Option<RunRow>> {
 pub(crate) fn end_run(
     db: &Connection,
     id: i64,
-    status: &str,
-    reason: &str,
-    input: i64,
-    output: i64,
+    (status, reason): (&str, &str),
+    (input, output): (i64, i64),
+    at: i64,
 ) -> ApiResult<bool> {
     let changed = db.execute(
         &on(
@@ -498,7 +497,7 @@ pub(crate) fn end_run(
             "UPDATE FW_AiRun SET status=?2,reason=?3,input_tokens=?4,output_tokens=?5,ended_at=?6
              WHERE id=?1 AND status='running'",
         ),
-        params![id, status, reason, input, output, now()],
+        params![id, status, reason, input, output, at],
     )?;
     Ok(changed == 1)
 }
