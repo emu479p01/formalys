@@ -29,6 +29,7 @@ pub(crate) const MIN_VERSION: [u32; 3] = [2, 1, 295];
 const CACHE_TTL: Duration = Duration::from_secs(60);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
+const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
 const OUTPUT_CAP: usize = 16 * 1024;
 const PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 /// Managed policy the run cannot override with its own settings. Its presence means not ready.
@@ -223,6 +224,58 @@ pub(crate) fn unavailable() -> Value {
         "claude": {"installed": false, "version": null, "supported": false, "signedIn": null, "checks": [], "ready": false, "signInCommand": ""},
         "codex": {"installed": false, "supported": false, "reason": "not_supported"},
     })
+}
+
+static SIGN_IN: Mutex<Option<(PathBuf, Instant, Option<bool>)>> = Mutex::new(None);
+
+/// Whether the tool says this instance is signed in, or `None` when it cannot be told. Asked
+/// again after `CACHE_TTL`, or at once with `again`. Only the boolean leaves this function: the
+/// account the tool also reports is dropped, and the credential files are never opened here.
+pub(crate) fn signed_in(home: &Path, launcher: &Path, binary: &Binary, again: bool) -> Option<bool> {
+    let cached = SIGN_IN
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    if !again
+        && let Some((key, at, answer)) = cached
+        && key == home
+        && at.elapsed() < CACHE_TTL
+    {
+        return answer;
+    }
+    let answer = ask_sign_in(home, launcher, binary);
+    *SIGN_IN
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+        Some((home.to_path_buf(), Instant::now(), answer));
+    answer
+}
+
+/// `auth status --json` through the launcher: the run's walls, environment and config directory.
+fn ask_sign_in(home: &Path, launcher: &Path, binary: &Binary) -> Option<bool> {
+    let config = home.join("claude");
+    private_dir(&config).ok()?;
+    let work = scratch(home, "auth").ok()?;
+    let spec = Spec {
+        config_dir: config,
+        work: work.clone(),
+        binary_id: Some(binary.id),
+        program: vec![
+            binary.path.as_os_str().to_owned(),
+            "auth".into(),
+            "status".into(),
+            "--json".into(),
+        ],
+        ..Spec::default()
+    };
+    let outcome = run_launcher(launcher, &spec, AUTH_TIMEOUT);
+    let _ = fs::remove_dir_all(&work);
+    // Signed out may end with a failing status, so the answer is read either way.
+    let (_, text) = outcome?;
+    serde_json::from_str::<Value>(text.trim())
+        .ok()?
+        .get("loggedIn")?
+        .as_bool()
 }
 
 /// The first existing `claude`, or `FORMALYS_CLAUDE_BIN`. The file and every directory above it must be
@@ -540,6 +593,49 @@ mod tests {
         let readiness = evaluate(&home, &launcher);
         let _ = fs::remove_dir_all(&home);
         assert!(readiness.ready, "{}", readiness.report);
+    }
+
+    #[test]
+    fn sign_in_is_only_the_boolean_the_tool_reports_and_is_cached() {
+        let root = std::env::temp_dir().join(format!("formalys-auth-{}", random_name().unwrap()));
+        let home = root.join("home");
+        fs::create_dir_all(&home).unwrap();
+        let write = |name: &str, body: &str| {
+            let path = root.join(name);
+            fs::write(&path, body).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        // A launcher without walls that only starts the program, and a tool that answers from a file.
+        let launcher = write(
+            "launcher",
+            "#!/bin/bash\nwhile [ \"$#\" -gt 0 ] && [ \"$1\" != \"--\" ]; do shift; done\nshift\nexec \"$@\"\n",
+        );
+        let claude = write(
+            "claude",
+            "#!/bin/bash\n[ \"$1 $2 $3\" = \"auth status --json\" ] && [ -z \"$CARGO_PKG_NAME\" ] || exit 9\ncat \"$CLAUDE_CONFIG_DIR/answer\"\n",
+        );
+        let meta = fs::metadata(&claude).unwrap();
+        let binary = Binary {
+            path: claude,
+            id: (meta.dev(), meta.ino()),
+        };
+        let answer = |text: &str| {
+            private_dir(&home.join("claude")).unwrap();
+            fs::write(home.join("claude/answer"), text).unwrap();
+        };
+        let ask = |again| signed_in(&home, &launcher, &binary, again);
+
+        answer(r#"{"loggedIn":true,"email":"person@example.test","orgName":"x"}"#);
+        assert_eq!(ask(true), Some(true));
+        answer(r#"{"loggedIn":false}"#);
+        assert_eq!(ask(false), Some(true), "not run on every request");
+        assert_eq!(ask(true), Some(false));
+        for unknown in ["not json", r#"{"loggedIn":"yes"}"#, ""] {
+            answer(unknown);
+            assert_eq!(ask(true), None, "{unknown}");
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

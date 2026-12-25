@@ -1017,14 +1017,34 @@ async fn save_settings(
     .await
 }
 
+#[derive(Deserialize)]
+struct CliStatusQuery {
+    /// Ask the CLI again instead of using the recent answer about the sign-in.
+    #[serde(default)]
+    again: bool,
+}
+
 async fn cli_status(
     State(state): State<AppState>,
+    Query(query): Query<CliStatusQuery>,
     caller: Caller,
     session: Option<Extension<SessionBinding>>,
     via: Option<Extension<SessionVia>>,
 ) -> ApiResult<Json<Value>> {
-    let directory = state.instance.state_dir.clone();
+    let config = chat::connector::CliConfig {
+        home: state.instance.state_dir.join("ai-cli"),
+    };
     warm_cli(&state).await;
+    // Only the Master Admin reaches this route. The CLI runs outside any transaction.
+    let signed_in = if caller.is_owner {
+        let home = config.home.clone();
+        let config = chat::connector::CliConfig { home };
+        tokio::task::spawn_blocking(move || chat::cli::signed_in(&config, query.again))
+            .await
+            .map_err(|_| ApiError::internal())?
+    } else {
+        None
+    };
     work(
         &state,
         ctx(caller, session, via),
@@ -1034,9 +1054,9 @@ async fn cli_status(
             if !owner {
                 return Err(ApiError::forbidden());
             }
-            Ok(Json(chat::cli::status(&chat::connector::CliConfig {
-                home: directory.join("ai-cli"),
-            })))
+            let mut report = chat::cli::status(&config);
+            report["claude"]["signedIn"] = json!(signed_in);
+            Ok(Json(report))
         },
     )
     .await
