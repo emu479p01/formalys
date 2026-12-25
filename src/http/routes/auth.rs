@@ -478,6 +478,7 @@ async fn logout(
     headers: HeaderMap,
 ) -> ApiResult<Response> {
     if let Some(token) = cookie::read_cookie(&headers, cookie::SESSION_COOKIE).map(str::to_string) {
+        let runs = crate::ai::chat::runs::store_for(&state.instance.state_dir);
         state
             .db(move |db| {
                 let account_id = store::lookup_session(db, &token)?.map(|s| s.account.id);
@@ -489,6 +490,7 @@ async fn logout(
                 Ok(())
             })
             .await?;
+        runs.recheck(None);
     }
     let mut response = Json(json!({"ok": true})).into_response();
     response

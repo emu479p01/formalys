@@ -247,7 +247,7 @@ async fn saving_the_policy_and_signing_out_end_live_runs_at_once() {
             "access_changed"
         } else {
             let (status, body) = site
-                .call_http(MEMBER, "POST", "/api/auth/logout", json!({}))
+                .call_http(MEMBER, "POST", "/api/logout", json!({}))
                 .await;
             assert!(status.is_success(), "{status} {body}");
             "signed_out"

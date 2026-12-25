@@ -61,6 +61,13 @@ CREATE TABLE IF NOT EXISTS FW_AiAssistantRun (
 
 CREATE INDEX IF NOT EXISTS FW_AiAssistantRun_status ON FW_AiAssistantRun(status);
 
+-- The view a run was made under: what of the app the person's assistant could use. Its turns
+-- are replayed to a model only under the same view.
+CREATE TABLE IF NOT EXISTS FW_AiAssistantRunView (
+    run_id INTEGER PRIMARY KEY REFERENCES FW_AiAssistantRun(id) ON DELETE CASCADE,
+    fingerprint TEXT NOT NULL
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS FW_AiAssistantMessage (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     conversation_id INTEGER NOT NULL REFERENCES FW_AiAssistantConversation(id) ON DELETE CASCADE,

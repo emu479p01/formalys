@@ -80,6 +80,8 @@ pub(crate) struct Live {
     pub deadline: Instant,
     pub started_at: i64,
     pub cancel: Cancel,
+    /// Wakes the watcher at once, after a write that may have taken a right away.
+    pub recheck: tokio::sync::Notify,
     /// Set when the run's listener closes: no tool call starts after it.
     closed: std::sync::atomic::AtomicBool,
     progress: Mutex<Progress>,
@@ -130,6 +132,7 @@ impl Live {
             deadline,
             started_at: now(),
             cancel: Cancel::default(),
+            recheck: tokio::sync::Notify::new(),
             closed: std::sync::atomic::AtomicBool::new(false),
             progress: Mutex::new(Progress::default()),
         }
@@ -355,6 +358,16 @@ impl Runs {
 
     pub(crate) fn register(&self, live: Arc<Live>) {
         locked(&self.live).insert(live.id, live);
+    }
+
+    /// Has every live run, or those of one app, check its rights now. Call it after the write
+    /// has committed.
+    pub(crate) fn recheck(&self, app: Option<&str>) {
+        for live in self.active() {
+            if app.is_none_or(|app| live.scope.app == app) {
+                live.recheck.notify_one();
+            }
+        }
     }
 
     pub(crate) fn for_connection(&self, connection: i64) -> Vec<Arc<Live>> {

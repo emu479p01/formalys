@@ -1,4 +1,5 @@
 //! Dedicated user and security administration. Owner only.
+use crate::ai::chat::runs;
 use crate::access::users::{self, UserError};
 use crate::auth::Caller;
 use crate::http::error::{ApiError, ApiResult};
@@ -150,7 +151,9 @@ async fn update_user(
 ) -> ApiResult<Json<Value>> {
     let db_state = state.clone();
     let actor = caller.email.clone();
-    state
+    // Disabled accounts and changed grants reach live AI runs at once.
+    let runs = runs::store_for(&state.instance.state_dir);
+    let done = state
         .db(move |db| {
             owner_request(db, &caller, |db| {
                 let id = parse_user_id(&id)?;
@@ -163,7 +166,9 @@ async fn update_user(
                 Ok(Json(updated))
             })
         })
-        .await
+        .await?;
+    runs.recheck(None);
+    Ok(done)
 }
 
 fn parse_user_id(raw: &str) -> ApiResult<i64> {
@@ -175,7 +180,9 @@ async fn delete_user(
     caller: Caller,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    state
+    // Disabled accounts and changed grants reach live AI runs at once.
+    let runs = runs::store_for(&state.instance.state_dir);
+    let done = state
         .db(move |db| {
             owner_request(db, &caller, |db| {
                 let id = parse_user_id(&id)?;
@@ -184,7 +191,9 @@ async fn delete_user(
                 Ok(Json(json!({ "ok": true })))
             })
         })
-        .await
+        .await?;
+    runs.recheck(None);
+    Ok(done)
 }
 
 async fn unlock_user(

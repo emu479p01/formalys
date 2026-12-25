@@ -1,6 +1,7 @@
 //! What the Master Admin opens to the AI assistant, and the record changes it proposed.
 //! These routes work in DEV, UAT and PROD and accept a browser session only.
 use crate::{
+    ai::chat::runs,
     access::{self, ActorVia},
     ai::{
         data::{
@@ -249,7 +250,8 @@ async fn save_app(
     body: Result<Json<PolicyInput>, JsonRejection>,
 ) -> ApiResult<Json<Value>> {
     let context = state.clone();
-    transaction(&state, move |db| {
+    let changed = app.clone();
+    let saved = transaction(&state, move |db| {
         let account = caller.account_id;
         let registry = registry(&context, db)?;
         let result: ApiResult<Json<Value>> = (|| {
@@ -277,7 +279,10 @@ async fn save_app(
         )?;
         result
     })
-    .await
+    .await?;
+    // Live runs of this app look at the new policy now, not at their next check.
+    runs::store_for(&state.instance.state_dir).recheck(Some(&changed));
+    Ok(saved)
 }
 
 /// The author's proposal, then an active session. Someone else's answers like a missing one.

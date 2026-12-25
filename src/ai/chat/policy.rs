@@ -2,11 +2,11 @@
 //! database again before every model and tool call, and again after every wait.
 use super::{runs, store};
 use crate::{
-    access,
+    access::{self, Environment, PolicyGrants},
     ai::{
         bearer::{Bearer, Source},
         data::{
-            policy::Access,
+            policy::{Access, data_policy},
             store::{self as data_store, Mode},
         },
         proposals,
@@ -19,6 +19,7 @@ use crate::{
     },
 };
 use rusqlite::Connection;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
 /// Who a run acts for, and the session it was started from.
@@ -32,6 +33,8 @@ pub(crate) struct Scope {
     pub binding: SessionBinding,
     /// The provider and address the run was admitted with.
     pub destination: (String, String),
+    /// The fingerprint of the assistant's view of the app at admission; none in Designer chat.
+    pub view: Option<String>,
 }
 
 /// The rights to read or change one conversation, read now. Every chat request that names a
@@ -111,6 +114,56 @@ pub(crate) fn assistant_open(
     }
 }
 
+/// A fingerprint of what the person's assistant can use in the app now: tables, operations,
+/// open fields and row scope. None when the app is closed to them.
+pub(crate) fn view(
+    state: &AppState,
+    db: &Connection,
+    account: i64,
+    owner: bool,
+    app: &str,
+) -> ApiResult<Option<String>> {
+    let registry = crate::data::live_registry(&state.instance.state_dir, db)
+        .map_err(|_| ApiError::internal())?;
+    let access = match Access::load(db, &registry, account, owner, app) {
+        Ok(access) => access,
+        Err(error) if error.status.is_server_error() => return Err(error),
+        Err(_) => return Ok(None),
+    };
+    let email: String = db.query_row(
+        "SELECT email FROM FW_Account WHERE id=?1",
+        [account],
+        |row| row.get(0),
+    )?;
+    let grants = PolicyGrants {
+        registry: &registry,
+    };
+    // Row scope reads neither environment nor address.
+    let policy = data_policy(Environment::Dev, account, &email, owner, &grants);
+    let tables: Vec<_> = access
+        .tables
+        .iter()
+        .map(|(name, table)| {
+            let mut fields = table.fields.clone();
+            fields.sort();
+            (
+                name,
+                table.create,
+                table.edit,
+                fields,
+                policy.row_scope(db, name),
+            )
+        })
+        .collect();
+    let text = serde_json::to_string(&tables).map_err(|_| ApiError::internal())?;
+    Ok(Some(
+        Sha256::digest(text.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect(),
+    ))
+}
+
 /// Whether the person may still run on this connection. An assistant conversation whose
 /// connection is off or gone is hidden.
 pub(crate) fn connection_open(
@@ -151,16 +204,20 @@ pub(crate) fn lost(
     {
         return Ok(Some("access_lost"));
     }
-    let open = match scope.mode {
+    match scope.mode {
         Mode::Design => {
-            proposals::enabled(state).is_ok()
+            if !(proposals::enabled(state).is_ok()
                 && tools::app_exists(state, db, &scope.app)
-                && access::app_grant(db, scope.account, &scope.app, owner).customize
+                && access::app_grant(db, scope.account, &scope.app, owner).customize)
+            {
+                return Ok(Some("access_lost"));
+            }
         }
-        Mode::Assistant => assistant_open(state, db, scope.account, owner, &scope.app)?,
-    };
-    if !open {
-        return Ok(Some("access_lost"));
+        Mode::Assistant => match view(state, db, scope.account, owner, &scope.app)? {
+            None => return Ok(Some("access_lost")),
+            view if view != scope.view => return Ok(Some("access_changed")),
+            Some(_) => {}
+        },
     }
     let Some(connection) = store::connection(db, scope.connection)? else {
         return Ok(Some("connection_disabled"));
