@@ -406,9 +406,17 @@ fn save(
             body.insert("sys_version".into(), json!(row.base_version));
         }
         let body = Value::Object(body);
+        let open = |table: &str, field: &str| {
+            scope
+                .access
+                .tables
+                .get(table)
+                .is_some_and(|access| access.available(field))
+        };
         // The savepoint takes the record, its history and hook writes back on any refusal.
         let saved = crate::data::tx::nested(db, |conn| {
-            let engine = Engine::new(conn, scope.registry, &scope.policy, scope.crypto);
+            let mut engine = Engine::new(conn, scope.registry, &scope.policy, scope.crypto);
+            engine.reference_gate = Some(&open);
             match row.record_id {
                 Some(id) => engine.update(&row.table, id, &body),
                 None => engine.create(&row.table, &body),

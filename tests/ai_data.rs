@@ -722,6 +722,110 @@ async fn metadata_changed_by_an_older_server_closes_ai_access_until_the_policy_i
     assert_eq!(stock["enabled"], false, "each app is saved on its own");
 }
 
+/// A quote whose customer reference carries the given rules.
+async fn quote_table(site: &Site, rules: Value, fields: &[&str]) {
+    let mut reference = rules;
+    reference["table"] = json!("SALES_Customer");
+    let (status, body) = site
+        .call_http(
+            OWNER,
+            "POST",
+            "/api/designer/artifacts",
+            json!({"kind":"table","name":"SALES_Quote","app":"sales","model":"Custom","layer":"CUS","fields":[
+                {"name":"title","type":"string"},
+                {"name":"memo","type":"string"},
+                {"name":"hidden_memo","type":"string"},
+                {"name":"customer","type":"reference","reference":reference}]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    site.db()
+        .execute_batch(
+            "UPDATE FW_Artifact SET json=json_insert(json, '$.tablePermissions[#]',
+                 json('{\"table\":\"SALES_Quote\",\"read\":true,\"create\":true,\"update\":true,\"delete\":true}'))
+             WHERE kind='privilege' AND name='SALES_All';",
+        )
+        .unwrap();
+    let (status, body) = site
+        .call_http(OWNER, "POST", "/api/designer/reload", json!({}))
+        .await;
+    assert!(status.is_success(), "{body}");
+    site.set_policy(
+        "sales",
+        true,
+        json!([
+            table("SALES_Customer", true, true, &["name", "city", "level"]),
+            table("SALES_Quote", true, true, fields),
+        ]),
+    )
+    .await;
+}
+
+/// Confirms a new quote for the customer and returns the answer.
+async fn confirm_quote(site: &Site, customer: i64) -> (StatusCode, Value) {
+    let args = json!({"table":"SALES_Quote","values":{"title":"q","customer":customer}});
+    let (id, _) = propose(site, MEMBER, "propose_record_create", args);
+    act(site, MEMBER, id, "confirm").await
+}
+
+const QUOTES: &str = "SELECT count(*) FROM SALES_Quote";
+
+#[tokio::test]
+async fn a_confirmation_uses_no_reference_rule_that_touches_closed_data() {
+    let copy = |from: &str, to: &str| json!({"copyFields":[{"from":from,"to":to}]});
+    let open = ["title", "memo", "customer"];
+    for (case, rules, fields) in [
+        ("closed source", copy("note", "memo"), &open[..]),
+        ("closed destination", copy("city", "hidden_memo"), &open[..]),
+        (
+            "closed filter field",
+            json!({"filters":[{"field":"salary","operator":"gt","value":500}]}),
+            &open[..],
+        ),
+        (
+            "closed record field in a filter",
+            json!({"filters":[{"field":"city","operator":"ne","value":{"source":"record","field":"hidden_memo"}}]}),
+            &open[..],
+        ),
+        (
+            "closed field read through a lookup",
+            json!({"filters":[{"field":"city","operator":"ne","value":{"source":"lookup","field":"customer","lookupField":"note"}}]}),
+            &open[..],
+        ),
+    ] {
+        let (site, acme) = seeded().await;
+        quote_table(&site, rules, fields).await;
+        let (status, body) = confirm_quote(&site, acme).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{case}: {body}");
+        let text = body["error"].as_str().unwrap();
+        for name in ["note", "salary", "memo", "city", "Customer", "owes"] {
+            assert!(!text.contains(name), "{case}: {text}");
+        }
+        assert_eq!(site.count(QUOTES), 0, "{case}");
+        // The person's own save applies the rule as before.
+        site.record("SALES_Quote", json!({"title":"own","customer":acme}))
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn a_reference_rule_over_open_data_applies_to_a_confirmation() {
+    let (site, acme) = seeded().await;
+    quote_table(
+        &site,
+        json!({"copyFields":[{"from":"city","to":"memo"}],
+               "filters":[{"field":"level","operator":"eq","value":1}]}),
+        &["title", "memo", "customer"],
+    )
+    .await;
+    let (status, body) = confirm_quote(&site, acme).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        site.count("SELECT count(*) FROM SALES_Quote WHERE memo='Bangkok'"),
+        1
+    );
+}
+
 /// The person sees only Bangkok.
 struct Scoped;
 
