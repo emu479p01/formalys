@@ -266,8 +266,8 @@ impl Site {
     pub fn conversation(&self, person: i64) -> i64 {
         let db = self.db();
         db.execute(
-            "INSERT INTO FW_AiConversation(account_id,app,title,created_at,updated_at)
-             VALUES(?1,'@sales','t',0,0)",
+            "INSERT INTO FW_AiAssistantConversation(account_id,app,title,created_at,updated_at)
+             VALUES(?1,'sales','t',0,0)",
             [person],
         )
         .unwrap();

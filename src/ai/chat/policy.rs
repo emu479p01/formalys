@@ -44,6 +44,29 @@ pub(crate) fn authorize(
     binding: &SessionBinding,
     conversation: i64,
 ) -> ApiResult<store::ConversationRow> {
+    authorized(state, db, account, binding, conversation, true)
+}
+
+/// As `authorize`, for deleting: a connection that is off or gone does not keep a person from
+/// removing their own assistant conversation.
+pub(crate) fn authorize_delete(
+    state: &AppState,
+    db: &Connection,
+    account: i64,
+    binding: &SessionBinding,
+    conversation: i64,
+) -> ApiResult<store::ConversationRow> {
+    authorized(state, db, account, binding, conversation, false)
+}
+
+fn authorized(
+    state: &AppState,
+    db: &Connection,
+    account: i64,
+    binding: &SessionBinding,
+    conversation: i64,
+    reads: bool,
+) -> ApiResult<store::ConversationRow> {
     if !binding.active(db, account) || !access::account_enabled(db, account) {
         return Err(ApiError::unauthenticated());
     }
@@ -62,7 +85,7 @@ pub(crate) fn authorize(
         }
         Mode::Assistant => {
             if !assistant_open(state, db, account, owner, &row.app)?
-                || !connection_open(db, row.connection_id, account, owner)?
+                || (reads && !connection_open(db, row.connection_id, account, owner)?)
             {
                 return Err(ApiError::not_found());
             }

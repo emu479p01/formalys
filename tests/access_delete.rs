@@ -136,6 +136,16 @@ const ROWS: &[(&str, &str, &str)] = &[
         "INSERT INTO FW_AiRun(id, conversation_id, account_id, connection_id, status, started_at) VALUES(1,1,2,1,'done',1)",
     ),
     (
+        "FW_AiAssistantConversation",
+        "account_id",
+        "INSERT INTO FW_AiAssistantConversation(id, account_id, app, connection_id, title, created_at, updated_at) VALUES(1099511627777,2,'sales',1,'t',1,1)",
+    ),
+    (
+        "FW_AiAssistantRun",
+        "account_id",
+        "INSERT INTO FW_AiAssistantRun(id, conversation_id, account_id, connection_id, status, started_at) VALUES(1099511627777,1099511627777,2,1,'done',1)",
+    ),
+    (
         "FW_AiUsageDay",
         "account_id",
         "INSERT INTO FW_AiUsageDay(day, account_id, connection_id, runs, input_tokens, output_tokens, seconds) VALUES('2026-12-24',2,1,1,1,1,1)",

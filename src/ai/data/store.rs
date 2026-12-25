@@ -10,23 +10,6 @@ pub enum Mode {
     Assistant,
 }
 
-/// `FW_AiConversation.app` of a conversation. App names cannot contain `@`, so an older
-/// server finds no app for an assistant conversation and shows nothing.
-pub fn stored_app(app: &str, mode: Mode) -> String {
-    match mode {
-        Mode::Design => app.to_string(),
-        Mode::Assistant => format!("@{app}"),
-    }
-}
-
-/// The mode and plain app name of a stored conversation.
-pub fn split_app(stored: &str) -> (Mode, &str) {
-    match stored.strip_prefix('@') {
-        Some(app) => (Mode::Assistant, app),
-        None => (Mode::Design, stored),
-    }
-}
-
 /// The Master Admin's switch for one app. A missing row or a failed read is off.
 pub fn app_enabled(db: &Connection, app: &str) -> bool {
     db.query_row(

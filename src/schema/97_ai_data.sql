@@ -31,9 +31,58 @@ CREATE TABLE IF NOT EXISTS FW_AiDataConsent (
     PRIMARY KEY (account_id, connection_id)
 ) STRICT;
 
+-- Assistant history has tables of its own: an older server's history queries cannot select it
+-- after a rollback. Ids start above the Designer chat's, so one id names one row.
+CREATE TABLE IF NOT EXISTS FW_AiAssistantConversation (
+    id INTEGER PRIMARY KEY AUTOINCREMENT CHECK(id > 1099511627776),
+    account_id INTEGER NOT NULL REFERENCES FW_Account(id) ON DELETE CASCADE,
+    app TEXT NOT NULL,
+    connection_id INTEGER REFERENCES FW_AiConnection(id) ON DELETE SET NULL,
+    title TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS FW_AiAssistantConversation_owner_app
+ON FW_AiAssistantConversation(account_id, app);
+
+CREATE TABLE IF NOT EXISTS FW_AiAssistantRun (
+    id INTEGER PRIMARY KEY AUTOINCREMENT CHECK(id > 1099511627776),
+    conversation_id INTEGER NOT NULL REFERENCES FW_AiAssistantConversation(id) ON DELETE CASCADE,
+    account_id INTEGER NOT NULL REFERENCES FW_Account(id) ON DELETE CASCADE,
+    connection_id INTEGER REFERENCES FW_AiConnection(id) ON DELETE SET NULL,
+    status TEXT NOT NULL CHECK(status IN ('running', 'done', 'failed', 'stopped')),
+    reason TEXT,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    started_at INTEGER NOT NULL,
+    ended_at INTEGER
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS FW_AiAssistantRun_status ON FW_AiAssistantRun(status);
+
+CREATE TABLE IF NOT EXISTS FW_AiAssistantMessage (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id INTEGER NOT NULL REFERENCES FW_AiAssistantConversation(id) ON DELETE CASCADE,
+    run_id INTEGER REFERENCES FW_AiAssistantRun(id) ON DELETE SET NULL,
+    role TEXT NOT NULL CHECK(role IN ('user', 'assistant', 'tool')),
+    content_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS FW_AiAssistantMessage_conversation
+ON FW_AiAssistantMessage(conversation_id, id);
+
+INSERT INTO sqlite_sequence(name, seq)
+SELECT 'FW_AiAssistantConversation', 1099511627776
+WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name='FW_AiAssistantConversation');
+INSERT INTO sqlite_sequence(name, seq)
+SELECT 'FW_AiAssistantRun', 1099511627776
+WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name='FW_AiAssistantRun');
+
 CREATE TABLE IF NOT EXISTS FW_AiRecordProposal (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    conversation_id INTEGER REFERENCES FW_AiConversation(id) ON DELETE SET NULL,
+    conversation_id INTEGER REFERENCES FW_AiAssistantConversation(id) ON DELETE SET NULL,
     account_id INTEGER NOT NULL REFERENCES FW_Account(id) ON DELETE CASCADE,
     app TEXT NOT NULL,
     table_name TEXT NOT NULL,
@@ -55,7 +104,7 @@ CREATE INDEX IF NOT EXISTS FW_AiRecordProposal_conversation ON FW_AiRecordPropos
 
 -- Proposed values go with their conversation, however it is deleted.
 CREATE TRIGGER IF NOT EXISTS FW_AiRecordProposal_forget
-BEFORE DELETE ON FW_AiConversation
+BEFORE DELETE ON FW_AiAssistantConversation
 BEGIN
     UPDATE FW_AiRecordProposal
     SET body_json = '{}', before_json = '{}',

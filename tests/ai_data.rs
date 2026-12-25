@@ -500,7 +500,7 @@ async fn proposed_values_go_with_the_conversation() {
         json!({"table":"SALES_Customer","id":acme,"sysVersion":1,"values":{"city":"Phuket"}});
     let (id, conversation) = propose(&site, MEMBER, "propose_record_update", args);
     site.db()
-        .execute("DELETE FROM FW_AiConversation WHERE id=?", [conversation])
+        .execute("DELETE FROM FW_AiAssistantConversation WHERE id=?", [conversation])
         .unwrap();
     assert_eq!(
         site.count("SELECT count(*) FROM FW_AiRecordProposal WHERE body_json='{}' AND before_json='{}' AND conversation_id IS NULL"),
@@ -531,11 +531,6 @@ async fn a_new_recipient_needs_a_new_data_notice() {
     )
     .unwrap();
     assert!(!store::consented(&db, MEMBER, 1).unwrap());
-    assert_eq!(
-        store::split_app(&store::stored_app("sales", store::Mode::Assistant)),
-        (store::Mode::Assistant, "sales")
-    );
-    assert_eq!(store::split_app("sales"), (store::Mode::Design, "sales"));
 }
 
 #[tokio::test]
@@ -577,10 +572,10 @@ async fn removed_fields_and_apps_start_closed_again() {
         .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     site.set_policy("temp", true, json!([])).await;
-    let conversations = "SELECT count(*) FROM FW_AiConversation WHERE app='@temp'";
+    let conversations = "SELECT count(*) FROM FW_AiAssistantConversation WHERE app='temp'";
     site.db()
         .execute(
-            "INSERT INTO FW_AiConversation(account_id,app,title,created_at,updated_at) VALUES(2,'@temp','t',0,0)",
+            "INSERT INTO FW_AiAssistantConversation(account_id,app,title,created_at,updated_at) VALUES(2,'temp','t',0,0)",
             [],
         )
         .unwrap();

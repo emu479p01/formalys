@@ -454,10 +454,8 @@ fn drop_app_access(
     let kept = |app: &str| old.contains(app) && new.contains(app);
     let now = crate::auth::crypto::now();
     for app in old.symmetric_difference(&new) {
-        tx.execute(
-            "DELETE FROM FW_AiConversation WHERE app=?1 OR app='@' || ?1",
-            [app],
-        )?;
+        tx.execute("DELETE FROM FW_AiConversation WHERE app=?1", [app])?;
+        tx.execute("DELETE FROM FW_AiAssistantConversation WHERE app=?1", [app])?;
         crate::ai::data::store::drop_app(tx, app)?;
         tx.execute(
             "UPDATE FW_AiToken

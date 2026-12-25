@@ -1311,7 +1311,7 @@ async fn delete_conversation(
         let active = state
             .db(move |db| {
                 let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                let row = policy::authorize(&context, &tx, account, &bound, id)?;
+                let row = policy::authorize_delete(&context, &tx, account, &bound, id)?;
                 if let Some(live) = shared.for_conversation(id) {
                     return Ok(Some(live));
                 }

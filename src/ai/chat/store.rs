@@ -1,6 +1,6 @@
 //! SQL for the chat tables. Callers pass their own transaction and check rights first.
 use crate::{
-    ai::data::store::{Mode, split_app, stored_app},
+    ai::data::store::Mode,
     auth::crypto::now,
     data::open_crypto,
     http::error::{ApiError, ApiResult},
@@ -240,17 +240,54 @@ pub(crate) struct ConversationRow {
     pub updated_at: i64,
 }
 
-const CONVERSATION: &str =
-    "SELECT id,account_id,app,connection_id,title,updated_at FROM FW_AiConversation";
+/// Assistant conversations and runs have ids above this; Designer chat ones never reach it.
+const ASSISTANT_IDS: i64 = 1 << 40;
+
+/// The conversation, run and message tables of one mode.
+struct Tables {
+    conversation: &'static str,
+    run: &'static str,
+    message: &'static str,
+}
+
+fn tables(mode: Mode) -> Tables {
+    match mode {
+        Mode::Design => Tables {
+            conversation: "FW_AiConversation",
+            run: "FW_AiRun",
+            message: "FW_AiMessage",
+        },
+        Mode::Assistant => Tables {
+            conversation: "FW_AiAssistantConversation",
+            run: "FW_AiAssistantRun",
+            message: "FW_AiAssistantMessage",
+        },
+    }
+}
+
+/// The mode of a conversation or run id.
+fn mode_of(id: i64) -> Mode {
+    if id > ASSISTANT_IDS {
+        Mode::Assistant
+    } else {
+        Mode::Design
+    }
+}
+
+fn select_conversation(mode: Mode) -> String {
+    format!(
+        "SELECT id,account_id,app,connection_id,title,updated_at FROM {}",
+        tables(mode).conversation
+    )
+}
 
 fn conversation_from(row: &Row<'_>) -> rusqlite::Result<ConversationRow> {
-    let stored: String = row.get(2)?;
-    let (mode, app) = split_app(&stored);
+    let id = row.get(0)?;
     Ok(ConversationRow {
-        id: row.get(0)?,
+        id,
         account_id: row.get(1)?,
-        app: app.to_string(),
-        mode,
+        app: row.get(2)?,
+        mode: mode_of(id),
         connection_id: row.get(3)?,
         title: row.get(4)?,
         updated_at: row.get(5)?,
@@ -260,7 +297,7 @@ fn conversation_from(row: &Row<'_>) -> rusqlite::Result<ConversationRow> {
 pub(crate) fn conversation(db: &Connection, id: i64) -> ApiResult<Option<ConversationRow>> {
     Ok(db
         .query_row(
-            &format!("{CONVERSATION} WHERE id=?"),
+            &format!("{} WHERE id=?", select_conversation(mode_of(id))),
             [id],
             conversation_from,
         )
@@ -274,10 +311,11 @@ pub(crate) fn conversations(
     mode: Mode,
 ) -> ApiResult<Vec<ConversationRow>> {
     let mut stmt = db.prepare(&format!(
-        "{CONVERSATION} WHERE account_id=? AND app=? ORDER BY updated_at DESC, id DESC"
+        "{} WHERE account_id=? AND app=? ORDER BY updated_at DESC, id DESC",
+        select_conversation(mode)
     ))?;
     let rows = stmt
-        .query_map(params![account, stored_app(app, mode)], conversation_from)?
+        .query_map(params![account, app], conversation_from)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }
@@ -291,23 +329,30 @@ pub(crate) fn insert_conversation(
 ) -> ApiResult<i64> {
     let at = now();
     db.execute(
-        "INSERT INTO FW_AiConversation(account_id,app,connection_id,title,created_at,updated_at)
-         VALUES(?1,?2,?3,'',?4,?4)",
-        params![account, stored_app(app, mode), connection, at],
+        &format!(
+            "INSERT INTO {}(account_id,app,connection_id,title,created_at,updated_at)
+             VALUES(?1,?2,?3,'',?4,?4)",
+            tables(mode).conversation
+        ),
+        params![account, app, connection, at],
     )?;
     Ok(db.last_insert_rowid())
 }
 
 pub(crate) fn delete_conversation(db: &Connection, id: i64) -> ApiResult<()> {
-    db.execute("DELETE FROM FW_AiConversation WHERE id=?", [id])?;
+    let table = tables(mode_of(id)).conversation;
+    db.execute(&format!("DELETE FROM {table} WHERE id=?"), [id])?;
     Ok(())
 }
 
 /// Sets the title from the first message and marks the conversation active.
 pub(crate) fn touch_conversation(db: &Connection, id: i64, title: Option<&str>) -> ApiResult<()> {
     db.execute(
-        "UPDATE FW_AiConversation SET title=CASE WHEN ?2 IS NOT NULL AND title='' THEN ?2 ELSE title END,
-            updated_at=?3 WHERE id=?1",
+        &format!(
+            "UPDATE {} SET title=CASE WHEN ?2 IS NOT NULL AND title='' THEN ?2 ELSE title END,
+                updated_at=?3 WHERE id=?1",
+            tables(mode_of(id)).conversation
+        ),
         params![id, title, now()],
     )?;
     Ok(())
@@ -338,10 +383,11 @@ pub(crate) fn recent_messages(
     conversation: i64,
     limit: usize,
 ) -> ApiResult<(Vec<MessageRow>, bool)> {
-    let mut stmt = db.prepare(
-        "SELECT id,role,run_id,content_json,created_at FROM FW_AiMessage
+    let mut stmt = db.prepare(&format!(
+        "SELECT id,role,run_id,content_json,created_at FROM {}
          WHERE conversation_id=? ORDER BY id DESC LIMIT ?",
-    )?;
+        tables(mode_of(conversation)).message
+    ))?;
     let mut rows = stmt
         .query_map(params![conversation, limit as i64 + 1], message_from)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -359,8 +405,11 @@ pub(crate) fn add_message(
     content: &Value,
 ) -> ApiResult<()> {
     db.execute(
-        "INSERT INTO FW_AiMessage(conversation_id,run_id,role,content_json,created_at)
-         VALUES(?,?,?,?,?)",
+        &format!(
+            "INSERT INTO {}(conversation_id,run_id,role,content_json,created_at)
+             VALUES(?,?,?,?,?)",
+            tables(mode_of(conversation)).message
+        ),
         params![conversation, run, role, content.to_string(), now()],
     )?;
     Ok(())
@@ -383,8 +432,11 @@ pub(crate) fn insert_run(
     connection: i64,
 ) -> ApiResult<i64> {
     db.execute(
-        "INSERT INTO FW_AiRun(conversation_id,account_id,connection_id,status,started_at)
-         VALUES(?,?,?,'running',?)",
+        &format!(
+            "INSERT INTO {}(conversation_id,account_id,connection_id,status,started_at)
+             VALUES(?,?,?,'running',?)",
+            tables(mode_of(conversation)).run
+        ),
         params![conversation, account, connection, now()],
     )?;
     Ok(db.last_insert_rowid())
@@ -393,8 +445,11 @@ pub(crate) fn insert_run(
 pub(crate) fn run_row(db: &Connection, id: i64) -> ApiResult<Option<RunRow>> {
     Ok(db
         .query_row(
-            "SELECT id,conversation_id,account_id,status,reason,input_tokens,output_tokens
-             FROM FW_AiRun WHERE id=?",
+            &format!(
+                "SELECT id,conversation_id,account_id,status,reason,input_tokens,output_tokens
+                 FROM {} WHERE id=?",
+                tables(mode_of(id)).run
+            ),
             [id],
             |row| {
                 Ok(RunRow {
@@ -421,8 +476,11 @@ pub(crate) fn end_run(
     output: i64,
 ) -> ApiResult<bool> {
     let changed = db.execute(
-        "UPDATE FW_AiRun SET status=?2,reason=?3,input_tokens=?4,output_tokens=?5,ended_at=?6
-         WHERE id=?1 AND status='running'",
+        &format!(
+            "UPDATE {} SET status=?2,reason=?3,input_tokens=?4,output_tokens=?5,ended_at=?6
+             WHERE id=?1 AND status='running'",
+            tables(mode_of(id)).run
+        ),
         params![id, status, reason, input, output, now()],
     )?;
     Ok(changed == 1)
@@ -430,11 +488,16 @@ pub(crate) fn end_run(
 
 /// At server start, runs left `running` by a stopped server end here.
 pub(crate) fn recover_runs(db: &Connection) -> ApiResult<()> {
-    db.execute(
-        "UPDATE FW_AiRun SET status='stopped', reason='server_restart', ended_at=?1
-         WHERE status='running'",
-        [now()],
-    )?;
+    for mode in [Mode::Design, Mode::Assistant] {
+        db.execute(
+            &format!(
+                "UPDATE {} SET status='stopped', reason='server_restart', ended_at=?1
+                 WHERE status='running'",
+                tables(mode).run
+            ),
+            [now()],
+        )?;
+    }
     Ok(())
 }
 
@@ -486,11 +549,18 @@ pub(crate) fn usage_total(db: &Connection, day: &str, connection: i64) -> ApiRes
 /// Deletes conversations past the retention period that have no active run, and old usage rows.
 pub(crate) fn purge(db: &Connection, at: i64) -> ApiResult<()> {
     let days = retention_days(db)?;
-    db.execute(
-        "DELETE FROM FW_AiConversation WHERE updated_at < ?1
-         AND NOT EXISTS (SELECT 1 FROM FW_AiRun r WHERE r.conversation_id=FW_AiConversation.id AND r.status='running')",
-        [at - days * 86_400],
-    )?;
+    for mode in [Mode::Design, Mode::Assistant] {
+        let Tables {
+            conversation, run, ..
+        } = tables(mode);
+        db.execute(
+            &format!(
+                "DELETE FROM {conversation} WHERE updated_at < ?1 AND NOT EXISTS
+                 (SELECT 1 FROM {run} r WHERE r.conversation_id={conversation}.id AND r.status='running')"
+            ),
+            [at - days * 86_400],
+        )?;
+    }
     db.execute(
         "DELETE FROM FW_AiUsageDay WHERE day < ?1",
         [day(at - USAGE_KEEP_DAYS * 86_400)],

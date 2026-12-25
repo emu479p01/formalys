@@ -212,21 +212,62 @@ async fn a_tool_of_the_other_mode_is_unknown_in_both_directions() {
     assert_eq!(site.count("SELECT count(*) FROM FW_AiRecordProposal"), 0);
 }
 
+/// The history queries of 1.3, copied from its `ai::chat::store`.
+const OLD_CONVERSATION: &str =
+    "SELECT id,account_id,app,connection_id,title,updated_at FROM FW_AiConversation";
+
 #[tokio::test]
 async fn an_older_server_and_the_designer_see_no_assistant_conversation() {
     let (site, connection) = setup().await;
     let (status, _) = consent(&site, OWNER, connection, "records").await;
     assert_eq!(status, StatusCode::OK);
     let conversation = start(&site, OWNER, connection, "assistant").await;
-    // 1.3 selects by the plain app name and checks that the stored name is an app.
+    let body = ask(&site, OWNER, conversation, "who are our customers?").await;
+    let run = body["runId"].as_i64();
+    let db = site.db();
+    let rows = |sql: &str, params: &[&dyn rusqlite::ToSql]| {
+        let mut stmt = db.prepare(sql).unwrap();
+        let mut rows = stmt.query(params).unwrap();
+        let mut count = 0;
+        while rows.next().unwrap().is_some() {
+            count += 1;
+        }
+        count
+    };
+    // By id: the Master Admin's grant in 1.3 does not ask whether the stored app exists.
     assert_eq!(
-        site.count("SELECT count(*) FROM FW_AiConversation WHERE app='sales'"),
+        rows(&format!("{OLD_CONVERSATION} WHERE id=?"), &[&conversation]),
         0
     );
     assert_eq!(
-        site.count("SELECT count(*) FROM FW_AiConversation WHERE app='@sales'"),
-        1
+        rows(
+            "SELECT id,role,run_id,content_json,created_at FROM FW_AiMessage
+             WHERE conversation_id=? ORDER BY id DESC LIMIT ?",
+            &[&conversation, &100]
+        ),
+        0
     );
+    assert_eq!(
+        rows(
+            "SELECT id,conversation_id,account_id,status,reason,input_tokens,output_tokens
+             FROM FW_AiRun WHERE id=?",
+            &[&run.unwrap_or(1)]
+        ),
+        0
+    );
+    // By list, whatever string is asked for.
+    for app in ["sales", "@sales"] {
+        assert_eq!(
+            rows(
+                &format!(
+                    "{OLD_CONVERSATION} WHERE account_id=? AND app=? ORDER BY updated_at DESC, id DESC"
+                ),
+                &[&OWNER, &app]
+            ),
+            0,
+            "{app}"
+        );
+    }
     let (_, design) = get(&site, OWNER, "/api/ai/conversations?app=sales").await;
     assert_eq!(design["data"], json!([]), "{design}");
     let (status, _) = get(&site, OWNER, "/api/ai/conversations?app=@sales").await;
@@ -240,6 +281,29 @@ async fn an_older_server_and_the_designer_see_no_assistant_conversation() {
     assert_eq!(mine["data"][0]["id"], conversation, "{mine}");
     assert_eq!(mine["data"][0]["app"], "sales");
     assert_eq!(mine["data"][0]["mode"], "assistant");
+}
+
+/// Reading stays refused while the connection is off; removing one's own words does not.
+#[tokio::test]
+async fn a_disabled_connection_hides_a_conversation_its_author_can_still_delete() {
+    let (site, connection) = setup().await;
+    let conversation = assistant(&site, connection).await;
+    ask(&site, MEMBER, conversation, "who are our customers?").await;
+    site.db()
+        .execute_batch("UPDATE FW_AiConnection SET enabled=0")
+        .unwrap();
+    let path = format!("/api/ai/conversations/{conversation}");
+    let (status, _) = get(&site, MEMBER, &path).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = site.call_http(SECOND, "DELETE", &path, json!({})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, body) = site.call_http(MEMBER, "DELETE", &path, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    site.db()
+        .execute_batch("UPDATE FW_AiConnection SET enabled=1")
+        .unwrap();
+    let (status, _) = get(&site, MEMBER, &path).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -345,7 +409,7 @@ async fn a_lost_right_ends_the_run_and_hides_the_conversation() {
             let row: (String, Option<String>) = site
                 .db()
                 .query_row(
-                    "SELECT status, reason FROM FW_AiRun WHERE id=?1",
+                    "SELECT status, reason FROM FW_AiAssistantRun WHERE id=?1",
                     [run],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
