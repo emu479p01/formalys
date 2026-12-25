@@ -52,7 +52,13 @@ pub(crate) fn connector_for(
 
 #[cfg(feature = "js-test-seam")]
 fn fake_for(row: &store::ConnectionRow) -> Option<Connector> {
-    fake::enabled(row.base_url.as_deref()).then(|| Connector::Model(Box::new(fake::Fake)))
+    fake::enabled(row.base_url.as_deref()).then(|| {
+        if row.base_url.as_deref() == Some(fake::AGENT_URL) {
+            Connector::Agent(Box::new(fake::FakeCli))
+        } else {
+            Connector::Model(Box::new(fake::Fake))
+        }
+    })
 }
 
 #[cfg(not(feature = "js-test-seam"))]

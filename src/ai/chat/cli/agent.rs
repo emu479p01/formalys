@@ -553,7 +553,7 @@ mod tests {
     /// Picks a mode from the conversation. Posts to the run's `/hook` and `/mcp` with the secret from `hooks.json`.
     const FAKE_CLAUDE: &str = r#"#!/bin/bash
 input=$(cat)
-mode=$(printf '%s' "$input" | sed -n 's/.*MODE:\([a-z]*\).*/\1/p' | head -1)
+mode=$(printf '%s' "$input" | sed -n 's/.*MODE:\([a-z0-9]*\).*/\1/p' | head -1)
 port=$(sed -n 's#.*127\.0\.0\.1:\([0-9]*\)/hook.*#\1#p' hooks.json)
 secret=$(sed -n 's#.*Bearer \([0-9a-f]*\).*#\1#p' hooks.json)
 post() {
@@ -571,6 +571,10 @@ case "$mode" in
   hang) sleep 30; echo "$result" ;;
   spend) echo '{"type":"stream_event","event":{"type":"message_start","message":{"usage":{"input_tokens":5,"cache_read_input_tokens":900,"output_tokens":2}}}}'; sleep 30 ;;
   late) echo "$result"; sleep 1; post /hook '{"tool_name":"mcp__formalys__list_artifacts","tool_input":{"app":"x"}}'; post /mcp '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_artifacts","arguments":{"app":"x"}}}' ;;
+  calls) for i in $(seq 31); do post /hook '{"tool_name":"mcp__formalys__list_artifacts","tool_input":{}}'; post /mcp '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_artifacts","arguments":{}}}'; done; sleep 5; echo "$result" ;;
+  turns12) for i in $(seq 12); do printf '{"type":"stream_event","event":{"type":"message_start","message":{"id":"m%d"}}}\n{"type":"assistant","message":{"id":"m%d","content":[]}}\n' $i $i; done; echo "$result" ;;
+  turns13) for i in $(seq 13); do printf '{"type":"stream_event","event":{"type":"message_start","message":{"id":"m%d"}}}\n' $i; done; sleep 30 ;;
+  whole) for i in $(seq 13); do printf '{"type":"assistant","message":{"id":"m%d","content":[]}}\n' $i; done; sleep 30 ;;
   crash) exit 3 ;;
   garbage) echo 'this is not json'; exit 0 ;;
   big) yes '{"type":"noise"}' | head -c 5000000; echo "$result" ;;
@@ -668,6 +672,41 @@ esac
             "the group must die before the sleep ends"
         );
         assert!(host.tools.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_listener_runs_thirty_tool_calls_and_no_more() {
+        let fixture = Fixture::new("calls");
+        let host = Arc::new(Recorder::default());
+        let started = Instant::now();
+        let outcome = fixture.run("MODE:calls", 60, host.clone(), &Cancel::default());
+        assert_eq!(host.tools.lock().unwrap().len(), 30);
+        assert_eq!(outcome, Err(Failure::Limit));
+        assert!(started.elapsed() < Duration::from_secs(30));
+    }
+
+    #[test]
+    fn a_thirteenth_model_call_stops_the_group() {
+        for mode in ["turns13", "whole"] {
+            let fixture = Fixture::new(mode);
+            let started = Instant::now();
+            let outcome = fixture.run(
+                &format!("MODE:{mode}"),
+                20,
+                Arc::new(Recorder::default()),
+                &Cancel::default(),
+            );
+            assert_eq!(outcome, Err(Failure::Limit), "{mode}");
+            assert!(started.elapsed() < Duration::from_secs(10), "{mode}");
+        }
+        let fixture = Fixture::new("turns12");
+        let outcome = fixture.run(
+            "MODE:turns12",
+            20,
+            Arc::new(Recorder::default()),
+            &Cancel::default(),
+        );
+        assert!(outcome.is_ok(), "{outcome:?}");
     }
 
     #[test]

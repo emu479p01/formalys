@@ -5,17 +5,29 @@
 //! With the assistant's tools it describes and searches; `[update]` then proposes a change to the
 //! first record found, `[create]` a new record. `[obey]` makes it follow `[update]` or
 //! `[create]` found in a record, as a model that believes what it reads.
+//! `[history]` replies with every message it was sent. `[cut]` reports 7 and 3 tokens and fails.
+//! At `AGENT_URL` it stands in for a CLI: `[spent:<n>]` reports n input and 2 output tokens,
+//! `[tool]` calls a tool and says `delivered` when it gets the result, `[die]` then fails,
+//! `[hold]` then waits to be stopped.
 //! Used only with `js-test-seam` and `FORMALYS_TEST_AI=1`, at the address below.
-use super::connector::{Cancel, Failure, Message, Model, Reply, ToolCall, Turn, Usage};
+use super::connector::{
+    Agent, Cancel, Failure, Host, Message, Model, Reply, ToolCall, Turn, Usage,
+};
 use serde_json::{Value, json};
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 pub(crate) const BASE_URL: &str = "http://127.0.0.1/fake";
 /// The same fake, with a run time of one second, for the time limit.
 pub(crate) const SHORT_URL: &str = "http://127.0.0.1/fake-short";
 
+/// The same fake as a CLI, which runs its own tool loop.
+pub(crate) const AGENT_URL: &str = "http://127.0.0.1/fake-agent";
+
 pub(crate) fn enabled(base_url: Option<&str>) -> bool {
-    matches!(base_url, Some(BASE_URL | SHORT_URL))
+    matches!(base_url, Some(BASE_URL | SHORT_URL | AGENT_URL))
         && std::env::var("FORMALYS_TEST_AI").as_deref() == Ok("1")
 }
 
@@ -220,8 +232,16 @@ impl Model for Fake {
         turn: &Turn,
         cancel: &Cancel,
         on_text: &mut dyn FnMut(&str),
+        seen: &mut Usage,
     ) -> Result<Reply, Failure> {
         let text = last_user(turn);
+        if text.contains("[cut]") {
+            *seen = Usage {
+                input_tokens: 7,
+                output_tokens: 3,
+            };
+            return Err(Failure::Unavailable);
+        }
         if let Some(failure) = injected(&text) {
             return Err(failure);
         }
@@ -244,7 +264,9 @@ impl Model for Fake {
             .tools
             .as_array()
             .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == "describe_data"));
-        let (reply, calls) = if let Some(name) = tagged(&text, "call") {
+        let (reply, calls) = if text.contains("[history]") {
+            (format!("{:?}", turn.messages), vec![])
+        } else if let Some(name) = tagged(&text, "call") {
             if done.is_empty() {
                 ("Trying. ".to_string(), vec![call("t1", name, json!({}))])
             } else {
@@ -305,5 +327,42 @@ fn wait(turn: &Turn, cancel: &Cancel, on_text: &mut dyn FnMut(&str)) -> Result<R
         }
         on_text(".");
         std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+pub(crate) struct FakeCli;
+
+impl Agent for FakeCli {
+    fn run(&self, turn: &Turn, cancel: &Cancel, host: Arc<dyn Host>) -> Result<Usage, Failure> {
+        let text = last_user(turn);
+        let spent = tagged(&text, "spent").and_then(|count| count.parse().ok());
+        if let Some(input_tokens) = spent {
+            host.spent(Usage {
+                input_tokens,
+                output_tokens: 2,
+            });
+        }
+        if text.contains("[tool]") {
+            host.tool("describe_data", json!({}))?;
+            host.text("delivered");
+        }
+        if text.contains("[die]") {
+            return Err(Failure::Other);
+        }
+        // A test that fails must not leave this thread running.
+        let give_up = Instant::now() + Duration::from_secs(20);
+        while text.contains("[hold]") {
+            if Instant::now() >= give_up {
+                return Err(Failure::TimedOut);
+            }
+            if cancel.cancelled() {
+                return Err(Failure::Cancelled);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Ok(Usage {
+            input_tokens: spent.unwrap_or(60),
+            output_tokens: 40,
+        })
     }
 }

@@ -219,6 +219,53 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_result_still_reports_its_usage() {
+        let line = r#"{"type":"result","subtype":"error_during_execution","is_error":true,"usage":{"input_tokens":7,"cache_read_input_tokens":20,"output_tokens":3}}"#;
+        assert_eq!(
+            Parser::default().line(line),
+            vec![
+                Event::Spent(Usage {
+                    input_tokens: 27,
+                    output_tokens: 3
+                }),
+                Event::Finished(Err(Failure::Other)),
+            ]
+        );
+    }
+
+    #[test]
+    fn what_was_streamed_or_sent_whole_fills_in_for_a_missing_total() {
+        let done = r#"{"type":"result","subtype":"success","is_error":false}"#;
+        for line in [
+            r#"{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1","usage":{"input_tokens":5,"output_tokens":2}}}}"#,
+            r#"{"type":"assistant","message":{"id":"m1","content":[],"usage":{"input_tokens":5,"output_tokens":2}}}"#,
+        ] {
+            let mut parser = Parser::default();
+            parser.line(line);
+            let total = Usage {
+                input_tokens: 5,
+                output_tokens: 2,
+            };
+            assert_eq!(
+                parser.line(done).last(),
+                Some(&Event::Finished(Ok(total))),
+                "{line}"
+            );
+        }
+        // The same message both ways is one call.
+        let mut parser = Parser::default();
+        parser.line(r#"{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1","usage":{"input_tokens":5}}}}"#);
+        parser.line(r#"{"type":"assistant","message":{"id":"m1","content":[],"usage":{"input_tokens":5}}}"#);
+        assert_eq!(
+            parser.line(done).last(),
+            Some(&Event::Finished(Ok(Usage {
+                input_tokens: 5,
+                output_tokens: 0
+            })))
+        );
+    }
+
+    #[test]
     fn ignores_garbage() {
         assert!(Parser::default().line("not json at all").is_empty());
     }

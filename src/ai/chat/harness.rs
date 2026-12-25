@@ -17,7 +17,7 @@ use crate::{
         data::{store::Mode, tools as data_tools},
         mcp::{self, Tool},
     },
-    auth::{self, SessionBinding, crypto::now},
+    auth::{self, SessionBinding, crypto::now, recheck},
     http::{
         error::{ApiError, ApiResult},
         routes::ai as tools,
@@ -552,6 +552,19 @@ async fn admit(state: &AppState, live: &Arc<Live>, input: i64) -> Result<u32, En
     }
 }
 
+/// The rights once more, as the last step before anything leaves the server. `point` names the
+/// step for the test seam.
+async fn last_check(state: &AppState, live: &Arc<Live>, point: &'static str) -> Option<End> {
+    let directory = state.instance.state_dir.clone();
+    let _ = state
+        .db(move |db| {
+            recheck::seam::run(&directory, point, db);
+            Ok(())
+        })
+        .await;
+    None
+}
+
 /// `limit_tokens` when the daily budget is already used up, for a reply that finished.
 async fn over_limit(state: &AppState, live: &Arc<Live>) -> Option<&'static str> {
     let context = state.clone();
@@ -580,6 +593,7 @@ fn failure_reason(failure: Failure, live: &Live) -> &'static str {
         Failure::Unavailable => "provider_unavailable",
         Failure::Refused => "provider_refused",
         Failure::Boundary => "boundary_violation",
+        Failure::Limit => "limit_calls",
         Failure::Other => "provider_error",
     }
 }
@@ -593,7 +607,7 @@ pub(crate) fn failure_code(failure: Failure) -> &'static str {
         Failure::Unavailable => "provider_unavailable",
         Failure::Refused => "provider_refused",
         Failure::Boundary => "boundary_violation",
-        Failure::Other => "provider_error",
+        Failure::Limit | Failure::Other => "provider_error",
     }
 }
 
@@ -630,6 +644,9 @@ async fn model_loop(
             Err(end) => return end,
         };
         calls += 1;
+        if let Some(end) = last_check(state, live, "ai.send").await {
+            return end;
+        }
         let sent = u64::try_from(input).unwrap_or(0);
         let turn = Turn {
             system: system.into(),
@@ -643,7 +660,8 @@ async fn model_loop(
         let joined = tokio::task::spawn_blocking(move || {
             let cancel: Cancel = shared.cancel.clone();
             let mut on_text = |delta: &str| shared.push_text(delta);
-            let result = client.call(&turn, &cancel, &mut on_text);
+            let mut seen = Usage::default();
+            let result = client.call(&turn, &cancel, &mut on_text, &mut seen);
             (client, result)
         })
         .await;
@@ -749,6 +767,9 @@ async fn agent_run(
         max_output_tokens: max_output,
         deadline: live.deadline,
     };
+    if let Some(end) = last_check(state, live, "ai.send").await {
+        return end;
+    }
     let sent = u64::try_from(input).unwrap_or(0);
     let cancel = live.cancel.clone();
     let joined = tokio::task::spawn_blocking(move || agent.run(&turn, &cancel, shared_host)).await;
@@ -939,6 +960,9 @@ pub(crate) async fn run_tool(
         return Err(end);
     }
     save(state, live, "tool", stored).await?;
+    if let Some(end) = last_check(state, live, "ai.deliver").await {
+        return Err(end);
+    }
     Ok(ToolOutput {
         ok,
         content,
@@ -1093,7 +1117,7 @@ pub(crate) fn probe(
             };
             let mut ignore = |_: &str| {};
             model
-                .call(&turn, cancel, &mut ignore)
+                .call(&turn, cancel, &mut ignore, &mut Default::default())
                 .map(|_| ())
                 .map_err(failure_code)
         }

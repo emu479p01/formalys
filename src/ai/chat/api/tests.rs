@@ -116,7 +116,7 @@ fn run(kind: ApiKind, base: String, messages: Vec<Message>) -> (Result<Reply, Fa
     let mut streamed = String::new();
     let result = model.call(&turn(messages), &Cancel::default(), &mut |text| {
         streamed.push_str(text)
-    });
+    }, &mut Default::default());
     (result, streamed)
 }
 
@@ -329,7 +329,7 @@ fn missing_key_fails_before_any_call() {
         secret: None,
     })
     .unwrap();
-    let result = model.call(&turn(user()), &Cancel::default(), &mut |_| {});
+    let result = model.call(&turn(user()), &Cancel::default(), &mut |_| {}, &mut Default::default());
     assert_eq!(result.unwrap_err(), Failure::Auth);
 }
 
@@ -343,7 +343,7 @@ fn cancel_while_the_provider_is_silent_stops_within_two_seconds() {
     });
     let model = model_for(ApiKind::Anthropic, serve(None));
     let started = std::time::Instant::now();
-    let result = model.call(&turn(user()), &cancel, &mut |_| {});
+    let result = model.call(&turn(user()), &cancel, &mut |_| {}, &mut Default::default());
     assert_eq!(result.unwrap_err(), Failure::Cancelled);
     assert!(started.elapsed() < Duration::from_secs(2));
 }
@@ -354,7 +354,7 @@ fn a_silent_provider_hits_the_deadline() {
     short.deadline = std::time::Instant::now() + Duration::from_millis(300);
     let model = model_for(ApiKind::OpenAiCompatible, serve(None));
     let started = std::time::Instant::now();
-    let result = model.call(&short, &Cancel::default(), &mut |_| {});
+    let result = model.call(&short, &Cancel::default(), &mut |_| {}, &mut Default::default());
     assert_eq!(result.unwrap_err(), Failure::TimedOut);
     assert!(started.elapsed() < Duration::from_secs(2));
 }
@@ -763,7 +763,7 @@ fn cancel_while_silent_returns_fast_and_the_server_sees_the_close() {
     });
     let model = model_for(ApiKind::Anthropic, base);
     let started = std::time::Instant::now();
-    let result = model.call(&turn(user()), &cancel, &mut |_| {});
+    let result = model.call(&turn(user()), &cancel, &mut |_| {}, &mut Default::default());
     assert_eq!(result.unwrap_err(), Failure::Cancelled);
     assert!(started.elapsed() < Duration::from_secs(2));
     assert_eq!(closed.recv_timeout(Duration::from_secs(2)), Ok(true));
@@ -776,7 +776,7 @@ fn no_request_is_sent_after_an_early_cancel() {
     let cancel = Cancel::default();
     cancel.cancel();
     let model = model_for(ApiKind::OpenAi, base);
-    let result = model.call(&turn(user()), &cancel, &mut |_| {});
+    let result = model.call(&turn(user()), &cancel, &mut |_| {}, &mut Default::default());
     assert_eq!(result.unwrap_err(), Failure::Cancelled);
     listener.set_nonblocking(true).unwrap();
     thread::sleep(Duration::from_millis(200));
@@ -876,4 +876,17 @@ fn chat_finish_without_a_usage_trailer_estimates_usage() {
     assert_eq!(reply.text, "Hello there friend");
     assert_eq!(reply.usage.output_tokens, 18 / 4);
     assert!(reply.usage.input_tokens > 0);
+}
+
+#[test]
+fn a_failed_call_still_reports_the_usage_it_saw() {
+    let events = anthropic_body(vec![(
+        "error",
+        r#"{"type":"error","error":{"type":"overloaded_error","message":"synthetic"}}"#.into(),
+    )]);
+    let model = model_for(ApiKind::Anthropic, serve(events));
+    let mut seen = Default::default();
+    let result = model.call(&turn(user()), &Cancel::default(), &mut |_| {}, &mut seen);
+    assert_eq!(result, Err(Failure::Unavailable));
+    assert_eq!((seen.input_tokens, seen.output_tokens), (25, 1));
 }

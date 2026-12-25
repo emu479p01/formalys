@@ -90,6 +90,10 @@ impl Dialect for Completions {
         Ok(Flow::Continue)
     }
 
+    fn usage(&self) -> Usage {
+        self.usage.unwrap_or_default()
+    }
+
     fn finish(&mut self, sent: usize) -> Result<Reply, Failure> {
         // A stream without a finish reason ended early.
         let reason = self.finish.take().ok_or(Failure::Unavailable)?;
