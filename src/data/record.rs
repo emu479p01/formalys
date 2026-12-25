@@ -168,6 +168,71 @@ impl<'a> Engine<'a> {
         Ok(public)
     }
 
+    /// Checks proposed values without running hooks or scripts and returns them coerced.
+    /// Only `fields` take part, so no message names another field. `original` is the current
+    /// record of an update. Reference targets are not read here; the save checks them.
+    pub fn check_values(
+        &self,
+        table: &str,
+        fields: &[String],
+        values: &Map<String, Value>,
+        original: Option<&Record>,
+    ) -> Result<Record, DataError> {
+        let creating = original.is_none();
+        let op = if creating {
+            DataOp::Create
+        } else {
+            DataOp::Update
+        };
+        let meta = self.enter(table, op)?;
+        let copied: HashSet<&str> = meta
+            .fields
+            .iter()
+            .filter_map(|field| field.reference.as_ref()?.copy_fields.as_ref())
+            .flatten()
+            .map(|copy| copy.to.as_str())
+            .collect();
+        let mut narrow = meta.clone();
+        narrow
+            .fields
+            .retain(|field| fields.contains(&field.name) && !field.is_encrypted());
+        for field in &mut narrow.fields {
+            // The save fills these, so a proposal cannot be asked for them.
+            if !field_editable(field, creating) || copied.contains(field.name.as_str()) {
+                field.mandatory = None;
+            }
+            field.reference = None;
+        }
+        let mut record = match original {
+            Some(record) => record.clone(),
+            None => narrow
+                .fields
+                .iter()
+                .map(|field| {
+                    let default = field.default.clone().unwrap_or(Value::Null);
+                    (field.name.clone(), default)
+                })
+                .collect(),
+        };
+        self.apply_body(
+            &narrow,
+            &mut record,
+            &Value::Object(values.clone()),
+            creating,
+        )?;
+        if creating {
+            default_booleans(&narrow, &mut record);
+        }
+        self.validate_write(&narrow, &record, original)?;
+        Ok(values
+            .keys()
+            .map(|key| {
+                let value = record.get(key).cloned().unwrap_or(Value::Null);
+                (key.clone(), value)
+            })
+            .collect())
+    }
+
     pub fn create(&self, table: &str, body: &Value) -> Result<Record, DataError> {
         self.require_write_tx()?;
         let meta = self.enter(table, DataOp::Create)?;
