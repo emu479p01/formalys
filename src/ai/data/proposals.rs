@@ -150,6 +150,7 @@ pub(crate) struct Proposal {
     record_id: Option<i64>,
     base_version: Option<i64>,
     body: String,
+    before: String,
     status: String,
     expires_at: i64,
     result_record_id: Option<i64>,
@@ -160,7 +161,7 @@ pub(crate) struct Proposal {
 pub(crate) fn find(db: &Connection, account: i64, id: i64) -> ApiResult<Proposal> {
     db.query_row(
         "SELECT id,app,table_name,op,record_id,base_version,body_json,status,expires_at,
-                result_record_id,error_code
+                result_record_id,error_code,before_json
          FROM FW_AiRecordProposal WHERE id=?1 AND account_id=?2",
         params![id, account],
         |row| {
@@ -172,6 +173,7 @@ pub(crate) fn find(db: &Connection, account: i64, id: i64) -> ApiResult<Proposal
                 record_id: row.get(4)?,
                 base_version: row.get(5)?,
                 body: row.get(6)?,
+                before: row.get(11)?,
                 status: row.get(7)?,
                 expires_at: row.get(8)?,
                 result_record_id: row.get(9)?,
@@ -249,7 +251,8 @@ fn values(row: &Proposal) -> ApiResult<Map<String, Value>> {
     serde_json::from_str(&row.body).map_err(|_| ApiError::internal())
 }
 
-/// The confirmation card. Only fields that are open now appear.
+/// The confirmation card. Only fields that are open now appear. Before a proposal is
+/// confirmed it shows the live values; after, the ones the save replaced.
 pub(crate) fn card(
     state: &AppState,
     db: &Connection,
@@ -259,14 +262,21 @@ pub(crate) fn card(
     expire(db, &mut row)?;
     let fields = with_scope(state, db, person, &row.app, |scope| {
         let (meta, access) = scope.table(&row.table)?;
-        let live = match row.record_id {
-            Some(id) => scope.record(&row.table, id)?,
-            None => None,
+        let old = if row.status == "confirmed" {
+            let mut stored: Record =
+                serde_json::from_str(&row.before).map_err(|_| ApiError::internal())?;
+            stored.retain(|key, _| access.open(key));
+            Some(stored)
+        } else {
+            match row.record_id {
+                Some(id) => scope.record(&row.table, id)?,
+                None => None,
+            }
         };
         let mut after = values(&row)?;
         after.retain(|key, _| access.open(key));
         // Presented together so reference texts follow the same rule on both sides.
-        let mut both = [after, live.unwrap_or_default()];
+        let mut both = [after, old.unwrap_or_default()];
         scope.present(&row.table, &mut both)?;
         let [after, before] = both;
         if person.owner {

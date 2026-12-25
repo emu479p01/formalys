@@ -474,14 +474,15 @@ export function createWorkAssistantPanel({
   }
 
   function renderToolCard({ name, state: stepState, ok, summary, recordProposalId }) {
+    const running = stepState === 'running' || stepState === 'started';
     const badgeClass =
-      stepState === 'running'
+      running
         ? 'badge badge-info'
         : ok === false || stepState === 'failed'
           ? 'badge badge-danger'
           : 'badge badge-success';
     const badgeText =
-      stepState === 'running'
+      running
         ? t('ui.aiChat.toolStarted')
         : ok === false || stepState === 'failed'
           ? t('ui.aiChat.toolFailed')
@@ -983,8 +984,8 @@ export function createWorkAssistantPanel({
         lastSeq = nextCursor;
         if (accepted.length > 0) applyRunEvents(accepted);
 
-        if (res?.done) {
-          lastEndReason = res.endReason || lastEndReason || 'completed';
+        if (res?.status && res.status !== 'running') {
+          lastEndReason = res.reason || lastEndReason || 'completed';
           polling = false;
           const convId = activeConversationId;
           const refreshedOk = convId !== null ? await refreshConversation(convId, myGen) : false;

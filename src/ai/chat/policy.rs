@@ -5,6 +5,10 @@ use crate::{
     access,
     ai::{
         bearer::{Bearer, Source},
+        data::{
+            policy::Access,
+            store::{self as data_store, Mode},
+        },
         proposals,
     },
     auth::{SessionBinding, crypto::now, store as auth_store},
@@ -24,6 +28,7 @@ pub(crate) struct Scope {
     pub conversation: i64,
     pub connection: i64,
     pub app: String,
+    pub mode: Mode,
     pub binding: SessionBinding,
     /// The provider and address the run was admitted with.
     pub destination: (String, String),
@@ -42,17 +47,63 @@ pub(crate) fn authorize(
     if !binding.active(db, account) || !access::account_enabled(db, account) {
         return Err(ApiError::unauthenticated());
     }
-    proposals::enabled(state).map_err(|_| ApiError::forbidden())?;
     let owner = auth_store::is_owner(db, account)?;
     let row = store::conversation(db, conversation)?
         .filter(|row| row.account_id == account)
         .ok_or_else(ApiError::not_found)?;
-    if !tools::app_exists(state, db, &row.app)
-        || !access::app_grant(db, account, &row.app, owner).customize
-    {
-        return Err(ApiError::not_found());
+    match row.mode {
+        Mode::Design => {
+            proposals::enabled(state).map_err(|_| ApiError::forbidden())?;
+            if !tools::app_exists(state, db, &row.app)
+                || !access::app_grant(db, account, &row.app, owner).customize
+            {
+                return Err(ApiError::not_found());
+            }
+        }
+        Mode::Assistant => {
+            if !assistant_open(state, db, account, owner, &row.app)?
+                || !connection_open(db, row.connection_id, account, owner)?
+            {
+                return Err(ApiError::not_found());
+            }
+        }
     }
     Ok(row)
+}
+
+/// Whether the person may use the assistant in this app now: Open, and the app's switch on.
+pub(crate) fn assistant_open(
+    state: &AppState,
+    db: &Connection,
+    account: i64,
+    owner: bool,
+    app: &str,
+) -> ApiResult<bool> {
+    let registry = crate::data::live_registry(&state.instance.state_dir, db)
+        .map_err(|_| ApiError::internal())?;
+    match Access::load(db, &registry, account, owner, app) {
+        Ok(_) => Ok(true),
+        Err(error) if error.status.is_server_error() => Err(error),
+        Err(_) => Ok(false),
+    }
+}
+
+/// Whether the person may still run on this connection. An assistant conversation whose
+/// connection is off or gone is hidden.
+pub(crate) fn connection_open(
+    db: &Connection,
+    connection: Option<i64>,
+    account: i64,
+    owner: bool,
+) -> ApiResult<bool> {
+    let Some(id) = connection else {
+        return Ok(false);
+    };
+    Ok(store::connection(db, id)?.is_some_and(|row| {
+        row.enabled
+            && (owner || !row.is_cli())
+            && (row.is_organization() || row.account_id == Some(account))
+    }))
 }
 
 /// The reason the run must end now, if any right is gone.
@@ -64,19 +115,28 @@ pub(crate) fn lost(
     if !scope.binding.active(db, scope.account) {
         return Ok(Some("signed_out"));
     }
-    if !access::account_enabled(db, scope.account) || proposals::enabled(state).is_err() {
+    if !access::account_enabled(db, scope.account) {
         return Ok(Some("access_lost"));
     }
     let owner = auth_store::is_owner(db, scope.account)?;
     let Some(conversation) = store::conversation(db, scope.conversation)? else {
         return Ok(Some("access_lost"));
     };
-    if conversation.account_id != scope.account || conversation.app != scope.app {
+    if conversation.account_id != scope.account
+        || conversation.app != scope.app
+        || conversation.mode != scope.mode
+    {
         return Ok(Some("access_lost"));
     }
-    if !tools::app_exists(state, db, &scope.app)
-        || !access::app_grant(db, scope.account, &scope.app, owner).customize
-    {
+    let open = match scope.mode {
+        Mode::Design => {
+            proposals::enabled(state).is_ok()
+                && tools::app_exists(state, db, &scope.app)
+                && access::app_grant(db, scope.account, &scope.app, owner).customize
+        }
+        Mode::Assistant => assistant_open(state, db, scope.account, owner, &scope.app)?,
+    };
+    if !open {
         return Ok(Some("access_lost"));
     }
     let Some(connection) = store::connection(db, scope.connection)? else {
@@ -92,6 +152,19 @@ pub(crate) fn lost(
         return Ok(Some("access_lost"));
     }
     Ok(None)
+}
+
+/// The data notice of the conversation's mode.
+pub(crate) fn consented(
+    db: &Connection,
+    mode: Mode,
+    account: i64,
+    connection: i64,
+) -> ApiResult<bool> {
+    Ok(match mode {
+        Mode::Design => store::consented(db, account, connection)?,
+        Mode::Assistant => data_store::consented(db, account, connection)?,
+    })
 }
 
 /// A bearer built from live rights, or the reason it cannot be built.
@@ -124,7 +197,7 @@ pub(crate) fn changed(db: &Connection, scope: &Scope) -> ApiResult<bool> {
     if connection.destination() != scope.destination {
         return Ok(true);
     }
-    Ok(!store::consented(db, scope.account, scope.connection)?)
+    Ok(!consented(db, scope.mode, scope.account, scope.connection)?)
 }
 
 /// The tokens the person and the connection can still spend today, the smaller of the two, or

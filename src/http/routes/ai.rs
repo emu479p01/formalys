@@ -519,10 +519,11 @@ fn stage(
     let mut apps = scoped_operation_apps(&change_set, &stored, &token.apps)?;
     let mut preview = designer::ai_preview(state, db, &caller, &change_set, &stored, &token.apps)?;
     if !preview.valid {
+        // Only the generic answer: nothing of the token's own to report.
         if preview
             .diagnostics
             .iter()
-            .all(|item| item.code == "metadata_conflict")
+            .all(|item| item.message == designer::OUTSIDE_CONFLICT)
         {
             return Err(outside_conflict());
         }

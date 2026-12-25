@@ -50,6 +50,11 @@ const ASSETS: &[Asset] = &[
         body: include_bytes!("../../../web/core/api.js"),
     },
     Asset {
+        path: "core/aiChatShared.js",
+        content_type: JS,
+        body: include_bytes!("../../../web/core/aiChatShared.js"),
+    },
+    Asset {
         path: "core/app.js",
         content_type: JS,
         body: include_bytes!("../../../web/core/app.js"),
@@ -168,6 +173,11 @@ const ASSETS: &[Asset] = &[
         path: "settings/settings.js",
         content_type: JS,
         body: include_bytes!("../../../web/settings/settings.js"),
+    },
+    Asset {
+        path: "settings/aiData.js",
+        content_type: JS,
+        body: include_bytes!("../../../web/settings/aiData.js"),
     },
     Asset {
         path: "settings/signIn.js",
@@ -318,6 +328,11 @@ const ASSETS: &[Asset] = &[
         path: "work/formPage.js",
         content_type: JS,
         body: include_bytes!("../../../web/work/formPage.js"),
+    },
+    Asset {
+        path: "work/aiAssistant.js",
+        content_type: JS,
+        body: include_bytes!("../../../web/work/aiAssistant.js"),
     },
     Asset {
         path: "work/work.js",

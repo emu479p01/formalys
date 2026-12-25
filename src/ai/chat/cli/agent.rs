@@ -69,8 +69,8 @@ impl Claude {
         cancel: &Cancel,
         host: Arc<dyn Host>,
     ) -> Result<Usage, Failure> {
-        let (gate, port) =
-            Gate::start(host.clone(), cancel.clone()).map_err(|_| Failure::Unavailable)?;
+        let (gate, port) = Gate::start(host.clone(), cancel.clone(), turn.tools.clone())
+            .map_err(|_| Failure::Unavailable)?;
         let _run = RunGuard(Arc::clone(&gate));
         write_private_at(work_dir, "mcp.json", &mcp_config(port, gate.secret()))
             .map_err(|_| Failure::Unavailable)?;
@@ -528,7 +528,7 @@ mod tests {
             let turn = Turn {
                 system: "You are a test".into(),
                 messages: vec![Message::User(text.into())],
-                tools: mcp::tools(),
+                tools: mcp::tools()["tools"].clone(),
                 model: "haiku".into(),
                 max_output_tokens: 1024,
                 deadline: Instant::now() + Duration::from_secs(seconds),
@@ -774,7 +774,12 @@ esac
     fn the_listener_refuses_a_wrong_secret() {
         let fixture = Fixture::new("auth");
         let host = Arc::new(Recorder::default());
-        let (gate, port) = Gate::start(host.clone(), Cancel::default()).unwrap();
+        let (gate, port) = Gate::start(
+            host.clone(),
+            Cancel::default(),
+            mcp::tools()["tools"].clone(),
+        )
+        .unwrap();
         let body =
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_artifacts"}}"#;
         let request = format!(
