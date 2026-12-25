@@ -364,8 +364,11 @@ def install_mock_routes(page, state):
             return respond(route, new_conn, status=201)
         if path.startswith("/api/ai/connections/") and path.endswith("/consent") and method == "POST":
             cid = path.split("/")[4]
+            sent = body.get("destinationRevision")
             for c in state["connections"]:
                 if str(c["id"]) == str(cid):
+                    if sent != c.get("destinationRevision"):
+                        return respond(route, {"code": "destination_changed", "error": "Moved"}, status=409)
                     c["consented"] = True
             return respond(route, {"ok": True})
         if path.startswith("/api/ai/connections/") and path.endswith("/test") and method == "POST":
@@ -573,6 +576,9 @@ def run_mock_suite():
                 if state.get("ignore429Log") and "status of 429" in msg.text:
                     state["ignore429Log"] = False
                     return
+                if state.get("ignore409Log") and "status of 409" in msg.text:
+                    state["ignore409Log"] = False
+                    return
                 console_errors.append(f"console.{msg.type}: {msg.text}")
             page.on("console", on_console)
             install_mock_routes(page, state)
@@ -585,6 +591,13 @@ def run_mock_suite():
             check(page.locator(tid("ai-chat-app-badge")).is_visible(), "app badge visible in chat header")
             check(page.locator(tid("ai-chat-consent-card")).is_visible(), "consent card shown before first use")
             check(page.locator(tid("ai-chat-send-btn")).is_disabled(), "send disabled before consent")
+
+            step("1b. A moved destination is shown again before it can be accepted")
+            state["connections"][0].update(destinationRevision="rev-2", dataTo="Moved destination")
+            state["ignore409Log"] = True
+            page.click(tid("ai-chat-consent-accept"))
+            page.wait_for_selector("text=Moved destination")
+            check(not state["connections"][0]["consented"], "nothing accepted for the old destination")
 
             step("2. Accept consent, verify 429 keeps prompt, then send message -> 1-based cursor + tool steps + proposal card")
             page.click(tid("ai-chat-consent-accept"))

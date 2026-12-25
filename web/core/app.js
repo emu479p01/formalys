@@ -81,7 +81,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
     assistantTriggerEl = null;
     if (!appName || !assistantAvail) return;
     const isMasterAdmin = Boolean(state.user?.isMasterAdmin);
-    if (assistantAvail.available) {
+    if (assistantAvail.available || assistantAvail.hasHistory) {
       const btn = el('button', {
         type: 'button',
         className: assistantOpen ? 'btn btn-sm btn-primary header-assistant-btn' : 'btn btn-sm header-assistant-btn',
@@ -93,9 +93,8 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
       });
       assistantTriggerEl = btn;
       headerExtraHost.appendChild(btn);
-      return;
     }
-    if (!isMasterAdmin) return;
+    if (!isMasterAdmin || assistantAvail.available) return;
     if (assistantAvail.reason === 'data_off') {
       headerExtraHost.appendChild(
         el('a', {
@@ -139,6 +138,11 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
         destroyAssistantPanel();
         renderAssistantHeaderControl(appName);
         if (assistantTriggerEl) assistantTriggerEl.focus();
+      },
+      onUnavailable: (avail) => {
+        assistantAvail = avail;
+        destroyAssistantPanel();
+        renderAssistantHeaderControl(appName);
       },
     });
     assistantHost = el('div', {
@@ -302,6 +306,15 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
     if (!state.user || recheckInFlight || handlingUnauthorized) return;
     const beforeKey = accountIdentityKey(state.user);
     recheckInFlight = true;
+    // The panel shows one person's records: keep it out of sight until we know who this is.
+    const hidden = assistantHost;
+    const focused = hidden?.contains(document.activeElement) ? document.activeElement : null;
+    if (hidden) hidden.style.visibility = 'hidden';
+    const reveal = () => {
+      if (!hidden) return;
+      hidden.style.visibility = '';
+      focused?.focus();
+    };
     try {
       const me = await api.get('/api/me', { notifyUnauthorized: false });
       if (!state.user) return;
@@ -309,10 +322,16 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
       if (beforeKey && afterKey !== beforeKey) {
         // Identity switched (e.g. Cloudflare Access user change) -> wipe workspace immediately (P10 #16)
         await handleExpiredSession();
+      } else {
+        reveal();
       }
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         await handleUnauthorized();
+      } else if (hidden && hidden === assistantHost) {
+        // Not confirmed: close it, so opening it again reads afresh as whoever is signed in.
+        destroyAssistantPanel();
+        renderAssistantHeaderControl(assistantApp);
       }
     } finally {
       recheckInFlight = false;
@@ -944,6 +963,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
     bootstrap,
     destroy() {
       unmountActive();
+      syncAssistantForRoute(null);
       router.destroy();
       document.removeEventListener('click', onDocClick);
       document.removeEventListener('keydown', onKeydown);

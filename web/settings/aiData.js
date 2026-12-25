@@ -100,6 +100,8 @@ export function mountAiDataSection(container, { state, scoped, notify }) {
   let loadingList = false;
   let loadingPolicy = false;
   let saving = false;
+  // Only the newest policy load may apply.
+  let loadGen = 0;
   let errorText = '';
 
   const ownerEmail = state?.user?.email || '';
@@ -120,6 +122,14 @@ export function mountAiDataSection(container, { state, scoped, notify }) {
   const errHost = el('div', { 'aria-live': 'polite' });
   const appListHost = el('div', { className: 'ai-data-app-list', 'data-testid': 'ai-data-app-list' });
   const detailHost = el('div', { className: 'ai-data-detail', 'data-testid': 'ai-data-detail' });
+
+  const refreshBtn = el('button', {
+    type: 'button',
+    className: 'btn btn-sm',
+    'data-testid': 'ai-data-refresh',
+    text: t('ui.common.refresh'),
+    onClick: () => void loadApps(),
+  });
 
   function renderError() {
     clearNode(errHost);
@@ -147,6 +157,7 @@ export function mountAiDataSection(container, { state, scoped, notify }) {
         type: 'button',
         className: active ? 'ai-data-app-item active' : 'ai-data-app-item',
         'aria-pressed': String(active),
+        disabled: saving,
         'data-testid': `ai-data-app-${a.app}`,
         onClick: () => void selectApp(a.app),
       }, [
@@ -370,7 +381,7 @@ export function mountAiDataSection(container, { state, scoped, notify }) {
   }
 
   async function selectApp(appName) {
-    if (!appName || appName === selectedApp) return;
+    if (saving || !appName || appName === selectedApp) return;
     if (isDirty()) {
       const leave = await confirmDialog({
         title: t('ui.dirty.title'),
@@ -379,8 +390,9 @@ export function mountAiDataSection(container, { state, scoped, notify }) {
         cancelLabel: t('ui.dirty.stay'),
         danger: true,
       });
-      if (!leave) return;
+      if (!leave || saving) return;
     }
+    const gen = ++loadGen;
     selectedApp = appName;
     errorText = '';
     loadingPolicy = true;
@@ -392,52 +404,69 @@ export function mountAiDataSection(container, { state, scoped, notify }) {
 
     try {
       const raw = await api.get(`/api/ai/data-access/${encodeURIComponent(appName)}`);
-      if (cancelled || selectedApp !== appName) return;
+      if (cancelled || gen !== loadGen) return;
       draft = normalizeAppPolicy(raw);
       originalJson = JSON.stringify(buildPolicyPayload(draft));
     } catch (err) {
-      if (cancelled) return;
+      if (cancelled || gen !== loadGen) return;
       errorText = err instanceof ApiError ? err.message : String(err);
       renderError();
     } finally {
-      loadingPolicy = false;
-      if (!cancelled) renderDetail();
+      if (gen === loadGen) {
+        loadingPolicy = false;
+        if (!cancelled) renderDetail();
+      }
     }
   }
 
   async function savePolicy() {
     if (!draft || saving) return;
+    // What is saved is fixed here; the retry after a fresh sign-in and the outcome use it.
+    const policy = structuredClone(draft);
+    const gen = loadGen;
+    const payload = buildPolicyPayload(policy);
+    const put = async () => {
+      if (cancelled) throw new Error('section left');
+      try {
+        return await api.put(`/api/ai/data-access/${encodeURIComponent(policy.app)}`, payload);
+      } catch (err) {
+        // A section that was left asks for nothing more, a fresh sign-in included.
+        if (cancelled) throw new Error('section left');
+        throw err;
+      }
+    };
+    const showSaving = (value) => {
+      saving = value;
+      refreshBtn.disabled = value;
+      renderAppList();
+      renderDetail();
+    };
     errorText = '';
-    saving = true;
     renderError();
-    renderDetail();
+    showSaving(true);
     try {
-      const payload = buildPolicyPayload(draft);
-      await runWithReauth(ownerEmail, () =>
-        api.put(`/api/ai/data-access/${encodeURIComponent(draft.app)}`, payload),
-      );
+      await runWithReauth(ownerEmail, put);
       if (cancelled) return;
-      originalJson = JSON.stringify(payload);
-      const summary = summarizePolicy(draft);
-      const listItem = apps.find((a) => a.app === draft.app);
+      if (gen === loadGen) originalJson = JSON.stringify(payload);
+      const listItem = apps.find((a) => a.app === policy.app);
       if (listItem) {
-        listItem.enabled = draft.enabled;
-        listItem.openTables = summary.openTables;
+        listItem.enabled = policy.enabled;
+        listItem.openTables = summarizePolicy(policy).openTables;
       }
       syncDirtyFlag();
       notify?.('success', t('ui.aiData.savedNotice'));
-      renderAppList();
     } catch (err) {
       if (cancelled) return;
       errorText = err instanceof ApiError ? err.message : String(err);
       renderError();
     } finally {
       saving = false;
-      if (!cancelled) renderDetail();
+      if (!cancelled) showSaving(false);
     }
   }
 
   async function loadApps() {
+    if (saving) return;
     if (isDirty()) {
       const leave = await confirmDialog({
         title: t('ui.dirty.title'),
@@ -481,13 +510,7 @@ export function mountAiDataSection(container, { state, scoped, notify }) {
             el('p', { className: 'card-desc', text: t('ui.aiData.subtitle') }),
           ]),
           el('div', { className: 'page-actions' }, [
-            el('button', {
-              type: 'button',
-              className: 'btn btn-sm',
-              'data-testid': 'ai-data-refresh',
-              text: t('ui.common.refresh'),
-              onClick: () => void loadApps(),
-            }),
+            refreshBtn,
           ]),
         ]),
         el('div', { className: 'ai-data-layout' }, [appListHost, detailHost]),

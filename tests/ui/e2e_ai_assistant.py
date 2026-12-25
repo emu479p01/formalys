@@ -175,6 +175,16 @@ def make_mock_state():
                 ],
             }
         },
+        "accountId": 1,
+        "email": "admin@example.com",
+        "provider": "anthropic",
+        "revision": "rev-1",
+        "host": None,
+        "calls": [],
+        "hold": set(),
+        "held": [],
+        "fail": {},
+        "puts": [],
         "listLoads": 0,
         "formLoads": 0,
     }
@@ -238,12 +248,20 @@ def install_api_mocks(page, state):
         qs = urllib.parse.parse_qs(parsed.query)
         method = req.method
 
+        key = f"{method} {path}"
+        state["calls"].append(key)
+
         def json_ok(obj, status=200):
-            route.fulfill(
-                status=status,
-                content_type="application/json",
-                body=json.dumps(obj),
-            )
+            answer = {"status": status, "content_type": "application/json", "body": json.dumps(obj)}
+            # A held answer keeps what the server knew when the request arrived.
+            if key in state["hold"]:
+                state["held"].append((key, route, answer))
+                return
+            route.fulfill(**answer)
+
+        if key in state["fail"]:
+            status, code = state["fail"][key]
+            return json_ok({"code": code, "error": "Not available"}, status=status)
 
         if path == "/api/context":
             return json_ok({"instance": "Demo Org", "env": state["env"], "locale": state["locale"]})
@@ -251,8 +269,8 @@ def install_api_mocks(page, state):
             return json_ok({"needsSetup": False, "branding": {"title": "Formalys"}})
         if path == "/api/auth/me" or path == "/api/me":
             return json_ok({
-                "id": 1,
-                "email": "admin@example.com",
+                "id": state["accountId"],
+                "email": state["email"],
                 "displayName": "Admin User",
                 "isMasterAdmin": state["isMasterAdmin"],
                 "locale": state["locale"],
@@ -289,11 +307,13 @@ def install_api_mocks(page, state):
                         {
                             "id": 1,
                             "scope": "organization",
-                            "provider": "anthropic",
+                            "provider": state["provider"],
                             "name": "Company Claude",
                             "model": "claude-sonnet-4-5",
                             "enabled": True,
                             "usable": True,
+                            "destinationRevision": state["revision"],
+                            "destinationHost": state["host"],
                             "dataConsented": state["dataConsented"],
                         }
                     ],
@@ -304,6 +324,8 @@ def install_api_mocks(page, state):
         if m_consent and method == "POST":
             body = json.loads(req.post_data or "{}")
             check(body.get("scope") == "records", f"expected scope=records in consent, got {body}")
+            if body.get("destinationRevision") != state["revision"]:
+                return json_ok({"code": "destination_changed", "error": "Read the notice again"}, status=409)
             state["dataConsented"] = True
             return json_ok({"ok": True})
 
@@ -462,6 +484,7 @@ def install_api_mocks(page, state):
         if m_da and method == "PUT":
             app = urllib.parse.unquote(m_da.group(1))
             body = json.loads(req.post_data or "{}")
+            state["puts"].append(app)
             pol = state["dataAccess"][app]
             pol["enabled"] = bool(body.get("enabled"))
             for tb_in in body.get("tables", []):
@@ -475,6 +498,8 @@ def install_api_mocks(page, state):
                             f["open"] = (f["name"] in open_set) and not f["blocked"]
             return json_ok(pol)
 
+        if path == "/api/login":
+            return json_ok({"ok": True})
         if path == "/api/auth/reauth":
             return json_ok({"ok": True})
 
@@ -487,6 +512,308 @@ def shot(page, name: str):
     SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
     out = SCREENSHOT_DIR / f"{name}.png"
     page.screenshot(path=str(out), full_page=False)
+
+
+def wait_for(page, condition, message: str, timeout_ms: int = 5000) -> bool:
+    deadline = time.time() + timeout_ms / 1000
+    while time.time() < deadline:
+        if condition():
+            return True
+        page.wait_for_timeout(50)
+    check(False, message)
+    return False
+
+
+def held(state, key):
+    return [item for item in state["held"] if item[0] == key]
+
+
+def release(state, key, count=None, status=None, body=None):
+    """Answers held requests, oldest first, with what they held or with a replacement."""
+    for item in held(state, key)[:count]:
+        state["held"].remove(item)
+        answer = dict(item[2])
+        if status is not None:
+            answer.update(status=status, body=json.dumps(body))
+        item[1].fulfill(**answer)
+
+
+def seeded(cid, title, text):
+    return {
+        "id": cid,
+        "app": "sales",
+        "connectionId": 1,
+        "mode": "assistant",
+        "title": title,
+        "activeRunId": None,
+        "messages": [{"role": "assistant", "content": {"text": text}}],
+    }
+
+
+SELECT = tid("ai-assistant-conversation-select")
+
+
+def open_panel(page, base_url):
+    page.goto(f"{base_url}/app/sales/form/Customer", wait_until="networkidle")
+    page.click(tid("btn-open-ai-assistant"))
+    page.wait_for_selector(tid("ai-assistant-panel") + " " + tid("ai-assistant-send-btn"))
+    page.wait_for_load_state("networkidle")
+
+
+def send(page, text):
+    page.fill(tid("ai-assistant-input"), text)
+    page.click(tid("ai-assistant-send-btn"))
+
+
+def status_of(page, pid):
+    cards = page.locator(tid(f"ai-record-proposal-{pid}"))
+    return ",".join(sorted(set(cards.evaluate_all("nodes => nodes.map((node) => node.dataset.status)"))))
+
+
+def scenario_destination(page, base_url, state):
+    state.update(provider="openai_compatible", host="llm.example.test")
+    open_panel(page, base_url)
+    card = page.locator(tid("ai-assistant-consent-card"))
+    check("llm.example.test" in card.inner_text(), "The records notice names the destination host")
+    state.update(revision="rev-2", host="other.example.test:8443")
+    page.click(tid("ai-assistant-consent-accept"))
+    wait_for(page, lambda: "other.example.test:8443" in card.inner_text(), "A moved destination shows the notice again")
+    check(not state["dataConsented"], "Nothing was accepted for the old destination")
+    shot(page, "assistant-consent-moved-en-1440")
+    page.click(tid("ai-assistant-consent-accept"))
+    wait_for(page, lambda: state["dataConsented"], "The second click accepts the new destination")
+
+
+def scenario_unavailable(page, base_url, state):
+    state.update(availability="no_connection", isMasterAdmin=False, dataConsented=True)
+    state["conversations"] = [{"id": 9, "updatedAt": 1798218569, "available": False}]
+    page.goto(f"{base_url}/app/sales/form/Customer", wait_until="networkidle")
+    page.click(tid("btn-open-ai-assistant"), timeout=3000)
+    page.wait_for_selector(SELECT)
+    page.select_option(SELECT, "9")
+    page.wait_for_selector(tid("ai-assistant-unavailable"), timeout=3000)
+    check("GET /api/ai/conversations/9" not in state["calls"], "An unavailable conversation is not fetched")
+    shot(page, "assistant-unavailable-en-1440")
+    page.click(tid("ai-assistant-delete-btn"))
+    page.click(tid("modal-confirm"))
+    wait_for(page, lambda: not state["conversations"], "The unavailable conversation can be deleted")
+
+
+def scenario_late_policy(page, base_url, state):
+    hr = json.loads(json.dumps(state["dataAccess"]["sales"]))
+    hr.update(app="hr", label="People", tables=[])
+    state["dataAccess"]["hr"] = hr
+    key = "GET /api/ai/data-access/sales"
+    page.goto(f"{base_url}/settings/ai-data", wait_until="networkidle")
+    title = page.locator(".ai-data-detail-header h3")
+    page.click(tid("ai-data-app-hr"))
+    wait_for(page, lambda: title.count() and title.inner_text() == "People", "hr loads")
+    state["hold"].add(key)
+    page.click(tid("ai-data-app-sales"))
+    wait_for(page, lambda: held(state, key), "first load of sales is held")
+    state["hold"].clear()
+    page.click(tid("ai-data-app-hr"))
+    state["dataAccess"]["sales"]["label"] = "Sales (new)"
+    page.click(tid("ai-data-app-sales"))
+    wait_for(page, lambda: title.count() and title.inner_text() == "Sales (new)", "second load of sales applies")
+    release(state, key)
+    page.wait_for_timeout(200)
+    check(title.inner_text() == "Sales (new)", "A late load from before is ignored")
+
+
+def scenario_save_reauth(page, base_url, state):
+    hr = json.loads(json.dumps(state["dataAccess"]["sales"]))
+    hr.update(app="hr", label="People", tables=[])
+    state["dataAccess"]["hr"] = hr
+    key = "PUT /api/ai/data-access/sales"
+    page.goto(f"{base_url}/settings/ai-data", wait_until="networkidle")
+    page.click(tid("ai-data-table-Customer-select-all"))
+    state["hold"].add(key)
+    page.click(tid("ai-data-save"))
+    wait_for(page, lambda: held(state, key), "save is held")
+    other = page.locator(tid("ai-data-app-hr"))
+    check(other.is_disabled(), "Another app cannot be selected while saving")
+    check(page.locator(tid("ai-data-refresh")).is_disabled(), "Refresh waits for the save")
+    if other.is_enabled():
+        other.click()
+        page.click(tid("modal-confirm"))
+    state["hold"].clear()
+    release(state, key, status=403, body={"code": "reauth_required", "error": "Sign in again"})
+    page.fill(tid("reauth-password"), "secret")
+    page.click(tid("reauth-submit"))
+    wait_for(page, lambda: state["puts"][1:], "the save is retried")
+    check(state["puts"] == ["sales", "sales"], f"The retry saves the same app, got {state['puts']}")
+
+
+def scenario_save_disposed(page, base_url, state):
+    key = "PUT /api/ai/data-access/sales"
+    page.goto(f"{base_url}/settings/ai-data", wait_until="networkidle")
+    page.click(tid("ai-data-table-Customer-select-all"))
+    state["hold"].add(key)
+    page.click(tid("ai-data-save"))
+    wait_for(page, lambda: held(state, key), "save is held")
+    page.click(tid("settings-tab-ai"))
+    page.click(tid("modal-confirm"))
+    page.wait_for_selector(tid("settings-ai-view"))
+    release(state, key, status=403, body={"code": "reauth_required", "error": "Sign in again"})
+    page.wait_for_timeout(300)
+    check(page.locator(tid("reauth-password")).count() == 0, "A left section does not ask to sign in again")
+
+
+def open_secret_conversation(page, base_url, state):
+    state["dataConsented"] = True
+    state["conversations"] = [seeded(1, "One", "SECRET-TRANSCRIPT")]
+    state["nextConvId"] = 2
+    open_panel(page, base_url)
+    page.select_option(SELECT, "1")
+    page.wait_for_selector("text=SECRET-TRANSCRIPT")
+
+
+def denied_poll(page, base_url, state, code, availability):
+    open_secret_conversation(page, base_url, state)
+    state["hold"].add("GET /api/ai/runs/1")
+    send(page, "again")
+    wait_for(page, lambda: held(state, "GET /api/ai/runs/1"), "poll is held")
+    state["hold"].clear()
+    state["availability"] = availability
+    state["conversations"] = []
+    release(state, "GET /api/ai/runs/1", status=code, body={"code": "not_found", "error": "Not available"})
+    wait_for(
+        page,
+        lambda: page.locator("text=SECRET-TRANSCRIPT").count() == 0,
+        f"A {code} poll clears the transcript",
+        3000,
+    )
+
+
+def scenario_denied_gone(page, base_url, state):
+    denied_poll(page, base_url, state, 404, "available")
+    check(page.locator(tid("ai-assistant-panel")).count() == 1, "The panel stays while the assistant is available")
+    check(page.locator(SELECT + " option").count() == 1, "The gone conversation leaves the list")
+
+
+def scenario_denied_app(page, base_url, state):
+    denied_poll(page, base_url, state, 403, "no_access")
+    wait_for(page, lambda: page.locator(tid("ai-assistant-panel")).count() == 0, "A lost app closes the panel", 3000)
+    check(page.locator(tid("btn-open-ai-assistant")).count() == 0, "And removes its button")
+
+
+def scenario_identity(page, base_url, state):
+    open_secret_conversation(page, base_url, state)
+    page.fill(tid("ai-assistant-input"), "half written")
+    panel = page.locator(tid("ai-assistant-panel"))
+    state["hold"].add("GET /api/me")
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    wait_for(page, lambda: held(state, "GET /api/me"), "identity check is held")
+    check(not panel.is_visible(), "The panel is hidden while the identity is checked")
+    release(state, "GET /api/me")
+    wait_for(page, panel.is_visible, "The same identity gets the panel back")
+    check(page.evaluate("document.activeElement.dataset.testid") == "ai-assistant-input", "Focus returns to the composer")
+    check(page.locator(tid("ai-assistant-input")).input_value() == "half written", "The draft stays")
+    state.update(accountId=2, email="other@example.com")
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    wait_for(page, lambda: held(state, "GET /api/me"), "second identity check is held")
+    check(not panel.is_visible(), "Hidden again while checking")
+    state["hold"].clear()
+    release(state, "GET /api/me")
+    wait_for(page, lambda: panel.count() == 0, "A changed identity destroys the panel")
+
+
+def scenario_send(page, base_url, state):
+    open_secret_conversation(page, base_url, state)
+    page.select_option(SELECT, "")
+    state["hold"].add("POST /api/ai/conversations")
+    send(page, "a slow start")
+    wait_for(page, lambda: held(state, "POST /api/ai/conversations"), "create is held")
+    check(page.locator(tid("ai-assistant-new-btn")).is_disabled(), "New waits for the send")
+    check(page.locator(SELECT).is_disabled(), "Switching conversation waits for the send")
+    check(page.locator(tid("ai-assistant-connection-select")).is_disabled(), "The connection waits for the send")
+    state["hold"].clear()
+    release(state, "POST /api/ai/conversations")
+    page.wait_for_selector(tid("ai-record-proposal-101"))
+    wait_for(page, lambda: page.locator(tid("ai-assistant-new-btn")).is_enabled(), "New is back after the run")
+
+
+def scenario_delete(page, base_url, state):
+    open_secret_conversation(page, base_url, state)
+    key = "DELETE /api/ai/conversations/1"
+    state["hold"].add(key)
+    page.click(tid("ai-assistant-delete-btn"))
+    page.click(tid("modal-confirm"))
+    wait_for(page, lambda: held(state, key), "delete is held")
+    for control in ("ai-assistant-new-btn", "ai-assistant-conversation-select", "ai-assistant-delete-btn", "ai-assistant-send-btn"):
+        check(page.locator(tid(control)).is_disabled(), f"{control} waits for the delete")
+    release(state, key)
+    wait_for(page, lambda: page.locator("text=SECRET-TRANSCRIPT").count() == 0, "the deleted transcript goes")
+
+
+def scenario_overlapping_cards(page, base_url, state):
+    state.update(dataConsented=True, refuseConfirm=False)
+    key = "GET /api/ai/record-proposals/101"
+    open_panel(page, base_url)
+    state["hold"].add(key)
+    send(page, "change it")
+    wait_for(page, lambda: held(state, key), "card load is held")
+    page.wait_for_timeout(500)
+    release(state, key, count=1)
+    page.click(tid("ai-rec-prop-confirm-101"))
+    page.wait_for_selector(tid("ai-rec-prop-open-101"))
+    state["hold"].clear()
+    release(state, key)
+    page.wait_for_timeout(300)
+    check(status_of(page, 101) == "confirmed", "An overlapping card load cannot bring back the confirm button")
+
+
+def scenario_late_card(page, base_url, state):
+    state.update(dataConsented=True, refuseConfirm=False)
+    key = "GET /api/ai/record-proposals/101"
+    open_panel(page, base_url)
+    send(page, "change it")
+    page.wait_for_selector(tid("ai-rec-prop-confirm-101"))
+    page.wait_for_load_state("networkidle")
+    state["hold"].add(key)
+    # A second run names the same card, so it is loaded again while the card is shown.
+    send(page, "and again")
+    wait_for(page, lambda: held(state, key), "reload of the shown card is held")
+    wait_for(page, lambda: page.locator(tid("ai-assistant-new-btn")).is_enabled(), "second run ends")
+    page.locator(tid("ai-rec-prop-confirm-101")).first.click()
+    page.wait_for_selector(tid("ai-rec-prop-open-101"))
+    state["hold"].clear()
+    release(state, key)
+    page.wait_for_timeout(300)
+    check(status_of(page, 101) == "confirmed", "A late card load cannot overwrite a newer confirm")
+
+
+ONLY = ()
+
+
+def run_races(browser, base_url):
+    for scenario in ONLY or (
+        scenario_destination,
+        scenario_unavailable,
+        scenario_late_policy,
+        scenario_save_reauth,
+        scenario_save_disposed,
+        scenario_denied_gone,
+        scenario_denied_app,
+        scenario_identity,
+        scenario_send,
+        scenario_delete,
+        scenario_overlapping_cards,
+        scenario_late_card,
+    ):
+        step(scenario.__name__)
+        state = make_mock_state()
+        context = browser.new_context(viewport=DESKTOP)
+        page = context.new_page()
+        page.set_default_timeout(5000)
+        page.on("pageerror", lambda err: console_errors.append(f"pageerror: {err}"))
+        install_api_mocks(page, state)
+        try:
+            scenario(page, base_url, state)
+        except Exception as error:
+            check(False, f"{scenario.__name__}: {str(error)[:600]}")
+        context.close()
 
 
 def run_suite():
@@ -585,6 +912,7 @@ def run_suite():
             page.goto(f"{base_url}/app/sales", wait_until="networkidle")
             page.wait_for_selector(tid("link-ai-settings"))
             state["isMasterAdmin"] = False
+            state["conversations"] = []
             page.goto(f"{base_url}/app/sales", wait_until="networkidle")
             page.wait_for_timeout(200)
             check(page.locator(tid("btn-open-ai-assistant")).count() == 0, "Non-admin sees no assistant button")
@@ -647,6 +975,7 @@ def run_suite():
             shot(page, "assistant-consent-th-360")
             check(not has_horizontal_overflow(page), "No overflow on consent 360px TH")
 
+            run_races(browser, base_url)
             browser.close()
     finally:
         server.shutdown()

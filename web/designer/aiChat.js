@@ -3,7 +3,7 @@
  *
  * Contract routes:
  *  - GET    /api/ai/connections
- *  - POST   /api/ai/connections/{id}/consent { accept: true }
+ *  - POST   /api/ai/connections/{id}/consent { accept: true, destinationRevision }
  *  - GET    /api/ai/conversations?app=
  *  - POST   /api/ai/conversations { app, connectionId }
  *  - GET    /api/ai/conversations/{id}
@@ -586,12 +586,22 @@ export function createAiChatPanel({
     const myGen = viewGen;
     errorText = '';
     try {
-      await api.post(`/api/ai/connections/${encodeURIComponent(conn.id)}/consent`, { accept: true });
+      await api.post(`/api/ai/connections/${encodeURIComponent(conn.id)}/consent`, {
+        accept: true,
+        destinationRevision: conn.destinationRevision,
+      });
       if (destroyed || !openState || myGen !== viewGen) return;
       conn.consented = true;
       render();
     } catch (err) {
       if (destroyed || !openState || myGen !== viewGen) return;
+      if (err instanceof ApiError && err.code === 'destination_changed') {
+        await loadConnections(myGen).catch(() => {});
+        if (destroyed || !openState || myGen !== viewGen) return;
+        errorText = t('ui.aiChat.destinationChanged');
+        render();
+        return;
+      }
       errorText = err instanceof ApiError ? err.message : String(err);
       renderBanners();
     }

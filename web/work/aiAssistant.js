@@ -19,7 +19,7 @@
  */
 
 import { el, clearNode, renderBanner, confirmDialog } from '../core/dom.js';
-import { t } from '../core/i18n.js';
+import { t, getLocale } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 import { renderRichText } from '../core/richText.js';
 import {
@@ -290,10 +290,30 @@ export async function fetchAssistantAvailability(appName) {
   if (!appName) return { available: false, reason: 'no_access', connections: [] };
   try {
     const res = await api.get(`/api/ai/assistant?app=${encodeURIComponent(appName)}`);
-    return normalizeAssistantAvailability(res);
+    const avail = normalizeAssistantAvailability(res);
+    // Without a connection the panel is still the way to delete what was said before.
+    if (avail.reason === 'no_connection') {
+      const list = await api.get(`/api/ai/conversations?app=${encodeURIComponent(appName)}&mode=assistant`);
+      avail.hasHistory = Array.isArray(list?.data) && list.data.length > 0;
+    }
+    return avail;
   } catch {
     return { available: false, reason: null, connections: [] };
   }
+}
+
+function destinationLabel(conn) {
+  if (conn.provider === 'openai_compatible') {
+    return t('ui.aiAssistant.destinationCompatible', { host: conn.destinationHost || '' });
+  }
+  if (conn.provider === 'anthropic') return 'Anthropic';
+  if (conn.provider === 'openai') return 'OpenAI';
+  return t('ui.aiAssistant.destinationCli');
+}
+
+/** The server no longer lets this person see it, or no longer has it. */
+function isDenied(err) {
+  return err instanceof ApiError && (err.status === 403 || err.status === 404);
 }
 
 export function createWorkAssistantPanel({
@@ -304,6 +324,7 @@ export function createWorkAssistantPanel({
   notify,
   announce,
   onClose,
+  onUnavailable,
 }) {
   let destroyed = false;
   let openState = true;
@@ -316,6 +337,10 @@ export function createWorkAssistantPanel({
   let activeConversation = null;
   let proposalsById = new Map();
   let busyProposalIds = new Set();
+  // The load in flight for each card. Removing an entry discards that load's answer.
+  const proposalLoads = new Map();
+  let accessGen = 0;
+  let deleting = false;
   const openValues = new Set();
   let draftsByConv = new Map();
 
@@ -427,13 +452,14 @@ export function createWorkAssistantPanel({
 
   function renderControls() {
     clearNode(controlsHost);
-    if (connections.length === 0) return;
+    if (connections.length === 0 && conversations.length === 0) return;
+    const locked = convLoading || Boolean(activeRunId) || sending || deleting;
 
     const connSelect = el('select', {
       className: 'input input-sm ai-chat-select',
       'aria-label': t('ui.aiAssistant.connectionLabel'),
       'data-testid': 'ai-assistant-connection-select',
-      disabled: Boolean(activeConversation) || convLoading || Boolean(activeRunId),
+      disabled: Boolean(activeConversation) || locked,
       onChange: (ev) => {
         const picked = findById(connections, ev.target.value);
         selectedConnectionId = picked ? picked.id : null;
@@ -450,7 +476,7 @@ export function createWorkAssistantPanel({
       className: 'input input-sm ai-chat-select',
       'aria-label': t('ui.aiAssistant.conversationLabel'),
       'data-testid': 'ai-assistant-conversation-select',
-      disabled: convLoading || Boolean(activeRunId),
+      disabled: locked,
       onChange: (ev) => {
         const raw = ev.target.value;
         if (!raw) {
@@ -469,7 +495,11 @@ export function createWorkAssistantPanel({
       ...conversations.map((c) => el('option', {
         value: idKey(c.id),
         selected: idKey(c.id) === idKey(activeConversationId),
-        text: c.title || t('ui.aiAssistant.untitledConversation'),
+        text: c.available === false
+          ? t('ui.aiAssistant.unavailableConversation', {
+              date: new Date(c.updatedAt * 1000).toLocaleDateString(getLocale()),
+            })
+          : c.title || t('ui.aiAssistant.untitledConversation'),
       })),
     ]);
 
@@ -477,7 +507,7 @@ export function createWorkAssistantPanel({
       type: 'button',
       className: 'btn btn-sm',
       'data-testid': 'ai-assistant-new-btn',
-      disabled: convLoading || Boolean(activeRunId),
+      disabled: locked || connections.length === 0,
       text: t('ui.aiAssistant.newBtn'),
       onClick: () => startNewDraft(),
     });
@@ -488,15 +518,15 @@ export function createWorkAssistantPanel({
           className: 'btn btn-quiet btn-sm',
           'data-testid': 'ai-assistant-delete-btn',
           'aria-label': t('ui.aiAssistant.deleteBtn'),
-          disabled: convLoading || Boolean(activeRunId),
+          disabled: locked,
           text: t('ui.common.delete'),
           onClick: () => void deleteActiveConversation(),
         })
       : null;
 
-    controlsHost.appendChild(
-      el('div', { className: 'ai-chat-control-row' }, [connSelect]),
-    );
+    if (connections.length > 0) {
+      controlsHost.appendChild(el('div', { className: 'ai-chat-control-row' }, [connSelect]));
+    }
     controlsHost.appendChild(
       el('div', { className: 'ai-chat-control-row' }, [convSelect, newBtn, delBtn]),
     );
@@ -566,6 +596,7 @@ export function createWorkAssistantPanel({
       el('ul', { className: 'ai-consent-list' }, [
         el('li', { text: t('ui.aiAssistant.consentWhat') }),
         el('li', { text: t('ui.aiAssistant.consentTo', { name: targetName, model: providerModel }) }),
+        el('li', { text: t('ui.aiAssistant.consentDestination', { destination: destinationLabel(conn) }) }),
         el('li', { text: t('ui.aiAssistant.consentScope') }),
       ]),
       el('div', { className: 'row-actions' }, [
@@ -580,7 +611,9 @@ export function createWorkAssistantPanel({
               await api.post(`/api/ai/connections/${encodeURIComponent(conn.id)}/consent`, {
                 accept: true,
                 scope: 'records',
+                destinationRevision: conn.destinationRevision,
               });
+              if (destroyed) return;
               conn.dataConsented = true;
               noticeText = t('ui.aiAssistant.consentAcceptedNotice');
               renderBanners();
@@ -588,6 +621,16 @@ export function createWorkAssistantPanel({
               renderComposer();
               announce?.(t('ui.aiAssistant.consentAcceptedNotice'));
             } catch (err) {
+              if (destroyed) return;
+              if (err instanceof ApiError && err.code === 'destination_changed') {
+                await reloadConnections();
+                errorText = t('ui.aiChat.destinationChanged');
+                renderBanners();
+                renderControls();
+                renderBody();
+                renderComposer();
+                return;
+              }
               errorText = err instanceof ApiError ? err.message : String(err);
               renderBanners();
             }
@@ -604,6 +647,15 @@ export function createWorkAssistantPanel({
 
     if (loading || convLoading) {
       bodyHost.appendChild(el('p', { className: 'ai-chat-empty-msg', text: t('ui.common.loading') }));
+      return;
+    }
+
+    if (activeConversation?.available === false) {
+      bodyHost.appendChild(
+        el('div', { className: 'ai-chat-empty-state', 'data-testid': 'ai-assistant-unavailable' }, [
+          el('p', { text: t('ui.aiAssistant.unavailableDesc') }),
+        ]),
+      );
       return;
     }
 
@@ -705,7 +757,8 @@ export function createWorkAssistantPanel({
   function renderComposer() {
     clearNode(footerHost);
     const conn = effectiveConnection();
-    const canChat = Boolean(conn && conn.dataConsented) && !loading && !convLoading;
+    const canChat = Boolean(conn && conn.dataConsented) && !loading && !convLoading && !deleting
+      && activeConversation?.available !== false;
 
     const key = draftKeyForCurrent();
     const input = el('textarea', {
@@ -788,19 +841,64 @@ export function createWorkAssistantPanel({
     renderComposer();
   }
 
+  async function reloadConnections() {
+    const gen = viewGen;
+    try {
+      const avail = normalizeAssistantAvailability(
+        await api.get(`/api/ai/assistant?app=${encodeURIComponent(currentApp)}`),
+      );
+      if (destroyed || gen !== viewGen) return;
+      connections = avail.connections;
+      if (!avail.available && avail.reason !== 'no_connection') onUnavailable?.(avail);
+    } catch {
+      if (!destroyed && gen === viewGen) connections = [];
+    }
+  }
+
+  /** Forgets everything shown or cached, then asks the server what is still this person's. */
+  function dropDenied() {
+    stopPollingLoop();
+    accessGen += 1;
+    connections = [];
+    conversations = [];
+    selectedConnectionId = null;
+    activeConversationId = null;
+    activeConversation = null;
+    activeRunId = null;
+    proposalsById = new Map();
+    proposalLoads.clear();
+    busyProposalIds = new Set();
+    openValues.clear();
+    draftsByConv = new Map();
+    streamingRunId = null;
+    streamingText = '';
+    streamingTools = [];
+    lastEndReason = null;
+    convLoading = false;
+    noticeText = '';
+    errorText = t('ui.aiAssistant.accessLost');
+    void init();
+  }
+
   async function loadRecordProposal(rawId) {
     const propKey = idKey(rawId);
-    if (!propKey || destroyed) return;
+    if (!propKey || destroyed || proposalLoads.has(propKey)) return;
+    const load = {};
+    proposalLoads.set(propKey, load);
+    const current = () => !destroyed && proposalLoads.get(propKey) === load;
     try {
       const data = await api.get(`/api/ai/record-proposals/${encodeURIComponent(rawId)}`);
-      if (destroyed || !data) return;
+      if (!current() || !data) return;
       // The server closes a changed record's proposal as failed; the card says why.
       const stale = data.status === 'failed' && data.errorCode === 'stale';
       proposalsById.set(propKey, stale ? { ...data, status: 'stale' } : data);
       renderBody();
     } catch (err) {
-      if (destroyed) return;
-      if (err instanceof ApiError && (err.status === 404 || err.status === 409)) {
+      if (!current()) return;
+      if (err instanceof ApiError && err.status === 403) {
+        dropDenied();
+      } else if (err instanceof ApiError && (err.status === 404 || err.status === 409)) {
+        // A single card can be out of reach while its conversation is not.
         proposalsById.set(propKey, {
           id: rawId,
           status: err.code === 'expired' ? 'expired' : err.code === 'stale' ? 'stale' : 'failed',
@@ -809,22 +907,27 @@ export function createWorkAssistantPanel({
         });
         renderBody();
       }
+    } finally {
+      if (proposalLoads.get(propKey) === load) proposalLoads.delete(propKey);
     }
   }
 
   async function confirmRecordProposal(proposal) {
     const propKey = idKey(proposal.id);
     if (busyProposalIds.has(propKey)) return;
+    const access = accessGen;
     busyProposalIds.add(propKey);
+    proposalLoads.delete(propKey);
     errorText = '';
     renderBanners();
     renderBody();
     try {
       const updated = await api.post(`/api/ai/record-proposals/${encodeURIComponent(proposal.id)}/confirm`, {});
-      if (destroyed) return;
+      if (destroyed || access !== accessGen) return;
       const merged = updated && typeof updated === 'object'
         ? { ...proposal, ...updated, status: updated.status || 'confirmed' }
         : { ...proposal, status: 'confirmed' };
+      proposalLoads.delete(propKey);
       proposalsById.set(propKey, merged);
       notify?.('success', t('ui.aiAssistant.savedNotice'));
       announce?.(t('ui.aiAssistant.savedNotice'));
@@ -835,10 +938,11 @@ export function createWorkAssistantPanel({
         op: merged.op,
       });
     } catch (err) {
-      if (destroyed) return;
+      if (destroyed || access !== accessGen) return;
       errorText = err instanceof ApiError ? err.message : String(err);
       renderBanners();
       // The server says what became of it; a refused save usually leaves it pending.
+      proposalLoads.delete(propKey);
       await loadRecordProposal(proposal.id);
     } finally {
       busyProposalIds.delete(propKey);
@@ -849,21 +953,24 @@ export function createWorkAssistantPanel({
   async function discardRecordProposal(proposal) {
     const propKey = idKey(proposal.id);
     if (busyProposalIds.has(propKey)) return;
+    const access = accessGen;
     busyProposalIds.add(propKey);
+    proposalLoads.delete(propKey);
     errorText = '';
     renderBanners();
     renderBody();
     try {
       const updated = await api.post(`/api/ai/record-proposals/${encodeURIComponent(proposal.id)}/discard`, {});
-      if (destroyed) return;
+      if (destroyed || access !== accessGen) return;
       const merged = updated && typeof updated === 'object'
         ? { ...proposal, ...updated, status: updated.status || 'discarded' }
         : { ...proposal, status: 'discarded' };
+      proposalLoads.delete(propKey);
       proposalsById.set(propKey, merged);
       noticeText = t('ui.aiAssistant.discardedNotice');
       renderBanners();
     } catch (err) {
-      if (destroyed) return;
+      if (destroyed || access !== accessGen) return;
       errorText = err instanceof ApiError ? err.message : String(err);
       renderBanners();
     } finally {
@@ -881,6 +988,10 @@ export function createWorkAssistantPanel({
       return true;
     } catch (err) {
       if (destroyed || myGen !== viewGen) return false;
+      if (isDenied(err)) {
+        dropDenied();
+        return false;
+      }
       errorText = err instanceof ApiError ? err.message : String(err);
       renderBanners();
       return false;
@@ -890,7 +1001,8 @@ export function createWorkAssistantPanel({
   async function selectConversation(convId) {
     stopPollingLoop();
     const myGen = ++viewGen;
-    convLoading = true;
+    const unavailable = findById(conversations, convId)?.available === false;
+    convLoading = !unavailable;
     errorText = '';
     noticeText = '';
     lastEndReason = null;
@@ -899,10 +1011,16 @@ export function createWorkAssistantPanel({
     streamingTools = [];
     lastSeq = 0;
     seenSeqs = new Set();
+    if (unavailable) {
+      activeConversationId = convId;
+      activeConversation = { id: convId, available: false };
+      activeRunId = null;
+    }
     renderControls();
     renderBanners();
     renderBody();
     renderComposer();
+    if (unavailable) return;
 
     const ok = await refreshConversation(convId, myGen);
     if (destroyed || myGen !== viewGen) return;
@@ -920,7 +1038,8 @@ export function createWorkAssistantPanel({
   }
 
   async function deleteActiveConversation() {
-    if (activeConversationId === null) return;
+    const delId = activeConversationId;
+    if (delId === null || deleting) return;
     const confirmed = await confirmDialog({
       title: t('ui.aiAssistant.deleteConfirmTitle'),
       message: t('ui.aiAssistant.deleteConfirmBody'),
@@ -928,16 +1047,31 @@ export function createWorkAssistantPanel({
       cancelLabel: t('ui.common.cancel'),
       danger: true,
     });
-    if (!confirmed || destroyed) return;
-    const delId = activeConversationId;
+    if (!confirmed || destroyed || idKey(activeConversationId) !== idKey(delId) || sending || activeRunId) return;
+    const access = accessGen;
+    deleting = true;
+    renderControls();
+    renderComposer();
     try {
       await api.delete(`/api/ai/conversations/${encodeURIComponent(delId)}`);
+      if (destroyed || access !== accessGen) return;
       conversations = conversations.filter((c) => idKey(c.id) !== idKey(delId));
-      startNewDraft();
+      if (idKey(activeConversationId) === idKey(delId)) startNewDraft();
       notify?.('success', t('ui.aiAssistant.deletedNotice'));
     } catch (err) {
-      errorText = err instanceof ApiError ? err.message : String(err);
-      renderBanners();
+      if (destroyed || access !== accessGen) return;
+      if (isDenied(err)) {
+        dropDenied();
+      } else {
+        errorText = err instanceof ApiError ? err.message : String(err);
+        renderBanners();
+      }
+    } finally {
+      deleting = false;
+      if (!destroyed) {
+        renderControls();
+        renderComposer();
+      }
     }
   }
 
@@ -988,6 +1122,7 @@ export function createWorkAssistantPanel({
     const myToken = ++pollToken;
     polling = true;
     pollErrorCount = 0;
+    const convId = activeConversationId;
 
     const tick = async () => {
       if (destroyed || !polling || myToken !== pollToken || myGen !== viewGen) return;
@@ -1011,9 +1146,9 @@ export function createWorkAssistantPanel({
         if (res?.status && res.status !== 'running') {
           lastEndReason = res.reason || lastEndReason || 'completed';
           polling = false;
-          const convId = activeConversationId;
           const refreshedOk = convId !== null ? await refreshConversation(convId, myGen) : false;
-          if (refreshedOk && !destroyed && openState && myGen === viewGen) {
+          if (destroyed || myToken !== pollToken || myGen !== viewGen) return;
+          if (refreshedOk && openState) {
             streamingText = '';
             streamingTools = [];
             streamingRunId = null;
@@ -1028,6 +1163,10 @@ export function createWorkAssistantPanel({
       } catch (err) {
         if (destroyed || !polling || myToken !== pollToken || myGen !== viewGen) return;
         if (err instanceof ApiError && err.code === 'aborted') return;
+        if (isDenied(err)) {
+          dropDenied();
+          return;
+        }
         pollErrorCount += 1;
         if (pollErrorCount >= MAX_POLL_ERRORS) {
           polling = false;
@@ -1052,9 +1191,15 @@ export function createWorkAssistantPanel({
     const runId = activeRunId;
     try {
       await api.post(`/api/ai/runs/${encodeURIComponent(runId)}/stop`, {});
+      if (destroyed || activeRunId !== runId) return;
       noticeText = t('ui.aiChat.reason.stopped_by_user');
       renderBanners();
     } catch (err) {
+      if (destroyed || activeRunId !== runId) return;
+      if (isDenied(err)) {
+        dropDenied();
+        return;
+      }
       errorText = err instanceof ApiError ? err.message : String(err);
       renderBanners();
     }
@@ -1063,7 +1208,7 @@ export function createWorkAssistantPanel({
   async function sendMessage() {
     const origDraftKey = draftKeyForCurrent();
     const rawText = (draftsByConv.get(origDraftKey) || '').trim();
-    if (!rawText || sending || activeRunId) return;
+    if (!rawText || sending || deleting || convLoading || activeRunId) return;
     const conn = effectiveConnection();
     if (!conn || !conn.dataConsented) return;
 
@@ -1073,6 +1218,7 @@ export function createWorkAssistantPanel({
     noticeText = '';
     lastEndReason = null;
     renderBanners();
+    renderControls();
     renderComposer();
 
     try {
@@ -1115,11 +1261,23 @@ export function createWorkAssistantPanel({
       }
     } catch (err) {
       if (destroyed || myGen !== viewGen) return;
+      if (isDenied(err)) {
+        dropDenied();
+        return;
+      }
+      if (err instanceof ApiError && (err.code === 'consent_required' || err.code === 'connection_unavailable')) {
+        await reloadConnections();
+        if (destroyed || myGen !== viewGen) return;
+        renderBody();
+      }
       errorText = err instanceof ApiError ? err.message : String(err);
       renderBanners();
     } finally {
       sending = false;
-      if (!destroyed) renderComposer();
+      if (!destroyed) {
+        renderControls();
+        renderComposer();
+      }
     }
   }
 
@@ -1145,6 +1303,7 @@ export function createWorkAssistantPanel({
           ? convRes
           : [];
       selectedConnectionId = connections[0]?.id ?? null;
+      if (!avail.available && avail.reason !== 'no_connection') onUnavailable?.(avail);
     } catch (err) {
       if (destroyed || myGen !== viewGen) return;
       errorText = err instanceof ApiError ? err.message : String(err);
