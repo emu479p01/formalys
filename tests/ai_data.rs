@@ -924,6 +924,50 @@ async fn long_reference_texts_stay_within_the_result_limit() {
     assert_eq!(found["r8"]["id"], customer);
 }
 
+#[tokio::test]
+async fn refused_reads_and_reviews_are_audited_without_their_target() {
+    let (site, acme) = seeded().await;
+    let args =
+        json!({"table":"SALES_Customer","id":acme,"sysVersion":1,"values":{"city":"Phuket"}});
+    let (id, _) = propose(&site, MEMBER, "propose_record_update", args);
+    let rows = |operation: &str, outcome: &str| {
+        site.count(&format!(
+            "SELECT count(*) FROM FW_Audit WHERE operation='{operation}' AND outcome='{outcome}'"
+        ))
+    };
+    assert_eq!(card(&site, SECOND, id).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(act(&site, SECOND, id, "confirm").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(act(&site, SECOND, id, "discard").await.0, StatusCode::NOT_FOUND);
+    for operation in ["ai.record.read", "ai.record.confirm", "ai.record.discard"] {
+        assert_eq!(rows(operation, "denied"), 1, "{operation}");
+    }
+    for path in ["/api/ai/data-access", "/api/ai/data-access/sales"] {
+        let (status, _) = site.call_http(MEMBER, "GET", path, Value::Null).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+    // The route gate records a person who is not the Master Admin; the handler, the rest.
+    assert_eq!(
+        site.count("SELECT count(*) FROM FW_Audit WHERE operation LIKE '/api/ai/data-access%' AND outcome='denied'"),
+        2
+    );
+    let (status, _) = site
+        .call_http(OWNER, "GET", "/api/ai/data-access/nothing", Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(rows("ai.data_access.read", "denied"), 1);
+
+    assert_eq!(act(&site, MEMBER, id, "discard").await.0, StatusCode::OK);
+    assert_eq!(act(&site, MEMBER, id, "discard").await.0, StatusCode::CONFLICT);
+    assert_eq!(rows("ai.record.discard:SALES_Customer", "failed"), 1);
+    site.set_policy("sales", false, json!([])).await;
+    assert_eq!(card(&site, MEMBER, id).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(rows("ai.record.read:SALES_Customer", "denied"), 1);
+    assert_eq!(
+        site.count("SELECT count(*) FROM FW_Audit WHERE operation LIKE '%Phuket%' OR app LIKE '%Phuket%'"),
+        0
+    );
+}
+
 /// The person sees only Bangkok.
 struct Scoped;
 

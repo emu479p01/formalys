@@ -79,6 +79,29 @@ fn master_admin(
     }
 }
 
+/// Records a refused request. The operation names a target only for the person's own
+/// proposal; a miss names none.
+fn refused<T>(
+    db: &Connection,
+    account: i64,
+    via: ActorVia,
+    app: &str,
+    operation: &str,
+    result: ApiResult<T>,
+) -> ApiResult<T> {
+    if let Err(error) = &result
+        && !error.status.is_server_error()
+    {
+        let outcome = if matches!(error.status.as_u16(), 401 | 403 | 404) {
+            "denied"
+        } else {
+            "failed"
+        };
+        access::record_audit(db, Some(account), via, app, operation, outcome)?;
+    }
+    result
+}
+
 fn app_tables<'a>(registry: &'a Registry, app: &str) -> Vec<&'a TableMeta> {
     registry
         .all_tables()
@@ -102,7 +125,15 @@ async fn list_apps(
 ) -> ApiResult<Json<Value>> {
     let context = state.clone();
     transaction(&state, move |db| {
-        master_admin(db, &caller, session.as_ref().map(|s| &s.0))?;
+        let allowed = master_admin(db, &caller, session.as_ref().map(|s| &s.0));
+        refused(
+            db,
+            caller.account_id,
+            ActorVia::Session,
+            "",
+            "ai.data_access.read",
+            allowed,
+        )?;
         let registry = registry(&context, db)?;
         let mut apps = Vec::new();
         for manifest in registry.loaded_apps() {
@@ -185,10 +216,21 @@ async fn read_app(
 ) -> ApiResult<Json<Value>> {
     let context = state.clone();
     transaction(&state, move |db| {
-        master_admin(db, &caller, session.as_ref().map(|s| &s.0))?;
-        let registry = registry(&context, db)?;
-        let app = known_app(&registry, &app)?;
-        Ok(Json(policy_json(db, &registry, app)?))
+        let result = (|| {
+            master_admin(db, &caller, session.as_ref().map(|s| &s.0))?;
+            let registry = registry(&context, db)?;
+            let app = known_app(&registry, &app)?;
+            Ok(Json(policy_json(db, &registry, app)?))
+        })();
+        // The app name is the caller's text, so a refusal leaves it out.
+        refused(
+            db,
+            caller.account_id,
+            ActorVia::Session,
+            "",
+            "ai.data_access.read",
+            result,
+        )
     })
     .await
 }
@@ -298,11 +340,15 @@ fn authored(
     caller: &Caller,
     session: Option<&SessionBinding>,
     id: &str,
+    operation: &str,
 ) -> ApiResult<(Proposal, bool)> {
-    let id = id.parse().map_err(|_| ApiError::not_found())?;
-    let row = proposals::find(db, caller.account_id, id)?;
-    let owner = tokens::session_owner(db, caller, session)?;
-    Ok((row, owner))
+    let result = (|| {
+        let id = id.parse().map_err(|_| ApiError::not_found())?;
+        let row = proposals::find(db, caller.account_id, id)?;
+        let owner = tokens::session_owner(db, caller, session)?;
+        Ok((row, owner))
+    })();
+    refused(db, caller.account_id, ActorVia::Ai, "", operation, result)
 }
 
 async fn read_proposal(
@@ -313,13 +359,16 @@ async fn read_proposal(
 ) -> ApiResult<Json<Value>> {
     let context = state.clone();
     transaction(&state, move |db| {
-        let (row, owner) = authored(db, &caller, session.as_ref().map(|s| &s.0), &id)?;
+        let session = session.as_ref().map(|s| &s.0);
+        let (row, owner) = authored(db, &caller, session, &id, "ai.record.read")?;
         let person = Person {
             account: caller.account_id,
             email: &caller.email,
             owner,
         };
-        proposals::card(&context, db, &person, row).map(Json)
+        let (app, operation) = (row.app.clone(), format!("ai.record.read:{}", row.table));
+        let result = proposals::card(&context, db, &person, row);
+        refused(db, person.account, ActorVia::Ai, &app, &operation, result).map(Json)
     })
     .await
 }
@@ -332,7 +381,8 @@ async fn confirm_proposal(
 ) -> ApiResult<Json<Value>> {
     let context = state.clone();
     transaction(&state, move |db| {
-        let (row, owner) = authored(db, &caller, session.as_ref().map(|s| &s.0), &id)?;
+        let session = session.as_ref().map(|s| &s.0);
+        let (row, owner) = authored(db, &caller, session, &id, "ai.record.confirm")?;
         let person = Person {
             account: caller.account_id,
             email: &caller.email,
@@ -350,8 +400,11 @@ async fn discard_proposal(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     transaction(&state, move |db| {
-        let (row, _) = authored(db, &caller, session.as_ref().map(|s| &s.0), &id)?;
-        proposals::discard(db, caller.account_id, row).map(Json)
+        let session = session.as_ref().map(|s| &s.0);
+        let (row, _) = authored(db, &caller, session, &id, "ai.record.discard")?;
+        let (app, operation) = (row.app.clone(), format!("ai.record.discard:{}", row.table));
+        let result = proposals::discard(db, caller.account_id, row);
+        refused(db, caller.account_id, ActorVia::Ai, &app, &operation, result).map(Json)
     })
     .await
 }
