@@ -41,13 +41,35 @@ async fn setup() -> (Site, i64) {
 }
 
 async fn consent(site: &Site, person: i64, connection: i64, scope: &str) -> (StatusCode, Value) {
+    accept(site, person, connection, scope, &revision(site, connection).await).await
+}
+
+async fn accept(
+    site: &Site,
+    person: i64,
+    connection: i64,
+    scope: &str,
+    revision: &Value,
+) -> (StatusCode, Value) {
     site.call_http(
         person,
         "POST",
         &format!("/api/ai/connections/{connection}/consent"),
-        json!({"accept":true,"scope":scope}),
+        json!({"accept":true,"scope":scope,"destinationRevision":revision}),
     )
     .await
+}
+
+/// The connection's destination revision, as a notice would get it.
+async fn revision(site: &Site, connection: i64) -> Value {
+    let (status, body) = get(site, OWNER, "/api/ai/connections").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == connection)
+        .map_or(Value::Null, |row| row["destinationRevision"].clone())
 }
 
 async fn start(site: &Site, person: i64, connection: i64, mode: &str) -> i64 {
@@ -304,6 +326,53 @@ async fn a_disabled_connection_hides_a_conversation_its_author_can_still_delete(
         .unwrap();
     let (status, _) = get(&site, MEMBER, &path).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn consent_is_only_for_the_destination_the_notice_showed() {
+    let (site, connection) = setup().await;
+    site.db()
+        .execute_batch("UPDATE FW_AppAccess SET can_customize=1 WHERE account_id=2;")
+        .unwrap();
+    let (status, body) = get(&site, MEMBER, "/api/ai/assistant?app=sales").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let shown = body["connections"][0].clone();
+    assert_eq!(shown["destinationHost"], "127.0.0.1", "{shown}");
+    assert_eq!(shown["baseUrl"], Value::Null);
+    let old = shown["destinationRevision"].clone();
+    assert!(old.as_str().is_some_and(|value| !value.is_empty()), "{shown}");
+
+    let path = format!("/api/ai/connections/{connection}");
+    let patch = |body: Value| site.call_http(OWNER, "PATCH", &path, body);
+    let (status, body) = patch(json!({"model":"fake-2"})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["destinationRevision"], old, "same destination");
+    // There and back again: the address reads as before, the notice does not count.
+    for address in ["http://127.0.0.1:9/other", FAKE] {
+        let (status, body) =
+            patch(json!({"baseUrl":address,"secret":"sk-test-synthetic-0001"})).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    for scope in ["records", "design"] {
+        for stale in [&old, &Value::Null] {
+            let (status, body) = accept(&site, MEMBER, connection, scope, stale).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{scope}: {body}");
+            assert_eq!(body["code"], "destination_changed", "{body}");
+        }
+    }
+    assert_eq!(site.count("SELECT count(*) FROM FW_AiDataConsent"), 0);
+    assert_eq!(site.count("SELECT count(*) FROM FW_AiConsent"), 0);
+    let current = revision(&site, connection).await;
+    assert_ne!(current, old);
+    for scope in ["records", "design"] {
+        let (status, body) = accept(&site, MEMBER, connection, scope, &current).await;
+        assert_eq!(status, StatusCode::OK, "{scope}: {body}");
+    }
+    // A write that bypasses these routes, as an older server's, moves the revision too.
+    site.db()
+        .execute_batch("UPDATE FW_AiConnection SET base_url='http://127.0.0.1:9/x'")
+        .unwrap();
+    assert_ne!(revision(&site, connection).await, current);
 }
 
 #[tokio::test]

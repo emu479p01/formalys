@@ -248,6 +248,19 @@ fn data_to(row: &ConnectionRow) -> &'static str {
     }
 }
 
+/// The host of a compatible address, with its port; never the path, query or credentials.
+fn destination_host(row: &ConnectionRow) -> Option<String> {
+    if row.provider != "openai_compatible" {
+        return None;
+    }
+    let url = url::Url::parse(row.base_url.as_deref()?).ok()?;
+    let host = url.host_str()?;
+    Some(match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_string(),
+    })
+}
+
 /// Whether a run could start on this connection now, and why not when it cannot.
 fn usable(
     state: &AppState,
@@ -296,6 +309,8 @@ fn connection_json(
         "unusableReason": reason,
         "consented": store::consented(db, account, row.id)?,
         "dataTo": data_to(row),
+        "destinationHost": destination_host(row),
+        "destinationRevision": store::destination_revision(db, row.id)?,
         "dailyTokensPerson": row.daily_tokens_person,
         "dailyTokensTotal": row.daily_tokens_total,
         "dailyRuns": row.daily_runs,
@@ -878,6 +893,13 @@ async fn accept_consent(
                 .ok_or_else(ApiError::not_found)?;
             if !row.enabled {
                 return Err(unavailable());
+            }
+            let shown = body["destinationRevision"].as_str();
+            if shown != Some(store::destination_revision(db, id)?.as_str()) {
+                return Err(ApiError::conflict(
+                    "destination_changed",
+                    "The connection's destination changed. Read the data notice again",
+                ));
             }
             let operation = match mode {
                 Mode::Design => {

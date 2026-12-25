@@ -205,6 +205,15 @@ pub(crate) fn decrypt_secret(
     key.decrypt(encrypted).map_err(|_| ApiError::internal())
 }
 
+/// Changes with every change of the connection's provider or address, also back to an old one.
+pub(crate) fn destination_revision(db: &Connection, connection: i64) -> ApiResult<String> {
+    Ok(db.query_row(
+        "SELECT revision FROM FW_AiDestination WHERE connection_id=?",
+        [connection],
+        |row| row.get(0),
+    )?)
+}
+
 pub(crate) fn consented(db: &Connection, account: i64, connection: i64) -> ApiResult<bool> {
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM FW_AiConsent WHERE account_id=?1 AND connection_id=?2)",

@@ -166,7 +166,8 @@ async fn an_upgraded_1_1_1_database_gets_the_chat_tables() {
     )
     .unwrap();
     db.execute_batch("DROP TABLE FW_AiUsageDay; DROP TABLE FW_AiProposalChat; DROP TABLE FW_AiMessage;
-        DROP TABLE FW_AiRun; DROP TABLE FW_AiConversation; DROP TABLE FW_AiConsent; DROP TABLE FW_AiConnection;
+        DROP TABLE FW_AiRun; DROP TABLE FW_AiConversation; DROP TABLE FW_AiConsent; DROP TABLE FW_AiDestination;
+        DROP TABLE FW_AiConnection;
         DROP TABLE FW_AiChatSettings;")
         .unwrap();
     drop(db);

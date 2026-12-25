@@ -30,6 +30,29 @@ CREATE TABLE IF NOT EXISTS FW_AiConsent (
     PRIMARY KEY (account_id, connection_id)
 ) STRICT;
 
+-- One opaque value per provider and address a connection has had, so a data notice is accepted
+-- only for the destination it showed. The triggers also see writes by an older server.
+CREATE TABLE IF NOT EXISTS FW_AiDestination (
+    connection_id INTEGER PRIMARY KEY REFERENCES FW_AiConnection(id) ON DELETE CASCADE,
+    revision TEXT NOT NULL
+) STRICT;
+
+CREATE TRIGGER IF NOT EXISTS FW_AiDestination_new
+AFTER INSERT ON FW_AiConnection
+BEGIN
+    INSERT OR REPLACE INTO FW_AiDestination VALUES(NEW.id, lower(hex(randomblob(16))));
+END;
+
+CREATE TRIGGER IF NOT EXISTS FW_AiDestination_moved
+AFTER UPDATE OF provider, base_url ON FW_AiConnection
+WHEN OLD.provider IS NOT NEW.provider OR OLD.base_url IS NOT NEW.base_url
+BEGIN
+    INSERT OR REPLACE INTO FW_AiDestination VALUES(NEW.id, lower(hex(randomblob(16))));
+END;
+
+INSERT OR IGNORE INTO FW_AiDestination
+SELECT id, lower(hex(randomblob(16))) FROM FW_AiConnection;
+
 CREATE TABLE IF NOT EXISTS FW_AiConversation (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     account_id INTEGER NOT NULL REFERENCES FW_Account(id) ON DELETE CASCADE,
