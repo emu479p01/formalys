@@ -13,6 +13,7 @@ import { mountMailSection } from './mail.js';
 import { mountDataSection } from './data.js';
 import { mountApplicationsSection } from './applications.js';
 import { mountInstanceSection } from './instance.js';
+import { mountBackupsSection } from './backups.js';
 import { mountUpdatesSection } from './updates.js';
 import { mountAiSettingsSection } from './ai.js';
 import { mountMyAccountView } from './account.js';
@@ -27,6 +28,7 @@ const ALL_SECTIONS = [
   { id: 'data', href: '/settings/data', labelKey: 'ui.settings.tabData', mount: mountDataSection, masterAdminOnly: true },
   { id: 'applications', href: '/settings/applications', labelKey: 'ui.settings.tabApplications', mount: mountApplicationsSection },
   { id: 'instance', href: '/settings/instance', labelKey: 'ui.settings.tabInstance', mount: mountInstanceSection },
+  { id: 'backups', href: '/settings/backups', labelKey: 'ui.settings.tabBackups', mount: mountBackupsSection, masterAdminOnly: true },
   { id: 'updates', href: '/settings/updates', labelKey: 'ui.settings.tabUpdates', mount: mountUpdatesSection },
   { id: 'ai', href: '/settings/ai', labelKey: 'ui.settings.tabAi', mount: mountAiSettingsSection, masterAdminOnly: true },
 ];

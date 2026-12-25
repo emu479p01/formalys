@@ -112,6 +112,8 @@ or sign in directly with the provisioned owner password.
 
 ## Back up and recover
 
+For browser backups, same-instance restore and what a backup holds, see [Backups and restore](../../docs/backups.md).
+
 Stop the service before using a one-off maintenance command against the
 same volume. `backup` prints a line `backup: PATH`. `BACKUP_NAME` is the last
 part of that path.
@@ -127,6 +129,15 @@ docker compose up -d --wait
 `recover` writes a checked copy inside the volume and leaves the live
 database unchanged.
 
+A backup set holds the database, configuration, attachments (`files/`),
+archived documents (`archive/`) and installed fonts (`fonts/`), and never a key
+or the Google Fonts API key. Its `manifest.json` names the
+keys it needs: `key_id` and `field_key_id` (the key for encrypted fields,
+`null` when the instance has none). Sets made by 1.2 or earlier are format 1:
+they are still read, but they do not include the archive or fonts, and the
+commands warn when the database lists archived documents or installed fonts. Make a new backup on the source
+instance in that case.
+
 To move a backup off the volume, archive it from the stopped instance. The
 archive keeps the private permissions. Keep it private.
 
@@ -137,7 +148,9 @@ docker compose stop formalys
 docker compose up -d --wait
 ```
 
-The encryption key is exported separately. The container writes it as UID
+The keys are exported separately: `formalys.key` and, when the instance has a
+field key, `formalys.key.fields`. Without them a restore is refused. The
+container writes them as UID
 10001, so the export folder must be writable by that user. Create it once with
 `sudo`:
 
@@ -146,11 +159,11 @@ mkdir -m 700 private-transfer
 sudo chown 10001:10001 private-transfer
 docker compose run --rm --no-deps -v "$PWD/private-transfer:/transfer" formalys \
   key-export --file /transfer/formalys.key
-sudo chown "$USER" private-transfer/formalys.key
+sudo sh -c 'chown "$SUDO_USER" private-transfer/formalys.key*'
 ```
 
-Move `formalys-backup.tar` and `private-transfer/formalys.key` to the new
-machine separately.
+Move `formalys-backup.tar` and the `private-transfer/formalys.key*` files to the
+new machine separately.
 
 To restore on a different machine, use a new project and volume:
 
@@ -160,8 +173,9 @@ To restore on a different machine, use a new project and volume:
    setup code unset.
 2. Build the image with `docker compose build`.
 3. Unpack the backup with `tar -xpf`, keeping its permissions, into
-   `private-backups/`. Place the key in `private-transfer/formalys.key` and set
-   `chmod 600` on it.
+   `private-backups/`. Place the key files in `private-transfer/`
+   (`formalys.key`, and `formalys.key.fields` if there is one) and set
+   `chmod 600` on them.
 4. The container runs as UID 10001 and must be able to read both folders:
 
 ```bash
@@ -175,9 +189,11 @@ docker compose run --rm --no-deps -v "$PWD/private-backups:/backups:ro" formalys
 docker compose up -d --wait
 ```
 
-`key-import` prints the key ID. Compare it with the `key_id` in
-`private-backups/BACKUP_NAME/manifest.json`, and do not start the restore if
-they differ. Only the key ID is printed, never the key.
+`key-import` takes `formalys.key.fields` when it is beside `formalys.key`, and
+prints the key IDs. Compare them with `key_id` and `field_key_id` in
+`private-backups/BACKUP_NAME/manifest.json`. Only IDs are printed, never a key.
+`restore` refuses a wrong or missing key before it creates anything; run
+`key-import` again with the right files.
 
 At cutover, stop the source before serving users on the destination and
 point the origin hostname at the destination. Trust the new public CA,

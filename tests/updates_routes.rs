@@ -590,3 +590,189 @@ async fn a_missing_host_grant_is_told_to_the_owner_only() {
     unsafe { std::env::remove_var("FORMALYS_UPDATE_SOCKET") };
     fs::remove_dir_all(fixture.dir).unwrap();
 }
+
+const SET: &str = "formalys-20261224T010203Z";
+
+/// A runner that records the restore calls it is given.
+fn restore_runner(
+    dir: &Path,
+    features: Option<Value>,
+    granted: bool,
+) -> (PathBuf, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
+    let sock = dir.join("update.sock");
+    let _ = fs::remove_file(&sock);
+    let listener = UnixListener::bind(&sock).unwrap();
+    fs::set_permissions(&sock, fs::Permissions::from_mode(0o600)).unwrap();
+    let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = calls.clone();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            let req: Value = serde_json::from_str(line.trim()).unwrap();
+            let mut result = json!({"id": req["id"], "op": req["op"], "state": "queued"});
+            if req["op"] == "status" {
+                result = json!({"job": null});
+                if let Some(features) = &features {
+                    result["features"] = features.clone();
+                }
+            } else {
+                seen.lock().unwrap().push(req.clone());
+            }
+            let reply = if granted {
+                json!({"v":1,"id":req["id"],"ok":true,"result":result,"error":null})
+            } else {
+                json!({"v":1,"id":req["id"],"ok":false,"result":null,
+                    "error":{"code":"forbidden"}})
+            };
+            let mut stream = reader.into_inner();
+            stream.write_all(format!("{reply}\n").as_bytes()).await.ok();
+        }
+    });
+    (sock, calls)
+}
+
+async fn restore(
+    fixture: &Fixture,
+    token: Option<&str>,
+    name: &str,
+    payload: &str,
+    id: &str,
+) -> (StatusCode, Value) {
+    send(
+        &fixture.app,
+        request(
+            "POST",
+            &format!("/api/system/backups/{name}/restore"),
+            token,
+            Body::from(payload.to_owned()),
+            &[
+                ("content-type", "application/json"),
+                ("x-formalys-update-id", id),
+            ],
+        ),
+    )
+    .await
+}
+
+fn restore_audit(fixture: &Fixture) -> Vec<String> {
+    let db = rusqlite::Connection::open(fixture.dir.join("web.db")).unwrap();
+    let mut query = db
+        .prepare("SELECT outcome FROM FW_AuthAudit WHERE operation='backup.restore' ORDER BY id")
+        .unwrap();
+    query
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_owner_starts_a_restore_and_it_is_audited() {
+    let _guard = env_lock().lock().await;
+    let fixture = fixture();
+    let (sock, calls) = restore_runner(&fixture.dir, Some(json!(["restore"])), true);
+    unsafe { std::env::set_var("FORMALYS_UPDATE_SOCKET", &sock) };
+    let owner = Some(fixture.owner_token.as_str());
+    let id = update_id();
+    for name in [SET.to_owned(), format!("{SET}-2")] {
+        let (status, body) = restore(&fixture, owner, &name, r#"{"confirm":"test"}"#, &id).await;
+        assert_eq!(status, 202, "{body}");
+        assert_eq!(body["op"], "restore");
+    }
+    let calls = calls.lock().unwrap().clone();
+    assert_eq!(calls[0]["args"], json!({"name": SET, "confirm": true}));
+    assert_eq!(calls[0]["id"], id);
+    assert_eq!(calls[0]["actor"], json!({"account_id": 1}));
+    assert_eq!(restore_audit(&fixture), ["success", "success"]);
+    unsafe { std::env::remove_var("FORMALYS_UPDATE_SOCKET") };
+    fs::remove_dir_all(fixture.dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_restore_is_refused_before_the_runner_hears_of_it() {
+    let _guard = env_lock().lock().await;
+    let fixture = fixture();
+    let (sock, calls) = restore_runner(&fixture.dir, Some(json!(["restore"])), true);
+    unsafe { std::env::set_var("FORMALYS_UPDATE_SOCKET", &sock) };
+    let owner = Some(fixture.owner_token.as_str());
+    let good = r#"{"confirm":"test"}"#;
+    let id = update_id();
+
+    let (status, _) = restore(&fixture, None, SET, good, &id).await;
+    assert_eq!(status, 401);
+    let other = Some(fixture.other_token.as_str());
+    let (status, _) = restore(&fixture, other, SET, good, &id).await;
+    assert_eq!(status, 403);
+
+    for name in [
+        "%2e%2e",
+        "..%2Fformalys-20261224T010203Z",
+        "formalys-20261224T010203Z%2F..",
+        "formalys-20261224T010203Z-",
+        "formalys-20261224T010203Z-1-2",
+        "formalys-2026122xT010203Z",
+        "recovered",
+    ] {
+        let (status, body) = restore(&fixture, owner, name, good, &id).await;
+        assert_eq!(status, 404, "{name} {body}");
+    }
+    for (payload, code) in [
+        (r#"{"confirm":"other"}"#, "confirm_mismatch"),
+        (r#"{"confirm":true}"#, "bad_request"),
+        (r#"{}"#, "bad_request"),
+        (r#"{"confirm":"test","name":"x"}"#, "bad_request"),
+    ] {
+        let (status, body) = restore(&fixture, owner, SET, payload, &id).await;
+        assert_eq!((status.as_u16(), body["code"].as_str()), (400, Some(code)));
+    }
+    let (status, _) = restore(&fixture, owner, SET, good, "not-an-id").await;
+    assert_eq!(status, 400);
+
+    // A sign-in that is no longer fresh.
+    let db = rusqlite::Connection::open(fixture.dir.join("web.db")).unwrap();
+    db.execute(
+        "UPDATE FW_Session SET signed_in_at = signed_in_at - 3600",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    let (status, body) = restore(&fixture, owner, SET, good, &id).await;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(body["code"], "reauth_required");
+    assert_eq!(restore_audit(&fixture).last().unwrap(), "denied");
+
+    assert!(calls.lock().unwrap().is_empty());
+    unsafe { std::env::remove_var("FORMALYS_UPDATE_SOCKET") };
+    fs::remove_dir_all(fixture.dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_restore_says_why_the_runner_cannot_do_it() {
+    let _guard = env_lock().lock().await;
+    let fixture = fixture();
+    let owner = Some(fixture.owner_token.as_str());
+    let good = r#"{"confirm":"test"}"#;
+    unsafe { std::env::remove_var("FORMALYS_UPDATE_SOCKET") };
+    let (status, body) = restore(&fixture, owner, SET, good, &update_id()).await;
+    assert_eq!(
+        (status.as_u16(), body["code"].as_str()),
+        (409, Some("runner_missing"))
+    );
+
+    for (features, granted, code) in [
+        (None, true, "runner_old"),
+        (Some(json!([])), true, "runner_old"),
+        (Some(json!(["restore"])), false, "not_granted"),
+    ] {
+        let (sock, calls) = restore_runner(&fixture.dir, features, granted);
+        unsafe { std::env::set_var("FORMALYS_UPDATE_SOCKET", &sock) };
+        let (status, body) = restore(&fixture, owner, SET, good, &update_id()).await;
+        assert_eq!((status.as_u16(), body["code"].as_str()), (409, Some(code)));
+        assert!(calls.lock().unwrap().is_empty());
+    }
+    assert_eq!(restore_audit(&fixture), ["failed"; 4]);
+    unsafe { std::env::remove_var("FORMALYS_UPDATE_SOCKET") };
+    fs::remove_dir_all(fixture.dir).unwrap();
+}

@@ -13,12 +13,14 @@ mod actions;
 pub(crate) mod ai;
 pub(crate) mod ai_chat;
 mod auth;
+mod backups;
 mod data;
 mod designer;
 mod exchange;
 mod integrations;
 mod output;
 mod packages;
+mod sysinfo;
 mod system;
 mod ui;
 mod updates;
@@ -38,12 +40,14 @@ pub fn all(state: AppState) -> Router<AppState> {
             )),
         )
         .merge(auth::router())
+        .merge(backups::router())
         .merge(data::router())
         .merge(designer::router())
         .merge(exchange::router())
         .merge(integrations::router())
         .merge(output::router())
         .merge(packages::router())
+        .merge(sysinfo::router())
         .merge(system::router())
         .merge(ui::router())
         .merge(updates::router())
