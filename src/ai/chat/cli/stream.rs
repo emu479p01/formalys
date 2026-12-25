@@ -1,6 +1,7 @@
 //! Reads the `stream-json` output of `claude -p`: text as it arrives, then one final result.
 use crate::ai::chat::connector::{Failure, Usage};
 use serde_json::Value;
+use std::collections::HashSet;
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Event {
@@ -10,13 +11,18 @@ pub(crate) enum Event {
     Finished(Result<Usage, Failure>),
 }
 
-/// Keeps the state that tells streamed text from the same text repeated in a full message.
+/// Keeps the state that tells streamed text from the same text repeated in a full message, and
+/// what the run's model calls have used.
 #[derive(Default)]
 pub(crate) struct Parser {
     streamed: bool,
-    /// Tokens of the finished model calls, and of the call that is streaming.
+    /// Tokens of the finished model calls, and of the call that is running.
     done: Usage,
     current: Usage,
+    current_id: Option<String>,
+    /// Model calls seen, by message id, so one that arrives both ways counts once.
+    ids: HashSet<String>,
+    calls: u32,
 }
 
 impl Parser {
@@ -27,24 +33,51 @@ impl Parser {
         };
         match value["type"].as_str() {
             Some("stream_event") => self.delta(&value["event"]),
-            Some("assistant") if !self.streamed => blocks(&value["message"]["content"]),
-            Some("result") => vec![Event::Finished(finish(&value))],
+            Some("assistant") => self.message(&value["message"]),
+            Some("result") => self.result(&value),
             _ => Vec::new(),
         }
+    }
+
+    /// The model calls the run has made so far.
+    pub(crate) fn calls(&self) -> u32 {
+        self.calls
+    }
+
+    fn begin(&mut self, message: &Value) {
+        self.done = self.total();
+        self.current = usage(&message["usage"]);
+        self.current_id = message["id"].as_str().map(str::to_string);
+        self.ids.extend(self.current_id.clone());
+        self.calls += 1;
+    }
+
+    /// A full message: the only sign of a call when nothing is streamed.
+    fn message(&mut self, message: &Value) -> Vec<Event> {
+        let mut events = if self.streamed {
+            Vec::new()
+        } else {
+            blocks(&message["content"])
+        };
+        match message["id"].as_str() {
+            Some(id) if !self.ids.contains(id) => self.begin(message),
+            Some(id) if self.current_id.as_deref() == Some(id) => {
+                self.current = larger(self.current, usage(&message["usage"]));
+            }
+            _ => return events,
+        }
+        events.extend(self.spent());
+        events
     }
 
     fn delta(&mut self, event: &Value) -> Vec<Event> {
         match event["type"].as_str() {
             Some("message_start") => {
-                self.done.input_tokens += self.current.input_tokens;
-                self.done.output_tokens += self.current.output_tokens;
-                self.current = usage(&event["message"]["usage"]);
+                self.begin(&event["message"]);
                 return self.spent();
             }
             Some("message_delta") => {
-                let delta = usage(&event["usage"]);
-                self.current.input_tokens = self.current.input_tokens.max(delta.input_tokens);
-                self.current.output_tokens = self.current.output_tokens.max(delta.output_tokens);
+                self.current = larger(self.current, usage(&event["usage"]));
                 return self.spent();
             }
             _ => {}
@@ -62,14 +95,44 @@ impl Parser {
             _ => Vec::new(),
         }
     }
-}
 
-impl Parser {
-    fn spent(&self) -> Vec<Event> {
-        vec![Event::Spent(Usage {
+    /// The final total where the CLI gives one; what was seen fills in for what is missing.
+    fn result(&mut self, value: &Value) -> Vec<Event> {
+        let total = larger(usage(&value["usage"]), self.total());
+        let failed = value["is_error"].as_bool().unwrap_or(false)
+            || value["subtype"] != "success"
+            || value["stop_reason"] == "refusal";
+        if !failed {
+            return vec![Event::Finished(Ok(total))];
+        }
+        let mut events = Vec::new();
+        if total != Usage::default() {
+            events.push(Event::Spent(total));
+        }
+        events.push(Event::Finished(Err(failure(value))));
+        events
+    }
+
+    fn total(&self) -> Usage {
+        Usage {
             input_tokens: self.done.input_tokens + self.current.input_tokens,
             output_tokens: self.done.output_tokens + self.current.output_tokens,
-        })]
+        }
+    }
+
+    fn spent(&self) -> Vec<Event> {
+        let total = self.total();
+        if total == Usage::default() {
+            return Vec::new();
+        }
+        vec![Event::Spent(total)]
+    }
+}
+
+fn larger(left: Usage, right: Usage) -> Usage {
+    Usage {
+        input_tokens: left.input_tokens.max(right.input_tokens),
+        output_tokens: left.output_tokens.max(right.output_tokens),
     }
 }
 
@@ -98,16 +161,6 @@ fn blocks(content: &Value) -> Vec<Event> {
         .filter(|text| !text.is_empty())
         .map(|text| Event::Text(text.to_string()))
         .collect()
-}
-
-fn finish(value: &Value) -> Result<Usage, Failure> {
-    let failed = value["is_error"].as_bool().unwrap_or(false)
-        || value["subtype"] != "success"
-        || value["stop_reason"] == "refusal";
-    if failed {
-        return Err(failure(value));
-    }
-    Ok(usage(&value["usage"]))
 }
 
 /// Maps the CLI's own error fields to a code. The message text is never kept.

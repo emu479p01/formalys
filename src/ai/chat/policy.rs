@@ -281,19 +281,21 @@ pub(crate) fn changed(db: &Connection, scope: &Scope) -> ApiResult<bool> {
 }
 
 /// The tokens the person and the connection can still spend today, the smaller of the two, or
-/// the reason no tokens are left. Live runs count, used or held, until their totals are written.
+/// the reason no tokens are left. Live runs count, used or held, until their totals are written; the hold of the run
+/// `own` does not count against it.
 pub(crate) fn room(
     state: &AppState,
     db: &Connection,
     account: i64,
     connection_id: i64,
+    own: Option<i64>,
 ) -> ApiResult<Result<i64, &'static str>> {
     let Some(connection) = store::connection(db, connection_id)? else {
         return Ok(Err("connection_disabled"));
     };
     let day = store::day(now());
     let (_, input, output) = store::usage_person(db, &day, account, connection_id)?;
-    let live = runs::store_for(&state.instance.state_dir).pending_on(connection_id);
+    let live = runs::store_for(&state.instance.state_dir).pending_on(connection_id, own);
     let person_live: i64 = live
         .iter()
         .filter(|(owner, _)| *owner == account)
@@ -314,8 +316,9 @@ pub(crate) fn budget(
     account: i64,
     connection_id: i64,
     next: i64,
+    own: Option<i64>,
 ) -> ApiResult<Option<&'static str>> {
-    match room(state, db, account, connection_id)? {
+    match room(state, db, account, connection_id, own)? {
         Err(reason) => Ok(Some(reason)),
         Ok(left) if left <= next => Ok(Some("limit_tokens")),
         Ok(_) => Ok(None),

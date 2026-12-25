@@ -299,7 +299,12 @@ async fn reported_usage_replaces_the_reservation_while_a_run_is_live() {
     assert_eq!(reason(&site, run).await, "stopped_by_user");
     assert_eq!(usage(&site, run), (50000, 2));
 
-    let run = send(&site, conversation, "[spent:200000][hold]").await;
+    site.db()
+        .execute("UPDATE FW_AiConnection SET daily_tokens_total=120000", [])
+        .unwrap();
+    // A new conversation: the fake reads the first tag of a history's user turns.
+    let fresh = assistant(&site, MEMBER, connection).await;
+    let run = send(&site, fresh, "[spent:200000][hold]").await;
     assert_eq!(reason(&site, run).await, "limit_tokens");
 }
 

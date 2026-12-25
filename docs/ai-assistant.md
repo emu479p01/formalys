@@ -42,7 +42,11 @@ New fields added later stay closed until the Master Admin opens them. Encrypted 
 
 Effective access is always the intersection of your own permissions on the app and data and what the Master Admin opened in **Settings → AI data access**. This applies to the Master Admin as well. The server checks rights and policy again on every tool call.
 
-Losing **Open**, turning off the app's AI data access, or disabling the connection ends a live run on the next call and hides the conversation.
+Losing **Open**, turning off the app's AI data access, or disabling the connection ends a live run and hides the conversation.
+
+A run also ends when what the assistant may use in the app changes while it is running: tables, **Read**, **Create** or **Edit**, open fields, or your row limits, whether they become narrower or wider. Later messages in the same conversation send the AI only what you wrote in the earlier turns made under the old access, not the assistant's answers or what it looked up. You still see the whole conversation.
+
+The server checks your rights as the last step before it sends anything to the AI, including a tool result. Nothing is sent after a check that already sees the revocation; data already sent cannot be recalled.
 
 ## Confirm a record change
 

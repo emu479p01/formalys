@@ -6,7 +6,10 @@ use super::{
     proxy,
 };
 use crate::ai::{
-    chat::connector::{Cancel, Host},
+    chat::{
+        connector::{Cancel, Host},
+        harness::MAX_TOOL_CALLS,
+    },
     mcp,
 };
 use serde_json::{Value, json};
@@ -17,7 +20,7 @@ use std::{
     process::{Child, ExitStatus},
     sync::{
         Arc, Mutex, MutexGuard,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -51,6 +54,9 @@ pub(crate) struct Gate {
     /// The run's process group leader while it is unreaped. Signals go to the group only through here.
     leader: Mutex<Option<i32>>,
     boundary: AtomicBool,
+    /// The run reached its limit of model or tool calls.
+    limit: AtomicBool,
+    tool_calls: AtomicU32,
     /// The one closed flag: set when the run ends. Admission, dispatch and tool calls all check it.
     stopped: AtomicBool,
     next_id: AtomicU64,
@@ -86,6 +92,8 @@ impl Gate {
             tools,
             leader: Mutex::new(None),
             boundary: AtomicBool::new(false),
+            limit: AtomicBool::new(false),
+            tool_calls: AtomicU32::new(0),
             stopped: AtomicBool::new(false),
             next_id: AtomicU64::new(0),
             sockets: Mutex::new(HashMap::new()),
@@ -114,6 +122,17 @@ impl Gate {
     /// A call or connection left the boundary: the run ends now. The gate closes at once, then the group goes.
     pub(crate) fn end_as_boundary(&self) {
         self.boundary.store(true, Ordering::SeqCst);
+        self.close();
+        self.kill_group();
+    }
+
+    pub(crate) fn limit(&self) -> bool {
+        self.limit.load(Ordering::SeqCst)
+    }
+
+    /// The run used up its model or tool calls: it ends as a boundary violation does.
+    pub(crate) fn end_at_limit(&self) {
+        self.limit.store(true, Ordering::SeqCst);
         self.close();
         self.kill_group();
     }
@@ -268,6 +287,10 @@ impl Gate {
         if !self.spend(tool, &arguments) {
             self.end_as_boundary();
             return mcp::error(id, -32001, "Not approved");
+        }
+        if self.tool_calls.fetch_add(1, Ordering::SeqCst) >= MAX_TOOL_CALLS {
+            self.end_at_limit();
+            return mcp::error(id, -32000, "Run closed");
         }
         match self.host.tool(tool, arguments) {
             Ok((payload, is_error)) => mcp::tool_result(id, payload, is_error),

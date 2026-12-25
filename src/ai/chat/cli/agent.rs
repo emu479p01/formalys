@@ -7,7 +7,10 @@ use super::{
     status::{Binary, MEMORY_LIMIT_BYTES},
     stream::{Event, Parser},
 };
-use crate::ai::chat::connector::{Agent, Cancel, Failure, Host, Message, Turn, Usage};
+use crate::ai::chat::{
+    connector::{Agent, Cancel, Failure, Host, Message, Turn, Usage},
+    harness::MAX_MODEL_CALLS,
+};
 use std::{
     ffi::CString,
     fs::{self, DirBuilder, File},
@@ -131,6 +134,9 @@ impl Claude {
         if gate.boundary() {
             return Err(Failure::Boundary);
         }
+        if gate.limit() {
+            return Err(Failure::Limit);
+        }
         if cancel.cancelled() {
             return Err(Failure::Cancelled);
         }
@@ -216,6 +222,11 @@ fn read_output(mut reader: BufReader<impl io::Read>, gate: &Gate, host: &dyn Hos
                 Event::Spent(usage) => host.spent(usage),
                 Event::Finished(result) => output.finished = Some(result),
             }
+        }
+        // The call over the limit has been asked for already: it is stopped as it starts.
+        if parser.calls() > MAX_MODEL_CALLS {
+            gate.end_at_limit();
+            break;
         }
         if output.finished.is_some() {
             // The final result is in: admission closes now, before the program's grace period.

@@ -66,6 +66,10 @@ struct Progress {
     ended_at: Option<Instant>,
     released: bool,
     charged: bool,
+    /// The end could not be written yet; the run is kept until it is.
+    unwritten: bool,
+    /// Tokens a CLI has reported for the turn that is running.
+    observed: i64,
     input: i64,
     output: i64,
     /// Tokens held for the model call in progress, counted against the daily budget.
@@ -219,14 +223,9 @@ impl Live {
         first
     }
 
-    /// Frees the slot without publishing an end, after a finish that could not be written. The
-    /// row keeps its status until the next startup recovers it.
-    pub(crate) fn abandon(&self) {
-        let mut progress = locked(&self.progress);
-        progress.released = true;
-        progress.ended_at = Some(Instant::now());
-        drop(progress);
-        self.cancel.cancel();
+    /// Keeps the run in memory until its end has been written to the database.
+    pub(crate) fn keep_unwritten(&self) {
+        locked(&self.progress).unwritten = true;
     }
 
     /// Frees the slot. Called once, after the driver has finished every write.
@@ -241,6 +240,7 @@ impl Live {
     /// Marks the run's totals as written to the database. Returns false when already marked.
     pub(crate) fn mark_charged(&self) -> bool {
         let mut progress = locked(&self.progress);
+        progress.unwritten = false;
         !std::mem::replace(&mut progress.charged, true)
     }
 
@@ -253,12 +253,19 @@ impl Live {
     pub(crate) fn settle(&self, input: u64, output: u64) {
         let mut progress = locked(&self.progress);
         progress.reserved = 0;
+        progress.observed = 0;
         progress.input = progress
             .input
             .saturating_add(i64::try_from(input).unwrap_or(i64::MAX));
         progress.output = progress
             .output
             .saturating_add(i64::try_from(output).unwrap_or(i64::MAX));
+    }
+
+    /// What the running turn has used so far. It stands for the hold from then on.
+    pub(crate) fn observe(&self, input: u64, output: u64) {
+        locked(&self.progress).observed =
+            i64::try_from(input.saturating_add(output)).unwrap_or(i64::MAX);
     }
 
     pub(crate) fn usage(&self) -> (i64, i64) {
@@ -269,13 +276,27 @@ impl Live {
     /// Tokens this run still counts against the daily budget: used or held, until written.
     pub(crate) fn pending_tokens(&self) -> i64 {
         let progress = locked(&self.progress);
+        let running = match progress.observed {
+            0 => progress.reserved,
+            observed => observed,
+        };
+        Self::unposted(&progress, running)
+    }
+
+    /// Tokens used and not written yet, without the hold: what a run counts against itself.
+    pub(crate) fn spent_tokens(&self) -> i64 {
+        let progress = locked(&self.progress);
+        Self::unposted(&progress, progress.observed)
+    }
+
+    fn unposted(progress: &Progress, running: i64) -> i64 {
         if progress.charged {
             0
         } else {
             progress
                 .input
                 .saturating_add(progress.output)
-                .saturating_add(progress.reserved)
+                .saturating_add(running)
         }
     }
 
@@ -303,6 +324,7 @@ impl Live {
     fn stale(&self, now: Instant) -> bool {
         let progress = locked(&self.progress);
         progress.released
+            && !progress.unwritten
             && progress
                 .ended_at
                 .is_some_and(|at| now.duration_since(at) > KEEP_ENDED)
@@ -383,11 +405,20 @@ impl Runs {
             .find(|live| live.scope.conversation == conversation)
     }
 
-    /// The account and the tokens each live run on this connection still counts.
-    pub(crate) fn pending_on(&self, connection: i64) -> Vec<(i64, i64)> {
-        self.for_connection(connection)
-            .iter()
-            .map(|live| (live.scope.account, live.pending_tokens()))
+    /// The account and the tokens each run on this connection still counts, an ended one whose
+    /// totals are not written too. For the run `own`, only what it has used.
+    pub(crate) fn pending_on(&self, connection: i64, own: Option<i64>) -> Vec<(i64, i64)> {
+        locked(&self.live)
+            .values()
+            .filter(|live| live.scope.connection == connection)
+            .map(|live| {
+                let tokens = if own == Some(live.id) {
+                    live.spent_tokens()
+                } else {
+                    live.pending_tokens()
+                };
+                (live.scope.account, tokens)
+            })
             .collect()
     }
 
