@@ -5,6 +5,8 @@ use serde_json::Value;
 #[derive(Debug, PartialEq)]
 pub(crate) enum Event {
     Text(String),
+    /// The tokens of the run so far, for a run that ends without a result.
+    Spent(Usage),
     Finished(Result<Usage, Failure>),
 }
 
@@ -12,6 +14,9 @@ pub(crate) enum Event {
 #[derive(Default)]
 pub(crate) struct Parser {
     streamed: bool,
+    /// Tokens of the finished model calls, and of the call that is streaming.
+    done: Usage,
+    current: Usage,
 }
 
 impl Parser {
@@ -29,6 +34,21 @@ impl Parser {
     }
 
     fn delta(&mut self, event: &Value) -> Vec<Event> {
+        match event["type"].as_str() {
+            Some("message_start") => {
+                self.done.input_tokens += self.current.input_tokens;
+                self.done.output_tokens += self.current.output_tokens;
+                self.current = usage(&event["message"]["usage"]);
+                return self.spent();
+            }
+            Some("message_delta") => {
+                let delta = usage(&event["usage"]);
+                self.current.input_tokens = self.current.input_tokens.max(delta.input_tokens);
+                self.current.output_tokens = self.current.output_tokens.max(delta.output_tokens);
+                return self.spent();
+            }
+            _ => {}
+        }
         let delta = &event["delta"];
         match (
             event["type"].as_str(),
@@ -41,6 +61,30 @@ impl Parser {
             }
             _ => Vec::new(),
         }
+    }
+}
+
+impl Parser {
+    fn spent(&self) -> Vec<Event> {
+        vec![Event::Spent(Usage {
+            input_tokens: self.done.input_tokens + self.current.input_tokens,
+            output_tokens: self.done.output_tokens + self.current.output_tokens,
+        })]
+    }
+}
+
+/// Input includes the tokens written to and read from the cache.
+fn usage(value: &Value) -> Usage {
+    Usage {
+        input_tokens: [
+            "input_tokens",
+            "cache_creation_input_tokens",
+            "cache_read_input_tokens",
+        ]
+        .iter()
+        .filter_map(|key| value[*key].as_u64())
+        .sum(),
+        output_tokens: value["output_tokens"].as_u64().unwrap_or(0),
     }
 }
 
@@ -63,11 +107,7 @@ fn finish(value: &Value) -> Result<Usage, Failure> {
     if failed {
         return Err(failure(value));
     }
-    let usage = &value["usage"];
-    Ok(Usage {
-        input_tokens: usage["input_tokens"].as_u64().unwrap_or(0),
-        output_tokens: usage["output_tokens"].as_u64().unwrap_or(0),
-    })
+    Ok(usage(&value["usage"]))
 }
 
 /// Maps the CLI's own error fields to a code. The message text is never kept.
@@ -103,6 +143,34 @@ mod tests {
                 output_tokens: 3
             }))]
         );
+    }
+
+    #[test]
+    fn input_counts_the_cache() {
+        let done = r#"{"type":"result","subtype":"success","is_error":false,"usage":{"input_tokens":7,"cache_creation_input_tokens":100,"cache_read_input_tokens":2000,"output_tokens":3}}"#;
+        assert_eq!(
+            Parser::default().line(done),
+            vec![Event::Finished(Ok(Usage {
+                input_tokens: 2107,
+                output_tokens: 3
+            }))]
+        );
+    }
+
+    #[test]
+    fn adds_up_the_calls_of_a_run_that_has_no_result_yet() {
+        let mut parser = Parser::default();
+        let start = r#"{"type":"stream_event","event":{"type":"message_start","message":{"usage":{"input_tokens":5,"cache_read_input_tokens":20,"output_tokens":1}}}}"#;
+        let delta = r#"{"type":"stream_event","event":{"type":"message_delta","delta":{},"usage":{"output_tokens":9}}}"#;
+        let spent = |input_tokens, output_tokens| {
+            vec![Event::Spent(Usage {
+                input_tokens,
+                output_tokens,
+            })]
+        };
+        assert_eq!(parser.line(start), spent(25, 1));
+        assert_eq!(parser.line(delta), spent(25, 9));
+        assert_eq!(parser.line(start), spent(50, 10));
     }
 
     #[test]

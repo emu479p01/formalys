@@ -1,5 +1,5 @@
 //! One change pipeline: snapshot, baseRevision, validate, diff, confirm, apply.
-use super::schema::{validate_artifact, validate_change_set};
+use super::schema::{explain_change_set, validate_artifact, validate_change_set};
 use super::types::*;
 use super::validate::preview_registry;
 use serde::{Deserialize, Serialize};
@@ -170,6 +170,16 @@ fn without_delete_placement(change_set: &Value) -> Value {
         }
     }
     wire
+}
+
+/// The same checks, with the schema errors narrowed to what a model can correct.
+pub(crate) fn explain_change_set_operations(change_set: &Value) -> Vec<SchemaDiagnostic> {
+    let diagnostics = explain_change_set(&without_delete_placement(change_set));
+    if diagnostics.is_empty() {
+        validate_change_set_operations(change_set)
+    } else {
+        diagnostics
+    }
 }
 
 pub(crate) fn validate_change_set_operations(change_set: &Value) -> Vec<SchemaDiagnostic> {

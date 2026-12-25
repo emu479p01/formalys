@@ -6,3 +6,5 @@ pub(crate) mod bearer;
 pub(crate) mod chat;
 pub(crate) mod mcp;
 pub(crate) mod proposals;
+pub(crate) mod results;
+pub(crate) mod schemas;

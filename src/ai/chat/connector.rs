@@ -106,6 +106,8 @@ pub(crate) trait Host: Send + Sync {
     fn tool(&self, name: &str, arguments: Value) -> Result<(Value, bool), Failure>;
     /// Called once when the run's listener closes. From then on no tool call may run.
     fn close(&self) {}
+    /// The tokens of the run so far. Kept for a run that ends without a result.
+    fn spent(&self, _usage: Usage) {}
 }
 
 /// An AI command-line tool on the server.

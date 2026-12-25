@@ -213,6 +213,7 @@ fn read_output(mut reader: BufReader<impl io::Read>, gate: &Gate, host: &dyn Hos
         for event in parser.line(&line) {
             match event {
                 Event::Text(text) => host.text(&text),
+                Event::Spent(usage) => host.spent(usage),
                 Event::Finished(result) => output.finished = Some(result),
             }
         }
@@ -401,6 +402,8 @@ fn run_env(
             "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
             turn.max_output_tokens.to_string(),
         ),
+        // Tool results stay far below this; a client limit must not replace one with a preview.
+        ("MAX_MCP_OUTPUT_TOKENS", "50000".into()),
         ("HTTPS_PROXY", proxy.clone()),
         ("https_proxy", proxy),
         ("NO_PROXY", "127.0.0.1,localhost".into()),
@@ -468,11 +471,16 @@ mod tests {
     struct Recorder {
         text: Mutex<String>,
         tools: Mutex<Vec<String>>,
+        spent: Mutex<Usage>,
     }
 
     impl Host for Recorder {
         fn text(&self, delta: &str) {
             self.text.lock().unwrap().push_str(delta);
+        }
+
+        fn spent(&self, usage: Usage) {
+            *self.spent.lock().unwrap() = usage;
         }
 
         fn tool(&self, name: &str, _arguments: Value) -> Result<(Value, bool), Failure> {
@@ -561,6 +569,7 @@ case "$mode" in
   unticketed) post /mcp '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_artifacts","arguments":{"app":"x"}}}'; sleep 5; echo "$result" ;;
   hook) post /hook '{"tool_name":"Bash","tool_input":{"command":"ls"}}'; sleep 5; echo "$result" ;;
   hang) sleep 30; echo "$result" ;;
+  spend) echo '{"type":"stream_event","event":{"type":"message_start","message":{"usage":{"input_tokens":5,"cache_read_input_tokens":900,"output_tokens":2}}}}'; sleep 30 ;;
   late) echo "$result"; sleep 1; post /hook '{"tool_name":"mcp__formalys__list_artifacts","tool_input":{"app":"x"}}'; post /mcp '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_artifacts","arguments":{"app":"x"}}}' ;;
   crash) exit 3 ;;
   garbage) echo 'this is not json'; exit 0 ;;
@@ -671,6 +680,21 @@ esac
             &Cancel::default(),
         );
         assert_eq!(outcome, Err(Failure::TimedOut));
+    }
+
+    #[test]
+    fn a_stopped_run_keeps_the_tokens_it_reported() {
+        let fixture = Fixture::new("spend");
+        let host = Arc::new(Recorder::default());
+        let outcome = fixture.run("MODE:spend", 1, host.clone(), &Cancel::default());
+        assert_eq!(outcome, Err(Failure::TimedOut));
+        assert_eq!(
+            *host.spent.lock().unwrap(),
+            Usage {
+                input_tokens: 905,
+                output_tokens: 2
+            }
+        );
     }
 
     #[test]

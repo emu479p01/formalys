@@ -6,6 +6,7 @@ use crate::{
         bearer::{self, Bearer},
         mcp::{self, Tool},
         proposals::{self, Proposal},
+        results, schemas,
         tokens::{self, CreateToken},
     },
     auth::{self, Caller, SessionBinding, client_address::ClientAddress},
@@ -259,13 +260,7 @@ async fn capabilities(
 }
 
 fn schema_for(name: &str) -> Value {
-    static SCHEMAS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
-        serde_json::from_str(include_str!(
-            "../../../tests/parity/reference/inputs/EMU-schema.json"
-        ))
-        .expect("embedded metadata schemas")
-    });
-    SCHEMAS[name].clone()
+    meta::schema_document()[name].clone()
 }
 
 async fn artifact_schema(
@@ -1044,12 +1039,34 @@ pub(crate) fn call_tool(
     db: &Connection,
     token: &Bearer,
     tool: Tool,
+    args: Value,
+) -> ApiResult<(StatusCode, Value)> {
+    let (status, value) = run_tool(state, db, token, tool, args.clone())?;
+    Ok((status, results::fit(tool, &args, value)))
+}
+
+fn run_tool(
+    state: &AppState,
+    db: &Connection,
+    token: &Bearer,
+    tool: Tool,
     mut args: Value,
 ) -> ApiResult<(StatusCode, Value)> {
     let value = match tool {
         Tool::GetCapabilities => capabilities_for(token),
-        Tool::GetArtifactSchema => schema_for("metadataArtifactSchema"),
-        Tool::GetChangeSetSchema => schema_for("metadataChangeSetSchema"),
+        Tool::GetArtifactSchema => {
+            let kind = match args.get("kind") {
+                None | Some(Value::Null) => None,
+                Some(kind) => Some(kind.as_str().unwrap_or_default()),
+            };
+            schemas::artifact(kind).ok_or_else(|| {
+                ApiError::invalid(
+                    "arguments",
+                    "Unknown kind; call get_artifact_schema without kind for the list",
+                )
+            })?
+        }
+        Tool::GetChangeSetSchema => schemas::change_set(),
         Tool::ListArtifacts => {
             if let Some(limit) = args["limit"].as_u64() {
                 args["limit"] = json!(limit.to_string());
@@ -1063,13 +1080,10 @@ pub(crate) fn call_tool(
                 .get_mut("changeSet")
                 .filter(|value| value.is_object())
                 .ok_or_else(|| ApiError::invalid("arguments", "Provide a change set object"))?;
-            return stage(
-                state,
-                db,
-                token,
-                change_set.take(),
-                matches!(tool, Tool::ProposeChangeSet),
-            );
+            let change_set = change_set.take();
+            let persist = matches!(tool, Tool::ProposeChangeSet);
+            let (status, value) = stage(state, db, token, change_set.clone(), persist)?;
+            return Ok((status, explained(&change_set, value)));
         }
         Tool::GetProposalStatus => {
             proposals::enabled(state)?;
@@ -1081,4 +1095,44 @@ pub(crate) fn call_tool(
         }
     };
     Ok((StatusCode::OK, value))
+}
+
+/// The most errors a refused change set reports to a tool.
+const MAX_ERRORS: usize = 10;
+
+/// A refused preview as a tool reports it: a code and short errors by path, taken from what
+/// the preview already shows this caller.
+fn explained(change_set: &Value, value: Value) -> Value {
+    if value["valid"] != false {
+        return value;
+    }
+    let mut errors: Vec<Value> = meta::explain_change_set_operations(change_set)
+        .into_iter()
+        .map(|item| json!({"path":item.path,"message":item.message}))
+        .collect();
+    if errors.is_empty() {
+        for item in value["diagnostics"].as_array().into_iter().flatten() {
+            errors.push(json!({"path":item["path"],"message":item["message"]}));
+        }
+        for item in value["registryErrors"].as_array().into_iter().flatten() {
+            let path = format!("/operations/{}", item["name"].as_str().unwrap_or_default());
+            errors.push(json!({"path":path,"message":item["error"]}));
+        }
+    }
+    errors.truncate(MAX_ERRORS);
+    let text = errors
+        .iter()
+        .map(|item| {
+            format!(
+                "{} {}",
+                item["path"].as_str().unwrap_or_default(),
+                item["message"].as_str().unwrap_or_default()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    json!({
+        "valid": false, "code": "invalid_change_set", "error": text,
+        "baseRevision": value["baseRevision"], "errors": errors,
+    })
 }
