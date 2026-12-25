@@ -784,11 +784,8 @@ def scenario_late_card(page, base_url, state):
     check(status_of(page, 101) == "confirmed", "A late card load cannot overwrite a newer confirm")
 
 
-ONLY = ()
-
-
 def run_races(browser, base_url):
-    for scenario in ONLY or (
+    for scenario in (
         scenario_destination,
         scenario_unavailable,
         scenario_late_policy,
@@ -812,7 +809,7 @@ def run_races(browser, base_url):
         try:
             scenario(page, base_url, state)
         except Exception as error:
-            check(False, f"{scenario.__name__}: {str(error)[:600]}")
+            check(False, f"{scenario.__name__}: {str(error).splitlines()[0]}")
         context.close()
 
 

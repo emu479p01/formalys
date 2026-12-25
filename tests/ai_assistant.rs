@@ -41,7 +41,14 @@ async fn setup() -> (Site, i64) {
 }
 
 async fn consent(site: &Site, person: i64, connection: i64, scope: &str) -> (StatusCode, Value) {
-    accept(site, person, connection, scope, &revision(site, connection).await).await
+    accept(
+        site,
+        person,
+        connection,
+        scope,
+        &revision(site, connection).await,
+    )
+    .await
 }
 
 async fn accept(
@@ -360,7 +367,10 @@ async fn consent_is_only_for_the_destination_the_notice_showed() {
     assert_eq!(shown["destinationHost"], "127.0.0.1", "{shown}");
     assert_eq!(shown["baseUrl"], Value::Null);
     let old = shown["destinationRevision"].clone();
-    assert!(old.as_str().is_some_and(|value| !value.is_empty()), "{shown}");
+    assert!(
+        old.as_str().is_some_and(|value| !value.is_empty()),
+        "{shown}"
+    );
 
     let path = format!("/api/ai/connections/{connection}");
     let patch = |body: Value| site.call_http(OWNER, "PATCH", &path, body);
