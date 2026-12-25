@@ -2,7 +2,9 @@
 
 [Documentation index](README.md)
 
-Describe a change in the chat, compare the proposal and approve it in the same place. Nothing changes until a person approves. The chat works in `DEV` instances only.
+Describe a change in the chat, compare the proposal and approve it in the same place. Nothing changes until a person approves. The Designer chat works in `DEV` instances only.
+
+To ask questions about records or propose record edits in `DEV`, `UAT`, or `PROD`, use the [AI assistant](ai-assistant.md). Designer chat and the record assistant are separate modes and never share a conversation or tools.
 
 ## Contents
 
@@ -18,9 +20,11 @@ Every connection is off until someone turns it on. Creating or changing an organ
 
 | Connection | Who adds it | Who can use it | Where |
 |---|---|---|---|
-| Organization API key: Anthropic, OpenAI, or an address compatible with OpenAI Chat Completions | Master Admin | People with Customize | **Settings → AI chat** |
+| Organization API key: Anthropic, OpenAI, or an address compatible with OpenAI Chat Completions | Master Admin | People with Customize (Designer chat) or Open (record assistant) | **Settings → AI chat** |
 | Personal API key: Anthropic or OpenAI | A person with Customize, up to 5 | That person | **AI Tools** in the account menu |
 | Claude Code on the server | Master Admin | Master Admin | **Settings → AI chat** |
+
+**Settings → AI chat** is reachable by the Master Admin in `DEV`, `UAT`, and `PROD` so connections can be configured for the [AI assistant](ai-assistant.md). Designer chat itself stays `DEV` only.
 
 Keys are stored encrypted. Formalys never shows a saved key again. If you change the provider or the address, enter the key again.
 
@@ -48,7 +52,7 @@ The structure and code of the selected app, and what you type, go to the provide
 | Runs per person and connection, per day | 100 | Owner of the connection |
 | History, counted from the last activity | 30 days | Master Admin |
 
-A daily token limit must be at least 20,000.
+A daily token limit must be at least 20,000. Input tokens include cached tokens (cache creation and cache read) for both API keys and Claude Code, so a daily token limit is reached sooner than in 1.2 and 1.3.
 
 One person can have one active run, and an instance two. A run ends after 5 minutes (10 with Claude Code), 12 calls to the AI or 30 tool calls. Signing out, losing Customize or turning the connection off also ends it.
 
@@ -56,11 +60,15 @@ Deleting a conversation keeps its proposals and the audit record. An account can
 
 ## Use Claude Code on the server
 
-> **Preview in 1.2.0.** A signed-in run has not been repeated since the last changes to the Linux boundary. The connection is off until the Master Admin turns it on. Try it on a test instance first.
+> The connection is off until the Master Admin turns it on. Try it on a test instance first.
 
 The Master Admin can use the unmodified Claude Code command-line tool instead of an API key.
 
-**Requirements:** the Home kit on Linux 6.12 or later, and Claude Code 2.1.295 or later. The Docker image does not contain Claude Code. Codex is not supported yet.
+Since 1.4.0, Claude Code can propose app changes in the Designer chat (in 1.2 and 1.3 proposals failed because the CLI cut the large change-set schema; 1.4.0 splits artifact schemas by kind and keeps tool results under 40 KB). On 2026-12-25, real Claude Code 2.1.358 proposed a table, form, and menu through the chat on 1.4.0 code; it was approved and a record was saved.
+
+**Requirements:** the Home kit on Linux 6.12 or later, and Claude Code 2.1.295 or later. The Docker image does not contain Claude Code. Codex, Antigravity and Grok Build are not supported here yet.
+
+The steps in short are below. For installation, sign-in over SSH and troubleshooting, see [Install an AI tool on the server](ai-server-setup.md).
 
 1. Install Claude Code for the system user that runs Formalys. If it is not on that user's `PATH`, set `FORMALYS_CLAUDE_BIN` to its full path.
 2. Open **Settings → AI chat**. The page lists each check and shows the sign-in command for this instance.
