@@ -1162,6 +1162,11 @@ async fn list_conversations(
                     || policy::connection_open(db, row.connection_id, account, owner)?
                 {
                     data.push(conversation_json(&registry, &row));
+                } else {
+                    // Only enough to find and delete it.
+                    data.push(
+                        json!({"id": row.id, "updatedAt": row.updated_at, "available": false}),
+                    );
                 }
             }
             Ok(Json(

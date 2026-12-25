@@ -317,6 +317,26 @@ async fn a_disabled_connection_hides_a_conversation_its_author_can_still_delete(
     let path = format!("/api/ai/conversations/{conversation}");
     let (status, _) = get(&site, MEMBER, &path).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+    // The author still finds it in the list, with nothing of what was said; also once the
+    // connection is gone.
+    let list = "/api/ai/conversations?app=sales&mode=assistant";
+    for gone in [false, true] {
+        if gone {
+            site.db()
+                .execute_batch("UPDATE FW_AiAssistantConversation SET connection_id=NULL")
+                .unwrap();
+        }
+        let (status, body) = get(&site, MEMBER, list).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let entry = &body["data"][0];
+        assert_eq!(entry["id"], conversation, "{body}");
+        assert_eq!(entry["available"], false, "{body}");
+        assert!(entry["updatedAt"].is_i64(), "{body}");
+        assert_eq!(entry.as_object().unwrap().len(), 3, "{body}");
+    }
+    let (status, body) = get(&site, SECOND, list).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"], json!([]));
     let (status, _) = site.call_http(SECOND, "DELETE", &path, json!({})).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (status, body) = site.call_http(MEMBER, "DELETE", &path, json!({})).await;
@@ -514,7 +534,12 @@ async fn a_lost_right_ends_the_run_and_hides_the_conversation() {
         )
         .await;
         assert!(
-            status == StatusCode::FORBIDDEN || list["data"] == json!([]),
+            status == StatusCode::FORBIDDEN
+                || list["data"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|row| row["available"] == false && row.get("title").is_none()),
             "{change}: {list}"
         );
     }
