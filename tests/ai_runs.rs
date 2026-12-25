@@ -38,12 +38,23 @@ async fn setup(address: &str) -> (Site, i64, i64) {
 }
 
 async fn assistant(site: &Site, person: i64, connection: i64) -> i64 {
+    let (status, list) = site
+        .call_http(person, "GET", "/api/ai/assistant?app=sales", Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let revision = list["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == connection)
+        .unwrap()["destinationRevision"]
+        .clone();
     let (status, body) = site
         .call_http(
             person,
             "POST",
             &format!("/api/ai/connections/{connection}/consent"),
-            json!({"accept":true,"scope":"records"}),
+            json!({"accept":true,"scope":"records","destinationRevision":revision}),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -318,8 +329,12 @@ async fn reported_usage_replaces_the_reservation_while_a_run_is_live() {
 
 #[tokio::test]
 async fn usage_the_provider_reported_is_kept_when_a_run_fails() {
-    for (address, text, expected) in [(FAKE, "[cut]", (7, 3)), (CLI, "[spent:100][die]", (100, 2))]
-    {
+    for (address, text, expected) in [
+        (FAKE, "[cut]", (7, 3)),
+        (CLI, "[spent:100][die]", (100, 2)),
+        (FAKE, "[cut0]", (7, 0)),
+        (FAKE, "[half]", (60, 50)),
+    ] {
         let (site, _, conversation) = setup(address).await;
         let run = send(&site, conversation, text).await;
         stored(&site, run, Duration::from_secs(10)).await;
@@ -354,8 +369,20 @@ async fn an_end_that_cannot_be_written_is_written_later_once() {
         assert!(started.elapsed() < Duration::from_secs(10), "{body}");
     }
     assert_eq!(stored(&site, run, Duration::ZERO).await.0, "running");
+    let ended_by = unix_now(&site);
+    tokio::time::sleep(Duration::from_millis(2100)).await;
     site.db().execute_batch("DROP TRIGGER block_end").unwrap();
     assert_eq!(stored(&site, run, Duration::from_secs(40)).await.0, "done");
+    // The end and the day it is billed to are those of the run, not of the write.
+    let ended_at: i64 = site
+        .db()
+        .query_row(
+            "SELECT ended_at FROM FW_AiAssistantRun WHERE id=?1",
+            [run],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(ended_at <= ended_by, "{ended_at} {ended_by}");
     tokio::time::sleep(Duration::from_secs(3)).await;
     let posted: (i64, i64) = site
         .db()
@@ -367,4 +394,117 @@ async fn an_end_that_cannot_be_written_is_written_later_once() {
         .unwrap();
     assert_eq!(posted, usage(&site, run));
     assert!(posted.0 > 0);
+}
+
+fn unix_now(site: &Site) -> i64 {
+    site.db()
+        .query_row("SELECT unixepoch()", [], |row| row.get(0))
+        .unwrap()
+}
+
+/// Applies operations as one change set through the Designer's routes.
+async fn apply(site: &Site, operations: Value) {
+    let (status, snapshot) = site
+        .call_http(OWNER, "GET", "/api/designer/snapshot", Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{snapshot}");
+    let (status, preview) = site
+        .call_http(
+            OWNER,
+            "POST",
+            "/api/designer/change-sets/validate",
+            json!({"version":1,"baseRevision":snapshot["revision"],"source":"designer",
+                   "operations":operations}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    let (status, body) = site
+        .call_http(
+            OWNER,
+            "POST",
+            "/api/designer/change-sets/apply",
+            json!({"previewId":preview["previewId"],"confirmation":true,"confirmHighRisk":true}),
+        )
+        .await;
+    assert!(status.is_success(), "{status} {body} {preview}");
+}
+
+/// What the model was sent from a conversation's earlier turns.
+async fn replayed(site: &Site, conversation: i64) -> String {
+    let run = send(site, conversation, "[history]").await;
+    assert_eq!(reason(site, run).await, "completed");
+    events(site, run)
+        .await
+        .iter()
+        .filter_map(|event| event["text"].as_str())
+        .collect()
+}
+
+/// The grants are the same afterwards, and what was said before may name what is gone.
+#[tokio::test]
+async fn earlier_turns_are_not_replayed_after_the_metadata_or_a_stale_policy_changed() {
+    let (site, _, conversation) = setup(FAKE).await;
+    let run = send(&site, conversation, "who are our customers?").await;
+    assert_eq!(reason(&site, run).await, "completed");
+    apply(
+        &site,
+        json!([{"op":"upsert","kind":"enum","name":"SALES_Level","artifact":
+            {"kind":"enum","name":"SALES_Level","app":"sales","model":"Custom","layer":"CUS",
+             "values":[{"name":"low","value":0}]}}]),
+    )
+    .await;
+    let sent = replayed(&site, conversation).await;
+    assert!(!sent.contains("Searching"), "{sent}");
+
+    let (site, _, conversation) = setup(FAKE).await;
+    let run = send(&site, conversation, "who are our customers?").await;
+    assert_eq!(reason(&site, run).await, "completed");
+    // As a server that does not move the policy's revision leaves it.
+    site.db()
+        .execute("UPDATE FW_Revision SET revision=revision+1", [])
+        .unwrap();
+    site.open_sales().await;
+    let sent = replayed(&site, conversation).await;
+    assert!(!sent.contains("Searching"), "{sent}");
+}
+
+#[tokio::test]
+async fn an_app_deleted_and_created_again_at_once_takes_its_conversations_with_it() {
+    let (site, connection, _) = setup(FAKE).await;
+    site.db()
+        .execute_batch(&format!(
+            "INSERT INTO FW_AiConversation(account_id,app,connection_id,title,created_at,updated_at)
+             VALUES(2,'stock',{connection},'design',0,0);
+             INSERT INTO FW_AiAssistantConversation(account_id,app,title,created_at,updated_at)
+             VALUES(2,'stock','records',0,0);
+             INSERT INTO FW_AiAssistantRun(conversation_id,account_id,status,started_at)
+             SELECT max(id),2,'done',0 FROM FW_AiAssistantConversation;
+             INSERT INTO FW_AiAssistantRunView SELECT max(id),'x' FROM FW_AiAssistantRun;"
+        ))
+        .unwrap();
+    apply(
+        &site,
+        json!([
+            {"op":"delete","kind":"app","name":"stock"},
+            {"op":"upsert","kind":"app","name":"stock","artifact":
+                {"kind":"app","name":"stock","models":[{"name":"Custom","layer":"CUS"}]}},
+            {"op":"upsert","kind":"table","name":"STOCK_Item","artifact":
+                {"kind":"table","name":"STOCK_Item","app":"stock","model":"Custom","layer":"CUS",
+                 "fields":[{"name":"name","type":"string"}]}},
+        ]),
+    )
+    .await;
+    for (table, left) in [
+        ("FW_AiConversation WHERE app='stock'", 0),
+        ("FW_AiAssistantConversation WHERE app='stock'", 0),
+        ("FW_AiAssistantRun WHERE status='done' AND started_at=0", 0),
+        ("FW_AiAssistantRunView WHERE fingerprint='x'", 0),
+        ("FW_AiAssistantConversation WHERE app='sales'", 1),
+    ] {
+        assert_eq!(
+            site.count(&format!("SELECT count(*) FROM {table}")),
+            left,
+            "{table}"
+        );
+    }
 }

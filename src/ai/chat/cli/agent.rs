@@ -492,6 +492,10 @@ mod tests {
 
         fn spent(&self, usage: Usage) {
             *self.spent.lock().unwrap() = usage;
+            // As when the database writer is busy.
+            if usage.input_tokens == 999 {
+                thread::sleep(Duration::from_secs(3));
+            }
         }
 
         fn tool(&self, name: &str, _arguments: Value) -> Result<(Value, bool), Failure> {
@@ -586,6 +590,8 @@ case "$mode" in
   turns12) for i in $(seq 12); do printf '{"type":"stream_event","event":{"type":"message_start","message":{"id":"m%d"}}}\n{"type":"assistant","message":{"id":"m%d","content":[]}}\n' $i $i; done; echo "$result" ;;
   turns13) for i in $(seq 13); do printf '{"type":"stream_event","event":{"type":"message_start","message":{"id":"m%d"}}}\n' $i; done; sleep 30 ;;
   whole) for i in $(seq 13); do printf '{"type":"assistant","message":{"id":"m%d","content":[]}}\n' $i; done; sleep 30 ;;
+  busy) for i in $(seq 13); do printf '{"type":"stream_event","event":{"type":"message_start","message":{"id":"m%d","usage":{"input_tokens":%d}}}}\n' $i $(( i == 13 ? 999 - 12 : 1 )); done; sleep 1; touch "$(printf '%s' "$input" | sed -n 's/.*MARK:\([^ ]*\).*/\1/p' | head -1)"; sleep 30 ;;
+  linger) echo "$result"; sleep 30 ;;
   crash) exit 3 ;;
   garbage) echo 'this is not json'; exit 0 ;;
   big) yes '{"type":"noise"}' | head -c 5000000; echo "$result" ;;
@@ -718,6 +724,43 @@ esac
             &Cancel::default(),
         );
         assert!(outcome.is_ok(), "{outcome:?}");
+    }
+
+    #[test]
+    fn the_group_dies_at_the_thirteenth_call_before_anything_waits() {
+        let fixture = Fixture::new("busy");
+        let mark = fixture.root.join("still-alive");
+        let outcome = fixture.run(
+            &format!("MODE:busy MARK:{}", mark.display()),
+            20,
+            Arc::new(Recorder::default()),
+            &Cancel::default(),
+        );
+        assert_eq!(outcome, Err(Failure::Limit));
+        assert!(!mark.exists(), "the CLI ran on while the server waited");
+    }
+
+    #[test]
+    fn the_final_usage_reaches_the_host_before_the_program_exits() {
+        let fixture = Fixture::new("linger");
+        let host = Arc::new(Recorder::default());
+        let cancel = Cancel::default();
+        let trigger = cancel.clone();
+        let watched = host.clone();
+        let seen = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(700));
+            let seen = *watched.spent.lock().unwrap();
+            trigger.cancel();
+            seen
+        });
+        let outcome = fixture.run("MODE:linger", 20, host.clone(), &cancel);
+        assert_eq!(outcome, Err(Failure::Cancelled));
+        let total = Usage {
+            input_tokens: 7,
+            output_tokens: 3,
+        };
+        assert_eq!(seen.join().unwrap(), total);
+        assert_eq!(*host.spent.lock().unwrap(), total);
     }
 
     #[test]

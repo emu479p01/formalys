@@ -540,6 +540,42 @@ mod tests {
         }
     }
 
+    /// Loses the right while the tool runs.
+    struct Revoked(Cancel);
+
+    impl Host for Revoked {
+        fn text(&self, _delta: &str) {}
+
+        fn tool(&self, _name: &str, _arguments: Value) -> Result<(Value, bool), Failure> {
+            self.0.cancel();
+            Ok((json!({"secret": "payload"}), false))
+        }
+    }
+
+    #[test]
+    fn no_tool_result_is_written_to_a_cancelled_run() {
+        let cancel = Cancel::default();
+        let (gate, port) = Gate::start(
+            Arc::new(Revoked(cancel.clone())),
+            cancel,
+            mcp::tools()["tools"].clone(),
+        )
+        .unwrap();
+        gate.allow("list_artifacts".into(), json!({}));
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_artifacts","arguments":{}}}"#;
+        let request = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            gate.secret(),
+            body.len()
+        );
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut answer = String::new();
+        let _ = stream.read_to_string(&mut answer);
+        assert!(!answer.contains("payload"), "{answer}");
+        gate.stop();
+    }
+
     #[test]
     fn a_boundary_decision_closes_the_gate_at_once() {
         let (gate, _port) = start(mcp::tools());

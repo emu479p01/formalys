@@ -8,7 +8,7 @@ mod sse;
 mod tests;
 mod transport;
 
-use super::connector::{ApiConfig, ApiKind, Cancel, Failure, Model, Reply, Turn, Usage};
+use super::connector::{ApiConfig, ApiKind, Cancel, Failure, Model, Reply, Seen, Turn};
 use serde_json::{Value, json};
 use std::time::Instant;
 
@@ -50,8 +50,8 @@ pub(super) trait Dialect: Send {
     fn event(&mut self, data: &Value, on_text: &mut dyn FnMut(&str)) -> Result<Flow, Failure>;
     /// Called once the stream has ended. `sent` is the request size in bytes.
     fn finish(&mut self, sent: usize) -> Result<Reply, Failure>;
-    /// The tokens the stream has reported so far; zero for what it has not.
-    fn usage(&self) -> Usage;
+    /// What the stream has reported and written so far.
+    fn seen(&self) -> Seen;
 }
 
 /// Holds the key. It has no Debug, so a key can never be printed through it.
@@ -67,7 +67,7 @@ impl Model for Api {
         turn: &Turn,
         cancel: &Cancel,
         on_text: &mut dyn FnMut(&str),
-        seen: &mut Usage,
+        seen: &mut Seen,
     ) -> Result<Reply, Failure> {
         if cancel.cancelled() {
             return Err(Failure::Cancelled);
@@ -85,7 +85,7 @@ impl Model for Api {
             body: serde_json::to_vec(&dialect.body(turn)).map_err(|_| Failure::Other)?,
         };
         let result = transport::exchange(request, turn.deadline, cancel, dialect.as_mut(), on_text);
-        *seen = dialect.usage();
+        *seen = dialect.seen();
         result
     }
 }

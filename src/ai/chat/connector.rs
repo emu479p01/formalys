@@ -55,6 +55,16 @@ pub(crate) struct Usage {
     pub output_tokens: u64,
 }
 
+/// What a provider reported about one call, component by component, and how much it wrote.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Seen {
+    pub input: Option<u64>,
+    /// The final count only; an explicit zero is a count.
+    pub output: Option<u64>,
+    /// Bytes of generated text and tool arguments, finished or not.
+    pub written: usize,
+}
+
 pub(crate) struct Turn {
     pub system: String,
     pub messages: Vec<Message>,
@@ -99,7 +109,7 @@ pub(crate) trait Model: Send {
         cancel: &Cancel,
         on_text: &mut dyn FnMut(&str),
         // What the provider has reported so far, filled in also when the call fails.
-        seen: &mut Usage,
+        seen: &mut Seen,
     ) -> Result<Reply, Failure>;
 }
 

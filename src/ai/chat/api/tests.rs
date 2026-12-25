@@ -901,5 +901,39 @@ fn a_failed_call_still_reports_the_usage_it_saw() {
     let mut seen = Default::default();
     let result = model.call(&turn(user()), &Cancel::default(), &mut |_| {}, &mut seen);
     assert_eq!(result, Err(Failure::Unavailable));
-    assert_eq!((seen.input_tokens, seen.output_tokens), (25, 1));
+    // The count in `message_start` is not the call's output.
+    assert_eq!((seen.input, seen.output), (Some(25), None));
+}
+
+/// What the dialect saw of a call that ended this way.
+fn seen_of(kind: ApiKind, body: Option<Vec<u8>>) -> crate::ai::chat::connector::Seen {
+    let mut seen = Default::default();
+    let _ = model_for(kind, serve(body)).call(
+        &turn(user()),
+        &Cancel::default(),
+        &mut |_| {},
+        &mut seen,
+    );
+    seen
+}
+
+#[test]
+fn pending_tool_arguments_count_as_written() {
+    let mut events = anthropic_tool(0, "toolu_a", "inspect", &["{\"app\":", " \"hr\"}"]);
+    events.push((
+        "error",
+        r#"{"type":"error","error":{"type":"overloaded_error"}}"#.into(),
+    ));
+    let seen = seen_of(ApiKind::Anthropic, anthropic_body(events));
+    assert_eq!(seen.written, "{\"app\": \"hr\"}".len());
+}
+
+#[test]
+fn a_failed_response_still_reports_its_usage() {
+    let body = stream(&named(&[(
+        "response.failed",
+        r#"{"type":"response.failed","response":{"error":{"code":"server_error"},"usage":{"input_tokens":11,"output_tokens":0}}}"#,
+    )]));
+    let seen = seen_of(ApiKind::OpenAi, body);
+    assert_eq!((seen.input, seen.output), (Some(11), Some(0)));
 }

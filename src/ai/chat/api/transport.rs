@@ -52,10 +52,11 @@ pub(super) fn exchange(
     let halt = Cancel::default();
     let (tx, rx) = mpsc::sync_channel(16);
     let worker_halt = halt.clone();
+    let stop = cancel.clone();
     std::thread::Builder::new()
         .name("ai-api".into())
         .spawn(move || {
-            if let Err(failure) = stream(request, left, &worker_halt, &tx) {
+            if let Err(failure) = stream(request, left, &worker_halt, &stop, &tx) {
                 let _ = tx.send(Item::Failed(failure));
             }
         })
@@ -107,6 +108,8 @@ fn stream(
     request: Request,
     left: Duration,
     halt: &Cancel,
+    // The run's own flag, which a check can set before the caller has looked at it.
+    stop: &Cancel,
     tx: &mpsc::SyncSender<Item>,
 ) -> Result<(), Failure> {
     let config = Config::builder()
@@ -303,5 +306,53 @@ pub(super) fn status_failure(status: u16) -> Failure {
         429 => Failure::RateLimited,
         500..=599 => Failure::Unavailable,
         _ => Failure::Other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cancelled_run_writes_no_request() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let got = std::thread::spawn(move || {
+            listener.set_nonblocking(true).unwrap();
+            let until = Instant::now() + Duration::from_secs(2);
+            let mut bytes = Vec::new();
+            while Instant::now() < until {
+                if let Ok((mut socket, _)) = listener.accept() {
+                    socket.set_nonblocking(false).unwrap();
+                    socket
+                        .set_read_timeout(Some(Duration::from_millis(500)))
+                        .unwrap();
+                    let mut chunk = [0u8; 256];
+                    if let Ok(read) = socket.read(&mut chunk) {
+                        bytes.extend_from_slice(&chunk[..read]);
+                    }
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            bytes
+        });
+        let cancel = Cancel::default();
+        cancel.cancel();
+        let request = Request {
+            url,
+            headers: Vec::new(),
+            body: b"records".to_vec(),
+        };
+        let (tx, _rx) = mpsc::sync_channel(16);
+        let result = stream(
+            request,
+            Duration::from_secs(2),
+            &Cancel::default(),
+            &cancel,
+            &tx,
+        );
+        assert!(result.is_err());
+        assert_eq!(got.join().unwrap(), b"");
     }
 }

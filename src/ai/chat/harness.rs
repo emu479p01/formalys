@@ -6,7 +6,9 @@
 //! results and the totals, publishes the end, and only then frees the run's slot. A new message
 //! is refused while a run holds its slot.
 use super::{
-    connector::{Agent, Cancel, Connector, Failure, Host, Message, Model, ToolCall, Turn, Usage},
+    connector::{
+        Agent, Cancel, Connector, Failure, Host, Message, Model, Seen, ToolCall, Turn, Usage,
+    },
     policy::{self, Scope},
     runs::{self, End, Live},
     store,
@@ -726,7 +728,7 @@ async fn model_loop(
         let joined = tokio::task::spawn_blocking(move || {
             let cancel: Cancel = shared.cancel.clone();
             let mut on_text = |delta: &str| shared.push_text(delta);
-            let mut seen = Usage::default();
+            let mut seen = Seen::default();
             let result = client.call(&turn, &cancel, &mut on_text, &mut seen);
             (client, result, seen)
         })
@@ -746,8 +748,8 @@ async fn model_loop(
                 // charged, and an estimate for what it did not.
                 let partial = live.take_text();
                 live.settle(
-                    reported(seen.input_tokens, sent),
-                    seen.output_tokens.max(partial.len() as u64 / 4),
+                    reported(seen.input.unwrap_or(0), sent),
+                    seen.output.unwrap_or(0).max(partial.len() as u64 / 4),
                 );
                 if !partial.is_empty()
                     && let Err(end) = save(
@@ -1225,6 +1227,46 @@ mod tests {
             content,
             created_at: 0,
         }
+    }
+
+    #[test]
+    fn a_check_that_finds_a_right_gone_cancels_the_run_itself() {
+        let directory = std::env::temp_dir().join(format!("formalys-check-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let db = crate::schema::initialize(
+            &directory.join("web.db"),
+            crate::schema::Instance {
+                name: "test",
+                environment: "DEV",
+                origin: "https://forms.example.test",
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+        let state = AppState::new(
+            crate::http::state::InstanceInfo {
+                name: "test".into(),
+                environment: crate::access::Environment::Dev,
+                origin: "https://forms.example.test".into(),
+                state_dir: directory.clone(),
+            },
+            Connection::open(directory.join("web.db")).unwrap(),
+        );
+        let scope = Scope {
+            account: 1,
+            conversation: 1,
+            connection: 1,
+            app: "sales".into(),
+            mode: Mode::Design,
+            binding: SessionBinding::none(),
+            destination: Default::default(),
+            view: None,
+        };
+        let live = Live::new(1, scope, Instant::now() + API_TIME);
+        let end = check(&state, &db, &live).unwrap();
+        assert_eq!(end, Some(End::because("signed_out")));
+        assert!(live.cancel.cancelled());
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]

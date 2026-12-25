@@ -5,13 +5,14 @@
 //! With the assistant's tools it describes and searches; `[update]` then proposes a change to the
 //! first record found, `[create]` a new record. `[obey]` makes it follow `[update]` or
 //! `[create]` found in a record, as a model that believes what it reads.
+//! `[cut0]` streams, reports no output and fails; `[half]` reports only the input.
 //! `[history]` replies with every message it was sent. `[cut]` reports 7 and 3 tokens and fails.
 //! At `AGENT_URL` it stands in for a CLI: `[spent:<n>]` reports n input and 2 output tokens,
 //! `[tool]` calls a tool and says `delivered` when it gets the result, `[die]` then fails,
 //! `[hold]` then waits to be stopped.
 //! Used only with `js-test-seam` and `FORMALYS_TEST_AI=1`, at the address below.
 use super::connector::{
-    Agent, Cancel, Failure, Host, Message, Model, Reply, ToolCall, Turn, Usage,
+    Agent, Cancel, Failure, Host, Message, Model, Reply, Seen, ToolCall, Turn, Usage,
 };
 use serde_json::{Value, json};
 use std::{
@@ -232,15 +233,45 @@ impl Model for Fake {
         turn: &Turn,
         cancel: &Cancel,
         on_text: &mut dyn FnMut(&str),
-        seen: &mut Usage,
+        seen: &mut Seen,
     ) -> Result<Reply, Failure> {
         let text = last_user(turn);
         if text.contains("[cut]") {
-            *seen = Usage {
-                input_tokens: 7,
-                output_tokens: 3,
+            *seen = Seen {
+                input: Some(7),
+                output: Some(3),
+                written: 0,
             };
             return Err(Failure::Unavailable);
+        }
+        // Text was streamed, and the provider says it used no output tokens.
+        if text.contains("[cut0]") {
+            on_text(&"word ".repeat(40));
+            *seen = Seen {
+                input: Some(7),
+                output: Some(0),
+                written: 200,
+            };
+            return Err(Failure::Unavailable);
+        }
+        // A count for the input only.
+        if text.contains("[half]") {
+            let reply = "word ".repeat(40);
+            on_text(&reply);
+            *seen = Seen {
+                input: Some(60),
+                output: None,
+                written: reply.len(),
+            };
+            return Ok(Reply {
+                text: reply,
+                calls: vec![],
+                usage: Usage {
+                    input_tokens: 60,
+                    output_tokens: 0,
+                },
+                opaque: None,
+            });
         }
         if let Some(failure) = injected(&text) {
             return Err(failure);

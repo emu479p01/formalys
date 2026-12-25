@@ -1,6 +1,6 @@
 //! The Responses API: `POST /v1/responses`, stored off, with streamed events.
 use super::{Dialect, Flow, code_failure, parse_arguments};
-use crate::ai::chat::connector::{Failure, Message, Reply, ToolCall, Turn, Usage};
+use crate::ai::chat::connector::{Failure, Message, Reply, Seen, ToolCall, Turn, Usage};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -10,6 +10,7 @@ pub(super) struct Responses {
     calls: BTreeMap<u64, Call>,
     reasoning: Vec<Value>,
     usage: Usage,
+    counted: (bool, bool),
     refused: bool,
     outcome: Option<Outcome>,
 }
@@ -104,8 +105,17 @@ impl Dialect for Responses {
         Ok(Flow::Continue)
     }
 
-    fn usage(&self) -> Usage {
-        self.usage
+    fn seen(&self) -> Seen {
+        Seen {
+            input: self.counted.0.then_some(self.usage.input_tokens),
+            output: self.counted.1.then_some(self.usage.output_tokens),
+            written: self.text.len()
+                + self
+                    .calls
+                    .values()
+                    .map(|call| call.args.len())
+                    .sum::<usize>(),
+        }
     }
 
     fn finish(&mut self, _sent: usize) -> Result<Reply, Failure> {
@@ -150,9 +160,11 @@ impl Responses {
     fn count(&mut self, usage: &Value) {
         if let Some(input) = usage["input_tokens"].as_u64() {
             self.usage.input_tokens = input;
+            self.counted.0 = true;
         }
         if let Some(output) = usage["output_tokens"].as_u64() {
             self.usage.output_tokens = output;
+            self.counted.1 = true;
         }
     }
 

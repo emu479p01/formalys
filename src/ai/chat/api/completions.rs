@@ -1,6 +1,6 @@
 //! Chat Completions at the address the Master Admin entered: `POST {base}/chat/completions`.
 use super::{Dialect, Flow, code_failure, parse_arguments};
-use crate::ai::chat::connector::{Failure, Message, Reply, ToolCall, Turn, Usage};
+use crate::ai::chat::connector::{Failure, Message, Reply, Seen, ToolCall, Turn, Usage};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -10,6 +10,7 @@ pub(super) struct Completions {
     calls: BTreeMap<u64, Call>,
     finish: Option<String>,
     usage: Option<Usage>,
+    counted: (Option<u64>, Option<u64>),
 }
 
 #[derive(Default)]
@@ -86,12 +87,25 @@ impl Dialect for Completions {
         }
         if data["usage"].is_object() {
             self.usage = Some(usage(&data["usage"]));
+            self.counted = (
+                data["usage"]["prompt_tokens"].as_u64(),
+                data["usage"]["completion_tokens"].as_u64(),
+            );
         }
         Ok(Flow::Continue)
     }
 
-    fn usage(&self) -> Usage {
-        self.usage.unwrap_or_default()
+    fn seen(&self) -> Seen {
+        Seen {
+            input: self.counted.0,
+            output: self.counted.1,
+            written: self.text.len()
+                + self
+                    .calls
+                    .values()
+                    .map(|call| call.args.len())
+                    .sum::<usize>(),
+        }
     }
 
     fn finish(&mut self, sent: usize) -> Result<Reply, Failure> {
