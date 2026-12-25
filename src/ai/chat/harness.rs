@@ -17,7 +17,7 @@ use crate::{
         data::{store::Mode, tools as data_tools},
         mcp::{self, Tool},
     },
-    auth::{self, SessionBinding, crypto::now},
+    auth::{self, SessionBinding, crypto::now, recheck},
     http::{
         error::{ApiError, ApiResult},
         routes::ai as tools,
@@ -126,7 +126,15 @@ pub(crate) fn begin(
     let destination = store::connection(&tx, connection_id)?
         .map(|row| row.destination())
         .unwrap_or_default();
+    let view = match conversation.mode {
+        Mode::Design => None,
+        Mode::Assistant => {
+            let owner = auth::store::is_owner(&tx, account)?;
+            policy::view(state, &tx, account, owner, &conversation.app)?
+        }
+    };
     let scope = Scope {
+        view,
         account,
         conversation: conversation_id,
         connection: connection_id,
@@ -152,7 +160,9 @@ pub(crate) fn begin(
     }
     let day = store::day(now());
     let (count, _, _) = store::usage_person(&tx, &day, account, connection_id)?;
-    if count >= row.daily_runs || policy::budget(state, &tx, account, connection_id, 0)?.is_some() {
+    if count >= row.daily_runs
+        || policy::budget(state, &tx, account, connection_id, 0, None)?.is_some()
+    {
         return Err(ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
             "daily_limit",
@@ -167,6 +177,9 @@ pub(crate) fn begin(
     let connector =
         super::connector_for(&state.instance.state_dir, &row, secret).map_err(|_| unavailable())?;
     let run_id = store::insert_run(&tx, conversation_id, account, connection_id)?;
+    if let Some(view) = &scope.view {
+        store::set_run_view(&tx, run_id, view)?;
+    }
     store::add_usage(&tx, &day, account, connection_id, 1, (0, 0), 0)?;
     let title = conversation
         .title
@@ -188,12 +201,17 @@ pub(crate) fn begin(
         "ai.run.start",
         "success",
     )?;
-    let (rows, _) = store::recent_messages(&tx, conversation_id, HISTORY_ROWS)?;
+    let (mut rows, _) = store::recent_messages(&tx, conversation_id, HISTORY_ROWS)?;
+    // What was said or looked up under another view may hold values that are closed now.
+    if let Some(view) = &scope.view {
+        let same = store::runs_under(&tx, conversation_id, view)?;
+        rows.retain(|row| row.role == "user" || row.run_id.is_some_and(|run| same.contains(&run)));
+    }
     let messages = history(&rows);
     // A turn the daily room cannot fund is refused here, and the transaction is not committed.
     let (system, definitions) = chat_of(conversation.mode);
     let need = input_estimate(system, &messages, &definitions) + i64::from(MIN_OUTPUT_TOKENS);
-    if matches!(policy::room(state, &tx, account, connection_id)?, Ok(room) if room < need) {
+    if matches!(policy::room(state, &tx, account, connection_id, None)?, Ok(room) if room < need) {
         return Err(ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
             "daily_limit",
@@ -404,7 +422,10 @@ pub(crate) async fn drive(state: AppState, start: Start) {
 /// Checks the run every two seconds, so a lost right stops it even while a call is waiting.
 async fn watch(state: AppState, live: Arc<Live>) {
     loop {
-        tokio::time::sleep(WATCH_EVERY).await;
+        tokio::select! {
+            () = tokio::time::sleep(WATCH_EVERY) => {}
+            () = live.recheck.notified() => {}
+        }
         if live.is_released() || live.wanted().is_some() {
             return;
         }
@@ -417,27 +438,43 @@ async fn watch(state: AppState, live: Arc<Live>) {
 
 /// Writes the run's status, totals and audit rows in one transaction, then publishes the end and
 /// frees the slot. Only the driver calls this, once per run. A deleted connection or account gets
-/// its status but no usage row. A write that fails twice is logged by code; the end is not
-/// published, so the stored row and the live run never disagree.
+/// its status but no usage row. When the write fails twice, the end is published all the same and
+/// the write is tried again until it succeeds; a restart before that recovers the row.
 pub(crate) async fn finish(state: &AppState, live: &Arc<Live>, end: End) {
-    let registry = runs::store_for(&state.instance.state_dir);
-    for attempt in 1..=2 {
-        let shared = live.clone();
-        match state.db(move |db| write_end(db, &shared, end)).await {
-            Ok(()) => {
-                live.end(end);
-                live.release();
-                registry.forget_stale();
-                return;
-            }
-            Err(_) => eprintln!(
-                "AI chat run {} was not finished (attempt {attempt}): run_finish_failed",
-                live.id
-            ),
-        }
+    let written = write_once(state, live, end).await || write_once(state, live, end).await;
+    if !written {
+        live.keep_unwritten();
+        tokio::spawn(write_later(state.clone(), live.clone(), end));
     }
-    live.abandon();
-    registry.forget_stale();
+    live.end(end);
+    live.release();
+    runs::store_for(&state.instance.state_dir).forget_stale();
+}
+
+async fn write_once(state: &AppState, live: &Arc<Live>, end: End) -> bool {
+    let shared = live.clone();
+    let written = state
+        .db(move |db| write_end(db, &shared, end))
+        .await
+        .is_ok();
+    if !written {
+        eprintln!(
+            "AI chat run {} was not finished: run_finish_failed",
+            live.id
+        );
+    }
+    written
+}
+
+async fn write_later(state: AppState, live: Arc<Live>, end: End) {
+    let mut wait = Duration::from_secs(1);
+    loop {
+        tokio::time::sleep(wait).await;
+        if write_once(&state, &live, end).await {
+            return;
+        }
+        wait = (wait * 2).min(Duration::from_secs(30));
+    }
 }
 
 fn write_end(db: &mut Connection, live: &Live, end: End) -> ApiResult<()> {
@@ -446,6 +483,11 @@ fn write_end(db: &mut Connection, live: &Live, end: End) -> ApiResult<()> {
     let seconds = (now() - live.started_at).max(0);
     let account = live.scope.account;
     let account_alive = store::account_exists(&tx, account)?;
+    // A write that reported an error and had committed: the totals are posted already.
+    if store::run_row(&tx, live.id)?.is_some_and(|row| row.status != "running") {
+        live.mark_charged();
+        return Ok(());
+    }
     store::end_run(&tx, live.id, end.status, end.reason, input, output)?;
     if account_alive && store::connection(&tx, live.scope.connection)?.is_some() {
         store::add_usage(
@@ -488,7 +530,7 @@ fn write_end(db: &mut Connection, live: &Live, end: End) -> ApiResult<()> {
 fn run_outcome(end: End) -> &'static str {
     match end.reason {
         "completed" | "stopped_by_user" => "success",
-        "signed_out" | "access_lost" | "connection_disabled" => "denied",
+        "signed_out" | "access_lost" | "access_changed" | "connection_disabled" => "denied",
         _ => "failed",
     }
 }
@@ -508,7 +550,14 @@ pub(crate) fn check(state: &AppState, db: &Connection, live: &Live) -> ApiResult
     if policy::changed(db, &live.scope)? {
         return Ok(Some(End::because("connection_disabled")));
     }
-    let budget = policy::budget(state, db, live.scope.account, live.scope.connection, 0)?;
+    let budget = policy::budget(
+        state,
+        db,
+        live.scope.account,
+        live.scope.connection,
+        0,
+        Some(live.id),
+    )?;
     Ok(budget.map(End::because))
 }
 
@@ -532,11 +581,16 @@ async fn admit(state: &AppState, live: &Arc<Live>, input: i64) -> Result<u32, En
             if let Some(end) = check(&context, db, &shared)? {
                 return Ok(Err(end));
             }
-            let room =
-                match policy::room(&context, db, shared.scope.account, shared.scope.connection)? {
-                    Ok(room) => room,
-                    Err(reason) => return Ok(Err(End::because(reason))),
-                };
+            let room = match policy::room(
+                &context,
+                db,
+                shared.scope.account,
+                shared.scope.connection,
+                Some(shared.id),
+            )? {
+                Ok(room) => room,
+                Err(reason) => return Ok(Err(End::because(reason))),
+            };
             let output = i64::from(MAX_OUTPUT_TOKENS).min(room.saturating_sub(input));
             if output < i64::from(MIN_OUTPUT_TOKENS) {
                 return Ok(Err(End::because("limit_tokens")));
@@ -552,6 +606,24 @@ async fn admit(state: &AppState, live: &Arc<Live>, input: i64) -> Result<u32, En
     }
 }
 
+/// The run's checks once more, as the last step before anything leaves the server. Nothing is
+/// sent after a check that sees the revocation; what was already sent cannot be recalled.
+/// `point` names the step for the test seam.
+async fn last_check(state: &AppState, live: &Arc<Live>, point: &'static str) -> Option<End> {
+    let directory = state.instance.state_dir.clone();
+    let _ = state
+        .db(move |db| {
+            recheck::seam::run(&directory, point, db);
+            Ok(())
+        })
+        .await;
+    let end = gate(state, live).await;
+    if let Some(end) = end {
+        live.request_end(end);
+    }
+    end
+}
+
 /// `limit_tokens` when the daily budget is already used up, for a reply that finished.
 async fn over_limit(state: &AppState, live: &Arc<Live>) -> Option<&'static str> {
     let context = state.clone();
@@ -564,6 +636,7 @@ async fn over_limit(state: &AppState, live: &Arc<Live>) -> Option<&'static str> 
                 shared.scope.account,
                 shared.scope.connection,
                 0,
+                Some(shared.id),
             )
         })
         .await
@@ -580,8 +653,14 @@ fn failure_reason(failure: Failure, live: &Live) -> &'static str {
         Failure::Unavailable => "provider_unavailable",
         Failure::Refused => "provider_refused",
         Failure::Boundary => "boundary_violation",
+        Failure::Limit => "limit_calls",
         Failure::Other => "provider_error",
     }
+}
+
+/// A reported count, or the estimate when nothing was reported.
+fn reported(count: u64, estimate: u64) -> u64 {
+    if count > 0 { count } else { estimate }
 }
 
 /// The codes a connection test may return. The provider's own text is never included.
@@ -593,7 +672,7 @@ pub(crate) fn failure_code(failure: Failure) -> &'static str {
         Failure::Unavailable => "provider_unavailable",
         Failure::Refused => "provider_refused",
         Failure::Boundary => "boundary_violation",
-        Failure::Other => "provider_error",
+        Failure::Limit | Failure::Other => "provider_error",
     }
 }
 
@@ -630,6 +709,10 @@ async fn model_loop(
             Err(end) => return end,
         };
         calls += 1;
+        if let Some(end) = last_check(state, live, "ai.send").await {
+            live.settle(0, 0);
+            return end;
+        }
         let sent = u64::try_from(input).unwrap_or(0);
         let turn = Turn {
             system: system.into(),
@@ -643,12 +726,13 @@ async fn model_loop(
         let joined = tokio::task::spawn_blocking(move || {
             let cancel: Cancel = shared.cancel.clone();
             let mut on_text = |delta: &str| shared.push_text(delta);
-            let result = client.call(&turn, &cancel, &mut on_text);
-            (client, result)
+            let mut seen = Usage::default();
+            let result = client.call(&turn, &cancel, &mut on_text, &mut seen);
+            (client, result, seen)
         })
         .await;
-        let (returned, result) = match joined {
-            Ok(pair) => pair,
+        let (returned, result, seen) = match joined {
+            Ok(parts) => parts,
             Err(_) => {
                 live.settle(sent, 0);
                 return End::because("provider_error");
@@ -658,9 +742,13 @@ async fn model_loop(
         let reply = match result {
             Ok(reply) => reply,
             Err(failure) => {
-                // A failed call may still have been billed: charge the estimate.
+                // A failed call may still have been billed: what the provider reported is
+                // charged, and an estimate for what it did not.
                 let partial = live.take_text();
-                live.settle(sent, partial.len() as u64 / 4);
+                live.settle(
+                    reported(seen.input_tokens, sent),
+                    seen.output_tokens.max(partial.len() as u64 / 4),
+                );
                 if !partial.is_empty()
                     && let Err(end) = save(
                         state,
@@ -749,20 +837,27 @@ async fn agent_run(
         max_output_tokens: max_output,
         deadline: live.deadline,
     };
+    if let Some(end) = last_check(state, live, "ai.send").await {
+        live.settle(0, 0);
+        return end;
+    }
     let sent = u64::try_from(input).unwrap_or(0);
     let cancel = live.cancel.clone();
     let joined = tokio::task::spawn_blocking(move || agent.run(&turn, &cancel, shared_host)).await;
     let text = live.take_text();
-    // A run without a result is charged what the CLI reported, or the estimate if that is more.
+    // What the CLI reported is charged; an estimate stands for what it did not.
     let spent = *host
         .spent
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let failed_input = sent.max(spent.input_tokens);
-    let failed_output = (text.len() as u64 / 4).max(spent.output_tokens);
+    let failed_input = reported(spent.input_tokens, sent);
+    let failed_output = spent.output_tokens.max(text.len() as u64 / 4);
     let end = match joined {
         Ok(Ok(usage)) => {
-            live.settle(usage.input_tokens, usage.output_tokens);
+            live.settle(
+                reported(usage.input_tokens, failed_input),
+                reported(usage.output_tokens, failed_output),
+            );
             match over_limit(state, live).await {
                 Some(reason) => End::because(reason),
                 None => End::because("completed"),
@@ -811,6 +906,10 @@ impl Host for ChatHost {
             .spent
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = usage;
+        self.live.observe(usage.input_tokens, usage.output_tokens);
+        if let Some(end) = self.handle.block_on(gate(&self.state, &self.live)) {
+            self.live.request_end(end);
+        }
     }
 
     fn tool(&self, name: &str, arguments: Value) -> Result<(Value, bool), Failure> {
@@ -822,10 +921,14 @@ impl Host for ChatHost {
             name: name.to_string(),
             arguments,
         };
-        match self
-            .handle
-            .block_on(run_tool(&self.state, &self.live, &call))
-        {
+        let outcome = self.handle.block_on(async {
+            let output = run_tool(&self.state, &self.live, &call).await?;
+            match last_check(&self.state, &self.live, "ai.deliver").await {
+                Some(end) => Err(end),
+                None => Ok(output),
+            }
+        });
+        match outcome {
             Ok(output) => Ok((output.payload, !output.ok)),
             Err(end) => {
                 *self
@@ -875,7 +978,11 @@ pub(crate) async fn run_tool(
         .await
         .unwrap_or_else(Step::Refused);
     let (ok, payload, proposal_id, record_proposal_id, code, diagnostics) = match step {
-        Step::Ended(end) => return Err(end),
+        Step::Ended(end) => {
+            // A CLI would go on by itself: its group is killed and its listener closed.
+            live.request_end(end);
+            return Err(end);
+        }
         Step::Ran(status, value) => {
             let proposal = (name == "propose_change_set" && status == StatusCode::CREATED)
                 .then(|| value["id"].as_i64())
@@ -972,8 +1079,14 @@ fn execute(
     if Instant::now() >= live.deadline {
         return Ok(Step::Ended(End::because("limit_time")));
     }
-    if let Some(reason) = policy::budget(state, &tx, live.scope.account, live.scope.connection, 0)?
-    {
+    if let Some(reason) = policy::budget(
+        state,
+        &tx,
+        live.scope.account,
+        live.scope.connection,
+        0,
+        Some(live.id),
+    )? {
         return Ok(Step::Ended(End::because(reason)));
     }
     if live.scope.mode == Mode::Assistant {
@@ -1093,7 +1206,7 @@ pub(crate) fn probe(
             };
             let mut ignore = |_: &str| {};
             model
-                .call(&turn, cancel, &mut ignore)
+                .call(&turn, cancel, &mut ignore, &mut Default::default())
                 .map(|_| ())
                 .map_err(failure_code)
         }

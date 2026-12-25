@@ -411,6 +411,27 @@ pub(crate) fn add_message(
     Ok(())
 }
 
+pub(crate) fn set_run_view(db: &Connection, run: i64, view: &str) -> ApiResult<()> {
+    db.execute(
+        "INSERT INTO FW_AiAssistantRunView(run_id, fingerprint) VALUES(?1, ?2)",
+        params![run, view],
+    )?;
+    Ok(())
+}
+
+/// The runs of a conversation that were made under this view.
+pub(crate) fn runs_under(db: &Connection, conversation: i64, view: &str) -> ApiResult<Vec<i64>> {
+    let mut stmt = db.prepare(
+        "SELECT v.run_id FROM FW_AiAssistantRunView v
+         JOIN FW_AiAssistantRun r ON r.id=v.run_id
+         WHERE r.conversation_id=?1 AND v.fingerprint=?2",
+    )?;
+    let runs = stmt
+        .query_map(params![conversation, view], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(runs)
+}
+
 pub(crate) struct RunRow {
     pub id: i64,
     pub conversation_id: i64,

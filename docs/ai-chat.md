@@ -56,6 +56,10 @@ A daily token limit must be at least 20,000. Input tokens include cached tokens 
 
 One person can have one active run, and an instance two. A run ends after 5 minutes (10 with Claude Code), 12 calls to the AI or 30 tool calls. Signing out, losing Customize or turning the connection off also ends it.
 
+Claude Code makes its calls by itself, so the server counts them from its output. A 31st tool call is refused and the run stops. A 13th call to the AI can only be seen once it has started: the server stops Claude Code at that moment, and that call may still be billed. The same applies to the daily token limit: usage is known as Claude Code reports it, so the call in progress can pass the limit before the run stops.
+
+A run that is stopped or fails is charged what the provider reported; an estimate is used only for what it did not report.
+
 Deleting a conversation keeps its proposals and the audit record. An account can have up to 20 pending proposals from the chat.
 
 ## Use Claude Code on the server

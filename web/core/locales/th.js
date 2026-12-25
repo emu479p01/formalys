@@ -1669,6 +1669,7 @@ export const TH_MESSAGES = {
   'ui.aiChat.reason.stopped_by_user': 'หยุดตามคำสั่งของคุณ',
   'ui.aiChat.reason.signed_out': 'หยุดเพราะเซสชันสิ้นสุดแล้ว',
   'ui.aiChat.reason.access_lost': 'หยุดเพราะสิทธิ์การใช้งานเปลี่ยนไป',
+  'ui.aiChat.reason.access_changed': 'หยุดเพราะข้อมูลที่ผู้ช่วยเข้าถึงได้เปลี่ยนไป',
   'ui.aiChat.reason.connection_disabled': 'หยุดเพราะการเชื่อมต่อ AI ถูกปิด',
   'ui.aiChat.reason.limit_calls': 'หยุดเพราะถึงขีดจำกัดจำนวนครั้งที่เรียก',
   'ui.aiChat.reason.limit_time': 'หยุดเพราะถึงขีดจำกัดเวลา',

@@ -1669,6 +1669,7 @@ export const EN_MESSAGES = {
   'ui.aiChat.reason.stopped_by_user': 'Stopped by you.',
   'ui.aiChat.reason.signed_out': 'Stopped because your session ended.',
   'ui.aiChat.reason.access_lost': 'Stopped because your access changed.',
+  'ui.aiChat.reason.access_changed': 'Stopped because what the assistant may use changed.',
   'ui.aiChat.reason.connection_disabled': 'Stopped because the AI connection was disabled.',
   'ui.aiChat.reason.limit_calls': 'Stopped after reaching the tool or model call limit.',
   'ui.aiChat.reason.limit_time': 'Stopped after reaching the time limit.',

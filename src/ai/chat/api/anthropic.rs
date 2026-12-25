@@ -60,13 +60,13 @@ impl Dialect for Messages {
 
     fn event(&mut self, data: &Value, on_text: &mut dyn FnMut(&str)) -> Result<Flow, Failure> {
         match data["type"].as_str().unwrap_or("") {
-            "message_start" => self.usage(&data["message"]["usage"]),
+            "message_start" => self.count(&data["message"]["usage"]),
             "content_block_start" => self.start(data, on_text),
             "content_block_delta" => self.delta(data, on_text),
             "content_block_stop" => self.stop_block(data),
             "message_delta" => {
                 self.stop = data["delta"]["stop_reason"].as_str().map(str::to_owned);
-                self.usage(&data["usage"]);
+                self.count(&data["usage"]);
             }
             "message_stop" => {
                 self.done = true;
@@ -78,6 +78,13 @@ impl Dialect for Messages {
             _ => {}
         }
         Ok(Flow::Continue)
+    }
+
+    fn usage(&self) -> Usage {
+        Usage {
+            input_tokens: self.input,
+            output_tokens: self.output,
+        }
     }
 
     fn finish(&mut self, _sent: usize) -> Result<Reply, Failure> {
@@ -133,7 +140,7 @@ impl Dialect for Messages {
 }
 
 impl Messages {
-    fn usage(&mut self, usage: &Value) {
+    fn count(&mut self, usage: &Value) {
         if usage.get("input_tokens").is_some() {
             self.input = [
                 "input_tokens",

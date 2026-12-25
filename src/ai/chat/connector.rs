@@ -86,6 +86,8 @@ pub(crate) enum Failure {
     Refused,
     /// The CLI tried something outside its boundary and was killed.
     Boundary,
+    /// The CLI reached the limit of model or tool calls and was killed.
+    Limit,
     Other,
 }
 
@@ -96,6 +98,8 @@ pub(crate) trait Model: Send {
         turn: &Turn,
         cancel: &Cancel,
         on_text: &mut dyn FnMut(&str),
+        // What the provider has reported so far, filled in also when the call fails.
+        seen: &mut Usage,
     ) -> Result<Reply, Failure>;
 }
 

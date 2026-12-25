@@ -20,6 +20,7 @@ export const AI_END_REASONS = [
   'stopped_by_user',
   'signed_out',
   'access_lost',
+  'access_changed',
   'connection_disabled',
   'limit_calls',
   'limit_time',
