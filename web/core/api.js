@@ -5,6 +5,8 @@
  * Never logs passwords, tokens, codes, secrets, or emails.
  */
 
+import { t } from './i18n.js';
+
 export class ApiError extends Error {
   constructor(status, code, message, details = [], payload = null) {
     super(message || `HTTP ${status}`);
@@ -108,9 +110,9 @@ export async function request(method, url, options = {}) {
     });
   } catch (err) {
     if (err?.name === 'AbortError' || signal?.aborted) {
-      throw new ApiError(0, 'aborted', 'Request aborted.');
+      throw new ApiError(0, 'aborted', t('ui.api.aborted'));
     }
-    throw new ApiError(0, 'network', 'Could not reach the server. Check your connection and retry.');
+    throw new ApiError(0, 'network', t('ui.api.networkError'));
   }
 
   if (!res.ok) {

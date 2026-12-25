@@ -16,6 +16,7 @@ import { api, ApiError } from '../core/api.js';
 import { renderListLayout } from './formRenderer.js';
 import { buildListParams, filterOperatorsForField, resolveLookupLabels } from './logic.js';
 import { openImportDialog, triggerExport, isPart2FeatureBuilt } from './part2.js';
+import { RECORD_SAVED_EVENT } from './aiAssistant.js';
 
 export function mountListPage(container, context) {
   const { route, state, router, notify } = context;
@@ -686,7 +687,23 @@ export function mountListPage(container, context) {
   root.appendChild(tableHost);
   root.appendChild(pagerHost);
 
+  const onRecordSaved = (ev) => {
+    const detail = ev?.detail;
+    if (!detail || cancelled) return;
+    if (detail.table === table.name && (!detail.app || detail.app === appName)) {
+      void loadRecords();
+    }
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener(RECORD_SAVED_EVENT, onRecordSaved);
+  }
+
   void Promise.all([loadRecords(), loadSavedFilters()]);
 
-  return () => { cancelled = true; };
+  return () => {
+    cancelled = true;
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(RECORD_SAVED_EVENT, onRecordSaved);
+    }
+  };
 }
