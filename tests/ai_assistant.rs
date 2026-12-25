@@ -403,6 +403,13 @@ async fn consent_is_only_for_the_destination_the_notice_showed() {
         .execute_batch("UPDATE FW_AiConnection SET base_url='http://127.0.0.1:9/x'")
         .unwrap();
     assert_ne!(revision(&site, connection).await, current);
+    // A connection from before there were revisions gets one at the next start.
+    let mut site = site;
+    site.db()
+        .execute_batch("DELETE FROM FW_AiDestination")
+        .unwrap();
+    site.restart_as(Environment::Dev);
+    assert!(revision(&site, connection).await.is_string());
 }
 
 #[tokio::test]
