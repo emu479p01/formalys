@@ -4,6 +4,7 @@
 
 ## Contents
 
+- [Moving to 1.4.0](#moving-to-140)
 - [Moving to 1.3.0](#moving-to-130)
 - [Moving to 1.0](#moving-to-10)
 - [Signed updates (0.31 and later)](#signed-updates-031-and-later)
@@ -12,6 +13,12 @@
 - [Upgrade to schema 7 (0.17)](#upgrade-to-schema-7-017)
 - [Upgrade to schema 6 (0.13 and 0.14)](#upgrade-to-schema-6-013-and-014)
 - [Upgrade to schema 5 (0.5)](#upgrade-to-schema-5-05)
+
+## Moving to 1.4.0
+
+1.4.0 adds five AI data tables (`CREATE TABLE IF NOT EXISTS`) and keeps schema 11. Update from 1.3.x in the browser or on the command line; records and settings stay.
+
+- **Rollback to 1.3.x:** live data stays. Assistant conversations created in 1.4.0 are stored under `@<app>`, so 1.3.x hides them until you update again.
 
 ## Moving to 1.3.0
 

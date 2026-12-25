@@ -26,6 +26,7 @@ Find a page by what you want to do. [Project overview](../README.md) · [Changel
 |---|---|
 | Know the rules for reading and saving records | [Data engine](data-engine.md) |
 | Change an app by describing it in a chat | [AI chat](ai-chat.md) |
+| Ask questions about records or propose record edits in a chat | [AI assistant](ai-assistant.md) |
 | Connect Claude Code, Codex or another AI tool | [AI tools](ai-tools.md) |
 | Let a function use an encrypted field | [Secret fields](secret-fields.md) |
 
