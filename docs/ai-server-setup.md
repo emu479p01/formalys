@@ -84,7 +84,9 @@ Each Formalys instance has its own Claude sign-in. It does not use or change the
 4. Claude Code prints a link. Open it in the browser on your own computer and sign in.
 5. If the page shows a code, paste it into the terminal and press Enter.
 
-To check the result, run the same command with `auth status` instead of `auth login`. It should print `"loggedIn": true`.
+To check the result, look beside the command in **Settings → AI chat** and select **Check again**: it shows **Signed in**, **Not signed in** or **Unknown**. **Unknown** means a check failed or Claude Code did not answer. Formalys asks Claude Code for this and keeps only that answer, not the account details.
+
+You can also run the same command with `auth status` instead of `auth login`. It should print `"loggedIn": true`.
 
 To pay by API usage instead of a plan, add `--console` to the sign-in command.
 

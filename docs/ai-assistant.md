@@ -24,7 +24,7 @@ Everything is off by default. Two things must be turned on before anyone can use
    - Which tables allow **Read**, **Create**, and **Edit** (**Create** and **Edit** require **Read**).
    - Which fields on each opened table are open to AI.
 
-New fields added later stay closed until the Master Admin opens them. Encrypted fields and attachments are locked and cannot be opened to AI.
+Removing or replacing a table or field also closes it and cancels the pending proposals that touch it. New fields added later stay closed until the Master Admin opens them. Encrypted fields and attachments are locked and cannot be opened to AI.
 
 ## Who can use which connection
 
@@ -42,17 +42,18 @@ New fields added later stay closed until the Master Admin opens them. Encrypted 
 
 Effective access is always the intersection of your own permissions on the app and data and what the Master Admin opened in **Settings → AI data access**. This applies to the Master Admin as well. The server checks rights and policy again on every tool call.
 
-Losing **Open**, turning off the app's AI data access, or disabling the connection ends a live run on the next call and hides the conversation.
+Losing **Open**, turning off the app's AI data access, or disabling the connection ends a live run on the next call and hides the conversation. While only the connection is off, its author can still delete the conversation.
 
 ## Confirm a record change
 
-The assistant cannot save records itself. When it proposes a new record or an edit, the chat shows a proposal card with **Before** and **After** values for the open fields, a note that the app's rules may still change values on save, and **Confirm** and **Discard** buttons.
+The assistant cannot save records itself. When it proposes a new record or an edit, the chat shows a proposal card with **Before** and **After** values for the open fields (a long proposed value is folded; open it to read all of it), a note that the app's rules may still change values on save, and **Confirm** and **Discard** buttons.
 
 - Only the conversation's author can confirm or discard, in a signed-in browser session (never with an API token).
 - Confirming re-checks the session, account status, **Open** access, AI data access policy for every field in the proposal, and the record's version (`sys_version`), then saves through the data engine as the person, running validation and hooks.
 - If the record changed after the proposal was created, the card is marked **Out of date** and cannot be confirmed; ask the assistant to prepare a fresh proposal.
-- Proposals expire after 24 hours.
-- If validation or a hook refuses the save, no record is written and the proposal stays pending with the error so you can discard it.
+- Proposals expire after 24 hours, also when the time runs out while the save is running.
+- A table can have lookup filters and copy rules on its references. A confirmation applies them only when everything they read and write is open to the assistant: the reference field, the target table, the fields used in the filter, and the source and destination of each copy. Otherwise it is refused, and you can make the change in the form yourself.
+- If validation or a hook refuses the save, no record is written and the proposal stays pending with the error, so you can try again or discard it.
 - After a save, the card links to the saved record. Open list views and unmodified forms refresh automatically; if a form has unsaved edits, your edits are kept.
 
 ## What leaves the server
