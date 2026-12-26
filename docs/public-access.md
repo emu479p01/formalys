@@ -13,10 +13,9 @@ says what was tested. **None of the recipes below was run end to end in the
 session that wrote this page.** Where a step is only read from the code or the
 kit, it is marked *not tested*.
 
-> **Status: DEV sandbox for synthetic data.** Anyone who can reach the sign-in
-> page can try to sign in. Put an access layer in front of every public
-> hostname (Cloudflare Access, or Tailscale ACLs for a tailnet-only name). Do not
-> load real customer data until your own review says so.
+Anyone who can reach the sign-in page can try to sign in. Put an access layer in
+front of every public hostname (Cloudflare Access, or Tailscale ACLs for a
+tailnet-only name).
 
 ## Contents
 
@@ -353,5 +352,3 @@ email and client address (`docs/instance-contract.md`):
 - Cloudflare Access or Tailscale ACLs restrict who can reach each public name.
 - `.env` is not committed, and `TUNNEL_TOKEN` is treated as a secret.
 - Backups are made with the instance stopped, and each instance has its own.
-- Your synthetic-data limits still apply: no customer records and no real
-  credentials.
