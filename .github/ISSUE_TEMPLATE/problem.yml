@@ -1,0 +1,41 @@
+name: Problem
+description: Something does not work as it should
+labels: [bug, needs-triage]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. Report a vulnerability [privately](https://github.com/emu479p01/formalys/security/advisories/new), and leave passwords, keys and personal data out.
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      placeholder: 1.4.0, Compose kit
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What happens, and what should happen instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Use made-up data. If you cannot repeat it, say so.
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: Impact
+      description: Who is affected, and how much it gets in their way.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: Files and lines, error messages or screenshots, if you have them.

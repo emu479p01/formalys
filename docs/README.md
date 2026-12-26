@@ -40,6 +40,8 @@ Find a page by what you want to do. [Project overview](../README.md) · [Changel
 | Know what an installation is, its commands and its sign-in API | [Instance contract](instance-contract.md) |
 | Know which checks run where | [Testing](testing.md) |
 | Publish a version | [Releasing](releasing.md) |
+| Audit the code and file findings, or assign them to a version | [Auditing](auditing.md) |
+| Report a vulnerability in private | [Security policy](../SECURITY.md) |
 | Use the old command-line sandbox | [CLI sandbox](cli.md) and its [command contract](../CONTRACT.md) |
 
 ## Versions
