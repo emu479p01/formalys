@@ -523,6 +523,13 @@ PYDATA
 start_restore() {
   [[ $(browser_login) == 200 ]] || p2_die "browser sign-in before a restore failed"
   local code
+  # The server answers a moment before the runner behind it does.
+  for _ in $(seq 1 120); do
+    [[ $(home_api /api/system/backups) == 200 ]] \
+      && python3 -c 'import json,sys; sys.exit(not json.load(open(sys.argv[1]))["restore"]["available"])' "$work/api.json" \
+      && break
+    sleep 0.25
+  done
   code=$(home_api "/api/system/backups/$1/restore" -H 'Content-Type: application/json' \
     -H "X-Formalys-Update-Id: $2" --data '{"confirm":"test"}')
   [[ $code == 202 ]] || { cat "$work/api.json" >&2; p2_die "browser restore failed ($code)"; }

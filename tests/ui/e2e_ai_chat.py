@@ -364,8 +364,11 @@ def install_mock_routes(page, state):
             return respond(route, new_conn, status=201)
         if path.startswith("/api/ai/connections/") and path.endswith("/consent") and method == "POST":
             cid = path.split("/")[4]
+            sent = body.get("destinationRevision")
             for c in state["connections"]:
                 if str(c["id"]) == str(cid):
+                    if sent != c.get("destinationRevision"):
+                        return respond(route, {"code": "destination_changed", "error": "Moved"}, status=409)
                     c["consented"] = True
             return respond(route, {"ok": True})
         if path.startswith("/api/ai/connections/") and path.endswith("/test") and method == "POST":
@@ -396,12 +399,13 @@ def install_mock_routes(page, state):
             return respond(route, {"retentionDays": state["retentionDays"], "canManage": True})
 
         if path == "/api/ai/cli-status" and method == "GET":
+            again = "again=true" in route.request.url
             return respond(route, {
                 "claude": {
                     "installed": True,
                     "version": "2.1.300",
                     "supported": True,
-                    "signedIn": False,
+                    "signedIn": True if again else False,
                     "ready": False,
                     "signInCommand": "CLAUDE_CONFIG_DIR=/var/lib/formalys/ai-cli/claude claude login",
                     "checks": [
@@ -491,7 +495,7 @@ def install_mock_routes(page, state):
             # 1-based seq and exclusive `after` cursor matching w1 src/ai/chat/runs.rs.
             all_events = [
                 {"seq": 1, "type": "tool", "callId": "t1", "name": "list_artifacts", "state": "done"},
-                {"seq": 2, "type": "text", "text": "I checked your app. Here is a proposal <img src=x onerror=alert(1)>:\n```json\n{\"field\": \"priority\"}\n```"},
+                {"seq": 2, "type": "text", "text": "I checked your **app**. Here is a proposal <img src=x onerror=alert(1)>:\n\n| Table | New field |\n|---|---|\n| Order | priority |\n\n```json\n{\"field\": \"priority\"}\n```"},
                 {"seq": 3, "type": "tool", "callId": "t2", "name": "propose_change_set", "state": "done", "proposalId": 100},
                 {"seq": 4, "type": "end", "status": "done", "reason": "completed"},
             ]
@@ -572,6 +576,9 @@ def run_mock_suite():
                 if state.get("ignore429Log") and "status of 429" in msg.text:
                     state["ignore429Log"] = False
                     return
+                if state.get("ignore409Log") and "status of 409" in msg.text:
+                    state["ignore409Log"] = False
+                    return
                 console_errors.append(f"console.{msg.type}: {msg.text}")
             page.on("console", on_console)
             install_mock_routes(page, state)
@@ -584,6 +591,13 @@ def run_mock_suite():
             check(page.locator(tid("ai-chat-app-badge")).is_visible(), "app badge visible in chat header")
             check(page.locator(tid("ai-chat-consent-card")).is_visible(), "consent card shown before first use")
             check(page.locator(tid("ai-chat-send-btn")).is_disabled(), "send disabled before consent")
+
+            step("1b. A moved destination is shown again before it can be accepted")
+            state["connections"][0].update(destinationRevision="rev-2", dataTo="Moved destination")
+            state["ignore409Log"] = True
+            page.click(tid("ai-chat-consent-accept"))
+            page.wait_for_selector("text=Moved destination")
+            check(not state["connections"][0]["consented"], "nothing accepted for the old destination")
 
             step("2. Accept consent, verify 429 keeps prompt, then send message -> 1-based cursor + tool steps + proposal card")
             page.click(tid("ai-chat-consent-accept"))
@@ -608,7 +622,13 @@ def run_mock_suite():
             check(page.locator(tid("ai-chat-tool-list_artifacts")).count() == 1, "exactly 1 list_artifacts tool step (no dup)")
             check(page.locator(tid("ai-chat-tool-propose_change_set")).count() == 1, "exactly 1 propose_change_set tool step (no dup)")
 
+            answer = page.locator(tid("ai-chat-msg-assistant")).first
+            check(answer.locator("table.ai-md-table").count() == 1, "Designer chat renders a Markdown table")
+            check(answer.locator("strong").inner_text() == "app", "Designer chat renders bold")
+
             page.screenshot(path=str(SCREENSHOT_DIR / "ai_chat_desktop_1440_light_en.png"))
+            page.locator(tid("ai-chat-messages")).evaluate("e => { e.scrollTop = 0 }")
+            page.screenshot(path=str(SCREENSHOT_DIR / "ai_chat_answer_1440_light_en.png"))
 
             step("3. Unsaved Designer draft is preserved when approving a proposal inside chat")
             page.fill(tid("artifact-label-input"), "Order (Unsaved Draft)")
@@ -639,6 +659,10 @@ def run_mock_suite():
             check(page.locator(tid("ai-org-conns-table")).is_visible(), "organization connections table visible")
             check(page.locator(tid("ai-cli-claude-status")).is_visible(), "CLI status card visible")
             check(page.locator(tid("ai-cli-signin-cmd")).is_visible(), "CLI sign-in command visible")
+            state_badge = page.locator(tid("ai-cli-signin-state"))
+            check(state_badge.inner_text() == "Not signed in", "sign-in state beside the command")
+            page.click(tid("ai-cli-check-again"))
+            page.wait_for_selector(tid("ai-cli-signin-state") + ':text-is("Signed in")', timeout=5000)
             check(page.locator(tid("ai-cli-codex-status")).is_visible(), "Codex CLI status visible")
 
             # Verify CLI enable requires warning tick

@@ -511,3 +511,271 @@
     content: none;
   }
 }
+
+/* ---- Work AI Assistant overlay (1.4.0) ---- */
+.header-assistant-host {
+  display: inline-flex;
+  align-items: center;
+}
+
+.header-assistant-host:empty {
+  display: none;
+}
+
+.header-assistant-btn,
+.header-assistant-link {
+  white-space: nowrap;
+}
+
+.ai-assistant-overlay {
+  position: fixed;
+  top: var(--header-h, 56px);
+  right: 0;
+  bottom: 0;
+  width: min(420px, 100vw);
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border-left: 1px solid var(--border);
+  box-shadow: -4px 0 24px rgba(15, 23, 42, 0.08);
+}
+
+/* The overlay is the box. Two classes, so the Designer panel's `.ai-chat-panel` does not win. */
+.ai-chat-panel.ai-assistant-panel {
+  position: static;
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
+  max-height: none;
+  width: 100%;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+/* Wide screens keep the page usable beside the open panel; narrower ones overlay it. */
+@media (min-width: 1200px) {
+  body.has-ai-assistant .shell-body {
+    padding-right: 420px;
+  }
+}
+
+.ai-consent-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.ai-rec-proposal {
+  margin-top: 8px;
+}
+
+.ai-rec-diff-table {
+  width: 100%;
+}
+
+.ai-rec-before {
+  color: var(--muted);
+}
+
+.ai-rec-after {
+  font-weight: 600;
+}
+
+.ai-rec-before,
+.ai-rec-after {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ai-rec-long summary {
+  cursor: pointer;
+}
+
+.ai-rec-long[open] summary > :first-child {
+  display: none;
+}
+
+.ai-rec-long-more {
+  text-decoration: underline;
+  font-weight: 400;
+}
+
+.ai-rec-long-text {
+  max-height: 320px;
+  overflow: auto;
+}
+
+.ai-rec-rules-note {
+  margin: 6px 0 0;
+}
+
+.ai-rec-actions {
+  margin-top: 8px;
+}
+
+@media (max-width: 1024px) {
+  .ai-assistant-overlay {
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100vw;
+    border-left: 0;
+  }
+}
+
+/* ---- Settings > AI data access (1.4.0) ---- */
+.ai-data-layout {
+  display: grid;
+  grid-template-columns: minmax(220px, 280px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.ai-data-app-buttons {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ai-data-app-item {
+  width: 100%;
+  text-align: left;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--ink);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ai-data-app-item:hover {
+  border-color: var(--accent, var(--primary));
+}
+
+.ai-data-app-item.active {
+  border-color: var(--accent, var(--primary));
+  background: var(--surface-alt, #f1f5f9);
+}
+
+.ai-data-app-item-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.ai-data-summary {
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-alt, #f8fafc);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ai-data-summary p {
+  margin: 0;
+  font-size: 13px;
+}
+
+.ai-data-switch {
+  margin-top: 6px;
+}
+
+.ai-data-table-card {
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ai-data-table-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+
+.ai-data-table-title {
+  margin: 0;
+  font-size: 15px;
+}
+
+.ai-data-ops {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+
+.ai-data-fields-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.ai-data-fields-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 8px;
+}
+
+.ai-data-field-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.ai-data-field-item.is-locked {
+  opacity: 0.8;
+  cursor: not-allowed;
+  background: var(--surface-alt, #f8fafc);
+}
+
+.ai-data-field-label {
+  flex: 1 1 120px;
+  min-width: 0;
+  font-weight: 500;
+}
+
+.ai-data-lock-badge {
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+@media (max-width: 768px) {
+  .ai-data-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ai-data-fields-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ai-assistant-overlay {
+    width: 100vw;
+  }
+
+  .header-assistant-link {
+    font-size: 12px;
+    padding: 4px 6px;
+  }
+}

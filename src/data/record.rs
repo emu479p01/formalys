@@ -38,6 +38,9 @@ impl DataError {
 
 pub type Record = Map<String, Value>;
 
+/// Whether `table.field` is open.
+pub(crate) type FieldOpen<'a> = dyn Fn(&str, &str) -> bool + 'a;
+
 pub struct Engine<'a> {
     pub db: &'a Connection,
     pub registry: &'a Registry,
@@ -47,6 +50,9 @@ pub struct Engine<'a> {
     pub(crate) script_hooks: crate::js::hooks::ScriptHooks<'a>,
     pub events: &'a dyn EventBus,
     pub files: &'a dyn FileRefs,
+    /// Set for a save made for the AI: whether `table.field` is open to it. A lookup filter or
+    /// copy rule then runs only over open data. Ordinary saves leave it unset.
+    pub(crate) reference_gate: Option<&'a FieldOpen<'a>>,
 }
 
 impl<'a> Engine<'a> {
@@ -65,6 +71,7 @@ impl<'a> Engine<'a> {
             events: &NoEvents,
             script_hooks: crate::js::hooks::ScriptHooks::new(db, registry, policy, crypto),
             files: &DbFiles,
+            reference_gate: None,
         }
     }
 
@@ -166,6 +173,71 @@ impl<'a> Engine<'a> {
         let public = self.public(meta, record)?;
         self.finish_audit(table, DataOp::Read)?;
         Ok(public)
+    }
+
+    /// Checks proposed values without running hooks or scripts and returns them coerced.
+    /// Only `fields` take part, so no message names another field. `original` is the current
+    /// record of an update. Reference targets are not read here; the save checks them.
+    pub fn check_values(
+        &self,
+        table: &str,
+        fields: &[String],
+        values: &Map<String, Value>,
+        original: Option<&Record>,
+    ) -> Result<Record, DataError> {
+        let creating = original.is_none();
+        let op = if creating {
+            DataOp::Create
+        } else {
+            DataOp::Update
+        };
+        let meta = self.enter(table, op)?;
+        let copied: HashSet<&str> = meta
+            .fields
+            .iter()
+            .filter_map(|field| field.reference.as_ref()?.copy_fields.as_ref())
+            .flatten()
+            .map(|copy| copy.to.as_str())
+            .collect();
+        let mut narrow = meta.clone();
+        narrow
+            .fields
+            .retain(|field| fields.contains(&field.name) && !field.is_encrypted());
+        for field in &mut narrow.fields {
+            // The save fills these, so a proposal cannot be asked for them.
+            if !field_editable(field, creating) || copied.contains(field.name.as_str()) {
+                field.mandatory = None;
+            }
+            field.reference = None;
+        }
+        let mut record = match original {
+            Some(record) => record.clone(),
+            None => narrow
+                .fields
+                .iter()
+                .map(|field| {
+                    let default = field.default.clone().unwrap_or(Value::Null);
+                    (field.name.clone(), default)
+                })
+                .collect(),
+        };
+        self.apply_body(
+            &narrow,
+            &mut record,
+            &Value::Object(values.clone()),
+            creating,
+        )?;
+        if creating {
+            default_booleans(&narrow, &mut record);
+        }
+        self.validate_write(&narrow, &record, original)?;
+        Ok(values
+            .keys()
+            .map(|key| {
+                let value = record.get(key).cloned().unwrap_or(Value::Null);
+                (key.clone(), value)
+            })
+            .collect())
     }
 
     pub fn create(&self, table: &str, body: &Value) -> Result<Record, DataError> {
@@ -332,7 +404,21 @@ impl<'a> Engine<'a> {
             let Some(id) = record.get(&field.name).and_then(Value::as_i64) else {
                 continue;
             };
-            let (target_meta, target) = self.read_reference(&reference.table, id)?;
+            // Checked before anything is read, so no answer depends on closed data.
+            let gated = self.reference_gate.filter(|_| {
+                reference.filters.iter().any(|list| !list.is_empty())
+                    || reference.copy_fields.iter().any(|list| !list.is_empty())
+            });
+            if let Some(open) = gated
+                && !rules_open(open, table, &field.name, reference)
+            {
+                return Err(closed_rule());
+            }
+            let read = self.read_reference(&reference.table, id);
+            if gated.is_some() && !matches!(read, Ok((_, Some(_)))) {
+                return Err(closed_rule());
+            }
+            let (target_meta, target) = read?;
             let Some(target) = target else {
                 return Err(DataError::Invalid(format!(
                     "{}.{} references a missing record",
@@ -1441,6 +1527,52 @@ fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
     let doy = (153 * mp + 2) / 5 + day - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     (era as i64) * 146097 + doe as i64 - 719468
+}
+
+fn closed_rule() -> DataError {
+    DataError::Invalid("A rule on this record uses data that is not open to the assistant".into())
+}
+
+/// Whether everything the filters and copies of one reference read or write is open.
+fn rules_open(
+    open: &FieldOpen<'_>,
+    table: &TableMeta,
+    reference_field: &str,
+    reference: &crate::meta::FieldReference,
+) -> bool {
+    let own = |field: &str| open(&table.name, field);
+    let target = |field: &str| open(&reference.table, field);
+    let copies = reference.copy_fields.iter().flatten();
+    let filters = reference.filters.iter().flatten();
+    own(reference_field)
+        && target("id")
+        && copies
+            .into_iter()
+            .all(|copy| target(&copy.from) && own(&copy.to))
+        && filters.into_iter().all(|filter| {
+            let name = |value: &Value, key: &str| {
+                value.get(key).and_then(Value::as_str).map(str::to_string)
+            };
+            let Some(field) = name(filter, "field") else {
+                return false;
+            };
+            let value = filter.get("value").unwrap_or(&Value::Null);
+            target(&field)
+                && match name(value, "source").as_deref() {
+                    Some("record") => name(value, "field").is_some_and(|field| own(&field)),
+                    Some("lookup") => name(value, "field").is_some_and(|field| {
+                        let lookup = name(value, "lookupField").unwrap_or_else(|| "id".into());
+                        own(&field)
+                            && table
+                                .fields
+                                .iter()
+                                .find(|item| item.name == field)
+                                .and_then(|item| item.reference.as_ref())
+                                .is_some_and(|source| open(&source.table, &lookup))
+                    }),
+                    _ => true,
+                }
+        })
 }
 
 fn assert_reference_filter_field(table: &TableMeta, name: &str) -> Result<(), DataError> {

@@ -3,7 +3,7 @@
  *
  * Contract routes:
  *  - GET    /api/ai/connections
- *  - POST   /api/ai/connections/{id}/consent { accept: true }
+ *  - POST   /api/ai/connections/{id}/consent { accept: true, destinationRevision }
  *  - GET    /api/ai/conversations?app=
  *  - POST   /api/ai/conversations { app, connectionId }
  *  - GET    /api/ai/conversations/{id}
@@ -20,31 +20,49 @@
 import { el, clearNode, renderBanner, confirmDialog } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
+import { renderRichText } from '../core/richText.js';
 import { renderProposalCard, proposalFingerprint } from './aiProposals.js';
 
-export const LONG_POLL_WAIT_SECONDS = 15;
-export const HIDDEN_PAUSE_MS = 30_000;
-export const MAX_POLL_ERRORS = 5;
-export const POLL_BACKOFF_MS = [1000, 2000, 4000, 8000, 15000];
-export const SHEET_BREAKPOINT_PX = 1024;
+import {
+  LONG_POLL_WAIT_SECONDS,
+  HIDDEN_PAUSE_MS,
+  MAX_POLL_ERRORS,
+  POLL_BACKOFF_MS,
+  SHEET_BREAKPOINT_PX,
+  AI_END_REASONS,
+  idKey,
+  findById,
+  endReasonLabel,
+  toolDisplayName,
+  advanceRunCursor,
+  reconcileToolSteps,
+  parseSafeTextSegments,
+  renderSafeMessageText,
+  shouldSendOnComposerKey,
+  toolStepNote,
+  titleConversation,
+  nextPollBackoffMs,
+  isSheetViewport,
+} from '../core/aiChatShared.js';
 
-export const AI_END_REASONS = [
-  'completed',
-  'stopped_by_user',
-  'signed_out',
-  'access_lost',
-  'connection_disabled',
-  'limit_calls',
-  'limit_time',
-  'limit_tokens',
-  'provider_auth',
-  'provider_rate_limit',
-  'provider_unavailable',
-  'provider_refused',
-  'provider_error',
-  'boundary_violation',
-  'server_restart',
-];
+export {
+  LONG_POLL_WAIT_SECONDS,
+  HIDDEN_PAUSE_MS,
+  MAX_POLL_ERRORS,
+  POLL_BACKOFF_MS,
+  SHEET_BREAKPOINT_PX,
+  AI_END_REASONS,
+  idKey,
+  findById,
+  endReasonLabel,
+  toolDisplayName,
+  advanceRunCursor,
+  reconcileToolSteps,
+  parseSafeTextSegments,
+  renderSafeMessageText,
+  shouldSendOnComposerKey,
+  nextPollBackoffMs,
+};
 
 export const AI_TOOL_NAMES = [
   'get_capabilities',
@@ -55,143 +73,6 @@ export const AI_TOOL_NAMES = [
   'propose_change_set',
   'get_proposal_status',
 ];
-
-export function idKey(value) {
-  if (value === null || value === undefined || value === '') return '';
-  return String(value);
-}
-
-export function findById(list, rawId) {
-  const key = idKey(rawId);
-  if (!key || !Array.isArray(list)) return null;
-  return list.find((item) => item && idKey(item.id) === key) || null;
-}
-
-export function endReasonLabel(reason, translate = t) {
-  if (!reason) return '';
-  const key = `ui.aiChat.reason.${reason}`;
-  const label = translate(key);
-  return label === key ? String(reason) : label;
-}
-
-export function toolDisplayName(name, translate = t) {
-  if (!name) return '';
-  const key = `ui.aiChat.tool.${name}`;
-  const label = translate(key);
-  return label === key ? String(name) : label;
-}
-
-/**
- * Applies a long-poll batch using the server's exclusive `after` / `next` cursor.
- * Returns accepted (non-duplicate) events and the next cursor verbatim from `serverNext`.
- */
-export function advanceRunCursor(prevCursor, events, serverNext, seenSeqs) {
-  const accepted = [];
-  let maxSeen = Number.isFinite(prevCursor) ? prevCursor : 0;
-  for (const ev of Array.isArray(events) ? events : []) {
-    if (!ev || typeof ev !== 'object') continue;
-    const seq = typeof ev.seq === 'number' && Number.isFinite(ev.seq) ? ev.seq : null;
-    if (seq !== null) {
-      if (seenSeqs && seenSeqs.has(seq)) continue;
-      if (seenSeqs) seenSeqs.add(seq);
-      if (seq > maxSeen) maxSeen = seq;
-    }
-    accepted.push(ev);
-  }
-  const nextCursor =
-    typeof serverNext === 'number' && Number.isFinite(serverNext) && serverNext >= prevCursor
-      ? serverNext
-      : maxSeen;
-  return { accepted, nextCursor };
-}
-
-/**
- * Reconciles persisted tool messages with replayed live tool events so reopening
- * an active conversation never displays duplicate tool or proposal cards.
- */
-export function reconcileToolSteps(savedMessages, liveTools, liveRunId = null) {
-  const liveKeys = new Set();
-  for (const step of Array.isArray(liveTools) ? liveTools : []) {
-    if (step.callId) liveKeys.add(`${idKey(liveRunId)}:${step.callId}`);
-    if (step.proposalId) liveKeys.add(`prop:${idKey(step.proposalId)}`);
-  }
-  const filteredSaved = [];
-  for (const msg of Array.isArray(savedMessages) ? savedMessages : []) {
-    if (msg?.role === 'tool') {
-      const c = msg.content || {};
-      const callKey = c.callId ? `${idKey(msg.runId)}:${c.callId}` : '';
-      const propKey = c.proposalId ? `prop:${idKey(c.proposalId)}` : '';
-      if ((callKey && liveKeys.has(callKey)) || (propKey && liveKeys.has(propKey))) {
-        continue;
-      }
-    }
-    filteredSaved.push(msg);
-  }
-  return { saved: filteredSaved, live: Array.isArray(liveTools) ? liveTools : [] };
-}
-
-/**
- * Splits untrusted AI text into plain text segments and fenced code blocks.
- * Never produces HTML or links.
- */
-export function parseSafeTextSegments(raw) {
-  const text = String(raw ?? '');
-  const segments = [];
-  const fenceRe = /```([a-zA-Z0-9_-]*)\r?\n([\s\S]*?)```/g;
-  let lastIndex = 0;
-  let match;
-  while ((match = fenceRe.exec(text)) !== null) {
-    if (match.index > lastIndex) {
-      segments.push({ type: 'text', value: text.slice(lastIndex, match.index) });
-    }
-    segments.push({ type: 'code', lang: match[1] || '', value: match[2] });
-    lastIndex = fenceRe.lastIndex;
-  }
-  if (lastIndex < text.length) {
-    segments.push({ type: 'text', value: text.slice(lastIndex) });
-  }
-  if (segments.length === 0 && text.length > 0) {
-    segments.push({ type: 'text', value: text });
-  }
-  return segments;
-}
-
-export function renderSafeMessageText(raw) {
-  const wrap = el('div', { className: 'ai-chat-text-body' });
-  const segments = parseSafeTextSegments(raw);
-  for (const seg of segments) {
-    if (seg.type === 'code') {
-      wrap.appendChild(
-        el('pre', { className: 'ai-chat-code' }, [
-          el('code', { text: seg.value }),
-        ]),
-      );
-    } else if (seg.value) {
-      wrap.appendChild(el('div', { className: 'ai-chat-plain-text', text: seg.value }));
-    }
-  }
-  return wrap;
-}
-
-/**
- * Checks whether a keydown event on the composer should send the message.
- * Enter sends, Shift+Enter adds a newline, and IME composition (Thai/CJK) is ignored.
- */
-export function shouldSendOnComposerKey(event) {
-  if (!event || event.key !== 'Enter') return false;
-  if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return false;
-  if (event.isComposing || event.keyCode === 229) return false;
-  return true;
-}
-
-export function nextPollBackoffMs(errorCount) {
-  const idx = Math.max(0, Math.min(errorCount - 1, POLL_BACKOFF_MS.length - 1));
-  return POLL_BACKOFF_MS[idx];
-}
-
-function isSheetViewport() {
-  return typeof window !== 'undefined' && window.innerWidth <= SHEET_BREAKPOINT_PX;
-}
 
 export function createAiChatPanel({
   state,
@@ -530,7 +411,7 @@ export function createAiChatPanel({
     if (!streamingText) return false;
     if (streamingBubbleEl && streamingBubbleEl.parentNode === messagesHost) {
       clearNode(streamingBubbleEl);
-      streamingBubbleEl.appendChild(renderSafeMessageText(streamingText));
+      streamingBubbleEl.appendChild(renderRichText(streamingText));
       messagesHost.scrollTop = messagesHost.scrollHeight;
       return true;
     }
@@ -705,12 +586,22 @@ export function createAiChatPanel({
     const myGen = viewGen;
     errorText = '';
     try {
-      await api.post(`/api/ai/connections/${encodeURIComponent(conn.id)}/consent`, { accept: true });
+      await api.post(`/api/ai/connections/${encodeURIComponent(conn.id)}/consent`, {
+        accept: true,
+        destinationRevision: conn.destinationRevision,
+      });
       if (destroyed || !openState || myGen !== viewGen) return;
       conn.consented = true;
       render();
     } catch (err) {
       if (destroyed || !openState || myGen !== viewGen) return;
+      if (err instanceof ApiError && err.code === 'destination_changed') {
+        await loadConnections(myGen).catch(() => {});
+        if (destroyed || !openState || myGen !== viewGen) return;
+        errorText = t('ui.aiChat.destinationChanged');
+        render();
+        return;
+      }
       errorText = err instanceof ApiError ? err.message : String(err);
       renderBanners();
     }
@@ -861,6 +752,7 @@ export function createAiChatPanel({
       // Clear draft ONLY after the server accepts the message.
       draftsByConv.delete(origDraftKey);
       draftsByConv.delete(draftKeyFor(targetConvId, targetApp));
+      titleConversation(conversations, targetConvId, text);
 
       if (destroyed || !openState || sendGen !== viewGen || targetApp !== currentApp || idKey(activeConversationId) !== targetConvKey) {
         return;
@@ -1200,7 +1092,7 @@ export function createAiChatPanel({
       } else if (msg.role === 'assistant') {
         messagesHost.appendChild(
           el('div', { className: 'ai-chat-bubble ai-chat-bubble-assistant', 'data-testid': 'ai-chat-msg-assistant' }, [
-            renderSafeMessageText(msg.content?.text ?? ''),
+            renderRichText(msg.content?.text ?? ''),
           ]),
         );
       } else if (msg.role === 'tool') {
@@ -1208,7 +1100,7 @@ export function createAiChatPanel({
           renderToolStep({
             name: msg.content?.name || '',
             state: msg.content?.ok === false ? 'failed' : 'done',
-            summary: msg.content?.summary || '',
+            summary: toolStepNote(msg.content),
             proposalId: msg.content?.proposalId ?? null,
           }),
         );
@@ -1223,7 +1115,7 @@ export function createAiChatPanel({
       streamingBubbleEl = el('div', {
         className: 'ai-chat-bubble ai-chat-bubble-assistant is-streaming',
         'data-testid': 'ai-chat-streaming-bubble',
-      }, [renderSafeMessageText(streamingText)]);
+      }, [renderRichText(streamingText)]);
       messagesHost.appendChild(streamingBubbleEl);
     }
 

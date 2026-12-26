@@ -39,6 +39,12 @@ pub struct Caller {
 pub(crate) struct SessionBinding(Vec<u8>);
 
 impl SessionBinding {
+    /// A binding that no session matches.
+    #[cfg(test)]
+    pub(crate) fn none() -> Self {
+        Self(Vec::new())
+    }
+
     pub(crate) fn active(&self, db: &rusqlite::Connection, account_id: i64) -> bool {
         db.query_row(
             "SELECT EXISTS(SELECT 1 FROM FW_Session s JOIN FW_Account a ON a.id = s.account_id

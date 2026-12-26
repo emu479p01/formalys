@@ -1,10 +1,17 @@
 //! JSON Schema validation for the 27 artifact kinds and the change-set wire shape.
 use super::locale::normalize_locale;
 use super::types::SchemaDiagnostic;
+use jsonschema::{ValidationError, error::ValidationErrorKind};
 use serde_json::Value;
 use std::sync::OnceLock;
 
 const SCHEMA_DOC: &str = include_str!("../../tests/parity/reference/inputs/EMU-schema.json");
+
+/// EMU-schema.json itself.
+pub(crate) fn document() -> &'static Value {
+    static DOCUMENT: OnceLock<Value> = OnceLock::new();
+    DOCUMENT.get_or_init(|| serde_json::from_str(SCHEMA_DOC).expect("EMU-schema.json"))
+}
 
 struct Validators {
     artifact: jsonschema::Validator,
@@ -14,7 +21,7 @@ struct Validators {
 fn validators() -> &'static Validators {
     static VALIDATORS: OnceLock<Validators> = OnceLock::new();
     VALIDATORS.get_or_init(|| {
-        let doc: Value = serde_json::from_str(SCHEMA_DOC).expect("EMU-schema.json");
+        let doc = document();
         Validators {
             artifact: jsonschema::draft7::new(&doc["metadataArtifactSchema"])
                 .expect("artifact schema"),
@@ -36,6 +43,107 @@ fn diagnostics(validator: &jsonschema::Validator, value: &Value) -> Vec<SchemaDi
             message: error.to_string(),
         })
         .collect()
+}
+
+/// The longest message of one explained error.
+const MESSAGE_CHARS: usize = 200;
+
+/// Change-set errors for a model to act on: inside an `anyOf` only the errors of the branch the
+/// value meant, chosen by its `kind`, `op` or `type`. Messages never repeat the value.
+pub(crate) fn explain_change_set(value: &Value) -> Vec<SchemaDiagnostic> {
+    let mut out = Vec::new();
+    for error in validators().change_set.iter_errors(value) {
+        explain(&error, &mut out);
+    }
+    out
+}
+
+fn is_tag(error: &ValidationError<'_>) -> bool {
+    let path = error.instance_path().to_string();
+    matches!(error.kind(), ValidationErrorKind::Constant { .. })
+        && ["/kind", "/op", "/type"]
+            .iter()
+            .any(|tag| path.ends_with(tag))
+}
+
+fn explain(error: &ValidationError<'_>, out: &mut Vec<SchemaDiagnostic>) {
+    let branches = match error.kind() {
+        ValidationErrorKind::AnyOf { context } | ValidationErrorKind::OneOfNotValid { context } => {
+            context
+        }
+        kind => {
+            let message = match kind {
+                ValidationErrorKind::Constant { expected_value } => {
+                    format!("must be {expected_value}")
+                }
+                _ => error.masked().to_string(),
+            };
+            return push(
+                out,
+                error.instance_path().to_string(),
+                kind.keyword(),
+                message,
+            );
+        }
+    };
+    let score = |branch: &[ValidationError<'_>]| {
+        (
+            branch.iter().filter(|error| is_tag(error)).count(),
+            branch.len(),
+        )
+    };
+    let Some(best) = branches.iter().min_by_key(|branch| score(branch)) else {
+        return;
+    };
+    // No branch fits the tag, or the value is none of a list of constants: name the choices.
+    let constants =
+        |error: &ValidationError<'_>| matches!(error.kind(), ValidationErrorKind::Constant { .. });
+    let listed = branches.iter().all(|branch| {
+        branch.len() == 1
+            && constants(&branch[0])
+            && branch[0].instance_path() == error.instance_path()
+    });
+    if listed || score(best).0 > 0 {
+        let choices: Vec<&ValidationError<'_>> = branches
+            .iter()
+            .filter_map(|branch| {
+                branch.iter().find(|item| {
+                    if listed {
+                        constants(item)
+                    } else {
+                        is_tag(item)
+                    }
+                })
+            })
+            .collect();
+        let values: Vec<String> = choices
+            .iter()
+            .filter_map(|item| match item.kind() {
+                ValidationErrorKind::Constant { expected_value } => {
+                    Some(expected_value.to_string())
+                }
+                _ => None,
+            })
+            .collect();
+        if let Some(first) = choices.first() {
+            let message = format!("must be one of {}", values.join(", "));
+            return push(out, first.instance_path().to_string(), "const", message);
+        }
+    }
+    for item in best {
+        explain(item, out);
+    }
+}
+
+fn push(out: &mut Vec<SchemaDiagnostic>, path: String, code: &str, message: String) {
+    let item = SchemaDiagnostic {
+        path: if path.is_empty() { "/".into() } else { path },
+        code: code.to_string(),
+        message: message.chars().take(MESSAGE_CHARS).collect(),
+    };
+    if !out.contains(&item) {
+        out.push(item);
+    }
 }
 
 /// Validate one artifact against EMU-schema.json plus Emu field rules.

@@ -12,9 +12,10 @@ use axum::{
 mod actions;
 pub(crate) mod ai;
 pub(crate) mod ai_chat;
+pub(crate) mod ai_data;
 mod auth;
 mod backups;
-mod data;
+pub(crate) mod data;
 mod designer;
 mod exchange;
 mod integrations;
@@ -33,12 +34,8 @@ pub fn all(state: AppState) -> Router<AppState> {
         .merge(pending_from_table())
         .merge(actions::router())
         .merge(ai::router())
-        .merge(
-            ai_chat::router().route_layer(middleware::from_fn_with_state(
-                state.clone(),
-                ai_chat::dev_only,
-            )),
-        )
+        .merge(ai_data::router())
+        .merge(ai_chat::router())
         .merge(auth::router())
         .merge(backups::router())
         .merge(data::router())

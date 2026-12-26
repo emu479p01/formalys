@@ -56,6 +56,12 @@ impl Drop for Server {
 
 impl Server {
     fn start(state: &Path, files: &Path) -> Self {
+        // A root-owned program, so that the CLI status check reaches its
+        // self-test, which runs through the launcher, on any machine.
+        Self::start_with(state, files, Path::new("/bin/true"))
+    }
+
+    fn start_with(state: &Path, files: &Path, claude: &Path) -> Self {
         let (cert, key) = (files.join("server.crt"), files.join("server.key"));
         let made = Command::new("openssl")
             .args([
@@ -83,9 +89,7 @@ impl Server {
             .arg(&cert)
             .arg("--tls-key")
             .arg(&key)
-            // A root-owned program, so that the CLI status check reaches its
-            // self-test, which runs through the launcher, on any machine.
-            .env("FORMALYS_CLAUDE_BIN", "/bin/true")
+            .env("FORMALYS_CLAUDE_BIN", claude)
             .env_remove("FORMALYS_ACTIVATION_FD")
             .env_remove("FORMALYS_UPDATE_SOCKET")
             .stdout(Stdio::null())
@@ -266,4 +270,88 @@ fn a_server_started_from_a_memfd_can_start_itself_again() {
         .and_then(|checks| checks.iter().find(|check| check["id"] == "self_test"))
         .unwrap_or_else(|| panic!("no self-test: {cli}"));
     assert_eq!(self_test["ok"], true, "{cli}");
+}
+
+/// Nothing has checked the command-line tool in a server that just started. The first request
+/// that needs it, a new conversation, must check it rather than answer "not available".
+#[test]
+fn a_command_line_conversation_can_be_created_right_after_a_start() {
+    let abi = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            std::ptr::null::<u8>(),
+            0usize,
+            1u32,
+        )
+    };
+    if abi < 6 {
+        eprintln!("skipped: this kernel has no Landlock ABI 6");
+        return;
+    }
+    let state = Dir::new("warm-state");
+    let files = Dir::new("warm-files");
+    init_local_password(state.path());
+    // Stands in for the signed-in tool: readiness asks only for its version. It sits under the
+    // target directory because the server refuses a program in a world-writable one.
+    let bin = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("claude-{}", std::process::id()));
+    std::fs::create_dir_all(&bin).unwrap();
+    let claude = bin.join("claude");
+    // A compiled program: the walls do not let a script start its interpreter.
+    let source = bin.join("claude.rs");
+    std::fs::write(
+        &source,
+        "fn main() { println!(\"2.1.300 (Claude Code)\"); }\n",
+    )
+    .unwrap();
+    let compiled = Command::new("rustc")
+        .arg(&source)
+        .arg("-o")
+        .arg(&claude)
+        .status()
+        .expect("rustc");
+    assert!(compiled.success());
+    for path in [&bin, &claude] {
+        std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+    }
+    let login = |server: &Server| {
+        let (status, _, owner) = server.send(
+            "/api/login",
+            Some(json!({"email": OWNER, "password": PASSWORD})),
+            "",
+        );
+        assert_eq!(status, 200, "owner login");
+        owner
+    };
+    let connection = {
+        let server = Server::start_with(state.path(), files.path(), &claude);
+        let owner = login(&server);
+        base_artifacts().into_iter().for_each(|body| {
+            server.expect(201, "/api/designer/artifacts", Some(body), &owner);
+        });
+        let status = server.expect(200, "/api/ai/cli-status", None, &owner);
+        if status["claude"]["ready"] != true {
+            eprintln!("skipped: the command-line boundary is not available here: {status}");
+            return;
+        }
+        server.expect(
+            201,
+            "/api/ai/connections",
+            Some(
+                json!({"scope":"organization","provider":"claude_cli","name":"cli",
+                        "model":"test","acknowledgeWarning":true,"enabled":true}),
+            ),
+            &owner,
+        )["id"]
+            .clone()
+    };
+    let server = Server::start_with(state.path(), files.path(), &claude);
+    let owner = login(&server);
+    server.expect(
+        201,
+        "/api/ai/conversations",
+        Some(json!({"app":"sales","connectionId":connection})),
+        &owner,
+    );
+    let _ = std::fs::remove_dir_all(bin);
 }

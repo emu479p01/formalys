@@ -26,7 +26,7 @@ pub fn router() -> Router<AppState> {
         )
 }
 
-fn map_error(error: DataError) -> ApiError {
+pub(crate) fn map_error(error: DataError) -> ApiError {
     match error {
         DataError::Forbidden => ApiError::not_found(),
         DataError::NotFound => ApiError::not_found(),

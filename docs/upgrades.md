@@ -4,6 +4,7 @@
 
 ## Contents
 
+- [Moving to 1.4.0](#moving-to-140)
 - [Moving to 1.3.0](#moving-to-130)
 - [Moving to 1.0](#moving-to-10)
 - [Signed updates (0.31 and later)](#signed-updates-031-and-later)
@@ -12,6 +13,13 @@
 - [Upgrade to schema 7 (0.17)](#upgrade-to-schema-7-017)
 - [Upgrade to schema 6 (0.13 and 0.14)](#upgrade-to-schema-6-013-and-014)
 - [Upgrade to schema 5 (0.5)](#upgrade-to-schema-5-05)
+
+## Moving to 1.4.0
+
+1.4.0 adds eleven AI tables (`CREATE TABLE IF NOT EXISTS`) and keeps schema 11. Update from 1.3.x in the browser or on the command line; records and settings stay.
+
+- **Rollback to 1.3.x:** live data stays. Assistant conversations are stored in tables that 1.3.x does not read, so nobody sees them there, the Master Admin included. 1.3.x also does not apply their retention period; it applies again after you update. Deleting an account in 1.3.x still deletes that person's assistant conversations.
+- **Returning to 1.4.0 after a metadata change in 1.3.x:** if anything in the metadata was changed while 1.3.x ran, AI data access is off for every app and pending proposals cannot be confirmed. Open **Settings → AI data access**, choose the tables and fields again for each app and save. Proposals from before the change stay cancelled.
 
 ## Moving to 1.3.0
 

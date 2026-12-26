@@ -12,7 +12,16 @@ Copy the token and store it in your local secret manager. Formalys displays the 
 | `validate` | Preview a change set in DEV without saving a proposal. |
 | `propose` | Submit a change set for human review in DEV and check the status of proposals submitted by the same token. |
 
-Metadata may include app structure and executable source in the selected apps. Tokens have no access to business records or stored secrets. They cannot approve proposals, apply changes or use browser APIs. Each request uses the intersection of the token’s scopes and apps with the creator’s current Customize rights. This includes tokens created by a Master Admin.
+Metadata may include app structure and executable source in the selected apps. Tokens have no access to business records or stored secrets, and the record [AI assistant](ai-assistant.md) is not available over `/mcp`. Tokens cannot approve proposals, apply changes or use browser APIs. Each request uses the intersection of the token’s scopes and apps with the creator’s current Customize rights. This includes tokens created by a Master Admin.
+
+## Schemas and result limits
+
+To keep tool results small enough for command-line MCP clients, every design tool result on `/mcp` (and in Designer chat) stays under 40 KB of text:
+
+- `get_change_set_schema` returns the change-set envelope, rules, and an example, referencing artifact bodies by kind.
+- `get_artifact_schema` accepts an optional `kind` argument: without `kind`, it lists the available artifact kinds; with `kind`, it returns that kind's schema (with only the definitions it uses) and one minimal valid example. Full combined schemas remain on the `/api/v1/ai/*` REST routes.
+- `list_artifacts` pages results with `nextCursor` when the response would exceed 40 KB (and replaces a single oversized artifact with an omitted stub).
+- `validate_change_set` and `propose_change_set` trim `before`/`after` bodies from oversized previews, and return at most 10 `{path, message}` validation errors narrowed to the matching artifact branch.
 
 Review proposals in **Designer → AI Proposals**. A reviewer needs Customize on every affected app. Executable and other owner-only changes require the Master Admin. If an affected app changes after submission, submit a fresh proposal.
 

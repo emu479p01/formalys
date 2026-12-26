@@ -6,10 +6,11 @@
 //! gets the caller's row scope. Encrypted fields are refused wherever a name can
 //! appear. Nothing here writes, so it runs on a read transaction; the caller
 //! writes the audit rows.
+use super::crypto::FieldEncryption;
 use super::decimal::Decimal;
 use super::grants::{DataOp, DataPolicy};
 use super::query::storage_field;
-use super::record::DataError;
+use super::record::{DataError, ROW_VERSION, Record, hydrate_row};
 use crate::access::Decision;
 use crate::meta::{Registry, TableMeta, ViewMeta};
 use rusqlite::types::{Value as Sql, ValueRef};
@@ -641,13 +642,13 @@ pub fn compile(
 }
 
 /// Interrupts the connection when a query outlives its time.
-struct Deadline {
+pub(crate) struct Deadline {
     done: Option<mpsc::Sender<()>>,
     watcher: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Deadline {
-    fn start(db: &Connection, limit: Duration) -> Self {
+    pub(crate) fn start(db: &Connection, limit: Duration) -> Self {
         let interrupt = db.get_interrupt_handle();
         let (done, finished) = mpsc::channel();
         let watcher = std::thread::spawn(move || {
@@ -955,4 +956,95 @@ pub fn read_rows(
         out.push(record);
     }
     Ok(out)
+}
+
+/// A read of one table that selects `fields`, `id` and `sys_version` and no other column.
+pub struct Projection<'a> {
+    pub fields: &'a [String],
+    pub filters: &'a [RowFilter],
+    /// Text to find in any of these fields.
+    pub search: Option<(&'a [String], &'a str)>,
+    /// Field and descending.
+    pub sort: Option<(&'a str, bool)>,
+    pub limit: i64,
+    pub offset: i64,
+}
+
+/// The rows of one page and the number that match, under the caller's Read right and row
+/// scope. Encrypted fields are refused. The caller writes the audit rows.
+pub fn project_rows(
+    db: &Connection,
+    registry: &Registry,
+    policy: &DataPolicy<'_>,
+    crypto: &FieldEncryption,
+    table: &str,
+    query: &Projection<'_>,
+) -> Result<(Vec<Record>, i64), DataError> {
+    let meta = check_read(db, registry, policy, table)?;
+    let mut projected = meta.clone();
+    projected
+        .fields
+        .retain(|field| query.fields.contains(&field.name) && !field.is_encrypted());
+    let mut params = Vec::new();
+    let mut clauses = row_clauses(db, policy, meta, query.filters, &mut params)?;
+    if let Some((fields, text)) = query.search {
+        let mut matches = Vec::new();
+        for field in fields {
+            field_type(meta, field)?;
+            matches.push(format!(
+                "CAST({} AS TEXT) LIKE ? ESCAPE '\\'",
+                quote(&storage_field(field))?
+            ));
+            params.push(like_pattern(&Sql::Text(text.to_string())));
+        }
+        if matches.is_empty() {
+            return Err(invalid("No field to search"));
+        }
+        let joiner = if clauses.is_empty() {
+            " WHERE "
+        } else {
+            " AND "
+        };
+        clauses.push_str(&format!("{joiner}({})", matches.join(" OR ")));
+    }
+    let ident = quote(&meta.name)?;
+    let _deadline = Deadline::start(db, QUERY_TIME);
+    let total: i64 = db
+        .query_row(
+            &format!("SELECT count(*) FROM {ident}{clauses}"),
+            params_from_iter(params.clone()),
+            |row| row.get(0),
+        )
+        .map_err(query_failed)?;
+    let mut select = vec![quote("id")?, quote(ROW_VERSION)?];
+    for field in &projected.fields {
+        select.push(quote(&field.name)?);
+    }
+    let order = match query.sort {
+        Some((field, descending)) => {
+            field_type(meta, field)?;
+            let direction = if descending { "DESC" } else { "ASC" };
+            format!("{} {direction}, \"id\" ASC", quote(&storage_field(field))?)
+        }
+        None => "\"id\" ASC".into(),
+    };
+    let sql = format!(
+        "SELECT {} FROM {ident}{clauses} ORDER BY {order} LIMIT ? OFFSET ?",
+        select.join(", ")
+    );
+    params.push(Sql::Integer(query.limit.max(0)));
+    params.push(Sql::Integer(query.offset.max(0)));
+    let mut statement = db.prepare(&sql).map_err(query_failed)?;
+    let mut rows = statement
+        .query(params_from_iter(params))
+        .map_err(query_failed)?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next().map_err(query_failed)? {
+        let mut record = hydrate_row(&projected, row, crypto)?;
+        for name in ["createdAt", "createdBy", "modifiedAt", "modifiedBy"] {
+            record.remove(name);
+        }
+        out.push(record);
+    }
+    Ok((out, total))
 }
