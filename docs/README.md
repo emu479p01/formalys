@@ -13,6 +13,8 @@ Find a page by what you want to do. [Project overview](../README.md) · [Changel
 
 | I want to | Page |
 |---|---|
+| Choose a kit, check the requirements or build from source | [Installation](install.md) |
+| Look up a command | [Commands](commands.md) |
 | Install, back up, restore or update without Docker | [Home kit](../deploy/home/README.md) |
 | Do the same with Docker Compose | [Compose kit](../deploy/compose/README.md) |
 | Back up, verify, download or restore an instance | [Backups and restore](backups.md) |
