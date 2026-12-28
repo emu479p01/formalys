@@ -496,8 +496,8 @@ fn names_field(document: &Document, payload: &Value, table: &str, field: &str) -
 /// An archived document is the only copy of the records in it. It goes only when
 /// all of them are the app's, and one that stays must remain restorable. Returns
 /// the documents that go. One without a recorded root table that may hold rows of
-/// the app, but is not proved to hold only those, stays and joins `unproven`. A field that was deleted earlier and that a remaining
-/// document names moves from `earlier` to `staying` and holds nothing back.
+/// the app, but is not proved to hold only those, stays and joins `unproven`. A
+/// field that was deleted earlier and that a remaining document names moves from `earlier` to `staying` and holds nothing back.
 #[allow(clippy::too_many_arguments)]
 fn plan_archive(
     db: &Connection,

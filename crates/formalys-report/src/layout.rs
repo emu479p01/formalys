@@ -704,8 +704,9 @@ impl Engine<'_> {
         Ok(())
     }
 
-    /// Header and footer bands, once the number of printed pages is known. Each block is only as tall as the margin it sits in, and
-    /// from the first line of an element that does not fit, the rest of it is dropped.
+    /// Header and footer bands, once the number of printed pages is known. Each block is only as
+    /// tall as the margin it sits in, and from the first line of an element that does not fit,
+    /// the rest of it is dropped.
     fn page_bands(&mut self, planned: &[PagePlan]) {
         let [top, _, bottom, left] = self.margins;
         let count = self.pages.len();

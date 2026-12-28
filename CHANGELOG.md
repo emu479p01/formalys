@@ -10,6 +10,7 @@ Every released version, newest first. Each version links to its release notes.
 
 | Version | Date | Summary |
 |---|---|---|
+| [1.7.0](docs/releases/1.7.0.md) | 2026-12-28 | A phone layout for Work, browser tabs named after the page and record, and fixes for report margins, saved filters and removing applications. |
 | [1.6.0](docs/releases/1.6.0.md) | 2026-12-28 | A consistent new interface, two decimals and thousands separators, wider order lines with full lookups, and disk space back after deleted files. |
 | [1.5.0](docs/releases/1.5.0.md) | 2026-12-28 | Several Master Admins, an option for App Admins to change their app, removing an application in UAT and PROD, and menu groups that open and close. |
 | [1.4.1](docs/releases/1.4.1.md) | 2026-12-28 | Sign-in and account security fixes, report parameters, list columns after a move from Emu Framework, and clearer import and restore results. |
