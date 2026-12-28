@@ -28,7 +28,7 @@ import {
   describeHistoryEntry,
   resolveLookupLabels,
 } from './logic.js';
-import { renderFormLayout } from './formRenderer.js';
+import { applyLookupLabels, renderFormLayout } from './formRenderer.js';
 import { createLineGridController } from './lineGrid.js';
 import { renderAttachmentPanel, renderEmbeddedChart } from './part2.js';
 import { RECORD_SAVED_EVENT } from './aiAssistant.js';
@@ -141,14 +141,17 @@ export function mountFormPage(container, context) {
     return hits;
   }
 
-  async function preloadLookupsForRecord(rec) {
+  // Names for the ids the header and the saved lines show. The form does not wait for
+  // them and is not rebuilt, so nothing is marked changed and focus stays.
+  async function nameReferences() {
     await resolveLookupLabels({
       api,
-      table,
-      rows: rec ? [rec] : [],
+      sources: [{ table, rows: [record] }, ...lineControllers.map((lc) => ({ table: lc.table, rows: lc.rows() }))],
       lookups,
       unavailableLabel: t('ui.work.lookup.unavailable'),
+      showIdFirst: true,
     });
+    if (!cancelled) applyLookupLabels(document.body, lookups);
   }
 
   async function applyCopyFields(field, nextId) {
@@ -215,6 +218,7 @@ export function mountFormPage(container, context) {
         },
       }),
     );
+    void nameReferences();
   }
 
   function destroyLineControllers() {
@@ -630,7 +634,6 @@ export function mountFormPage(container, context) {
         record = { ...loaded };
       }
 
-      await preloadLookupsForRecord(record);
       await buildLineControllers();
       if (cancelled) return;
       syncHeaderTitle();

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { installDom, settle } from './dom_shim.mjs';
 
 const { body } = installDom();
-const { renderFieldControl } = await import('../../web/work/formRenderer.js');
+const { renderFieldControl, applyLookupLabels } = await import('../../web/work/formRenderer.js');
 const { promptFreshSignIn } = await import('../../web/settings/reauth.js');
 
 const HITS = [{ id: 1, display: 'Acme' }, { id: 2, display: 'Bolt' }, { id: 3, display: 'Crane' }];
@@ -159,4 +159,49 @@ test('Enter does not submit while the first search is still running', async () =
   press('Tab');
   assert.equal(press('Enter').defaultPrevented, false, 'a search that was given up no longer holds Enter');
   assert.deepEqual(changes, []);
+});
+
+test('the Clear button follows the chosen value, and a grid cell keeps it inside the control', async () => {
+  const changes = [];
+  const wrap = renderFieldControl({
+    field: { name: 'itemRef', type: 'reference', reference: { table: 'Item' } },
+    value: null,
+    inputId: 'field-itemRef',
+    compact: true,
+    onChange: (id) => changes.push(id),
+    onSearchLookup: async () => HITS,
+  });
+  body.appendChild(wrap);
+  const input = wrap.byTestId('field-input-itemRef');
+  const clear = () => wrap.byTestId('lookup-clear-itemRef');
+  assert.equal(clear(), null);
+  input.focus();
+  await settle();
+  input.dispatch('keydown', { key: 'ArrowDown' });
+  input.dispatch('keydown', { key: 'Enter' });
+  assert.equal(clear().getAttribute('aria-label'), 'Clear');
+  assert.equal(clear().parentNode.parentNode.className, 'lookup-input-wrap');
+  clear().dispatch('click');
+  assert.deepEqual(changes, [1, null]);
+  assert.equal(input.value, '');
+  assert.equal(clear(), null);
+});
+
+test('a label that arrives later replaces the shown id, but never typed text', () => {
+  const make = (name) => {
+    const wrap = renderFieldControl({
+      field: { name, type: 'reference', reference: { table: 'Item' } },
+      value: 7,
+      inputId: `field-${name}`,
+    });
+    body.appendChild(wrap);
+    return wrap.byTestId(`field-input-${name}`);
+  };
+  const shown = make('a');
+  const typed = make('b');
+  assert.equal(shown.value, '7');
+  typed.value = 'bo';
+  applyLookupLabels(body, { Item: { 7: 'Seven' } });
+  assert.equal(shown.value, 'Seven');
+  assert.equal(typed.value, 'bo');
 });

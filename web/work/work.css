@@ -95,6 +95,12 @@
   white-space: nowrap;
 }
 
+/* A heading, its values, the check box and the button sit on one line. */
+.work-list-table th,
+.work-list-table td {
+  vertical-align: middle;
+}
+
 .work-list-table .col-date {
   white-space: nowrap;
 }
@@ -376,14 +382,15 @@
 
 .line-grid-scroll .line-grid-table th,
 .line-grid-scroll .line-grid-table td {
-  padding: 4px 6px;
-  vertical-align: top;
+  padding: 3px 4px;
+  vertical-align: middle;
   background: var(--surface);
 }
 
 .line-grid-scroll .line-grid-table th {
   position: relative;
-  padding: 6px 24px 6px 6px;
+  /* The heading starts and ends where the text in its cells does. */
+  padding: 6px 12px;
   background: var(--surface-subtle);
 }
 
@@ -452,6 +459,27 @@
 .line-grid-table .input,
 .line-grid-table .select {
   min-width: 0;
+  padding: 3px 7px;
+}
+
+/* A cell reads as text until it is pointed at, focused or wrong. */
+.line-grid-table .input:not(:hover, :focus, .is-invalid),
+.line-grid-table .select:not(:hover, :focus, .is-invalid) {
+  border-color: transparent;
+  background-color: transparent;
+}
+
+.line-grid-table .input:disabled,
+.line-grid-table .select:disabled,
+.line-grid-table .input[readonly] {
+  border-color: transparent;
+  background-color: transparent;
+}
+
+.line-grid-table .input.mono {
+  font-family: var(--font-sans);
+  font-size: var(--text-base);
+  font-variant-numeric: tabular-nums;
 }
 
 .line-grid-table .work-textarea {
@@ -462,16 +490,67 @@
 
 .line-grid-table .work-bool-row {
   min-height: var(--ctrl-md);
+  padding-left: 8px;
 }
 
-.line-grid-table .lookup-actions {
-  flex-wrap: wrap;
-  gap: 0 8px;
+/* The placeholder says the same, and a second line would make every row taller. */
+.line-grid-table .encrypted-field-wrap .field-hint {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
-.line-grid-table .lookup-actions .btn {
-  min-height: var(--tap-min);
-  padding: 0 4px;
+/* Clear and Open record inside the control: seen on hover and focus, which a tap gives too.
+   Until then they take no room and no pointer, and the keyboard still reaches them. */
+.lookup-inline-actions {
+  position: absolute;
+  top: 0;
+  right: 3px;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.lookup-input-wrap:hover .lookup-inline-actions,
+.lookup-input-wrap:focus-within .lookup-inline-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.lookup-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--tap-min);
+  height: var(--tap-min);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.lookup-icon-btn:hover {
+  background: var(--surface-hover);
+  color: var(--primary);
+  text-decoration: none;
+}
+
+/* Room for the buttons while they show, so they never cover the text. */
+.line-grid-table .lookup-input-wrap[data-actions="1"]:is(:hover, :focus-within) > .input {
+  padding-right: 28px;
+}
+
+.line-grid-table .lookup-input-wrap[data-actions="2"]:is(:hover, :focus-within) > .input {
+  padding-right: 52px;
 }
 
 .line-grid-table .row-actions {
@@ -484,6 +563,10 @@
 }
 
 .line-btn-icon {
+  display: none;
+}
+
+.line-panel-row-action {
   display: none;
 }
 
@@ -1026,7 +1109,25 @@
   }
 
   .line-col-actions {
-    width: 104px;
+    width: 44px;
+  }
+
+  /* Copy and Remove are in the line's panel here. */
+  .line-grid-table .line-row-more {
+    display: none;
+  }
+
+  .line-panel-row-action {
+    display: inline-flex;
+  }
+
+  .line-panel .modal-footer {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .line-panel .modal-footer .btn-primary {
+    grid-column: 1 / -1;
   }
 
   .line-btn-text,

@@ -132,6 +132,124 @@ def delete_via_ui(page, base_url, app, model, kind, name, high_risk=False):
         assert page.locator(f'[data-testid="tree-artifact-{kind}-{name}"]').count() == 0
 
 
+def apply_upserts(page, artifacts):
+    snap = page_api(page, "GET", "/api/designer/snapshot")
+    checked = page_api(page, "POST", "/api/designer/change-sets/validate", {
+        "version": 1,
+        "baseRevision": snap["json"]["revision"],
+        "source": "designer",
+        "description": "decimal places check",
+        "operations": [{"op": "upsert", "kind": a["kind"], "name": a["name"], "artifact": a} for a in artifacts],
+    })
+    assert checked["status"] == 200 and checked["json"].get("valid") is not False, checked
+    res = page_api(page, "POST", "/api/designer/change-sets/apply",
+                   {"previewId": checked["json"]["previewId"], "confirmation": True, "confirmHighRisk": True})
+    assert res["status"] == 200, res
+
+
+def check_decimal_places(page, base_url, shot):
+    """Decimal places set in the Designer decide what Work shows, on a table and on an extension."""
+    base = {"app": "sales", "model": "core", "layer": "DEV"}
+    apply_upserts(page, [
+        {**base, "kind": "table", "name": "SALES_Price", "label": "Prices", "titleField": "name", "fields": [
+            {"name": "name", "type": "string", "label": "Name"},
+            {"name": "amount", "type": "real", "label": "Amount"},
+        ]},
+        {**base, "kind": "form", "name": "SALES_PriceForm", "label": "Price", "table": "SALES_Price",
+         "listFields": ["name", "amount"], "groups": [{"id": "main", "label": "Price", "fields": ["name", "amount"]}]},
+    ])
+    made = page_api(page, "POST", "/api/data/SALES_Price", {"name": "One", "amount": "1234.5"})
+    assert made["status"] == 201, made
+    record = f"{base_url}/app/sales/form/SALES_PriceForm/{made['json']['id']}"
+
+    def work_shows(text):
+        page.goto(f"{base_url}/app/sales/form/SALES_PriceForm", wait_until="networkidle")
+        row = page.get_by_test_id(f"list-row-{made['json']['id']}")
+        row.wait_for()
+        assert text in row.inner_text().split(), (text, row.inner_text())
+        page.goto(record, wait_until="networkidle")
+        page.wait_for_function("t => document.querySelector('[data-testid=field-input-amount]')?.value === t", arg=text)
+
+    def save(kind, name, op="update"):
+        page.click('[data-testid="btn-validate-save"]')
+        confirm_change_modal(page, expect_op=op)
+
+    def field_of(name):
+        return fetch_snapshot_artifact(page, "table", "SALES_Price")["fields"][1].get(name)
+
+    open_existing_artifact(page, base_url, "sales", "core", "table", "SALES_Price")
+    assert page.locator('[data-testid="table-field-decimals-0"]').count() == 0, "text has no decimals"
+    page.click('[data-testid="table-field-row-1"]')
+    places = page.locator('[data-testid="table-field-decimals-1"]')
+    assert places.input_value() == ""
+    assert places.locator("option").count() == 32
+    example = page.locator('[data-testid="table-field-decimals-1-example"]')
+    assert "1,234.50" in example.inner_text(), example.inner_text()
+    places.focus()
+    places.select_option("3")
+    assert "1,234.500" in example.inner_text(), example.inner_text()
+    assert places.evaluate("e => e === document.activeElement"), "choosing keeps focus"
+    assert "3" in page.locator('[data-testid="table-field-row-1"]').locator("xpath=ancestor::tr").inner_text()
+    # Another type takes the property away, and coming back starts at automatic.
+    page.select_option('[data-testid="table-field-type-1"]', "int")
+    assert places.count() == 0
+    page.select_option('[data-testid="table-field-type-1"]', "real")
+    assert places.input_value() == ""
+    places.select_option("3")
+    # The same editor in the three widths, and in Thai.
+    assert page_api(page, "PATCH", "/api/me/locale", {"locale": "th"})["status"] == 200
+    for width, height in ((1440, 900), (1024, 800), (390, 844)):
+        page.set_viewport_size({"width": width, "height": height})
+        open_existing_artifact(page, base_url, "sales", "core", "table", "SALES_Price")
+        page.click('[data-testid="table-field-row-1"]')
+        page.locator('[data-testid="table-field-decimals-1"]').select_option("3")
+        page.locator('[data-testid="table-fields-editor"]').evaluate("e => e.scrollIntoView({block: 'start'})")
+        assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1"), width
+        shot(f"field-decimals-th-{width}")
+    assert page_api(page, "PATCH", "/api/me/locale", {"locale": "en"})["status"] == 200
+    for width, height in ((1440, 900), (1024, 800), (390, 844)):
+        page.set_viewport_size({"width": width, "height": height})
+        open_existing_artifact(page, base_url, "sales", "core", "table", "SALES_Price")
+        page.click('[data-testid="table-field-row-1"]')
+        page.locator('[data-testid="table-field-decimals-1"]').select_option("3")
+        page.locator('[data-testid="table-fields-editor"]').evaluate("e => e.scrollIntoView({block: 'start'})")
+        assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1"), width
+        shot(f"field-decimals-{width}")
+        page.evaluate("window.scrollTo(0, 0)")
+        shot(f"table-editor-{width}")
+    page.set_viewport_size({"width": 1280, "height": 800})
+    save("table", "SALES_Price")
+    assert field_of("decimals") == 3
+    work_shows("1,234.500")
+
+    open_existing_artifact(page, base_url, "sales", "core", "table", "SALES_Price")
+    page.click('[data-testid="table-field-row-1"]')
+    page.locator('[data-testid="table-field-decimals-1"]').select_option("")
+    save("table", "SALES_Price")
+    assert field_of("decimals") is None
+    work_shows("1,234.50")
+
+    ext = "SALES_custom_SALES_Price_Extension"
+    open_new_artifact(page, base_url, "sales", "custom", "tableExtension")
+    page.select_option('[data-testid="extension-target-select"]', "SALES_Price")
+    page.wait_for_selector('[data-testid="customization-chain"]')
+    assert page.locator('[data-testid="field-override-decimals-name"]').count() == 0
+    page.locator('[data-testid="field-override-decimals-amount"]').select_option("0")
+    page.wait_for_selector('[data-testid="reset-field-override-amount"]')
+    page.fill('[data-testid="artifact-label-input"]', "Whole prices")
+    save("tableExtension", ext, "create")
+    assert fetch_snapshot_artifact(page, "tableExtension", ext)["fieldOverrides"] == [{"field": "amount", "decimals": 0}]
+    work_shows("1,235")
+
+    open_existing_artifact(page, base_url, "sales", "custom", "tableExtension", ext)
+    page.wait_for_selector('[data-testid="field-override-decimals-amount"]')
+    page.locator('[data-testid="field-override-decimals-amount"]').select_option("")
+    assert page.locator('[data-testid="reset-field-override-amount"]').count() == 0, "an empty override is dropped"
+    save("tableExtension", ext)
+    assert not fetch_snapshot_artifact(page, "tableExtension", ext).get("fieldOverrides")
+    work_shows("1,234.50")
+
+
 def capture(page, name, screenshots):
     shot = SCREENSHOT_DIR / f"{name}.png"
     page.screenshot(path=str(shot), full_page=False)
@@ -821,6 +939,8 @@ def run_all_tests():
             c_ctx.close()
 
             # -----------------------------------------------------------------
+            check_decimal_places(page, base_url, lambda name: capture(page, name, screenshots))
+
             # 360px Phone Designer (C8 list/editor views + Back button + screenshots EN & TH)
             # -----------------------------------------------------------------
             phone_ctx = browser.new_context(viewport={"width": 360, "height": 780}, ignore_https_errors=True)

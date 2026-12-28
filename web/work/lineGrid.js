@@ -100,7 +100,7 @@ export function createLineGridController({
     return rows.filter((r) => !r._delete);
   }
 
-  function addRow(template = null) {
+  function addRow(template = null, { focus = true } = {}) {
     snapshot();
     const blank = {};
     for (const f of fields) {
@@ -117,11 +117,13 @@ export function createLineGridController({
     rows.push(blank);
     markDirty();
     render();
+    if (!focus) return blank._clientKey;
     // Focus first input in new row
     requestAnimationFrame(() => {
       const inputs = container.querySelectorAll(`[data-row-key="${blank._clientKey}"] input, [data-row-key="${blank._clientKey}"] select, [data-row-key="${blank._clientKey}"] textarea`);
       inputs[0]?.focus?.();
     });
+    return blank._clientKey;
   }
 
   function copyRow(row) {
@@ -214,8 +216,9 @@ export function createLineGridController({
     }
   }
 
-  function lineControl(row, field, inputId) {
+  function lineControl(row, field, inputId, compact = false) {
     return renderFieldControl({
+      compact,
       field,
       value: row[field.name],
       createMode: Boolean(row._isNew || !row.id),
@@ -381,6 +384,46 @@ export function createLineGridController({
       if (!held || held.disabled || !held.isConnected) focusFirst();
     }
 
+    const lineRow = () => rows.find((r) => r._clientKey === key);
+
+    function copyHere() {
+      // The new line opens here; focus stays in the dialog.
+      key = addRow(lineRow(), { focus: false });
+      fill();
+      focusFirst();
+    }
+
+    function removeHere() {
+      const index = keys().indexOf(key);
+      removeRow(lineRow());
+      const all = keys();
+      if (all.length === 0) {
+        close('removed');
+        return;
+      }
+      key = all[Math.min(index, all.length - 1)];
+      fill();
+      focusFirst();
+    }
+
+    // On a phone the grid has no room for these two, so they are here.
+    const rowActions = readOnly ? [] : [
+      el('button', {
+        type: 'button',
+        className: 'btn line-panel-row-action',
+        'data-testid': 'line-panel-copy',
+        text: t('ui.work.lines.copy'),
+        onClick: copyHere,
+      }),
+      el('button', {
+        type: 'button',
+        className: 'btn line-panel-row-action',
+        'data-testid': 'line-panel-remove',
+        text: t('ui.work.lines.remove'),
+        onClick: removeHere,
+      }),
+    ];
+
     fill();
     close = openModal({
       title: t('ui.work.lines.panelTitle'),
@@ -390,6 +433,7 @@ export function createLineGridController({
       footer: [
         prevBtn,
         nextBtn,
+        ...rowActions,
         el('button', {
           type: 'button',
           className: 'btn btn-primary',
@@ -403,7 +447,9 @@ export function createLineGridController({
         if (leaving) return;
         const index = keys().indexOf(key);
         render();
-        container.querySelector?.(`[data-testid="line-open-${lineConfig.table}-${index}"]`)?.focus?.();
+        const opener = container.querySelector?.(`[data-testid="line-open-${lineConfig.table}-${index}"]`)
+          || container.querySelector?.(`[data-testid="line-add-${lineConfig.table}"]`);
+        opener?.focus?.();
       },
     });
     closePanel = () => {
@@ -417,10 +463,10 @@ export function createLineGridController({
     focusFirst();
   }
 
-  function rowButton({ testId, label, icon, text, onClick }) {
+  function rowButton({ testId, label, icon, text, onClick, extra = '' }) {
     return el('button', {
       type: 'button',
-      className: 'btn btn-quiet btn-sm line-row-btn',
+      className: `btn btn-quiet btn-sm line-row-btn ${extra}`.trim(),
       'aria-label': label,
       title: label,
       'data-testid': testId,
@@ -493,7 +539,7 @@ export function createLineGridController({
       const tbody = el('tbody', null, visible.map((row, rowIdx) => {
         const cells = fields.map((f, colIdx) => {
           const inputId = `line-${lineConfig.table}-${row._clientKey}-${f.name}`;
-          const ctrl = lineControl(row, f, inputId);
+          const ctrl = lineControl(row, f, inputId, true);
           ctrl.addEventListener?.('keydown', (e) => {
             if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
               const targetIdx = e.key === 'ArrowDown' ? rowIdx + 1 : rowIdx - 1;
@@ -526,6 +572,7 @@ export function createLineGridController({
               }),
               readOnly ? null : rowButton({
                 testId: `line-copy-${lineConfig.table}-${rowIdx}`,
+                extra: 'line-row-more',
                 label: t('ui.work.lines.copy'),
                 text: t('ui.work.lines.copy'),
                 icon: '⧉',
@@ -533,6 +580,7 @@ export function createLineGridController({
               }),
               readOnly ? null : rowButton({
                 testId: `line-remove-${lineConfig.table}-${rowIdx}`,
+                extra: 'line-row-more',
                 label: t('ui.work.lines.remove'),
                 text: t('ui.work.lines.remove'),
                 icon: '✕',
@@ -571,6 +619,9 @@ export function createLineGridController({
 
   return {
     element: container,
+    table: lineTable,
+    // The lines still on screen, for the names their lookups show.
+    rows: activeRows,
     setRows,
     toPayload,
     // Called before the grid is dropped: its panel must not outlive it.
