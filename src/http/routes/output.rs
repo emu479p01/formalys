@@ -1,5 +1,6 @@
 //! View, chart, report, view token, validation report and font routes.
-use crate::auth::Caller;
+use crate::auth::store::SessionVia;
+use crate::auth::{self, Caller};
 use crate::http::error::{ApiError, ApiResult};
 use crate::http::state::AppState;
 use crate::output::{self, OutputError, Who, fonts, report, token, validation, view};
@@ -224,8 +225,11 @@ async fn list_tokens(State(state): State<AppState>, caller: Caller) -> ApiResult
 async fn create_token(
     State(state): State<AppState>,
     caller: Caller,
+    via: Option<Extension<SessionVia>>,
     Json(request): Json<token::NewToken>,
 ) -> ApiResult<Response> {
+    auth::require_owner(&caller)?;
+    auth::fresh_sign_in(&caller, auth::request_via(via.as_ref().map(|v| &v.0))?)?;
     let directory = state.instance.state_dir.clone();
     let value = state
         .db(move |db| {

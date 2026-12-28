@@ -3,6 +3,7 @@ pub mod access;
 pub mod client_address;
 pub mod cookie;
 pub mod crypto;
+pub mod gate;
 pub mod http;
 pub mod jwks;
 pub mod oidc;

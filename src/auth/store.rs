@@ -478,6 +478,14 @@ pub fn confirm_locked(
 }
 
 pub fn record_login_failure(db: &Connection, email: &str, source: &str) -> rusqlite::Result<()> {
+    bump_login_lock(db, email, source, crypto::LOGIN_MAX_FAILURES)?;
+    record_account_failure(db, email)?;
+    record_source_failure(db, source)?;
+    Ok(())
+}
+
+/// Counts one failure for the pair and locks it at `max`.
+fn bump_login_lock(db: &Connection, email: &str, source: &str, max: i64) -> rusqlite::Result<()> {
     let now = now();
     let row: Option<(i64, i64)> = db
         .query_row(
@@ -490,15 +498,12 @@ pub fn record_login_failure(db: &Connection, email: &str, source: &str) -> rusql
         Some((failures, last)) if now - last <= crypto::LOGIN_LOCK_SECS => failures + 1,
         _ => 1,
     };
-    let locked_until =
-        (failures >= crypto::LOGIN_MAX_FAILURES).then_some(now + crypto::LOGIN_LOCK_SECS);
+    let locked_until = (failures >= max).then_some(now + crypto::LOGIN_LOCK_SECS);
     db.execute(
         "INSERT INTO FW_LoginLock(email, source, failures, last_failure_at, locked_until) VALUES(?,?,?,?,?)
          ON CONFLICT(email, source) DO UPDATE SET failures=excluded.failures, last_failure_at=excluded.last_failure_at, locked_until=excluded.locked_until",
         params![email, source, failures, now, locked_until],
     )?;
-    record_account_failure(db, email)?;
-    record_source_failure(db, source)?;
     Ok(())
 }
 
@@ -632,30 +637,44 @@ pub struct PendingSetup {
     pub email: String,
     pub setup_hash: Option<Vec<u8>>,
     pub expires_at: Option<i64>,
-    pub failures: i64,
 }
 
 pub fn pending_setup(db: &Connection) -> rusqlite::Result<Option<PendingSetup>> {
     db.query_row(
-        "SELECT email, setup_hash, setup_expires_at, setup_failures FROM FW_PendingSetup WHERE id=1",
+        "SELECT email, setup_hash, setup_expires_at FROM FW_PendingSetup WHERE id=1",
         [],
         |r| {
             Ok(PendingSetup {
                 email: r.get(0)?,
                 setup_hash: r.get(1)?,
                 expires_at: r.get(2)?,
-                failures: r.get(3)?,
             })
         },
     )
     .optional()
 }
 
-pub fn bump_setup_failure(db: &Connection) -> rusqlite::Result<()> {
+/// Wrong setup codes are counted per client address in `FW_LoginLock` under
+/// this value. It has no `@`, so it never equals an account email.
+const SETUP_LOCK_KEY: &str = "setup-code";
+
+pub fn setup_blocked(db: &Connection, source: &str) -> rusqlite::Result<bool> {
+    login_locked(db, SETUP_LOCK_KEY, source)
+}
+
+/// `setup_failures` stays as a total; only the per-address count refuses.
+pub fn record_setup_failure(db: &Connection, source: &str) -> rusqlite::Result<()> {
+    bump_login_lock(db, SETUP_LOCK_KEY, source, crypto::SETUP_MAX_FAILURES)?;
     db.execute(
         "UPDATE FW_PendingSetup SET setup_failures=setup_failures+1 WHERE id=1",
         [],
     )?;
+    Ok(())
+}
+
+/// For a new setup code and a finished setup.
+pub fn clear_setup_failures(db: &Connection) -> rusqlite::Result<()> {
+    db.execute("DELETE FROM FW_LoginLock WHERE email=?", [SETUP_LOCK_KEY])?;
     Ok(())
 }
 

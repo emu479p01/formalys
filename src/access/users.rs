@@ -310,7 +310,16 @@ pub fn unlock_user(db: &Connection, id: i64) -> Result<(), UserError> {
     Ok(())
 }
 
+/// Sets another account's password. The Master Admin's own password changes
+/// only with the current one.
 pub fn reset_password(db: &Connection, id: i64, password: &str) -> Result<(), UserError> {
+    if store::is_owner(db, id).map_err(|_| UserError::not_found())? {
+        return Err(UserError {
+            status: 409,
+            code: "owner_password",
+            message: "Use Change password with your current password".into(),
+        });
+    }
     if !crypto::password_ok(password) {
         return Err(UserError::invalid(
             "Password must be at least 12 characters",

@@ -1,13 +1,14 @@
 //! Dedicated user and security administration. Owner only.
 use crate::access::users::{self, UserError};
 use crate::ai::chat::runs;
-use crate::auth::Caller;
+use crate::auth::store::SessionVia;
+use crate::auth::{self, Caller};
 use crate::http::error::{ApiError, ApiResult};
 use crate::http::state::AppState;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
@@ -216,6 +217,7 @@ async fn unlock_user(
 async fn reset_password(
     State(state): State<AppState>,
     caller: Caller,
+    via: Option<Extension<SessionVia>>,
     Path(id): Path<String>,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
@@ -227,6 +229,7 @@ async fn reset_password(
     state
         .db(move |db| {
             owner_request(db, &caller, |db| {
+                auth::fresh_sign_in(&caller, auth::request_via(via.as_ref().map(|v| &v.0))?)?;
                 let id = parse_user_id(&id)?;
                 users::reset_password(db, id, &password).map_err(map_user)?;
                 audit_owner(db, &caller, "security.users.reset-password")?;

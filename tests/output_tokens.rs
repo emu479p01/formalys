@@ -2,9 +2,12 @@
 //! revocation and the rights of their creator.
 mod output_support;
 
-use axum::http::StatusCode;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use formalys::auth::store::SessionVia;
 use output_support::*;
 use serde_json::{Value, json};
+use tower::ServiceExt;
 
 const TOKENS: &str = "/api/system/view-tokens";
 const DATA: &str = "/api/views/ERP_CustomerSalesView/data";
@@ -224,4 +227,61 @@ async fn token_routes_are_the_owners_and_check_their_input() {
     assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.text());
     assert_eq!(reply.json()["expiresAt"], json!("2999-01-01T20:04:05Z"));
     assert_eq!(reply.json()["views"], json!([view]));
+}
+
+/// A request with a chosen session kind and sign-in age.
+async fn create_as(h: &Harness, via: SessionVia, age: i64) -> (StatusCode, Value) {
+    let mut request = Request::builder()
+        .method("POST")
+        .uri(TOKENS)
+        .header("host", "forms.example.test")
+        .header("origin", ORIGIN)
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({"name":"n","views":["ERP_CustomerSalesView"]}).to_string(),
+        ))
+        .unwrap();
+    let mut caller = owner();
+    caller.signed_in_at -= age;
+    request.extensions_mut().insert(caller);
+    request.extensions_mut().insert(via);
+    let response = h.app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+#[tokio::test]
+async fn a_new_token_needs_a_recent_password_sign_in() {
+    let h = erp().await;
+    let (id, _) = token(&h).await;
+    for (via, age) in [
+        (SessionVia::Password, 3600),
+        (SessionVia::Oidc, 0),
+        (SessionVia::Access, 0),
+    ] {
+        let (status, body) = create_as(&h, via, age).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{via:?} {age}: {body}");
+        assert_eq!(body["code"], "reauth_required", "{via:?} {age}");
+    }
+    assert_eq!(h.count("SELECT count(*) FROM FW_ViewToken"), 1);
+    let (status, body) = create_as(&h, SessionVia::Password, 0).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    // Listing and revoking do not ask for it.
+    let mut stale = owner();
+    stale.signed_in_at = 1;
+    assert_eq!(h.get(TOKENS, stale.clone()).await.status, StatusCode::OK);
+    let revoked = h
+        .request(
+            "POST",
+            &format!("{TOKENS}/{id}/revoke"),
+            Some(stale),
+            None,
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(revoked.status, StatusCode::OK, "{}", revoked.text());
 }
