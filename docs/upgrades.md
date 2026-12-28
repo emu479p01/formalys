@@ -4,6 +4,7 @@
 
 ## Contents
 
+- [Moving to 1.8.0](#moving-to-180)
 - [Moving to 1.7.0](#moving-to-170)
 - [Moving to 1.6.0](#moving-to-160)
 - [Moving to 1.5.0](#moving-to-150)
@@ -16,6 +17,14 @@
 - [Upgrade to schema 7 (0.17)](#upgrade-to-schema-7-017)
 - [Upgrade to schema 6 (0.13 and 0.14)](#upgrade-to-schema-6-013-and-014)
 - [Upgrade to schema 5 (0.5)](#upgrade-to-schema-5-05)
+
+## Moving to 1.8.0
+
+1.8.0 keeps schema 11 and adds no tables. Update from 1.7.x in the browser or on the command line; records and settings stay.
+
+- **Menu:** the app switcher is now the narrow bar at the left. An app with up to 12 pages starts with its menu groups open; larger menus start closed. Groups that people closed before the update stay closed.
+- **Colours and fonts:** the screens use new colours and the fonts that come with the server. Printed reports keep their own colours and fonts.
+- **View tokens:** tokens made through the API keep working and appear on the new **View Tokens** screen.
 
 ## Moving to 1.7.0
 

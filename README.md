@@ -26,11 +26,15 @@ One small sales app, built in the Designer with made-up data.
 
 **Find the record you need.** Search, filter and sort a list, and choose the columns you want to see.
 
-![List of sales orders with customer, dates, status and total](docs/images/list.png)
+![List of sales orders beside the menu, with customer, dates, status and total](docs/images/list.png)
 
 **Work on a whole document in one place.** An order keeps its details, totals and lines on one page.
 
 ![Sales order with its details, totals and order lines](docs/images/sales-order.png)
+
+**Take it with you.** The same app works on a phone, with compact lists, large buttons and the menu one tap away.
+
+![Sales order list, one order and the menu on a phone](docs/images/phone.png)
 
 **Shape the app yourself.** Add tables, fields and pages in the browser, and check every change before you apply it.
 

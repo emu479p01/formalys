@@ -10,6 +10,7 @@ Every released version, newest first. Each version links to its release notes.
 
 | Version | Date | Summary |
 |---|---|---|
+| [1.8.0](docs/releases/1.8.0.md) | 2026-12-29 | A calm, light look on every screen, a two-level menu that stays in place, a View Tokens screen, and fonts for English and Thai in the server. |
 | [1.7.0](docs/releases/1.7.0.md) | 2026-12-28 | A phone layout for Work, browser tabs named after the page and record, and fixes for report margins, saved filters and removing applications. |
 | [1.6.0](docs/releases/1.6.0.md) | 2026-12-28 | A consistent new interface, two decimals and thousands separators, wider order lines with full lookups, and disk space back after deleted files. |
 | [1.5.0](docs/releases/1.5.0.md) | 2026-12-28 | Several Master Admins, an option for App Admins to change their app, removing an application in UAT and PROD, and menu groups that open and close. |
