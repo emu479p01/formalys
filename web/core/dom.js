@@ -95,7 +95,7 @@ export function renderBanner({ type = 'info', text, actions = [] }) {
 const modalStack = [];
 let modalSeq = 0;
 
-export function openModal({ title, body, footer = [], onClose = null, closeLabel = 'Close', cardClass = '' }) {
+export function openModal({ title, body, footer = [], onClose = null, canClose = null, closeLabel = 'Close', cardClass = '' }) {
   const root = document.getElementById('modal-root');
   if (!root) return () => {};
   // Prune any detached entries (e.g. if a route teardown wiped #modal-root).
@@ -169,6 +169,8 @@ export function openModal({ title, body, footer = [], onClose = null, closeLabel
 
   const close = (reason = 'dismiss') => {
     if (closed) return;
+    // A dialog may ask before it closes. Leaving the page closes it without asking.
+    if (reason !== 'leave' && canClose && !canClose(reason)) return;
     closed = true;
     document.removeEventListener('keydown', onKeydown);
     const idx = modalStack.indexOf(entry);

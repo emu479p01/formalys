@@ -158,6 +158,7 @@ export const SETTINGS_SECTIONS = [
   { id: 'applications', labelKey: 'ui.settings.tabApplications' },
   { id: 'instance', labelKey: 'ui.settings.tabInstance' },
   { id: 'backups', labelKey: 'ui.settings.tabBackups', masterAdminOnly: true },
+  { id: 'view-tokens', labelKey: 'ui.settings.tabViewTokens', masterAdminOnly: true },
   { id: 'updates', labelKey: 'ui.settings.tabUpdates' },
   { id: 'ai', labelKey: 'ui.settings.tabAi', masterAdminOnly: true },
   { id: 'ai-data', labelKey: 'ui.settings.tabAiData', masterAdminOnly: true },
@@ -312,9 +313,11 @@ export function buildBreadcrumbs(route, state) {
       data: 'ui.settings.tabData',
       applications: 'ui.settings.tabApplications',
       instance: 'ui.settings.tabInstance',
+      backups: 'ui.settings.tabBackups',
       updates: 'ui.settings.tabUpdates',
       ai: 'ui.settings.tabAi',
       'ai-data': 'ui.settings.tabAiData',
+      'view-tokens': 'ui.settings.tabViewTokens',
     };
     const key = tabMap[route.params.section];
     if (key) crumbs.push({ label: t(key), href: null });

@@ -24,6 +24,11 @@ struct Asset {
 const JS: &str = "text/javascript; charset=utf-8";
 const CSS: &str = "text/css; charset=utf-8";
 const PNG: &str = "image/png";
+const WOFF2: &str = "font/woff2";
+const TEXT: &str = "text/plain; charset=utf-8";
+
+/// Font files carry their version in the name, so a browser may keep them.
+const FONT_CACHE: &str = "public, max-age=31536000, immutable";
 
 const LOGO_PNG: &[u8] = include_bytes!("../../../web/assets/logo.png");
 const FAVICON_PNG: &[u8] = include_bytes!("../../../web/assets/favicon.png");
@@ -38,6 +43,51 @@ const ASSETS: &[Asset] = &[
         path: "assets/favicon.png",
         content_type: PNG,
         body: FAVICON_PNG,
+    },
+    Asset {
+        path: "assets/fonts/inter-4.1-latin.woff2",
+        content_type: WOFF2,
+        body: include_bytes!("../../../web/assets/fonts/inter-4.1-latin.woff2"),
+    },
+    Asset {
+        path: "assets/fonts/IBMPlexSansThai-1.1.0-Regular.woff2",
+        content_type: WOFF2,
+        body: include_bytes!("../../../web/assets/fonts/IBMPlexSansThai-1.1.0-Regular.woff2"),
+    },
+    Asset {
+        path: "assets/fonts/IBMPlexSansThai-1.1.0-Medium.woff2",
+        content_type: WOFF2,
+        body: include_bytes!("../../../web/assets/fonts/IBMPlexSansThai-1.1.0-Medium.woff2"),
+    },
+    Asset {
+        path: "assets/fonts/IBMPlexSansThai-1.1.0-SemiBold.woff2",
+        content_type: WOFF2,
+        body: include_bytes!("../../../web/assets/fonts/IBMPlexSansThai-1.1.0-SemiBold.woff2"),
+    },
+    Asset {
+        path: "assets/fonts/IBMPlexSansThai-1.1.0-Bold.woff2",
+        content_type: WOFF2,
+        body: include_bytes!("../../../web/assets/fonts/IBMPlexSansThai-1.1.0-Bold.woff2"),
+    },
+    Asset {
+        path: "assets/fonts/OFL-Inter.txt",
+        content_type: TEXT,
+        body: include_bytes!("../../../web/assets/fonts/OFL-Inter.txt"),
+    },
+    Asset {
+        path: "assets/fonts/OFL-IBM-Plex.txt",
+        content_type: TEXT,
+        body: include_bytes!("../../../web/assets/fonts/OFL-IBM-Plex.txt"),
+    },
+    Asset {
+        path: "assets/fonts/SOURCES.txt",
+        content_type: TEXT,
+        body: include_bytes!("../../../web/assets/fonts/SOURCES.txt"),
+    },
+    Asset {
+        path: "settings/viewTokens.js",
+        content_type: JS,
+        body: include_bytes!("../../../web/settings/viewTokens.js"),
     },
     Asset {
         path: "shell.css",
@@ -400,7 +450,14 @@ async fn favicon() -> Response {
 async fn asset(Path(path): Path<String>) -> Response {
     let trimmed = path.trim_start_matches('/');
     match ASSETS.iter().find(|a| a.path == trimmed) {
-        Some(found) => with_security_headers(found.content_type, found.body),
+        Some(found) => {
+            let mut res = with_security_headers(found.content_type, found.body);
+            if found.content_type == WOFF2 {
+                res.headers_mut()
+                    .insert(header::CACHE_CONTROL, HeaderValue::from_static(FONT_CACHE));
+            }
+            res
+        }
         None => {
             let mut res = ApiError::not_found().into_response();
             let headers = res.headers_mut();
@@ -580,6 +637,67 @@ mod tests {
             }
         }
 
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn shipped_fonts_are_served_from_this_origin_and_cached() {
+        let dir =
+            std::env::temp_dir().join(format!("formalys-ui-{:016x}", getrandom::u64().unwrap()));
+        std::fs::create_dir(&dir).unwrap();
+        let router = test_app(&dir);
+        let get_asset = |path: String| {
+            let router = router.clone();
+            async move {
+                let request = Request::get(format!("/ui/{path}"))
+                    .header("host", "forms.example.test")
+                    .body(Body::empty())
+                    .unwrap();
+                router.oneshot(request).await.unwrap()
+            }
+        };
+
+        let css = std::str::from_utf8(include_bytes!("../../../web/shell.css")).unwrap();
+        let mut total = 0;
+        for name in [
+            "inter-4.1-latin",
+            "IBMPlexSansThai-1.1.0-Regular",
+            "IBMPlexSansThai-1.1.0-Medium",
+            "IBMPlexSansThai-1.1.0-SemiBold",
+            "IBMPlexSansThai-1.1.0-Bold",
+        ] {
+            let path = format!("assets/fonts/{name}.woff2");
+            assert!(css.contains(&path), "shell.css must load {path}");
+            let res = get_asset(path.clone()).await;
+            assert_eq!(res.status(), StatusCode::OK, "{path}");
+            assert_eq!(res.headers()[header::CONTENT_TYPE], "font/woff2");
+            assert_eq!(
+                res.headers()[header::CACHE_CONTROL],
+                "public, max-age=31536000, immutable"
+            );
+            assert_eq!(res.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+            assert_eq!(res.headers()[header::CONTENT_SECURITY_POLICY], STRICT_CSP);
+            let body = axum::body::to_bytes(res.into_body(), 400_000)
+                .await
+                .unwrap();
+            assert_eq!(&body[..4], b"wOF2", "{path}");
+            total += body.len();
+        }
+        assert!(total <= 400 * 1024, "fonts take {total} bytes");
+
+        for path in [
+            "assets/fonts/OFL-Inter.txt",
+            "assets/fonts/OFL-IBM-Plex.txt",
+        ] {
+            let res = get_asset(path.into()).await;
+            assert_eq!(res.status(), StatusCode::OK, "{path}");
+            assert_eq!(
+                res.headers()[header::CONTENT_TYPE],
+                "text/plain; charset=utf-8"
+            );
+            let body = axum::body::to_bytes(res.into_body(), 16_384).await.unwrap();
+            assert!(String::from_utf8_lossy(&body).contains("SIL Open Font License"));
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
