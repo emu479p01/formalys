@@ -1092,7 +1092,7 @@ a:hover {
 
 .app-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
   gap: 10px;
 }
 
@@ -1543,6 +1543,181 @@ a:hover {
   font-size: 13px;
 }
 
+/* Settings page anatomy: title, tabs, one action bar, dense content */
+.settings-tabs { position: relative; }
+
+[data-testid="view-settings"] .action-bar,
+[data-testid="view-ai-tools"] .action-bar,
+[data-testid="view-home"] .action-bar {
+  margin-bottom: 10px;
+}
+
+.action-bar .action-bar-primary .action-bar-primary { flex-wrap: wrap; }
+
+.action-bar-note { font-size: var(--text-sm); }
+
+.action-bar-primary:has(> .invite-form) { flex: 1 1 auto; }
+
+[data-testid^="settings-panel-"] .panel + section,
+[data-testid^="settings-panel-"] section + .panel,
+[data-testid^="settings-panel-"] section + div > .panel,
+[data-testid^="settings-panel-"] div + .panel,
+[data-testid="view-ai-tools"] .panel + .panel { margin-top: 10px; }
+
+.action-bar-secondary-group {
+  display: flex;
+  gap: 6px;
+  margin-left: 10px;
+  padding-left: 10px;
+  border-left: 1px solid var(--border);
+}
+
+.action-bar-secondary-group:empty { display: none; }
+
+.section-desc {
+  margin: 0 0 10px;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.panel { min-width: 0; }
+
+.panel + .panel,
+.table-scroll + .panel,
+.panel + .table-scroll { margin-top: 10px; }
+
+.panel > .card-title,
+.panel-head .card-title { margin: 0; }
+
+.panel > .card-title { margin-bottom: 8px; }
+
+.panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.panel-head .muted-text,
+.panel-head .card-desc { margin: 0; }
+
+.panel-head > div:first-child {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.panel .kv-list { gap: 2px 16px; grid-template-columns: minmax(120px, 190px) 1fr; }
+
+.panel .kv-list dd { font-size: var(--text-base); }
+
+/* Short blocks side by side instead of a stack of long cards. */
+.panel-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
+  gap: 10px;
+  align-items: start;
+}
+
+.panel-grid-wide { grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); }
+
+/* Stronger than the space between stacked panels above. */
+.panel-grid.panel-grid > section.panel,
+.panel-grid.panel-grid .panel-contents > section.panel,
+.panel-grid.panel-grid > .panel { margin-top: 0; }
+
+.panel-grid > .panel-span,
+.panel-contents > .panel-span { grid-column: 1 / -1; }
+
+.panel-contents { display: contents; }
+
+.panel-danger { border-color: var(--danger-border); }
+
+.panel-danger .card-title { color: var(--danger); }
+
+.panel-form { max-width: 560px; }
+
+.panel-details > summary {
+  margin-bottom: 0;
+  cursor: pointer;
+  min-height: var(--tap-min);
+}
+
+.panel-details[open] > summary { margin-bottom: 10px; }
+
+.panel-details .kv-list { margin-bottom: 10px; }
+
+.inline-form {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.inline-form > .input {
+  flex: 1 1 200px;
+  width: auto;
+  max-width: 360px;
+}
+
+.invite-form {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: 1 1 auto;
+}
+
+.invite-form label {
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.invite-form .input {
+  flex: 0 1 300px;
+  width: auto;
+}
+
+.row-actions.row-actions-split,
+.data-table .row-actions { gap: 4px; }
+
+.data-table .row-actions .btn { border-color: var(--border); }
+
+.data-table .row-actions .btn-danger { border-color: var(--danger-border); }
+
+/* The destructive action of a row stands apart from the rest. */
+.data-table .row-actions .btn-split { margin-left: 10px; }
+
+.data-table td .field-hint { margin-top: 4px; }
+
+.data-table td code,
+.data-table td .role-tech { white-space: nowrap; }
+
+[data-testid="view-ai-tools"] .panel > .field { margin-bottom: 8px; }
+
+.users-table td:last-child { width: 36%; min-width: 170px; }
+
+.users-table .role-pill { flex-direction: column; align-items: flex-start; }
+
+.users-table th,
+.users-table td { padding-left: 6px; padding-right: 6px; }
+
+.users-table td .field-hint { overflow-wrap: anywhere; }
+
+/* SSO link: a short state that Thai text would otherwise break letter by letter. */
+.users-table td:nth-child(5) { white-space: nowrap; }
+
+.settings-subsection { margin-top: 20px; }
+
+.command-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+  gap: 0 14px;
+}
+
+.command-grid p { margin: 6px 0 4px; }
+
 /* Modal dialog */
 .modal-root {
   position: fixed;
@@ -1774,6 +1949,24 @@ a:hover {
     grid-template-columns: 1fr;
   }
 
+  .settings-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+
+  .settings-tab {
+    flex: 0 0 auto;
+    min-height: 40px;
+  }
+
+  .invite-form .input { flex: 1 1 100%; }
+
+  .data-table .row-actions .btn-split { margin-left: 0; }
+
+  .users-table td:last-child { width: 100%; min-width: 0; }
+  .users-table .role-pill { flex-direction: row; align-items: baseline; }
+
   .app-card-actions {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
@@ -1826,6 +2019,25 @@ a:hover {
     letter-spacing: 0.04em;
     color: var(--muted);
   }
+
+  .responsive-table td > .badge { align-self: flex-start; }
+
+  [data-testid="user-grants-table"] td:not(:first-child) {
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: center;
+  }
+
+  /* Backups: the two buttons share a row and the storage note goes below. */
+  .action-bar:has(.action-bar-note) > .action-bar-secondary { display: contents; }
+  .action-bar:has(.action-bar-note) [data-testid="btn-backups-refresh"] { margin-left: auto; }
+
+  .action-bar-note {
+    order: 1;
+    flex-basis: 100%;
+  }
+
+  .modal-footer > .btn { flex: 1 1 auto; }
 }
 
 /* Commands to copy on the Updates page */

@@ -4,7 +4,7 @@
  * /api/system/security/customize-review, and /api/system/security/access-revocations.
  */
 
-import { el, clearNode, renderBanner } from '../core/dom.js';
+import { el, clearNode, renderBanner, actionBar, sectionIntro } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 import { resolveRoleDisplay } from '../core/nav.js';
@@ -27,8 +27,8 @@ export function mountRolesSection(container) {
     clearNode(bodyHost);
 
     // 1. Roles catalog
-    const rolesCard = el('section', { className: 'card' }, [
-      el('h2', { className: 'card-title', text: t('ui.settings.roles.catalogTitle') }),
+    const rolesCard = el('section', { className: 'card panel' }, [
+      el('h3', { className: 'card-title', text: t('ui.settings.roles.catalogTitle') }),
     ]);
     if (catRes.status === 'rejected') {
       const err = catRes.reason;
@@ -54,8 +54,8 @@ export function mountRolesSection(container) {
     bodyHost.appendChild(rolesCard);
 
     // 2. Access matrix summary
-    const matrixCard = el('section', { className: 'card' }, [
-      el('h2', { className: 'card-title', text: t('ui.settings.roles.matrixTitle') }),
+    const matrixCard = el('section', { className: 'card panel' }, [
+      el('h3', { className: 'card-title', text: t('ui.settings.roles.matrixTitle') }),
     ]);
     if (usersRes.status === 'rejected') {
       const err = usersRes.reason;
@@ -105,8 +105,8 @@ export function mountRolesSection(container) {
     bodyHost.appendChild(matrixCard);
 
     // 3. Customize review
-    const custCard = el('section', { className: 'card' }, [
-      el('h2', { className: 'card-title', text: t('ui.settings.roles.customizeReviewTitle') }),
+    const custCard = el('section', { className: 'card panel' }, [
+      el('h3', { className: 'card-title', text: t('ui.settings.roles.customizeReviewTitle') }),
     ]);
     if (custRes.status === 'rejected') {
       const err = custRes.reason;
@@ -137,8 +137,8 @@ export function mountRolesSection(container) {
     bodyHost.appendChild(custCard);
 
     // 4. Access revocations
-    const revCard = el('section', { className: 'card' }, [
-      el('h2', { className: 'card-title', text: t('ui.settings.roles.revocationsTitle') }),
+    const revCard = el('section', { className: 'card panel' }, [
+      el('h3', { className: 'card-title', text: t('ui.settings.roles.revocationsTitle') }),
     ]);
     if (revRes.status === 'rejected') {
       const err = revRes.reason;
@@ -170,14 +170,11 @@ export function mountRolesSection(container) {
   }
 
   container.appendChild(
-    el('section', { className: 'card' }, [
-      el('div', { className: 'page-header' }, [
-        el('div', null, [
-          el('h2', { className: 'card-title', text: t('ui.settings.roles.title') }),
-          el('p', { className: 'card-desc', text: t('ui.settings.roles.desc') }),
-        ]),
+    el('div', null, [
+      actionBar([], [
         el('button', { type: 'button', className: 'btn btn-sm', text: t('ui.common.refresh'), onClick: load }),
       ]),
+      sectionIntro(t('ui.settings.roles.title'), t('ui.settings.roles.desc')),
     ]),
   );
   container.appendChild(bodyHost);

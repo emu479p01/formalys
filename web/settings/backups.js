@@ -4,7 +4,7 @@
  * (POST /api/system/backups/{name}/restore, followed via GET /api/updates?id=ID).
  */
 
-import { el, clearNode, renderBanner, confirmDialog, openModal, announce } from '../core/dom.js';
+import { el, clearNode, renderBanner, confirmDialog, openModal, announce, actionBar, sectionIntro, panel } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 import { runWithReauth } from './reauth.js';
@@ -97,15 +97,23 @@ function messageBanner(type, text, code = '') {
   }, [body]);
 }
 
+/** The Home and the Compose way, side by side. */
+function commandPair(...pairs) {
+  return el('div', { className: 'command-grid' }, pairs.map(([label, command]) => el('div', null, [
+    el('p', { text: t(label) }),
+    el('pre', { className: 'mono updates-command', text: t(command) }),
+  ])));
+}
+
 function renderRestoreUnavailable(reason, version) {
   // Not something to set up on the server: another account does this.
   if (reason === 'primary_only') {
-    return el('div', { className: 'card', 'data-testid': 'backups-restore-unavailable' }, [
+    return el('div', { className: 'card panel', 'data-testid': 'backups-restore-unavailable' }, [
       renderBanner({ type: 'info', text: t('ui.settings.backups.reason.primary_only') }),
     ]);
   }
   const box = el('div', {
-    className: 'card form-stack',
+    className: 'card panel form-stack',
     'data-testid': 'backups-restore-unavailable',
   }, [
     renderBanner({ type: 'info', text: t('ui.settings.backups.restoreUnavailableTitle') }),
@@ -113,10 +121,10 @@ function renderRestoreUnavailable(reason, version) {
   ]);
 
   if (reason === 'not_granted') {
-    box.appendChild(el('p', { text: t('ui.settings.updates.grantHomeLabel') }));
-    box.appendChild(el('pre', { className: 'mono updates-command', text: t('ui.settings.updates.grantHomeCommand') }));
-    box.appendChild(el('p', { text: t('ui.settings.updates.grantComposeLabel') }));
-    box.appendChild(el('pre', { className: 'mono updates-command', text: t('ui.settings.updates.grantComposeCommand') }));
+    box.appendChild(commandPair(
+      ['ui.settings.updates.grantHomeLabel', 'ui.settings.updates.grantHomeCommand'],
+      ['ui.settings.updates.grantComposeLabel', 'ui.settings.updates.grantComposeCommand'],
+    ));
   } else if (reason === 'runner_old') {
     if (version) {
       const [setting, commands] = imageCommands(version);
@@ -127,10 +135,10 @@ function renderRestoreUnavailable(reason, version) {
     }
     box.appendChild(el('p', { className: 'muted-text', text: t('ui.settings.backups.runnerOldHome') }));
   } else {
-    box.appendChild(el('p', { text: t('ui.settings.backups.keysExportHomeLabel') }));
-    box.appendChild(el('pre', { className: 'mono updates-command', text: t('ui.settings.backups.restoreHomeCmd') }));
-    box.appendChild(el('p', { text: t('ui.settings.backups.keysExportComposeLabel') }));
-    box.appendChild(el('pre', { className: 'mono updates-command', text: t('ui.settings.backups.restoreComposeCmd') }));
+    box.appendChild(commandPair(
+      ['ui.settings.backups.keysExportHomeLabel', 'ui.settings.backups.restoreHomeCmd'],
+      ['ui.settings.backups.keysExportComposeLabel', 'ui.settings.backups.restoreComposeCmd'],
+    ));
   }
 
   box.appendChild(el('p', { className: 'muted-text', text: t('ui.settings.backups.restoreUnavailableNote') }));
@@ -177,7 +185,7 @@ export function mountBackupsSection(container, { state, onSignedOut, endingSessi
   const errorHost = el('div');
   const statusHost = el('div', { 'aria-live': 'polite', 'data-testid': 'backups-status' });
   const unavailableHost = el('div');
-  const storageHost = el('p', { className: 'muted-text', 'data-testid': 'backups-storage' });
+  const storageHost = el('span', { className: 'muted-text action-bar-note', 'data-testid': 'backups-storage' });
   const listHost = el('div');
   const createBtn = el('button', {
     type: 'button',
@@ -421,7 +429,7 @@ export function mountBackupsSection(container, { state, onSignedOut, endingSessi
             el('div', { className: 'row-actions' }, [
               el('button', {
                 type: 'button',
-                className: 'btn btn-danger btn-sm',
+                className: 'btn btn-danger btn-sm btn-xs',
                 disabled: busy,
                 'data-testid': `btn-backup-delete-${name}`,
                 text: t('ui.settings.backups.deleteBtn'),
@@ -471,7 +479,7 @@ export function mountBackupsSection(container, { state, onSignedOut, endingSessi
           el('div', { className: 'row-actions' }, [
             el('button', {
               type: 'button',
-              className: 'btn btn-sm',
+              className: 'btn btn-quiet btn-sm btn-xs',
               disabled: busy,
               'data-testid': `btn-backup-verify-${name}`,
               text: t('ui.settings.backups.verifyBtn'),
@@ -479,7 +487,7 @@ export function mountBackupsSection(container, { state, onSignedOut, endingSessi
             }),
             el('button', {
               type: 'button',
-              className: 'btn btn-sm',
+              className: 'btn btn-quiet btn-sm btn-xs',
               disabled: busy,
               'data-testid': `btn-backup-download-${name}`,
               text: t('ui.settings.backups.downloadBtn'),
@@ -487,7 +495,7 @@ export function mountBackupsSection(container, { state, onSignedOut, endingSessi
             }),
             el('button', {
               type: 'button',
-              className: 'btn btn-sm',
+              className: 'btn btn-sm btn-xs btn-split',
               disabled: busy || !canRestoreThis,
               'data-testid': `btn-backup-restore-${name}`,
               text: t('ui.settings.backups.restoreBtn'),
@@ -495,7 +503,7 @@ export function mountBackupsSection(container, { state, onSignedOut, endingSessi
             }),
             el('button', {
               type: 'button',
-              className: 'btn btn-danger btn-sm',
+              className: 'btn btn-danger btn-sm btn-xs',
               disabled: busy,
               'data-testid': `btn-backup-delete-${name}`,
               text: t('ui.settings.backups.deleteBtn'),
@@ -870,38 +878,31 @@ export function mountBackupsSection(container, { state, onSignedOut, endingSessi
   }
 
   container.appendChild(
-    el('section', { className: 'card' }, [
-      el('div', { className: 'page-header' }, [
-        el('div', null, [
-          el('h2', { className: 'card-title', text: t('ui.settings.backups.title') }),
-          el('p', { className: 'card-desc', text: t('ui.settings.backups.desc') }),
-        ]),
-        el('div', { className: 'row-actions' }, [refreshBtn, createBtn]),
-      ]),
-      storageHost,
+    el('div', null, [
+      actionBar([createBtn], [storageHost, refreshBtn]),
+      sectionIntro(t('ui.settings.backups.title'), t('ui.settings.backups.desc')),
       errorHost,
       statusHost,
+    ]),
+  );
+
+  container.appendChild(
+    el('section', null, [
+      el('h3', { className: 'sr-only', text: t('ui.settings.backups.listTitle') }),
+      listHost,
     ]),
   );
 
   container.appendChild(unavailableHost);
 
   container.appendChild(
-    el('section', { className: 'card' }, [
-      el('h2', { className: 'card-title', text: t('ui.settings.backups.listTitle') }),
-      listHost,
-    ]),
-  );
-
-  container.appendChild(
-    el('section', { className: 'card form-stack', 'data-testid': 'backups-keys-note' }, [
-      el('h2', { className: 'card-title', text: t('ui.settings.backups.keysNoteTitle') }),
-      el('p', { className: 'card-desc', text: t('ui.settings.backups.keysNoteDesc') }),
-      el('p', { text: t('ui.settings.backups.keysExportHomeLabel') }),
-      el('pre', { className: 'mono updates-command', text: t('ui.settings.backups.keysExportHomeCmd') }),
-      el('p', { text: t('ui.settings.backups.keysExportComposeLabel') }),
-      el('pre', { className: 'mono updates-command', text: t('ui.settings.backups.keysExportComposeCmd') }),
-    ]),
+    panel(t('ui.settings.backups.keysNoteTitle'), [
+      el('p', { className: 'muted-text', text: t('ui.settings.backups.keysNoteDesc') }),
+      commandPair(
+        ['ui.settings.backups.keysExportHomeLabel', 'ui.settings.backups.keysExportHomeCmd'],
+        ['ui.settings.backups.keysExportComposeLabel', 'ui.settings.backups.keysExportComposeCmd'],
+      ),
+    ], { 'data-testid': 'backups-keys-note' }),
   );
 
   void load();

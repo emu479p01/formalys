@@ -238,7 +238,7 @@ export function mountMyAccountView(container, { state, notify, focusPassword = f
   confirmInput.addEventListener('input', markDirty);
 
   const cpForm = el('form', {
-    className: 'form-stack',
+    className: 'form-stack panel-form',
     novalidate: true,
     onSubmit: async (event) => {
       event.preventDefault();
@@ -285,8 +285,8 @@ export function mountMyAccountView(container, { state, notify, focusPassword = f
     el('div', { className: 'row-actions' }, [cpSubmitBtn]),
   ]);
 
-  const identitiesCard = el('section', { className: 'card form-stack', 'data-testid': 'account-identities-card' }, [
-    el('div', { className: 'page-header' }, [
+  const identitiesCard = el('section', { className: 'card panel form-stack', 'data-testid': 'account-identities-card' }, [
+    el('div', { className: 'panel-head' }, [
       el('div', null, [
         el('h2', { className: 'card-title', text: t('ui.account.identitiesTitle') }),
         el('p', { className: 'card-desc', text: t('ui.account.identitiesDesc') }),
@@ -301,7 +301,7 @@ export function mountMyAccountView(container, { state, notify, focusPassword = f
     linkForm,
   ]);
 
-  const passwordCard = el('section', { className: 'card', 'data-testid': 'view-change-password' }, [
+  const passwordCard = el('section', { className: 'card panel', 'data-testid': 'view-change-password' }, [
     el('h2', { className: 'card-title', text: t('ui.auth.changePasswordTitle') }),
     el('p', { className: 'card-desc', text: t('ui.auth.changePasswordSubtitle') }),
     cpForm,
@@ -318,7 +318,7 @@ export function mountMyAccountView(container, { state, notify, focusPassword = f
           el('p', { className: 'page-subtitle', text: t('ui.account.subtitle') }),
         ]),
       ]),
-      ...cards,
+      el('div', { className: 'panel-grid panel-grid-wide' }, cards),
     ]),
   );
 

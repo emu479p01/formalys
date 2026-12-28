@@ -4,7 +4,7 @@
  * removes an application after a backup (/api/system/apps/{app}, /api/system/backups).
  */
 
-import { el, clearNode, renderBanner, openModal, announce } from '../core/dom.js';
+import { el, clearNode, renderBanner, openModal, announce, actionBar, sectionIntro, panel } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 import { canAccessDesigner } from '../core/nav.js';
@@ -105,6 +105,7 @@ export function mountApplicationsSection(container, {
   const account = accountIdentityKey(state.user);
 
   const removeButtons = [];
+  const barHost = el('div', { className: 'action-bar-primary' });
   let shownStage = null;
   const mine = () => (removal && removal.account === account ? removal : null);
   const running = () => Boolean(removal && !removal.outcome);
@@ -289,6 +290,33 @@ export function mountApplicationsSection(container, {
           ]))),
         ]));
       }
+      const list = (value) => (Array.isArray(value) ? value : []);
+      const counted = (testId, lead, items) => el('div', { 'data-testid': testId }, [
+        el('p', { className: 'card-desc', text: lead }),
+        el('ul', null, items.map(([name, count]) => el('li', null, [
+          el('span', { className: 'mono', text: name }),
+          ` · ${count}`,
+        ]))),
+      ]);
+      const deleted = list(info?.deletedEntities);
+      if (deleted.length) {
+        bodyHost.appendChild(counted(
+          'app-removal-deleted',
+          t('ui.settings.apps.removal.deletedEntities'),
+          deleted.map((d) => [d.entity, t('ui.settings.apps.removal.entityDocuments', { n: d.documents ?? 0 })]),
+        ));
+      }
+      const staying = [
+        ...list(info?.staying?.fields).map((f) => [
+          `${f.table}.${f.field}`, t('ui.settings.apps.removal.fieldRecords', { n: f.records ?? 0 }),
+        ]),
+        ...list(info?.staying?.documents).map((d) => [
+          d.entity, t('ui.settings.apps.removal.entityRecords', { n: d.records ?? 0 }),
+        ]),
+      ];
+      if (staying.length) {
+        bodyHost.appendChild(counted('app-removal-staying', t('ui.settings.apps.removal.staying'), staying));
+      }
       const code = Array.isArray(info?.code) ? info.code : [];
       if (code.length) {
         bodyHost.appendChild(el('div', {
@@ -324,6 +352,7 @@ export function mountApplicationsSection(container, {
   async function load() {
     removeButtons.length = 0;
     clearNode(host);
+    clearNode(barHost);
     host.appendChild(el('p', { className: 'muted-text', text: t('ui.common.loading') }));
     try {
       const data = await api.get('/api/system/apps-models');
@@ -392,24 +421,31 @@ export function mountApplicationsSection(container, {
       },
     });
 
+    barHost.appendChild(el('button', {
+      type: 'button',
+      className: 'btn btn-sm',
+      text: t('ui.settings.apps.importLicense'),
+      onClick: () => licFileInput.click(),
+    }));
+    barHost.appendChild(licFileInput);
+
+    host.appendChild(errHost);
     host.appendChild(
-      el('section', { className: 'card' }, [
-        el('h2', { className: 'card-title', text: t('ui.settings.apps.licensingTitle') }),
-        errHost,
+      el('details', { className: 'card panel panel-details' }, [
+        el('summary', { className: 'card-title', text: t('ui.settings.apps.licensingTitle') }),
         el('dl', { className: 'kv-list' }, [
           el('dt', { text: t('ui.settings.apps.installId') }),
           el('dd', { className: 'mono', text: identity.installationId || '—' }),
           el('dt', { text: t('ui.settings.apps.trustedVendors') }),
           el('dd', { text: vendors.map((v) => v.vendor).join(', ') || t('ui.common.none') }),
         ]),
-        el('div', { className: 'form-stack' }, [
+        el('div', { className: 'form-stack panel-form' }, [
           el('div', { className: 'field' }, [
             el('label', { for: 'lic-customer', text: t('ui.settings.apps.customerId') }),
-            customerInput,
-          ]),
-          !identity.customer
-            ? el('div', { className: 'row-actions' }, [
-                el('button', {
+            el('div', { className: 'inline-form' }, [
+              customerInput,
+              !identity.customer
+                ? el('button', {
                   type: 'button',
                   className: 'btn btn-sm',
                   text: t('ui.settings.apps.registerCustomer'),
@@ -423,9 +459,10 @@ export function mountApplicationsSection(container, {
                       setErr(err);
                     }
                   },
-                }),
-              ])
-            : null,
+                })
+                : null,
+            ]),
+          ]),
           el('div', { className: 'field' }, [
             el('label', { for: 'lic-vendor', text: t('ui.settings.apps.vendorId') }),
             vendorInput,
@@ -453,13 +490,6 @@ export function mountApplicationsSection(container, {
                 }
               },
             }),
-            el('button', {
-              type: 'button',
-              className: 'btn btn-primary btn-sm',
-              text: t('ui.settings.apps.importLicense'),
-              onClick: () => licFileInput.click(),
-            }),
-            licFileInput,
           ]),
         ]),
       ]),
@@ -479,7 +509,7 @@ export function mountApplicationsSection(container, {
       const links = [
         el('a', {
           href: `/app/${encodeURIComponent(app.name)}`,
-          className: 'btn btn-sm',
+          className: 'btn btn-quiet btn-sm btn-xs',
           'data-nav': 'true',
           text: t('ui.home.openWorkspace'),
         }),
@@ -488,7 +518,7 @@ export function mountApplicationsSection(container, {
         links.push(
           el('a', {
             href: `/designer/app/${encodeURIComponent(app.name)}`,
-            className: 'btn btn-sm',
+            className: 'btn btn-quiet btn-sm btn-xs',
             'data-nav': 'true',
             text: t('ui.home.openDesigner'),
           }),
@@ -498,7 +528,7 @@ export function mountApplicationsSection(container, {
       if (isMasterAdmin && app.name !== 'system') {
         const removeBtn = el('button', {
           type: 'button',
-          className: 'btn btn-danger btn-sm',
+          className: 'btn btn-danger btn-sm btn-xs btn-split',
           disabled: running(),
           'data-testid': `btn-remove-app-${app.name}`,
           'aria-label': `${t('ui.settings.apps.removal.action')} ${app.label || app.name}`,
@@ -510,12 +540,12 @@ export function mountApplicationsSection(container, {
       }
 
       host.appendChild(
-        el('section', { className: 'card', 'data-testid': `settings-app-${app.name}` }, [
-          el('div', { className: 'page-header' }, [
+        el('section', { className: 'card panel', 'data-testid': `settings-app-${app.name}` }, [
+          el('div', { className: 'panel-head' }, [
             el('div', null, [
               el('h3', { className: 'card-title', text: `${app.label || app.name} (${app.name})` }),
               el('p', {
-                className: 'card-desc',
+                className: 'muted-text',
                 text: `${t('ui.settings.apps.dependencies')}: ${(app.dependsOn || []).join(', ') || t('ui.common.none')}`,
               }),
             ]),
@@ -547,16 +577,11 @@ export function mountApplicationsSection(container, {
     }
   }
 
+  const bar = actionBar([barHost], [
+    el('button', { type: 'button', className: 'btn btn-sm', text: t('ui.common.refresh'), onClick: load }),
+  ]);
   container.appendChild(
-    el('section', { className: 'card' }, [
-      el('div', { className: 'page-header' }, [
-        el('div', null, [
-          el('h2', { className: 'card-title', text: t('ui.settings.apps.title') }),
-          el('p', { className: 'card-desc', text: t('ui.settings.apps.desc') }),
-        ]),
-        el('button', { type: 'button', className: 'btn btn-sm', text: t('ui.common.refresh'), onClick: load }),
-      ]),
-    ]),
+    el('div', null, [bar, sectionIntro(t('ui.settings.apps.title'), t('ui.settings.apps.desc'))]),
   );
   container.appendChild(removalHost);
   container.appendChild(host);

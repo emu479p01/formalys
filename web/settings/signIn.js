@@ -11,7 +11,7 @@
  * Password sign-in ALWAYS stays available in 1.0.0.
  */
 
-import { el, clearNode, renderBanner } from '../core/dom.js';
+import { el, clearNode, renderBanner, actionBar, sectionIntro } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 import { runWithReauth } from './reauth.js';
@@ -23,7 +23,7 @@ export function mountSignInSection(container, { state, notify, refreshSetupStatu
   let oidcDirty = false;
 
   const statusHost = el('div');
-  const contentHost = el('div', { className: 'form-stack' });
+  const contentHost = el('div', { className: 'panel-grid panel-grid-wide' });
   const ownerEmail = state.user?.email || '';
 
   const setError = (err) => {
@@ -168,10 +168,10 @@ export function mountSignInSection(container, { state, notify, refreshSetupStatu
     syncAccButtons();
 
     contentHost.appendChild(
-      el('section', { className: 'card form-stack', 'data-testid': 'signin-card-access' }, [
-        el('div', { className: 'page-header' }, [
+      el('section', { className: 'card panel form-stack', 'data-testid': 'signin-card-access' }, [
+        el('div', { className: 'panel-head' }, [
           el('div', null, [
-            el('h2', { className: 'card-title', text: t('ui.settings.signIn.accessTitle') }),
+            el('h3', { className: 'card-title', text: t('ui.settings.signIn.accessTitle') }),
             el('p', { className: 'card-desc', text: t('ui.settings.signIn.accessDesc') }),
           ]),
           el('div', { className: 'tag-list' }, [
@@ -348,10 +348,10 @@ export function mountSignInSection(container, { state, notify, refreshSetupStatu
     syncOidcButtons();
 
     contentHost.appendChild(
-      el('section', { className: 'card form-stack', 'data-testid': 'signin-card-oidc' }, [
-        el('div', { className: 'page-header' }, [
+      el('section', { className: 'card panel form-stack', 'data-testid': 'signin-card-oidc' }, [
+        el('div', { className: 'panel-head' }, [
           el('div', null, [
-            el('h2', { className: 'card-title', text: t('ui.settings.signIn.oidcTitle') }),
+            el('h3', { className: 'card-title', text: t('ui.settings.signIn.oidcTitle') }),
             el('p', { className: 'card-desc', text: t('ui.settings.signIn.oidcDesc') }),
           ]),
           el('div', { className: 'tag-list' }, [
@@ -414,14 +414,11 @@ export function mountSignInSection(container, { state, notify, refreshSetupStatu
   }
 
   container.appendChild(
-    el('section', { className: 'card' }, [
-      el('div', { className: 'page-header' }, [
-        el('div', null, [
-          el('h2', { className: 'card-title', text: t('ui.settings.signIn.title') }),
-          el('p', { className: 'card-desc', text: t('ui.settings.signIn.desc') }),
-        ]),
+    el('div', null, [
+      actionBar([], [
         el('button', { type: 'button', className: 'btn btn-sm', text: t('ui.common.refresh'), onClick: load }),
       ]),
+      sectionIntro(t('ui.settings.signIn.title'), t('ui.settings.signIn.desc')),
       renderBanner({
         type: 'info',
         text: t('ui.settings.signIn.passwordAlwaysOn'),

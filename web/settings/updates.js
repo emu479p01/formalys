@@ -9,7 +9,7 @@
  *  - GET  /api/updates?id=ID:    follows one job until it ends
  */
 
-import { el, clearNode, renderBanner, confirmDialog } from '../core/dom.js';
+import { el, clearNode, renderBanner, confirmDialog, actionBar, sectionIntro, panel } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 
@@ -234,7 +234,8 @@ export function mountUpdatesSection(container, { state, notify }) {
   const errorHost = el('div');
   const progressHost = el('div', { 'aria-live': 'polite' });
   const summaryHost = el('div');
-  const actionsHost = el('div', { className: 'row-actions' });
+  const actionsHost = el('div', { className: 'action-bar-primary' });
+  const riskHost = el('div', { className: 'action-bar-secondary-group' });
 
   const setErr = (err) => {
     clearNode(errorHost);
@@ -301,6 +302,7 @@ export function mountUpdatesSection(container, { state, notify }) {
   function renderStatus() {
     clearNode(summaryHost);
     clearNode(actionsHost);
+    clearNode(riskHost);
 
     const { staged, current, previous, latest } = normalizeUpdateStatus(statusData);
     const busy = isBusy();
@@ -352,6 +354,30 @@ export function mountUpdatesSection(container, { state, notify }) {
       },
     });
 
+    actionsHost.appendChild(stagedSelect);
+    const canApply = eligibleStaged.length > 0 && Boolean(current);
+    actionsHost.appendChild(
+      el('button', {
+        type: 'button',
+        className: 'btn btn-primary btn-sm',
+        disabled: busy || !canApply,
+        'data-testid': 'btn-updates-apply',
+        text: t('ui.settings.updates.applyBtn'),
+        onClick: async () => {
+          const target = stagedSelect.value;
+          const entry = staged.find((s) => s.version === target);
+          if (!entry || !entry.eligible || !current) return;
+          const ok = await confirmDialog({
+            title: t('ui.settings.updates.applyBtn'),
+            message: t('ui.settings.updates.applyConfirm', { version: entry.version }),
+            confirmLabel: t('ui.settings.updates.applyBtn'),
+            cancelLabel: t('ui.common.cancel'),
+          });
+          if (!ok) return;
+          await startJob(postTo('/api/updates/apply', buildUpdateSwitchPayload(entry.version, current)));
+        },
+      }),
+    );
     actionsHost.appendChild(
       el('button', {
         type: 'button',
@@ -382,32 +408,8 @@ export function mountUpdatesSection(container, { state, notify }) {
       }),
     );
     actionsHost.appendChild(uploadInput);
-    actionsHost.appendChild(stagedSelect);
-    const canApply = eligibleStaged.length > 0 && Boolean(current);
-    actionsHost.appendChild(
-      el('button', {
-        type: 'button',
-        className: 'btn btn-primary btn-sm',
-        disabled: busy || !canApply,
-        'data-testid': 'btn-updates-apply',
-        text: t('ui.settings.updates.applyBtn'),
-        onClick: async () => {
-          const target = stagedSelect.value;
-          const entry = staged.find((s) => s.version === target);
-          if (!entry || !entry.eligible || !current) return;
-          const ok = await confirmDialog({
-            title: t('ui.settings.updates.applyBtn'),
-            message: t('ui.settings.updates.applyConfirm', { version: entry.version }),
-            confirmLabel: t('ui.settings.updates.applyBtn'),
-            cancelLabel: t('ui.common.cancel'),
-          });
-          if (!ok) return;
-          await startJob(postTo('/api/updates/apply', buildUpdateSwitchPayload(entry.version, current)));
-        },
-      }),
-    );
     const canRollback = Boolean(previous && previous.eligible && current && previous.version !== current);
-    actionsHost.appendChild(
+    riskHost.appendChild(
       el('button', {
         type: 'button',
         className: 'btn btn-danger btn-sm',
@@ -500,6 +502,7 @@ export function mountUpdatesSection(container, { state, notify }) {
     clearNode(progressHost);
     clearNode(summaryHost);
     clearNode(actionsHost);
+    clearNode(riskHost);
     summaryHost.appendChild(el('p', { className: 'muted-text', text: t('ui.common.loading') }));
     try {
       statusData = await api.get('/api/updates');
@@ -512,6 +515,7 @@ export function mountUpdatesSection(container, { state, notify }) {
       statusData = null;
       clearNode(summaryHost);
       clearNode(actionsHost);
+      clearNode(riskHost);
       if (err instanceof ApiError && err.status === 503) {
         summaryHost.appendChild(
           el('div', { className: 'form-stack', 'data-testid': 'updates-not-connected' }, [
@@ -541,26 +545,23 @@ export function mountUpdatesSection(container, { state, notify }) {
     }
   }
 
+  const bar = actionBar([actionsHost], [
+    el('button', { type: 'button', className: 'btn btn-sm', text: t('ui.common.refresh'), onClick: load }),
+    riskHost,
+  ]);
   container.appendChild(
-    el('section', { className: 'card' }, [
-      el('div', { className: 'page-header' }, [
-        el('div', null, [
-          el('h2', { className: 'card-title', text: t('ui.settings.updates.runnerTitle') }),
-          el('p', { className: 'card-desc', text: t('ui.settings.updates.desc') }),
-        ]),
-        el('button', { type: 'button', className: 'btn btn-sm', text: t('ui.common.refresh'), onClick: load }),
-      ]),
+    el('section', null, [
+      bar,
+      sectionIntro(t('ui.settings.updates.runnerTitle'), t('ui.settings.updates.desc')),
       errorHost,
       progressHost,
-      summaryHost,
-      actionsHost,
+      panel(null, [summaryHost]),
     ]),
   );
 
   container.appendChild(
-    el('section', { className: 'card' }, [
-      el('h2', { className: 'card-title', text: t('ui.settings.updates.backupTitle') }),
-      el('p', { className: 'card-desc', text: t('ui.settings.updates.backupDesc') }),
+    panel(t('ui.settings.updates.backupTitle'), [
+      el('p', { className: 'muted-text', text: t('ui.settings.updates.backupDesc') }),
       el('a', {
         href: '/settings/backups',
         'data-nav': 'true',
