@@ -2,7 +2,7 @@
 
 [Documentation index](README.md)
 
-Back up, verify, download, delete and restore an instance from **Settings → Backups** (Master Admin only), or from the command line with the [Home](../deploy/home/README.md#back-up-and-restore) or [Compose](../deploy/compose/README.md#back-up-and-recover) kit.
+Back up, verify, download, delete and restore an instance from **Settings → Backups** (Master Admins; only the primary owner restores), or from the command line with the [Home](../deploy/home/README.md#back-up-and-restore) or [Compose](../deploy/compose/README.md#back-up-and-recover) kit.
 
 ## Contents
 
@@ -45,7 +45,7 @@ Open **Settings → Backups** as the Master Admin. The page shows free disk spac
 
 ## Restore this instance in the browser
 
-Browser restore replaces the live data of this same instance with a verified backup set. It requires the 1.3.0 update runner and the same host grant as browser updates (`update-operator grant`). When the runner is missing, older than 1.3.0, or not granted, the page shows the exact command to run on the server while **Create backup**, **Verify** and **Download** stay available.
+Only the [primary owner](administration.md#primary-owner-and-master-admins) can restore. Browser restore replaces the live data of this same instance with a verified backup set. It requires the 1.3.0 update runner and the same host grant as browser updates (`update-operator grant`). When the runner is missing, older than 1.3.0, or not granted, the page shows the exact command to run on the server while **Create backup**, **Verify** and **Download** stay available.
 
 1. Select **Restore** on a backup in **Settings → Backups**.
 2. Review the preview: it compares the backup and current counts of accounts, applications, records, attachments and archived documents, and lists every warning.
@@ -60,7 +60,7 @@ When the session ends or the connection is lost before the trial start, the page
 - Everything saved after the backup (accounts, roles, apps, records and settings) is replaced by the backup contents.
 - All active sessions end immediately, and pending sign-ins and link intents are cleared.
 - Single sign-on (SSO) is switched off. Turn it back on after signing in if needed.
-- Sign in afterwards with the owner password from the time of the backup. If the owner account in the backup differs from the current owner, the backup's owner account takes effect.
+- Sign in afterwards with the primary owner's password from the time of the backup. If the primary owner in the backup differs from the current one, the one in the backup takes effect. The list of Master Admins also comes from the backup, so check it afterwards.
 - The installed Formalys version does not change, and rolling back to the previous version still works afterwards.
 
 ## How a failed restore goes back

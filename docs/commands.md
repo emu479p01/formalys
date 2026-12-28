@@ -48,7 +48,7 @@ Read [Moving the origin](public-access.md#moving-the-origin) before you change t
 
 ## Backups and keys
 
-The Master Admin can also create, verify, download and restore backups in **Settings → Backups**. Restoring there needs the same permission as [browser updates](#updates).
+A Master Admin can also create, verify and download backups in **Settings → Backups**, and the primary owner can restore them. Restoring there needs the same permission as [browser updates](#updates).
 
 | Task | Command | Service |
 |---|---|---|
@@ -63,7 +63,7 @@ A backup never contains the keys. Without them it cannot be restored on another 
 
 ## Updates
 
-The Master Admin can also update and roll back in **Settings → Updates**, after you run `update-operator grant` once on the server.
+The primary owner can also update and roll back in **Settings → Updates**, after you run `update-operator grant` once on the server.
 
 | Task | Command | Service |
 |---|---|---|
