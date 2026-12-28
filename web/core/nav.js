@@ -777,23 +777,92 @@ export function renderHeader({ state, route, onNavigate, onChangeLocale, onSignO
   ]);
 }
 
-function renderMenuItems(items, appName, menuName, { currentPath, favSet, showFavorites = false, onItemOpen, onToggleFavorite }) {
+// Which menu groups a person has closed, per account and app. The copy in memory keeps the
+// menu working when the browser blocks or fills up its storage.
+const closedGroupMemory = new Map();
+let lastSidebarPlace = null;
+let navGroupSeq = 0;
+
+function browserStorage() {
+  try {
+    return globalThis.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function menuGroupState(userId, appName, storage = browserStorage()) {
+  const key = `formalys.nav.closed.${userId}.${appName}`;
+  let closed = closedGroupMemory.get(key);
+  if (!closed) {
+    closed = new Set();
+    try {
+      const saved = JSON.parse(storage?.getItem(key) ?? '[]');
+      if (Array.isArray(saved)) closed = new Set(saved.filter((v) => typeof v === 'string'));
+    } catch {
+      /* unreadable or broken: every group starts open */
+    }
+    closedGroupMemory.set(key, closed);
+  }
+  return {
+    isClosed: (group) => closed.has(group),
+    setClosed(group, value) {
+      if (value === closed.has(group)) return;
+      if (value) closed.add(group);
+      else closed.delete(group);
+      try {
+        storage?.setItem(key, JSON.stringify([...closed]));
+      } catch {
+        /* blocked or full: remembered until the page is closed */
+      }
+    },
+  };
+}
+
+/** A header button that opens and closes `list`. A group with the active page is opened on arrival. */
+function renderMenuGroup(tag, label, groupKey, list, { groups, navigated }, hasActive) {
+  if (hasActive && navigated) groups.setClosed(groupKey, false);
+  const open = !groups.isClosed(groupKey);
+  navGroupSeq += 1;
+  list.setAttribute('id', `nav-group-${navGroupSeq}`);
+  list.hidden = !open;
+  const toggle = el('button', {
+    type: 'button',
+    className: 'nav-group-label nav-group-toggle',
+    'aria-expanded': String(open),
+    'aria-controls': `nav-group-${navGroupSeq}`,
+    onClick: () => {
+      const close = !list.hidden;
+      list.hidden = close;
+      toggle.setAttribute('aria-expanded', String(!close));
+      groups.setClosed(groupKey, close);
+    },
+  }, [
+    el('span', { className: 'nav-chevron', 'aria-hidden': 'true' }),
+    el('span', { text: label }),
+  ]);
+  return el(tag, { className: 'nav-group' }, [toggle, list]);
+}
+
+/** The list for `items`, or null when this person may see none of them. */
+function renderMenuItems(items, appName, menuName, context, parentKey) {
+  const { currentPath, favSet, showFavorites = false, onItemOpen, onToggleFavorite } = context;
   const ul = el('ul', { className: 'nav-list' });
-  for (const item of items || []) {
+  let shown = 0;
+  let hasActive = false;
+  for (const [index, item] of (items || []).entries()) {
     if (!isMenuItemVisible(item)) continue;
     if (Array.isArray(item.items) && item.items.length > 0) {
-      const childUl = renderMenuItems(item.items, appName, menuName, {
-        currentPath,
-        favSet,
-        onItemOpen,
-        onToggleFavorite,
-      });
-      childUl.className = 'nav-sublist';
-      const li = el('li', { className: 'nav-group' }, [
-        el('div', { className: 'nav-group-label', text: item.label || '' }),
-        childUl,
-      ]);
-      ul.appendChild(li);
+      const groupKey = `${parentKey}/${item.id || item.label || index}`;
+      // Favorite stars belong to the first level only.
+      const child = renderMenuItems(item.items, appName, menuName, { ...context, showFavorites: false }, groupKey);
+      if (!child) continue;
+      child.list.className = 'nav-sublist';
+      hasActive = hasActive || child.hasActive;
+      shown += 1;
+      ul.appendChild(item.label
+        ? renderMenuGroup('li', item.label, groupKey, child.list, context, child.hasActive)
+        : el('li', { className: 'nav-group' }, [child.list]));
       continue;
     }
     const href = resolveMenuItemTarget(item, appName);
@@ -802,6 +871,8 @@ function renderMenuItems(items, appName, menuName, { currentPath, favSet, showFa
     const favKey = `${menuName}\0${itemId}`;
     const isFav = favSet.has(favKey);
     const isActive = currentPath === href || currentPath.startsWith(`${href}/`);
+    hasActive = hasActive || isActive;
+    shown += 1;
     const link = el('a', {
       href,
       className: isActive ? 'nav-link active' : 'nav-link',
@@ -826,7 +897,7 @@ function renderMenuItems(items, appName, menuName, { currentPath, favSet, showFa
       : null;
     ul.appendChild(el('li', { className: 'nav-item-row' }, [link, favBtn]));
   }
-  return ul;
+  return shown > 0 ? { list: ul, hasActive } : null;
 }
 
 export function renderSidebar({ state, route, onItemOpen, onToggleFavorite }) {
@@ -835,6 +906,10 @@ export function renderSidebar({ state, route, onItemOpen, onToggleFavorite }) {
   const apps = state.meta?.apps ?? [];
   const activeAppName = route.params?.app || null;
   const activeApp = activeAppName ? apps.find((a) => a.name === activeAppName) : null;
+  // A redraw of the same page leaves a group that was just closed alone.
+  const place = `${user?.id}\0${route.path}`;
+  const navigated = place !== lastSidebarPlace;
+  lastSidebarPlace = place;
 
   const classes = ['shell-sidebar'];
   if (state.sidebarCollapsed) classes.push('collapsed');
@@ -898,19 +973,26 @@ export function renderSidebar({ state, route, onItemOpen, onToggleFavorite }) {
     if (!activeApp.menus || activeApp.menus.length === 0) {
       appSection.appendChild(el('p', { className: 'nav-empty', text: t('ui.nav.noMenus') }));
     } else {
+      const context = {
+        currentPath: route.path,
+        favSet,
+        showFavorites: state.navPrefsAvailable === true,
+        onItemOpen,
+        onToggleFavorite,
+        groups: menuGroupState(user?.id, activeApp.name),
+        navigated,
+      };
+      let shown = 0;
       for (const menu of activeApp.menus) {
-        if (menu.label) {
-          appSection.appendChild(el('div', { className: 'nav-group-label', text: menu.label }));
-        }
-        appSection.appendChild(
-          renderMenuItems(menu.items, activeApp.name, menu.name, {
-            currentPath: route.path,
-            favSet,
-            showFavorites: state.navPrefsAvailable === true,
-            onItemOpen,
-            onToggleFavorite,
-          }),
-        );
+        const rendered = renderMenuItems(menu.items, activeApp.name, menu.name, context, menu.name);
+        if (!rendered) continue;
+        shown += 1;
+        appSection.appendChild(menu.label
+          ? renderMenuGroup('div', menu.label, menu.name, rendered.list, context, rendered.hasActive)
+          : rendered.list);
+      }
+      if (shown === 0) {
+        appSection.appendChild(el('p', { className: 'nav-empty', text: t('ui.nav.noMenus') }));
       }
     }
     nav.appendChild(appSection);
