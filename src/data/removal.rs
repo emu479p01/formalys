@@ -415,6 +415,9 @@ fn entity_tables(registry: &Registry, entity: &str) -> Vec<String> {
 /// `None`. A guess is only a reason to keep something, never to delete a document.
 struct Document {
     recorded: bool,
+    /// Every line group and attachment names its table. Without that nothing
+    /// shows whose rows it holds.
+    whole: bool,
     root: Option<String>,
     others: Vec<String>,
 }
@@ -432,15 +435,32 @@ fn document_tables(
     {
         root = header_fits(db, payload, &def.root)?.then_some(def.root);
     }
-    let lines = payload["lines"].as_array().into_iter().flatten();
-    let attachments = payload["attachments"].as_array().into_iter().flatten();
-    let others = lines
-        .filter_map(|line| line["table"].as_str())
-        .chain(attachments.filter_map(|item| item["parentTable"].as_str()))
-        .map(str::to_string)
-        .collect();
+    let mut whole = true;
+    let mut others = Vec::new();
+    for (part, key) in [("lines", "table"), ("attachments", "parentTable")] {
+        let entries = match &payload[part] {
+            Value::Null => continue,
+            Value::Array(entries) => entries,
+            _ => {
+                whole = false;
+                continue;
+            }
+        };
+        for entry in entries {
+            match entry[key].as_str() {
+                Some(table) => others.push(table.to_string()),
+                None => whole = false,
+            }
+            whole &= match &entry["rows"] {
+                Value::Null => true,
+                Value::Array(rows) => rows.iter().all(Value::is_object),
+                _ => false,
+            };
+        }
+    }
     Ok(Document {
         recorded,
+        whole,
         root,
         others,
     })
@@ -550,6 +570,7 @@ fn plan_archive(
             .map(String::as_str)
             .collect();
         if !document.recorded
+            && document.whole
             && proved_own(db, past, tables, app, &entity, &document, &stored.payload)?
         {
             removable.push((id, entity));
@@ -557,14 +578,16 @@ fn plan_archive(
         }
         if (entity_mine && !deleted) || held.iter().any(|table| mine(table)) {
             if document.recorded {
-                if held.iter().all(|table| mine(table)) {
-                    removable.push((id, entity));
-                } else {
+                if !held.iter().all(|table| mine(table)) {
                     reasons.insert(format!(
                         "Archived documents of '{entity}' hold records of another app"
                     ));
+                    continue;
                 }
-                continue;
+                if document.whole {
+                    removable.push((id, entity));
+                    continue;
+                }
             }
             // It stays, so like any other it must not lose a field it names.
             unproven.insert(id);
