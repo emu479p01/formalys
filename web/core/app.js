@@ -5,7 +5,7 @@
  */
 
 import { api, ApiError, setUnauthorizedHandler } from './api.js';
-import { el, clearNode, renderBanner, confirmDialog, announce } from './dom.js';
+import { el, clearNode, renderBanner, confirmDialog, announce, isPhone } from './dom.js';
 import { t, setLocale, clearServerMessages, normalizeLocaleTag, getLocale } from './i18n.js';
 import { createAppState, accountIdentityKey } from './state.js';
 import { createRouter, safeInternalRedirect } from './router.js';
@@ -638,6 +638,10 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
           existingBackdrop.remove();
         }
       }
+      syncPhoneDrawer(sidebarEl, toggleEl, () => {
+        state.mobileDrawerOpen = false;
+        syncDrawerAndSidebar();
+      });
     };
 
     const header = renderHeader({
@@ -901,8 +905,11 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
 
   const onKeydown = (event) => {
     if (event.key === 'Escape' && state.mobileDrawerOpen) {
+      const onPhone = isPhone();
       state.mobileDrawerOpen = false;
       renderCurrent();
+      // The redraw replaced the button that opened the drawer.
+      if (onPhone) document.querySelector('[data-testid="nav-toggle"]')?.focus();
     }
   };
   document.addEventListener('keydown', onKeydown);
@@ -974,4 +981,40 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
 // Auto-boot when loaded in a real browser document containing #app-root
 if (typeof document !== 'undefined' && document.getElementById('app-root')) {
   bootShell(document.getElementById('app-root'));
+}
+
+/**
+ * On a phone the navigation drawer behaves as a dialog: a close button, focus kept inside
+ * and given back to the button that opened it, and the page held still.
+ */
+function syncPhoneDrawer(sidebar, toggle, close) {
+  if (!sidebar?.querySelector) return;
+  const closer = sidebar.querySelector('.drawer-close');
+  const open = isPhone() && sidebar.classList.contains('drawer-open');
+  document.body?.classList.toggle('has-drawer', open);
+  if (open && !closer) {
+    const button = el('button', {
+      type: 'button',
+      className: 'btn drawer-close',
+      'aria-label': t('ui.a11y.closeMenu'),
+      'data-testid': 'nav-close',
+      text: '×',
+      onClick: close,
+    });
+    sidebar.insertBefore(button, sidebar.firstChild);
+    sidebar.onkeydown = (event) => {
+      if (event.key !== 'Tab' || !isPhone()) return;
+      const items = [...sidebar.querySelectorAll('a[href], button:not(:disabled)')].filter((n) => n.offsetParent);
+      const edge = event.shiftKey ? items[0] : items[items.length - 1];
+      if (document.activeElement !== edge) return;
+      event.preventDefault();
+      (event.shiftKey ? items[items.length - 1] : items[0]).focus();
+    };
+    button.focus();
+  } else if (!open && closer) {
+    const held = sidebar.contains(document.activeElement);
+    closer.remove();
+    sidebar.onkeydown = null;
+    if (held) toggle?.focus();
+  }
 }

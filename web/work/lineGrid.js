@@ -8,11 +8,11 @@
  *  - Never mutates server until the parent record Save commits header + `_fw_lines` together
  */
 
-import { el, clearNode, openModal } from '../core/dom.js';
+import { el, clearNode, openModal, isPhone, onPhoneChange } from '../core/dom.js';
 import { t } from '../core/i18n.js';
-import { computeAggregates, editRealLocale, ENCRYPTED_FIELD_MASK, isEncryptedMask } from './format.js';
+import { computeAggregates, editRealLocale, formatFieldValue, ENCRYPTED_FIELD_MASK, isEncryptedMask } from './format.js';
 import { renderFieldControl } from './formRenderer.js';
-import { isFieldEditable } from './logic.js';
+import { isFieldEditable, phoneRowFields } from './logic.js';
 
 /** Column widths in pixels by field type: the least a value stays readable in, and the first width. */
 const COLUMN_WIDTHS = {
@@ -118,6 +118,11 @@ export function createLineGridController({
     markDirty();
     render();
     if (!focus) return blank._clientKey;
+    // A phone shows no inputs in the list: the new line opens in its panel.
+    if (isPhone()) {
+      openLinePanel(blank._clientKey);
+      return blank._clientKey;
+    }
     // Focus first input in new row
     requestAnimationFrame(() => {
       const inputs = container.querySelectorAll(`[data-row-key="${blank._clientKey}"] input, [data-row-key="${blank._clientKey}"] select, [data-row-key="${blank._clientKey}"] textarea`);
@@ -424,6 +429,18 @@ export function createLineGridController({
       }),
     ];
 
+    // Enter on the last field of the last line adds one, as in the grid.
+    body.addEventListener('keydown', (e) => {
+      if (readOnly || !isPhone() || e.key !== 'Enter' || e.shiftKey || e.defaultPrevented) return;
+      const inputs = body.querySelectorAll('input, select, textarea');
+      if (e.target !== inputs[inputs.length - 1] || e.target.tagName === 'TEXTAREA') return;
+      if (keys().indexOf(key) !== keys().length - 1) return;
+      e.preventDefault();
+      key = addRow(null, { focus: false });
+      fill();
+      focusFirst();
+    });
+
     fill();
     close = openModal({
       title: t('ui.work.lines.panelTitle'),
@@ -477,6 +494,44 @@ export function createLineGridController({
     ]);
   }
 
+  /** A line as two rows of text; the line itself is read and edited in its panel. */
+  function phoneLines(visible) {
+    const summed = (lineConfig?.aggregates || []).find((a) => a.fn === 'sum')?.field;
+    const lastNumber = [...fields].reverse().find((f) => f.type === 'real');
+    const total = fields.find((f) => f.name === summed) || lastNumber || null;
+    // The amount of a line is what the totals add up.
+    const others = fields.filter((f) => f !== total);
+    const key = fields.find((f) => f.name === lineTable?.titleField)
+      || others.find((f) => f.type === 'reference')
+      || others[0];
+    const sub = phoneRowFields(others, { titleField: key?.name }).sub;
+    const extra = others.filter((f) => f !== key && !sub.includes(f) && (f.type === 'int' || f.type === 'real'));
+    const second = [...extra, ...sub].slice(0, 3);
+    const options = { locale, enums, lookups, yesLabel: t('ui.work.yes'), noLabel: t('ui.work.no') };
+    const shown = (row, f) => (f && formatFieldValue(f, row[f.name], options)) || '';
+    return el('ul', { className: 'phone-list phone-lines' }, visible.map((row, rowIdx) => {
+      const text = second
+        .map((f) => (shown(row, f) ? `${f.label || f.name}: ${shown(row, f)}` : ''))
+        .filter(Boolean)
+        .join(' · ');
+      return el('li', { className: 'phone-row', 'data-row-key': row._clientKey, 'data-testid': `line-row-${lineConfig.table}-${rowIdx}` },
+        el('button', {
+          type: 'button',
+          className: 'phone-row-main',
+          'data-testid': `line-open-${lineConfig.table}-${rowIdx}`,
+          onClick: () => openLinePanel(row._clientKey),
+        }, [
+          el('span', { className: 'phone-line-no', text: String(rowIdx + 1) }),
+          el('span', { className: 'phone-row-left' }, [
+            el('span', { className: 'phone-row-key', text: shown(row, key) || '—' }),
+            text ? el('span', { className: 'phone-row-sub', text }) : null,
+          ]),
+          total ? el('span', { className: 'phone-row-right phone-row-amount', text: shown(row, total) || '—' }) : null,
+          el('span', { 'aria-hidden': 'true', className: 'muted-text', text: '›' }),
+        ]));
+    }));
+  }
+
   function render() {
     const scrolled = bodyHost.firstChild?.scrollLeft || 0;
     clearNode(container);
@@ -516,6 +571,8 @@ export function createLineGridController({
       bodyHost.appendChild(
         el('p', { className: 'muted-text line-empty-note', text: t('ui.work.lines.empty') }),
       );
+    } else if (isPhone()) {
+      bodyHost.appendChild(phoneLines(visible));
     } else {
       const cols = fields.map((f, i) => {
         const col = el('col', { className: i === 0 ? 'line-col-first' : null });
@@ -616,6 +673,7 @@ export function createLineGridController({
   }
 
   render();
+  const stopWatchingWidth = onPhoneChange(() => render());
 
   return {
     element: container,
@@ -625,7 +683,10 @@ export function createLineGridController({
     setRows,
     toPayload,
     // Called before the grid is dropped: its panel must not outlive it.
-    destroy: () => closePanel?.(),
+    destroy: () => {
+      stopWatchingWidth();
+      closePanel?.();
+    },
     isDirty: () => dirty,
     markClean: () => { dirty = false; },
     activeCount: () => activeRows().length,

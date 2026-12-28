@@ -277,3 +277,55 @@ export function panel(title, children, { actions = null, ...attrs } = {}) {
     children,
   ]);
 }
+
+/** Phone layout: windows up to this width. The same query as the style sheets. */
+export const PHONE_QUERY = '(max-width: 640px)';
+
+const phoneQuery = () => (typeof window !== 'undefined' ? window.matchMedia?.(PHONE_QUERY) : null);
+
+export function isPhone() {
+  return Boolean(phoneQuery()?.matches);
+}
+
+/** Calls `listener` when the window crosses the phone width. Returns how to stop. */
+export function onPhoneChange(listener) {
+  const query = phoneQuery();
+  query?.addEventListener?.('change', listener);
+  return () => query?.removeEventListener?.('change', listener);
+}
+
+let openSheets = 0;
+
+/**
+ * The phone's sheet and overflow menu: a dialog (focus trap, Escape, backdrop, focus back to
+ * the opener) that also holds the page still and closes on navigation and on leaving the
+ * phone width. `closeOnAction` closes it before the pressed button or link does its work.
+ */
+export function openSheet({ cardClass = '', onClose = null, closeOnAction = false, body, footer, ...options }) {
+  let close = () => {};
+  const leave = () => close('leave');
+  const stopWatching = onPhoneChange(leave);
+  window.addEventListener?.('popstate', leave);
+  openSheets += 1;
+  document.body?.classList.add('has-sheet');
+  close = openModal({
+    ...options,
+    body,
+    footer,
+    cardClass: `sheet ${cardClass}`.trim(),
+    onClose: (reason) => {
+      stopWatching();
+      window.removeEventListener?.('popstate', leave);
+      openSheets -= 1;
+      if (openSheets <= 0) document.body?.classList.remove('has-sheet');
+      onClose?.(reason);
+    },
+  });
+  const card = document.getElementById('modal-root')?.lastElementChild;
+  const actions = closeOnAction ? 'a, button:not(:disabled)' : 'a[data-nav="true"]';
+  // Capture: the sheet goes first, so a dialog the button opens is not stacked on it.
+  card?.querySelector('.modal-body')?.addEventListener('click', (event) => {
+    if (event.target?.closest?.(actions)) close('action');
+  }, true);
+  return close;
+}

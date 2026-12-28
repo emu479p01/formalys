@@ -454,3 +454,18 @@ export async function resolveLookupLabels({
   await Promise.all(tasks);
   return lookups;
 }
+
+/**
+ * Where each chosen column goes in a phone row. Metadata and column order decide:
+ * the title field, then a number that is not an id as the amount, a choice as the
+ * status, and the next two on the second line. The rest are in the row's details.
+ */
+export function phoneRowFields(cols = [], table = null) {
+  const key = cols.find((f) => f.name === table?.titleField) || cols[0] || null;
+  const rest = cols.filter((f) => f !== key);
+  const isId = (f) => Boolean(f.reference) || /^id$|_id$|[a-z]Id$/.test(f.name);
+  const amount = rest.find((f) => (f.type === 'real' || f.type === 'int') && !isId(f)) || null;
+  const status = rest.find((f) => f.type === 'enum') || null;
+  const sub = rest.filter((f) => f !== amount && f !== status).slice(0, 2);
+  return { key, amount, status, sub };
+}
