@@ -92,7 +92,9 @@ export function mountListPage(container, context) {
   const pageTitle = form.label || form.name;
   const statusHost = el('div');
   const selectionBar = el('div', { className: 'selection-bar', hidden: true, 'data-testid': 'list-selection-bar' });
-  const tableHost = el('div');
+  const chipHost = el('div');
+  // Wide screens scroll the records here, under a fixed head (work.css).
+  const tableHost = el('div', { className: 'list-scroll', 'data-page-scroll': 'true', tabindex: '-1' });
   const pagerHost = el('div', { className: 'work-pager', 'data-testid': 'list-pager' });
   const savedFilterHost = el('div', { className: 'saved-filters-row' });
 
@@ -282,7 +284,7 @@ export function mountListPage(container, context) {
       ...fieldFilters.map((ff, idx) => {
         const fMeta = filterableFields.find((f) => f.name === ff.field);
         const label = fMeta?.label || ff.field;
-        return el('span', { className: 'badge badge-info filter-chip' }, [
+        return el('span', { className: 'badge badge-neutral filter-chip' }, [
           `${label} ${t(`ui.work.filterOp.${ff.operator}`)} ${ff.displayValue || filterValueText(fMeta, ff.value)}`,
           el('button', {
             type: 'button',
@@ -303,9 +305,11 @@ export function mountListPage(container, context) {
   function renderTable() {
     listShown = true;
     syncFilterToggleLabel();
-    clearNode(tableHost);
+    const top = tableHost.scrollTop;
+    clearNode(chipHost);
     const chips = renderActiveFilterChips();
-    if (chips) tableHost.appendChild(chips);
+    if (chips) chipHost.appendChild(chips);
+    clearNode(tableHost);
 
     const hasFilters = Boolean(search.trim() || fieldFilters.length > 0);
     const emptyNode = el('section', {
@@ -332,7 +336,7 @@ export function mountListPage(container, context) {
         table?.allowed?.create !== false
           ? el('a', {
               href: `/app/${encodeURIComponent(appName)}/form/${encodeURIComponent(formName)}/new`,
-              className: 'btn btn-primary',
+              className: 'btn',
               'data-nav': 'true',
               'data-testid': 'btn-empty-new-record',
               text: t('ui.work.list.newRecord'),
@@ -399,6 +403,8 @@ export function mountListPage(container, context) {
           : null,
       }),
     );
+    // Ticking a row redraws the table; the records stay where they were.
+    if (top) tableHost.scrollTop = top;
   }
 
   function renderPager() {
@@ -672,7 +678,7 @@ export function mountListPage(container, context) {
 
   const exportCsvBtn = el('button', {
     type: 'button',
-    className: 'btn btn-sm',
+    className: 'btn btn-quiet btn-sm',
     'data-testid': 'btn-export-csv',
     hidden: !isPart2FeatureBuilt('export'),
     text: t('ui.work.part2.exportCsv'),
@@ -685,7 +691,7 @@ export function mountListPage(container, context) {
   });
   const exportXlsxBtn = el('button', {
     type: 'button',
-    className: 'btn btn-sm',
+    className: 'btn btn-quiet btn-sm',
     'data-testid': 'btn-export-xlsx',
     hidden: !isPart2FeatureBuilt('export'),
     text: t('ui.work.part2.exportXlsx'),
@@ -698,7 +704,7 @@ export function mountListPage(container, context) {
   });
   const importBtn = el('button', {
     type: 'button',
-    className: 'btn btn-sm',
+    className: 'btn btn-quiet btn-sm',
     'data-testid': 'btn-import-records',
     hidden: !isPart2FeatureBuilt('tableImport'),
     text: t('ui.work.part2.importTitle'),
@@ -723,13 +729,13 @@ export function mountListPage(container, context) {
   const reportLinks = (meta.reports || []).filter((r) => r.dataSource === table.name).map((rpt) =>
     el('a', {
       href: `/report/${encodeURIComponent(rpt.name)}`,
-      className: 'btn btn-sm',
+      className: 'btn btn-quiet btn-sm',
       'data-nav': 'true',
       text: rpt.label || rpt.name,
     }));
   const columnsBtn = el('button', {
     type: 'button',
-    className: 'btn btn-sm',
+    className: 'btn btn-quiet btn-sm',
     text: t('ui.work.list.columns'),
     onClick: openColumnsModal,
   });
@@ -784,7 +790,7 @@ export function mountListPage(container, context) {
   const secondaryActions = el('div', { className: 'action-bar-secondary' });
   const actionBar = el('div', { className: 'action-bar', 'data-testid': 'list-action-bar' }, [primaryActions, secondaryActions]);
 
-  const toolbarCard = el('section', { className: 'card work-toolbar-card' });
+  const toolbarCard = el('section', { className: 'work-toolbar-card' });
   const filterToggleBtn = el('button', {
     type: 'button',
     className: 'btn btn-sm',
@@ -847,13 +853,11 @@ export function mountListPage(container, context) {
     if (phone) {
       place(primaryActions, [newBtn]);
       place(secondaryActions, [menuBtn]);
-      pageHeader.appendChild(actionBar);
       place(phoneSearchRow, [searchInput, filterToggleBtn]);
       place(toolbarCard, [phoneSearchRow]);
     } else {
-      place(primaryActions, [newBtn, exportCsvBtn, exportXlsxBtn, importBtn, ...reportLinks]);
-      place(secondaryActions, [columnsBtn]);
-      root.insertBefore(actionBar, toolbarCard);
+      place(primaryActions, [exportCsvBtn, exportXlsxBtn, importBtn, ...reportLinks, columnsBtn, newBtn]);
+      place(secondaryActions, []);
       place(toggleRow, [filterToggleBtn]);
       place(toolbar, [searchInput, filterFieldSel, filterOpSel, filterValueHost, applyFilterBtn, saveFilterBtn]);
       place(toolbarCard, [toggleRow, toolbar, savedFilterHost]);
@@ -861,8 +865,9 @@ export function mountListPage(container, context) {
     if (held && held !== document.activeElement && root.contains?.(held)) held.focus();
   }
 
+  // Title and actions share a line.
+  pageHeader.appendChild(actionBar);
   root.appendChild(pageHeader);
-  root.appendChild(actionBar);
   root.appendChild(toolbarCard);
   arrange();
   const stopWatchingWidth = onPhoneChange(() => {
@@ -877,6 +882,7 @@ export function mountListPage(container, context) {
 
   root.appendChild(statusHost);
   root.appendChild(selectionBar);
+  root.appendChild(chipHost);
   root.appendChild(tableHost);
   root.appendChild(pagerHost);
 

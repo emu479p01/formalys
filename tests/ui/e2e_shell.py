@@ -98,7 +98,7 @@ def check_scrolling(page, origin):
     expect(group(page, "Order desk")).to_have_attribute("aria-expanded", "true")
     expect(group(page, "Settlement and follow up")).to_have_attribute("aria-expanded", "false")
     page.get_by_test_id("nav-expand-all").click()
-    menu, main = ".nav-panel-scroll", "#main-content"
+    menu, main = ".nav-panel-scroll", "#main-content [data-page-scroll]"  # the records' own area
     set_scroll(page, menu, 150)
     assert scroll_of(page, menu) == 150 and scroll_of(page, main) == 0
     set_scroll(page, main, 400)
@@ -114,14 +114,14 @@ def check_scrolling(page, origin):
     assert scroll_of(page, menu) > 0
     page.route("**/api/data/SALES_Order?*", lambda r: (page.wait_for_timeout(700), r.continue_()))
     page.go_back()
-    page.wait_for_function("() => document.getElementById('main-content').scrollTop === 400", timeout=8000)
+    page.wait_for_function("s => document.querySelector(s)?.scrollTop === 400", arg=main, timeout=8000)
     page.unroute("**/api/data/SALES_Order?*")
 
     # Scroll keys with nothing focused move the page.
     set_scroll(page, main, 0)
     page.evaluate("document.activeElement.blur()")
     page.keyboard.press("PageDown")
-    page.wait_for_function("() => document.getElementById('main-content').scrollTop > 0")
+    page.wait_for_function("s => document.querySelector(s).scrollTop > 0", arg=main)
 
 
 def check_draft_and_panel(page, origin, ids):

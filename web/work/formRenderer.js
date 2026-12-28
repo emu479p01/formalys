@@ -1015,13 +1015,15 @@ export function renderListLayout({
           else if (field.type === 'real' && hidesDigits(row[field.name], realDecimals(field))) {
             title = editRealLocale(row[field.name], locale);
           }
+          // Only a choice field reads as a status, whatever it is called.
+          const pill = field.type === 'enum' && display;
           cells.push(
             el('td', {
               className: index === 0 ? `${kind} col-primary` : kind,
               'data-label': defaultLabel(field),
               title,
-              text: display || '—',
-            }),
+              text: pill ? null : display || '—',
+            }, pill ? el('span', { className: 'status-pill', text: display }) : null),
           );
         }
         cells.push(
@@ -1107,7 +1109,7 @@ function renderPhoneRows({ cols, table, enums, rows, lookups, locale, selectedId
         ]),
         el('span', { id: metaId, className: 'phone-row-right' }, [
           amount === null ? null : el('span', { className: 'phone-row-amount', text: amount }),
-          status ? el('span', { className: 'badge badge-neutral', text: status }) : null,
+          status ? el('span', { className: 'status-pill', text: status }) : null,
         ]),
       ]),
       el('button', {

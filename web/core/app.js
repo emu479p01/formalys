@@ -603,7 +603,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
     // menu while the person stays in one app.
     const oldMain = rootElement.querySelector('.shell-main');
     const samePage = Boolean(oldMain) && shownPath === route.fullPath;
-    const scrollTarget = restoreScroll ?? (samePage ? oldMain.scrollTop : 0);
+    const scrollTarget = restoreScroll ?? (samePage ? mainScroller(oldMain).scrollTop : 0);
     const oldPanel = rootElement.querySelector('.nav-panel');
     const menuPlace = oldPanel && {
       menu: oldPanel.getAttribute('data-menu'),
@@ -997,7 +997,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
       }
       find('.rail-apps').scrollTop = menuPlace.rail;
     }
-    if (scrollTarget > 0) stopHold = holdScroll(main, scrollTarget);
+    if (scrollTarget > 0) stopHold = holdScroll(mainScroller(main), scrollTarget);
     syncAssistantForRoute(route);
   }
 
@@ -1050,7 +1050,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
 
   // The window does not scroll in the shell: scroll keys pressed with nothing focused go to the page.
   const scrollKeys = (event) => {
-    const main = document.querySelector('.shell-main');
+    const main = mainScroller(document.querySelector('.shell-main'));
     if (!main || event.defaultPrevented || event.target !== document.body) return;
     if (event.altKey || event.ctrlKey || event.metaKey) return;
     const page = main.clientHeight * 0.9;

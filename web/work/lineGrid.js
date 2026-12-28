@@ -549,7 +549,7 @@ export function createLineGridController({
         }),
         el('button', {
           type: 'button',
-          className: 'btn btn-primary btn-sm',
+          className: 'btn btn-sm',
           'data-testid': `line-add-${lineConfig.table}`,
           text: `+ ${t('ui.work.lines.add')}`,
           onClick: () => addRow(null),
