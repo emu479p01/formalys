@@ -346,7 +346,7 @@ pub fn blob_referenced(db: &Connection, sha: &str) -> bool {
             [sha],
             |row| row.get(0),
         )
-        .unwrap_or(0);
+        .unwrap_or(1);
     live > 0 || archived > 0
 }
 
@@ -379,14 +379,26 @@ pub fn remove_row(db: &Connection, attachment_id: &str, now: i64) -> Result<(), 
     Ok(())
 }
 
-/// Deletes files retired before `cutoff`. Returns how many files were removed.
+/// What one batch of [`collect_retired`] did.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Collected {
+    /// Files gone from the disk, and their size.
+    pub removed: usize,
+    pub bytes: u64,
+    /// Retired rows looked at. Zero means nothing is left before the cutoff.
+    pub seen: usize,
+}
+
+/// Deletes files retired before `cutoff`, at most `limit` of them.
 /// A file that a row still uses is never removed, however old its retirement.
+/// A file that cannot be deleted keeps its row and moves just past the cutoff, so it
+/// is tried again later and does not fill the next batch.
 pub fn collect_retired(
     db: &Connection,
     root: &Path,
     cutoff: i64,
     limit: i64,
-) -> Result<usize, DataError> {
+) -> Result<Collected, DataError> {
     let mut stmt = db
         .prepare(
             "SELECT sha256 FROM FW_BlobRetired WHERE retiredAt <= ?1 ORDER BY retiredAt LIMIT ?2",
@@ -397,18 +409,41 @@ pub fn collect_retired(
         .map_err(|_| DataError::Internal)?
         .collect::<rusqlite::Result<_>>()
         .map_err(|_| DataError::Internal)?;
-    let mut removed = 0;
+    let mut done = Collected {
+        seen: shas.len(),
+        ..Collected::default()
+    };
+    let forget = |sha: &str| {
+        db.execute("DELETE FROM FW_BlobRetired WHERE sha256 = ?1", [sha])
+            .map_err(|_| DataError::Internal)
+    };
     for sha in shas {
-        db.execute("DELETE FROM FW_BlobRetired WHERE sha256 = ?1", [&sha])
-            .map_err(|_| DataError::Internal)?;
-        if !blob_referenced(db, &sha) {
-            let _ = fs::remove_file(blob_path(root, &sha));
-            db.execute("DELETE FROM FW_Blob WHERE sha256 = ?1", [&sha])
-                .map_err(|_| DataError::Internal)?;
-            removed += 1;
+        if blob_referenced(db, &sha) {
+            forget(&sha)?;
+            continue;
         }
+        let path = blob_path(root, &sha);
+        let bytes = fs::symlink_metadata(&path).map_or(0, |meta| meta.len());
+        match fs::remove_file(&path) {
+            Ok(()) => {
+                done.removed += 1;
+                done.bytes += bytes;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => done.removed += 1,
+            Err(_) => {
+                db.execute(
+                    "UPDATE FW_BlobRetired SET retiredAt = ?2 WHERE sha256 = ?1",
+                    params![sha, cutoff + 1],
+                )
+                .map_err(|_| DataError::Internal)?;
+                continue;
+            }
+        }
+        forget(&sha)?;
+        db.execute("DELETE FROM FW_Blob WHERE sha256 = ?1", [&sha])
+            .map_err(|_| DataError::Internal)?;
     }
-    Ok(removed)
+    Ok(done)
 }
 
 /// The FileRefs hook of the engine: the attachments a record owns, read from the database.
