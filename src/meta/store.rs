@@ -363,6 +363,53 @@ pub enum ApplyError {
     Refused,
 }
 
+/// What the stored change sets wrote, also what was deleted since.
+pub struct History {
+    /// Every artifact an operation wrote, oldest first.
+    pub upserts: Vec<Value>,
+    /// False when one of the changes can no longer be read, so the upserts may
+    /// not be all there were.
+    pub complete: bool,
+}
+
+/// Reads the change sets that were applied. The record of an assistant's change
+/// holds no content, so it is read from the approved proposal of that revision.
+pub fn history(db: &Connection) -> rusqlite::Result<History> {
+    let mut out = History {
+        upserts: Vec::new(),
+        complete: true,
+    };
+    let mut stmt = db.prepare(
+        "SELECT CASE WHEN c.source = 'ai' THEN
+             (SELECT p.change_set_json FROM FW_AiProposal p
+              WHERE p.status = 'approved' AND json_valid(p.result_json)
+                  AND p.result_json ->> '$.revision' = c.next_revision
+              ORDER BY p.id LIMIT 1)
+             ELSE c.change_set_json END
+         FROM FW_ChangeSetAudit c ORDER BY c.id",
+    )?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let change_set = row
+            .get::<_, Option<String>>(0)?
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        let Some(operations) = change_set
+            .as_ref()
+            .and_then(|value| value["operations"].as_array())
+        else {
+            out.complete = false;
+            continue;
+        };
+        out.upserts.extend(
+            operations
+                .iter()
+                .filter_map(|operation| operation.get("artifact"))
+                .cloned(),
+        );
+    }
+    Ok(out)
+}
+
 fn load_artifacts(db: &Connection) -> rusqlite::Result<Vec<Value>> {
     let mut stmt = db.prepare("SELECT json FROM FW_Artifact ORDER BY kind, name, app, model")?;
     let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
