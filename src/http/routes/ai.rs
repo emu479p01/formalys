@@ -120,7 +120,15 @@ async fn revoke_token(
             caller,
             session,
             "ai.token.revoke",
-            move |db, caller, owner| tokens::revoke(db, caller.account_id, owner, id),
+            move |db, caller, owner| {
+                if tokens::creator(db, id)?.is_some_and(|creator| {
+                    !auth::store::may_change_account(db, caller.account_id, creator)
+                        .unwrap_or(false)
+                }) {
+                    return Err(ApiError::forbidden());
+                }
+                tokens::revoke(db, caller.account_id, owner, id)
+            },
         )
         .await?,
     ))

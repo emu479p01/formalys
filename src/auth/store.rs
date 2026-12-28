@@ -228,8 +228,38 @@ pub fn identities_for(db: &Connection, account_id: i64) -> rusqlite::Result<Vec<
     rows.collect()
 }
 
-pub fn is_owner(db: &Connection, account_id: i64) -> rusqlite::Result<bool> {
+/// The one account in `FW_InstanceOwner`. Only it adds and removes other Master Admins
+/// and transfers ownership.
+pub fn is_primary_owner(db: &Connection, account_id: i64) -> rusqlite::Result<bool> {
     Ok(owner_account_id(db)? == Some(account_id))
+}
+
+/// Whether the account is a Master Admin now: the primary owner, or an enabled account
+/// the primary owner added.
+pub fn is_owner(db: &Connection, account_id: i64) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM FW_InstanceOwner WHERE id=1 AND account_id=?1)
+             OR EXISTS(SELECT 1 FROM FW_InstanceAdmin g JOIN FW_Account a ON a.id=g.account_id
+                       WHERE g.account_id=?1 AND a.enabled=1)",
+        [account_id],
+        |r| r.get(0),
+    )
+}
+
+/// Whether the account holds the Master Admin right, also while it is disabled. This is
+/// what protects the account from other people.
+pub fn holds_owner_right(db: &Connection, account_id: i64) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM FW_InstanceOwner WHERE id=1 AND account_id=?1)
+             OR EXISTS(SELECT 1 FROM FW_InstanceAdmin WHERE account_id=?1)",
+        [account_id],
+        |r| r.get(0),
+    )
+}
+
+/// A Master Admin's account is changed by that person or by the primary owner.
+pub fn may_change_account(db: &Connection, actor: i64, target: i64) -> rusqlite::Result<bool> {
+    Ok(actor == target || !holds_owner_right(db, target)? || is_primary_owner(db, actor)?)
 }
 
 pub fn insert_account(

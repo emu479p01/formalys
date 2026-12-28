@@ -5,7 +5,7 @@ use crate::{
 };
 use axum::http::StatusCode;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -123,6 +123,16 @@ pub(crate) fn create(
         ],
     )?;
     Ok(json!({"id":db.last_insert_rowid(), "token":token}))
+}
+
+pub(crate) fn creator(db: &Connection, id: i64) -> ApiResult<Option<i64>> {
+    Ok(db
+        .query_row(
+            "SELECT account_id FROM FW_AiToken WHERE id=?",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()?)
 }
 
 pub(crate) fn revoke(db: &Connection, account: i64, owner: bool, id: i64) -> ApiResult<Value> {

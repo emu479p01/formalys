@@ -6,6 +6,9 @@ use crate::meta::Registry;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
+const KEPT_ACCOUNT: &str = "A Master Admin cannot be disabled or deleted. \
+     The primary owner removes the Master Admin right or transfers ownership first";
+
 pub struct UserError {
     pub status: u16,
     pub code: &'static str,
@@ -91,6 +94,7 @@ pub fn user_payload(
         "appAccess": app_access_of(db, id)?,
         "ssoLinked": sso_linked(db, id),
         "isMasterAdmin": store::is_owner(db, id)?,
+        "isPrimaryOwner": store::is_primary_owner(db, id)?,
     }))
 }
 
@@ -188,15 +192,13 @@ pub fn update_user(
             "Use the reset-password endpoint to set a password",
         ));
     }
-    let owner = store::is_owner(db, id).unwrap_or(false);
+    let owner = store::holds_owner_right(db, id).map_err(|_| UserError::not_found())?;
     let enabled = body
         .get("enabled")
         .and_then(Value::as_bool)
         .unwrap_or(account.enabled);
     if owner && !enabled {
-        return Err(UserError::conflict(
-            "The Master Admin cannot be disabled, demoted or deleted",
-        ));
+        return Err(UserError::conflict(KEPT_ACCOUNT));
     }
     let display = body
         .get("displayName")
@@ -253,10 +255,8 @@ pub fn delete_user(db: &Connection, id: i64) -> Result<(), UserError> {
     let Some(account) = store::account_by_id(db, id).map_err(|_| UserError::not_found())? else {
         return Err(UserError::not_found());
     };
-    if store::is_owner(db, id).unwrap_or(false) {
-        return Err(UserError::conflict(
-            "The Master Admin cannot be disabled, demoted or deleted",
-        ));
+    if store::holds_owner_right(db, id).map_err(|_| UserError::not_found())? {
+        return Err(UserError::conflict(KEPT_ACCOUNT));
     }
     store::delete_account_sessions(db, id)
         .map_err(|_| UserError::invalid("The account could not be deleted"))?;
@@ -290,7 +290,7 @@ pub fn delete_user(db: &Connection, id: i64) -> Result<(), UserError> {
         "DELETE FROM FW_Invite WHERE created_by=?1",
         "DELETE FROM FW_NavigationItem WHERE account_id=?1",
         "DELETE FROM FW_ViewToken WHERE account_id=?1",
-        // The grant stays; the present Master Admin answers for it.
+        // The grant stays; the primary owner answers for it.
         "UPDATE FW_FunctionSecretField SET granted_by=(SELECT account_id FROM FW_InstanceOwner) WHERE granted_by=?1",
     ] {
         db.execute(statement, [id])
@@ -310,10 +310,10 @@ pub fn unlock_user(db: &Connection, id: i64) -> Result<(), UserError> {
     Ok(())
 }
 
-/// Sets another account's password. The Master Admin's own password changes
-/// only with the current one.
+/// Sets another account's password. A Master Admin's password changes only with
+/// the current one.
 pub fn reset_password(db: &Connection, id: i64, password: &str) -> Result<(), UserError> {
-    if store::is_owner(db, id).map_err(|_| UserError::not_found())? {
+    if store::holds_owner_right(db, id).map_err(|_| UserError::not_found())? {
         return Err(UserError {
             status: 409,
             code: "owner_password",
@@ -541,6 +541,7 @@ pub fn customize_review(db: &Connection) -> rusqlite::Result<Vec<Value>> {
          LEFT JOIN FW_AppAccessOrigin o ON o.account_id = g.account_id AND o.app = g.app
          WHERE g.can_customize = 1
            AND NOT EXISTS (SELECT 1 FROM FW_InstanceOwner w WHERE w.account_id = a.id)
+           AND NOT EXISTS (SELECT 1 FROM FW_InstanceAdmin m WHERE m.account_id = a.id)
          ORDER BY a.email, g.app",
     )?;
     let rows = stmt.query_map([], |row| {

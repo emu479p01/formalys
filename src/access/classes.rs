@@ -224,6 +224,17 @@ const ROUTES: &[RouteDecl] = &[
         AccessClass::SignedIn,
     ),
     built("POST", "/api/owner/transfer", AccessClass::Owner),
+    built("DELETE", "/api/invites/{id}", AccessClass::Owner),
+    built(
+        "PUT",
+        "/api/system/master-admins/{accountId}",
+        AccessClass::Owner,
+    ),
+    built(
+        "DELETE",
+        "/api/system/master-admins/{accountId}",
+        AccessClass::Owner,
+    ),
     built("GET", "/api/system/sign-in-policy", AccessClass::Owner),
     built("PUT", "/api/system/sign-in-policy", AccessClass::Owner),
     built(

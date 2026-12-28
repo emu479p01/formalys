@@ -1,6 +1,6 @@
 use crate::{
     auth::{
-        self, Caller,
+        self, Caller, SessionBinding,
         access::AccessIdentity,
         client_address::ClientAddress,
         cookie,
@@ -16,7 +16,7 @@ use crate::{
     },
 };
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{FromRequestParts, Path, Query, State},
     http::{HeaderMap, StatusCode, header, request::Parts},
     response::{Html, IntoResponse, Redirect, Response},
@@ -44,6 +44,11 @@ pub fn router() -> Router<AppState> {
         .route("/api/metadata", get(metadata))
         .route("/api/invites/accept", post(accept_invite))
         .route("/api/owner/transfer", post(transfer_owner))
+        .route("/api/invites/{id}", delete(cancel_invite))
+        .route(
+            "/api/system/master-admins/{accountId}",
+            axum::routing::put(add_master_admin).delete(remove_master_admin),
+        )
         .route(
             "/api/system/sign-in-policy",
             get(get_sign_in_policy).put(put_sign_in_policy),
@@ -486,6 +491,7 @@ async fn me(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Val
                 return Err(ApiError::unauthenticated());
             }
             let owner = store::is_owner(db, account.id)?;
+            let primary = store::is_primary_owner(db, account.id)?;
             let roles = crate::access::roles_of(db, account.id).unwrap_or_default();
             let designer = crate::access::has_any_customize(db, account.id, owner)
                 && environment == crate::access::Environment::Dev;
@@ -497,10 +503,11 @@ async fn me(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Val
                 "locale": account.locale,
                 "roles": roles,
                 "isMasterAdmin": owner,
+                "isPrimaryOwner": primary,
                 "ssoLinked": crate::access::sso_linked(db, account.id),
                 "capabilities": {
                     "invite": owner,
-                    "transferOwner": owner,
+                    "transferOwner": primary,
                     "designer": designer,
                     "securityAdmin": owner,
                     "changePassword": true
@@ -1211,6 +1218,241 @@ async fn create_invite(
     Ok(Json(json!({"ok": true, "email": email, "token": token})))
 }
 
+/// Takes back an invite nobody has accepted. Its link then answers like an unknown one.
+/// An accept running at the same time takes the writer lock either before or after this.
+async fn cancel_invite(
+    ClientAddress(source): ClientAddress,
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let account_id = caller.account_id;
+    let state_dir = state.instance.state_dir.clone();
+    state
+        .db(move |db| {
+            recheck::seam::run(&state_dir, "invite_cancel", db);
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let refuse = |error: ApiError| {
+                store::audit(
+                    &tx,
+                    Some(account_id),
+                    "invite.cancel",
+                    "denied",
+                    Some(source.as_str()),
+                );
+                Ok::<_, ApiError>(error)
+            };
+            let refusal = if !crate::access::account_enabled(&tx, account_id)
+                || !store::is_owner(&tx, account_id)?
+            {
+                Some(refuse(ApiError::forbidden())?)
+            } else {
+                let id: i64 = id.parse().unwrap_or(0);
+                let accepted: Option<bool> = tx
+                    .query_row(
+                        "SELECT accepted_at IS NOT NULL FROM FW_Invite WHERE id=?",
+                        [id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                match accepted {
+                    None => Some(ApiError::not_found()),
+                    Some(true) => Some(refuse(ApiError::conflict(
+                        "invite_accepted",
+                        "The invite has already been accepted",
+                    ))?),
+                    Some(false) => {
+                        tx.execute("DELETE FROM FW_Invite WHERE id=?", [id])?;
+                        store::audit(
+                            &tx,
+                            Some(account_id),
+                            "invite.cancel",
+                            "success",
+                            Some(source.as_str()),
+                        );
+                        None
+                    }
+                }
+            };
+            tx.commit()?;
+            refusal.map_or(Ok(()), Err)
+        })
+        .await?;
+    Ok(Json(json!({"ok": true})))
+}
+
+/// The checks of a change to the list of Master Admins, read inside its transaction:
+/// the caller is still signed in and is the primary owner, with a fresh password sign-in.
+fn primary_owner_refusal(
+    tx: &rusqlite::Connection,
+    caller: &Caller,
+    via: SessionVia,
+    session: Option<&SessionBinding>,
+) -> ApiResult<Option<ApiError>> {
+    auth::still_signed_in(tx, caller, session)?;
+    if !crate::access::account_enabled(tx, caller.account_id)
+        || !store::is_primary_owner(tx, caller.account_id)?
+    {
+        return Ok(Some(ApiError::forbidden()));
+    }
+    Ok(auth::fresh_sign_in(caller, via).err())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MasterAdminBody {
+    #[serde(default)]
+    confirmation: String,
+}
+
+async fn add_master_admin(
+    ClientAddress(source): ClientAddress,
+    State(state): State<AppState>,
+    caller: Caller,
+    via: RequestVia,
+    session: Option<Extension<SessionBinding>>,
+    Path(id): Path<String>,
+    Json(body): Json<MasterAdminBody>,
+) -> ApiResult<Json<Value>> {
+    let state_dir = state.instance.state_dir.clone();
+    let runs = crate::ai::chat::runs::store_for(&state_dir);
+    state
+        .db(move |db| {
+            recheck::seam::run(&state_dir, "master_admin_add", db);
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let refusal = match primary_owner_refusal(
+                &tx,
+                &caller,
+                via.0,
+                session.as_ref().map(|session| &session.0),
+            )? {
+                Some(refusal) => Some(refusal),
+                None => grant_master_admin(&tx, caller.account_id, &id, &body.confirmation)?,
+            };
+            store::audit(
+                &tx,
+                Some(caller.account_id),
+                "master-admin.add",
+                if refusal.is_some() {
+                    "denied"
+                } else {
+                    "success"
+                },
+                Some(source.as_str()),
+            );
+            tx.commit()?;
+            refusal.map_or(Ok(()), Err)
+        })
+        .await?;
+    runs.recheck(None);
+    Ok(Json(json!({"ok": true})))
+}
+
+/// `Some` refuses without a change.
+fn grant_master_admin(
+    tx: &rusqlite::Connection,
+    actor: i64,
+    id: &str,
+    confirmation: &str,
+) -> ApiResult<Option<ApiError>> {
+    let Some(account) = store::account_by_id(tx, id.parse().unwrap_or(0))? else {
+        return Ok(Some(ApiError::not_found()));
+    };
+    if !account.enabled || store::holds_owner_right(tx, account.id)? {
+        return Ok(Some(ApiError::conflict(
+            "not_eligible",
+            "Choose an enabled account that is not a Master Admin yet",
+        )));
+    }
+    if crypto::normalize_email(confirmation).as_deref() != Some(account.email.as_str()) {
+        return Ok(Some(ApiError::invalid(
+            "confirmation",
+            "Type the email of the account to confirm",
+        )));
+    }
+    tx.execute(
+        "INSERT INTO FW_InstanceAdmin(account_id, granted_by) VALUES(?, ?)",
+        params![account.id, actor],
+    )?;
+    // Whatever was opened on the account before does not gain the new right.
+    store::delete_account_sessions(tx, account.id)?;
+    store::clear_pending_auth(tx, account.id)?;
+    tx.execute(
+        "DELETE FROM FW_SsoLinkAllow WHERE account_id=? AND used_at IS NULL",
+        [account.id],
+    )?;
+    Ok(None)
+}
+
+async fn remove_master_admin(
+    ClientAddress(source): ClientAddress,
+    State(state): State<AppState>,
+    caller: Caller,
+    via: RequestVia,
+    session: Option<Extension<SessionBinding>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let state_dir = state.instance.state_dir.clone();
+    let runs = crate::ai::chat::runs::store_for(&state_dir);
+    let target: i64 = id.parse().unwrap_or(0);
+    let directory = state_dir.clone();
+    state
+        .db(move |db| {
+            recheck::seam::run(&directory, "master_admin_remove", db);
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let refusal = match primary_owner_refusal(
+                &tx,
+                &caller,
+                via.0,
+                session.as_ref().map(|session| &session.0),
+            )? {
+                Some(refusal) => Some(refusal),
+                None => revoke_master_admin(&tx, target)?,
+            };
+            store::audit(
+                &tx,
+                Some(caller.account_id),
+                "master-admin.remove",
+                if refusal.is_some() {
+                    "denied"
+                } else {
+                    "success"
+                },
+                Some(source.as_str()),
+            );
+            tx.commit()?;
+            refusal.map_or(Ok(()), Err)
+        })
+        .await?;
+    super::backups::forget_tickets(&state_dir, target);
+    runs.recheck(None);
+    Ok(Json(json!({"ok": true})))
+}
+
+/// Takes the right away with everything that was opened or issued under it. The account
+/// keeps its roles and app access.
+fn revoke_master_admin(tx: &rusqlite::Connection, id: i64) -> ApiResult<Option<ApiError>> {
+    if store::is_primary_owner(tx, id)? {
+        return Ok(Some(ApiError::conflict(
+            "primary_owner",
+            "The primary owner stays a Master Admin. Transfer ownership instead",
+        )));
+    }
+    if tx.execute("DELETE FROM FW_InstanceAdmin WHERE account_id=?", [id])? == 0 {
+        return Ok(Some(ApiError::not_found()));
+    }
+    store::delete_account_sessions(tx, id)?;
+    store::clear_pending_auth(tx, id)?;
+    for statement in [
+        "UPDATE FW_AiToken SET revoked_at=unixepoch() WHERE account_id=? AND revoked_at IS NULL",
+        "UPDATE FW_ViewToken SET revokedAt=unixepoch() WHERE account_id=? AND revokedAt IS NULL",
+        "DELETE FROM FW_Invite WHERE created_by=? AND accepted_at IS NULL",
+    ] {
+        tx.execute(statement, [id])?;
+    }
+    Ok(None)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AcceptInvite {
@@ -1523,6 +1765,17 @@ async fn transfer_owner(
     state
         .db(move |db| {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if !store::is_primary_owner(&tx, owner_id)? {
+                store::audit(
+                    &tx,
+                    Some(owner_id),
+                    "owner.transfer",
+                    "denied",
+                    Some(source.as_str()),
+                );
+                tx.commit()?;
+                return Err(ApiError::forbidden());
+            }
             let Some(target) = store::account_by_email(&tx, &email)? else {
                 return Err(ApiError::invalid(
                     "unverified_recipient",
@@ -1548,6 +1801,10 @@ async fn transfer_owner(
             tx.execute(
                 "UPDATE FW_AuthConfig SET owner_email=? WHERE id=1",
                 [&email],
+            )?;
+            tx.execute(
+                "DELETE FROM FW_InstanceAdmin WHERE account_id=?",
+                [target.id],
             )?;
             store::delete_account_sessions(&tx, owner_id)?;
             store::delete_account_sessions(&tx, target.id)?;
@@ -2172,6 +2429,7 @@ async fn allow_sso_link(
             if !account.enabled {
                 return Err(ApiError::not_found());
             }
+            refuse_other_master_admin(&db, owner_id, id)?;
             store::prune_expired(&db)?;
             if store::active_allow_email_taken(&db, &email, id)? {
                 return Err(ApiError::conflict(
@@ -2211,6 +2469,7 @@ async fn admin_unlink_identity(
             if row.account_id != id {
                 return Err(ApiError::not_found());
             }
+            refuse_other_master_admin(&tx, owner_id, id)?;
             tx.execute("DELETE FROM FW_Identity WHERE id=?", [identity_id])?;
             tx.execute(
                 "DELETE FROM FW_Session WHERE account_id=? AND via IN ('access','oidc')",
@@ -2227,6 +2486,18 @@ async fn admin_unlink_identity(
             Ok(Json(json!({"ok": true})))
         })
         .await
+}
+
+/// Sign-in methods of another Master Admin are left to the primary owner.
+fn refuse_other_master_admin(db: &rusqlite::Connection, actor: i64, target: i64) -> ApiResult<()> {
+    if store::may_change_account(db, actor, target)? {
+        Ok(())
+    } else {
+        Err(ApiError::conflict(
+            "conflict",
+            "Only the primary owner can change another Master Admin's account",
+        ))
+    }
 }
 
 fn owner(account_id: i64) -> Need<'static> {
