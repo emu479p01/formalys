@@ -383,8 +383,8 @@ export function describeHistoryEntry(entry, { table, enums = [], locale = 'en', 
  * stored as `unavailableLabel` (neutral text) rather than a raw technical ID.
  *
  * `sources` (`[{ table, rows }]`) gathers several tables' rows into one request
- * per referenced table. With `fallbackToId` an ID stands for itself until, and
- * unless, the server names it, so it is asked for once.
+ * per referenced table. With `showIdFirst` an ID stands for itself until
+ * the server answers, so it is asked for once.
  */
 export async function resolveLookupLabels({
   api,
@@ -393,9 +393,8 @@ export async function resolveLookupLabels({
   sources = [{ table, rows }],
   lookups = {},
   unavailableLabel = 'Record unavailable',
-  fallbackToId = false,
+  showIdFirst = false,
 }) {
-  const fallback = (id) => (fallbackToId ? id : unavailableLabel);
   const missingByTable = new Map();
   for (const source of sources) {
     const refFields = (source.table?.fields || []).filter((f) => f.type === 'reference' && f.reference?.table);
@@ -417,9 +416,9 @@ export async function resolveLookupLabels({
     const allIds = [...idSet].filter((idStr) => /^\d+$/.test(idStr) && Number(idStr) > 0);
     // Mark non-numeric / invalid IDs unavailable without hitting the server
     for (const idStr of idSet) {
-      if (!allIds.includes(idStr)) lookups[rt][idStr] = fallback(idStr);
+      if (!allIds.includes(idStr)) lookups[rt][idStr] = unavailableLabel;
     }
-    if (fallbackToId) {
+    if (showIdFirst) {
       for (const idStr of allIds) lookups[rt][idStr] = idStr;
     }
     for (let i = 0; i < allIds.length; i += 200) {
@@ -440,11 +439,11 @@ export async function resolveLookupLabels({
               if (key && display) byId.set(key, display);
             }
             for (const idStr of chunk) {
-              lookups[rt][idStr] = byId.get(idStr) || fallback(idStr);
+              lookups[rt][idStr] = byId.get(idStr) || unavailableLabel;
             }
           } catch {
             for (const idStr of chunk) {
-              lookups[rt][idStr] = fallback(idStr);
+              lookups[rt][idStr] = unavailableLabel;
             }
           }
         })(),

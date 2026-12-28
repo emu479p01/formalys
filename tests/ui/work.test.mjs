@@ -273,7 +273,7 @@ test('resolveLookupLabels batches distinct page IDs via ids= and uses neutral fa
   assert.equal(lookups.Customer[999], 'Record unavailable');
 });
 
-test('saved lines ask for each referenced table once, 200 ids a request, and keep the id when left out', async () => {
+test('saved lines ask for each referenced table once, 200 ids a request, and say so when left out', async () => {
   const calls = [];
   const fakeApi = {
     async get(url) {
@@ -288,14 +288,14 @@ test('saved lines ask for each referenced table once, 200 ids a request, and kee
     { table: { fields: [ref('itemId')] }, rows: [{ itemId: 1 }, { itemId: 2 }] },
     { table: { fields: [ref('partId')] }, rows: Array.from({ length: 250 }, (_, i) => ({ partId: i + 1 })) },
   ];
-  const first = resolveLookupLabels({ api: fakeApi, sources, lookups, fallbackToId: true });
+  const first = resolveLookupLabels({ api: fakeApi, sources, lookups, showIdFirst: true });
   // Asking again while the answer is on its way sends nothing more.
-  await resolveLookupLabels({ api: fakeApi, sources, lookups, fallbackToId: true });
+  await resolveLookupLabels({ api: fakeApi, sources, lookups, showIdFirst: true });
   await first;
   assert.equal(calls.length, 2);
   assert.equal(lookups.Item[1], 'Item 1');
   assert.equal(lookups.Item[250], 'Item 250');
-  assert.equal(lookups.Item[2], '2');
+  assert.equal(lookups.Item[2], 'Record unavailable');
 });
 
 test('UNBUILT_PART2_FEATURES has no feature marked built(...) in src/access/classes.rs and listPage has no HEAD probe', () => {

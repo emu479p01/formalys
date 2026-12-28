@@ -125,7 +125,8 @@ function renderLookupControl({
   const listId = `${inputId}-listbox`;
   const searchInput = el('input', {
     id: inputId,
-    type: 'search',
+    // Not a search input: there the browser clears the value on Escape.
+    type: 'text',
     className: invalid ? 'input is-invalid' : 'input',
     value: initialDisplay,
     placeholder: t('ui.work.lookup.searchPlaceholder'),

@@ -148,7 +148,8 @@ export function mountFormPage(container, context) {
       api,
       sources: [{ table, rows: [record] }, ...lineControllers.map((lc) => ({ table: lc.table, rows: lc.rows() }))],
       lookups,
-      fallbackToId: true,
+      unavailableLabel: t('ui.work.lookup.unavailable'),
+      showIdFirst: true,
     });
     if (!cancelled) applyLookupLabels(document.body, lookups);
   }

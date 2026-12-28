@@ -282,12 +282,6 @@
   position: relative;
 }
 
-/* The Clear button is the one way to clear a lookup. */
-.lookup-input-wrap input[type="search"]::-webkit-search-cancel-button {
-  -webkit-appearance: none;
-  appearance: none;
-}
-
 /* Script places the list; the popover's own centering is turned off. No `display` here,
    so a closed popover stays closed. */
 .lookup-results {
