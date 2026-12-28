@@ -50,6 +50,7 @@ export function mountSettingsView(container, context) {
   const isMasterAdmin = Boolean(context.state.user?.isMasterAdmin);
   const visibleSections = ALL_SECTIONS.filter((sec) => !sec.masterAdminOnly || isMasterAdmin);
   const active = visibleSections.find((s) => s.id === sectionId) || visibleSections[0];
+  context.setTitle?.(t(active.labelKey));
 
   const tabs = el('nav', {
     className: 'settings-tabs',

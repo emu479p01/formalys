@@ -296,6 +296,54 @@ export function buildBreadcrumbs(route, state) {
   return crumbs;
 }
 
+/** The tab title: `record – page | brand (instance)`. */
+export function formatTitle({ page, record, brand, instance }) {
+  const suffix = instance ? `${brand} (${instance})` : brand;
+  const head = [record, page].map((part) => String(part ?? '').trim()).filter(Boolean).join(' – ');
+  return head ? `${head} | ${suffix}` : suffix;
+}
+
+/** The page part of the title as the route alone tells it; a page with more to say sets its own. */
+export function routeTitle(route, state) {
+  if (route.area === 'auth') return '';
+  if (route.area === 'home') return t('ui.home.title');
+  if (route.name === 'designer-root') return t('ui.designer.title');
+  // A work record is named by its form: the breadcrumb shows the record id.
+  if (route.area !== 'work') return buildBreadcrumbs(route, state).at(-1).label;
+  const meta = state.meta;
+  if (!meta) return '';
+  const { app, form, id, name } = route.params;
+  const named = (list, key) => (list ?? []).find((entry) => entry?.name === key);
+  if (route.name === 'work-action') return named(meta.functions, name)?.label || name;
+  if (route.name === 'work-report') return named(meta.reports, name)?.label || name;
+  if (route.name === 'work-app') {
+    const appMeta = named(meta.apps, app);
+    return appMeta ? appMeta.label || appMeta.name : t('ui.work.states.noPermissionTitle');
+  }
+  const formMeta = named(meta.forms, form);
+  if (!formMeta || !named(meta.tables, formMeta.table)) return t('ui.work.states.noPermissionTitle');
+  const caption = formMeta.label || formMeta.name;
+  return id === 'new' ? t('ui.work.form.newTitle', { form: caption }) : caption;
+}
+
+/**
+ * The one writer of `document.title`. `open` shows the route's title at once and returns
+ * the setter for that page; the setter of a page that was left does nothing.
+ */
+export function createTitleOwner({ state, brand, doc = document }) {
+  let current = 0;
+  return {
+    open(route) {
+      const mine = ++current;
+      const set = (page, record) => {
+        if (mine === current) doc.title = formatTitle({ page, record, ...brand() });
+      };
+      set(routeTitle(route, state));
+      return set;
+    },
+  };
+}
+
 function appHrefForRoute(app, route) {
   if (route.area === 'designer') {
     const firstModel = app.models?.[0]?.name;

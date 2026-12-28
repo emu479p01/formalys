@@ -418,16 +418,16 @@ def check_numbers_and_line_grid(page, origin):
     row = page.get_by_test_id(f"list-row-{head_id}")
     row.wait_for(timeout=10000)
     assert "1,000,000.00" in row.inner_text(), row.inner_text()
-    # A phone card keeps its checkbox and Open button in sight, and stays short.
+    # A phone row keeps its link and details button in sight, and stays short.
     page.set_viewport_size({"width": 360, "height": 740})
     page.wait_for_timeout(150)
-    for target in (page.get_by_test_id(f"open-row-{head_id}"), page.get_by_test_id(f"select-row-{head_id}")):
+    for target in (page.get_by_test_id(f"open-row-{head_id}"), page.get_by_test_id(f"row-details-{head_id}")):
         box = target.bounding_box()
         assert box["x"] >= 0 and box["x"] + box["width"] <= 360, box
     opener_box = page.get_by_test_id(f"open-row-{head_id}").bounding_box()
     card_box = row.bounding_box()
     assert opener_box["width"] >= 24 and opener_box["height"] >= 24, opener_box
-    assert card_box["height"] <= 150, card_box
+    assert card_box["height"] <= 72, card_box
     save_shot(page, "cards-360")
     url = f"{list_url}/{head_id}"
     cell = lambda i, name: page.get_by_test_id(f"line-row-SALES_GridLine-{i}").get_by_test_id(f"field-input-{name}")
@@ -440,13 +440,16 @@ def check_numbers_and_line_grid(page, origin):
         check_no_hscroll(page, f"list-{width}")
         save_shot(page, f"list-{width}")
         page.goto(url)
-        cell(11, "item").wait_for(timeout=10000)
+        # A phone lists the lines; wider screens show the grid.
+        (page.get_by_test_id("line-open-SALES_GridLine-11") if width <= 640 else cell(11, "item")).wait_for(timeout=10000)
         page.wait_for_timeout(200)
         check_no_hscroll(page, f"grid-{width}")
         save_shot(page, f"form-{width}")
         page.get_by_test_id("line-grid-SALES_GridLine").evaluate("e => e.scrollIntoView({block: 'start'})")
         save_shot(page, f"grid-{width}")
         for index, block in ((0, "center"), (5, "center"), (11, "end")):
+            if width <= 640:
+                break  # a phone has no grid: its lines and lookups are in e2e_phone.py
             picker = cell(index, "item")
             picker.evaluate("(e, block) => e.scrollIntoView({block, inline: 'nearest'})", block)
             picker.focus()
@@ -574,7 +577,7 @@ def check_numbers_and_line_grid(page, origin):
     assert now() == kept and head_width() == kept, (kept, now(), head_width())
 
     # The first column and the row actions stay in view while the grid scrolls sideways.
-    for width in (1440, 390):
+    for width in (1440, 641):
         page.set_viewport_size({"width": width, "height": 844})
         page.goto(url)
         handle.wait_for(timeout=10000)
@@ -584,16 +587,13 @@ def check_numbers_and_line_grid(page, origin):
         scroller.evaluate("e => { e.scrollLeft = e.scrollWidth; }")
         copy = page.get_by_test_id("line-copy-SALES_GridLine-0")
         remove = page.get_by_test_id("line-remove-SALES_GridLine-0")
-        pinned = [cell(0, "item"), page.get_by_test_id("line-open-SALES_GridLine-0")]
-        if width > 640:
-            pinned += [copy, remove]
-        else:
-            assert copy.is_hidden() and remove.is_hidden()
+        pinned = [cell(0, "item"), page.get_by_test_id("line-open-SALES_GridLine-0"), copy, remove]
         for target in pinned:
             box = target.bounding_box()
             assert box["x"] >= frame["x"] - 1 and box["x"] + box["width"] <= frame["x"] + frame["width"] + 1, (width, box, frame)
 
     # On a phone, copy and remove are in the line's panel.
+    page.set_viewport_size({"width": 390, "height": 844})
     page.get_by_test_id("line-open-SALES_GridLine-2").click()
     position = page.get_by_test_id("line-panel-position")
     page.get_by_test_id("line-panel-copy").click()
@@ -671,13 +671,138 @@ def check_numbers_and_line_grid(page, origin):
     for width, height in ((1440, 900), (390, 844)):
         page.set_viewport_size({"width": width, "height": height})
         page.goto(url)
-        cell(11, "item").wait_for(timeout=10000)
+        (page.get_by_test_id("line-open-SALES_GridLine-11") if width <= 640 else cell(11, "item")).wait_for(timeout=10000)
         page.get_by_test_id("line-grid-SALES_GridLine").evaluate("e => e.scrollIntoView({block: 'start'})")
         page.wait_for_timeout(200)
         check_no_hscroll(page, f"grid-th-{width}")
         save_shot(page, f"grid-th-{width}")
     api_json(page, "PATCH", "/api/me/locale", {"locale": "en"})
     page.set_viewport_size({"width": 1280, "height": 800})
+
+
+def expect_title(page, expected):
+    try:
+        page.wait_for_function("title => document.title === title", arg=expected, timeout=10000)
+    except Exception:
+        raise AssertionError(f"tab title is {page.title()!r}, expected {expected!r}")
+
+
+def check_tab_titles(page, origin):
+    base = {"app": "sales", "model": "core", "layer": "DEV"}
+    name = {"name": "name", "type": "string", "label": "Name"}
+    apply_artifacts(page, "Tables with and without a title field", [
+        {**base, "kind": "table", "name": "SALES_Named", "label": "Named", "titleField": "name", "fields": [name]},
+        {**base, "kind": "table", "name": "SALES_Plain", "label": "Plain", "fields": [name]},
+        {**base, "kind": "table", "name": "SALES_Linked", "label": "Linked", "titleField": "other", "fields": [
+            {"name": "other", "type": "reference", "label": "Other",
+             "reference": {"table": "SALES_Named", "onDelete": "setNull"}},
+        ]},
+        {**base, "kind": "form", "name": "SALES_NamedForm", "label": "Named item", "table": "SALES_Named"},
+        {**base, "kind": "form", "name": "SALES_PlainForm", "label": "Plain item", "table": "SALES_Plain"},
+        {**base, "kind": "form", "name": "SALES_LinkedForm", "label": "Linked item", "table": "SALES_Linked"},
+    ])
+
+    def create(table, record):
+        res = api_json(page, "POST", f"/api/data/{table}", record)
+        assert res["status"] in (200, 201), res
+        return res["json"]["id"]
+
+    first = create("SALES_Named", {"name": "First <b>item</b>"})
+    second = create("SALES_Named", {"name": "Second item"})
+    plain = create("SALES_Plain", {"name": "Not for the tab"})
+    linked = create("SALES_Linked", {"other": second})
+
+    page.goto(f"{origin}/")
+    page.get_by_test_id("view-home").wait_for(timeout=10000)
+    page.wait_for_function("document.title.startsWith('Applications | ')")
+    brand = page.title().split(" | ", 1)[1]
+
+    def titled(target, text):
+        expect_title(target, f"{text} | {brand}")
+
+    named = f"{origin}/app/sales/form/SALES_NamedForm"
+    page.goto(f"{named}/{first}")
+    titled(page, "First <b>item</b> – Named item")
+    other = page.context.new_page()
+    other.goto(f"{named}/{second}")
+    titled(other, "Second item – Named item")
+    titled(page, "First <b>item</b> – Named item")
+    other.close()
+
+    # A new record, then its own title once saved; typing does not change it.
+    page.goto(f"{named}/new")
+    titled(page, "New Named item")
+    field = page.get_by_test_id("field-input-name")
+    field.fill("Third item")
+    titled(page, "New Named item")
+    page.get_by_test_id("btn-save-record").click()
+    titled(page, "Third item – Named item")
+    field.fill("Third item, being edited")
+    titled(page, "Third item – Named item")
+    page.get_by_test_id("btn-save-record").click()
+    titled(page, "Third item, being edited – Named item")
+    page.get_by_test_id("form-action-bar").get_by_role("link", name="Back").click()
+    titled(page, "Named item")
+    page.go_back()
+    titled(page, "Third item, being edited – Named item")
+    page.go_forward()
+    titled(page, "Named item")
+
+    # An answer that arrives after the page was left.
+    held = []
+    record_url = f"**/api/data/SALES_Named/{first}"
+    page.route(record_url, lambda route: held.append(route))
+    page.goto(f"{named}/{second}")
+    titled(page, "Second item – Named item")
+    page.evaluate("path => { history.pushState({}, '', path); dispatchEvent(new PopStateEvent('popstate')); }",
+                  f"/app/sales/form/SALES_NamedForm/{first}")
+    titled(page, "Named item")
+    page.wait_for_timeout(200)
+    assert len(held) == 1, held
+    page.get_by_test_id("form-action-bar").get_by_role("link", name="Back").click()
+    titled(page, "Named item")
+    with page.expect_response(record_url):
+        held[0].continue_()
+    page.wait_for_timeout(300)
+    titled(page, "Named item")
+    page.unroute(record_url)
+
+    page.goto(f"{origin}/app/sales/form/SALES_PlainForm/{plain}")
+    page.get_by_test_id("work-history-panel").wait_for(timeout=10000)
+    titled(page, "Plain item")
+    page.goto(f"{origin}/app/sales/form/SALES_LinkedForm/{linked}")
+    titled(page, "Second item – Linked item")
+    page.goto(f"{named}/999999")
+    page.get_by_test_id("work-state-no-permission").wait_for(timeout=10000)
+    titled(page, "Named item")
+    page.goto(f"{origin}/app/sales/form/SALES_Missing/1")
+    titled(page, "No permission")
+
+    for path, text in [
+        ("/app/sales", "Sales App"),
+        ("/report/SALES_PlainReport", "Plain report"),
+        ("/account", "My account"),
+        ("/account/ai-tools", "AI tools"),
+        ("/settings/backups", "Backups"),
+        ("/designer", "Application Designer"),
+        ("/designer/packages", "Packages"),
+        ("/designer/app/sales/model/core/table/SALES_Named", "Table: Named"),
+    ]:
+        page.goto(f"{origin}{path}")
+        if text in ("Backups", "Application Designer", "Packages"):
+            page.locator("h1.page-title").first.wait_for(timeout=10000)
+            text = page.locator("h1.page-title").first.inner_text().strip()
+        titled(page, text)
+
+    assert api_json(page, "PATCH", "/api/me/locale", {"locale": "th"})["status"] == 200
+    page.goto(f"{named}/new")
+    page.get_by_test_id("field-input-name").wait_for(timeout=10000)
+    heading = page.locator("h1.page-title").inner_text().strip()
+    assert heading != "New Named item", heading
+    titled(page, heading)
+    page.goto(f"{named}/{first}")
+    titled(page, "First <b>item</b> – Named item")
+    assert api_json(page, "PATCH", "/api/me/locale", {"locale": "en"})["status"] == 200
 
 
 def main():
@@ -1136,6 +1261,7 @@ def main():
             check_lists_import_and_report(page, origin)
             check_menu_and_picker(page, origin)
             check_numbers_and_line_grid(page, origin)
+            check_tab_titles(page, origin)
 
             assert not page_errors, f"Unexpected page errors: {page_errors}"
             print("PASS: e2e_work real-server P11 suite passed!")
