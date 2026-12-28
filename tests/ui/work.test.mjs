@@ -36,6 +36,8 @@ import {
   listColumns,
   reportParameterKey,
   buildReportQuery,
+  isDatetimeParameter,
+  reportDatetimeValue,
 } from '../../web/work/logic.js';
 import { ScopedStateStore } from '../../web/core/state.js';
 import { t, setLocale } from '../../web/core/i18n.js';
@@ -339,4 +341,14 @@ test('report parameters become query keys, and empty values are left out', () =>
   assert.equal(built.query, 'param.code.eq=A+%26+B%3D1&param.day.to=2026-01-31');
   assert.deepEqual(built.missing, ['param.day.from']);
   assert.deepEqual(buildReportQuery(undefined, {}), { query: '', missing: [] });
+});
+
+test('datetime report parameters are sent in the stored UTC form', () => {
+  assert.equal(isDatetimeParameter({ field: 'createdAt' }, null), true);
+  assert.equal(isDatetimeParameter({ field: 'due' }, { type: 'datetime' }), true);
+  assert.equal(isDatetimeParameter({ field: 'code' }, { type: 'string' }), false);
+  const chosen = new Date('2026-12-28T09:30');
+  assert.equal(reportDatetimeValue('2026-12-28T09:30', 'from'), chosen.toISOString());
+  assert.equal(reportDatetimeValue('2026-12-28T09:30', 'to'), new Date(chosen.getTime() + 59_999).toISOString());
+  assert.equal(reportDatetimeValue('', 'from'), '');
 });

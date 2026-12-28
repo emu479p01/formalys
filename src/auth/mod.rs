@@ -356,6 +356,20 @@ pub fn request_via(parts_via: Option<&SessionVia>) -> ApiResult<SessionVia> {
     parts_via.copied().ok_or_else(ApiError::unauthenticated)
 }
 
+/// Reads the session again inside the write that depends on it, so a sign-out
+/// while the request waited still counts. `identify` always adds the binding
+/// next to the caller; only in-process tests send a caller without one.
+pub(crate) fn still_signed_in(
+    db: &rusqlite::Connection,
+    caller: &Caller,
+    session: Option<&SessionBinding>,
+) -> ApiResult<()> {
+    if session.is_some_and(|session| !session.active(db, caller.account_id)) {
+        return Err(ApiError::unauthenticated());
+    }
+    Ok(())
+}
+
 pub fn require_owner(caller: &Caller) -> ApiResult<()> {
     if caller.is_owner {
         Ok(())

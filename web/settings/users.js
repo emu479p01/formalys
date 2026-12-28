@@ -544,9 +544,11 @@ export function mountUsersSection(container, { state, notify }) {
         clearNode(errBox);
         confirmBtn.disabled = true;
         try {
-          await api.post(`/api/system/security/users/${encodeURIComponent(user.id)}/reset-password`, {
-            newPassword: pwInput.value,
-          });
+          await runWithReauth(ownerEmail, () =>
+            api.post(`/api/system/security/users/${encodeURIComponent(user.id)}/reset-password`, {
+              newPassword: pwInput.value,
+            }),
+          );
           pwInput.value = '';
           closeModal('done');
           notify('success', t('ui.settings.users.passwordReset'));
