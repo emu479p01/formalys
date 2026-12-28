@@ -311,7 +311,7 @@ export function mountApplicationsSection(container, {
           `${f.table}.${f.field}`, t('ui.settings.apps.removal.fieldRecords', { n: f.records ?? 0 }),
         ]),
         ...list(info?.staying?.documents).map((d) => [
-          d.entity, t('ui.settings.apps.removal.entityRecords', { n: d.records ?? 0 }),
+          d.entity, t('ui.settings.apps.removal.entityDocuments', { n: d.records ?? 0 }),
         ]),
       ];
       if (staying.length) {
@@ -349,18 +349,23 @@ export function mountApplicationsSection(container, {
     });
   }
 
+  let loads = 0;
+
   async function load() {
+    loads += 1;
+    const own = loads;
     removeButtons.length = 0;
     clearNode(host);
     clearNode(barHost);
     host.appendChild(el('p', { className: 'muted-text', text: t('ui.common.loading') }));
     try {
       const data = await api.get('/api/system/apps-models');
-      if (cancelled) return;
+      // A later refresh draws the page.
+      if (cancelled || own !== loads) return;
       clearNode(host);
       renderOverview(data);
     } catch (err) {
-      if (cancelled) return;
+      if (cancelled || own !== loads) return;
       clearNode(host);
       host.appendChild(
         renderBanner({ type: 'error', text: err instanceof ApiError ? err.message : String(err) }),

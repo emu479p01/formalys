@@ -1108,6 +1108,11 @@
     width: 124px !important;
   }
 
+  /* That column keeps its width here, so there is nothing to drag. */
+  .line-grid-table th:first-child .col-resize-handle {
+    display: none;
+  }
+
   .line-col-actions {
     width: 44px;
   }

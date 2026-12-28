@@ -388,7 +388,6 @@ export const TH_MESSAGES = {
   'ui.settings.apps.removal.deletedEntities': 'ชนิดระเบียนที่ลบไปแล้วเหล่านี้จะถูกลบด้วย พร้อมกฎการเก็บถาวรและงานของมัน:',
   'ui.settings.apps.removal.entityDocuments': 'เอกสารเก็บถาวร {n} ฉบับ',
   'ui.settings.apps.removal.staying': 'รายการเหล่านี้จะยังอยู่ เพราะพิสูจน์เจ้าของไม่ได้ มีแอปอื่นใช้ฟิลด์ชื่อเดียวกัน หรือเอกสารเก็บถาวรยังอ้างถึง',
-  'ui.settings.apps.removal.entityRecords': '{n} ระเบียน',
   'ui.settings.apps.removal.code': 'โค้ดในแอปอื่นอ้างถึงตารางเหล่านี้และอาจทำงานผิดพลาดหลังจากลบ:',
   'ui.settings.apps.removal.blocked': 'ยังลบแอปพลิเคชันนี้ไม่ได้:',
   'ui.settings.apps.removal.backupFirst': 'ระบบจะสำรองข้อมูลก่อน หากสำรองไม่สำเร็จจะไม่มีการลบใด ๆ',

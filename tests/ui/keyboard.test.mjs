@@ -205,3 +205,56 @@ test('a label that arrives later replaces the shown id, but never typed text', (
   assert.equal(shown.value, 'Seven');
   assert.equal(typed.value, 'bo');
 });
+
+function chosenPicker(search, value = 42, lookups = {}) {
+  const changes = [];
+  const wrap = renderFieldControl({
+    field: { name: 'customerRef', type: 'reference', reference: { table: 'Customer' } },
+    value,
+    lookups,
+    inputId: 'field-customerRef',
+    onChange: (id) => changes.push(id),
+    onSearchLookup: search,
+  });
+  body.appendChild(wrap);
+  return { wrap, changes, input: wrap.byTestId('field-input-customerRef'), list: wrap.byTestId('lookup-results-customerRef') };
+}
+
+test('Escape gives up a search, also one still on its way, and names the chosen record again', async () => {
+  let answer;
+  const { input, list, changes } = chosenPicker(() => new Promise((resolve) => { answer = resolve; }), 2, { Customer: { 2: 'Bolt' } });
+  input.focus();
+  assert.ok(input.dispatch('keydown', { key: 'Escape' }).stopped);
+  answer(HITS);
+  await settle();
+  assert.equal(list.hidden, true);
+
+  input.value = 'Acm';
+  input.dispatch('input');
+  answer(HITS);
+  await settle();
+  assert.equal(list.hidden, false);
+  input.dispatch('keydown', { key: 'Escape' });
+  assert.equal(input.value, 'Bolt');
+  assert.deepEqual(changes, []);
+});
+
+test('a name that arrives late never lands on another record', async () => {
+  const { wrap, input, list } = chosenPicker(async () => [{ id: 7, display: '42' }]);
+  assert.equal(input.value, '42');
+  input.focus();
+  await settle();
+  list.children[0].dispatch('click');
+  applyLookupLabels(wrap, { Customer: { 42: 'Acme' } });
+  assert.equal(input.value, '42');
+
+  // Typed text stays, and Escape then shows the name.
+  const other = chosenPicker(async () => HITS);
+  other.input.value = 'Bo';
+  other.input.dispatch('input');
+  applyLookupLabels(other.wrap, { Customer: { 42: 'Acme' } });
+  assert.equal(other.input.value, 'Bo');
+  await settle();
+  other.input.dispatch('keydown', { key: 'Escape' });
+  assert.equal(other.input.value, 'Acme');
+});

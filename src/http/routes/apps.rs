@@ -2,7 +2,10 @@
 //! Admin operation of its own: the Designer's rules are not changed by it.
 use crate::{
     auth::{self, Caller, SessionBinding, store},
-    data::removal::{self, Plan},
+    data::{
+        removal::{self, Plan},
+        sweep,
+    },
     http::{
         error::{ApiError, ApiResult},
         state::AppState,
@@ -346,7 +349,12 @@ fn remove_now(
         });
     }
     // Committed: the files nothing refers to any more.
-    for line in removal::delete_files(&removed.files) {
+    let files = sweep::free_now(
+        &state.instance.state_dir,
+        env!("CARGO_PKG_VERSION"),
+        removed.files,
+    );
+    for line in removal::delete_files(&files) {
         eprintln!("{line}");
     }
     let tables: Vec<Value> = removed

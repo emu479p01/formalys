@@ -396,4 +396,18 @@ fn a_retired_file_behind_a_linked_folder_stays() {
         files::collect_retired(&h.db(), &files::root(&h.dir), 10, 10, &Default::default()).unwrap();
     assert_eq!(batch.removed, 0);
     assert!(outside.join(&retired).exists());
+
+    // Nor when the whole store is a link.
+    let store = files::root(&h.dir);
+    std::fs::remove_file(link).unwrap();
+    std::fs::remove_dir(&store).unwrap();
+    let moved = h.dir.join("moved");
+    let file = moved.join(&retired[..2]).join(&retired);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, b"12345").unwrap();
+    std::os::unix::fs::symlink(&moved, &store).unwrap();
+    h.sql("UPDATE FW_BlobRetired SET retiredAt=1");
+    let batch = files::collect_retired(&h.db(), &store, 10, 10, &Default::default()).unwrap();
+    assert_eq!(batch.removed, 0);
+    assert!(file.exists());
 }

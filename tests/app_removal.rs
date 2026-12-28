@@ -1239,3 +1239,44 @@ async fn a_mixed_document_of_a_deleted_entity_is_never_deleted() {
     let blockers = w.blockers("shop").await;
     assert!(blockers.contains("records of another app"), "{blockers}");
 }
+
+#[tokio::test]
+async fn files_that_a_rollback_needs_stay_when_the_app_goes() {
+    let w = world("removal-rollback").await;
+    w.app_with_record("shop", "SHOP_Item").await;
+    w.entity("SHOP_Entity", "shop", "SHOP_Item").await;
+    let document = |code: &str| json!({"schemaVersion": 1, "entity": "SHOP_Entity", "table": "SHOP_Item", "header": {"code": code}, "lines": []});
+    let jobs = w.dir.path().join("jobs");
+    std::fs::create_dir_all(&jobs).unwrap();
+    let job = |number: u8| {
+        let path = jobs.join(format!("{number:032}.json"));
+        std::fs::write(&path, b"[]").unwrap();
+        w.sql(&format!(
+            "INSERT INTO FW_DataJob(jobId, type, entityName, status, requestedBy, inputPath)
+             VALUES('{number:032}', 'table-import', 'SHOP_Item', 'completed', 'o', '{}')",
+            path.display()
+        ));
+        path
+    };
+    w.archived(1, "SHOP_Entity", document("a"));
+    let needed_job = job(1);
+    // The database as an update saved it.
+    let saved = w.dir.path().join("backups/updates/t1");
+    std::fs::create_dir_all(&saved).unwrap();
+    std::fs::set_permissions(
+        w.dir.path().join("backups"),
+        PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    w.sql(&format!("VACUUM INTO '{}'", saved.join("web.db").display()));
+    w.archived(2, "SHOP_Entity", document("b"));
+    let free_job = job(2);
+
+    let set = w.backup().await;
+    let removed = w.remove("shop", &set, &w.owner).await;
+    assert_eq!(removed.status, StatusCode::OK, "{}", removed.json());
+    assert_eq!(w.count("SELECT count(*) FROM FW_ArchiveDocument"), 0);
+    let documents = w.dir.path().join("archive/documents/SHOP_Entity");
+    assert!(documents.join("1.json").exists() && needed_job.exists());
+    assert!(!documents.join("2.json").exists() && !free_job.exists());
+}

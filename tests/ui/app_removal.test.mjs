@@ -196,7 +196,7 @@ test('deleted records that go and what stays are listed before the name is asked
   const staying = modalRoot.byTestId('app-removal-staying').textContent;
   assert.match(staying, /could not be proved.*same field.*still names them/);
   assert.match(staying, /HR_Employee\.salesCode · 5 records with a value/);
-  assert.match(staying, /SALES_Lead · 7 records/);
+  assert.match(staying, /SALES_Lead · 7 archived documents/);
   modalRoot.replaceChildren();
   await open({ deletedEntities: [], staying: { fields: [], documents: [] } });
   assert.equal(modalRoot.byTestId('app-removal-deleted'), null);

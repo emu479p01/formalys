@@ -141,7 +141,14 @@ function renderLookupControl({
     'data-testid': `field-input-${field.name}`,
     'data-ref-table': raw ? refTable : null,
     'data-ref-raw': raw ? String(value) : null,
+    // The name of the chosen record, whatever is typed to search for another.
+    'data-ref-label': initialDisplay,
   });
+  const settle = (label) => {
+    searchInput.value = label;
+    searchInput.setAttribute('data-ref-label', label);
+    for (const name of ['data-ref-raw', 'data-ref-typed']) searchInput.removeAttribute(name);
+  };
 
   const resultsBox = el('ul', {
     id: listId,
@@ -206,7 +213,7 @@ function renderLookupControl({
   };
 
   const choose = (item) => {
-    searchInput.value = item.display || String(item.id);
+    settle(item.display || String(item.id));
     closeResults();
     current = item.id;
     syncActions();
@@ -293,7 +300,9 @@ function renderLookupControl({
   });
   searchInput.addEventListener('input', () => {
     const q = searchInput.value.trim();
+    searchInput.setAttribute('data-ref-typed', 'true');
     if (!q && chosen(current)) {
+      settle('');
       current = null;
       syncActions();
       onChange?.(null, null);
@@ -328,9 +337,12 @@ function renderLookupControl({
       if (activeIndex >= 0) choose(options[activeIndex].item);
       else closeResults();
     } else if (event.key === 'Escape') {
-      if (!open) return;
+      if (!open && !searching) return;
       used();
       closeResults();
+      // The search is given up, so the field names the chosen record again.
+      searchInput.value = searchInput.getAttribute('data-ref-label') || '';
+      searchInput.removeAttribute('data-ref-typed');
     } else if (event.key === 'Tab') {
       closeResults();
     }
@@ -361,7 +373,7 @@ function renderLookupControl({
           'data-testid': `lookup-clear-${field.name}`,
           text: compact ? '✕' : label,
           onClick: () => {
-            searchInput.value = '';
+            settle('');
             current = null;
             syncActions();
             onChange?.(null, null);
@@ -408,8 +420,10 @@ export function applyLookupLabels(root, lookups) {
   for (const input of root.querySelectorAll('input[data-ref-raw]')) {
     const id = input.getAttribute('data-ref-raw');
     const label = lookups[input.getAttribute('data-ref-table')]?.[id];
-    // Anything typed or picked since is the person's own.
-    if (label !== undefined && label !== id && input.value === id) input.value = label;
+    if (label === undefined || label === id) continue;
+    input.setAttribute('data-ref-label', label);
+    // Anything typed since is the person's own.
+    if (!input.getAttribute('data-ref-typed') && input.value === id) input.value = label;
   }
 }
 

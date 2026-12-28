@@ -423,11 +423,12 @@ pub fn collect_retired(
         }
         let path = blob_path(root, &sha);
         let bytes = fs::symlink_metadata(&path).map_or(0, |meta| meta.len());
-        // Never through a link: the folder of the file must be a real one.
+        // Never through a link: the store and the folder of the file must be real ones.
         let linked = path
-            .parent()
-            .and_then(|dir| fs::symlink_metadata(dir).ok())
-            .is_some_and(|meta| meta.is_symlink());
+            .ancestors()
+            .skip(1)
+            .take(2)
+            .any(|dir| fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_symlink()));
         let deleted = if linked || kept.contains(&sha) {
             Err(std::io::ErrorKind::PermissionDenied.into())
         } else {

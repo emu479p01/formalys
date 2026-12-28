@@ -388,7 +388,6 @@ export const EN_MESSAGES = {
   'ui.settings.apps.removal.deletedEntities': 'These deleted record types go too, with their archive rules and jobs:',
   'ui.settings.apps.removal.entityDocuments': '{n} archived documents',
   'ui.settings.apps.removal.staying': 'These stay: the owner could not be proved, another application had the same field, or an archived document still names them.',
-  'ui.settings.apps.removal.entityRecords': '{n} records',
   'ui.settings.apps.removal.code': 'Code in other applications mentions these tables and may fail afterwards:',
   'ui.settings.apps.removal.blocked': 'This application cannot be removed yet:',
   'ui.settings.apps.removal.backupFirst': 'A backup is made first. Nothing is removed if the backup fails.',

@@ -176,7 +176,8 @@ fn is_named(db: &Connection, named: &Named) -> rusqlite::Result<bool> {
 }
 
 /// The files named by the databases that `rollback --restore-backup` can still put
-/// back: the ones saved before an update to the running version, and the newest one.
+/// back, by file name: the ones saved before an update to the running version, and
+/// the newest one.
 /// Such a rollback restores the database only, so its files must still be there.
 /// An error when one of them cannot be read; nothing may be deleted then.
 pub fn kept_for_rollback(state_dir: &Path, version: &str) -> Result<HashSet<String>, DataError> {
@@ -207,14 +208,33 @@ pub fn kept_for_rollback(state_dir: &Path, version: &str) -> Result<HashSet<Stri
             db.prepare(
                 "SELECT sha256 FROM FW_Attachment WHERE sha256 IS NOT NULL
                  UNION SELECT sha256 FROM FW_ArchiveBlobRef
-                 UNION SELECT payloadPath FROM FW_ArchiveDocument",
+                 UNION SELECT payloadPath FROM FW_ArchiveDocument
+                 UNION SELECT inputPath FROM FW_DataJob WHERE inputPath IS NOT NULL
+                 UNION SELECT resultPath FROM FW_DataJob WHERE resultPath IS NOT NULL",
             )?
             .query_map([], |row| row.get(0))?
             .collect()
         };
-        kept.extend(read().map_err(|_| DataError::Internal)?);
+        let names = read().map_err(|_| DataError::Internal)?;
+        kept.extend(names.iter().filter_map(|name| file_name(Path::new(name))));
     }
     Ok(kept)
+}
+
+fn file_name(path: &Path) -> Option<String> {
+    Some(path.file_name()?.to_str()?.to_string())
+}
+
+/// The files of a removal that can go at once. One that a rollback needs is left to
+/// the daily pass, and so are all of them when that cannot be read.
+pub fn free_now(state_dir: &Path, version: &str, paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let Ok(kept) = kept_for_rollback(state_dir, version) else {
+        return Vec::new();
+    };
+    paths
+        .into_iter()
+        .filter(|path| file_name(path).is_some_and(|name| !kept.contains(&name)))
+        .collect()
 }
 
 /// Deletes the candidates that no row names, except those in `kept`. Call it under the writer. Every read
@@ -237,10 +257,7 @@ pub fn remove_unnamed(
     .map_err(failed)?;
     let mut unnamed = Vec::new();
     for candidate in batch {
-        if let Named::Blob(name) | Named::ArchiveBlob(name) | Named::Document(name) =
-            &candidate.named
-            && kept.contains(name)
-        {
+        if file_name(&candidate.path).is_none_or(|name| kept.contains(&name)) {
             continue;
         }
         if !is_named(db, &candidate.named).map_err(failed)? {
