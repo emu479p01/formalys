@@ -200,8 +200,8 @@ test('a saved filter gives back its search, sort and conditions', () => {
   const fieldFilters = [{ field: 'status', operator: 'eq', value: '1' }];
   const stored = JSON.stringify(buildListParams({ sortKey: 'amount', sortDir: 'asc', search: 'inv', fieldFilters }));
   const expected = { search: 'inv', sortKey: 'amount', sortDir: 'asc', fieldFilters };
-  assert.deepEqual(readSavedQuery(stored, [{ name: 'status' }]), expected);
-  assert.deepEqual(readSavedQuery(stored, []), { ...expected, fieldFilters: [] }, 'the field is gone');
+  assert.deepEqual(readSavedQuery(stored, [{ name: 'status' }, { name: 'amount' }]), expected);
+  assert.deepEqual(readSavedQuery(stored, [{ name: 'amount' }]), { ...expected, fieldFilters: [] }, 'the field is gone');
   assert.deepEqual(readSavedQuery('{}'), { search: '', sortKey: '', sortDir: '', fieldFilters: [] });
 });
 

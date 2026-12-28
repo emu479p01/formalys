@@ -16,7 +16,7 @@ import { formatFieldValue, recordTitleText } from './format.js';
 import { t, getLocale } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 import { renderListLayout } from './formRenderer.js';
-import { buildListParams, filterOperatorsForField, listColumns, readSavedQuery, resolveLookupLabels } from './logic.js';
+import { buildListParams, filterOperatorsForField, listColumns, readSavedQuery, resolveLookupLabels, withCondition } from './logic.js';
 import { openImportDialog, triggerExport, isPart2FeatureBuilt } from './part2.js';
 import { RECORD_SAVED_EVENT } from './aiAssistant.js';
 
@@ -46,6 +46,8 @@ export function mountListPage(container, context) {
   let selecting = false;
   // True once rows are on screen, so a change of width can redraw them.
   let listShown = false;
+  // The newest list request: an answer to an earlier one is dropped.
+  let loadSeq = 0;
   let closeSheet = () => {};
 
   const defaultCols = listColumns(form, table).map((f) => f.name);
@@ -384,6 +386,7 @@ export function mountListPage(container, context) {
               nameOf: (row) => recordTitleText({
                 table,
                 record: row,
+                tables: meta.tables,
                 enums,
                 lookups,
                 locale,
@@ -451,6 +454,8 @@ export function mountListPage(container, context) {
   }
 
   async function loadRecords() {
+    const seq = ++loadSeq;
+    const stale = () => cancelled || seq !== loadSeq;
     listShown = false;
     clearNode(statusHost);
     clearNode(tableHost);
@@ -471,22 +476,26 @@ export function mountListPage(container, context) {
     const qs = new URLSearchParams(params).toString();
     try {
       const res = await api.get(`/api/data/${encodeURIComponent(table.name)}?${qs}`);
-      if (cancelled) return;
-      rows = Array.isArray(res?.data) ? res.data : [];
-      total = typeof res?.total === 'number' ? res.total : rows.length;
+      if (stale()) return;
+      const data = Array.isArray(res?.data) ? res.data : [];
+      // Names are read into a copy, so those of a dropped answer are not kept.
+      const names = Object.fromEntries(Object.entries(lookups).map(([name, ids]) => [name, { ...ids }]));
       await resolveLookupLabels({
         api,
         table,
-        rows,
-        lookups,
+        rows: data,
+        lookups: names,
         unavailableLabel: t('ui.work.lookup.unavailable'),
       });
-      if (cancelled) return;
+      if (stale()) return;
+      rows = data;
+      total = typeof res?.total === 'number' ? res.total : rows.length;
+      lookups = names;
       renderTable();
       renderPager();
       renderSelectionBar();
     } catch (err) {
-      if (cancelled) return;
+      if (stale()) return;
       clearNode(tableHost);
       clearNode(pagerHost);
       if (err instanceof ApiError && (err.status === 403 || err.status === 404)) {
@@ -606,6 +615,28 @@ export function mountListPage(container, context) {
     });
   }
 
+  // A phone has no column headers to sort by: the filter sheet holds the same sort state.
+  const sortFieldSel = el('select', { className: 'select list-filter-field', 'data-testid': 'list-sort-field' });
+  const sortDirSel = el('select', { className: 'select list-filter-field', 'data-testid': 'list-sort-dir' }, [
+    el('option', { value: 'asc', text: t('ui.work.list.sortAsc') }),
+    el('option', { value: 'desc', text: t('ui.work.list.sortDesc') }),
+  ]);
+  function phoneSortControls() {
+    const names = visibleFields.filter((n) => n !== 'id');
+    if (sortKey !== 'id' && !names.includes(sortKey)) names.push(sortKey);
+    const fields = names.map((n) => table.fields.find((f) => f.name === n)).filter((f) => f && !f.encrypted);
+    clearNode(sortFieldSel);
+    appendChildren(sortFieldSel, [
+      el('option', { value: 'id', text: t('ui.work.list.sortDefault') }),
+      ...fields.map((f) => el('option', { value: f.name, text: f.label || f.name })),
+    ]);
+    sortFieldSel.value = sortKey;
+    sortDirSel.value = sortDir;
+    return [
+      el('label', { className: 'field' }, [t('ui.work.list.sortBy'), sortFieldSel]),
+      el('label', { className: 'field' }, [t('ui.work.list.sortDirection'), sortDirSel]),
+    ];
+  }
   const applyFilterBtn = el('button', {
     type: 'button',
     className: 'btn btn-sm',
@@ -613,12 +644,17 @@ export function mountListPage(container, context) {
     text: t('ui.work.list.applyFilter'),
     onClick: () => {
       search = searchInput.value.trim();
+      // The sort controls are on screen only in the phone's sheet.
+      if (sortFieldSel.isConnected) {
+        sortKey = sortFieldSel.value;
+        sortDir = sortDirSel.value;
+      }
       const fName = filterFieldSel.value;
       if (fName && currentFilterValInput && currentFilterValInput.value !== '') {
         const op = filterOpSel.value || 'eq';
         const val = currentFilterValInput.value;
         const displayValue = currentFilterValInput.selectedOptions?.[0]?.textContent || val;
-        fieldFilters.push({ field: fName, operator: op, value: val, displayValue });
+        fieldFilters = withCondition(fieldFilters, { field: fName, operator: op, value: val, displayValue });
         filterFieldSel.value = '';
         syncFilterControls();
       }
@@ -756,7 +792,9 @@ export function mountListPage(container, context) {
     'aria-haspopup': 'dialog',
     text: t('ui.work.list.filters'),
     onClick: () => {
-      const body = el('div', { className: 'work-toolbar' }, [savedFilterHost, filterFieldSel, filterOpSel, filterValueHost]);
+      const body = el('div', { className: 'work-toolbar' }, [
+        savedFilterHost, filterFieldSel, filterOpSel, filterValueHost, ...(isPhone() ? phoneSortControls() : []),
+      ]);
       const close = openSheet({
         title: t('ui.work.list.filters'),
         closeLabel: t('ui.common.close'),

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { phoneRowFields } from '../../web/work/logic.js';
+import { phoneRowFields, readSavedQuery, withCondition } from '../../web/work/logic.js';
 
 const f = (name, type, extra = {}) => ({ name, type, ...extra });
 const names = (p) => ({
@@ -28,4 +28,24 @@ test('without a title field, a number or a choice the first column leads', () =>
 test('an id or a reference is never the amount', () => {
   const cols = [f('name', 'string'), f('id', 'int'), f('parentId', 'int'), f('owner_id', 'int'), f('ref', 'int', { reference: { table: 'T' } }), f('qty', 'int'), f('paid', 'int')];
   assert.equal(phoneRowFields(cols, { titleField: 'name' }).amount.name, 'qty');
+});
+
+test('the same field and operator replaces the earlier condition', () => {
+  const east = { field: 'name', operator: 'contains', value: 'east' };
+  const other = { field: 'name', operator: 'eq', value: 'x' };
+  const west = { ...east, value: 'west' };
+  assert.deepEqual(withCondition([east, other], west), [west, other]);
+  assert.deepEqual(withCondition([other], east), [other, east]);
+});
+
+test('a saved sort on a field that cannot be sorted falls back to the default', () => {
+  const fields = [f('name', 'string'), f('secret', 'string', { encrypted: true })];
+  const sortOf = (sort) => {
+    const { sortKey, sortDir } = readSavedQuery({ sort }, fields);
+    return `${sortKey}:${sortDir}`;
+  };
+  assert.equal(sortOf('name:asc'), 'name:asc');
+  assert.equal(sortOf('id:asc'), 'id:asc');
+  assert.equal(sortOf('gone:asc'), 'id:desc');
+  assert.equal(sortOf('secret:asc'), 'id:desc');
 });

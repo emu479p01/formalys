@@ -321,13 +321,25 @@ export function buildListParams({
   return params;
 }
 
+/** The conditions with `condition` added: it replaces one with the same field and operator. */
+export function withCondition(conditions, condition) {
+  const same = (c) => c.field === condition.field && c.operator === condition.operator;
+  return conditions.some(same)
+    ? conditions.map((c) => (same(c) ? condition : c))
+    : [...conditions, condition];
+}
+
 /**
  * The list state in a saved filter, which is stored as list parameters. Conditions on
- * fields that are no longer in the table are left out.
+ * fields that are no longer in the table are left out, and a sort on a field that cannot
+ * be sorted gives the default sort.
  */
 export function readSavedQuery(stored, fields = []) {
   const query = (typeof stored === 'string' ? JSON.parse(stored) : stored) || {};
-  const [sortKey, sortDir = ''] = String(query.sort || '').split(':');
+  let [sortKey, sortDir = ''] = String(query.sort || '').split(':');
+  if (sortKey && sortKey !== 'id' && !fields.some((f) => f.name === sortKey && !f.encrypted)) {
+    [sortKey, sortDir] = ['id', 'desc'];
+  }
   const fieldFilters = [];
   for (const [key, value] of Object.entries(query)) {
     const [, field, operator] = /^filter\.(.+)\.([^.]+)$/.exec(key) || [];
