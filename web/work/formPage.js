@@ -12,10 +12,10 @@
  *  - Allowed actions bar from server metadata + Part 2 Attachments & Embedded Charts
  */
 
-import { el, clearNode, renderBanner, openModal } from '../core/dom.js';
+import { el, clearNode, renderBanner, openModal, isPhone } from '../core/dom.js';
 import { t, getLocale } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
-import { ENCRYPTED_FIELD_MASK, formatFieldValue, formatDateLocale } from './format.js';
+import { ENCRYPTED_FIELD_MASK, formatFieldValue, formatDateLocale, recordTitleText } from './format.js';
 import {
   buildWritablePayload,
   validateRecord,
@@ -95,6 +95,13 @@ export function mountFormPage(container, context) {
     scoped.clearDirtyFor(dirtyScope);
   }
 
+  // A lookup reached by the form itself keeps its sheet closed on a phone.
+  function focusField(name) {
+    const target = document.getElementById(`field-${name}`);
+    if (target?.getAttribute('role') === 'combobox' && isPhone()) target.dataset.keepClosed = '1';
+    target?.focus?.();
+  }
+
   function renderErrorSummary() {
     clearNode(errorSummaryHost);
     if (errors.length === 0) return;
@@ -113,8 +120,7 @@ export function mountFormPage(container, context) {
                     href: `#field-${err.field}`,
                     onClick: (e) => {
                       e.preventDefault();
-                      const target = document.getElementById(`field-${err.field}`);
-                      target?.focus?.();
+                      focusField(err.field);
                     },
                     text: err.message,
                   })
@@ -151,7 +157,11 @@ export function mountFormPage(container, context) {
       unavailableLabel: t('ui.work.lookup.unavailable'),
       showIdFirst: true,
     });
-    if (!cancelled) applyLookupLabels(document.body, lookups);
+    if (!cancelled) {
+      applyLookupLabels(document.body, lookups);
+      for (const lc of lineControllers) lc.showNames();
+      syncTabTitle();
+    }
   }
 
   async function applyCopyFields(field, nextId) {
@@ -339,6 +349,7 @@ export function mountFormPage(container, context) {
       onClick: () => {
         baseRecord = { ...serverRecord };
         record = { ...serverRecord };
+        syncTabTitle();
         clearDirty();
         errors = [];
         renderErrorSummary();
@@ -383,7 +394,7 @@ export function mountFormPage(container, context) {
     renderForm();
     if (errors.length > 0) {
       const firstField = errors[0]?.field;
-      if (firstField) document.getElementById(`field-${firstField}`)?.focus?.();
+      if (firstField) focusField(firstField);
       return;
     }
 
@@ -566,7 +577,25 @@ export function mountFormPage(container, context) {
     return `${form.label || form.name} #${recordId}`;
   }
 
+  // The tab names the saved record; what is being typed is not in it yet.
+  function syncTabTitle() {
+    if (isNew) return;
+    const record = recordTitleText({
+      table,
+      record: baseRecord,
+      tables: meta.tables,
+      enums,
+      lookups,
+      locale,
+      yesLabel: t('ui.work.yes'),
+      noLabel: t('ui.work.no'),
+      unavailableLabel: t('ui.work.lookup.unavailable'),
+    });
+    context.setTitle?.(form.label || form.name, record);
+  }
+
   function syncHeaderTitle() {
+    syncTabTitle();
     const titleText = computeRecordTitle();
     titleEl.textContent = titleText;
     const formLabel = (form.label || form.name || '').trim();
@@ -692,7 +721,7 @@ export function mountFormPage(container, context) {
     })),
     el('a', {
       href: `/app/${encodeURIComponent(appName)}/form/${encodeURIComponent(formName)}`,
-      className: 'btn btn-quiet btn-sm',
+      className: 'btn btn-quiet btn-sm form-back-link',
       'data-nav': 'true',
       text: t('ui.common.back'),
     }),
@@ -734,13 +763,14 @@ export function mountFormPage(container, context) {
   root.appendChild(formHost);
   root.appendChild(historyHost);
   root.appendChild(extrasHost);
-  root.appendChild(
-    el('div', { className: 'form-sticky-bar', 'data-testid': 'form-sticky-bar' }, [
+  // Only a phone shows this bar.
+  const stickyBar = el('div', { className: 'form-sticky-bar', 'data-testid': 'form-sticky-bar' }, [
       el('a', {
         href: `/app/${encodeURIComponent(appName)}/form/${encodeURIComponent(formName)}`,
         className: 'btn btn-sm',
         'data-nav': 'true',
-        text: t('ui.common.back'),
+        'data-testid': 'btn-cancel-record',
+        text: t('ui.common.cancel'),
       }),
       el('button', {
         type: 'button',
@@ -749,8 +779,23 @@ export function mountFormPage(container, context) {
         text: t('ui.common.save'),
         onClick: () => void saveRecord(),
       }),
-    ]),
-  );
+  ]);
+  root.appendChild(stickyBar);
+
+  // An on-screen keyboard covers the foot of the window without resizing the page: lift the
+  // bar above it, and keep the focused field above the bar.
+  const view = typeof window !== 'undefined' ? window.visualViewport : null;
+  const followKeyboard = () => {
+    const covered = isPhone() ? Math.max(0, window.innerHeight - view.height - view.offsetTop) : 0;
+    stickyBar.style.bottom = covered > 1 ? `${covered}px` : '';
+    const field = document.activeElement;
+    if (covered > 1 && root.contains(field) && field.matches('input, select, textarea')
+      && field.getBoundingClientRect().bottom > stickyBar.getBoundingClientRect().top) {
+      field.scrollIntoView({ block: 'center' });
+    }
+  };
+  view?.addEventListener('resize', followKeyboard);
+  view?.addEventListener('scroll', followKeyboard);
 
   const onRecordSaved = (ev) => {
     const detail = ev?.detail;
@@ -775,6 +820,8 @@ export function mountFormPage(container, context) {
 
   return () => {
     cancelled = true;
+    view?.removeEventListener('resize', followKeyboard);
+    view?.removeEventListener('scroll', followKeyboard);
     destroyLineControllers();
     clearDirty();
     if (typeof window !== 'undefined') {

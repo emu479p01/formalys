@@ -969,6 +969,57 @@ async fn an_unrecorded_document_with_rows_of_another_app_stays() {
 }
 
 #[tokio::test]
+async fn a_document_with_an_entry_that_cannot_be_judged_is_never_deleted() {
+    let w = world("removal-unjudged").await;
+    w.equal_tables().await;
+    w.entity("SHOP_Entity", "shop", "SHOP_Item").await;
+    let recorded = |part: &str, entries: Value| {
+        let mut payload = json!({"schemaVersion": 1, "table": "SHOP_Item",
+                                 "header": {"code": "x"}, "lines": []});
+        payload[part] = entries;
+        payload
+    };
+    let entries = [
+        (
+            "lines",
+            json!([{"name": "Lines", "rows": [{"code": "L1"}]}]),
+        ),
+        ("lines", json!([{"table": 7, "rows": []}])),
+        ("lines", json!(["SHOP_Item"])),
+        ("lines", json!([{"table": "SHOP_Item", "rows": ["L1"]}])),
+        (
+            "lines",
+            json!([{"table": "SHOP_Item", "rows": {"code": "L1"}}]),
+        ),
+        ("lines", json!({"table": "SHOP_Item"})),
+        ("attachments", json!([{"kind": "note", "parentId": 1}])),
+        ("attachments", json!([null])),
+        ("attachments", json!("note")),
+    ];
+    let mut number = 0;
+    for (part, value) in &entries {
+        number += 1;
+        w.archived(number, "SHOP_Entity", recorded(part, value.clone()));
+        number += 1;
+        let mut payload = unrecorded(json!([]));
+        payload[*part] = value.clone();
+        w.archived(number, "SHOP_Entity", payload);
+    }
+    let preview = w.removal("shop").await;
+    assert_eq!(preview["blockers"], json!([]), "{preview}");
+    assert_eq!(
+        preview["staying"]["documents"],
+        json!([{"entity": "SHOP_Entity", "records": number}]),
+        "{preview}"
+    );
+    w.remove_with_backup("shop").await;
+    assert_eq!(
+        w.count("SELECT count(*) FROM FW_ArchiveDocument"),
+        i64::from(number)
+    );
+}
+
+#[tokio::test]
 async fn files_of_a_staying_document_survive_the_removal_and_the_sweep() {
     let w = world("removal-staying-files").await;
     let record = w.app_with_record("shop", "SHOP_Item").await;
