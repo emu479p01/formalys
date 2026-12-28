@@ -309,6 +309,8 @@ export async function openChangeReviewModal({
   let expiredError = false;
   let highRiskConfirmed = false;
   let busy = false;
+  // From the confirm button until the saved item is loaded.
+  let saving = false;
   let closeModal = () => {};
 
   const bodyHost = el('div', { className: 'form-stack', 'data-testid': 'change-review-modal' });
@@ -385,6 +387,7 @@ export async function openChangeReviewModal({
   async function runApply() {
     if (!preview?.previewId || busy) return;
     busy = true;
+    saving = true;
     validationErr = null;
     expiredError = false;
     renderBody();
@@ -397,9 +400,16 @@ export async function openChangeReviewModal({
         confirmHighRisk: needsHighRisk && highRiskConfirmed,
       });
       store.rememberOrphansFromEffects(preview.schemaEffects || []);
-      closeModal('applied');
-      if (onApplied) await onApplied(res, preview);
+      // The dialog stays over the page while it reloads: what is typed into the editor
+      // of before would be lost with it.
+      try {
+        if (onApplied) await onApplied(res, preview);
+      } finally {
+        saving = false;
+        closeModal('applied');
+      }
     } catch (err) {
+      saving = false;
       if (isExpiredPreviewError(err)) {
         expiredError = true;
         validationErr = err;
@@ -764,6 +774,7 @@ export async function openChangeReviewModal({
     closeLabel: t('ui.common.close'),
     body: bodyHost,
     footer: [footerHost],
+    canClose: () => !saving,
     onClose: () => {
       if (onClosed) onClosed();
     },
