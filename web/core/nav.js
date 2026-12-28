@@ -579,6 +579,15 @@ function buildAccountMenu({ state, onNavigate, onChangeLocale, onSignOut }) {
       }),
     );
   }
+  if (user?.isPrimaryOwner) {
+    roleNodes.push(
+      el('span', {
+        className: 'badge badge-owner',
+        'data-testid': 'account-menu-primary-owner',
+        text: t('ui.header.primaryOwner'),
+      }),
+    );
+  }
   const userRoles = Array.isArray(user?.roles) ? user.roles : [];
   for (const r of userRoles) {
     const info = resolveRoleDisplay(r, catalogRoles);

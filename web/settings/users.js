@@ -15,8 +15,26 @@ function accountLabel(u) {
   return u.email || u.username || String(u.id);
 }
 
-function isProtectedOwner(u) {
-  return Boolean(u.isMasterAdmin || u.isOwner);
+/**
+ * What the signed-in person may do with account `u` where Master Admin is concerned.
+ * A Master Admin account takes no edit, password reset, disable or delete. Only the primary
+ * owner gives the right and takes it away, never on the primary owner's own account.
+ */
+export function masterAccountState(u, viewer) {
+  const primary = Boolean(u?.isPrimaryOwner);
+  const master = primary || Boolean(u?.isMasterAdmin || u?.isOwner);
+  const manages = Boolean(viewer?.isPrimaryOwner) && !primary && String(u?.id) !== String(viewer?.id);
+  return {
+    kind: primary ? 'primary' : master ? 'master' : 'person',
+    editable: !master,
+    canMake: manages && !master && Boolean(u?.enabled),
+    canRemove: manages && master,
+    reasonKey: primary
+      ? 'ui.settings.users.primaryLocked'
+      : master
+        ? (viewer?.isPrimaryOwner ? 'ui.settings.users.masterLockedOwner' : 'ui.settings.users.masterLocked')
+        : null,
+  };
 }
 
 function formatExpiryDate(raw) {
@@ -579,6 +597,92 @@ export function mountUsersSection(container, { state, notify }) {
     });
   }
 
+  function openMakeMasterModal(user) {
+    const errBox = el('div');
+    const emailInput = el('input', {
+      id: 'make-master-email',
+      type: 'email',
+      className: 'input',
+      autocomplete: 'off',
+      'data-testid': 'make-master-email',
+    });
+    const confirmBtn = el('button', {
+      type: 'submit',
+      className: 'btn btn-danger',
+      disabled: true,
+      form: 'make-master-form',
+      'data-testid': 'make-master-submit',
+      text: t('ui.settings.users.makeMaster'),
+    });
+    const matches = () => emailInput.value.trim() === String(user.email || '');
+    emailInput.addEventListener('input', () => { confirmBtn.disabled = !matches(); });
+    let closeModal = () => {};
+    let busy = false;
+    const form = el('form', {
+      id: 'make-master-form',
+      className: 'form-stack',
+      novalidate: true,
+      onSubmit: async (event) => {
+        event.preventDefault();
+        if (busy || !matches()) return;
+        busy = true;
+        confirmBtn.disabled = true;
+        clearNode(errBox);
+        try {
+          await runWithReauth(ownerEmail, () =>
+            api.put(`/api/system/master-admins/${encodeURIComponent(user.id)}`, { confirmation: emailInput.value.trim() }),
+          );
+          closeModal('done');
+          notify('success', t('ui.settings.users.masterMade', { account: accountLabel(user) }));
+          await load();
+        } catch (err) {
+          errBox.appendChild(renderBanner({ type: 'error', text: err instanceof ApiError ? err.message : String(err) }));
+        } finally {
+          busy = false;
+          confirmBtn.disabled = !matches();
+        }
+      },
+    }, [
+      renderBanner({ type: 'warning', text: t('ui.settings.users.makeMasterDesc', { account: accountLabel(user) }) }),
+      errBox,
+      el('div', { className: 'field' }, [
+        el('label', { for: 'make-master-email', text: t('ui.settings.users.makeMasterEmail', { email: user.email || '' }) }),
+        emailInput,
+      ]),
+    ]);
+    closeModal = openModal({
+      title: `${t('ui.settings.users.makeMaster')} — ${accountLabel(user)}`,
+      closeLabel: t('ui.common.close'),
+      body: form,
+      footer: [
+        el('button', { type: 'button', className: 'btn', text: t('ui.common.cancel'), onClick: () => closeModal('cancel') }),
+        confirmBtn,
+      ],
+    });
+    emailInput.focus();
+  }
+
+  async function removeMaster(user) {
+    const ok = await confirmDialog({
+      title: t('ui.settings.users.removeMaster'),
+      message: t('ui.settings.users.removeMasterConfirm', { account: accountLabel(user) }),
+      confirmLabel: t('ui.settings.users.removeMaster'),
+      cancelLabel: t('ui.common.cancel'),
+      danger: true,
+    });
+    if (!ok) return;
+    setError(null);
+    try {
+      await runWithReauth(ownerEmail, () =>
+        api.delete(`/api/system/master-admins/${encodeURIComponent(user.id)}`),
+      );
+      notify('success', t('ui.settings.users.masterRemoved', { account: accountLabel(user) }));
+      await load();
+    } catch (err) {
+      setError(err);
+    }
+  }
+
   function renderSsoCell(u) {
     const items = [];
     const linked = Array.isArray(u.identities) ? u.identities : [];
@@ -661,11 +765,9 @@ export function mountUsersSection(container, { state, notify }) {
     }
 
     const tbody = el('tbody', null, users.map((u) => {
-      const owner = isProtectedOwner(u);
+      const master = masterAccountState(u, state.user);
       const actions = [];
-      if (owner) {
-        actions.push(el('span', { className: 'badge badge-owner', text: t('ui.settings.users.protectedOwner') }));
-      } else if (canManageUsers) {
+      if (master.editable && canManageUsers) {
         actions.push(
           el('button', {
             type: 'button',
@@ -717,6 +819,29 @@ export function mountUsersSection(container, { state, notify }) {
         );
       }
 
+      if (master.canMake) {
+        actions.push(
+          el('button', {
+            type: 'button',
+            className: 'btn btn-sm',
+            'data-testid': `btn-make-master-${u.id}`,
+            text: t('ui.settings.users.makeMaster'),
+            onClick: () => openMakeMasterModal(u),
+          }),
+        );
+      }
+      if (master.canRemove) {
+        actions.push(
+          el('button', {
+            type: 'button',
+            className: 'btn btn-danger btn-sm',
+            'data-testid': `btn-remove-master-${u.id}`,
+            text: t('ui.settings.users.removeMaster'),
+            onClick: () => void removeMaster(u),
+          }),
+        );
+      }
+
       if (isMasterAdmin && u.enabled) {
         actions.push(
           el('button', {
@@ -733,8 +858,14 @@ export function mountUsersSection(container, { state, notify }) {
         el('td', { 'data-label': t('ui.settings.users.colAccount') }, [
           el('div', null, [
             el('strong', { text: accountLabel(u) }),
-            owner ? ' ' : null,
-            owner ? el('span', { className: 'badge badge-owner', text: t('ui.header.masterAdmin') }) : null,
+            master.kind === 'person' ? null : ' ',
+            master.kind === 'person'
+              ? null
+              : el('span', {
+                  className: 'badge badge-owner',
+                  'data-testid': `user-master-badge-${u.id}`,
+                  text: t(master.kind === 'primary' ? 'ui.header.primaryOwner' : 'ui.header.masterAdmin'),
+                }),
           ]),
           u.displayName ? el('div', { className: 'muted-text', text: u.displayName }) : null,
         ]),
@@ -762,7 +893,12 @@ export function mountUsersSection(container, { state, notify }) {
             }))
           : el('span', { className: 'muted-text', text: t('ui.common.none') })),
         el('td', { 'data-label': t('ui.settings.users.colSso') }, renderSsoCell(u)),
-        el('td', { 'data-label': t('ui.settings.users.colActions') }, el('div', { className: 'row-actions' }, actions)),
+        el('td', { 'data-label': t('ui.settings.users.colActions') }, [
+          el('div', { className: 'row-actions' }, actions),
+          master.reasonKey
+            ? el('p', { className: 'field-hint', 'data-testid': `user-locked-reason-${u.id}`, text: t(master.reasonKey) })
+            : null,
+        ]),
       ]);
     }));
 
