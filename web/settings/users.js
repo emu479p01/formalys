@@ -23,12 +23,16 @@ function accountLabel(u) {
 export function masterAccountState(u, viewer) {
   const primary = Boolean(u?.isPrimaryOwner);
   const master = primary || Boolean(u?.isMasterAdmin || u?.isOwner);
-  const manages = Boolean(viewer?.isPrimaryOwner) && !primary && String(u?.id) !== String(viewer?.id);
+  const self = String(u?.id) === String(viewer?.id);
+  const manages = Boolean(viewer?.isPrimaryOwner) && !primary && !self;
   return {
     kind: primary ? 'primary' : master ? 'master' : 'person',
     editable: !master,
     canMake: manages && !master && Boolean(u?.enabled),
     canRemove: manages && master,
+    // The server leaves another Master Admin's sign-in methods and lock to the primary owner.
+    signInMethods: !master || self || Boolean(viewer?.isPrimaryOwner),
+    canUnlock: manages && master,
     reasonKey: primary
       ? 'ui.settings.users.primaryLocked'
       : master
@@ -697,7 +701,7 @@ export function mountUsersSection(container, { state, notify }) {
       items.push(
         el('div', { className: 'sso-state-row', 'data-testid': `user-sso-identity-${u.id}-${idObj.id}` }, [
           el('span', { className: 'badge badge-success', text: `${prov}: ${idObj.email || t('ui.settings.users.ssoLinked')}` }),
-          isMasterAdmin
+          isMasterAdmin && masterAccountState(u, state.user).signInMethods
             ? el('button', {
                 type: 'button',
                 className: 'btn btn-quiet btn-xs',
@@ -757,6 +761,23 @@ export function mountUsersSection(container, { state, notify }) {
     return el('div', { className: 'form-stack-tight' }, items);
   }
 
+  function unlockButton(u) {
+    return el('button', {
+      type: 'button',
+      className: 'btn btn-sm',
+      'data-testid': `btn-unlock-${u.id}`,
+      text: t('ui.settings.users.unlock'),
+      onClick: async () => {
+        try {
+          await api.post(`/api/system/security/users/${encodeURIComponent(u.id)}/unlock`, {});
+          notify('success', t('ui.settings.users.unlocked'));
+        } catch (err) {
+          setError(err);
+        }
+      },
+    });
+  }
+
   function renderTable() {
     clearNode(tableHost);
     if (users.length === 0) {
@@ -781,19 +802,7 @@ export function mountUsersSection(container, { state, notify }) {
             text: t('ui.settings.users.resetPassword'),
             onClick: () => openResetModal(u),
           }),
-          el('button', {
-            type: 'button',
-            className: 'btn btn-sm',
-            text: t('ui.settings.users.unlock'),
-            onClick: async () => {
-              try {
-                await api.post(`/api/system/security/users/${encodeURIComponent(u.id)}/unlock`, {});
-                notify('success', t('ui.settings.users.unlocked'));
-              } catch (err) {
-                setError(err);
-              }
-            },
-          }),
+          unlockButton(u),
           el('button', {
             type: 'button',
             className: 'btn btn-danger btn-sm',
@@ -819,6 +828,7 @@ export function mountUsersSection(container, { state, notify }) {
         );
       }
 
+      if (master.canUnlock && canManageUsers) actions.push(unlockButton(u));
       if (master.canMake) {
         actions.push(
           el('button', {
@@ -842,7 +852,7 @@ export function mountUsersSection(container, { state, notify }) {
         );
       }
 
-      if (isMasterAdmin && u.enabled) {
+      if (isMasterAdmin && u.enabled && master.signInMethods) {
         actions.push(
           el('button', {
             type: 'button',
