@@ -1203,3 +1203,101 @@ async fn read_only_chat_traffic_runs_the_retention_purge() {
         .unwrap();
     assert_eq!(left, 0);
 }
+
+#[tokio::test]
+async fn another_master_admin_may_only_switch_the_command_line_connection_off() {
+    let h = Harness::new();
+    let (status, body) = h
+        .call(
+            "POST",
+            "/api/ai/connections",
+            Some(OWNER),
+            json!({"scope":"organization","provider":"claude_cli","name":"CLI","model":"m"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let cli = body["id"].as_i64().unwrap();
+    h.db()
+        .execute_batch("INSERT INTO FW_InstanceAdmin(account_id, granted_by) VALUES(2,1)")
+        .unwrap();
+    let path = format!("/api/ai/connections/{cli}");
+    // Off, it is not listed and cannot be changed or turned on.
+    let (_, body) = h
+        .call("GET", "/api/ai/connections", Some(AUTHOR), Value::Null)
+        .await;
+    assert!(!ids(&body).contains(&cli), "{body}");
+    let on = json!({"enabled":true,"acknowledgeWarning":true});
+    let (status, body) = h.call("PATCH", &path, Some(AUTHOR), on.clone()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+    // The primary owner turned it on.
+    h.db()
+        .execute(
+            "UPDATE FW_AiConnection SET enabled=1, warning_ack_by=1, warning_ack_at=1 WHERE id=?",
+            [cli],
+        )
+        .unwrap();
+    let (_, body) = h
+        .call("GET", "/api/ai/connections", Some(AUTHOR), Value::Null)
+        .await;
+    let row = body["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == cli)
+        .unwrap_or_else(|| panic!("{body}"));
+    assert_eq!(row["usable"], false);
+    assert_eq!(row["unusableReason"], "primary_only");
+    for (method, path, request) in [
+        ("GET", "/api/ai/cli-status".to_string(), Value::Null),
+        (
+            "POST",
+            "/api/ai/connections".to_string(),
+            json!({"scope":"organization","provider":"claude_cli","name":"Two","model":"m"}),
+        ),
+        ("PATCH", path.clone(), on),
+        (
+            "PATCH",
+            path.clone(),
+            json!({"enabled":false,"name":"Mine"}),
+        ),
+        ("DELETE", path.clone(), Value::Null),
+        ("POST", format!("{path}/test"), json!({})),
+    ] {
+        let (status, body) = h.call(method, &path, Some(AUTHOR), request).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}: {body}");
+    }
+    let body = json!({"app":"sales","connectionId":cli});
+    let (status, body) = h
+        .call("POST", "/api/ai/conversations", Some(AUTHOR), body)
+        .await;
+    assert_eq!(body["code"], "connection_unavailable", "{status}: {body}");
+    // A conversation on it from the time before cannot run.
+    h.db()
+        .execute(
+            "INSERT INTO FW_AiConversation(account_id, app, connection_id, title, created_at, updated_at)
+             VALUES(2,'sales',?,'',1,1)",
+            [cli],
+        )
+        .unwrap();
+    let conversation: i64 = h
+        .db()
+        .query_row("SELECT max(id) FROM FW_AiConversation", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let (status, body) = h
+        .call(
+            "POST",
+            &format!("/api/ai/conversations/{conversation}/messages"),
+            Some(AUTHOR),
+            json!({"text":"hello"}),
+        )
+        .await;
+    assert!(!status.is_success(), "{body}");
+    let (status, body) = h
+        .call("PATCH", &path, Some(AUTHOR), json!({"enabled":false}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["enabled"], false);
+}

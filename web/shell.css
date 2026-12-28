@@ -623,6 +623,45 @@ a:hover {
   color: var(--sider-muted);
 }
 
+.nav-group-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  font-family: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.nav-group-toggle:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+}
+
+.nav-group-toggle:focus-visible {
+  outline: 2px solid #a5b4fc;
+  outline-offset: -2px;
+}
+
+.nav-chevron {
+  flex: 0 0 auto;
+  width: 0;
+  height: 0;
+  border-left: 5px solid currentColor;
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+}
+
+.nav-group-toggle[aria-expanded="true"] .nav-chevron {
+  transform: rotate(90deg);
+}
+
 .nav-sublist {
   list-style: none;
   margin: 0;
@@ -1566,7 +1605,8 @@ a:hover {
     font-size: 16px;
   }
 
-  .nav-link {
+  .nav-link,
+  .nav-group-toggle {
     min-height: 44px;
   }
 

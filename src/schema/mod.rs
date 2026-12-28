@@ -15,15 +15,17 @@ const BASELINE: [&str; 10] = [
     include_str!("80_integrations.sql"),
     include_str!("90_system.sql"),
 ];
-fn install_ai_tables(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+/// The tables added within the schema version, each created only when missing.
+fn install_additive_tables(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     tx.execute_batch(include_str!("95_ai.sql"))?;
     tx.execute_batch(include_str!("96_ai_chat.sql"))?;
-    tx.execute_batch(include_str!("97_ai_data.sql"))
+    tx.execute_batch(include_str!("97_ai_data.sql"))?;
+    tx.execute_batch(include_str!("98_additions.sql"))
 }
 
 pub(crate) fn ensure_additions(db: &mut Connection) -> rusqlite::Result<()> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    install_ai_tables(&tx)?;
+    install_additive_tables(&tx)?;
     tx.commit()
 }
 
@@ -89,7 +91,7 @@ pub fn initialize(
         "INSERT INTO web_identity VALUES(1,?,?,?)",
         params![instance.name, instance.environment, instance.origin],
     )?;
-    install_ai_tables(&tx)?;
+    install_additive_tables(&tx)?;
     provision(&tx)?;
     tx.pragma_update(None, "user_version", VERSION)?;
     tx.commit()?;

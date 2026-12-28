@@ -16,6 +16,7 @@ pub mod navigation;
 pub mod orphans;
 pub mod query;
 pub mod record;
+pub mod removal;
 pub mod secrets;
 pub mod stats;
 pub mod sync;

@@ -778,3 +778,19 @@ async fn an_export_at_the_cap_is_whole_and_one_row_more_is_truncated_with_the_he
         "the download stops at the cap"
     );
 }
+
+/// The job row can go while an import runs, for example with its application.
+#[tokio::test]
+async fn an_import_whose_job_is_gone_rolls_its_chunk_back() {
+    let h = harness().await;
+    rusqlite::Connection::open(h.dir.join("web.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER test_job_gone AFTER INSERT ON SALES_Customer
+             BEGIN DELETE FROM FW_DataJob; END",
+        )
+        .unwrap();
+    let (status, body) = commit_batch(&h.app, &batch_csv(3)).await;
+    assert!(!status.is_success(), "{body}");
+    assert_eq!(batch_count(&h.dir), 0);
+}

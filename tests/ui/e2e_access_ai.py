@@ -437,6 +437,9 @@ def test_app_admin(page, person, origin):
 def test_starter_role(page, person, origin):
     step("d. starter role")
     open_user_editor(page, origin, PERSON_EMAIL)
+    # Taking App Admin away also took the right to change the app; give it again.
+    check(not page.is_checked(tid("user-grant-customize-sales")), "d: Customize outlived App Admin")
+    page.check(tid("user-grant-customize-sales"))
     general_role(page, "SALES_User").check()
     check(
         page.locator(tid("user-open-no-role-warnings")).inner_text().strip() == "",

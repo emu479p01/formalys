@@ -21,6 +21,7 @@ import { el, clearNode, renderBanner, confirmDialog } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 import { renderRichText } from '../core/richText.js';
+import { isCliProvider } from '../settings/ai.js';
 import { renderProposalCard, proposalFingerprint } from './aiProposals.js';
 
 import {
@@ -269,6 +270,11 @@ export function createAiChatPanel({
   }
   syncModalSemantics();
 
+  // The server's CLI connection is the primary owner's alone.
+  function isPrimaryOnly(conn) {
+    return Boolean(conn) && isCliProvider(conn.provider) && !state?.user?.isPrimaryOwner;
+  }
+
   function usableConnections() {
     return connections.filter((c) => c.usable);
   }
@@ -309,7 +315,8 @@ export function createAiChatPanel({
   async function loadConnections(expectedGen = viewGen) {
     const res = await api.get('/api/ai/connections');
     if (destroyed || !openState || expectedGen !== viewGen) return;
-    connections = Array.isArray(res?.data) ? res.data : [];
+    connections = (Array.isArray(res?.data) ? res.data : [])
+      .map((c) => (isPrimaryOnly(c) ? { ...c, usable: false } : c));
     const usable = usableConnections();
     if (!findById(connections, selectedConnectionId)) {
       selectedConnectionId = usable[0]?.id ?? connections[0]?.id ?? null;
@@ -919,7 +926,13 @@ export function createAiChatPanel({
     const usable = usableConnections();
     const conn = effectiveConnection();
 
-    if (!loading && usable.length === 0 && !conn) {
+    if (!loading && isPrimaryOnly(conn)) {
+      bannerHost.appendChild(el('p', {
+        className: 'muted-text', 'data-testid': 'ai-chat-primary-only', text: t('ui.aiSettings.cliPrimaryOnly'),
+      }));
+    }
+
+    if (!loading && usable.length === 0 && (!conn || isPrimaryOnly(conn))) {
       const links = [];
       if (isMasterAdmin) {
         links.push(el('a', {

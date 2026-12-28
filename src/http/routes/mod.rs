@@ -13,6 +13,7 @@ mod actions;
 pub(crate) mod ai;
 pub(crate) mod ai_chat;
 pub(crate) mod ai_data;
+mod apps;
 mod auth;
 mod backups;
 pub(crate) mod data;
@@ -36,6 +37,7 @@ pub fn all(state: AppState) -> Router<AppState> {
         .merge(ai::router())
         .merge(ai_data::router())
         .merge(ai_chat::router())
+        .merge(apps::router())
         .merge(auth::router())
         .merge(backups::router())
         .merge(data::router())

@@ -35,31 +35,45 @@ export function promptFreshSignIn(email) {
     });
 
     let closeModal = () => {};
+    let busy = false;
     const confirmBtn = el('button', {
       type: 'button',
       className: 'btn btn-primary',
       'data-testid': 'reauth-submit',
       text: t('ui.auth.reauthConfirmBtn'),
-      onClick: async () => {
-        clearNode(errHost);
-        confirmBtn.disabled = true;
-        try {
-          await api.post(
-            '/api/login',
-            { email, password: pwInput.value },
-            { notifyUnauthorized: false },
-          );
-          pwInput.value = '';
-          finish(true);
-          closeModal('done');
-        } catch (err) {
-          errHost.appendChild(
-            renderBanner({ type: 'error', text: err instanceof ApiError ? err.message : String(err) }),
-          );
-        } finally {
-          confirmBtn.disabled = false;
-        }
-      },
+      onClick: () => void submit(),
+    });
+
+    // One request at a time: Enter held down or pressed again adds no sign-in.
+    async function submit() {
+      if (busy || settled) return;
+      busy = true;
+      clearNode(errHost);
+      confirmBtn.disabled = true;
+      try {
+        await api.post(
+          '/api/login',
+          { email, password: pwInput.value },
+          { notifyUnauthorized: false },
+        );
+        pwInput.value = '';
+        finish(true);
+        closeModal('done');
+      } catch (err) {
+        errHost.appendChild(
+          renderBanner({ type: 'error', text: err instanceof ApiError ? err.message : String(err) }),
+        );
+      } finally {
+        busy = false;
+        confirmBtn.disabled = false;
+      }
+    }
+
+    pwInput.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) void submit();
     });
 
     const body = el('div', { className: 'form-stack' }, [
@@ -89,6 +103,7 @@ export function promptFreshSignIn(email) {
         confirmBtn,
       ],
     });
+    pwInput.focus();
   });
 }
 

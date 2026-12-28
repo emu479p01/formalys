@@ -98,6 +98,12 @@ function messageBanner(type, text, code = '') {
 }
 
 function renderRestoreUnavailable(reason, version) {
+  // Not something to set up on the server: another account does this.
+  if (reason === 'primary_only') {
+    return el('div', { className: 'card', 'data-testid': 'backups-restore-unavailable' }, [
+      renderBanner({ type: 'info', text: t('ui.settings.backups.reason.primary_only') }),
+    ]);
+  }
   const box = el('div', {
     className: 'card form-stack',
     'data-testid': 'backups-restore-unavailable',

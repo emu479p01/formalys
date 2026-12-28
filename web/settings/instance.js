@@ -320,8 +320,8 @@ export function mountInstanceSection(container, { state, onSignedOut, endingSess
     renderDbSection(dbRes);
     diagHost.appendChild(dbHost);
 
-    // Owner transfer card (Master Admin only)
-    if (state.user?.isMasterAdmin) {
+    // Transfer card (primary owner only)
+    if (state.user?.isPrimaryOwner) {
       const errBox = el('div');
       const targetEmailInput = el('input', {
         id: 'transfer-email',
