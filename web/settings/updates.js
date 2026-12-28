@@ -210,7 +210,16 @@ function latestContent(current, latest) {
   return [el('span', { className: 'mono', text: latest })];
 }
 
-export function mountUpdatesSection(container, { notify }) {
+export function mountUpdatesSection(container, { state, notify }) {
+  // The server answers every other account 403, so nothing is asked for them.
+  if (!state?.user?.isPrimaryOwner) {
+    container.appendChild(
+      el('section', { className: 'card', 'data-testid': 'updates-primary-only' }, [
+        renderBanner({ type: 'info', text: t('ui.settings.updates.ownerOnlyDesc') }),
+      ]),
+    );
+    return () => {};
+  }
   let cancelled = false;
   let statusData = null;
   const live = {

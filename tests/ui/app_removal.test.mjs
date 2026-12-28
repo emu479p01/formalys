@@ -142,3 +142,31 @@ test('the dialog shows what goes, lists blockers, and asks for the name and pass
   assert.equal(reloads(), 1);
   host.remove();
 });
+
+test('columns added to other applications and code that mentions the tables are shown', async () => {
+  const open = async (extra) => {
+    serve({
+      'GET /api/system/apps-models': [json({ apps: [{ name: 'sales', label: 'Sales' }] })],
+      'GET /api/system/apps/sales/removal': [json({ app: 'sales', tables: [], attachments: 0, accounts: 0, blockers: [], ...extra })],
+    });
+    const host = document.createElement('div');
+    body.appendChild(host);
+    mountApplicationsSection(host, { state: { user: { id: 7, isMasterAdmin: true }, meta: {}, context: {} } });
+    for (let i = 0; i < 3; i += 1) await settle();
+    host.byTestId('btn-remove-app-sales').click();
+    for (let i = 0; i < 3; i += 1) await settle();
+    host.remove();
+  };
+  await open({
+    fields: [{ table: 'HR_Employee', field: 'salesRegion', records: 4 }],
+    code: [{ app: 'hr', kind: 'function', name: 'HR_Report' }],
+  });
+  assert.match(modalRoot.byTestId('app-removal-fields').textContent, /HR_Employee\.salesRegion.*4 records/);
+  assert.match(modalRoot.byTestId('app-removal-code').textContent, /hr: function HR_Report/);
+  assert.ok(modalRoot.byTestId('app-removal-name'), 'code is a warning only');
+  modalRoot.replaceChildren();
+  await open({});
+  assert.equal(modalRoot.byTestId('app-removal-fields'), null);
+  assert.equal(modalRoot.byTestId('app-removal-code'), null);
+  modalRoot.replaceChildren();
+});

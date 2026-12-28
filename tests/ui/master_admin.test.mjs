@@ -47,10 +47,15 @@ test('only the primary owner gives or takes Master Admin, never on the primary a
   assert.deepEqual(
     [PRIMARY, SECOND, PERSON].map((u) => {
       const s = masterAccountState(u, PRIMARY);
-      return [s.kind, s.editable, s.canMake, s.canRemove];
+      return [s.kind, s.editable, s.canMake, s.canRemove, s.canUnlock, s.signInMethods];
     }),
-    [['primary', false, false, false], ['master', false, false, true], ['person', true, true, false]],
+    [['primary', false, false, false, false, true], ['master', false, false, true, true, true], ['person', true, true, false, false, true]],
   );
+  // Another Master Admin changes no one else's sign-in methods, only their own.
+  const third = { id: 4, isMasterAdmin: true };
+  assert.equal(masterAccountState(PRIMARY, third).signInMethods, false);
+  assert.equal(masterAccountState(SECOND, third).signInMethods, false);
+  assert.equal(masterAccountState(SECOND, SECOND).signInMethods, true);
   // A second Master Admin, or a server that says nothing about the primary owner.
   for (const viewer of [SECOND, { id: 1, isMasterAdmin: true }]) {
     for (const u of [PRIMARY, SECOND, PERSON]) {
@@ -69,6 +74,9 @@ test('the list shows who is who and locks Master Admin accounts with the reason'
   assert.equal(edit().length, 1, 'only the ordinary account can be edited');
   assert.match(host.byTestId('user-locked-reason-2').textContent, /primary owner has to remove/);
   assert.equal(host.byTestId('btn-make-master-3'), null);
+  assert.equal(host.byTestId('btn-allow-sso-1'), null);
+  assert.ok(host.byTestId('btn-allow-sso-2') && host.byTestId('btn-allow-sso-3'));
+  assert.equal(host.byTestId('btn-unlock-1'), null);
   host.remove();
 });
 

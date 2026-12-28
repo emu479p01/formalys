@@ -86,6 +86,7 @@ class MockState:
                 "displayName": "Instance Owner",
                 "enabled": True,
                 "isMasterAdmin": True,
+                "isPrimaryOwner": True,
                 "roles": ["FW_SystemAdminRole"],
                 "appAccess": [],
                 "identities": [],
@@ -494,6 +495,7 @@ class MockServerHandler(BaseHTTPRequestHandler):
                     "displayName": "Instance Owner",
                     "roles": ["FW_SystemAdminRole"],
                     "isMasterAdmin": True,
+                    "isPrimaryOwner": True,
                     "capabilities": {"designer": True, "maintenance": True, "securityAdmin": True, "myAccount": True},
                 }
                 self._send_json(200, {"ok": True})
@@ -542,6 +544,7 @@ class MockServerHandler(BaseHTTPRequestHandler):
                 "displayName": "Instance Owner",
                 "roles": ["FW_SystemAdminRole"],
                 "isMasterAdmin": True,
+                "isPrimaryOwner": True,
                 "capabilities": {"designer": True, "maintenance": True, "securityAdmin": True, "myAccount": True},
             }
             self._send_json(200, {"ok": True})
