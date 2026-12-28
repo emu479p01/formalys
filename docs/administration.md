@@ -70,7 +70,7 @@ Use **Settings → Applications → Remove…**. It works in DEV, UAT and PROD, 
 
 **Deleted earlier:** a field of another application's table, or a data entity, that this application added and then deleted in the Designer. It goes too when the stored change history proves that only this application defined it. For a data entity, its archive policy, jobs and archived documents go. A document that holds records of another application is never deleted.
 
-**Stays:** a column or an archived document that no current definition describes and whose owner the history cannot prove. The page lists them with the number of records. This happens when another application or the base table used the same name, when the column was not made through Formalys, or when a change in the history can no longer be read, for example an assistant change whose proposal was removed. Its values can come back if you import the same application again.
+**Stays:** a column or an archived document that no current definition describes and whose owner the history cannot prove. The page lists them with the number of records. This happens when another application or the base table used the same name, when the column was not made through Formalys, when a remaining archived document still names the field, or when a change in the history can no longer be read, for example an assistant change whose proposal was removed. Its values can come back if you import the same application again.
 
 **Not detected for certain:** code in another application that reads the removed tables. The page lists code that mentions them. That code fails when it runs.
 

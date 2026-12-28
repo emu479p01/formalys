@@ -226,7 +226,7 @@ impl Past {
 }
 
 /// Columns of tables that stay which no present metadata describes. The ones only a
-/// table extension of `app` ever defined join `fields`; the ones whose owner cannot
+/// table extension of `app` ever defined join `earlier`; the ones whose owner cannot
 /// be proved are returned, and they stay.
 fn undescribed_columns(
     db: &Connection,
@@ -234,7 +234,8 @@ fn undescribed_columns(
     after: &[Value],
     removed: &[(String, i64)],
     app: &str,
-    fields: &mut Vec<ExtensionField>,
+    fields: &[ExtensionField],
+    earlier: &mut Vec<ExtensionField>,
 ) -> rusqlite::Result<Vec<ExtensionField>> {
     let mut described = BTreeSet::new();
     for artifact in after {
@@ -303,7 +304,7 @@ fn undescribed_columns(
             records,
         };
         if gone && orphans::is_plain_ident(&item.field) {
-            fields.push(item);
+            earlier.push(item);
         } else {
             staying.push(item);
         }
@@ -412,7 +413,9 @@ fn names_field(document: &Document, payload: &Value, table: &str, field: &str) -
 
 /// An archived document is the only copy of the records in it. It goes only when
 /// all of them are the app's, and one that stays must remain restorable. Returns
-/// the documents that go.
+/// the documents that go. A field that was deleted earlier and that a remaining
+/// document names moves from `earlier` to `staying` and holds nothing back.
+#[allow(clippy::too_many_arguments)]
 fn plan_archive(
     db: &Connection,
     state_dir: &Path,
@@ -421,6 +424,8 @@ fn plan_archive(
     // All entities that go, and the ones of them that were deleted earlier.
     (owned_entities, deleted_entities): (&[String], &[String]),
     fields: &[ExtensionField],
+    earlier: &mut Vec<ExtensionField>,
+    staying: &mut Vec<ExtensionField>,
     blockers: &mut Vec<String>,
 ) -> Result<Vec<(String, String)>, DataError> {
     let rows: Vec<(String, String)> = db
@@ -447,6 +452,8 @@ fn plan_archive(
             {
                 reasons.insert(format!("An archived document of '{entity}' cannot be read"));
             }
+            // It may name a field that was deleted earlier.
+            staying.extend(earlier.extract_if(.., |field| today.contains(&field.table)));
             continue;
         };
         let document = document_tables(db, registry, &entity, &stored.payload)?;
@@ -474,6 +481,9 @@ fn plan_archive(
                 ));
             }
         }
+        staying.extend(earlier.extract_if(.., |field| {
+            names_field(&document, &stored.payload, &field.table, &field.field)
+        }));
     }
     blockers.extend(reasons);
     Ok(removable)
@@ -612,8 +622,10 @@ pub fn plan(
 
     let past = Past::read(db, before).map_err(failed)?;
     let mut fields = extension_columns(db, before, after_registry, app).map_err(failed)?;
-    let staying_fields =
-        undescribed_columns(db, &past, after, &tables, app, &mut fields).map_err(failed)?;
+    let mut earlier = Vec::new();
+    let mut staying_fields =
+        undescribed_columns(db, &past, after, &tables, app, &fields, &mut earlier)
+            .map_err(failed)?;
     for reference in appdata::delete_blockers(db, registry, app)? {
         // A reference in a column that goes with the app holds nothing back.
         let dropped = fields
@@ -634,8 +646,11 @@ pub fn plan(
         &tables,
         (&owned_entities, &deleted),
         &fields,
+        &mut earlier,
+        &mut staying_fields,
         &mut blockers,
     )?;
+    fields.append(&mut earlier);
     let (deleted_entities, staying_documents) =
         leftover_entities(db, &past, before, &deleted, &documents, app).map_err(failed)?;
     blockers.extend(running_jobs(db, registry, &tables, &owned_entities).map_err(failed)?);

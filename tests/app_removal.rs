@@ -1045,6 +1045,33 @@ async fn a_field_deleted_earlier_goes_with_the_app_and_does_not_come_back() {
 }
 
 #[tokio::test]
+async fn a_field_deleted_earlier_stays_while_an_archived_document_names_it() {
+    let w = world("removal-old-field-archived").await;
+    w.base_and_shop().await;
+    w.entity("BASE_Entity", "base", "BASE_Item").await;
+    w.extension("shop", &["keep", "old"]).await;
+    w.extension("shop", &["keep"]).await;
+    w.archived(
+        1,
+        "BASE_Entity",
+        json!({"table": "BASE_Item", "header": {"code": "x", "old": "v"}, "lines": []}),
+    );
+
+    let preview = w.removal("shop").await;
+    assert_eq!(preview["blockers"], json!([]), "{preview}");
+    assert_eq!(
+        preview["fields"],
+        json!([{"table": "BASE_Item", "field": "keep", "records": 0}])
+    );
+    assert_eq!(
+        preview["staying"]["fields"],
+        json!([{"table": "BASE_Item", "field": "old", "records": 0}])
+    );
+    w.remove_with_backup("shop").await;
+    assert!(w.columns("BASE_Item").iter().any(|name| name == "old"));
+}
+
+#[tokio::test]
 async fn a_field_name_that_another_app_also_had_stays() {
     let w = world("removal-shared-field").await;
     w.base_and_shop().await;
