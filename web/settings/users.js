@@ -706,7 +706,7 @@ export function mountUsersSection(container, { state, notify }) {
           : String(idObj.provider || '');
       items.push(
         el('div', { className: 'sso-state-row', 'data-testid': `user-sso-identity-${u.id}-${idObj.id}` }, [
-          el('span', { className: 'badge badge-success', text: `${prov}: ${idObj.email || t('ui.settings.users.ssoLinked')}` }),
+          el('span', { className: 'status-pill', text: `${prov}: ${idObj.email || t('ui.settings.users.ssoLinked')}` }),
           isMasterAdmin && masterAccountState(u, state.user).signInMethods
             ? el('button', {
                 type: 'button',
@@ -756,7 +756,7 @@ export function mountUsersSection(container, { state, notify }) {
     if (items.length === 0 && u.ssoLinked) {
       items.push(
         el('div', { className: 'sso-state-row', 'data-testid': `user-sso-linked-${u.id}` }, [
-          el('span', { className: 'badge badge-success', text: t('ui.settings.users.ssoLinked') }),
+          el('span', { className: 'status-pill', text: t('ui.settings.users.ssoLinked') }),
         ]),
       );
     }
@@ -886,7 +886,7 @@ export function mountUsersSection(container, { state, notify }) {
           u.displayName ? el('div', { className: 'muted-text', text: u.displayName }) : null,
         ]),
         el('td', { 'data-label': t('ui.settings.users.colStatus') }, el('span', {
-          className: u.enabled ? 'badge badge-success' : 'badge badge-neutral',
+          className: 'status-pill',
           text: u.enabled ? t('ui.common.enabled') : t('ui.common.disabled'),
         })),
         el('td', { 'data-label': t('ui.settings.users.colRoles') }, (u.roles && u.roles.length)

@@ -95,7 +95,10 @@ export function renderBanner({ type = 'info', text, actions = [] }) {
 const modalStack = [];
 let modalSeq = 0;
 
-export function openModal({ title, body, footer = [], onClose = null, closeLabel = 'Close', cardClass = '' }) {
+/** True while a dialog is open: it takes Tab and Escape before anything under it. */
+export const hasOpenDialog = () => modalStack.some((entry) => entry.card.isConnected);
+
+export function openModal({ title, body, footer = [], onClose = null, canClose = null, closeLabel = 'Close', cardClass = '' }) {
   const root = document.getElementById('modal-root');
   if (!root) return () => {};
   // Prune any detached entries (e.g. if a route teardown wiped #modal-root).
@@ -169,6 +172,8 @@ export function openModal({ title, body, footer = [], onClose = null, closeLabel
 
   const close = (reason = 'dismiss') => {
     if (closed) return;
+    // A dialog may ask before it closes. Leaving the page closes it without asking.
+    if (reason !== 'leave' && canClose && !canClose(reason)) return;
     closed = true;
     document.removeEventListener('keydown', onKeydown);
     const idx = modalStack.indexOf(entry);
@@ -340,4 +345,84 @@ export function openSheet({
     if (event.target?.closest?.(actions)) close('action');
   }, true);
   return close;
+}
+
+/** Widths up to this one have a navigation drawer instead of the rail and panel (shell.css). */
+export const DRAWER_QUERY = '(max-width: 899px)';
+/** From this width the menu panel starts open. */
+export const WIDE_QUERY = '(min-width: 1200px)';
+
+const media = (query) => (typeof window !== 'undefined' ? window.matchMedia?.(query) : null);
+
+export const matchesMedia = (query) => Boolean(media(query)?.matches);
+
+/** Calls `listener` when `query` starts or stops matching. Returns how to stop. */
+export function onMediaChange(query, listener) {
+  const list = media(query);
+  list?.addEventListener?.('change', listener);
+  return () => list?.removeEventListener?.('change', listener);
+}
+
+/**
+ * The element that scrolls the page of the signed-in shell. The window does not scroll there:
+ * a page that reads or sets its own scroll position uses this element. `scrollIntoView`,
+ * `position: sticky` and focus() work inside it without help. A page may mark its own area
+ * with `data-page-scroll`; that area is the scroller for as long as its style makes it one.
+ */
+export function mainScroller(main = document.getElementById('main-content')) {
+  const inner = main?.querySelector?.('[data-page-scroll]');
+  return inner && getComputedStyle(inner).overflowY === 'auto' ? inner : main;
+}
+
+/** Where the page, and the list area inside it, are scrolled. */
+export function readScrollPlace(main = document.getElementById('main-content')) {
+  const area = main?.querySelector?.('[data-page-scroll]');
+  return { page: main?.scrollTop ?? 0, area: area?.scrollTop ?? 0 };
+}
+
+const SCROLL_KEYS = ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ', 'Enter', 'Tab'];
+
+/**
+ * Scrolls the page and the list area back to `place` and holds them there while the data is
+ * still loading. Ends once the place has been reached and kept, once a list has drawn its
+ * records (`data-drawn`), when the person scrolls, presses a key or points at the page, or
+ * when the page is left. A control marked `data-keep-scroll`, such as Retry, does not end
+ * it. Returns how to stop.
+ */
+export function holdScrollPlace(main, place, { settle = 500 } = {}) {
+  const events = ['wheel', 'touchmove', 'keydown', 'pointerdown'];
+  let since = null;
+  let done = false;
+  let frame = 0;
+  const onPerson = (event) => {
+    if (event.target?.closest?.('[data-keep-scroll]')) return;
+    if (event.type === 'keydown') {
+      if (!SCROLL_KEYS.includes(event.key)) return;
+      // Tab on the way to Retry scrolls nothing.
+      if (event.key === 'Tab' && main.querySelector('[data-keep-scroll]')) return;
+    }
+    stop();
+  };
+  const stop = () => {
+    done = true;
+    cancelAnimationFrame(frame);
+    for (const type of events) document.removeEventListener(type, onPerson, true);
+  };
+  const step = () => {
+    if (done) return;
+    const area = main.querySelector('[data-page-scroll]');
+    let reached = true;
+    for (const [node, top] of [[main, place.page], [area, place.area]]) {
+      if (!(top > 0)) continue;
+      if (node && Math.abs(node.scrollTop - top) > 1) node.scrollTop = top;
+      if (!node || Math.abs(node.scrollTop - top) > 1) reached = false;
+    }
+    if (reached || area?.hasAttribute('data-drawn')) since ??= Date.now();
+    else since = null;
+    if (!main.isConnected || (since !== null && Date.now() - since > settle)) stop();
+    else frame = requestAnimationFrame(step);
+  };
+  for (const type of events) document.addEventListener(type, onPerson, true);
+  step();
+  return stop;
 }

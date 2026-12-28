@@ -66,7 +66,7 @@ export function matchRoute(fullUrl) {
   if (pathname === '/settings') {
     return { name: 'settings', area: 'settings', public: false, path: '/settings/users', fullPath, params: { section: 'users' }, query };
   }
-  const settingsMatch = /^\/settings\/(users|invites|roles|sign-in|mail|data|applications|instance|backups|updates|ai|ai-data)$/.exec(pathname);
+  const settingsMatch = /^\/settings\/(users|invites|roles|sign-in|mail|data|applications|instance|backups|updates|ai|ai-data|view-tokens)$/.exec(pathname);
   if (settingsMatch) {
     return { name: 'settings', area: 'settings', public: false, path: pathname, fullPath, params: { section: settingsMatch[1] }, query };
   }
@@ -129,10 +129,15 @@ export function matchRoute(fullUrl) {
   return { name: 'not-found', area: 'home', public: false, path: pathname, fullPath, params: {}, query };
 }
 
-export function createRouter({ onRoute, beforeLeave }) {
+export function createRouter({ onRoute, beforeLeave, readScroll = () => 0 }) {
   let currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
   let currentRoute = matchRoute(currentUrl);
   let navigating = false;
+  // Where each history entry was scrolled, to return there with the back and forward buttons.
+  const positions = new Map();
+  const newKey = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  let currentKey = window.history.state?.key ?? newKey();
+  window.history.replaceState({ key: currentKey }, '');
 
   async function go(targetUrl, { replace = false, skipGuard = false } = {}) {
     const normalized = targetUrl.startsWith('/') ? targetUrl : `/${targetUrl}`;
@@ -142,9 +147,11 @@ export function createRouter({ onRoute, beforeLeave }) {
       if (!allowed) return false;
     }
     if (replace) {
-      window.history.replaceState({}, '', normalized);
+      window.history.replaceState({ key: currentKey }, '', normalized);
     } else if (normalized !== currentUrl) {
-      window.history.pushState({}, '', normalized);
+      positions.set(currentKey, readScroll());
+      currentKey = newKey();
+      window.history.pushState({ key: currentKey }, '', normalized);
     }
     currentUrl = normalized;
     currentRoute = nextRoute;
@@ -161,13 +168,15 @@ export function createRouter({ onRoute, beforeLeave }) {
       if (beforeLeave) {
         const allowed = await beforeLeave(currentRoute, nextRoute);
         if (!allowed) {
-          window.history.pushState({}, '', currentUrl);
+          window.history.pushState({ key: currentKey }, '', currentUrl);
           return;
         }
       }
+      positions.set(currentKey, readScroll());
+      currentKey = window.history.state?.key ?? newKey();
       currentUrl = nextUrl;
       currentRoute = nextRoute;
-      await onRoute(currentRoute);
+      await onRoute(currentRoute, { restoreScroll: positions.get(currentKey) ?? 0 });
     } finally {
       navigating = false;
     }

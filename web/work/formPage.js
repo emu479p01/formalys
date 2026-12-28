@@ -699,13 +699,13 @@ export function mountFormPage(container, context) {
     }
   }
 
+  // Quiet actions first; Save closes the row and Delete stands apart from it.
   const mainActions = [
-    el('button', {
-      type: 'button',
-      className: 'btn btn-primary btn-sm',
-      'data-testid': 'btn-save-record',
-      text: t('ui.common.save'),
-      onClick: () => void saveRecord(),
+    el('a', {
+      href: `/app/${encodeURIComponent(appName)}/form/${encodeURIComponent(formName)}`,
+      className: 'btn btn-quiet btn-sm form-back-link',
+      'data-nav': 'true',
+      text: t('ui.common.back'),
     }),
     ...((form.actions || []).filter((a) => !a.hidden).map((a) => {
       const target = a.target || a.action || '';
@@ -714,16 +714,17 @@ export function mountFormPage(container, context) {
         : `/action/${encodeURIComponent(target)}`;
       return el('a', {
         href,
-        className: 'btn btn-sm',
+        className: 'btn btn-quiet btn-sm',
         'data-nav': 'true',
         text: a.label || target,
       });
     })),
-    el('a', {
-      href: `/app/${encodeURIComponent(appName)}/form/${encodeURIComponent(formName)}`,
-      className: 'btn btn-quiet btn-sm form-back-link',
-      'data-nav': 'true',
-      text: t('ui.common.back'),
+    el('button', {
+      type: 'button',
+      className: 'btn btn-primary btn-sm',
+      'data-testid': 'btn-save-record',
+      text: t('ui.common.save'),
+      onClick: () => void saveRecord(),
     }),
   ];
   const deleteAction = !isNew && table?.allowed?.delete !== false
@@ -748,12 +749,10 @@ export function mountFormPage(container, context) {
         eyebrowEl,
         titleEl,
       ]),
-    ]),
-  );
-  root.appendChild(
-    el('div', { className: 'action-bar', 'data-testid': 'form-action-bar' }, [
-      el('div', { className: 'action-bar-primary' }, mainActions),
-      el('div', { className: 'action-bar-secondary' }, [deleteAction]),
+      el('div', { className: 'action-bar', 'data-testid': 'form-action-bar' }, [
+        el('div', { className: 'action-bar-primary' }, mainActions),
+        el('div', { className: 'action-bar-secondary' }, [deleteAction]),
+      ]),
     ]),
   );
 

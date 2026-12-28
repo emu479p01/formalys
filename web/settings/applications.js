@@ -268,14 +268,14 @@ export function mountApplicationsSection(container, {
       ]));
       bodyHost.appendChild(tables.length
         ? el('div', { className: 'table-scroll' }, [
-            el('table', { className: 'data-table', 'data-testid': 'app-removal-tables' }, [
+            el('table', { className: 'data-table responsive-table', 'data-testid': 'app-removal-tables' }, [
               el('thead', null, el('tr', null, [
                 el('th', { text: t('ui.settings.instance.tableName') }),
                 el('th', { text: t('ui.settings.instance.tableRows') }),
               ])),
               el('tbody', null, tables.map((row) => el('tr', null, [
-                el('td', { className: 'mono', text: row.name }),
-                el('td', { className: 'mono', text: String(row.records ?? 0) }),
+                el('td', { 'data-label': t('ui.settings.instance.tableName'), className: 'mono', text: row.name }),
+                el('td', { 'data-label': t('ui.settings.instance.tableRows'), className: 'mono', text: String(row.records ?? 0) }),
               ]))),
             ]),
           ])
@@ -561,7 +561,7 @@ export function mountApplicationsSection(container, {
             : null,
           models.length > 0
             ? el('div', { className: 'table-scroll' }, [
-                el('table', { className: 'data-table' }, [
+                el('table', { className: 'data-table responsive-table' }, [
                   el('thead', null, el('tr', null, [
                     el('th', { text: t('ui.settings.apps.colModel') }),
                     el('th', { text: t('ui.settings.apps.colLayer') }),
@@ -569,10 +569,10 @@ export function mountApplicationsSection(container, {
                     el('th', { text: t('ui.settings.apps.colLicense') }),
                   ])),
                   el('tbody', null, models.map((m) => el('tr', null, [
-                    el('td', { text: m.name }),
-                    el('td', { text: `${m.layer || '—'} / ${m.source || '—'}` }),
-                    el('td', { className: 'mono', text: m.revision ? String(m.revision).slice(0, 12) : '—' }),
-                    el('td', { text: m.licenseStatus?.status || '—' }),
+                    el('td', { 'data-label': t('ui.settings.apps.colModel'), text: m.name }),
+                    el('td', { 'data-label': t('ui.settings.apps.colLayer'), text: `${m.layer || '—'} / ${m.source || '—'}` }),
+                    el('td', { 'data-label': t('ui.settings.apps.colRevision'), className: 'mono', text: m.revision ? String(m.revision).slice(0, 12) : '—' }),
+                    el('td', { 'data-label': t('ui.settings.apps.colLicense'), text: m.licenseStatus?.status || '—' }),
                   ]))),
                 ]),
               ])
