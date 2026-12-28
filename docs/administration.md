@@ -2,13 +2,14 @@
 
 [Documentation index](README.md)
 
-Who may manage an instance, how to let someone change an app, and how to remove an app.
+Who may manage an instance, how to let someone change an app, how to give a program access to views, and how to remove an app.
 
 ## Contents
 
 - [Primary owner and Master Admins](#primary-owner-and-master-admins)
 - [App Admin](#app-admin)
 - [Invites](#invites)
+- [View tokens](#view-tokens)
 - [Disk space of deleted files](#disk-space-of-deleted-files)
 - [Remove an application](#remove-an-application)
 
@@ -49,6 +50,14 @@ An App Admin can open one application and use all of its data. **Can change the 
 ## Invites
 
 An invite is valid for 7 days. **Cancel invite** in **Settings → Invites** ends a pending one, and its link stops working.
+
+## View tokens
+
+A view token lets another program read views without signing in. Only a Master Admin manages tokens, in **Settings → View Tokens**.
+
+- **Create token:** give it a name, choose up to 100 views and an expiry: 30, 90 (default) or 365 days, a date, or none. The server may ask for your password first. The secret is shown once, so copy it then. The program sends it as `Authorization: Bearer <secret>` to `/api/views/<name>/data`.
+- A token reads with the rights of the account that created it.
+- **Revoke:** the token stops working at once. The list keeps it as revoked.
 
 ## Disk space of deleted files
 

@@ -283,9 +283,11 @@ export function buildBreadcrumbs(route, state) {
       data: 'ui.settings.tabData',
       applications: 'ui.settings.tabApplications',
       instance: 'ui.settings.tabInstance',
+      backups: 'ui.settings.tabBackups',
       updates: 'ui.settings.tabUpdates',
       ai: 'ui.settings.tabAi',
       'ai-data': 'ui.settings.tabAiData',
+      'view-tokens': 'ui.settings.tabViewTokens',
     };
     const key = tabMap[route.params.section];
     if (key) crumbs.push({ label: t(key), href: null });

@@ -1,0 +1,19 @@
+Fonts shipped with Formalys. Both use the SIL Open Font License 1.1 (OFL-*.txt).
+
+Inter 4.1
+  Source: https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip
+  Archive SHA-256: 9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e
+  File used: web/InterVariable.woff2
+  SHA-256: 693b77d4f32ee9b8bfc995589b5fad5e99adf2832738661f5402f9978429a8e3
+  Changed with fontTools 4.69.1: optical size fixed at 14, weights limited to
+  400-700, subset to Latin, Latin Extended-A, common punctuation, currency and arrows.
+  b9acb4b68f6803b1e0c4ef0e64ed352448c940039bb38d0eb13ccf2573947980  inter-4.1-latin.woff2
+
+IBM Plex Sans Thai 1.1.0 (files unchanged, renamed to carry the version)
+  Source: https://github.com/IBM/plex/releases/download/%40ibm/plex-sans-thai%401.1.0/ibm-plex-sans-thai.zip
+  Archive SHA-256: d7203f43c20f9abd40487f845c48db4077d2056ea18632c8959591c6815d7fb9
+  Files used: fonts/complete/woff2/
+  0350508969dad82ffd2b7608d8299454bf19ec54e464a16a66e5a9733e83654d  IBMPlexSansThai-1.1.0-Regular.woff2
+  8249537de3768f46ce7b04e9e832c47f3ffa84900bdac2b18968d431d8814c61  IBMPlexSansThai-1.1.0-Medium.woff2
+  83f9d86c099e0006077854cac1cf6f9d3177fb0c4f356254a7d56d047c097e52  IBMPlexSansThai-1.1.0-SemiBold.woff2
+  c65640f017e19c668aa927ec7e539d4306a8c77fec717ea979b12a1bb1c40121  IBMPlexSansThai-1.1.0-Bold.woff2
