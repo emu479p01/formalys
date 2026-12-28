@@ -21,9 +21,9 @@
 
 1.7.0 keeps schema 11 and adds no tables. Update from 1.6.x in the browser or on the command line; records and settings stay.
 
-- **Printed reports:** text in the header, footer and detail bands now ends at the right page margin. Right-aligned, centred and long text there can move or wrap earlier. Text that starts close to the right margin, such as a page number, can wrap onto a second line, and a low header or footer cuts that line off. Print your important reports once after the update, and move such text to the left if needed.
+- **Printed reports:** text in the header, footer and detail bands now ends at the right page margin. Right-aligned, centred and long text there can move or wrap earlier. Text that starts close to the right margin, such as a page number, can wrap onto a second line, and a low header or footer cuts that line off. Print your important reports once after the update, and move such text to the left if needed. Text that starts at or past the right margin still prints whole from where it starts, so nothing is lost.
 - **Saved filters:** filters saved before 1.7.0 hold only the search and the sort order. Save them again to include the field conditions.
-- **Removing an application:** documents archived before 1.5.0 stay in the archive when their owner cannot be proved. They no longer stop the removal. See [Administration](administration.md).
+- **Removing an application:** documents archived before 1.5.0 stay in the archive when their owner cannot be proved. They no longer stop the removal, unless they belong to another application's table and name a field the removed application added to it. See [Administration](administration.md).
 
 ## Moving to 1.6.0
 
