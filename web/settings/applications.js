@@ -289,6 +289,33 @@ export function mountApplicationsSection(container, {
           ]))),
         ]));
       }
+      const list = (value) => (Array.isArray(value) ? value : []);
+      const counted = (testId, lead, items) => el('div', { 'data-testid': testId }, [
+        el('p', { className: 'card-desc', text: lead }),
+        el('ul', null, items.map(([name, count]) => el('li', null, [
+          el('span', { className: 'mono', text: name }),
+          ` · ${count}`,
+        ]))),
+      ]);
+      const deleted = list(info?.deletedEntities);
+      if (deleted.length) {
+        bodyHost.appendChild(counted(
+          'app-removal-deleted',
+          t('ui.settings.apps.removal.deletedEntities'),
+          deleted.map((d) => [d.entity, t('ui.settings.apps.removal.entityDocuments', { n: d.documents ?? 0 })]),
+        ));
+      }
+      const staying = [
+        ...list(info?.staying?.fields).map((f) => [
+          `${f.table}.${f.field}`, t('ui.settings.apps.removal.fieldRecords', { n: f.records ?? 0 }),
+        ]),
+        ...list(info?.staying?.documents).map((d) => [
+          d.entity, t('ui.settings.apps.removal.entityRecords', { n: d.records ?? 0 }),
+        ]),
+      ];
+      if (staying.length) {
+        bodyHost.appendChild(counted('app-removal-staying', t('ui.settings.apps.removal.staying'), staying));
+      }
       const code = Array.isArray(info?.code) ? info.code : [];
       if (code.length) {
         bodyHost.appendChild(el('div', {
