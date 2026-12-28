@@ -597,6 +597,10 @@ async fn access_session(
                 Sso {
                     caller: caller.as_ref(),
                     session: caller.as_ref().and(incoming.as_deref()),
+                    binding: caller
+                        .as_ref()
+                        .and(incoming.as_deref())
+                        .map(crypto::digest_token),
                     identity: &identity,
                     provider: "access",
                     incoming: incoming.as_deref(),
@@ -656,15 +660,23 @@ async fn oidc_start(
     let config = load_config(&state).await?;
     auth::require_sso(config.oidc_enabled)?;
     let linking = query.link.as_deref() == Some("1");
+    let session = cookie::read_cookie(&headers, cookie::SESSION_COOKIE).map(str::to_string);
+    let session_digest = crypto::digest_token(session.as_deref().unwrap_or_default());
     if linking {
         let Some(caller) = caller.as_ref() else {
             return Err(ApiError::unauthenticated());
         };
         let account_id = caller.account_id;
-        let intent = state
-            .db(move |db| Ok(store::link_intent(db, account_id)?))
+        let digest = session_digest.clone();
+        let allowed = state
+            .db(move |db| {
+                Ok(
+                    store::link_intent(db, account_id)?.as_deref() == Some("oidc")
+                        && store::link_intent_bound(db, account_id, &digest)?,
+                )
+            })
             .await?;
-        if intent.as_deref() != Some("oidc") {
+        if !allowed {
             return Err(ApiError::new(
                 StatusCode::FORBIDDEN,
                 "reauth_required",
@@ -707,7 +719,6 @@ async fn oidc_start(
     let stored_state = state_token.clone();
     let purpose = if linking { "link" } else { "login" };
     let account_id = caller.as_ref().map(|c| c.account_id);
-    let session = cookie::read_cookie(&headers, cookie::SESSION_COOKIE).map(str::to_string);
     let state_dir = state.instance.state_dir.clone();
     state
         .db(move |db| {
@@ -731,7 +742,8 @@ async fn oidc_start(
             recheck::provider_unchanged(&tx, &config, "oidc")?;
             if linking
                 && let Some(account_id) = account_id
-                && store::link_intent(&tx, account_id)?.as_deref() != Some("oidc")
+                && (store::link_intent(&tx, account_id)?.as_deref() != Some("oidc")
+                    || !store::link_intent_bound(&tx, account_id, &session_digest)?)
             {
                 return Err(ApiError::unauthenticated());
             }
@@ -739,6 +751,12 @@ async fn oidc_start(
                 "INSERT INTO FW_OidcLogin(state, nonce, verifier, expires_at, purpose, account_id) VALUES(?,?,?,?,?,?)",
                 params![stored_state, nonce, verifier, expires, purpose, account_id],
             )?;
+            if linking {
+                tx.execute(
+                    "INSERT INTO FW_OidcLinkBinding(state, session_digest) VALUES(?, ?)",
+                    params![stored_state, session_digest],
+                )?;
+            }
             tx.commit()?;
             Ok(())
         })
@@ -798,6 +816,14 @@ async fn oidc_sign_in(
             let state_q = state_q.clone();
             move |db| {
                 let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                // Read first: deleting the login takes its binding along.
+                let bound: Option<Vec<u8>> = tx
+                    .query_row(
+                        "SELECT session_digest FROM FW_OidcLinkBinding WHERE state=?",
+                        [&state_q],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
                 let row: Option<(String, String, i64, String, Option<i64>)> = tx
                     .query_row(
                         "DELETE FROM FW_OidcLogin WHERE state=? RETURNING nonce, verifier, expires_at, purpose, account_id",
@@ -806,11 +832,11 @@ async fn oidc_sign_in(
                     )
                     .optional()?;
                 tx.commit()?;
-                Ok(row)
+                Ok(row.map(|row| (row, bound)))
             }
         })
         .await?;
-    let Some((nonce, verifier, expires, purpose, account_id)) = stored else {
+    let Some(((nonce, verifier, expires, purpose, account_id), bound)) = stored else {
         return Err(ApiError::unauthenticated());
     };
     if expires <= crypto::now() {
@@ -884,9 +910,10 @@ async fn oidc_sign_in(
                 &started,
                 Sso {
                     caller: caller.as_ref(),
-                    // The callback carries no session cookie; the link intent
-                    // ends with every sign-out.
+                    // The callback carries no session cookie: the session that
+                    // started the round trip stands for it.
                     session: None,
+                    binding: bound,
                     identity: &access_identity,
                     provider: "oidc",
                     incoming: incoming.as_deref(),
@@ -912,6 +939,8 @@ async fn oidc_sign_in(
 struct Sso<'a> {
     caller: Option<&'a Caller>,
     session: Option<&'a str>,
+    /// Digest of the session that asks to link.
+    binding: Option<Vec<u8>>,
     identity: &'a AccessIdentity,
     provider: &'a str,
     incoming: Option<&'a str>,
@@ -927,6 +956,7 @@ fn bind_sso(
     let Sso {
         caller,
         session,
+        binding,
         identity,
         provider,
         incoming,
@@ -957,7 +987,11 @@ fn bind_sso(
             tx.commit()?;
             return Err(ApiError::unauthenticated());
         };
-        if intent.as_deref() != Some(provider) {
+        let confirmed = match binding {
+            Some(digest) => store::link_intent_bound(&tx, caller.account_id, &digest)?,
+            None => false,
+        };
+        if intent.as_deref() != Some(provider) || !confirmed {
             store::audit(
                 &tx,
                 Some(caller.account_id),
@@ -2332,6 +2366,7 @@ async fn start_link(
                  ON CONFLICT(account_id) DO UPDATE SET provider=excluded.provider, expires_at=excluded.expires_at",
                 params![account_id, provider, crypto::now() + crypto::LINK_INTENT_SECS],
             )?;
+            store::bind_link_intent(&tx, account_id, &session)?;
             store::audit(&tx, Some(account_id), "sso.link.start", "success", Some(source.as_str()));
             tx.commit()?;
             Ok(())

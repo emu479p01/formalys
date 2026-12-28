@@ -778,6 +778,32 @@ pub fn clear_all_pending_auth(db: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Ties the account's link intent to the session that confirmed it with the password.
+pub fn bind_link_intent(db: &Connection, account_id: i64, session: &str) -> rusqlite::Result<()> {
+    db.execute(
+        "INSERT INTO FW_LinkBinding(account_id, session_digest) VALUES(?1, ?2)
+         ON CONFLICT(account_id) DO UPDATE SET session_digest=excluded.session_digest",
+        params![account_id, digest_token(session)],
+    )?;
+    Ok(())
+}
+
+/// Whether the session with this digest is the one that confirmed the account's link
+/// intent, and is still signed in. An intent without a binding matches nothing.
+pub fn link_intent_bound(
+    db: &Connection,
+    account_id: i64,
+    session_digest: &[u8],
+) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM FW_LinkBinding b
+                       JOIN FW_Session s ON s.token_hash=b.session_digest AND s.account_id=b.account_id
+                       WHERE b.account_id=?1 AND b.session_digest=?2 AND s.expires_at>?3)",
+        params![account_id, session_digest, now()],
+        |r| r.get(0),
+    )
+}
+
 pub fn link_intent(db: &Connection, account_id: i64) -> rusqlite::Result<Option<String>> {
     let now = now();
     db.query_row(
