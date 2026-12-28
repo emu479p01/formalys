@@ -216,6 +216,23 @@ pub fn validate_artifact(value: &Value) -> Vec<SchemaDiagnostic> {
                     message: "multiline is supported only on string fields".into(),
                 });
             }
+            if let Some(decimals) = field.get("decimals") {
+                // The schema lets 2.0 pass as an integer; the metadata takes whole numbers only.
+                let message = if field_type != "real" {
+                    Some("decimals is supported only on real fields")
+                } else if !decimals.is_u64() {
+                    Some("decimals must be a whole number")
+                } else {
+                    None
+                };
+                if let Some(message) = message {
+                    issues.push(SchemaDiagnostic {
+                        path: format!("/fields/{index}/decimals"),
+                        code: "field_rules".into(),
+                        message: message.into(),
+                    });
+                }
+            }
             if field.get("encrypted") == Some(&Value::Bool(true)) && field_type != "string" {
                 issues.push(SchemaDiagnostic {
                     path: format!("/fields/{index}/encrypted"),

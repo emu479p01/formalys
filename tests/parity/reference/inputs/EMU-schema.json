@@ -261,6 +261,11 @@
                 "multiline": {
                   "type": "boolean"
                 },
+                "decimals": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 30
+                },
                 "encrypted": {
                   "type": "boolean"
                 },
@@ -2138,6 +2143,11 @@
                 "multiline": {
                   "type": "boolean"
                 },
+                "decimals": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 30
+                },
                 "encrypted": {
                   "type": "boolean"
                 },
@@ -2384,6 +2394,11 @@
                 },
                 "multiline": {
                   "type": "boolean"
+                },
+                "decimals": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 30
                 },
                 "encrypted": {
                   "type": "boolean"
@@ -6998,6 +7013,11 @@
                               "multiline": {
                                 "type": "boolean"
                               },
+                              "decimals": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 30
+                              },
                               "encrypted": {
                                 "type": "boolean"
                               },
@@ -8875,6 +8895,11 @@
                               "multiline": {
                                 "type": "boolean"
                               },
+                              "decimals": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 30
+                              },
                               "encrypted": {
                                 "type": "boolean"
                               },
@@ -9121,6 +9146,11 @@
                               },
                               "multiline": {
                                 "type": "boolean"
+                              },
+                              "decimals": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 30
                               },
                               "encrypted": {
                                 "type": "boolean"
