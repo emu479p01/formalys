@@ -148,7 +148,7 @@ def create_and_revoke(page, origin, server, label, name, aged=False):
     check(status == 401, f"{label}: a revoked token still answers {status}")
 
 
-def leaving_closes_the_secret(page, origin):
+def leaving_asks_about_the_secret(page, origin):
     step("back button with the secret open")
     visit(page, origin, "/settings/users", "btn-new-user")
     page.click(tid("settings-nav-view-tokens"))
@@ -159,6 +159,12 @@ def leaving_closes_the_secret(page, origin):
     page.wait_for_selector(tid("token-secret"))
     secret = page.input_value(tid("token-secret"))
     page.go_back()
+    page.wait_for_selector(tid("token-discard-confirm"))
+    page.click(tid("btn-token-discard-back"))
+    check(page.input_value(tid("token-secret")) == secret, "secret lost after staying")
+    check(page.url.endswith(SECTION), f"left the section: {page.url}")
+    page.go_back()
+    page.click(tid("btn-token-discard"))
     page.wait_for_selector(tid("btn-new-user"))
     check(page.locator(tid("token-secret")).count() == 0, "the secret stays after leaving the page")
     check(secret not in page.content(), "the secret is in the page after leaving")
@@ -207,7 +213,7 @@ def main():
 
         create_and_revoke(page, origin, server, "1440", "Desktop feed", aged=True)
         fonts_load(page)
-        leaving_closes_the_secret(page, origin)
+        leaving_asks_about_the_secret(page, origin)
         page.set_viewport_size(PHONE)
         create_and_revoke(page, origin, server, "390", "Phone feed")
         page.set_viewport_size(DESKTOP)

@@ -6,9 +6,10 @@
  */
 
 import { el, clearNode, renderBanner, confirmDialog, openModal, announce, actionBar, sectionIntro } from '../core/dom.js';
-import { t } from '../core/i18n.js';
+import { t, getLocale } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 import { runWithReauth } from './reauth.js';
+import { formatDateLocale } from '../work/format.js';
 
 const MAX_VIEWS = 100;
 const DAY_MS = 86400000;
@@ -52,7 +53,7 @@ export function expiryValue(choice, dateText, now = Date.now()) {
 
 function formatDate(iso, emptyKey) {
   const time = Date.parse(iso ?? '');
-  return Number.isNaN(time) ? t(emptyKey) : new Date(time).toLocaleString();
+  return Number.isNaN(time) ? t(emptyKey) : formatDateLocale(iso, getLocale(), true);
 }
 
 const errorText = (err) => (err instanceof ApiError ? err.message : String(err));
@@ -70,6 +71,11 @@ export function mountViewTokensSection(container, { state, notify }) {
   let cancelled = false;
   let listRequest = 0;
   let revoking = false;
+  let creating = false;
+  // While a secret is on screen: asks before the page may go. Resolves to the answer.
+  let secretLeave = null;
+  // Ends a password prompt that belongs to this section.
+  const left = new AbortController();
   const dialogs = new Set();
   const email = state.user.email || '';
   const views = Array.isArray(state.meta?.views) ? state.meta.views : [];
@@ -173,7 +179,11 @@ export function mountViewTokensSection(container, { state, notify }) {
       });
       if (!ok || cancelled) return;
       setNotice('info', '');
-      await runWithReauth(email, () => api.post(`${URL_TOKENS}/${encodeURIComponent(token.id)}/revoke`, {}));
+      await runWithReauth(
+        email,
+        () => api.post(`${URL_TOKENS}/${encodeURIComponent(token.id)}/revoke`, {}),
+        { signal: left.signal },
+      );
       if (cancelled) return;
       notify?.('success', t('ui.settings.viewTokens.revokedDone', { name: token.name }));
       await load();
@@ -191,7 +201,6 @@ export function mountViewTokensSection(container, { state, notify }) {
   }
 
   function openCreate() {
-    let busy = false;
     const chosen = new Set();
     const errHost = el('div', { 'data-testid': 'token-create-error' });
     const nameInput = el('input', {
@@ -273,14 +282,14 @@ export function mountViewTokensSection(container, { state, notify }) {
     const cancel = button('ui.common.cancel', 'btn-token-cancel', () => close('cancel'));
 
     async function send() {
-      if (busy) return;
+      if (creating) return;
       clearNode(errHost);
       const expiresAt = expiryValue(expiry.value, dateInput.value);
       if (expiresAt === undefined) {
         fail(t('ui.settings.viewTokens.dateInvalid'));
         return;
       }
-      busy = true;
+      creating = true;
       submit.disabled = true;
       cancel.disabled = true;
       const body = { name: nameInput.value, views: [...chosen], expiresAt };
@@ -289,9 +298,9 @@ export function mountViewTokensSection(container, { state, notify }) {
           // A secret nobody can see is of no use: send nothing once the page is left.
           if (cancelled) throw new ApiError(0, 'aborted', t('ui.api.aborted'));
           return api.post(URL_TOKENS, body);
-        });
+        }, { signal: left.signal });
         if (cancelled) return;
-        busy = false;
+        creating = false;
         close('done');
         setNotice('info', '');
         showSecret(res);
@@ -300,7 +309,7 @@ export function mountViewTokensSection(container, { state, notify }) {
         if (cancelled) return;
         fail(errorText(err));
       } finally {
-        busy = false;
+        creating = false;
         submit.disabled = false;
         cancel.disabled = false;
       }
@@ -309,7 +318,7 @@ export function mountViewTokensSection(container, { state, notify }) {
     close = dialog({
       title: t('ui.settings.viewTokens.createTitle'),
       // Kept open while the request runs, so the secret has somewhere to appear.
-      canClose: () => !busy,
+      canClose: () => !creating,
       body: el('div', { className: 'form-stack' }, [
         el('p', { className: 'card-desc', text: t('ui.settings.viewTokens.rights') }),
         errHost,
@@ -366,29 +375,44 @@ export function mountViewTokensSection(container, { state, notify }) {
       }
     }
 
+    let asked = null;
+    /** Asks whether to give up the secret; true once it is closed. One question at a time. */
     function askDiscard() {
-      let back = () => {};
-      back = dialog({
-        title: t('ui.settings.viewTokens.discardTitle'),
-        body: el('p', { className: 'card-desc', 'data-testid': 'token-discard-confirm', text: t('ui.settings.viewTokens.discardMessage') }),
-        footer: [
-          button('ui.settings.viewTokens.discardBack', 'btn-token-discard-back', () => back('cancel')),
-          button('ui.settings.viewTokens.discardConfirm', 'btn-token-discard', () => {
-            back('confirm');
-            close('discard');
-          }, 'btn btn-danger'),
-        ],
+      asked ??= new Promise((resolve) => {
+        let discard = false;
+        let back = () => {};
+        back = dialog({
+          title: t('ui.settings.viewTokens.discardTitle'),
+          body: el('p', { className: 'card-desc', 'data-testid': 'token-discard-confirm', text: t('ui.settings.viewTokens.discardMessage') }),
+          footer: [
+            button('ui.settings.viewTokens.discardBack', 'btn-token-discard-back', () => back('cancel')),
+            button('ui.settings.viewTokens.discardConfirm', 'btn-token-discard', () => {
+              discard = true;
+              back('confirm');
+              close('discard');
+            }, 'btn btn-danger'),
+          ],
+          onClose: () => {
+            asked = null;
+            resolve(discard);
+          },
+        });
       });
+      return asked;
     }
+    secretLeave = () => copied || askDiscard();
 
     close = dialog({
       title: t('ui.settings.viewTokens.secretTitle', { name: res?.name ?? '' }),
       canClose: (reason) => {
         if (copied || reason === 'discard') return true;
-        askDiscard();
+        void askDiscard();
         return false;
       },
-      onClose: () => { field.value = ''; },
+      onClose: () => {
+        field.value = '';
+        secretLeave = null;
+      },
       body: el('div', { className: 'form-stack' }, [
         renderBanner({ type: 'warning', text: t('ui.settings.viewTokens.secretOnce') }),
         el('div', { className: 'field' }, [
@@ -413,8 +437,15 @@ export function mountViewTokensSection(container, { state, notify }) {
   ]));
   void load();
 
-  return () => {
+  const cleanup = () => {
     cancelled = true;
+    left.abort();
     for (const close of [...dialogs]) close('leave');
   };
+  // The shell asks this before going to another page; signing out does not.
+  cleanup.canLeave = async () => {
+    if (creating) return false;
+    return secretLeave ? secretLeave() : true;
+  };
+  return cleanup;
 }
