@@ -97,6 +97,7 @@ export function mountApplicationsSection(container, {
   const account = accountIdentityKey(state.user);
 
   const removeButtons = [];
+  let shownStage = null;
   const mine = () => (removal && removal.account === account ? removal : null);
   const running = () => Boolean(removal && !removal.outcome);
 
@@ -156,14 +157,19 @@ export function mountApplicationsSection(container, {
         },
       }));
     }
-    removalHost.appendChild(el('div', {
+    removalHost.appendChild(el('section', { className: 'card' }, el('div', {
       className: `banner banner-${type}`,
       role: type === 'error' ? 'alert' : 'status',
       'data-testid': `app-removal-${outcome ? outcome.kind : 'running'}`,
     }, [
       el('div', { className: 'banner-body' }, lines.filter(Boolean).map((text) => el('div', { text }))),
       actions.length ? el('div', { className: 'banner-actions' }, actions) : null,
-    ]));
+    ])));
+    // The button that started it can be far down the page. Scroll to each new stage only once.
+    if (shownStage !== (outcome?.kind ?? 'running')) {
+      shownStage = outcome?.kind ?? 'running';
+      removalHost.scrollIntoView?.({ block: 'center' });
+    }
     announce(lines.filter(Boolean).join(' '));
   }
 

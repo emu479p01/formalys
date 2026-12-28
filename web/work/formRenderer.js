@@ -238,7 +238,8 @@ function renderLookupControl({
   });
   searchInput.addEventListener('blur', () => {
     setTimeout(() => {
-      if (wrap.isConnected) closeResults();
+      // Focus may be back already, with a new search on its way.
+      if (wrap.isConnected && document.activeElement !== searchInput) closeResults();
     }, 150);
   });
 

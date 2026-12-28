@@ -95,6 +95,18 @@ test('an answer that arrives after Escape does not open the list again', async (
   assert.equal(list.hidden, true);
 });
 
+test('leaving and coming straight back keeps the search that is on its way', async () => {
+  let answer;
+  const { input, list } = picker({ search: () => new Promise((resolve) => { answer = resolve; }) });
+  input.focus();
+  input.dispatch('blur');
+  input.focus();
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  answer(HITS);
+  await settle();
+  assert.equal(list.hidden, false);
+});
+
 test('Enter in the password dialog signs in once', async () => {
   const sent = [];
   let release;
