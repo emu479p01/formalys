@@ -1732,9 +1732,25 @@ async fn sign_in_policy_is_owner_only_fresh_audited_and_keeps_its_secret() {
     link_provider(&app, &cookie, "oidc").await;
     let (_, _, linked) = oidc_flow(&app, &issuer, Some(&cookie), None).await;
     let sso = linked.cookie().unwrap();
-    let from_sso = put(sso).await;
+    let from_sso = put(sso.clone()).await;
     assert_eq!(from_sso.status, StatusCode::FORBIDDEN);
     assert_eq!(from_sso.json()["code"], "reauth_required");
+
+    // A password reset and a new view token ask for the same.
+    for (path, body) in [
+        (
+            "/api/system/security/users/2/reset-password",
+            json!({"newPassword": "another-password-12"}),
+        ),
+        (
+            "/api/system/view-tokens",
+            json!({"name": "n", "views": ["ERP_View"]}),
+        ),
+    ] {
+        let refused = send(&app, "POST", path, Some(body), Some(&sso), None).await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{path}");
+        assert_eq!(refused.json()["code"], "reauth_required", "{path}");
+    }
 
     let stale = login_owner(&app).await;
     sqlite_exec(&db, "UPDATE FW_Session SET signed_in_at=signed_in_at-3600");

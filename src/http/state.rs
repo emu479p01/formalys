@@ -1,6 +1,7 @@
 //! Shared server state. Areas keep private state in their own module.
 use crate::{
     access::Environment,
+    auth::gate::Gates,
     http::error::{ApiError, ApiResult},
     meta::{MetaStore, store_for},
 };
@@ -25,6 +26,7 @@ pub struct AppState {
     pub instance: Arc<InstanceInfo>,
     pub meta: Arc<MetaStore>,
     writer: Arc<Mutex<Connection>>,
+    pub(crate) gates: Gates,
 }
 
 impl AppState {
@@ -41,6 +43,7 @@ impl AppState {
             instance: Arc::new(instance),
             meta,
             writer: Arc::new(Mutex::new(db)),
+            gates: Gates::default(),
         }
     }
     /// Keeps the writer idle while `work` runs on a thread that may block.

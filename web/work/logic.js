@@ -61,6 +61,55 @@ export function visibleFormGroups(form, table) {
     }));
 }
 
+/**
+ * The columns of a list form, before the person picks among them. A form that names no
+ * list fields and no fields in its groups shows every table field except the system fields.
+ */
+export function listColumns(form, table) {
+  const fields = table?.fields || [];
+  let names = Array.isArray(form?.listFields) && form.listFields.length > 0
+    ? form.listFields
+    : (form?.groups || []).flatMap((g) => g.fields || []).slice(0, 5);
+  if (names.length === 0) {
+    names = fields.filter((f) => !SYSTEM_FIELDS.has(f.name)).map((f) => f.name);
+  }
+  return names
+    .map((fn) => fields.find((f) => f.name === fn))
+    .filter((f) => Boolean(f) && !f.hidden);
+}
+
+/** The query key the report route expects for a declared parameter. */
+export function reportParameterKey(parameter) {
+  return `param.${parameter.field}.${parameter.operator ?? 'eq'}`;
+}
+
+export function isDatetimeParameter(parameter, field) {
+  return field ? field.type === 'datetime' : /^(sys_)?(created|modified)At$/.test(parameter.field);
+}
+
+/**
+ * A local date and time as the UTC text the server stores and compares. `to` includes the
+ * whole minute that was chosen.
+ */
+export function reportDatetimeValue(local, operator) {
+  const time = local ? new Date(local).getTime() : NaN;
+  if (Number.isNaN(time)) return '';
+  return new Date(operator === 'to' ? time + 59_999 : time).toISOString();
+}
+
+/** Query string for the declared report parameters, and the required keys without a value. */
+export function buildReportQuery(parameters, values = {}) {
+  const query = new URLSearchParams();
+  const missing = [];
+  for (const parameter of parameters || []) {
+    const key = reportParameterKey(parameter);
+    const value = String(values[key] ?? '');
+    if (value !== '') query.set(key, value);
+    else if (parameter.required === true && !missing.includes(key)) missing.push(key);
+  }
+  return { query: query.toString(), missing };
+}
+
 export function validateRecord({ table, record, createMode, locale = 'en', t }) {
   const errors = [];
   if (!table) return { errors };

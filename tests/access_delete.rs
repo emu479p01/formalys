@@ -2,7 +2,7 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use formalys::access::Environment;
-use formalys::auth::Caller;
+use formalys::auth::{Caller, crypto, store::SessionVia};
 use formalys::http::{app, state::*};
 use formalys::schema;
 use rusqlite::Connection;
@@ -45,8 +45,9 @@ impl Harness {
             account_id: 1,
             email: "owner@example.test".into(),
             is_owner: true,
-            signed_in_at: 1,
+            signed_in_at: crypto::now(),
         });
+        request.extensions_mut().insert(SessionVia::Password);
         let response = self.app.clone().oneshot(request).await.unwrap();
         let status = response.status();
         let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)

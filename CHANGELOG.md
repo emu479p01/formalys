@@ -10,6 +10,7 @@ Every released version, newest first. Each version links to its release notes.
 
 | Version | Date | Summary |
 |---|---|---|
+| [1.4.1](docs/releases/1.4.1.md) | 2026-12-28 | Sign-in and account security fixes, report parameters, list columns after a move from Emu Framework, and clearer import and restore results. |
 | [1.4.0](docs/releases/1.4.0.md) | 2026-12-26 | AI assistant for searching, summarizing, and proposing confirmed record edits with per-field admin controls; Claude Code app proposals and cached-token accounting. |
 | [1.3.0](docs/releases/1.3.0.md) | 2026-12-25 | Backups and restore in the browser, readable Instance diagnostics, complete format 2 backups with field-key export, and a script fix on Home and Compose. |
 | [1.2.1](docs/releases/1.2.1.md) | 2026-12-24 | The Updates page says why a download failed and how to fix an old Compose image. |

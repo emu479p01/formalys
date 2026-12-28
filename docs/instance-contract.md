@@ -77,7 +77,7 @@ An error response has a stable code and a user-safe error string.
 | GET /api/context | instance, env and origin only |
 | GET /api/health | readiness only |
 | GET /api/setup/status | required, branding.title, signIn {password:true, access:bool, oidc:bool}. `access` is true only when Access is enabled and a valid assertion is present |
-| POST /api/setup/complete | pending setup code, email and password. Consume the code and create the owner atomically. Sign in next |
+| POST /api/setup/complete | pending setup code, email and password. Consume the code and create the owner atomically. Sign in next. 403 `invalid_code` for a wrong code or email, 429 `setup_blocked` for an address with too many wrong attempts, 410 `setup_expired` after 15 minutes |
 | POST /api/login | email and password. Always available in 1.0.0. Rotate the session cookie and return ok |
 | POST /api/auth/access/session | empty JSON object. Access must be enabled. Linked issuer+subject signs in. An unlinked verified identity is told to sign in with a password and link, without revealing whether an account exists |
 | GET /api/auth/oidc/start | OIDC must be enabled. Redirect using state, nonce and PKCE |
@@ -94,6 +94,8 @@ An error response has a stable code and a user-safe error string.
 | DELETE /api/account/identities/:id | unlink own identity |
 | POST /api/system/security/users/:id/allow-sso-link | Master Admin. One-time permission with expected SSO email, 7 days |
 | DELETE /api/system/security/users/:id/identities/:identityId | Master Admin unlinks one identity |
+| POST /api/system/security/users/:id/reset-password | Master Admin, fresh password sign-in. `{newPassword}`. Ends that account's sessions. 409 `owner_password` for the Master Admin's own account, which uses change-password |
+| POST /api/system/view-tokens | Master Admin, fresh password sign-in. Creates a view token and shows it once. Listing and revoking need no fresh sign-in |
 | GET /api/system/info | Master Admin, `no-store`. Server version, `backupSchemaVersion`, `startedAt`, `uptimeSeconds`, `deployment`, `os`, `arch`, `cpus`, `memory`, `sqliteVersion` and `timezone` |
 | GET /api/system/database/diagnostics | Master Admin, `no-store`. Read-only `quick_check` and foreign key check table by table, journal mode, sizes and 20 largest tables. No statement runs longer than 1.5 s; a table that needs longer is listed in `notChecked` (its `rows` may be null). Runs one at a time off async threads, 409 `busy` if already running, if the database is locked, or past 60 s |
 | GET /api/system/backups | Master Admin, `no-store`. Backup list (newest first, with `readable`, format, key and instance flags, `lastVerified`), active `job`, `filesystem`, `estimateBytes`, and `restore` availability |
@@ -120,6 +122,17 @@ password from an address that has not failed. The client address is the TCP
 peer, unless a trusted proxy is configured (see "Behind a proxy"). IPv4-mapped
 IPv6 addresses count as IPv4, and an IPv6 address counts by its /64, in every
 limit, including the database lock keys.
+
+Password checks take turns. For one email and client address, one sign-in is
+checked at a time, so requests sent together cannot pass the lock. Confirming
+the current password (change password, link an identity) takes turns the same
+way for one account and session. Up to 16 requests may hold or wait for one
+turn; more are answered `busy`. Other emails, addresses and sessions do not
+wait.
+
+Wrong setup codes are counted per client address. After 10, that address is
+refused for 15 minutes with `setup_blocked`; other addresses may still finish
+setup. A new setup code starts every address again.
 
 Password hashing is bounded. A locked or delayed source is refused without
 hashing. One source (an IPv4 address or an IPv6 /64) may have 16 hashes running

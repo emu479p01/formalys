@@ -3,6 +3,7 @@ pub mod access;
 pub mod client_address;
 pub mod cookie;
 pub mod crypto;
+pub mod gate;
 pub mod http;
 pub mod jwks;
 pub mod oidc;
@@ -353,6 +354,20 @@ fn reauth_message(caller: &Caller, rule: &str) -> String {
 /// A caller without a session kind is refused, never assumed to be a password.
 pub fn request_via(parts_via: Option<&SessionVia>) -> ApiResult<SessionVia> {
     parts_via.copied().ok_or_else(ApiError::unauthenticated)
+}
+
+/// Reads the session again inside the write that depends on it, so a sign-out
+/// while the request waited still counts. `identify` always adds the binding
+/// next to the caller; only in-process tests send a caller without one.
+pub(crate) fn still_signed_in(
+    db: &rusqlite::Connection,
+    caller: &Caller,
+    session: Option<&SessionBinding>,
+) -> ApiResult<()> {
+    if session.is_some_and(|session| !session.active(db, caller.account_id)) {
+        return Err(ApiError::unauthenticated());
+    }
+    Ok(())
 }
 
 pub fn require_owner(caller: &Caller) -> ApiResult<()> {

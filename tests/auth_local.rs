@@ -162,11 +162,7 @@ async fn setup_code_exhaustion_and_reissue_and_short_password() {
             None,
         )
         .await;
-        assert!(
-            guessed.status == StatusCode::FORBIDDEN || guessed.status == StatusCode::GONE,
-            "{}",
-            guessed.status
-        );
+        assert_eq!(guessed.status, StatusCode::FORBIDDEN);
     }
     let exhausted = send(
         &app,
@@ -177,17 +173,16 @@ async fn setup_code_exhaustion_and_reissue_and_short_password() {
         None,
     )
     .await;
-    assert_eq!(exhausted.status, StatusCode::GONE);
+    assert_eq!(exhausted.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(exhausted.json()["code"], "setup_blocked");
     let exhausted_body = String::from_utf8_lossy(&exhausted.body);
     assert!(
         !exhausted_body.contains("setup-code") && !exhausted_body.contains("instance"),
         "{exhausted_body}"
     );
     let checked = run_cmd(&["check", "--state-dir", dir.path().to_str().unwrap()]).unwrap();
-    assert!(
-        checked.contains("formalys-web instance setup-code --state-dir"),
-        "{checked}"
-    );
+    // The code still works from other addresses, so no reissue is asked for.
+    assert!(!checked.contains("reissue"), "{checked}");
     let reissued = run_cmd(&["setup-code", "--state-dir", dir.path().to_str().unwrap()]).unwrap();
     assert!(!reissued.is_empty());
     let short = send(

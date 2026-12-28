@@ -3,7 +3,7 @@
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
 use formalys::access::Environment;
-use formalys::auth::Caller;
+use formalys::auth::{Caller, crypto, store::SessionVia};
 use formalys::http::{app, state::*};
 use formalys::schema;
 use serde_json::{Value, json};
@@ -16,7 +16,7 @@ pub fn owner() -> Caller {
         account_id: 1,
         email: "owner@example.test".into(),
         is_owner: true,
-        signed_in_at: 1,
+        signed_in_at: crypto::now(),
     }
 }
 
@@ -121,6 +121,7 @@ impl Harness {
             .unwrap();
         if let Some(caller) = caller {
             request.extensions_mut().insert(caller);
+            request.extensions_mut().insert(SessionVia::Password);
         }
         let response = self.app.clone().oneshot(request).await.unwrap();
         let status = response.status();

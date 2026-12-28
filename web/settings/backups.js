@@ -29,8 +29,6 @@ const WARNING_CODES = [
   'sessions_end', 'sso_off', 'password_from_backup', 'owner_setup_pending',
 ];
 const BLOCKING_WARNINGS = ['field_key_mismatch', 'owner_setup_pending'];
-// From these phases on, a lost session is the normal end of a restore.
-const DATABASE_SWAPPED_PHASES = ['trial', 'done'];
 const COUNT_KEYS = ['accounts', 'apps', 'records', 'attachments', 'archived'];
 
 export function formatBytes(bytes) {
@@ -78,21 +76,14 @@ export function isRestoreBlocked(preview) {
 
 /**
  * What the page can say when following a restore is over.
- * `result` is what followUpdateJob resolved to, or `error` what it threw; `phase` is the
- * last phase the runner reported and `lost` whether the last request got no answer.
- * A server that went away and came back without this session runs the restored database:
- * going back keeps the old database, and with it the session.
+ * `result` is what followUpdateJob resolved to, or `error` what it threw; `lost` is whether
+ * the last request got no answer. Only a finished job says how a restore ended. A lost
+ * session or a silent server does not: a failed restore brings the old database back, and
+ * a session can also end on its own.
  */
-export function restoreOutcome({ result, error, phase, lost, job }) {
-  const swapped = DATABASE_SWAPPED_PHASES.includes(phase);
-  if (error) {
-    if (error.status === 401) return { kind: swapped || lost ? 'session_ended' : 'unknown' };
-    return { kind: 'unknown' };
-  }
-  if (result === 'timeout') {
-    if (!lost) return { kind: 'timeout' };
-    return { kind: swapped ? 'session_ended' : 'unknown' };
-  }
+export function restoreOutcome({ result, error, lost, job }) {
+  if (error) return { kind: 'unknown' };
+  if (result === 'timeout') return { kind: lost ? 'unknown' : 'timeout' };
   if (job && !isActiveJob(job)) return { kind: 'ended', job };
   return { kind: 'unknown' };
 }
@@ -253,15 +244,12 @@ export function mountBackupsSection(container, { state, onSignedOut, endingSessi
 
     if (restoreState.outcome) {
       const { kind, job } = restoreState.outcome;
-      if (kind === 'session_ended' || kind === 'unknown') {
-        const known = kind === 'session_ended';
-        const text = t(known
-          ? 'ui.settings.backups.restoreSessionEnded'
-          : 'ui.settings.backups.restoreUnknown');
+      if (kind === 'unknown') {
+        const text = t('ui.settings.backups.restoreUnknown');
         statusHost.appendChild(el('div', {
-          className: `banner banner-${known ? 'success' : 'warning'}`,
+          className: 'banner banner-warning',
           role: 'status',
-          'data-testid': known ? 'backups-restore-ended' : 'backups-restore-unknown',
+          'data-testid': 'backups-restore-unknown',
         }, [
           el('div', { className: 'banner-body', text }),
           el('div', { className: 'banner-actions' }, [signInButton()]),
@@ -647,7 +635,7 @@ export function mountBackupsSection(container, { state, onSignedOut, endingSessi
         setErr(sendError);
         return;
       }
-      restoreState.outcome = restoreOutcome({ ...end, phase, lost, job: restoreState.job });
+      restoreState.outcome = restoreOutcome({ ...end, lost, job: restoreState.job });
       render();
     };
     followUpdateJob({

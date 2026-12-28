@@ -1,7 +1,7 @@
 //! Service tokens for `/api/views/*`. A token carries no rights of its own:
 //! every request reads its creator's rights again.
 use crate::access::{ActorVia, record_audit};
-use crate::auth::Caller;
+use crate::auth::{Caller, SessionBinding};
 use crate::data::DataError;
 use crate::http::error::{ApiError, ApiResult};
 use crate::meta::Registry;
@@ -153,13 +153,15 @@ pub struct NewToken {
 }
 
 /// Returns the only copy of the secret.
-pub fn create(
+pub(crate) fn create(
     db: &mut Connection,
     caller: &Caller,
+    session: Option<&SessionBinding>,
     registry: &Registry,
     request: NewToken,
 ) -> ApiResult<Value> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    crate::auth::still_signed_in(&tx, caller, session)?;
     require_owner(&tx, caller)?;
     let name = request.name.trim();
     if name.is_empty() {

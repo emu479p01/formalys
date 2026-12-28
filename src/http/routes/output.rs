@@ -1,5 +1,6 @@
 //! View, chart, report, view token, validation report and font routes.
-use crate::auth::Caller;
+use crate::auth::store::SessionVia;
+use crate::auth::{self, Caller, SessionBinding, recheck::seam};
 use crate::http::error::{ApiError, ApiResult};
 use crate::http::state::AppState;
 use crate::output::{self, OutputError, Who, fonts, report, token, validation, view};
@@ -224,14 +225,25 @@ async fn list_tokens(State(state): State<AppState>, caller: Caller) -> ApiResult
 async fn create_token(
     State(state): State<AppState>,
     caller: Caller,
+    via: Option<Extension<SessionVia>>,
+    session: Option<Extension<SessionBinding>>,
     Json(request): Json<token::NewToken>,
 ) -> ApiResult<Response> {
+    auth::require_owner(&caller)?;
+    auth::fresh_sign_in(&caller, auth::request_via(via.as_ref().map(|v| &v.0))?)?;
     let directory = state.instance.state_dir.clone();
     let value = state
         .db(move |db| {
             let registry =
                 crate::data::live_registry(&directory, db).map_err(|_| ApiError::internal())?;
-            token::create(db, &caller, &registry, request)
+            seam::run(&directory, "view_token.create", db);
+            token::create(
+                db,
+                &caller,
+                session.as_ref().map(|s| &s.0),
+                &registry,
+                request,
+            )
         })
         .await?;
     Ok((StatusCode::CREATED, Json(value)).into_response())

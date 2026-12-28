@@ -12,7 +12,7 @@
  *  - Preview mode (`preview: true`) rendering non-mutating sample controls
  */
 
-import { el, clearNode } from '../core/dom.js';
+import { el, clearNode, renderBanner } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import {
   ENCRYPTED_FIELD_MASK,
@@ -23,7 +23,7 @@ import {
   parseDecimalLocale,
   parseIntLocale,
 } from './format.js';
-import { isFieldEditable, visibleFormGroups } from './logic.js';
+import { isFieldEditable, listColumns, visibleFormGroups } from './logic.js';
 
 function enumOptionsFor(enums, enumName) {
   const found = (enums || []).find((e) => e && e.name === enumName);
@@ -645,19 +645,16 @@ export function renderListLayout({
     return el('p', { className: 'muted-text', text: t('ui.designer.preview.noTable') });
   }
 
-  const allCols = (Array.isArray(form?.listFields) && form.listFields.length > 0
-    ? form.listFields
-    : (form?.groups || []).flatMap((g) => g.fields || []).slice(0, 5)
-  )
-    .map((fn) => (table.fields || []).find((f) => f.name === fn))
-    .filter((f) => Boolean(f) && !f.hidden);
+  const allCols = listColumns(form, table);
 
   const cols = Array.isArray(visibleFields)
     ? allCols.filter((f) => visibleFields.includes(f.name))
     : allCols;
 
   if (cols.length === 0) {
-    return el('p', { className: 'muted-text', text: t('ui.designer.preview.noFields') });
+    return preview
+      ? el('p', { className: 'muted-text', text: t('ui.designer.preview.noFields') })
+      : renderBanner({ type: 'warning', text: t('ui.work.list.noColumns') });
   }
 
   if (!preview && rows.length === 0 && emptyNode) {

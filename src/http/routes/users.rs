@@ -1,13 +1,14 @@
 //! Dedicated user and security administration. Owner only.
 use crate::access::users::{self, UserError};
 use crate::ai::chat::runs;
-use crate::auth::Caller;
+use crate::auth::store::SessionVia;
+use crate::auth::{self, Caller, SessionBinding, recheck::seam};
 use crate::http::error::{ApiError, ApiResult};
 use crate::http::state::AppState;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
@@ -216,9 +217,12 @@ async fn unlock_user(
 async fn reset_password(
     State(state): State<AppState>,
     caller: Caller,
+    via: Option<Extension<SessionVia>>,
+    session: Option<Extension<SessionBinding>>,
     Path(id): Path<String>,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
+    let state_dir = state.instance.state_dir.clone();
     let password = body
         .get("newPassword")
         .and_then(Value::as_str)
@@ -226,7 +230,10 @@ async fn reset_password(
         .to_string();
     state
         .db(move |db| {
+            seam::run(&state_dir, "users.reset_password", db);
             owner_request(db, &caller, |db| {
+                auth::still_signed_in(db, &caller, session.as_ref().map(|s| &s.0))?;
+                auth::fresh_sign_in(&caller, auth::request_via(via.as_ref().map(|v| &v.0))?)?;
                 let id = parse_user_id(&id)?;
                 users::reset_password(db, id, &password).map_err(map_user)?;
                 audit_owner(db, &caller, "security.users.reset-password")?;

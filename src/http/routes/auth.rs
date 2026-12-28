@@ -5,6 +5,7 @@ use crate::{
         client_address::ClientAddress,
         cookie,
         crypto::{self, HashClient},
+        gate::GateKey,
         oidc,
         recheck::{self, Need},
         store::{self, SessionVia},
@@ -150,6 +151,47 @@ fn busy(_: crypto::CryptoError) -> ApiError {
     )
 }
 
+fn setup_expired() -> ApiError {
+    ApiError::new(
+        StatusCode::GONE,
+        "setup_expired",
+        "The setup code is no longer valid",
+    )
+}
+
+/// Checks a setup attempt and counts a wrong one. The caller runs it in an
+/// immediate transaction and commits before it answers with a refusal.
+fn setup_refusal(
+    tx: &rusqlite::Connection,
+    email: &str,
+    code_hash: &[u8],
+    source: &str,
+) -> ApiResult<Option<ApiError>> {
+    let closed = || ApiError::conflict("setup_closed", "Setup is already complete");
+    let pending = store::pending_setup(tx)?.ok_or_else(closed)?;
+    let setup_hash = pending.setup_hash.ok_or_else(closed)?;
+    let refusal = if pending.expires_at.is_none_or(|t| t <= crypto::now()) {
+        setup_expired()
+    } else if store::setup_blocked(tx, source)? {
+        ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "setup_blocked",
+            "Too many wrong setup attempts from this address. Try again in 15 minutes",
+        )
+    } else if pending.email != email || !crypto::constant_eq(&setup_hash, code_hash) {
+        store::record_setup_failure(tx, source)?;
+        ApiError::new(
+            StatusCode::FORBIDDEN,
+            "invalid_code",
+            "The setup code is not valid",
+        )
+    } else {
+        return Ok(None);
+    };
+    store::audit(tx, None, "setup.complete", "denied", Some(source));
+    Ok(Some(refusal))
+}
+
 async fn setup_complete(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -177,14 +219,8 @@ async fn setup_complete(
             "Setup is already complete",
         ));
     }
-    if pending.failures >= crypto::SETUP_MAX_FAILURES
-        || pending.expires_at.is_none_or(|t| t <= crypto::now())
-    {
-        return Err(ApiError::new(
-            StatusCode::GONE,
-            "setup_expired",
-            "The setup code is no longer valid",
-        ));
+    if pending.expires_at.is_none_or(|t| t <= crypto::now()) {
+        return Err(setup_expired());
     }
     let code_hash = crypto::hash_setup_code(&body.code);
     let audit_source = source.clone();
@@ -194,50 +230,9 @@ async fn setup_complete(
             let code_hash = code_hash.clone();
             move |db| {
                 let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                let Some(pending) = store::pending_setup(&tx)? else {
-                    return Err(ApiError::conflict(
-                        "setup_closed",
-                        "Setup is already complete",
-                    ));
-                };
-                let Some(setup_hash) = pending.setup_hash else {
-                    return Err(ApiError::conflict(
-                        "setup_closed",
-                        "Setup is already complete",
-                    ));
-                };
-                if pending.failures >= crypto::SETUP_MAX_FAILURES
-                    || pending.expires_at.is_none_or(|t| t <= crypto::now())
-                {
-                    store::audit(
-                        &tx,
-                        None,
-                        "setup.complete",
-                        "denied",
-                        Some(audit_source.as_str()),
-                    );
+                if let Some(refusal) = setup_refusal(&tx, &email, &code_hash, &audit_source)? {
                     tx.commit()?;
-                    return Err(ApiError::new(
-                        StatusCode::GONE,
-                        "setup_expired",
-                        "The setup code is no longer valid",
-                    ));
-                }
-                if pending.email != email || !crypto::constant_eq(&setup_hash, &code_hash) {
-                    store::bump_setup_failure(&tx)?;
-                    store::audit(
-                        &tx,
-                        None,
-                        "setup.complete",
-                        "denied",
-                        Some(audit_source.as_str()),
-                    );
-                    tx.commit()?;
-                    return Err(ApiError::new(
-                        StatusCode::FORBIDDEN,
-                        "invalid_code",
-                        "The setup code is not valid",
-                    ));
+                    return Err(refusal);
                 }
                 tx.commit()?;
                 Ok(())
@@ -252,38 +247,9 @@ async fn setup_complete(
     let token = state
         .db(move |db| {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let Some(pending) = store::pending_setup(&tx)? else {
-                return Err(ApiError::conflict(
-                    "setup_closed",
-                    "Setup is already complete",
-                ));
-            };
-            let Some(setup_hash) = pending.setup_hash else {
-                return Err(ApiError::conflict(
-                    "setup_closed",
-                    "Setup is already complete",
-                ));
-            };
-            if pending.failures >= crypto::SETUP_MAX_FAILURES
-                || pending.expires_at.is_none_or(|t| t <= crypto::now())
-            {
-                store::audit(&tx, None, "setup.complete", "denied", Some(source.as_str()));
+            if let Some(refusal) = setup_refusal(&tx, &email, &code_hash, &source)? {
                 tx.commit()?;
-                return Err(ApiError::new(
-                    StatusCode::GONE,
-                    "setup_expired",
-                    "The setup code is no longer valid",
-                ));
-            }
-            if pending.email != email || !crypto::constant_eq(&setup_hash, &code_hash) {
-                store::bump_setup_failure(&tx)?;
-                store::audit(&tx, None, "setup.complete", "denied", Some(source.as_str()));
-                tx.commit()?;
-                return Err(ApiError::new(
-                    StatusCode::FORBIDDEN,
-                    "invalid_code",
-                    "The setup code is not valid",
-                ));
+                return Err(refusal);
             }
             if let Some(old) = incoming.as_deref() {
                 store::delete_session(&tx, old)?;
@@ -299,6 +265,7 @@ async fn setup_complete(
                 [account_id],
             )?;
             tx.execute("DELETE FROM FW_PendingSetup WHERE id=1", [])?;
+            store::clear_setup_failures(&tx)?;
             store::audit(
                 &tx,
                 Some(account_id),
@@ -347,6 +314,15 @@ async fn login(
     if password.is_empty() {
         return Err(ApiError::unauthenticated());
     }
+    // Held until the failure is recorded or the session exists.
+    let _turn = state
+        .gates
+        .enter(GateKey::SignIn {
+            email: email.clone(),
+            source: source.clone(),
+        })
+        .await
+        .map_err(busy)?;
     let lookup = state
         .db({
             let email = email.clone();
@@ -1385,11 +1361,24 @@ async fn change_password(
     let session_key = cookie::read_cookie(&headers, cookie::SESSION_COOKIE)
         .map(store::session_key)
         .unwrap_or_else(|| "none".into());
+    let _turn = state
+        .gates
+        .enter(GateKey::Confirm {
+            account_id,
+            session_key: session_key.clone(),
+        })
+        .await
+        .map_err(busy)?;
     let lookup = state
         .db({
             let session_key = session_key.clone();
+            let session = session.clone();
             move |db| {
                 store::prune_expired(db)?;
+                // A change made while this request waited ends its session.
+                if !session.is_empty() && store::lookup_session(db, &session)?.is_none() {
+                    return Err(ApiError::unauthenticated());
+                }
                 let locked = store::confirm_locked(db, account_id, &session_key)?;
                 let stored = store::credential_hash(db, account_id)?;
                 Ok((locked, stored))
@@ -2013,6 +2002,14 @@ async fn start_link(
     let session_key = cookie::read_cookie(&headers, cookie::SESSION_COOKIE)
         .map(store::session_key)
         .unwrap_or_else(|| "none".into());
+    let _turn = state
+        .gates
+        .enter(GateKey::Confirm {
+            account_id: caller.account_id,
+            session_key: session_key.clone(),
+        })
+        .await
+        .map_err(busy)?;
     let lookup = state
         .db({
             let id = caller.account_id;
