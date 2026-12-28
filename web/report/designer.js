@@ -46,7 +46,8 @@ const BAND_KINDS = [
 const PAGE_SIZES = [...Object.keys(PAGE_POINTS), 'Custom'];
 const FONT_OPTIONS = ['', 'Noto Sans Thai', 'Sarabun', 'Inter', 'Helvetica', 'Times-Roman', 'Courier'];
 const AGG_OPTIONS = ['', 'sum', 'avg', 'count', 'min', 'max'];
-const PARAM_OPERATORS = ['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'contains', 'in', 'from', 'to'];
+// The metadata schema accepts only these for a report parameter.
+const PARAM_OPERATORS = ['eq', 'from', 'to'];
 
 function buildTableFieldOptions(catalog, tableName) {
   const tbl = (catalog?.tables || []).find((x) => x.name === tableName);
