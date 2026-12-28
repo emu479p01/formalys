@@ -197,6 +197,8 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
   let mountGen = 0;
   // Puts the drawer of the page on screen in step with the state, without rendering the page.
   let syncDrawer = () => {};
+  // Draws the menu of the page on screen again, without rendering the page.
+  let redrawSidebar = () => {};
   let identityCheckGen = 0;
   let recheckInFlight = false;
 
@@ -230,6 +232,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
     activeCleanup = null;
     activeAreaHandler = null;
     syncDrawer = () => {};
+    redrawSidebar = () => {};
     // The next page may have no drawer to release the lock.
     document.body.classList.remove('has-drawer');
   }
@@ -613,7 +616,9 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
         )
         .then(async () => {
           await loadNavigationPreferences();
-          renderCurrent();
+          // Rendering the page again would drop what is typed and not saved.
+          if (state.scoped.hasDirty()) redrawSidebar();
+          else renderCurrent();
         })
         .catch(() => {});
     };
@@ -672,12 +677,13 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
       },
     });
 
-    const sidebar = renderSidebar({
+    const drawSidebar = () => renderSidebar({
       state,
       route,
       onItemOpen,
       onToggleFavorite,
     });
+    const sidebar = drawSidebar();
 
     const backdrop = state.mobileDrawerOpen
       ? el('div', {
@@ -870,6 +876,14 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
 
     rootElement.appendChild(shell);
     syncDrawer = syncDrawerAndSidebar;
+    redrawSidebar = () => {
+      const old = rootElement.querySelector('.shell-sidebar');
+      const { scrollTop } = old;
+      const next = drawSidebar();
+      old.replaceWith(next);
+      next.scrollTop = scrollTop;
+      syncDrawerAndSidebar();
+    };
     if (isPhone()) syncDrawer();
     syncAssistantForRoute(route);
   }

@@ -439,6 +439,15 @@ def check_drawer_keeps_edits(page, origin, width, ids):
             toggle.tap()
             page.get_by_test_id("nav-close").tap()
             assert name.input_value() == "Typed and not saved", ("close", window)
+            # Marking a favourite draws the menu again, not the page.
+            toggle.tap()
+            star = page.get_by_test_id("shell-sidebar").locator("button[aria-pressed]").first
+            before = star.get_attribute("aria-pressed")
+            star.tap()
+            expect(star).not_to_have_attribute("aria-pressed", before)
+            assert name.input_value() == "Typed and not saved", ("favourite", window)
+            page.get_by_test_id("nav-close").tap()
+            assert toggle.get_attribute("aria-expanded") == "false" and not body_locks(page)
     page.set_viewport_size(size)
 
 
