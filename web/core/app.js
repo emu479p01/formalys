@@ -711,7 +711,10 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
         ? document.activeElement.getAttribute('data-focus-key') : null;
       old.replaceWith(next);
       if (same) next.querySelector('.nav-panel-scroll').scrollTop = top;
-      if (focused) next.querySelector(`[data-focus-key="${CSS.escape(focused)}"]`)?.focus();
+      // Compared as text: the keys hold characters a selector cannot carry.
+      if (focused) {
+        [...next.querySelectorAll('[data-focus-key]')].find((n) => n.getAttribute('data-focus-key') === focused)?.focus();
+      }
       const shown = navView.app || route.params?.app || null;
       for (const button of rootElement.querySelectorAll('.rail-app')) {
         const on = button.getAttribute('data-app') === shown;

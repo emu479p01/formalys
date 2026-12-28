@@ -690,7 +690,7 @@ a:hover {
   color: var(--sider-text);
 }
 
-.drawer-close {
+.shell-sidebar > .drawer-close {
   display: none;
 }
 
@@ -2153,7 +2153,7 @@ body.has-sheet .shell-main {
     display: flex;
   }
 
-  .drawer-close {
+  .shell-sidebar > .drawer-close {
     display: inline-flex;
     flex: 0 0 auto;
     align-self: flex-end;
@@ -2458,8 +2458,13 @@ body.has-sheet .shell-main {
   white-space: pre-wrap;
 }
 
-/* ---- Phone sheets, and overflow menu (1.7.0) ---- */
+/* ---- Phone sheets and overflow menu (1.7.0) ---- */
 @media (max-width: 640px) {
+  html:has(.has-sheet),
+  html:has(.has-drawer) {
+    overflow: hidden;
+  }
+
   .header-nav-toggle {
     min-width: 44px;
     min-height: 44px;
