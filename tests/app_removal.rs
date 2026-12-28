@@ -954,3 +954,329 @@ fn a_reference_that_is_dropped_with_the_app_is_no_blocker() {
     assert_eq!(plan.fields.len(), 1);
     assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
 }
+
+// ---- Fields and entities deleted before the removal ----
+
+impl World {
+    /// App `base` with a table and one record, and app `shop` that extends it.
+    async fn base_and_shop(&self) {
+        self.ok(
+            "POST",
+            "/api/designer/artifacts",
+            json!({"kind": "app", "name": "base", "label": "base label", "icon": "chart",
+                   "models": [{"name": "Core", "layer": "ISV"}]}),
+        )
+        .await;
+        self.base_table(&["code"]).await;
+        self.ok("POST", "/api/data/BASE_Item", json!({"code": "A"}))
+            .await;
+        self.add_app("shop", &["base"]).await;
+        self.extension("shop", &["keep"]).await;
+    }
+
+    async fn base_table(&self, fields: &[&str]) {
+        let fields: Vec<Value> = fields
+            .iter()
+            .map(|name| json!({"name": name, "type": "string"}))
+            .collect();
+        let mut table = artifact("table", "BASE_Item", "base", json!({"fields": fields}));
+        table["layer"] = json!("ISV");
+        self.put(table).await;
+    }
+
+    /// Writes `app`'s extension of `BASE_Item` with these string fields.
+    async fn extension(&self, app: &str, fields: &[&str]) {
+        let fields: Vec<Value> = fields
+            .iter()
+            .map(|name| json!({"name": name, "type": "string"}))
+            .collect();
+        self.put(artifact(
+            "tableExtension",
+            &format!("{}_Core_BASE_Item_Extension", app.to_uppercase()),
+            app,
+            json!({"table": "BASE_Item", "fields": fields}),
+        ))
+        .await;
+    }
+
+    async fn remove_with_backup(&self, app: &str) {
+        let set = self.backup().await;
+        let reply = self.remove(app, &set, &self.owner).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.json());
+    }
+
+    fn columns(&self, table: &str) -> Vec<String> {
+        let db = self.db();
+        let mut statement = db
+            .prepare("SELECT name FROM pragma_table_info(?1)")
+            .unwrap();
+        statement
+            .query_map([table], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_field_deleted_earlier_goes_with_the_app_and_does_not_come_back() {
+    let w = world("removal-old-field").await;
+    w.base_and_shop().await;
+    w.extension("shop", &["keep", "old"]).await;
+    w.sql("UPDATE BASE_Item SET old='kept value'");
+    w.extension("shop", &["keep"]).await;
+
+    let preview = w.removal("shop").await;
+    assert_eq!(
+        preview["fields"],
+        json!([{"table": "BASE_Item", "field": "keep", "records": 0},
+               {"table": "BASE_Item", "field": "old", "records": 1}])
+    );
+    assert_eq!(preview["staying"], json!({"fields": [], "documents": []}));
+    w.remove_with_backup("shop").await;
+    assert!(!w.columns("BASE_Item").iter().any(|name| name == "old"));
+
+    w.add_app("shop", &["base"]).await;
+    w.extension("shop", &["old"]).await;
+    assert_eq!(
+        w.count("SELECT count(*) FROM BASE_Item WHERE old IS NOT NULL"),
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_field_deleted_earlier_stays_while_an_archived_document_names_it() {
+    let w = world("removal-old-field-archived").await;
+    w.base_and_shop().await;
+    w.entity("BASE_Entity", "base", "BASE_Item").await;
+    w.extension("shop", &["keep", "old"]).await;
+    w.extension("shop", &["keep"]).await;
+    w.archived(
+        1,
+        "BASE_Entity",
+        json!({"table": "BASE_Item", "header": {"code": "x", "old": "v"}, "lines": []}),
+    );
+
+    let preview = w.removal("shop").await;
+    assert_eq!(preview["blockers"], json!([]), "{preview}");
+    assert_eq!(
+        preview["fields"],
+        json!([{"table": "BASE_Item", "field": "keep", "records": 0}])
+    );
+    assert_eq!(
+        preview["staying"]["fields"],
+        json!([{"table": "BASE_Item", "field": "old", "records": 0}])
+    );
+    w.remove_with_backup("shop").await;
+    assert!(w.columns("BASE_Item").iter().any(|name| name == "old"));
+}
+
+#[tokio::test]
+async fn a_field_name_that_another_app_also_had_stays() {
+    let w = world("removal-shared-field").await;
+    w.base_and_shop().await;
+    w.add_app("other", &["base"]).await;
+    // `note` was the other app's field first, `theirs` only ever theirs.
+    w.extension("other", &["note", "theirs"]).await;
+    w.sql("UPDATE BASE_Item SET note='n', theirs='t'");
+    w.extension("other", &[]).await;
+    w.extension("shop", &["keep", "note"]).await;
+    w.extension("shop", &["keep"]).await;
+    // This app declares `theirs` now, but it holds the other app's values.
+    w.extension("shop", &["keep", "theirs"]).await;
+    assert_eq!(
+        w.removal("shop").await["staying"]["fields"],
+        json!([{"table": "BASE_Item", "field": "note", "records": 1},
+               {"table": "BASE_Item", "field": "theirs", "records": 1}])
+    );
+    w.extension("shop", &["keep"]).await;
+    // `mine` belonged to this app once, but the base table has it now.
+    w.extension("shop", &["keep", "mine"]).await;
+    w.extension("shop", &["keep"]).await;
+    w.base_table(&["code", "mine"]).await;
+
+    let preview = w.removal("shop").await;
+    assert_eq!(
+        preview["fields"],
+        json!([{"table": "BASE_Item", "field": "keep", "records": 0}])
+    );
+    assert_eq!(
+        preview["staying"]["fields"],
+        json!([{"table": "BASE_Item", "field": "note", "records": 1},
+               {"table": "BASE_Item", "field": "theirs", "records": 1}])
+    );
+    w.remove_with_backup("shop").await;
+    let columns = w.columns("BASE_Item");
+    for name in ["code", "note", "theirs", "mine"] {
+        assert!(columns.iter().any(|column| column == name), "{columns:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_column_without_a_provable_owner_stays_and_is_listed() {
+    let w = world("removal-unknown-field").await;
+    w.base_and_shop().await;
+    w.sql("ALTER TABLE BASE_Item ADD COLUMN unknown TEXT; UPDATE BASE_Item SET unknown='u'");
+
+    let preview = w.removal("shop").await;
+    assert_eq!(
+        preview["staying"]["fields"],
+        json!([{"table": "BASE_Item", "field": "unknown", "records": 1}])
+    );
+    w.remove_with_backup("shop").await;
+    assert_eq!(
+        w.count("SELECT count(*) FROM BASE_Item WHERE unknown='u'"),
+        1
+    );
+}
+
+#[tokio::test]
+async fn history_that_cannot_be_read_proves_nothing() {
+    let w = world("removal-lost-history").await;
+    w.base_and_shop().await;
+    w.extension("shop", &["keep", "old"]).await;
+    w.extension("shop", &["keep"]).await;
+    // A change applied for the assistant whose proposal is gone.
+    w.sql(
+        "INSERT INTO FW_ChangeSetAudit(account_id, source, base_revision, next_revision, change_set_json, result_json)
+         VALUES(1, 'ai', 'a', 'b', '{}', '{}')",
+    );
+    let preview = w.removal("shop").await;
+    assert_eq!(
+        preview["staying"]["fields"],
+        json!([{"table": "BASE_Item", "field": "old", "records": 0}])
+    );
+    // With its proposal the change is read again, and the field is proved.
+    w.sql(
+        r#"INSERT INTO FW_AiProposal(account_id, change_set_json, preview_json, status, created_at, result_json)
+           VALUES(1, '{"operations":[]}', '{}', 'approved', 1, '{"revision":"b"}')"#,
+    );
+    let preview = w.removal("shop").await;
+    assert_eq!(preview["staying"]["fields"], json!([]));
+    assert_eq!(preview["fields"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn an_entity_deleted_earlier_goes_with_its_policy_jobs_and_own_documents() {
+    let w = world("removal-old-entity").await;
+    w.base_and_shop().await;
+    w.table("SHOP_Item", "shop").await;
+    // One entity on a table of the app, one on a table of the base app.
+    w.entity("SHOP_Entity", "shop", "SHOP_Item").await;
+    w.entity("SHOP_OnBase", "shop", "BASE_Item").await;
+    w.archived(
+        1,
+        "SHOP_Entity",
+        json!({"table": "SHOP_Item", "header": {"code": "x"}, "lines": []}),
+    );
+    w.archived(
+        2,
+        "SHOP_OnBase",
+        json!({"table": "BASE_Item", "header": {"code": "y"}, "lines": []}),
+    );
+    for (number, name) in [(1, "SHOP_Entity"), (2, "SHOP_OnBase")] {
+        w.sql(&format!(
+            "INSERT INTO FW_ArchivePolicy(entityName, enabled, businessDateField, ageDays, batchSize, includeAttachments, schedule, weekday, timezone, createdAt, createdBy, modifiedAt, modifiedBy)
+             VALUES('{name}', 0, 'code', 1, 1, 1, 'daily', 0, '+00:00', 1, 'o', 1, 'o');
+             INSERT INTO FW_DataJob(jobId, type, entityName, status, requestedBy)
+             VALUES('{number:032}', 'archive', '{name}', 'completed', 'o');"
+        ));
+    }
+    for name in ["SHOP_Entity", "SHOP_OnBase"] {
+        w.ok(
+            "DELETE",
+            &format!("/api/designer/artifacts/dataEntity/{name}"),
+            Value::Null,
+        )
+        .await;
+    }
+    // A document of an entity that no history knows.
+    w.archived(
+        3,
+        "Unknown",
+        json!({"table": "BASE_Item", "header": {"code": "z"}, "lines": []}),
+    );
+
+    let preview = w.removal("shop").await;
+    assert_eq!(preview["blockers"], json!([]), "{preview}");
+    assert_eq!(
+        preview["deletedEntities"],
+        json!([{"entity": "SHOP_Entity", "documents": 1},
+               {"entity": "SHOP_OnBase", "documents": 0}])
+    );
+    assert_eq!(
+        preview["staying"]["documents"],
+        json!([{"entity": "SHOP_OnBase", "records": 1}, {"entity": "Unknown", "records": 1}])
+    );
+    w.remove_with_backup("shop").await;
+    assert_eq!(w.count("SELECT count(*) FROM FW_ArchivePolicy"), 0);
+    assert_eq!(w.count("SELECT count(*) FROM FW_DataJob"), 0);
+    assert_eq!(w.count("SELECT count(*) FROM FW_ArchiveDocument"), 2);
+    let documents = w.dir.path().join("archive/documents");
+    assert!(!documents.join("SHOP_Entity/1.json").exists());
+    assert!(documents.join("SHOP_OnBase/2.json").exists());
+    assert!(documents.join("Unknown/3.json").exists());
+}
+
+#[tokio::test]
+async fn a_mixed_document_of_a_deleted_entity_is_never_deleted() {
+    let w = world("removal-old-mixed").await;
+    w.base_and_shop().await;
+    w.table("SHOP_Item", "shop").await;
+    w.entity("SHOP_Entity", "shop", "SHOP_Item").await;
+    w.archived(
+        1,
+        "SHOP_Entity",
+        json!({"table": "SHOP_Item", "header": {"code": "x"},
+               "lines": [{"table": "BASE_Item", "rows": []}]}),
+    );
+    w.ok(
+        "DELETE",
+        "/api/designer/artifacts/dataEntity/SHOP_Entity",
+        Value::Null,
+    )
+    .await;
+    let blockers = w.blockers("shop").await;
+    assert!(blockers.contains("records of another app"), "{blockers}");
+}
+
+#[tokio::test]
+async fn files_that_a_rollback_needs_stay_when_the_app_goes() {
+    let w = world("removal-rollback").await;
+    w.app_with_record("shop", "SHOP_Item").await;
+    w.entity("SHOP_Entity", "shop", "SHOP_Item").await;
+    let document = |code: &str| json!({"schemaVersion": 1, "entity": "SHOP_Entity", "table": "SHOP_Item", "header": {"code": code}, "lines": []});
+    let jobs = w.dir.path().join("jobs");
+    std::fs::create_dir_all(&jobs).unwrap();
+    let job = |number: u8| {
+        let path = jobs.join(format!("{number:032}.json"));
+        std::fs::write(&path, b"[]").unwrap();
+        w.sql(&format!(
+            "INSERT INTO FW_DataJob(jobId, type, entityName, status, requestedBy, inputPath)
+             VALUES('{number:032}', 'table-import', 'SHOP_Item', 'completed', 'o', '{}')",
+            path.display()
+        ));
+        path
+    };
+    w.archived(1, "SHOP_Entity", document("a"));
+    let needed_job = job(1);
+    // The database as an update saved it.
+    let saved = w.dir.path().join("backups/updates/t1");
+    std::fs::create_dir_all(&saved).unwrap();
+    std::fs::set_permissions(
+        w.dir.path().join("backups"),
+        PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    w.sql(&format!("VACUUM INTO '{}'", saved.join("web.db").display()));
+    w.archived(2, "SHOP_Entity", document("b"));
+    let free_job = job(2);
+
+    let set = w.backup().await;
+    let removed = w.remove("shop", &set, &w.owner).await;
+    assert_eq!(removed.status, StatusCode::OK, "{}", removed.json());
+    assert_eq!(w.count("SELECT count(*) FROM FW_ArchiveDocument"), 0);
+    let documents = w.dir.path().join("archive/documents/SHOP_Entity");
+    assert!(documents.join("1.json").exists() && needed_job.exists());
+    assert!(!documents.join("2.json").exists() && !free_job.exists());
+}

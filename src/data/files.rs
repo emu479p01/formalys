@@ -10,6 +10,7 @@ use super::hooks::{FileRef, FileRefs};
 use super::record::{DataError, Engine};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -331,23 +332,19 @@ pub fn insert_url(
     Ok(())
 }
 
-/// True while any live attachment or archived attachment uses the file.
+/// True while any live attachment or archived attachment uses the file, and when
+/// that cannot be read.
 pub fn blob_referenced(db: &Connection, sha: &str) -> bool {
-    let live: i64 = db
-        .query_row(
-            "SELECT count(*) FROM FW_Attachment WHERE sha256 = ?1",
-            [sha],
-            |row| row.get(0),
-        )
-        .unwrap_or(1);
-    let archived: i64 = db
-        .query_row(
-            "SELECT count(*) FROM FW_ArchiveBlobRef WHERE sha256 = ?1",
-            [sha],
-            |row| row.get(0),
-        )
-        .unwrap_or(0);
-    live > 0 || archived > 0
+    blob_used(db, sha).unwrap_or(true)
+}
+
+fn blob_used(db: &Connection, sha: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM FW_Attachment WHERE sha256 = ?1)
+             OR EXISTS(SELECT 1 FROM FW_ArchiveBlobRef WHERE sha256 = ?1)",
+        [sha],
+        |row| row.get(0),
+    )
 }
 
 /// Removes one attachment row and retires its file when nothing else uses it.
@@ -379,14 +376,28 @@ pub fn remove_row(db: &Connection, attachment_id: &str, now: i64) -> Result<(), 
     Ok(())
 }
 
-/// Deletes files retired before `cutoff`. Returns how many files were removed.
+/// What one batch of [`collect_retired`] did.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Collected {
+    /// Files gone from the disk, and their size.
+    pub removed: usize,
+    pub bytes: u64,
+    /// Retired rows looked at. Zero means nothing is left before the cutoff.
+    pub seen: usize,
+}
+
+/// Deletes files retired before `cutoff`, at most `limit` of them.
 /// A file that a row still uses is never removed, however old its retirement.
+/// A file that cannot be deleted keeps its row and moves just past the cutoff, so it
+/// is tried again later and does not fill the next batch. So does one in `kept`, the
+/// files a database kept for a rollback names.
 pub fn collect_retired(
     db: &Connection,
     root: &Path,
     cutoff: i64,
     limit: i64,
-) -> Result<usize, DataError> {
+    kept: &HashSet<String>,
+) -> Result<Collected, DataError> {
     let mut stmt = db
         .prepare(
             "SELECT sha256 FROM FW_BlobRetired WHERE retiredAt <= ?1 ORDER BY retiredAt LIMIT ?2",
@@ -397,18 +408,52 @@ pub fn collect_retired(
         .map_err(|_| DataError::Internal)?
         .collect::<rusqlite::Result<_>>()
         .map_err(|_| DataError::Internal)?;
-    let mut removed = 0;
+    let mut done = Collected {
+        seen: shas.len(),
+        ..Collected::default()
+    };
+    let forget = |sha: &str| {
+        db.execute("DELETE FROM FW_BlobRetired WHERE sha256 = ?1", [sha])
+            .map_err(|_| DataError::Internal)
+    };
     for sha in shas {
-        db.execute("DELETE FROM FW_BlobRetired WHERE sha256 = ?1", [&sha])
-            .map_err(|_| DataError::Internal)?;
-        if !blob_referenced(db, &sha) {
-            let _ = fs::remove_file(blob_path(root, &sha));
-            db.execute("DELETE FROM FW_Blob WHERE sha256 = ?1", [&sha])
-                .map_err(|_| DataError::Internal)?;
-            removed += 1;
+        if blob_used(db, &sha).map_err(|_| DataError::Internal)? {
+            forget(&sha)?;
+            continue;
         }
+        let path = blob_path(root, &sha);
+        let bytes = fs::symlink_metadata(&path).map_or(0, |meta| meta.len());
+        // Never through a link: the store and the folder of the file must be real ones.
+        let linked = path
+            .ancestors()
+            .skip(1)
+            .take(2)
+            .any(|dir| fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_symlink()));
+        let deleted = if linked || kept.contains(&sha) {
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        } else {
+            fs::remove_file(&path)
+        };
+        match deleted {
+            Ok(()) => {
+                done.removed += 1;
+                done.bytes += bytes;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => done.removed += 1,
+            Err(_) => {
+                db.execute(
+                    "UPDATE FW_BlobRetired SET retiredAt = ?2 WHERE sha256 = ?1",
+                    params![sha, cutoff + 1],
+                )
+                .map_err(|_| DataError::Internal)?;
+                continue;
+            }
+        }
+        forget(&sha)?;
+        db.execute("DELETE FROM FW_Blob WHERE sha256 = ?1", [&sha])
+            .map_err(|_| DataError::Internal)?;
     }
-    Ok(removed)
+    Ok(done)
 }
 
 /// The FileRefs hook of the engine: the attachments a record owns, read from the database.

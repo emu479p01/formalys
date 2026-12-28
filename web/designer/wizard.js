@@ -50,7 +50,7 @@ export function renderAppWizard({ store, state, router, notify, reloadMetadata, 
   };
 
   let errorMsg = '';
-  const root = el('div', { className: 'designer-wizard', 'data-testid': 'designer-wizard' });
+  const root = el('div', { className: 'designer-wizard form-stack', 'data-testid': 'designer-wizard' });
 
   const markDirty = () => {
     const hasInput = Boolean(wizard.appLabel.trim() || wizard.appName.trim() || wizard.entityLabel.trim());
@@ -152,7 +152,11 @@ export function renderAppWizard({ store, state, router, notify, reloadMetadata, 
           el('h1', { className: 'page-title', text: t('ui.designer.wizard.title') }),
           el('p', { className: 'page-subtitle', text: t('ui.designer.wizard.subtitle') }),
         ]),
-        el('div', { className: 'page-actions' }, [
+      ]),
+    );
+    root.appendChild(
+      el('div', { className: 'action-bar' }, [
+        el('div', { className: 'action-bar-primary' }, [
           el('a', {
             href: '/designer',
             className: 'btn btn-sm',

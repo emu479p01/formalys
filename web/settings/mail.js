@@ -7,7 +7,7 @@
  *  - POST /api/system/integrations/smtp/test
  */
 
-import { el, clearNode, renderBanner } from '../core/dom.js';
+import { el, clearNode, renderBanner, actionBar, sectionIntro, panel } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 
@@ -16,6 +16,8 @@ export function mountMailSection(container, { notify }) {
   const statusHost = el('div');
   const formHost = el('div', { className: 'form-stack' });
 
+  const barHost = el('div', { className: 'action-bar-primary' });
+
   const setBanner = (type, text) => {
     clearNode(statusHost);
     if (text) statusHost.appendChild(renderBanner({ type, text }));
@@ -23,6 +25,7 @@ export function mountMailSection(container, { notify }) {
 
   function renderForm(data = {}) {
     clearNode(formHost);
+    clearNode(barHost);
 
     const hostInput = el('input', {
       id: 'mail-host',
@@ -83,6 +86,7 @@ export function mountMailSection(container, { notify }) {
 
     const saveBtn = el('button', {
       type: 'submit',
+      form: 'mail-form',
       className: 'btn btn-primary btn-sm',
       'data-testid': 'mail-save-btn',
       text: t('ui.common.save'),
@@ -109,6 +113,7 @@ export function mountMailSection(container, { notify }) {
     });
 
     const form = el('form', {
+      id: 'mail-form',
       className: 'form-stack',
       novalidate: true,
       onSubmit: async (event) => {
@@ -153,10 +158,10 @@ export function mountMailSection(container, { notify }) {
           el('label', { for: 'mail-port', text: t('ui.settings.mail.portLabel') }),
           portInput,
         ]),
-      ]),
-      el('label', { className: 'checkbox-row', for: 'mail-secure' }, [
-        secureInput,
-        el('span', { text: t('ui.settings.mail.secureLabel') }),
+        el('label', { className: 'checkbox-row', for: 'mail-secure' }, [
+          secureInput,
+          el('span', { text: t('ui.settings.mail.secureLabel') }),
+        ]),
       ]),
       el('div', { className: 'form-grid' }, [
         el('div', { className: 'field' }, [
@@ -178,7 +183,6 @@ export function mountMailSection(container, { notify }) {
           fromNameInput,
         ]),
       ]),
-      el('div', { className: 'row-actions' }, [saveBtn, verifyBtn]),
     ]);
 
     const testToInput = el('input', {
@@ -213,29 +217,27 @@ export function mountMailSection(container, { notify }) {
       },
     });
 
-    formHost.appendChild(
+    barHost.appendChild(saveBtn);
+    barHost.appendChild(verifyBtn);
+    formHost.appendChild(panel(null, [
       el('p', {
         className: 'muted-text',
         text: data.configured ? t('ui.settings.mail.statusConfigured') : t('ui.settings.mail.statusNotConfigured'),
       }),
-    );
-    formHost.appendChild(form);
-    formHost.appendChild(el('hr', { className: 'section-divider' }));
-    formHost.appendChild(
-      el('div', { className: 'form-stack' }, [
-        el('h3', { className: 'review-subheading', text: t('ui.settings.mail.testHeading') }),
-        el('div', { className: 'field' }, [
-          el('label', { for: 'mail-test-to', text: t('ui.settings.mail.testToLabel') }),
-          testToInput,
-        ]),
-        el('div', { className: 'row-actions' }, [testBtn]),
+      form,
+    ]));
+    formHost.appendChild(panel(t('ui.settings.mail.testHeading'), [
+      el('div', { className: 'field' }, [
+        el('label', { for: 'mail-test-to', text: t('ui.settings.mail.testToLabel') }),
+        el('div', { className: 'inline-form' }, [testToInput, testBtn]),
       ]),
-    );
+    ]));
   }
 
   async function load() {
     setBanner('', '');
     clearNode(formHost);
+    clearNode(barHost);
     formHost.appendChild(el('p', { className: 'muted-text', text: t('ui.common.loading') }));
     try {
       const data = await api.get('/api/system/integrations/smtp');
@@ -248,15 +250,13 @@ export function mountMailSection(container, { notify }) {
     }
   }
 
+  const bar = actionBar([barHost], [
+    el('button', { type: 'button', className: 'btn btn-sm', text: t('ui.common.refresh'), onClick: load }),
+  ]);
   container.appendChild(
-    el('section', { className: 'card', 'data-testid': 'settings-mail-card' }, [
-      el('div', { className: 'page-header' }, [
-        el('div', null, [
-          el('h2', { className: 'card-title', text: t('ui.settings.mail.title') }),
-          el('p', { className: 'card-desc', text: t('ui.settings.mail.desc') }),
-        ]),
-        el('button', { type: 'button', className: 'btn btn-sm', text: t('ui.common.refresh'), onClick: load }),
-      ]),
+    el('section', { 'data-testid': 'settings-mail-card' }, [
+      bar,
+      sectionIntro(t('ui.settings.mail.title'), t('ui.settings.mail.desc')),
       statusHost,
       formHost,
     ]),

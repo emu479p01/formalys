@@ -15,7 +15,7 @@
  * Secrets are strictly write-only: never prefilled, never logged, never sent as "".
  */
 
-import { el, clearNode, renderBanner, openModal, confirmDialog } from '../core/dom.js';
+import { el, clearNode, renderBanner, openModal, confirmDialog, actionBar, sectionIntro, panel } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 import { runWithReauth } from './reauth.js';
@@ -464,7 +464,7 @@ export function renderConnectionRow(conn, { isOrg, ownerEmail, cliStatus, state 
 
   const testBtn = el('button', {
     type: 'button',
-    className: 'btn btn-sm',
+    className: 'btn btn-quiet btn-sm btn-xs',
     'data-testid': `ai-conn-test-${conn.id}`,
     text: t('ui.aiSettings.testBtn'),
     onClick: async () => {
@@ -488,7 +488,7 @@ export function renderConnectionRow(conn, { isOrg, ownerEmail, cliStatus, state 
 
   const toggleBtn = el('button', {
     type: 'button',
-    className: 'btn btn-sm',
+    className: 'btn btn-quiet btn-sm btn-xs',
     'data-testid': `ai-conn-toggle-${conn.id}`,
     text: conn.enabled ? t('ui.aiSettings.disableBtn') : t('ui.aiSettings.enableBtn'),
     onClick: async () => {
@@ -528,7 +528,7 @@ export function renderConnectionRow(conn, { isOrg, ownerEmail, cliStatus, state 
 
   const editBtn = el('button', {
     type: 'button',
-    className: 'btn btn-sm',
+    className: 'btn btn-quiet btn-sm btn-xs',
     'data-testid': `ai-conn-edit-${conn.id}`,
     text: t('ui.common.edit'),
     onClick: () => {
@@ -550,7 +550,7 @@ export function renderConnectionRow(conn, { isOrg, ownerEmail, cliStatus, state 
 
   const deleteBtn = el('button', {
     type: 'button',
-    className: 'btn btn-danger btn-sm',
+    className: 'btn btn-danger btn-sm btn-xs btn-split',
     'data-testid': `ai-conn-delete-${conn.id}`,
     text: t('ui.common.delete'),
     onClick: async () => {
@@ -614,7 +614,7 @@ export function renderConnectionRow(conn, { isOrg, ownerEmail, cliStatus, state 
         : null,
     ]),
     el('td', { 'data-label': t('ui.settings.users.colActions') }, [
-      el('div', { className: 'row-actions' }, primaryOnly
+      el('div', { className: 'row-actions row-actions-split' }, primaryOnly
         ? [conn.enabled ? toggleBtn : null]
         : [testBtn, toggleBtn, editBtn, deleteBtn]),
     ]),
@@ -927,55 +927,45 @@ export function mountAiSettingsSection(container, { state, notify }) {
     }
   }
 
+  const addBtn = el('button', {
+    type: 'button',
+    className: 'btn btn-primary btn-sm',
+    'data-testid': 'btn-add-ai-connection',
+    text: t('ui.aiSettings.addBtn'),
+    onClick: () => {
+      openAiConnectionModal({
+        scope: 'organization',
+        ownerEmail,
+        cliStatus,
+        state,
+        isAlive,
+        trackModal,
+        onSaved: async () => {
+          notify?.('success', t('ui.aiSettings.savedNotice'));
+          await load();
+        },
+      });
+    },
+  });
+
   container.appendChild(
-    el('div', { className: 'form-stack', 'data-testid': 'settings-ai-view' }, [
+    el('div', { 'data-testid': 'settings-ai-view' }, [
+      actionBar([addBtn], [
+        el('button', { type: 'button', className: 'btn btn-sm', text: t('ui.common.refresh'), onClick: load }),
+      ]),
       errHost,
-      el('section', { className: 'card form-stack', 'data-testid': 'settings-ai-connections-card' }, [
-        el('div', { className: 'page-header' }, [
-          el('div', null, [
-            el('h2', { className: 'card-title', text: t('ui.aiSettings.title') }),
-            el('p', { className: 'card-desc', text: t('ui.aiSettings.subtitle') }),
-          ]),
-          el('div', { className: 'page-actions' }, [
-            el('button', { type: 'button', className: 'btn btn-sm', text: t('ui.common.refresh'), onClick: load }),
-            el('button', {
-              type: 'button',
-              className: 'btn btn-primary btn-sm',
-              'data-testid': 'btn-add-ai-connection',
-              text: t('ui.aiSettings.addBtn'),
-              onClick: () => {
-                openAiConnectionModal({
-                  scope: 'organization',
-                  ownerEmail,
-                  cliStatus,
-                  state,
-                  isAlive,
-                  trackModal,
-                  onSaved: async () => {
-                    notify?.('success', t('ui.aiSettings.savedNotice'));
-                    await load();
-                  },
-                });
-              },
-            }),
-          ]),
-        ]),
+      el('section', { 'data-testid': 'settings-ai-connections-card' }, [
+        sectionIntro(t('ui.aiSettings.title'), t('ui.aiSettings.subtitle')),
         connHost,
       ]),
-      el('section', { className: 'card form-stack', 'data-testid': 'settings-ai-retention-card' }, [
-        el('h2', { className: 'card-title', text: t('ui.aiSettings.retentionTitle') }),
-        el('p', { className: 'card-desc', text: t('ui.aiSettings.retentionDesc') }),
+      panel(t('ui.aiSettings.retentionTitle'), [
+        el('p', { className: 'muted-text', text: t('ui.aiSettings.retentionDesc') }),
         retentionHost,
-      ]),
-      el('section', { className: 'card form-stack', 'data-testid': 'settings-ai-cli-card' }, [
-        el('div', { className: 'page-header' }, [
-          el('div', null, [
-            el('h2', { className: 'card-title', text: t('ui.aiSettings.cliStatusTitle') }),
-            isPrimaryOwner ? el('p', { className: 'card-desc', text: t('ui.aiSettings.cliStatusDesc') }) : null,
-          ]),
-        ]),
+      ], { 'data-testid': 'settings-ai-retention-card' }),
+      panel(t('ui.aiSettings.cliStatusTitle'), [
+        isPrimaryOwner ? el('p', { className: 'muted-text', text: t('ui.aiSettings.cliStatusDesc') }) : null,
         cliHost,
-      ]),
+      ], { 'data-testid': 'settings-ai-cli-card', className: 'form-stack' }),
     ]),
   );
 

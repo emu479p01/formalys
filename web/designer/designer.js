@@ -1199,9 +1199,17 @@ function renderArtifactEditorView({
             ? el('span', { className: 'tech-sub mono', text: draft.name })
             : null,
         ]),
-        el('div', { className: 'row-actions' }, actions),
       ]),
     );
+    if (actions.length > 0) {
+      const isDelete = (node) => node.getAttribute('data-testid') === 'btn-delete-artifact';
+      root.appendChild(
+        el('div', { className: 'action-bar', 'data-testid': 'editor-action-bar' }, [
+          el('div', { className: 'action-bar-primary' }, actions.filter((node) => !isDelete(node))),
+          el('div', { className: 'action-bar-secondary' }, actions.filter(isDelete)),
+        ]),
+      );
+    }
 
     renderIdentityStrip();
 
@@ -1658,8 +1666,10 @@ function mountDesignerArea(container, context) {
     const toolbar = el('div', { className: 'designer-toolbar', 'data-testid': 'designer-toolbar' }, [
       el('div', { className: 'designer-toolbar-left' }, [
         el('span', { className: 'page-eyebrow', text: t('ui.designer.eyebrow') }),
+        ...toolbarActions.filter((node) => node.getAttribute('data-testid') !== 'toolbar-reload-btn'),
       ]),
-      el('div', { className: 'row-actions' }, toolbarActions),
+      // What only refreshes the view sits at the far end of the bar.
+      el('div', { className: 'row-actions' }, toolbarActions.filter((node) => node.getAttribute('data-testid') === 'toolbar-reload-btn')),
     ]);
 
     wrapper.appendChild(toolbar);

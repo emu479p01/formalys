@@ -11,7 +11,7 @@ pub struct Decimal {
 }
 
 /// Largest number of fraction digits kept.
-const MAX_SCALE: u32 = 30;
+pub const MAX_SCALE: u32 = 30;
 
 impl Decimal {
     pub const ZERO: Self = Self { units: 0, scale: 0 };

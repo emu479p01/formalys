@@ -875,6 +875,14 @@ fn validate_references(
                     format!("{name}.{field_name}: multiline is supported only on string fields"),
                 ));
             }
+            // Also on the merged table: an extension may set it on a field of the base.
+            if field.get("decimals").is_some() && field_type != "real" {
+                errors.push(err(
+                    kind,
+                    name,
+                    format!("{name}.{field_name}: decimals is supported only on real fields"),
+                ));
+            }
             if field_type == "enum" {
                 let enum_name = field.get("enumName").and_then(Value::as_str).unwrap_or("");
                 if !enums.contains(enum_name) {

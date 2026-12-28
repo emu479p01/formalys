@@ -110,7 +110,7 @@
 .report-band.is-selected {
   border-color: var(--primary);
   border-style: solid;
-  background: rgba(55, 48, 163, 0.02);
+  background: rgba(20, 80, 140, 0.02);
 }
 
 .report-band-head {
@@ -173,7 +173,7 @@
 
 .report-element.is-selected {
   border: 2px solid var(--primary);
-  background: rgba(55, 48, 163, 0.08);
+  background: rgba(20, 80, 140, 0.08);
   z-index: 4;
 }
 

@@ -7,7 +7,7 @@
  * Never logs or persists raw tokens.
  */
 
-import { el, clearNode, renderBanner, openModal, confirmDialog } from '../core/dom.js';
+import { el, clearNode, renderBanner, openModal, confirmDialog, actionBar, panel } from '../core/dom.js';
 import { getLocale, t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 import { canAccessAiTools } from '../core/nav.js';
@@ -470,7 +470,7 @@ export function mountAiToolsView(container, { state, notify }) {
         el('td', { 'data-label': t('ui.settings.users.colActions') }, canRevoke
           ? el('button', {
               type: 'button',
-              className: 'btn btn-danger btn-sm',
+              className: 'btn btn-danger btn-sm btn-xs',
               'data-testid': `ai-token-revoke-${tok.id}`,
               text: t('ui.aiTools.revokeBtn'),
               onClick: async () => {
@@ -612,7 +612,7 @@ export function mountAiToolsView(container, { state, notify }) {
 
   const addPersonalBtn = el('button', {
     type: 'button',
-    className: 'btn btn-primary btn-sm',
+    className: 'btn btn-sm',
     'data-testid': 'btn-add-personal-ai-key',
     text: t('ui.aiSettings.addPersonalBtn'),
     onClick: () => {
@@ -638,37 +638,38 @@ export function mountAiToolsView(container, { state, notify }) {
     },
   });
 
-  const root = el('div', { className: 'form-stack', 'data-testid': 'view-ai-tools' }, [
+  const root = el('div', { 'data-testid': 'view-ai-tools' }, [
     el('div', { className: 'page-header' }, [
       el('div', null, [
         el('p', { className: 'page-eyebrow', text: t('ui.nav.myAccount') }),
         el('h1', { className: 'page-title', text: t('ui.aiTools.title') }),
         el('p', { className: 'page-subtitle', text: t('ui.aiTools.subtitle') }),
       ]),
-      el('div', { className: 'page-actions' }, [
-        el('button', {
-          type: 'button',
-          className: 'btn btn-sm',
-          text: t('ui.common.refresh'),
-          onClick: () => { void load(); void loadPersonalConns(); },
-        }),
-        el('button', {
-          type: 'button',
-          className: 'btn btn-primary btn-sm',
-          'data-testid': 'btn-create-ai-token',
-          text: t('ui.aiTools.createBtn'),
-          onClick: openCreateTokenModal,
-        }),
-      ]),
     ]),
-    el('section', { className: 'card form-stack' }, [
+    actionBar([
+      el('button', {
+        type: 'button',
+        className: 'btn btn-primary btn-sm',
+        'data-testid': 'btn-create-ai-token',
+        text: t('ui.aiTools.createBtn'),
+        onClick: openCreateTokenModal,
+      }),
+    ], [
+      el('button', {
+        type: 'button',
+        className: 'btn btn-sm',
+        text: t('ui.common.refresh'),
+        onClick: () => { void load(); void loadPersonalConns(); },
+      }),
+    ]),
+    panel(null, [
       el('div', { className: 'field' }, [
         el('label', { text: t('ui.aiTools.mcpAddressLabel') }),
         el('div', { className: 'row-actions' }, [
           el('code', { className: 'mono', 'data-testid': 'ai-tools-mcp-endpoint', text: mcpUrl }),
           el('button', {
             type: 'button',
-            className: 'btn btn-sm',
+            className: 'btn btn-sm btn-xs',
             text: t('ui.aiTools.copyMcp'),
             onClick: () => { void copyText(mcpUrl, notify); },
           }),
@@ -677,17 +678,11 @@ export function mountAiToolsView(container, { state, notify }) {
       statusHost,
       listHost,
     ]),
-    el('section', { className: 'card form-stack', 'data-testid': 'ai-personal-keys-card' }, [
-      el('div', { className: 'page-header' }, [
-        el('div', null, [
-          el('h2', { className: 'card-title', text: t('ui.aiSettings.personalKeysTitle') }),
-          el('p', { className: 'card-desc', text: t('ui.aiSettings.personalKeysDesc', { max: MAX_PERSONAL_CONNECTIONS }) }),
-        ]),
-        el('div', { className: 'page-actions' }, [addPersonalBtn]),
-      ]),
+    panel(t('ui.aiSettings.personalKeysTitle'), [
+      el('p', { className: 'muted-text', text: t('ui.aiSettings.personalKeysDesc', { max: MAX_PERSONAL_CONNECTIONS }) }),
       personalErrHost,
       personalListHost,
-    ]),
+    ], { 'data-testid': 'ai-personal-keys-card', actions: [addPersonalBtn] }),
   ]);
 
   container.appendChild(root);

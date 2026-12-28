@@ -4,6 +4,7 @@
 
 ## Contents
 
+- [Moving to 1.6.0](#moving-to-160)
 - [Moving to 1.5.0](#moving-to-150)
 - [Moving to 1.4.0](#moving-to-140)
 - [Moving to 1.3.0](#moving-to-130)
@@ -14,6 +15,15 @@
 - [Upgrade to schema 7 (0.17)](#upgrade-to-schema-7-017)
 - [Upgrade to schema 6 (0.13 and 0.14)](#upgrade-to-schema-6-013-and-014)
 - [Upgrade to schema 5 (0.5)](#upgrade-to-schema-5-05)
+
+## Moving to 1.6.0
+
+1.6.0 keeps schema 11 and adds no tables. Update from 1.5.x in the browser or on the command line; records and settings stay.
+
+- **Rollback to 1.5.x:** clear **Decimal places** on every field in the Designer first, and apply the change. 1.5.x does not know this setting and cannot load an app that uses it. An instance that never set it rolls back as usual.
+- **Packages:** 1.5.x also refuses a package with a field that sets **Decimal places**. Update the receiving instance first.
+- **Deleted attachments:** the server now frees the disk space of files that nothing has used for 30 days. The first run is about a minute after the start. See [Disk space of deleted files](administration.md#disk-space-of-deleted-files).
+- **Numbers:** decimal numbers show at least two decimals and thousands separators. Stored values do not change.
 
 ## Moving to 1.5.0
 

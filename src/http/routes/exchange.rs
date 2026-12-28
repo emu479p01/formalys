@@ -2164,10 +2164,12 @@ async fn app_data_delete(
 /// Entities with a run in progress in this process.
 static ARCHIVE_RUNNING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 /// Starts the background work of this process: jobs left running by an earlier
-/// process become failed, then the hourly archive schedule runs. `instance serve`
+/// process become failed, then the hourly archive schedule runs, and unused files are
+/// deleted once a day. `instance serve`
 /// calls this once, before it serves requests. No request starts it, and no
 /// second scheduler process is used. A failure is logged and does not stop the server.
 pub fn start_background(state: &AppState) {
+    super::sweep::start(state);
     let scheduled = state.clone();
     tokio::spawn(async move {
         match scheduled

@@ -186,6 +186,53 @@ export function parseDecimalLocale(input, locale = 'en') {
   return decimalToString(parsed, { trimTrailingZeros: false });
 }
 
+/** The `decimals` of a `real` field's metadata, or null when it names none. */
+export function realDecimals(field) {
+  const d = field?.decimals;
+  return Number.isInteger(d) && d >= 0 && d <= 30 ? d : null;
+}
+
+/** `numerator / denominator` as an integer, rounded half away from zero. Denominator > 0. */
+function divideRounded(numerator, denominator) {
+  const quotient = numerator / denominator;
+  const remainder = numerator % denominator;
+  const half = remainder < 0n ? -remainder : remainder;
+  if (half * 2n < denominator) return quotient;
+  return numerator < 0n ? quotient - 1n : quotient + 1n;
+}
+
+/** True when showing `raw` with `decimals` places leaves out a non-zero digit. */
+export function hidesDigits(raw, decimals) {
+  const dec = parseDecimal(raw);
+  if (!dec || decimals === null || decimals === undefined || dec.scale <= decimals) return false;
+  return dec.value % (10n ** BigInt(dec.scale - decimals)) !== 0n;
+}
+
+/**
+ * How Work shows a `real`: grouped, with exactly `decimals` places when the field names
+ * them, otherwise at least two places and every digit it has.
+ */
+export function formatRealLocale(raw, locale = 'en', decimals = null) {
+  let dec = parseDecimal(raw);
+  if (!dec) return raw === null || raw === undefined ? '' : String(raw);
+  if (decimals === null || decimals === undefined) {
+    return formatDecimalLocale(raw, locale, { minFractionDigits: 2 });
+  }
+  if (dec.scale > decimals) {
+    dec = { value: divideRounded(dec.value, 10n ** BigInt(dec.scale - decimals)), scale: decimals };
+  }
+  const text = decimalToString(dec, { trimTrailingZeros: false, minScale: decimals });
+  return formatDecimalLocale(text, locale, { minFractionDigits: decimals });
+}
+
+/** The exact value in the locale's own form, without grouping: what a focused input holds. */
+export function editRealLocale(raw, locale = 'en') {
+  const dec = parseDecimal(raw);
+  if (!dec) return raw === null || raw === undefined ? '' : String(raw);
+  const { decimal } = localeNumberSymbols(locale);
+  return decimalToString(dec, { trimTrailingZeros: false }).replace('.', decimal);
+}
+
 export function formatIntLocale(raw, locale = 'en') {
   if (raw === null || raw === undefined || raw === '') return '';
   const text = String(raw).trim();
@@ -264,7 +311,7 @@ export function formatFieldValue(field, value, { locale = 'en', enums = [], look
     case 'int':
       return formatIntLocale(value, locale);
     case 'real':
-      return formatDecimalLocale(value, locale);
+      return formatRealLocale(value, locale, realDecimals(field));
     case 'date':
       return formatDateLocale(value, locale, false);
     case 'datetime':
@@ -275,9 +322,10 @@ export function formatFieldValue(field, value, { locale = 'en', enums = [], look
 }
 
 /**
- * Compute exact decimal aggregates for line rows without JS float drift.
+ * Compute exact decimal aggregates for line rows without JS float drift. `fields` is the
+ * line table's metadata: it decides how a total is shown.
  */
-export function computeAggregates(rows, aggregates = [], locale = 'en') {
+export function computeAggregates(rows, aggregates = [], locale = 'en', fields = []) {
   const activeRows = (rows || []).filter((r) => !r._delete);
   return (aggregates || []).map((agg) => {
     const fn = agg.fn || 'count';
@@ -290,13 +338,18 @@ export function computeAggregates(rows, aggregates = [], locale = 'en') {
         formatted: formatIntLocale(activeRows.length, locale),
       };
     }
+    const meta = (fields || []).find((f) => f.name === agg.field);
+    const isInt = meta?.type === 'int';
+    const decimals = realDecimals(meta);
     let sum = '0';
     let count = 0;
+    let scale = 2;
     for (const row of activeRows) {
       const parsed = parseDecimal(row[agg.field]);
       if (parsed) {
         sum = addDecimal(sum, parsed);
         count += 1;
+        scale = Math.max(scale, parsed.scale);
       }
     }
     if (fn === 'sum') {
@@ -305,16 +358,24 @@ export function computeAggregates(rows, aggregates = [], locale = 'en') {
         field: agg.field,
         label: agg.label || null,
         raw: sum,
-        formatted: formatDecimalLocale(sum, locale),
+        formatted: isInt ? formatDecimalLocale(sum, locale) : formatRealLocale(sum, locale, decimals),
       };
     }
-    const avg = count > 0 ? divDecimalByInt(sum, count, 6) : '0';
+    // An average is computed, not stored: round it to the precision of what went in.
+    const places = decimals ?? (isInt ? 2 : scale);
+    const total = parseDecimal(sum);
+    const rounded = count > 0
+      ? decimalToString({
+        value: divideRounded(total.value * (10n ** BigInt(places)), BigInt(count) * (10n ** BigInt(total.scale))),
+        scale: places,
+      }, { trimTrailingZeros: isInt, minScale: isInt ? 0 : places })
+      : '0';
     return {
       fn: 'avg',
       field: agg.field,
       label: agg.label || null,
-      raw: avg,
-      formatted: formatDecimalLocale(avg, locale),
+      raw: count > 0 ? divDecimalByInt(sum, count, 6) : '0',
+      formatted: isInt ? formatDecimalLocale(rounded, locale) : formatRealLocale(rounded, locale, decimals),
     };
   });
 }

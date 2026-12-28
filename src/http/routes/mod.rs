@@ -22,6 +22,7 @@ mod exchange;
 mod integrations;
 mod output;
 mod packages;
+mod sweep;
 mod sysinfo;
 mod system;
 mod ui;
@@ -29,6 +30,7 @@ mod updates;
 mod users;
 
 pub use exchange::{run_scheduled_entity, start_background};
+pub use sweep::sweep_files;
 
 pub fn all(state: AppState) -> Router<AppState> {
     Router::new()

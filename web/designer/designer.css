@@ -10,9 +10,10 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
-  padding: 10px 14px;
+  min-height: var(--action-bar-h);
+  padding: 6px 12px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -21,7 +22,7 @@
 .designer-toolbar-left {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
@@ -39,8 +40,7 @@
 .designer-tree-pane {
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-sm);
+  border-radius: var(--radius);
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -73,10 +73,8 @@
 }
 
 .tree-app-node {
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  padding: 6px;
-  background: var(--surface-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+  padding-bottom: 6px;
 }
 
 .tree-row {
@@ -389,6 +387,87 @@
 .access-summary-card p {
   margin: 0;
   font-size: 13px;
+}
+
+/* Table editor: a dense list of the fields and the properties of the selected one */
+[data-testid="table-fields-editor"] {
+  container-type: inline-size;
+}
+
+.designer-field-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(240px, 300px);
+  gap: 12px;
+  align-items: start;
+}
+
+.designer-field-list {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.designer-field-list .data-table th,
+.designer-field-list .data-table td {
+  vertical-align: middle;
+  padding: 4px 6px;
+}
+
+.designer-field-list tbody tr {
+  cursor: pointer;
+}
+
+.designer-field-list tbody tr:hover {
+  background: var(--row-hover);
+}
+
+.designer-field-list tbody tr.is-selected {
+  background: var(--row-selected);
+}
+
+.designer-field-select {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-height: var(--tap-min);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: var(--lh-tight);
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: break-word;
+}
+
+.designer-field-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-subtle);
+  min-width: 0;
+}
+
+.designer-field-panel .section-mini-title {
+  margin: 0;
+}
+
+.designer-field-props .checkbox-row {
+  min-height: var(--tap-min);
+}
+
+.designer-decimals-example {
+  margin: 0;
+  color: var(--text-secondary);
+}
+
+@container (max-width: 620px) {
+  .designer-field-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 /* Form Editor Split + Live Page Preview (C4 & C7) */
@@ -1052,8 +1131,18 @@
     gap: 6px;
   }
 
+  /* One wrapping row of buttons under the area's name. */
+  .designer-toolbar-left,
   .designer-toolbar .row-actions {
-    gap: 6px;
+    display: contents;
+  }
+
+  .designer-toolbar {
+    justify-content: flex-start;
+  }
+
+  .designer-toolbar .page-eyebrow {
+    flex-basis: 100%;
   }
 
   .designer-toolbar .btn-sm {
