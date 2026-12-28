@@ -17,9 +17,13 @@ import { t } from '../core/i18n.js';
 import {
   ENCRYPTED_FIELD_MASK,
   isEncryptedMask,
-  formatDecimalLocale,
   formatIntLocale,
   formatFieldValue,
+  formatRealLocale,
+  editRealLocale,
+  hidesDigits,
+  parseDecimal,
+  realDecimals,
   parseDecimalLocale,
   parseIntLocale,
 } from './format.js';
@@ -445,28 +449,51 @@ export function renderFieldControl({
 
     case 'real': {
       // Exact decimal text input: NEVER uses <input type="number"> or JS Number/parseFloat.
+      // At rest it shows the formatted value; while focused, the exact one.
+      const decimals = realDecimals(field);
+      let current = value;
+      // A read-only value that hides digits stays focusable, so it can be read.
+      const peek = readOnly && hidesDigits(value, decimals);
+      const syncTitle = () => {
+        if (hidesDigits(current, decimals)) input.setAttribute('title', editRealLocale(current, locale));
+        else input.removeAttribute('title');
+      };
       const input = el('input', {
         id,
         type: 'text',
         inputmode: 'decimal',
         className: invalid ? 'input input-num mono is-invalid' : 'input input-num mono',
-        disabled: readOnly,
-        value: value === null || value === undefined
-          ? ''
-          : (readOnly ? formatDecimalLocale(value, locale) : String(value)),
+        disabled: readOnly && !peek,
+        readonly: peek,
+        value: formatRealLocale(value, locale, decimals),
         'aria-invalid': invalid ? 'true' : null,
         'aria-describedby': describedBy,
         'data-testid': `field-input-${field.name}`,
+        onFocus: () => {
+          if (!parseDecimal(current)) return;
+          const exact = editRealLocale(current, locale);
+          if (input.value === exact) return;
+          input.value = exact;
+          input.select?.();
+        },
+        onBlur: () => {
+          if (!parseDecimal(current)) return;
+          input.value = formatRealLocale(current, locale, decimals);
+          syncTitle();
+        },
         onInput: () => {
           const raw = input.value.trim();
           if (!raw) {
+            current = null;
             onChange?.(null);
             return;
           }
           const canonical = parseDecimalLocale(raw, locale);
-          onChange?.(canonical !== null ? canonical : raw);
+          current = canonical !== null ? canonical : raw;
+          onChange?.(current);
         },
       });
+      syncTitle();
       return input;
     }
 
@@ -803,6 +830,9 @@ export function renderListLayout({
             el('td', {
               className: field.type === 'int' || field.type === 'real' ? 'col-num mono' : null,
               'data-label': defaultLabel(field),
+              title: field.type === 'real' && hidesDigits(row[field.name], realDecimals(field))
+                ? editRealLocale(row[field.name], locale)
+                : null,
               text: display || '—',
             }),
           );

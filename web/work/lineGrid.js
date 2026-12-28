@@ -10,7 +10,7 @@
 
 import { el, clearNode } from '../core/dom.js';
 import { t } from '../core/i18n.js';
-import { computeAggregates, ENCRYPTED_FIELD_MASK, isEncryptedMask } from './format.js';
+import { computeAggregates, editRealLocale, ENCRYPTED_FIELD_MASK, isEncryptedMask } from './format.js';
 import { renderFieldControl } from './formRenderer.js';
 import { isFieldEditable } from './logic.js';
 
@@ -149,7 +149,7 @@ export function createLineGridController({
     clearNode(totalsHost);
     const aggs = lineConfig?.aggregates || [];
     if (aggs.length === 0) return;
-    const computed = computeAggregates(rows, aggs, locale);
+    const computed = computeAggregates(rows, aggs, locale, lineTable?.fields);
     for (const item of computed) {
       const fMeta = item.field ? fields.find((f) => f.name === item.field) : null;
       const fnLabel = item.fn === 'count'
@@ -161,7 +161,11 @@ export function createLineGridController({
       totalsHost.appendChild(
         el('div', { className: 'line-total-chip', 'data-testid': `line-total-${lineConfig.table}-${item.fn}-${item.field || 'all'}` }, [
           el('span', { className: 'line-total-label', text: label }),
-          el('strong', { className: 'line-total-value mono', text: item.formatted }),
+          el('strong', {
+            className: 'line-total-value mono',
+            title: editRealLocale(item.raw, locale),
+            text: item.formatted,
+          }),
         ]),
       );
     }
