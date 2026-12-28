@@ -447,7 +447,7 @@ def check_locks_end(page, origin, width, ids):
     page.goto(f"{origin}/app/shop/form/SHOP_CustomerForm")
     page.get_by_test_id(f"list-row-{ids['C-0001']}").wait_for()
     page.get_by_test_id("nav-toggle").tap()
-    page.get_by_test_id("shell-sidebar").get_by_text("Sales orders").tap()
+    page.get_by_test_id("shell-sidebar").get_by_text("Sales orders").last.tap()
     page.locator(".phone-list > li").first.wait_for()
     assert page.url.endswith("/SHOP_OrderForm") and not body_locks(page), body_locks(page)
     size = page.viewport_size
