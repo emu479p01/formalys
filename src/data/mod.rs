@@ -19,6 +19,7 @@ pub mod record;
 pub mod removal;
 pub mod secrets;
 pub mod stats;
+pub mod sweep;
 pub mod sync;
 pub mod tx;
 pub mod validation;

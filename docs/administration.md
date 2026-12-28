@@ -9,6 +9,7 @@ Who may manage an instance, how to let someone change an app, and how to remove 
 - [Primary owner and Master Admins](#primary-owner-and-master-admins)
 - [App Admin](#app-admin)
 - [Invites](#invites)
+- [Disk space of deleted files](#disk-space-of-deleted-files)
 - [Remove an application](#remove-an-application)
 
 ## Primary owner and Master Admins
@@ -49,11 +50,15 @@ An App Admin can open one application and use all of its data. **Can change the 
 
 An invite is valid for 7 days. **Cancel invite** in **Settings → Invites** ends a pending one, and its link stops working.
 
+## Disk space of deleted files
+
+A file that no record or archived document uses is kept for 30 days, so that an earlier copy of the database can still use it. The server then deletes it. It does this shortly after it starts and once a day, and not while a backup or a restore runs. It also deletes files older than 30 days that the database does not know, for example after the server stopped in the middle of a removal. Files that the database saved before the last update still names are kept, so that a rollback which restores it finds them. Backups keep their own copies.
+
 ## Remove an application
 
 Use **Settings → Applications → Remove…**. It works in DEV, UAT and PROD, one instance at a time. Deleting an app in the Designer works only in DEV and leaves its tables behind.
 
-1. Check the list of tables, records, files and people with access.
+1. Check the list of tables, records, fields, data entities, files and people with access, and what stays.
 2. If something stands in the way, the page lists it and stops:
    - Another application depends on this one or refers to its records.
    - An import or archive run is still working on its data.
@@ -61,9 +66,11 @@ Use **Settings → Applications → Remove…**. It works in DEV, UAT and PROD, 
 3. Type the application name and confirm with your password.
 4. Formalys makes and checks a backup, and then removes the application. If the backup fails, nothing is removed. The backup must be at most 15 minutes old when the removal starts.
 
-**What goes:** the application and its tables, records, history, files, archived documents, access, menus and AI settings. Fields it added to tables of other applications go too, with their values. The audit log stays. Attached files can no longer be opened, but their bytes stay in the server's storage folder for now.
+**What goes:** the application and its tables, records, history, files, archived documents, access, menus and AI settings. Fields it added to tables of other applications go too, with their values, unless another application or the base table once had the same field. The audit log stays. Attached files can no longer be opened. Their disk space is freed later, as described below.
 
-**Not found:** a field or data entity of this application that was already deleted in the Designer earlier. Its old values can come back if you import the same application again.
+**Deleted earlier:** a field of another application's table, or a data entity, that this application added and then deleted in the Designer. It goes too when the stored change history proves that only this application defined it. For a data entity, its archive policy, jobs and archived documents go. A document that holds records of another application is never deleted.
+
+**Stays:** a column or an archived document that no current definition describes and whose owner the history cannot prove. The page lists them with the number of records. This happens when another application or the base table used the same name, when the column was not made through Formalys, when a remaining archived document still names the field, or when a change in the history can no longer be read, for example an assistant change whose proposal was removed. Its values can come back if you import the same application again.
 
 **Not detected for certain:** code in another application that reads the removed tables. The page lists code that mentions them. That code fails when it runs.
 

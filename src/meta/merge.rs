@@ -451,6 +451,7 @@ pub fn apply_extension(base: &mut Value, ext: &Value) -> Result<(), String> {
                     "allowEdit",
                     "allowEditOnCreate",
                     "multiline",
+                    "decimals",
                     "encrypted",
                 ] {
                     if let Some(value) = override_field.get(key) {
