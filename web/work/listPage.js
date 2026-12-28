@@ -12,11 +12,11 @@
  */
 
 import { el, appendChildren, clearNode, renderBanner, openModal, openSheet, isPhone, onPhoneChange } from '../core/dom.js';
-import { recordTitleText } from './format.js';
+import { formatFieldValue, recordTitleText } from './format.js';
 import { t, getLocale } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 import { renderListLayout } from './formRenderer.js';
-import { buildListParams, filterOperatorsForField, listColumns, resolveLookupLabels } from './logic.js';
+import { buildListParams, filterOperatorsForField, listColumns, readSavedQuery, resolveLookupLabels } from './logic.js';
 import { openImportDialog, triggerExport, isPart2FeatureBuilt } from './part2.js';
 import { RECORD_SAVED_EVENT } from './aiAssistant.js';
 
@@ -249,10 +249,14 @@ export function mountListPage(container, context) {
           onClick: () => {
             closeSheet();
             try {
-              const q = typeof sf.query === 'string' ? JSON.parse(sf.query) : (sf.query || {});
-              search = q.search || '';
+              const saved = readSavedQuery(sf.query, table.fields);
+              search = saved.search;
               searchInput.value = search;
-              fieldFilters = Array.isArray(q.fieldFilters) ? q.fieldFilters : [];
+              fieldFilters = saved.fieldFilters;
+              if (saved.sortKey) {
+                sortKey = saved.sortKey;
+                sortDir = saved.sortDir === 'asc' ? 'asc' : 'desc';
+              }
               page = 1;
               void loadRecords();
             } catch {
@@ -264,6 +268,12 @@ export function mountListPage(container, context) {
     }
   }
 
+  // A saved condition holds the stored value only: show a choice by its label.
+  function filterValueText(field, value) {
+    if (field?.type !== 'enum' && field?.type !== 'boolean') return value;
+    return formatFieldValue(field, value, { enums, yesLabel: t('ui.work.yes'), noLabel: t('ui.work.no') });
+  }
+
   function renderActiveFilterChips() {
     if (fieldFilters.length === 0) return null;
     return el('div', { className: 'active-filters-row', 'data-testid': 'active-filter-chips' }, [
@@ -271,7 +281,7 @@ export function mountListPage(container, context) {
         const fMeta = filterableFields.find((f) => f.name === ff.field);
         const label = fMeta?.label || ff.field;
         return el('span', { className: 'badge badge-info filter-chip' }, [
-          `${label} ${t(`ui.work.filterOp.${ff.operator}`)} ${ff.displayValue || ff.value}`,
+          `${label} ${t(`ui.work.filterOp.${ff.operator}`)} ${ff.displayValue || filterValueText(fMeta, ff.value)}`,
           el('button', {
             type: 'button',
             className: 'chip-remove-btn',
@@ -581,7 +591,7 @@ export function mountListPage(container, context) {
             const name = nameInput.value.trim();
             if (!name) return;
             try {
-              const query = buildListParams({ sortKey, sortDir, search });
+              const query = buildListParams({ sortKey, sortDir, search, fieldFilters });
               await api.post(`/api/data/${encodeURIComponent(table.name)}/filters`, { name, query });
               closeModal('saved');
               notify('success', t('ui.work.list.filterSaved'));

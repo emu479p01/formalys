@@ -37,6 +37,9 @@ export const TH_MESSAGES = {
   'ui.common.open': 'เปิด',
   'ui.common.required': 'จำเป็น',
   'ui.common.optional': 'ไม่บังคับ',
+  'ui.common.apply': 'ใช้',
+  'ui.common.remove': 'เอาออก',
+  'ui.common.saving': 'กำลังบันทึก…',
 
   'ui.header.masterAdmin': 'ผู้ดูแลระบบหลัก',
   'ui.header.primaryOwner': 'เจ้าของหลัก',
@@ -387,7 +390,7 @@ export const TH_MESSAGES = {
   'ui.settings.apps.removal.fieldRecords': '{n} ระเบียนที่มีค่า',
   'ui.settings.apps.removal.deletedEntities': 'ชนิดระเบียนที่ลบไปแล้วเหล่านี้จะถูกลบด้วย พร้อมกฎการเก็บถาวรและงานของมัน:',
   'ui.settings.apps.removal.entityDocuments': 'เอกสารเก็บถาวร {n} ฉบับ',
-  'ui.settings.apps.removal.staying': 'รายการเหล่านี้จะยังอยู่ เพราะพิสูจน์เจ้าของไม่ได้ มีแอปอื่นใช้ฟิลด์ชื่อเดียวกัน หรือเอกสารเก็บถาวรยังอ้างถึง',
+  'ui.settings.apps.removal.staying': 'รายการเหล่านี้จะยังอยู่ เพราะพิสูจน์เจ้าของไม่ได้ มีแอปอื่นใช้ฟิลด์ชื่อเดียวกัน หรือเอกสารเก็บถาวรยังอ้างถึง เอกสารเก็บถาวรที่ยังอยู่อาจกู้คืนไม่ได้หลังลบแอป',
   'ui.settings.apps.removal.code': 'โค้ดในแอปอื่นอ้างถึงตารางเหล่านี้และอาจทำงานผิดพลาดหลังจากลบ:',
   'ui.settings.apps.removal.blocked': 'ยังลบแอปพลิเคชันนี้ไม่ได้:',
   'ui.settings.apps.removal.backupFirst': 'ระบบจะสำรองข้อมูลก่อน หากสำรองไม่สำเร็จจะไม่มีการลบใด ๆ',
@@ -924,6 +927,7 @@ export const TH_MESSAGES = {
   // ตัวควบคุม ป้ายชื่อ และตัวเลือกทั้งหมดในตัวออกแบบ
   'ui.designer.editor.icon': 'ไอคอน',
   'ui.designer.editor.titleField': 'ฟิลด์ชื่อหลักของรายการ',
+  'ui.designer.editor.dataSource': 'แหล่งข้อมูล',
   'ui.designer.editor.fields': 'ฟิลด์ข้อมูล',
   'ui.designer.editor.addField': 'เพิ่มฟิลด์',
   'ui.designer.editor.fieldLabel': 'ป้ายชื่อฟิลด์',

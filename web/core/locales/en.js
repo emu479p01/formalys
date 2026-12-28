@@ -37,6 +37,9 @@ export const EN_MESSAGES = {
   'ui.common.open': 'Open',
   'ui.common.required': 'Required',
   'ui.common.optional': 'Optional',
+  'ui.common.apply': 'Apply',
+  'ui.common.remove': 'Remove',
+  'ui.common.saving': 'Saving…',
 
   'ui.header.masterAdmin': 'Master Admin',
   'ui.header.primaryOwner': 'Primary owner',
@@ -387,7 +390,7 @@ export const EN_MESSAGES = {
   'ui.settings.apps.removal.fieldRecords': '{n} records with a value',
   'ui.settings.apps.removal.deletedEntities': 'These deleted record types go too, with their archive rules and jobs:',
   'ui.settings.apps.removal.entityDocuments': '{n} archived documents',
-  'ui.settings.apps.removal.staying': 'These stay: the owner could not be proved, another application had the same field, or an archived document still names them.',
+  'ui.settings.apps.removal.staying': 'These stay: the owner could not be proved, another application had the same field, or an archived document still names them. Archived documents that stay may not be restorable afterwards.',
   'ui.settings.apps.removal.code': 'Code in other applications mentions these tables and may fail afterwards:',
   'ui.settings.apps.removal.blocked': 'This application cannot be removed yet:',
   'ui.settings.apps.removal.backupFirst': 'A backup is made first. Nothing is removed if the backup fails.',
@@ -924,6 +927,7 @@ export const EN_MESSAGES = {
   // Editor controls, field types, and labels (zero hardcoded English!)
   'ui.designer.editor.icon': 'Icon',
   'ui.designer.editor.titleField': 'Record title field',
+  'ui.designer.editor.dataSource': 'Data source',
   'ui.designer.editor.fields': 'Fields',
   'ui.designer.editor.addField': 'Add field',
   'ui.designer.editor.fieldLabel': 'Field label',

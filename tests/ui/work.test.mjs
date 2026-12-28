@@ -30,6 +30,7 @@ import {
   clearDraftRef,
   filterOperatorsForField,
   buildListParams,
+  readSavedQuery,
   describeDeleteImpact,
   describeHistoryEntry,
   resolveLookupLabels,
@@ -193,6 +194,15 @@ test('draft references are partitioned by account and app', () => {
   scoped.syncAccount({ id: 1, email: 'a@example.test' });
   clearDraftRef(scoped, { app: 'sales', form: 'OrderForm', recordId: 'new' });
   assert.equal(loadDraftRef(scoped, { app: 'sales', form: 'OrderForm', recordId: 'new' }), null);
+});
+
+test('a saved filter gives back its search, sort and conditions', () => {
+  const fieldFilters = [{ field: 'status', operator: 'eq', value: '1' }];
+  const stored = JSON.stringify(buildListParams({ sortKey: 'amount', sortDir: 'asc', search: 'inv', fieldFilters }));
+  const expected = { search: 'inv', sortKey: 'amount', sortDir: 'asc', fieldFilters };
+  assert.deepEqual(readSavedQuery(stored, [{ name: 'status' }]), expected);
+  assert.deepEqual(readSavedQuery(stored, []), { ...expected, fieldFilters: [] }, 'the field is gone');
+  assert.deepEqual(readSavedQuery('{}'), { search: '', sortKey: '', sortDir: '', fieldFilters: [] });
 });
 
 test('filter operators exclude encrypted fields and buildListParams encodes query', () => {

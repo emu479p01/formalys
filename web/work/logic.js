@@ -322,6 +322,23 @@ export function buildListParams({
 }
 
 /**
+ * The list state in a saved filter, which is stored as list parameters. Conditions on
+ * fields that are no longer in the table are left out.
+ */
+export function readSavedQuery(stored, fields = []) {
+  const query = (typeof stored === 'string' ? JSON.parse(stored) : stored) || {};
+  const [sortKey, sortDir = ''] = String(query.sort || '').split(':');
+  const fieldFilters = [];
+  for (const [key, value] of Object.entries(query)) {
+    const [, field, operator] = /^filter\.(.+)\.([^.]+)$/.exec(key) || [];
+    if (field && fields.some((f) => f.name === field)) {
+      fieldFilters.push({ field, operator, value: String(value) });
+    }
+  }
+  return { search: String(query.search || ''), sortKey, sortDir, fieldFilters };
+}
+
+/**
  * Explain in plain words what child tables reference this table and what delete will do.
  */
 export function describeDeleteImpact({ table, tables = [] }) {
