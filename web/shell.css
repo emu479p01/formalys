@@ -1711,6 +1711,11 @@ body.has-sheet .shell-main {
   border-color: var(--focus-ring);
 }
 
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--primary);
+}
+
 .checkbox-row {
   display: inline-flex;
   align-items: center;
@@ -1725,7 +1730,6 @@ body.has-sheet .shell-main {
   height: 18px;
   margin: 0;
   flex-shrink: 0;
-  accent-color: var(--primary);
 }
 
 /* Settings tabs and tables */

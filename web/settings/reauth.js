@@ -13,14 +13,21 @@ export function isReauthRequired(err) {
 
 /**
  * Prompts the signed-in user to confirm their password via POST /api/login.
- * Resolves true if fresh sign-in succeeded, false if cancelled.
+ * Resolves true if fresh sign-in succeeded, false if cancelled. An abort of `signal`
+ * cancels it and closes the prompt.
  */
-export function promptFreshSignIn(email) {
+export function promptFreshSignIn(email, signal = null) {
   return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve(false);
+      return;
+    }
     let settled = false;
+    let abort = () => {};
     const finish = (ok) => {
       if (settled) return;
       settled = true;
+      signal?.removeEventListener('abort', abort);
       resolve(ok);
     };
 
@@ -103,21 +110,27 @@ export function promptFreshSignIn(email) {
         confirmBtn,
       ],
     });
+    abort = () => {
+      finish(false);
+      closeModal('leave');
+    };
+    signal?.addEventListener('abort', abort);
     pwInput.focus();
   });
 }
 
 /**
  * Runs `action()`; if P1 replies with `reauth_required`, prompts for a fresh
- * password sign-in and retries `action()` once.
+ * password sign-in and retries `action()` once. After an abort of `signal` there is no
+ * prompt and no retry: the first answer's error is thrown.
  */
-export async function runWithReauth(email, action) {
+export async function runWithReauth(email, action, { signal = null } = {}) {
   try {
     return await action();
   } catch (err) {
     if (!isReauthRequired(err) || !email) throw err;
-    const ok = await promptFreshSignIn(email);
-    if (!ok) throw err;
+    const ok = await promptFreshSignIn(email, signal);
+    if (!ok || signal?.aborted) throw err;
     return action();
   }
 }

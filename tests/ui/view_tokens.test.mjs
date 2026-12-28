@@ -393,3 +393,107 @@ test('Backups and View Tokens have a route and a breadcrumb in both languages', 
     setLocale('en');
   }
 });
+
+const answerButton = (testid) => inModal(testid).click();
+
+test('leaving is blocked while a token is being created', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const view = await mount({
+    answer: async (method, url) => {
+      if (method === 'POST' && url === '/api/system/view-tokens') await gate;
+      return null;
+    },
+  });
+  assert.equal(await view.cleanup.canLeave(), true, 'nothing to lose yet');
+  await fillCreate(view);
+  await submit();
+  assert.equal(await view.cleanup.canLeave(), false);
+  release();
+  await flush();
+  view.done();
+});
+
+test('leaving with a secret that was not copied asks first', async () => {
+  const view = await mount();
+  await fillCreate(view);
+  await submit();
+
+  let leaving = view.cleanup.canLeave();
+  await flush();
+  answerButton('btn-token-discard-back');
+  assert.equal(await leaving, false);
+  assert.equal(inModal('token-secret').value, SECRET);
+
+  leaving = view.cleanup.canLeave();
+  await flush();
+  answerButton('btn-token-discard');
+  assert.equal(await leaving, true);
+  assert.equal(inModal('token-secret'), null);
+  view.done();
+});
+
+test('a copied secret does not hold the page, and leaving the section closes at once', async () => {
+  const view = await mount();
+  await fillCreate(view);
+  await submit();
+  inModal('token-secret').dispatch('copy');
+  assert.equal(await view.cleanup.canLeave(), true);
+  view.done();
+  assert.equal(inModal('token-secret'), null);
+});
+
+for (const action of ['create', 'revoke']) {
+  test(`the password prompt of a ${action} ends with its section and nothing is sent after`, async () => {
+    const view = await mount({
+      answer: (method, url) => (method === 'POST' && url.startsWith('/api/system/')
+        ? json({ error: 'Sign in again.', code: 'reauth_required' }, 403) : null),
+    });
+    if (action === 'create') {
+      await fillCreate(view);
+      await submit();
+    } else {
+      view.host.byTestId('btn-token-revoke-1').click();
+      await flush();
+      answerButton('modal-confirm');
+      await flush();
+    }
+    assert.ok(inModal('reauth-password'), 'the prompt is open');
+    const before = posts(view.sent).length;
+    view.done();
+    await flush();
+    assert.equal(inModal('reauth-password'), null);
+    assert.equal(posts(view.sent).length, before);
+  });
+}
+
+test('a prompt is not opened for a section that was left while the request ran', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const view = await mount({
+    answer: async (method, url) => {
+      if (method !== 'POST' || !url.endsWith('/revoke')) return null;
+      await gate;
+      return json({ error: 'Sign in again.', code: 'reauth_required' }, 403);
+    },
+  });
+  view.host.byTestId('btn-token-revoke-1').click();
+  await flush();
+  answerButton('modal-confirm');
+  await flush();
+  view.done();
+  release();
+  await flush();
+  assert.equal(inModal('reauth-password'), null);
+  assert.equal(posts(view.sent).length, 1);
+});
+
+test('dates follow the product language', async () => {
+  setLocale('th');
+  const view = await mount();
+  const shown = new Intl.DateTimeFormat('th', { dateStyle: 'medium', timeStyle: 'short' })
+    .format(new Date('2027-01-01T00:00:00Z'));
+  assert.ok(view.host.byTestId('token-row-1').textContent.includes(shown), view.host.byTestId('token-row-1').textContent);
+  view.done();
+  setLocale('en');
+});

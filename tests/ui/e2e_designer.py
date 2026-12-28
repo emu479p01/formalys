@@ -120,6 +120,36 @@ def save_reload_assert_prop(page, base_url, kind, name, edit_fn, assert_after_re
     assert_after_reload_fn(page, art)
 
 
+def check_slow_reload(page, base_url, name):
+    """Nothing can be typed into the editor between confirming a save and the saved item."""
+    open_existing_artifact(page, base_url, "sales", "core", "table", name)
+    label = page.locator('[data-testid="artifact-label-input"]')
+    saved = label.input_value() + " list"
+    label.fill(saved)
+    held, released = [], []
+    page.route("**/api/metadata", lambda r: r.continue_() if released else held.append(r))
+    page.click('[data-testid="btn-validate-save"]')
+    page.wait_for_selector('[data-testid="changeset-diff-table"]')
+    high_risk = page.locator('[data-testid="confirm-high-risk"]')
+    if high_risk.count() > 0:
+        high_risk.check()
+    page.click('[data-testid="btn-confirm-apply"]')
+    page.wait_for_timeout(1500)
+    assert held, "the reload did not start"
+    page.keyboard.press("Escape")
+    assert page.locator('[data-testid="change-review-modal"]').is_visible(), "the dialog left too early"
+    on_top = label.evaluate("""n => { const r = n.getBoundingClientRect();
+        return Boolean(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest('#modal-root')); }""")
+    assert on_top, "the editor of before can be reached"
+    released.append(True)
+    for route in held:
+        route.continue_()
+    page.wait_for_selector('[data-testid="change-review-modal"]', state="detached")
+    page.wait_for_function(
+        "v => document.querySelector('[data-testid=\"artifact-label-input\"]')?.value === v", arg=saved)
+    page.unroute("**/api/metadata")
+
+
 def delete_via_ui(page, base_url, app, model, kind, name, high_risk=False):
     open_existing_artifact(page, base_url, app, model, kind, name)
     page.click('[data-testid="btn-delete-artifact"]')
@@ -426,6 +456,7 @@ def run_all_tests():
             )
             tested_kinds["edited"].add("table")
             tested_kinds["reloaded"].add("table")
+            check_slow_reload(page, base_url, "SALES_Customer")
             # C2: verify technical details are inside closed <details> disclosure, not cluttering header
             assert page.locator('[data-testid="editor-tech-details"]').count() == 1
             capture(page, "desktop-en-table-editor", screenshots)

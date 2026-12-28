@@ -179,3 +179,17 @@ test('Master Admin sections are refused to security and maintenance rights', () 
     assert.equal(nav.byTestId(`settings-nav-${id}`), null, id);
   }
 });
+
+test('the settings links go to the first section the person may open', async () => {
+  const { buildBreadcrumbs } = await import('../../web/core/nav.js');
+  const user = { id: 3, capabilities: { maintenance: true } };
+  const first = visibleSettingsSections(user, {})[0].href;
+  assert.notEqual(first, '/settings/users');
+  const nav = draw({ user });
+  assert.equal(nav.byTestId('rail-settings').getAttribute('href'), first);
+  const crumbs = buildBreadcrumbs(
+    { area: 'settings', name: 'settings', params: { section: 'updates' } },
+    { user, meta: { apps: [] } },
+  );
+  assert.equal(crumbs[1].href, first);
+});

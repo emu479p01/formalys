@@ -164,6 +164,11 @@ export const SETTINGS_SECTIONS = [
   { id: 'ai-data', labelKey: 'ui.settings.tabAiData', masterAdminOnly: true },
 ].map((section) => ({ ...section, href: `/settings/${section.id}` }));
 
+/** Where the links to System settings lead: the first section this person may open. */
+function settingsHome(user, meta) {
+  return visibleSettingsSections(user, meta)[0]?.href ?? '/settings/users';
+}
+
 /** The sections this person may open. */
 export function visibleSettingsSections(user, meta) {
   return SETTINGS_SECTIONS.filter((section) => canAccessSettingsSection(user, meta, section.id));
@@ -303,7 +308,7 @@ export function buildBreadcrumbs(route, state) {
       crumbs.push({ label: t('ui.aiTools.title'), href: null });
       return crumbs;
     }
-    crumbs.push({ label: t('ui.nav.settings'), href: '/settings/users' });
+    crumbs.push({ label: t('ui.nav.settings'), href: settingsHome(state.user, state.meta) });
     const tabMap = {
       users: 'ui.settings.tabUsers',
       invites: 'ui.settings.tabInvites',
@@ -1051,7 +1056,7 @@ function renderMenuItems(items, appName, menuName, context, parentKey) {
       'data-nav': 'true',
       'data-focus-key': `page:${favKey}`,
       text: item.label || item.form || item.action || href,
-      onClick: () => onItemOpen?.({ app: appName, menuName, itemId }),
+      onClick: () => onItemOpen?.({ app: appName, menuName, itemId, href }),
     });
     const favBtn = showFavorites && item.id
       ? el('button', {
@@ -1081,7 +1086,7 @@ function pageLink(leaf, { route, onItemOpen }, kind) {
     'data-nav': 'true',
     'data-focus-key': `${kind}:${leaf.menuName}\0${leaf.itemId}`,
     text: leaf.label,
-    onClick: () => onItemOpen?.({ app: leaf.app, menuName: leaf.menuName, itemId: leaf.itemId }),
+    onClick: () => onItemOpen?.({ app: leaf.app, menuName: leaf.menuName, itemId: leaf.itemId, href: leaf.href }),
   });
 }
 
@@ -1213,7 +1218,7 @@ function pageSearch(app, args, body, sections) {
       role: 'option',
       tabindex: '-1',
       'data-nav': 'true',
-      onClick: () => args.onItemOpen?.({ app: leaf.app, menuName: leaf.menuName, itemId: leaf.itemId }),
+      onClick: () => args.onItemOpen?.({ app: leaf.app, menuName: leaf.menuName, itemId: leaf.itemId, href: leaf.href }),
     }, [
       el('span', { className: 'nav-search-label', text: leaf.label }),
       leaf.group ? el('span', { className: 'nav-search-group', text: leaf.group }) : null,
@@ -1359,7 +1364,7 @@ export function renderSidebar({
         ? railLink({ href: '/designer', testId: 'rail-designer', icon: 'designer', label: t('ui.nav.designer'), current: route.area === 'designer' })
         : null,
       canAccessSettings(user, state.meta)
-        ? railLink({ href: '/settings/users', testId: 'rail-settings', icon: 'system', label: t('ui.nav.settings'), current: isSystemSettings(route) })
+        ? railLink({ href: settingsHome(user, state.meta), testId: 'rail-settings', icon: 'system', label: t('ui.nav.settings'), current: isSystemSettings(route) })
         : null,
     ]),
   ]);
