@@ -190,6 +190,7 @@ function renderLookupControl({
       title: defaultLabel(field),
       closeLabel: t('ui.common.close'),
       cardClass: 'sheet-lookup',
+      owner: wrap,
       body,
       onClose: () => {
         sheet = null;

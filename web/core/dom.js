@@ -300,8 +300,13 @@ let openSheets = 0;
  * The phone's sheet and overflow menu: a dialog (focus trap, Escape, backdrop, focus back to
  * the opener) that also holds the page still and closes on navigation and on leaving the
  * phone width. `closeOnAction` closes it before the pressed button or link does its work.
+ * It also ends when `owner`, by default the page on screen, leaves the document.
  */
-export function openSheet({ cardClass = '', onClose = null, closeOnAction = false, body, footer, ...options }) {
+export function openSheet({
+  cardClass = '', onClose = null, closeOnAction = false, owner = null, body, footer, ...options
+}) {
+  const belongsTo = owner ?? document.getElementById('app-root')?.firstElementChild;
+  let pageWatch = null;
   let close = () => {};
   const leave = () => close('leave');
   const stopWatching = onPhoneChange(leave);
@@ -314,6 +319,7 @@ export function openSheet({ cardClass = '', onClose = null, closeOnAction = fals
     footer,
     cardClass: `sheet ${cardClass}`.trim(),
     onClose: (reason) => {
+      pageWatch?.disconnect();
       stopWatching();
       window.removeEventListener?.('popstate', leave);
       openSheets -= 1;
@@ -321,6 +327,12 @@ export function openSheet({ cardClass = '', onClose = null, closeOnAction = fals
       onClose?.(reason);
     },
   });
+  if (belongsTo && typeof MutationObserver !== 'undefined') {
+    pageWatch = new MutationObserver(() => {
+      if (!belongsTo.isConnected) leave();
+    });
+    pageWatch.observe(document.body, { childList: true, subtree: true });
+  }
   const card = document.getElementById('modal-root')?.lastElementChild;
   const actions = closeOnAction ? 'a, button:not(:disabled)' : 'a[data-nav="true"]';
   // Capture: the sheet goes first, so a dialog the button opens is not stacked on it.
