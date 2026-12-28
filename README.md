@@ -20,6 +20,30 @@ Every internal system needs the same foundation before it does anything useful: 
 | What people see and print | Forms, lists, charts and PDF reports |
 | When to change an app | A preview of every change before it is applied |
 
+## See it in action
+
+One small sales app, built in the Designer with made-up data.
+
+**Find the record you need.** Search, filter and sort a list, and choose the columns you want to see.
+
+![List of sales orders with customer, dates, status and total](docs/images/list.png)
+
+**Work on a whole document in one place.** An order keeps its details, totals and lines on one page.
+
+![Sales order with its details, totals and order lines](docs/images/sales-order.png)
+
+**Shape the app yourself.** Add tables, fields and pages in the browser, and check every change before you apply it.
+
+![Designer with the fields of the sales order table and the properties of one field](docs/images/designer.png)
+
+**Ask AI, then decide.** The assistant answers from your records and prepares changes. Nothing is saved until you confirm.
+
+![AI assistant beside the list, with a proposed new delivery date waiting for confirmation](docs/images/ai-assistant.png)
+
+**Print or send it as a PDF.** The report is designed in the same place as the app.
+
+![PDF report of the same sales order](docs/images/report.png)
+
 ## What you get
 
 ### A visual app designer in the browser

@@ -55,6 +55,8 @@ Only the [primary owner](administration.md#primary-owner-and-master-admins) can 
 
 When the session ends or the connection is lost before the trial start, the page cannot know the result. Sign in and open **Settings → Backups**, which shows the result of the last restore. Try your current password first; if it does not work, use the password from the time of the backup.
 
+**Attachments added after the backup:** the restored database does not know them. The server deletes them from its storage once they are more than 30 days old. The safety backup made before the restore still has them.
+
 ## What happens to accounts, sessions, SSO and the password
 
 - Everything saved after the backup (accounts, roles, apps, records and settings) is replaced by the backup contents.

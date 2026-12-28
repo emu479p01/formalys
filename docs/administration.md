@@ -52,7 +52,7 @@ An invite is valid for 7 days. **Cancel invite** in **Settings → Invites** end
 
 ## Disk space of deleted files
 
-A file that no record or archived document uses is kept for 30 days, so that an earlier copy of the database can still use it. The server then deletes it. It does this shortly after it starts and once a day, and not while a backup or a restore runs. It also deletes files older than 30 days that the database does not know, for example after the server stopped in the middle of a removal. Files that the database saved before the last update still names are kept, so that a rollback which restores it finds them. Backups keep their own copies.
+A file that no record or archived document uses is kept for 30 days, so that an earlier copy of the database can still use it. The server then deletes it. It does this shortly after it starts and once a day, and not while a backup or a restore runs. It also deletes files older than 30 days that the database does not know, for example after the server stopped in the middle of a removal. Files that the database saved before the last update still names are kept, also when an application is removed, so that a rollback which restores it finds them. Backups keep their own copies.
 
 ## Remove an application
 
