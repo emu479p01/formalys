@@ -446,7 +446,8 @@ fn install_inner(
     {
         return Err(LicenseError::new("License renewal sequence must increase"));
     }
-    if old.is_some() && start.unwrap() > now {
+    // A removed app keeps only the sequence: there is no active licence to replace.
+    if old.as_ref().is_some_and(|(_, json)| !json.is_empty()) && start.unwrap() > now {
         return Err(LicenseError::new(
             "Renewal must already be valid to avoid replacing an active license with a future license",
         ));
@@ -509,7 +510,8 @@ fn inspect(
         )
         .optional()
         .map_err(|_| LicenseError::new("Licence store is unavailable"))?;
-    let Some(json) = row else {
+    // Empty after the app was removed: only the sequence is kept.
+    let Some(json) = row.filter(|json| !json.is_empty()) else {
         return Ok(LicenseStatus {
             status: "missing".into(),
             blocked: true,

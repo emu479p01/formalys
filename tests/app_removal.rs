@@ -292,7 +292,7 @@ const BOUND: &[&str] = &[
     "SELECT count(*) FROM FW_OrphanTable WHERE app='shop'",
     "SELECT count(*) FROM FW_AppAccess WHERE app='shop'",
     "SELECT count(*) FROM FW_UserRole WHERE role='shop:admin'",
-    "SELECT count(*) FROM FW_ModelLicense WHERE app='shop'",
+    "SELECT count(*) FROM FW_ModelLicense WHERE app='shop' AND json<>''",
     "SELECT count(*) FROM FW_DataJob WHERE entityName='SHOP_Item'",
     "SELECT count(*) FROM FW_NavigationItem WHERE menu_name='SHOP_Item_Menu'",
     "SELECT count(*) FROM FW_ViewTokenScope WHERE viewName='SHOP_View'",
@@ -401,6 +401,10 @@ async fn an_app_goes_with_its_data_and_comes_back_only_from_the_backup() {
     for sql in BOUND {
         assert_eq!(w.count(sql), 0, "{sql}");
     }
+    assert_eq!(
+        w.count("SELECT sum(sequence) FROM FW_ModelLicense WHERE app='shop'"),
+        1
+    );
     assert_eq!(
         w.count("SELECT count(*) FROM FW_ViewToken WHERE revokedAt IS NULL"),
         0
@@ -556,9 +560,12 @@ async fn fields_added_to_another_app_go_with_the_app_that_added_them() {
         ], "indexes": [{"name": "EXTRA_noteIdx", "fields": ["EXTRA_note"]}]}),
     ))
     .await;
+    w.ok("POST", "/api/data/SHOP_Item", json!({"code": "B"}))
+        .await;
     w.sql(&format!(
         "UPDATE SHOP_Item SET EXTRA_note='n' WHERE id={item}"
     ));
+    let history = w.count("SELECT count(*) FROM FW_RecordHistory WHERE tableName='SHOP_Item'");
     assert_eq!(
         w.count("SELECT count(*) FROM FW_ManagedIndex WHERE tableName='SHOP_Item'"),
         1
@@ -566,6 +573,10 @@ async fn fields_added_to_another_app_go_with_the_app_that_added_them() {
 
     let preview = w.removal("extra").await;
     assert_eq!(preview["blockers"], json!([]), "{preview}");
+    assert_eq!(
+        preview["fields"],
+        json!([{"table": "SHOP_Item", "field": "EXTRA_note", "records": 1}])
+    );
     let set = w.backup().await;
     assert_eq!(
         w.remove("extra", &set, &w.owner).await.status,
@@ -575,7 +586,14 @@ async fn fields_added_to_another_app_go_with_the_app_that_added_them() {
         w.count("SELECT count(*) FROM pragma_table_info('SHOP_Item') WHERE name LIKE 'EXTRA%'"),
         0
     );
-    assert_eq!(w.count("SELECT count(*) FROM SHOP_Item WHERE code='A'"), 1);
+    assert_eq!(
+        w.count("SELECT count(*) FROM SHOP_Item WHERE code IN ('A','B') AND FW_RowVersion=1"),
+        2
+    );
+    assert_eq!(
+        w.count("SELECT count(*) FROM FW_RecordHistory WHERE tableName='SHOP_Item'"),
+        history
+    );
     assert_eq!(
         w.count("SELECT count(*) FROM FW_ManagedIndex WHERE tableName='SHOP_Item'"),
         0
@@ -679,4 +697,36 @@ async fn only_a_master_admin_with_a_fresh_sign_in_and_a_new_backup_removes() {
     .await;
     assert_eq!(removed.status, StatusCode::OK, "{}", removed.json());
     assert_eq!(w.tables(), ["web_identity"]);
+}
+
+#[tokio::test]
+async fn code_of_another_app_that_names_a_table_is_listed_but_does_not_block() {
+    let w = world("removal-code").await;
+    w.app_with_record("shop", "SHOP_Item").await;
+    w.add_app("sales", &[]).await;
+    for (name, code) in [
+        (
+            "SALES_Reads",
+            "function run(ctx) { return 'select * from shop_item'; }",
+        ),
+        (
+            "SALES_Near",
+            "function run(ctx) { return 'SHOP_Item2 XSHOP_Item'; }",
+        ),
+    ] {
+        w.put(artifact("function", name, "sales", json!({"code": code})))
+            .await;
+    }
+    let preview = w.removal("shop").await;
+    assert_eq!(preview["blockers"], json!([]), "{preview}");
+    assert_eq!(preview["fields"], json!([]));
+    assert_eq!(
+        preview["code"],
+        json!([{"app": "sales", "kind": "function", "name": "SALES_Reads"}])
+    );
+    let set = w.backup().await;
+    assert_eq!(
+        w.remove("shop", &set, &w.owner).await.status,
+        StatusCode::OK
+    );
 }

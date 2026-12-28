@@ -579,3 +579,37 @@ async fn only_a_pem_ed25519_key_is_trusted() {
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     }
 }
+
+/// Removing an app keeps the sequence of its licence and drops the text.
+#[tokio::test]
+async fn a_removed_app_imported_again_still_refuses_an_older_licence() {
+    let h = harness();
+    seed_licensed(&h).await;
+    let (public_key, newest) = signed_licence(&h, 5, "2099-01-01T00:00:00.000Z").await;
+    register(&h, &public_key).await;
+    let path = "/api/system/licenses/import";
+    let (status, body) = send(&h.app, "POST", path, Some(owner()), Some(newest.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    rusqlite::Connection::open(h.dir.join("web.db"))
+        .unwrap()
+        .execute("UPDATE FW_ModelLicense SET json=''", [])
+        .unwrap();
+    let (_, overview) = send(
+        &h.app,
+        "GET",
+        "/api/system/apps-models",
+        Some(owner()),
+        None,
+    )
+    .await;
+    let app = overview["apps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["name"] == "licensed")
+        .unwrap();
+    assert_eq!(app["models"][0]["licenseStatus"]["status"], "missing");
+    let (status, body) = send(&h.app, "POST", path, Some(owner()), Some(newest)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body["error"].as_str().unwrap().contains("sequence"));
+}

@@ -440,7 +440,7 @@ async fn transfer_and_recovery_leave_one_primary_owner() {
 #[tokio::test]
 async fn a_state_without_the_added_tables_still_works() {
     let w = world("admins-old").await;
-    w.sql("DROP TABLE FW_OidcLinkBinding; DROP TABLE FW_LinkBinding; DROP TABLE FW_InstanceAdmin;");
+    w.sql("DROP TABLE FW_SsoLinkAllowBy; DROP TABLE FW_OidcLinkBinding; DROP TABLE FW_LinkBinding; DROP TABLE FW_InstanceAdmin;");
     let dir = w.dir.path().to_path_buf();
     let name = backup::new_name(&dir);
     backup::create(&dir, &name, &|step| step(), &|_| {}).unwrap();
@@ -502,4 +502,22 @@ async fn a_download_in_progress_stops_with_the_right() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn link_allowances_of_a_removed_admin_end_with_the_right() {
+    let w = world("admins-allow").await;
+    w.join("second").await; // account 2
+    w.join("third").await; // account 3
+    w.join("fourth").await; // account 4
+    let second = w.promote(2, "second").await;
+    // Linking is offered only while a provider is on.
+    w.sql("UPDATE FW_AuthConfig SET oidc_enabled=1");
+    let allow = |id: i64| format!("/api/system/security/users/{id}/allow-sso-link");
+    let body = json!({"email": "third@provider.test"});
+    w.expect(200, "POST", &allow(3), body, &second).await;
+    let body = json!({"email": "fourth@provider.test"});
+    w.expect(200, "POST", &allow(4), body, &w.owner).await;
+    w.expect(200, "DELETE", &path(2), json!({}), &w.owner).await;
+    assert_eq!(w.count("SELECT sum(account_id) FROM FW_SsoLinkAllow"), 4);
 }

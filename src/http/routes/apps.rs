@@ -117,7 +117,19 @@ async fn preview(
                 .iter()
                 .map(|(name, records)| json!({"name": name, "records": records}))
                 .collect();
+            let fields: Vec<Value> = plan
+                .fields
+                .iter()
+                .map(|item| json!({"table": item.table, "field": item.field, "records": item.records}))
+                .collect();
+            let code: Vec<Value> = plan
+                .code
+                .iter()
+                .map(|item| json!({"app": item.app, "kind": item.kind, "name": item.name}))
+                .collect();
             Ok(Json(json!({
+                "fields": fields,
+                "code": code,
                 "app": plan.app,
                 "label": plan.label,
                 "tables": tables,
