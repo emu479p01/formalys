@@ -722,6 +722,14 @@ fn verified_map(state_dir: &Path) -> BTreeMap<String, Value> {
         .unwrap_or_default()
 }
 
+/// Whether the set is there and its last check passed.
+pub fn passed_check(state_dir: &Path, name: &str) -> bool {
+    existing_set(state_dir, name).is_some()
+        && verified_map(state_dir)
+            .get(name)
+            .is_some_and(|record| record["ok"] == true)
+}
+
 /// Best effort: a lost record only shows a set as not yet verified.
 fn record_verified(state_dir: &Path, name: &str, ok: bool) {
     let dir = backups_dir(state_dir);

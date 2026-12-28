@@ -255,8 +255,8 @@ const ROWS: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// The owner's own row: the Master Admin cannot be deleted.
-const OWNER_ONLY: &str = "FW_InstanceOwner";
+/// Master Admins' own rows: such an account cannot be deleted.
+const KEPT: [&str; 2] = ["FW_InstanceOwner", "FW_InstanceAdmin"];
 
 fn seed_all(db: &Connection) {
     for (_, _, sql) in ROWS {
@@ -275,7 +275,7 @@ async fn deleting_an_account_clears_every_table_that_refers_to_it() {
         .collect();
     let expected: BTreeSet<(String, String)> = found
         .iter()
-        .filter(|(table, _)| table != OWNER_ONLY)
+        .filter(|(table, _)| !KEPT.contains(&table.as_str()))
         .cloned()
         .collect();
     assert_eq!(

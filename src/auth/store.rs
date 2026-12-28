@@ -228,8 +228,38 @@ pub fn identities_for(db: &Connection, account_id: i64) -> rusqlite::Result<Vec<
     rows.collect()
 }
 
-pub fn is_owner(db: &Connection, account_id: i64) -> rusqlite::Result<bool> {
+/// The one account in `FW_InstanceOwner`. Only it adds and removes other Master Admins
+/// and transfers ownership.
+pub fn is_primary_owner(db: &Connection, account_id: i64) -> rusqlite::Result<bool> {
     Ok(owner_account_id(db)? == Some(account_id))
+}
+
+/// Whether the account is a Master Admin now: the primary owner, or an enabled account
+/// the primary owner added.
+pub fn is_owner(db: &Connection, account_id: i64) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM FW_InstanceOwner WHERE id=1 AND account_id=?1)
+             OR EXISTS(SELECT 1 FROM FW_InstanceAdmin g JOIN FW_Account a ON a.id=g.account_id
+                       WHERE g.account_id=?1 AND a.enabled=1)",
+        [account_id],
+        |r| r.get(0),
+    )
+}
+
+/// Whether the account holds the Master Admin right, also while it is disabled. This is
+/// what protects the account from other people.
+pub fn holds_owner_right(db: &Connection, account_id: i64) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM FW_InstanceOwner WHERE id=1 AND account_id=?1)
+             OR EXISTS(SELECT 1 FROM FW_InstanceAdmin WHERE account_id=?1)",
+        [account_id],
+        |r| r.get(0),
+    )
+}
+
+/// A Master Admin's account is changed by that person or by the primary owner.
+pub fn may_change_account(db: &Connection, actor: i64, target: i64) -> rusqlite::Result<bool> {
+    Ok(actor == target || !holds_owner_right(db, target)? || is_primary_owner(db, actor)?)
 }
 
 pub fn insert_account(
@@ -746,6 +776,32 @@ pub fn clear_all_pending_auth(db: &Connection) -> rusqlite::Result<()> {
     db.execute("DELETE FROM FW_LinkIntent", [])?;
     db.execute("DELETE FROM FW_OidcLogin", [])?;
     Ok(())
+}
+
+/// Ties the account's link intent to the session that confirmed it with the password.
+pub fn bind_link_intent(db: &Connection, account_id: i64, session: &str) -> rusqlite::Result<()> {
+    db.execute(
+        "INSERT INTO FW_LinkBinding(account_id, session_digest) VALUES(?1, ?2)
+         ON CONFLICT(account_id) DO UPDATE SET session_digest=excluded.session_digest",
+        params![account_id, digest_token(session)],
+    )?;
+    Ok(())
+}
+
+/// Whether the session with this digest is the one that confirmed the account's link
+/// intent, and is still signed in. An intent without a binding matches nothing.
+pub fn link_intent_bound(
+    db: &Connection,
+    account_id: i64,
+    session_digest: &[u8],
+) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM FW_LinkBinding b
+                       JOIN FW_Session s ON s.token_hash=b.session_digest AND s.account_id=b.account_id
+                       WHERE b.account_id=?1 AND b.session_digest=?2 AND s.expires_at>?3)",
+        params![account_id, session_digest, now()],
+        |r| r.get(0),
+    )
 }
 
 pub fn link_intent(db: &Connection, account_id: i64) -> rusqlite::Result<Option<String>> {

@@ -746,6 +746,21 @@ impl Server {
         job["name"].as_str().unwrap().to_owned()
     }
 
+    /// An application removal, which must not run next to any backup task.
+    async fn remove_app(&self) -> (StatusCode, Value) {
+        let mut request = request("DELETE", "/api/system/apps/nothing", Some(&self.owner));
+        *request.body_mut() = Body::from("{}");
+        let response = self.app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
     async fn restore(&self, name: &str) -> (StatusCode, Value) {
         let path = format!("/api/system/backups/{name}/restore");
         let mut request = request("POST", &path, Some(&self.owner));
@@ -903,11 +918,12 @@ async fn one_job_runs_at_a_time_and_holds_off_a_delete() {
         assert_eq!(status, 409, "{method} {path} {body}");
         assert_eq!(body["code"], "busy");
     }
-    let (status, body) = server.restore(&name).await;
-    assert_eq!(
-        (status.as_u16(), body["code"].as_str()),
-        (409, Some("busy"))
-    );
+    for (status, body) in [server.restore(&name).await, server.remove_app().await] {
+        assert_eq!(
+            (status.as_u16(), body["code"].as_str()),
+            (409, Some("busy"))
+        );
+    }
     assert_eq!(server.finished().await["state"], "succeeded");
     assert!(set(&server.state.dir, &name).is_dir());
 }
@@ -1094,6 +1110,8 @@ async fn no_backup_task_starts_while_the_runner_restores() {
             assert_eq!(status, 409, "{method} {path} {body}");
             assert_eq!(body["code"], "busy");
         }
+        let (status, body) = server.remove_app().await;
+        assert_eq!((status.as_u16(), &body["code"]), (409, &json!("busy")));
     }
     let job = json!({"op":"restore","state":"failed"});
     let sock = runner(&server.state.dir, Some(json!({"job": job})));

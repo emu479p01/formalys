@@ -58,6 +58,18 @@ fn require_owner(db: &rusqlite::Connection, caller: &Caller) -> ApiResult<()> {
     }
 }
 
+/// Another Master Admin's account is left to the primary owner.
+fn require_may_change(db: &rusqlite::Connection, caller: &Caller, target: i64) -> ApiResult<()> {
+    if crate::auth::store::may_change_account(db, caller.account_id, target)? {
+        Ok(())
+    } else {
+        Err(ApiError::conflict(
+            "conflict",
+            "Only the primary owner can change another Master Admin's account",
+        ))
+    }
+}
+
 fn audit_owner(db: &rusqlite::Connection, caller: &Caller, operation: &str) -> ApiResult<()> {
     crate::access::record_audit(
         db,
@@ -158,6 +170,7 @@ async fn update_user(
         .db(move |db| {
             owner_request(db, &caller, |db| {
                 let id = parse_user_id(&id)?;
+                require_may_change(db, &caller, id)?;
                 crate::data::ensure_installed(&db_state.instance.state_dir);
                 let registry = crate::data::live_registry(&db_state.instance.state_dir, db)
                     .map_err(|_| ApiError::internal())?;
@@ -206,6 +219,7 @@ async fn unlock_user(
         .db(move |db| {
             owner_request(db, &caller, |db| {
                 let id = parse_user_id(&id)?;
+                require_may_change(db, &caller, id)?;
                 users::unlock_user(db, id).map_err(map_user)?;
                 audit_owner(db, &caller, "security.users.unlock")?;
                 Ok(Json(json!({ "ok": true })))

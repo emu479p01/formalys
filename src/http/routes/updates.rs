@@ -99,10 +99,14 @@ async fn method_not_allowed_post() -> Response {
         .into_response()
 }
 
-async fn require_owner(state: &AppState, caller: &Caller) -> ApiResult<()> {
+/// Updates and restore stay with the primary owner: the host grants them to that account,
+/// and a restore can bring back an earlier list of Master Admins.
+async fn require_primary_owner(state: &AppState, caller: &Caller) -> ApiResult<()> {
     let account_id = caller.account_id;
-    let owner = state.db(move |db| Ok(store::owner_account_id(db)?)).await?;
-    if owner == Some(account_id) {
+    let primary = state
+        .db(move |db| Ok(store::is_primary_owner(db, account_id)?))
+        .await?;
+    if primary {
         Ok(())
     } else {
         Err(ApiError::forbidden())
@@ -114,7 +118,7 @@ async fn status(
     caller: Caller,
     req: Request,
 ) -> ApiResult<Response> {
-    require_owner(&state, &caller).await?;
+    require_primary_owner(&state, &caller).await?;
     let receipt = req
         .uri()
         .query()
@@ -200,7 +204,7 @@ async fn restore(
     via: Option<Extension<store::SessionVia>>,
     req: Request,
 ) -> ApiResult<Response> {
-    require_owner(&state, &caller).await?;
+    require_primary_owner(&state, &caller).await?;
     let via = auth::request_via(via.as_ref().map(|v| &v.0))?;
     let account_id = caller.account_id;
     let result = start_restore(&state, &caller, via, &name, req).await;
@@ -301,7 +305,7 @@ async fn mutate(
     op: Operation,
     req: Request,
 ) -> ApiResult<Response> {
-    require_owner(&state, &caller).await?;
+    require_primary_owner(&state, &caller).await?;
     if req.uri().query().is_some() {
         return Err(ApiError::invalid("bad_request", "Unexpected query"));
     }
@@ -320,7 +324,7 @@ async fn upload(
     caller: Caller,
     req: Request,
 ) -> ApiResult<Response> {
-    require_owner(&state, &caller).await?;
+    require_primary_owner(&state, &caller).await?;
     if req.uri().query().is_some() {
         return Err(ApiError::invalid("bad_request", "Unexpected query"));
     }

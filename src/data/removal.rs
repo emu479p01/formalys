@@ -1,0 +1,408 @@
+//! Removing an application with its data. The metadata goes through the same
+//! change-set commit as every other change; what is here says what belongs to the
+//! app, what keeps it, and deletes its rows and tables inside that transaction.
+//! The SQL for business tables lives here, so routes never touch them.
+use super::appdata::{self, safe_ident};
+use super::exchange::entity_def;
+use super::record::DataError;
+use super::{archive, files, orphans};
+use crate::meta::Registry;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::Value;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+/// What a removal would take with it, and why it cannot run yet.
+pub struct Plan {
+    pub app: String,
+    pub label: String,
+    /// Physical tables of the app, also those its metadata no longer describes.
+    pub tables: Vec<(String, i64)>,
+    pub attachments: i64,
+    pub accounts: i64,
+    pub blockers: Vec<String>,
+    /// Columns the app added to tables of other apps, by table and column.
+    columns: Vec<(String, String)>,
+    entities: Vec<String>,
+    views: Vec<String>,
+    menus: Vec<String>,
+}
+
+/// What was deleted, and the files to delete once the transaction has committed.
+#[derive(Default)]
+pub struct Removed {
+    pub tables: Vec<(String, i64)>,
+    pub files: Vec<PathBuf>,
+}
+
+fn text<'a>(artifact: &'a Value, key: &str) -> &'a str {
+    artifact.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+/// Names of one kind that exist before the removal and not after it.
+fn gone(before: &[Value], after: &[Value], kind: &str) -> Vec<String> {
+    let named = |artifacts: &[Value]| -> BTreeSet<String> {
+        artifacts
+            .iter()
+            .filter(|artifact| text(artifact, "kind") == kind)
+            .map(|artifact| text(artifact, "name").to_string())
+            .collect()
+    };
+    named(before).difference(&named(after)).cloned().collect()
+}
+
+/// SQLite compares table names without case, so protection does too.
+fn protected(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    !orphans::is_plain_ident(name)
+        || lower.starts_with("fw_")
+        || lower.starts_with("sqlite_")
+        || lower == "web_identity"
+}
+
+fn table_exists(db: &Connection, name: &str) -> rusqlite::Result<bool> {
+    Ok(db
+        .query_row(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1",
+            [name],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+fn count(db: &Connection, sql: &str, value: &str) -> rusqlite::Result<i64> {
+    db.query_row(sql, [value], |row| row.get(0))
+}
+
+/// Columns that table extensions of `app` add to tables that stay.
+fn extension_columns(
+    db: &Connection,
+    before: &[Value],
+    after: &Registry,
+    app: &str,
+) -> rusqlite::Result<Vec<(String, String)>> {
+    let mut out = Vec::new();
+    for artifact in before
+        .iter()
+        .filter(|item| text(item, "kind") == "tableExtension" && text(item, "app") == app)
+    {
+        let table = text(artifact, "table");
+        let Some(kept) = after.table(table) else {
+            continue;
+        };
+        if protected(table) || !table_exists(db, table)? {
+            continue;
+        }
+        for field in artifact["fields"].as_array().into_iter().flatten() {
+            let name = text(field, "name");
+            let still_described = kept
+                .fields
+                .iter()
+                .any(|item| item.name.eq_ignore_ascii_case(name));
+            let present: i64 = db.query_row(
+                "SELECT count(*) FROM pragma_table_info(?1) WHERE name=?2",
+                params![table, name],
+                |row| row.get(0),
+            )?;
+            if orphans::is_plain_ident(name) && !still_described && present > 0 {
+                out.push((table.to_string(), name.to_string()));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn entity_tables(registry: &Registry, entity: &str) -> Vec<String> {
+    entity_def(registry, entity)
+        .map(|def| {
+            std::iter::once(def.root)
+                .chain(def.lines.into_iter().map(|line| line.table))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Reads what belongs to `app`. `after` is the metadata without the app. Call it
+/// inside the removing transaction to rely on the answer.
+pub fn plan(
+    db: &Connection,
+    registry: &Registry,
+    before: &[Value],
+    after: &[Value],
+    after_registry: &Registry,
+    app: &str,
+) -> Result<Plan, DataError> {
+    let failed = |_: rusqlite::Error| DataError::Internal;
+    let label = registry
+        .app(app)
+        .and_then(|manifest| manifest.label.clone())
+        .unwrap_or_else(|| app.to_string());
+    let mut blockers = Vec::new();
+
+    // Tables of the app now, and tables it left behind earlier.
+    let mut owned: BTreeSet<String> = appdata::owned_tables(registry, app).into_iter().collect();
+    let kept: Vec<(String, String)> = after
+        .iter()
+        .filter(|item| text(item, "kind") == "table")
+        .map(|item| {
+            (
+                text(item, "name").to_ascii_lowercase(),
+                text(item, "app").into(),
+            )
+        })
+        .collect();
+    for table in &owned {
+        let lower = table.to_ascii_lowercase();
+        if let Some((_, other)) = kept.iter().find(|(name, _)| *name == lower) {
+            blockers.push(format!("App '{other}' also defines the table '{table}'"));
+        }
+    }
+    let left: Vec<String> = db
+        .prepare("SELECT name FROM FW_OrphanTable WHERE app=?1")
+        .and_then(|mut stmt| {
+            stmt.query_map([app], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()
+        })
+        .map_err(failed)?;
+    owned.extend(left);
+    let mut tables = Vec::new();
+    for table in owned {
+        let lower = table.to_ascii_lowercase();
+        if protected(&table) || kept.iter().any(|(name, _)| *name == lower) {
+            continue;
+        }
+        let records = if table_exists(db, &table).map_err(failed)? {
+            appdata::row_count(db, &table)?
+        } else {
+            0
+        };
+        tables.push((table, records));
+    }
+
+    let columns = extension_columns(db, before, after_registry, app).map_err(failed)?;
+    for reference in appdata::delete_blockers(db, registry, app)? {
+        blockers.push(format!("Records of another app refer to it: {reference}"));
+    }
+
+    // An archived document is the only copy of the records in it, so it cannot go
+    // or lose its tables while it holds records of another app.
+    let owned_entities = gone(before, after, "dataEntity");
+    let archived: Vec<String> = db
+        .prepare("SELECT DISTINCT entityName FROM FW_ArchiveDocument ORDER BY 1")
+        .and_then(|mut stmt| {
+            stmt.query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()
+        })
+        .map_err(failed)?;
+    for entity in archived {
+        let used = entity_tables(registry, &entity);
+        let mine = |table: &String| tables.iter().any(|(name, _)| name == table);
+        if (owned_entities.contains(&entity) || used.iter().any(mine)) && !used.iter().all(mine) {
+            blockers.push(format!(
+                "Archived documents of '{entity}' hold records of another app"
+            ));
+        }
+    }
+
+    let mut attachments = 0;
+    for (table, _) in &tables {
+        attachments += count(
+            db,
+            "SELECT count(*) FROM FW_Attachment WHERE parentTable=?1",
+            table,
+        )
+        .map_err(failed)?;
+    }
+    let mut roles = gone(before, after, "role");
+    roles.push(format!("{app}:admin"));
+    let accounts = db
+        .query_row(
+            "SELECT count(*) FROM (
+                 SELECT account_id FROM FW_AppAccess WHERE app=?1
+                 UNION SELECT account_id FROM FW_UserRole
+                     WHERE role IN (SELECT value FROM json_each(?2)))",
+            params![app, serde_json::json!(roles).to_string()],
+            |row| row.get(0),
+        )
+        .map_err(failed)?;
+
+    Ok(Plan {
+        app: app.to_string(),
+        label,
+        tables,
+        attachments,
+        accounts,
+        blockers,
+        columns,
+        entities: owned_entities,
+        views: gone(before, after, "view"),
+        menus: gone(before, after, "menu"),
+    })
+}
+
+/// Deletes the app's rows and tables inside the caller's transaction. Grants,
+/// roles, AI settings and history of the app go with the metadata commit, and
+/// audit rows stay. Attachment files are retired as for any removed attachment.
+pub fn purge(
+    db: &Connection,
+    state_dir: &Path,
+    plan: &Plan,
+    now: i64,
+) -> rusqlite::Result<Removed> {
+    let app = plan.app.as_str();
+    let mut removed = Removed::default();
+
+    // History is immutable to everything else; the rule is put back below.
+    let keep: Option<String> = db
+        .query_row(
+            "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name='FW_RecordHistory_keep_delete'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    db.execute_batch("DROP TRIGGER IF EXISTS FW_RecordHistory_keep_delete")?;
+
+    // Entities and tables are both names an import or archive job is filed under.
+    let mut jobs: BTreeSet<&str> = plan.entities.iter().map(String::as_str).collect();
+    jobs.extend(plan.tables.iter().map(|(name, _)| name.as_str()));
+    for name in jobs {
+        let paths: Vec<(Option<String>, Option<String>)> = db
+            .prepare("SELECT inputPath, resultPath FROM FW_DataJob WHERE entityName=?1")?
+            .query_map([name], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let jobs_dir = state_dir.join("jobs");
+        removed.files.extend(
+            paths
+                .into_iter()
+                .flat_map(|(input, result)| [input, result])
+                .flatten()
+                .map(PathBuf::from)
+                .filter(|path| path.starts_with(&jobs_dir)),
+        );
+        db.execute("DELETE FROM FW_DataJob WHERE entityName=?1", [name])?;
+    }
+
+    // Archived documents of the app's records. The plan refused mixed ones.
+    let documents: Vec<(String, String, String)> = db
+        .prepare("SELECT archiveId, entityName, payloadPath FROM FW_ArchiveDocument")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (id, entity, path) in documents {
+        if !plan.entities.contains(&entity) {
+            continue;
+        }
+        let blobs: Vec<String> = db
+            .prepare("SELECT sha256 FROM FW_ArchiveBlobRef WHERE archiveId=?1")?
+            .query_map([&id], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        db.execute("DELETE FROM FW_ArchiveBlobRef WHERE archiveId=?1", [&id])?;
+        db.execute("DELETE FROM FW_ArchiveDocument WHERE archiveId=?1", [&id])?;
+        for sha in blobs {
+            // The archive keeps its own copy, needed while any document names it.
+            let others: i64 = db.query_row(
+                "SELECT count(*) FROM FW_ArchiveBlobRef WHERE sha256=?1",
+                [&sha],
+                |row| row.get(0),
+            )?;
+            if others == 0 {
+                removed.files.push(files::blob_path(
+                    &archive::root(state_dir).join("blobs"),
+                    &sha,
+                ));
+            }
+            if !files::blob_referenced(db, &sha) {
+                db.execute(
+                    "INSERT OR REPLACE INTO FW_BlobRetired(sha256, retiredAt) VALUES(?1, ?2)",
+                    params![sha, now],
+                )?;
+            }
+        }
+        if Path::new(&path)
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+        {
+            removed.files.push(archive::root(state_dir).join(path));
+        }
+    }
+    for entity in &plan.entities {
+        db.execute("DELETE FROM FW_ArchivePolicy WHERE entityName=?1", [entity])?;
+    }
+
+    for (table, records) in &plan.tables {
+        let attachments: Vec<String> = db
+            .prepare("SELECT attachmentId FROM FW_Attachment WHERE parentTable=?1")?
+            .query_map([table], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for id in attachments {
+            files::remove_row(db, &id, now).map_err(|_| rusqlite::Error::ExecuteReturnedResults)?;
+        }
+        for sql in [
+            "DELETE FROM FW_RecordHistory WHERE tableName=?1",
+            "DELETE FROM FW_RecordDraft WHERE tableName=?1",
+            "DELETE FROM FW_SavedFilter WHERE tableName=?1",
+            "DELETE FROM FW_ManagedIndex WHERE tableName=?1",
+            "DELETE FROM FW_FunctionSecretField WHERE table_name=?1",
+            "DELETE FROM FW_OrphanTable WHERE name=?1",
+        ] {
+            db.execute(sql, [table])?;
+        }
+        db.execute_batch(&format!(
+            "DROP TABLE IF EXISTS \"{}\"",
+            safe_ident(table).map_err(|_| rusqlite::Error::InvalidParameterName(table.clone()))?
+        ))?;
+        removed.tables.push((table.clone(), *records));
+    }
+    if let Some(sql) = keep {
+        db.execute_batch(&sql)?;
+    }
+
+    for (table, column) in &plan.columns {
+        let (Ok(table), Ok(column)) = (safe_ident(table), safe_ident(column)) else {
+            return Err(rusqlite::Error::InvalidParameterName(column.clone()));
+        };
+        let indexes: Vec<String> = db
+            .prepare(
+                "SELECT i.name FROM pragma_index_list(?1) i
+                 WHERE i.origin='c' AND EXISTS
+                     (SELECT 1 FROM pragma_index_info(i.name) c WHERE c.name=?2)",
+            )?
+            .query_map([table, column], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for index in indexes {
+            db.execute(
+                "DELETE FROM FW_ManagedIndex WHERE tableName=?1 AND indexName=?2",
+                params![table, index],
+            )?;
+            db.execute_batch(&format!("DROP INDEX \"{}\"", index.replace('"', "\"\"")))?;
+        }
+        db.execute_batch(&format!("ALTER TABLE \"{table}\" DROP COLUMN \"{column}\""))?;
+    }
+
+    db.execute("DELETE FROM FW_RecordDraft WHERE app=?1", [app])?;
+    db.execute("DELETE FROM FW_SavedFilter WHERE app=?1", [app])?;
+    db.execute("DELETE FROM FW_ModelLicense WHERE app=?1", [app])?;
+    db.execute(
+        "DELETE FROM FW_DataPreview WHERE kind='app-data' AND scope=?1",
+        [app],
+    )?;
+    for menu in &plan.menus {
+        db.execute("DELETE FROM FW_NavigationItem WHERE menu_name=?1", [menu])?;
+    }
+    // A token keeps its other views; one left with none is revoked.
+    for view in &plan.views {
+        let tokens: Vec<i64> = db
+            .prepare("SELECT tokenId FROM FW_ViewTokenScope WHERE viewName=?1")?
+            .query_map([view], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        db.execute("DELETE FROM FW_ViewTokenScope WHERE viewName=?1", [view])?;
+        for token in tokens {
+            db.execute(
+                "UPDATE FW_ViewToken SET revokedAt=?2 WHERE id=?1 AND revokedAt IS NULL
+                 AND NOT EXISTS (SELECT 1 FROM FW_ViewTokenScope WHERE tokenId=?1)",
+                params![token, now],
+            )?;
+        }
+    }
+    Ok(removed)
+}
