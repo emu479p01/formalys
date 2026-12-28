@@ -65,6 +65,192 @@ def api_json(page, method: str, path: str, body=None):
     )
 
 
+def apply_artifacts(page, description: str, artifacts):
+    """Publish artifacts through the designer change-set pipeline."""
+    snap = api_json(page, "GET", "/api/designer/snapshot")
+    assert snap["status"] == 200, f"snapshot failed: {snap}"
+    ops = [{"op": "upsert", "kind": a["kind"], "name": a["name"], "artifact": a} for a in artifacts]
+    checked = api_json(
+        page,
+        "POST",
+        "/api/designer/change-sets/validate",
+        {
+            "version": 1,
+            "baseRevision": snap["json"]["revision"],
+            "source": "designer",
+            "description": description,
+            "operations": ops,
+        },
+    )
+    assert checked["status"] == 200 and checked["json"].get("valid") is not False, f"validate failed: {checked}"
+    applied = api_json(
+        page,
+        "POST",
+        "/api/designer/change-sets/apply",
+        {"previewId": checked["json"]["previewId"], "confirmation": True, "confirmHighRisk": True},
+    )
+    assert applied["status"] == 200, f"apply failed: {applied}"
+
+
+def check_lists_import_and_report(page, origin):
+    base = {"app": "sales", "model": "core", "layer": "DEV"}
+    detail = {"kind": "detail", "height": 16, "elements": []}
+    apply_artifacts(page, "Lists without named fields and a report with parameters", [
+        {**base, "kind": "table", "name": "SALES_Seq", "label": "Sequences", "fields": [
+            {"name": "code", "type": "string", "label": "Code", "mandatory": True},
+            {"name": "prefix", "type": "string", "label": "Prefix"},
+            {"name": "nextNo", "type": "int", "label": "Next number"},
+            {"name": "active", "type": "boolean", "label": "Active"},
+            {"name": "startDay", "type": "date", "label": "Start day"},
+            {"name": "status", "type": "enum", "enumName": "SALES_Status", "label": "Status"},
+            {"name": "orderRef", "type": "reference", "label": "Order", "reference": {"table": "SALES_Order", "onDelete": "setNull"}},
+        ], "indexes": [{"name": "SALES_Seq_code", "fields": ["code"], "unique": True}]},
+        {**base, "kind": "form", "name": "SALES_SeqForm", "label": "Number sequence", "table": "SALES_Seq"},
+        {**base, "kind": "report", "name": "SALES_SeqReport", "label": "Sequence report", "dataSource": "SALES_Seq",
+         "bands": [detail], "parameters": [
+             {"field": "status", "operator": "eq", "required": True},
+             {"field": "code", "label": "Sequence code"},
+             {"field": "startDay", "operator": "from"},
+             {"field": "startDay", "operator": "to"},
+             {"field": "nextNo", "operator": "eq"},
+             {"field": "active", "operator": "eq"},
+             {"field": "orderRef", "operator": "eq"},
+         ]},
+        {**base, "kind": "report", "name": "SALES_PlainReport", "label": "Plain report", "dataSource": "SALES_Seq",
+         "bands": [detail]},
+    ])
+    order = api_json(page, "POST", "/api/data/SALES_Order", {"title": "Order For Report"})
+    assert order["status"] in (200, 201), order
+
+    # Import CSV, then read it on a list form that names no fields.
+    page.goto(f"{origin}/app/sales/form/SALES_SeqForm")
+    page.get_by_test_id("work-state-empty").wait_for(timeout=10000)
+    page.get_by_test_id("btn-import-records").click()
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".csv", delete=False, encoding="utf-8") as cf:
+        cf.write("code,prefix,nextNo,status\nC1,INV-,7,1\n")
+        csv_path = cf.name
+    try:
+        page.get_by_test_id("work-import-file").set_input_files(csv_path)
+        page.get_by_test_id("work-import-preview").click()
+        page.get_by_test_id("work-import-mapping").wait_for(timeout=10000)
+        page.get_by_test_id("work-import-commit").click()
+        page.get_by_test_id("sort-code").wait_for(timeout=10000)
+        headings = page.locator("table thead").inner_text()
+        for label in ["Code", "Prefix", "Next number", "Active", "Start day", "Status", "Order"]:
+            assert label.lower() in headings.lower(), f"missing column {label}: {headings}"
+        row = page.locator('[data-testid^="list-row-"]').first
+        assert "C1" in row.inner_text() and "INV-" in row.inner_text(), row.inner_text()
+        save_shot(page, "fieldless-list-en-desktop")
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.wait_for_timeout(150)
+        check_no_hscroll(page, "fieldless-list-en-390")
+        save_shot(page, "fieldless-list-en-390")
+        page.set_viewport_size({"width": 1280, "height": 800})
+        page.locator('[data-testid^="open-row-"]').first.click()
+        page.get_by_test_id("view-work-form").wait_for(timeout=10000)
+        assert page.get_by_test_id("field-input-code").input_value() == "C1"
+
+        # Upsert, preview again, import: what is shown is what is sent.
+        page.goto(f"{origin}/app/sales/form/SALES_SeqForm")
+        page.get_by_test_id("btn-import-records").click()
+        page.get_by_test_id("work-import-file").set_input_files(csv_path)
+        page.get_by_test_id("work-import-preview").click()
+        page.get_by_test_id("work-import-mode").select_option("upsert")
+        page.get_by_test_id("work-import-key-field").select_option("code")
+        page.get_by_test_id("work-import-preview").click()
+        page.get_by_test_id("work-import-mapping").wait_for(timeout=10000)
+        assert page.get_by_test_id("work-import-mode").input_value() == "insert"
+        assert not page.get_by_test_id("work-import-key-field").is_visible()
+        assert page.get_by_test_id("work-import-key-field").input_value() == ""
+        # Chromium does not expose a multipart body with a file, so read the form as it is sent.
+        page.evaluate("""() => {
+            const send = window.fetch;
+            window.fetch = (url, opts) => {
+                if (String(url).includes('/import/commit')) {
+                    window.sentImport = { mode: opts.body.get('mode'), keyField: opts.body.get('keyField') };
+                }
+                return send(url, opts);
+            };
+        }""")
+        page.get_by_test_id("work-import-commit").click()
+        page.get_by_test_id("work-import-errors").wait_for(timeout=10000)
+        assert page.evaluate("window.sentImport") == {"mode": "insert", "keyField": None}
+        page.keyboard.press("Escape")
+    finally:
+        os.unlink(csv_path)
+
+    # Every named field is hidden: a message for the person at work, not a Designer hint.
+    # A published table cannot carry `hidden` today, so the metadata is altered on the way in.
+    def hide_fields(route):
+        response = route.fetch()
+        meta = response.json()
+        for table in meta["tables"]:
+            if table["name"] == "SALES_Seq":
+                for field in table["fields"]:
+                    field["hidden"] = True
+        route.fulfill(response=response, json=meta)
+
+    page.route("**/api/metadata", hide_fields)
+    page.goto(f"{origin}/app/sales/form/SALES_SeqForm")
+    view = page.get_by_test_id("view-work-list")
+    view.get_by_text("has no columns to show").wait_for(timeout=10000)
+    assert "preview the page" not in view.inner_text()
+    save_shot(page, "no-columns-en-desktop")
+    page.unroute("**/api/metadata", hide_fields)
+
+    # A report without parameters keeps the button only.
+    page.goto(f"{origin}/report/SALES_PlainReport")
+    page.get_by_test_id("report-launch-btn").wait_for(timeout=10000)
+    assert page.locator('[data-testid="view-work-report"] input, [data-testid="view-work-report"] select').count() == 0
+
+    # Parameters: required is checked before sending, empty optional values are left out.
+    requests = []
+    page.on("request", lambda r: requests.append(r.url) if "/api/report/" in r.url else None)
+    page.goto(f"{origin}/report/SALES_SeqReport")
+    status = page.get_by_test_id("report-param-param.status.eq")
+    status.wait_for(timeout=10000)
+    assert page.get_by_test_id("report-param-param.startDay.from").get_attribute("type") == "date"
+    assert page.get_by_test_id("report-param-param.nextNo.eq").get_attribute("type") == "number"
+    page.get_by_test_id("report-launch-btn").click()
+    assert status.get_attribute("aria-invalid") == "true"
+    assert status.evaluate("e => e === document.activeElement")
+    assert not requests, requests
+    save_shot(page, "report-required-en-desktop")
+
+    status.select_option("1")
+    page.get_by_test_id("report-param-param.code.eq").fill("C1")
+    reference = page.get_by_test_id("report-param-param.orderRef.eq")
+    reference.fill("Order For")
+    reference.press("Tab")
+    page.get_by_test_id("lookup-results-orderRef").wait_for(state="hidden", timeout=5000)
+    page.get_by_test_id("report-launch-btn").click()
+    assert reference.get_attribute("aria-invalid") == "true"
+    assert not requests, requests
+    reference.click()
+    reference.fill("Order For R")
+    page.get_by_role("option", name="Order For Report").click()
+    with page.expect_response("**/api/report/SALES_SeqReport/pdf?*") as pdf:
+        page.get_by_test_id("report-launch-btn").press("Enter")
+    assert pdf.value.status == 200, pdf.value.text()
+    query = pdf.value.url.split("?", 1)[1]
+    assert query == f"param.status.eq=1&param.code.eq=C1&param.orderRef.eq={order['json']['id']}", query
+    assert status.get_attribute("aria-invalid") is None
+    save_shot(page, "report-params-en-desktop")
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.wait_for_timeout(150)
+    check_no_hscroll(page, "report-params-en-390")
+    page.screenshot(path=str(SCREENSHOT_DIR / "report-params-en-390.png"), full_page=True)
+    page.set_viewport_size({"width": 1280, "height": 800})
+
+    # A refusal from the server is shown in its own words.
+    page.route("**/api/report/SALES_SeqReport/pdf?*", lambda route: route.fulfill(
+        status=400, content_type="application/json",
+        body=json.dumps({"error": "Report parameter 'Sequence code' is required"})))
+    page.get_by_test_id("report-launch-btn").click()
+    page.get_by_text("Report parameter 'Sequence code' is required").wait_for(timeout=10000)
+    page.unroute("**/api/report/SALES_SeqReport/pdf?*")
+
+
 def main():
     with RealFormalysServer(env_name="DEV", instance="p11-test") as origin:
         with sync_playwright() as p:
@@ -514,6 +700,11 @@ def main():
             upage.wait_for_timeout(150)
             check_no_hscroll(upage, "no-permission-en-360")
             save_shot(upage, "no-permission-en-360")
+
+            # 10. Fieldless list form, import re-preview, report parameters
+            api_json(page, "PATCH", "/api/me/locale", {"locale": "en"})
+            page.set_viewport_size({"width": 1280, "height": 800})
+            check_lists_import_and_report(page, origin)
 
             assert not page_errors, f"Unexpected page errors: {page_errors}"
             print("PASS: e2e_work real-server P11 suite passed!")

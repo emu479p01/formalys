@@ -271,9 +271,7 @@ fn check_cmd(args: &[String]) -> Result<String, (u8, String)> {
         Ok("owner: present".into())
     } else if pending.as_ref().is_some_and(|p| p.setup_hash.is_some()) {
         let pending = pending.unwrap();
-        if pending.failures >= crypto::SETUP_MAX_FAILURES
-            || pending.expires_at.is_none_or(|t| t <= crypto::now())
-        {
+        if pending.expires_at.is_none_or(|t| t <= crypto::now()) {
             Ok(format!(
                 "owner: pending\nsetup-code: pending\nsetup-code: reissue with formalys-web instance setup-code --state-dir {}",
                 dir.display()
@@ -363,6 +361,7 @@ fn setup_code(args: &[String]) -> Result<String, (u8, String)> {
     if updated != 1 {
         return Err((1, "the owner setup is not pending".into()));
     }
+    store::clear_setup_failures(&tx).map_err(|_| (1, "could not store setup code".into()))?;
     store::audit(&tx, None, "setup.code", "success", None);
     tx.commit()
         .map_err(|_| (1, "could not store setup code".into()))?;
