@@ -1137,14 +1137,14 @@ function renderFormPreviewPanel({ draft, tableName, fieldMap, catalog, previewMo
   const modeTabs = el('div', { className: 'preview-mode-bar' }, [
     el('button', {
       type: 'button',
-      className: previewMode === 'record' ? 'btn btn-primary btn-sm' : 'btn btn-sm',
+      className: previewMode === 'record' ? 'btn btn-sm is-current' : 'btn btn-sm',
       'data-testid': 'preview-mode-record',
       text: t('ui.designer.preview.recordTab'),
       onClick: () => onChangeMode('record'),
     }),
     el('button', {
       type: 'button',
-      className: previewMode === 'list' ? 'btn btn-primary btn-sm' : 'btn btn-sm',
+      className: previewMode === 'list' ? 'btn btn-sm is-current' : 'btn btn-sm',
       'data-testid': 'preview-mode-list',
       text: t('ui.designer.preview.listTab'),
       onClick: () => onChangeMode('list'),

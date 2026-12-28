@@ -341,3 +341,36 @@
     display: flex;
   }
 }
+
+/* 1.8.0: hairlines instead of boxes around the tools. The paper keeps its printed colours. */
+.report-toolbar {
+  padding: 0 0 8px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+}
+
+.report-panel-card {
+  padding: 8px 0 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+}
+
+@media (min-width: 721px) {
+  .report-inspector {
+    position: sticky;
+    top: 44px;
+    max-height: calc(100dvh - 180px);
+    overflow-y: auto;
+    padding-right: 4px;
+  }
+}
+
+@media print {
+  .report-inspector {
+    position: static;
+    max-height: none;
+    overflow: visible;
+  }
+}

@@ -115,9 +115,9 @@ function formatDateTime(raw) {
 
 export function statusBadge(status) {
   const s = String(status || 'pending').toLowerCase();
-  if (s === 'approved') return { cls: 'badge badge-success', text: t('ui.designer.aiProposals.statusApproved') };
-  if (s === 'rejected') return { cls: 'badge badge-danger', text: t('ui.designer.aiProposals.statusRejected') };
-  if (s === 'pending') return { cls: 'badge badge-warning', text: t('ui.designer.aiProposals.statusPending') };
+  if (s === 'approved') return { cls: 'status-pill', text: t('ui.designer.aiProposals.statusApproved') };
+  if (s === 'rejected') return { cls: 'status-pill', text: t('ui.designer.aiProposals.statusRejected') };
+  if (s === 'pending') return { cls: 'status-pill', text: t('ui.designer.aiProposals.statusPending') };
   return { cls: 'badge badge-neutral', text: s };
 }
 

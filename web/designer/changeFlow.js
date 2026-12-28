@@ -184,7 +184,7 @@ function renderDiffTable(diff = []) {
     return el('p', { className: 'muted-text', text: t('ui.designer.review.noChanges') });
   }
   return el('div', { className: 'table-scroll' }, [
-    el('table', { className: 'data-table', 'data-testid': 'changeset-diff-table' }, [
+    el('table', { className: 'data-table responsive-table', 'data-testid': 'changeset-diff-table' }, [
       el('thead', null, el('tr', null, [
         el('th', { text: t('ui.designer.review.colOp') }),
         el('th', { text: t('ui.designer.review.colKind') }),
@@ -198,10 +198,10 @@ function renderDiffTable(diff = []) {
             ? 'badge badge-success'
             : 'badge badge-owner';
         return el('tr', { 'data-op': item.op, 'data-kind': item.kind }, [
-          el('td', null, el('span', { className: opClass, text: opLabel(item.op) })),
-          el('td', { text: kindLabel(item.kind, t) }),
-          el('td', { className: 'mono', text: item.name }),
-          el('td', null, item.highRisk
+          el('td', { 'data-label': t('ui.designer.review.colOp') }, el('span', { className: opClass, text: opLabel(item.op) })),
+          el('td', { 'data-label': t('ui.designer.review.colKind'), text: kindLabel(item.kind, t) }),
+          el('td', { 'data-label': t('ui.designer.review.colName'), className: 'mono', text: item.name }),
+          el('td', { 'data-label': t('ui.designer.review.colRisk') }, item.highRisk
             ? el('span', { className: 'badge badge-warning', text: t('ui.designer.review.riskHigh') })
             : el('span', { className: 'badge badge-neutral', text: t('ui.designer.review.riskStandard') })),
         ]);
