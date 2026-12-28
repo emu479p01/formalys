@@ -417,8 +417,8 @@ export function mountUsersSection(container, { state, notify }) {
             el('thead', null, el('tr', null, [
               el('th', { text: t('ui.header.appsGroup') }),
               el('th', { text: t('ui.settings.roles.openGrant') }),
-              el('th', { text: t('ui.settings.roles.customizeGrant') }),
               el('th', { text: t('ui.settings.roles.appAdminGrant') }),
+              el('th', { text: t('ui.settings.users.canChangeApp') }),
             ])),
             el('tbody', null, grants.map((g) => {
               const adminRoleName = `${g.appName}:admin`;
@@ -443,7 +443,7 @@ export function mountUsersSection(container, { state, notify }) {
               const custCb = el('input', {
                 type: 'checkbox',
                 checked: g.canCustomize,
-                'aria-label': `${appAriaPrefix} — ${t('ui.settings.roles.customizeGrant')}`,
+                'aria-label': `${appAriaPrefix} — ${t('ui.settings.users.canChangeApp')}`,
                 'data-testid': `user-grant-customize-${g.appName}`,
                 onChange: () => { g.canCustomize = custCb.checked; },
               });
@@ -481,8 +481,8 @@ export function mountUsersSection(container, { state, notify }) {
                     : null,
                 ]),
                 el('td', { 'data-label': t('ui.settings.roles.openGrant') }, [openCb, openIncludedHint]),
-                el('td', { 'data-label': t('ui.settings.roles.customizeGrant') }, custCb),
                 el('td', { 'data-label': t('ui.settings.roles.appAdminGrant') }, adminCb || el('span', { className: 'muted-text', text: '—' })),
+                el('td', { 'data-label': t('ui.settings.users.canChangeApp') }, custCb),
               ]);
             })),
           ]),
@@ -513,6 +513,9 @@ export function mountUsersSection(container, { state, notify }) {
       rolesBlock,
       openNoRoleHost,
       grantsBlock,
+      grantsBlock
+        ? el('p', { className: 'field-hint', 'data-testid': 'user-change-app-hint', text: t('ui.settings.users.canChangeAppHint') })
+        : null,
     ]);
 
     closeModal = openModal({
@@ -754,7 +757,7 @@ export function mountUsersSection(container, { state, notify }) {
           ? el('div', null, u.appAccess.map((g) => {
               const parts = [];
               if (g.canOpen) parts.push(t('ui.settings.roles.openGrant'));
-              if (g.canCustomize) parts.push(t('ui.settings.roles.customizeGrant'));
+              if (g.canCustomize) parts.push(t('ui.settings.users.canChangeApp'));
               return el('div', null, [el('strong', { text: g.appName }), `: ${parts.join(' + ')}`]);
             }))
           : el('span', { className: 'muted-text', text: t('ui.common.none') })),

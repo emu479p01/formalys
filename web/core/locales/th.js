@@ -306,6 +306,8 @@ export const TH_MESSAGES = {
   'ui.settings.users.unlock': 'ปลดล็อก',
   'ui.settings.users.resetPassword': 'รีเซ็ตรหัสผ่าน',
   'ui.settings.users.protectedOwner': 'ผู้ดูแลระบบหลัก (ป้องกันไว้)',
+  'ui.settings.users.canChangeApp': 'เปลี่ยนแปลงแอปพลิเคชันได้',
+  'ui.settings.users.canChangeAppHint': '"เปลี่ยนแปลงแอปพลิเคชันได้" ให้บุคคลนั้นแก้แอปพลิเคชันใน Designer ได้ App Admin ไม่ได้รวมสิทธิ์นี้ การเปลี่ยนแปลงทำใน DEV',
   'ui.settings.users.createTitle': 'เพิ่มผู้ใช้งานใหม่',
   'ui.settings.users.editTitle': 'แก้ไขผู้ใช้งาน',
   'ui.settings.users.deleteConfirm': 'ต้องการลบบัญชี {account} และยกเลิกเซสชันทั้งหมดหรือไม่?',

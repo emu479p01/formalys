@@ -306,6 +306,8 @@ export const EN_MESSAGES = {
   'ui.settings.users.unlock': 'Unlock',
   'ui.settings.users.resetPassword': 'Reset password',
   'ui.settings.users.protectedOwner': 'Protected owner',
+  'ui.settings.users.canChangeApp': 'Can change the application',
+  'ui.settings.users.canChangeAppHint': '"Can change the application" lets the person change that application in the Designer. App Admin does not include it. Changes are made in DEV.',
   'ui.settings.users.createTitle': 'Create user',
   'ui.settings.users.editTitle': 'Edit user',
   'ui.settings.users.deleteConfirm': 'Delete account {account} and revoke all active sessions?',
