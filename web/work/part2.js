@@ -35,6 +35,8 @@
 import { el, clearNode, renderBanner, openModal, confirmDialog } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
+import { buildReportQuery, reportParameterKey } from './logic.js';
+import { renderFieldControl } from './formRenderer.js';
 
 /**
  * Exact backend routes declared in src/access/classes.rs for each Part 2 feature.
@@ -592,6 +594,9 @@ export function openImportDialog({ tableName, tableLabel, tableFields = [], onIm
       clearNode(errorsHost);
       selectedFile = null;
       mapping = {};
+      // The selectors are rebuilt at their first option.
+      mode = 'insert';
+      keyField = '';
       applyBtn.disabled = true;
       const file = fileInput.files?.[0];
       if (!file) {
@@ -600,6 +605,8 @@ export function openImportDialog({ tableName, tableLabel, tableFields = [], onIm
       }
       const form = new FormData();
       form.append('file', file);
+      // A second click before the answer would draw a second set of selectors.
+      previewBtn.disabled = true;
       try {
         const res = await api.postForm(`/api/data/${encodeURIComponent(tableName)}/import/preview`, form);
         selectedFile = file;
@@ -739,6 +746,8 @@ export function openImportDialog({ tableName, tableLabel, tableFields = [], onIm
         } else {
           statusHost.appendChild(renderBanner({ type: 'error', text: err instanceof ApiError ? err.message : String(err) }));
         }
+      } finally {
+        previewBtn.disabled = false;
       }
     },
   });
@@ -1316,10 +1325,101 @@ export function renderEmbeddedChart({ chartConfig, charts = [] }) {
 }
 
 /**
+ * Inputs for the declared parameters of a report. The input type comes from the source
+ * table field; a field the page knows nothing about gets a text input.
+ */
+function reportParameterInputs({ parameters, table, tables, enums }) {
+  const items = new Map();
+  const searchLookup = async (refTable, query) => {
+    const qs = new URLSearchParams({ lookup: '1', limit: '25', ...(query ? { search: query } : {}) });
+    const res = await api.get(`/api/data/${encodeURIComponent(refTable)}?${qs}`);
+    return Array.isArray(res?.data) ? res.data : [];
+  };
+
+  for (const parameter of parameters) {
+    const key = reportParameterKey(parameter);
+    if (items.has(key)) continue;
+    const field = (table?.fields || []).find((f) => f.name === parameter.field) || null;
+    const id = `report-param-${items.size}`;
+    let label = parameter.label || field?.label || parameter.field;
+    if (parameter.operator === 'from' || parameter.operator === 'to') {
+      if (!parameter.label) label = t(`ui.work.report.param_${parameter.operator}`, { label });
+    }
+    const item = { key, label, value: '', control: null, input: null };
+    const set = (value) => { item.value = value === null || value === undefined ? '' : String(value); };
+    const enumDef = field?.type === 'enum' ? (enums || []).find((e) => e.name === field.enumName) : null;
+    const reference = field?.type === 'reference'
+      && (tables || []).some((tb) => tb.name === field.reference?.table);
+
+    if (field?.type === 'boolean' || enumDef) {
+      const options = enumDef
+        ? (enumDef.values || []).map((v) => [String(v.value), v.label || v.name])
+        : [['true', t('ui.work.yes')], ['false', t('ui.work.no')]];
+      item.input = el('select', { id, className: 'select', onChange: () => set(item.input.value) }, [
+        el('option', { value: '', text: t('ui.work.chooseOption') }),
+        ...options.map(([value, text]) => el('option', { value, text })),
+      ]);
+      item.control = item.input;
+    } else if (reference) {
+      item.control = renderFieldControl({
+        field: { name: field.name, label, type: 'reference', reference: field.reference },
+        value: '',
+        inputId: id,
+        onSearchLookup: searchLookup,
+        onChange: set,
+      });
+      item.input = item.control.querySelector('input');
+      // Typing over a chosen record drops the choice until another one is picked.
+      item.input.addEventListener('input', () => { item.value = ''; });
+    } else {
+      const numeric = field?.type === 'int' || field?.type === 'real';
+      item.input = el('input', {
+        id,
+        className: 'input',
+        type: field?.type === 'date' ? 'date' : numeric ? 'number' : 'text',
+        step: numeric ? (field.type === 'int' ? '1' : 'any') : null,
+        onInput: () => set(item.input.value),
+        onChange: () => set(item.input.value),
+      });
+      item.control = item.input;
+    }
+    item.input.setAttribute('data-testid', `report-param-${key}`);
+    item.required = parameters.some((p) => reportParameterKey(p) === key && p.required === true);
+    if (item.required) item.input.setAttribute('aria-required', 'true');
+    item.error = el('p', { id: `${id}-error`, className: 'field-error', hidden: true });
+    item.node = el('div', { className: 'field' }, [
+      el('label', { for: id }, [
+        label,
+        item.required ? el('span', { className: 'required-mark', 'aria-hidden': 'true', text: ' *' }) : null,
+        item.required ? el('span', { className: 'sr-only', text: ` (${t('ui.work.required')})` }) : null,
+      ]),
+      item.control,
+      item.error,
+    ]);
+    items.set(key, item);
+  }
+  return [...items.values()];
+}
+
+/** Marks or clears the message under one parameter input. */
+function setParameterError(item, message) {
+  item.error.hidden = !message;
+  item.error.textContent = message;
+  item.input.classList.toggle('is-invalid', Boolean(message));
+  if (message) {
+    item.input.setAttribute('aria-invalid', 'true');
+    item.input.setAttribute('aria-describedby', item.error.id);
+  } else {
+    item.input.removeAttribute('aria-invalid');
+    item.input.removeAttribute('aria-describedby');
+  }
+}
+
+/**
  * 7. Report launch page (Emu ReportLaunchPage.vue shape)
  * GET /api/report/{name}/pdf
  */
-export function renderReportLaunchPage({ reportName, reports = [] }) {
+export function renderReportLaunchPage({ reportName, reports = [], tables = [], enums = [] }) {
   const reportMeta = reports.find((r) => r && r.name === reportName) || null;
   const title = reportMeta?.label || reportName || t('ui.work.part2.reportTitle');
   if (!isPart2FeatureBuilt('reportPdf')) {
@@ -1335,16 +1435,49 @@ export function renderReportLaunchPage({ reportName, reports = [] }) {
     ]);
   }
   const statusHost = el('div');
+  const parameters = Array.isArray(reportMeta?.parameters) ? reportMeta.parameters : [];
+  const items = reportParameterInputs({
+    parameters,
+    table: tables.find((tb) => tb.name === reportMeta?.dataSource),
+    tables,
+    enums,
+  });
+
+  /** The query to send, or null after marking what has to be filled in first. */
+  const readParameters = () => {
+    const values = Object.fromEntries(items.map((item) => [item.key, item.value]));
+    const { query, missing } = buildReportQuery(parameters, values);
+    let first = null;
+    for (const item of items) {
+      let message = '';
+      if (item.input.validity?.badInput) {
+        message = t('ui.work.report.paramInvalid', { label: item.label });
+      } else if (item.value === '' && item.control !== item.input && item.input.value.trim()) {
+        message = t('ui.work.report.paramPickRecord', { label: item.label });
+      } else if (missing.includes(item.key)) {
+        message = t('ui.work.validation.required', { label: item.label });
+      }
+      setParameterError(item, message);
+      if (message) first ||= item;
+    }
+    if (!first) return query;
+    statusHost.appendChild(renderBanner({ type: 'error', text: t('ui.work.report.paramsIncomplete') }));
+    first.input.focus();
+    return null;
+  };
 
   const downloadBtn = el('button', {
-    type: 'button',
+    type: items.length > 0 ? 'submit' : 'button',
     className: 'btn btn-primary',
     'data-testid': 'report-launch-btn',
     text: t('ui.work.part2.openReportPdf'),
-    onClick: async () => {
+    onClick: async (event) => {
+      event.preventDefault();
       clearNode(statusHost);
+      const query = readParameters();
+      if (query === null) return;
       try {
-        const res = await fetch(`/api/report/${encodeURIComponent(reportName)}/pdf`, {
+        const res = await fetch(`/api/report/${encodeURIComponent(reportName)}/pdf${query ? `?${query}` : ''}`, {
           credentials: 'same-origin',
         });
         if (res.status === 404 || res.status === 501 || res.status === 405) {
@@ -1358,7 +1491,12 @@ export function renderReportLaunchPage({ reportName, reports = [] }) {
           return;
         }
         if (!res.ok) {
-          statusHost.appendChild(renderBanner({ type: 'error', text: t('ui.work.part2.reportFailed') }));
+          const body = res.status === 400 || res.status === 422 ? await res.json().catch(() => null) : null;
+          const reason = body?.error?.message || body?.error || body?.message;
+          statusHost.appendChild(renderBanner({
+            type: 'error',
+            text: typeof reason === 'string' ? reason : t('ui.work.part2.reportFailed'),
+          }));
           return;
         }
         const blob = await res.blob();
@@ -1374,8 +1512,9 @@ export function renderReportLaunchPage({ reportName, reports = [] }) {
     el('div', { className: 'page-header' }, [
       el('h1', { className: 'page-title', text: title }),
     ]),
-    el('section', { className: 'card form-stack' }, [
+    el(items.length > 0 ? 'form' : 'section', { className: 'card form-stack', noValidate: items.length > 0 ? true : null }, [
       statusHost,
+      ...items.map((item) => item.node),
       el('div', { className: 'row-actions' }, [downloadBtn]),
     ]),
   ]);

@@ -33,6 +33,9 @@ import {
   describeDeleteImpact,
   describeHistoryEntry,
   resolveLookupLabels,
+  listColumns,
+  reportParameterKey,
+  buildReportQuery,
 } from '../../web/work/logic.js';
 import { ScopedStateStore } from '../../web/core/state.js';
 import { t, setLocale } from '../../web/core/i18n.js';
@@ -292,4 +295,48 @@ test('UNBUILT_PART2_FEATURES has no feature marked built(...) in src/access/clas
 
   const listPageSrc = fs.readFileSync(path.join(root, 'web/work/listPage.js'), 'utf8');
   assert.equal(/method:\s*['"]HEAD['"]/.test(listPageSrc), false, 'listPage.js must not probe export with HEAD');
+});
+
+const columnTable = {
+  name: 'T',
+  fields: [
+    { name: 'id', type: 'int' },
+    { name: 'code', type: 'string' },
+    { name: 'secret', type: 'string', encrypted: true },
+    { name: 'internal', type: 'string', hidden: true },
+    { name: 'a', type: 'string' },
+    { name: 'b', type: 'string' },
+    { name: 'c', type: 'string' },
+    { name: 'd', type: 'string' },
+    { name: 'createdAt', type: 'datetime' },
+  ],
+};
+const columnNames = (form) => listColumns(form, columnTable).map((f) => f.name);
+
+test('a list form that names no fields shows every table field in table order', () => {
+  const all = ['code', 'secret', 'a', 'b', 'c', 'd'];
+  assert.deepEqual(columnNames({}), all);
+  assert.deepEqual(columnNames({ listFields: [], groups: [] }), all);
+  assert.deepEqual(columnNames({ groups: [{ id: 'g', fields: [] }] }), all);
+  assert.deepEqual(listColumns({}, null), []);
+});
+
+test('named list fields and group fields keep their rule', () => {
+  assert.deepEqual(columnNames({ listFields: ['b', 'secret', 'internal', 'nope'] }), ['b', 'secret']);
+  assert.deepEqual(columnNames({ groups: [{ fields: ['d', 'c', 'b'] }, { fields: ['a', 'code', 'secret'] }] }), ['d', 'c', 'b', 'a', 'code']);
+  assert.deepEqual(columnNames({ listFields: ['internal'] }), []);
+});
+
+test('report parameters become query keys, and empty values are left out', () => {
+  const parameters = [
+    { field: 'code' },
+    { field: 'day', operator: 'from', required: true },
+    { field: 'day', operator: 'to' },
+    { field: 'note', operator: 'eq' },
+  ];
+  assert.deepEqual(parameters.map(reportParameterKey), ['param.code.eq', 'param.day.from', 'param.day.to', 'param.note.eq']);
+  const built = buildReportQuery(parameters, { 'param.code.eq': 'A & B=1', 'param.day.to': '2026-01-31', 'param.note.eq': '' });
+  assert.equal(built.query, 'param.code.eq=A+%26+B%3D1&param.day.to=2026-01-31');
+  assert.deepEqual(built.missing, ['param.day.from']);
+  assert.deepEqual(buildReportQuery(undefined, {}), { query: '', missing: [] });
 });

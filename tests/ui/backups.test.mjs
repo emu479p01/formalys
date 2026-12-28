@@ -111,20 +111,18 @@ test('formatBytes formats sizes cleanly', () => {
   assert.equal(formatBytes(null), '—');
 });
 
-test('a restore that was lost from sight is unknown unless the database was already swapped', () => {
+test('a restore that was lost from sight is unknown in every phase', () => {
   const signedOut = new ApiError(401, 'unauthenticated', 'x');
   const running = { op: 'restore', state: 'running' };
-  for (const phase of [null, 'queued', 'preparing', 'stopping', 'safety_backup', 'snapshot', 'restoring']) {
-    assert.equal(restoreOutcome({ error: signedOut, phase, job: running }).kind, 'unknown', phase);
-    assert.equal(restoreOutcome({ result: 'timeout', lost: true, phase, job: running }).kind, 'unknown', phase);
-    // Gone and back without the session: the restored database is running.
-    assert.equal(restoreOutcome({ error: signedOut, lost: true, phase, job: running }).kind, 'session_ended', phase);
+  const phases = [null, 'queued', 'preparing', 'stopping', 'safety_backup', 'snapshot', 'trial', 'restoring', 'done'];
+  for (const phase of phases) {
+    // A failed trial brings the old database back, and a session can end on its own.
+    for (const lost of [false, true]) {
+      assert.equal(restoreOutcome({ error: signedOut, lost, phase, job: running }).kind, 'unknown', String(phase));
+    }
+    assert.equal(restoreOutcome({ result: 'timeout', lost: true, phase, job: running }).kind, 'unknown', String(phase));
+    assert.equal(restoreOutcome({ result: 'timeout', lost: false, phase, job: running }).kind, 'timeout', String(phase));
   }
-  for (const phase of ['trial', 'done']) {
-    assert.equal(restoreOutcome({ error: signedOut, phase, job: running }).kind, 'session_ended');
-    assert.equal(restoreOutcome({ result: 'timeout', lost: true, phase, job: running }).kind, 'session_ended');
-  }
-  assert.equal(restoreOutcome({ result: 'timeout', lost: false, phase: 'preparing', job: running }).kind, 'timeout');
   assert.equal(restoreOutcome({ result: 'ended', job: { state: 'restored' } }).kind, 'ended');
   assert.equal(restoreOutcome({ result: 'ended', job: running }).kind, 'unknown');
 });
