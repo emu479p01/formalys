@@ -18,7 +18,8 @@
  */
 
 import { el, clearNode } from '../core/dom.js';
-import { t, supportedLocales, localeDisplayName } from '../core/i18n.js';
+import { t, getLocale, supportedLocales, localeDisplayName } from '../core/i18n.js';
+import { formatRealLocale, realDecimals } from '../work/format.js';
 import { renderFormLayout, renderListLayout } from '../work/formRenderer.js';
 import {
   LAYERS,
@@ -100,6 +101,43 @@ function buildTableFieldOptions(catalog, tableName, { showSystem = false, always
 function fieldDisplayLabel(fieldMap, fieldName) {
   const info = fieldMap.get(fieldName);
   return info?.label || fieldName;
+}
+
+/**
+ * "Decimal places" of a `real` field: `emptyLabel` (the property is absent) or 0 to 30,
+ * with how 1234.5 then shows.
+ */
+function decimalsControl({ value, emptyLabel, readOnly, testId, onChange }) {
+  const chosen = realDecimals({ decimals: value });
+  const select = el('select', {
+    id: testId,
+    className: 'select',
+    disabled: readOnly,
+    'aria-describedby': `${testId}-help`,
+    'data-testid': testId,
+    onChange: () => onChange(select.value === '' ? undefined : Number(select.value)),
+  }, [
+    el('option', { value: '', text: emptyLabel, selected: chosen === null }),
+    ...Array.from({ length: 31 }, (_, n) => el('option', { value: String(n), text: String(n), selected: n === chosen })),
+  ]);
+  select.value = chosen === null ? '' : String(chosen);
+  return el('div', { className: 'field designer-decimals' }, [
+    el('label', { for: testId, text: t('ui.designer.editor.decimals') }),
+    select,
+    el('p', {
+      className: 'designer-decimals-example mono',
+      'data-testid': `${testId}-example`,
+      text: t('ui.designer.editor.decimalsExample', { value: formatRealLocale('1234.5', getLocale(), chosen) }),
+    }),
+    el('p', { id: `${testId}-help`, className: 'field-hint', text: t('ui.designer.editor.decimalsHelp') }),
+  ]);
+}
+
+/** Draws again and puts focus back on the control with the same test id. */
+function keepFocus(host, redraw) {
+  const testId = host.contains(document.activeElement) ? document.activeElement.getAttribute('data-testid') : null;
+  redraw();
+  if (testId) host.querySelector(`[data-testid="${testId}"]`)?.focus();
 }
 
 /**
@@ -484,6 +522,19 @@ export function renderTableEditor({ draft: rawDraft, store, chain, isExtension, 
           'data-testid': `field-override-label-${field.name}`,
           onChange: () => upsertOverride({ label: lblInput.value }),
         });
+        // Absent means as in the original; an override that says nothing else is dropped.
+        const setDecimals = (decimals) => {
+          const idx = draft.fieldOverrides.findIndex((o) => o.field === field.name);
+          if (decimals !== undefined) {
+            upsertOverride({ decimals });
+          } else if (idx >= 0) {
+            delete draft.fieldOverrides[idx].decimals;
+            if (Object.keys(draft.fieldOverrides[idx]).length === 1) draft.fieldOverrides.splice(idx, 1);
+            onChange();
+            redrawInherited();
+          }
+        };
+
         const roCb = el('input', {
           type: 'checkbox',
           disabled: readOnly,
@@ -519,6 +570,15 @@ export function renderTableEditor({ draft: rawDraft, store, chain, isExtension, 
             el('div', { className: 'form-grid' }, [
               el('div', { className: 'field' }, [el('label', { text: t('ui.designer.editor.labelOverride') }), lblInput]),
               el('label', { className: 'checkbox-row' }, [roCb, t('ui.designer.editor.readOnlyOverride')]),
+              field.type === 'real'
+                ? decimalsControl({
+                    value: override?.decimals,
+                    emptyLabel: t('ui.designer.editor.decimalsInherit'),
+                    readOnly,
+                    testId: `field-override-decimals-${field.name}`,
+                    onChange: (next) => keepFocus(inheritedHost, () => setDecimals(next)),
+                  })
+                : null,
             ]),
           ]),
         );
@@ -533,9 +593,70 @@ export function renderTableEditor({ draft: rawDraft, store, chain, isExtension, 
   const enums = store.catalog.enums || [];
   const tables = store.catalog.tables || [];
   const manualFieldNames = new WeakSet();
+  // The field whose properties the side panel holds.
+  let selected = 0;
+
+  const fieldRules = (field) => [
+    field.mandatory ? t('ui.designer.editor.mandatory') : null,
+    field.readOnly ? t('ui.designer.editor.readOnly') : null,
+    field.multiline ? t('ui.designer.editor.multiline') : null,
+    field.encrypted ? t('ui.designer.editor.encrypted') : null,
+  ].filter(Boolean).join(', ');
+
+  const fieldDecimals = (field) => {
+    if (field.type !== 'real') return '';
+    const n = realDecimals(field);
+    return n === null ? t('ui.designer.editor.decimalsAutoShort') : String(n);
+  };
+
+  // Puts what the panel holds into the selected field's line of the list.
+  let syncRow = () => {};
+
+  const selectField = (idx) => {
+    selected = idx;
+    redrawFields();
+    fieldsHost.querySelector(`[data-testid="table-field-row-${idx}"]`)?.focus();
+    fieldsHost.querySelector('[data-testid="table-field-panel"]')?.scrollIntoView?.({ block: 'nearest' });
+  };
+
+  const fieldList = () => el('div', { className: 'table-scroll designer-field-list' }, [
+    el('table', { className: 'data-table' }, [
+      el('thead', null, el('tr', null, [
+        el('th', { text: t('ui.designer.editor.colField') }),
+        el('th', { text: t('ui.designer.editor.fieldType') }),
+        el('th', { text: t('ui.designer.editor.colRules') }),
+        el('th', { className: 'col-num', text: t('ui.designer.editor.colDecimals') }),
+      ])),
+      el('tbody', null, draft.fields.map((field, idx) => {
+        const current = idx === selected;
+        const label = el('strong', { text: field.label || field.name || `#${idx + 1}` });
+        const name = el('span', { className: 'tech-sub mono', text: field.name || '' });
+        const rules = el('td', { text: fieldRules(field) || '—' });
+        if (current) {
+          syncRow = () => {
+            label.textContent = field.label || field.name || `#${idx + 1}`;
+            name.textContent = field.name || '';
+            rules.textContent = fieldRules(field) || '—';
+          };
+        }
+        return el('tr', { className: current ? 'is-selected' : null, onClick: () => { if (selected !== idx) selectField(idx); } }, [
+          el('td', null, el('button', {
+            type: 'button',
+            className: 'designer-field-select',
+            'aria-pressed': String(current),
+            'data-testid': `table-field-row-${idx}`,
+          }, [label, name])),
+          el('td', { text: fieldTypeLabel(field.type) }),
+          rules,
+          el('td', { className: 'col-num', text: fieldDecimals(field) }),
+        ]);
+      })),
+    ]),
+  ]);
 
   const redrawFields = () => {
     clearNode(fieldsHost);
+    selected = Math.max(0, Math.min(selected, draft.fields.length - 1));
     fieldsHost.appendChild(
       el('div', { className: 'schema-section-head' }, [
         el('strong', { text: `${t('ui.designer.editor.fields')} (${draft.fields.length})` }),
@@ -547,6 +668,7 @@ export function renderTableEditor({ draft: rawDraft, store, chain, isExtension, 
               text: `+ ${t('ui.designer.editor.addField')}`,
               onClick: () => {
                 draft.fields.push({ name: `field${draft.fields.length + 1}`, type: 'string', label: '' });
+                selected = draft.fields.length - 1;
                 onChange();
                 redrawFields();
                 redrawTitle();
@@ -556,7 +678,7 @@ export function renderTableEditor({ draft: rawDraft, store, chain, isExtension, 
       ]),
     );
 
-    draft.fields.forEach((field, idx) => {
+    const drawPanel = (field, idx) => {
       const fName = el('input', {
         type: 'text',
         className: 'input mono',
@@ -567,6 +689,7 @@ export function renderTableEditor({ draft: rawDraft, store, chain, isExtension, 
         onInput: () => {
           manualFieldNames.add(field);
           field.name = fName.value.trim();
+          syncRow();
           onChange();
           redrawTitle();
         },
@@ -587,6 +710,7 @@ export function renderTableEditor({ draft: rawDraft, store, chain, isExtension, 
               fName.value = suggested;
             }
           }
+          syncRow();
           onChange();
           redrawTitle();
         },
@@ -613,26 +737,29 @@ export function renderTableEditor({ draft: rawDraft, store, chain, isExtension, 
             delete field.encrypted;
             delete field.maxLength;
           }
+          if (field.type !== 'real') delete field.decimals;
           onChange();
-          redrawFields();
+          keepFocus(fieldsHost, redrawFields);
         },
       }, FIELD_TYPES.map((ft) => el('option', { value: ft, text: fieldTypeLabel(ft), selected: ft === field.type })));
 
       const mandCb = el('input', {
         type: 'checkbox',
+        'data-testid': `table-field-required-${idx}`,
         disabled: readOnly || field.type === 'enum' || Boolean(field.readOnly),
         checked: Boolean(field.mandatory),
-        onChange: () => { field.mandatory = mandCb.checked; onChange(); },
+        onChange: () => { field.mandatory = mandCb.checked; syncRow(); onChange(); },
       });
       const roCb = el('input', {
         type: 'checkbox',
+        'data-testid': `table-field-readonly-${idx}`,
         disabled: readOnly,
         checked: Boolean(field.readOnly),
         onChange: () => {
           field.readOnly = roCb.checked;
           if (field.readOnly) field.mandatory = false;
           onChange();
-          redrawFields();
+          keepFocus(fieldsHost, redrawFields);
         },
       });
       const multiCb = field.type === 'string'
@@ -640,19 +767,20 @@ export function renderTableEditor({ draft: rawDraft, store, chain, isExtension, 
             type: 'checkbox',
             disabled: readOnly,
             checked: Boolean(field.multiline),
-            onChange: () => { field.multiline = multiCb.checked; onChange(); },
+            onChange: () => { field.multiline = multiCb.checked; syncRow(); onChange(); },
           })
         : null;
       const encCb = field.type === 'string'
         ? el('input', {
             type: 'checkbox',
+            'data-testid': `table-field-encrypted-${idx}`,
             disabled: readOnly,
             checked: Boolean(field.encrypted),
             onChange: () => {
               field.encrypted = encCb.checked;
               if (field.encrypted) delete field.default;
               onChange();
-              redrawFields();
+              keepFocus(fieldsHost, redrawFields);
             },
           })
         : null;
@@ -691,6 +819,20 @@ export function renderTableEditor({ draft: rawDraft, store, chain, isExtension, 
           el('div', { className: 'field' }, [el('label', { text: t('ui.designer.editor.onDelete') }), onDel]),
         );
       }
+      if (field.type === 'real') {
+        extraNodes.push(decimalsControl({
+          value: field.decimals,
+          emptyLabel: t('ui.designer.editor.decimalsAuto'),
+          readOnly,
+          testId: `table-field-decimals-${idx}`,
+          onChange: (next) => {
+            if (next === undefined) delete field.decimals;
+            else field.decimals = next;
+            onChange();
+            keepFocus(fieldsHost, redrawFields);
+          },
+        }));
+      }
       if (field.type === 'string') {
         const maxLen = el('input', {
           type: 'number',
@@ -703,13 +845,13 @@ export function renderTableEditor({ draft: rawDraft, store, chain, isExtension, 
         extraNodes.push(el('div', { className: 'field' }, [el('label', { text: t('ui.designer.editor.maxLength') }), maxLen]));
       }
 
-      fieldsHost.appendChild(
-        el('div', { className: 'editor-row-card' }, [
+      return el('section', {
+        className: 'designer-field-panel',
+        'aria-label': t('ui.designer.editor.fieldProperties'),
+        'data-testid': 'table-field-panel',
+      }, [
           el('div', { className: 'editor-row-head' }, [
-            el('div', { className: 'item-heading-stack' }, [
-              el('strong', { text: field.label || field.name || `#${idx + 1}` }),
-              field.name ? el('span', { className: 'tech-sub mono', text: field.name }) : null,
-            ]),
+            el('h3', { className: 'section-mini-title', text: t('ui.designer.editor.fieldProperties') }),
             el('div', { className: 'row-actions' }, [
               isExtension ? tagBadge('own', draft.layer) : null,
               !readOnly
@@ -722,13 +864,14 @@ export function renderTableEditor({ draft: rawDraft, store, chain, isExtension, 
                       draft.fields.splice(idx, 1);
                       onChange();
                       redrawFields();
+                      fieldsHost.querySelector(`[data-testid="table-field-row-${selected}"]`)?.focus();
                       redrawTitle();
                     },
                   })
                 : null,
             ]),
           ]),
-          el('div', { className: 'form-grid' }, [
+          el('div', { className: 'form-stack designer-field-props' }, [
             el('div', { className: 'field' }, [el('label', { text: t('ui.designer.editor.fieldLabel') }), fLabel]),
             el('div', { className: 'field' }, [el('label', { text: t('ui.designer.editor.fieldName') }), fName]),
             el('div', { className: 'field' }, [el('label', { text: t('ui.designer.editor.fieldType') }), fType]),
@@ -740,9 +883,14 @@ export function renderTableEditor({ draft: rawDraft, store, chain, isExtension, 
             multiCb ? el('label', { className: 'checkbox-row' }, [multiCb, t('ui.designer.editor.multiline')]) : null,
             encCb ? el('label', { className: 'checkbox-row' }, [encCb, t('ui.designer.editor.encrypted')]) : null,
           ]),
-        ]),
+      ]);
+    };
+
+    if (draft.fields.length > 0) {
+      fieldsHost.appendChild(
+        el('div', { className: 'designer-field-split' }, [fieldList(), drawPanel(draft.fields[selected], selected)]),
       );
-    });
+    }
   };
   redrawFields();
   root.appendChild(fieldsHost);

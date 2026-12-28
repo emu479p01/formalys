@@ -324,18 +324,6 @@ def check_menu_and_picker(page, origin):
     assert picker.input_value() == "Order For Report", "Escape on an open list keeps the value"
 
 
-def add_decimals(route):
-    """Name `decimals` on fields in the metadata answer, as an app that sets it would."""
-    response = route.fetch()
-    meta = response.json()
-    for table in meta.get("tables", []):
-        if table.get("name") == "SALES_GridLine":
-            for field in table["fields"]:
-                if field["name"] == "rate":
-                    field["decimals"] = 4
-    route.fulfill(response=response, json=meta)
-
-
 def list_of(page, picker):
     return page.locator(f'[id="{picker.get_attribute("aria-controls")}"]')
 
@@ -383,7 +371,7 @@ def check_numbers_and_line_grid(page, origin):
         {"name": "note", "type": "string", "label": "Description"},
         {"name": "qty", "type": "int", "label": "Quantity"},
         {"name": "price", "type": "real", "label": "Unit price"},
-        {"name": "rate", "type": "real", "label": "Exchange rate"},
+        {"name": "rate", "type": "real", "label": "Exchange rate", "decimals": 4},
         {"name": "kind", "type": "enum", "enumName": "SALES_Status", "label": "Kind"},
         {"name": "due", "type": "date", "label": "Due date"},
         {"name": "stamp", "type": "datetime", "label": "Confirmed at"},
@@ -425,7 +413,6 @@ def check_numbers_and_line_grid(page, origin):
 
     named = []
     page.on("request", lambda r: named.append(r.url) if "SALES_GridItem?lookup=1&ids=" in r.url else None)
-    page.route("**/api/metadata", add_decimals)
     list_url = f"{origin}/app/sales/form/SALES_GridForm"
     page.goto(list_url)
     row = page.get_by_test_id(f"list-row-{head_id}")
@@ -690,7 +677,6 @@ def check_numbers_and_line_grid(page, origin):
         check_no_hscroll(page, f"grid-th-{width}")
         save_shot(page, f"grid-th-{width}")
     api_json(page, "PATCH", "/api/me/locale", {"locale": "en"})
-    page.unroute("**/api/metadata")
     page.set_viewport_size({"width": 1280, "height": 800})
 
 
