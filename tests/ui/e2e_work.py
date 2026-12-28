@@ -365,6 +365,10 @@ def check_list_open(page, picker, label):
     assert seen["left"] >= 0 and seen["top"] >= 0, (label, seen)
     assert seen["right"] <= seen["vw"] + 1 and seen["bottom"] <= seen["vh"] + 1, (label, seen)
     assert seen["options"] == 3 and seen["covered"] == 0 and not seen["clipped"], (label, seen)
+    assert picker.evaluate(
+        """e => { const b = e.getBoundingClientRect();
+                  return document.elementFromPoint(b.left + 8, b.top + b.height / 2) === e; }"""
+    ), (label, "the input behind the open list is covered")
     box, anchor = results.bounding_box(), picker.bounding_box()
     gap = box["y"] - (anchor["y"] + anchor["height"]) if seen["placement"] == "bottom" else anchor["y"] - (box["y"] + box["height"])
     assert 0 <= gap <= 8, (label, gap, seen)
@@ -423,12 +427,27 @@ def check_numbers_and_line_grid(page, origin):
     row = page.get_by_test_id(f"list-row-{head_id}")
     row.wait_for(timeout=10000)
     assert "1,000,000.00" in row.inner_text(), row.inner_text()
+    # A phone card keeps its checkbox and Open button in sight, and stays short.
+    page.set_viewport_size({"width": 360, "height": 740})
+    page.wait_for_timeout(150)
+    for target in (page.get_by_test_id(f"open-row-{head_id}"), page.get_by_test_id(f"select-row-{head_id}")):
+        box = target.bounding_box()
+        assert box["x"] >= 0 and box["x"] + box["width"] <= 360, box
+    opener_box = page.get_by_test_id(f"open-row-{head_id}").bounding_box()
+    card_box = row.bounding_box()
+    assert opener_box["width"] >= 24 and opener_box["height"] >= 24, opener_box
+    assert card_box["height"] <= 150, card_box
+    save_shot(page, "cards-360")
     url = f"{list_url}/{head_id}"
     cell = lambda i, name: page.get_by_test_id(f"line-row-SALES_GridLine-{i}").get_by_test_id(f"field-input-{name}")
     total = page.get_by_test_id("line-total-SALES_GridLine-sum-price")
 
     for width, height in ((1440, 900), (1024, 800), (390, 844)):
         page.set_viewport_size({"width": width, "height": height})
+        page.goto(list_url)
+        row.wait_for(timeout=10000)
+        check_no_hscroll(page, f"list-{width}")
+        save_shot(page, f"list-{width}")
         page.goto(url)
         cell(11, "item").wait_for(timeout=10000)
         page.wait_for_timeout(200)

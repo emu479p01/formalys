@@ -1242,7 +1242,7 @@ export function renderActionPage({ functionName, functions = [], notify }) {
     },
   });
 
-  return el('div', { className: 'form-stack', 'data-testid': 'view-work-action' }, [
+  return el('div', { className: 'form-stack work-launch', 'data-testid': 'view-work-action' }, [
     el('div', { className: 'page-header' }, [
       el('h1', { className: 'page-title', text: title }),
     ]),
@@ -1515,7 +1515,7 @@ export function renderReportLaunchPage({ reportName, reports = [], tables = [], 
     },
   });
 
-  return el('div', { className: 'form-stack', 'data-testid': 'view-work-report' }, [
+  return el('div', { className: 'form-stack work-launch', 'data-testid': 'view-work-report' }, [
     el('div', { className: 'page-header' }, [
       el('h1', { className: 'page-title', text: title }),
     ]),

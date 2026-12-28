@@ -885,7 +885,7 @@ export function renderListLayout({
           });
           cells.push(el('td', { className: 'col-check', 'data-label': '' }, cb));
         }
-        for (const field of cols) {
+        for (const [index, field] of cols.entries()) {
           const display = formatFieldValue(field, row[field.name], {
             locale,
             enums,
@@ -893,13 +893,20 @@ export function renderListLayout({
             yesLabel,
             noLabel,
           });
+          const kind = field.type === 'int' || field.type === 'real'
+            ? 'col-num mono'
+            : field.type === 'date' || field.type === 'datetime' ? 'col-date' : 'col-text';
+          // Text a column cuts short, and digits a number leaves out, stay readable.
+          let title = null;
+          if (kind === 'col-text') title = display || null;
+          else if (field.type === 'real' && hidesDigits(row[field.name], realDecimals(field))) {
+            title = editRealLocale(row[field.name], locale);
+          }
           cells.push(
             el('td', {
-              className: field.type === 'int' || field.type === 'real' ? 'col-num mono' : null,
+              className: index === 0 ? `${kind} col-primary` : kind,
               'data-label': defaultLabel(field),
-              title: field.type === 'real' && hidesDigits(row[field.name], realDecimals(field))
-                ? editRealLocale(row[field.name], locale)
-                : null,
+              title,
               text: display || '—',
             }),
           );

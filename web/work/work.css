@@ -1,10 +1,10 @@
-/* Formalys 1.0.0 Work screens stylesheet — strict-CSP safe, 360px responsive, WCAG AA */
+/* Formalys 1.6.0 Work screens stylesheet — strict-CSP safe, 360px responsive, WCAG AA */
 
 .work-list-page,
 .work-form-page {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 10px;
 }
 
 .work-list-page > div:empty,
@@ -24,7 +24,12 @@
 .work-toolbar-card {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
+}
+
+.work-list-page .work-toolbar-card {
+  padding: 8px 10px;
+  margin: 0;
 }
 
 .work-toolbar {
@@ -86,6 +91,32 @@
   color: var(--info);
 }
 
+.work-list-table th {
+  white-space: nowrap;
+}
+
+.work-list-table .col-date {
+  white-space: nowrap;
+}
+
+/* Long text is cut with an ellipsis; its title and the record itself hold all of it. */
+.work-list-table td.col-text {
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.work-list-table td.col-num {
+  white-space: nowrap;
+}
+
+.work-list-table .col-check input {
+  width: 16px;
+  height: 16px;
+  margin: 4px;
+}
+
 .work-list-table .col-check {
   width: 40px;
   text-align: center;
@@ -139,25 +170,43 @@
 .shared-form-layout {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 10px;
+}
+
+.shared-form-layout > .card + .card {
+  margin-top: 0;
 }
 
 .work-group-card,
 .work-line-card {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
+}
+
+.work-launch {
+  max-width: 640px;
+}
+
+.modal-card:has(.data-table) {
+  width: min(760px, 100%);
 }
 
 .work-group-title {
   margin: 0;
-  font-size: 16px;
+  font-size: var(--text-md);
 }
 
 .work-field-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px 18px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 16px;
+}
+
+@media (max-width: 1024px) {
+  .work-field-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .work-field-wide {
@@ -569,6 +618,11 @@
 
 /* Responsive phone layout (360px, no horizontal page scroll) */
 @media (max-width: 640px) {
+  /* A field scrolled to on focus must not land behind the bar at the foot. */
+  html:has(.form-sticky-bar) {
+    scroll-padding-bottom: 72px;
+  }
+
   .form-sticky-bar {
     position: sticky;
     bottom: 0;
@@ -614,50 +668,78 @@
   }
 
   .work-list-table,
-  .work-list-table tbody,
-  .work-list-table tr,
-  .work-list-table td {
+  .work-list-table tbody {
     display: block;
     width: 100%;
   }
 
   .work-list-table tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 12px;
+    width: 100%;
     border: 1px solid var(--border);
     border-radius: var(--radius);
     background: var(--surface);
-    padding: 10px 12px;
-    margin-bottom: 10px;
+    padding: 4px 10px 6px;
+    margin-bottom: 6px;
   }
 
   .work-list-table td {
-    display: flex;
-    flex-direction: row;
-    justify-content: space-between;
-    align-items: baseline;
-    gap: 12px;
-    padding: 4px 0;
+    display: block;
+    width: auto;
+    min-width: 0;
+    padding: 2px 0;
     border: 0;
-    text-align: right;
-    word-break: break-word;
+    text-align: left;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .work-list-table td.col-num {
+    text-align: left;
+  }
+
+  .work-list-table td.col-text {
+    max-width: none;
   }
 
   .work-list-table td::before {
     content: attr(data-label);
-    font-size: 12px;
+    display: block;
+    font-family: var(--font-sans);
+    font-size: var(--text-xs);
     font-weight: 600;
     text-transform: none;
     letter-spacing: 0;
     color: var(--muted);
-    text-align: left;
+    line-height: var(--lh-tight);
+  }
+
+  .work-list-table td.col-primary {
+    grid-column: 1 / -1;
+    font-weight: 700;
+  }
+
+  .work-list-table td.col-primary::before,
+  .work-list-table td.col-check::before,
+  .work-list-table td.col-actions::before {
+    content: none;
   }
 
   .work-list-table td.col-check {
-    justify-content: flex-start;
-    text-align: left;
+    grid-row: 1;
+    grid-column: 1;
+    align-self: center;
   }
 
-  .work-list-table td.col-check::before {
-    content: none;
+  .work-list-table td.col-actions {
+    width: auto;
+    overflow: visible;
+    grid-row: 1;
+    grid-column: 2;
+    justify-self: end;
   }
 }
 

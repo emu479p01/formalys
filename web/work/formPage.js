@@ -667,12 +667,13 @@ export function mountFormPage(container, context) {
     }
   }
 
-  const headerActions = [
-    el('a', {
-      href: `/app/${encodeURIComponent(appName)}/form/${encodeURIComponent(formName)}`,
-      className: 'btn btn-sm',
-      'data-nav': 'true',
-      text: t('ui.common.back'),
+  const mainActions = [
+    el('button', {
+      type: 'button',
+      className: 'btn btn-primary btn-sm',
+      'data-testid': 'btn-save-record',
+      text: t('ui.common.save'),
+      onClick: () => void saveRecord(),
     }),
     ...((form.actions || []).filter((a) => !a.hidden).map((a) => {
       const target = a.target || a.action || '';
@@ -686,23 +687,22 @@ export function mountFormPage(container, context) {
         text: a.label || target,
       });
     })),
-    !isNew && table?.allowed?.delete !== false
-      ? el('button', {
-          type: 'button',
-          className: 'btn btn-quiet btn-sm',
-          'data-testid': 'btn-delete-record',
-          text: t('ui.common.delete'),
-          onClick: openDeleteConfirm,
-        })
-      : null,
-    el('button', {
-      type: 'button',
-      className: 'btn btn-primary btn-sm',
-      'data-testid': 'btn-save-record',
-      text: t('ui.common.save'),
-      onClick: () => void saveRecord(),
+    el('a', {
+      href: `/app/${encodeURIComponent(appName)}/form/${encodeURIComponent(formName)}`,
+      className: 'btn btn-quiet btn-sm',
+      'data-nav': 'true',
+      text: t('ui.common.back'),
     }),
   ];
+  const deleteAction = !isNew && table?.allowed?.delete !== false
+    ? el('button', {
+        type: 'button',
+        className: 'btn btn-danger btn-sm',
+        'data-testid': 'btn-delete-record',
+        text: t('ui.common.delete'),
+        onClick: openDeleteConfirm,
+      })
+    : null;
 
   const eyebrowEl = el('p', { className: 'page-eyebrow', text: form.label || form.name, hidden: isNew });
   const titleEl = el('h1', {
@@ -716,7 +716,12 @@ export function mountFormPage(container, context) {
         eyebrowEl,
         titleEl,
       ]),
-      el('div', { className: 'page-actions' }, headerActions),
+    ]),
+  );
+  root.appendChild(
+    el('div', { className: 'action-bar', 'data-testid': 'form-action-bar' }, [
+      el('div', { className: 'action-bar-primary' }, mainActions),
+      el('div', { className: 'action-bar-secondary' }, [deleteAction]),
     ]),
   );
 
