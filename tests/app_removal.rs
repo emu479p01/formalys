@@ -812,15 +812,258 @@ async fn archived_documents_are_judged_by_the_tables_they_hold() {
     let blockers = w.blockers("shop").await;
     assert!(blockers.contains("SALES_Entity"), "{blockers}");
 
-    // An older document does not name its table, and its values fit no other.
+    // An older document does not name its table, and its values fit no table of
+    // the app: it stays, is listed and holds nothing back.
     w.sql("DELETE FROM FW_ArchiveDocument");
     w.archived(
         3,
         "SHOP_Entity",
         json!({"schemaVersion": 1, "header": {"amount": 1}, "lines": []}),
     );
+    let preview = w.removal("shop").await;
+    assert_eq!(preview["blockers"], json!([]), "{preview}");
+    assert_eq!(
+        preview["staying"]["documents"],
+        json!([{"entity": "SHOP_Entity", "records": 1}])
+    );
+}
+
+/// A document as an earlier release wrote it: the table of the header is not named.
+fn unrecorded(lines: Value) -> Value {
+    json!({"schemaVersion": 1, "header": {"code": "x"}, "lines": lines})
+}
+
+impl World {
+    /// Two apps with tables of equal columns; `shop` may use those of `sales`.
+    async fn equal_tables(&self) {
+        self.app_with_record("sales", "SALES_Item").await;
+        self.add_app("shop", &["sales"]).await;
+        self.table("SHOP_Item", "shop").await;
+        self.ok("POST", "/api/data/SHOP_Item", json!({"code": "A"}))
+            .await;
+    }
+
+    /// The preview keeps `entity`'s one document, and so does the removal of `shop`.
+    async fn shop_goes_and_keeps_one_document(&self, entity: &str) {
+        let preview = self.removal("shop").await;
+        assert_eq!(preview["blockers"], json!([]), "{preview}");
+        assert_eq!(
+            preview["staying"]["documents"],
+            json!([{"entity": entity, "records": 1}]),
+            "{preview}"
+        );
+        self.remove_with_backup("shop").await;
+        assert_eq!(self.count("SELECT count(*) FROM FW_ArchiveDocument"), 1);
+        assert!(
+            self.dir
+                .path()
+                .join(format!("archive/documents/{entity}/1.json"))
+                .exists()
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_unrecorded_document_goes_when_history_proves_its_table() {
+    let w = world("removal-proven").await;
+    w.equal_tables().await;
+    w.entity("SHOP_Entity", "shop", "SHOP_Item").await;
+    w.entity("SHOP_Deleted", "shop", "SHOP_Item").await;
+    w.archived(1, "SHOP_Entity", unrecorded(json!([])));
+    w.archived(2, "SHOP_Deleted", unrecorded(json!([])));
+    w.ok(
+        "DELETE",
+        "/api/designer/artifacts/dataEntity/SHOP_Deleted",
+        Value::Null,
+    )
+    .await;
+
+    let preview = w.removal("shop").await;
+    assert_eq!(preview["blockers"], json!([]), "{preview}");
+    assert_eq!(preview["staying"]["documents"], json!([]), "{preview}");
+    assert_eq!(
+        preview["deletedEntities"],
+        json!([{"entity": "SHOP_Deleted", "documents": 1}])
+    );
+    w.remove_with_backup("shop").await;
+    assert_eq!(w.count("SELECT count(*) FROM FW_ArchiveDocument"), 0);
+}
+
+#[tokio::test]
+async fn an_unrecorded_document_stays_when_history_is_incomplete() {
+    let w = world("removal-unproven-history").await;
+    w.equal_tables().await;
+    w.entity("SHOP_Entity", "shop", "SHOP_Item").await;
+    w.archived(1, "SHOP_Entity", unrecorded(json!([])));
+    w.sql(
+        "INSERT INTO FW_ChangeSetAudit(account_id, source, base_revision, next_revision, change_set_json, result_json)
+         VALUES(1, 'ai', 'a', 'b', '{}', '{}')",
+    );
+    w.shop_goes_and_keeps_one_document("SHOP_Entity").await;
+}
+
+#[tokio::test]
+async fn an_unrecorded_document_stays_when_the_entity_had_another_table() {
+    let w = world("removal-unproven-root").await;
+    w.equal_tables().await;
+    w.entity("SHOP_Entity", "shop", "SALES_Item").await;
+    w.archived(1, "SHOP_Entity", unrecorded(json!([])));
+    w.entity("SHOP_Entity", "shop", "SHOP_Item").await;
+    w.shop_goes_and_keeps_one_document("SHOP_Entity").await;
+    assert_eq!(w.count("SELECT count(*) FROM SALES_Item"), 1);
+}
+
+#[tokio::test]
+async fn an_unrecorded_document_stays_when_another_app_had_the_entity_or_table() {
+    let w = world("removal-unproven-owner").await;
+    w.equal_tables().await;
+    // `Shop` has the same prefix, so it can have had the same names.
+    w.add_app("Shop", &[]).await;
+    w.table("SHOP_Other", "Shop").await;
+    // The name of the entity belonged to another app first.
+    w.entity("SHOP_Entity", "Shop", "SHOP_Other").await;
+    w.ok(
+        "DELETE",
+        "/api/designer/artifacts/dataEntity/SHOP_Entity",
+        Value::Null,
+    )
+    .await;
+    w.entity("SHOP_Entity", "shop", "SHOP_Item").await;
+    w.archived(1, "SHOP_Entity", unrecorded(json!([])));
+    assert_eq!(
+        w.removal("shop").await["staying"]["documents"],
+        json!([{"entity": "SHOP_Entity", "records": 1}])
+    );
+    // The table name belonged to another app first.
+    w.table("SHOP_Moved", "Shop").await;
+    w.ok(
+        "DELETE",
+        "/api/designer/artifacts/table/SHOP_Moved",
+        Value::Null,
+    )
+    .await;
+    w.sql("DROP TABLE SHOP_Moved; DELETE FROM FW_OrphanTable WHERE name='SHOP_Moved'");
+    w.table("SHOP_Moved", "shop").await;
+    w.entity("SHOP_MovedEntity", "shop", "SHOP_Moved").await;
+    w.archived(2, "SHOP_MovedEntity", unrecorded(json!([])));
+    let preview = w.removal("shop").await;
+    assert_eq!(preview["blockers"], json!([]), "{preview}");
+    assert_eq!(
+        preview["staying"]["documents"],
+        json!([{"entity": "SHOP_Entity", "records": 1},
+               {"entity": "SHOP_MovedEntity", "records": 1}])
+    );
+}
+
+#[tokio::test]
+async fn an_unrecorded_document_with_rows_of_another_app_stays() {
+    let w = world("removal-unproven-mixed").await;
+    w.equal_tables().await;
+    w.entity("SHOP_Entity", "shop", "SHOP_Item").await;
+    w.archived(
+        1,
+        "SHOP_Entity",
+        unrecorded(json!([{"table": "SALES_Item", "rows": []}])),
+    );
+    w.shop_goes_and_keeps_one_document("SHOP_Entity").await;
+}
+
+#[tokio::test]
+async fn files_of_a_staying_document_survive_the_removal_and_the_sweep() {
+    let w = world("removal-staying-files").await;
+    let record = w.app_with_record("shop", "SHOP_Item").await;
+    w.entity("SHOP_Entity", "shop", "SHOP_Item").await;
+    // The same bytes are a file of a live record, which goes with the app.
+    w.upload("SHOP_Item", record, b"archived").await;
+    let sha: String = Sha256::digest(b"archived")
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let live = w.dir.path().join("files").join(&sha[..2]).join(&sha);
+    let copy = w
+        .dir
+        .path()
+        .join("archive/blobs")
+        .join(&sha[..2])
+        .join(&sha);
+    std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    std::fs::write(&copy, b"archived").unwrap();
+    w.archived(
+        1,
+        "SHOP_Entity",
+        json!({"schemaVersion": 1, "header": {"code": "x"},
+               "lines": [{"table": "SALES_Gone", "rows": []}],
+               "attachments": [{"parentTable": "SHOP_Item", "kind": "file", "sha256": sha,
+                                "archivedBlob": format!("blobs/{}/{sha}", &sha[..2])}]}),
+    );
+    // Stored under a name of the shape the sweep looks at.
+    let folder = w.dir.path().join("archive/documents/SHOP_Entity");
+    let payload = folder.join(format!("{:032}.json", 7));
+    std::fs::rename(folder.join("1.json"), &payload).unwrap();
+    w.sql(&format!(
+        "UPDATE FW_ArchiveDocument SET payloadPath='documents/SHOP_Entity/{:032}.json';
+         INSERT INTO FW_ArchiveBlobRef(archiveId, sha256) VALUES('{:032}', '{sha}')",
+        7, 1
+    ));
+    let bytes = std::fs::read(&payload).unwrap();
+
+    w.remove_with_backup("shop").await;
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60 * 86_400);
+    for path in [&payload, &copy, &live] {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+    }
+    let state = AppState::new(
+        InstanceInfo {
+            name: "test".into(),
+            environment: Environment::Dev,
+            origin: ORIGIN.into(),
+            state_dir: w.dir.path().to_path_buf(),
+        },
+        w.db(),
+    );
+    let later = formalys::data::files::now_secs() + 60 * 86_400;
+    formalys::http::routes::sweep_files(&state, later)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&payload).unwrap(), bytes);
+    assert!(copy.exists() && live.exists());
+    assert_eq!(w.count("SELECT count(*) FROM FW_ArchiveBlobRef"), 1);
+}
+
+#[tokio::test]
+async fn an_unrecorded_document_still_keeps_the_fields_it_may_name() {
+    let w = world("removal-unrecorded-field").await;
+    w.base_and_shop().await;
+    w.entity("BASE_Entity", "base", "BASE_Item").await;
+    w.extension("shop", &["keep", "old"]).await;
+    w.extension("shop", &["keep"]).await;
+    w.archived(
+        1,
+        "BASE_Entity",
+        json!({"header": {"code": "x", "old": "v"}, "lines": []}),
+    );
+    let preview = w.removal("shop").await;
+    assert_eq!(preview["blockers"], json!([]), "{preview}");
+    assert_eq!(
+        preview["staying"]["fields"],
+        json!([{"table": "BASE_Item", "field": "old", "records": 0}])
+    );
+    // An entity of the app on the same table: its document no longer blocks by
+    // itself, but the field it names still does.
+    w.entity("SHOP_Entity", "shop", "BASE_Item").await;
+    w.archived(
+        2,
+        "SHOP_Entity",
+        json!({"header": {"code": "y", "keep": null}, "lines": []}),
+    );
     let blockers = w.blockers("shop").await;
-    assert!(blockers.contains("records of another app"), "{blockers}");
+    assert!(blockers.contains("BASE_Item.keep"), "{blockers}");
+    assert!(!blockers.contains("records of another app"), "{blockers}");
 }
 
 #[tokio::test]
