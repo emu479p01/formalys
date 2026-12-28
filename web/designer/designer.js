@@ -1786,6 +1786,7 @@ function mountDesignerArea(container, context) {
 
     if (route.name === 'designer-wizard') {
       if (!isOwner) {
+        context.setTitle?.(t('ui.auth.forbiddenTitle'));
         contentPane.appendChild(
           el('section', { className: 'state-panel', role: 'alert', 'data-testid': 'designer-wizard-forbidden' }, [
             el('h1', { text: t('ui.auth.forbiddenTitle') }),
@@ -1868,6 +1869,7 @@ function mountDesignerArea(container, context) {
     if (route.area === 'designer' && route.params?.kind && route.params?.name) {
       const display = map.get(`${route.params.kind}:${route.params.name}`);
       if (display) {
+        context.setTitle?.(`${kindLabel(route.params.kind, t)}: ${display}`);
         const current = document.querySelector?.('[data-testid="breadcrumbs"] .breadcrumb-current');
         if (current) {
           current.textContent = `${kindLabel(route.params.kind, t)}: ${display}`;

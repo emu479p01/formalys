@@ -680,6 +680,131 @@ def check_numbers_and_line_grid(page, origin):
     page.set_viewport_size({"width": 1280, "height": 800})
 
 
+def expect_title(page, expected):
+    try:
+        page.wait_for_function("title => document.title === title", arg=expected, timeout=10000)
+    except Exception:
+        raise AssertionError(f"tab title is {page.title()!r}, expected {expected!r}")
+
+
+def check_tab_titles(page, origin):
+    base = {"app": "sales", "model": "core", "layer": "DEV"}
+    name = {"name": "name", "type": "string", "label": "Name"}
+    apply_artifacts(page, "Tables with and without a title field", [
+        {**base, "kind": "table", "name": "SALES_Named", "label": "Named", "titleField": "name", "fields": [name]},
+        {**base, "kind": "table", "name": "SALES_Plain", "label": "Plain", "fields": [name]},
+        {**base, "kind": "table", "name": "SALES_Linked", "label": "Linked", "titleField": "other", "fields": [
+            {"name": "other", "type": "reference", "label": "Other",
+             "reference": {"table": "SALES_Named", "onDelete": "setNull"}},
+        ]},
+        {**base, "kind": "form", "name": "SALES_NamedForm", "label": "Named item", "table": "SALES_Named"},
+        {**base, "kind": "form", "name": "SALES_PlainForm", "label": "Plain item", "table": "SALES_Plain"},
+        {**base, "kind": "form", "name": "SALES_LinkedForm", "label": "Linked item", "table": "SALES_Linked"},
+    ])
+
+    def create(table, record):
+        res = api_json(page, "POST", f"/api/data/{table}", record)
+        assert res["status"] in (200, 201), res
+        return res["json"]["id"]
+
+    first = create("SALES_Named", {"name": "First <b>item</b>"})
+    second = create("SALES_Named", {"name": "Second item"})
+    plain = create("SALES_Plain", {"name": "Not for the tab"})
+    linked = create("SALES_Linked", {"other": second})
+
+    page.goto(f"{origin}/")
+    page.get_by_test_id("view-home").wait_for(timeout=10000)
+    page.wait_for_function("document.title.startsWith('Applications | ')")
+    brand = page.title().split(" | ", 1)[1]
+
+    def titled(target, text):
+        expect_title(target, f"{text} | {brand}")
+
+    named = f"{origin}/app/sales/form/SALES_NamedForm"
+    page.goto(f"{named}/{first}")
+    titled(page, "First <b>item</b> – Named item")
+    other = page.context.new_page()
+    other.goto(f"{named}/{second}")
+    titled(other, "Second item – Named item")
+    titled(page, "First <b>item</b> – Named item")
+    other.close()
+
+    # A new record, then its own title once saved; typing does not change it.
+    page.goto(f"{named}/new")
+    titled(page, "New Named item")
+    field = page.get_by_test_id("field-input-name")
+    field.fill("Third item")
+    titled(page, "New Named item")
+    page.get_by_test_id("btn-save-record").click()
+    titled(page, "Third item – Named item")
+    field.fill("Third item, being edited")
+    titled(page, "Third item – Named item")
+    page.get_by_test_id("btn-save-record").click()
+    titled(page, "Third item, being edited – Named item")
+    page.get_by_test_id("form-action-bar").get_by_role("link", name="Back").click()
+    titled(page, "Named item")
+    page.go_back()
+    titled(page, "Third item, being edited – Named item")
+    page.go_forward()
+    titled(page, "Named item")
+
+    # An answer that arrives after the page was left.
+    held = []
+    record_url = f"**/api/data/SALES_Named/{first}"
+    page.route(record_url, lambda route: held.append(route))
+    page.goto(f"{named}/{second}")
+    titled(page, "Second item – Named item")
+    page.evaluate("path => { history.pushState({}, '', path); dispatchEvent(new PopStateEvent('popstate')); }",
+                  f"/app/sales/form/SALES_NamedForm/{first}")
+    titled(page, "Named item")
+    page.wait_for_timeout(200)
+    assert len(held) == 1, held
+    page.get_by_test_id("form-action-bar").get_by_role("link", name="Back").click()
+    titled(page, "Named item")
+    with page.expect_response(record_url):
+        held[0].continue_()
+    page.wait_for_timeout(300)
+    titled(page, "Named item")
+    page.unroute(record_url)
+
+    page.goto(f"{origin}/app/sales/form/SALES_PlainForm/{plain}")
+    page.get_by_test_id("work-history-panel").wait_for(timeout=10000)
+    titled(page, "Plain item")
+    page.goto(f"{origin}/app/sales/form/SALES_LinkedForm/{linked}")
+    titled(page, "Second item – Linked item")
+    page.goto(f"{named}/999999")
+    page.get_by_test_id("work-state-no-permission").wait_for(timeout=10000)
+    titled(page, "Named item")
+    page.goto(f"{origin}/app/sales/form/SALES_Missing/1")
+    titled(page, "No permission")
+
+    for path, text in [
+        ("/app/sales", "Sales App"),
+        ("/report/SALES_PlainReport", "Plain report"),
+        ("/account", "My account"),
+        ("/account/ai-tools", "AI tools"),
+        ("/settings/backups", "Backups"),
+        ("/designer", "Application Designer"),
+        ("/designer/packages", "Packages"),
+        ("/designer/app/sales/model/core/table/SALES_Named", "Table: Named"),
+    ]:
+        page.goto(f"{origin}{path}")
+        if text in ("Backups", "Application Designer", "Packages"):
+            page.locator("h1.page-title").first.wait_for(timeout=10000)
+            text = page.locator("h1.page-title").first.inner_text().strip()
+        titled(page, text)
+
+    assert api_json(page, "PATCH", "/api/me/locale", {"locale": "th"})["status"] == 200
+    page.goto(f"{named}/new")
+    page.get_by_test_id("field-input-name").wait_for(timeout=10000)
+    heading = page.locator("h1.page-title").inner_text().strip()
+    assert heading != "New Named item", heading
+    titled(page, heading)
+    page.goto(f"{named}/{first}")
+    titled(page, "First <b>item</b> – Named item")
+    assert api_json(page, "PATCH", "/api/me/locale", {"locale": "en"})["status"] == 200
+
+
 def main():
     with RealFormalysServer(env_name="DEV", instance="p11-test") as origin:
         with sync_playwright() as p:
@@ -1136,6 +1261,7 @@ def main():
             check_lists_import_and_report(page, origin)
             check_menu_and_picker(page, origin)
             check_numbers_and_line_grid(page, origin)
+            check_tab_titles(page, origin)
 
             assert not page_errors, f"Unexpected page errors: {page_errors}"
             print("PASS: e2e_work real-server P11 suite passed!")

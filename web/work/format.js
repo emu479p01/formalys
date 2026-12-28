@@ -322,6 +322,20 @@ export function formatFieldValue(field, value, { locale = 'en', enums = [], look
 }
 
 /**
+ * The record's name for the tab title: the readable value of the table's title field,
+ * or '' when there is none. Never the record id.
+ */
+export function recordTitleText({ table, record, lookups = {}, unavailableLabel, ...options }) {
+  const field = (table?.fields || []).find((f) => f.name === table.titleField);
+  if (!field || field.name === 'id' || field.encrypted) return '';
+  const value = record?.[field.name];
+  const text = formatFieldValue(field, value, { ...options, lookups }).trim();
+  // A reference with no label yet, or none at all, would show the other record's id.
+  if (field.type === 'reference' && (text === String(value) || text === unavailableLabel)) return '';
+  return text;
+}
+
+/**
  * Compute exact decimal aggregates for line rows without JS float drift. `fields` is the
  * line table's metadata: it decides how a total is shown.
  */

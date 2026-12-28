@@ -15,7 +15,7 @@
 import { el, clearNode, renderBanner, openModal } from '../core/dom.js';
 import { t, getLocale } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
-import { ENCRYPTED_FIELD_MASK, formatFieldValue, formatDateLocale } from './format.js';
+import { ENCRYPTED_FIELD_MASK, formatFieldValue, formatDateLocale, recordTitleText } from './format.js';
 import {
   buildWritablePayload,
   validateRecord,
@@ -151,7 +151,10 @@ export function mountFormPage(container, context) {
       unavailableLabel: t('ui.work.lookup.unavailable'),
       showIdFirst: true,
     });
-    if (!cancelled) applyLookupLabels(document.body, lookups);
+    if (!cancelled) {
+      applyLookupLabels(document.body, lookups);
+      syncTabTitle();
+    }
   }
 
   async function applyCopyFields(field, nextId) {
@@ -339,6 +342,7 @@ export function mountFormPage(container, context) {
       onClick: () => {
         baseRecord = { ...serverRecord };
         record = { ...serverRecord };
+        syncTabTitle();
         clearDirty();
         errors = [];
         renderErrorSummary();
@@ -566,7 +570,24 @@ export function mountFormPage(container, context) {
     return `${form.label || form.name} #${recordId}`;
   }
 
+  // The tab names the saved record; what is being typed is not in it yet.
+  function syncTabTitle() {
+    if (isNew) return;
+    const record = recordTitleText({
+      table,
+      record: baseRecord,
+      enums,
+      lookups,
+      locale,
+      yesLabel: t('ui.work.yes'),
+      noLabel: t('ui.work.no'),
+      unavailableLabel: t('ui.work.lookup.unavailable'),
+    });
+    context.setTitle?.(form.label || form.name, record);
+  }
+
   function syncHeaderTitle() {
+    syncTabTitle();
     const titleText = computeRecordTitle();
     titleEl.textContent = titleText;
     const formLabel = (form.label || form.name || '').trim();
