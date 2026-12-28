@@ -17,7 +17,7 @@
 
 ## Moving to 1.5.0
 
-1.5.0 adds three tables (`CREATE TABLE IF NOT EXISTS`) and keeps schema 11. Update from 1.4.x in the browser or on the command line; records and settings stay.
+1.5.0 adds four tables (`CREATE TABLE IF NOT EXISTS`) and keeps schema 11. Update from 1.4.x in the browser or on the command line; records and settings stay.
 
 - **Rollback to 1.4.x:** live data stays. Master Admins other than the primary owner have only their ordinary roles while 1.4.x runs. They are Master Admins again after you return to 1.5.0.
 - **Linking an SSO account:** a link that was started before the update has to be started again.

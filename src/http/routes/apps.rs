@@ -81,7 +81,7 @@ fn plan(state: &AppState, db: &Connection, app: &str, change: &Change) -> ApiRes
         .iter()
         .map(|error| {
             format!(
-                "The {} '{}' needs it: {}",
+                "Without it, the {} '{}' would stop working ({})",
                 error.kind, error.name, error.error
             )
         })
