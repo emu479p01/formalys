@@ -5,6 +5,7 @@
 
 import { el } from '../core/dom.js';
 import { t } from '../core/i18n.js';
+import { visibleSettingsSections } from '../core/nav.js';
 import { mountUsersSection } from './users.js';
 import { mountInvitesSection } from './invites.js';
 import { mountRolesSection } from './roles.js';
@@ -17,23 +18,25 @@ import { mountBackupsSection } from './backups.js';
 import { mountUpdatesSection } from './updates.js';
 import { mountAiSettingsSection } from './ai.js';
 import { mountAiDataSection } from './aiData.js';
+import { mountViewTokensSection } from './viewTokens.js';
 import { mountMyAccountView } from './account.js';
 import { mountAiToolsView } from './aiTools.js';
 
-const ALL_SECTIONS = [
-  { id: 'users', href: '/settings/users', labelKey: 'ui.settings.tabUsers', mount: mountUsersSection },
-  { id: 'invites', href: '/settings/invites', labelKey: 'ui.settings.tabInvites', mount: mountInvitesSection },
-  { id: 'roles', href: '/settings/roles', labelKey: 'ui.settings.tabRoles', mount: mountRolesSection },
-  { id: 'sign-in', href: '/settings/sign-in', labelKey: 'ui.settings.tabSignIn', mount: mountSignInSection, masterAdminOnly: true },
-  { id: 'mail', href: '/settings/mail', labelKey: 'ui.settings.tabMail', mount: mountMailSection, masterAdminOnly: true },
-  { id: 'data', href: '/settings/data', labelKey: 'ui.settings.tabData', mount: mountDataSection, masterAdminOnly: true },
-  { id: 'applications', href: '/settings/applications', labelKey: 'ui.settings.tabApplications', mount: mountApplicationsSection },
-  { id: 'instance', href: '/settings/instance', labelKey: 'ui.settings.tabInstance', mount: mountInstanceSection },
-  { id: 'backups', href: '/settings/backups', labelKey: 'ui.settings.tabBackups', mount: mountBackupsSection, masterAdminOnly: true },
-  { id: 'updates', href: '/settings/updates', labelKey: 'ui.settings.tabUpdates', mount: mountUpdatesSection },
-  { id: 'ai', href: '/settings/ai', labelKey: 'ui.settings.tabAi', mount: mountAiSettingsSection, masterAdminOnly: true },
-  { id: 'ai-data', href: '/settings/ai-data', labelKey: 'ui.settings.tabAiData', mount: mountAiDataSection, masterAdminOnly: true },
-];
+const MOUNTS = {
+  users: mountUsersSection,
+  invites: mountInvitesSection,
+  roles: mountRolesSection,
+  'sign-in': mountSignInSection,
+  mail: mountMailSection,
+  data: mountDataSection,
+  applications: mountApplicationsSection,
+  instance: mountInstanceSection,
+  backups: mountBackupsSection,
+  'view-tokens': mountViewTokensSection,
+  updates: mountUpdatesSection,
+  ai: mountAiSettingsSection,
+  'ai-data': mountAiDataSection,
+};
 
 export function mountSettingsView(container, context) {
   const sectionId = context.route.params.section || 'users';
@@ -47,8 +50,7 @@ export function mountSettingsView(container, context) {
     return mountAiToolsView(container, context);
   }
 
-  const isMasterAdmin = Boolean(context.state.user?.isMasterAdmin);
-  const visibleSections = ALL_SECTIONS.filter((sec) => !sec.masterAdminOnly || isMasterAdmin);
+  const visibleSections = visibleSettingsSections(context.state.user, context.state.meta);
   const active = visibleSections.find((s) => s.id === sectionId) || visibleSections[0];
   context.setTitle?.(t(active.labelKey));
 
@@ -80,8 +82,13 @@ export function mountSettingsView(container, context) {
 
   container.appendChild(wrapper);
   // On a phone the tabs are one row that scrolls: the open one is brought into view.
+  // The page joins the document after this call, so the row has no size yet.
   const current = tabs.querySelector?.('[aria-current="page"]');
-  if (current) tabs.scrollLeft = current.offsetLeft - (tabs.clientWidth - current.offsetWidth) / 2;
-  const cleanup = active.mount(panelHost, context);
+  if (current) {
+    globalThis.requestAnimationFrame?.(() => {
+      tabs.scrollLeft = current.offsetLeft - (tabs.clientWidth - current.offsetWidth) / 2;
+    });
+  }
+  const cleanup = MOUNTS[active.id](panelHost, context);
   return typeof cleanup === 'function' ? cleanup : undefined;
 }

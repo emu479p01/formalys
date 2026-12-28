@@ -115,6 +115,7 @@ export function installDom() {
     body,
     activeElement: body,
     createElement: (tag) => new FakeNode(tag),
+    createElementNS: (_namespace, tag) => new FakeNode(tag),
     createTextNode: (text) => {
       const node = new FakeNode('#text');
       node.text = String(text);

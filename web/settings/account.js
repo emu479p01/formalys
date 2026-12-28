@@ -134,7 +134,7 @@ export function mountMyAccountView(container, { state, notify, focusPassword = f
   });
   const linkSubmitBtn = el('button', {
     type: 'submit',
-    className: 'btn btn-primary btn-sm',
+    className: 'btn btn-sm',
     'data-testid': 'link-submit-btn',
     text: t('ui.account.linkStartBtn'),
   });

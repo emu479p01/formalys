@@ -521,7 +521,7 @@ export function renderReportDesigner({ draft, store, readOnly = false, onChange 
     toolbarHost.appendChild(
       el('div', { className: 'report-toolbar-group' }, [
         el('button', { type: 'button', className: 'btn btn-sm', 'data-testid': 'report-validate-btn', text: t('ui.report.toolbar.validate'), onClick: runValidation }),
-        el('button', { type: 'button', className: 'btn btn-primary btn-sm', 'data-testid': 'report-preview-btn', text: t('ui.report.toolbar.preview'), onClick: () => void runServerPreview() }),
+        el('button', { type: 'button', className: 'btn btn-sm', 'data-testid': 'report-preview-btn', text: t('ui.report.toolbar.preview'), onClick: () => void runServerPreview() }),
       ]),
     );
   }
@@ -872,7 +872,7 @@ export function renderReportDesigner({ draft, store, readOnly = false, onChange 
       const bandCard = el('div', { className: 'report-mobile-band' }, [
         el('button', {
           type: 'button',
-          className: selectedBandIndex === bi && selectedElIds.length === 0 ? 'btn btn-primary btn-sm' : 'btn btn-sm',
+          className: selectedBandIndex === bi && selectedElIds.length === 0 ? 'btn btn-sm is-current' : 'btn btn-sm',
           text: `${t(`ui.report.band.${band.kind}`) || band.kind} (${fmtUnit(band.height || 0, unit)} ${unit})`,
           onClick: () => {
             selectedBandIndex = bi;
@@ -891,7 +891,7 @@ export function renderReportDesigner({ draft, store, readOnly = false, onChange 
           return el('button', {
             type: 'button',
             className: selectedElIds.includes(elem.id)
-              ? 'btn btn-primary btn-sm report-mobile-el-btn'
+              ? 'btn btn-sm is-current report-mobile-el-btn'
               : 'btn btn-quiet btn-sm report-mobile-el-btn',
             text: label,
             onClick: () => {

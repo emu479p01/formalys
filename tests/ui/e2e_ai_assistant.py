@@ -652,7 +652,7 @@ def scenario_save_disposed(page, base_url, state):
     state["hold"].add(key)
     page.click(tid("ai-data-save"))
     wait_for(page, lambda: held(state, key), "save is held")
-    page.click(tid("settings-tab-ai"))
+    page.click(tid("settings-nav-ai"))
     page.click(tid("modal-confirm"))
     page.wait_for_selector(tid("settings-ai-view"))
     release(state, key, status=403, body={"code": "reauth_required", "error": "Sign in again"})
@@ -836,6 +836,8 @@ def run_suite():
             page.wait_for_selector(tid("btn-open-ai-assistant"))
             check(page.locator(tid("btn-open-ai-assistant")).is_visible(), "Assistant button should be visible when available")
             page.click(tid("btn-open-ai-assistant"))
+            check("btn-primary" not in page.get_attribute(tid("btn-open-ai-assistant"), "class"),
+                  "The open assistant button leaves the page its one main button")
             page.wait_for_selector(tid("ai-assistant-consent-card"))
             shot(page, "assistant-consent-en-1440")
             check(not has_horizontal_overflow(page), "No overflow on consent desktop EN")
@@ -870,7 +872,7 @@ def run_suite():
             box = new_button.bounding_box()
             check(box["x"] + box["width"] <= panel_left, "New record stays beside the open panel at 1440")
             page.set_viewport_size({"width": 1100, "height": 900})
-            check(page.locator(".shell-body").evaluate("e => getComputedStyle(e).paddingRight") == "0px", "Below 1200 px the panel overlays")
+            check(page.locator(".shell-body").evaluate("e => getComputedStyle(e).paddingRight") == "8px", "Below 1200 px the panel overlays")  # 8px: the gutter of the 1.8.0 shell
             page.set_viewport_size({"width": 390, "height": 844})
             page.wait_for_timeout(150)
             shot(page, "assistant-proposal-en-390")
@@ -905,7 +907,7 @@ def run_suite():
             check(page.locator(tid("ai-record-proposal-101")).get_attribute("data-status") == "confirmed", "Proposal should be confirmed")
             check(state["listLoads"] > loads_before, "Open list page must refresh after confirming proposal")
             page.click(tid("ai-assistant-close-btn"))
-            check(page.locator(".shell-body").evaluate("e => getComputedStyle(e).paddingRight") == "0px", "Closing the panel restores the page width")
+            check(page.locator(".shell-body").evaluate("e => getComputedStyle(e).paddingRight") == "8px", "Closing the panel restores the page width")
 
             # 5. Master Admin links when data_off / no_connection, hidden for non-Master Admin
             step("Verify data_off & no_connection links for Master Admin vs non-admin")
@@ -928,11 +930,11 @@ def run_suite():
             step("Verify Settings > AI chat visible in UAT and PROD")
             page.goto(f"{base_url}/settings/ai", wait_until="networkidle")
             page.wait_for_selector(tid("settings-ai-view"))
-            check(page.locator(tid("settings-tab-ai")).is_visible(), "AI chat tab visible in UAT")
+            check(page.locator(tid("settings-nav-ai")).is_visible(), "AI chat tab visible in UAT")
             state["env"] = "PROD"
             page.goto(f"{base_url}/settings/ai", wait_until="networkidle")
             page.wait_for_selector(tid("settings-ai-view"))
-            check(page.locator(tid("settings-tab-ai")).is_visible(), "AI chat tab visible in PROD")
+            check(page.locator(tid("settings-nav-ai")).is_visible(), "AI chat tab visible in PROD")
 
             # 7. Settings > AI data access
             step("Test Settings > AI data access screen in EN and TH")

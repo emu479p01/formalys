@@ -231,11 +231,16 @@ pub(super) fn runtime_metadata_for(
                 }
             })
             .collect();
-        apps.push(json!({
+        let mut entry = json!({
             "name": app.name,
             "label": app.label.clone().unwrap_or_else(|| app.name.clone()),
             "menus": menus,
-        }));
+        });
+        // The menu rail draws the app's mark from it.
+        if let Some(icon) = &app.icon {
+            entry["icon"] = json!(icon);
+        }
+        apps.push(entry);
     }
 
     json!({

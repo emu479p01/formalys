@@ -916,7 +916,7 @@ def run_tests():
             page.wait_for_function("() => document.querySelectorAll('[data-testid=\"user-sso-identity-2-99\"]').length === 0")
 
             # 7. Invites (P10 #4, #19): {email} only, token shown in page NOT in URL
-            page.click('[data-testid="settings-tab-invites"]')
+            page.click('[data-testid="settings-nav-invites"]')
             page.wait_for_selector('[data-testid="invite-create-email"]')
             assert page.locator('[data-testid="invite-create-name"]').count() == 0
             page.fill('[data-testid="invite-create-email"]', "newbie@example.test")
@@ -927,7 +927,7 @@ def run_tests():
             assert "?token=" not in page.text_content('[data-testid="invite-issued-box"]')
 
             # 8. Updates (P10 #7 + Finding 6): real {version, source, eligible} objects, no [object Object]
-            page.click('[data-testid="settings-tab-updates"]')
+            page.click('[data-testid="settings-nav-updates"]')
             page.wait_for_selector('[data-testid="btn-updates-apply"]')
             updates_text = page.text_content('[data-testid="settings-panel-updates"]') or ""
             assert "[object Object]" not in updates_text, "Update status rendered [object Object]"
@@ -952,7 +952,7 @@ def run_tests():
             assert rollback_call[1] == {"version": "0.9.9", "if_current": "1.0.0", "confirm": True}
 
             # 9. Owner transfer (P10 #3): strictly {email} + fresh reauth
-            page.click('[data-testid="settings-tab-instance"]')
+            page.click('[data-testid="settings-nav-instance"]')
             page.wait_for_selector('[data-testid="transfer-email"]')
             assert page.locator('[data-testid="transfer-password"]').count() == 0
             STATE.require_reauth = True

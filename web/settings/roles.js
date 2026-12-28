@@ -67,7 +67,7 @@ export function mountRolesSection(container) {
       } else {
         matrixCard.appendChild(
           el('div', { className: 'table-scroll' }, [
-            el('table', { className: 'data-table' }, [
+            el('table', { className: 'data-table responsive-table' }, [
               el('thead', null, el('tr', null, [
                 el('th', { text: t('ui.settings.users.colAccount') }),
                 el('th', { text: t('ui.settings.users.colRoles') }),
@@ -78,8 +78,8 @@ export function mountRolesSection(container) {
                   ? catRes.value.roles
                   : [];
                 return el('tr', null, [
-                  el('td', { text: u.email || u.username || String(u.id) }),
-                  el('td', null, (u.roles && u.roles.length)
+                  el('td', { 'data-label': t('ui.settings.users.colAccount'), text: u.email || u.username || String(u.id) }),
+                  el('td', { 'data-label': t('ui.settings.users.colRoles') }, (u.roles && u.roles.length)
                     ? el('div', { className: 'tag-list' }, u.roles.map((r) => {
                         const info = resolveRoleDisplay(r, catalogRoles);
                         return el('span', { className: 'role-pill' }, [
@@ -91,6 +91,7 @@ export function mountRolesSection(container) {
                       }))
                     : el('span', { className: 'muted-text', text: t('ui.common.none') })),
                   el('td', {
+                    'data-label': t('ui.settings.users.colApps'),
                     text: (u.appAccess || [])
                       .map((g) => `${g.appName} (${[g.canOpen ? t('ui.settings.roles.openGrant') : '', g.canCustomize ? t('ui.settings.roles.customizeGrant') : ''].filter(Boolean).join('+')})`)
                       .join(', ') || t('ui.common.none'),
@@ -118,16 +119,16 @@ export function mountRolesSection(container) {
       } else {
         custCard.appendChild(
           el('div', { className: 'table-scroll' }, [
-            el('table', { className: 'data-table' }, [
+            el('table', { className: 'data-table responsive-table' }, [
               el('thead', null, el('tr', null, [
                 el('th', { text: t('ui.settings.users.colAccount') }),
                 el('th', { text: t('ui.header.appsGroup') }),
                 el('th', { text: t('ui.settings.roles.colSource') }),
               ])),
               el('tbody', null, rows.map((row) => el('tr', null, [
-                el('td', { text: row.email || row.username || String(row.userId) }),
-                el('td', { text: row.appName }),
-                el('td', { text: row.source || t('ui.settings.roles.sourceAdmin') }),
+                el('td', { 'data-label': t('ui.settings.users.colAccount'), text: row.email || row.username || String(row.userId) }),
+                el('td', { 'data-label': t('ui.header.appsGroup'), text: row.appName }),
+                el('td', { 'data-label': t('ui.settings.roles.colSource'), text: row.source || t('ui.settings.roles.sourceAdmin') }),
               ]))),
             ]),
           ]),
@@ -150,16 +151,16 @@ export function mountRolesSection(container) {
       } else {
         revCard.appendChild(
           el('div', { className: 'table-scroll' }, [
-            el('table', { className: 'data-table' }, [
+            el('table', { className: 'data-table responsive-table' }, [
               el('thead', null, el('tr', null, [
                 el('th', { text: t('ui.settings.users.colAccount') }),
                 el('th', { text: t('ui.header.appsGroup') }),
                 el('th', { text: t('ui.common.revoked') }),
               ])),
               el('tbody', null, rows.map((row) => el('tr', null, [
-                el('td', { text: row.email || row.username || String(row.userId) }),
-                el('td', { text: row.appName }),
-                el('td', { className: 'mono', text: row.revokedAt || '—' }),
+                el('td', { 'data-label': t('ui.settings.users.colAccount'), text: row.email || row.username || String(row.userId) }),
+                el('td', { 'data-label': t('ui.header.appsGroup'), text: row.appName }),
+                el('td', { 'data-label': t('ui.common.revoked'), className: 'mono', text: row.revokedAt || '—' }),
               ]))),
             ]),
           ]),

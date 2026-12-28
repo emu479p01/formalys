@@ -184,7 +184,7 @@ function renderDiffTable(diff = []) {
     return el('p', { className: 'muted-text', text: t('ui.designer.review.noChanges') });
   }
   return el('div', { className: 'table-scroll' }, [
-    el('table', { className: 'data-table', 'data-testid': 'changeset-diff-table' }, [
+    el('table', { className: 'data-table responsive-table', 'data-testid': 'changeset-diff-table' }, [
       el('thead', null, el('tr', null, [
         el('th', { text: t('ui.designer.review.colOp') }),
         el('th', { text: t('ui.designer.review.colKind') }),
@@ -198,10 +198,10 @@ function renderDiffTable(diff = []) {
             ? 'badge badge-success'
             : 'badge badge-owner';
         return el('tr', { 'data-op': item.op, 'data-kind': item.kind }, [
-          el('td', null, el('span', { className: opClass, text: opLabel(item.op) })),
-          el('td', { text: kindLabel(item.kind, t) }),
-          el('td', { className: 'mono', text: item.name }),
-          el('td', null, item.highRisk
+          el('td', { 'data-label': t('ui.designer.review.colOp') }, el('span', { className: opClass, text: opLabel(item.op) })),
+          el('td', { 'data-label': t('ui.designer.review.colKind'), text: kindLabel(item.kind, t) }),
+          el('td', { 'data-label': t('ui.designer.review.colName'), className: 'mono', text: item.name }),
+          el('td', { 'data-label': t('ui.designer.review.colRisk') }, item.highRisk
             ? el('span', { className: 'badge badge-warning', text: t('ui.designer.review.riskHigh') })
             : el('span', { className: 'badge badge-neutral', text: t('ui.designer.review.riskStandard') })),
         ]);
@@ -309,6 +309,8 @@ export async function openChangeReviewModal({
   let expiredError = false;
   let highRiskConfirmed = false;
   let busy = false;
+  // From the confirm button until the saved item is loaded.
+  let saving = false;
   let closeModal = () => {};
 
   const bodyHost = el('div', { className: 'form-stack', 'data-testid': 'change-review-modal' });
@@ -385,6 +387,7 @@ export async function openChangeReviewModal({
   async function runApply() {
     if (!preview?.previewId || busy) return;
     busy = true;
+    saving = true;
     validationErr = null;
     expiredError = false;
     renderBody();
@@ -397,9 +400,16 @@ export async function openChangeReviewModal({
         confirmHighRisk: needsHighRisk && highRiskConfirmed,
       });
       store.rememberOrphansFromEffects(preview.schemaEffects || []);
-      closeModal('applied');
-      if (onApplied) await onApplied(res, preview);
+      // The dialog stays over the page while it reloads: what is typed into the editor
+      // of before would be lost with it.
+      try {
+        if (onApplied) await onApplied(res, preview);
+      } finally {
+        saving = false;
+        closeModal('applied');
+      }
     } catch (err) {
+      saving = false;
       if (isExpiredPreviewError(err)) {
         expiredError = true;
         validationErr = err;
@@ -764,6 +774,7 @@ export async function openChangeReviewModal({
     closeLabel: t('ui.common.close'),
     body: bodyHost,
     footer: [footerHost],
+    canClose: () => !saving,
     onClose: () => {
       if (onClosed) onClosed();
     },

@@ -323,7 +323,7 @@ export function mountDataSection(container, { notify }) {
       } else {
         jobsCard.appendChild(
           el('div', { className: 'table-scroll' }, [
-            el('table', { className: 'data-table' }, [
+            el('table', { className: 'data-table responsive-table' }, [
               el('thead', null, el('tr', null, [
                 el('th', { text: t('ui.settings.data.colJobType') }),
                 el('th', { text: t('ui.settings.data.colJobStatus') }),
@@ -331,9 +331,9 @@ export function mountDataSection(container, { notify }) {
               ])),
               el('tbody', null, items.map((j) =>
                 el('tr', null, [
-                  el('td', { text: j.entityName || j.type || '' }),
-                  el('td', { text: j.status || '' }),
-                  el('td', { text: formatUnixTime(j.createdAt) }),
+                  el('td', { 'data-label': t('ui.settings.data.colJobType'), text: j.entityName || j.type || '' }),
+                  el('td', { 'data-label': t('ui.settings.data.colJobStatus'), text: j.status || '' }),
+                  el('td', { 'data-label': t('ui.settings.data.colJobWhen'), text: formatUnixTime(j.createdAt) }),
                 ]),
               )),
             ]),

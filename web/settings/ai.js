@@ -452,7 +452,7 @@ export function renderConnectionRow(conn, { isOrg, ownerEmail, cliStatus, state 
         text: t('ui.aiSettings.cliPrimaryOnly'),
       })
     : conn.usable
-    ? el('span', { className: 'badge badge-success', text: t('ui.aiSettings.statusUsable') })
+    ? el('span', { className: 'status-pill', text: t('ui.aiSettings.statusUsable') })
     : el('span', {
         className: conn.enabled ? 'badge badge-warning' : 'badge badge-neutral',
         text: conn.unusableReason
@@ -799,7 +799,7 @@ export function mountAiSettingsSection(container, { state, notify }) {
     const checks = Array.isArray(claude.checks) ? claude.checks : [];
 
     const [signInClass, signInLabel] = claude.signedIn === true
-      ? ['badge badge-success', t('ui.aiSettings.cliSignedInYes')]
+      ? ['status-pill', t('ui.aiSettings.cliSignedInYes')]
       : claude.signedIn === false
         ? ['badge badge-warning', t('ui.aiSettings.cliSignedInNo')]
         : ['badge badge-neutral', t('ui.aiSettings.cliSignedInUnknown')];
@@ -808,7 +808,7 @@ export function mountAiSettingsSection(container, { state, notify }) {
       el('div', { className: 'row-actions' }, [
         el('strong', { text: providerLabel('claude_cli', t) }),
         el('span', {
-          className: claude.ready ? 'badge badge-success' : 'badge badge-warning',
+          className: claude.ready ? 'status-pill' : 'badge badge-warning',
           text: claude.ready ? t('ui.aiSettings.cliReady') : t('ui.aiSettings.cliNotReady'),
         }),
         claude.version

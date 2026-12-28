@@ -9,7 +9,7 @@
 import { el, renderBanner, openModal, clearNode, actionBar } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
-import { firstAccessibleFormInApp, canAccessDesigner } from '../core/nav.js';
+import { appMark, firstAccessibleFormInApp, canAccessDesigner } from '../core/nav.js';
 
 export function canCreateApplication(user, meta, env) {
   const isDev = String(env || '').toUpperCase() === 'DEV';
@@ -380,7 +380,6 @@ export function renderHomeView({ state, onRetryMetadata, onReloadMetadata, notif
   const grid = el('div', { className: 'app-grid', 'data-testid': 'home-app-grid' });
   for (const app of apps) {
     const label = app.label || app.name;
-    const monogram = label.trim().slice(0, 1).toUpperCase() || 'A';
     const firstForm = firstAccessibleFormInApp(app);
     const workHref = firstForm
       ? `/app/${encodeURIComponent(app.name)}/form/${encodeURIComponent(firstForm)}`
@@ -397,7 +396,7 @@ export function renderHomeView({ state, onRetryMetadata, onReloadMetadata, notif
     const cardActions = [
       el('a', {
         href: workHref,
-        className: 'btn btn-primary btn-sm',
+        className: 'btn btn-sm',
         'data-nav': 'true',
         'data-testid': `open-app-${app.name}`,
         text: t('ui.home.openWorkspace'),
@@ -416,7 +415,7 @@ export function renderHomeView({ state, onRetryMetadata, onReloadMetadata, notif
       cardActions.push(
         el('a', {
           href: designerHref,
-          className: 'btn btn-sm',
+          className: 'btn btn-quiet btn-sm',
           'data-nav': 'true',
           'data-testid': `design-app-${app.name}`,
           text: t('ui.home.openDesigner'),
@@ -427,7 +426,7 @@ export function renderHomeView({ state, onRetryMetadata, onReloadMetadata, notif
     grid.appendChild(
       el('article', { className: 'app-card', 'data-testid': `app-card-${app.name}` }, [
         el('div', { className: 'app-card-head' }, [
-          el('div', { className: 'app-monogram', 'aria-hidden': 'true', text: monogram }),
+          el('div', { className: 'app-monogram', 'aria-hidden': 'true' }, appMark(app)),
           el('div', { className: 'app-card-info' }, [
             el('h2', { className: 'app-card-title', text: label }),
             el('p', { className: 'app-card-slug', text: app.name }),

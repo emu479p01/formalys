@@ -164,7 +164,7 @@ export function mountAiDataSection(container, { state, scoped, notify }) {
         el('div', { className: 'ai-data-app-item-head' }, [
           el('strong', { text: a.label || a.app }),
           el('span', {
-            className: a.enabled ? 'badge badge-success' : 'badge badge-neutral',
+            className: 'status-pill',
             text: a.enabled ? t('ui.aiData.enabledBadge') : t('ui.aiData.disabledBadge'),
           }),
         ]),

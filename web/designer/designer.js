@@ -801,7 +801,7 @@ function renderArtifactEditorView({
     const subSwitcher = el('div', { className: 'row-actions advanced-subtabs' }, [
       el('button', {
         type: 'button',
-        className: advancedSubTab === 'schema' ? 'btn btn-primary btn-sm' : 'btn btn-sm',
+        className: advancedSubTab === 'schema' ? 'btn btn-sm is-current' : 'btn btn-sm',
         'data-testid': 'editor-tab-schema',
         text: t('ui.designer.subTabSchema'),
         onClick: () => {
@@ -812,7 +812,7 @@ function renderArtifactEditorView({
       }),
       el('button', {
         type: 'button',
-        className: advancedSubTab === 'json' ? 'btn btn-primary btn-sm' : 'btn btn-sm',
+        className: advancedSubTab === 'json' ? 'btn btn-sm is-current' : 'btn btn-sm',
         'data-testid': 'editor-tab-json',
         text: t('ui.designer.subTabJson'),
         onClick: () => {
@@ -1494,7 +1494,7 @@ function mountDesignerArea(container, context) {
     if (!layoutEl) return;
     if (chatBtnEl) {
       chatBtnEl.setAttribute('aria-expanded', String(chatPanelOpen));
-      chatBtnEl.className = chatPanelOpen ? 'btn btn-primary btn-sm' : 'btn btn-sm';
+      chatBtnEl.className = chatPanelOpen ? 'btn btn-sm is-current' : 'btn btn-sm';
     }
     if (!chatPanelOpen || isReadOnlyEnv) {
       if (chatPanel) {
@@ -1571,7 +1571,7 @@ function mountDesignerArea(container, context) {
         toolbarActions.push(
           el('a', {
             href: '/designer/wizard',
-            className: route.name === 'designer-wizard' ? 'btn btn-primary btn-sm' : 'btn btn-sm',
+            className: route.name === 'designer-wizard' ? 'btn btn-sm is-current' : 'btn btn-sm',
             'data-nav': 'true',
             'data-testid': 'toolbar-wizard-btn',
             text: t('ui.designer.wizardBtn'),
@@ -1580,7 +1580,7 @@ function mountDesignerArea(container, context) {
       }
       chatBtnEl = el('button', {
         type: 'button',
-        className: chatPanelOpen ? 'btn btn-primary btn-sm' : 'btn btn-sm',
+        className: chatPanelOpen ? 'btn btn-sm is-current' : 'btn btn-sm',
         'aria-expanded': String(chatPanelOpen),
         'data-testid': 'toolbar-ai-chat-btn',
         text: t('ui.aiChat.toolbarBtn'),
@@ -1597,14 +1597,14 @@ function mountDesignerArea(container, context) {
         chatBtnEl,
         el('a', {
           href: '/designer/packages',
-          className: route.name === 'designer-packages' ? 'btn btn-primary btn-sm' : 'btn btn-sm',
+          className: route.name === 'designer-packages' ? 'btn btn-sm is-current' : 'btn btn-sm',
           'data-nav': 'true',
           'data-testid': 'toolbar-packages-btn',
           text: t('ui.designer.packagesBtn'),
         }),
         el('a', {
           href: '/designer/orphans',
-          className: route.name === 'designer-orphans' ? 'btn btn-primary btn-sm' : 'btn btn-sm',
+          className: route.name === 'designer-orphans' ? 'btn btn-sm is-current' : 'btn btn-sm',
           'data-nav': 'true',
           'data-testid': 'toolbar-orphans-btn',
           text: store.orphanTables.length
@@ -1613,7 +1613,7 @@ function mountDesignerArea(container, context) {
         }),
         el('a', {
           href: '/designer/ai-proposals',
-          className: route.name === 'designer-ai-proposals' ? 'btn btn-primary btn-sm' : 'btn btn-sm',
+          className: route.name === 'designer-ai-proposals' ? 'btn btn-sm is-current' : 'btn btn-sm',
           'data-nav': 'true',
           'data-testid': 'toolbar-ai-proposals-btn',
           text: t('ui.designer.aiProposalsBtn'),
