@@ -159,6 +159,7 @@ export function mountFormPage(container, context) {
     });
     if (!cancelled) {
       applyLookupLabels(document.body, lookups);
+      for (const lc of lineControllers) lc.showNames();
       syncTabTitle();
     }
   }

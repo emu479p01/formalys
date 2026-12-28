@@ -681,6 +681,13 @@ export function createLineGridController({
     // The lines still on screen, for the names their lookups show.
     rows: activeRows,
     setRows,
+    // A phone's list shows names as text, so it is redrawn when they arrive.
+    showNames: () => {
+      if (!isPhone()) return;
+      const held = container.contains?.(document.activeElement) ? document.activeElement.dataset.testid : null;
+      render();
+      if (held) container.querySelector(`[data-testid="${held}"]`)?.focus();
+    },
     toPayload,
     // Called before the grid is dropped: its panel must not outlive it.
     destroy: () => {
