@@ -108,6 +108,8 @@ registerArea('work', {
         renderReportLaunchPage({
           reportName: route.params.name,
           reports: state.meta?.reports || [],
+          tables: state.meta?.tables || [],
+          enums: state.meta?.enums || [],
         }),
       );
       return;

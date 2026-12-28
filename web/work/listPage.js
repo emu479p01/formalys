@@ -14,7 +14,7 @@ import { el, clearNode, renderBanner, openModal } from '../core/dom.js';
 import { t, getLocale } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 import { renderListLayout } from './formRenderer.js';
-import { buildListParams, filterOperatorsForField, resolveLookupLabels } from './logic.js';
+import { buildListParams, filterOperatorsForField, listColumns, resolveLookupLabels } from './logic.js';
 import { openImportDialog, triggerExport, isPart2FeatureBuilt } from './part2.js';
 import { RECORD_SAVED_EVENT } from './aiAssistant.js';
 
@@ -41,13 +41,7 @@ export function mountListPage(container, context) {
   let lookups = {};
   const selectedIds = new Set();
 
-  const defaultCols = (Array.isArray(form?.listFields) && form.listFields.length > 0
-    ? form.listFields
-    : (form?.groups || []).flatMap((g) => g.fields || []).slice(0, 5)
-  ).filter((fn) => {
-    const f = (table?.fields || []).find((x) => x.name === fn);
-    return Boolean(f) && !f.hidden;
-  });
+  const defaultCols = listColumns(form, table).map((f) => f.name);
   let visibleFields = [...defaultCols];
 
   const filterableFields = (() => {

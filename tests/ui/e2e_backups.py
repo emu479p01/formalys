@@ -351,8 +351,8 @@ def run():
             page.keyboard.press("Escape")
             page.wait_for_timeout(200)
 
-            # B6: Restore dialog typing instance name + 503 restart + 401 normal session end
-            step("B6. Restore flow: preview, type instance name, restart 503, 401 normal end")
+            # B6: Restore dialog typing instance name + 503 restart + 401 lost session
+            step("B6. Restore flow: preview, type instance name, restart 503, 401 is an unknown outcome")
             mock.updates_polls = [
                 {"job": {"id": JOB_ID, "op": "restore", "state": "running", "phase": "trial", "error": None}},
                 503,
@@ -373,13 +373,14 @@ def run():
             page.fill(tid("restore-confirm-input"), inst_name)
             check(page.locator(tid("btn-restore-confirm")).is_enabled(), "B6: restore button stayed disabled after typing instance name")
             page.click(tid("btn-restore-confirm"))
-            page.wait_for_selector(tid("backups-restore-ended"), timeout=20000)
-            ended_text = page.locator(tid("backups-restore-ended")).inner_text()
-            check("session ended" in ended_text.lower(), f"B6: expected normal session-ended explanation, got: {ended_text}")
+            page.wait_for_selector(tid("backups-restore-unknown"), timeout=20000)
+            ended_text = page.locator(tid("backups-restore-unknown")).inner_text()
+            check("not known yet" in ended_text, f"B6: expected the unknown-result explanation, got: {ended_text}")
+            check(page.locator(tid("backups-restore-ended")).count() == 0, "B6: success banner shown for an unknown result")
             check(page.locator(tid("btn-backups-signin")).is_visible(), "B6: Go to sign in button missing")
-            page.screenshot(path=str(SCREENSHOT_DIR / "backups_restore_session_ended_1280.png"), full_page=True)
+            page.screenshot(path=str(SCREENSHOT_DIR / "backups_restore_session_lost_1280.png"), full_page=True)
 
-            # B6b: a session that ends before the trial leaves the outcome unknown
+            # B6b: the same before the trial
             step("B6b. 401 during safety_backup is an unknown outcome")
             open_backups(page, origin)
             mock.updates_polls = [
