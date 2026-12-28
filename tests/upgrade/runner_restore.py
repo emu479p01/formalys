@@ -442,7 +442,8 @@ class Restore(unittest.TestCase):
             (current["current"], current["previous"], current["highest_healthy"], current["pending"]),
             ("1.0.0", None, "1.0.0", None))
         self.assertIsNone(current["last"], "a restore must not look like a version switch")
-        self.assertFalse((self.state / "restore-work").exists(), "the prepared copy was left behind")
+        # The runner records the result first and deletes the prepared copy after it.
+        self.wait(lambda: not (self.state / "restore-work").exists(), "the prepared copy was left behind")
         # Whatever happened, nothing that was live is gone.
         for data in (self.shared, self.extra):
             self.assertEqual(self.blob(self.state, data).read_bytes(), data)
