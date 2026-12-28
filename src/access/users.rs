@@ -209,14 +209,22 @@ pub fn update_user(
     let assignments = if body.get("roles").is_some() || body.get("appAccess").is_some() {
         let current_roles = assigned_roles(db, id).map_err(update_failed)?;
         let current_access = app_access_of(db, id).map_err(update_failed)?;
+        // A request that does not restate app access does not keep the Customize
+        // of an app whose App Admin role it takes away.
+        let kept_access = match body.get("roles").and_then(Value::as_array) {
+            Some(roles) if body.get("appAccess").is_none() => {
+                without_customize_of_removed_admins(&current_access, &current_roles, roles)
+            }
+            _ => current_access.clone(),
+        };
         Some(validate_assignments(
             registry,
             &json!({
                 "roles": body.get("roles").cloned().unwrap_or_else(|| json!(current_roles)),
-                "appAccess": body.get("appAccess").cloned().unwrap_or_else(|| json!(current_access)),
+                "appAccess": body.get("appAccess").cloned().unwrap_or_else(|| json!(kept_access)),
             }),
             &current_roles,
-            &current_access,
+            &kept_access,
         )?)
     } else {
         None
@@ -249,6 +257,39 @@ pub fn update_user(
         .unwrap_or(0);
     user_payload(db, id, &account.email, &display, enabled, created)
         .map_err(|_| UserError::invalid("The account could not be updated"))
+}
+
+fn without_customize_of_removed_admins(
+    access: &[Value],
+    current_roles: &[String],
+    roles: &[Value],
+) -> Vec<Value> {
+    let removed: Vec<&str> = current_roles
+        .iter()
+        .filter(|role| {
+            !roles
+                .iter()
+                .any(|kept| kept.as_str() == Some(role.as_str()))
+        })
+        .filter_map(|role| admin_role_app(role))
+        .collect();
+    access
+        .iter()
+        .cloned()
+        .filter_map(|mut grant| {
+            if grant["canCustomize"] == true
+                && grant["appName"]
+                    .as_str()
+                    .is_some_and(|app| removed.contains(&app))
+            {
+                if grant["canOpen"] != true {
+                    return None;
+                }
+                grant["canCustomize"] = json!(false);
+            }
+            Some(grant)
+        })
+        .collect()
 }
 
 pub fn delete_user(db: &Connection, id: i64) -> Result<(), UserError> {
