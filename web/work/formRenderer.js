@@ -17,9 +17,13 @@ import { t } from '../core/i18n.js';
 import {
   ENCRYPTED_FIELD_MASK,
   isEncryptedMask,
-  formatDecimalLocale,
   formatIntLocale,
   formatFieldValue,
+  formatRealLocale,
+  editRealLocale,
+  hidesDigits,
+  parseDecimal,
+  realDecimals,
   parseDecimalLocale,
   parseIntLocale,
 } from './format.js';
@@ -43,6 +47,42 @@ function toDatetimeLocalInput(raw) {
 }
 
 /**
+ * Put an open lookup list beside its input, above the page: below it, or above when there
+ * is more room there. Positions are set from script, which the content policy allows.
+ */
+function placeList(input, list) {
+  const box = input.getBoundingClientRect?.();
+  if (!box || !list.style) return;
+  const margin = 8;
+  const gap = 4;
+  const view = window.visualViewport;
+  const vw = document.documentElement.clientWidth;
+  const vh = view ? view.height : window.innerHeight;
+  const width = Math.min(Math.max(box.width, 240), vw - margin * 2);
+  list.style.width = `${width}px`;
+  list.style.maxHeight = 'none';
+  const wanted = Math.min(list.scrollHeight + 2, 260);
+  const below = vh - box.bottom - gap - margin;
+  const above = box.top - gap - margin;
+  const up = below < wanted && above > below;
+  const height = Math.max(0, Math.min(wanted, up ? above : below));
+  list.style.maxHeight = `${height}px`;
+  list.style.left = `${Math.max(margin, Math.min(box.left, vw - margin - width))}px`;
+  list.style.top = `${up ? box.top - gap - height : box.bottom + gap}px`;
+  list.dataset.placement = up ? 'top' : 'bottom';
+}
+
+/** Whether the input can still be seen in the window and in the box that scrolls it. */
+function inputInView(input) {
+  const box = input.getBoundingClientRect();
+  if (box.bottom <= 0 || box.top >= window.innerHeight || box.right <= 0 || box.left >= window.innerWidth) return false;
+  const host = input.closest('.table-scroll, .modal-card');
+  if (!host) return true;
+  const frame = host.getBoundingClientRect();
+  return box.right > frame.left && box.left < frame.right && box.bottom > frame.top && box.top < frame.bottom;
+}
+
+/**
  * Searchable lookup control for `reference` fields with "Open record" button.
  */
 function renderLookupControl({
@@ -59,6 +99,7 @@ function renderLookupControl({
   appName,
   forms = [],
   preview = false,
+  compact = false,
 }) {
   const refTable = field.reference?.table || '';
   const wrap = el('div', { className: 'lookup-control', 'data-testid': `lookup-${field.name}` });
@@ -74,14 +115,18 @@ function renderLookupControl({
   }
 
   const currentMap = lookups[refTable] || {};
-  const initialDisplay = value !== null && value !== undefined && value !== ''
-    ? (currentMap[value] ?? String(value))
-    : '';
+  const chosen = (id) => id !== null && id !== undefined && id !== '';
+  // The record chosen now, which a pick or a clear changes without a rebuild.
+  let current = value;
+  const initialDisplay = chosen(value) ? (currentMap[value] ?? String(value)) : '';
+  // Shown as its id until its name is known.
+  const raw = chosen(value) && initialDisplay === String(value);
 
   const listId = `${inputId}-listbox`;
   const searchInput = el('input', {
     id: inputId,
-    type: 'search',
+    // Not a search input: there the browser clears the value on Escape.
+    type: 'text',
     className: invalid ? 'input is-invalid' : 'input',
     value: initialDisplay,
     placeholder: t('ui.work.lookup.searchPlaceholder'),
@@ -94,12 +139,24 @@ function renderLookupControl({
     'aria-controls': listId,
     role: 'combobox',
     'data-testid': `field-input-${field.name}`,
+    'data-ref-table': raw ? refTable : null,
+    'data-ref-raw': raw ? String(value) : null,
+    // The name of the chosen record, whatever is typed to search for another.
+    'data-ref-label': initialDisplay,
   });
+  const settle = (label) => {
+    searchInput.value = label;
+    searchInput.setAttribute('data-ref-label', label);
+    for (const name of ['data-ref-raw', 'data-ref-typed']) searchInput.removeAttribute(name);
+  };
 
   const resultsBox = el('ul', {
     id: listId,
     className: 'lookup-results',
+    // The top layer: no table, card or dialog around the field can cut the list off.
+    popover: 'manual',
     role: 'listbox',
+    onMouseDown: (event) => event.preventDefault(),
     hidden: true,
     'aria-label': defaultLabel(field),
     'data-testid': `lookup-results-${field.name}`,
@@ -120,7 +177,32 @@ function renderLookupControl({
     clearNode(resultsBox);
   };
 
+  // While the list is open it stays with its input, and leaves with it.
+  const follow = (event) => {
+    if (event?.target === resultsBox) return;
+    if (!wrap.isConnected || !inputInView(searchInput)) closeResults();
+    else placeList(searchInput, resultsBox);
+  };
+
+  const watch = (on) => {
+    if (typeof window === 'undefined' || !window.addEventListener) return;
+    const method = on ? 'addEventListener' : 'removeEventListener';
+    window[method]('scroll', follow, true);
+    window[method]('resize', follow);
+  };
+
+  const showList = () => {
+    resultsBox.hidden = false;
+    if (resultsBox.showPopover && resultsBox.isConnected) {
+      if (!resultsBox.matches(':popover-open')) resultsBox.showPopover();
+      watch(true);
+    }
+    placeList(searchInput, resultsBox);
+  };
+
   const closeResults = () => {
+    watch(false);
+    if (resultsBox.hidePopover && resultsBox.isConnected && resultsBox.matches(':popover-open')) resultsBox.hidePopover();
     reqSeq += 1; // an answer still on its way must not open the list again
     searching = false;
     open = false;
@@ -131,8 +213,10 @@ function renderLookupControl({
   };
 
   const choose = (item) => {
-    searchInput.value = item.display || String(item.id);
+    settle(item.display || String(item.id));
     closeResults();
+    current = item.id;
+    syncActions();
     onChange?.(item.id, item);
   };
 
@@ -143,7 +227,7 @@ function renderLookupControl({
       const active = i === activeIndex;
       node.className = [
         'lookup-option',
-        String(item.id) === String(value) ? 'is-selected' : '',
+        String(item.id) === String(current) ? 'is-selected' : '',
         active ? 'is-active' : '',
       ].filter(Boolean).join(' ');
       node.setAttribute('aria-selected', String(active));
@@ -164,8 +248,8 @@ function renderLookupControl({
         const node = el('li', {
           id: `${listId}-${index}`,
           role: 'option',
-          className: String(item.id) === String(value) ? 'lookup-option is-selected' : 'lookup-option',
-          'aria-selected': String(String(item.id) === String(value)),
+          className: String(item.id) === String(current) ? 'lookup-option is-selected' : 'lookup-option',
+          'aria-selected': String(String(item.id) === String(current)),
           tabindex: '-1',
           text: item.display || String(item.id),
           onMouseDown: (event) => {
@@ -179,7 +263,7 @@ function renderLookupControl({
       });
     }
     open = true;
-    resultsBox.hidden = false;
+    showList();
     searchInput.setAttribute('aria-expanded', 'true');
   };
 
@@ -190,7 +274,10 @@ function renderLookupControl({
     searching = true;
     // The rows of the earlier search answer another query: take them away now.
     dropOptions();
-    if (open) resultsBox.appendChild(el('li', { className: 'lookup-empty', text: t('ui.common.loading') }));
+    if (open) {
+      resultsBox.appendChild(el('li', { className: 'lookup-empty', text: t('ui.common.loading') }));
+      placeList(searchInput, resultsBox);
+    }
     let hits;
     try {
       hits = await onSearchLookup(refTable, query, field);
@@ -213,7 +300,11 @@ function renderLookupControl({
   });
   searchInput.addEventListener('input', () => {
     const q = searchInput.value.trim();
-    if (!q && value !== null && value !== undefined && value !== '') {
+    searchInput.setAttribute('data-ref-typed', 'true');
+    if (!q && chosen(current)) {
+      settle('');
+      current = null;
+      syncActions();
       onChange?.(null, null);
     }
     void runSearch(q);
@@ -246,9 +337,12 @@ function renderLookupControl({
       if (activeIndex >= 0) choose(options[activeIndex].item);
       else closeResults();
     } else if (event.key === 'Escape') {
-      if (!open) return;
+      if (!open && !searching) return;
       used();
       closeResults();
+      // The search is given up, so the field names the chosen record again.
+      searchInput.value = searchInput.getAttribute('data-ref-label') || '';
+      searchInput.removeAttribute('data-ref-typed');
     } else if (event.key === 'Tab') {
       closeResults();
     }
@@ -256,51 +350,81 @@ function renderLookupControl({
   searchInput.addEventListener('blur', () => {
     setTimeout(() => {
       // Focus may be back already, with a new search on its way.
-      if (wrap.isConnected && document.activeElement !== searchInput) closeResults();
+      if (!wrap.isConnected || document.activeElement !== searchInput) closeResults();
     }, 150);
   });
 
-  const actionRow = el('div', { className: 'lookup-actions' });
-  if (!disabled && value !== null && value !== undefined && value !== '') {
-    actionRow.appendChild(
-      el('button', {
-        type: 'button',
-        className: 'btn btn-quiet btn-xs',
-        text: t('ui.work.lookup.clear'),
-        onClick: () => {
-          searchInput.value = '';
-          onChange?.(null, null);
-          searchInput.focus();
-        },
-      }),
-    );
-  }
   const targetForm = (forms || []).find((f) => f && f.table === refTable);
-  if (value !== null && value !== undefined && value !== '' && (onOpenLookupRecord || (appName && targetForm))) {
-    actionRow.appendChild(
-      el('a', {
-        href: targetForm && appName
-          ? `/app/${encodeURIComponent(appName)}/form/${encodeURIComponent(targetForm.name)}/${encodeURIComponent(value)}`
-          : '#',
-        className: 'lookup-open-link',
-        'data-nav': targetForm && appName ? 'true' : null,
-        'data-testid': `lookup-open-${field.name}`,
-        text: t('ui.work.lookup.openRecord'),
-        onClick: (event) => {
-          if (onOpenLookupRecord) {
-            event.preventDefault();
-            onOpenLookupRecord(refTable, value, targetForm);
-          }
-        },
-      }),
-    );
+  const inputWrap = el('div', { className: 'lookup-input-wrap' }, [searchInput, resultsBox]);
+  // In a grid cell the two actions are small buttons inside the control.
+  const actions = el('div', { className: compact ? 'lookup-inline-actions' : 'lookup-actions' });
+
+  function syncActions() {
+    clearNode(actions);
+    const id = current;
+    if (!disabled && chosen(id)) {
+      const label = t('ui.work.lookup.clear');
+      actions.appendChild(
+        el('button', {
+          type: 'button',
+          className: compact ? 'lookup-icon-btn' : 'btn btn-quiet btn-xs',
+          'aria-label': compact ? label : null,
+          title: compact ? label : null,
+          'data-testid': `lookup-clear-${field.name}`,
+          text: compact ? '✕' : label,
+          onClick: () => {
+            settle('');
+            current = null;
+            syncActions();
+            onChange?.(null, null);
+            searchInput.focus();
+          },
+        }),
+      );
+    }
+    if (chosen(id) && (onOpenLookupRecord || (appName && targetForm))) {
+      const label = t('ui.work.lookup.openRecord');
+      actions.appendChild(
+        el('a', {
+          href: targetForm && appName
+            ? `/app/${encodeURIComponent(appName)}/form/${encodeURIComponent(targetForm.name)}/${encodeURIComponent(id)}`
+            : '#',
+          className: compact ? 'lookup-icon-btn lookup-open-link' : 'lookup-open-link',
+          'aria-label': compact ? label : null,
+          title: compact ? label : null,
+          'data-nav': targetForm && appName ? 'true' : null,
+          'data-testid': `lookup-open-${field.name}`,
+          text: compact ? '↗' : label,
+          onClick: (event) => {
+            if (onOpenLookupRecord) {
+              event.preventDefault();
+              onOpenLookupRecord(refTable, id, targetForm);
+            }
+          },
+        }),
+      );
+    }
+    actions.hidden = actions.childNodes.length === 0;
+    inputWrap.setAttribute('data-actions', String(compact ? actions.childNodes.length : 0));
   }
 
-  wrap.appendChild(
-    el('div', { className: 'lookup-input-wrap' }, [searchInput, resultsBox]),
-  );
-  if (actionRow.childNodes.length > 0) wrap.appendChild(actionRow);
+  syncActions();
+  if (compact) inputWrap.appendChild(actions);
+  wrap.appendChild(inputWrap);
+  if (!compact) wrap.appendChild(actions);
   return wrap;
+}
+
+/** Puts the names that have since arrived into lookups still showing an id. */
+export function applyLookupLabels(root, lookups) {
+  for (const input of root.querySelectorAll('input[data-ref-raw]')) {
+    const id = input.getAttribute('data-ref-raw');
+    const label = lookups[input.getAttribute('data-ref-table')]?.[id];
+    if (label === undefined || label === id) continue;
+    input.setAttribute('data-ref-label', label);
+    // Anything typed since is the person's own.
+    if (!input.getAttribute('data-ref-typed') && input.value === id) input.value = label;
+  }
 }
 
 /**
@@ -322,6 +446,8 @@ export function renderFieldControl({
   appName = '',
   forms = [],
   preview = false,
+  // A grid cell: no room under the control.
+  compact = false,
 }) {
   const id = inputId || `field-${field.name}`;
   const errId = error ? `${id}-error` : null;
@@ -417,6 +543,7 @@ export function renderFieldControl({
         appName,
         forms,
         preview,
+        compact,
       });
 
     case 'int': {
@@ -445,28 +572,51 @@ export function renderFieldControl({
 
     case 'real': {
       // Exact decimal text input: NEVER uses <input type="number"> or JS Number/parseFloat.
+      // At rest it shows the formatted value; while focused, the exact one.
+      const decimals = realDecimals(field);
+      let current = value;
+      // A read-only value that hides digits stays focusable, so it can be read.
+      const peek = readOnly && hidesDigits(value, decimals);
+      const syncTitle = () => {
+        if (hidesDigits(current, decimals)) input.setAttribute('title', editRealLocale(current, locale));
+        else input.removeAttribute('title');
+      };
       const input = el('input', {
         id,
         type: 'text',
         inputmode: 'decimal',
         className: invalid ? 'input input-num mono is-invalid' : 'input input-num mono',
-        disabled: readOnly,
-        value: value === null || value === undefined
-          ? ''
-          : (readOnly ? formatDecimalLocale(value, locale) : String(value)),
+        disabled: readOnly && !peek,
+        readonly: peek,
+        value: formatRealLocale(value, locale, decimals),
         'aria-invalid': invalid ? 'true' : null,
         'aria-describedby': describedBy,
         'data-testid': `field-input-${field.name}`,
+        onFocus: () => {
+          if (!parseDecimal(current)) return;
+          const exact = editRealLocale(current, locale);
+          if (input.value === exact) return;
+          input.value = exact;
+          input.select?.();
+        },
+        onBlur: () => {
+          if (!parseDecimal(current)) return;
+          input.value = formatRealLocale(current, locale, decimals);
+          syncTitle();
+        },
         onInput: () => {
           const raw = input.value.trim();
           if (!raw) {
+            current = null;
             onChange?.(null);
             return;
           }
           const canonical = parseDecimalLocale(raw, locale);
-          onChange?.(canonical !== null ? canonical : raw);
+          current = canonical !== null ? canonical : raw;
+          onChange?.(current);
         },
       });
+      syncTitle();
       return input;
     }
 
@@ -791,7 +941,7 @@ export function renderListLayout({
           });
           cells.push(el('td', { className: 'col-check', 'data-label': '' }, cb));
         }
-        for (const field of cols) {
+        for (const [index, field] of cols.entries()) {
           const display = formatFieldValue(field, row[field.name], {
             locale,
             enums,
@@ -799,10 +949,20 @@ export function renderListLayout({
             yesLabel,
             noLabel,
           });
+          const kind = field.type === 'int' || field.type === 'real'
+            ? 'col-num'
+            : field.type === 'date' || field.type === 'datetime' ? 'col-date' : 'col-text';
+          // Text a column cuts short, and digits a number leaves out, stay readable.
+          let title = null;
+          if (kind === 'col-text') title = display || null;
+          else if (field.type === 'real' && hidesDigits(row[field.name], realDecimals(field))) {
+            title = editRealLocale(row[field.name], locale);
+          }
           cells.push(
             el('td', {
-              className: field.type === 'int' || field.type === 'real' ? 'col-num mono' : null,
+              className: index === 0 ? `${kind} col-primary` : kind,
               'data-label': defaultLabel(field),
+              title,
               text: display || '—',
             }),
           );

@@ -324,6 +324,362 @@ def check_menu_and_picker(page, origin):
     assert picker.input_value() == "Order For Report", "Escape on an open list keeps the value"
 
 
+def list_of(page, picker):
+    return page.locator(f'[id="{picker.get_attribute("aria-controls")}"]')
+
+
+def check_list_open(page, picker, label):
+    """The open lookup list is inside the window and nothing covers its options."""
+    results = list_of(page, picker)
+    results.get_by_role("option", name="Item Alpha").wait_for()
+    seen = results.evaluate(
+        """list => {
+            const r = list.getBoundingClientRect();
+            const options = [...list.querySelectorAll('[role=option]')];
+            const hit = (node) => {
+                const b = node.getBoundingClientRect();
+                const at = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+                return list.contains(at);
+            };
+            return {
+                left: r.left, top: r.top, right: r.right, bottom: r.bottom,
+                vw: document.documentElement.clientWidth, vh: window.innerHeight,
+                options: options.length, placement: list.dataset.placement,
+                clipped: list.scrollHeight > list.clientHeight + 1,
+                covered: options.filter((o) => !hit(o)).length,
+            };
+        }"""
+    )
+    assert seen["left"] >= 0 and seen["top"] >= 0, (label, seen)
+    assert seen["right"] <= seen["vw"] + 1 and seen["bottom"] <= seen["vh"] + 1, (label, seen)
+    assert seen["options"] == 3 and seen["covered"] == 0 and not seen["clipped"], (label, seen)
+    assert picker.evaluate(
+        """e => { const b = e.getBoundingClientRect();
+                  return document.elementFromPoint(b.left + 8, b.top + b.height / 2) === e; }"""
+    ), (label, "the input behind the open list is covered")
+    box, anchor = results.bounding_box(), picker.bounding_box()
+    gap = box["y"] - (anchor["y"] + anchor["height"]) if seen["placement"] == "bottom" else anchor["y"] - (box["y"] + box["height"])
+    assert 0 <= gap <= 8, (label, gap, seen)
+    return seen
+
+
+def check_numbers_and_line_grid(page, origin):
+    base = {"app": "sales", "model": "core", "layer": "DEV"}
+    line_fields = [
+        {"name": "headId", "type": "reference", "label": "Head", "reference": {"table": "SALES_GridHead", "onDelete": "cascade"}},
+        {"name": "item", "type": "reference", "label": "Item", "reference": {"table": "SALES_GridItem"}},
+        {"name": "note", "type": "string", "label": "Description"},
+        {"name": "qty", "type": "int", "label": "Quantity"},
+        {"name": "price", "type": "real", "label": "Unit price"},
+        {"name": "rate", "type": "real", "label": "Exchange rate", "decimals": 4},
+        {"name": "kind", "type": "enum", "enumName": "SALES_Status", "label": "Kind"},
+        {"name": "due", "type": "date", "label": "Due date"},
+        {"name": "stamp", "type": "datetime", "label": "Confirmed at"},
+        {"name": "active", "type": "boolean", "label": "Active"},
+        {"name": "memo", "type": "string", "multiline": True, "label": "Memo"},
+        {"name": "code", "type": "string", "label": "Code"},
+        {"name": "unit", "type": "string", "label": "Unit of measure"},
+        {"name": "ratio", "type": "real", "label": "Ratio"},
+    ]
+    columns = [f["name"] for f in line_fields if f["name"] != "headId"]
+    apply_artifacts(page, "A wide header and lines form", [
+        {**base, "kind": "table", "name": "SALES_GridItem", "label": "Items", "titleField": "name", "fields": [
+            {"name": "name", "type": "string", "label": "Name", "mandatory": True},
+        ]},
+        {**base, "kind": "form", "name": "SALES_GridItemForm", "label": "Item", "table": "SALES_GridItem",
+         "listFields": ["name"], "groups": [{"id": "main", "label": "Item", "fields": ["name"]}]},
+        {**base, "kind": "table", "name": "SALES_GridHead", "label": "Documents", "titleField": "title", "fields": [
+            {"name": "title", "type": "string", "label": "Title", "mandatory": True},
+            {"name": "freight", "type": "real", "label": "Freight"},
+        ]},
+        {**base, "kind": "table", "name": "SALES_GridLine", "label": "Lines", "fields": line_fields},
+        {**base, "kind": "form", "name": "SALES_GridForm", "label": "Document", "table": "SALES_GridHead",
+         "listFields": ["title", "freight"],
+         "groups": [{"id": "main", "label": "Details", "fields": ["title", "freight"]}],
+         "lines": [{"id": "ln", "label": "Lines", "table": "SALES_GridLine", "refField": "headId", "fields": columns,
+                    "aggregates": [{"fn": "sum", "field": "price"}, {"fn": "avg", "field": "price"}]}]},
+    ])
+    items = []
+    for name in ("Item Alpha", "Item Beta", "Item Gamma"):
+        made = api_json(page, "POST", "/api/data/SALES_GridItem", {"name": name})
+        assert made["status"] == 201, made
+        items.append(made["json"]["id"])
+    lines = [{"item": items[0], "note": f"Line {n} of a long description that does not fit its column", "qty": 1000 + n,
+              "price": "300" if n == 1 else "1234.5", "rate": "35.123456", "due": "2027-01-15", "code": "0012", "unit": "PCS"}
+             for n in range(1, 13)]
+    head = api_json(page, "POST", "/api/data/SALES_GridHead", {"title": "Wide document", "freight": "1000000", "_fw_lines": {"SALES_GridLine": lines}})
+    assert head["status"] == 201, head
+    head_id = head["json"]["id"]
+
+    named = []
+    page.on("request", lambda r: named.append(r.url) if "SALES_GridItem?lookup=1&ids=" in r.url else None)
+    list_url = f"{origin}/app/sales/form/SALES_GridForm"
+    page.goto(list_url)
+    row = page.get_by_test_id(f"list-row-{head_id}")
+    row.wait_for(timeout=10000)
+    assert "1,000,000.00" in row.inner_text(), row.inner_text()
+    # A phone card keeps its checkbox and Open button in sight, and stays short.
+    page.set_viewport_size({"width": 360, "height": 740})
+    page.wait_for_timeout(150)
+    for target in (page.get_by_test_id(f"open-row-{head_id}"), page.get_by_test_id(f"select-row-{head_id}")):
+        box = target.bounding_box()
+        assert box["x"] >= 0 and box["x"] + box["width"] <= 360, box
+    opener_box = page.get_by_test_id(f"open-row-{head_id}").bounding_box()
+    card_box = row.bounding_box()
+    assert opener_box["width"] >= 24 and opener_box["height"] >= 24, opener_box
+    assert card_box["height"] <= 150, card_box
+    save_shot(page, "cards-360")
+    url = f"{list_url}/{head_id}"
+    cell = lambda i, name: page.get_by_test_id(f"line-row-SALES_GridLine-{i}").get_by_test_id(f"field-input-{name}")
+    total = page.get_by_test_id("line-total-SALES_GridLine-sum-price")
+
+    for width, height in ((1440, 900), (1024, 800), (390, 844)):
+        page.set_viewport_size({"width": width, "height": height})
+        page.goto(list_url)
+        row.wait_for(timeout=10000)
+        check_no_hscroll(page, f"list-{width}")
+        save_shot(page, f"list-{width}")
+        page.goto(url)
+        cell(11, "item").wait_for(timeout=10000)
+        page.wait_for_timeout(200)
+        check_no_hscroll(page, f"grid-{width}")
+        save_shot(page, f"form-{width}")
+        page.get_by_test_id("line-grid-SALES_GridLine").evaluate("e => e.scrollIntoView({block: 'start'})")
+        save_shot(page, f"grid-{width}")
+        for index, block in ((0, "center"), (5, "center"), (11, "end")):
+            picker = cell(index, "item")
+            picker.evaluate("(e, block) => e.scrollIntoView({block, inline: 'nearest'})", block)
+            picker.focus()
+            seen = check_list_open(page, picker, f"{width}/row{index}")
+            if block == "end":
+                assert seen["placement"] == "top", ("a list at the foot of the window opens upwards", seen)
+                save_shot(page, f"lookup-{width}")
+            # Mouse
+            list_of(page, picker).get_by_role("option", name="Item Beta").click()
+            list_of(page, picker).wait_for(state="hidden")
+            assert picker.input_value() == "Item Beta", picker.input_value()
+            # Keyboard: the second row of a fresh search
+            picker.fill("Item")
+            check_list_open(page, picker, f"{width}/row{index}/typed")
+            page.keyboard.press("ArrowDown")
+            page.keyboard.press("ArrowDown")
+            page.keyboard.press("ArrowDown")
+            page.keyboard.press("Enter")
+            assert picker.input_value() == "Item Gamma", picker.input_value()
+            picker.evaluate("e => e.blur()")
+
+    # The open list follows its input when the page scrolls, and goes when the input does.
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.goto(url)
+    picker = cell(5, "item")
+    picker.wait_for(timeout=10000)
+    picker.evaluate("e => e.scrollIntoView({block: 'center'})")
+    picker.focus()
+    check_list_open(page, picker, "follow")
+    page.mouse.wheel(0, 60)
+    page.wait_for_timeout(300)
+    check_list_open(page, picker, "after scroll")
+    page.mouse.wheel(0, -3000)
+    page.wait_for_timeout(300)
+    page.set_viewport_size({"width": 1440, "height": 320})
+    list_of(page, picker).wait_for(state="hidden")
+    page.set_viewport_size({"width": 1440, "height": 900})
+
+    # Saved lines show the record's name, asked for in one request; a row is one control high
+    # and its controls have no border until they are pointed at or focused.
+    page.set_viewport_size({"width": 1440, "height": 900})
+    named.clear()
+    page.goto(url)
+    cell(11, "item").wait_for(timeout=10000)
+    page.wait_for_function("() => document.querySelector('[data-testid=line-row-SALES_GridLine-11] [data-testid=field-input-item]').value === 'Item Alpha'")
+    assert len(named) == 1, named
+    for i in (0, 11):
+        height = page.get_by_test_id(f"line-row-SALES_GridLine-{i}").bounding_box()["height"]
+        assert 34 <= height <= 41, height
+    page.mouse.move(0, 0)
+    border = lambda name: cell(1, name).evaluate("e => getComputedStyle(e).borderTopColor")
+    for name in ("item", "note", "price", "kind", "due"):
+        assert border(name) == "rgba(0, 0, 0, 0)", (name, border(name))
+    cell(1, "note").focus()
+    assert border("note") != "rgba(0, 0, 0, 0)"
+    # One clear control, inside the lookup, reached with the keyboard.
+    first = page.get_by_test_id("line-row-SALES_GridLine-0")
+    clear, opener_link = first.get_by_test_id("lookup-clear-item"), first.get_by_test_id("lookup-open-item")
+    assert first.get_by_role("button", name="Clear").count() == 1
+    assert first.get_by_role("link", name="Open record").count() == 1
+    shown = lambda: clear.evaluate("e => getComputedStyle(e.parentElement).opacity")
+    assert shown() == "0"
+    cell(0, "item").focus()
+    list_of(page, cell(0, "item")).wait_for()
+    page.keyboard.press("Escape")
+    assert shown() == "1"
+    page.keyboard.press("Tab")
+    assert clear.evaluate("e => e === document.activeElement")
+    page.keyboard.press("Tab")
+    assert opener_link.evaluate("e => e === document.activeElement")
+    # The list's numbers use the same font as its other cells.
+    page.goto(list_url)
+    row.wait_for(timeout=10000)
+    fonts = row.evaluate("r => ['.col-num', '.col-text'].map(s => getComputedStyle(r.querySelector(s)).fontFamily)")
+    assert fonts[0] == fonts[1], fonts
+
+    # Numbers: formatted at rest, exact while focused, and no change from looking.
+    page.goto(url)
+    price = cell(0, "price")
+    price.wait_for(timeout=10000)
+    assert price.input_value() == "300.00", price.input_value()
+    assert cell(1, "price").input_value() == "1,234.50"
+    assert cell(0, "qty").input_value() == "1001", "an int is as it was"
+    assert cell(0, "code").input_value() == "0012"
+    assert cell(0, "rate").input_value() == "35.1235" and cell(0, "rate").get_attribute("title") == "35.123456"
+    assert page.get_by_test_id("field-input-freight").input_value() == "1,000,000.00"
+    assert "13,879.50" in total.inner_text(), total.inner_text()
+    assert "1,156.63" in page.get_by_test_id("line-total-SALES_GridLine-avg-price").inner_text()
+    cell(0, "rate").focus()
+    assert cell(0, "rate").input_value() == "35.123456"
+    price.focus()
+    assert price.input_value() == "300"
+    price.evaluate("e => e.blur()")
+    assert price.input_value() == "300.00"
+    page.locator(f'a[href="/app/sales/form/SALES_GridForm"]').first.click()
+    page.get_by_test_id("view-work-list").wait_for(timeout=10000)
+    assert page.get_by_test_id("modal-confirm").count() == 0, "focus and blur must not mark the form as changed"
+
+    # Column widths: keyboard, pointer, and kept for the next visit.
+    page.goto(url)
+    handle = page.get_by_test_id("col-resize-SALES_GridLine-note")
+    handle.wait_for(timeout=10000)
+    now = lambda: int(handle.get_attribute("aria-valuenow"))
+    head_width = lambda: round(handle.evaluate("e => e.parentElement.getBoundingClientRect().width"))
+    start = now()
+    handle.focus()
+    page.keyboard.press("ArrowRight")
+    assert now() == start + 8 and head_width() == start + 8, (start, now(), head_width())
+    page.keyboard.press("Shift+ArrowRight")
+    assert now() == start + 32
+    page.keyboard.press("Home")
+    assert now() == int(handle.get_attribute("aria-valuemin"))
+    page.keyboard.press("Enter")
+    assert now() == start
+    box = handle.bounding_box()
+    assert box["width"] >= 24 and box["height"] >= 24, box
+    page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    page.mouse.down()
+    page.mouse.move(box["x"] + box["width"] / 2 + 60, box["y"] + box["height"] / 2, steps=4)
+    page.mouse.up()
+    assert abs(now() - (start + 60)) <= 2, (start, now())
+    kept = now()
+    page.reload()
+    handle.wait_for(timeout=10000)
+    assert now() == kept and head_width() == kept, (kept, now(), head_width())
+
+    # The first column and the row actions stay in view while the grid scrolls sideways.
+    for width in (1440, 390):
+        page.set_viewport_size({"width": width, "height": 844})
+        page.goto(url)
+        handle.wait_for(timeout=10000)
+        scroller = page.locator(".line-grid-scroll")
+        assert scroller.evaluate("e => e.scrollWidth > e.clientWidth + 100"), "the grid should need to scroll"
+        frame = scroller.bounding_box()
+        scroller.evaluate("e => { e.scrollLeft = e.scrollWidth; }")
+        copy = page.get_by_test_id("line-copy-SALES_GridLine-0")
+        remove = page.get_by_test_id("line-remove-SALES_GridLine-0")
+        pinned = [cell(0, "item"), page.get_by_test_id("line-open-SALES_GridLine-0")]
+        if width > 640:
+            pinned += [copy, remove]
+        else:
+            assert copy.is_hidden() and remove.is_hidden()
+        for target in pinned:
+            box = target.bounding_box()
+            assert box["x"] >= frame["x"] - 1 and box["x"] + box["width"] <= frame["x"] + frame["width"] + 1, (width, box, frame)
+
+    # On a phone, copy and remove are in the line's panel.
+    page.get_by_test_id("line-open-SALES_GridLine-2").click()
+    position = page.get_by_test_id("line-panel-position")
+    page.get_by_test_id("line-panel-copy").click()
+    assert position.inner_text() == "Line 13 of 13", position.inner_text()
+    assert page.evaluate("() => Boolean(document.activeElement.closest('.line-panel'))")
+    save_shot(page, "panel-actions-390")
+    page.get_by_test_id("line-panel-remove").click()
+    assert position.inner_text() == "Line 12 of 12", position.inner_text()
+    assert page.evaluate("() => Boolean(document.activeElement.closest('.line-panel'))")
+    page.get_by_test_id("line-panel-done").click()
+
+    # The side panel: one whole line, previous and next, focus kept inside and given back.
+    for width in (390, 1024, 1440):
+        page.set_viewport_size({"width": width, "height": 844})
+        page.goto(url)
+        opener = page.get_by_test_id("line-open-SALES_GridLine-4")
+        opener.wait_for(timeout=10000)
+        opener.focus()
+        page.keyboard.press("Enter")
+        panel = page.locator(".modal-card.line-panel")
+        panel.wait_for()
+        assert page.get_by_test_id("line-panel-copy").is_visible() == (width <= 640), width
+        for name in columns:
+            assert panel.get_by_test_id(f"field-input-{name}").count() == 1, name
+        assert page.get_by_test_id("line-panel-position").inner_text() == "Line 5 of 12"
+        assert page.evaluate("() => Boolean(document.activeElement.closest('.line-panel'))")
+        check_no_hscroll(page, f"panel-{width}")
+        save_shot(page, f"panel-{width}")
+        page.keyboard.press("Escape")
+        panel.wait_for(state="detached")
+        assert page.evaluate("() => document.activeElement.dataset.testid") == "line-open-SALES_GridLine-4"
+
+    opener.click()
+    page.get_by_test_id("line-panel-next").click()
+    assert page.get_by_test_id("line-panel-position").inner_text() == "Line 6 of 12"
+    for _ in range(40):
+        page.keyboard.press("Tab")
+        assert page.evaluate("() => Boolean(document.activeElement.closest('.line-panel'))"), "Tab left the panel"
+    panel.get_by_test_id("field-input-note").fill("Changed in the panel")
+    panel.get_by_test_id("field-input-price").fill("2000")
+    panel.get_by_test_id("field-input-item").fill("Item")
+    check_list_open(page, panel.get_by_test_id("field-input-item"), "panel")
+    page.keyboard.press("ArrowDown")
+    page.keyboard.press("ArrowDown")
+    page.keyboard.press("Enter")
+    page.get_by_test_id("line-panel-done").click()
+    panel.wait_for(state="detached")
+    assert page.evaluate("() => document.activeElement.dataset.testid") == "line-open-SALES_GridLine-5"
+    assert cell(5, "note").input_value() == "Changed in the panel"
+    assert cell(5, "price").input_value() == "2,000.00"
+    assert cell(5, "item").input_value() == "Item Beta"
+    assert "14,645.00" in total.inner_text(), total.inner_text()
+
+    # Enter on the last cell adds a row; undo takes it away; copy and remove still work.
+    cell(11, "ratio").focus()
+    page.keyboard.press("Enter")
+    page.get_by_test_id("line-row-SALES_GridLine-12").wait_for()
+    page.keyboard.press("Escape")
+    page.get_by_test_id("line-undo-SALES_GridLine").click()
+    assert page.get_by_test_id("line-row-SALES_GridLine-12").count() == 0
+    cell(2, "price").focus()
+    page.keyboard.press("ArrowDown")
+    assert page.evaluate("() => document.activeElement.closest('tr').dataset.testid") == "line-row-SALES_GridLine-3"
+    page.get_by_test_id("line-copy-SALES_GridLine-0").click()
+    assert cell(12, "price").input_value() == "300.00"
+    page.get_by_test_id("line-remove-SALES_GridLine-12").click()
+    page.get_by_test_id("btn-save-record").click()
+    page.get_by_text("Changes saved.").first.wait_for(timeout=10000)
+    stored = api_json(page, "GET", f"/api/data/SALES_GridLine?filter.headId.eq={head_id}&limit=50&sort=id:asc")["json"]["data"]
+    assert len(stored) == 12, len(stored)
+    assert stored[5]["note"] == "Changed in the panel" and float(stored[5]["price"]) == 2000
+    assert str(stored[0]["rate"]) == "35.123456" and float(stored[0]["price"]) == 300, stored[0]
+    # The same screen in Thai, for its longer words and taller marks.
+    api_json(page, "PATCH", "/api/me/locale", {"locale": "th"})
+    for width, height in ((1440, 900), (390, 844)):
+        page.set_viewport_size({"width": width, "height": height})
+        page.goto(url)
+        cell(11, "item").wait_for(timeout=10000)
+        page.get_by_test_id("line-grid-SALES_GridLine").evaluate("e => e.scrollIntoView({block: 'start'})")
+        page.wait_for_timeout(200)
+        check_no_hscroll(page, f"grid-th-{width}")
+        save_shot(page, f"grid-th-{width}")
+    api_json(page, "PATCH", "/api/me/locale", {"locale": "en"})
+    page.set_viewport_size({"width": 1280, "height": 800})
+
+
 def main():
     with RealFormalysServer(env_name="DEV", instance="p11-test") as origin:
         with sync_playwright() as p:
@@ -779,6 +1135,7 @@ def main():
             page.set_viewport_size({"width": 1280, "height": 800})
             check_lists_import_and_report(page, origin)
             check_menu_and_picker(page, origin)
+            check_numbers_and_line_grid(page, origin)
 
             assert not page_errors, f"Unexpected page errors: {page_errors}"
             print("PASS: e2e_work real-server P11 suite passed!")

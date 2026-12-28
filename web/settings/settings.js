@@ -69,9 +69,8 @@ export function mountSettingsView(container, context) {
   const wrapper = el('div', { 'data-testid': 'view-settings' }, [
     el('div', { className: 'page-header' }, [
       el('div', null, [
-        el('p', { className: 'page-eyebrow', text: t('ui.settings.eyebrow') }),
-        el('h1', { className: 'page-title', text: t('ui.settings.title') }),
-        el('p', { className: 'page-subtitle', text: t('ui.settings.subtitle') }),
+        el('p', { className: 'page-eyebrow', text: t('ui.settings.title') }),
+        el('h1', { className: 'page-title', text: t(active.labelKey) }),
       ]),
     ]),
     tabs,
@@ -79,6 +78,9 @@ export function mountSettingsView(container, context) {
   ]);
 
   container.appendChild(wrapper);
+  // On a phone the tabs are one row that scrolls: the open one is brought into view.
+  const current = tabs.querySelector?.('[aria-current="page"]');
+  if (current) tabs.scrollLeft = current.offsetLeft - (tabs.clientWidth - current.offsetWidth) / 2;
   const cleanup = active.mount(panelHost, context);
   return typeof cleanup === 'function' ? cleanup : undefined;
 }

@@ -4,7 +4,7 @@
  * matching the app name for both Replace and Delete.
  */
 
-import { el, clearNode, renderBanner, openModal } from '../core/dom.js';
+import { el, clearNode, renderBanner, openModal, actionBar, sectionIntro, panel } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 
@@ -18,7 +18,7 @@ function formatUnixTime(seconds) {
 export function mountDataSection(container, { notify }) {
   let cancelled = false;
   const appDataHost = el('div', { className: 'form-stack' });
-  const archiveHost = el('div', { className: 'form-stack' });
+  const archiveHost = el('div', { className: 'panel-grid' });
 
   function openDeleteAppDataModal(app, onDone) {
     const errHost = el('div');
@@ -199,42 +199,43 @@ export function mountDataSection(container, { notify }) {
         appDataHost.appendChild(el('p', { className: 'muted-text', text: t('ui.settings.data.noApps') }));
         return;
       }
-      for (const app of apps) {
-        appDataHost.appendChild(
-          el('div', { className: 'card', 'data-testid': `app-data-row-${app.name}` }, [
-            el('div', { className: 'page-header' }, [
-              el('div', null, [
-                el('h3', { className: 'card-title', text: app.label || app.name }),
-                el('p', {
-                  className: 'card-desc',
-                  text: t('ui.settings.data.rowCountSummary', { count: app.totalRows ?? 0 }),
-                }),
-              ]),
-              el('div', { className: 'row-actions' }, [
-                el('a', {
-                  href: `/api/system/app-data/${encodeURIComponent(app.name)}/export`,
-                  className: 'btn btn-sm',
-                  text: t('ui.settings.data.exportBtn'),
-                }),
-                el('button', {
-                  type: 'button',
-                  className: 'btn btn-sm',
-                  'data-testid': `app-data-replace-${app.name}`,
-                  text: t('ui.settings.data.replaceBtn'),
-                  onClick: () => openReplaceAppDataModal(app, loadAppData),
-                }),
-                el('button', {
-                  type: 'button',
-                  className: 'btn btn-danger btn-sm',
-                  'data-testid': `app-data-delete-${app.name}`,
-                  text: t('ui.settings.data.deleteBtn'),
-                  onClick: () => openDeleteAppDataModal(app, loadAppData),
-                }),
-              ]),
-            ]),
-          ]),
-        );
-      }
+      appDataHost.appendChild(el('div', { className: 'table-scroll' }, [
+        el('table', { className: 'data-table responsive-table' }, [
+          el('thead', null, el('tr', null, [
+            el('th', { text: t('ui.header.appsGroup') }),
+            el('th', { text: t('ui.settings.instance.tableRows') }),
+            el('th', { text: t('ui.settings.users.colActions') }),
+          ])),
+          el('tbody', null, apps.map((app) => el('tr', { 'data-testid': `app-data-row-${app.name}` }, [
+            el('td', { 'data-label': t('ui.header.appsGroup') }, el('strong', { text: app.label || app.name })),
+            el('td', {
+              'data-label': t('ui.settings.instance.tableRows'),
+              text: t('ui.settings.data.rowCountSummary', { count: app.totalRows ?? 0 }),
+            }),
+            el('td', { 'data-label': t('ui.settings.users.colActions') }, el('div', { className: 'row-actions row-actions-split' }, [
+              el('a', {
+                href: `/api/system/app-data/${encodeURIComponent(app.name)}/export`,
+                className: 'btn btn-quiet btn-sm btn-xs',
+                text: t('ui.settings.data.exportBtn'),
+              }),
+              el('button', {
+                type: 'button',
+                className: 'btn btn-quiet btn-sm btn-xs',
+                'data-testid': `app-data-replace-${app.name}`,
+                text: t('ui.settings.data.replaceBtn'),
+                onClick: () => openReplaceAppDataModal(app, loadAppData),
+              }),
+              el('button', {
+                type: 'button',
+                className: 'btn btn-danger btn-sm btn-xs',
+                'data-testid': `app-data-delete-${app.name}`,
+                text: t('ui.settings.data.deleteBtn'),
+                onClick: () => openDeleteAppDataModal(app, loadAppData),
+              }),
+            ])),
+          ]))),
+        ]),
+      ]));
     } catch (err) {
       if (cancelled) return;
       clearNode(appDataHost);
@@ -254,7 +255,7 @@ export function mountDataSection(container, { notify }) {
     clearNode(archiveHost);
 
     // Policies
-    const policiesCard = el('div', { className: 'form-stack' }, [
+    const policiesCard = el('div', { className: 'card panel' }, [
       el('h3', { className: 'review-subheading', text: t('ui.settings.data.policiesTitle') }),
     ]);
     if (policiesRes.status === 'rejected') {
@@ -274,7 +275,7 @@ export function mountDataSection(container, { notify }) {
     archiveHost.appendChild(policiesCard);
 
     // Archived documents
-    const docsCard = el('div', { className: 'form-stack' }, [
+    const docsCard = el('div', { className: 'card panel' }, [
       el('h3', { className: 'review-subheading', text: t('ui.settings.data.archivedDocsTitle') }),
     ]);
     if (docsRes.status === 'rejected') {
@@ -290,7 +291,7 @@ export function mountDataSection(container, { notify }) {
               el('span', { text: `${d.entityName || ''} #${d.recordId || ''}` }),
               el('button', {
                 type: 'button',
-                className: 'btn btn-sm',
+                className: 'btn btn-sm btn-xs',
                 text: t('ui.settings.data.restoreBtn'),
                 onClick: async () => {
                   try {
@@ -310,7 +311,7 @@ export function mountDataSection(container, { notify }) {
     archiveHost.appendChild(docsCard);
 
     // Recent jobs
-    const jobsCard = el('div', { className: 'form-stack' }, [
+    const jobsCard = el('div', { className: 'card panel' }, [
       el('h3', { className: 'review-subheading', text: t('ui.settings.data.jobsTitle') }),
     ]);
     if (jobsRes.status === 'rejected') {
@@ -344,24 +345,21 @@ export function mountDataSection(container, { notify }) {
   }
 
   container.appendChild(
-    el('section', { className: 'card', 'data-testid': 'settings-app-data-card' }, [
-      el('div', { className: 'page-header' }, [
-        el('div', null, [
-          el('h2', { className: 'card-title', text: t('ui.settings.data.appDataTitle') }),
-          el('p', { className: 'card-desc', text: t('ui.settings.data.appDataDesc') }),
-        ]),
+    el('section', { 'data-testid': 'settings-app-data-card' }, [
+      actionBar([], [
         el('button', { type: 'button', className: 'btn btn-sm', text: t('ui.common.refresh'), onClick: loadAppData }),
       ]),
+      sectionIntro(t('ui.settings.data.appDataTitle'), t('ui.settings.data.appDataDesc')),
       appDataHost,
     ]),
   );
 
   container.appendChild(
-    el('section', { className: 'card', 'data-testid': 'settings-archive-card' }, [
-      el('div', { className: 'page-header' }, [
+    el('section', { className: 'settings-subsection', 'data-testid': 'settings-archive-card' }, [
+      el('div', { className: 'panel-head' }, [
         el('div', null, [
           el('h2', { className: 'card-title', text: t('ui.settings.data.archiveTitle') }),
-          el('p', { className: 'card-desc', text: t('ui.settings.data.archiveDesc') }),
+          el('p', { className: 'section-desc', text: t('ui.settings.data.archiveDesc') }),
         ]),
         el('button', { type: 'button', className: 'btn btn-sm', text: t('ui.common.refresh'), onClick: loadArchiveAndJobs }),
       ]),

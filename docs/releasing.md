@@ -19,8 +19,9 @@ A change that touches only documentation is merged without a version or a tag. A
 1. Write `docs/releases/X.Y.Z.md`. Copy the first four lines from the previous version and change the version and date: title, blank line, date line, blank line. The text after them becomes the GitHub Release description.
 2. Add the version at the top of the table in [CHANGELOG.md](../CHANGELOG.md) with a one-line summary.
 3. Remove the finished items from the [roadmap](../ROADMAP.md).
+4. Set the version in the `[workspace.package]` section of `Cargo.toml` and run `cargo update --workspace --offline`, so that `Cargo.lock` follows. It must equal `VERSION` and the tag.
 
-The release stops before the tests if the notes file is missing or CHANGELOG.md does not link to it.
+The release stops before the tests if the notes file is missing or CHANGELOG.md does not link to it, or the versions differ.
 
 ## How a release is published
 

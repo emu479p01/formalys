@@ -765,18 +765,22 @@ export function renderAiProposalsView({ store, notify, reloadMetadata, readOnly 
           el('h1', { className: 'page-title', text: t('ui.designer.aiProposals.title') }),
           el('p', { className: 'page-subtitle', text: t('ui.designer.aiProposals.subtitle') }),
         ]),
-        el('div', { className: 'page-actions' }, [
-          !readOnly
-            ? el('button', {
-                type: 'button',
-                className: 'btn btn-sm',
-                text: t('ui.common.refresh'),
-                onClick: () => { void load(); },
-              })
-            : null,
-        ]),
       ]),
     );
+    if (!readOnly) {
+      root.appendChild(
+        el('div', { className: 'action-bar' }, [
+          el('div', { className: 'action-bar-primary' }, [
+            el('button', {
+              type: 'button',
+              className: 'btn btn-sm',
+              text: t('ui.common.refresh'),
+              onClick: () => { void load(); },
+            }),
+          ]),
+        ]),
+      );
+    }
 
     if (readOnly) {
       root.appendChild(renderBanner({ type: 'warning', text: t('ui.designer.readOnlyBanner', { env }) }));

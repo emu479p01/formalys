@@ -7,7 +7,7 @@
  *  - PUT /api/ai/data-access/{app} { enabled, tables: [{ name, read, create, edit, fields: [name] }] }
  */
 
-import { el, clearNode, renderBanner, confirmDialog } from '../core/dom.js';
+import { el, clearNode, renderBanner, confirmDialog, actionBar, sectionIntro } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 import { runWithReauth } from './reauth.js';
@@ -203,8 +203,11 @@ export function mountAiDataSection(container, { state, scoped, notify }) {
     ]);
   }
 
+  const saveHost = el('div', { className: 'action-bar-primary' });
+
   function renderDetail() {
     clearNode(detailHost);
+    clearNode(saveHost);
     if (!selectedApp) {
       detailHost.appendChild(el('p', { className: 'muted-text', text: t('ui.aiData.selectAppPrompt') }));
       return;
@@ -246,17 +249,16 @@ export function mountAiDataSection(container, { state, scoped, notify }) {
           el('span', { text: t('ui.aiData.enableSwitchLabel') }),
         ]),
       ]),
-      el('div', { className: 'page-actions' }, [
-        dirty
-          ? el('span', {
-              className: 'badge badge-warning',
-              'data-testid': 'ai-data-unsaved-badge',
-              text: t('ui.aiData.unsavedBadge'),
-            })
-          : null,
-        saveBtn,
-      ]),
     ]);
+
+    saveHost.appendChild(saveBtn);
+    if (dirty) {
+      saveHost.appendChild(el('span', {
+        className: 'badge badge-warning',
+        'data-testid': 'ai-data-unsaved-badge',
+        text: t('ui.aiData.unsavedBadge'),
+      }));
+    }
 
     const tableCards = draft.tables.map((tb) => {
       const selectableFields = tb.fields.filter((f) => !f.blocked);
@@ -500,19 +502,13 @@ export function mountAiDataSection(container, { state, scoped, notify }) {
     }
   }
 
+  const bar = actionBar([saveHost], [refreshBtn]);
   container.appendChild(
-    el('div', { className: 'form-stack', 'data-testid': 'settings-ai-data-view' }, [
+    el('div', { 'data-testid': 'settings-ai-data-view' }, [
+      bar,
+      sectionIntro(t('ui.aiData.title'), t('ui.aiData.subtitle')),
       errHost,
-      el('section', { className: 'card form-stack' }, [
-        el('div', { className: 'page-header' }, [
-          el('div', null, [
-            el('h2', { className: 'card-title', text: t('ui.aiData.title') }),
-            el('p', { className: 'card-desc', text: t('ui.aiData.subtitle') }),
-          ]),
-          el('div', { className: 'page-actions' }, [
-            refreshBtn,
-          ]),
-        ]),
+      el('section', { className: 'card panel' }, [
         el('div', { className: 'ai-data-layout' }, [appListHost, detailHost]),
       ]),
     ]),

@@ -37,7 +37,13 @@ export function renderPackagesView({ store, notify, reloadMetadata, readOnly, en
         el('h1', { className: 'page-title', text: t('ui.designer.packages.title') }),
         el('p', { className: 'page-subtitle', text: t('ui.designer.packages.desc') }),
       ]),
-      el('a', { href: '/designer', className: 'btn btn-sm', 'data-nav': 'true', text: t('ui.common.back') }),
+    ]),
+  );
+  root.appendChild(
+    el('div', { className: 'action-bar' }, [
+      el('div', { className: 'action-bar-primary' }, [
+        el('a', { href: '/designer', className: 'btn btn-sm', 'data-nav': 'true', text: t('ui.common.back') }),
+      ]),
     ]),
   );
 
@@ -387,7 +393,13 @@ export function renderOrphansView({ store, notify, readOnly }) {
         el('h1', { className: 'page-title', text: t('ui.designer.orphans.title') }),
         el('p', { className: 'page-subtitle', text: t('ui.designer.orphans.desc') }),
       ]),
-      el('a', { href: '/designer', className: 'btn btn-sm', 'data-nav': 'true', text: t('ui.common.back') }),
+    ]),
+  );
+  root.appendChild(
+    el('div', { className: 'action-bar' }, [
+      el('div', { className: 'action-bar-primary' }, [
+        el('a', { href: '/designer', className: 'btn btn-sm', 'data-nav': 'true', text: t('ui.common.back') }),
+      ]),
     ]),
   );
 

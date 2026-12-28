@@ -6,10 +6,10 @@ use super::appdata::{self, safe_ident};
 use super::exchange::entity_def;
 use super::record::DataError;
 use super::{archive, files, orphans};
-use crate::meta::{Registry, is_executable_kind};
+use crate::meta::{Registry, SYSTEM_FIELDS, history, is_executable_kind};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -24,6 +24,14 @@ pub struct Plan {
     pub blockers: Vec<String>,
     /// Columns the app added to tables of other apps, which go with it.
     pub fields: Vec<ExtensionField>,
+    /// Data entities of the app that were deleted earlier and go with it, with the
+    /// number of their archived documents that go.
+    pub deleted_entities: Vec<(String, i64)>,
+    /// Columns that no metadata describes and whose owner cannot be proved. They stay.
+    pub staying_fields: Vec<ExtensionField>,
+    /// Entities that no metadata describes, with the number of their archived
+    /// documents that stay.
+    pub staying_documents: Vec<(String, i64)>,
     /// Code of other apps that names a table of the app. A warning, not a blocker.
     pub code: Vec<CodeMention>,
     entities: Vec<String>,
@@ -93,9 +101,11 @@ fn count(db: &Connection, sql: &str, value: &str) -> rusqlite::Result<i64> {
     db.query_row(sql, [value], |row| row.get(0))
 }
 
-/// Columns that table extensions of `app` add to tables that stay.
+/// Columns that table extensions of `app` add to tables that stay. One that history
+/// says another definition had as well is left to [`undescribed_columns`].
 fn extension_columns(
     db: &Connection,
+    past: &Past,
     before: &[Value],
     after: &Registry,
     app: &str,
@@ -123,7 +133,11 @@ fn extension_columns(
                 params![table, name],
                 |row| row.get(0),
             )?;
-            if orphans::is_plain_ident(name) && !still_described && present > 0 {
+            let shared = past
+                .fields
+                .get(&(table.to_ascii_lowercase(), name.to_ascii_lowercase()))
+                .is_some_and(|definers| definers.iter().any(|(name, ext)| name != app || !ext));
+            if orphans::is_plain_ident(name) && !still_described && !shared && present > 0 {
                 let records = db.query_row(
                     &format!("SELECT count(*) FROM \"{table}\" WHERE \"{name}\" IS NOT NULL"),
                     [],
@@ -138,6 +152,176 @@ fn extension_columns(
         }
     }
     Ok(out)
+}
+
+/// Who has defined a name: the app and whether it did so through a table extension.
+type Definers = BTreeSet<(String, bool)>;
+
+/// What history and the present metadata say about who defined what, by lower-case
+/// names. Only a complete history proves anything.
+struct Past {
+    fields: BTreeMap<(String, String), Definers>,
+    /// The spellings of each entity name, and the apps that defined it.
+    entities: BTreeMap<String, (BTreeSet<String>, BTreeSet<String>)>,
+    tables: BTreeSet<String>,
+    complete: bool,
+}
+
+impl Past {
+    fn read(db: &Connection, before: &[Value]) -> rusqlite::Result<Self> {
+        let history = history(db)?;
+        let mut past = Past {
+            fields: BTreeMap::new(),
+            entities: BTreeMap::new(),
+            tables: BTreeSet::new(),
+            complete: history.complete,
+        };
+        for artifact in history.upserts.iter().chain(before) {
+            let app = text(artifact, "app");
+            let kind = text(artifact, "kind");
+            let extension = kind == "tableExtension";
+            if kind == "dataEntity" {
+                let name = text(artifact, "name");
+                let (names, apps) = past.entities.entry(name.to_ascii_lowercase()).or_default();
+                names.insert(name.to_string());
+                apps.insert(app.to_string());
+            }
+            if kind != "table" && !extension {
+                continue;
+            }
+            let table = text(artifact, if extension { "table" } else { "name" });
+            if kind == "table" {
+                past.tables.insert(table.to_ascii_lowercase());
+            }
+            for field in artifact["fields"].as_array().into_iter().flatten() {
+                past.fields
+                    .entry((
+                        table.to_ascii_lowercase(),
+                        text(field, "name").to_ascii_lowercase(),
+                    ))
+                    .or_default()
+                    .insert((app.to_string(), extension));
+            }
+        }
+        Ok(past)
+    }
+
+    /// Deleted entities that only `app` ever defined. A name that was ever
+    /// a table is left out, because jobs are filed under either.
+    fn deleted_entities(&self, before: &[Value], app: &str) -> Vec<String> {
+        let present = |name: &str| {
+            before.iter().any(|item| {
+                text(item, "kind") == "dataEntity" && text(item, "name").eq_ignore_ascii_case(name)
+            })
+        };
+        self.entities
+            .iter()
+            .filter(|(name, (_, apps))| {
+                self.complete
+                    && apps.len() == 1
+                    && apps.contains(app)
+                    && !self.tables.contains(*name)
+                    && !present(name)
+            })
+            .flat_map(|(_, (names, _))| names.iter().cloned())
+            .collect()
+    }
+
+    /// Whether history proves the entity to be another app's.
+    fn entity_of_another(&self, entity: &str, app: &str) -> bool {
+        self.complete
+            && self
+                .entities
+                .get(&entity.to_ascii_lowercase())
+                .is_some_and(|(_, apps)| !apps.contains(app))
+    }
+}
+
+/// Columns of tables that stay which no present metadata describes. The ones only a
+/// table extension of `app` ever defined join `earlier`; the ones whose owner cannot
+/// be proved are returned, and they stay.
+fn undescribed_columns(
+    db: &Connection,
+    past: &Past,
+    after: &[Value],
+    removed: &[(String, i64)],
+    app: &str,
+    fields: &[ExtensionField],
+    earlier: &mut Vec<ExtensionField>,
+) -> rusqlite::Result<Vec<ExtensionField>> {
+    let mut described = BTreeSet::new();
+    for artifact in after {
+        let table = match text(artifact, "kind") {
+            "table" => text(artifact, "name"),
+            "tableExtension" => text(artifact, "table"),
+            _ => continue,
+        };
+        for field in artifact["fields"].as_array().into_iter().flatten() {
+            described.insert((
+                table.to_ascii_lowercase(),
+                text(field, "name").to_ascii_lowercase(),
+            ));
+        }
+    }
+    let columns: Vec<(String, String)> = db
+        .prepare(
+            "SELECT t.name, c.name FROM sqlite_schema t, pragma_table_info(t.name) c
+             WHERE t.type='table' ORDER BY t.name, c.cid",
+        )?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mine = (app.to_string(), true);
+    let mut staying = Vec::new();
+    for (table, column) in columns {
+        if protected(&table)
+            || removed
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case(&table))
+        {
+            continue;
+        }
+        let key = (table.to_ascii_lowercase(), column.to_ascii_lowercase());
+        let system = column.eq_ignore_ascii_case("FW_RowVersion")
+            || SYSTEM_FIELDS
+                .iter()
+                .any(|name| column.eq_ignore_ascii_case(name));
+        let listed = fields.iter().any(|item| {
+            item.table.eq_ignore_ascii_case(&table) && item.field.eq_ignore_ascii_case(&column)
+        });
+        let definers = past.fields.get(&key);
+        // `version` is the row version of an earlier release unless a field was named so.
+        let legacy = key.1 == "version" && definers.is_none();
+        if system || listed || legacy || described.contains(&key) {
+            continue;
+        }
+        let proved = past.complete && definers.is_some();
+        let gone = proved
+            && definers.is_some_and(|definers| definers.len() == 1 && definers.contains(&mine));
+        let theirs =
+            proved && definers.is_some_and(|definers| definers.iter().all(|(name, _)| name != app));
+        if theirs {
+            continue;
+        }
+        let records = db.query_row(
+            &format!(
+                "SELECT count(*) FROM \"{table}\" WHERE \"{}\" IS NOT NULL",
+                column.replace('"', "\"\"")
+            ),
+            [],
+            |row| row.get(0),
+        )?;
+        let item = ExtensionField {
+            table: table.clone(),
+            field: column,
+            records,
+        };
+        if gone && orphans::is_plain_ident(&item.field) {
+            earlier.push(item);
+        } else {
+            staying.push(item);
+        }
+    }
+    Ok(staying)
 }
 
 /// Whether any string in `value` has one of `names` as a whole word, without case,
@@ -241,16 +425,21 @@ fn names_field(document: &Document, payload: &Value, table: &str, field: &str) -
 
 /// An archived document is the only copy of the records in it. It goes only when
 /// all of them are the app's, and one that stays must remain restorable. Returns
-/// the documents that go.
+/// the documents that go. A field that was deleted earlier and that a remaining
+/// document names moves from `earlier` to `staying` and holds nothing back.
+#[allow(clippy::too_many_arguments)]
 fn plan_archive(
     db: &Connection,
     state_dir: &Path,
     registry: &Registry,
     tables: &[(String, i64)],
-    owned_entities: &[String],
+    // All entities that go, and the ones of them that were deleted earlier.
+    (owned_entities, deleted_entities): (&[String], &[String]),
     fields: &[ExtensionField],
+    earlier: &mut Vec<ExtensionField>,
+    staying: &mut Vec<ExtensionField>,
     blockers: &mut Vec<String>,
-) -> Result<Vec<String>, DataError> {
+) -> Result<Vec<(String, String)>, DataError> {
     let rows: Vec<(String, String)> = db
         .prepare("SELECT archiveId, entityName FROM FW_ArchiveDocument ORDER BY entityName")
         .and_then(|mut stmt| {
@@ -263,15 +452,20 @@ fn plan_archive(
     let mut reasons = BTreeSet::new();
     for (id, entity) in rows {
         let entity_mine = owned_entities.contains(&entity);
+        // A document of an entity deleted earlier goes only when it can be read and
+        // holds rows of the app; otherwise it stays and holds nothing back.
+        let deleted = deleted_entities.contains(&entity);
         let today = entity_tables(registry, &entity);
         let Ok(Some(stored)) = archive::read_document(db, state_dir, &id) else {
-            if entity_mine
+            if (entity_mine && !deleted)
                 || today
                     .iter()
                     .any(|table| mine(table) || fields.iter().any(|field| field.table == *table))
             {
                 reasons.insert(format!("An archived document of '{entity}' cannot be read"));
             }
+            // It may name a field that was deleted earlier.
+            staying.extend(earlier.extract_if(.., |field| today.contains(&field.table)));
             continue;
         };
         let document = document_tables(db, registry, &entity, &stored.payload)?;
@@ -281,9 +475,9 @@ fn plan_archive(
             .chain(&document.others)
             .map(String::as_str)
             .collect();
-        if entity_mine || held.iter().any(|table| mine(table)) {
+        if (entity_mine && !deleted) || held.iter().any(|table| mine(table)) {
             if document.root.is_some() && held.iter().all(|table| mine(table)) {
-                removable.push(id);
+                removable.push((id, entity));
             } else {
                 reasons.insert(format!(
                     "Archived documents of '{entity}' hold records of another app"
@@ -299,9 +493,60 @@ fn plan_archive(
                 ));
             }
         }
+        staying.extend(earlier.extract_if(.., |field| {
+            names_field(&document, &stored.payload, &field.table, &field.field)
+        }));
     }
     blockers.extend(reasons);
     Ok(removable)
+}
+
+/// Entity names with a number of documents.
+type EntityCounts = Vec<(String, i64)>;
+
+/// What the plan says about entities that no metadata describes: the deleted ones
+/// of the app that have anything to delete, and the documents that stay without a
+/// provable owner.
+fn leftover_entities(
+    db: &Connection,
+    past: &Past,
+    before: &[Value],
+    deleted: &[String],
+    removable: &[(String, String)],
+    app: &str,
+) -> rusqlite::Result<(EntityCounts, EntityCounts)> {
+    let mut going = Vec::new();
+    for entity in deleted {
+        let documents = removable.iter().filter(|(_, name)| name == entity).count() as i64;
+        let other: i64 = count(
+            db,
+            "SELECT (SELECT count(*) FROM FW_ArchivePolicy WHERE entityName=?1)
+                 + (SELECT count(*) FROM FW_DataJob WHERE entityName=?1)",
+            entity,
+        )?;
+        if documents + other > 0 {
+            going.push((entity.clone(), documents));
+        }
+    }
+    let described: BTreeSet<&str> = before
+        .iter()
+        .filter(|item| text(item, "kind") == "dataEntity")
+        .map(|item| text(item, "name"))
+        .collect();
+    let mut staying = BTreeMap::new();
+    let documents: Vec<(String, String)> = db
+        .prepare("SELECT archiveId, entityName FROM FW_ArchiveDocument")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (id, entity) in documents {
+        if !described.contains(entity.as_str())
+            && !past.entity_of_another(&entity, app)
+            && !removable.iter().any(|(gone, _)| *gone == id)
+        {
+            *staying.entry(entity).or_insert(0) += 1;
+        }
+    }
+    Ok((going, staying.into_iter().collect()))
 }
 
 /// An import or archive run in progress still writes to what would be dropped.
@@ -387,7 +632,12 @@ pub fn plan(
         tables.push((table, records));
     }
 
-    let fields = extension_columns(db, before, after_registry, app).map_err(failed)?;
+    let past = Past::read(db, before).map_err(failed)?;
+    let mut fields = extension_columns(db, &past, before, after_registry, app).map_err(failed)?;
+    let mut earlier = Vec::new();
+    let mut staying_fields =
+        undescribed_columns(db, &past, after, &tables, app, &fields, &mut earlier)
+            .map_err(failed)?;
     for reference in appdata::delete_blockers(db, registry, app)? {
         // A reference in a column that goes with the app holds nothing back.
         let dropped = fields
@@ -398,16 +648,23 @@ pub fn plan(
         }
     }
 
-    let owned_entities = gone(before, after, "dataEntity");
+    let mut owned_entities = gone(before, after, "dataEntity");
+    let deleted = past.deleted_entities(before, app);
+    owned_entities.extend(deleted.iter().cloned());
     let documents = plan_archive(
         db,
         state_dir,
         registry,
         &tables,
-        &owned_entities,
+        (&owned_entities, &deleted),
         &fields,
+        &mut earlier,
+        &mut staying_fields,
         &mut blockers,
     )?;
+    fields.append(&mut earlier);
+    let (deleted_entities, staying_documents) =
+        leftover_entities(db, &past, before, &deleted, &documents, app).map_err(failed)?;
     blockers.extend(running_jobs(db, registry, &tables, &owned_entities).map_err(failed)?);
 
     let mut attachments = 0;
@@ -441,8 +698,11 @@ pub fn plan(
         accounts,
         blockers,
         fields,
+        deleted_entities,
+        staying_fields,
+        staying_documents,
         entities: owned_entities,
-        documents,
+        documents: documents.into_iter().map(|(id, _)| id).collect(),
         views: gone(before, after, "view"),
         menus: gone(before, after, "menu"),
     })

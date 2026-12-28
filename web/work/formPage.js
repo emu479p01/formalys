@@ -28,7 +28,7 @@ import {
   describeHistoryEntry,
   resolveLookupLabels,
 } from './logic.js';
-import { renderFormLayout } from './formRenderer.js';
+import { applyLookupLabels, renderFormLayout } from './formRenderer.js';
 import { createLineGridController } from './lineGrid.js';
 import { renderAttachmentPanel, renderEmbeddedChart } from './part2.js';
 import { RECORD_SAVED_EVENT } from './aiAssistant.js';
@@ -141,14 +141,17 @@ export function mountFormPage(container, context) {
     return hits;
   }
 
-  async function preloadLookupsForRecord(rec) {
+  // Names for the ids the header and the saved lines show. The form does not wait for
+  // them and is not rebuilt, so nothing is marked changed and focus stays.
+  async function nameReferences() {
     await resolveLookupLabels({
       api,
-      table,
-      rows: rec ? [rec] : [],
+      sources: [{ table, rows: [record] }, ...lineControllers.map((lc) => ({ table: lc.table, rows: lc.rows() }))],
       lookups,
       unavailableLabel: t('ui.work.lookup.unavailable'),
+      showIdFirst: true,
     });
+    if (!cancelled) applyLookupLabels(document.body, lookups);
   }
 
   async function applyCopyFields(field, nextId) {
@@ -215,10 +218,16 @@ export function mountFormPage(container, context) {
         },
       }),
     );
+    void nameReferences();
+  }
+
+  function destroyLineControllers() {
+    for (const lc of lineControllers) lc.destroy();
+    lineControllers.length = 0;
   }
 
   async function buildLineControllers() {
-    lineControllers.length = 0;
+    destroyLineControllers();
     const lineConfigs = Array.isArray(form.lines) ? form.lines : [];
     for (const lc of lineConfigs) {
       const lineTable = (meta.tables || []).find((tb) => tb && tb.name === lc.table);
@@ -247,6 +256,9 @@ export function mountFormPage(container, context) {
         onSearchLookup: searchLookup,
         appName,
         forms: meta.forms || [],
+        storageKey: ['formalys:line-widths', state.user?.id ?? '', appName, formName, lc.table]
+          .map((part) => encodeURIComponent(part))
+          .join(':'),
       });
       lineControllers.push(ctrl);
     }
@@ -622,7 +634,6 @@ export function mountFormPage(container, context) {
         record = { ...loaded };
       }
 
-      await preloadLookupsForRecord(record);
       await buildLineControllers();
       if (cancelled) return;
       syncHeaderTitle();
@@ -659,12 +670,13 @@ export function mountFormPage(container, context) {
     }
   }
 
-  const headerActions = [
-    el('a', {
-      href: `/app/${encodeURIComponent(appName)}/form/${encodeURIComponent(formName)}`,
-      className: 'btn btn-sm',
-      'data-nav': 'true',
-      text: t('ui.common.back'),
+  const mainActions = [
+    el('button', {
+      type: 'button',
+      className: 'btn btn-primary btn-sm',
+      'data-testid': 'btn-save-record',
+      text: t('ui.common.save'),
+      onClick: () => void saveRecord(),
     }),
     ...((form.actions || []).filter((a) => !a.hidden).map((a) => {
       const target = a.target || a.action || '';
@@ -678,23 +690,22 @@ export function mountFormPage(container, context) {
         text: a.label || target,
       });
     })),
-    !isNew && table?.allowed?.delete !== false
-      ? el('button', {
-          type: 'button',
-          className: 'btn btn-quiet btn-sm',
-          'data-testid': 'btn-delete-record',
-          text: t('ui.common.delete'),
-          onClick: openDeleteConfirm,
-        })
-      : null,
-    el('button', {
-      type: 'button',
-      className: 'btn btn-primary btn-sm',
-      'data-testid': 'btn-save-record',
-      text: t('ui.common.save'),
-      onClick: () => void saveRecord(),
+    el('a', {
+      href: `/app/${encodeURIComponent(appName)}/form/${encodeURIComponent(formName)}`,
+      className: 'btn btn-quiet btn-sm',
+      'data-nav': 'true',
+      text: t('ui.common.back'),
     }),
   ];
+  const deleteAction = !isNew && table?.allowed?.delete !== false
+    ? el('button', {
+        type: 'button',
+        className: 'btn btn-danger btn-sm',
+        'data-testid': 'btn-delete-record',
+        text: t('ui.common.delete'),
+        onClick: openDeleteConfirm,
+      })
+    : null;
 
   const eyebrowEl = el('p', { className: 'page-eyebrow', text: form.label || form.name, hidden: isNew });
   const titleEl = el('h1', {
@@ -708,7 +719,12 @@ export function mountFormPage(container, context) {
         eyebrowEl,
         titleEl,
       ]),
-      el('div', { className: 'page-actions' }, headerActions),
+    ]),
+  );
+  root.appendChild(
+    el('div', { className: 'action-bar', 'data-testid': 'form-action-bar' }, [
+      el('div', { className: 'action-bar-primary' }, mainActions),
+      el('div', { className: 'action-bar-secondary' }, [deleteAction]),
     ]),
   );
 
@@ -759,6 +775,7 @@ export function mountFormPage(container, context) {
 
   return () => {
     cancelled = true;
+    destroyLineControllers();
     clearDirty();
     if (typeof window !== 'undefined') {
       window.removeEventListener(RECORD_SAVED_EVENT, onRecordSaved);

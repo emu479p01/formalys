@@ -2,7 +2,10 @@
 //! Admin operation of its own: the Designer's rules are not changed by it.
 use crate::{
     auth::{self, Caller, SessionBinding, store},
-    data::removal::{self, Plan},
+    data::{
+        removal::{self, Plan},
+        sweep,
+    },
     http::{
         error::{ApiError, ApiResult},
         state::AppState,
@@ -125,10 +128,24 @@ async fn preview(
                 .iter()
                 .map(|(name, records)| json!({"name": name, "records": records}))
                 .collect();
-            let fields: Vec<Value> = plan
-                .fields
+            let columns = |items: &[removal::ExtensionField]| -> Vec<Value> {
+                items
+                    .iter()
+                    .map(|item| json!({"table": item.table, "field": item.field, "records": item.records}))
+                    .collect()
+            };
+            let fields = columns(&plan.fields);
+            let staying = json!({
+                "fields": columns(&plan.staying_fields),
+                "documents": plan.staying_documents
+                    .iter()
+                    .map(|(entity, records)| json!({"entity": entity, "records": records}))
+                    .collect::<Vec<_>>(),
+            });
+            let deleted_entities: Vec<Value> = plan
+                .deleted_entities
                 .iter()
-                .map(|item| json!({"table": item.table, "field": item.field, "records": item.records}))
+                .map(|(entity, documents)| json!({"entity": entity, "documents": documents}))
                 .collect();
             let code: Vec<Value> = plan
                 .code
@@ -137,6 +154,8 @@ async fn preview(
                 .collect();
             Ok(Json(json!({
                 "fields": fields,
+                "deletedEntities": deleted_entities,
+                "staying": staying,
                 "code": code,
                 "app": plan.app,
                 "label": plan.label,
@@ -330,7 +349,12 @@ fn remove_now(
         });
     }
     // Committed: the files nothing refers to any more.
-    for line in removal::delete_files(&removed.files) {
+    let files = sweep::free_now(
+        &state.instance.state_dir,
+        env!("CARGO_PKG_VERSION"),
+        removed.files,
+    );
+    for line in removal::delete_files(&files) {
         eprintln!("{line}");
     }
     let tables: Vec<Value> = removed

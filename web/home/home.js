@@ -6,7 +6,7 @@
  *   3) No apps yet
  */
 
-import { el, renderBanner, openModal, clearNode } from '../core/dom.js';
+import { el, renderBanner, openModal, clearNode, actionBar } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 import { firstAccessibleFormInApp, canAccessDesigner } from '../core/nav.js';
@@ -278,9 +278,9 @@ export function renderHomeView({ state, onRetryMetadata, onReloadMetadata, notif
             : null,
         ]),
       ]),
-      headerActions.length ? el('div', { className: 'page-actions' }, headerActions) : null,
     ]),
   );
+  if (headerActions.length) root.appendChild(actionBar(headerActions));
 
   // State 1: Failed loading (distinct from empty install!)
   if (state.metaError) {

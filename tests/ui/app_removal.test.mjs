@@ -171,6 +171,39 @@ test('columns added to other applications and code that mentions the tables are 
   modalRoot.replaceChildren();
 });
 
+test('deleted records that go and what stays are listed before the name is asked', async () => {
+  const open = async (extra) => {
+    serve({
+      'GET /api/system/apps-models': [json({ apps: [{ name: 'sales', label: 'Sales' }] })],
+      'GET /api/system/apps/sales/removal': [json({ app: 'sales', tables: [], attachments: 0, accounts: 0, blockers: [], ...extra })],
+    });
+    const host = document.createElement('div');
+    body.appendChild(host);
+    mountApplicationsSection(host, { state: { user: { id: 11, isMasterAdmin: true }, meta: {}, context: {} } });
+    for (let i = 0; i < 3; i += 1) await settle();
+    host.byTestId('btn-remove-app-sales').click();
+    for (let i = 0; i < 3; i += 1) await settle();
+    host.remove();
+  };
+  await open({
+    deletedEntities: [{ entity: 'SALES_Quote', documents: 2 }],
+    staying: {
+      fields: [{ table: 'HR_Employee', field: 'salesCode', records: 5 }],
+      documents: [{ entity: 'SALES_Lead', records: 7 }],
+    },
+  });
+  assert.match(modalRoot.byTestId('app-removal-deleted').textContent, /archive rules and jobs.*SALES_Quote · 2 archived documents/);
+  const staying = modalRoot.byTestId('app-removal-staying').textContent;
+  assert.match(staying, /could not be proved.*same field.*still names them/);
+  assert.match(staying, /HR_Employee\.salesCode · 5 records with a value/);
+  assert.match(staying, /SALES_Lead · 7 archived documents/);
+  modalRoot.replaceChildren();
+  await open({ deletedEntities: [], staying: { fields: [], documents: [] } });
+  assert.equal(modalRoot.byTestId('app-removal-deleted'), null);
+  assert.equal(modalRoot.byTestId('app-removal-staying'), null);
+  modalRoot.replaceChildren();
+});
+
 test('blocked and a refused backup at the last step are explained, with nothing removed', async () => {
   const last = async (code, message) => {
     serve({

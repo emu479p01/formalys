@@ -95,7 +95,7 @@ export function renderBanner({ type = 'info', text, actions = [] }) {
 const modalStack = [];
 let modalSeq = 0;
 
-export function openModal({ title, body, footer = [], onClose = null, closeLabel = 'Close' }) {
+export function openModal({ title, body, footer = [], onClose = null, closeLabel = 'Close', cardClass = '' }) {
   const root = document.getElementById('modal-root');
   if (!root) return () => {};
   // Prune any detached entries (e.g. if a route teardown wiped #modal-root).
@@ -119,7 +119,7 @@ export function openModal({ title, body, footer = [], onClose = null, closeLabel
   });
 
   const card = el('div', {
-    className: 'modal-card',
+    className: cardClass ? `modal-card ${cardClass}` : 'modal-card',
     role: 'dialog',
     'aria-modal': 'true',
     'aria-labelledby': titleId,
@@ -247,4 +247,33 @@ export function confirmDialog({ title, message, confirmLabel, cancelLabel, dange
       ],
     });
   });
+}
+
+/** The one bar of actions under a page title: the main action first, view actions on the right. */
+export function actionBar(primary = [], secondary = [], attrs = {}) {
+  return el('div', { ...attrs, className: 'action-bar' }, [
+    el('div', { className: 'action-bar-primary' }, primary),
+    el('div', { className: 'action-bar-secondary' }, secondary),
+  ]);
+}
+
+/** A section's heading (read out, as the page title shows it) and its one line of explanation. */
+export function sectionIntro(title, text) {
+  return [
+    el('h2', { className: 'sr-only', text: title }),
+    text ? el('p', { className: 'section-desc', text }) : null,
+  ];
+}
+
+/** A flat block with a small heading, and actions of its own at the right of it. */
+export function panel(title, children, { actions = null, ...attrs } = {}) {
+  return el('section', { ...attrs, className: attrs.className ? `card panel ${attrs.className}` : 'card panel' }, [
+    title || actions
+      ? el('div', { className: 'panel-head' }, [
+        title ? el('h3', { className: 'card-title', text: title }) : null,
+        actions ? el('div', { className: 'row-actions' }, actions) : null,
+      ])
+      : null,
+    children,
+  ]);
 }
