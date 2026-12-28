@@ -12,7 +12,7 @@
  *  - Preview mode (`preview: true`) rendering non-mutating sample controls
  */
 
-import { el, clearNode, renderBanner } from '../core/dom.js';
+import { el, clearNode, renderBanner, isPhone, openSheet } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import {
   ENCRYPTED_FIELD_MASK,
@@ -27,7 +27,7 @@ import {
   parseDecimalLocale,
   parseIntLocale,
 } from './format.js';
-import { isFieldEditable, listColumns, visibleFormGroups } from './logic.js';
+import { isFieldEditable, listColumns, phoneRowFields, visibleFormGroups } from './logic.js';
 
 function enumOptionsFor(enums, enumName) {
   const found = (enums || []).find((e) => e && e.name === enumName);
@@ -169,6 +169,49 @@ function renderLookupControl({
   let activeIndex = -1;
   // True from the start of a search until its answer: there is nothing to choose then.
   let searching = false;
+  // On a phone the field, its list and its actions move into a sheet: how to close it.
+  let sheet = null;
+
+  const focusClosed = () => {
+    searchInput.dataset.keepClosed = '1';
+    searchInput.focus();
+    delete searchInput.dataset.keepClosed;
+  };
+
+  const openPhoneSheet = () => {
+    if (sheet || disabled || !isPhone()) return false;
+    sheet = () => {};
+    const home = [...inputWrap.childNodes];
+    const actionsHome = actions.parentNode;
+    const body = el('div', { className: 'lookup-sheet-body' });
+    resultsBox.removeAttribute('popover');
+    resultsBox.removeAttribute('style');
+    const close = openSheet({
+      title: defaultLabel(field),
+      closeLabel: t('ui.common.close'),
+      cardClass: 'sheet-lookup',
+      owner: wrap,
+      body,
+      onClose: () => {
+        sheet = null;
+        closeResults();
+        resultsBox.setAttribute('popover', 'manual');
+        for (const node of home) inputWrap.appendChild(node);
+        actionsHome?.appendChild(actions);
+        // A search left unfinished names the chosen record again.
+        searchInput.value = searchInput.getAttribute('data-ref-label') || '';
+        searchInput.removeAttribute('data-ref-typed');
+        if (wrap.isConnected) focusClosed();
+      },
+    });
+    body.appendChild(searchInput);
+    body.appendChild(actions);
+    body.appendChild(resultsBox);
+    sheet = close;
+    searchInput.focus();
+    if (!open && !searching) void runSearch('');
+    return true;
+  };
 
   const dropOptions = () => {
     options = [];
@@ -193,6 +236,7 @@ function renderLookupControl({
 
   const showList = () => {
     resultsBox.hidden = false;
+    if (sheet) return;
     if (resultsBox.showPopover && resultsBox.isConnected) {
       if (!resultsBox.matches(':popover-open')) resultsBox.showPopover();
       watch(true);
@@ -217,6 +261,8 @@ function renderLookupControl({
     closeResults();
     current = item.id;
     syncActions();
+    // Before the change: a form it rebuilds must find focus on the field.
+    sheet?.('chosen');
     onChange?.(item.id, item);
   };
 
@@ -276,7 +322,7 @@ function renderLookupControl({
     dropOptions();
     if (open) {
       resultsBox.appendChild(el('li', { className: 'lookup-empty', text: t('ui.common.loading') }));
-      placeList(searchInput, resultsBox);
+      if (!sheet) placeList(searchInput, resultsBox);
     }
     let hits;
     try {
@@ -296,8 +342,11 @@ function renderLookupControl({
       delete searchInput.dataset.keepClosed;
       return;
     }
+    if (openPhoneSheet()) return;
     if (!disabled && !open) void runSearch('');
   });
+  // The field keeps focus after a choice, so a tap must open the sheet again.
+  searchInput.addEventListener('click', () => { openPhoneSheet(); });
   searchInput.addEventListener('input', () => {
     const q = searchInput.value.trim();
     searchInput.setAttribute('data-ref-typed', 'true');
@@ -337,20 +386,21 @@ function renderLookupControl({
       if (activeIndex >= 0) choose(options[activeIndex].item);
       else closeResults();
     } else if (event.key === 'Escape') {
-      if (!open && !searching) return;
+      // In a sheet, Escape closes the sheet.
+      if (sheet || (!open && !searching)) return;
       used();
       closeResults();
       // The search is given up, so the field names the chosen record again.
       searchInput.value = searchInput.getAttribute('data-ref-label') || '';
       searchInput.removeAttribute('data-ref-typed');
-    } else if (event.key === 'Tab') {
+    } else if (event.key === 'Tab' && !sheet) {
       closeResults();
     }
   });
   searchInput.addEventListener('blur', () => {
     setTimeout(() => {
       // Focus may be back already, with a new search on its way.
-      if (!wrap.isConnected || document.activeElement !== searchInput) closeResults();
+      if (!sheet && (!wrap.isConnected || document.activeElement !== searchInput)) closeResults();
     }, 150);
   });
 
@@ -377,7 +427,8 @@ function renderLookupControl({
             current = null;
             syncActions();
             onChange?.(null, null);
-            searchInput.focus();
+            if (!sheet && isPhone()) focusClosed();
+            else searchInput.focus();
           },
         }),
       );
@@ -866,6 +917,8 @@ export function renderListLayout({
   onToggleSelectAll,
   preview = false,
   emptyNode = null,
+  // Phone rows in place of the table: { selecting, nameOf(row), onDetails(row, cells), hrefOf(row) }.
+  phone = null,
 }) {
   if (!table) {
     return el('p', { className: 'muted-text', text: t('ui.designer.preview.noTable') });
@@ -890,6 +943,10 @@ export function renderListLayout({
   const allSelected = rows.length > 0 && rows.every((r) => selectedIds.has(r.id));
   const yesLabel = t('ui.work.yes');
   const noLabel = t('ui.work.no');
+
+  if (phone && !preview) {
+    return renderPhoneRows({ cols, table, enums, rows, lookups, locale, selectedIds, onToggleSelect, phone });
+  }
 
   const theadCells = [];
   if (showSelection && !preview) {
@@ -1004,4 +1061,63 @@ export function renderListLayout({
       el('tbody', null, bodyRows),
     ]),
   ]);
+}
+
+/** The same rows, columns and formatting as the table, as compact two-line records. */
+function renderPhoneRows({ cols, table, enums, rows, lookups, locale, selectedIds, onToggleSelect, phone }) {
+  const place = phoneRowFields(cols, table);
+  const options = { locale, enums, lookups, yesLabel: t('ui.work.yes'), noLabel: t('ui.work.no') };
+  const shown = (row, field) => formatFieldValue(field, row[field.name], options) || '';
+  // A yes/no or a bare number says nothing without its name.
+  const onSecondLine = (row, field) => {
+    const value = shown(row, field);
+    return value && ['boolean', 'int', 'real'].includes(field.type) ? `${defaultLabel(field)}: ${value}` : value;
+  };
+
+  return el('ul', { className: 'phone-list', 'data-testid': 'work-list-table' }, rows.map((row) => {
+    const name = phone.nameOf(row);
+    const second = place.sub.map((f) => onSecondLine(row, f)).filter(Boolean).join(' · ');
+    const amount = place.amount ? shown(row, place.amount) || '—' : null;
+    const status = place.status ? shown(row, place.status) : '';
+    const metaId = `phone-row-meta-${row.id}`;
+    return el('li', {
+      className: selectedIds.has(row.id) ? 'phone-row is-selected' : 'phone-row',
+      'data-testid': `list-row-${row.id}`,
+    }, [
+      phone.selecting
+        ? el('label', { className: 'phone-row-check' }, el('input', {
+            type: 'checkbox',
+            checked: selectedIds.has(row.id),
+            'aria-label': t('ui.work.list.selectRow', { id: name }),
+            'data-testid': `select-row-${row.id}`,
+            onChange: () => onToggleSelect?.(row.id),
+          }))
+        : null,
+      el('a', {
+        className: 'phone-row-main',
+        href: phone.hrefOf(row),
+        'data-nav': 'true',
+        'data-testid': `open-row-${row.id}`,
+        'aria-label': name,
+        'aria-describedby': metaId,
+      }, [
+        el('span', { className: 'phone-row-left' }, [
+          el('span', { className: 'phone-row-key', text: (place.key && shown(row, place.key)) || name }),
+          second ? el('span', { className: 'phone-row-sub', text: second }) : null,
+        ]),
+        el('span', { id: metaId, className: 'phone-row-right' }, [
+          amount === null ? null : el('span', { className: 'phone-row-amount', text: amount }),
+          status ? el('span', { className: 'badge badge-neutral', text: status }) : null,
+        ]),
+      ]),
+      el('button', {
+        type: 'button',
+        className: 'phone-row-more',
+        'aria-label': t('ui.work.list.detailsFor', { name }),
+        'data-testid': `row-details-${row.id}`,
+        text: '⋯',
+        onClick: () => phone.onDetails(name, cols.map((f) => [defaultLabel(f), shown(row, f) || '—'])),
+      }),
+    ]);
+  }));
 }

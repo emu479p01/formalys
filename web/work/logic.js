@@ -321,6 +321,35 @@ export function buildListParams({
   return params;
 }
 
+/** The conditions with `condition` added: it replaces one with the same field and operator. */
+export function withCondition(conditions, condition) {
+  const same = (c) => c.field === condition.field && c.operator === condition.operator;
+  return conditions.some(same)
+    ? conditions.map((c) => (same(c) ? condition : c))
+    : [...conditions, condition];
+}
+
+/**
+ * The list state in a saved filter, which is stored as list parameters. Conditions on
+ * fields that are no longer in the table are left out, and a sort on a field that cannot
+ * be sorted gives the default sort.
+ */
+export function readSavedQuery(stored, fields = []) {
+  const query = (typeof stored === 'string' ? JSON.parse(stored) : stored) || {};
+  let [sortKey, sortDir = ''] = String(query.sort || '').split(':');
+  if (sortKey && sortKey !== 'id' && !fields.some((f) => f.name === sortKey && !f.encrypted)) {
+    [sortKey, sortDir] = ['id', 'desc'];
+  }
+  const fieldFilters = [];
+  for (const [key, value] of Object.entries(query)) {
+    const [, field, operator] = /^filter\.(.+)\.([^.]+)$/.exec(key) || [];
+    if (field && fields.some((f) => f.name === field)) {
+      fieldFilters.push({ field, operator, value: String(value) });
+    }
+  }
+  return { search: String(query.search || ''), sortKey, sortDir, fieldFilters };
+}
+
 /**
  * Explain in plain words what child tables reference this table and what delete will do.
  */
@@ -453,4 +482,19 @@ export async function resolveLookupLabels({
 
   await Promise.all(tasks);
   return lookups;
+}
+
+/**
+ * Where each chosen column goes in a phone row. Metadata and column order decide:
+ * the title field, then a number that is not an id as the amount, a choice as the
+ * status, and the next two on the second line. The rest are in the row's details.
+ */
+export function phoneRowFields(cols = [], table = null) {
+  const key = cols.find((f) => f.name === table?.titleField) || cols[0] || null;
+  const rest = cols.filter((f) => f !== key);
+  const isId = (f) => Boolean(f.reference) || /^id$|_id$|[a-z]Id$/.test(f.name);
+  const amount = rest.find((f) => (f.type === 'real' || f.type === 'int') && !isId(f)) || null;
+  const status = rest.find((f) => f.type === 'enum') || null;
+  const sub = rest.filter((f) => f !== amount && f !== status).slice(0, 2);
+  return { key, amount, status, sub };
 }

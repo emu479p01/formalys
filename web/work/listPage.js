@@ -6,15 +6,17 @@
  *  - Sorting, paging, row selection
  *  - Choices shown as enum labels, lookups resolved to display names
  *  - Distinct states: Empty (with next step), No permission, Could not load (with Retry)
- *  - Card layout on 360px phone
+ *  - Up to 640px: compact rows, search and Filters on top, other actions in a menu.
+ *    The same controls move between the two layouts; nothing is built twice.
  *  - Actions filtered by server metadata + Part 2 Export/Import/Reports entry points
  */
 
-import { el, clearNode, renderBanner, openModal } from '../core/dom.js';
+import { el, appendChildren, clearNode, renderBanner, openModal, openSheet, isPhone, onPhoneChange } from '../core/dom.js';
+import { formatFieldValue, recordTitleText } from './format.js';
 import { t, getLocale } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 import { renderListLayout } from './formRenderer.js';
-import { buildListParams, filterOperatorsForField, listColumns, resolveLookupLabels } from './logic.js';
+import { buildListParams, filterOperatorsForField, listColumns, readSavedQuery, resolveLookupLabels, withCondition } from './logic.js';
 import { openImportDialog, triggerExport, isPart2FeatureBuilt } from './part2.js';
 import { RECORD_SAVED_EVENT } from './aiAssistant.js';
 
@@ -40,6 +42,13 @@ export function mountListPage(container, context) {
   let savedFilters = [];
   let lookups = {};
   const selectedIds = new Set();
+  // Phone only: check boxes are shown while selecting.
+  let selecting = false;
+  // True once rows are on screen, so a change of width can redraw them.
+  let listShown = false;
+  // The newest list request: an answer to an earlier one is dropped.
+  let loadSeq = 0;
+  let closeSheet = () => {};
 
   const defaultCols = listColumns(form, table).map((f) => f.name);
   let visibleFields = [...defaultCols];
@@ -160,9 +169,16 @@ export function mountListPage(container, context) {
   }
   filterFieldSel.addEventListener('change', syncFilterControls);
 
+  function clearSelection() {
+    selectedIds.clear();
+    renderTable();
+    renderSelectionBar();
+  }
+
   function renderSelectionBar() {
     clearNode(selectionBar);
-    if (selectedIds.size === 0) {
+    const phone = isPhone();
+    if (selectedIds.size === 0 && !(phone && selecting)) {
       selectionBar.hidden = true;
       return;
     }
@@ -170,18 +186,56 @@ export function mountListPage(container, context) {
     selectionBar.appendChild(
       el('span', { text: t('ui.work.list.selectedCount', { count: selectedIds.size }) }),
     );
-    selectionBar.appendChild(
+    const clearBtn = el('button', {
+      type: 'button',
+      className: 'btn btn-quiet btn-sm',
+      text: t('ui.work.list.clearSelection'),
+      onClick: clearSelection,
+    });
+    if (!phone) {
+      selectionBar.appendChild(clearBtn);
+      return;
+    }
+    const allSelected = rows.length > 0 && rows.every((r) => selectedIds.has(r.id));
+    appendChildren(selectionBar, el('div', { className: 'row-actions' }, [
+      el('label', { className: 'phone-select-page' }, [
+        el('input', {
+          type: 'checkbox',
+          checked: allSelected,
+          'data-testid': 'list-select-all',
+          onChange: () => toggleSelectAll(!allSelected),
+        }),
+        t('ui.work.list.selectPage'),
+      ]),
+      clearBtn,
       el('button', {
         type: 'button',
-        className: 'btn btn-quiet btn-sm',
-        text: t('ui.work.list.clearSelection'),
+        className: 'btn btn-sm',
+        'data-testid': 'list-select-done',
+        text: t('ui.work.lines.done'),
         onClick: () => {
-          selectedIds.clear();
-          renderTable();
-          renderSelectionBar();
+          selecting = false;
+          clearSelection();
+          menuBtn.focus();
         },
       }),
-    );
+    ]));
+  }
+
+  // Redrawing replaces the control that was pressed: focus goes to its replacement.
+  function refocus(testId) {
+    root.querySelector?.(`[data-testid="${testId}"]`)?.focus?.();
+  }
+
+  function toggleSelectAll(checked) {
+    if (checked) {
+      for (const r of rows) selectedIds.add(r.id);
+    } else {
+      selectedIds.clear();
+    }
+    renderTable();
+    renderSelectionBar();
+    refocus('list-select-all');
   }
 
   function renderSavedFilters() {
@@ -195,11 +249,16 @@ export function mountListPage(container, context) {
           className: 'btn btn-sm saved-filter-chip',
           text: sf.name,
           onClick: () => {
+            closeSheet();
             try {
-              const q = typeof sf.query === 'string' ? JSON.parse(sf.query) : (sf.query || {});
-              search = q.search || '';
+              const saved = readSavedQuery(sf.query, table.fields);
+              search = saved.search;
               searchInput.value = search;
-              fieldFilters = Array.isArray(q.fieldFilters) ? q.fieldFilters : [];
+              fieldFilters = saved.fieldFilters;
+              if (saved.sortKey) {
+                sortKey = saved.sortKey;
+                sortDir = saved.sortDir === 'asc' ? 'asc' : 'desc';
+              }
               page = 1;
               void loadRecords();
             } catch {
@@ -211,6 +270,12 @@ export function mountListPage(container, context) {
     }
   }
 
+  // A saved condition holds the stored value only: show a choice by its label.
+  function filterValueText(field, value) {
+    if (field?.type !== 'enum' && field?.type !== 'boolean') return value;
+    return formatFieldValue(field, value, { enums, yesLabel: t('ui.work.yes'), noLabel: t('ui.work.no') });
+  }
+
   function renderActiveFilterChips() {
     if (fieldFilters.length === 0) return null;
     return el('div', { className: 'active-filters-row', 'data-testid': 'active-filter-chips' }, [
@@ -218,7 +283,7 @@ export function mountListPage(container, context) {
         const fMeta = filterableFields.find((f) => f.name === ff.field);
         const label = fMeta?.label || ff.field;
         return el('span', { className: 'badge badge-info filter-chip' }, [
-          `${label} ${t(`ui.work.filterOp.${ff.operator}`)} ${ff.displayValue || ff.value}`,
+          `${label} ${t(`ui.work.filterOp.${ff.operator}`)} ${ff.displayValue || filterValueText(fMeta, ff.value)}`,
           el('button', {
             type: 'button',
             className: 'chip-remove-btn',
@@ -236,6 +301,8 @@ export function mountListPage(container, context) {
   }
 
   function renderTable() {
+    listShown = true;
+    syncFilterToggleLabel();
     clearNode(tableHost);
     const chips = renderActiveFilterChips();
     if (chips) tableHost.appendChild(chips);
@@ -308,17 +375,28 @@ export function mountListPage(container, context) {
           else selectedIds.add(id);
           renderTable();
           renderSelectionBar();
+          if (isPhone()) refocus(`select-row-${id}`);
         },
-        onToggleSelectAll: (checked) => {
-          if (checked) {
-            for (const r of rows) selectedIds.add(r.id);
-          } else {
-            selectedIds.clear();
-          }
-          renderTable();
-          renderSelectionBar();
-        },
+        onToggleSelectAll: toggleSelectAll,
         emptyNode,
+        phone: isPhone()
+          ? {
+              selecting,
+              hrefOf: (row) => `/app/${encodeURIComponent(appName)}/form/${encodeURIComponent(formName)}/${encodeURIComponent(row.id)}`,
+              nameOf: (row) => recordTitleText({
+                table,
+                record: row,
+                tables: meta.tables,
+                enums,
+                lookups,
+                locale,
+                yesLabel: t('ui.work.yes'),
+                noLabel: t('ui.work.no'),
+                unavailableLabel: t('ui.work.lookup.unavailable'),
+              }) || `${pageTitle} #${row.id}`,
+              onDetails: openRowDetails,
+            }
+          : null,
       }),
     );
   }
@@ -355,6 +433,15 @@ export function mountListPage(container, context) {
     );
   }
 
+  function openRowDetails(name, cells) {
+    closeSheet = openSheet({
+      title: name,
+      closeLabel: t('ui.common.close'),
+      body: el('dl', { className: 'phone-details', 'data-testid': 'row-details' }, cells.map(([label, value]) =>
+        el('div', null, [el('dt', { text: label }), el('dd', { text: value })]))),
+    });
+  }
+
   async function loadSavedFilters() {
     try {
       const res = await api.get(`/api/data/${encodeURIComponent(table.name)}/filters`);
@@ -367,9 +454,16 @@ export function mountListPage(container, context) {
   }
 
   async function loadRecords() {
+    const seq = ++loadSeq;
+    const stale = () => cancelled || seq !== loadSeq;
+    listShown = false;
     clearNode(statusHost);
     clearNode(tableHost);
     tableHost.appendChild(el('p', { className: 'muted-text', role: 'status', text: t('ui.common.loading') }));
+    if (isPhone()) {
+      tableHost.appendChild(el('ul', { className: 'phone-list phone-skeleton', 'aria-hidden': 'true' },
+        Array.from({ length: 7 }, () => el('li'))));
+    }
 
     const params = buildListParams({
       limit: pageSize,
@@ -382,22 +476,26 @@ export function mountListPage(container, context) {
     const qs = new URLSearchParams(params).toString();
     try {
       const res = await api.get(`/api/data/${encodeURIComponent(table.name)}?${qs}`);
-      if (cancelled) return;
-      rows = Array.isArray(res?.data) ? res.data : [];
-      total = typeof res?.total === 'number' ? res.total : rows.length;
+      if (stale()) return;
+      const data = Array.isArray(res?.data) ? res.data : [];
+      // Names are read into a copy, so those of a dropped answer are not kept.
+      const names = Object.fromEntries(Object.entries(lookups).map(([name, ids]) => [name, { ...ids }]));
       await resolveLookupLabels({
         api,
         table,
-        rows,
-        lookups,
+        rows: data,
+        lookups: names,
         unavailableLabel: t('ui.work.lookup.unavailable'),
       });
-      if (cancelled) return;
+      if (stale()) return;
+      rows = data;
+      total = typeof res?.total === 'number' ? res.total : rows.length;
+      lookups = names;
       renderTable();
       renderPager();
       renderSelectionBar();
     } catch (err) {
-      if (cancelled) return;
+      if (stale()) return;
       clearNode(tableHost);
       clearNode(pagerHost);
       if (err instanceof ApiError && (err.status === 403 || err.status === 404)) {
@@ -502,7 +600,7 @@ export function mountListPage(container, context) {
             const name = nameInput.value.trim();
             if (!name) return;
             try {
-              const query = buildListParams({ sortKey, sortDir, search });
+              const query = buildListParams({ sortKey, sortDir, search, fieldFilters });
               await api.post(`/api/data/${encodeURIComponent(table.name)}/filters`, { name, query });
               closeModal('saved');
               notify('success', t('ui.work.list.filterSaved'));
@@ -517,6 +615,28 @@ export function mountListPage(container, context) {
     });
   }
 
+  // A phone has no column headers to sort by: the filter sheet holds the same sort state.
+  const sortFieldSel = el('select', { className: 'select list-filter-field', 'data-testid': 'list-sort-field' });
+  const sortDirSel = el('select', { className: 'select list-filter-field', 'data-testid': 'list-sort-dir' }, [
+    el('option', { value: 'asc', text: t('ui.work.list.sortAsc') }),
+    el('option', { value: 'desc', text: t('ui.work.list.sortDesc') }),
+  ]);
+  function phoneSortControls() {
+    const names = visibleFields.filter((n) => n !== 'id');
+    if (sortKey !== 'id' && !names.includes(sortKey)) names.push(sortKey);
+    const fields = names.map((n) => table.fields.find((f) => f.name === n)).filter((f) => f && !f.encrypted);
+    clearNode(sortFieldSel);
+    appendChildren(sortFieldSel, [
+      el('option', { value: 'id', text: t('ui.work.list.sortDefault') }),
+      ...fields.map((f) => el('option', { value: f.name, text: f.label || f.name })),
+    ]);
+    sortFieldSel.value = sortKey;
+    sortDirSel.value = sortDir;
+    return [
+      el('label', { className: 'field' }, [t('ui.work.list.sortBy'), sortFieldSel]),
+      el('label', { className: 'field' }, [t('ui.work.list.sortDirection'), sortDirSel]),
+    ];
+  }
   const applyFilterBtn = el('button', {
     type: 'button',
     className: 'btn btn-sm',
@@ -524,12 +644,17 @@ export function mountListPage(container, context) {
     text: t('ui.work.list.applyFilter'),
     onClick: () => {
       search = searchInput.value.trim();
+      // The sort controls are on screen only in the phone's sheet.
+      if (sortFieldSel.isConnected) {
+        sortKey = sortFieldSel.value;
+        sortDir = sortDirSel.value;
+      }
       const fName = filterFieldSel.value;
       if (fName && currentFilterValInput && currentFilterValInput.value !== '') {
         const op = filterOpSel.value || 'eq';
         const val = currentFilterValInput.value;
         const displayValue = currentFilterValInput.selectedOptions?.[0]?.textContent || val;
-        fieldFilters.push({ field: fName, operator: op, value: val, displayValue });
+        fieldFilters = withCondition(fieldFilters, { field: fName, operator: op, value: val, displayValue });
         filterFieldSel.value = '';
         syncFilterControls();
       }
@@ -585,102 +710,170 @@ export function mountListPage(container, context) {
     }),
   });
 
-  const actionButtons = [
-    table?.allowed?.create !== false
-      ? el('a', {
-          href: `/app/${encodeURIComponent(appName)}/form/${encodeURIComponent(formName)}/new`,
-          className: 'btn btn-primary btn-sm',
-          'data-nav': 'true',
-          'data-testid': 'btn-new-record',
-          text: t('ui.work.list.newRecord'),
-        })
-      : null,
-    exportCsvBtn,
-    exportXlsxBtn,
-    importBtn,
-  ];
-
-  // Allowed reports from server metadata
-  for (const rpt of (meta.reports || []).filter((r) => r.dataSource === table.name)) {
-    actionButtons.push(
-      el('a', {
-        href: `/report/${encodeURIComponent(rpt.name)}`,
-        className: 'btn btn-sm',
+  const newBtn = table?.allowed?.create !== false
+    ? el('a', {
+        href: `/app/${encodeURIComponent(appName)}/form/${encodeURIComponent(formName)}/new`,
+        className: 'btn btn-primary btn-sm',
         'data-nav': 'true',
-        text: rpt.label || rpt.name,
-      }),
-    );
-  }
+        'data-testid': 'btn-new-record',
+        text: t('ui.work.list.newRecord'),
+      })
+    : null;
+  // Allowed reports from server metadata
+  const reportLinks = (meta.reports || []).filter((r) => r.dataSource === table.name).map((rpt) =>
+    el('a', {
+      href: `/report/${encodeURIComponent(rpt.name)}`,
+      className: 'btn btn-sm',
+      'data-nav': 'true',
+      text: rpt.label || rpt.name,
+    }));
+  const columnsBtn = el('button', {
+    type: 'button',
+    className: 'btn btn-sm',
+    text: t('ui.work.list.columns'),
+    onClick: openColumnsModal,
+  });
+  const saveFilterBtn = el('button', {
+    type: 'button',
+    className: 'btn btn-quiet btn-sm',
+    text: t('ui.work.list.saveFilter'),
+    onClick: openSaveFilterModal,
+  });
+  const selectBtn = el('button', {
+    type: 'button',
+    className: 'btn btn-sm',
+    'data-testid': 'list-select-mode',
+    text: t('ui.work.list.select'),
+    onClick: () => {
+      selecting = true;
+      renderTable();
+      renderSelectionBar();
+    },
+  });
+  const menuBtn = el('button', {
+    type: 'button',
+    className: 'btn phone-menu-btn',
+    'aria-label': t('ui.work.list.moreActions'),
+    'aria-haspopup': 'dialog',
+    'data-testid': 'list-overflow',
+    text: '⋮',
+    onClick: () => {
+      const items = [exportCsvBtn, exportXlsxBtn, importBtn, ...reportLinks, columnsBtn, saveFilterBtn, selectBtn];
+      closeSheet = openSheet({
+        title: t('ui.work.list.moreActions'),
+        closeLabel: t('ui.common.close'),
+        cardClass: 'sheet-menu',
+        closeOnAction: true,
+        body: items,
+      });
+    },
+  });
 
   // Only show eyebrow above title when it adds something (avoid "ORDERS / Order")
   const norm = (s) => String(s || '').trim().toLowerCase().replace(/s$/, '');
   const tableLabelText = (table.label || table.name || '').trim();
   const showEyebrow = Boolean(tableLabelText) && norm(tableLabelText) !== norm(pageTitle);
 
-  root.appendChild(
-    el('div', { className: 'page-header' }, [
-      el('div', null, [
-        showEyebrow ? el('p', { className: 'page-eyebrow', text: tableLabelText }) : null,
-        el('h1', { className: 'page-title', text: pageTitle }),
-      ]),
+  const pageHeader = el('div', { className: 'page-header' }, [
+    el('div', null, [
+      showEyebrow ? el('p', { className: 'page-eyebrow', text: tableLabelText }) : null,
+      el('h1', { className: 'page-title', text: pageTitle }),
     ]),
-  );
-  root.appendChild(
-    el('div', { className: 'action-bar', 'data-testid': 'list-action-bar' }, [
-      el('div', { className: 'action-bar-primary' }, actionButtons),
-      el('div', { className: 'action-bar-secondary' }, [
-        el('button', {
-          type: 'button',
-          className: 'btn btn-sm',
-          text: t('ui.work.list.columns'),
-          onClick: openColumnsModal,
-        }),
-      ]),
-    ]),
-  );
+  ]);
+  const primaryActions = el('div', { className: 'action-bar-primary' });
+  const secondaryActions = el('div', { className: 'action-bar-secondary' });
+  const actionBar = el('div', { className: 'action-bar', 'data-testid': 'list-action-bar' }, [primaryActions, secondaryActions]);
 
-  let filtersExpanded = false;
-  const toolbarCard = el('section', { className: 'card work-toolbar-card is-collapsed' });
+  const toolbarCard = el('section', { className: 'card work-toolbar-card' });
   const filterToggleBtn = el('button', {
     type: 'button',
     className: 'btn btn-sm',
     'data-testid': 'list-filter-toggle',
-    'aria-expanded': 'false',
+    'aria-haspopup': 'dialog',
     text: t('ui.work.list.filters'),
     onClick: () => {
-      filtersExpanded = !filtersExpanded;
-      toolbarCard.classList.toggle('is-collapsed', !filtersExpanded);
-      filterToggleBtn.setAttribute('aria-expanded', filtersExpanded ? 'true' : 'false');
+      const body = el('div', { className: 'work-toolbar' }, [
+        savedFilterHost, filterFieldSel, filterOpSel, filterValueHost, ...(isPhone() ? phoneSortControls() : []),
+      ]);
+      const close = openSheet({
+        title: t('ui.work.list.filters'),
+        closeLabel: t('ui.common.close'),
+        cardClass: 'sheet-filters',
+        body,
+        footer: [
+          el('button', {
+            type: 'button',
+            className: 'btn',
+            text: t('ui.work.list.clearFilters'),
+            onClick: () => {
+              close('clear');
+              search = '';
+              searchInput.value = '';
+              fieldFilters = [];
+              page = 1;
+              void loadRecords();
+            },
+          }),
+          applyFilterBtn,
+        ],
+        onClose: () => { closeSheet = () => {}; },
+      });
+      closeSheet = close;
     },
   });
+  applyFilterBtn.addEventListener('click', () => closeSheet());
   function syncFilterToggleLabel() {
     const count = fieldFilters.length + (search.trim() ? 1 : 0);
     filterToggleBtn.textContent = count > 0
       ? t('ui.work.list.filtersCount', { count })
       : t('ui.work.list.filters');
+    filterToggleBtn.classList.toggle('has-filters', count > 0);
   }
-  applyFilterBtn.addEventListener('click', () => {
-    syncFilterToggleLabel();
-  });
 
-  toolbarCard.appendChild(el('div', { className: 'list-filter-toggle-row' }, [filterToggleBtn]));
-  toolbarCard.appendChild(
-    el('div', { className: 'work-toolbar' }, [
-      searchInput,
-      filterFieldSel,
-      filterOpSel,
-      filterValueHost,
-      applyFilterBtn,
-      el('button', {
-        type: 'button',
-        className: 'btn btn-quiet btn-sm',
-        text: t('ui.work.list.saveFilter'),
-        onClick: openSaveFilterModal,
-      }),
-    ]),
-  );
-  toolbarCard.appendChild(savedFilterHost);
+  const toggleRow = el('div', { className: 'list-filter-toggle-row' });
+  const toolbar = el('div', { className: 'work-toolbar' });
+  const phoneSearchRow = el('div', { className: 'phone-search-row' });
+
+  // One set of controls, placed for the width of the window.
+  function arrange() {
+    const phone = isPhone();
+    const held = document.activeElement;
+    const place = (host, nodes) => {
+      clearNode(host);
+      appendChildren(host, nodes);
+    };
+    pageHeader.classList.toggle('phone-page-head', phone);
+    toolbarCard.classList.toggle('phone-search', phone);
+    if (phone) {
+      place(primaryActions, [newBtn]);
+      place(secondaryActions, [menuBtn]);
+      pageHeader.appendChild(actionBar);
+      place(phoneSearchRow, [searchInput, filterToggleBtn]);
+      place(toolbarCard, [phoneSearchRow]);
+    } else {
+      place(primaryActions, [newBtn, exportCsvBtn, exportXlsxBtn, importBtn, ...reportLinks]);
+      place(secondaryActions, [columnsBtn]);
+      root.insertBefore(actionBar, toolbarCard);
+      place(toggleRow, [filterToggleBtn]);
+      place(toolbar, [searchInput, filterFieldSel, filterOpSel, filterValueHost, applyFilterBtn, saveFilterBtn]);
+      place(toolbarCard, [toggleRow, toolbar, savedFilterHost]);
+    }
+    if (held && held !== document.activeElement && root.contains?.(held)) held.focus();
+  }
+
+  root.appendChild(pageHeader);
+  root.appendChild(actionBar);
   root.appendChild(toolbarCard);
+  arrange();
+  const stopWatchingWidth = onPhoneChange(() => {
+    // Rows ticked on the wide screen stay in sight on the phone.
+    selecting = selectedIds.size > 0;
+    arrange();
+    if (listShown) {
+      renderTable();
+      renderSelectionBar();
+    }
+  });
 
   root.appendChild(statusHost);
   root.appendChild(selectionBar);
@@ -702,6 +895,8 @@ export function mountListPage(container, context) {
 
   return () => {
     cancelled = true;
+    closeSheet();
+    stopWatchingWidth();
     if (typeof window !== 'undefined') {
       window.removeEventListener(RECORD_SAVED_EVENT, onRecordSaved);
     }

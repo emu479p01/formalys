@@ -2,7 +2,9 @@
 //! document definition:
 //!
 //! * a planned page starts a new printed page, and may continue onto more of them;
-//! * freeform text wraps at the right page margin, not at the element's width;
+//! * text in header, footer and detail bands runs from its start to the right page margin, not
+//!   to the element's width (the reference gives page bands the whole paper, and detail bands the
+//!   whole content width from any start);
 //! * every tablix padding, the header's included, comes from the row style;
 //! * a tablix row is at least its declared height *plus* padding, which the planner ignores.
 
@@ -242,6 +244,18 @@ impl Engine<'_> {
         self.sections.push(section);
     }
 
+    /// The room and alignment of band text whose element starts at `x` on the page: up to the
+    /// right page margin, less a border inset on both sides. Text that starts at the margin or
+    /// past it has no room to keep, so it prints whole from its start, unwrapped and on the left.
+    fn text_room(&self, x: f64, inset: f64, align: Align) -> (f64, Align) {
+        let room = self.width - self.margins[1] - x - 2.0 * inset;
+        if room > EPSILON {
+            (room, align)
+        } else {
+            (f64::INFINITY, Align::Left)
+        }
+    }
+
     /// Records a packed line whose top left corner is `(x, y)` in a box `room` wide.
     #[allow(clippy::too_many_arguments)]
     fn place(
@@ -452,8 +466,7 @@ impl Engine<'_> {
             ),
             _ => (&data.values, Some(&data.images)),
         };
-        let [_, right, _, left] = self.margins;
-        let room = self.width - left - right;
+        let left = self.margins[3];
         for element in &band.elements {
             let at = (left + element.x, cursor.y + element.y);
             match element.kind {
@@ -476,6 +489,8 @@ impl Engine<'_> {
             // the cursor alone. The element's own y does not reduce the space left.
             let (mut page, mut y) = (cursor.page, cursor.y + element.y + inset);
             let mut used = cursor.y;
+            let align = align.unwrap_or_default();
+            let (room, align) = self.text_room(left + element.x, inset, align);
             for line in wrap_text(text, &style, room, self.wrap) {
                 if line.height > cursor.bottom - used + EPSILON {
                     let mut moved = Cursor { page, ..*cursor };
@@ -483,7 +498,6 @@ impl Engine<'_> {
                     (page, y, used) = (moved.page, moved.y, moved.y);
                 }
                 let at = (left + element.x + inset, y);
-                let align = align.unwrap_or_default();
                 self.place(page, &line, at, room, align, &style, paint);
                 y += line.height;
                 used += line.height;
@@ -690,9 +704,9 @@ impl Engine<'_> {
         Ok(())
     }
 
-    /// Header and footer bands, once the number of printed pages is known. Their text wraps at
-    /// the right edge of the paper. Each block is only as tall as the margin it sits in, and
-    /// from the first line of an element that does not fit, the rest of it is dropped.
+    /// Header and footer bands, once the number of printed pages is known. Each block is only as
+    /// tall as the margin it sits in, and from the first line of an element that does not fit,
+    /// the rest of it is dropped.
     fn page_bands(&mut self, planned: &[PagePlan]) {
         let [top, _, bottom, left] = self.margins;
         let count = self.pages.len();
@@ -746,14 +760,13 @@ impl Engine<'_> {
                             text
                         };
                         let inset = self.text_box(index, element, at);
-                        let room = self.width - x;
+                        let (room, align) = self.text_room(x, inset, align.unwrap_or_default());
                         let mut line_top = y + element.y + inset;
                         for line in wrap_text(text, &style, room, self.wrap) {
                             if line.height > area_height - line_top + EPSILON {
                                 break;
                             }
                             let at = (x + inset, area_top + line_top);
-                            let align = align.unwrap_or_default();
                             self.place(index, &line, at, room, align, &style, paint);
                             line_top += line.height;
                         }

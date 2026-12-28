@@ -1,6 +1,10 @@
 //! Layout parity with the EmuFramework 1.4.8 renderer. Each `golden/<name>.json` is laid out
 //! here and compared with `<name>.expected.json`, which `reference/generate.mts` captured from
 //! the reference itself.
+//!
+//! One difference is on purpose: band text ends at the right page margin. The positions it
+//! moves in `missing-glyphs`, `page-bands`, `sales-order` and `thai-wrap` are this engine's,
+//! so regenerating those four files from the reference brings the old positions back.
 
 use formalys_report::{Page, Record, Report, Wrap, layout};
 use serde::Deserialize;

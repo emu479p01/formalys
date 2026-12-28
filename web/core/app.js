@@ -5,7 +5,7 @@
  */
 
 import { api, ApiError, setUnauthorizedHandler } from './api.js';
-import { el, clearNode, renderBanner, confirmDialog, announce } from './dom.js';
+import { el, clearNode, renderBanner, confirmDialog, announce, isPhone, onPhoneChange } from './dom.js';
 import { t, setLocale, clearServerMessages, normalizeLocaleTag, getLocale } from './i18n.js';
 import { createAppState, accountIdentityKey } from './state.js';
 import { createRouter, safeInternalRedirect } from './router.js';
@@ -14,6 +14,7 @@ import {
   renderHeader,
   renderSidebar,
   renderBreadcrumbs,
+  createTitleOwner,
   canAccessSettings,
   canAccessSettingsSection,
   canViewDesigner,
@@ -62,6 +63,13 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
   let assistantHost = null;
   let assistantTriggerEl = null;
   const headerExtraHost = el('div', { className: 'header-assistant-host' });
+  const titles = createTitleOwner({
+    state,
+    brand: () => ({
+      brand: state.meta?.branding?.title || state.setup?.branding?.title || t('ui.brand.name'),
+      instance: state.context?.instance,
+    }),
+  });
 
   function destroyAssistantPanel() {
     if (assistantPanel) {
@@ -187,6 +195,10 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
   let metaLoadGen = 0;
   let navPrefGen = 0;
   let mountGen = 0;
+  // Puts the drawer of the page on screen in step with the state, without rendering the page.
+  let syncDrawer = () => {};
+  // Draws the menu of the page on screen again, without rendering the page.
+  let redrawSidebar = () => {};
   let identityCheckGen = 0;
   let recheckInFlight = false;
 
@@ -219,6 +231,10 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
     }
     activeCleanup = null;
     activeAreaHandler = null;
+    syncDrawer = () => {};
+    redrawSidebar = () => {};
+    // The next page may have no drawer to release the lock.
+    document.body.classList.remove('has-drawer');
   }
 
   async function refreshSetupStatus() {
@@ -372,7 +388,6 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
     }
     if (ok && state.scoped.hasDirty()) {
       // Finding 8: preserve the mounted editor, its draft, and its dirty guards on language switch.
-      updateDocumentTitle(router.current());
       return;
     }
     renderCurrent();
@@ -489,6 +504,9 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
   }
 
   async function renderRoute(route) {
+    // Before anything loads: the title of the page being left must not stay.
+    titles.open(route);
+
     if (state.contextError) {
       renderContextError();
       return;
@@ -542,7 +560,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
         });
       }
       rootElement.appendChild(view);
-      updateDocumentTitle(route);
+      titles.open(route);
       return;
     }
 
@@ -558,34 +576,26 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
     if (!state.meta && !state.metaError && !state.metaLoading) {
       await Promise.all([loadMetadata(), loadNavigationPreferences()]);
       if (!state.user) return; // 401 handler redirected to /expired
+      // Another page was opened meanwhile, without the metadata: render that one.
+      if (route !== router.current()) {
+        renderCurrent();
+        return;
+      }
     }
 
     if (!state.user) return;
     renderAuthenticatedShell(route);
   }
 
-  function updateDocumentTitle(route) {
-    const brand = state.meta?.branding?.title || state.setup?.branding?.title || t('ui.brand.name');
-    const instance = state.context?.instance ? ` (${state.context.instance})` : '';
-    if (route.area === 'auth') {
-      document.title = `${brand}${instance}`;
-      return;
-    }
-    const suffix =
-      route.name === 'account' || route.name === 'account-password'
-        ? t('ui.nav.myAccount')
-        : route.area === 'settings'
-          ? t('ui.nav.settings')
-          : route.area === 'designer'
-            ? t('ui.nav.designer')
-            : route.params?.app || t('ui.nav.home');
-    document.title = `${suffix} — ${brand}${instance}`;
-  }
-
   function renderAuthenticatedShell(route) {
     if (!state.user) return;
     unmountActive();
     clearNode(rootElement);
+    const setTitle = titles.open(route);
+    const forbiddenView = () => {
+      setTitle(t('ui.auth.forbiddenTitle'));
+      return renderForbiddenView();
+    };
 
     const onItemOpen = ({ app, menuName, itemId }) => {
       state.mobileDrawerOpen = false;
@@ -606,7 +616,9 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
         )
         .then(async () => {
           await loadNavigationPreferences();
-          renderCurrent();
+          // Rendering the page again would drop what is typed and not saved.
+          if (state.scoped.hasDirty()) redrawSidebar();
+          else renderCurrent();
         })
         .catch(() => {});
     };
@@ -641,6 +653,10 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
           existingBackdrop.remove();
         }
       }
+      syncPhoneDrawer(sidebarEl, toggleEl, () => {
+        state.mobileDrawerOpen = false;
+        syncDrawerAndSidebar();
+      });
     };
 
     const header = renderHeader({
@@ -661,12 +677,13 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
       },
     });
 
-    const sidebar = renderSidebar({
+    const drawSidebar = () => renderSidebar({
       state,
       route,
       onItemOpen,
       onToggleFavorite,
     });
+    const sidebar = drawSidebar();
 
     const backdrop = state.mobileDrawerOpen
       ? el('div', {
@@ -743,6 +760,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
         : null,
       notify,
       announce,
+      setTitle,
       reloadMetadata: async (opts = {}) => {
         await loadMetadata();
         if (opts?.render !== false) renderCurrent();
@@ -773,7 +791,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
     } else if (isAiToolsRoute) {
       // AI Tools has its own shell gate: may design, or Master Admin.
       if (!canAccessAiTools(state.user, state.meta)) {
-        areaHost.appendChild(renderForbiddenView());
+        areaHost.appendChild(forbiddenView());
       } else {
         activeCleanup = mountSettingsView(areaHost, areaContext) || null;
       }
@@ -781,16 +799,16 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
       // Gate System Settings routes (P10 #11): My account is for every signed-in user;
       // System Settings is gated per section; Sign-in policy requires Master Admin.
       if (!isAccountRoute && !canAccessSettingsSection(state.user, state.meta, route.params?.section)) {
-        areaHost.appendChild(renderForbiddenView());
+        areaHost.appendChild(forbiddenView());
       } else if ((route.params?.section === 'sign-in' || route.params?.section === 'mail' || route.params?.section === 'data' || route.params?.section === 'ai' || route.params?.section === 'ai-data') && !state.user?.isMasterAdmin) {
-        areaHost.appendChild(renderForbiddenView());
+        areaHost.appendChild(forbiddenView());
       } else {
         activeCleanup = mountSettingsView(areaHost, areaContext) || null;
       }
     } else if (route.area === 'designer') {
       // Gate Designer routes (P10 #11): require designer/customize rights before mounting.
       if (!canViewDesigner(state.user, state.meta)) {
-        areaHost.appendChild(renderForbiddenView());
+        areaHost.appendChild(forbiddenView());
       } else {
         const handler = getArea('designer');
         if (handler) {
@@ -857,8 +875,17 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
     ]);
 
     rootElement.appendChild(shell);
+    syncDrawer = syncDrawerAndSidebar;
+    redrawSidebar = () => {
+      const old = rootElement.querySelector('.shell-sidebar');
+      const { scrollTop } = old;
+      const next = drawSidebar();
+      old.replaceWith(next);
+      next.scrollTop = scrollTop;
+      syncDrawerAndSidebar();
+    };
+    if (isPhone()) syncDrawer();
     syncAssistantForRoute(route);
-    updateDocumentTitle(route);
   }
 
   function renderCurrent() {
@@ -905,10 +932,12 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
   const onKeydown = (event) => {
     if (event.key === 'Escape' && state.mobileDrawerOpen) {
       state.mobileDrawerOpen = false;
-      renderCurrent();
+      syncDrawer();
+      document.querySelector('[data-testid="nav-toggle"]')?.focus();
     }
   };
   document.addEventListener('keydown', onKeydown);
+  const stopWatchingWidth = onPhoneChange(() => syncDrawer());
 
   const onBeforeUnload = (event) => {
     if (state.scoped.hasDirty()) {
@@ -965,6 +994,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
       unmountActive();
       syncAssistantForRoute(null);
       router.destroy();
+      stopWatchingWidth();
       document.removeEventListener('click', onDocClick);
       document.removeEventListener('keydown', onKeydown);
       window.removeEventListener('beforeunload', onBeforeUnload);
@@ -977,4 +1007,40 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
 // Auto-boot when loaded in a real browser document containing #app-root
 if (typeof document !== 'undefined' && document.getElementById('app-root')) {
   bootShell(document.getElementById('app-root'));
+}
+
+/**
+ * On a phone the navigation drawer behaves as a dialog: a close button, focus kept inside
+ * and given back to the button that opened it, and the page held still.
+ */
+function syncPhoneDrawer(sidebar, toggle, close) {
+  if (!sidebar?.querySelector) return;
+  const closer = sidebar.querySelector('.drawer-close');
+  const open = isPhone() && sidebar.classList.contains('drawer-open');
+  document.body?.classList.toggle('has-drawer', open);
+  if (open && !closer) {
+    const button = el('button', {
+      type: 'button',
+      className: 'btn drawer-close',
+      'aria-label': t('ui.a11y.closeMenu'),
+      'data-testid': 'nav-close',
+      text: '×',
+      onClick: close,
+    });
+    sidebar.insertBefore(button, sidebar.firstChild);
+    sidebar.onkeydown = (event) => {
+      if (event.key !== 'Tab' || !isPhone()) return;
+      const items = [...sidebar.querySelectorAll('a[href], button:not(:disabled)')].filter((n) => n.offsetParent);
+      const edge = event.shiftKey ? items[0] : items[items.length - 1];
+      if (document.activeElement !== edge) return;
+      event.preventDefault();
+      (event.shiftKey ? items[items.length - 1] : items[0]).focus();
+    };
+    button.focus();
+  } else if (!open && closer) {
+    const held = sidebar.contains(document.activeElement);
+    closer.remove();
+    sidebar.onkeydown = null;
+    if (held) toggle?.focus();
+  }
 }
