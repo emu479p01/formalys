@@ -23,13 +23,171 @@
 
 .work-toolbar-card {
   display: flex;
-  flex-direction: column;
-  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
 }
 
-.work-list-page .work-toolbar-card {
-  padding: 8px 10px;
+.list-filter-value-wrap:empty,
+.work-toolbar-card > .saved-filters-row:empty {
+  display: none;
+}
+
+.work-toolbar-card > .work-toolbar {
+  flex: 1 1 600px;
+}
+
+/* Title and actions on one line; the actions wrap below a long title. */
+.work-list-page > .page-header,
+.work-form-page > .page-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
   margin: 0;
+}
+
+.page-header > div:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.work-list-page .page-header > .action-bar,
+.work-form-page .page-header > .action-bar {
+  margin: 0 0 0 auto;
+  padding: 0;
+  min-height: 0;
+  justify-content: flex-end;
+}
+
+.work-form-page .action-bar-secondary:not(:empty) {
+  margin-left: 4px;
+  padding-left: 10px;
+  border-left: 1px solid var(--border);
+}
+
+/* Records scroll under a fixed head; search, count and pager stay where they are. */
+@media screen and (min-width: 641px) {
+  .shell-main:has(.work-list-page) {
+    display: flex;
+    flex-direction: column;
+    padding-bottom: 0;
+  }
+
+  .shell-main:has(.work-list-page) > .area-host {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .work-list-page {
+    flex: 1 1 0;
+    min-height: 0;
+  }
+
+  /* A very short window scrolls the page too, so that some records stay in view. */
+  .list-scroll {
+    flex: 1 0 0;
+    min-height: 220px;
+    margin: 0 -16px;
+    overflow: auto;
+    overscroll-behavior: contain;
+    border-top: 1px solid var(--border);
+  }
+
+  .list-scroll:focus-visible {
+    outline-offset: -2px;
+  }
+
+  .list-scroll > .table-scroll {
+    width: max-content;
+    min-width: 100%;
+    overflow: visible;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .list-scroll .work-list-table thead th {
+    position: sticky;
+    top: 0;
+    z-index: var(--z-sticky-head);
+    background: var(--surface);
+    box-shadow: inset 0 -1px var(--border);
+  }
+
+  .list-scroll .work-list-table th:first-child,
+  .list-scroll .work-list-table td:first-child {
+    padding-left: 16px;
+  }
+
+  .list-scroll .work-list-table td {
+    height: var(--list-row-h);
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
+
+  .work-list-page .work-pager {
+    margin: -10px -16px 0;
+    padding-left: 16px;
+    padding-right: 16px;
+    border-top: 1px solid var(--border);
+  }
+}
+
+.work-list-table {
+  font-variant-numeric: tabular-nums;
+}
+
+.work-list-page .status-pill {
+  display: inline-block;
+  vertical-align: middle;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Pages of records and forms hold no boxes inside the page: headings, space and hairlines. */
+.area-host > .state-panel,
+.work-list-page .state-panel,
+.work-form-page .state-panel,
+[data-testid="view-work-app"] > .state-panel {
+  border: 0;
+}
+
+.work-form-page .card,
+.work-launch > .card {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.work-form-page .shared-form-layout,
+.work-form-page > .form-stack {
+  gap: 16px;
+}
+
+.work-form-page .shared-form-layout > * + *,
+.work-form-page > .form-stack > * {
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.work-form-page .work-lines-wrap > * + * {
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+/* A field that cannot be changed is a grey fill without the input's edge. */
+.work-form-page .work-field .input:disabled,
+.work-form-page .work-field .input[readonly],
+.work-form-page .work-field .select:disabled {
+  border-color: transparent;
+  background-color: var(--bg);
 }
 
 .work-toolbar {
@@ -83,12 +241,10 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 10px 14px;
-  background: var(--info-soft);
-  border: 1px solid var(--info-border);
+  padding: 4px 12px;
+  background: var(--row-selected);
   border-radius: var(--radius);
   font-weight: 600;
-  color: var(--info);
 }
 
 .work-list-table th {
@@ -169,7 +325,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 8px 0;
+  padding: 6px 0;
 }
 
 /* Shared form layout */
@@ -192,6 +348,7 @@
 
 .work-launch {
   max-width: 640px;
+  gap: 16px;
 }
 
 .modal-card:has(.data-table) {
@@ -611,10 +768,6 @@
   flex-wrap: wrap;
   justify-content: space-between;
   gap: 8px;
-  padding: 8px 12px;
-  background: var(--surface-subtle);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
 }
 
 .history-time {
@@ -623,14 +776,16 @@
 
 .work-menu-card {
   display: flex;
+  flex-direction: row;
   align-items: center;
-  min-height: 72px;
+  justify-content: flex-start;
+  min-height: 56px;
   text-decoration: none;
   color: var(--text);
 }
 
 .work-menu-card:hover {
-  border-color: var(--primary-border);
+  background: var(--surface-subtle);
   text-decoration: none;
 }
 
@@ -701,6 +856,21 @@
 
 /* Responsive phone layout (360px, no horizontal page scroll) */
 @media (max-width: 640px) {
+  /* The bar sits on the foot of the screen: no page space below it, and it goes to the
+     bottom of a short form too. */
+  .shell-main:has(.form-sticky-bar) {
+    display: flex;
+    flex-direction: column;
+    padding-bottom: 0;
+  }
+
+  .shell-main:has(.form-sticky-bar) > .area-host,
+  .shell-main > .area-host:has(> .work-form-page) > .work-form-page {
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+  }
+
   /* A field scrolled to on focus must not land behind the bar at the foot. */
   html:has(.form-sticky-bar) {
     scroll-padding-bottom: 72px;
@@ -713,8 +883,8 @@
     display: flex;
     justify-content: flex-end;
     gap: 8px;
-    padding: 10px 12px;
-    margin: 4px -12px 0;
+    padding: 10px 12px max(10px, env(safe-area-inset-bottom));
+    margin: auto -12px 0;
     background: var(--surface, #ffffff);
     border-top: 1px solid var(--border);
   }
@@ -753,6 +923,12 @@
   white-space: nowrap;
 }
 
+/* Open is shown as pressed, not as a second main button. */
+.header-assistant-btn[aria-expanded="true"] {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+
 .ai-assistant-overlay {
   position: fixed;
   top: var(--header-h, 56px);
@@ -784,6 +960,16 @@
 @media (min-width: 1200px) {
   body.has-ai-assistant .shell-body {
     padding-right: 420px;
+  }
+
+  body.has-ai-assistant .ai-assistant-overlay {
+    right: 8px;
+    bottom: 8px;
+    width: 404px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    box-shadow: none;
+    overflow: hidden;
   }
 }
 
@@ -1041,11 +1227,14 @@
 }
 
 @media (max-width: 640px) {
-  .work-list-page .page-header.phone-page-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
+  .work-list-page > .page-header.phone-page-head,
+  .work-form-page > .page-header {
     gap: 8px;
+  }
+
+  /* Delete and the form's own actions share the title's line. */
+  .work-form-page > .page-header > div:first-child {
+    flex: 1 1 140px;
   }
 
   .phone-page-head > div:first-child {
@@ -1111,8 +1300,13 @@
     padding: 0;
     background: var(--surface);
     border: 1px solid var(--border);
-    border-radius: var(--radius);
     overflow: hidden;
+  }
+
+  .work-list-page .phone-list {
+    margin: 0 -12px;
+    border-width: 1px 0;
+    border-radius: 0;
   }
 
   .phone-row {
@@ -1326,5 +1520,16 @@
     border: 0;
     background: transparent;
     box-shadow: none;
+  }
+}
+
+/* Paper has no page padding to reach into, and no use for the bar. */
+@media print {
+  .work-list-page .phone-list {
+    margin: 0;
+  }
+
+  .work-form-page .form-sticky-bar {
+    display: none;
   }
 }

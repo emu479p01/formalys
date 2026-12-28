@@ -363,10 +363,12 @@ export function onMediaChange(query, listener) {
 /**
  * The element that scrolls the page of the signed-in shell. The window does not scroll there:
  * a page that reads or sets its own scroll position uses this element. `scrollIntoView`,
- * `position: sticky` and focus() work inside it without help.
+ * `position: sticky` and focus() work inside it without help. A page may mark its own area
+ * with `data-page-scroll`; that area is the scroller for as long as its style makes it one.
  */
-export function mainScroller() {
-  return document.getElementById('main-content');
+export function mainScroller(main = document.getElementById('main-content')) {
+  const inner = main?.querySelector?.('[data-page-scroll]');
+  return inner && getComputedStyle(inner).overflowY === 'auto' ? inner : main;
 }
 
 /**

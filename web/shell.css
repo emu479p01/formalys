@@ -1447,8 +1447,7 @@ body.has-sheet .shell-main {
 }
 
 .app-card:hover {
-  border-color: var(--primary-border);
-  box-shadow: var(--shadow-md);
+  border-color: var(--border-strong);
 }
 
 .app-card-head {
@@ -1462,13 +1461,14 @@ body.has-sheet .shell-main {
   flex: 1 1 auto;
 }
 
+/* The app's mark, as on the rail. */
 .app-monogram {
-  color: #ffffff;
-  font-weight: 800;
+  color: var(--text);
+  font-weight: 700;
   display: grid;
   place-items: center;
   flex-shrink: 0;
-  background: var(--primary);
+  background: var(--sider-bg-2);
   border-radius: var(--radius);
   width: 36px;
   height: 36px;
@@ -1586,7 +1586,6 @@ body.has-sheet .shell-main {
   border: 1px solid var(--border);
   padding: 28px 24px;
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-md);
 }
 
 .auth-card h1 {
@@ -1635,11 +1634,9 @@ body.has-sheet .shell-main {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  padding: 10px 12px;
+  padding-bottom: 12px;
   margin-bottom: 18px;
-  background: var(--surface-subtle);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+  border-bottom: 1px solid var(--border);
   font-size: 13px;
   color: var(--text-secondary);
 }
@@ -2365,6 +2362,11 @@ body.has-sheet .shell-main {
 
   .auth-card {
     padding: 20px 16px;
+  }
+
+  /* Show password keeps its touch size without pushing the field down. */
+  .auth-card .field-label-row .btn {
+    margin: -10px 0;
   }
 
   .card {
