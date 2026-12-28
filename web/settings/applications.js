@@ -423,7 +423,7 @@ export function mountApplicationsSection(container, {
 
     barHost.appendChild(el('button', {
       type: 'button',
-      className: 'btn btn-primary btn-sm',
+      className: 'btn btn-sm',
       text: t('ui.settings.apps.importLicense'),
       onClick: () => licFileInput.click(),
     }));
