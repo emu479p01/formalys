@@ -18,6 +18,7 @@ Find a page by what you want to do. [Project overview](../README.md) · [Changel
 | Install, back up, restore or update without Docker | [Home kit](../deploy/home/README.md) |
 | Do the same with Docker Compose | [Compose kit](../deploy/compose/README.md) |
 | Back up, verify, download or restore an instance | [Backups and restore](backups.md) |
+| Add Master Admins, let an App Admin change an app, or remove an app | [Administration](administration.md) |
 | Install an AI tool on the server, and see which tools are supported | [AI tool on the server](ai-server-setup.md) |
 | Run Formalys behind Cloudflare Tunnel or nginx | [Behind a proxy](instance-contract.md#behind-a-proxy) |
 | Publish an instance through a tunnel, a reverse proxy or a LAN address, or run several instances | [Public access](public-access.md) |

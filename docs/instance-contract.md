@@ -82,7 +82,7 @@ An error response has a stable code and a user-safe error string.
 | POST /api/auth/access/session | empty JSON object. Access must be enabled. Linked issuer+subject signs in. An unlinked verified identity is told to sign in with a password and link, without revealing whether an account exists |
 | GET /api/auth/oidc/start | OIDC must be enabled. Redirect using state, nonce and PKCE |
 | GET /api/auth/oidc/callback | exchange a valid code once, verify claims, issue a session only for a linked identity, return to the fixed home route |
-| GET /api/me | id, email, displayName, locale, roles, isMasterAdmin and capabilities. `capabilities.changePassword` is true because password sign-in stays available |
+| GET /api/me | id, email, displayName, locale, roles, isMasterAdmin, isPrimaryOwner and capabilities. `capabilities.changePassword` is true because password sign-in stays available |
 | POST /api/account/change-password | signed-in person. Verify `currentPassword`, store `newPassword`, end every session for that account, issue a new password session, audit the change |
 | POST /api/logout | revoke the server session and expire its cookie |
 | GET /api/metadata | app list and runtime metadata filtered by Open and effective object privileges |
@@ -90,7 +90,12 @@ An error response has a stable code and a user-safe error string.
 | PUT /api/system/sign-in-policy | Master Admin, fresh password sign-in. Save provider settings. Enabling requires a successful test. Switching off ends SSO sessions |
 | POST /api/system/sign-in-policy/test | Master Admin, fresh password sign-in. `{provider:"access"\|"oidc"}` |
 | GET /api/account/identities | signed-in person's linked identities |
-| POST /api/account/identities/link | confirm password, then complete Access or OIDC to link |
+| POST /api/account/identities/link | confirm password, then complete Access or OIDC in the same session to link |
+| PUT /api/system/master-admins/:id | Primary owner, fresh password sign-in. `{confirmation:"<email>"}`. Makes the account a Master Admin and ends its sessions. 409 `not_eligible` for a disabled account or an existing Master Admin |
+| DELETE /api/system/master-admins/:id | Primary owner, fresh password sign-in. Removes the right and ends its sessions and tokens. 409 `primary_owner` for the primary owner |
+| DELETE /api/invites/:id | Master Admin. Cancels an invite. 409 `invite_accepted` after it was accepted |
+| GET /api/system/apps/:app/removal | Master Admin. What removing the application deletes, and what blocks it |
+| DELETE /api/system/apps/:app | Master Admin, fresh password sign-in. `{confirmation:"<app>", backup:"<set>"}`. 409 `backup_required` unless the set is verified and at most 15 minutes old, `blocked` with the reasons, or `busy` |
 | DELETE /api/account/identities/:id | unlink own identity |
 | POST /api/system/security/users/:id/allow-sso-link | Master Admin. One-time permission with expected SSO email, 7 days |
 | DELETE /api/system/security/users/:id/identities/:identityId | Master Admin unlinks one identity |
@@ -105,7 +110,7 @@ An error response has a stable code and a user-safe error string.
 | DELETE /api/system/backups/{name} | Master Admin, fresh password sign-in. 204. Refused (409 `busy`) while a backup job or restore runs |
 | POST /api/system/backups/{name}/download-ticket | Master Admin, fresh password sign-in, `{}`. Returns `{url, expiresAt}`, single use, 60 s, bound to account and session |
 | GET /api/system/backups/{name}/download?ticket= | Master Admin. Streams `NAME.tar` with permissions kept (`Content-Disposition: attachment`). 403 `ticket_invalid` on bad or expired ticket |
-| POST /api/system/backups/{name}/restore | Master Admin, fresh password sign-in, `x-formalys-update-id`, `{confirm:"<instance>"}`. 202 with the runner restore job (followed via `GET /api/updates?id=ID`); 409 `owner_setup_pending` for a set taken before the owner setup was finished |
+| POST /api/system/backups/{name}/restore | Primary owner, fresh password sign-in, `x-formalys-update-id`, `{confirm:"<instance>"}`. 202 with the runner restore job (followed via `GET /api/updates?id=ID`); 409 `owner_setup_pending` for a set taken before the owner setup was finished |
 
 Password sessions do not depend on the Cloudflare assertion. An Access session
 needs a valid assertion for the same issuer and subject on every request; a
