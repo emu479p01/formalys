@@ -207,7 +207,7 @@
 }
 
 .work-bool-row {
-  min-height: 38px;
+  min-height: var(--ctrl-md);
 }
 
 .encrypted-field-wrap {
@@ -227,21 +227,23 @@
   position: relative;
 }
 
+/* Script places the list; the popover's own centering is turned off. No `display` here,
+   so a closed popover stays closed. */
 .lookup-results {
-  position: absolute;
-  top: 100%;
-  left: 0;
-  right: 0;
-  z-index: 40;
-  margin: 4px 0 0;
+  position: fixed;
+  inset: auto;
+  z-index: var(--z-lookup-portal);
+  margin: 0;
   padding: 4px;
   list-style: none;
   background: var(--surface);
+  color: var(--text);
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  box-shadow: var(--shadow-md);
-  max-height: 220px;
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-lg);
   overflow-y: auto;
+  overscroll-behavior: contain;
+  text-align: left;
 }
 
 .lookup-option {
@@ -295,30 +297,171 @@
 .line-totals-bar {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 4px 20px;
   justify-content: flex-end;
-  padding-top: 8px;
-  border-top: 1px solid var(--border);
 }
 
 .line-total-chip {
   display: inline-flex;
   align-items: baseline;
   gap: 8px;
-  padding: 6px 12px;
-  background: var(--surface-subtle);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
 }
 
 .line-total-label {
-  font-size: 13px;
+  font-size: var(--text-sm);
   color: var(--muted);
 }
 
 .line-total-value {
-  font-size: 15px;
+  font-size: var(--text-md);
   font-variant-numeric: tabular-nums;
+}
+
+/* Fixed column widths, so long values scroll sideways instead of squeezing their columns.
+   The filler column takes the room left over, and nothing when there is none. */
+.line-grid-table {
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.line-grid-scroll .line-grid-table th,
+.line-grid-scroll .line-grid-table td {
+  padding: 4px 6px;
+  vertical-align: top;
+  background: var(--surface);
+}
+
+.line-grid-scroll .line-grid-table th {
+  position: relative;
+  padding: 6px 24px 6px 6px;
+  background: var(--surface-subtle);
+}
+
+.line-grid-scroll .line-grid-table .col-fill {
+  padding: 0;
+}
+
+.line-col-actions {
+  width: 220px;
+}
+
+.line-col-label {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.line-grid-scroll .line-grid-table th:first-child,
+.line-grid-scroll .line-grid-table td:first-child {
+  position: sticky;
+  left: 0;
+  z-index: var(--z-sticky-col);
+  border-right: 1px solid var(--border);
+}
+
+.line-grid-scroll .line-grid-table th.col-actions,
+.line-grid-scroll .line-grid-table td.col-actions {
+  position: sticky;
+  right: 0;
+  z-index: var(--z-sticky-col);
+  padding-right: 6px;
+  border-left: 1px solid var(--border);
+}
+
+.col-resize-handle {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 24px;
+  min-height: 24px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.col-resize-handle::after {
+  content: "";
+  position: absolute;
+  top: 6px;
+  right: 3px;
+  bottom: 6px;
+  width: 2px;
+  background: var(--border-strong);
+}
+
+.col-resize-handle:hover::after,
+.col-resize-handle:focus-visible::after {
+  background: var(--primary);
+}
+
+.col-resize-handle:focus-visible {
+  outline-offset: -2px;
+}
+
+.line-grid-table .input,
+.line-grid-table .select {
+  min-width: 0;
+}
+
+.line-grid-table .work-textarea {
+  display: block;
+  min-height: var(--ctrl-md);
+  height: var(--ctrl-md);
+}
+
+.line-grid-table .work-bool-row {
+  min-height: var(--ctrl-md);
+}
+
+.line-grid-table .lookup-actions {
+  flex-wrap: wrap;
+  gap: 0 8px;
+}
+
+.line-grid-table .lookup-actions .btn {
+  min-height: var(--tap-min);
+  padding: 0 4px;
+}
+
+.line-grid-table .row-actions {
+  flex-wrap: nowrap;
+  gap: 2px;
+}
+
+.line-row-btn {
+  min-width: 28px;
+}
+
+.line-btn-icon {
+  display: none;
+}
+
+/* One line in a panel at the side of the window */
+.modal-card.line-panel {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(460px, 100%);
+  max-height: none;
+  border-radius: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.line-panel .modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 2px 4px;
+}
+
+.line-panel .modal-footer {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
 }
 
 /* History */
@@ -790,5 +933,41 @@
 @media (max-width: 520px) {
   .header-assistant-link {
     display: none;
+  }
+}
+
+/* Narrow phones: the grid keeps the first column and the row actions, as icons. */
+@media (max-width: 640px) {
+  .line-grid-table col.line-col-first {
+    /* over the width set from script */
+    width: 124px !important;
+  }
+
+  .line-col-actions {
+    width: 104px;
+  }
+
+  .line-btn-text,
+  .line-grid-table th.col-actions {
+    font-size: 0;
+  }
+
+  .line-btn-text {
+    display: none;
+  }
+
+  .line-btn-icon {
+    display: inline;
+  }
+
+  .line-grid-scroll .line-grid-table .line-row-btn {
+    min-height: 32px;
+    min-width: 30px;
+    padding: 0;
+  }
+
+  .work-line-card {
+    padding-left: 6px;
+    padding-right: 6px;
   }
 }

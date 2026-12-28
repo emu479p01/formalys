@@ -47,6 +47,42 @@ function toDatetimeLocalInput(raw) {
 }
 
 /**
+ * Put an open lookup list beside its input, above the page: below it, or above when there
+ * is more room there. Positions are set from script, which the content policy allows.
+ */
+function placeList(input, list) {
+  const box = input.getBoundingClientRect?.();
+  if (!box || !list.style) return;
+  const margin = 8;
+  const gap = 4;
+  const view = window.visualViewport;
+  const vw = document.documentElement.clientWidth;
+  const vh = view ? view.height : window.innerHeight;
+  const width = Math.min(Math.max(box.width, 240), vw - margin * 2);
+  list.style.width = `${width}px`;
+  list.style.maxHeight = 'none';
+  const wanted = Math.min(list.scrollHeight + 2, 260);
+  const below = vh - box.bottom - gap - margin;
+  const above = box.top - gap - margin;
+  const up = below < wanted && above > below;
+  const height = Math.max(0, Math.min(wanted, up ? above : below));
+  list.style.maxHeight = `${height}px`;
+  list.style.left = `${Math.max(margin, Math.min(box.left, vw - margin - width))}px`;
+  list.style.top = `${up ? box.top - gap - height : box.bottom + gap}px`;
+  list.dataset.placement = up ? 'top' : 'bottom';
+}
+
+/** Whether the input can still be seen in the window and in the box that scrolls it. */
+function inputInView(input) {
+  const box = input.getBoundingClientRect();
+  if (box.bottom <= 0 || box.top >= window.innerHeight || box.right <= 0 || box.left >= window.innerWidth) return false;
+  const host = input.closest('.table-scroll, .modal-card');
+  if (!host) return true;
+  const frame = host.getBoundingClientRect();
+  return box.right > frame.left && box.left < frame.right && box.bottom > frame.top && box.top < frame.bottom;
+}
+
+/**
  * Searchable lookup control for `reference` fields with "Open record" button.
  */
 function renderLookupControl({
@@ -103,7 +139,10 @@ function renderLookupControl({
   const resultsBox = el('ul', {
     id: listId,
     className: 'lookup-results',
+    // The top layer: no table, card or dialog around the field can cut the list off.
+    popover: 'manual',
     role: 'listbox',
+    onMouseDown: (event) => event.preventDefault(),
     hidden: true,
     'aria-label': defaultLabel(field),
     'data-testid': `lookup-results-${field.name}`,
@@ -124,7 +163,32 @@ function renderLookupControl({
     clearNode(resultsBox);
   };
 
+  // While the list is open it stays with its input, and leaves with it.
+  const follow = (event) => {
+    if (event?.target === resultsBox) return;
+    if (!wrap.isConnected || !inputInView(searchInput)) closeResults();
+    else placeList(searchInput, resultsBox);
+  };
+
+  const watch = (on) => {
+    if (typeof window === 'undefined' || !window.addEventListener) return;
+    const method = on ? 'addEventListener' : 'removeEventListener';
+    window[method]('scroll', follow, true);
+    window[method]('resize', follow);
+  };
+
+  const showList = () => {
+    resultsBox.hidden = false;
+    if (resultsBox.showPopover && resultsBox.isConnected) {
+      if (!resultsBox.matches(':popover-open')) resultsBox.showPopover();
+      watch(true);
+    }
+    placeList(searchInput, resultsBox);
+  };
+
   const closeResults = () => {
+    watch(false);
+    if (resultsBox.hidePopover && resultsBox.isConnected && resultsBox.matches(':popover-open')) resultsBox.hidePopover();
     reqSeq += 1; // an answer still on its way must not open the list again
     searching = false;
     open = false;
@@ -183,7 +247,7 @@ function renderLookupControl({
       });
     }
     open = true;
-    resultsBox.hidden = false;
+    showList();
     searchInput.setAttribute('aria-expanded', 'true');
   };
 
@@ -194,7 +258,10 @@ function renderLookupControl({
     searching = true;
     // The rows of the earlier search answer another query: take them away now.
     dropOptions();
-    if (open) resultsBox.appendChild(el('li', { className: 'lookup-empty', text: t('ui.common.loading') }));
+    if (open) {
+      resultsBox.appendChild(el('li', { className: 'lookup-empty', text: t('ui.common.loading') }));
+      placeList(searchInput, resultsBox);
+    }
     let hits;
     try {
       hits = await onSearchLookup(refTable, query, field);
@@ -260,7 +327,7 @@ function renderLookupControl({
   searchInput.addEventListener('blur', () => {
     setTimeout(() => {
       // Focus may be back already, with a new search on its way.
-      if (wrap.isConnected && document.activeElement !== searchInput) closeResults();
+      if (!wrap.isConnected || document.activeElement !== searchInput) closeResults();
     }, 150);
   });
 

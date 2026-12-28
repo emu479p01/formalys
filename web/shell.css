@@ -1363,11 +1363,11 @@ a:hover {
   padding: 4px 9px;
   border-radius: var(--radius-sm);
   font-size: var(--text-base);
-  min-height: 72px;
+  min-height: var(--ctrl-md);
 }
 
 .textarea {
-  min-height: 88px;
+  min-height: 72px;
   resize: vertical;
 }
 

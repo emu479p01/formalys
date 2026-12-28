@@ -8,11 +8,49 @@
  *  - Never mutates server until the parent record Save commits header + `_fw_lines` together
  */
 
-import { el, clearNode } from '../core/dom.js';
+import { el, clearNode, openModal } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import { computeAggregates, editRealLocale, ENCRYPTED_FIELD_MASK, isEncryptedMask } from './format.js';
 import { renderFieldControl } from './formRenderer.js';
 import { isFieldEditable } from './logic.js';
+
+/** Column widths in pixels by field type: the least a value stays readable in, and the first width. */
+const COLUMN_WIDTHS = {
+  string: [140, 180],
+  multiline: [180, 240],
+  int: [80, 100],
+  real: [100, 130],
+  boolean: [90, 100],
+  enum: [120, 150],
+  date: [150, 160],
+  datetime: [210, 220],
+  reference: [180, 220],
+  encrypted: [160, 200],
+};
+const MAX_COLUMN_WIDTH = 640;
+
+export function columnWidths(field) {
+  const kind = field.encrypted ? 'encrypted' : field.multiline ? 'multiline' : field.type;
+  const [min, initial] = COLUMN_WIDTHS[kind] || COLUMN_WIDTHS.string;
+  return { min, initial };
+}
+
+function loadWidths(key) {
+  try {
+    const stored = JSON.parse(localStorage.getItem(key) || '{}');
+    return stored && typeof stored === 'object' ? stored : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveWidths(key, widths) {
+  try {
+    localStorage.setItem(key, JSON.stringify(widths));
+  } catch {
+    /* private window or full storage: the widths last until the page is left */
+  }
+}
 
 export function createLineGridController({
   lineConfig,
@@ -26,6 +64,8 @@ export function createLineGridController({
   onSearchLookup,
   appName = '',
   forms = [],
+  // Where this person's column widths are kept; null keeps them for this page only.
+  storageKey = null,
 }) {
   const refField = lineConfig?.refField || '';
   const fields = (lineConfig?.fields || [])
@@ -37,6 +77,9 @@ export function createLineGridController({
   let nextTempId = 1;
   let undoStack = [];
   let dirty = false;
+  const widths = storageKey ? loadWidths(storageKey) : {};
+  // Closes the line panel, when one is open.
+  let closePanel = null;
 
   const container = el('section', {
     className: 'card work-line-card',
@@ -171,7 +214,225 @@ export function createLineGridController({
     }
   }
 
+  function lineControl(row, field, inputId) {
+    return renderFieldControl({
+      field,
+      value: row[field.name],
+      createMode: Boolean(row._isNew || !row.id),
+      disabled: readOnly,
+      locale,
+      enums,
+      lookups,
+      inputId,
+      onChange: (nextVal) => {
+        if (field.encrypted && isEncryptedMask(nextVal)) {
+          row[field.name] = ENCRYPTED_FIELD_MASK;
+        } else {
+          row[field.name] = nextVal;
+        }
+        markDirty();
+        renderTotals();
+      },
+      onSearchLookup,
+      appName,
+      forms,
+    });
+  }
+
+  const widthOf = (field) => {
+    const { min, initial } = columnWidths(field);
+    const stored = Number(widths[field.name]);
+    return Number.isFinite(stored) && stored > 0
+      ? Math.min(MAX_COLUMN_WIDTH, Math.max(min, stored))
+      : initial;
+  };
+
+  /** A column's drag handle, which the keyboard moves too. */
+  function resizeHandle(field, col) {
+    const { min } = columnWidths(field);
+    const handle = el('span', {
+      className: 'col-resize-handle',
+      role: 'separator',
+      tabindex: '0',
+      'aria-orientation': 'vertical',
+      'aria-valuemin': min,
+      'aria-valuemax': MAX_COLUMN_WIDTH,
+      'aria-label': t('ui.work.lines.resize', { column: field.label || field.name }),
+      'data-testid': `col-resize-${lineConfig.table}-${field.name}`,
+    });
+    const apply = (width) => {
+      const next = Math.round(Math.min(MAX_COLUMN_WIDTH, Math.max(min, width)));
+      widths[field.name] = next;
+      col.style.width = `${next}px`;
+      handle.setAttribute('aria-valuenow', String(next));
+    };
+    const keep = () => {
+      if (storageKey) saveWidths(storageKey, widths);
+    };
+    const reset = () => {
+      delete widths[field.name];
+      col.style.width = `${widthOf(field)}px`;
+      handle.setAttribute('aria-valuenow', String(widthOf(field)));
+      keep();
+    };
+    handle.setAttribute('aria-valuenow', String(widthOf(field)));
+    handle.addEventListener('keydown', (e) => {
+      const step = e.shiftKey ? 24 : 8;
+      if (e.key === 'ArrowLeft') apply(widthOf(field) - step);
+      else if (e.key === 'ArrowRight') apply(widthOf(field) + step);
+      else if (e.key === 'Home') apply(min);
+      else if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        reset();
+        return;
+      } else return;
+      e.preventDefault();
+      keep();
+    });
+    handle.addEventListener('dblclick', reset);
+    handle.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      const from = e.clientX;
+      const start = handle.parentNode.getBoundingClientRect().width;
+      const move = (ev) => apply(start + ev.clientX - from);
+      const stop = () => {
+        handle.removeEventListener('pointermove', move);
+        handle.removeEventListener('pointerup', stop);
+        handle.removeEventListener('pointercancel', stop);
+        keep();
+      };
+      handle.setPointerCapture?.(e.pointerId);
+      handle.addEventListener('pointermove', move);
+      handle.addEventListener('pointerup', stop);
+      handle.addEventListener('pointercancel', stop);
+    });
+    return handle;
+  }
+
+  /** Scrolls sideways until the focused cell is clear of the two pinned columns. */
+  function keepCellClear(scroller, cell) {
+    const row = cell?.parentNode;
+    if (!row || cell === row.firstElementChild || cell === row.lastElementChild) return;
+    const left = row.firstElementChild.getBoundingClientRect().right;
+    const right = row.lastElementChild.getBoundingClientRect().left;
+    const box = cell.getBoundingClientRect();
+    if (box.left < left) scroller.scrollLeft -= left - box.left;
+    else if (box.right > right) scroller.scrollLeft += Math.min(box.right - right, box.left - left);
+  }
+
+  /** A side panel to read and edit one whole line, with the grid's own controls. */
+  function openLinePanel(rowKey) {
+    let key = rowKey;
+    let leaving = false;
+    let close = () => {};
+    const position = el('p', { className: 'muted-text', 'aria-live': 'polite', 'data-testid': 'line-panel-position' });
+    const body = el('div', { className: 'form-stack', 'data-testid': `line-panel-${lineConfig.table}` });
+    const keys = () => activeRows().map((r) => r._clientKey);
+    const prevBtn = el('button', {
+      type: 'button',
+      className: 'btn',
+      'data-testid': 'line-panel-prev',
+      text: t('ui.work.lines.previous'),
+      onClick: () => step(-1),
+    });
+    const nextBtn = el('button', {
+      type: 'button',
+      className: 'btn',
+      'data-testid': 'line-panel-next',
+      text: t('ui.work.lines.next'),
+      onClick: () => step(1),
+    });
+
+    function focusFirst() {
+      const first = body.querySelector('input:not(:disabled), select:not(:disabled), textarea:not(:disabled)');
+      if (!first) return;
+      // Focus alone should not open the lookup list over the panel.
+      if (first.getAttribute('role') === 'combobox') first.dataset.keepClosed = '1';
+      first.focus();
+    }
+
+    function fill() {
+      const all = keys();
+      const index = all.indexOf(key);
+      const row = rows.find((r) => r._clientKey === key);
+      position.textContent = t('ui.work.lines.position', { line: index + 1, total: all.length });
+      prevBtn.disabled = index <= 0;
+      nextBtn.disabled = index >= all.length - 1;
+      clearNode(body);
+      for (const f of fields) {
+        const inputId = `panel-${lineConfig.table}-${key}-${f.name}`;
+        body.appendChild(el('div', { className: 'field' }, [
+          el('label', { for: inputId, text: f.mandatory ? `${f.label || f.name} *` : (f.label || f.name) }),
+          lineControl(row, f, inputId),
+          f.helpText ? el('p', { className: 'field-hint', text: f.helpText }) : null,
+        ]));
+      }
+    }
+
+    function step(by) {
+      const all = keys();
+      const next = all[all.indexOf(key) + by];
+      if (!next) return;
+      const held = document.activeElement;
+      key = next;
+      fill();
+      // A button that is now disabled loses focus, which would leave the dialog.
+      if (!held || held.disabled || !held.isConnected) focusFirst();
+    }
+
+    fill();
+    close = openModal({
+      title: t('ui.work.lines.panelTitle'),
+      closeLabel: t('ui.common.close'),
+      cardClass: 'line-panel',
+      body: [position, body],
+      footer: [
+        prevBtn,
+        nextBtn,
+        el('button', {
+          type: 'button',
+          className: 'btn btn-primary',
+          'data-testid': 'line-panel-done',
+          text: t('ui.work.lines.done'),
+          onClick: () => close('done'),
+        }),
+      ],
+      onClose: () => {
+        closePanel = null;
+        if (leaving) return;
+        const index = keys().indexOf(key);
+        render();
+        container.querySelector?.(`[data-testid="line-open-${lineConfig.table}-${index}"]`)?.focus?.();
+      },
+    });
+    closePanel = () => {
+      leaving = true;
+      close('leave');
+    };
+    // Following a link out of the panel leaves the line.
+    body.addEventListener('click', (e) => {
+      if (e.target?.closest?.('a[data-nav="true"]')) close('navigate');
+    });
+    focusFirst();
+  }
+
+  function rowButton({ testId, label, icon, text, onClick }) {
+    return el('button', {
+      type: 'button',
+      className: 'btn btn-quiet btn-sm line-row-btn',
+      'aria-label': label,
+      title: label,
+      'data-testid': testId,
+      onClick,
+    }, [
+      el('span', { className: 'line-btn-text', text }),
+      el('span', { className: 'line-btn-icon', 'aria-hidden': 'true', text: icon }),
+    ]);
+  }
+
   function render() {
+    const scrolled = bodyHost.firstChild?.scrollLeft || 0;
     clearNode(container);
     const title = lineConfig?.label || lineTable?.label || lineConfig?.table || t('ui.work.lines.title');
     const toolbarActions = [];
@@ -204,45 +465,35 @@ export function createLineGridController({
 
     clearNode(bodyHost);
     const visible = activeRows();
+    let scroller = null;
     if (visible.length === 0) {
       bodyHost.appendChild(
         el('p', { className: 'muted-text line-empty-note', text: t('ui.work.lines.empty') }),
       );
     } else {
+      const cols = fields.map((f, i) => {
+        const col = el('col', { className: i === 0 ? 'line-col-first' : null });
+        if (col.style) col.style.width = `${widthOf(f)}px`;
+        return col;
+      });
+      const colgroup = el('colgroup', null, [
+        ...cols,
+        el('col', { className: 'line-col-fill' }),
+        el('col', { className: 'line-col-actions' }),
+      ]);
       const thead = el('thead', null, el('tr', null, [
-        ...fields.map((f) => el('th', {
-          className: f.type === 'int' || f.type === 'real' ? 'col-num' : null,
-          text: f.mandatory ? `${f.label || f.name} *` : (f.label || f.name),
-        })),
-        !readOnly ? el('th', { className: 'col-actions', text: t('ui.work.list.actions') }) : null,
+        ...fields.map((f, i) => el('th', { className: f.type === 'int' || f.type === 'real' ? 'col-num' : null }, [
+          el('span', { className: 'line-col-label', title: f.label || f.name, text: f.mandatory ? `${f.label || f.name} *` : (f.label || f.name) }),
+          resizeHandle(f, cols[i]),
+        ])),
+        el('th', { className: 'col-fill', 'aria-hidden': 'true' }),
+        el('th', { className: 'col-actions', text: t('ui.work.list.actions') }),
       ]));
 
       const tbody = el('tbody', null, visible.map((row, rowIdx) => {
-        const createMode = Boolean(row._isNew || !row.id);
         const cells = fields.map((f, colIdx) => {
           const inputId = `line-${lineConfig.table}-${row._clientKey}-${f.name}`;
-          const ctrl = renderFieldControl({
-            field: f,
-            value: row[f.name],
-            createMode,
-            disabled: readOnly,
-            locale,
-            enums,
-            lookups,
-            inputId,
-            onChange: (nextVal) => {
-              if (f.encrypted && isEncryptedMask(nextVal)) {
-                row[f.name] = ENCRYPTED_FIELD_MASK;
-              } else {
-                row[f.name] = nextVal;
-              }
-              markDirty();
-              renderTotals();
-            },
-            onSearchLookup,
-            appName,
-            forms,
-          });
+          const ctrl = lineControl(row, f, inputId);
           ctrl.addEventListener?.('keydown', (e) => {
             if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
               const targetIdx = e.key === 'ArrowDown' ? rowIdx + 1 : rowIdx - 1;
@@ -262,30 +513,34 @@ export function createLineGridController({
           return el('td', { 'data-label': f.label || f.name }, ctrl);
         });
 
-        if (!readOnly) {
-          cells.push(
-            el('td', { className: 'col-actions', 'data-label': t('ui.work.list.actions') }, [
-              el('div', { className: 'row-actions' }, [
-                el('button', {
-                  type: 'button',
-                  className: 'btn btn-quiet btn-sm',
-                  'aria-label': t('ui.work.lines.copy'),
-                  'data-testid': `line-copy-${lineConfig.table}-${rowIdx}`,
-                  text: t('ui.work.lines.copy'),
-                  onClick: () => copyRow(row),
-                }),
-                el('button', {
-                  type: 'button',
-                  className: 'btn btn-quiet btn-sm',
-                  'aria-label': t('ui.work.lines.remove'),
-                  'data-testid': `line-remove-${lineConfig.table}-${rowIdx}`,
-                  text: t('ui.work.lines.remove'),
-                  onClick: () => removeRow(row),
-                }),
-              ]),
+        cells.push(el('td', { className: 'col-fill', 'aria-hidden': 'true' }));
+        cells.push(
+          el('td', { className: 'col-actions', 'data-label': t('ui.work.list.actions') }, [
+            el('div', { className: 'row-actions' }, [
+              rowButton({
+                testId: `line-open-${lineConfig.table}-${rowIdx}`,
+                label: t('ui.work.lines.openLabel', { line: rowIdx + 1 }),
+                text: t('ui.work.lines.open'),
+                icon: '⤢',
+                onClick: () => openLinePanel(row._clientKey),
+              }),
+              readOnly ? null : rowButton({
+                testId: `line-copy-${lineConfig.table}-${rowIdx}`,
+                label: t('ui.work.lines.copy'),
+                text: t('ui.work.lines.copy'),
+                icon: '⧉',
+                onClick: () => copyRow(row),
+              }),
+              readOnly ? null : rowButton({
+                testId: `line-remove-${lineConfig.table}-${rowIdx}`,
+                label: t('ui.work.lines.remove'),
+                text: t('ui.work.lines.remove'),
+                icon: '✕',
+                onClick: () => removeRow(row),
+              }),
             ]),
-          );
-        }
+          ]),
+        );
 
         return el('tr', {
           'data-row-key': row._clientKey,
@@ -293,16 +548,23 @@ export function createLineGridController({
         }, cells);
       }));
 
-      bodyHost.appendChild(
-        el('div', { className: 'table-scroll' }, [
-          el('table', { className: 'data-table line-grid-table' }, [thead, tbody]),
-        ]),
-      );
+      scroller = el('div', { className: 'table-scroll line-grid-scroll' }, [
+        el('table', { className: 'data-table line-grid-table' }, [colgroup, thead, tbody]),
+      ]);
+      scroller.addEventListener('focusin', (e) => keepCellClear(scroller, e.target.closest?.('td')));
+      // A value cut off by its column can be read by pointing at it.
+      scroller.addEventListener('mouseover', (e) => {
+        const box = e.target;
+        if (!box?.matches?.('input:not([type="password"]):not([inputmode="decimal"]), textarea, select')) return;
+        box.title = box.tagName === 'SELECT' ? (box.selectedOptions?.[0]?.textContent || '') : box.value;
+      });
+      bodyHost.appendChild(scroller);
     }
 
     container.appendChild(bodyHost);
     renderTotals();
     container.appendChild(totalsHost);
+    if (scroller && scrolled) scroller.scrollLeft = scrolled;
   }
 
   render();
@@ -311,6 +573,8 @@ export function createLineGridController({
     element: container,
     setRows,
     toPayload,
+    // Called before the grid is dropped: its panel must not outlive it.
+    destroy: () => closePanel?.(),
     isDirty: () => dirty,
     markClean: () => { dirty = false; },
     activeCount: () => activeRows().length,

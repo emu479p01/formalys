@@ -217,8 +217,13 @@ export function mountFormPage(container, context) {
     );
   }
 
-  async function buildLineControllers() {
+  function destroyLineControllers() {
+    for (const lc of lineControllers) lc.destroy();
     lineControllers.length = 0;
+  }
+
+  async function buildLineControllers() {
+    destroyLineControllers();
     const lineConfigs = Array.isArray(form.lines) ? form.lines : [];
     for (const lc of lineConfigs) {
       const lineTable = (meta.tables || []).find((tb) => tb && tb.name === lc.table);
@@ -247,6 +252,9 @@ export function mountFormPage(container, context) {
         onSearchLookup: searchLookup,
         appName,
         forms: meta.forms || [],
+        storageKey: ['formalys:line-widths', state.user?.id ?? '', appName, formName, lc.table]
+          .map((part) => encodeURIComponent(part))
+          .join(':'),
       });
       lineControllers.push(ctrl);
     }
@@ -759,6 +767,7 @@ export function mountFormPage(container, context) {
 
   return () => {
     cancelled = true;
+    destroyLineControllers();
     clearDirty();
     if (typeof window !== 'undefined') {
       window.removeEventListener(RECORD_SAVED_EVENT, onRecordSaved);
