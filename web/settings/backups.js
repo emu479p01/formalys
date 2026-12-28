@@ -442,7 +442,7 @@ export function mountBackupsSection(container, { state, onSignedOut, endingSessi
 
       const badges = [];
       if (item.lastVerified?.ok === true) {
-        badges.push(el('span', { className: 'badge badge-success', text: t('ui.settings.backups.stateVerified') }));
+        badges.push(el('span', { className: 'status-pill', text: t('ui.settings.backups.stateVerified') }));
       } else if (item.lastVerified?.ok === false) {
         badges.push(el('span', { className: 'badge badge-danger', text: t('ui.settings.backups.stateVerifyFailed') }));
       } else {

@@ -176,12 +176,12 @@ export function mountSignInSection(container, { state, notify, refreshSetupStatu
           ]),
           el('div', { className: 'tag-list' }, [
             el('span', {
-              className: acc.enabled ? 'badge badge-success' : 'badge badge-neutral',
+              className: 'status-pill',
               'data-testid': 'signin-access-status',
               text: acc.enabled ? t('ui.common.enabled') : t('ui.common.disabled'),
             }),
             el('span', {
-              className: acc.tested && !accessDirty ? 'badge badge-info' : 'badge badge-warning',
+              className: acc.tested && !accessDirty ? 'status-pill' : 'badge badge-warning',
               'data-testid': 'signin-access-tested',
               text: acc.tested && !accessDirty
                 ? t('ui.settings.signIn.statusTested')
@@ -356,12 +356,12 @@ export function mountSignInSection(container, { state, notify, refreshSetupStatu
           ]),
           el('div', { className: 'tag-list' }, [
             el('span', {
-              className: oidc.enabled ? 'badge badge-success' : 'badge badge-neutral',
+              className: 'status-pill',
               'data-testid': 'signin-oidc-status',
               text: oidc.enabled ? t('ui.common.enabled') : t('ui.common.disabled'),
             }),
             el('span', {
-              className: oidc.tested && !oidcDirty ? 'badge badge-info' : 'badge badge-warning',
+              className: oidc.tested && !oidcDirty ? 'status-pill' : 'badge badge-warning',
               'data-testid': 'signin-oidc-tested',
               text: oidc.tested && !oidcDirty
                 ? t('ui.settings.signIn.statusTested')

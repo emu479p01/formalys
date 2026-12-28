@@ -151,7 +151,7 @@ def create_and_revoke(page, origin, server, label, name, aged=False):
 def leaving_closes_the_secret(page, origin):
     step("back button with the secret open")
     visit(page, origin, "/settings/users", "btn-new-user")
-    page.click(tid("settings-tab-view-tokens"))
+    page.click(tid("settings-nav-view-tokens"))
     page.click(tid("btn-token-create"))
     page.fill(tid("token-name"), "Leave test")
     page.check(tid(f"token-view-{VIEW}"))
@@ -169,6 +169,7 @@ def no_section(person, origin, who):
     person.goto(f"{origin}{SECTION}", wait_until="networkidle")
     person.wait_for_selector(tid("view-forbidden"))
     check(person.locator(tid("settings-tab-view-tokens")).count() == 0, f"{who}: tab shown")
+    check(person.locator(tid("settings-nav-view-tokens")).count() == 0, f"{who}: menu entry shown")
     check(person.locator(tid("btn-token-create")).count() == 0, f"{who}: create shown")
     status = api(person, "GET", TOKENS_API)["status"]
     check(status == 403, f"{who}: list answers {status}")

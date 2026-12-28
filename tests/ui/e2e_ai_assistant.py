@@ -652,7 +652,7 @@ def scenario_save_disposed(page, base_url, state):
     state["hold"].add(key)
     page.click(tid("ai-data-save"))
     wait_for(page, lambda: held(state, key), "save is held")
-    page.click(tid("settings-tab-ai"))
+    page.click(tid("settings-nav-ai"))
     page.click(tid("modal-confirm"))
     page.wait_for_selector(tid("settings-ai-view"))
     release(state, key, status=403, body={"code": "reauth_required", "error": "Sign in again"})
@@ -928,11 +928,11 @@ def run_suite():
             step("Verify Settings > AI chat visible in UAT and PROD")
             page.goto(f"{base_url}/settings/ai", wait_until="networkidle")
             page.wait_for_selector(tid("settings-ai-view"))
-            check(page.locator(tid("settings-tab-ai")).is_visible(), "AI chat tab visible in UAT")
+            check(page.locator(tid("settings-nav-ai")).is_visible(), "AI chat tab visible in UAT")
             state["env"] = "PROD"
             page.goto(f"{base_url}/settings/ai", wait_until="networkidle")
             page.wait_for_selector(tid("settings-ai-view"))
-            check(page.locator(tid("settings-tab-ai")).is_visible(), "AI chat tab visible in PROD")
+            check(page.locator(tid("settings-nav-ai")).is_visible(), "AI chat tab visible in PROD")
 
             # 7. Settings > AI data access
             step("Test Settings > AI data access screen in EN and TH")

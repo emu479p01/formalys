@@ -127,7 +127,7 @@ export function mountInstanceSection(container, { state, onSignedOut, endingSess
     const health = dbHealth(diag);
     const notChecked = Array.isArray(diag.notChecked) ? diag.notChecked : [];
     const badge = {
-      ok: ['badge badge-success', 'ui.settings.instance.healthOk'],
+      ok: ['status-pill', 'ui.settings.instance.healthOk'],
       partial: ['badge badge-warning', 'ui.settings.instance.healthPartial'],
       problem: ['badge badge-danger', 'ui.settings.instance.healthProblem'],
     }[health];
@@ -177,7 +177,7 @@ export function mountInstanceSection(container, { state, onSignedOut, endingSess
     } else {
       tablesCard.appendChild(
         el('div', { className: 'table-scroll' }, [
-          el('table', { className: 'data-table', 'data-testid': 'instance-tables' }, [
+          el('table', { className: 'data-table responsive-table', 'data-testid': 'instance-tables' }, [
             el('thead', null, el('tr', null, [
               el('th', { text: t('ui.settings.instance.tableName') }),
               el('th', { text: t('ui.settings.instance.tableRows') }),

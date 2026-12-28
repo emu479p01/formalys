@@ -2634,3 +2634,41 @@ body.has-sheet .shell-main {
     overflow: visible;
   }
 }
+
+/* ---- Settings, My account and AI tools (1.8.0) ---- */
+/* The panel lists the sections; the tab row serves a closed panel and the drawer widths. */
+@media (min-width: 900px) {
+  .shell-sidebar:not(.panel-closed):not(.panel-overlay):has(.nav-panel[data-menu=":settings"]) ~ .shell-main-wrap [data-testid="settings-tabs"] {
+    display: none;
+  }
+}
+
+/* Blocks are set apart by headings, space and a hairline, not by boxes. */
+:is([data-testid="view-settings"], [data-testid="view-my-account"], [data-testid="view-ai-tools"]) .card:not(.panel-danger) {
+  padding: 12px 0 4px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+}
+
+:is([data-testid="view-settings"], [data-testid="view-my-account"], [data-testid="view-ai-tools"]) .table-scroll {
+  border: 0;
+  border-radius: 0;
+}
+
+@media (max-width: 640px) {
+  .settings-tab { min-height: 44px; }
+
+  [data-testid="view-settings"] .responsive-table tr,
+  [data-testid="view-ai-tools"] .responsive-table tr { padding-left: 0; padding-right: 0; }
+  .responsive-table td > .status-pill { align-self: flex-start; }
+  .shell-main .data-table .btn,
+  [data-testid="view-settings"] .btn,
+  [data-testid="view-ai-tools"] .btn { min-height: 44px; }
+
+  .modal-card label.checkbox-row,
+  .modal-card label.radio-row {
+    display: flex;
+    min-height: 44px;
+  }
+}
