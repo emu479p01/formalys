@@ -95,7 +95,7 @@ export function mountInvitesSection(container, { state, notify }) {
               : expired
                 ? t('ui.settings.invites.statusExpired')
                 : t('ui.settings.invites.statusIssued');
-            const badgeClass = accepted ? 'badge badge-success' : expired ? 'badge badge-neutral' : 'badge badge-info';
+            const badgeClass = 'status-pill';
             return el('tr', null, [
               el('td', { 'data-label': t('ui.settings.invites.colEmail'), text: inv.email }),
               el('td', { 'data-label': t('ui.settings.invites.colStatus') }, [

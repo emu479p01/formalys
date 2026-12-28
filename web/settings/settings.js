@@ -82,8 +82,13 @@ export function mountSettingsView(container, context) {
 
   container.appendChild(wrapper);
   // On a phone the tabs are one row that scrolls: the open one is brought into view.
+  // The page joins the document after this call, so the row has no size yet.
   const current = tabs.querySelector?.('[aria-current="page"]');
-  if (current) tabs.scrollLeft = current.offsetLeft - (tabs.clientWidth - current.offsetWidth) / 2;
+  if (current) {
+    globalThis.requestAnimationFrame?.(() => {
+      tabs.scrollLeft = current.offsetLeft - (tabs.clientWidth - current.offsetWidth) / 2;
+    });
+  }
   const cleanup = MOUNTS[active.id](panelHost, context);
   return typeof cleanup === 'function' ? cleanup : undefined;
 }

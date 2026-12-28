@@ -102,12 +102,12 @@ function formatDateTime(raw) {
 }
 
 export function tokenStatus(tok) {
-  if (tok.revokedAt) return { key: 'ui.aiTools.statusRevoked', cls: 'badge badge-danger' };
+  if (tok.revokedAt) return { key: 'ui.aiTools.statusRevoked', cls: 'status-pill' };
   const expMs = tok.expiresAt ? toMs(tok.expiresAt) : NaN;
   if (!Number.isNaN(expMs) && expMs <= Date.now()) {
-    return { key: 'ui.aiTools.statusExpired', cls: 'badge badge-warning' };
+    return { key: 'ui.aiTools.statusExpired', cls: 'status-pill' };
   }
-  return { key: 'ui.aiTools.statusActive', cls: 'badge badge-success' };
+  return { key: 'ui.aiTools.statusActive', cls: 'status-pill' };
 }
 
 async function copyText(text, notify) {

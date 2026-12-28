@@ -13,10 +13,8 @@
   gap: 8px;
   flex-wrap: wrap;
   min-height: var(--action-bar-h);
-  padding: 6px 12px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
+  padding: 0 0 8px;
+  border-bottom: 1px solid var(--border);
 }
 
 .designer-toolbar-left {
@@ -38,20 +36,19 @@
 }
 
 .designer-tree-pane {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
+  /* Its own scroll area: it stays while the editor scrolls in the main area. */
+  position: sticky;
+  top: 0;
+  border-right: 1px solid var(--border);
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  max-height: calc(100vh - 180px);
-  max-height: calc(100dvh - 180px);
+  max-height: calc(100vh - 184px);
+  max-height: calc(100dvh - 184px);
 }
 
 .tree-search-wrap {
-  padding: 10px;
-  border-bottom: 1px solid var(--border);
-  background: var(--surface-subtle);
+  padding: 0 10px 8px 0;
 }
 
 .designer-tree-search {
@@ -61,8 +58,10 @@
 }
 
 .tree-scroll {
+  min-height: 0;
   overflow-y: auto;
-  padding: 8px;
+  overscroll-behavior: contain;
+  padding: 0 8px 8px 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1063,8 +1062,8 @@
   margin: 6px 0 0;
   padding: 10px;
   border-radius: var(--radius-sm);
-  background: #0f172a;
-  color: #f8fafc;
+  background: var(--text);
+  color: var(--surface);
   font-family: var(--font-mono);
   font-size: 11px;
   max-height: 220px;
@@ -1081,12 +1080,18 @@
 
   .form-live-preview {
     position: static;
+    max-height: none;
   }
 }
 
 @media (max-width: 900px) {
   .designer-split {
     grid-template-columns: 1fr;
+  }
+
+  .designer-tree-pane {
+    position: static;
+    border-right: 0;
   }
 
   .designer-mobile-bar {
@@ -1128,7 +1133,7 @@
   }
 
   .designer-toolbar {
-    padding: 8px 10px;
+    padding: 0 0 8px;
     gap: 6px;
   }
 
@@ -1147,9 +1152,9 @@
   }
 
   .designer-toolbar .btn-sm {
-    padding: 5px 8px;
-    font-size: 12px;
-    min-height: 30px;
+    padding: 5px 10px;
+    font-size: 13px;
+    min-height: 44px;
   }
 
   .designer-content-pane {
@@ -1196,8 +1201,8 @@
 }
 
 .ordered-field-row.is-unknown {
-  border-color: var(--warning-border, #f59e0b);
-  background: var(--warning-soft, #fffbeb);
+  border-color: var(--warning-border);
+  background: var(--warning-soft);
 }
 
 .ordered-field-label {
@@ -1242,7 +1247,7 @@
 }
 
 .data-table tr.is-selected {
-  background: var(--surface-hover, rgba(59, 130, 246, 0.08));
+  background: var(--row-selected);
 }
 
 .btn-wrap {
@@ -1270,12 +1275,13 @@
   box-shadow: var(--shadow-sm);
   display: flex;
   flex-direction: column;
-  height: calc(100vh - 150px);
+  height: calc(100vh - 196px);
+  height: calc(100dvh - 196px);
   max-height: 820px;
-  min-height: 460px;
+  min-height: 420px;
   overflow: hidden;
   position: sticky;
-  top: 8px;
+  top: 0;
 }
 
 .ai-chat-header {
@@ -1651,5 +1657,87 @@
   .ai-chat-panel * {
     transition: none !important;
     animation: none !important;
+  }
+}
+
+/* 1.8.0: headings and space instead of boxes inside boxes. */
+.designer-content-pane .card {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+}
+
+.designer-content-pane .card + .card {
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.designer-field-list {
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+}
+
+.designer-field-panel {
+  border: 0;
+  border-left: 1px solid var(--border);
+  border-radius: 0;
+}
+
+.editor-row-card,
+.add-group-card,
+.access-summary-card {
+  border-color: transparent;
+}
+
+.btn.is-current {
+  background: var(--primary-soft);
+  border-color: var(--border-strong);
+  font-weight: 600;
+}
+
+/* Review and save stays in reach; the inspectors have their own scroll below it. */
+.designer-content-pane [data-testid="editor-action-bar"] {
+  position: sticky;
+  top: -12px;
+  z-index: var(--z-action-bar);
+  background: var(--surface);
+}
+
+.form-live-preview {
+  top: 44px;
+  max-height: calc(100dvh - 180px);
+  overflow-y: auto;
+}
+
+@container (min-width: 621px) {
+  .designer-field-panel {
+    position: sticky;
+    top: 44px;
+    max-height: calc(100dvh - 180px);
+    overflow-y: auto;
+  }
+}
+
+@media (max-width: 640px) {
+  .tree-link,
+  .tree-artifact-link {
+    min-height: 44px;
+  }
+
+  .tree-row-actions .btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+@media print {
+  .designer-tree-pane,
+  .designer-field-panel,
+  .form-live-preview,
+  .designer-content-pane [data-testid="editor-action-bar"] {
+    position: static;
+    max-height: none;
+    overflow: visible;
   }
 }
