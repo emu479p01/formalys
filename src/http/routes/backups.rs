@@ -106,6 +106,19 @@ pub(super) async fn hold_for_restore(
     Ok(gate)
 }
 
+/// For work that must not meet a backup, a delete or a restore: the gate, refused
+/// while any of them runs.
+pub(super) async fn hold_idle(
+    state: &AppState,
+    account_id: i64,
+) -> ApiResult<tokio::sync::MutexGuard<'static, ()>> {
+    let gate = no_restore(state, account_id).await?;
+    if with_slot(state, |slot| slot.busy()) {
+        return Err(busy());
+    }
+    Ok(gate)
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

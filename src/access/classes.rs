@@ -179,6 +179,8 @@ const ROUTES: &[RouteDecl] = &[
         AccessClass::AppDesign,
     ),
     built("GET", "/api/system/apps-models", AccessClass::Owner),
+    built("DELETE", "/api/system/apps/{app}", AccessClass::Owner),
+    built("GET", "/api/system/apps/{app}/removal", AccessClass::Owner),
     built("PUT", "/api/system/licenses/customer", AccessClass::Owner),
     built("POST", "/api/system/licenses/vendors", AccessClass::Owner),
     built("POST", "/api/system/licenses/import", AccessClass::Owner),
