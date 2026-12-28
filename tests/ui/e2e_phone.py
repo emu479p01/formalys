@@ -412,6 +412,154 @@ def check_states_and_thai(page, origin, width, ids):
     api_json(page, "PATCH", "/api/me/locale", {"locale": "en"})
 
 
+def body_locks(page):
+    return page.evaluate("['has-drawer', 'has-sheet'].filter((c) => document.body.classList.contains(c))")
+
+
+def check_drawer_keeps_edits(page, origin, width, ids):
+    """Every way of closing the drawer closes it in place: what was typed stays."""
+    size = page.viewport_size
+    page.on("dialog", lambda d: d.accept())
+    for window in (size, {"width": 844, "height": size["width"]}):
+        page.set_viewport_size(window)
+        page.goto(f"{origin}/app/shop/form/SHOP_CustomerForm/{ids['C-0001']}")
+        name = page.get_by_test_id("field-input-name")
+        name.wait_for(timeout=10000)
+        name.fill("Typed and not saved")
+        toggle = page.get_by_test_id("nav-toggle")
+        toggle.tap()
+        page.keyboard.press("Escape")
+        assert name.input_value() == "Typed and not saved", ("escape", window)
+        assert focused(page) == "nav-toggle", focused(page)
+        assert toggle.get_attribute("aria-expanded") == "false" and not body_locks(page)
+        toggle.tap()
+        page.locator(".drawer-backdrop").tap(position={"x": window["width"] - 10, "y": 300})
+        assert name.input_value() == "Typed and not saved", ("backdrop", window)
+        if window == size:
+            toggle.tap()
+            page.get_by_test_id("nav-close").tap()
+            assert name.input_value() == "Typed and not saved", ("close", window)
+    page.set_viewport_size(size)
+
+
+def check_locks_end(page, origin, width, ids):
+    """No scroll lock is left behind by a drawer link or by a change of width."""
+    page.goto(f"{origin}/app/shop/form/SHOP_CustomerForm")
+    page.get_by_test_id(f"list-row-{ids['C-0001']}").wait_for()
+    page.get_by_test_id("nav-toggle").tap()
+    page.get_by_test_id("shell-sidebar").get_by_text("Sales orders").tap()
+    page.locator(".phone-list > li").first.wait_for()
+    assert page.url.endswith("/SHOP_OrderForm") and not body_locks(page), body_locks(page)
+    size = page.viewport_size
+    page.get_by_test_id("nav-toggle").tap()
+    assert body_locks(page) == ["has-drawer"]
+    page.set_viewport_size({"width": 844, "height": size["width"]})
+    expect(page.locator("body")).not_to_have_class(re.compile("has-drawer"))
+    assert page.get_by_test_id("nav-close").count() == 0
+    page.set_viewport_size(size)
+    page.get_by_test_id("nav-close").wait_for()
+    assert body_locks(page) == ["has-drawer"]
+
+
+def check_sheets_end_with_their_page(page, origin, width, order_id):
+    """A sheet does not outlive the field or page it belongs to."""
+    url = f"{origin}/app/shop/form/SHOP_OrderForm/{order_id}"
+    sheet = page.locator(".modal-card.sheet-lookup")
+
+    def ended():
+        sheet.wait_for(state="detached", timeout=5000)
+        assert page.locator(".modal-card").count() == 0 and not body_locks(page), body_locks(page)
+
+    # The form is taken out from under the open sheet, as a rebuild of it does.
+    page.goto(url)
+    page.get_by_test_id("field-input-customer").tap()
+    sheet.get_by_role("option").first.wait_for()
+    page.get_by_test_id("view-work-form").evaluate("e => e.remove()")
+    ended()
+
+    # The session ends while the sheet is open.
+    page.goto(url)
+    page.get_by_test_id("field-input-customer").wait_for()
+    pattern = "**/api/data/SHOP_Customer?*lookup=1*"
+    page.route(pattern, lambda route: route.fulfill(
+        status=401, content_type="application/json", body='{"error":"Sign in again."}'))
+    page.get_by_test_id("field-input-customer").tap()
+    page.wait_for_url("**/expired")
+    ended()
+    page.unroute(pattern)
+
+
+def check_late_answers(page, origin, width, ids):
+    """Only the latest list request shows, and a page that was left does not come back."""
+    url = f"{origin}/app/shop/form/SHOP_CustomerForm"
+    page.goto(url)
+    page.get_by_test_id(f"list-row-{ids['C-0001']}").wait_for()
+    held = []
+    pattern = "**/api/data/SHOP_Customer?*"
+    page.route(pattern, lambda route: held.append(route))
+    search = page.get_by_test_id("list-search-input")
+    for code in ("C-0001", "C-0002"):
+        search.fill(code)
+        search.press("Enter")
+        page.wait_for_timeout(200)
+    held[1].continue_()
+    page.get_by_test_id(f"list-row-{ids['C-0002']}").wait_for()
+    held[0].continue_()
+    page.wait_for_timeout(500)
+    expect(page.locator(".phone-list > li")).to_have_count(1)
+    assert page.get_by_test_id(f"list-row-{ids['C-0002']}").is_visible()
+    page.unroute(pattern)
+
+    # Another page is opened while the metadata of the first load is still on its way.
+    held.clear()
+    page.route("**/api/metadata", lambda route: held.append(route))
+    page.goto(f"{url}/{ids['C-0001']}")
+    for _ in range(100):
+        if held:
+            break
+        page.wait_for_timeout(100)
+    page.evaluate("""() => {
+        history.pushState({}, '', '/app/shop/form/SHOP_CustomerForm');
+        dispatchEvent(new PopStateEvent('popstate'));
+    }""")
+    page.wait_for_timeout(200)
+    held[0].continue_()
+    page.get_by_test_id("view-work-list").wait_for(timeout=5000)
+    page.wait_for_timeout(500)
+    assert page.get_by_test_id("view-work-form").count() == 0
+    assert page.title().startswith("Customers |"), page.title()
+    page.unroute("**/api/metadata")
+
+
+def check_phone_sort_and_conditions(page, origin, width, ids):
+    page.goto(f"{origin}/app/shop/form/SHOP_CustomerForm")
+    first = page.locator(".phone-list > li").first
+    first.wait_for()
+    toggle = page.get_by_test_id("list-filter-toggle")
+    toggle.tap()
+    page.get_by_test_id("list-sort-field").select_option("credit", timeout=5000)
+    page.get_by_test_id("list-sort-dir").select_option("desc")
+    page.get_by_test_id("list-apply-filter").tap()
+    expect(first).to_have_attribute("data-testid", f"list-row-{ids['C-0002']}")
+    # The sheet shows the sort in use.
+    toggle.tap()
+    assert page.get_by_test_id("list-sort-field").input_value() == "credit"
+    assert page.get_by_test_id("list-sort-dir").input_value() == "desc"
+    shot(page, f"list-sort-{width}")
+    page.keyboard.press("Escape")
+
+    # The same field and operator again replaces the earlier condition.
+    for value in ("Northwind", "Harbor"):
+        toggle.tap()
+        page.get_by_test_id("list-filter-field").select_option("name")
+        page.get_by_test_id("list-filter-value").fill(value)
+        page.get_by_test_id("list-apply-filter").tap()
+        expect(page.locator(".phone-list > li")).to_have_count(1)
+    chips = page.locator(".filter-chip")
+    expect(chips).to_have_count(1)
+    assert "Harbor" in chips.inner_text()
+
+
 def check_report_and_assistant(page, origin, width):
     page.goto(f"{origin}/report/SHOP_CustomerReport")
     page.get_by_test_id("report-launch-btn").wait_for()
@@ -450,6 +598,12 @@ def main():
                 check_drawer_and_width(page, origin, label, ids)
                 check_states_and_thai(page, origin, label, ids)
                 check_report_and_assistant(page, origin, label)
+                check_drawer_keeps_edits(page, origin, label, ids)
+                check_locks_end(page, origin, label, ids)
+                check_late_answers(page, origin, label, ids)
+                check_phone_sort_and_conditions(page, origin, label, ids)
+                # Last: it ends the page's session.
+                check_sheets_end_with_their_page(page, origin, label, order_id)
                 print(f"  PASS {name} {width}")
                 context.close()
             browser.close()
