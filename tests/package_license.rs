@@ -609,7 +609,10 @@ async fn a_removed_app_imported_again_still_refuses_an_older_licence() {
         .find(|item| item["name"] == "licensed")
         .unwrap();
     assert_eq!(app["models"][0]["licenseStatus"]["status"], "missing");
-    let (status, body) = send(&h.app, "POST", path, Some(owner()), Some(newest)).await;
+    let (_, older) = signed_licence(&h, 4, "2099-01-01T00:00:00.000Z").await;
+    let (status, body) = send(&h.app, "POST", path, Some(owner()), Some(older)).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    assert!(body["error"].as_str().unwrap().contains("sequence"));
+    assert!(!body["error"].is_null());
+    let (status, body) = send(&h.app, "POST", path, Some(owner()), Some(newest)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 }

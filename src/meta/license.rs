@@ -441,8 +441,9 @@ fn install_inner(
         )
         .optional()
         .map_err(|_| LicenseError::new("Licence store is unavailable"))?;
-    if let Some((old_sequence, _)) = &old
-        && sequence <= *old_sequence
+    // After the app was removed, the licence it had may be installed again, not an older one.
+    if let Some((old_sequence, json)) = &old
+        && (sequence < *old_sequence || (sequence == *old_sequence && !json.is_empty()))
     {
         return Err(LicenseError::new("License renewal sequence must increase"));
     }
