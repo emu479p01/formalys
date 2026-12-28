@@ -17,6 +17,7 @@ import { mountBackupsSection } from './backups.js';
 import { mountUpdatesSection } from './updates.js';
 import { mountAiSettingsSection } from './ai.js';
 import { mountAiDataSection } from './aiData.js';
+import { mountViewTokensSection } from './viewTokens.js';
 import { mountMyAccountView } from './account.js';
 import { mountAiToolsView } from './aiTools.js';
 
@@ -29,6 +30,7 @@ const ALL_SECTIONS = [
   { id: 'data', href: '/settings/data', labelKey: 'ui.settings.tabData', mount: mountDataSection, masterAdminOnly: true },
   { id: 'applications', href: '/settings/applications', labelKey: 'ui.settings.tabApplications', mount: mountApplicationsSection },
   { id: 'instance', href: '/settings/instance', labelKey: 'ui.settings.tabInstance', mount: mountInstanceSection },
+  { id: 'view-tokens', href: '/settings/view-tokens', labelKey: 'ui.settings.tabViewTokens', mount: mountViewTokensSection, masterAdminOnly: true },
   { id: 'backups', href: '/settings/backups', labelKey: 'ui.settings.tabBackups', mount: mountBackupsSection, masterAdminOnly: true },
   { id: 'updates', href: '/settings/updates', labelKey: 'ui.settings.tabUpdates', mount: mountUpdatesSection },
   { id: 'ai', href: '/settings/ai', labelKey: 'ui.settings.tabAi', mount: mountAiSettingsSection, masterAdminOnly: true },

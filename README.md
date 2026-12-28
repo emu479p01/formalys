@@ -108,7 +108,7 @@ These are ideas to build, not ready-made templates.
 
 ### Is Formalys free to use?
 
-Yes. Formalys is open source under the [MIT License](LICENSE), which allows commercial use. If you connect an AI provider, that provider may charge you.
+Yes. Formalys is open source under the [MIT License](LICENSE), which allows commercial use. The included Inter and IBM Plex Sans Thai fonts use the [SIL Open Font License](web/assets/fonts/SOURCES.txt). If you connect an AI provider, that provider may charge you.
 
 ### Do I need to know how to code?
 
