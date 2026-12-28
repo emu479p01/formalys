@@ -22,6 +22,14 @@ function errorText(err) {
   return err instanceof ApiError ? err.message : String(err);
 }
 
+/** Why the last step was refused. Nothing was removed in either of the two named cases. */
+function refusalLines({ code, message }) {
+  if (code === 'backup_required') return [t('ui.settings.apps.removal.backupRequired')];
+  // The server joins the blockers with "; ".
+  if (code === 'blocked') return [t('ui.settings.apps.removal.blocked'), ...String(message).split('; ')];
+  return [message];
+}
+
 /**
  * Makes a backup, follows it, and only then asks for the removal with that backup's name.
  * Resolves to how it ended: `backupFailed` and `refused` removed nothing, `removed` is the
@@ -76,7 +84,7 @@ export async function runAppRemoval({
     return { kind: 'removed', backup: name, tables: res.tables || [] };
   } catch (err) {
     if (err instanceof ApiError && REFUSED_STATUS.includes(err.status)) {
-      return { kind: 'refused', message: err.message, backup: name };
+      return { kind: 'refused', code: err.code, message: err.message, backup: name };
     }
     return { kind: 'unknown', backup: name };
   }
@@ -141,7 +149,7 @@ export function mountApplicationsSection(container, {
       type = 'error';
       lines = [
         t(`ui.settings.apps.removal.${outcome.kind}`, { app: label }),
-        outcome.message,
+        ...refusalLines(outcome),
         outcome.backup ? t('ui.settings.apps.removal.backupName', { name: outcome.backup }) : '',
       ];
     }
