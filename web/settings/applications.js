@@ -271,6 +271,25 @@ export function mountApplicationsSection(container, {
             ]),
           ])
         : el('p', { className: 'muted-text', text: t('ui.settings.apps.removal.noTables') }));
+      const fields = Array.isArray(info?.fields) ? info.fields : [];
+      if (fields.length) {
+        bodyHost.appendChild(el('div', { 'data-testid': 'app-removal-fields' }, [
+          el('p', { className: 'card-desc', text: t('ui.settings.apps.removal.fields') }),
+          el('ul', null, fields.map((f) => el('li', null, [
+            el('span', { className: 'mono', text: `${f.table}.${f.field}` }),
+            ` · ${t('ui.settings.apps.removal.fieldRecords', { n: f.records ?? 0 })}`,
+          ]))),
+        ]));
+      }
+      const code = Array.isArray(info?.code) ? info.code : [];
+      if (code.length) {
+        bodyHost.appendChild(el('div', {
+          className: 'banner banner-warning', 'data-testid': 'app-removal-code',
+        }, el('div', { className: 'banner-body' }, [
+          el('strong', { text: t('ui.settings.apps.removal.code') }),
+          el('ul', null, code.map((c) => el('li', { className: 'mono', text: `${c.app}: ${c.kind} ${c.name}` }))),
+        ])));
+      }
       if (blockers.length) {
         bodyHost.appendChild(el('div', {
           className: 'banner banner-error', role: 'alert', 'data-testid': 'app-removal-blockers',

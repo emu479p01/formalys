@@ -785,3 +785,10 @@
     padding: 4px 6px;
   }
 }
+
+/* No room beside the brand on a narrow phone; the same page is under System Settings. */
+@media (max-width: 520px) {
+  .header-assistant-link {
+    display: none;
+  }
+}

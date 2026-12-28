@@ -6,7 +6,7 @@ use super::appdata::{self, safe_ident};
 use super::exchange::entity_def;
 use super::record::DataError;
 use super::{archive, files, orphans};
-use crate::meta::Registry;
+use crate::meta::{Registry, is_executable_kind};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -21,11 +21,26 @@ pub struct Plan {
     pub attachments: i64,
     pub accounts: i64,
     pub blockers: Vec<String>,
-    /// Columns the app added to tables of other apps, by table and column.
-    columns: Vec<(String, String)>,
+    /// Columns the app added to tables of other apps, which go with it.
+    pub fields: Vec<ExtensionField>,
+    /// Code of other apps that names a table of the app. A warning, not a blocker.
+    pub code: Vec<CodeMention>,
     entities: Vec<String>,
     views: Vec<String>,
     menus: Vec<String>,
+}
+
+pub struct ExtensionField {
+    pub table: String,
+    pub field: String,
+    /// Rows that have a value in it.
+    pub records: i64,
+}
+
+pub struct CodeMention {
+    pub app: String,
+    pub kind: String,
+    pub name: String,
 }
 
 /// What was deleted, and the files to delete once the transaction has committed.
@@ -81,7 +96,7 @@ fn extension_columns(
     before: &[Value],
     after: &Registry,
     app: &str,
-) -> rusqlite::Result<Vec<(String, String)>> {
+) -> rusqlite::Result<Vec<ExtensionField>> {
     let mut out = Vec::new();
     for artifact in before
         .iter()
@@ -106,11 +121,58 @@ fn extension_columns(
                 |row| row.get(0),
             )?;
             if orphans::is_plain_ident(name) && !still_described && present > 0 {
-                out.push((table.to_string(), name.to_string()));
+                let records = db.query_row(
+                    &format!("SELECT count(*) FROM \"{table}\" WHERE \"{name}\" IS NOT NULL"),
+                    [],
+                    |row| row.get(0),
+                )?;
+                out.push(ExtensionField {
+                    table: table.to_string(),
+                    field: name.to_string(),
+                    records,
+                });
             }
         }
     }
     Ok(out)
+}
+
+/// Whether any string in `value` has one of `names` as a whole word, without case,
+/// as SQL reads a table name.
+fn mentions(value: &Value, names: &[&str]) -> bool {
+    match value {
+        Value::String(text) => text
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .any(|word| names.iter().any(|name| word.eq_ignore_ascii_case(name))),
+        Value::Array(items) => items.iter().any(|item| mentions(item, names)),
+        Value::Object(map) => map.values().any(|item| mentions(item, names)),
+        _ => false,
+    }
+}
+
+/// Scripts, functions and reports that stay and name one of the tables. Their text
+/// is not checked against the metadata, so they would fail only when they run.
+fn code_mentions(after: &[Value], tables: &[(String, i64)]) -> Vec<CodeMention> {
+    let names: Vec<&str> = tables.iter().map(|(name, _)| name.as_str()).collect();
+    after
+        .iter()
+        .filter(|item| {
+            let kind = text(item, "kind");
+            let read = if is_executable_kind(kind) {
+                item.get("code")
+            } else if kind == "report" {
+                Some(*item)
+            } else {
+                None
+            };
+            read.is_some_and(|value| mentions(value, &names))
+        })
+        .map(|item| CodeMention {
+            app: text(item, "app").into(),
+            kind: text(item, "kind").into(),
+            name: text(item, "name").into(),
+        })
+        .collect()
 }
 
 fn entity_tables(registry: &Registry, entity: &str) -> Vec<String> {
@@ -180,7 +242,7 @@ pub fn plan(
         tables.push((table, records));
     }
 
-    let columns = extension_columns(db, before, after_registry, app).map_err(failed)?;
+    let fields = extension_columns(db, before, after_registry, app).map_err(failed)?;
     for reference in appdata::delete_blockers(db, registry, app)? {
         blockers.push(format!("Records of another app refer to it: {reference}"));
     }
@@ -228,13 +290,14 @@ pub fn plan(
         .map_err(failed)?;
 
     Ok(Plan {
+        code: code_mentions(after, &tables),
         app: app.to_string(),
         label,
         tables,
         attachments,
         accounts,
         blockers,
-        columns,
+        fields,
         entities: owned_entities,
         views: gone(before, after, "view"),
         menus: gone(before, after, "menu"),
@@ -357,7 +420,12 @@ pub fn purge(
         db.execute_batch(&sql)?;
     }
 
-    for (table, column) in &plan.columns {
+    for ExtensionField {
+        table,
+        field: column,
+        ..
+    } in &plan.fields
+    {
         let (Ok(table), Ok(column)) = (safe_ident(table), safe_ident(column)) else {
             return Err(rusqlite::Error::InvalidParameterName(column.clone()));
         };
@@ -381,7 +449,9 @@ pub fn purge(
 
     db.execute("DELETE FROM FW_RecordDraft WHERE app=?1", [app])?;
     db.execute("DELETE FROM FW_SavedFilter WHERE app=?1", [app])?;
-    db.execute("DELETE FROM FW_ModelLicense WHERE app=?1", [app])?;
+    // The licence goes; its sequence stays, so an older one is still refused when
+    // the app is imported again.
+    db.execute("UPDATE FW_ModelLicense SET json='' WHERE app=?1", [app])?;
     db.execute(
         "DELETE FROM FW_DataPreview WHERE kind='app-data' AND scope=?1",
         [app],

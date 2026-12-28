@@ -1481,6 +1481,8 @@ fn revoke_master_admin(tx: &rusqlite::Connection, id: i64) -> ApiResult<Option<A
         "UPDATE FW_AiToken SET revoked_at=unixepoch() WHERE account_id=? AND revoked_at IS NULL",
         "UPDATE FW_ViewToken SET revokedAt=unixepoch() WHERE account_id=? AND revokedAt IS NULL",
         "DELETE FROM FW_Invite WHERE created_by=? AND accepted_at IS NULL",
+        "DELETE FROM FW_SsoLinkAllow WHERE used_at IS NULL AND account_id IN
+             (SELECT account_id FROM FW_SsoLinkAllowBy WHERE created_by=?)",
     ] {
         tx.execute(statement, [id])?;
     }
@@ -2476,6 +2478,11 @@ async fn allow_sso_link(
                 "INSERT INTO FW_SsoLinkAllow(account_id, expected_email, expires_at, used_at) VALUES(?,?,?,NULL)
                  ON CONFLICT(account_id) DO UPDATE SET expected_email=excluded.expected_email, expires_at=excluded.expires_at, used_at=NULL",
                 params![id, email, crypto::now() + crypto::LINK_ALLOW_SECS],
+            )?;
+            db.execute(
+                "INSERT INTO FW_SsoLinkAllowBy(account_id, created_by) VALUES(?,?)
+                 ON CONFLICT(account_id) DO UPDATE SET created_by=excluded.created_by",
+                params![id, owner_id],
             )?;
             store::audit(&db, Some(owner_id), "sso.link.allow", "success", Some(source.as_str()));
             db.commit()?;

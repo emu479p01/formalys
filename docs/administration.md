@@ -55,7 +55,7 @@ Use **Settings → Applications → Remove…**. It works in DEV, UAT and PROD, 
 1. Check the list of tables, records, files and people with access.
 2. If another application depends on this one, the page names it and stops. Change or remove that application first.
 3. Type the application name and confirm with your password.
-4. Formalys makes and checks a backup, and then removes the application. If the backup fails, nothing is removed.
+4. Formalys makes and checks a backup, and then removes the application. If the backup fails, nothing is removed. The backup must be at most 15 minutes old when the removal starts.
 
 **What goes:** the application and its tables, records, history, files, archived documents, access, menus and AI settings. Fields it added to tables of other applications go too, with their values. The audit log stays.
 
