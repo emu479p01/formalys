@@ -441,7 +441,7 @@ def check_drawer_keeps_edits(page, origin, width, ids):
             assert name.input_value() == "Typed and not saved", ("close", window)
             # Marking a favourite draws the menu again, not the page.
             toggle.tap()
-            star = page.get_by_test_id("shell-sidebar").locator("button[aria-pressed]").first
+            star = page.get_by_test_id("shell-sidebar").locator(".nav-fav-btn").first  # the rail buttons are pressed buttons too
             before = star.get_attribute("aria-pressed")
             star.tap()
             expect(star).not_to_have_attribute("aria-pressed", before)
@@ -462,9 +462,10 @@ def check_locks_end(page, origin, width, ids):
     size = page.viewport_size
     page.get_by_test_id("nav-toggle").tap()
     assert body_locks(page) == ["has-drawer"]
-    page.set_viewport_size({"width": 844, "height": size["width"]})
+    # The drawer stays up to 899px (1.8.0); from 900px the rail and panel take its place.
+    page.set_viewport_size({"width": 1000, "height": size["width"]})
     expect(page.locator("body")).not_to_have_class(re.compile("has-drawer"))
-    assert page.get_by_test_id("nav-close").count() == 0
+    assert page.get_by_test_id("nav-close").is_hidden()
     page.set_viewport_size(size)
     page.get_by_test_id("nav-close").wait_for()
     assert body_locks(page) == ["has-drawer"]

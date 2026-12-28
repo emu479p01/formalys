@@ -5,7 +5,10 @@
  */
 
 import { api, ApiError, setUnauthorizedHandler } from './api.js';
-import { el, clearNode, renderBanner, confirmDialog, announce, isPhone, onPhoneChange } from './dom.js';
+import {
+  el, clearNode, renderBanner, confirmDialog, announce, mainScroller, holdScroll,
+  DRAWER_QUERY, WIDE_QUERY, matchesMedia, onMediaChange,
+} from './dom.js';
 import { t, setLocale, clearServerMessages, normalizeLocaleTag, getLocale } from './i18n.js';
 import { createAppState, accountIdentityKey } from './state.js';
 import { createRouter, safeInternalRedirect } from './router.js';
@@ -19,6 +22,8 @@ import {
   canAccessSettingsSection,
   canViewDesigner,
   canAccessAiTools,
+  panelPreference,
+  svgIcon,
 } from './nav.js';
 import { renderSetupView } from '../auth/setup.js';
 import { renderLoginView } from '../auth/login.js';
@@ -195,10 +200,13 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
   let metaLoadGen = 0;
   let navPrefGen = 0;
   let mountGen = 0;
-  // Puts the drawer of the page on screen in step with the state, without rendering the page.
+  // Puts the navigation of the page on screen in step with the state, without rendering the page.
   let syncDrawer = () => {};
-  // Draws the menu of the page on screen again, without rendering the page.
-  let redrawSidebar = () => {};
+  // Keys and outside clicks that close the menu panel where it lies over the page.
+  let navEvent = () => {};
+  let shownPath = null;
+  let panelRefresh = null;
+  let stopHold = () => {};
   let identityCheckGen = 0;
   let recheckInFlight = false;
 
@@ -232,7 +240,9 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
     activeCleanup = null;
     activeAreaHandler = null;
     syncDrawer = () => {};
-    redrawSidebar = () => {};
+    navEvent = () => {};
+    panelRefresh = null;
+    stopHold();
     // The next page may have no drawer to release the lock.
     document.body.classList.remove('has-drawer');
   }
@@ -503,7 +513,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
     );
   }
 
-  async function renderRoute(route) {
+  async function renderRoute(route, options = {}) {
     // Before anything loads: the title of the page being left must not stay.
     titles.open(route);
 
@@ -584,11 +594,23 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
     }
 
     if (!state.user) return;
-    renderAuthenticatedShell(route);
+    renderAuthenticatedShell(route, options);
   }
 
-  function renderAuthenticatedShell(route) {
+  function renderAuthenticatedShell(route, { restoreScroll } = {}) {
     if (!state.user) return;
+    // Read before anything goes: a redraw of the same page stays where it was, as does the
+    // menu while the person stays in one app.
+    const oldMain = rootElement.querySelector('.shell-main');
+    const samePage = Boolean(oldMain) && shownPath === route.fullPath;
+    const scrollTarget = restoreScroll ?? (samePage ? oldMain.scrollTop : 0);
+    const oldPanel = rootElement.querySelector('.nav-panel');
+    const menuPlace = oldPanel && {
+      menu: oldPanel.getAttribute('data-menu'),
+      top: oldPanel.querySelector('.nav-panel-scroll').scrollTop,
+      rail: rootElement.querySelector('.rail-apps')?.scrollTop ?? 0,
+    };
+    shownPath = route.fullPath;
     unmountActive();
     clearNode(rootElement);
     const setTitle = titles.open(route);
@@ -616,47 +638,146 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
         )
         .then(async () => {
           await loadNavigationPreferences();
-          // Rendering the page again would drop what is typed and not saved.
-          if (state.scoped.hasDirty()) redrawSidebar();
-          else renderCurrent();
+          // Only the menu is drawn again: the page keeps its focus, scroll and typed input.
+          if (panelRefresh) panelRefresh();
         })
         .catch(() => {});
     };
 
+    // What the person looks at in the menu without going anywhere.
+    const navView = { app: null, query: '' };
+    let overlayOpen = false;
+    const pref = panelPreference(state.user.id);
+    const drawerMode = () => matchesMedia(DRAWER_QUERY);
+    // The Designer has a tree of its own: there the panel only lies over the page.
+    const isDocked = () => !drawerMode() && route.area !== 'designer' && (pref.get() ?? matchesMedia(WIDE_QUERY));
+    const find = (selector) => rootElement.querySelector(selector);
+
     const syncDrawerAndSidebar = () => {
-      const sidebarEl = rootElement.querySelector('.shell-sidebar');
-      const bodyEl = rootElement.querySelector('.shell-body');
-      const toggleEl = rootElement.querySelector('[data-testid="nav-toggle"]');
-      const isMobile = window.innerWidth <= 900;
-      if (sidebarEl) {
-        sidebarEl.classList.toggle('drawer-open', Boolean(state.mobileDrawerOpen));
-        sidebarEl.classList.toggle('collapsed', Boolean(state.sidebarCollapsed));
+      const sidebarEl = find('.shell-sidebar');
+      if (!sidebarEl) return;
+      const toggleEl = find('[data-testid="nav-toggle"]');
+      const panelToggle = find('[data-testid="panel-toggle"]');
+      const bodyEl = find('.shell-body');
+      const drawer = drawerMode();
+      const drawerOpen = drawer && Boolean(state.mobileDrawerOpen);
+      const docked = isDocked();
+      if (drawer || docked) overlayOpen = false;
+      sidebarEl.classList.toggle('drawer-open', drawerOpen);
+      sidebarEl.classList.toggle('panel-closed', !drawer && !docked && !overlayOpen);
+      sidebarEl.classList.toggle('panel-overlay', overlayOpen);
+      toggleEl?.setAttribute('aria-expanded', String(drawerOpen));
+      panelToggle?.setAttribute('aria-expanded', String(docked || overlayOpen));
+      document.body.classList.toggle('has-drawer', drawerOpen);
+
+      const existingBackdrop = bodyEl?.querySelector('.drawer-backdrop');
+      if (drawerOpen && !existingBackdrop) {
+        bodyEl.insertBefore(el('div', {
+          className: 'drawer-backdrop',
+          'aria-hidden': 'true',
+          onClick: closeDrawer,
+        }), sidebarEl);
+        if (!sidebarEl.contains(document.activeElement)) find('[data-testid="nav-close"]')?.focus();
+      } else if (!drawerOpen && existingBackdrop) {
+        const held = sidebarEl.contains(document.activeElement);
+        existingBackdrop.remove();
+        if (held && drawer) toggleEl?.focus();
       }
-      if (toggleEl) {
-        toggleEl.setAttribute('aria-expanded', String(isMobile ? Boolean(state.mobileDrawerOpen) : !state.sidebarCollapsed));
+    };
+
+    const closeDrawer = () => {
+      state.mobileDrawerOpen = false;
+      syncDrawerAndSidebar();
+    };
+
+    const drawSidebar = () => renderSidebar({
+      state,
+      route,
+      view: navView,
+      onItemOpen,
+      onToggleFavorite,
+      onBrowseApp: browseApp,
+      onClose: closeDrawer,
+    });
+
+    // Draws the panel again beside the same rail, keeping its scroll and the focused control.
+    const refreshPanel = () => {
+      const old = find('.nav-panel');
+      if (!old) return;
+      const next = drawSidebar().querySelector('.nav-panel');
+      const top = old.querySelector('.nav-panel-scroll').scrollTop;
+      const same = old.getAttribute('data-menu') === next.getAttribute('data-menu');
+      const focused = old.contains(document.activeElement)
+        ? document.activeElement.getAttribute('data-focus-key') : null;
+      old.replaceWith(next);
+      if (same) next.querySelector('.nav-panel-scroll').scrollTop = top;
+      // Compared as text: the keys hold characters a selector cannot carry.
+      if (focused) {
+        [...next.querySelectorAll('[data-focus-key]')].find((n) => n.getAttribute('data-focus-key') === focused)?.focus();
       }
-      if (bodyEl) {
-        const existingBackdrop = bodyEl.querySelector('.drawer-backdrop');
-        if (state.mobileDrawerOpen && !existingBackdrop) {
-          bodyEl.insertBefore(
-            el('div', {
-              className: 'drawer-backdrop',
-              'aria-hidden': 'true',
-              onClick: () => {
-                state.mobileDrawerOpen = false;
-                syncDrawerAndSidebar();
-              },
-            }),
-            sidebarEl || bodyEl.firstChild,
-          );
-        } else if (!state.mobileDrawerOpen && existingBackdrop) {
-          existingBackdrop.remove();
-        }
+      const shown = navView.app || route.params?.app || null;
+      for (const button of rootElement.querySelectorAll('.rail-app')) {
+        const on = button.getAttribute('data-app') === shown;
+        button.classList.toggle('is-active', on);
+        button.setAttribute('aria-pressed', String(on));
       }
-      syncPhoneDrawer(sidebarEl, toggleEl, () => {
-        state.mobileDrawerOpen = false;
+    };
+    panelRefresh = refreshPanel;
+
+    const closeOverlay = (returnFocus) => {
+      const opener = navView.app || route.params?.app;
+      overlayOpen = false;
+      navView.app = null;
+      navView.query = '';
+      refreshPanel();
+      syncDrawerAndSidebar();
+      if (returnFocus && opener) find(`.rail-app[data-app="${CSS.escape(opener)}"]`)?.focus();
+    };
+
+    function browseApp(name) {
+      const shown = navView.app || route.params?.app || null;
+      if (overlayOpen && shown === name) {
+        closeOverlay(true);
+        return;
+      }
+      navView.app = name;
+      navView.query = '';
+      refreshPanel();
+      if (!drawerMode() && !isDocked()) {
+        overlayOpen = true;
         syncDrawerAndSidebar();
-      });
+        find('[data-testid="nav-find-page"]')?.focus();
+      }
+    }
+
+    // Keeps Tab inside the open drawer, or inside the panel while it lies over the page.
+    const keepFocus = (event) => {
+      const drawer = drawerMode() && state.mobileDrawerOpen;
+      if (!drawer && !overlayOpen) return;
+      const box = find(drawer ? '.shell-sidebar' : '.nav-panel');
+      const items = [...box.querySelectorAll('a[href], button:not(:disabled), input:not(:disabled)')]
+        .filter((n) => n.tabIndex >= 0 && n.getClientRects().length > 0);
+      if (!items.length) return;
+      const edge = event.shiftKey ? items[0] : items[items.length - 1];
+      if (box.contains(document.activeElement) && document.activeElement !== edge) return;
+      event.preventDefault();
+      (event.shiftKey ? items[items.length - 1] : items[0]).focus();
+    };
+
+    navEvent = (event) => {
+      if (event.type === 'mousedown') {
+        if (overlayOpen && !find('.shell-sidebar').contains(event.target)) closeOverlay(false);
+        return;
+      }
+      if (event.defaultPrevented) return;
+      if (event.key === 'Tab') keepFocus(event);
+      if (event.key !== 'Escape') return;
+      if (drawerMode() && state.mobileDrawerOpen) {
+        closeDrawer();
+        find('[data-testid="nav-toggle"]')?.focus();
+      } else if (overlayOpen) {
+        closeOverlay(true);
+      }
     };
 
     const header = renderHeader({
@@ -667,34 +788,13 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
       onChangeLocale: (loc) => void handleChangeLocale(loc),
       onSignOut: () => void handleSignOut(),
       onToggleNav: () => {
-        if (window.innerWidth <= 900) {
-          state.mobileDrawerOpen = !state.mobileDrawerOpen;
-        } else {
-          state.sidebarCollapsed = !state.sidebarCollapsed;
-        }
+        state.mobileDrawerOpen = !state.mobileDrawerOpen;
         // Finding 8: toggle drawer/sidebar in place so mounted editor and its draft are preserved.
         syncDrawerAndSidebar();
       },
     });
 
-    const drawSidebar = () => renderSidebar({
-      state,
-      route,
-      onItemOpen,
-      onToggleFavorite,
-    });
     const sidebar = drawSidebar();
-
-    const backdrop = state.mobileDrawerOpen
-      ? el('div', {
-          className: 'drawer-backdrop',
-          'aria-hidden': 'true',
-          onClick: () => {
-            state.mobileDrawerOpen = false;
-            syncDrawerAndSidebar();
-          },
-        })
-      : null;
 
     const main = el('main', {
       id: 'main-content',
@@ -862,29 +962,42 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
       }
     }
 
+    const breadcrumbs = renderBreadcrumbs(route, state);
+    if (route.area !== 'designer') {
+      breadcrumbs.insertBefore(el('button', {
+        type: 'button',
+        className: 'panel-toggle',
+        'aria-label': t('ui.a11y.togglePanel'),
+        title: t('ui.a11y.togglePanel'),
+        'aria-controls': 'nav-panel',
+        'data-testid': 'panel-toggle',
+        onClick: () => {
+          pref.set(!isDocked());
+          overlayOpen = false;
+          syncDrawerAndSidebar();
+        },
+      }, [svgIcon('panel')]), breadcrumbs.firstChild);
+    }
+
     const shell = el('div', { className: 'shell-layout', 'data-testid': 'authenticated-shell' }, [
       header,
       el('div', { className: 'shell-body' }, [
-        backdrop,
         sidebar,
-        el('div', { className: 'shell-main-wrap' }, [
-          renderBreadcrumbs(route, state),
-          main,
-        ]),
+        el('div', { className: 'shell-main-wrap' }, [breadcrumbs, main]),
       ]),
     ]);
 
     rootElement.appendChild(shell);
     syncDrawer = syncDrawerAndSidebar;
-    redrawSidebar = () => {
-      const old = rootElement.querySelector('.shell-sidebar');
-      const { scrollTop } = old;
-      const next = drawSidebar();
-      old.replaceWith(next);
-      next.scrollTop = scrollTop;
-      syncDrawerAndSidebar();
-    };
-    if (isPhone()) syncDrawer();
+    syncDrawerAndSidebar();
+    if (menuPlace) {
+      const panel = find('.nav-panel');
+      if (panel.getAttribute('data-menu') === menuPlace.menu) {
+        panel.querySelector('.nav-panel-scroll').scrollTop = menuPlace.top;
+      }
+      find('.rail-apps').scrollTop = menuPlace.rail;
+    }
+    if (scrollTarget > 0) stopHold = holdScroll(main, scrollTarget);
     syncAssistantForRoute(route);
   }
 
@@ -894,6 +1007,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
 
   const router = createRouter({
     onRoute: renderRoute,
+    readScroll: () => mainScroller()?.scrollTop ?? 0,
     beforeLeave: async (_from, to) => {
       if (activeAreaHandler && typeof activeAreaHandler.canLeave === 'function') {
         const ok = await activeAreaHandler.canLeave(to);
@@ -920,6 +1034,11 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
       return;
     }
+    if (event.target?.closest?.('#skip-link')) {
+      event.preventDefault();
+      mainScroller()?.focus();
+      return;
+    }
     const anchor = event.target?.closest?.('a[data-nav="true"]');
     if (!anchor) return;
     const href = anchor.getAttribute('href');
@@ -929,15 +1048,28 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
   };
   document.addEventListener('click', onDocClick);
 
-  const onKeydown = (event) => {
-    if (event.key === 'Escape' && state.mobileDrawerOpen) {
-      state.mobileDrawerOpen = false;
-      syncDrawer();
-      document.querySelector('[data-testid="nav-toggle"]')?.focus();
-    }
+  // The window does not scroll in the shell: scroll keys pressed with nothing focused go to the page.
+  const scrollKeys = (event) => {
+    const main = document.querySelector('.shell-main');
+    if (!main || event.defaultPrevented || event.target !== document.body) return;
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    const page = main.clientHeight * 0.9;
+    const by = {
+      ArrowDown: 40, ArrowUp: -40, PageDown: page, PageUp: -page,
+      ' ': event.shiftKey ? -page : page, Home: -main.scrollHeight, End: main.scrollHeight,
+    }[event.key];
+    if (by === undefined) return;
+    event.preventDefault();
+    main.scrollBy({ top: by });
   };
+  const onKeydown = (event) => {
+    navEvent(event);
+    scrollKeys(event);
+  };
+  const onMousedown = (event) => navEvent(event);
   document.addEventListener('keydown', onKeydown);
-  const stopWatchingWidth = onPhoneChange(() => syncDrawer());
+  document.addEventListener('mousedown', onMousedown);
+  const stopWatchingWidth = [DRAWER_QUERY, WIDE_QUERY].map((query) => onMediaChange(query, () => syncDrawer()));
 
   const onBeforeUnload = (event) => {
     if (state.scoped.hasDirty()) {
@@ -994,9 +1126,10 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
       unmountActive();
       syncAssistantForRoute(null);
       router.destroy();
-      stopWatchingWidth();
+      for (const stop of stopWatchingWidth) stop();
       document.removeEventListener('click', onDocClick);
       document.removeEventListener('keydown', onKeydown);
+      document.removeEventListener('mousedown', onMousedown);
       window.removeEventListener('beforeunload', onBeforeUnload);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('focus', onWindowFocus);
@@ -1007,40 +1140,4 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
 // Auto-boot when loaded in a real browser document containing #app-root
 if (typeof document !== 'undefined' && document.getElementById('app-root')) {
   bootShell(document.getElementById('app-root'));
-}
-
-/**
- * On a phone the navigation drawer behaves as a dialog: a close button, focus kept inside
- * and given back to the button that opened it, and the page held still.
- */
-function syncPhoneDrawer(sidebar, toggle, close) {
-  if (!sidebar?.querySelector) return;
-  const closer = sidebar.querySelector('.drawer-close');
-  const open = isPhone() && sidebar.classList.contains('drawer-open');
-  document.body?.classList.toggle('has-drawer', open);
-  if (open && !closer) {
-    const button = el('button', {
-      type: 'button',
-      className: 'btn drawer-close',
-      'aria-label': t('ui.a11y.closeMenu'),
-      'data-testid': 'nav-close',
-      text: '×',
-      onClick: close,
-    });
-    sidebar.insertBefore(button, sidebar.firstChild);
-    sidebar.onkeydown = (event) => {
-      if (event.key !== 'Tab' || !isPhone()) return;
-      const items = [...sidebar.querySelectorAll('a[href], button:not(:disabled)')].filter((n) => n.offsetParent);
-      const edge = event.shiftKey ? items[0] : items[items.length - 1];
-      if (document.activeElement !== edge) return;
-      event.preventDefault();
-      (event.shiftKey ? items[items.length - 1] : items[0]).focus();
-    };
-    button.focus();
-  } else if (!open && closer) {
-    const held = sidebar.contains(document.activeElement);
-    closer.remove();
-    sidebar.onkeydown = null;
-    if (held) toggle?.focus();
-  }
 }

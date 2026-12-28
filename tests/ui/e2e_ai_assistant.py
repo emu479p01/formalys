@@ -870,7 +870,7 @@ def run_suite():
             box = new_button.bounding_box()
             check(box["x"] + box["width"] <= panel_left, "New record stays beside the open panel at 1440")
             page.set_viewport_size({"width": 1100, "height": 900})
-            check(page.locator(".shell-body").evaluate("e => getComputedStyle(e).paddingRight") == "0px", "Below 1200 px the panel overlays")
+            check(page.locator(".shell-body").evaluate("e => getComputedStyle(e).paddingRight") == "8px", "Below 1200 px the panel overlays")  # 8px: the gutter of the 1.8.0 shell
             page.set_viewport_size({"width": 390, "height": 844})
             page.wait_for_timeout(150)
             shot(page, "assistant-proposal-en-390")
@@ -905,7 +905,7 @@ def run_suite():
             check(page.locator(tid("ai-record-proposal-101")).get_attribute("data-status") == "confirmed", "Proposal should be confirmed")
             check(state["listLoads"] > loads_before, "Open list page must refresh after confirming proposal")
             page.click(tid("ai-assistant-close-btn"))
-            check(page.locator(".shell-body").evaluate("e => getComputedStyle(e).paddingRight") == "0px", "Closing the panel restores the page width")
+            check(page.locator(".shell-body").evaluate("e => getComputedStyle(e).paddingRight") == "8px", "Closing the panel restores the page width")
 
             # 5. Master Admin links when data_off / no_connection, hidden for non-Master Admin
             step("Verify data_off & no_connection links for Master Admin vs non-admin")

@@ -158,7 +158,7 @@ async fn response_json(response: axum::response::Response) -> (StatusCode, Value
 
 async fn seed_sales(h: &Harness) {
     for artifact in [
-        json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
+        json!({"kind":"app","name":"sales","icon":"chart","models":[{"name":"Custom","layer":"CUS"}]}),
         json!({"kind":"table","name":"SALES_Customer","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"name","type":"string"}]}),
         json!({"kind":"form","name":"SALES_CustomerForm","app":"sales","model":"Custom","layer":"CUS","table":"SALES_Customer"}),
         json!({"kind":"privilege","name":"SALES_Read","app":"sales","model":"Custom","layer":"CUS","tablePermissions":[{"table":"SALES_Customer","read":true,"create":true,"update":true,"delete":true}],"forms":["SALES_CustomerForm"]}),
@@ -252,6 +252,7 @@ async fn me_and_metadata_follow_open_and_privileges() {
     .await;
     let (status, meta) = send(&h.app, "GET", "/api/metadata", Some(member.clone()), None).await;
     assert_eq!(status, StatusCode::OK, "{meta}");
+    assert_eq!(meta["apps"][0]["icon"], "chart");
     assert_eq!(meta["apps"][0]["name"], "sales");
     let (status, list) = send(
         &h.app,
