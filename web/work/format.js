@@ -189,7 +189,7 @@ export function parseDecimalLocale(input, locale = 'en') {
 /** The `decimals` of a `real` field's metadata, or null when it names none. */
 export function realDecimals(field) {
   const d = field?.decimals;
-  return Number.isInteger(d) && d >= 0 && d <= 20 ? d : null;
+  return Number.isInteger(d) && d >= 0 && d <= 30 ? d : null;
 }
 
 /** `numerator / denominator` as an integer, rounded half away from zero. Denominator > 0. */
