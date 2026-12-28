@@ -28,6 +28,7 @@
   gap: 8px 12px;
 }
 
+.list-filter-value-wrap:empty,
 .work-toolbar-card > .saved-filters-row:empty {
   display: none;
 }
@@ -920,6 +921,12 @@
 .header-assistant-btn,
 .header-assistant-link {
   white-space: nowrap;
+}
+
+/* Open is shown as pressed, not as a second main button. */
+.header-assistant-btn[aria-expanded="true"] {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
 }
 
 .ai-assistant-overlay {

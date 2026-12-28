@@ -97,7 +97,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
     if (assistantAvail.available || assistantAvail.hasHistory) {
       const btn = el('button', {
         type: 'button',
-        className: assistantOpen ? 'btn btn-sm btn-primary header-assistant-btn' : 'btn btn-sm header-assistant-btn',
+        className: 'btn btn-sm header-assistant-btn',
         'aria-expanded': String(assistantOpen),
         'aria-label': t('ui.aiAssistant.openLabel'),
         'data-testid': 'btn-open-ai-assistant',

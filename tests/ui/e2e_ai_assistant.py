@@ -836,6 +836,8 @@ def run_suite():
             page.wait_for_selector(tid("btn-open-ai-assistant"))
             check(page.locator(tid("btn-open-ai-assistant")).is_visible(), "Assistant button should be visible when available")
             page.click(tid("btn-open-ai-assistant"))
+            check("btn-primary" not in page.get_attribute(tid("btn-open-ai-assistant"), "class"),
+                  "The open assistant button leaves the page its one main button")
             page.wait_for_selector(tid("ai-assistant-consent-card"))
             shot(page, "assistant-consent-en-1440")
             check(not has_horizontal_overflow(page), "No overflow on consent desktop EN")
