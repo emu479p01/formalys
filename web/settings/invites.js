@@ -6,9 +6,10 @@
  * - Loads pending and accepted invitations from GET /api/invites.
  */
 
-import { el, clearNode, renderBanner } from '../core/dom.js';
+import { el, clearNode, renderBanner, confirmDialog, announce } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
+import { runWithReauth } from './reauth.js';
 
 function formatInviteExpiry(raw) {
   if (!raw) return '—';
@@ -17,12 +18,20 @@ function formatInviteExpiry(raw) {
   return new Date(ms).toLocaleDateString();
 }
 
-export function mountInvitesSection(container, { notify }) {
+/** Plain words for why an invite could not be cancelled. */
+export function cancelInviteError(err) {
+  if (err?.status === 404) return t('ui.settings.invites.cancelGone');
+  if (err?.code === 'invite_accepted') return t('ui.settings.invites.cancelAccepted');
+  return err instanceof ApiError ? err.message : String(err);
+}
+
+export function mountInvitesSection(container, { state, notify }) {
   let cancelled = false;
   const formErrorHost = el('div');
   const issuedHost = el('div');
   const listErrorHost = el('div');
   const recentHost = el('div');
+  const cancelHost = el('div', { 'data-testid': 'invite-cancel-result' });
   let invites = [];
 
   const emailInput = el('input', {
@@ -40,6 +49,30 @@ export function mountInvitesSection(container, { notify }) {
     text: t('ui.settings.invites.send'),
   });
 
+  async function cancelInvite(inv) {
+    const ok = await confirmDialog({
+      title: t('ui.settings.invites.cancel'),
+      message: t('ui.settings.invites.cancelConfirm', { email: inv.email }),
+      confirmLabel: t('ui.settings.invites.cancel'),
+      cancelLabel: t('ui.settings.invites.keep'),
+      danger: true,
+    });
+    if (!ok || cancelled) return;
+    clearNode(cancelHost);
+    let banner;
+    try {
+      await runWithReauth(state?.user?.email || '', () => api.delete(`/api/invites/${encodeURIComponent(inv.id)}`));
+      banner = { type: 'success', text: t('ui.settings.invites.cancelDone', { email: inv.email }) };
+    } catch (err) {
+      banner = { type: 'error', text: cancelInviteError(err) };
+    }
+    if (cancelled) return;
+    // Shown here and not in the page banner: a page redraw would drop a new invite's token.
+    cancelHost.appendChild(renderBanner(banner));
+    announce(banner.text);
+    await loadInvites();
+  }
+
   function renderInvites() {
     clearNode(recentHost);
     if (invites.length === 0) {
@@ -52,6 +85,7 @@ export function mountInvitesSection(container, { notify }) {
           el('thead', null, el('tr', null, [
             el('th', { text: t('ui.settings.invites.colEmail') }),
             el('th', { text: t('ui.settings.invites.colStatus') }),
+            el('th', { text: t('ui.settings.users.colActions') }),
           ])),
           el('tbody', null, invites.map((inv) => {
             const accepted = Boolean(inv.accepted);
@@ -70,6 +104,16 @@ export function mountInvitesSection(container, { notify }) {
                   ? el('span', { className: 'muted-text', text: ` · ${formatInviteExpiry(inv.expiresAt)}` })
                   : null,
               ]),
+              el('td', { 'data-label': t('ui.settings.users.colActions') }, !accepted && inv.id !== undefined
+                ? el('button', {
+                    type: 'button',
+                    className: 'btn btn-danger btn-sm',
+                    'data-testid': `btn-cancel-invite-${inv.id}`,
+                    'aria-label': `${t('ui.settings.invites.cancel')}: ${inv.email}`,
+                    text: t('ui.settings.invites.cancel'),
+                    onClick: () => void cancelInvite(inv),
+                  })
+                : el('span', { className: 'muted-text', text: '—' })),
             ]);
           })),
         ]),
@@ -179,6 +223,7 @@ export function mountInvitesSection(container, { notify }) {
   container.appendChild(
     el('section', { className: 'card' }, [
       el('h2', { className: 'card-title', text: t('ui.settings.invites.sessionTitle') }),
+      cancelHost,
       listErrorHost,
       recentHost,
     ]),
