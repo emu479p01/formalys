@@ -5,7 +5,7 @@
  * (POST /api/owner/transfer with strictly `{ email }` + fresh sign-in).
  */
 
-import { el, clearNode, renderBanner, envBadgeClass } from '../core/dom.js';
+import { el, clearNode, renderBanner, envBadgeClass, actionBar, sectionIntro } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 import { runWithReauth } from './reauth.js';
@@ -77,8 +77,8 @@ function kvRow(label, value, className = null) {
 
 export function mountInstanceSection(container, { state, onSignedOut, endingSession = (work) => work(), notify }) {
   let cancelled = false;
-  const diagHost = el('div');
-  const dbHost = el('div');
+  const diagHost = el('div', { className: 'panel-grid' });
+  const dbHost = el('div', { className: 'panel-contents' });
   const ctx = state.context ?? { instance: '—', env: '', origin: window.location.origin };
   const signIn = state.setup?.signIn || { password: true, access: false, oidc: false };
   const ownerEmail = state.user?.email || '';
@@ -96,8 +96,8 @@ export function mountInstanceSection(container, { state, onSignedOut, endingSess
     if (dbRes.status === 'rejected') {
       const err = dbRes.reason;
       const isBusy = err instanceof ApiError && err.status === 409 && err.code === 'busy';
-      const card = el('section', { className: 'card form-stack', 'data-testid': 'instance-db-health-card' }, [
-        el('h2', { className: 'card-title', text: t('ui.settings.instance.dbHealthTitle') }),
+      const card = el('section', { className: 'card panel', 'data-testid': 'instance-db-health-card' }, [
+        el('h3', { className: 'card-title', text: t('ui.settings.instance.dbHealthTitle') }),
         renderBanner({
           type: isBusy ? 'warning' : 'error',
           text: isBusy
@@ -135,9 +135,9 @@ export function mountInstanceSection(container, { state, onSignedOut, endingSess
       ? d.quickCheck.join(', ')
       : '—';
 
-    const healthCard = el('section', { className: 'card form-stack', 'data-testid': 'instance-db-health-card' }, [
+    const healthCard = el('section', { className: 'card panel', 'data-testid': 'instance-db-health-card' }, [
       el('div', { className: 'row-actions' }, [
-        el('h2', { className: 'card-title', text: t('ui.settings.instance.dbHealthTitle') }),
+        el('h3', { className: 'card-title', text: t('ui.settings.instance.dbHealthTitle') }),
         el('span', {
           className: badge[0],
           'data-testid': 'instance-db-health-badge',
@@ -169,15 +169,15 @@ export function mountInstanceSection(container, { state, onSignedOut, endingSess
 
     // Largest tables card
     const tables = Array.isArray(diag.tables) ? diag.tables : [];
-    const tablesCard = el('section', { className: 'card form-stack', 'data-testid': 'instance-largest-tables-card' }, [
-      el('h2', { className: 'card-title', text: t('ui.settings.instance.largestTablesTitle') }),
+    const tablesCard = el('section', { className: 'card panel panel-span', 'data-testid': 'instance-largest-tables-card' }, [
+      el('h3', { className: 'card-title', text: t('ui.settings.instance.largestTablesTitle') }),
     ]);
     if (tables.length === 0) {
       tablesCard.appendChild(el('p', { className: 'muted-text', text: t('ui.settings.instance.noTables') }));
     } else {
       tablesCard.appendChild(
         el('div', { className: 'table-scroll' }, [
-          el('table', { className: 'data-table responsive-table', 'data-testid': 'instance-tables' }, [
+          el('table', { className: 'data-table', 'data-testid': 'instance-tables' }, [
             el('thead', null, el('tr', null, [
               el('th', { text: t('ui.settings.instance.tableName') }),
               el('th', { text: t('ui.settings.instance.tableRows') }),
@@ -224,8 +224,8 @@ export function mountInstanceSection(container, { state, onSignedOut, endingSess
 
     // Instance details card
     const info = infoRes.status === 'fulfilled' ? infoRes.value : null;
-    const infoCard = el('section', { className: 'card', 'data-testid': 'instance-details-card' }, [
-      el('h2', { className: 'card-title', text: t('ui.settings.instance.detailsTitle') }),
+    const infoCard = el('section', { className: 'card panel', 'data-testid': 'instance-details-card' }, [
+      el('h3', { className: 'card-title', text: t('ui.settings.instance.detailsTitle') }),
       el('dl', { className: 'kv-list' }, [
         ...kvRow(t('ui.header.instance'), ctx.instance || '—'),
         el('dt', { text: t('ui.header.environment') }),
@@ -248,8 +248,8 @@ export function mountInstanceSection(container, { state, onSignedOut, endingSess
     if (info) {
       const platform = [info.os, info.arch].filter(Boolean).join(' / ') || '—';
       diagHost.appendChild(
-        el('section', { className: 'card', 'data-testid': 'instance-system-card' }, [
-          el('h2', { className: 'card-title', text: t('ui.settings.instance.systemTitle') }),
+        el('section', { className: 'card panel', 'data-testid': 'instance-system-card' }, [
+          el('h3', { className: 'card-title', text: t('ui.settings.instance.systemTitle') }),
           el('dl', { className: 'kv-list' }, [
             info.deployment ? kvRow(t('ui.settings.instance.deployment'), deploymentLabel(info.deployment)) : null,
             (info.os || info.arch) ? kvRow(t('ui.settings.instance.osArch'), platform, 'mono') : null,
@@ -264,8 +264,8 @@ export function mountInstanceSection(container, { state, onSignedOut, endingSess
 
       // Memory card
       const mem = info.memory;
-      const memCard = el('section', { className: 'card', 'data-testid': 'instance-memory-card' }, [
-        el('h2', { className: 'card-title', text: t('ui.settings.instance.memoryTitle') }),
+      const memCard = el('section', { className: 'card panel', 'data-testid': 'instance-memory-card' }, [
+        el('h3', { className: 'card-title', text: t('ui.settings.instance.memoryTitle') }),
       ]);
       // In a container these figures are not the container's own limit.
       if (info.deployment === 'compose') {
@@ -292,8 +292,8 @@ export function mountInstanceSection(container, { state, onSignedOut, endingSess
     }
 
     // Storage card
-    const storageCard = el('section', { className: 'card', 'data-testid': 'instance-storage-card' }, [
-      el('h2', { className: 'card-title', text: t('ui.settings.instance.diagnosticsTitle') }),
+    const storageCard = el('section', { className: 'card panel', 'data-testid': 'instance-storage-card' }, [
+      el('h3', { className: 'card-title', text: t('ui.settings.instance.diagnosticsTitle') }),
     ]);
     if (storageRes.status === 'rejected') {
       const err = storageRes.reason;
@@ -353,7 +353,7 @@ export function mountInstanceSection(container, { state, onSignedOut, endingSess
       targetEmailInput.addEventListener('input', syncEnabled);
 
       const transferForm = el('form', {
-        className: 'form-stack',
+        className: 'form-stack panel-form',
         novalidate: true,
         onSubmit: async (event) => {
           event.preventDefault();
@@ -387,8 +387,8 @@ export function mountInstanceSection(container, { state, onSignedOut, endingSess
       ]);
 
       diagHost.appendChild(
-        el('section', { className: 'card', 'data-testid': 'owner-transfer-card' }, [
-          el('h2', { className: 'card-title', text: t('ui.settings.instance.transferTitle') }),
+        el('section', { className: 'card panel panel-span panel-danger', 'data-testid': 'owner-transfer-card' }, [
+          el('h3', { className: 'card-title', text: t('ui.settings.instance.transferTitle') }),
           el('p', { className: 'card-desc', text: t('ui.settings.instance.transferDesc') }),
           transferForm,
         ]),
@@ -397,14 +397,11 @@ export function mountInstanceSection(container, { state, onSignedOut, endingSess
   }
 
   container.appendChild(
-    el('section', { className: 'card' }, [
-      el('div', { className: 'page-header' }, [
-        el('div', null, [
-          el('h2', { className: 'card-title', text: t('ui.settings.instance.title') }),
-          el('p', { className: 'card-desc', text: t('ui.settings.instance.desc') }),
-        ]),
+    el('div', null, [
+      actionBar([], [
         el('button', { type: 'button', className: 'btn btn-sm', text: t('ui.common.refresh'), onClick: load }),
       ]),
+      sectionIntro(t('ui.settings.instance.title'), t('ui.settings.instance.desc')),
     ]),
   );
   container.appendChild(diagHost);

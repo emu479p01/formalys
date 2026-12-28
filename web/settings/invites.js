@@ -6,7 +6,7 @@
  * - Loads pending and accepted invitations from GET /api/invites.
  */
 
-import { el, clearNode, renderBanner, confirmDialog, announce } from '../core/dom.js';
+import { el, clearNode, renderBanner, confirmDialog, announce, actionBar, sectionIntro, panel } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 import { runWithReauth } from './reauth.js';
@@ -107,7 +107,7 @@ export function mountInvitesSection(container, { state, notify }) {
               el('td', { 'data-label': t('ui.settings.users.colActions') }, !accepted && inv.id !== undefined
                 ? el('button', {
                     type: 'button',
-                    className: 'btn btn-danger btn-sm',
+                    className: 'btn btn-danger btn-sm btn-xs',
                     'data-testid': `btn-cancel-invite-${inv.id}`,
                     'aria-label': `${t('ui.settings.invites.cancel')}: ${inv.email}`,
                     text: t('ui.settings.invites.cancel'),
@@ -142,7 +142,7 @@ export function mountInvitesSection(container, { state, notify }) {
   }
 
   const createForm = el('form', {
-    className: 'form-stack',
+    className: 'invite-form',
     novalidate: true,
     onSubmit: async (event) => {
       event.preventDefault();
@@ -203,30 +203,22 @@ export function mountInvitesSection(container, { state, notify }) {
       }
     },
   }, [
-    formErrorHost,
-    issuedHost,
-    el('div', { className: 'field' }, [
-      el('label', { for: 'invite-create-email', text: t('ui.auth.email') }),
-      emailInput,
-    ]),
-    el('div', { className: 'row-actions' }, [sendBtn]),
+    el('label', { for: 'invite-create-email', text: t('ui.auth.email') }),
+    emailInput,
+    sendBtn,
   ]);
 
   container.appendChild(
-    el('section', { className: 'card' }, [
-      el('h2', { className: 'card-title', text: t('ui.settings.invites.title') }),
-      el('p', { className: 'card-desc', text: t('ui.settings.invites.desc') }),
-      createForm,
+    el('section', null, [
+      actionBar([createForm]),
+      sectionIntro(t('ui.settings.invites.title'), t('ui.settings.invites.desc')),
+      formErrorHost,
+      issuedHost,
     ]),
   );
 
   container.appendChild(
-    el('section', { className: 'card' }, [
-      el('h2', { className: 'card-title', text: t('ui.settings.invites.sessionTitle') }),
-      cancelHost,
-      listErrorHost,
-      recentHost,
-    ]),
+    panel(t('ui.settings.invites.sessionTitle'), [cancelHost, listErrorHost, recentHost]),
   );
 
   renderInvites();

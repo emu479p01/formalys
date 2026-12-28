@@ -5,7 +5,7 @@
  * - Responsive table stacks cleanly into readable cards on 360px phones.
  */
 
-import { el, clearNode, renderBanner, openModal, confirmDialog } from '../core/dom.js';
+import { el, clearNode, renderBanner, openModal, confirmDialog, actionBar, sectionIntro } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 import { resolveRoleDisplay } from '../core/nav.js';
@@ -770,7 +770,7 @@ export function mountUsersSection(container, { state, notify }) {
   function unlockButton(u) {
     return el('button', {
       type: 'button',
-      className: 'btn btn-sm',
+      className: 'btn btn-quiet btn-sm btn-xs',
       'data-testid': `btn-unlock-${u.id}`,
       text: t('ui.settings.users.unlock'),
       onClick: async () => {
@@ -798,20 +798,20 @@ export function mountUsersSection(container, { state, notify }) {
         actions.push(
           el('button', {
             type: 'button',
-            className: 'btn btn-sm',
+            className: 'btn btn-quiet btn-sm btn-xs',
             text: t('ui.common.edit'),
             onClick: () => openUserEditor(u),
           }),
           el('button', {
             type: 'button',
-            className: 'btn btn-sm',
+            className: 'btn btn-quiet btn-sm btn-xs',
             text: t('ui.settings.users.resetPassword'),
             onClick: () => openResetModal(u),
           }),
           unlockButton(u),
           el('button', {
             type: 'button',
-            className: 'btn btn-danger btn-sm',
+            className: 'btn btn-danger btn-sm btn-xs',
             text: t('ui.common.delete'),
             onClick: async () => {
               const ok = await confirmDialog({
@@ -839,7 +839,7 @@ export function mountUsersSection(container, { state, notify }) {
         actions.push(
           el('button', {
             type: 'button',
-            className: 'btn btn-sm',
+            className: 'btn btn-quiet btn-sm btn-xs',
             'data-testid': `btn-make-master-${u.id}`,
             text: t('ui.settings.users.makeMaster'),
             onClick: () => openMakeMasterModal(u),
@@ -850,7 +850,7 @@ export function mountUsersSection(container, { state, notify }) {
         actions.push(
           el('button', {
             type: 'button',
-            className: 'btn btn-danger btn-sm',
+            className: 'btn btn-danger btn-sm btn-xs',
             'data-testid': `btn-remove-master-${u.id}`,
             text: t('ui.settings.users.removeMaster'),
             onClick: () => void removeMaster(u),
@@ -862,7 +862,7 @@ export function mountUsersSection(container, { state, notify }) {
         actions.push(
           el('button', {
             type: 'button',
-            className: 'btn btn-sm',
+            className: 'btn btn-quiet btn-sm btn-xs',
             'data-testid': `btn-allow-sso-${u.id}`,
             text: t('ui.settings.users.allowSsoBtn'),
             onClick: () => openAllowSsoLinkModal(u),
@@ -920,7 +920,7 @@ export function mountUsersSection(container, { state, notify }) {
 
     tableHost.appendChild(
       el('div', { className: 'table-scroll' }, [
-        el('table', { className: 'data-table responsive-table', 'data-testid': 'users-table' }, [
+        el('table', { className: 'data-table responsive-table users-table', 'data-testid': 'users-table' }, [
           el('thead', null, el('tr', null, [
             el('th', { text: t('ui.settings.users.colAccount') }),
             el('th', { text: t('ui.settings.users.colStatus') }),
@@ -967,29 +967,21 @@ export function mountUsersSection(container, { state, notify }) {
     renderTable();
   }
 
-  const headerActions = [
-    el('button', { type: 'button', className: 'btn btn-sm', text: t('ui.common.refresh'), onClick: load }),
-  ];
-  if (canManageUsers) {
-    headerActions.push(
-      el('button', {
-        type: 'button',
-        className: 'btn btn-primary btn-sm',
-        'data-testid': 'btn-new-user',
-        text: t('ui.settings.users.newUser'),
-        onClick: () => openUserEditor(null),
-      }),
-    );
-  }
+  const newBtn = canManageUsers
+    ? el('button', {
+      type: 'button',
+      className: 'btn btn-primary btn-sm',
+      'data-testid': 'btn-new-user',
+      text: t('ui.settings.users.newUser'),
+      onClick: () => openUserEditor(null),
+    })
+    : null;
 
-  const card = el('section', { className: 'card' }, [
-    el('div', { className: 'page-header' }, [
-      el('div', null, [
-        el('h2', { className: 'card-title', text: t('ui.settings.users.title') }),
-        el('p', { className: 'card-desc', text: t('ui.settings.users.desc') }),
-      ]),
-      el('div', { className: 'page-actions' }, headerActions),
+  const card = el('section', null, [
+    actionBar([newBtn], [
+      el('button', { type: 'button', className: 'btn btn-sm', text: t('ui.common.refresh'), onClick: load }),
     ]),
+    sectionIntro(t('ui.settings.users.title'), t('ui.settings.users.desc')),
     statusHost,
     catalogErrHost,
     tableHost,
