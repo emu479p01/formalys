@@ -5,6 +5,7 @@ mod auth;
 
 use auth::*;
 use axum::http::StatusCode;
+use formalys::auth::recheck::seam;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
@@ -206,4 +207,61 @@ async fn owner_password_reset_needs_a_recent_password_and_another_account() {
 
     let fresh = login_owner(&app).await;
     assert_eq!(reset(member, fresh).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_session_that_ended_while_the_request_waited_changes_nothing() {
+    let dir = Dir::new("ended-session");
+    init_local_password(dir.path());
+    let app = app(dir.path());
+    let owner = login_owner(&app).await;
+    let made = send(
+        &app,
+        "POST",
+        "/api/system/security/users",
+        Some(json!({"email": "member@example.test", "password": "member-password-12"})),
+        Some(&owner),
+        None,
+    )
+    .await;
+    let member = made.json()["id"].as_i64().unwrap();
+    let before: String = Connection::open(dir.path().join("web.db"))
+        .unwrap()
+        .query_row(
+            "SELECT password_hash FROM FW_Credential WHERE account_id=?",
+            [member],
+            |row| row.get(0),
+        )
+        .unwrap();
+    for (point, path, body) in [
+        (
+            "users.reset_password",
+            format!("/api/system/security/users/{member}/reset-password"),
+            json!({"newPassword": "another-password-12"}),
+        ),
+        (
+            "view_token.create",
+            "/api/system/view-tokens".to_string(),
+            json!({"name": "n", "views": ["ANY_View"]}),
+        ),
+    ] {
+        let session = login_owner(&app).await;
+        seam::set(dir.path(), move |at, db| {
+            if at == point {
+                db.execute("DELETE FROM FW_Session", []).unwrap();
+            }
+        });
+        let reply = send(&app, "POST", &path, Some(body), Some(&session), None).await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{point}");
+    }
+    let after: String = Connection::open(dir.path().join("web.db"))
+        .unwrap()
+        .query_row(
+            "SELECT password_hash FROM FW_Credential WHERE account_id=?",
+            [member],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(after, before);
+    assert_eq!(count(&dir, "SELECT count(*) FROM FW_ViewToken"), 0);
 }

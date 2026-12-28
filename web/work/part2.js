@@ -35,7 +35,7 @@
 import { el, clearNode, renderBanner, openModal, confirmDialog } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
-import { buildReportQuery, reportParameterKey } from './logic.js';
+import { buildReportQuery, isDatetimeParameter, reportDatetimeValue, reportParameterKey } from './logic.js';
 import { renderFieldControl } from './formRenderer.js';
 
 /**
@@ -529,6 +529,8 @@ export function openImportDialog({ tableName, tableLabel, tableFields = [], onIm
         return;
       }
       applyBtn.disabled = true;
+      // A preview during the import would let a second import start beside it.
+      previewBtn.disabled = true;
       const form = new FormData();
       form.append('file', selectedFile);
       form.append('mapping', JSON.stringify(activeMapping));
@@ -579,6 +581,7 @@ export function openImportDialog({ tableName, tableLabel, tableFields = [], onIm
         }));
       } finally {
         applyBtn.disabled = !selectedFile;
+        previewBtn.disabled = false;
       }
     },
   });
@@ -1373,13 +1376,17 @@ function reportParameterInputs({ parameters, table, tables, enums }) {
       item.input.addEventListener('input', () => { item.value = ''; });
     } else {
       const numeric = field?.type === 'int' || field?.type === 'real';
+      const datetime = isDatetimeParameter(parameter, field);
+      const read = () => set(datetime
+        ? reportDatetimeValue(item.input.value, parameter.operator)
+        : item.input.value);
       item.input = el('input', {
         id,
         className: 'input',
-        type: field?.type === 'date' ? 'date' : numeric ? 'number' : 'text',
+        type: datetime ? 'datetime-local' : field?.type === 'date' ? 'date' : numeric ? 'number' : 'text',
         step: numeric ? (field.type === 'int' ? '1' : 'any') : null,
-        onInput: () => set(item.input.value),
-        onChange: () => set(item.input.value),
+        onInput: read,
+        onChange: read,
       });
       item.control = item.input;
     }

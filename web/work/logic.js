@@ -83,6 +83,20 @@ export function reportParameterKey(parameter) {
   return `param.${parameter.field}.${parameter.operator ?? 'eq'}`;
 }
 
+export function isDatetimeParameter(parameter, field) {
+  return field ? field.type === 'datetime' : /^(sys_)?(created|modified)At$/.test(parameter.field);
+}
+
+/**
+ * A local date and time as the UTC text the server stores and compares. `to` includes the
+ * whole minute that was chosen.
+ */
+export function reportDatetimeValue(local, operator) {
+  const time = local ? new Date(local).getTime() : NaN;
+  if (Number.isNaN(time)) return '';
+  return new Date(operator === 'to' ? time + 59_999 : time).toISOString();
+}
+
 /** Query string for the declared report parameters, and the required keys without a value. */
 export function buildReportQuery(parameters, values = {}) {
   const query = new URLSearchParams();
