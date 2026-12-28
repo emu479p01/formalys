@@ -126,3 +126,37 @@ test('Enter in the password dialog signs in once', async () => {
   release();
   assert.equal(await done, true);
 });
+
+test('after the text changes only the answer to it can be chosen', async () => {
+  const answers = [];
+  const search = () => new Promise((resolve) => { answers.push(resolve); });
+  const { input, list, press, changes } = picker({ search });
+  input.focus();
+  answers[0](HITS);
+  await settle();
+  press('ArrowDown');
+  const old = list.children[0];
+  input.value = 'cr';
+  input.dispatch('input');
+  assert.ok(!list.contains(old), 'the rows of the earlier search are gone');
+  assert.equal(input.getAttribute('aria-activedescendant'), null);
+  const enter = press('Enter');
+  assert.ok(enter.defaultPrevented && enter.stopped, 'the form is not submitted');
+  press('ArrowDown');
+  press('Enter');
+  assert.deepEqual(changes, []);
+  answers[1]([HITS[2]]);
+  await settle();
+  press('ArrowDown');
+  press('Enter');
+  assert.deepEqual(changes, [3]);
+});
+
+test('Enter does not submit while the first search is still running', async () => {
+  const { input, press, changes } = picker({ search: () => new Promise(() => {}) });
+  input.focus();
+  assert.ok(press('Enter').defaultPrevented);
+  press('Tab');
+  assert.equal(press('Enter').defaultPrevented, false, 'a search that was given up no longer holds Enter');
+  assert.deepEqual(changes, []);
+});

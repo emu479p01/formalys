@@ -333,7 +333,10 @@ export function mountUsersSection(container, { state, notify }) {
         saveBtn.disabled = true;
         try {
           const rolesDirty = !existing || [...selectedRoles].sort().join('\0') !== initialRolesKey;
-          const appAccessDirty = !existing || snapshotAppAccess() !== initialAppAccessKey;
+          // Taking App Admin away sends the grants too, so what is saved is what is shown.
+          const lostAppAdmin = grants.some((g) => !g.unknownApp
+            && existing?.roles?.includes(`${g.appName}:admin`) && !selectedRoles.has(`${g.appName}:admin`));
+          const appAccessDirty = !existing || lostAppAdmin || snapshotAppAccess() !== initialAppAccessKey;
           const payload = buildUserSavePayload({
             email: emailInput.value,
             displayName: displayNameInput.value,
@@ -487,6 +490,9 @@ export function mountUsersSection(container, { state, notify }) {
                         openCb.disabled = false;
                         openCb.checked = g.canOpen;
                         openIncludedHint.hidden = true;
+                        // Changing the application goes with App Admin; it can be ticked again.
+                        g.canCustomize = false;
+                        custCb.checked = false;
                       }
                       updateOpenNoRoleWarnings();
                     },

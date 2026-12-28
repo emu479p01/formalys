@@ -133,13 +133,16 @@ pub(crate) fn connections_visible(
     account: i64,
     owner: bool,
 ) -> ApiResult<Vec<ConnectionRow>> {
+    // Other Master Admins see a command-line connection only while it is on, to
+    // switch it off.
+    let primary = owner && crate::auth::store::is_primary_owner(db, account)?;
     let mut stmt = db.prepare(&format!(
         "{CONNECTION} WHERE (account_id IS NULL AND (?2 OR enabled=1)
-            AND (?2 OR provider NOT IN ('claude_cli','codex_cli')))
+            AND (?3 OR (?2 AND enabled=1) OR provider NOT IN ('claude_cli','codex_cli')))
          OR account_id=?1 ORDER BY id"
     ))?;
     let rows = stmt
-        .query_map(params![account, owner], connection_from)?
+        .query_map(params![account, owner, primary], connection_from)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }

@@ -154,7 +154,10 @@ export function openAiConnectionModal({
 }) {
   const isOrg = scope === 'organization';
   const isEdit = Boolean(existing);
-  const providers = isOrg ? ORG_PROVIDERS : PERSONAL_PROVIDERS;
+  // The server's CLI connection belongs to the primary owner.
+  const providers = !isOrg
+    ? PERSONAL_PROVIDERS
+    : ORG_PROVIDERS.filter((p) => state?.user?.isPrimaryOwner || !isCliProvider(p));
   const errHost = el('div');
   const expectedAccount = typeof state?.scoped?.activeAccount === 'function'
     ? state.scoped.activeAccount()
@@ -441,7 +444,14 @@ export function openAiConnectionModal({
 
 export function renderConnectionRow(conn, { isOrg, ownerEmail, cliStatus, state = null, isAlive = null, trackModal = null, notify, onChanged, onError }) {
   const usage = conn.usageToday || { runs: 0, inputTokens: 0, outputTokens: 0 };
-  const statusBadge = conn.usable
+  // Another Master Admin may only turn a CLI connection off.
+  const primaryOnly = isCliProvider(conn.provider) && !state?.user?.isPrimaryOwner;
+  const statusBadge = primaryOnly
+    ? el('span', {
+        className: 'muted-text', 'data-testid': `ai-conn-primary-only-${conn.id}`,
+        text: t('ui.aiSettings.cliPrimaryOnly'),
+      })
+    : conn.usable
     ? el('span', { className: 'badge badge-success', text: t('ui.aiSettings.statusUsable') })
     : el('span', {
         className: conn.enabled ? 'badge badge-warning' : 'badge badge-neutral',
@@ -604,7 +614,9 @@ export function renderConnectionRow(conn, { isOrg, ownerEmail, cliStatus, state 
         : null,
     ]),
     el('td', { 'data-label': t('ui.settings.users.colActions') }, [
-      el('div', { className: 'row-actions' }, [testBtn, toggleBtn, editBtn, deleteBtn]),
+      el('div', { className: 'row-actions' }, primaryOnly
+        ? [conn.enabled ? toggleBtn : null]
+        : [testBtn, toggleBtn, editBtn, deleteBtn]),
     ]),
   ]);
 }
@@ -628,6 +640,7 @@ export function mountAiSettingsSection(container, { state, notify }) {
   let settings = { retentionDays: 30, canManage: false };
   let cliStatus = null;
   const ownerEmail = state.user?.email || '';
+  const isPrimaryOwner = Boolean(state.user?.isPrimaryOwner);
   const mountedAccount = typeof state?.scoped?.activeAccount === 'function'
     ? state.scoped.activeAccount()
     : null;
@@ -874,6 +887,7 @@ export function mountAiSettingsSection(container, { state, notify }) {
 
   // The server may ask the CLI, which takes a while: the page does not wait for it.
   async function loadCliStatus(again = false) {
+    if (!isPrimaryOwner) return;
     const res = await api
       .get(again ? '/api/ai/cli-status?again=true' : '/api/ai/cli-status')
       .catch(() => null);
@@ -900,7 +914,11 @@ export function mountAiSettingsSection(container, { state, notify }) {
       renderConnections();
       renderRetention();
       clearNode(cliHost);
-      cliHost.appendChild(el('p', { className: 'muted-text', text: t('ui.common.loading') }));
+      cliHost.appendChild(isPrimaryOwner
+        ? el('p', { className: 'muted-text', text: t('ui.common.loading') })
+        : el('p', {
+          className: 'muted-text', 'data-testid': 'ai-cli-primary-only', text: t('ui.aiSettings.cliPrimaryOnly'),
+        }));
       void loadCliStatus();
     } catch (err) {
       if (cancelled) return;
@@ -953,7 +971,7 @@ export function mountAiSettingsSection(container, { state, notify }) {
         el('div', { className: 'page-header' }, [
           el('div', null, [
             el('h2', { className: 'card-title', text: t('ui.aiSettings.cliStatusTitle') }),
-            el('p', { className: 'card-desc', text: t('ui.aiSettings.cliStatusDesc') }),
+            isPrimaryOwner ? el('p', { className: 'card-desc', text: t('ui.aiSettings.cliStatusDesc') }) : null,
           ]),
         ]),
         cliHost,

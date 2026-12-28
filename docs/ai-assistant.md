@@ -19,7 +19,7 @@ To change an app's structure or code instead, use [AI chat in the Designer](ai-c
 
 Everything is off by default. Two things must be turned on before anyone can use the assistant in an app:
 
-1. **An AI connection.** Open **Settings → AI chat** (Master Admin, reachable in `DEV`, `UAT`, and `PROD`) and add and enable an organization connection, or enable Claude Code on the server. Creating or changing an organization connection needs a recent sign-in. People with **Customize** can also add personal API keys under **AI Tools** in the account menu.
+1. **An AI connection.** Open **Settings → AI chat** (Master Admin, reachable in `DEV`, `UAT`, and `PROD`) and add and enable an organization connection. The primary owner can instead enable Claude Code on the server. Creating or changing an organization connection needs a recent sign-in. People with **Customize** can also add personal API keys under **AI Tools** in the account menu.
 2. **AI data access for the app.** Open **Settings → AI data access** (Master Admin, recent sign-in required). Select an app, turn on **Allow AI assistant to use data in this app**, and choose:
    - Which tables allow **Read**, **Create**, and **Edit** (**Create** and **Edit** require **Read**).
    - Which fields on each opened table are open to AI.
@@ -32,7 +32,7 @@ Removing or replacing a table or field also closes it and cancels the pending pr
 |---|---|---|---|
 | Organization API key (Anthropic, OpenAI, or OpenAI-compatible) | Master Admin | Anyone with **Open** on the app | **Settings → AI chat** |
 | Personal API key (Anthropic or OpenAI) | A person with **Customize** (up to 5) | That person | **AI Tools** in the account menu |
-| Claude Code on the server | Master Admin | Master Admin only | **Settings → AI chat** |
+| Claude Code on the server | Primary owner | Primary owner only | **Settings → AI chat** |
 
 ## Use the assistant
 

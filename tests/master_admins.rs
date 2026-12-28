@@ -521,3 +521,44 @@ async fn link_allowances_of_a_removed_admin_end_with_the_right() {
     w.expect(200, "DELETE", &path(2), json!({}), &w.owner).await;
     assert_eq!(w.count("SELECT sum(account_id) FROM FW_SsoLinkAllow"), 4);
 }
+
+#[tokio::test]
+async fn a_leftover_row_of_the_former_primary_owner_ends_with_the_transfer() {
+    let w = world("admins-leftover").await;
+    w.join("second").await; // account 2
+    // Left by a run of an earlier release, which does not know the list.
+    w.sql("INSERT INTO FW_InstanceAdmin(account_id, granted_by) VALUES(1,1)");
+    w.expect(
+        200,
+        "POST",
+        "/api/owner/transfer",
+        json!({"email": "second@example.test"}),
+        &w.owner,
+    )
+    .await;
+    assert_eq!(w.count("SELECT count(*) FROM FW_InstanceAdmin"), 0);
+}
+
+#[tokio::test]
+async fn recovery_takes_the_former_primary_owner_off_the_list() {
+    let w = world("admins-recover-former").await;
+    w.join("second").await; // account 2
+    w.join("third").await; // account 3
+    w.sql(
+        "INSERT INTO FW_InstanceAdmin(account_id, granted_by) VALUES(1,1);
+         INSERT INTO FW_InstanceAdmin(account_id, granted_by) VALUES(3,1);",
+    );
+    let password = w.dir.path().with_extension("recover");
+    write_secret(&password, PEER_PASSWORD);
+    run_cmd(&[
+        "recover-owner",
+        "--state-dir",
+        w.dir.path().to_str().unwrap(),
+        "--owner-email",
+        "second@example.test",
+        "--password-file",
+        password.to_str().unwrap(),
+    ])
+    .unwrap();
+    assert_eq!(w.count("SELECT sum(account_id) FROM FW_InstanceAdmin"), 3);
+}

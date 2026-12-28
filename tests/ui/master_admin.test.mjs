@@ -134,3 +134,43 @@ test('App Admin does not include changing the application; the option is saved a
   assert.equal(modalRoot.byTestId('user-grant-customize-sales').checked, true);
   third.host.remove();
 });
+
+test('unticking App Admin unticks changing the application, and what is shown is saved', async () => {
+  const grant = { appName: 'sales', canOpen: false, canCustomize: true };
+  const person = { ...PERSON, roles: ['sales:admin'], appAccess: [grant] };
+  const save = async (tickAgain) => {
+    const { host, sent, edit } = await mount({ users: [person], viewer: PRIMARY });
+    edit()[0].click();
+    const admin = modalRoot.byTestId('user-grant-admin-sales');
+    const change = modalRoot.byTestId('user-grant-customize-sales');
+    admin.checked = false;
+    admin.dispatch('change');
+    assert.equal(change.checked, false);
+    if (tickAgain) {
+      change.checked = true;
+      change.dispatch('change');
+    }
+    modalRoot.byTestId('user-form-save').click();
+    await settle();
+    await settle();
+    host.remove();
+    return sent[0].body;
+  };
+  const cleared = await save(false);
+  assert.deepEqual([cleared.roles, cleared.appAccess], [[], []]);
+  // The same grants as before are still sent, because a role that included them went away.
+  assert.deepEqual((await save(true)).appAccess, [grant]);
+});
+
+test('removing App Admin sends the grants even when none of them changed', async () => {
+  const { host, sent, edit } = await mount({ users: [{ ...PERSON, roles: ['sales:admin'] }], viewer: PRIMARY });
+  edit()[0].click();
+  const admin = modalRoot.byTestId('user-grant-admin-sales');
+  admin.checked = false;
+  admin.dispatch('change');
+  modalRoot.byTestId('user-form-save').click();
+  await settle();
+  await settle();
+  assert.deepEqual([sent[0].body.roles, sent[0].body.appAccess], [[], []]);
+  host.remove();
+});

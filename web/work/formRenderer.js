@@ -110,9 +110,19 @@ function renderLookupControl({
   // Rows of the open list, and the one the arrow keys are on.
   let options = [];
   let activeIndex = -1;
+  // True from the start of a search until its answer: there is nothing to choose then.
+  let searching = false;
+
+  const dropOptions = () => {
+    options = [];
+    activeIndex = -1;
+    searchInput.removeAttribute('aria-activedescendant');
+    clearNode(resultsBox);
+  };
 
   const closeResults = () => {
     reqSeq += 1; // an answer still on its way must not open the list again
+    searching = false;
     open = false;
     activeIndex = -1;
     resultsBox.hidden = true;
@@ -144,10 +154,7 @@ function renderLookupControl({
   };
 
   const renderOptions = (items) => {
-    clearNode(resultsBox);
-    options = [];
-    activeIndex = -1;
-    searchInput.removeAttribute('aria-activedescendant');
+    dropOptions();
     if (!items || items.length === 0) {
       resultsBox.appendChild(
         el('li', { className: 'lookup-empty', text: t('ui.work.lookup.noMatches') }),
@@ -180,6 +187,10 @@ function renderLookupControl({
   const runSearch = async (query, start = 0) => {
     if (disabled || !onSearchLookup) return;
     const seq = ++reqSeq;
+    searching = true;
+    // The rows of the earlier search answer another query: take them away now.
+    dropOptions();
+    if (open) resultsBox.appendChild(el('li', { className: 'lookup-empty', text: t('ui.common.loading') }));
     let hits;
     try {
       hits = await onSearchLookup(refTable, query, field);
@@ -187,6 +198,7 @@ function renderLookupControl({
       hits = [];
     }
     if (seq !== reqSeq) return;
+    searching = false;
     renderOptions(hits);
     if (start) setActive(start > 0 ? 0 : options.length - 1);
   };
@@ -224,6 +236,11 @@ function renderLookupControl({
       else if (activeIndex < 0) setActive(step > 0 ? 0 : options.length - 1);
       else setActive(activeIndex + step);
     } else if (event.key === 'Enter') {
+      // While a search runs, Enter neither picks nor submits the form.
+      if (searching) {
+        used();
+        return;
+      }
       if (!open) return;
       used();
       if (activeIndex >= 0) choose(options[activeIndex].item);

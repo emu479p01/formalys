@@ -75,8 +75,16 @@ fn plan(state: &AppState, db: &Connection, app: &str, change: &Change) -> ApiRes
         .map_err(|_| ApiError::internal())?;
     let after = &change.preview.candidate_artifacts;
     let (after_registry, errors) = meta::preview_registry(after);
-    let mut plan = removal::plan(db, &registry, &change.stored, after, &after_registry, app)
-        .map_err(|_| ApiError::internal())?;
+    let mut plan = removal::plan(
+        db,
+        &state.instance.state_dir,
+        &registry,
+        &change.stored,
+        after,
+        &after_registry,
+        app,
+    )
+    .map_err(|_| ApiError::internal())?;
     let mut broken: Vec<String> = errors
         .iter()
         .map(|error| {
@@ -145,18 +153,11 @@ fn denied(db: &Connection, account_id: i64) {
     store::audit(db, Some(account_id), "app.remove", "denied", None);
 }
 
-/// Refuses a set that is not there, has not passed its check or is not recent.
-fn check_backup(state: &AppState, name: &str) -> ApiResult<()> {
-    let recent =
-        backup::created_at(name).is_some_and(|at| auth::crypto::now() - at <= BACKUP_MAX_AGE_SECS);
-    if recent && backup::passed_check(&state.instance.state_dir, name) {
-        Ok(())
-    } else {
-        Err(ApiError::conflict(
-            "backup_required",
-            "Make a new backup first. The removal needs a verified backup from the last 15 minutes.",
-        ))
-    }
+fn backup_required() -> ApiError {
+    ApiError::conflict(
+        "backup_required",
+        "Make a new backup first. The removal needs a verified backup with this application from the last 15 minutes.",
+    )
 }
 
 async fn remove(
@@ -187,17 +188,42 @@ async fn remove(
     let gate = super::backups::hold_idle(&state, account_id).await?;
     let runs = crate::ai::chat::runs::store_for(&state.instance.state_dir);
     let db_state = state.clone();
+    let (name, confirmation) = (app.clone(), body.confirmation);
+    state
+        .db(move |db| {
+            check_app(&db_state, db, &name)?;
+            if confirmation != name {
+                return Err(ApiError::invalid(
+                    "confirmation",
+                    format!("Type '{name}' to confirm permanent removal"),
+                ));
+            }
+            Ok(())
+        })
+        .await?;
+    let recent = backup::created_at(&body.backup)
+        .is_some_and(|at| auth::crypto::now() - at <= BACKUP_MAX_AGE_SECS);
+    if !recent {
+        return Err(backup_required());
+    }
+    // The set is checked again in full now, not only remembered as checked.
+    let state_dir = state.instance.state_dir.clone();
+    let (set, name) = (body.backup.clone(), app.clone());
+    let (gate, usable) = tokio::task::spawn_blocking(move || {
+        let usable =
+            backup::verify(&state_dir, &set).is_ok() && backup::holds_app(&state_dir, &set, &name);
+        (gate, usable)
+    })
+    .await
+    .map_err(|_| ApiError::internal())?;
+    if !usable {
+        return Err(backup_required());
+    }
+    let db_state = state.clone();
     let answer = state
         .db(move |db| {
             let _gate = gate;
             let change = check_app(&db_state, db, &app)?;
-            if body.confirmation != app {
-                return Err(ApiError::invalid(
-                    "confirmation",
-                    format!("Type '{app}' to confirm permanent removal"),
-                ));
-            }
-            check_backup(&db_state, &body.backup)?;
             remove_now(
                 &db_state,
                 db,
@@ -304,8 +330,8 @@ fn remove_now(
         });
     }
     // Committed: the files nothing refers to any more.
-    for path in &removed.files {
-        let _ = std::fs::remove_file(path);
+    for line in removal::delete_files(&removed.files) {
+        eprintln!("{line}");
     }
     let tables: Vec<Value> = removed
         .tables

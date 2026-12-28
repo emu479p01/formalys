@@ -915,3 +915,37 @@ async fn a_scheduled_run_re_reads_the_grantors_rights_inside_each_write() {
     .unwrap();
     assert_eq!(allowed["archived"], 2, "{allowed}");
 }
+
+#[tokio::test]
+async fn an_archived_document_names_the_table_of_its_header() {
+    let h = harness().await;
+    make_order(&h, "T-9", "2001-01-01").await;
+    send(
+        &h.app,
+        "PUT",
+        "/api/system/archive/policies/SALES_OrderEntity",
+        Some(owner()),
+        Some(json!({"ageDays": 0})),
+        None,
+    )
+    .await;
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/system/archive/SALES_OrderEntity/run",
+        Some(owner()),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let path: String = rusqlite::Connection::open(h.dir.join("web.db"))
+        .unwrap()
+        .query_row("SELECT payloadPath FROM FW_ArchiveDocument", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let payload: Value =
+        serde_json::from_slice(&std::fs::read(h.dir.join("archive").join(path)).unwrap()).unwrap();
+    assert_eq!(payload["table"], "SALES_Order");
+}

@@ -78,7 +78,7 @@ test('a short break while following the backup is waited out', async () => {
 test('a refusal says not removed; anything unclear says unknown and never removed', async () => {
   for (const [status, code] of [[400, 'confirmation'], [409, 'backup_required'], [409, 'blocked'], [409, 'busy'], [403, 'reauth_required']]) {
     const { outcome } = await run({ [DELETE]: [refuse(status, code)] });
-    assert.deepEqual(outcome, { kind: 'refused', message: `server says ${code}`, backup: 'b-1' });
+    assert.deepEqual(outcome, { kind: 'refused', code, message: `server says ${code}`, backup: 'b-1' });
   }
   for (const answer of [offline, refuse(401, 'unauthenticated'), refuse(500, 'internal'), refuse(502, 'x'), json({})]) {
     const { outcome } = await run({ [DELETE]: [answer] });
@@ -169,4 +169,42 @@ test('columns added to other applications and code that mentions the tables are 
   assert.equal(modalRoot.byTestId('app-removal-fields'), null);
   assert.equal(modalRoot.byTestId('app-removal-code'), null);
   modalRoot.replaceChildren();
+});
+
+test('blocked and a refused backup at the last step are explained, with nothing removed', async () => {
+  const last = async (code, message) => {
+    serve({
+      'GET /api/system/apps-models': [json({ apps: [{ name: 'sales', label: 'Sales' }] })],
+      'GET /api/system/apps/sales/removal': [json({ app: 'sales', tables: [], attachments: 0, accounts: 0, blockers: [] })],
+      'POST /api/login': [json({ ok: true })],
+      [`POST ${BACKUPS}`]: [json(job('succeeded'), 202)],
+      [DELETE]: [json({ error: message, code }, 409)],
+    });
+    const host = document.createElement('div');
+    body.appendChild(host);
+    let reloads = 0;
+    mountApplicationsSection(host, {
+      state: { user: { id: 9, email: 'o@example.test', isMasterAdmin: true }, meta: {}, context: {} },
+      reloadMetadata: async () => { reloads += 1; },
+    });
+    for (let i = 0; i < 3; i += 1) await settle();
+    host.byTestId('btn-remove-app-sales').click();
+    for (let i = 0; i < 3; i += 1) await settle();
+    const name = modalRoot.byTestId('app-removal-name');
+    name.value = 'sales';
+    modalRoot.findAll((n) => n.id === 'app-removal-form')[0].dispatch('submit');
+    document.getElementById('reauth-password').value = 'secret';
+    modalRoot.byTestId('reauth-submit').click();
+    for (let i = 0; i < 8; i += 1) await settle();
+    const text = host.byTestId('app-removal-refused').textContent;
+    assert.equal(host.byTestId('app-removal-removed'), null);
+    assert.equal(reloads, 0);
+    host.remove();
+    modalRoot.replaceChildren();
+    return text;
+  };
+  const blocked = await last('blocked', 'HR uses SALES_Order; An import is running');
+  assert.match(blocked, /Sales was not removed\.This application cannot be removed yet:HR uses SALES_OrderAn import is running/);
+  const stale = await last('backup_required', 'Make a new backup first.');
+  assert.match(stale, /Sales was not removed\..*did not accept the backup.*15 minutes/);
 });
