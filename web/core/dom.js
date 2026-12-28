@@ -341,3 +341,60 @@ export function openSheet({
   }, true);
   return close;
 }
+
+/** Widths up to this one have a navigation drawer instead of the rail and panel (shell.css). */
+export const DRAWER_QUERY = '(max-width: 899px)';
+/** From this width the menu panel starts open. */
+export const WIDE_QUERY = '(min-width: 1200px)';
+
+const media = (query) => (typeof window !== 'undefined' ? window.matchMedia?.(query) : null);
+
+export const matchesMedia = (query) => Boolean(media(query)?.matches);
+
+/** Calls `listener` when `query` starts or stops matching. Returns how to stop. */
+export function onMediaChange(query, listener) {
+  const list = media(query);
+  list?.addEventListener?.('change', listener);
+  return () => list?.removeEventListener?.('change', listener);
+}
+
+/**
+ * The element that scrolls the page of the signed-in shell. The window does not scroll there:
+ * a page that reads or sets its own scroll position uses this element. `scrollIntoView`,
+ * `position: sticky` and focus() work inside it without help.
+ */
+export function mainScroller() {
+  return document.getElementById('main-content');
+}
+
+/**
+ * Scrolls `node` to `top` and holds it there while the page is still loading its data.
+ * Ends once the position has been reached and kept, when the person scrolls, presses a key or
+ * points at the page, or after a few seconds. Returns how to stop.
+ */
+export function holdScroll(node, top, { timeout = 8000, settle = 500 } = {}) {
+  const events = ['wheel', 'touchstart', 'keydown', 'pointerdown'];
+  const started = Date.now();
+  let reachedAt = null;
+  let done = false;
+  let frame = 0;
+  const stop = () => {
+    done = true;
+    cancelAnimationFrame(frame);
+    for (const type of events) document.removeEventListener(type, stop, true);
+  };
+  const step = () => {
+    if (done) return;
+    if (Math.abs(node.scrollTop - top) > 1) {
+      node.scrollTop = top;
+      reachedAt = null;
+    }
+    if (Math.abs(node.scrollTop - top) <= 1) reachedAt ??= Date.now();
+    const kept = reachedAt !== null && Date.now() - reachedAt > settle;
+    if (kept || !node.isConnected || Date.now() - started > timeout) stop();
+    else frame = requestAnimationFrame(step);
+  };
+  for (const type of events) document.addEventListener(type, stop, true);
+  step();
+  return stop;
+}

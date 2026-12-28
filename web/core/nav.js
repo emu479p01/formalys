@@ -89,11 +89,11 @@ export function firstAccessibleFormInApp(app) {
 export function flattenMenuLeaves(app) {
   const leaves = [];
   if (!app || !Array.isArray(app.menus)) return leaves;
-  const walk = (menuName, items) => {
+  const walk = (menuName, items, trail) => {
     for (const item of items || []) {
       if (!isMenuItemVisible(item)) continue;
       if (Array.isArray(item.items) && item.items.length > 0) {
-        walk(menuName, item.items);
+        walk(menuName, item.items, item.label ? [...trail, item.label] : trail);
         continue;
       }
       const href = resolveMenuItemTarget(item, app.name);
@@ -104,13 +104,23 @@ export function flattenMenuLeaves(app) {
         itemId: item.id || href,
         label: item.label || item.form || item.action || href,
         href,
+        group: trail.join(' / '),
       });
     }
   };
   for (const menu of app.menus) {
-    walk(menu.name, menu.items);
+    walk(menu.name, menu.items, menu.label ? [menu.label] : []);
   }
   return leaves;
+}
+
+/** "Find a page": the visible pages of an app whose name or group name holds `query`. */
+export function searchMenuPages(app, query) {
+  const needle = String(query || '').trim().toLocaleLowerCase();
+  if (!needle) return [];
+  return flattenMenuLeaves(app).filter((leaf) => (
+    `${leaf.label}\n${leaf.group}`.toLocaleLowerCase().includes(needle)
+  ));
 }
 
 export function canAccessSettings(user, meta) {
@@ -129,14 +139,33 @@ export function canAccessSettings(user, meta) {
  */
 export function canAccessSettingsSection(user, meta, section) {
   if (user?.isMasterAdmin) return true;
+  const entry = SETTINGS_SECTIONS.find((s) => s.id === section);
+  if (!entry || entry.masterAdminOnly) return false;
   const secAdmin = Boolean(user?.capabilities?.securityAdmin || meta?.capabilities?.securityAdmin);
   const maint = Boolean(user?.capabilities?.maintenance || meta?.capabilities?.maintenance);
   if (section === 'updates' || section === 'instance') return maint || secAdmin;
-  if (section === 'mail' || section === 'data' || section === 'ai' || section === 'ai-data') return false;
-  if (section === 'users' || section === 'invites' || section === 'roles' || section === 'sign-in' || section === 'applications') {
-    return secAdmin;
-  }
-  return secAdmin || maint;
+  return secAdmin;
+}
+
+/** Every section of System settings, in the order the tabs and the menu panel show them. */
+export const SETTINGS_SECTIONS = [
+  { id: 'users', labelKey: 'ui.settings.tabUsers' },
+  { id: 'invites', labelKey: 'ui.settings.tabInvites' },
+  { id: 'roles', labelKey: 'ui.settings.tabRoles' },
+  { id: 'sign-in', labelKey: 'ui.settings.tabSignIn', masterAdminOnly: true },
+  { id: 'mail', labelKey: 'ui.settings.tabMail', masterAdminOnly: true },
+  { id: 'data', labelKey: 'ui.settings.tabData', masterAdminOnly: true },
+  { id: 'applications', labelKey: 'ui.settings.tabApplications' },
+  { id: 'instance', labelKey: 'ui.settings.tabInstance' },
+  { id: 'backups', labelKey: 'ui.settings.tabBackups', masterAdminOnly: true },
+  { id: 'updates', labelKey: 'ui.settings.tabUpdates' },
+  { id: 'ai', labelKey: 'ui.settings.tabAi', masterAdminOnly: true },
+  { id: 'ai-data', labelKey: 'ui.settings.tabAiData', masterAdminOnly: true },
+].map((section) => ({ ...section, href: `/settings/${section.id}` }));
+
+/** The sections this person may open. */
+export function visibleSettingsSections(user, meta) {
+  return SETTINGS_SECTIONS.filter((section) => canAccessSettingsSection(user, meta, section.id));
 }
 
 export function canAccessDesigner(user, meta, env) {
@@ -783,8 +812,7 @@ export function renderHeader({ state, route, onNavigate, onChangeLocale, onSignO
   const apps = state.meta?.apps ?? [];
   const brandTitle = state.meta?.branding?.title || state.setup?.branding?.title || t('ui.brand.name');
 
-  const isSmallScreen = typeof window !== 'undefined' && window.innerWidth <= 900;
-  const navExpanded = isSmallScreen ? Boolean(state.mobileDrawerOpen) : !state.sidebarCollapsed;
+  const navExpanded = Boolean(state.mobileDrawerOpen);
 
   return el('header', { className: 'shell-header', 'data-testid': 'shell-header' }, [
     el('div', { className: 'header-left' }, [
@@ -834,11 +862,55 @@ export function renderHeader({ state, route, onNavigate, onChangeLocale, onSignO
   ]);
 }
 
-// Which menu groups a person has closed, per account and app. The copy in memory keeps the
-// menu working when the browser blocks or fills up its storage.
-const closedGroupMemory = new Map();
-let lastSidebarPlace = null;
-let navGroupSeq = 0;
+// Line icons, drawn on a 24px grid. The first ten are the names an app's metadata may use.
+const ICON_PATHS = {
+  app: 'M5 5h14v14H5z',
+  grid: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
+  users: 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM3 20c0-3.3 2.7-6 6-6s6 2.700 6 6M16 4.5a3.5 3.5 0 0 1 0 6.500M18 14.500c1.8.9 3 2.8 3 5.500',
+  settings: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM12 3v3M12 18v3M3 12h3M18 12h3M5.600 5.600l2.100 2.100M16.300 16.300l2.100 2.100M5.600 18.400l2.100-2.100M16.300 7.700l2.100-2.100',
+  database: 'M4 6c0-1.7 3.600-3 8-3s8 1.300 8 3-3.600 3-8 3-8-1.300-8-3zM4 6v12c0 1.700 3.600 3 8 3s8-1.300 8-3V6M4 12c0 1.700 3.600 3 8 3s8-1.300 8-3',
+  table: 'M4 5h16v14H4zM4 10h16M10 10v9',
+  chart: 'M4 4v16h16M8 16v-4M12 16V8M16 16v-6',
+  shield: 'M12 3l8 3v5c0 5-3.400 8.500-8 10-4.600-1.500-8-5-8-10V6z',
+  wrench: 'M14.500 6a4 4 0 0 0 5 5l-9 9-3-3 9-9M14.500 6a4 4 0 0 1 4-2l-2.500 2.500',
+  file: 'M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6',
+  home: 'M4 11l8-7 8 7M6 10v10h12V10M10 20v-6h4v6',
+  designer: 'M4 20l1-4L16 5l3 3L8 19zM14 7l3 3M13 20h7',
+  system: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 4.500v5M9 14.500v5',
+  panel: 'M4 5h16v14H4zM10 5v14',
+};
+
+export function svgIcon(name, className = 'icon') {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('class', className);
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  const path = document.createElementNS(ns, 'path');
+  path.setAttribute('d', ICON_PATHS[name] || ICON_PATHS.app);
+  svg.appendChild(path);
+  return svg;
+}
+
+/** The first `count` letters of `text` as a reader sees them: Thai vowels stay with their consonant. */
+function firstLetters(text, count) {
+  const segmenter = globalThis.Intl?.Segmenter ? new Intl.Segmenter() : null;
+  const letters = segmenter ? Array.from(segmenter.segment(text), (part) => part.segment) : Array.from(text);
+  return letters.slice(0, count).join('');
+}
+
+/** An app's mark: the icon its metadata names, or two letters of its label. */
+export function appMark(app) {
+  const icon = app?.icon;
+  // `app` is the default icon, the same for every app that did not choose one.
+  if (icon && icon !== 'app' && Object.hasOwn(ICON_PATHS, icon)) return svgIcon(icon);
+  return el('span', {
+    className: 'rail-monogram',
+    'aria-hidden': 'true',
+    text: firstLetters(String(app?.label || app?.name || '?'), 2),
+  });
+}
 
 function browserStorage() {
   try {
@@ -848,27 +920,26 @@ function browserStorage() {
   }
 }
 
-export function menuGroupState(userId, appName, storage = browserStorage()) {
-  const key = `formalys.nav.closed.${userId}.${appName}`;
-  let closed = closedGroupMemory.get(key);
-  if (!closed) {
-    closed = new Set();
+// The copy in memory keeps the menu working when the browser blocks or fills up its storage.
+const storedMemory = new Map();
+
+/** A JSON value under `key`, read once and then kept in memory. */
+function storedValue(key, storage, parse) {
+  if (!storedMemory.has(key)) {
+    let value;
     try {
-      const saved = JSON.parse(storage?.getItem(key) ?? '[]');
-      if (Array.isArray(saved)) closed = new Set(saved.filter((v) => typeof v === 'string'));
+      value = JSON.parse(storage?.getItem(key) ?? 'null');
     } catch {
-      /* unreadable or broken: every group starts open */
+      value = null;
     }
-    closedGroupMemory.set(key, closed);
+    storedMemory.set(key, parse(value));
   }
   return {
-    isClosed: (group) => closed.has(group),
-    setClosed(group, value) {
-      if (value === closed.has(group)) return;
-      if (value) closed.add(group);
-      else closed.delete(group);
+    get: () => storedMemory.get(key),
+    set(value, saved = value) {
+      storedMemory.set(key, value);
       try {
-        storage?.setItem(key, JSON.stringify([...closed]));
+        storage?.setItem(key, JSON.stringify(saved));
       } catch {
         /* blocked or full: remembered until the page is closed */
       }
@@ -876,10 +947,48 @@ export function menuGroupState(userId, appName, storage = browserStorage()) {
   };
 }
 
+const names = (value) => new Set(Array.isArray(value) ? value.filter((v) => typeof v === 'string') : []);
+
+/** Which menu groups a person has closed or opened, per account and app. */
+export function menuGroupState(userId, appName, storage = browserStorage()) {
+  const closed = storedValue(`formalys.nav.closed.${userId}.${appName}`, storage, names);
+  const opened = storedValue(`formalys.nav.opened.${userId}.${appName}`, storage, names);
+  const put = (store, group, present) => {
+    const set = store.get();
+    if (set.has(group) === present) return;
+    if (present) set.add(group);
+    else set.delete(group);
+    store.set(set, [...set]);
+  };
+  return {
+    isClosed: (group) => closed.get().has(group),
+    isOpen: (group, fallback) => !closed.get().has(group) && (opened.get().has(group) || fallback),
+    setClosed(group, value) {
+      put(closed, group, value);
+      put(opened, group, !value);
+    },
+    /** Forgets that a group was closed, without recording that the person opened it. */
+    reveal: (group) => put(closed, group, false),
+  };
+}
+
+/** Whether the person keeps the menu panel open on a wide screen: true, false or never said. */
+export function panelPreference(userId, storage = browserStorage()) {
+  const value = storedValue(`formalys.nav.panel.${userId}`, storage, (v) => (typeof v === 'boolean' ? v : null));
+  return { get: value.get, set: (open) => value.set(Boolean(open)) };
+}
+
+/** An app with more visible pages than this starts with its groups closed. */
+const OPEN_MENU_LIMIT = 12;
+
+let lastSidebarPlace = null;
+let navGroupSeq = 0;
+
 /** A header button that opens and closes `list`. A group with the active page is opened on arrival. */
-function renderMenuGroup(tag, label, groupKey, list, { groups, navigated }, hasActive) {
-  if (hasActive && navigated) groups.setClosed(groupKey, false);
-  const open = !groups.isClosed(groupKey);
+function renderMenuGroup(tag, label, groupKey, list, context, hasActive) {
+  const { groups, navigated, startOpen, controls } = context;
+  if (hasActive && navigated) groups.reveal(groupKey);
+  const open = groups.isOpen(groupKey, startOpen || hasActive);
   navGroupSeq += 1;
   list.setAttribute('id', `nav-group-${navGroupSeq}`);
   list.hidden = !open;
@@ -888,16 +997,18 @@ function renderMenuGroup(tag, label, groupKey, list, { groups, navigated }, hasA
     className: 'nav-group-label nav-group-toggle',
     'aria-expanded': String(open),
     'aria-controls': `nav-group-${navGroupSeq}`,
-    onClick: () => {
-      const close = !list.hidden;
-      list.hidden = close;
-      toggle.setAttribute('aria-expanded', String(!close));
-      groups.setClosed(groupKey, close);
-    },
+    'data-focus-key': `group:${groupKey}`,
+    onClick: () => set(list.hidden),
   }, [
     el('span', { className: 'nav-chevron', 'aria-hidden': 'true' }),
-    el('span', { text: label }),
+    el('span', { className: 'nav-group-name', text: label }),
   ]);
+  const set = (next) => {
+    list.hidden = !next;
+    toggle.setAttribute('aria-expanded', String(next));
+    groups.setClosed(groupKey, !next);
+  };
+  controls.push(set);
   return el(tag, { className: 'nav-group' }, [toggle, list]);
 }
 
@@ -935,6 +1046,7 @@ function renderMenuItems(items, appName, menuName, context, parentKey) {
       className: isActive ? 'nav-link active' : 'nav-link',
       'aria-current': isActive ? 'page' : null,
       'data-nav': 'true',
+      'data-focus-key': `page:${favKey}`,
       text: item.label || item.form || item.action || href,
       onClick: () => onItemOpen?.({ app: appName, menuName, itemId }),
     });
@@ -944,6 +1056,7 @@ function renderMenuItems(items, appName, menuName, context, parentKey) {
           className: 'nav-fav-btn',
           'aria-pressed': String(isFav),
           'aria-label': `${t('ui.a11y.toggleFavorite')}: ${item.label || itemId}`,
+          'data-focus-key': `star:${favKey}`,
           text: isFav ? '★' : '☆',
           onClick: (event) => {
             event.preventDefault();
@@ -957,161 +1070,313 @@ function renderMenuItems(items, appName, menuName, context, parentKey) {
   return shown > 0 ? { list: ul, hasActive } : null;
 }
 
-export function renderSidebar({ state, route, onItemOpen, onToggleFavorite }) {
-  const user = state.user;
-  const ctx = state.context ?? {};
+/** A link of the panel that is not a menu entry: it is marked, never announced as the current page. */
+function pageLink(leaf, { route, onItemOpen }, kind) {
+  return el('a', {
+    href: leaf.href,
+    className: route.path === leaf.href ? 'nav-link is-here' : 'nav-link',
+    'data-nav': 'true',
+    'data-focus-key': `${kind}:${leaf.menuName}\0${leaf.itemId}`,
+    text: leaf.label,
+    onClick: () => onItemOpen?.({ app: leaf.app, menuName: leaf.menuName, itemId: leaf.itemId }),
+  });
+}
+
+function panelSection(testId, label, links, empty = null) {
+  return el('div', { className: 'sidebar-section', 'data-testid': testId }, [
+    el('h3', { className: 'sidebar-heading', text: label }),
+    links.length
+      ? el('ul', { className: 'nav-list' }, links.map((link) => el('li', null, link)))
+      : el('p', { className: 'nav-empty', text: empty }),
+  ]);
+}
+
+/** Favourites, Recent and the menu of one app. */
+function appSections(app, args) {
+  const { state, route, onItemOpen, onToggleFavorite, navigated } = args;
+  const favorites = state.navPrefs?.favorites ?? [];
+  const leaves = flattenMenuLeaves(app);
+  const leafMap = new Map(leaves.map((l) => [`${l.menuName}\0${l.itemId}`, l]));
+  const known = (list) => (list ?? []).map((e) => leafMap.get(`${e.menuName}\0${e.itemId}`)).filter(Boolean);
+  const sections = [];
+
+  // Favorites and recent items only render once the server route answers
+  if (state.navPrefsAvailable === true) {
+    const favs = known(favorites);
+    if (favs.length > 0) {
+      sections.push(panelSection('nav-favorites', t('ui.nav.favorites'), favs.map((l) => pageLink(l, args, 'fav'))));
+    }
+    const recent = known(state.navPrefs?.recent).filter((l) => l.href !== route.path).slice(0, 6);
+    sections.push(panelSection(
+      'nav-recent', t('ui.nav.recent'), recent.map((l) => pageLink(l, args, 'recent')), t('ui.nav.recentEmpty'),
+    ));
+  }
+
+  const controls = [];
+  const context = {
+    currentPath: route.path,
+    favSet: new Set(favorites.map((f) => `${f.menuName}\0${f.itemId}`)),
+    showFavorites: state.navPrefsAvailable === true,
+    onItemOpen,
+    onToggleFavorite,
+    groups: menuGroupState(state.user?.id, app.name),
+    startOpen: leaves.length <= OPEN_MENU_LIMIT,
+    navigated,
+    controls,
+  };
+  const tree = [];
+  for (const menu of app.menus ?? []) {
+    const rendered = renderMenuItems(menu.items, app.name, menu.name, context, menu.name);
+    if (!rendered) continue;
+    tree.push(menu.label
+      ? renderMenuGroup('div', menu.label, menu.name, rendered.list, context, rendered.hasActive)
+      : rendered.list);
+  }
+  const all = (open) => () => controls.forEach((set) => set(open));
+  const action = (testId, key, open) => el('button', {
+    type: 'button',
+    className: 'nav-mini-btn',
+    'data-testid': testId,
+    'data-focus-key': testId,
+    text: t(key),
+    onClick: all(open),
+  });
+  sections.push(el('div', { className: 'sidebar-section', 'data-testid': 'app-nav-section' }, [
+    el('div', { className: 'nav-section-head' }, [
+      el('h3', { className: 'sidebar-heading', text: t('ui.nav.menu') }),
+      controls.length
+        ? el('div', { className: 'nav-tree-controls' }, [
+          action('nav-expand-all', 'ui.nav.expandAll', true),
+          action('nav-collapse-all', 'ui.nav.collapseAll', false),
+        ])
+        : null,
+    ]),
+    tree.length ? tree : el('p', { className: 'nav-empty', text: t('ui.nav.noMenus') }),
+  ]));
+  return sections;
+}
+
+/** "Find a page": a field over the current app's menu with a result list run by the keyboard. */
+function pageSearch(app, args, body, sections) {
+  const view = args.view;
+  let active = 0;
+  let results = [];
+  const input = el('input', {
+    type: 'search',
+    className: 'input nav-search',
+    placeholder: t('ui.nav.findPage'),
+    'aria-label': t('ui.nav.findPage'),
+    role: 'combobox',
+    'aria-autocomplete': 'list',
+    'aria-expanded': 'false',
+    autocomplete: 'off',
+    'data-testid': 'nav-find-page',
+    'data-focus-key': 'find',
+  });
+  input.value = view.query || '';
+
+  const mark = () => {
+    results.forEach((node, i) => {
+      node.classList?.toggle('is-active', i === active);
+      node.setAttribute('aria-selected', String(i === active));
+    });
+    if (results[active]) {
+      input.setAttribute('aria-activedescendant', results[active].id);
+      results[active].scrollIntoView?.({ block: 'nearest' });
+    } else {
+      input.removeAttribute('aria-activedescendant');
+    }
+  };
+
+  const draw = () => {
+    const query = input.value.trim();
+    view.query = input.value;
+    active = 0;
+    results = [];
+    input.setAttribute('aria-expanded', String(Boolean(query)));
+    if (query) input.setAttribute('aria-controls', 'nav-search-results');
+    else input.removeAttribute('aria-controls');
+    clearNode(body);
+    if (!query) {
+      for (const section of sections()) body.appendChild(section);
+      input.removeAttribute('aria-activedescendant');
+      return;
+    }
+    const found = searchMenuPages(app, query);
+    results = found.map((leaf, i) => el('a', {
+      href: leaf.href,
+      id: `nav-result-${i}`,
+      className: 'nav-search-item',
+      role: 'option',
+      tabindex: '-1',
+      'data-nav': 'true',
+      onClick: () => args.onItemOpen?.({ app: leaf.app, menuName: leaf.menuName, itemId: leaf.itemId }),
+    }, [
+      el('span', { className: 'nav-search-label', text: leaf.label }),
+      leaf.group ? el('span', { className: 'nav-search-group', text: leaf.group }) : null,
+    ]));
+    body.appendChild(el('div', {
+      id: 'nav-search-results',
+      className: 'nav-search-list',
+      role: 'listbox',
+      'aria-label': t('ui.nav.findPage'),
+      'data-testid': 'nav-search-results',
+    }, results));
+    if (!results.length) {
+      body.appendChild(el('p', {
+        className: 'nav-empty', role: 'status', 'data-testid': 'nav-search-empty', text: t('ui.nav.noPageFound'),
+      }));
+    }
+    mark();
+  };
+
+  input.addEventListener('input', draw);
+  input.addEventListener('keydown', (event) => {
+    if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && results.length) {
+      event.preventDefault();
+      active = (active + (event.key === 'ArrowDown' ? 1 : results.length - 1)) % results.length;
+      mark();
+    } else if (event.key === 'Enter' && results[active]) {
+      event.preventDefault();
+      results[active].click();
+    } else if (event.key === 'Escape' && input.value) {
+      // The first Escape empties the field; the next one closes what holds it.
+      event.preventDefault();
+      event.stopPropagation();
+      input.value = '';
+      draw();
+    }
+  });
+  draw();
+  return el('div', { className: 'nav-search-wrap' }, [input]);
+}
+
+/** The panel beside the rail: an app's menu, the settings sections or the list of apps. */
+function renderPanel(args) {
+  const { state, route, view } = args;
   const apps = state.meta?.apps ?? [];
-  const activeAppName = route.params?.app || null;
-  const activeApp = activeAppName ? apps.find((a) => a.name === activeAppName) : null;
+  const appName = view.app || route.params?.app || null;
+  const app = appName ? apps.find((a) => a.name === appName) : null;
+  const inSettings = !view.app && isSystemSettings(route);
+  const title = app
+    ? app.label || app.name
+    : t(inSettings ? 'ui.nav.settings' : 'ui.header.appsGroup');
+  const body = el('div', { className: 'nav-panel-scroll', 'data-testid': 'nav-panel-scroll' });
+  let search = null;
+
+  if (app) {
+    let first = true;
+    search = pageSearch(app, args, body, () => {
+      // Arrival opens the group of the current page once, not again after a search.
+      const sections = appSections(app, { ...args, navigated: first && args.navigated });
+      first = false;
+      return sections;
+    });
+  } else {
+    const links = inSettings
+      ? visibleSettingsSections(state.user, state.meta).map((section) => el('a', {
+        href: section.href,
+        className: route.params?.section === section.id ? 'nav-link active' : 'nav-link',
+        'aria-current': route.params?.section === section.id ? 'page' : null,
+        'data-nav': 'true',
+        'data-testid': `settings-nav-${section.id}`,
+        text: t(section.labelKey),
+      }))
+      : apps.map((entry) => el('a', {
+        href: appHrefForRoute(entry, { area: 'work' }),
+        className: 'nav-link',
+        'data-nav': 'true',
+        text: entry.label || entry.name,
+      }));
+    body.appendChild(el('ul', { className: 'nav-list' }, links.map((link) => el('li', null, link))));
+  }
+
+  return el('div', {
+    className: 'nav-panel',
+    id: 'nav-panel',
+    'data-testid': 'nav-panel',
+    'data-menu': appName || (inSettings ? ':settings' : ':apps'),
+  }, [
+    el('div', { className: 'nav-panel-head' }, [el('h2', { className: 'nav-panel-title', text: title })]),
+    search,
+    body,
+  ]);
+}
+
+function isSystemSettings(route) {
+  return route.area === 'settings' && !['account', 'account-password', 'account-ai-tools'].includes(route.name);
+}
+
+function railLink({ href, testId, icon, label, current }) {
+  return el('a', {
+    href,
+    className: current ? 'rail-btn is-active' : 'rail-btn',
+    'aria-current': current ? 'page' : null,
+    'data-nav': 'true',
+    'data-testid': testId,
+    title: label,
+  }, [svgIcon(icon), el('span', { className: 'rail-label', text: label })]);
+}
+
+/**
+ * The navigation: a rail with Home and one button per app, and a panel with the menu of one of
+ * them. Below the drawer width the same elements form the drawer.
+ * `view` holds what the person looks at without going anywhere: `app` and the search `query`.
+ */
+export function renderSidebar({
+  state, route, view = { app: null, query: '' }, onItemOpen, onToggleFavorite, onBrowseApp, onClose,
+}) {
+  const user = state.user;
+  const apps = state.meta?.apps ?? [];
+  const shownApp = view.app || route.params?.app || null;
   // A redraw of the same page leaves a group that was just closed alone.
   const place = `${user?.id}\0${route.path}`;
   const navigated = place !== lastSidebarPlace;
   lastSidebarPlace = place;
 
-  const classes = ['shell-sidebar'];
-  if (state.sidebarCollapsed) classes.push('collapsed');
-  if (state.mobileDrawerOpen) classes.push('drawer-open');
-
-  const nav = el('nav', {
-    className: classes.join(' '),
-    'aria-label': t('ui.a11y.mainNav'),
-    'data-testid': 'shell-sidebar',
-  });
-
-  // Top-level areas (My account & Change password live in the account menu, not here)
-  const areasList = el('ul', { className: 'nav-list' }, [
-    el('li', null, el('a', {
-      href: '/',
-      className: route.area === 'home' ? 'nav-link active' : 'nav-link',
-      'aria-current': route.area === 'home' ? 'page' : null,
-      'data-nav': 'true',
-      text: t('ui.nav.home'),
-    })),
-    canViewDesigner(user, state.meta)
-      ? el('li', null, el('a', {
-          href: '/designer',
-          className: route.area === 'designer' ? 'nav-link active' : 'nav-link',
-          'aria-current': route.area === 'designer' ? 'page' : null,
-          'data-nav': 'true',
-          text: t('ui.nav.designer'),
-        }))
-      : null,
-    canAccessSettings(user, state.meta)
-      ? el('li', null, el('a', {
-          href: '/settings/users',
-          className: route.area === 'settings' && !['account', 'account-password', 'account-ai-tools'].includes(route.name) ? 'nav-link active' : 'nav-link',
-          'aria-current': route.area === 'settings' && !['account', 'account-password', 'account-ai-tools'].includes(route.name) ? 'page' : null,
-          'data-nav': 'true',
-          text: t('ui.nav.settings'),
-        }))
-      : null,
+  const rail = el('div', { className: 'nav-rail', 'data-testid': 'nav-rail' }, [
+    el('div', { className: 'rail-apps' }, [
+      railLink({ href: '/', testId: 'rail-home', icon: 'home', label: t('ui.nav.home'), current: route.area === 'home' }),
+      el('span', { className: 'rail-divider', 'aria-hidden': 'true' }),
+      apps.map((app) => {
+        const label = app.label || app.name;
+        return el('button', {
+          type: 'button',
+          className: app.name === shownApp ? 'rail-btn rail-app is-active' : 'rail-btn rail-app',
+          'aria-pressed': String(app.name === shownApp),
+          'data-testid': `rail-app-${app.name}`,
+          'data-app': app.name,
+          title: label,
+          onClick: () => onBrowseApp?.(app.name),
+        }, [appMark(app), el('span', { className: 'rail-label', text: label })]);
+      }),
+    ]),
+    el('div', { className: 'rail-foot' }, [
+      canViewDesigner(user, state.meta)
+        ? railLink({ href: '/designer', testId: 'rail-designer', icon: 'designer', label: t('ui.nav.designer'), current: route.area === 'designer' })
+        : null,
+      canAccessSettings(user, state.meta)
+        ? railLink({ href: '/settings/users', testId: 'rail-settings', icon: 'system', label: t('ui.nav.settings'), current: isSystemSettings(route) })
+        : null,
+    ]),
   ]);
 
-  nav.appendChild(el('div', { className: 'sidebar-section' }, [
-    el('h2', { className: 'sidebar-heading', text: t('ui.header.areasGroup') }),
-    areasList,
-  ]));
-
-  // Active application menu metadata + favorites + recent
-  if (activeApp) {
-    const favSet = new Set(
-      (state.navPrefs?.favorites ?? []).map((f) => `${f.menuName}\0${f.itemId}`),
-    );
-    const leaves = flattenMenuLeaves(activeApp);
-    const leafMap = new Map(leaves.map((l) => [`${l.menuName}\0${l.itemId}`, l]));
-
-    const appSection = el('div', {
-      className: 'sidebar-section',
-      'data-testid': 'app-nav-section',
-    }, [
-      el('h2', { className: 'sidebar-heading', text: activeApp.label || activeApp.name }),
-    ]);
-
-    if (!activeApp.menus || activeApp.menus.length === 0) {
-      appSection.appendChild(el('p', { className: 'nav-empty', text: t('ui.nav.noMenus') }));
-    } else {
-      const context = {
-        currentPath: route.path,
-        favSet,
-        showFavorites: state.navPrefsAvailable === true,
-        onItemOpen,
-        onToggleFavorite,
-        groups: menuGroupState(user?.id, activeApp.name),
-        navigated,
-      };
-      let shown = 0;
-      for (const menu of activeApp.menus) {
-        const rendered = renderMenuItems(menu.items, activeApp.name, menu.name, context, menu.name);
-        if (!rendered) continue;
-        shown += 1;
-        appSection.appendChild(menu.label
-          ? renderMenuGroup('div', menu.label, menu.name, rendered.list, context, rendered.hasActive)
-          : rendered.list);
-      }
-      if (shown === 0) {
-        appSection.appendChild(el('p', { className: 'nav-empty', text: t('ui.nav.noMenus') }));
-      }
-    }
-    nav.appendChild(appSection);
-
-    // Favorites and recent items only render once the server route answers
-    if (state.navPrefsAvailable === true) {
-      const appFavs = (state.navPrefs?.favorites ?? [])
-        .map((f) => leafMap.get(`${f.menuName}\0${f.itemId}`))
-        .filter(Boolean);
-      if (appFavs.length > 0) {
-        nav.appendChild(el('div', { className: 'sidebar-section' }, [
-          el('h2', { className: 'sidebar-heading', text: t('ui.nav.favorites') }),
-          el('ul', { className: 'nav-list' }, appFavs.map((leaf) =>
-            el('li', null, el('a', {
-              href: leaf.href,
-              className: route.path === leaf.href ? 'nav-link active' : 'nav-link',
-              'data-nav': 'true',
-              text: leaf.label,
-              onClick: () => onItemOpen?.({ app: activeApp.name, menuName: leaf.menuName, itemId: leaf.itemId }),
-            })),
-          )),
-        ]));
-      }
-
-      const appRecent = (state.navPrefs?.recent ?? [])
-        .map((r) => leafMap.get(`${r.menuName}\0${r.itemId}`))
-        .filter(Boolean)
-        .slice(0, 6);
-      nav.appendChild(el('div', { className: 'sidebar-section' }, [
-        el('h2', { className: 'sidebar-heading', text: t('ui.nav.recent') }),
-        appRecent.length
-          ? el('ul', { className: 'nav-list' }, appRecent.map((leaf) =>
-              el('li', null, el('a', {
-                href: leaf.href,
-                className: route.path === leaf.href ? 'nav-link active' : 'nav-link',
-                'data-nav': 'true',
-                text: leaf.label,
-              })),
-            ))
-          : el('p', { className: 'nav-empty', text: t('ui.nav.recentEmpty') }),
-      ]));
-    }
-  } else if (apps.length > 0) {
-    // Quick app links in sidebar when on Home or Settings
-    nav.appendChild(el('div', { className: 'sidebar-section' }, [
-      el('h2', { className: 'sidebar-heading', text: t('ui.header.appsGroup') }),
-      el('ul', { className: 'nav-list' }, apps.map((app) => {
-        const firstForm = firstAccessibleFormInApp(app);
-        const href = firstForm
-          ? `/app/${encodeURIComponent(app.name)}/form/${encodeURIComponent(firstForm)}`
-          : `/app/${encodeURIComponent(app.name)}`;
-        return el('li', null, el('a', {
-          href,
-          className: 'nav-link',
-          'data-nav': 'true',
-          text: app.label || app.name,
-        }));
-      })),
-    ]));
-  }
-
-  return nav;
+  return el('nav', {
+    className: 'shell-sidebar',
+    'aria-label': t('ui.a11y.mainNav'),
+    'data-testid': 'shell-sidebar',
+  }, [
+    el('button', {
+      type: 'button',
+      className: 'btn drawer-close',
+      'aria-label': t('ui.a11y.closeMenu'),
+      'data-testid': 'nav-close',
+      text: '×',
+      onClick: () => onClose?.(),
+    }),
+    rail,
+    renderPanel({ state, route, view, navigated, onItemOpen, onToggleFavorite }),
+  ]);
 }
 
 export function renderBreadcrumbs(route, state) {

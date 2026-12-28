@@ -170,7 +170,6 @@ export function createAppState() {
     navPrefs: { favorites: [], recent: [] },
     localeReloadFailed: false,
     banner: null,
-    sidebarCollapsed: false,
     mobileDrawerOpen: false,
     scoped,
 
