@@ -418,16 +418,16 @@ def check_numbers_and_line_grid(page, origin):
     row = page.get_by_test_id(f"list-row-{head_id}")
     row.wait_for(timeout=10000)
     assert "1,000,000.00" in row.inner_text(), row.inner_text()
-    # A phone card keeps its checkbox and Open button in sight, and stays short.
+    # A phone row keeps its link and details button in sight, and stays short.
     page.set_viewport_size({"width": 360, "height": 740})
     page.wait_for_timeout(150)
-    for target in (page.get_by_test_id(f"open-row-{head_id}"), page.get_by_test_id(f"select-row-{head_id}")):
+    for target in (page.get_by_test_id(f"open-row-{head_id}"), page.get_by_test_id(f"row-details-{head_id}")):
         box = target.bounding_box()
         assert box["x"] >= 0 and box["x"] + box["width"] <= 360, box
     opener_box = page.get_by_test_id(f"open-row-{head_id}").bounding_box()
     card_box = row.bounding_box()
     assert opener_box["width"] >= 24 and opener_box["height"] >= 24, opener_box
-    assert card_box["height"] <= 150, card_box
+    assert card_box["height"] <= 72, card_box
     save_shot(page, "cards-360")
     url = f"{list_url}/{head_id}"
     cell = lambda i, name: page.get_by_test_id(f"line-row-SALES_GridLine-{i}").get_by_test_id(f"field-input-{name}")
@@ -440,13 +440,16 @@ def check_numbers_and_line_grid(page, origin):
         check_no_hscroll(page, f"list-{width}")
         save_shot(page, f"list-{width}")
         page.goto(url)
-        cell(11, "item").wait_for(timeout=10000)
+        # A phone lists the lines; wider screens show the grid.
+        (page.get_by_test_id("line-open-SALES_GridLine-11") if width <= 640 else cell(11, "item")).wait_for(timeout=10000)
         page.wait_for_timeout(200)
         check_no_hscroll(page, f"grid-{width}")
         save_shot(page, f"form-{width}")
         page.get_by_test_id("line-grid-SALES_GridLine").evaluate("e => e.scrollIntoView({block: 'start'})")
         save_shot(page, f"grid-{width}")
         for index, block in ((0, "center"), (5, "center"), (11, "end")):
+            if width <= 640:
+                break  # a phone has no grid: its lines and lookups are in e2e_phone.py
             picker = cell(index, "item")
             picker.evaluate("(e, block) => e.scrollIntoView({block, inline: 'nearest'})", block)
             picker.focus()
@@ -574,7 +577,7 @@ def check_numbers_and_line_grid(page, origin):
     assert now() == kept and head_width() == kept, (kept, now(), head_width())
 
     # The first column and the row actions stay in view while the grid scrolls sideways.
-    for width in (1440, 390):
+    for width in (1440, 641):
         page.set_viewport_size({"width": width, "height": 844})
         page.goto(url)
         handle.wait_for(timeout=10000)
@@ -584,16 +587,13 @@ def check_numbers_and_line_grid(page, origin):
         scroller.evaluate("e => { e.scrollLeft = e.scrollWidth; }")
         copy = page.get_by_test_id("line-copy-SALES_GridLine-0")
         remove = page.get_by_test_id("line-remove-SALES_GridLine-0")
-        pinned = [cell(0, "item"), page.get_by_test_id("line-open-SALES_GridLine-0")]
-        if width > 640:
-            pinned += [copy, remove]
-        else:
-            assert copy.is_hidden() and remove.is_hidden()
+        pinned = [cell(0, "item"), page.get_by_test_id("line-open-SALES_GridLine-0"), copy, remove]
         for target in pinned:
             box = target.bounding_box()
             assert box["x"] >= frame["x"] - 1 and box["x"] + box["width"] <= frame["x"] + frame["width"] + 1, (width, box, frame)
 
     # On a phone, copy and remove are in the line's panel.
+    page.set_viewport_size({"width": 390, "height": 844})
     page.get_by_test_id("line-open-SALES_GridLine-2").click()
     position = page.get_by_test_id("line-panel-position")
     page.get_by_test_id("line-panel-copy").click()
@@ -671,7 +671,7 @@ def check_numbers_and_line_grid(page, origin):
     for width, height in ((1440, 900), (390, 844)):
         page.set_viewport_size({"width": width, "height": height})
         page.goto(url)
-        cell(11, "item").wait_for(timeout=10000)
+        (page.get_by_test_id("line-open-SALES_GridLine-11") if width <= 640 else cell(11, "item")).wait_for(timeout=10000)
         page.get_by_test_id("line-grid-SALES_GridLine").evaluate("e => e.scrollIntoView({block: 'start'})")
         page.wait_for_timeout(200)
         check_no_hscroll(page, f"grid-th-{width}")

@@ -304,8 +304,8 @@ def check_order(page, origin, width, ids, order_id):
     assert picker.input_value() == "C-0002"
     assert page.get_by_test_id("line-row-SHOP_OrderLine-3").get_by_test_id("field-input-amount").input_value() == "620.00"
     page.set_viewport_size(size)
-    page.get_by_test_id("line-open-SHOP_OrderLine-3").wait_for()
-    assert page.locator(".line-grid-table").count() == 0 and note.input_value() == "Typed and not saved"
+    expect(page.locator(".line-grid-table")).to_have_count(0)
+    assert note.input_value() == "Typed and not saved"
 
     # Cancel asks before unsaved changes are lost.
     page.get_by_test_id("btn-cancel-record").tap()

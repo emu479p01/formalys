@@ -1318,3 +1318,13 @@
     min-height: 44px;
   }
 }
+
+/* Delete and the form's own actions stand alone at the top of a phone form. */
+@media (max-width: 640px) {
+  .work-form-page [data-testid="form-action-bar"] {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+}
