@@ -5,7 +5,7 @@
  */
 
 import { api, ApiError, setUnauthorizedHandler } from './api.js';
-import { el, clearNode, renderBanner, confirmDialog, announce, isPhone } from './dom.js';
+import { el, clearNode, renderBanner, confirmDialog, announce, isPhone, onPhoneChange } from './dom.js';
 import { t, setLocale, clearServerMessages, normalizeLocaleTag, getLocale } from './i18n.js';
 import { createAppState, accountIdentityKey } from './state.js';
 import { createRouter, safeInternalRedirect } from './router.js';
@@ -195,6 +195,8 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
   let metaLoadGen = 0;
   let navPrefGen = 0;
   let mountGen = 0;
+  // Puts the drawer of the page on screen in step with the state, without rendering the page.
+  let syncDrawer = () => {};
   let identityCheckGen = 0;
   let recheckInFlight = false;
 
@@ -227,6 +229,9 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
     }
     activeCleanup = null;
     activeAreaHandler = null;
+    syncDrawer = () => {};
+    // The next page may have no drawer to release the lock.
+    document.body.classList.remove('has-drawer');
   }
 
   async function refreshSetupStatus() {
@@ -568,6 +573,11 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
     if (!state.meta && !state.metaError && !state.metaLoading) {
       await Promise.all([loadMetadata(), loadNavigationPreferences()]);
       if (!state.user) return; // 401 handler redirected to /expired
+      // Another page was opened meanwhile, without the metadata: render that one.
+      if (route !== router.current()) {
+        renderCurrent();
+        return;
+      }
     }
 
     if (!state.user) return;
@@ -859,6 +869,8 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
     ]);
 
     rootElement.appendChild(shell);
+    syncDrawer = syncDrawerAndSidebar;
+    if (isPhone()) syncDrawer();
     syncAssistantForRoute(route);
   }
 
@@ -905,14 +917,13 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
 
   const onKeydown = (event) => {
     if (event.key === 'Escape' && state.mobileDrawerOpen) {
-      const onPhone = isPhone();
       state.mobileDrawerOpen = false;
-      renderCurrent();
-      // The redraw replaced the button that opened the drawer.
-      if (onPhone) document.querySelector('[data-testid="nav-toggle"]')?.focus();
+      syncDrawer();
+      document.querySelector('[data-testid="nav-toggle"]')?.focus();
     }
   };
   document.addEventListener('keydown', onKeydown);
+  const stopWatchingWidth = onPhoneChange(() => syncDrawer());
 
   const onBeforeUnload = (event) => {
     if (state.scoped.hasDirty()) {
@@ -969,6 +980,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
       unmountActive();
       syncAssistantForRoute(null);
       router.destroy();
+      stopWatchingWidth();
       document.removeEventListener('click', onDocClick);
       document.removeEventListener('keydown', onKeydown);
       window.removeEventListener('beforeunload', onBeforeUnload);
