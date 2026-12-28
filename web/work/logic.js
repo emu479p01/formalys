@@ -381,27 +381,34 @@ export function describeHistoryEntry(entry, { table, enums = [], locale = 'en', 
  * in batched requests via `GET /api/data/{table}?lookup=1&ids=1,2,3` (max 200
  * IDs per request). Missing or disallowed IDs are omitted by the server and
  * stored as `unavailableLabel` (neutral text) rather than a raw technical ID.
+ *
+ * `sources` (`[{ table, rows }]`) gathers several tables' rows into one request
+ * per referenced table. With `fallbackToId` an ID stands for itself until, and
+ * unless, the server names it, so it is asked for once.
  */
 export async function resolveLookupLabels({
   api,
   table,
   rows = [],
+  sources = [{ table, rows }],
   lookups = {},
   unavailableLabel = 'Record unavailable',
+  fallbackToId = false,
 }) {
-  const refFields = (table?.fields || []).filter((f) => f.type === 'reference' && f.reference?.table);
-  if (refFields.length === 0 || !Array.isArray(rows) || rows.length === 0) return lookups;
-
+  const fallback = (id) => (fallbackToId ? id : unavailableLabel);
   const missingByTable = new Map();
-  for (const field of refFields) {
-    const rt = field.reference.table;
-    if (!lookups[rt]) lookups[rt] = {};
-    for (const row of rows) {
-      const idVal = row?.[field.name];
-      if (idVal === null || idVal === undefined || idVal === '') continue;
-      if (Object.prototype.hasOwnProperty.call(lookups[rt], idVal)) continue;
-      if (!missingByTable.has(rt)) missingByTable.set(rt, new Set());
-      missingByTable.get(rt).add(String(idVal));
+  for (const source of sources) {
+    const refFields = (source.table?.fields || []).filter((f) => f.type === 'reference' && f.reference?.table);
+    for (const field of refFields) {
+      const rt = field.reference.table;
+      if (!lookups[rt]) lookups[rt] = {};
+      for (const row of source.rows || []) {
+        const idVal = row?.[field.name];
+        if (idVal === null || idVal === undefined || idVal === '') continue;
+        if (Object.prototype.hasOwnProperty.call(lookups[rt], idVal)) continue;
+        if (!missingByTable.has(rt)) missingByTable.set(rt, new Set());
+        missingByTable.get(rt).add(String(idVal));
+      }
     }
   }
 
@@ -410,7 +417,10 @@ export async function resolveLookupLabels({
     const allIds = [...idSet].filter((idStr) => /^\d+$/.test(idStr) && Number(idStr) > 0);
     // Mark non-numeric / invalid IDs unavailable without hitting the server
     for (const idStr of idSet) {
-      if (!allIds.includes(idStr)) lookups[rt][idStr] = unavailableLabel;
+      if (!allIds.includes(idStr)) lookups[rt][idStr] = fallback(idStr);
+    }
+    if (fallbackToId) {
+      for (const idStr of allIds) lookups[rt][idStr] = idStr;
     }
     for (let i = 0; i < allIds.length; i += 200) {
       const chunk = allIds.slice(i, i + 200);
@@ -430,11 +440,11 @@ export async function resolveLookupLabels({
               if (key && display) byId.set(key, display);
             }
             for (const idStr of chunk) {
-              lookups[rt][idStr] = byId.get(idStr) || unavailableLabel;
+              lookups[rt][idStr] = byId.get(idStr) || fallback(idStr);
             }
           } catch {
             for (const idStr of chunk) {
-              lookups[rt][idStr] = unavailableLabel;
+              lookups[rt][idStr] = fallback(idStr);
             }
           }
         })(),

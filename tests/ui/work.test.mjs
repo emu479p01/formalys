@@ -273,6 +273,31 @@ test('resolveLookupLabels batches distinct page IDs via ids= and uses neutral fa
   assert.equal(lookups.Customer[999], 'Record unavailable');
 });
 
+test('saved lines ask for each referenced table once, 200 ids a request, and keep the id when left out', async () => {
+  const calls = [];
+  const fakeApi = {
+    async get(url) {
+      calls.push(url);
+      const ids = new URL(url, 'http://x').searchParams.get('ids').split(',').map(Number);
+      return { data: ids.filter((id) => id !== 2).map((id) => ({ id, display: `Item ${id}` })) };
+    },
+  };
+  const ref = (name) => ({ name, type: 'reference', reference: { table: 'Item' } });
+  const lookups = {};
+  const sources = [
+    { table: { fields: [ref('itemId')] }, rows: [{ itemId: 1 }, { itemId: 2 }] },
+    { table: { fields: [ref('partId')] }, rows: Array.from({ length: 250 }, (_, i) => ({ partId: i + 1 })) },
+  ];
+  const first = resolveLookupLabels({ api: fakeApi, sources, lookups, fallbackToId: true });
+  // Asking again while the answer is on its way sends nothing more.
+  await resolveLookupLabels({ api: fakeApi, sources, lookups, fallbackToId: true });
+  await first;
+  assert.equal(calls.length, 2);
+  assert.equal(lookups.Item[1], 'Item 1');
+  assert.equal(lookups.Item[250], 'Item 250');
+  assert.equal(lookups.Item[2], '2');
+});
+
 test('UNBUILT_PART2_FEATURES has no feature marked built(...) in src/access/classes.rs and listPage has no HEAD probe', () => {
   const root = path.resolve(import.meta.dirname, '..', '..');
   const classesRs = fs.readFileSync(path.join(root, 'src/access/classes.rs'), 'utf8');

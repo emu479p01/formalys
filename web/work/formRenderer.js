@@ -99,6 +99,7 @@ function renderLookupControl({
   appName,
   forms = [],
   preview = false,
+  compact = false,
 }) {
   const refTable = field.reference?.table || '';
   const wrap = el('div', { className: 'lookup-control', 'data-testid': `lookup-${field.name}` });
@@ -114,9 +115,12 @@ function renderLookupControl({
   }
 
   const currentMap = lookups[refTable] || {};
-  const initialDisplay = value !== null && value !== undefined && value !== ''
-    ? (currentMap[value] ?? String(value))
-    : '';
+  const chosen = (id) => id !== null && id !== undefined && id !== '';
+  // The record chosen now, which a pick or a clear changes without a rebuild.
+  let current = value;
+  const initialDisplay = chosen(value) ? (currentMap[value] ?? String(value)) : '';
+  // Shown as its id until its name is known.
+  const raw = chosen(value) && initialDisplay === String(value);
 
   const listId = `${inputId}-listbox`;
   const searchInput = el('input', {
@@ -134,6 +138,8 @@ function renderLookupControl({
     'aria-controls': listId,
     role: 'combobox',
     'data-testid': `field-input-${field.name}`,
+    'data-ref-table': raw ? refTable : null,
+    'data-ref-raw': raw ? String(value) : null,
   });
 
   const resultsBox = el('ul', {
@@ -201,6 +207,8 @@ function renderLookupControl({
   const choose = (item) => {
     searchInput.value = item.display || String(item.id);
     closeResults();
+    current = item.id;
+    syncActions();
     onChange?.(item.id, item);
   };
 
@@ -211,7 +219,7 @@ function renderLookupControl({
       const active = i === activeIndex;
       node.className = [
         'lookup-option',
-        String(item.id) === String(value) ? 'is-selected' : '',
+        String(item.id) === String(current) ? 'is-selected' : '',
         active ? 'is-active' : '',
       ].filter(Boolean).join(' ');
       node.setAttribute('aria-selected', String(active));
@@ -232,8 +240,8 @@ function renderLookupControl({
         const node = el('li', {
           id: `${listId}-${index}`,
           role: 'option',
-          className: String(item.id) === String(value) ? 'lookup-option is-selected' : 'lookup-option',
-          'aria-selected': String(String(item.id) === String(value)),
+          className: String(item.id) === String(current) ? 'lookup-option is-selected' : 'lookup-option',
+          'aria-selected': String(String(item.id) === String(current)),
           tabindex: '-1',
           text: item.display || String(item.id),
           onMouseDown: (event) => {
@@ -284,7 +292,9 @@ function renderLookupControl({
   });
   searchInput.addEventListener('input', () => {
     const q = searchInput.value.trim();
-    if (!q && value !== null && value !== undefined && value !== '') {
+    if (!q && chosen(current)) {
+      current = null;
+      syncActions();
       onChange?.(null, null);
     }
     void runSearch(q);
@@ -331,47 +341,75 @@ function renderLookupControl({
     }, 150);
   });
 
-  const actionRow = el('div', { className: 'lookup-actions' });
-  if (!disabled && value !== null && value !== undefined && value !== '') {
-    actionRow.appendChild(
-      el('button', {
-        type: 'button',
-        className: 'btn btn-quiet btn-xs',
-        text: t('ui.work.lookup.clear'),
-        onClick: () => {
-          searchInput.value = '';
-          onChange?.(null, null);
-          searchInput.focus();
-        },
-      }),
-    );
-  }
   const targetForm = (forms || []).find((f) => f && f.table === refTable);
-  if (value !== null && value !== undefined && value !== '' && (onOpenLookupRecord || (appName && targetForm))) {
-    actionRow.appendChild(
-      el('a', {
-        href: targetForm && appName
-          ? `/app/${encodeURIComponent(appName)}/form/${encodeURIComponent(targetForm.name)}/${encodeURIComponent(value)}`
-          : '#',
-        className: 'lookup-open-link',
-        'data-nav': targetForm && appName ? 'true' : null,
-        'data-testid': `lookup-open-${field.name}`,
-        text: t('ui.work.lookup.openRecord'),
-        onClick: (event) => {
-          if (onOpenLookupRecord) {
-            event.preventDefault();
-            onOpenLookupRecord(refTable, value, targetForm);
-          }
-        },
-      }),
-    );
+  const inputWrap = el('div', { className: 'lookup-input-wrap' }, [searchInput, resultsBox]);
+  // In a grid cell the two actions are small buttons inside the control.
+  const actions = el('div', { className: compact ? 'lookup-inline-actions' : 'lookup-actions' });
+
+  function syncActions() {
+    clearNode(actions);
+    const id = current;
+    if (!disabled && chosen(id)) {
+      const label = t('ui.work.lookup.clear');
+      actions.appendChild(
+        el('button', {
+          type: 'button',
+          className: compact ? 'lookup-icon-btn' : 'btn btn-quiet btn-xs',
+          'aria-label': compact ? label : null,
+          title: compact ? label : null,
+          'data-testid': `lookup-clear-${field.name}`,
+          text: compact ? '✕' : label,
+          onClick: () => {
+            searchInput.value = '';
+            current = null;
+            syncActions();
+            onChange?.(null, null);
+            searchInput.focus();
+          },
+        }),
+      );
+    }
+    if (chosen(id) && (onOpenLookupRecord || (appName && targetForm))) {
+      const label = t('ui.work.lookup.openRecord');
+      actions.appendChild(
+        el('a', {
+          href: targetForm && appName
+            ? `/app/${encodeURIComponent(appName)}/form/${encodeURIComponent(targetForm.name)}/${encodeURIComponent(id)}`
+            : '#',
+          className: compact ? 'lookup-icon-btn lookup-open-link' : 'lookup-open-link',
+          'aria-label': compact ? label : null,
+          title: compact ? label : null,
+          'data-nav': targetForm && appName ? 'true' : null,
+          'data-testid': `lookup-open-${field.name}`,
+          text: compact ? '↗' : label,
+          onClick: (event) => {
+            if (onOpenLookupRecord) {
+              event.preventDefault();
+              onOpenLookupRecord(refTable, id, targetForm);
+            }
+          },
+        }),
+      );
+    }
+    actions.hidden = actions.childNodes.length === 0;
+    inputWrap.setAttribute('data-actions', String(compact ? actions.childNodes.length : 0));
   }
 
-  wrap.appendChild(
-    el('div', { className: 'lookup-input-wrap' }, [searchInput, resultsBox]),
-  );
-  if (actionRow.childNodes.length > 0) wrap.appendChild(actionRow);
+  syncActions();
+  if (compact) inputWrap.appendChild(actions);
+  wrap.appendChild(inputWrap);
+  if (!compact) wrap.appendChild(actions);
   return wrap;
+}
+
+/** Puts the names that have since arrived into lookups still showing an id. */
+export function applyLookupLabels(root, lookups) {
+  for (const input of root.querySelectorAll('input[data-ref-raw]')) {
+    const id = input.getAttribute('data-ref-raw');
+    const label = lookups[input.getAttribute('data-ref-table')]?.[id];
+    // Anything typed or picked since is the person's own.
+    if (label !== undefined && label !== id && input.value === id) input.value = label;
+  }
 }
 
 /**
@@ -393,6 +431,8 @@ export function renderFieldControl({
   appName = '',
   forms = [],
   preview = false,
+  // A grid cell: no room under the control.
+  compact = false,
 }) {
   const id = inputId || `field-${field.name}`;
   const errId = error ? `${id}-error` : null;
@@ -488,6 +528,7 @@ export function renderFieldControl({
         appName,
         forms,
         preview,
+        compact,
       });
 
     case 'int': {
@@ -894,7 +935,7 @@ export function renderListLayout({
             noLabel,
           });
           const kind = field.type === 'int' || field.type === 'real'
-            ? 'col-num mono'
+            ? 'col-num'
             : field.type === 'date' || field.type === 'datetime' ? 'col-date' : 'col-text';
           // Text a column cuts short, and digits a number leaves out, stay readable.
           let title = null;

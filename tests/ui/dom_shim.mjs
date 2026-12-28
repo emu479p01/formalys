@@ -98,7 +98,11 @@ export class FakeNode {
   }
 
   byTestId(id) { return this.findAll((n) => n.getAttribute('data-testid') === id)[0] ?? null; }
-  querySelectorAll() { return []; }
+  /** Knows `tag[attribute]` only; anything else finds nothing. */
+  querySelectorAll(selector) {
+    const m = /^(\w+)\[([\w-]+)\]$/.exec(selector);
+    return m ? this.findAll((n) => n.tagName === m[1].toUpperCase() && n.getAttribute(m[2]) !== null) : [];
+  }
 }
 
 export function installDom() {
