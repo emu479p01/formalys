@@ -1,18 +1,301 @@
 /**
  * System Settings -> Applications.
- * Calls /api/system/apps-models and ISV license endpoints (/api/system/licenses/*).
+ * Calls /api/system/apps-models and ISV license endpoints (/api/system/licenses/*), and
+ * removes an application after a backup (/api/system/apps/{app}, /api/system/backups).
  */
 
-import { el, clearNode, renderBanner } from '../core/dom.js';
+import { el, clearNode, renderBanner, openModal, announce } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
 import { canAccessDesigner } from '../core/nav.js';
+import { accountIdentityKey } from '../core/state.js';
+import { promptFreshSignIn, runWithReauth } from './reauth.js';
+import { backupPhaseKey, backupErrorKey } from './backups.js';
 
-export function mountApplicationsSection(container, { state, notify }) {
+const REMOVAL_POLL_MS = 1500;
+// Answers that say the server did not do it. Anything else leaves the result open.
+const REFUSED_STATUS = [400, 403, 404, 409, 422, 429];
+// Unanswered status requests in a row before the backup counts as lost from sight.
+const LOST_LIMIT = 5;
+
+function errorText(err) {
+  return err instanceof ApiError ? err.message : String(err);
+}
+
+/**
+ * Makes a backup, follows it, and only then asks for the removal with that backup's name.
+ * Resolves to how it ended: `backupFailed` and `refused` removed nothing, `removed` is the
+ * server's own word, and `unknown` is everything that leaves it open.
+ */
+export async function runAppRemoval({
+  app,
+  confirmation,
+  email,
+  onBackup = () => {},
+  onRemoving = () => {},
+  isStopped = () => false,
+  wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+}) {
+  const quiet = { notifyUnauthorized: false };
+  const failed = (message) => ({ kind: 'backupFailed', message });
+  let job;
+  try {
+    const res = await runWithReauth(email, () => api.post('/api/system/backups', {}, quiet));
+    job = res?.job;
+  } catch (err) {
+    return failed(errorText(err));
+  }
+  if (!job?.id || !job.name) return failed('');
+  const { id, name } = job;
+  let lost = 0;
+  while (job.state !== 'succeeded') {
+    if (job.state === 'failed') return failed(job.error ? t(backupErrorKey(job.error)) : '');
+    onBackup(job);
+    await wait(REMOVAL_POLL_MS);
+    if (isStopped()) return failed('');
+    try {
+      const data = await api.get('/api/system/backups', quiet);
+      lost = 0;
+      // Another job in its place: how ours ended cannot be told.
+      if (data?.job?.id !== id) return failed('');
+      job = data.job;
+    } catch (err) {
+      lost += 1;
+      if (err?.status === 401 || err?.status === 403 || lost >= LOST_LIMIT) return failed(errorText(err));
+    }
+  }
+  if (isStopped()) return failed('');
+  onRemoving(name);
+  try {
+    const res = await runWithReauth(email, () => api.delete(
+      `/api/system/apps/${encodeURIComponent(app)}`,
+      { confirmation, backup: name },
+      quiet,
+    ));
+    if (res?.ok !== true) return { kind: 'unknown', backup: name };
+    return { kind: 'removed', backup: name, tables: res.tables || [] };
+  } catch (err) {
+    if (err instanceof ApiError && REFUSED_STATUS.includes(err.status)) {
+      return { kind: 'refused', message: err.message, backup: name };
+    }
+    return { kind: 'unknown', backup: name };
+  }
+}
+
+// The removal in hand, kept here so that a redraw of the page does not lose how it ended.
+let removal = null;
+let removalView = null;
+
+export function mountApplicationsSection(container, {
+  state, reloadMetadata, onSignedOut, endingSession = (work) => work(),
+}) {
   let cancelled = false;
   const host = el('div');
+  const removalHost = el('div', { 'data-testid': 'app-removal-status' });
+  const email = state.user?.email || '';
+  const isMasterAdmin = Boolean(state.user?.isMasterAdmin);
+  const account = accountIdentityKey(state.user);
+
+  const removeButtons = [];
+  let shownStage = null;
+  const mine = () => (removal && removal.account === account ? removal : null);
+  const running = () => Boolean(removal && !removal.outcome);
+
+  function renderRemoval() {
+    clearNode(removalHost);
+    for (const button of removeButtons) button.disabled = running();
+    const run = mine();
+    if (!run) return;
+    const { outcome } = run;
+    const label = run.label;
+    let type = 'info';
+    let lines;
+    const actions = [];
+    if (!outcome) {
+      lines = run.removing
+        ? [t('ui.settings.apps.removal.removing', { app: label })]
+        : [t('ui.settings.apps.removal.backingUp'), t(backupPhaseKey(run.job))];
+    } else if (outcome.kind === 'removed') {
+      type = 'success';
+      lines = [
+        t('ui.settings.apps.removal.removed', { app: label }),
+        t('ui.settings.apps.removal.backupName', { name: outcome.backup }),
+      ];
+    } else if (outcome.kind === 'unknown') {
+      type = 'warning';
+      lines = [
+        t('ui.settings.apps.removal.unknown', { app: label }),
+        t('ui.settings.apps.removal.backupName', { name: outcome.backup }),
+      ];
+      actions.push(el('button', {
+        type: 'button',
+        className: 'btn btn-primary btn-sm',
+        'data-testid': 'btn-app-removal-signin',
+        text: t('ui.settings.backups.goToSignIn'),
+        onClick: () => {
+          removal = null;
+          void endingSession(() => onSignedOut());
+        },
+      }));
+    } else {
+      type = 'error';
+      lines = [
+        t(`ui.settings.apps.removal.${outcome.kind}`, { app: label }),
+        outcome.message,
+        outcome.backup ? t('ui.settings.apps.removal.backupName', { name: outcome.backup }) : '',
+      ];
+    }
+    if (outcome) {
+      actions.push(el('button', {
+        type: 'button',
+        className: 'btn btn-quiet btn-sm',
+        'aria-label': t('ui.common.close'),
+        text: '×',
+        onClick: () => {
+          removal = null;
+          renderRemoval();
+        },
+      }));
+    }
+    removalHost.appendChild(el('section', { className: 'card' }, el('div', {
+      className: `banner banner-${type}`,
+      role: type === 'error' ? 'alert' : 'status',
+      'data-testid': `app-removal-${outcome ? outcome.kind : 'running'}`,
+    }, [
+      el('div', { className: 'banner-body' }, lines.filter(Boolean).map((text) => el('div', { text }))),
+      actions.length ? el('div', { className: 'banner-actions' }, actions) : null,
+    ])));
+    // The button that started it can be far down the page. Scroll to each new stage only once.
+    if (shownStage !== (outcome?.kind ?? 'running')) {
+      shownStage = outcome?.kind ?? 'running';
+      removalHost.scrollIntoView?.({ block: 'center' });
+    }
+    announce(lines.filter(Boolean).join(' '));
+  }
+
+  async function startRemoval(app, confirmation) {
+    const run = {
+      account, app: app.name, label: app.label || app.name, job: null, removing: false, outcome: null,
+    };
+    removal = run;
+    const redraw = () => removalView?.();
+    redraw();
+    run.outcome = await runAppRemoval({
+      app: app.name,
+      confirmation,
+      email,
+      isStopped: () => accountIdentityKey(state.user) !== account,
+      onBackup: (job) => { run.job = job; redraw(); },
+      onRemoving: () => { run.removing = true; redraw(); },
+    });
+    redraw();
+    // The app list and the menu come from the metadata. A page left meanwhile is not redrawn.
+    if (run.outcome.kind === 'removed' && accountIdentityKey(state.user) === account) {
+      await reloadMetadata?.({ render: removalView !== null });
+    }
+  }
+
+  function openRemoveDialog(app) {
+    const label = app.label || app.name;
+    const bodyHost = el('div', { className: 'form-stack', 'data-testid': 'app-removal-dialog' }, [
+      el('p', { className: 'muted-text', text: t('ui.common.loading') }),
+    ]);
+    const nameInput = el('input', {
+      id: 'app-removal-name',
+      type: 'text',
+      className: 'input mono',
+      autocomplete: 'off',
+      'data-testid': 'app-removal-name',
+    });
+    const confirmBtn = el('button', {
+      type: 'submit',
+      className: 'btn btn-danger',
+      form: 'app-removal-form',
+      disabled: true,
+      hidden: true,
+      'data-testid': 'app-removal-confirm',
+      text: t('ui.settings.apps.removal.confirmBtn'),
+    });
+    let closeModal = () => {};
+    let closed = false;
+    let sending = false;
+    const matches = () => nameInput.value.trim() === app.name;
+    nameInput.addEventListener('input', () => { confirmBtn.disabled = !matches(); });
+    const form = el('form', {
+      id: 'app-removal-form',
+      novalidate: true,
+      onSubmit: async (event) => {
+        event.preventDefault();
+        if (sending || !matches() || running()) return;
+        sending = true;
+        const confirmation = nameInput.value.trim();
+        closeModal('confirm');
+        if (await promptFreshSignIn(email)) await startRemoval(app, confirmation);
+      },
+    }, [bodyHost]);
+
+    closeModal = openModal({
+      title: t('ui.settings.apps.removal.title', { app: label }),
+      closeLabel: t('ui.common.close'),
+      body: form,
+      onClose: () => { closed = true; },
+      footer: [
+        el('button', { type: 'button', className: 'btn', text: t('ui.common.cancel'), onClick: () => closeModal('cancel') }),
+        confirmBtn,
+      ],
+    });
+
+    api.get(`/api/system/apps/${encodeURIComponent(app.name)}/removal`).then((info) => {
+      if (closed) return;
+      clearNode(bodyHost);
+      const tables = Array.isArray(info?.tables) ? info.tables : [];
+      const blockers = Array.isArray(info?.blockers) ? info.blockers : [];
+      bodyHost.appendChild(el('p', { className: 'card-desc', text: t('ui.settings.apps.removal.intro', { app: label }) }));
+      bodyHost.appendChild(el('dl', { className: 'kv-list' }, [
+        el('dt', { text: t('ui.settings.apps.removal.attachments') }),
+        el('dd', { 'data-testid': 'app-removal-attachments', text: String(info?.attachments ?? 0) }),
+        el('dt', { text: t('ui.settings.apps.removal.accounts') }),
+        el('dd', { 'data-testid': 'app-removal-accounts', text: String(info?.accounts ?? 0) }),
+      ]));
+      bodyHost.appendChild(tables.length
+        ? el('div', { className: 'table-scroll' }, [
+            el('table', { className: 'data-table', 'data-testid': 'app-removal-tables' }, [
+              el('thead', null, el('tr', null, [
+                el('th', { text: t('ui.settings.instance.tableName') }),
+                el('th', { text: t('ui.settings.instance.tableRows') }),
+              ])),
+              el('tbody', null, tables.map((row) => el('tr', null, [
+                el('td', { className: 'mono', text: row.name }),
+                el('td', { className: 'mono', text: String(row.records ?? 0) }),
+              ]))),
+            ]),
+          ])
+        : el('p', { className: 'muted-text', text: t('ui.settings.apps.removal.noTables') }));
+      if (blockers.length) {
+        bodyHost.appendChild(el('div', {
+          className: 'banner banner-error', role: 'alert', 'data-testid': 'app-removal-blockers',
+        }, el('div', { className: 'banner-body' }, [
+          el('strong', { text: t('ui.settings.apps.removal.blocked') }),
+          el('ul', null, blockers.map((text) => el('li', { text: String(text) }))),
+        ])));
+        return;
+      }
+      bodyHost.appendChild(renderBanner({ type: 'warning', text: t('ui.settings.apps.removal.backupFirst') }));
+      bodyHost.appendChild(el('div', { className: 'field' }, [
+        el('label', { for: 'app-removal-name', text: t('ui.settings.apps.removal.typeName', { name: app.name }) }),
+        nameInput,
+      ]));
+      confirmBtn.hidden = false;
+      nameInput.focus();
+    }).catch((err) => {
+      if (closed) return;
+      clearNode(bodyHost);
+      bodyHost.appendChild(renderBanner({ type: 'error', text: errorText(err) }));
+    });
+  }
 
   async function load() {
+    removeButtons.length = 0;
     clearNode(host);
     host.appendChild(el('p', { className: 'muted-text', text: t('ui.common.loading') }));
     try {
@@ -185,6 +468,20 @@ export function mountApplicationsSection(container, { state, notify }) {
         );
       }
 
+      if (isMasterAdmin && app.name !== 'system') {
+        const removeBtn = el('button', {
+          type: 'button',
+          className: 'btn btn-danger btn-sm',
+          disabled: running(),
+          'data-testid': `btn-remove-app-${app.name}`,
+          'aria-label': `${t('ui.settings.apps.removal.action')} ${app.label || app.name}`,
+          text: t('ui.settings.apps.removal.action'),
+          onClick: () => openRemoveDialog(app),
+        });
+        removeButtons.push(removeBtn);
+        links.push(removeBtn);
+      }
+
       host.appendChild(
         el('section', { className: 'card', 'data-testid': `settings-app-${app.name}` }, [
           el('div', { className: 'page-header' }, [
@@ -234,8 +531,22 @@ export function mountApplicationsSection(container, { state, notify }) {
       ]),
     ]),
   );
+  container.appendChild(removalHost);
   container.appendChild(host);
 
+  // A removal that ends while this page shows it also reads the list again.
+  let seen = mine()?.outcome ?? null;
+  removalView = () => {
+    renderRemoval();
+    const outcome = mine()?.outcome ?? null;
+    if (outcome && outcome !== seen) void load();
+    seen = outcome;
+  };
+  renderRemoval();
+
   void load();
-  return () => { cancelled = true; };
+  return () => {
+    cancelled = true;
+    removalView = null;
+  };
 }

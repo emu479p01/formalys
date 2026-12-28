@@ -279,8 +279,27 @@ def run_tests():
             assert page.locator('[data-testid="transfer-password"]').count() == 0
             page.fill('[data-testid="transfer-email"]', INVITEE_EMAIL)
             page.fill('[data-testid="transfer-confirm"]', "TRANSFER")
+            # The first answer asks for the password again: Enter in that dialog signs in once.
+            asked = []
+
+            def ask_once(route):
+                if asked:
+                    route.continue_()
+                    return
+                asked.append(True)
+                route.fulfill(status=403, json={"code": "reauth_required", "error": "Sign in again."})
+
+            logins = []
+            page.on("request", lambda r: logins.append(r.url) if r.url.endswith("/api/login") else None)
+            page.route("**/api/owner/transfer", ask_once)
             page.click('[data-testid="transfer-submit"]')
+            password = page.get_by_test_id("reauth-password")
+            password.wait_for(timeout=10000)
+            password.fill(OWNER_PASSWORD_NEW)
+            password.press("Enter")
             page.wait_for_selector('[data-testid="view-signed-out"]', timeout=10000)
+            assert len(logins) == 1, logins
+            page.unroute("**/api/owner/transfer")
             print("  PASS: owner transfer succeeded on real server and signed out prior owner")
 
             # Verify new owner can sign in and access /settings/users
