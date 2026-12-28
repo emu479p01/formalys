@@ -403,6 +403,7 @@ export function mountListPage(container, context) {
           : null,
       }),
     );
+    tableHost.setAttribute('data-drawn', '');
     // Ticking a row redraws the table; the records stay where they were.
     if (top) tableHost.scrollTop = top;
   }
@@ -463,6 +464,7 @@ export function mountListPage(container, context) {
     const seq = ++loadSeq;
     const stale = () => cancelled || seq !== loadSeq;
     listShown = false;
+    tableHost.removeAttribute('data-drawn');
     clearNode(statusHost);
     clearNode(tableHost);
     tableHost.appendChild(el('p', { className: 'muted-text', role: 'status', text: t('ui.common.loading') }));
@@ -530,6 +532,8 @@ export function mountListPage(container, context) {
                 type: 'button',
                 className: 'btn btn-primary',
                 'data-testid': 'btn-retry-list',
+                // Retry goes on to the place the person came back to.
+                'data-keep-scroll': true,
                 text: t('ui.common.retry'),
                 onClick: () => void loadRecords(),
               }),

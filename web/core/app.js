@@ -6,8 +6,8 @@
 
 import { api, ApiError, setUnauthorizedHandler } from './api.js';
 import {
-  el, clearNode, renderBanner, confirmDialog, announce, mainScroller, holdScroll,
-  DRAWER_QUERY, WIDE_QUERY, matchesMedia, onMediaChange,
+  el, clearNode, renderBanner, confirmDialog, announce, mainScroller, hasOpenDialog,
+  readScrollPlace, holdScrollPlace, DRAWER_QUERY, WIDE_QUERY, matchesMedia, onMediaChange,
 } from './dom.js';
 import { t, setLocale, clearServerMessages, normalizeLocaleTag, getLocale } from './i18n.js';
 import { createAppState, accountIdentityKey } from './state.js';
@@ -207,6 +207,10 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
   let shownPath = null;
   let panelRefresh = null;
   let stopHold = () => {};
+  // Below the drawer width the whole sidebar scrolls, and a closed drawer has no position.
+  let drawerPlace = null;
+  // The page chosen in the menu: recorded once the navigation there goes ahead.
+  let chosenPage = null;
   let identityCheckGen = 0;
   let recheckInFlight = false;
 
@@ -603,7 +607,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
     // menu while the person stays in one app.
     const oldMain = rootElement.querySelector('.shell-main');
     const samePage = Boolean(oldMain) && shownPath === route.fullPath;
-    const scrollTarget = restoreScroll ?? (samePage ? mainScroller(oldMain).scrollTop : 0);
+    const scrollTarget = restoreScroll || (samePage ? readScrollPlace(oldMain) : null);
     const oldPanel = rootElement.querySelector('.nav-panel');
     const menuPlace = oldPanel && {
       menu: oldPanel.getAttribute('data-menu'),
@@ -619,14 +623,8 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
       return renderForbiddenView();
     };
 
-    const onItemOpen = ({ app, menuName, itemId }) => {
-      state.mobileDrawerOpen = false;
-      if (menuName && itemId) {
-        void api
-          .post('/api/navigation/recent', { app, menuName, itemId }, { notifyUnauthorized: false })
-          .then(loadNavigationPreferences)
-          .catch(() => {});
-      }
+    const onItemOpen = (item) => {
+      chosenPage = item;
     };
 
     const onToggleFavorite = ({ menuName, itemId, favorite }) => {
@@ -653,6 +651,8 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
     const isDocked = () => !drawerMode() && route.area !== 'designer' && (pref.get() ?? matchesMedia(WIDE_QUERY));
     const find = (selector) => rootElement.querySelector(selector);
 
+    const drawerKey = () => `${state.user?.id}\0${find('.nav-panel')?.getAttribute('data-menu')}`;
+
     const syncDrawerAndSidebar = () => {
       const sidebarEl = find('.shell-sidebar');
       if (!sidebarEl) return;
@@ -663,6 +663,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
       const drawerOpen = drawer && Boolean(state.mobileDrawerOpen);
       const docked = isDocked();
       if (drawer || docked) overlayOpen = false;
+      const opening = drawerOpen && !sidebarEl.classList.contains('drawer-open');
       sidebarEl.classList.toggle('drawer-open', drawerOpen);
       sidebarEl.classList.toggle('panel-closed', !drawer && !docked && !overlayOpen);
       sidebarEl.classList.toggle('panel-overlay', overlayOpen);
@@ -683,6 +684,8 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
         existingBackdrop.remove();
         if (held && drawer) toggleEl?.focus();
       }
+      // Last: moving the focus to the close button scrolls to the top.
+      if (opening && drawerPlace?.key === drawerKey()) sidebarEl.scrollTop = drawerPlace.top;
     };
 
     const closeDrawer = () => {
@@ -765,6 +768,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
     };
 
     navEvent = (event) => {
+      if (hasOpenDialog()) return;
       if (event.type === 'mousedown') {
         if (overlayOpen && !find('.shell-sidebar').contains(event.target)) closeOverlay(false);
         return;
@@ -795,6 +799,9 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
     });
 
     const sidebar = drawSidebar();
+    sidebar.addEventListener('scroll', () => {
+      if (drawerMode() && state.mobileDrawerOpen) drawerPlace = { key: drawerKey(), top: sidebar.scrollTop };
+    });
 
     const main = el('main', {
       id: 'main-content',
@@ -904,6 +911,8 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
         areaHost.appendChild(forbiddenView());
       } else {
         activeCleanup = mountSettingsView(areaHost, areaContext) || null;
+        // A section that holds something which would be lost has its own say in leaving.
+        if (activeCleanup?.canLeave) activeAreaHandler = activeCleanup;
       }
     } else if (route.area === 'designer') {
       // Gate Designer routes (P10 #11): require designer/customize rights before mounting.
@@ -997,7 +1006,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
       }
       find('.rail-apps').scrollTop = menuPlace.rail;
     }
-    if (scrollTarget > 0) stopHold = holdScroll(mainScroller(main), scrollTarget);
+    if (scrollTarget) stopHold = holdScrollPlace(main, scrollTarget);
     syncAssistantForRoute(route);
   }
 
@@ -1007,8 +1016,11 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
 
   const router = createRouter({
     onRoute: renderRoute,
-    readScroll: () => mainScroller()?.scrollTop ?? 0,
+    readScroll: () => readScrollPlace(),
     beforeLeave: async (_from, to) => {
+      // Read here: an answer of Stay must not leave it for a later navigation.
+      const chosen = chosenPage;
+      chosenPage = null;
       if (activeAreaHandler && typeof activeAreaHandler.canLeave === 'function') {
         const ok = await activeAreaHandler.canLeave(to);
         if (!ok) return false;
@@ -1025,6 +1037,13 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
         state.scoped._dirtyGuards.clear();
       }
       state.mobileDrawerOpen = false;
+      if (chosen?.menuName && chosen.itemId && to.path === new URL(chosen.href, window.location.origin).pathname) {
+        const { app, menuName, itemId } = chosen;
+        void api
+          .post('/api/navigation/recent', { app, menuName, itemId }, { notifyUnauthorized: false })
+          .then(loadNavigationPreferences)
+          .catch(() => {});
+      }
       return true;
     },
   });

@@ -95,6 +95,9 @@ export function renderBanner({ type = 'info', text, actions = [] }) {
 const modalStack = [];
 let modalSeq = 0;
 
+/** True while a dialog is open: it takes Tab and Escape before anything under it. */
+export const hasOpenDialog = () => modalStack.some((entry) => entry.card.isConnected);
+
 export function openModal({ title, body, footer = [], onClose = null, canClose = null, closeLabel = 'Close', cardClass = '' }) {
   const root = document.getElementById('modal-root');
   if (!root) return () => {};
@@ -371,34 +374,55 @@ export function mainScroller(main = document.getElementById('main-content')) {
   return inner && getComputedStyle(inner).overflowY === 'auto' ? inner : main;
 }
 
+/** Where the page, and the list area inside it, are scrolled. */
+export function readScrollPlace(main = document.getElementById('main-content')) {
+  const area = main?.querySelector?.('[data-page-scroll]');
+  return { page: main?.scrollTop ?? 0, area: area?.scrollTop ?? 0 };
+}
+
+const SCROLL_KEYS = ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ', 'Enter', 'Tab'];
+
 /**
- * Scrolls `node` to `top` and holds it there while the page is still loading its data.
- * Ends once the position has been reached and kept, when the person scrolls, presses a key or
- * points at the page, or after a few seconds. Returns how to stop.
+ * Scrolls the page and the list area back to `place` and holds them there while the data is
+ * still loading. Ends once the place has been reached and kept, once a list has drawn its
+ * records (`data-drawn`), when the person scrolls, presses a key or points at the page, or
+ * when the page is left. A control marked `data-keep-scroll`, such as Retry, does not end
+ * it. Returns how to stop.
  */
-export function holdScroll(node, top, { timeout = 8000, settle = 500 } = {}) {
-  const events = ['wheel', 'touchstart', 'keydown', 'pointerdown'];
-  const started = Date.now();
-  let reachedAt = null;
+export function holdScrollPlace(main, place, { settle = 500 } = {}) {
+  const events = ['wheel', 'touchmove', 'keydown', 'pointerdown'];
+  let since = null;
   let done = false;
   let frame = 0;
+  const onPerson = (event) => {
+    if (event.target?.closest?.('[data-keep-scroll]')) return;
+    if (event.type === 'keydown') {
+      if (!SCROLL_KEYS.includes(event.key)) return;
+      // Tab on the way to Retry scrolls nothing.
+      if (event.key === 'Tab' && main.querySelector('[data-keep-scroll]')) return;
+    }
+    stop();
+  };
   const stop = () => {
     done = true;
     cancelAnimationFrame(frame);
-    for (const type of events) document.removeEventListener(type, stop, true);
+    for (const type of events) document.removeEventListener(type, onPerson, true);
   };
   const step = () => {
     if (done) return;
-    if (Math.abs(node.scrollTop - top) > 1) {
-      node.scrollTop = top;
-      reachedAt = null;
+    const area = main.querySelector('[data-page-scroll]');
+    let reached = true;
+    for (const [node, top] of [[main, place.page], [area, place.area]]) {
+      if (!(top > 0)) continue;
+      if (node && Math.abs(node.scrollTop - top) > 1) node.scrollTop = top;
+      if (!node || Math.abs(node.scrollTop - top) > 1) reached = false;
     }
-    if (Math.abs(node.scrollTop - top) <= 1) reachedAt ??= Date.now();
-    const kept = reachedAt !== null && Date.now() - reachedAt > settle;
-    if (kept || !node.isConnected || Date.now() - started > timeout) stop();
+    if (reached || area?.hasAttribute('data-drawn')) since ??= Date.now();
+    else since = null;
+    if (!main.isConnected || (since !== null && Date.now() - since > settle)) stop();
     else frame = requestAnimationFrame(step);
   };
-  for (const type of events) document.addEventListener(type, stop, true);
+  for (const type of events) document.addEventListener(type, onPerson, true);
   step();
   return stop;
 }

@@ -275,6 +275,101 @@ def check_areas(page, origin, ids):
     page.wait_for_url(f"{origin}/settings/roles")
 
 
+def check_dialog_over_menu(page, origin, ids):
+    """The unsaved changes question over the open menu: it takes the keys, and Stay changes nothing."""
+    posted = []
+
+    def seen(request):
+        if request.method == "POST" and request.url.endswith("/api/navigation/recent"):
+            posted.append(request.url)
+
+    page.on("request", seen)
+    for width, height in ((1024, 720), (390, 844)):
+        page.set_viewport_size({"width": width, "height": height})
+        page.goto(f"{list_url(origin)}/{ids[0]}")
+        field = page.get_by_test_id("field-input-note1")
+        field.wait_for(timeout=10000)
+        field.fill("Typed and not saved")
+        opener = page.get_by_test_id("rail-app-sales" if width > 900 else "nav-toggle")
+        menu = page.get_by_test_id("nav-panel" if width > 900 else "shell-sidebar")
+        link = page.get_by_test_id("app-nav-section").get_by_role("link", name="Quotations")
+        dialog = page.locator("#modal-root .modal-card")
+        posted.clear()
+        opener.click()
+        link.click()
+        expect(dialog).to_be_visible()
+        for _ in range(5):
+            page.keyboard.press("Tab")
+            assert page.evaluate("Boolean(document.activeElement.closest('.modal-card'))"), width
+        page.keyboard.press("Escape")
+        expect(dialog).to_have_count(0)
+        expect(menu).to_be_visible()
+        page.wait_for_timeout(300)
+        assert not posted, (width, posted)
+        assert field.input_value() == "Typed and not saved"
+        page.keyboard.press("Escape")
+        expect(menu).to_be_hidden()
+        opener.click()
+        link.click()
+        page.get_by_test_id("modal-confirm").click()
+        page.wait_for_url(list_url(origin, 1))
+        expect(menu).to_be_hidden()
+        page.wait_for_timeout(500)
+        assert len(posted) == 1, (width, posted)
+    page.remove_listener("request", seen)
+
+
+def check_drawer_place(page, origin):
+    """The drawer keeps its place when it is closed and after a page is chosen in it."""
+    page.set_viewport_size({"width": 390, "height": 520})
+    open_list(page, origin)
+    toggle = page.get_by_test_id("nav-toggle")
+    toggle.click()
+    page.get_by_test_id("nav-expand-all").click()
+    set_scroll(page, ".shell-sidebar", 260)
+    page.wait_for_timeout(200)
+    page.get_by_test_id("nav-close").click()
+    toggle.click()
+    assert scroll_of(page, ".shell-sidebar") == 260, scroll_of(page, ".shell-sidebar")
+    link = page.get_by_test_id("app-nav-section").get_by_role("link", name="Sales page 3", exact=True)
+    link.scroll_into_view_if_needed()
+    page.wait_for_timeout(200)
+    place = scroll_of(page, ".shell-sidebar")
+    link.click()
+    page.wait_for_url(list_url(origin, 6))
+    page.get_by_test_id("view-work-list").wait_for()
+    toggle.click()
+    assert place > 0 and scroll_of(page, ".shell-sidebar") == place, (scroll_of(page, ".shell-sidebar"), place)
+    page.get_by_test_id("nav-close").click()
+
+
+def check_back_places(page, origin):
+    """Back restores the page and the list area each, also after Retry and a long wait."""
+    main, area = "#main-content", "#main-content [data-page-scroll]"
+    page.set_viewport_size({"width": 1440, "height": 420})
+    open_list(page, origin)
+    set_scroll(page, area, 200)
+    set_scroll(page, main, 60)
+    places = (scroll_of(page, main), scroll_of(page, area))
+    assert places[0] > 0 and places[1] == 200, places
+    quotations = page.get_by_test_id("app-nav-section").get_by_role("link", name="Quotations")
+    quotations.evaluate("n => n.click()")
+    page.wait_for_url(list_url(origin, 1))
+    page.get_by_test_id("view-work-list").get_by_text("SO-059").first.wait_for()
+    pattern = "**/api/data/SALES_Order?*"
+    page.route(pattern, lambda r: r.fulfill(status=500, content_type="application/json",
+                                            body='{"error": "Try again.", "code": "internal"}'))
+    page.go_back()
+    retry = page.get_by_test_id("btn-retry-list")
+    retry.wait_for()
+    page.wait_for_timeout(9000)
+    page.unroute(pattern)
+    retry.click()
+    page.wait_for_function(
+        "([m, a, p]) => document.querySelector(m).scrollTop === p[0] && document.querySelector(a).scrollTop === p[1]",
+        arg=[main, area, list(places)], timeout=8000)
+
+
 def check_thai(page, origin):
     api_json(page, "PATCH", "/api/me/locale", {"locale": "th"})
     for width, height in ((1440, 900), (360, 780)):
@@ -317,6 +412,11 @@ def main():
             print("  PASS areas")
             check_favourite(page, origin)
             print("  PASS favourite")
+            for check in (check_back_places, check_drawer_place):
+                check(page, origin)
+                print(f"  PASS {check.__name__}")
+            check_dialog_over_menu(page, origin, ids)
+            print("  PASS dialog over menu")
             check_draft_and_panel(page, origin, ids)
             print("  PASS draft and panel")
             browser.close()
