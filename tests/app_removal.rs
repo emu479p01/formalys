@@ -980,11 +980,17 @@ async fn a_document_with_an_entry_that_cannot_be_judged_is_never_deleted() {
         payload
     };
     let entries = [
-        ("lines", json!([{"name": "Lines", "rows": [{"code": "L1"}]}])),
+        (
+            "lines",
+            json!([{"name": "Lines", "rows": [{"code": "L1"}]}]),
+        ),
         ("lines", json!([{"table": 7, "rows": []}])),
         ("lines", json!(["SHOP_Item"])),
         ("lines", json!([{"table": "SHOP_Item", "rows": ["L1"]}])),
-        ("lines", json!([{"table": "SHOP_Item", "rows": {"code": "L1"}}])),
+        (
+            "lines",
+            json!([{"table": "SHOP_Item", "rows": {"code": "L1"}}]),
+        ),
         ("lines", json!({"table": "SHOP_Item"})),
         ("attachments", json!([{"kind": "note", "parentId": 1}])),
         ("attachments", json!([null])),
