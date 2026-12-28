@@ -101,9 +101,11 @@ fn count(db: &Connection, sql: &str, value: &str) -> rusqlite::Result<i64> {
     db.query_row(sql, [value], |row| row.get(0))
 }
 
-/// Columns that table extensions of `app` add to tables that stay.
+/// Columns that table extensions of `app` add to tables that stay. One that history
+/// says another definition had as well is left to [`undescribed_columns`].
 fn extension_columns(
     db: &Connection,
+    past: &Past,
     before: &[Value],
     after: &Registry,
     app: &str,
@@ -131,7 +133,11 @@ fn extension_columns(
                 params![table, name],
                 |row| row.get(0),
             )?;
-            if orphans::is_plain_ident(name) && !still_described && present > 0 {
+            let shared = past
+                .fields
+                .get(&(table.to_ascii_lowercase(), name.to_ascii_lowercase()))
+                .is_some_and(|definers| definers.iter().any(|(name, ext)| name != app || !ext));
+            if orphans::is_plain_ident(name) && !still_described && !shared && present > 0 {
                 let records = db.query_row(
                     &format!("SELECT count(*) FROM \"{table}\" WHERE \"{name}\" IS NOT NULL"),
                     [],
@@ -155,7 +161,9 @@ type Definers = BTreeSet<(String, bool)>;
 /// names. Only a complete history proves anything.
 struct Past {
     fields: BTreeMap<(String, String), Definers>,
-    entities: BTreeMap<String, (String, BTreeSet<String>)>,
+    /// The spellings of each entity name, and the apps that defined it.
+    entities: BTreeMap<String, (BTreeSet<String>, BTreeSet<String>)>,
+    tables: BTreeSet<String>,
     complete: bool,
 }
 
@@ -165,6 +173,7 @@ impl Past {
         let mut past = Past {
             fields: BTreeMap::new(),
             entities: BTreeMap::new(),
+            tables: BTreeSet::new(),
             complete: history.complete,
         };
         for artifact in history.upserts.iter().chain(before) {
@@ -173,16 +182,17 @@ impl Past {
             let extension = kind == "tableExtension";
             if kind == "dataEntity" {
                 let name = text(artifact, "name");
-                past.entities
-                    .entry(name.to_ascii_lowercase())
-                    .or_insert_with(|| (name.to_string(), BTreeSet::new()))
-                    .1
-                    .insert(app.to_string());
+                let (names, apps) = past.entities.entry(name.to_ascii_lowercase()).or_default();
+                names.insert(name.to_string());
+                apps.insert(app.to_string());
             }
             if kind != "table" && !extension {
                 continue;
             }
             let table = text(artifact, if extension { "table" } else { "name" });
+            if kind == "table" {
+                past.tables.insert(table.to_ascii_lowercase());
+            }
             for field in artifact["fields"].as_array().into_iter().flatten() {
                 past.fields
                     .entry((
@@ -196,22 +206,24 @@ impl Past {
         Ok(past)
     }
 
-    /// Deleted entities that only `app` ever defined. A name that is also a table
-    /// that stays is left out, because jobs are filed under either.
-    fn deleted_entities(&self, before: &[Value], after: &[Value], app: &str) -> Vec<String> {
-        let taken = |name: &str| {
+    /// Deleted entities that only `app` ever defined. A name that was ever
+    /// a table is left out, because jobs are filed under either.
+    fn deleted_entities(&self, before: &[Value], app: &str) -> Vec<String> {
+        let present = |name: &str| {
             before.iter().any(|item| {
                 text(item, "kind") == "dataEntity" && text(item, "name").eq_ignore_ascii_case(name)
-            }) || after.iter().any(|item| {
-                text(item, "kind") == "table" && text(item, "name").eq_ignore_ascii_case(name)
             })
         };
         self.entities
-            .values()
-            .filter(|(name, apps)| {
-                self.complete && apps.len() == 1 && apps.contains(app) && !taken(name)
+            .iter()
+            .filter(|(name, (_, apps))| {
+                self.complete
+                    && apps.len() == 1
+                    && apps.contains(app)
+                    && !self.tables.contains(*name)
+                    && !present(name)
             })
-            .map(|(name, _)| name.clone())
+            .flat_map(|(_, (names, _))| names.iter().cloned())
             .collect()
     }
 
@@ -621,7 +633,7 @@ pub fn plan(
     }
 
     let past = Past::read(db, before).map_err(failed)?;
-    let mut fields = extension_columns(db, before, after_registry, app).map_err(failed)?;
+    let mut fields = extension_columns(db, &past, before, after_registry, app).map_err(failed)?;
     let mut earlier = Vec::new();
     let mut staying_fields =
         undescribed_columns(db, &past, after, &tables, app, &fields, &mut earlier)
@@ -637,7 +649,7 @@ pub fn plan(
     }
 
     let mut owned_entities = gone(before, after, "dataEntity");
-    let deleted = past.deleted_entities(before, after, app);
+    let deleted = past.deleted_entities(before, app);
     owned_entities.extend(deleted.iter().cloned());
     let documents = plan_archive(
         db,

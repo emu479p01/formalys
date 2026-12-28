@@ -43,13 +43,22 @@ pub async fn sweep_files(state: &AppState, now: i64) -> Option<sweep::Freed> {
 
 async fn pass(state: &AppState, cutoff: i64, freed: &mut sweep::Freed) -> Option<()> {
     let root = files::root(&state.instance.state_dir);
+    let state_dir = state.instance.state_dir.clone();
+    let kept = Arc::new(
+        tokio::task::spawn_blocking(move || {
+            sweep::kept_for_rollback(&state_dir, env!("CARGO_PKG_VERSION"))
+        })
+        .await
+        .ok()?
+        .ok()?,
+    );
     loop {
         // A backup job cannot start while the gate is held, and a running one refuses it.
         let gate = backups::hold_idle(state, 0).await.ok()?;
-        let store = root.clone();
+        let (store, keep) = (root.clone(), kept.clone());
         let batch = state
             .db(move |db| {
-                files::collect_retired(db, &store, cutoff, BATCH as i64)
+                files::collect_retired(db, &store, cutoff, BATCH as i64, &keep)
                     .map_err(|_| ApiError::internal())
             })
             .await
@@ -72,11 +81,11 @@ async fn pass(state: &AppState, cutoff: i64, freed: &mut sweep::Freed) -> Option
     );
     for start in (0..found.len().max(1)).step_by(BATCH) {
         let gate = backups::hold_idle(state, 0).await.ok()?;
-        let found = found.clone();
+        let (found, keep) = (found.clone(), kept.clone());
         let batch = state
             .db(move |db| {
                 let end = found.len().min(start + BATCH);
-                sweep::remove_unnamed(db, &found[start..end], older)
+                sweep::remove_unnamed(db, &found[start..end], older, &keep)
                     .map_err(|_| ApiError::internal())
             })
             .await

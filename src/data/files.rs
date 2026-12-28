@@ -10,6 +10,7 @@ use super::hooks::{FileRef, FileRefs};
 use super::record::{DataError, Engine};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -331,23 +332,19 @@ pub fn insert_url(
     Ok(())
 }
 
-/// True while any live attachment or archived attachment uses the file.
+/// True while any live attachment or archived attachment uses the file, and when
+/// that cannot be read.
 pub fn blob_referenced(db: &Connection, sha: &str) -> bool {
-    let live: i64 = db
-        .query_row(
-            "SELECT count(*) FROM FW_Attachment WHERE sha256 = ?1",
-            [sha],
-            |row| row.get(0),
-        )
-        .unwrap_or(1);
-    let archived: i64 = db
-        .query_row(
-            "SELECT count(*) FROM FW_ArchiveBlobRef WHERE sha256 = ?1",
-            [sha],
-            |row| row.get(0),
-        )
-        .unwrap_or(1);
-    live > 0 || archived > 0
+    blob_used(db, sha).unwrap_or(true)
+}
+
+fn blob_used(db: &Connection, sha: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM FW_Attachment WHERE sha256 = ?1)
+             OR EXISTS(SELECT 1 FROM FW_ArchiveBlobRef WHERE sha256 = ?1)",
+        [sha],
+        |row| row.get(0),
+    )
 }
 
 /// Removes one attachment row and retires its file when nothing else uses it.
@@ -392,12 +389,14 @@ pub struct Collected {
 /// Deletes files retired before `cutoff`, at most `limit` of them.
 /// A file that a row still uses is never removed, however old its retirement.
 /// A file that cannot be deleted keeps its row and moves just past the cutoff, so it
-/// is tried again later and does not fill the next batch.
+/// is tried again later and does not fill the next batch. So does one in `kept`, the
+/// files a database kept for a rollback names.
 pub fn collect_retired(
     db: &Connection,
     root: &Path,
     cutoff: i64,
     limit: i64,
+    kept: &HashSet<String>,
 ) -> Result<Collected, DataError> {
     let mut stmt = db
         .prepare(
@@ -418,13 +417,23 @@ pub fn collect_retired(
             .map_err(|_| DataError::Internal)
     };
     for sha in shas {
-        if blob_referenced(db, &sha) {
+        if blob_used(db, &sha).map_err(|_| DataError::Internal)? {
             forget(&sha)?;
             continue;
         }
         let path = blob_path(root, &sha);
         let bytes = fs::symlink_metadata(&path).map_or(0, |meta| meta.len());
-        match fs::remove_file(&path) {
+        // Never through a link: the folder of the file must be a real one.
+        let linked = path
+            .parent()
+            .and_then(|dir| fs::symlink_metadata(dir).ok())
+            .is_some_and(|meta| meta.is_symlink());
+        let deleted = if linked || kept.contains(&sha) {
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        } else {
+            fs::remove_file(&path)
+        };
+        match deleted {
             Ok(()) => {
                 done.removed += 1;
                 done.bytes += bytes;

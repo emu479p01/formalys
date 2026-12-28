@@ -4,7 +4,9 @@
 //! directory is touched.
 use super::record::DataError;
 use super::{archive, files};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OpenFlags, params};
+use serde_json::Value;
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -173,12 +175,55 @@ fn is_named(db: &Connection, named: &Named) -> rusqlite::Result<bool> {
     db.query_row(sql, params![value], |row| row.get(0))
 }
 
-/// Deletes the candidates that no row names. Call it under the writer. Every read
+/// The files named by the databases that `rollback --restore-backup` can still put
+/// back: the ones saved before an update to the running version, and the newest one.
+/// Such a rollback restores the database only, so its files must still be there.
+/// An error when one of them cannot be read; nothing may be deleted then.
+pub fn kept_for_rollback(state_dir: &Path, version: &str) -> Result<HashSet<String>, DataError> {
+    let mut saved: Vec<(i64, bool, PathBuf)> = entries(&state_dir.join("backups/updates"))
+        .into_iter()
+        .map(|(_, _, dir)| (dir.join("meta.json"), dir.join("web.db")))
+        .filter(|(_, db)| db.is_file())
+        .map(|(meta, db)| {
+            let meta: Value = fs::read(meta)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .unwrap_or_default();
+            // One that does not say what it is for counts as usable.
+            let usable = meta["target"]
+                .as_str()
+                .is_none_or(|target| target == version);
+            (meta["created"].as_i64().unwrap_or(0), usable, db)
+        })
+        .collect();
+    saved.sort();
+    if let Some(newest) = saved.last_mut() {
+        newest.1 = true;
+    }
+    let mut kept = HashSet::new();
+    for (_, _, path) in saved.into_iter().filter(|(_, usable, _)| *usable) {
+        let read = || -> rusqlite::Result<Vec<String>> {
+            let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            db.prepare(
+                "SELECT sha256 FROM FW_Attachment WHERE sha256 IS NOT NULL
+                 UNION SELECT sha256 FROM FW_ArchiveBlobRef
+                 UNION SELECT payloadPath FROM FW_ArchiveDocument",
+            )?
+            .query_map([], |row| row.get(0))?
+            .collect()
+        };
+        kept.extend(read().map_err(|_| DataError::Internal)?);
+    }
+    Ok(kept)
+}
+
+/// Deletes the candidates that no row names, except those in `kept`. Call it under the writer. Every read
 /// comes before the first delete, so a failed read deletes nothing.
 pub fn remove_unnamed(
     db: &Connection,
     batch: &[Candidate],
     cutoff: SystemTime,
+    kept: &HashSet<String>,
 ) -> Result<Freed, DataError> {
     let failed = |_: rusqlite::Error| DataError::Internal;
     // All the tables that can name a file must be readable, whatever the batch holds.
@@ -192,6 +237,12 @@ pub fn remove_unnamed(
     .map_err(failed)?;
     let mut unnamed = Vec::new();
     for candidate in batch {
+        if let Named::Blob(name) | Named::ArchiveBlob(name) | Named::Document(name) =
+            &candidate.named
+            && kept.contains(name)
+        {
+            continue;
+        }
         if !is_named(db, &candidate.named).map_err(failed)? {
             unnamed.push(&candidate.path);
         }

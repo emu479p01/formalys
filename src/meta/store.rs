@@ -380,13 +380,14 @@ pub fn history(db: &Connection) -> rusqlite::Result<History> {
         complete: true,
     };
     let mut stmt = db.prepare(
-        "SELECT CASE WHEN c.source = 'ai' THEN
-             (SELECT p.change_set_json FROM FW_AiProposal p
-              WHERE p.status = 'approved' AND json_valid(p.result_json)
-                  AND p.result_json ->> '$.revision' = c.next_revision
-              ORDER BY p.id LIMIT 1)
-             ELSE c.change_set_json END
-         FROM FW_ChangeSetAudit c ORDER BY c.id",
+        // A revision says what the metadata is, so several changes can lead to one: every
+        // proposal that did counts.
+        "SELECT CASE WHEN c.source = 'ai' THEN p.change_set_json ELSE c.change_set_json END
+         FROM FW_ChangeSetAudit c
+         LEFT JOIN FW_AiProposal p ON c.source = 'ai' AND p.status = 'approved'
+             AND CASE WHEN json_valid(p.result_json)
+                 THEN p.result_json ->> '$.revision' = c.next_revision END
+         ORDER BY c.id, p.id",
     )?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {

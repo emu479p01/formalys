@@ -52,7 +52,7 @@ An invite is valid for 7 days. **Cancel invite** in **Settings → Invites** end
 
 ## Disk space of deleted files
 
-A file that no record or archived document uses is kept for 30 days, so that an earlier copy of the database can still use it. The server then deletes it. It does this shortly after it starts and once a day, and not while a backup or a restore runs. It also deletes files older than 30 days that the database does not know, for example after the server stopped in the middle of a removal. Backups keep their own copies.
+A file that no record or archived document uses is kept for 30 days, so that an earlier copy of the database can still use it. The server then deletes it. It does this shortly after it starts and once a day, and not while a backup or a restore runs. It also deletes files older than 30 days that the database does not know, for example after the server stopped in the middle of a removal. Files that the database saved before the last update still names are kept, so that a rollback which restores it finds them. Backups keep their own copies.
 
 ## Remove an application
 
@@ -66,7 +66,7 @@ Use **Settings → Applications → Remove…**. It works in DEV, UAT and PROD, 
 3. Type the application name and confirm with your password.
 4. Formalys makes and checks a backup, and then removes the application. If the backup fails, nothing is removed. The backup must be at most 15 minutes old when the removal starts.
 
-**What goes:** the application and its tables, records, history, files, archived documents, access, menus and AI settings. Fields it added to tables of other applications go too, with their values. The audit log stays. Attached files can no longer be opened. Their disk space is freed later, as described below.
+**What goes:** the application and its tables, records, history, files, archived documents, access, menus and AI settings. Fields it added to tables of other applications go too, with their values, unless another application or the base table once had the same field. The audit log stays. Attached files can no longer be opened. Their disk space is freed later, as described below.
 
 **Deleted earlier:** a field of another application's table, or a data entity, that this application added and then deleted in the Designer. It goes too when the stored change history proves that only this application defined it. For a data entity, its archive policy, jobs and archived documents go. A document that holds records of another application is never deleted.
 

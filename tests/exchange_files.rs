@@ -534,13 +534,17 @@ fn blobs_are_content_addressed_and_retired_files_are_collected_after_retention()
     )
     .unwrap();
     assert_eq!(
-        files::collect_retired(&db, &root, 9, 10).unwrap().removed,
+        files::collect_retired(&db, &root, 9, 10, &Default::default())
+            .unwrap()
+            .removed,
         0,
         "too recent to collect"
     );
     assert!(files::blob_path(&root, &sha).exists());
     assert_eq!(
-        files::collect_retired(&db, &root, 10, 10).unwrap().removed,
+        files::collect_retired(&db, &root, 10, 10, &Default::default())
+            .unwrap()
+            .removed,
         1
     );
     assert!(!files::blob_path(&root, &sha).exists());

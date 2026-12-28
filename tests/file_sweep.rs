@@ -167,7 +167,7 @@ fn a_failed_delete_is_retried_and_does_not_hold_back_others() {
 
     let mut freed = 0;
     loop {
-        let batch = files::collect_retired(&db, &root, 10, 1).unwrap();
+        let batch = files::collect_retired(&db, &root, 10, 1, &Default::default()).unwrap();
         freed += batch.removed;
         if batch.seen == 0 {
             break;
@@ -180,7 +180,7 @@ fn a_failed_delete_is_retried_and_does_not_hold_back_others() {
 
     std::fs::remove_dir(&stuck_path).unwrap();
     std::fs::write(&stuck_path, b"12345").unwrap();
-    let batch = files::collect_retired(&db, &root, 10 + DAY, 1).unwrap();
+    let batch = files::collect_retired(&db, &root, 10 + DAY, 1, &Default::default()).unwrap();
     assert_eq!((batch.removed, batch.bytes), (1, 5));
     assert!(!stuck_path.exists());
     assert_eq!(h.count("SELECT count(*) FROM FW_Blob"), 0);
@@ -194,7 +194,7 @@ fn a_file_that_is_already_gone_counts_as_deleted() {
         "INSERT INTO FW_Blob(sha256, bytes) VALUES('{gone}', 5);
          INSERT INTO FW_BlobRetired(sha256, retiredAt) VALUES('{gone}', 1);"
     ));
-    files::collect_retired(&h.db(), &files::root(&h.dir), 10, 10).unwrap();
+    files::collect_retired(&h.db(), &files::root(&h.dir), 10, 10, &Default::default()).unwrap();
     assert_eq!(h.count("SELECT count(*) FROM FW_BlobRetired"), 0);
     assert_eq!(h.count("SELECT count(*) FROM FW_Blob"), 0);
 }
@@ -337,4 +337,63 @@ async fn a_failed_read_removes_no_stray_file() {
         );
         assert!(stray.exists(), "{table}");
     }
+}
+
+#[tokio::test]
+async fn files_that_a_rollback_needs_stay() {
+    let h = harness();
+    let (needed, free) = (sha('a'), sha('b'));
+    let needed_path = h.blob(&needed, 90);
+    attach(&h, &id('1'), &needed);
+    let free_path = h.blob(&free, 90);
+    // The database as the update to this version saved it.
+    let saved = h.dir.join("backups/updates/t1");
+    std::fs::create_dir_all(&saved).unwrap();
+    h.sql(&format!(
+        "VACUUM INTO '{}'",
+        saved.join("web.db").to_str().unwrap()
+    ));
+    std::fs::write(
+        saved.join("meta.json"),
+        format!(
+            "{{\"target\":\"{}\",\"created\":1}}",
+            env!("CARGO_PKG_VERSION")
+        ),
+    )
+    .unwrap();
+    h.sql("DELETE FROM FW_Attachment");
+    h.retire(&needed, 60);
+    h.retire(&free, 60);
+
+    assert_eq!(h.sweep().await.0, 1);
+    assert!(needed_path.exists() && !free_path.exists());
+    assert_eq!(h.count("SELECT count(*) FROM FW_BlobRetired"), 1);
+
+    // One that cannot be read deletes nothing.
+    let other_path = h.blob(&sha('c'), 90);
+    h.retire(&sha('c'), 60);
+    std::fs::write(saved.join("web.db"), b"not a database").unwrap();
+    assert!(sweep_files(&h.state, files::now_secs()).await.is_none());
+    assert!(other_path.exists());
+}
+
+#[test]
+fn a_retired_file_behind_a_linked_folder_stays() {
+    let h = harness();
+    let retired = sha('a');
+    let outside = h.dir.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join(&retired), b"12345").unwrap();
+    let link = h.dir.join(blob_name("files", &retired));
+    let link = link.parent().unwrap();
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&outside, link).unwrap();
+    h.sql(&format!(
+        "INSERT INTO FW_Blob(sha256, bytes) VALUES('{retired}', 5);
+         INSERT INTO FW_BlobRetired(sha256, retiredAt) VALUES('{retired}', 1);"
+    ));
+    let batch =
+        files::collect_retired(&h.db(), &files::root(&h.dir), 10, 10, &Default::default()).unwrap();
+    assert_eq!(batch.removed, 0);
+    assert!(outside.join(&retired).exists());
 }

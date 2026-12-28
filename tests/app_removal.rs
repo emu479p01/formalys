@@ -1082,6 +1082,14 @@ async fn a_field_name_that_another_app_also_had_stays() {
     w.extension("other", &[]).await;
     w.extension("shop", &["keep", "note"]).await;
     w.extension("shop", &["keep"]).await;
+    // This app declares `theirs` now, but it holds the other app's values.
+    w.extension("shop", &["keep", "theirs"]).await;
+    assert_eq!(
+        w.removal("shop").await["staying"]["fields"],
+        json!([{"table": "BASE_Item", "field": "note", "records": 1},
+               {"table": "BASE_Item", "field": "theirs", "records": 1}])
+    );
+    w.extension("shop", &["keep"]).await;
     // `mine` belonged to this app once, but the base table has it now.
     w.extension("shop", &["keep", "mine"]).await;
     w.extension("shop", &["keep"]).await;
@@ -1094,7 +1102,8 @@ async fn a_field_name_that_another_app_also_had_stays() {
     );
     assert_eq!(
         preview["staying"]["fields"],
-        json!([{"table": "BASE_Item", "field": "note", "records": 1}])
+        json!([{"table": "BASE_Item", "field": "note", "records": 1},
+               {"table": "BASE_Item", "field": "theirs", "records": 1}])
     );
     w.remove_with_backup("shop").await;
     let columns = w.columns("BASE_Item");

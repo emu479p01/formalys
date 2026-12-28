@@ -290,6 +290,10 @@ async fn an_extension_may_set_decimals_on_a_real_field() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(metadata_price(&h).await["decimals"], 4);
 
+    let (status, body) = put(&h, extension(json!([{"field":"price","decimals":2.0}]))).await;
+    assert!(status.is_client_error(), "{body}");
+    assert_eq!(metadata_price(&h).await["decimals"], 4);
+
     let (status, body) = put(&h, extension(json!([{"field":"code","decimals":4}]))).await;
     assert!(status.is_client_error(), "{body}");
     assert!(

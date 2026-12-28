@@ -250,6 +250,19 @@ pub fn validate_artifact(value: &Value) -> Vec<SchemaDiagnostic> {
             }
         }
     }
+    if kind == "tableExtension"
+        && let Some(overrides) = value.get("fieldOverrides").and_then(Value::as_array)
+    {
+        for (index, item) in overrides.iter().enumerate() {
+            if item.get("decimals").is_some_and(|value| !value.is_u64()) {
+                issues.push(SchemaDiagnostic {
+                    path: format!("/fieldOverrides/{index}/decimals"),
+                    code: "field_rules".into(),
+                    message: "decimals must be a whole number".into(),
+                });
+            }
+        }
+    }
     issues
 }
 
