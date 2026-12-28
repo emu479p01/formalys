@@ -217,8 +217,13 @@ export function mountFormPage(container, context) {
     );
   }
 
-  async function buildLineControllers() {
+  function destroyLineControllers() {
+    for (const lc of lineControllers) lc.destroy();
     lineControllers.length = 0;
+  }
+
+  async function buildLineControllers() {
+    destroyLineControllers();
     const lineConfigs = Array.isArray(form.lines) ? form.lines : [];
     for (const lc of lineConfigs) {
       const lineTable = (meta.tables || []).find((tb) => tb && tb.name === lc.table);
@@ -247,6 +252,9 @@ export function mountFormPage(container, context) {
         onSearchLookup: searchLookup,
         appName,
         forms: meta.forms || [],
+        storageKey: ['formalys:line-widths', state.user?.id ?? '', appName, formName, lc.table]
+          .map((part) => encodeURIComponent(part))
+          .join(':'),
       });
       lineControllers.push(ctrl);
     }
@@ -659,12 +667,13 @@ export function mountFormPage(container, context) {
     }
   }
 
-  const headerActions = [
-    el('a', {
-      href: `/app/${encodeURIComponent(appName)}/form/${encodeURIComponent(formName)}`,
-      className: 'btn btn-sm',
-      'data-nav': 'true',
-      text: t('ui.common.back'),
+  const mainActions = [
+    el('button', {
+      type: 'button',
+      className: 'btn btn-primary btn-sm',
+      'data-testid': 'btn-save-record',
+      text: t('ui.common.save'),
+      onClick: () => void saveRecord(),
     }),
     ...((form.actions || []).filter((a) => !a.hidden).map((a) => {
       const target = a.target || a.action || '';
@@ -678,23 +687,22 @@ export function mountFormPage(container, context) {
         text: a.label || target,
       });
     })),
-    !isNew && table?.allowed?.delete !== false
-      ? el('button', {
-          type: 'button',
-          className: 'btn btn-quiet btn-sm',
-          'data-testid': 'btn-delete-record',
-          text: t('ui.common.delete'),
-          onClick: openDeleteConfirm,
-        })
-      : null,
-    el('button', {
-      type: 'button',
-      className: 'btn btn-primary btn-sm',
-      'data-testid': 'btn-save-record',
-      text: t('ui.common.save'),
-      onClick: () => void saveRecord(),
+    el('a', {
+      href: `/app/${encodeURIComponent(appName)}/form/${encodeURIComponent(formName)}`,
+      className: 'btn btn-quiet btn-sm',
+      'data-nav': 'true',
+      text: t('ui.common.back'),
     }),
   ];
+  const deleteAction = !isNew && table?.allowed?.delete !== false
+    ? el('button', {
+        type: 'button',
+        className: 'btn btn-danger btn-sm',
+        'data-testid': 'btn-delete-record',
+        text: t('ui.common.delete'),
+        onClick: openDeleteConfirm,
+      })
+    : null;
 
   const eyebrowEl = el('p', { className: 'page-eyebrow', text: form.label || form.name, hidden: isNew });
   const titleEl = el('h1', {
@@ -708,7 +716,12 @@ export function mountFormPage(container, context) {
         eyebrowEl,
         titleEl,
       ]),
-      el('div', { className: 'page-actions' }, headerActions),
+    ]),
+  );
+  root.appendChild(
+    el('div', { className: 'action-bar', 'data-testid': 'form-action-bar' }, [
+      el('div', { className: 'action-bar-primary' }, mainActions),
+      el('div', { className: 'action-bar-secondary' }, [deleteAction]),
     ]),
   );
 
@@ -759,6 +772,7 @@ export function mountFormPage(container, context) {
 
   return () => {
     cancelled = true;
+    destroyLineControllers();
     clearDirty();
     if (typeof window !== 'undefined') {
       window.removeEventListener(RECORD_SAVED_EVENT, onRecordSaved);

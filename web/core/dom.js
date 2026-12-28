@@ -95,7 +95,7 @@ export function renderBanner({ type = 'info', text, actions = [] }) {
 const modalStack = [];
 let modalSeq = 0;
 
-export function openModal({ title, body, footer = [], onClose = null, closeLabel = 'Close' }) {
+export function openModal({ title, body, footer = [], onClose = null, closeLabel = 'Close', cardClass = '' }) {
   const root = document.getElementById('modal-root');
   if (!root) return () => {};
   // Prune any detached entries (e.g. if a route teardown wiped #modal-root).
@@ -119,7 +119,7 @@ export function openModal({ title, body, footer = [], onClose = null, closeLabel
   });
 
   const card = el('div', {
-    className: 'modal-card',
+    className: cardClass ? `modal-card ${cardClass}` : 'modal-card',
     role: 'dialog',
     'aria-modal': 'true',
     'aria-labelledby': titleId,

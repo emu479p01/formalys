@@ -595,12 +595,6 @@ export function mountListPage(container, context) {
           text: t('ui.work.list.newRecord'),
         })
       : null,
-    el('button', {
-      type: 'button',
-      className: 'btn btn-sm',
-      text: t('ui.work.list.columns'),
-      onClick: openColumnsModal,
-    }),
     exportCsvBtn,
     exportXlsxBtn,
     importBtn,
@@ -629,7 +623,19 @@ export function mountListPage(container, context) {
         showEyebrow ? el('p', { className: 'page-eyebrow', text: tableLabelText }) : null,
         el('h1', { className: 'page-title', text: pageTitle }),
       ]),
-      el('div', { className: 'page-actions' }, actionButtons),
+    ]),
+  );
+  root.appendChild(
+    el('div', { className: 'action-bar', 'data-testid': 'list-action-bar' }, [
+      el('div', { className: 'action-bar-primary' }, actionButtons),
+      el('div', { className: 'action-bar-secondary' }, [
+        el('button', {
+          type: 'button',
+          className: 'btn btn-sm',
+          text: t('ui.work.list.columns'),
+          onClick: openColumnsModal,
+        }),
+      ]),
     ]),
   );
 

@@ -17,9 +17,13 @@ import { t } from '../core/i18n.js';
 import {
   ENCRYPTED_FIELD_MASK,
   isEncryptedMask,
-  formatDecimalLocale,
   formatIntLocale,
   formatFieldValue,
+  formatRealLocale,
+  editRealLocale,
+  hidesDigits,
+  parseDecimal,
+  realDecimals,
   parseDecimalLocale,
   parseIntLocale,
 } from './format.js';
@@ -40,6 +44,42 @@ function toDatetimeLocalInput(raw) {
   const m = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/.exec(text);
   if (m) return `${m[1]}T${m[2]}`;
   return '';
+}
+
+/**
+ * Put an open lookup list beside its input, above the page: below it, or above when there
+ * is more room there. Positions are set from script, which the content policy allows.
+ */
+function placeList(input, list) {
+  const box = input.getBoundingClientRect?.();
+  if (!box || !list.style) return;
+  const margin = 8;
+  const gap = 4;
+  const view = window.visualViewport;
+  const vw = document.documentElement.clientWidth;
+  const vh = view ? view.height : window.innerHeight;
+  const width = Math.min(Math.max(box.width, 240), vw - margin * 2);
+  list.style.width = `${width}px`;
+  list.style.maxHeight = 'none';
+  const wanted = Math.min(list.scrollHeight + 2, 260);
+  const below = vh - box.bottom - gap - margin;
+  const above = box.top - gap - margin;
+  const up = below < wanted && above > below;
+  const height = Math.max(0, Math.min(wanted, up ? above : below));
+  list.style.maxHeight = `${height}px`;
+  list.style.left = `${Math.max(margin, Math.min(box.left, vw - margin - width))}px`;
+  list.style.top = `${up ? box.top - gap - height : box.bottom + gap}px`;
+  list.dataset.placement = up ? 'top' : 'bottom';
+}
+
+/** Whether the input can still be seen in the window and in the box that scrolls it. */
+function inputInView(input) {
+  const box = input.getBoundingClientRect();
+  if (box.bottom <= 0 || box.top >= window.innerHeight || box.right <= 0 || box.left >= window.innerWidth) return false;
+  const host = input.closest('.table-scroll, .modal-card');
+  if (!host) return true;
+  const frame = host.getBoundingClientRect();
+  return box.right > frame.left && box.left < frame.right && box.bottom > frame.top && box.top < frame.bottom;
 }
 
 /**
@@ -99,7 +139,10 @@ function renderLookupControl({
   const resultsBox = el('ul', {
     id: listId,
     className: 'lookup-results',
+    // The top layer: no table, card or dialog around the field can cut the list off.
+    popover: 'manual',
     role: 'listbox',
+    onMouseDown: (event) => event.preventDefault(),
     hidden: true,
     'aria-label': defaultLabel(field),
     'data-testid': `lookup-results-${field.name}`,
@@ -120,7 +163,32 @@ function renderLookupControl({
     clearNode(resultsBox);
   };
 
+  // While the list is open it stays with its input, and leaves with it.
+  const follow = (event) => {
+    if (event?.target === resultsBox) return;
+    if (!wrap.isConnected || !inputInView(searchInput)) closeResults();
+    else placeList(searchInput, resultsBox);
+  };
+
+  const watch = (on) => {
+    if (typeof window === 'undefined' || !window.addEventListener) return;
+    const method = on ? 'addEventListener' : 'removeEventListener';
+    window[method]('scroll', follow, true);
+    window[method]('resize', follow);
+  };
+
+  const showList = () => {
+    resultsBox.hidden = false;
+    if (resultsBox.showPopover && resultsBox.isConnected) {
+      if (!resultsBox.matches(':popover-open')) resultsBox.showPopover();
+      watch(true);
+    }
+    placeList(searchInput, resultsBox);
+  };
+
   const closeResults = () => {
+    watch(false);
+    if (resultsBox.hidePopover && resultsBox.isConnected && resultsBox.matches(':popover-open')) resultsBox.hidePopover();
     reqSeq += 1; // an answer still on its way must not open the list again
     searching = false;
     open = false;
@@ -179,7 +247,7 @@ function renderLookupControl({
       });
     }
     open = true;
-    resultsBox.hidden = false;
+    showList();
     searchInput.setAttribute('aria-expanded', 'true');
   };
 
@@ -190,7 +258,10 @@ function renderLookupControl({
     searching = true;
     // The rows of the earlier search answer another query: take them away now.
     dropOptions();
-    if (open) resultsBox.appendChild(el('li', { className: 'lookup-empty', text: t('ui.common.loading') }));
+    if (open) {
+      resultsBox.appendChild(el('li', { className: 'lookup-empty', text: t('ui.common.loading') }));
+      placeList(searchInput, resultsBox);
+    }
     let hits;
     try {
       hits = await onSearchLookup(refTable, query, field);
@@ -256,7 +327,7 @@ function renderLookupControl({
   searchInput.addEventListener('blur', () => {
     setTimeout(() => {
       // Focus may be back already, with a new search on its way.
-      if (wrap.isConnected && document.activeElement !== searchInput) closeResults();
+      if (!wrap.isConnected || document.activeElement !== searchInput) closeResults();
     }, 150);
   });
 
@@ -445,28 +516,51 @@ export function renderFieldControl({
 
     case 'real': {
       // Exact decimal text input: NEVER uses <input type="number"> or JS Number/parseFloat.
+      // At rest it shows the formatted value; while focused, the exact one.
+      const decimals = realDecimals(field);
+      let current = value;
+      // A read-only value that hides digits stays focusable, so it can be read.
+      const peek = readOnly && hidesDigits(value, decimals);
+      const syncTitle = () => {
+        if (hidesDigits(current, decimals)) input.setAttribute('title', editRealLocale(current, locale));
+        else input.removeAttribute('title');
+      };
       const input = el('input', {
         id,
         type: 'text',
         inputmode: 'decimal',
         className: invalid ? 'input input-num mono is-invalid' : 'input input-num mono',
-        disabled: readOnly,
-        value: value === null || value === undefined
-          ? ''
-          : (readOnly ? formatDecimalLocale(value, locale) : String(value)),
+        disabled: readOnly && !peek,
+        readonly: peek,
+        value: formatRealLocale(value, locale, decimals),
         'aria-invalid': invalid ? 'true' : null,
         'aria-describedby': describedBy,
         'data-testid': `field-input-${field.name}`,
+        onFocus: () => {
+          if (!parseDecimal(current)) return;
+          const exact = editRealLocale(current, locale);
+          if (input.value === exact) return;
+          input.value = exact;
+          input.select?.();
+        },
+        onBlur: () => {
+          if (!parseDecimal(current)) return;
+          input.value = formatRealLocale(current, locale, decimals);
+          syncTitle();
+        },
         onInput: () => {
           const raw = input.value.trim();
           if (!raw) {
+            current = null;
             onChange?.(null);
             return;
           }
           const canonical = parseDecimalLocale(raw, locale);
-          onChange?.(canonical !== null ? canonical : raw);
+          current = canonical !== null ? canonical : raw;
+          onChange?.(current);
         },
       });
+      syncTitle();
       return input;
     }
 
@@ -791,7 +885,7 @@ export function renderListLayout({
           });
           cells.push(el('td', { className: 'col-check', 'data-label': '' }, cb));
         }
-        for (const field of cols) {
+        for (const [index, field] of cols.entries()) {
           const display = formatFieldValue(field, row[field.name], {
             locale,
             enums,
@@ -799,10 +893,20 @@ export function renderListLayout({
             yesLabel,
             noLabel,
           });
+          const kind = field.type === 'int' || field.type === 'real'
+            ? 'col-num mono'
+            : field.type === 'date' || field.type === 'datetime' ? 'col-date' : 'col-text';
+          // Text a column cuts short, and digits a number leaves out, stay readable.
+          let title = null;
+          if (kind === 'col-text') title = display || null;
+          else if (field.type === 'real' && hidesDigits(row[field.name], realDecimals(field))) {
+            title = editRealLocale(row[field.name], locale);
+          }
           cells.push(
             el('td', {
-              className: field.type === 'int' || field.type === 'real' ? 'col-num mono' : null,
+              className: index === 0 ? `${kind} col-primary` : kind,
               'data-label': defaultLabel(field),
+              title,
               text: display || '—',
             }),
           );
