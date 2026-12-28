@@ -750,6 +750,10 @@ def run_all_tests():
                 page.click('[data-testid="btn-validate-save"]')
                 confirm_change_modal(page, expect_op="create", high_risk=is_hr)
                 tested_kinds["created"].add(ext_kind)
+                # The dialog closes before the saved item is loaded again: an edit made
+                # in the editor of the new item would be dropped with it.
+                page.wait_for_url(f"**/{ext_kind}/{expected_name}")
+                page.wait_for_selector('[data-testid="btn-delete-artifact"]')
 
                 # Kind-specific edit + reload verification for EVERY extension kind (P12 #7)!
                 if ext_kind == "tableExtension":
@@ -968,6 +972,8 @@ def run_all_tests():
             set_lang(phone, "th")
             capture(phone, "phone-360-th-table-editor", screenshots)
             set_lang(phone, "en")
+            # A language change draws the Designer again; wait for the editor.
+            phone.wait_for_selector('[data-testid="editor-table"]')
 
             # Click Back to list -> tree becomes visible!
             phone.click('[data-testid="designer-mobile-back"]')
