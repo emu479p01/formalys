@@ -583,6 +583,7 @@ export function mountFormPage(container, context) {
     const record = recordTitleText({
       table,
       record: baseRecord,
+      tables: meta.tables,
       enums,
       lookups,
       locale,

@@ -76,6 +76,17 @@ test('the record part is only the readable value of the title field', () => {
   assert.equal(of('gone', { gone: 'x' }), '');
   assert.equal(of('secret', { secret: 'value' }), '');
   assert.equal(of('buyer', { buyer: 3 }), '');
+
+  // The label of the referenced record is itself an id: its title field is a reference or the id.
+  const named = { lookups: { B: { 3: '73' } } };
+  const target = (titleField) => [{ name: 'B', titleField, fields: [
+    { name: 'id', type: 'int' }, { name: 'name', type: 'string' },
+    { name: 'last', type: 'reference', reference: { table: 'T' } },
+  ] }];
+  assert.equal(of('buyer', { buyer: 3 }, { ...named, tables: target('last') }), '');
+  assert.equal(of('buyer', { buyer: 3 }, { ...named, tables: target('id') }), '');
+  assert.equal(of('buyer', { buyer: 3 }, { ...named, tables: target('name') }), '73');
+  assert.equal(of('buyer', { buyer: 3 }, { ...named, tables: target(undefined) }), '73');
   assert.equal(of('buyer', { buyer: 3 }, { lookups: { B: { 3: '3' } } }), '', 'still the id');
   assert.equal(of('buyer', { buyer: 3 }, { lookups: { B: { 3: 'Gone' } }, unavailableLabel: 'Gone' }), '');
   assert.equal(of('buyer', { buyer: 3 }, { lookups: { B: { 3: 'Ann' } } }), 'Ann');
