@@ -722,12 +722,18 @@ fn verified_map(state_dir: &Path) -> BTreeMap<String, Value> {
         .unwrap_or_default()
 }
 
-/// Whether the set is there and its last check passed.
-pub fn passed_check(state_dir: &Path, name: &str) -> bool {
-    existing_set(state_dir, name).is_some()
-        && verified_map(state_dir)
-            .get(name)
-            .is_some_and(|record| record["ok"] == true)
+/// Whether the database in the set has the application. Verify the set first.
+pub fn holds_app(state_dir: &Path, name: &str, app: &str) -> bool {
+    set_of(state_dir, name)
+        .and_then(|set| open_frozen(&set.join("web.db")))
+        .is_ok_and(|db| {
+            db.query_row(
+                "SELECT 1 FROM FW_Artifact WHERE kind='app' AND name=?1",
+                [app],
+                |_| Ok(()),
+            )
+            .is_ok()
+        })
 }
 
 /// Best effort: a lost record only shows a set as not yet verified.

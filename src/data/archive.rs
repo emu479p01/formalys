@@ -613,6 +613,8 @@ pub fn archive_one(
     let mut payload = json!({
         "schemaVersion": 1,
         "entity": policy.entity,
+        // The table of the header, also when the entity is redefined later.
+        "table": def.root,
         "key": key,
         "businessDate": date_value,
         "fingerprint": fingerprint,

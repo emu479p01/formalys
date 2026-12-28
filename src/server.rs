@@ -490,8 +490,8 @@ fn recover_owner(args: &[String]) -> Result<String, (u8, String)> {
         }
         // The primary owner is not also listed among the added Master Admins.
         tx.execute(
-            "DELETE FROM FW_InstanceAdmin WHERE account_id=?",
-            [target_id],
+            "DELETE FROM FW_InstanceAdmin WHERE account_id IN (?, ?)",
+            [owner_id, target_id],
         )
         .map_err(|_| (1, "could not recover owner".into()))?;
         // Recovery may follow a stolen SSO identity: the owner links again.

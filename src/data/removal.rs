@@ -10,6 +10,7 @@ use crate::meta::{Registry, is_executable_kind};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 use std::collections::BTreeSet;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 /// What a removal would take with it, and why it cannot run yet.
@@ -26,6 +27,8 @@ pub struct Plan {
     /// Code of other apps that names a table of the app. A warning, not a blocker.
     pub code: Vec<CodeMention>,
     entities: Vec<String>,
+    /// Archived documents that hold rows of the app only.
+    documents: Vec<String>,
     views: Vec<String>,
     menus: Vec<String>,
 }
@@ -185,10 +188,152 @@ fn entity_tables(registry: &Registry, entity: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The tables an archived document holds rows of. `root` is `None` when the
+/// document does not say and today's entity cannot be the one that wrote it.
+struct Document {
+    root: Option<String>,
+    others: Vec<String>,
+}
+
+fn document_tables(
+    db: &Connection,
+    registry: &Registry,
+    entity: &str,
+    payload: &Value,
+) -> Result<Document, DataError> {
+    let mut root = payload["table"].as_str().map(str::to_string);
+    if root.is_none()
+        && let Some(def) = entity_def(registry, entity)
+    {
+        // An earlier release did not store the table: every value of the header
+        // must still be a column of the entity's root table.
+        let columns = appdata::columns_of(db, &def.root)?;
+        let fits = payload["header"].as_object().is_some_and(|header| {
+            header
+                .keys()
+                .all(|key| key == "_archiveRecordId" || columns.contains(key))
+        });
+        root = fits.then_some(def.root);
+    }
+    let lines = payload["lines"].as_array().into_iter().flatten();
+    let attachments = payload["attachments"].as_array().into_iter().flatten();
+    let others = lines
+        .filter_map(|line| line["table"].as_str())
+        .chain(attachments.filter_map(|item| item["parentTable"].as_str()))
+        .map(str::to_string)
+        .collect();
+    Ok(Document { root, others })
+}
+
+/// Whether the document has a value slot for `field` of `table`, which a restore
+/// would then not find.
+fn names_field(document: &Document, payload: &Value, table: &str, field: &str) -> bool {
+    let has = |row: &Value| row.as_object().is_some_and(|row| row.contains_key(field));
+    (document.root.as_deref() == Some(table) && has(&payload["header"]))
+        || payload["lines"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|line| line["table"] == table)
+            .flat_map(|line| line["rows"].as_array().into_iter().flatten())
+            .any(has)
+}
+
+/// An archived document is the only copy of the records in it. It goes only when
+/// all of them are the app's, and one that stays must remain restorable. Returns
+/// the documents that go.
+fn plan_archive(
+    db: &Connection,
+    state_dir: &Path,
+    registry: &Registry,
+    tables: &[(String, i64)],
+    owned_entities: &[String],
+    fields: &[ExtensionField],
+    blockers: &mut Vec<String>,
+) -> Result<Vec<String>, DataError> {
+    let rows: Vec<(String, String)> = db
+        .prepare("SELECT archiveId, entityName FROM FW_ArchiveDocument ORDER BY entityName")
+        .and_then(|mut stmt| {
+            stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()
+        })
+        .map_err(|_| DataError::Internal)?;
+    let mine = |table: &str| tables.iter().any(|(name, _)| name == table);
+    let mut removable = Vec::new();
+    let mut reasons = BTreeSet::new();
+    for (id, entity) in rows {
+        let entity_mine = owned_entities.contains(&entity);
+        let today = entity_tables(registry, &entity);
+        let Ok(Some(stored)) = archive::read_document(db, state_dir, &id) else {
+            if entity_mine
+                || today
+                    .iter()
+                    .any(|table| mine(table) || fields.iter().any(|field| field.table == *table))
+            {
+                reasons.insert(format!("An archived document of '{entity}' cannot be read"));
+            }
+            continue;
+        };
+        let document = document_tables(db, registry, &entity, &stored.payload)?;
+        let held: Vec<&str> = document
+            .root
+            .iter()
+            .chain(&document.others)
+            .map(String::as_str)
+            .collect();
+        if entity_mine || held.iter().any(|table| mine(table)) {
+            if document.root.is_some() && held.iter().all(|table| mine(table)) {
+                removable.push(id);
+            } else {
+                reasons.insert(format!(
+                    "Archived documents of '{entity}' hold records of another app"
+                ));
+            }
+            continue;
+        }
+        for field in fields {
+            if names_field(&document, &stored.payload, &field.table, &field.field) {
+                reasons.insert(format!(
+                    "Archived documents of '{entity}' name the field '{}.{}' of this app and could not be restored without it",
+                    field.table, field.field
+                ));
+            }
+        }
+    }
+    blockers.extend(reasons);
+    Ok(removable)
+}
+
+/// An import or archive run in progress still writes to what would be dropped.
+fn running_jobs(
+    db: &Connection,
+    registry: &Registry,
+    tables: &[(String, i64)],
+    owned_entities: &[String],
+) -> rusqlite::Result<Vec<String>> {
+    let mine = |name: &str| tables.iter().any(|(table, _)| table == name);
+    let running: Vec<String> = db
+        .prepare("SELECT DISTINCT entityName FROM FW_DataJob WHERE status='running' ORDER BY 1")?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(running
+        .into_iter()
+        .filter(|name| {
+            mine(name)
+                || owned_entities.contains(name)
+                || entity_tables(registry, name)
+                    .iter()
+                    .any(|table| mine(table))
+        })
+        .map(|name| format!("An import or archive of '{name}' is running; wait until it ends"))
+        .collect())
+}
+
 /// Reads what belongs to `app`. `after` is the metadata without the app. Call it
 /// inside the removing transaction to rely on the answer.
 pub fn plan(
     db: &Connection,
+    state_dir: &Path,
     registry: &Registry,
     before: &[Value],
     after: &[Value],
@@ -244,28 +389,26 @@ pub fn plan(
 
     let fields = extension_columns(db, before, after_registry, app).map_err(failed)?;
     for reference in appdata::delete_blockers(db, registry, app)? {
-        blockers.push(format!("Records of another app refer to it: {reference}"));
-    }
-
-    // An archived document is the only copy of the records in it, so it cannot go
-    // or lose its tables while it holds records of another app.
-    let owned_entities = gone(before, after, "dataEntity");
-    let archived: Vec<String> = db
-        .prepare("SELECT DISTINCT entityName FROM FW_ArchiveDocument ORDER BY 1")
-        .and_then(|mut stmt| {
-            stmt.query_map([], |row| row.get(0))?
-                .collect::<rusqlite::Result<_>>()
-        })
-        .map_err(failed)?;
-    for entity in archived {
-        let used = entity_tables(registry, &entity);
-        let mine = |table: &String| tables.iter().any(|(name, _)| name == table);
-        if (owned_entities.contains(&entity) || used.iter().any(mine)) && !used.iter().all(mine) {
-            blockers.push(format!(
-                "Archived documents of '{entity}' hold records of another app"
-            ));
+        // A reference in a column that goes with the app holds nothing back.
+        let dropped = fields
+            .iter()
+            .any(|item| reference.starts_with(&format!("{}.{} ", item.table, item.field)));
+        if !dropped {
+            blockers.push(format!("Records of another app refer to it: {reference}"));
         }
     }
+
+    let owned_entities = gone(before, after, "dataEntity");
+    let documents = plan_archive(
+        db,
+        state_dir,
+        registry,
+        &tables,
+        &owned_entities,
+        &fields,
+        &mut blockers,
+    )?;
+    blockers.extend(running_jobs(db, registry, &tables, &owned_entities).map_err(failed)?);
 
     let mut attachments = 0;
     for (table, _) in &tables {
@@ -299,6 +442,7 @@ pub fn plan(
         blockers,
         fields,
         entities: owned_entities,
+        documents,
         views: gone(before, after, "view"),
         menus: gone(before, after, "menu"),
     })
@@ -347,20 +491,18 @@ pub fn purge(
     }
 
     // Archived documents of the app's records. The plan refused mixed ones.
-    let documents: Vec<(String, String, String)> = db
-        .prepare("SELECT archiveId, entityName, payloadPath FROM FW_ArchiveDocument")?
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-        .collect::<rusqlite::Result<_>>()?;
-    for (id, entity, path) in documents {
-        if !plan.entities.contains(&entity) {
-            continue;
-        }
+    for id in &plan.documents {
+        let path: String = db.query_row(
+            "SELECT payloadPath FROM FW_ArchiveDocument WHERE archiveId=?1",
+            [id],
+            |row| row.get(0),
+        )?;
         let blobs: Vec<String> = db
             .prepare("SELECT sha256 FROM FW_ArchiveBlobRef WHERE archiveId=?1")?
-            .query_map([&id], |row| row.get(0))?
+            .query_map([id], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?;
-        db.execute("DELETE FROM FW_ArchiveBlobRef WHERE archiveId=?1", [&id])?;
-        db.execute("DELETE FROM FW_ArchiveDocument WHERE archiveId=?1", [&id])?;
+        db.execute("DELETE FROM FW_ArchiveBlobRef WHERE archiveId=?1", [id])?;
+        db.execute("DELETE FROM FW_ArchiveDocument WHERE archiveId=?1", [id])?;
         for sha in blobs {
             // The archive keeps its own copy, needed while any document names it.
             let others: i64 = db.query_row(
@@ -475,4 +617,38 @@ pub fn purge(
         }
     }
     Ok(removed)
+}
+
+/// Deletes the files of a committed removal. Returns a line for the log for each
+/// one that stays, with its name only.
+pub fn delete_files(paths: &[PathBuf]) -> Vec<String> {
+    paths
+        .iter()
+        .filter_map(|path| match std::fs::remove_file(path) {
+            Err(error) if error.kind() != ErrorKind::NotFound => Some(format!(
+                "Formalys: a file of a removed application could not be deleted: {} ({})",
+                path.file_name().unwrap_or_default().to_string_lossy(),
+                error.kind()
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_file_that_stays_is_reported_without_its_path() {
+        let dir = std::env::temp_dir().join(format!(
+            "formalys-unlink-{:032x}",
+            getrandom::u64().unwrap()
+        ));
+        // A directory cannot be unlinked as a file.
+        std::fs::create_dir_all(dir.join("stays")).unwrap();
+        let lines = super::delete_files(&[dir.join("stays"), dir.join("gone")]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("stays"), "{lines:?}");
+        assert!(!lines[0].contains("formalys-unlink"), "{lines:?}");
+    }
 }

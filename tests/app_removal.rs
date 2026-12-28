@@ -216,6 +216,39 @@ impl World {
         );
     }
 
+    /// An archived document as a row of the catalogue and its payload file.
+    fn archived(&self, number: u8, entity: &str, payload: Value) {
+        let bytes = payload.to_string();
+        let checksum: String = Sha256::digest(&bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let dir = self.dir.path().join("archive/documents").join(entity);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(format!("{number}.json"));
+        std::fs::write(&file, &bytes).unwrap();
+        std::fs::set_permissions(&file, PermissionsExt::from_mode(0o600)).unwrap();
+        self.sql(&format!(
+            "INSERT INTO FW_ArchiveDocument(archiveId, entityName, businessKey, payloadPath, checksum, bytes, createdAt, createdBy)
+             VALUES('{number:032}','{entity}','{{\"n\":{number}}}','documents/{entity}/{number}.json','{checksum}',{},1,'owner@example.test')",
+            bytes.len()
+        ));
+    }
+
+    async fn entity(&self, name: &str, app: &str, table: &str) {
+        self.put(artifact(
+            "dataEntity",
+            name,
+            app,
+            json!({"rootTable": table, "businessKey": ["code"], "fields": ["code"]}),
+        ))
+        .await;
+    }
+
+    async fn blockers(&self, app: &str) -> String {
+        self.removal(app).await["blockers"].to_string()
+    }
+
     async fn backup(&self) -> String {
         self.ok("POST", "/api/system/backups", json!({})).await;
         for _ in 0..600 {
@@ -351,9 +384,10 @@ async fn an_app_goes_with_its_data_and_comes_back_only_from_the_backup() {
     std::fs::set_permissions(kept.join(&sha), PermissionsExt::from_mode(0o600)).unwrap();
     let payload = w.dir.path().join("archive/documents/SHOP_Entity");
     std::fs::create_dir_all(&payload).unwrap();
-    std::fs::write(payload.join("one.json"), b"{}").unwrap();
+    let document = br#"{"schemaVersion":1,"entity":"SHOP_Entity","table":"SHOP_Item","header":{"code":"x"},"lines":[]}"#;
+    std::fs::write(payload.join("one.json"), document).unwrap();
     std::fs::set_permissions(payload.join("one.json"), PermissionsExt::from_mode(0o600)).unwrap();
-    let checksum: String = Sha256::digest(b"{}")
+    let checksum: String = Sha256::digest(document)
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
@@ -729,4 +763,194 @@ async fn code_of_another_app_that_names_a_table_is_listed_but_does_not_block() {
         w.remove("shop", &set, &w.owner).await.status,
         StatusCode::OK
     );
+}
+
+#[tokio::test]
+async fn the_backup_is_read_again_and_must_hold_the_application() {
+    let w = world("removal-backup").await;
+    let before = w.backup().await;
+    w.app_with_record("shop", "SHOP_Item").await;
+    let body = json!({"confirmation": "shop", "backup": before});
+    w.refused(409, "backup_required", "shop", body, &w.owner)
+        .await;
+    // Changed after its check passed: the remembered result is not enough.
+    let set = w.backup().await;
+    let file = backup::backups_dir(w.dir.path()).join(&set).join("web.db");
+    let mut bytes = std::fs::read(&file).unwrap();
+    bytes.push(0);
+    std::fs::write(&file, bytes).unwrap();
+    let body = json!({"confirmation": "shop", "backup": set});
+    w.refused(409, "backup_required", "shop", body, &w.owner)
+        .await;
+    assert_eq!(w.count("SELECT count(*) FROM SHOP_Item"), 1);
+}
+
+#[tokio::test]
+async fn archived_documents_are_judged_by_the_tables_they_hold() {
+    let w = world("removal-documents").await;
+    w.app_with_record("shop", "SHOP_Item").await;
+    w.app_with_record("sales", "SALES_Item").await;
+    // The entity now points at the app's table; the document was written from another.
+    w.entity("SHOP_Entity", "shop", "SHOP_Item").await;
+    w.archived(
+        1,
+        "SHOP_Entity",
+        json!({"schemaVersion": 1, "table": "SALES_Item", "header": {"code": "x"}, "lines": []}),
+    );
+    let blockers = w.blockers("shop").await;
+    assert!(blockers.contains("records of another app"), "{blockers}");
+
+    // An entity of another app, which no longer touches the app, with lines of it.
+    w.sql("DELETE FROM FW_ArchiveDocument");
+    w.entity("SALES_Entity", "sales", "SALES_Item").await;
+    w.archived(
+        2,
+        "SALES_Entity",
+        json!({"schemaVersion": 1, "table": "SALES_Item", "header": {"code": "x"},
+               "lines": [{"name": "lines", "table": "SHOP_Item", "rows": [{"code": "y"}]}]}),
+    );
+    let blockers = w.blockers("shop").await;
+    assert!(blockers.contains("SALES_Entity"), "{blockers}");
+
+    // An older document does not name its table, and its values fit no other.
+    w.sql("DELETE FROM FW_ArchiveDocument");
+    w.archived(
+        3,
+        "SHOP_Entity",
+        json!({"schemaVersion": 1, "header": {"amount": 1}, "lines": []}),
+    );
+    let blockers = w.blockers("shop").await;
+    assert!(blockers.contains("records of another app"), "{blockers}");
+}
+
+#[tokio::test]
+async fn a_field_of_the_app_in_another_apps_document_keeps_the_app() {
+    let w = world("removal-document-field").await;
+    w.ok(
+        "POST",
+        "/api/designer/artifacts",
+        json!({"kind": "app", "name": "shop", "icon": "chart", "models": [{"name": "Core", "layer": "ISV"}]}),
+    )
+    .await;
+    let mut table = artifact(
+        "table",
+        "SHOP_Item",
+        "shop",
+        json!({"fields": [{"name": "code", "type": "string"}]}),
+    );
+    table["layer"] = json!("ISV");
+    w.put(table).await;
+    w.add_app("extra", &["shop"]).await;
+    w.put(artifact(
+        "tableExtension",
+        "EXTRA_SHOP_Item_Extension",
+        "extra",
+        json!({"table": "SHOP_Item", "fields": [{"name": "EXTRA_note", "type": "string"}]}),
+    ))
+    .await;
+    w.archived(
+        1,
+        "SHOP_Entity",
+        json!({"schemaVersion": 1, "table": "SHOP_Item", "header": {"code": "x"}, "lines": []}),
+    );
+    assert_eq!(w.blockers("extra").await, "[]");
+    w.archived(
+        2,
+        "SHOP_Entity",
+        json!({"schemaVersion": 1, "table": "SHOP_Item", "header": {"code": "y", "EXTRA_note": null}, "lines": []}),
+    );
+    let blockers = w.blockers("extra").await;
+    assert!(blockers.contains("SHOP_Item.EXTRA_note"), "{blockers}");
+}
+
+#[tokio::test]
+async fn a_running_import_or_archive_keeps_the_app() {
+    let w = world("removal-jobs").await;
+    w.app_with_record("shop", "SHOP_Item").await;
+    w.entity("SHOP_Entity", "shop", "SHOP_Item").await;
+    for (kind, name) in [
+        ("table-import", "SHOP_Item"),
+        ("entity-import", "SHOP_Entity"),
+        ("archive", "SHOP_Entity"),
+    ] {
+        w.sql(&format!(
+            "DELETE FROM FW_DataJob;
+             INSERT INTO FW_DataJob(jobId, type, entityName, status, requestedBy)
+                 VALUES('{:032}','{kind}','{name}','running','owner@example.test')",
+            1
+        ));
+        let blockers = w.blockers("shop").await;
+        assert!(blockers.contains("is running"), "{kind}: {blockers}");
+    }
+    w.sql("UPDATE FW_DataJob SET status='completed'");
+    assert_eq!(w.blockers("shop").await, "[]");
+}
+
+/// The designer refuses such metadata today; a reference column that goes with the
+/// app must still not hold it back where it is met.
+#[test]
+fn a_reference_that_is_dropped_with_the_app_is_no_blocker() {
+    let dir = Dir::new("removal-dropped-reference");
+    let db = formalys::schema::initialize(
+        &dir.path().join("web.db"),
+        formalys::schema::Instance {
+            name: "test",
+            environment: "DEV",
+            origin: ORIGIN,
+        },
+        |tx| {
+            tx.execute_batch(
+                "CREATE TABLE BASE_Row(id INTEGER PRIMARY KEY, EXTRA_tag INTEGER);
+                 CREATE TABLE EXTRA_Tag(id INTEGER PRIMARY KEY);
+                 INSERT INTO EXTRA_Tag VALUES(1);
+                 INSERT INTO BASE_Row VALUES(1, 1);",
+            )
+        },
+    )
+    .unwrap();
+    let app = |name: &str, layer: &str| json!({"kind": "app", "name": name, "models": [{"name": "Core", "layer": layer}]});
+    let field = |name: &str, kind: &str| json!({"name": name, "type": kind});
+    let mut reference = field("EXTRA_tag", "reference");
+    reference["reference"] = json!({"table": "EXTRA_Tag"});
+    let mut extra = app("extra", "CUS");
+    extra["dependsOn"] = json!(["base"]);
+    let mut row = artifact(
+        "table",
+        "BASE_Row",
+        "base",
+        json!({"fields": [field("code", "string")]}),
+    );
+    row["layer"] = json!("ISV");
+    let before = vec![
+        app("base", "ISV"),
+        row,
+        extra,
+        artifact(
+            "table",
+            "EXTRA_Tag",
+            "extra",
+            json!({"fields": [field("code", "string")]}),
+        ),
+        artifact(
+            "tableExtension",
+            "EXTRA_BASE_Row_Extension",
+            "extra",
+            json!({"table": "BASE_Row", "fields": [reference]}),
+        ),
+    ];
+    let after: Vec<Value> = before[..2].to_vec();
+    let registry = formalys::meta::preview_registry(&before).0;
+    let after_registry = formalys::meta::preview_registry(&after).0;
+    let plan = formalys::data::removal::plan(
+        &db,
+        dir.path(),
+        &registry,
+        &before,
+        &after,
+        &after_registry,
+        "extra",
+    )
+    .unwrap();
+    assert_eq!(plan.fields.len(), 1);
+    assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
 }

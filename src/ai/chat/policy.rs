@@ -177,9 +177,10 @@ pub(crate) fn connection_open(
     let Some(id) = connection else {
         return Ok(false);
     };
+    let primary = owner && auth_store::is_primary_owner(db, account)?;
     Ok(store::connection(db, id)?.is_some_and(|row| {
         row.enabled
-            && (owner || !row.is_cli())
+            && (primary || !row.is_cli())
             && (row.is_organization() || row.account_id == Some(account))
     }))
 }
@@ -227,7 +228,8 @@ pub(crate) fn lost(
     if !connection.enabled {
         return Ok(Some("connection_disabled"));
     }
-    if connection.is_cli() && !owner {
+    // The server's command-line tool uses one person's plan: the primary owner's.
+    if connection.is_cli() && !auth_store::is_primary_owner(db, scope.account)? {
         return Ok(Some("access_lost"));
     }
     if !connection.is_organization() && connection.account_id != Some(scope.account) {

@@ -1798,6 +1798,7 @@ async fn transfer_owner(
     let email = crypto::normalize_email(&body.email)
         .ok_or_else(|| ApiError::invalid("invalid_email", "Enter a valid email"))?;
     let owner_id = caller.account_id;
+    let runs = crate::ai::chat::runs::store_for(&state.instance.state_dir);
     state
         .db(move |db| {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1838,9 +1839,11 @@ async fn transfer_owner(
                 "UPDATE FW_AuthConfig SET owner_email=? WHERE id=1",
                 [&email],
             )?;
+            // Neither side stays listed: a row of the former primary owner can be left
+            // from a run of an earlier release.
             tx.execute(
-                "DELETE FROM FW_InstanceAdmin WHERE account_id=?",
-                [target.id],
+                "DELETE FROM FW_InstanceAdmin WHERE account_id IN (?, ?)",
+                [target.id, owner_id],
             )?;
             store::delete_account_sessions(&tx, owner_id)?;
             store::delete_account_sessions(&tx, target.id)?;
@@ -1857,6 +1860,8 @@ async fn transfer_owner(
             Ok(())
         })
         .await?;
+    // Runs on the server's command-line connection were the former primary owner's.
+    runs.recheck(None);
     let mut response = Json(json!({"ok": true})).into_response();
     response
         .headers_mut()
