@@ -21,6 +21,7 @@ SHOTS = Path(os.environ.get("FORMALYS_LOOK_SHOTS", "/tmp/formalys-look-screensho
 S = {"app": "sales", "model": "core", "layer": "DEV"}
 LIST = "/app/sales/form/SALES_OrderForm"
 EMPTY = "/app/sales/form/SALES_EmptyForm"
+LONG_STATUS = "Waiting for the customer to approve the order"
 
 
 def seed(page):
@@ -28,7 +29,8 @@ def seed(page):
         {"kind": "app", "name": "sales", "label": "Sales", "icon": "chart", "defaultLocale": "en",
          "models": [{"name": "core", "label": "Core", "layer": "DEV"}]},
         {**S, "kind": "enum", "name": "SALES_Stage", "label": "Stage",
-         "values": [{"name": "draft", "value": 0, "label": "Draft"}, {"name": "sent", "value": 1, "label": "Sent"}]},
+         "values": [{"name": "draft", "value": 0, "label": "Draft"}, {"name": "sent", "value": 1, "label": "Sent"},
+            {"name": "waiting", "value": 2, "label": LONG_STATUS}]},
         {**S, "kind": "table", "name": "SALES_Order", "label": "Orders", "titleField": "code", "fields": [
             {"name": "code", "type": "string", "label": "Order no."},
             {"name": "status", "type": "string", "label": "Status text"},
@@ -49,7 +51,7 @@ def seed(page):
     last = None
     for n in range(40):
         res = api_json(page, "POST", "/api/data/SALES_Order",
-                       {"code": f"SO-{n:03d}", "status": "Draft", "stage": n % 2, "total": str(n * 10)})
+                       {"code": f"SO-{n:03d}", "status": "Draft", "stage": 2 if n == 38 else n % 2, "total": str(n * 10)})
         assert res["status"] in (200, 201), res
         last = res["json"]["id"]
     return last
@@ -92,6 +94,7 @@ def check_desktop(page, origin, last):
     cell = page.get_by_test_id(f"list-row-{last}")
     expect(cell.locator(".status-pill")).to_have_text("Sent")
     assert primaries(page) == ["New record"], primaries(page)
+    check_edges(page)
 
     # Back returns to the same place in the list.
     page.locator(".work-list-row").nth(9).click()
@@ -109,6 +112,35 @@ def check_desktop(page, origin, last):
     go(page, origin, "/", "view-home")
     shot(page, "home-1440")
     assert primaries(page) == ["Create application"], primaries(page)
+
+
+def edges(page, selector):
+    box = page.locator(selector).first.bounding_box()
+    return box["x"], box["x"] + box["width"]
+
+
+def check_edges(page):
+    """The pager keeps the toolbar's gutter and New record ends where the rows below it end."""
+    search = edges(page, ".list-search-input")
+    count = edges(page, "[data-testid=list-total-count]")
+    assert abs(count[0] - search[0]) <= 1, (count, search)
+    new = edges(page, "[data-testid=btn-new-record]")
+    following = edges(page, "[data-testid=pager-next]")
+    assert abs(new[1] - following[1]) <= 1, (new, following)
+    box = page.locator(".work-list-table input[type=checkbox]").first
+    assert box.evaluate("n => getComputedStyle(n).accentColor") == "rgb(28, 29, 31)"
+
+
+def check_phone_row(page, width):
+    more = edges(page, "[data-testid=list-overflow], .phone-menu-btn")
+    filters = edges(page, ".phone-search-row .btn")
+    assert abs(more[1] - filters[1]) <= 1, (width, more, filters)
+    # A status too long for its place is shortened with an ellipsis.
+    pill = page.locator(".phone-row-right .status-pill", has_text="Waiting").first
+    cut = pill.evaluate("""n => ({ cut: n.scrollWidth > n.clientWidth,
+        overflow: getComputedStyle(n).textOverflow, display: getComputedStyle(n).display,
+        inside: n.getBoundingClientRect().right <= n.closest('.phone-row-right').getBoundingClientRect().right + 1 })""")
+    assert cut["inside"] and cut["overflow"] == "ellipsis" and cut["display"] in ("block", "inline-block"), (width, cut)
 
 
 def check_phone(page, origin, last, width):
@@ -131,6 +163,7 @@ def check_phone(page, origin, last, width):
     go(page, origin, LIST, f"list-row-{last}")
     check_no_hscroll(page, f"list-{width}")
     shot(page, f"list-{width}")
+    check_phone_row(page, width)
 
 
 def main():

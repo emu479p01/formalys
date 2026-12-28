@@ -61,6 +61,11 @@
   justify-content: flex-end;
 }
 
+/* An empty group would leave its gap after the last button. */
+.work-list-page .page-header > .action-bar > :empty {
+  display: none;
+}
+
 .work-form-page .action-bar-secondary:not(:empty) {
   margin-left: 4px;
   padding-left: 10px;
@@ -1269,6 +1274,7 @@
   }
 
   .phone-search-row {
+    flex: 1 1 auto;
     display: flex;
     gap: 6px;
   }
