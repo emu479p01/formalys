@@ -348,3 +348,121 @@ fn recover_owner_unlinks_the_owner_identities() {
         assert_eq!(rows, 0, "{table}");
     }
 }
+
+#[tokio::test]
+async fn a_cancelled_invite_answers_like_an_unknown_one() {
+    let dir = Dir::new("cancel-invite");
+    init_local_password(dir.path());
+    let app = app(dir.path());
+    let owner = login_owner(&app).await;
+    let sql = |statement: &str| {
+        rusqlite::Connection::open(dir.path().join("web.db"))
+            .unwrap()
+            .execute_batch(statement)
+            .unwrap();
+    };
+    let count = |statement: &str| -> i64 {
+        rusqlite::Connection::open(dir.path().join("web.db"))
+            .unwrap()
+            .query_row(statement, [], |row| row.get(0))
+            .unwrap()
+    };
+    let invite = |email: &'static str| {
+        let (app, owner) = (&app, &owner);
+        async move {
+            let reply = send(
+                app,
+                "POST",
+                "/api/invites",
+                Some(json!({"email": email})),
+                Some(owner),
+                None,
+            )
+            .await;
+            assert_eq!(reply.status, StatusCode::OK);
+            reply.json()["token"].as_str().unwrap().to_string()
+        }
+    };
+    let accept = |token: String, email: &'static str| {
+        let app = &app;
+        async move {
+            send(
+                app,
+                "POST",
+                "/api/invites/accept",
+                Some(json!({"token": token, "email": email, "password": "peer-password-12"})),
+                None,
+                None,
+            )
+            .await
+        }
+    };
+    let cancel = |id: i64, cookie: String| {
+        let app = &app;
+        async move {
+            send(
+                app,
+                "DELETE",
+                &format!("/api/invites/{id}"),
+                None,
+                Some(&cookie),
+                None,
+            )
+            .await
+        }
+    };
+
+    let token = invite("peer@example.test").await;
+    let listed = send(&app, "GET", "/api/invites", None, Some(&owner), None).await;
+    let id = listed.json()["data"][0]["id"].as_i64().unwrap();
+    assert_eq!(cancel(id, owner.clone()).await.status, StatusCode::OK);
+    assert_eq!(
+        cancel(id, owner.clone()).await.status,
+        StatusCode::NOT_FOUND
+    );
+    let refused = accept(token, "peer@example.test").await;
+    let unknown = accept("unknown".into(), "peer@example.test").await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    assert_eq!(refused.json(), unknown.json());
+    assert_eq!(
+        count(
+            "SELECT count(*) FROM FW_AuthAudit WHERE operation='invite.cancel' AND outcome='success'"
+        ),
+        1
+    );
+
+    // An expired invite may be removed; an accepted one stays.
+    invite("late@example.test").await;
+    sql("UPDATE FW_Invite SET expires_at=1");
+    let id = count("SELECT max(id) FROM FW_Invite");
+    assert_eq!(cancel(id, owner.clone()).await.status, StatusCode::OK);
+    let token = invite("peer@example.test").await;
+    let accepted = accept(token, "peer@example.test").await;
+    assert_eq!(accepted.status, StatusCode::OK);
+    let id = count("SELECT max(id) FROM FW_Invite");
+    let member = accepted.cookie().unwrap();
+    assert_eq!(
+        cancel(id, member.clone()).await.status,
+        StatusCode::FORBIDDEN
+    );
+    let taken = cancel(id, owner.clone()).await;
+    assert_eq!(taken.status, StatusCode::CONFLICT);
+    assert_eq!(taken.json()["code"], "invite_accepted");
+
+    // An accept and a cancel at once have one winner.
+    let token = invite("race@example.test").await;
+    let id = count("SELECT max(id) FROM FW_Invite");
+    let (accepted, cancelled) = tokio::join!(
+        accept(token, "race@example.test"),
+        cancel(id, owner.clone())
+    );
+    let account = count("SELECT count(*) FROM FW_Account WHERE email='race@example.test'");
+    if cancelled.status == StatusCode::OK {
+        assert_eq!(accepted.status, StatusCode::FORBIDDEN);
+        assert_eq!(account, 0);
+    } else {
+        assert_eq!(cancelled.status, StatusCode::CONFLICT);
+        assert_eq!(accepted.status, StatusCode::OK);
+        assert_eq!(account, 1);
+    }
+}

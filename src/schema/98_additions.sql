@@ -1,0 +1,26 @@
+-- Tables added within schema 11. A server start adds them, so an instance or a restored
+-- backup from an earlier release works without them until then. An earlier server does not
+-- know them: the cascades keep its account and intent deletes working.
+
+-- Master Admins besides the primary owner in FW_InstanceOwner.
+CREATE TABLE IF NOT EXISTS FW_InstanceAdmin (
+    account_id INTEGER PRIMARY KEY REFERENCES FW_Account(id) ON DELETE CASCADE,
+    granted_by INTEGER NOT NULL,
+    granted_at INTEGER NOT NULL DEFAULT(unixepoch())
+) STRICT;
+
+-- The session that confirmed a link request, and the one that started a provider round trip.
+CREATE TABLE IF NOT EXISTS FW_LinkBinding (
+    account_id INTEGER PRIMARY KEY REFERENCES FW_LinkIntent(account_id) ON DELETE CASCADE,
+    session_digest BLOB NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS FW_OidcLinkBinding (
+    state TEXT PRIMARY KEY REFERENCES FW_OidcLogin(state) ON DELETE CASCADE,
+    session_digest BLOB NOT NULL
+) STRICT;
+
+-- Which Master Admin allowed a provider account to be linked, so that it ends with the right.
+CREATE TABLE IF NOT EXISTS FW_SsoLinkAllowBy (
+    account_id INTEGER PRIMARY KEY REFERENCES FW_SsoLinkAllow(account_id) ON DELETE CASCADE,
+    created_by INTEGER NOT NULL
+) STRICT;

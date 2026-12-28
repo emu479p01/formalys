@@ -24,6 +24,7 @@ use std::{
     io::Write,
     path::PathBuf,
     sync::{LazyLock, Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
 };
 use tokio::sync::mpsc;
 
@@ -105,6 +106,19 @@ pub(super) async fn hold_for_restore(
     Ok(gate)
 }
 
+/// For work that must not meet a backup, a delete or a restore: the gate, refused
+/// while any of them runs.
+pub(super) async fn hold_idle(
+    state: &AppState,
+    account_id: i64,
+) -> ApiResult<tokio::sync::MutexGuard<'static, ()>> {
+    let gate = no_restore(state, account_id).await?;
+    if with_slot(state, |slot| slot.busy()) {
+        return Err(busy());
+    }
+    Ok(gate)
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -140,12 +154,20 @@ fn failure(error: Failure) -> ApiError {
     ApiError::new(status, error.code(), message)
 }
 
+/// Drops the download tickets of an account that lost the right to them.
+pub(super) fn forget_tickets(state_dir: &std::path::Path, account_id: i64) {
+    lock(&TICKETS)
+        .retain(|_, ticket| ticket.state_dir != state_dir || ticket.account_id != account_id);
+}
+
 // ---------------------------------------------------------------- shared checks
 
 async fn require_owner(state: &AppState, caller: &Caller) -> ApiResult<()> {
     let account_id = caller.account_id;
-    let owner = state.db(move |db| Ok(store::owner_account_id(db)?)).await?;
-    if owner == Some(account_id) {
+    let owner = state
+        .db(move |db| Ok(store::is_owner(db, account_id)?))
+        .await?;
+    if owner {
         Ok(())
     } else {
         Err(ApiError::forbidden())
@@ -237,7 +259,12 @@ async fn restore_state(account_id: i64) -> ApiResult<bool> {
 
 async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Value>> {
     require_owner(&state, &caller).await?;
-    let restore = restore_support(caller.account_id).await;
+    let primary = primary_owner(&state, caller.account_id).await?;
+    let restore = if primary == caller.account_id {
+        restore_support(primary).await
+    } else {
+        json!({"available": false, "reason": "primary_only"})
+    };
     let state_dir = state.instance.state_dir.clone();
     let mut body = blocking(move || {
         let (total, free) = archive::filesystem(&state_dir).unwrap_or_default();
@@ -259,10 +286,21 @@ async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<V
 
 // ---------------------------------------------------------------- create and verify
 
+/// The account the runner knows: it answers only for the primary owner.
+async fn primary_owner(state: &AppState, fallback: i64) -> ApiResult<i64> {
+    state
+        .db(move |db| Ok(store::owner_account_id(db)?.unwrap_or(fallback)))
+        .await
+}
+
 /// The gate, refused while the runner has a restore queued or running.
-async fn no_restore(account_id: i64) -> ApiResult<tokio::sync::MutexGuard<'static, ()>> {
+async fn no_restore(
+    state: &AppState,
+    account_id: i64,
+) -> ApiResult<tokio::sync::MutexGuard<'static, ()>> {
+    let primary = primary_owner(state, account_id).await?;
     let gate = GATE.lock().await;
-    if restore_state(account_id).await? {
+    if restore_state(primary).await? {
         return Err(busy());
     }
     Ok(gate)
@@ -300,7 +338,7 @@ async fn start(
     op: &'static str,
     name: Option<String>,
 ) -> ApiResult<Job> {
-    let gate = no_restore(account_id).await?;
+    let gate = no_restore(state, account_id).await?;
     if with_slot(state, |slot| slot.busy()) {
         return Err(busy());
     }
@@ -429,7 +467,7 @@ async fn remove(
     require_owner(&state, &caller).await?;
     fresh(&state, &caller, via, "backup.delete").await?;
     known(&state, &name)?;
-    let gate = no_restore(caller.account_id).await?;
+    let gate = no_restore(&state, caller.account_id).await?;
     let reservation = with_slot(&state, |slot| {
         if slot.busy() {
             return Err(busy());
@@ -541,6 +579,16 @@ impl Write for Pieces {
     }
 }
 
+const RECHECK_EVERY: Duration = Duration::from_secs(1);
+
+async fn still_reading(state: &AppState, account_id: i64, session: &SessionBinding) -> bool {
+    let session = session.clone();
+    state
+        .db(move |db| Ok(session.active(db, account_id) && store::is_owner(db, account_id)?))
+        .await
+        .unwrap_or(false)
+}
+
 async fn download(
     State(state): State<AppState>,
     caller: Caller,
@@ -550,10 +598,11 @@ async fn download(
 ) -> ApiResult<Response> {
     require_owner(&state, &caller).await?;
     let set = known(&state, &name)?;
-    let redeemed = session.is_some_and(|Extension(session)| {
+    let session = session.map(|Extension(session)| session);
+    let redeemed = session.as_ref().is_some_and(|session| {
         query
             .get("ticket")
-            .is_some_and(|token| redeem(&state, token, &name, caller.account_id, &session))
+            .is_some_and(|token| redeem(&state, token, &name, caller.account_id, session))
     });
     if !redeemed {
         audit(&state, caller.account_id, "backup.download", "denied").await?;
@@ -579,9 +628,23 @@ async fn download(
             let _ = failed.blocking_send(Err(error));
         }
     });
-    let stream = futures_util::stream::unfold(receiver, |mut receiver| async {
-        receiver.recv().await.map(|piece| (piece, receiver))
-    });
+    let reader = session.map(|session| (state.clone(), caller.account_id, session));
+    let stream =
+        futures_util::stream::unfold(Some((receiver, reader, None::<Instant>)), |open| async {
+            let (mut receiver, reader, mut checked) = open?;
+            let piece = receiver.recv().await?;
+            // A long download ends soon after the sign-out or the loss of the right.
+            if let Some((state, account_id, session)) = &reader
+                && checked.is_none_or(|at| at.elapsed() >= RECHECK_EVERY)
+            {
+                if !still_reading(state, *account_id, session).await {
+                    let error = std::io::Error::other("the download is no longer allowed");
+                    return Some((Err(error), None));
+                }
+                checked = Some(Instant::now());
+            }
+            Some((piece, Some((receiver, reader, checked))))
+        });
     Ok((
         [
             (header::CONTENT_TYPE, "application/x-tar".to_owned()),

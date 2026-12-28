@@ -19,7 +19,7 @@ Set up an AI command-line tool on the machine that runs Formalys, sign it in and
 
 | Tool | On the server, for the chat inside Formalys | On your own computer, through [AI tools](ai-tools.md) |
 |---|---|---|
-| Claude Code | **Supported**, for the Master Admin | Supported |
+| Claude Code | **Supported**, for the primary owner | Supported |
 | Codex | Not supported yet | Supported |
 | Antigravity | Not supported yet | Not tested |
 | Grok Build | Not supported yet | Not tested |
@@ -73,7 +73,7 @@ The program and every folder above it must belong to this user or to `root`, and
 
 Each Formalys instance has its own Claude sign-in. It does not use or change the sign-in of your own Claude Code on the same machine.
 
-1. Open **Settings → AI chat** as the Master Admin. Every check under Claude Code must pass.
+1. Open **Settings → AI chat** as the primary owner. Every check under Claude Code must pass.
 2. Copy the sign-in command. It looks like this, with the real paths of your instance:
 
    ```bash
@@ -99,7 +99,7 @@ Claude Code stores the sign-in in that folder. Formalys never asks for your pass
 3. Read and accept the subscription notice, then turn the connection on.
 4. Open an app in the Designer, select **AI chat** and ask what the app contains.
 
-Only the Master Admin can use this connection, because a Claude plan belongs to one person. Check [Anthropic's terms](https://code.claude.com/docs/en/legal-and-compliance) first. For other people, add an API key.
+Only the primary owner can use and turn on this connection, because a Claude plan belongs to one person. Other Master Admins can switch it off. Check [Anthropic's terms](https://code.claude.com/docs/en/legal-and-compliance) first. For other people, add an API key.
 
 To ask about records as well, open the data in **Settings → AI data access**. See [AI assistant](ai-assistant.md).
 

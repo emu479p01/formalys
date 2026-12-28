@@ -251,9 +251,15 @@
 }
 
 .lookup-option:hover,
-.lookup-option.is-selected {
+.lookup-option.is-selected,
+.lookup-option.is-active {
   background: var(--primary-soft);
   color: var(--primary);
+}
+
+.lookup-option.is-active {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
 }
 
 .lookup-empty {
@@ -777,5 +783,12 @@
   .header-assistant-link {
     font-size: 12px;
     padding: 4px 6px;
+  }
+}
+
+/* No room beside the brand on a narrow phone; the same page is under System Settings. */
+@media (max-width: 520px) {
+  .header-assistant-link {
+    display: none;
   }
 }

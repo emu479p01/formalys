@@ -2096,3 +2096,174 @@ fn key_id_is_read_only_from_an_rs256_header() {
         assert!(jwt_kid(&token(header.clone())).is_err(), "{header}");
     }
 }
+
+async fn access_link(app: &axum::Router, cookie: &str, token: &str) -> Reply {
+    send(
+        app,
+        "POST",
+        "/api/auth/access/session",
+        Some(json!({})),
+        Some(cookie),
+        Some(token),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn an_access_link_finishes_only_in_the_session_that_confirmed_it() {
+    let (issuer, dir, app, cookie) = ready_access("link-bound").await;
+    let token = issuer.issue(access_claims(&issuer.issuer, AUD, OWNER, "access-owner"));
+    let db = dir.path().join("web.db");
+
+    // Another session of the same account.
+    let other = login_owner(&app).await;
+    link_provider(&app, &cookie, "access").await;
+    let refused = access_link(&app, &other, &token).await;
+    assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(sqlite_i64(&db, "select count(*) from FW_Identity"), 0);
+
+    // An intent an earlier release left without a binding.
+    sqlite_exec(&db, "delete from FW_LinkBinding");
+    let refused = access_link(&app, &cookie, &token).await;
+    assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
+
+    // An expired intent.
+    link_provider(&app, &cookie, "access").await;
+    sqlite_exec(&db, "update FW_LinkIntent set expires_at=1");
+    let refused = access_link(&app, &cookie, &token).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    assert_eq!(refused.json()["code"], "sso_unlinked");
+
+    // A new session after sign-out.
+    link_provider(&app, &cookie, "access").await;
+    send(
+        &app,
+        "POST",
+        "/api/logout",
+        Some(json!({})),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    let later = login_owner(&app).await;
+    let refused = access_link(&app, &later, &token).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    assert_eq!(sqlite_i64(&db, "select count(*) from FW_Identity"), 0);
+
+    link_provider(&app, &later, "access").await;
+    let linked = access_link(&app, &later, &token).await;
+    assert_eq!(linked.status, StatusCode::OK);
+    assert_eq!(sqlite_i64(&db, "select count(*) from FW_Identity"), 1);
+    assert_eq!(sqlite_i64(&db, "select count(*) from FW_LinkBinding"), 0);
+}
+
+/// Starts the provider round trip of a link and returns the callback path and its cookie.
+async fn oidc_link_round(app: &axum::Router, issuer: &Loopback, cookie: &str) -> (String, String) {
+    let start = send(
+        app,
+        "GET",
+        "/api/auth/oidc/start?link=1",
+        None,
+        Some(cookie),
+        None,
+    )
+    .await;
+    assert_eq!(start.status, StatusCode::TEMPORARY_REDIRECT);
+    let location = start.headers.get("location").unwrap().to_str().unwrap();
+    let query = location.split_once('?').unwrap().1;
+    let value = |name: &str| {
+        query
+            .split('&')
+            .filter_map(|pair| pair.split_once('='))
+            .find(|(key, _)| *key == name)
+            .unwrap()
+            .1
+            .to_string()
+    };
+    let code = issuer.post(
+        "/test/authorize",
+        &json!({
+            "nonce": value("nonce"),
+            "code_challenge": value("code_challenge"),
+            "redirect_uri": format!("{ORIGIN}/api/auth/oidc/callback"),
+            "client_id": "formalys-parity-client"
+        }),
+    )["code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    (
+        format!(
+            "/api/auth/oidc/callback?code={code}&state={}",
+            value("state")
+        ),
+        format!("__Host-formalys-oidc={}", start.oidc_cookie().unwrap()),
+    )
+}
+
+#[tokio::test]
+async fn an_oidc_link_finishes_only_for_the_session_that_confirmed_it() {
+    let issuer = Loopback::start();
+    let dir = Dir::new("oidc-bound");
+    init_local_password(dir.path());
+    install_loopback_client(dir.path());
+    let app = app(dir.path());
+    let cookie = login_owner(&app).await;
+    enable_oidc(&app, &cookie, &issuer.issuer).await;
+    let db = dir.path().join("web.db");
+    let other = login_owner(&app).await;
+
+    // Another session cannot start the round trip.
+    link_provider(&app, &cookie, "oidc").await;
+    let refused = send(
+        &app,
+        "GET",
+        "/api/auth/oidc/start?link=1",
+        None,
+        Some(&other),
+        None,
+    )
+    .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+
+    // Another session confirms while the provider is open.
+    let (callback, state_cookie) = oidc_link_round(&app, &issuer, &cookie).await;
+    link_provider(&app, &other, "oidc").await;
+    let refused = send_cookies(&app, "GET", &callback, &state_cookie).await;
+    assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
+
+    // Sign-out ends it, also after a new confirmation in a new session.
+    let (callback, state_cookie) = oidc_link_round(&app, &issuer, &other).await;
+    send(
+        &app,
+        "POST",
+        "/api/logout",
+        Some(json!({})),
+        Some(&other),
+        None,
+    )
+    .await;
+    let later = login_owner(&app).await;
+    link_provider(&app, &later, "oidc").await;
+    let refused = send_cookies(&app, "GET", &callback, &state_cookie).await;
+    assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
+
+    // An expired intent.
+    let (callback, state_cookie) = oidc_link_round(&app, &issuer, &later).await;
+    sqlite_exec(&db, "update FW_LinkIntent set expires_at=1");
+    let refused = send_cookies(&app, "GET", &callback, &state_cookie).await;
+    assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(sqlite_i64(&db, "select count(*) from FW_Identity"), 0);
+
+    // The callback itself carries no session cookie.
+    link_provider(&app, &later, "oidc").await;
+    let (callback, state_cookie) = oidc_link_round(&app, &issuer, &later).await;
+    let linked = send_cookies(&app, "GET", &callback, &state_cookie).await;
+    assert_eq!(
+        linked.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&linked.body)
+    );
+    assert_eq!(sqlite_i64(&db, "select count(*) from FW_Identity"), 1);
+}

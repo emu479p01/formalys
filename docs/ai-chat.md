@@ -22,7 +22,7 @@ Every connection is off until someone turns it on. Creating or changing an organ
 |---|---|---|---|
 | Organization API key: Anthropic, OpenAI, or an address compatible with OpenAI Chat Completions | Master Admin | People with Customize (Designer chat) or Open (record assistant) | **Settings → AI chat** |
 | Personal API key: Anthropic or OpenAI | A person with Customize, up to 5 | That person | **AI Tools** in the account menu |
-| Claude Code on the server | Master Admin | Master Admin | **Settings → AI chat** |
+| Claude Code on the server | Primary owner | Primary owner | **Settings → AI chat** |
 
 **Settings → AI chat** is reachable by the Master Admin in `DEV`, `UAT`, and `PROD` so connections can be configured for the [AI assistant](ai-assistant.md). Designer chat itself stays `DEV` only.
 
@@ -64,9 +64,9 @@ Deleting a conversation keeps its proposals and the audit record. An account can
 
 ## Use Claude Code on the server
 
-> The connection is off until the Master Admin turns it on. Try it on a test instance first.
+> The connection is off until the primary owner turns it on. Try it on a test instance first.
 
-The Master Admin can use the unmodified Claude Code command-line tool instead of an API key.
+The primary owner can use the unmodified Claude Code command-line tool instead of an API key. Other Master Admins can switch this connection off.
 
 Since 1.4.0, Claude Code can propose app changes in the Designer chat (in 1.2 and 1.3 proposals failed because the CLI cut the large change-set schema; 1.4.0 splits artifact schemas by kind and keeps tool results under 40 KB). On 2026-12-25, real Claude Code 2.1.358 proposed a table, form, and menu through the chat on 1.4.0 code; it was approved and a record was saved.
 

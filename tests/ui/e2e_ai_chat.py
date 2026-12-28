@@ -256,6 +256,7 @@ def install_mock_routes(page, state):
                 "email": "owner@example.test",
                 "displayName": "Owner Admin",
                 "isMasterAdmin": True,
+                "isPrimaryOwner": True,
                 "locale": state["locale"],
                 "roles": ["FW_SystemAdminRole"],
                 "capabilities": {"designer": True, "securityAdmin": True, "maintenance": True},

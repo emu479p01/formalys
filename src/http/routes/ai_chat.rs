@@ -231,11 +231,31 @@ fn unavailable() -> ApiError {
     )
 }
 
-/// Organization connections, and personal ones of the caller. CLI ones are the owner's.
-fn visible(row: &ConnectionRow, account: i64, owner: bool) -> bool {
-    match row.account_id {
-        None => (owner || row.enabled) && (owner || !row.is_cli()),
+/// Organization connections, and personal ones of the caller. CLI ones are the primary
+/// owner's; other Master Admins see one only while it is on, to switch it off.
+fn visible(db: &Connection, row: &ConnectionRow, account: i64, owner: bool) -> ApiResult<bool> {
+    Ok(match row.account_id {
+        None => {
+            (owner || row.enabled)
+                && (!row.is_cli()
+                    || auth::store::is_primary_owner(db, account)?
+                    || (owner && row.enabled))
+        }
         Some(author) => author == account,
+    })
+}
+
+/// A visible connection that the caller may also use or manage in full.
+fn reserved(db: &Connection, row: &ConnectionRow, account: i64) -> ApiResult<bool> {
+    Ok(row.is_cli() && !auth::store::is_primary_owner(db, account)?)
+}
+
+fn visible_row(db: &Connection, id: i64, account: i64, owner: bool) -> ApiResult<ConnectionRow> {
+    let row = store::connection(db, id)?.ok_or_else(ApiError::not_found)?;
+    if visible(db, &row, account, owner)? {
+        Ok(row)
+    } else {
+        Err(ApiError::not_found())
     }
 }
 
@@ -294,7 +314,11 @@ fn connection_json(
     account: i64,
     owner: bool,
 ) -> ApiResult<Value> {
-    let (usable, reason) = usable(state, db, row)?;
+    let (usable, reason) = if reserved(db, row, account)? {
+        (false, Some("primary_only"))
+    } else {
+        usable(state, db, row)?
+    };
     let (runs, input, output) = store::usage_person(db, &store::day(now()), account, row.id)?;
     Ok(json!({
         "id": row.id,
@@ -359,6 +383,22 @@ pub(crate) struct ConnectionInput {
     daily_tokens_total: Option<i64>,
     daily_runs: Option<i64>,
     acknowledge_warning: Option<bool>,
+}
+
+impl ConnectionInput {
+    /// `{"enabled": false}` and nothing that changes the connection otherwise.
+    fn only_switches_off(&self) -> bool {
+        self.enabled == Some(false)
+            && self.provider.is_none()
+            && self.name.is_none()
+            && self.model.is_none()
+            && self.base_url.is_none()
+            && self.secret.is_none()
+            && self.daily_tokens_person.is_none()
+            && self.daily_tokens_total.is_none()
+            && self.daily_runs.is_none()
+            && self.acknowledge_warning.is_none()
+    }
 }
 
 fn provider_of(raw: &str) -> ApiResult<&'static str> {
@@ -453,7 +493,7 @@ fn apply(
     }
     let cli = row.is_cli();
     let needs_owner = cli || row.provider == "openai_compatible" || row.is_organization();
-    if needs_owner && !owner {
+    if (needs_owner && !owner) || reserved(db, row, ctx.caller.account_id)? {
         return Err(ApiError::forbidden());
     }
     if let Some(name) = &input.name {
@@ -641,9 +681,7 @@ async fn update_connection(
         Gate::Manage,
         move |db, ctx, owner| {
             let account = ctx.caller.account_id;
-            let mut row = store::connection(db, id)?
-                .filter(|row| visible(row, account, owner))
-                .ok_or_else(ApiError::not_found)?;
+            let mut row = visible_row(db, id, account, owner)?;
             if let Some(scope) = &input.scope {
                 let current = if row.is_organization() {
                     "organization"
@@ -656,7 +694,15 @@ async fn update_connection(
             }
             fresh_for(Some(&row), ctx)?;
             let before = row.clone();
-            apply(&context, db, ctx, owner, &mut row, &input)?;
+            if reserved(db, &row, account)? {
+                // Switching it off is all another Master Admin may do.
+                if !input.only_switches_off() {
+                    return Err(ApiError::forbidden());
+                }
+                row.enabled = false;
+            } else {
+                apply(&context, db, ctx, owner, &mut row, &input)?;
+            }
             // A stored key goes only to the same provider and address. Otherwise a new key is
             // needed in this request, and the old consent and the runs on it end.
             let moved = before.destination() != row.destination();
@@ -729,11 +775,9 @@ async fn delete_connection(
         Gate::Manage,
         move |db, ctx, owner| {
             let account = ctx.caller.account_id;
-            let row = store::connection(db, id)?
-                .filter(|row| visible(row, account, owner))
-                .ok_or_else(ApiError::not_found)?;
+            let row = visible_row(db, id, account, owner)?;
             fresh_for(Some(&row), ctx)?;
-            if row.is_organization() && !owner {
+            if (row.is_organization() && !owner) || reserved(db, &row, account)? {
                 return Err(ApiError::forbidden());
             }
             store::delete_connection(db, id)?;
@@ -771,10 +815,8 @@ async fn test_connection(
         Gate::Manage,
         move |db, ctx, owner| {
             let account = ctx.caller.account_id;
-            let row = store::connection(db, id)?
-                .filter(|row| visible(row, account, owner))
-                .ok_or_else(ApiError::not_found)?;
-            if row.is_organization() && !owner {
+            let row = visible_row(db, id, account, owner)?;
+            if (row.is_organization() && !owner) || reserved(db, &row, account)? {
                 return Err(ApiError::forbidden());
             }
             let secret = match &row.secret_enc {
@@ -888,9 +930,10 @@ async fn accept_consent(
             if !allowed {
                 return Err(ApiError::forbidden());
             }
-            let row = store::connection(db, id)?
-                .filter(|row| visible(row, account, owner))
-                .ok_or_else(ApiError::not_found)?;
+            let row = visible_row(db, id, account, owner)?;
+            if reserved(db, &row, account)? {
+                return Err(ApiError::forbidden());
+            }
             if !row.enabled {
                 return Err(unavailable());
             }
@@ -1057,8 +1100,12 @@ async fn cli_status(
         home: state.instance.state_dir.join("ai-cli"),
     };
     warm_cli(&state).await;
-    // Only the Master Admin reaches this route. The CLI runs outside any transaction.
-    let signed_in = if caller.is_owner {
+    // Only the primary owner reaches this route. The CLI runs outside any transaction.
+    let account = caller.account_id;
+    let primary = state
+        .db(move |db| Ok(auth::store::is_primary_owner(db, account)?))
+        .await?;
+    let signed_in = if primary {
         let home = config.home.clone();
         let config = chat::connector::CliConfig { home };
         tokio::task::spawn_blocking(move || chat::cli::signed_in(&config, query.again))
@@ -1072,8 +1119,8 @@ async fn cli_status(
         ctx(caller, session, via),
         "ai.cli.status",
         Gate::Manage,
-        move |_, _, owner| {
-            if !owner {
+        move |_, _, _| {
+            if !primary {
                 return Err(ApiError::forbidden());
             }
             let mut report = chat::cli::status(&config);
@@ -1208,10 +1255,8 @@ async fn create_conversation(
             if !may_chat(&context, db, account, owner, &input.app, mode)? {
                 return Err(ApiError::forbidden());
             }
-            let row = store::connection(db, input.connection_id)?
-                .filter(|row| visible(row, account, owner))
-                .ok_or_else(ApiError::not_found)?;
-            if !usable(&context, db, &row)?.0 {
+            let row = visible_row(db, input.connection_id, account, owner)?;
+            if reserved(db, &row, account)? || !usable(&context, db, &row)?.0 {
                 return Err(unavailable());
             }
             let id = store::insert_conversation(db, account, &input.app, mode, row.id)?;

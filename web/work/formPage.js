@@ -161,7 +161,14 @@ export function mountFormPage(container, context) {
           record[cf.to] = target[cf.from];
         }
       }
+      // The rebuilt form takes the focused control with it: put focus back.
+      const focusedId = formHost.contains(document.activeElement) ? document.activeElement.id : '';
       renderForm();
+      const again = focusedId ? formHost.querySelector(`#${CSS.escape(focusedId)}`) : null;
+      if (again) {
+        if (again.getAttribute('role') === 'combobox') again.dataset.keepClosed = '1';
+        again.focus();
+      }
     } catch {
       /* server will also enforce copyFields on save */
     }

@@ -251,6 +251,79 @@ def check_lists_import_and_report(page, origin):
     page.unroute("**/api/report/SALES_SeqReport/pdf?*")
 
 
+def check_menu_and_picker(page, origin):
+    base = {"app": "sales", "model": "core", "layer": "DEV"}
+    apply_artifacts(page, "A menu with a nested group", [
+        {**base, "kind": "menu", "name": "SALES_MainMenu", "label": "Sales", "items": [
+            {"id": "m-orders", "label": "Orders", "form": "SALES_OrderForm"},
+            {"id": "g-setup", "label": "Setup", "items": [
+                {"id": "m-seq", "label": "Sequences", "form": "SALES_SeqForm"},
+            ]},
+        ]},
+    ])
+
+    # Menu groups: real buttons, each on its own, remembered, opened for the active page.
+    page.goto(f"{origin}/app/sales/form/SALES_OrderForm")
+    section = page.get_by_test_id("app-nav-section")
+    module = section.get_by_role("button", name="Sales", exact=True)
+    setup = section.get_by_role("button", name="Setup", exact=True)
+    link = section.get_by_role("link", name="Sequences")
+    link.wait_for(timeout=10000)
+    assert module.get_attribute("aria-expanded") == "true" and setup.get_attribute("aria-expanded") == "true"
+    setup.focus()
+    page.keyboard.press("Enter")
+    link.wait_for(state="hidden")
+    assert setup.get_attribute("aria-expanded") == "false"
+    assert section.get_by_role("link", name="Orders").is_visible()
+    save_shot(page, "menu-group-closed-en-desktop")
+    page.reload()
+    setup.wait_for(timeout=10000)
+    assert setup.get_attribute("aria-expanded") == "false" and link.is_hidden()
+    module.click()
+    setup.wait_for(state="hidden")
+    page.keyboard.press("Space")
+    setup.wait_for()
+    page.goto(f"{origin}/app/sales/form/SALES_SeqForm")
+    link.wait_for(timeout=10000)
+    assert setup.get_attribute("aria-expanded") == "true"
+    page.set_viewport_size({"width": 360, "height": 740})
+    page.get_by_test_id("nav-toggle").click()
+    link.wait_for()
+    check_no_hscroll(page, "menu-en-360")
+    page.wait_for_timeout(300)
+    save_shot(page, "menu-en-360")
+    page.set_viewport_size({"width": 1280, "height": 800})
+
+    # Reference picker by keyboard: Enter picks and does not save the record.
+    page.goto(f"{origin}/app/sales/form/SALES_SeqForm/new")
+    picker = page.get_by_test_id("field-input-orderRef")
+    picker.wait_for(timeout=10000)
+    saves = []
+    page.on("request", lambda r: saves.append(r.url) if r.method == "POST" and "/api/data/" in r.url else None)
+    picker.focus()
+    picker.fill("Order For")
+    results = page.get_by_test_id("lookup-results-orderRef")
+    results.get_by_role("option", name="Order For Report").wait_for()
+    page.keyboard.press("ArrowDown")
+    active = picker.get_attribute("aria-activedescendant")
+    assert active and page.locator(f"#{active}").get_attribute("aria-selected") == "true"
+    save_shot(page, "picker-open-en-desktop")
+    page.set_viewport_size({"width": 360, "height": 740})
+    picker.evaluate("e => e.scrollIntoView({block: 'center'})")
+    check_no_hscroll(page, "picker-en-360")
+    save_shot(page, "picker-open-en-360")
+    page.set_viewport_size({"width": 1280, "height": 800})
+    page.keyboard.press("Enter")
+    results.wait_for(state="hidden")
+    assert picker.input_value() == "Order For Report"
+    assert page.url.endswith("/SALES_SeqForm/new") and not saves, (page.url, saves)
+    page.keyboard.press("ArrowDown")
+    results.wait_for()
+    page.keyboard.press("Escape")
+    results.wait_for(state="hidden")
+    assert picker.input_value() == "Order For Report", "Escape on an open list keeps the value"
+
+
 def main():
     with RealFormalysServer(env_name="DEV", instance="p11-test") as origin:
         with sync_playwright() as p:
@@ -705,6 +778,7 @@ def main():
             api_json(page, "PATCH", "/api/me/locale", {"locale": "en"})
             page.set_viewport_size({"width": 1280, "height": 800})
             check_lists_import_and_report(page, origin)
+            check_menu_and_picker(page, origin)
 
             assert not page_errors, f"Unexpected page errors: {page_errors}"
             print("PASS: e2e_work real-server P11 suite passed!")

@@ -4,6 +4,7 @@
 
 ## Contents
 
+- [Moving to 1.5.0](#moving-to-150)
 - [Moving to 1.4.0](#moving-to-140)
 - [Moving to 1.3.0](#moving-to-130)
 - [Moving to 1.0](#moving-to-10)
@@ -13,6 +14,14 @@
 - [Upgrade to schema 7 (0.17)](#upgrade-to-schema-7-017)
 - [Upgrade to schema 6 (0.13 and 0.14)](#upgrade-to-schema-6-013-and-014)
 - [Upgrade to schema 5 (0.5)](#upgrade-to-schema-5-05)
+
+## Moving to 1.5.0
+
+1.5.0 adds four tables (`CREATE TABLE IF NOT EXISTS`) and keeps schema 11. Update from 1.4.x in the browser or on the command line; records and settings stay.
+
+- **Rollback to 1.4.x:** live data stays. Master Admins other than the primary owner have only their ordinary roles while 1.4.x runs. They are Master Admins again after you return to 1.5.0.
+- **Licensed applications:** if you removed a licensed application in 1.5.0 and import it again while 1.4.x runs, 1.4.x does not accept its earlier licence. Return to 1.5.0 or use a renewed licence.
+- **Linking an SSO account:** a link that was started before the update has to be started again.
 
 ## Moving to 1.4.0
 

@@ -78,6 +78,7 @@ function renderLookupControl({
     ? (currentMap[value] ?? String(value))
     : '';
 
+  const listId = `${inputId}-listbox`;
   const searchInput = el('input', {
     id: inputId,
     type: 'search',
@@ -90,11 +91,13 @@ function renderLookupControl({
     'aria-describedby': describedBy || null,
     'aria-expanded': 'false',
     'aria-autocomplete': 'list',
+    'aria-controls': listId,
     role: 'combobox',
     'data-testid': `field-input-${field.name}`,
   });
 
   const resultsBox = el('ul', {
+    id: listId,
     className: 'lookup-results',
     role: 'listbox',
     hidden: true,
@@ -104,63 +107,108 @@ function renderLookupControl({
 
   let reqSeq = 0;
   let open = false;
+  // Rows of the open list, and the one the arrow keys are on.
+  let options = [];
+  let activeIndex = -1;
+  // True from the start of a search until its answer: there is nothing to choose then.
+  let searching = false;
+
+  const dropOptions = () => {
+    options = [];
+    activeIndex = -1;
+    searchInput.removeAttribute('aria-activedescendant');
+    clearNode(resultsBox);
+  };
 
   const closeResults = () => {
+    reqSeq += 1; // an answer still on its way must not open the list again
+    searching = false;
     open = false;
+    activeIndex = -1;
     resultsBox.hidden = true;
     searchInput.setAttribute('aria-expanded', 'false');
+    searchInput.removeAttribute('aria-activedescendant');
+  };
+
+  const choose = (item) => {
+    searchInput.value = item.display || String(item.id);
+    closeResults();
+    onChange?.(item.id, item);
+  };
+
+  const setActive = (index) => {
+    if (options.length === 0) return;
+    activeIndex = (index + options.length) % options.length;
+    options.forEach(({ node, item }, i) => {
+      const active = i === activeIndex;
+      node.className = [
+        'lookup-option',
+        String(item.id) === String(value) ? 'is-selected' : '',
+        active ? 'is-active' : '',
+      ].filter(Boolean).join(' ');
+      node.setAttribute('aria-selected', String(active));
+    });
+    const { node } = options[activeIndex];
+    searchInput.setAttribute('aria-activedescendant', node.id);
+    node.scrollIntoView?.({ block: 'nearest' });
   };
 
   const renderOptions = (items) => {
-    clearNode(resultsBox);
+    dropOptions();
     if (!items || items.length === 0) {
       resultsBox.appendChild(
         el('li', { className: 'lookup-empty', text: t('ui.work.lookup.noMatches') }),
       );
     } else {
-      for (const item of items) {
-        const display = item.display || String(item.id);
-        resultsBox.appendChild(
-          el('li', {
-            role: 'option',
-            className: String(item.id) === String(value) ? 'lookup-option is-selected' : 'lookup-option',
-            'aria-selected': String(String(item.id) === String(value)),
-            tabindex: '-1',
-            text: display,
-            onMouseDown: (event) => {
-              event.preventDefault();
-              searchInput.value = display;
-              closeResults();
-              onChange?.(item.id, item);
-            },
-            onClick: () => {
-              searchInput.value = display;
-              closeResults();
-              onChange?.(item.id, item);
-            },
-          }),
-        );
-      }
+      items.forEach((item, index) => {
+        const node = el('li', {
+          id: `${listId}-${index}`,
+          role: 'option',
+          className: String(item.id) === String(value) ? 'lookup-option is-selected' : 'lookup-option',
+          'aria-selected': String(String(item.id) === String(value)),
+          tabindex: '-1',
+          text: item.display || String(item.id),
+          onMouseDown: (event) => {
+            event.preventDefault();
+            choose(item);
+          },
+          onClick: () => choose(item),
+        });
+        options.push({ node, item });
+        resultsBox.appendChild(node);
+      });
     }
     open = true;
     resultsBox.hidden = false;
     searchInput.setAttribute('aria-expanded', 'true');
   };
 
-  const runSearch = async (query) => {
+  // `start` is the row to highlight once the answer is in: 1 the first, -1 the last.
+  const runSearch = async (query, start = 0) => {
     if (disabled || !onSearchLookup) return;
     const seq = ++reqSeq;
+    searching = true;
+    // The rows of the earlier search answer another query: take them away now.
+    dropOptions();
+    if (open) resultsBox.appendChild(el('li', { className: 'lookup-empty', text: t('ui.common.loading') }));
+    let hits;
     try {
-      const hits = await onSearchLookup(refTable, query, field);
-      if (seq !== reqSeq) return;
-      renderOptions(hits);
+      hits = await onSearchLookup(refTable, query, field);
     } catch {
-      if (seq !== reqSeq) return;
-      renderOptions([]);
+      hits = [];
     }
+    if (seq !== reqSeq) return;
+    searching = false;
+    renderOptions(hits);
+    if (start) setActive(start > 0 ? 0 : options.length - 1);
   };
 
   searchInput.addEventListener('focus', () => {
+    // Set by a page that puts focus back after it rebuilt the form.
+    if (searchInput.dataset.keepClosed) {
+      delete searchInput.dataset.keepClosed;
+      return;
+    }
     if (!disabled && !open) void runSearch('');
   });
   searchInput.addEventListener('input', () => {
@@ -171,16 +219,44 @@ function renderLookupControl({
     void runSearch(q);
   });
   searchInput.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') {
-      closeResults();
-    } else if (event.key === 'ArrowDown' && !open) {
+    if (event.isComposing) return;
+    // Keys the list uses stop here: a line grid moves between rows with the arrows and
+    // adds a row on Enter, and a dialog closes on Escape.
+    const used = () => {
       event.preventDefault();
-      void runSearch(searchInput.value.trim());
+      event.stopPropagation();
+    };
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      if (disabled || !onSearchLookup) return;
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      // With the list closed, ArrowUp stays with the grid.
+      if (!open && step < 0 && !event.altKey) return;
+      used();
+      if (!open) void runSearch(searchInput.value.trim(), event.altKey ? 0 : step);
+      else if (activeIndex < 0) setActive(step > 0 ? 0 : options.length - 1);
+      else setActive(activeIndex + step);
+    } else if (event.key === 'Enter') {
+      // While a search runs, Enter neither picks nor submits the form.
+      if (searching) {
+        used();
+        return;
+      }
+      if (!open) return;
+      used();
+      if (activeIndex >= 0) choose(options[activeIndex].item);
+      else closeResults();
+    } else if (event.key === 'Escape') {
+      if (!open) return;
+      used();
+      closeResults();
+    } else if (event.key === 'Tab') {
+      closeResults();
     }
   });
   searchInput.addEventListener('blur', () => {
     setTimeout(() => {
-      if (wrap.isConnected) closeResults();
+      // Focus may be back already, with a new search on its way.
+      if (wrap.isConnected && document.activeElement !== searchInput) closeResults();
     }, 150);
   });
 

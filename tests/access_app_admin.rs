@@ -84,6 +84,17 @@ impl Harness {
         .await
     }
 
+    /// Sends only the roles of account 2.
+    async fn roles_only(&self, roles: Value) -> (StatusCode, Value) {
+        self.send(
+            "PATCH",
+            &format!("{USERS}/2"),
+            1,
+            Some(json!({"roles": roles})),
+        )
+        .await
+    }
+
     async fn metadata(&self) -> Value {
         let (status, body) = self.send("GET", "/api/metadata", 2, None).await;
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -482,4 +493,108 @@ async fn deleting_a_role_while_keeping_its_app_removes_its_assignments() {
         .await;
     assert_eq!(status, StatusCode::OK, "{response}");
     assert_eq!(h.role_rows(), ["sales:admin"]);
+}
+
+fn note_table() -> Value {
+    sales_table("SALES_Note")
+}
+
+#[tokio::test]
+async fn an_app_admin_customizes_only_with_the_option() {
+    let h = harness().await;
+    let admin = json!(["sales:admin"]);
+    let (status, body) = h.grant(admin.clone(), json!([])).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["appAccess"], json!([]));
+    let (status, body) = h
+        .send("POST", "/api/designer/artifacts", 2, Some(note_table()))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    let (status, body) = h.grant(admin.clone(), access(true, true)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["roles"], admin);
+    assert_eq!(body["appAccess"], access(true, true));
+    let (status, body) = h
+        .send("POST", "/api/designer/artifacts", 2, Some(note_table()))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (_, explained) = h
+        .send(
+            "GET",
+            "/api/system/security/explain?account=2&app=sales",
+            1,
+            None,
+        )
+        .await;
+    assert!(
+        explained.to_string().contains("can customize sales"),
+        "{explained}"
+    );
+    let (_, review) = h
+        .send("GET", "/api/system/security/customize-review", 1, None)
+        .await;
+    assert_eq!(review["data"][0]["appName"], "sales", "{review}");
+    assert_eq!(review["data"][0]["modifiedBy"], "1@example.test");
+    let audited: i64 = h
+        .sql()
+        .query_row(
+            "SELECT count(*) FROM FW_Audit WHERE operation='security.users.update' AND account_id=1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(audited >= 1);
+
+    // Neither to themselves nor to anybody else: account administration is the Master Admin's.
+    for path in [format!("{USERS}/2"), format!("{USERS}/1")] {
+        let (status, body) = h
+            .send(
+                "PATCH",
+                &path,
+                2,
+                Some(json!({"appAccess": access(true, true)})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    }
+    let (status, _) = h
+        .send(
+            "POST",
+            USERS,
+            2,
+            Some(
+                json!({"email":"3@example.test","password":"long-enough-password",
+                        "roles":["sales:admin"],"appAccess":access(true,true)}),
+            ),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn removing_the_admin_role_takes_customize_unless_the_request_keeps_it() {
+    let h = harness().await;
+    for (open, left) in [(true, access(true, false)), (false, json!([]))] {
+        h.grant(json!(["sales:admin"]), access(open, true)).await;
+        let (status, body) = h.roles_only(json!([])).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["appAccess"], left, "{body}");
+    }
+    // The revocation is on record.
+    let revoked: i64 = h
+        .sql()
+        .query_row(
+            "SELECT count(*) FROM FW_AccessRevocation WHERE account_id=2 AND app='sales'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(revoked >= 1);
+    // Stating app access keeps it; a role change that keeps the admin role does too.
+    h.grant(json!(["sales:admin"]), access(true, true)).await;
+    let (_, body) = h.roles_only(json!(["sales:admin"])).await;
+    assert_eq!(body["appAccess"], access(true, true), "{body}");
+    let (_, body) = h.grant(json!([]), access(true, true)).await;
+    assert_eq!(body["appAccess"], access(true, true), "{body}");
 }

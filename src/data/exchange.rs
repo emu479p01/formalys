@@ -781,11 +781,16 @@ impl Progress {
 
 /// Stores the progress of a running job. Runs in the transaction of the chunk it describes.
 pub fn save_progress(db: &Connection, id: &str, progress: &Progress) -> Result<(), DataError> {
-    db.execute(
-        "UPDATE FW_DataJob SET summaryJson = ?2, modifiedAt = ?3 WHERE jobId = ?1 AND status = 'running'",
-        params![id, progress.to_json().to_string(), super::files::now_secs()],
-    )
-    .map_err(|_| DataError::Internal)?;
+    let saved = db
+        .execute(
+            "UPDATE FW_DataJob SET summaryJson = ?2, modifiedAt = ?3 WHERE jobId = ?1 AND status = 'running'",
+            params![id, progress.to_json().to_string(), super::files::now_secs()],
+        )
+        .map_err(|_| DataError::Internal)?;
+    // Without its job the chunk must not commit: what it writes to may be a new table.
+    if saved == 0 {
+        return Err(DataError::Internal);
+    }
     Ok(())
 }
 

@@ -33,7 +33,7 @@ pub fn explain_access(
     if owner {
         reasons.push(json!({
             "kind": "owner",
-            "text": format!("{email} is the Master Admin and can open every app and every table."),
+            "text": format!("{email} is a Master Admin and can open every app and every table."),
         }));
     } else if !enabled {
         reasons.push(json!({

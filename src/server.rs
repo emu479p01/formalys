@@ -413,6 +413,8 @@ fn recover_owner(args: &[String]) -> Result<String, (u8, String)> {
     } else {
         None
     };
+    // A restored state from an earlier release has not been started yet.
+    schema::ensure_additions(&mut db).map_err(|_| (1, "could not recover owner".into()))?;
     let tx = db
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|_| (1, "could not recover owner".into()))?;
@@ -486,6 +488,12 @@ fn recover_owner(args: &[String]) -> Result<String, (u8, String)> {
                 "recovered owner has no password; pass --password-file".into(),
             ));
         }
+        // The primary owner is not also listed among the added Master Admins.
+        tx.execute(
+            "DELETE FROM FW_InstanceAdmin WHERE account_id IN (?, ?)",
+            [owner_id, target_id],
+        )
+        .map_err(|_| (1, "could not recover owner".into()))?;
         // Recovery may follow a stolen SSO identity: the owner links again.
         for id in [owner_id, target_id] {
             tx.execute("DELETE FROM FW_Identity WHERE account_id=?", [id])
@@ -665,7 +673,7 @@ async fn gated_request(
 pub fn load_app(dir: &Path) -> Result<AppState, String> {
     check_state(dir)?;
     let mut db = open_db(&dir.join("web.db")).map_err(|_| "could not open database".to_string())?;
-    schema::ensure_additions(&mut db).map_err(|_| "could not initialize AI tables".to_string())?;
+    schema::ensure_additions(&mut db).map_err(|_| "could not add new tables".to_string())?;
     let (name, env, origin): (String, String, String) = db
         .query_row(
             "SELECT instance, env, origin FROM web_identity WHERE id=1",
