@@ -178,6 +178,20 @@ def phone_tab_fades(page, origin):
                 assert row["hidden"] == hidden and row["faded"] == hidden, f"{name}: {row}"
                 assert row["mask"] and row["current"], f"{name}: {row}"
                 fits(page, name)
+        # A tab that shows only its edge opens with one press.
+        page.goto(f"{origin}{sections[0]}", wait_until="networkidle")
+        settled_row(page)
+        edge = page.locator(tid("settings-tabs")).evaluate("""row => {
+            const tab = [...row.children].find(tab => tab.offsetLeft > row.clientWidth);
+            row.scrollLeft = tab.offsetLeft - row.clientWidth + 20;
+            const box = tab.getBoundingClientRect();
+            return { href: tab.getAttribute('href'), x: box.left + 10, y: box.top + box.height / 2 };
+        }""")
+        page.mouse.move(edge["x"], edge["y"])
+        page.mouse.down()
+        page.wait_for_timeout(100)
+        page.mouse.up()
+        page.wait_for_url(f"{origin}{edge['href']}")
         # Keyboard focus walks the whole row in both directions.
         page.goto(f"{origin}{sections[0]}", wait_until="networkidle")
         settled_row(page)

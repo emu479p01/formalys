@@ -64,7 +64,8 @@ function watchTabRow(tabs) {
   };
   const onFocus = (event) => {
     const tab = event.target.closest?.('.settings-tab');
-    if (tab) tabs.scrollLeft = scrollForFocusedTab(tabs, tab, TAB_FADE);
+    // A pressed tab stays under the pointer, or the click would miss it.
+    if (tab?.matches(':focus-visible')) tabs.scrollLeft = scrollForFocusedTab(tabs, tab, TAB_FADE);
     update();
   };
   let placed = null;
@@ -141,8 +142,11 @@ export function mountSettingsView(container, context) {
   // On a phone the tabs are one row that scrolls.
   const stopWatching = watchTabRow(tabs);
   const cleanup = MOUNTS[active.id](panelHost, context);
-  return () => {
+  const leave = () => {
     stopWatching();
     if (typeof cleanup === 'function') cleanup();
   };
+  // A section may ask before it is left.
+  if (cleanup?.canLeave) leave.canLeave = cleanup.canLeave;
+  return leave;
 }

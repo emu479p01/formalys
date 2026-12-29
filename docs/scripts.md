@@ -25,7 +25,15 @@ Text functions that depend on a language, such as `toLocaleString` and `localeCo
 
 ## Read-only fields
 
-A field with `readOnly`, `allowEdit: false` or `allowEditOnCreate: false` is closed to people: a value sent by a form, the API, a draft, an import or an AI proposal is refused. A script or function may set it with `insert()` and `update()`, for example to fill a document number or a status.
+These settings close a field to people. A value sent by a form, the API, a draft, an import or an AI proposal is then refused:
+
+| Setting | Closed when |
+|---|---|
+| `readOnly: true` | creating and changing a record |
+| `allowEditOnCreate: false` | creating a record |
+| `allowEdit: false` | changing a record |
+
+A script or function may set it with `insert()` and `update()`, for example to fill a document number or a status.
 
 Table rights, row scope, encrypted-field rules, type checks and event handlers still apply to what a script writes.
 
