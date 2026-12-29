@@ -11,3 +11,4 @@ rquickjs = "0.15"
 seccompiler = "0.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
+url = "2"

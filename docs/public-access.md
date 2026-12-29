@@ -181,7 +181,9 @@ token, for example `TUNNEL_TOKEN=... cloudflared tunnel run`.
 
 **4. Put Cloudflare Access in front of the hostname.** Create a self-hosted Access
 application for `forms.example.com` and allow only the people who should sign in.
-Without it, the sign-in page is open to anyone with the URL.
+Without it, the sign-in page is open to anyone with the URL. Programs with a view
+token or an AI token need a Service Auth policy as well: see
+[API access](api-access.md#behind-cloudflare-access).
 
 **Verify.** *Not run.* Check the public name and the local listener. The local
 check uses the kit's CA and sends the public `Host`; it does not disable

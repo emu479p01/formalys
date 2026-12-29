@@ -193,3 +193,29 @@ test('the settings links go to the first section the person may open', async () 
   );
   assert.equal(crumbs[1].href, first);
 });
+
+test('in the Designer only the Designer is the current place, and an open menu is marked quietly', () => {
+  const designer = (view) => renderSidebar({
+    state: { user: { id: 1, isMasterAdmin: true }, meta: { apps: [SHOP, size('hr', 3)] } },
+    route: { area: 'designer', name: 'designer-artifact', params: { app: 'shop' }, path: '/designer/app/shop/model/core/table/T' },
+    view,
+  });
+  const looks = (nav, name) => nav.byTestId(`rail-app-${name}`).className.split(' ');
+  const active = (nav) => nav.byTestId('nav-rail').findAll((n) => n.className.split(' ').includes('is-active'));
+
+  let nav = designer({ app: null, query: '' });
+  assert.deepEqual(active(nav).map((n) => n.getAttribute('data-testid')), ['rail-designer']);
+  assert.equal(nav.byTestId('rail-designer').getAttribute('aria-current'), 'page');
+  assert.equal(nav.byTestId('rail-app-shop').getAttribute('aria-pressed'), 'false');
+  assert.ok(!looks(nav, 'shop').includes('is-open'));
+
+  nav = designer({ app: 'shop', query: '' });
+  assert.deepEqual(active(nav).map((n) => n.getAttribute('data-testid')), ['rail-designer']);
+  assert.ok(looks(nav, 'shop').includes('is-open') && !looks(nav, 'hr').includes('is-open'));
+  assert.equal(nav.byTestId('rail-app-shop').getAttribute('aria-pressed'), 'true');
+  assert.equal(nav.byTestId('rail-app-shop').getAttribute('aria-current'), null);
+
+  // A work page keeps the look it had.
+  const work = draw();
+  assert.deepEqual(looks(work, 'shop'), ['rail-btn', 'rail-app', 'is-active']);
+});

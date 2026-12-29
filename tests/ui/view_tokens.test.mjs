@@ -118,6 +118,7 @@ test('the list shows loading, then the tokens with their status and no secret', 
     rows: [
       token({ token: SECRET }),
       token({ id: 3, name: 'Old', revokedAt: '2027-01-02T00:00:00Z', enabled: false }),
+      token({ id: 4, name: 'Theirs', canRevoke: false }),
     ],
     answer: async (method) => { if (method === 'GET') await gate; return null; },
   });
@@ -131,6 +132,8 @@ test('the list shows loading, then the tokens with their status and no secret', 
   }
   assert.match(view.host.byTestId('token-row-3').textContent, /Revoked/);
   assert.equal(view.host.byTestId('btn-token-revoke-3'), null);
+  assert.ok(view.host.byTestId('btn-token-revoke-1'));
+  assert.equal(view.host.byTestId('btn-token-revoke-4'), null);
   assert.ok(!view.host.textContent.includes(SECRET));
   view.done();
 });

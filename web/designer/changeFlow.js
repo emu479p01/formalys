@@ -673,12 +673,15 @@ export async function openChangeReviewModal({
     const registryErrors = Array.isArray(preview.registryErrors) ? preview.registryErrors : [];
     const warnings = Array.isArray(preview.warnings) ? preview.warnings : [];
 
-    bodyHost.appendChild(
-      renderBanner({
-        type: valid ? 'success' : 'error',
-        text: valid ? t('ui.designer.review.validBanner') : t('ui.designer.review.invalidBanner'),
-      }),
-    );
+    // A save that failed does not stand under "All checks passed".
+    if (!valid || !validationErr) {
+      bodyHost.appendChild(
+        renderBanner({
+          type: valid ? 'success' : 'error',
+          text: valid ? t('ui.designer.review.validBanner') : t('ui.designer.review.invalidBanner'),
+        }),
+      );
+    }
 
     if (validationErr) {
       bodyHost.appendChild(
@@ -852,12 +855,14 @@ export function openPackagePreviewModal({ store, preview, onApplied, onRevalidat
       return;
     }
 
-    bodyHost.appendChild(
-      renderBanner({
-        type: valid ? 'success' : 'error',
-        text: valid ? t('ui.designer.review.validBanner') : t('ui.designer.review.invalidBanner'),
-      }),
-    );
+    if (!valid || !errorText) {
+      bodyHost.appendChild(
+        renderBanner({
+          type: valid ? 'success' : 'error',
+          text: valid ? t('ui.designer.review.validBanner') : t('ui.designer.review.invalidBanner'),
+        }),
+      );
+    }
     if (errorText) bodyHost.appendChild(renderBanner({ type: 'error', text: errorText }));
 
     const errs = renderErrorsList(currentPreview?.diagnostics || [], currentPreview?.registryErrors || []);

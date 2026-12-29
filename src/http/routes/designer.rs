@@ -4,6 +4,7 @@ use crate::auth::Caller;
 use crate::auth::recheck::{self, Need, seam};
 use crate::http::error::{ApiError, ApiResult};
 use crate::http::state::AppState;
+use crate::js::worker::{PublicationError, validate_publication};
 use crate::meta::{
     self, ArtifactId, MetaStore, PreviewError, Registry, is_executable_kind, is_security_kind,
     metadata_revision, owner_only_diff, preview_change_set_scoped, same_identity,
@@ -1290,7 +1291,7 @@ pub(super) fn preview_for(
     if package.is_some() {
         body["baseRevision"] = json!(read.revision(&stored));
     }
-    let preview = prepare_preview(
+    let mut preview = prepare_preview(
         db_state,
         db,
         caller,
@@ -1301,6 +1302,7 @@ pub(super) fn preview_for(
         allow_scripts,
         false,
     )?;
+    check_scripts(caller, &read, &mut preview)?;
     if !preview.valid {
         return Ok((
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -1382,6 +1384,23 @@ fn prepare_preview(
     Ok(preview)
 }
 
+fn ai_read(apps: &std::collections::BTreeSet<String>) -> DesignerRead {
+    DesignerRead {
+        owner: false,
+        customize: apps.iter().cloned().collect(),
+        references: HashSet::new(),
+    }
+}
+
+/// The script check of a token's draft, told within the token's apps.
+pub(super) fn ai_check_scripts(
+    caller: &Caller,
+    apps: &std::collections::BTreeSet<String>,
+    preview: &mut meta::ChangeSetPreview,
+) -> ApiResult<()> {
+    check_scripts(caller, &ai_read(apps), preview)
+}
+
 pub(super) fn ai_preview(
     state: &AppState,
     db: &Connection,
@@ -1390,11 +1409,7 @@ pub(super) fn ai_preview(
     stored: &[Value],
     apps: &std::collections::BTreeSet<String>,
 ) -> ApiResult<meta::ChangeSetPreview> {
-    let read = DesignerRead {
-        owner: false,
-        customize: apps.iter().cloned().collect(),
-        references: HashSet::new(),
-    };
+    let read = ai_read(apps);
     prepare_preview(
         state,
         db,
@@ -1543,7 +1558,10 @@ async fn apply_change_set(
                 }
                 Err(meta::ApplyError::StaleRevision) => Err(stale()),
                 Err(meta::ApplyError::Refused) => Err(refusal(db, &caller, None)),
-                Err(meta::ApplyError::Script(message)) => Err(script_refused(message)),
+                Err(meta::ApplyError::Script(message)) => {
+                    Err(apply_script_refused(&caller, message))
+                }
+                Err(meta::ApplyError::ScriptUnavailable) => Err(script_unavailable()),
                 Err(_) => Err(ApiError::internal()),
             }
         })
@@ -2190,7 +2208,8 @@ fn apply_candidate(
         meta::ApplyError::Hook(refusal) if refusal.conflict => {
             ApiError::conflict("orphan", refusal.message)
         }
-        meta::ApplyError::Script(message) => script_refused(message),
+        meta::ApplyError::Script(message) => apply_script_refused(caller, message),
+        meta::ApplyError::ScriptUnavailable => script_unavailable(),
         _ => ApiError::internal(),
     })?;
     Ok(())
@@ -2333,6 +2352,87 @@ fn schema_effects(before: &[Value], after: &[Value]) -> Vec<meta::SchemaEffect> 
         }
     }
     effects
+}
+
+fn script_unavailable() -> ApiError {
+    ApiError::new(
+        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+        "script_check_unavailable",
+        "The scripts could not be checked right now. Nothing was changed; try again.",
+    )
+}
+
+/// Makes apply's script check before anyone confirms, when a valid change holds
+/// code. Only the Master Admin may publish code, so only their previews run it.
+fn check_scripts(
+    caller: &Caller,
+    read: &DesignerRead,
+    preview: &mut meta::ChangeSetPreview,
+) -> ApiResult<()> {
+    if !caller.is_owner
+        || !preview.valid
+        || !preview
+            .diff
+            .iter()
+            .any(|item| is_executable_kind(&item.kind))
+    {
+        return Ok(());
+    }
+    let check = |artifacts: &[Value]| -> ApiResult<Vec<(String, String, String)>> {
+        match validate_publication(&meta::preview_registry(artifacts).0) {
+            Ok(()) => Ok(Vec::new()),
+            Err(PublicationError::Unavailable) => Err(script_unavailable()),
+            Err(PublicationError::Refused(errors)) => Ok(errors
+                .into_iter()
+                .map(|item| (item.kind, item.name, item.error))
+                .collect()),
+        }
+    };
+    let mut errors = check(&preview.candidate_artifacts)?;
+    if errors.is_empty() {
+        return Ok(());
+    }
+    // A limited reader hears only what their own part of the metadata says.
+    if !read.owner {
+        errors = check(&read.world(&preview.candidate_artifacts))?;
+        errors.retain(|(kind, name, _)| {
+            name.is_empty()
+                || preview.candidate_artifacts.iter().any(|artifact| {
+                    artifact.get("kind").and_then(Value::as_str) == Some(kind)
+                        && artifact.get("name").and_then(Value::as_str) == Some(name)
+                        && read.visible(artifact)
+                })
+        });
+    }
+    preview.valid = false;
+    preview.next_revision = preview.base_revision.clone();
+    preview.diagnostics.extend(
+        errors
+            .iter()
+            .map(|(_, name, message)| meta::SchemaDiagnostic {
+                path: format!("/operations/{name}"),
+                code: "script_refused".into(),
+                message: message.clone(),
+            }),
+    );
+    if errors.is_empty() {
+        preview.diagnostics.push(meta::SchemaDiagnostic {
+            path: "/".into(),
+            code: "metadata_conflict".into(),
+            message: OUTSIDE_CONFLICT.into(),
+        });
+    }
+    Ok(())
+}
+
+/// A publication can fail on stored code of any app, so only the Master Admin hears
+/// which script and line that is.
+fn apply_script_refused(caller: &Caller, message: String) -> ApiError {
+    script_refused(if caller.is_owner {
+        message
+    } else {
+        OUTSIDE_CONFLICT.into()
+    })
 }
 
 /// Script code that does not load stops the publication. The author's line is shown.
