@@ -8,6 +8,8 @@ Business code of an app runs in an isolated runtime. It works with records throu
 
 - [When code is checked](#when-code-is-checked)
 - [Not available](#not-available)
+- [Function parameters and query](#function-parameters-and-query)
+- [Events and hooks](#events-and-hooks)
 - [Read-only fields](#read-only-fields)
 - [Check an address with URL](#check-an-address-with-url)
 
@@ -19,9 +21,76 @@ The preview of a change or a package import loads the code before anyone can con
 
 `require`, `process`, `module`, `exports`, `import`, `fetch`, `XMLHttpRequest`, `WebSocket`, `fs`, `Buffer`, `setTimeout`, `setInterval`, `Intl`, `TextEncoder`, `TextDecoder`, `structuredClone`, `crypto`, `eval`, `Function` and `globalThis`.
 
-The same words are allowed after a dot, as in `row.process`, as the key in `{ module: 1 }`, and in quoted text. Elsewhere the check refuses the word itself, also where JavaScript would allow it: a method written as `{ process() {} }` or a regular expression such as `/process/`. Write `{ process: function () {} }` or `new RegExp('process')` instead.
+The same words are allowed where they only name something: after a dot, as in `row.process`, as a key or method in `{ module: 1, process() {} }`, in quoted text and in regular expressions.
 
 Text functions that depend on a language, such as `toLocaleString` and `localeCompare`, stop with an error.
+
+## Function parameters and query
+
+A function can say what it needs. The form button, the function page and programs then all follow the same definition, and the server checks every call before the function starts. All three settings are optional.
+
+| Setting | Meaning |
+|---|---|
+| `parameters` | Values the caller gives: `name`, `label`, `help`, `type`, `required`, `default`. Types: `string`, `text`, `int`, `real`, `boolean`, `date`, `datetime`, `enum` (with `enumName`) and `reference` (with `table`) |
+| `recordTable` | The function works on one record of this table. `recordId` is then required |
+| `query` | A `table` and `filters` (`field`, `op`, `value`) that choose records. People can change the filters before they run the function, except those with `locked: true` |
+
+```json
+{
+  "kind": "function",
+  "name": "SALES_Reject",
+  "recordTable": "SALES_Order",
+  "parameters": [
+    { "name": "reason", "label": "Reason", "type": "text", "required": true }
+  ],
+  "code": "const order = ctx.find('SALES_Order', args.recordId);\norder.set('status', 3).set('reason', args.reason).update();\nreturn { message: 'Rejected' };"
+}
+```
+
+**On a form:** a function button asks for the parameters, or only for a confirmation, and runs the function with the open record. The function gets its id as `args.recordId` and `args.id`. A new or changed record must be saved first. Afterwards the form shows the record as it is now.
+
+**With a query:** `args.query` holds the filters that apply. Use it like any other query:
+
+```js
+for (const order of ctx.selectQuery(args.query).orderBy('id')) {
+  order.set('status', 2).update();
+}
+```
+
+Operators are `=`, `!=`, `>`, `>=`, `<`, `<=`, `LIKE` and `IN`. Table rights and row scope apply as in `ctx.select`.
+
+**What the server refuses:** a missing required value, a wrong type, an unknown enum value, a record the caller cannot read, a changed locked filter and, as soon as a function declares one of the three settings, any argument it does not know. A function that declares none gets its arguments unchecked, as before.
+
+A value that passed these checks is still input from a person or program. Whether this order may be rejected now is a rule your function must check.
+
+Programs call the same functions with a [function token](api-access.md#run-a-function).
+
+## Events and hooks
+
+Register them in a script. They then apply to every save: forms, drafts, imports, functions and programs.
+
+```js
+kernel.events.on('SALES_Line', 'onInserted', (e) => {
+  const order = e.ctx.find('SALES_Order', e.record.get('orderId'));
+  order.set('total', order.get('total') + e.record.get('amount')).update();
+});
+```
+
+| Event | When | `e.cancel(reason)` |
+|---|---|---|
+| `onValidating` | before a record is checked, on create and change | yes |
+| `onInserting`, `onInserted` | before and after a record is created | only before |
+| `onUpdating`, `onUpdated` | before and after a record is changed | only before |
+| `onDeleting`, `onDeleted` | before and after a record is deleted | only before |
+
+A handler gets `e.table`, `e.event`, `e.record`, `e.ctx` and `e.cancel`. Values it sets on `e.record` in a before event are saved.
+
+`kernel.hooks.register(table, { initValue, validateWrite, validateDelete })` adds three hooks: `initValue(record, ctx)` fills a new record, and the other two refuse a save or a deletion when they return `false`.
+
+- Handlers and hooks must be synchronous.
+- Everything a save or function call causes is one transaction and shares one `ctx`. A value you set on it, such as `ctx.skipCheck = true`, is seen by the handlers of that call and is gone in the next.
+- A function may go on with a record that a handler of the same call changed: `update()` writes only the fields the function set. A change made by somebody else is still refused as a conflict.
+- `kernel.events.on` inside a function lasts for the rest of that call. A rule that must always apply belongs in a script.
 
 ## Read-only fields
 

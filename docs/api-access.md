@@ -2,12 +2,13 @@
 
 [Documentation index](README.md)
 
-A program can read views with a view token, or work on app designs with an AI token. Neither needs a browser sign-in. This page also shows how to let such a program through Cloudflare Access without opening the instance to everybody.
+A program can read views with a view token, run functions with a function token, or work on app designs with an AI token. None needs a browser sign-in. This page also shows how to let such a program through Cloudflare Access without opening the instance to everybody.
 
 ## Contents
 
 - [Which token for what](#which-token-for-what)
 - [Read a view](#read-a-view)
+- [Run a function](#run-a-function)
 - [Behind Cloudflare Access](#behind-cloudflare-access)
 - [Tell who refused a request](#tell-who-refused-a-request)
 - [Try it with Postman](#try-it-with-postman)
@@ -18,9 +19,10 @@ A program can read views with a view token, or work on app designs with an AI to
 | Token | Created in | Paths | Can write |
 |---|---|---|---|
 | View token | **Settings → View Tokens** (Master Admin) | `/api/views/<name>/schema`, `/data` and `/export` | No |
+| Function token | **Settings → Function Tokens** (Master Admin) | `/api/v1/functions` | What the chosen functions do |
 | AI token | **AI Tools** in your account | `/mcp` and `/api/v1/ai/*` | Only proposals in DEV, which a person reviews |
 
-No token creates, changes or deletes business records. The two kinds are not interchangeable. See [View tokens](administration.md#view-tokens) and [AI tools](ai-tools.md).
+Only a function token can change business records, and only through the functions chosen for it. The kinds are not interchangeable. See [View tokens](administration.md#view-tokens) and [AI tools](ai-tools.md).
 
 ## Read a view
 
@@ -30,6 +32,42 @@ curl -sS https://forms.example.com/api/views/open_orders/data \
 ```
 
 The answer is JSON. The token reads only the views chosen for it, with the present rights of the account that created it.
+
+## Run a function
+
+A Master Admin creates the token: a name, the functions it may run, the account it runs as, and an expiry. The secret is shown once. For each outside system, use one token and a separate account with only the roles it needs. Records then show which system wrote them.
+
+**1. Ask what a function takes**
+
+```bash
+curl -sS https://forms.example.com/api/v1/functions/SALES_Reject \
+  -H "Authorization: Bearer $FORMALYS_FUNCTION_TOKEN"
+```
+
+The answer names the parameters with their types, the record table and the query. `GET /api/v1/functions` lists the functions of the token.
+
+**2. Run it**
+
+```bash
+curl -sS https://forms.example.com/api/v1/functions/SALES_Reject \
+  -H "Authorization: Bearer $FORMALYS_FUNCTION_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"recordId": 42, "reason": "Budget used up"}'
+```
+
+A function with a query also takes `{"query": {"filters": [{"field": "status", "op": "=", "value": 1}]}}`. Without `query`, its own filters apply. Locked filters always apply.
+
+| Answer | Meaning |
+|---|---|
+| `200` | The function ran. The body is what it returned |
+| `401` | Token missing, wrong, expired or revoked |
+| `404` | The token or its account may not run this function, or it does not exist |
+| `422` | A value was refused, or the function refused the work. `error` says why, and nothing was saved |
+| `429` | Too many calls. Wait for the seconds in `Retry-After` |
+
+- **Limits:** one call at a time and 120 calls a minute for each token.
+- **Sending again:** a call without an answer may still have run. Formalys does not recognise a repeated call, so let the function look for an outside reference number before it creates a record.
+- **Not possible:** functions that take images.
 
 ## Behind Cloudflare Access
 
@@ -49,6 +87,7 @@ Neither replaces the other. A service token gives no rights in Formalys.
 **2. Allow it with a Service Auth policy.** The place depends on the path:
 
 - **Views:** add a policy with the action **Service Auth**, which includes only this service token, to the Access application that already protects the hostname. Keep its **Allow** policy for people. A service token in an **Allow** policy does not work. Do not make a separate Access application for `/api/views/*`: signed-in people use the same path for charts, a more specific application does not inherit the policies of the hostname, and Formalys accepts Access sign-ins for one application only.
+- **Functions:** `/api/v1/functions/*` is not used by the browser, so it can have its own Access application with only the Service Auth policy.
 - **AI tools:** `/mcp` and `/api/v1/ai/*` are not used by the browser, so they can have their own Access application with only the Service Auth policy. See [AI tools](ai-tools.md#cloudflare-access).
 
 Check that the policy is in the list of the application and save the application. A policy that was created but not assigned has no effect: Access then answers `403`.
