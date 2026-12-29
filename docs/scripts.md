@@ -8,6 +8,7 @@ Business code of an app runs in an isolated runtime. It works with records throu
 
 - [When code is checked](#when-code-is-checked)
 - [Not available](#not-available)
+- [Read-only fields](#read-only-fields)
 - [Check an address with URL](#check-an-address-with-url)
 
 ## When code is checked
@@ -21,6 +22,22 @@ The preview of a change or a package import loads the code before anyone can con
 The same words are allowed after a dot, as in `row.process`, as the key in `{ module: 1 }`, and in quoted text. Elsewhere the check refuses the word itself, also where JavaScript would allow it: a method written as `{ process() {} }` or a regular expression such as `/process/`. Write `{ process: function () {} }` or `new RegExp('process')` instead.
 
 Text functions that depend on a language, such as `toLocaleString` and `localeCompare`, stop with an error.
+
+## Read-only fields
+
+These settings close a field to people. A value sent by a form, the API, a draft, an import or an AI proposal is then refused:
+
+| Setting | Closed when |
+|---|---|
+| `readOnly: true` | creating and changing a record |
+| `allowEditOnCreate: false` | creating a record |
+| `allowEdit: false` | changing a record |
+
+A script or function may set it with `insert()` and `update()`, for example to fill a document number or a status.
+
+Table rights, row scope, encrypted-field rules, type checks and event handlers still apply to what a script writes.
+
+A function that writes a value it got from its caller must check that value itself. Formalys cannot tell that the value came from a person.
 
 ## Check an address with URL
 
