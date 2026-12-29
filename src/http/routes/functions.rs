@@ -56,7 +56,11 @@ enum SignIn {
 }
 
 /// Reads the token and its run-as email. Failed attempts are slowed per source.
-async fn sign_in(state: &AppState, headers: &HeaderMap, source: String) -> Result<SignIn, ApiError> {
+async fn sign_in(
+    state: &AppState,
+    headers: &HeaderMap,
+    source: String,
+) -> Result<SignIn, ApiError> {
     let secret = guard::single(headers, header::AUTHORIZATION).and_then(token::presented);
     state
         .db(move |db| {

@@ -199,7 +199,10 @@ async fn a_token_runs_its_functions_as_the_account_and_is_stored_as_a_hash() {
         .bearer("POST", "/api/action/SALES_Add", &secret, Some(json!({})))
         .await;
     assert!(
-        matches!(post.status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN),
+        matches!(
+            post.status,
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+        ),
         "{}",
         post.status
     );
@@ -265,7 +268,10 @@ async fn creation_is_checked() {
             reply.json()
         );
     }
-    assert_eq!(s.create(&["SALES_Add"], 1).await.status, StatusCode::CREATED);
+    assert_eq!(
+        s.create(&["SALES_Add"], 1).await.status,
+        StatusCode::CREATED
+    );
     let listed = s.owner_send("GET", TOKENS, None).await.json();
     let accounts: Vec<i64> = listed["accounts"]
         .as_array()
@@ -293,24 +299,49 @@ async fn a_token_follows_the_accounts_and_rights_at_each_request() {
     let (id, secret) = s.token(&["SALES_Add"], s.runner).await;
     assert_eq!(s.run(&secret, "SALES_Add").await.status, StatusCode::OK);
     let runner = s.runner;
-    s.sql(&format!("UPDATE FW_Account SET enabled=0 WHERE id={runner}"));
-    assert_eq!(s.run(&secret, "SALES_Add").await.status, StatusCode::UNAUTHORIZED);
-    s.sql(&format!("UPDATE FW_Account SET enabled=1 WHERE id={runner}"));
+    s.sql(&format!(
+        "UPDATE FW_Account SET enabled=0 WHERE id={runner}"
+    ));
+    assert_eq!(
+        s.run(&secret, "SALES_Add").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    s.sql(&format!(
+        "UPDATE FW_Account SET enabled=1 WHERE id={runner}"
+    ));
     // The run-as account became a Master Admin after creation.
     s.sql(&format!(
         "INSERT INTO FW_InstanceAdmin(account_id, granted_by) VALUES({runner}, 1)"
     ));
-    assert_eq!(s.run(&secret, "SALES_Add").await.status, StatusCode::UNAUTHORIZED);
-    s.sql(&format!("DELETE FROM FW_InstanceAdmin WHERE account_id={runner}"));
+    assert_eq!(
+        s.run(&secret, "SALES_Add").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    s.sql(&format!(
+        "DELETE FROM FW_InstanceAdmin WHERE account_id={runner}"
+    ));
     assert_eq!(s.run(&secret, "SALES_Add").await.status, StatusCode::OK);
 
-    s.sql(&format!("UPDATE FW_FunctionToken SET expiresAt=1 WHERE id={id}"));
-    assert_eq!(s.run(&secret, "SALES_Add").await.status, StatusCode::UNAUTHORIZED);
-    s.sql(&format!("UPDATE FW_FunctionToken SET expiresAt=NULL WHERE id={id}"));
+    s.sql(&format!(
+        "UPDATE FW_FunctionToken SET expiresAt=1 WHERE id={id}"
+    ));
+    assert_eq!(
+        s.run(&secret, "SALES_Add").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    s.sql(&format!(
+        "UPDATE FW_FunctionToken SET expiresAt=NULL WHERE id={id}"
+    ));
 
     let revoke = format!("{TOKENS}/{id}/revoke");
-    assert_eq!(s.owner_send("POST", &revoke, None).await.status, StatusCode::OK);
-    assert_eq!(s.run(&secret, "SALES_Add").await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        s.owner_send("POST", &revoke, None).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        s.run(&secret, "SALES_Add").await.status,
+        StatusCode::UNAUTHORIZED
+    );
     assert_eq!(
         s.owner_send("POST", &revoke, None).await.status,
         StatusCode::NOT_FOUND
@@ -342,7 +373,11 @@ async fn calls_are_limited_per_token_and_unknown_secrets_are_slowed() {
     }
     let over = s.list(&secret).await;
     assert_eq!(over.status, StatusCode::TOO_MANY_REQUESTS);
-    let wait: u64 = over.headers[header::RETRY_AFTER].to_str().unwrap().parse().unwrap();
+    let wait: u64 = over.headers[header::RETRY_AFTER]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
     assert!((1..=60).contains(&wait));
 
     let mut slowed = false;

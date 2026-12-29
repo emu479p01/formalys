@@ -174,7 +174,7 @@ test('Master Admin sections are refused to security and maintenance rights', () 
   const ids = visibleSettingsSections(admin, {}).map((s) => s.id);
   assert.ok(ids.includes('users') && ids.includes('updates'));
   const nav = draw({ area: 'settings', path: '/settings/users', user: admin });
-  for (const id of ['backups', 'view-tokens', 'sign-in', 'mail', 'data', 'ai', 'ai-data']) {
+  for (const id of ['backups', 'view-tokens', 'function-tokens', 'sign-in', 'mail', 'data', 'ai', 'ai-data']) {
     assert.equal(canAccessSettingsSection(admin, {}, id), false, id);
     assert.equal(nav.byTestId(`settings-nav-${id}`), null, id);
   }

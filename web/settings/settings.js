@@ -19,6 +19,7 @@ import { mountUpdatesSection } from './updates.js';
 import { mountAiSettingsSection } from './ai.js';
 import { mountAiDataSection } from './aiData.js';
 import { mountViewTokensSection } from './viewTokens.js';
+import { mountFunctionTokensSection } from './functionTokens.js';
 import { mountMyAccountView } from './account.js';
 import { mountAiToolsView } from './aiTools.js';
 
@@ -33,6 +34,7 @@ const MOUNTS = {
   instance: mountInstanceSection,
   backups: mountBackupsSection,
   'view-tokens': mountViewTokensSection,
+  'function-tokens': mountFunctionTokensSection,
   updates: mountUpdatesSection,
   ai: mountAiSettingsSection,
   'ai-data': mountAiDataSection,

@@ -363,8 +363,13 @@ async fn an_app_goes_with_its_data_and_comes_back_only_from_the_backup() {
         json!({"name": "feed", "views": ["SHOP_View"]}),
     )
     .await;
-    w.put(artifact("function", "SHOP_Fn", "shop", json!({"code": "return {};"})))
-        .await;
+    w.put(artifact(
+        "function",
+        "SHOP_Fn",
+        "shop",
+        json!({"code": "return {};"}),
+    ))
+    .await;
     w.ok(
         "POST",
         "/api/system/function-tokens",

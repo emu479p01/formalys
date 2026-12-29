@@ -85,6 +85,11 @@ const ASSETS: &[Asset] = &[
         body: include_bytes!("../../../web/assets/fonts/SOURCES.txt"),
     },
     Asset {
+        path: "settings/functionTokens.js",
+        content_type: JS,
+        body: include_bytes!("../../../web/settings/functionTokens.js"),
+    },
+    Asset {
         path: "settings/viewTokens.js",
         content_type: JS,
         body: include_bytes!("../../../web/settings/viewTokens.js"),

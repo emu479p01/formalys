@@ -73,13 +73,15 @@ pub(crate) fn covers(
     account_id: i64,
     function: &str,
 ) -> rusqlite::Result<bool> {
-    Ok(live(db, "id", &id)?.is_some_and(|token| token.run_as == account_id)
-        && db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM FW_FunctionTokenScope
+    Ok(
+        live(db, "id", &id)?.is_some_and(|token| token.run_as == account_id)
+            && db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM FW_FunctionTokenScope
                  WHERE tokenId=?1 AND functionName=?2)",
-            params![id, function],
-            |row| row.get(0),
-        )?)
+                params![id, function],
+                |row| row.get(0),
+            )?,
+    )
 }
 
 fn label(function: &FunctionMeta) -> &str {
