@@ -147,7 +147,12 @@ impl Action {
         let id = self.caller.account_id;
         let active = self.credential.active(db, id, &self.name);
         let owner = active && store::is_owner(db, id)?;
-        let allowed = owner || active && may_run(db, registry, id, &self.name)?;
+        // A function that takes images is never open to a token.
+        let images = matches!(self.credential, Credential::FunctionToken(_))
+            && registry
+                .function(&self.name)
+                .is_some_and(|function| function.image_input.is_some());
+        let allowed = !images && (owner || active && may_run(db, registry, id, &self.name)?);
         if !allowed {
             record_audit(
                 db,

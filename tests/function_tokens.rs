@@ -429,3 +429,91 @@ async fn a_program_reads_what_a_function_takes_and_its_input_is_checked() {
     let unknown = site.bearer("GET", path, "fmly_fn_not-a-token", None).await;
     assert_eq!(unknown.status, StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn a_removed_function_leaves_every_token_for_good() {
+    let s = site("fn-token-removed").await;
+    let (_, both) = s.token(&["SALES_Add", "SALES_Other"], 1).await;
+    let (only, single) = s.token(&["SALES_Other"], 1).await;
+    // A changed function stays.
+    let changed = function("SALES_Other", "return { changed: true };");
+    let path = "/api/designer/artifacts/function/SALES_Other";
+    let reply = s.owner_send("PUT", path, Some(changed.clone())).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.json());
+    assert_eq!(s.run(&single, "SALES_Other").await.status, StatusCode::OK);
+
+    // No role may name it any more.
+    let privilege = json!({"kind":"privilege","name":"SALES_Run","app":"sales","model":"Base",
+        "layer":"DEV","functions":["SALES_Add"]});
+    let reply = s
+        .owner_send(
+            "PUT",
+            "/api/designer/artifacts/privilege/SALES_Run",
+            Some(privilege),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.json());
+    let reply = s.owner_send("DELETE", path, None).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.json());
+    assert_eq!(
+        s.count("SELECT count(*) FROM FW_FunctionTokenScope WHERE functionName='SALES_Other'"),
+        0
+    );
+    assert_eq!(
+        s.count(&format!(
+            "SELECT count(*) FROM FW_FunctionToken WHERE revokedAt IS NOT NULL AND id={only}"
+        )),
+        1
+    );
+    publish(&s.app, &s.owner, changed).await;
+    assert_eq!(
+        s.run(&single, "SALES_Other").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        s.run(&both, "SALES_Other").await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(s.run(&both, "SALES_Add").await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_function_that_now_takes_images_is_not_open_to_a_token() {
+    let s = site("fn-token-image").await;
+    let (_, secret) = s.token(&["SALES_Add"], 1).await;
+    let mut changed = function("SALES_Add", "return {};");
+    changed["executionMode"] = json!("async");
+    changed["imageInput"] = json!({"table":"SALES_Customer","recordIdArgument":"picture"});
+    let reply = s
+        .owner_send(
+            "PUT",
+            "/api/designer/artifacts/function/SALES_Add",
+            Some(changed),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.json());
+    assert_eq!(s.list(&secret).await.json(), json!({"functions":[]}));
+    for (method, body) in [("GET", None), ("POST", Some(json!({})))] {
+        let reply = s
+            .bearer(method, "/api/v1/functions/SALES_Add", &secret, body)
+            .await;
+        assert_eq!(reply.status, StatusCode::NOT_FOUND, "{method}");
+    }
+}
+
+#[tokio::test]
+async fn expired_tokens_do_not_count_toward_the_limit() {
+    let s = site("fn-token-count").await;
+    s.sql(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<500)
+         INSERT INTO FW_FunctionToken(name, tokenHash, account_id, run_as, createdBy, expiresAt)
+         SELECT 'old', randomblob(32), 1, 1, 'owner@example.test', 1 FROM n",
+    );
+    assert_eq!(
+        s.create(&["SALES_Add"], 1).await.status,
+        StatusCode::CREATED
+    );
+    s.sql("UPDATE FW_FunctionToken SET expiresAt=NULL");
+    let full = s.create(&["SALES_Add"], 1).await;
+    assert_eq!(full.status, StatusCode::UNPROCESSABLE_ENTITY);
+}

@@ -84,6 +84,32 @@ pub(crate) fn covers(
     )
 }
 
+/// Takes the functions that are no longer published out of every token, for good, and
+/// revokes a token left with none. Runs in the transaction that publishes `registry`.
+pub(crate) fn drop_missing(db: &Connection, registry: &Registry) -> rusqlite::Result<()> {
+    let names = db
+        .prepare("SELECT DISTINCT functionName FROM FW_FunctionTokenScope")?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for name in names
+        .iter()
+        .filter(|name| registry.function(name).is_none())
+    {
+        db.execute(
+            "UPDATE FW_FunctionToken SET revokedAt=unixepoch()
+             WHERE revokedAt IS NULL
+               AND id IN (SELECT tokenId FROM FW_FunctionTokenScope WHERE functionName=?1)
+               AND id NOT IN (SELECT tokenId FROM FW_FunctionTokenScope WHERE functionName<>?1)",
+            [name],
+        )?;
+        db.execute(
+            "DELETE FROM FW_FunctionTokenScope WHERE functionName=?1",
+            [name],
+        )?;
+    }
+    Ok(())
+}
+
 fn label(function: &FunctionMeta) -> &str {
     function.label.as_deref().unwrap_or(&function.name)
 }
@@ -329,7 +355,8 @@ pub(crate) fn create(
     }
     let expires = expiry(&tx, request.expires_at.as_deref())?;
     let live: i64 = tx.query_row(
-        "SELECT count(*) FROM FW_FunctionToken WHERE revokedAt IS NULL",
+        "SELECT count(*) FROM FW_FunctionToken
+         WHERE revokedAt IS NULL AND (expiresAt IS NULL OR expiresAt > unixepoch())",
         [],
         |row| row.get(0),
     )?;

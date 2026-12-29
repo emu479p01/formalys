@@ -290,6 +290,7 @@ impl MetaStore {
             PublicationError::Unavailable => ApplyError::ScriptUnavailable,
         })?;
         persist_artifacts(&tx, &preview.candidate_artifacts).map_err(ApplyError::Database)?;
+        crate::js::function_token::drop_missing(&tx, &after).map_err(ApplyError::Database)?;
         record_orphans(&tx, preview).map_err(ApplyError::Database)?;
         {
             let hooks = self.hooks.lock().unwrap_or_else(|err| err.into_inner());
